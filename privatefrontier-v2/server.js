@@ -171,8 +171,9 @@ async function handler(req, res) {
 
   let db = loadDb();
   const requestIp = clientIp(req);
+  const preAuth = currentUser(req, db);
 
-  if (isIpBanned(db, requestIp)) {
+  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login') {
     return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
   }
 
@@ -233,6 +234,7 @@ async function handler(req, res) {
     const password = String(body.password || '');
     const user = db.users.find((u) => u.email === email);
     if (!user || !verifyPassword(password, user.passwordHash)) return send(res, 401, views.loginPage('Incorrect email or password.'));
+    if (isIpBanned(db, requestIp) && !user.isAdmin) return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
     if (user.bannedAt) return send(res, 403, views.bannedPage('This account has been blocked by the owner.'));
     rememberUserIp(user, requestIp);
     const token = createSession(db, user.id);
