@@ -14,6 +14,7 @@ function defaultDb() {
     ledger: [],
     sessions: [],
     adminActions: [],
+    bannedIps: [],
     settings: {
       platformFeePercent: 10,
       startingTestBalanceCents: 10000,
@@ -26,7 +27,7 @@ function defaultDb() {
 
 function normalizeDb(db) {
   const base = defaultDb();
-  for (const key of ['users','inviteCodes','matches','tournaments','ledger','sessions','adminActions']) {
+  for (const key of ['users','inviteCodes','matches','tournaments','ledger','sessions','adminActions','bannedIps']) {
     if (!Array.isArray(db[key])) db[key] = base[key];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };

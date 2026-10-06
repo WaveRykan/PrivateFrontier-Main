@@ -73,7 +73,13 @@ function requireUser(req, res, db) {
     redirect(res, '/login');
     return null;
   }
+  if (auth.user.bannedAt) {
+    send(res, 403, views.bannedPage('This account has been blocked by the owner.'));
+    return null;
+  }
+  const ipChanged = rememberUserIp(auth.user, clientIp(req));
   auth.user.balanceCents = userBalance(db, auth.user.id);
+  if (ipChanged) saveDb(db);
   return auth;
 }
 
@@ -89,6 +95,36 @@ function requireAdmin(req, res, db) {
 
 function safePath(urlPath) {
   return urlPath.split('?')[0];
+}
+
+function normalizeIp(ip = '') {
+  const clean = String(ip || '').trim();
+  return clean.startsWith('::ffff:') ? clean.slice(7) : clean;
+}
+
+function clientIp(req) {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const real = String(req.headers['x-real-ip'] || '').trim();
+  return normalizeIp(forwarded || real || req.socket?.remoteAddress || '');
+}
+
+function rememberUserIp(user, ip) {
+  if (!user || !ip) return false;
+  user.knownIps = Array.isArray(user.knownIps) ? user.knownIps : [];
+  if (!user.knownIps.includes(ip)) {
+    user.knownIps.push(ip);
+    user.knownIps = user.knownIps.slice(-12);
+    user.lastIp = ip;
+    user.lastSeenAt = now();
+    return true;
+  }
+  user.lastIp = ip;
+  user.lastSeenAt = now();
+  return false;
+}
+
+function isIpBanned(db, ip) {
+  return Boolean(ip && Array.isArray(db.bannedIps) && db.bannedIps.some((entry) => entry.ip === ip));
 }
 
 function randomInvite() {
@@ -134,6 +170,12 @@ async function handler(req, res) {
   }
 
   let db = loadDb();
+  const requestIp = clientIp(req);
+  const preAuth = currentUser(req, db);
+
+  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login') {
+    return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
+  }
 
   if (req.method === 'GET' && pathname === '/') {
     const auth = currentUser(req, db);
@@ -172,7 +214,7 @@ async function handler(req, res) {
       : '';
     if (invalid) return send(res, 400, views.registerPage(code, invalid));
 
-    const user = { id: id('usr'), username, email, passwordHash: hashPassword(password), isAdmin: false, createdAt: now() };
+    const user = { id: id('usr'), username, email, passwordHash: hashPassword(password), isAdmin: false, knownIps: requestIp ? [requestIp] : [], lastIp: requestIp || null, createdAt: now() };
     db.users.push(user);
     invite.usedByUserId = user.id;
     invite.usedAt = now();
@@ -192,6 +234,9 @@ async function handler(req, res) {
     const password = String(body.password || '');
     const user = db.users.find((u) => u.email === email);
     if (!user || !verifyPassword(password, user.passwordHash)) return send(res, 401, views.loginPage('Incorrect email or password.'));
+    if (isIpBanned(db, requestIp) && !user.isAdmin) return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
+    if (user.bannedAt) return send(res, 403, views.bannedPage('This account has been blocked by the owner.'));
+    rememberUserIp(user, requestIp);
     const token = createSession(db, user.id);
     saveDb(db);
     return redirect(res, '/dashboard', { 'Set-Cookie': sessionCookie(token) });
@@ -323,11 +368,17 @@ async function handler(req, res) {
     return send(res, 200, views.profilePage(db, auth.user, auth.user));
   }
 
+  if (req.method === 'GET' && pathname === '/players') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const query = String(url.searchParams.get('q') || '').trim();
+    return send(res, 200, views.playersPage(db, auth.user, query));
+  }
+
   const playerProfile = pathname.match(/^\/players\/([A-Za-z0-9_]{3,20})$/);
   if (req.method === 'GET' && playerProfile) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const target = db.users.find((u) => u.username.toLowerCase() === decodeURIComponent(playerProfile[1]).toLowerCase());
-    if (!target) return send(res, 404, views.layout({ title: 'Player Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Player not found.</div></main>' }));
+    if (!target || ((target.profileHiddenAt || target.bannedAt) && !auth.user.isAdmin && target.id !== auth.user.id)) return send(res, 404, views.layout({ title: 'Player Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Player not found.</div></main>' }));
     return send(res, 200, views.profilePage(db, auth.user, target));
   }
 
@@ -385,6 +436,44 @@ async function handler(req, res) {
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Generated ${count} invite code(s)`, createdAt: now() });
     saveDb(db);
     return redirect(res, `/admin?msg=${encodeURIComponent(`${count} invite code(s) generated`)}`);
+  }
+
+  const adminUserAction = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/(hide-leaderboard|show-leaderboard|hide-profile|show-profile|ban|unban)$/);
+  if (req.method === 'POST' && adminUserAction) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const target = db.users.find((u) => u.id === adminUserAction[1]);
+    const action = adminUserAction[2];
+    if (!target || target.isAdmin) return redirect(res, '/admin?msg=Invalid%20user');
+
+    if (action === 'hide-leaderboard') target.leaderboardHiddenAt = now();
+    if (action === 'show-leaderboard') target.leaderboardHiddenAt = null;
+    if (action === 'hide-profile') {
+      target.profileHiddenAt = now();
+      target.leaderboardHiddenAt = target.leaderboardHiddenAt || now();
+    }
+    if (action === 'show-profile') target.profileHiddenAt = null;
+
+    if (action === 'ban') {
+      target.bannedAt = now();
+      target.bannedByUserId = auth.user.id;
+      const ips = Array.from(new Set([...(target.knownIps || []), target.lastIp].filter(Boolean)));
+      for (const ip of ips) {
+        if (!db.bannedIps.some((x) => x.ip === ip && x.userId === target.id)) {
+          db.bannedIps.push({ id: id('ban'), ip, userId: target.id, createdByUserId: auth.user.id, createdAt: now() });
+        }
+      }
+      db.sessions = db.sessions.filter((s) => s.userId !== target.id);
+    }
+
+    if (action === 'unban') {
+      target.bannedAt = null;
+      target.bannedByUserId = null;
+      db.bannedIps = db.bannedIps.filter((x) => x.userId !== target.id);
+    }
+
+    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `${action} @${target.username}`, createdAt: now() });
+    saveDb(db);
+    return redirect(res, '/admin?msg=Player%20updated');
   }
 
   if (req.method === 'POST' && pathname === '/admin/tournaments') {
