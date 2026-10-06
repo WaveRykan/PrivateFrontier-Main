@@ -266,6 +266,38 @@ async function handler(req, res) {
     return redirect(res, `/matches/${match.id}?msg=Match%20started`);
   }
 
+  const cancelMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel$/);
+  if (req.method === 'POST' && cancelMatch) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === cancelMatch[1]);
+    if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
+    if (match.creatorId !== auth.user.id) return send(res, 403, 'Forbidden');
+    if (match.status !== 'waiting' || match.joinerId) return redirect(res, `/matches/${match.id}?msg=This%20match%20can%20no%20longer%20be%20cancelled`);
+    refundMatch(db, match, 'Creator cancelled match');
+    saveDb(db);
+    return redirect(res, '/matches?msg=Match%20cancelled%20and%20entry%20refunded');
+  }
+
+  const leaveMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/leave$/);
+  if (req.method === 'POST' && leaveMatch) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === leaveMatch[1]);
+    if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
+    if (match.joinerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    if (match.status !== 'active' || (match.reports?.length || 0) > 0) {
+      return redirect(res, `/matches/${match.id}?msg=You%20can%20only%20leave%20before%20results%20are%20submitted`);
+    }
+    appendLedger(db, { userId: auth.user.id, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: 'Left match before result reporting' });
+    match.joinerId = null;
+    match.status = 'waiting';
+    match.reports = [];
+    match.joinedAt = null;
+    match.lastLeftAt = now();
+    match.lastLeftUserId = auth.user.id;
+    saveDb(db);
+    return redirect(res, '/matches?msg=You%20left%20the%20match%20and%20your%20entry%20was%20refunded');
+  }
+
   const reportMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/report$/);
   if (req.method === 'POST' && reportMatch) {
     const auth = requireUser(req, res, db); if (!auth) return;
