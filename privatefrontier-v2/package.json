@@ -1,0 +1,13 @@
+{
+  "name": "privatefrontier-mvp",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Invite-only competitive match platform V2 for PrivateFrontier.gg using test credits.",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

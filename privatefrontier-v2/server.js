@@ -1,0 +1,406 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const querystring = require('querystring');
+
+const { loadDb, saveDb, id, now, userBalance, appendLedger } = require('./lib/store');
+const { hashPassword, verifyPassword, createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
+const views = require('./lib/html');
+
+const PORT = Number(process.env.PORT || 3000);
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'owner@privatefrontier.gg').toLowerCase();
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'ChangeMe123!';
+
+function seedAdmin() {
+  const db = loadDb();
+  let admin = db.users.find((u) => u.isAdmin);
+  if (!admin) {
+    admin = {
+      id: id('usr'),
+      username: 'owner',
+      email: ADMIN_EMAIL,
+      passwordHash: hashPassword(ADMIN_PASSWORD),
+      isAdmin: true,
+      createdAt: now()
+    };
+    db.users.push(admin);
+    appendLedger(db, {
+      userId: admin.id,
+      amountCents: db.settings.startingTestBalanceCents,
+      type: 'test_credit',
+      note: 'Owner test balance'
+    });
+    saveDb(db);
+    console.log(`[seed] Admin created: ${ADMIN_EMAIL}`);
+    if (!process.env.ADMIN_PASSWORD) console.log('[seed] Development password: ChangeMe123! (set ADMIN_PASSWORD before deployment)');
+  }
+}
+
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(body);
+}
+
+function redirect(res, location, headers = {}) {
+  res.writeHead(303, { Location: location, ...headers });
+  res.end();
+}
+
+function parseBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (chunk) => {
+      data += chunk;
+      if (data.length > 1_000_000) {
+        reject(new Error('Request too large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => resolve(querystring.parse(data)));
+    req.on('error', reject);
+  });
+}
+
+function currentUser(req, db) {
+  const token = parseCookies(req).pf_session;
+  return { token, user: getSessionUser(db, token) };
+}
+
+function requireUser(req, res, db) {
+  const auth = currentUser(req, db);
+  if (!auth.user) {
+    redirect(res, '/login');
+    return null;
+  }
+  auth.user.balanceCents = userBalance(db, auth.user.id);
+  return auth;
+}
+
+function requireAdmin(req, res, db) {
+  const auth = requireUser(req, res, db);
+  if (!auth) return null;
+  if (!auth.user.isAdmin) {
+    send(res, 403, views.layout({ title: 'Forbidden', user: auth.user, body: '<main class="app-shell"><div class="error">Admin access required.</div></main>' }));
+    return null;
+  }
+  return auth;
+}
+
+function safePath(urlPath) {
+  return urlPath.split('?')[0];
+}
+
+function randomInvite() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const block = () => Array.from({ length: 4 }, () => chars[crypto.randomInt(chars.length)]).join('');
+  return `PF-${block()}-${block()}`;
+}
+
+function settleMatch(db, match, winnerId, settledBy = 'players') {
+  if (match.status === 'settled' || match.status === 'cancelled') return false;
+  if (![match.creatorId, match.joinerId].includes(winnerId)) return false;
+  const totalPot = match.entryCents * 2;
+  const prizeCents = Math.floor(totalPot * (100 - db.settings.platformFeePercent) / 100);
+  const feeCents = totalPot - prizeCents;
+  appendLedger(db, { userId: winnerId, amountCents: prizeCents, type: 'match_prize', matchId: match.id, note: `${match.mode} win` });
+  match.status = 'settled';
+  match.winnerId = winnerId;
+  match.prizeCents = prizeCents;
+  match.feeCents = feeCents;
+  match.settledBy = settledBy;
+  match.settledAt = now();
+  return true;
+}
+
+function refundMatch(db, match, reason = 'Admin refund') {
+  if (match.status === 'settled' || match.status === 'cancelled') return false;
+  if (match.creatorId) appendLedger(db, { userId: match.creatorId, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: reason });
+  if (match.joinerId) appendLedger(db, { userId: match.joinerId, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: reason });
+  match.status = 'cancelled';
+  match.cancelledAt = now();
+  return true;
+}
+
+async function handler(req, res) {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = safePath(url.pathname);
+
+  if (req.method === 'GET' && pathname === '/styles.css') {
+    const css = fs.readFileSync(path.join(__dirname, 'public', 'styles.css'));
+    res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'public,max-age=300' });
+    res.end(css);
+    return;
+  }
+
+  let db = loadDb();
+
+  if (req.method === 'GET' && pathname === '/') {
+    const auth = currentUser(req, db);
+    if (auth.user) return redirect(res, '/dashboard');
+    return send(res, 200, views.accessPage());
+  }
+
+  if (req.method === 'POST' && pathname === '/access') {
+    const body = await parseBody(req);
+    const code = String(body.code || '').trim().toUpperCase();
+    const invite = db.inviteCodes.find((c) => c.code === code && !c.usedByUserId && !c.revokedAt);
+    if (!invite) return send(res, 400, views.accessPage('Invalid, used, or revoked access code.'));
+    return redirect(res, `/register?code=${encodeURIComponent(code)}`);
+  }
+
+  if (req.method === 'GET' && pathname === '/register') {
+    const code = String(url.searchParams.get('code') || '').trim().toUpperCase();
+    const invite = db.inviteCodes.find((c) => c.code === code && !c.usedByUserId && !c.revokedAt);
+    if (!invite) return redirect(res, '/');
+    return send(res, 200, views.registerPage(code));
+  }
+
+  if (req.method === 'POST' && pathname === '/register') {
+    const body = await parseBody(req);
+    const code = String(body.code || '').trim().toUpperCase();
+    const username = String(body.username || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const invite = db.inviteCodes.find((c) => c.code === code && !c.usedByUserId && !c.revokedAt);
+    const invalid = !invite ? 'Invite code is no longer valid.'
+      : !/^[A-Za-z0-9_]{3,20}$/.test(username) ? 'Username must be 3–20 characters using letters, numbers, or underscore.'
+      : !/^\S+@\S+\.\S+$/.test(email) ? 'Enter a valid email.'
+      : password.length < 8 ? 'Password must be at least 8 characters.'
+      : db.users.some((u) => u.email === email) ? 'That email is already registered.'
+      : db.users.some((u) => u.username.toLowerCase() === username.toLowerCase()) ? 'That username is already taken.'
+      : '';
+    if (invalid) return send(res, 400, views.registerPage(code, invalid));
+
+    const user = { id: id('usr'), username, email, passwordHash: hashPassword(password), isAdmin: false, createdAt: now() };
+    db.users.push(user);
+    invite.usedByUserId = user.id;
+    invite.usedAt = now();
+    appendLedger(db, { userId: user.id, amountCents: db.settings.startingTestBalanceCents, type: 'test_credit', note: 'Starting test balance' });
+    const token = createSession(db, user.id);
+    saveDb(db);
+    return redirect(res, '/dashboard?msg=Account%20created', { 'Set-Cookie': sessionCookie(token) });
+  }
+
+  if (req.method === 'GET' && pathname === '/login') {
+    return send(res, 200, views.loginPage());
+  }
+
+  if (req.method === 'POST' && pathname === '/login') {
+    const body = await parseBody(req);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const user = db.users.find((u) => u.email === email);
+    if (!user || !verifyPassword(password, user.passwordHash)) return send(res, 401, views.loginPage('Incorrect email or password.'));
+    const token = createSession(db, user.id);
+    saveDb(db);
+    return redirect(res, '/dashboard', { 'Set-Cookie': sessionCookie(token) });
+  }
+
+  if (req.method === 'POST' && pathname === '/logout') {
+    const { token } = currentUser(req, db);
+    if (token) destroySession(db, token);
+    saveDb(db);
+    return redirect(res, '/', { 'Set-Cookie': clearSessionCookie() });
+  }
+
+  if (req.method === 'GET' && pathname === '/dashboard') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.dashboardPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  if (req.method === 'GET' && pathname === '/matches') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.matchesPage(db, auth.user, url.searchParams.get('msg') || '', { mode: url.searchParams.get('mode') || '', region: url.searchParams.get('region') || '', entry: url.searchParams.get('entry') || '' }));
+  }
+
+  if (req.method === 'GET' && pathname === '/matches/create') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.createMatchPage(db, auth.user));
+  }
+
+  if (req.method === 'POST' && pathname === '/matches/create') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const mode = String(body.mode || '');
+    const region = String(body.region || '');
+    const entryCents = Number(body.entryCents || 0);
+    const invalid = !db.settings.modes.includes(mode) ? 'Invalid mode.'
+      : !db.settings.regions.includes(region) ? 'Invalid region.'
+      : !db.settings.allowedEntriesCents.includes(entryCents) ? 'Invalid entry amount.'
+      : userBalance(db, auth.user.id) < entryCents ? 'Not enough test balance.'
+      : '';
+    if (invalid) return send(res, 400, views.createMatchPage(db, auth.user, invalid));
+
+    const match = {
+      id: id('mat'), mode, region, entryCents,
+      creatorId: auth.user.id, joinerId: null,
+      status: 'waiting', reports: [], createdAt: now()
+    };
+    db.matches.push(match);
+    appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
+    saveDb(db);
+    return redirect(res, `/matches/${match.id}?msg=Challenge%20created`);
+  }
+
+  const matchView = pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
+  if (req.method === 'GET' && matchView) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === matchView[1]);
+    if (!match) return send(res, 404, views.layout({ title: 'Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Match not found.</div></main>' }));
+    return send(res, 200, views.matchPage(db, auth.user, match, url.searchParams.get('msg') || ''));
+  }
+
+  const joinMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/join$/);
+  if (req.method === 'POST' && joinMatch) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === joinMatch[1]);
+    if (!match || match.status !== 'waiting') return redirect(res, '/matches?msg=Match%20is%20not%20available');
+    if (match.creatorId === auth.user.id) return redirect(res, `/matches/${match.id}?msg=You%20created%20this%20match`);
+    if (userBalance(db, auth.user.id) < match.entryCents) return redirect(res, `/matches/${match.id}?msg=Not%20enough%20test%20balance`);
+    match.joinerId = auth.user.id;
+    match.status = 'active';
+    match.joinedAt = now();
+    appendLedger(db, { userId: auth.user.id, amountCents: -match.entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
+    saveDb(db);
+    return redirect(res, `/matches/${match.id}?msg=Match%20started`);
+  }
+
+  const reportMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/report$/);
+  if (req.method === 'POST' && reportMatch) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === reportMatch[1]);
+    if (!match || !['active', 'confirming'].includes(match.status)) return redirect(res, '/matches');
+    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    if (match.reports.some((r) => r.reporterId === auth.user.id)) return redirect(res, `/matches/${match.id}?msg=Result%20already%20submitted`);
+    const body = await parseBody(req);
+    const winnerId = String(body.winnerId || '');
+    if (![match.creatorId, match.joinerId].includes(winnerId)) return redirect(res, `/matches/${match.id}?msg=Invalid%20winner`);
+    match.reports.push({ reporterId: auth.user.id, winnerId, createdAt: now() });
+    match.status = 'confirming';
+    if (match.reports.length === 2) {
+      if (match.reports[0].winnerId === match.reports[1].winnerId) settleMatch(db, match, winnerId, 'players');
+      else match.status = 'disputed';
+    }
+    saveDb(db);
+    return redirect(res, `/matches/${match.id}?msg=Result%20submitted`);
+  }
+
+  if (req.method === 'GET' && pathname === '/profile') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.profilePage(db, auth.user, auth.user));
+  }
+
+  const playerProfile = pathname.match(/^\/players\/([A-Za-z0-9_]{3,20})$/);
+  if (req.method === 'GET' && playerProfile) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const target = db.users.find((u) => u.username.toLowerCase() === decodeURIComponent(playerProfile[1]).toLowerCase());
+    if (!target) return send(res, 404, views.layout({ title: 'Player Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Player not found.</div></main>' }));
+    return send(res, 200, views.profilePage(db, auth.user, target));
+  }
+
+  if (req.method === 'GET' && pathname === '/leaderboard') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.leaderboardPage(db, auth.user, url.searchParams.get('metric') || 'earned'));
+  }
+
+  if (req.method === 'GET' && pathname === '/wallet') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.walletPage(db, auth.user));
+  }
+
+  if (req.method === 'GET' && pathname === '/tournaments') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.tournamentsPage(db, auth.user));
+  }
+
+  const joinTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/join$/);
+  if (req.method === 'POST' && joinTournament) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const t = db.tournaments.find((x) => x.id === joinTournament[1]);
+    if (!t || t.status !== 'open') return redirect(res, '/tournaments');
+    t.playerIds = Array.isArray(t.playerIds) ? t.playerIds : [];
+    if (!t.playerIds.includes(auth.user.id) && t.playerIds.length < t.maxPlayers) t.playerIds.push(auth.user.id);
+    if (t.playerIds.length >= t.maxPlayers) t.status = 'full';
+    saveDb(db);
+    return redirect(res, '/tournaments?msg=Tournament%20joined');
+  }
+
+  if (req.method === 'GET' && pathname === '/rules') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.rulesPage(db, auth.user));
+  }
+
+  if (req.method === 'GET' && pathname === '/history') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return redirect(res, '/wallet');
+  }
+
+  if (req.method === 'GET' && pathname === '/admin') {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    return send(res, 200, views.adminPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  if (req.method === 'POST' && pathname === '/admin/invites') {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const count = Math.max(1, Math.min(25, Number(body.count || 1)));
+    for (let i = 0; i < count; i++) {
+      let code = randomInvite();
+      while (db.inviteCodes.some((c) => c.code === code)) code = randomInvite();
+      db.inviteCodes.push({ id: id('inv'), code, createdByUserId: auth.user.id, createdAt: now(), usedByUserId: null, usedAt: null, revokedAt: null });
+    }
+    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Generated ${count} invite code(s)`, createdAt: now() });
+    saveDb(db);
+    return redirect(res, `/admin?msg=${encodeURIComponent(`${count} invite code(s) generated`)}`);
+  }
+
+  if (req.method === 'POST' && pathname === '/admin/tournaments') {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const title = String(body.title || '').trim().slice(0, 60);
+    const mode = String(body.mode || '');
+    const region = String(body.region || '');
+    const maxPlayers = Math.max(2, Math.min(128, Number(body.maxPlayers || 16)));
+    const prizeCents = Math.max(0, Math.min(100000000, Number(body.prizeCents || 0)));
+    if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region)) return redirect(res, '/admin?msg=Invalid%20tournament');
+    db.tournaments.push({ id: id('trn'), title, mode, region, maxPlayers, prizeCents, status: 'open', playerIds: [], createdAt: now(), createdByUserId: auth.user.id });
+    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Created tournament ${title}`, createdAt: now() });
+    saveDb(db);
+    return redirect(res, '/admin?msg=Tournament%20created');
+  }
+
+  const settleAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/settle$/);
+  if (req.method === 'POST' && settleAdmin) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === settleAdmin[1]);
+    const body = await parseBody(req);
+    if (match && settleMatch(db, match, String(body.winnerId || ''), 'admin')) {
+      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Settled ${match.id}`, createdAt: now() });
+      saveDb(db);
+    }
+    return redirect(res, '/admin?msg=Dispute%20settled');
+  }
+
+  const cancelAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/cancel$/);
+  if (req.method === 'POST' && cancelAdmin) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === cancelAdmin[1]);
+    if (match && refundMatch(db, match)) {
+      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Refunded ${match.id}`, createdAt: now() });
+      saveDb(db);
+    }
+    return redirect(res, '/admin?msg=Match%20refunded');
+  }
+
+  return send(res, 404, views.layout({ title: 'Not Found', body: '<main class="access-shell"><section class="access-card"><h2>404</h2><p class="muted">Page not found.</p><a class="button primary" href="/">Go home</a></section></main>' }));
+}
+
+seedAdmin();
+const server = http.createServer((req, res) => {
+  handler(req, res).catch((err) => {
+    console.error(err);
+    send(res, 500, views.layout({ title: 'Error', body: '<main class="access-shell"><section class="access-card"><div class="error">Something went wrong.</div></section></main>' }));
+  });
+});
+server.listen(PORT, '0.0.0.0', () => console.log(`PrivateFrontier MVP running on http://localhost:${PORT}`));
