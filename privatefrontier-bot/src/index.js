@@ -420,10 +420,13 @@ const builders = [
     .setDescription('Post a PrivateFrontier announcement')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addStringOption(o =>
-      o.setName('title').setDescription('Announcement title').setRequired(true)
+      o.setName('title').setDescription('Announcement title').setRequired(true).setMaxLength(256)
     )
     .addStringOption(o =>
-      o.setName('message').setDescription('Announcement message').setRequired(true)
+      o.setName('message').setDescription('Announcement message').setRequired(true).setMaxLength(3500)
+    )
+    .addChannelOption(o =>
+      o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText).setRequired(false)
     )
 ];
 
@@ -764,8 +767,14 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'announce') {
       const title = interaction.options.getString('title', true);
       const message = interaction.options.getString('message', true);
-      await interaction.reply({ content: 'Announcement posted.', ephemeral: true });
-      return interaction.channel?.send({ embeds: [embed(title, message)] });
+      const configured = config?.announcementsChannelId
+        ? await interaction.guild.channels.fetch(config.announcementsChannelId).catch(() => null)
+        : null;
+      const target = interaction.options.getChannel('channel') || configured || interaction.channel;
+      if (!target?.isTextBased()) return interaction.reply({ content: 'No valid announcement channel is configured.', ephemeral: true });
+      await target.send({ embeds: [embed(title, message)] });
+      await sendGuildLog(interaction.guild, config, embed('Announcement posted', '<@' + interaction.user.id + '> posted an announcement in <#' + target.id + '>.', COLORS.navy));
+      return interaction.reply({ content: 'Announcement posted in <#' + target.id + '>.', ephemeral: true });
     }
 
     await interaction.deferReply({ ephemeral: true });
