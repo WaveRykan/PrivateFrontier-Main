@@ -399,7 +399,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;db.sessions=db.sessions.filter(s=>s.userId!==auth.user.id||s.token===auth.token);notify(db,auth.user.id,'security','Other sessions signed out','All other PrivateFrontier sessions were removed.','/settings');audit(db,{actorUserId:auth.user.id,action:'sessions_revoked',targetType:'user',targetId:auth.user.id});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Other sessions signed out.')),true;
   }
 
-  if(req.method==='GET'&&pathname==='/settings#connections'){
+  if(req.method==='GET'&&pathname==='/connections'){
     const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/settings#connections'),true;
   }
   if(req.method==='POST'&&/^\/connections\/(roblox|twitch|x)\/connect$/.test(pathname)){
