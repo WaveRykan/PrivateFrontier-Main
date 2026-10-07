@@ -28,6 +28,10 @@ FrontierBOT V7 provides moderation, competition utilities and a support system t
 - Resolving locks the ticket owner from sending messages and starts a 30-second **Emergency Escalation** window
 - Emergency escalation is ticket-owner-only, warns against misuse, reopens the room, and pings the configured higher-ups role (or server owner fallback)
 - Ticket creation asks for a final Yes/No confirmation before opening the room
+- Resolved tickets can use **Request Reopen**. The player first confirms they want to request it, then explains why reopening is needed, what changed since resolution, and can add new Streamable evidence.
+- A reopen request does **not** reopen the ticket immediately.
+- FrontierBOT automatically creates a private **#reopen-requests** room the first time one is needed.
+- Staff review each reopen request there with **Approve Reopen** or **Deny Reopen**. Approval reopens the original ticket room; denial keeps it resolved and records the review reason.
 - Existing local case tools remain available as fallback when the website API is not configured
 
 ## Other commands
