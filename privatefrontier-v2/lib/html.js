@@ -7,6 +7,8 @@ function initials(name='PF'){ return name.slice(0,2).toUpperCase(); }
 function player(db,id){ return db.users.find(u=>u.id===id); }
 
 function layout({ title, body, user=null, active='', flash='' }) {
+  const unread = Math.max(0, Number(user?.unreadNotificationsCount || 0));
+  const maintenance = user?.platformMaintenance;
   const nav = user ? `<header class="topbar">
     <a class="brand" href="/dashboard"><span class="brand-mark">PF</span><span class="brand-word">PRIVATE<b>FRONTIER</b></span></a>
     <nav>
@@ -16,14 +18,21 @@ function layout({ title, body, user=null, active='', flash='' }) {
       <a class="${active==='leaderboard'?'active':''}" href="/leaderboard">Leaderboard</a>
       <a class="${active==='players'?'active':''}" href="/players">Players</a>
       <a class="${active==='teams'?'active':''}" href="/teams">Teams</a>
-      <a class="${active==='wallet'?'active':''}" href="/wallet">Wallet</a>
+      <a class="${active==='referrals'?'active':''}" href="/referrals">Referrals</a>
       <a class="${active==='support'?'active':''}" href="/support">Support</a>
       ${user.isAdmin?`<a class="${active==='admin'?'active':''}" href="/admin">Admin</a>`:''}
     </nav>
-    <div class="account-mini"><a class="balance-pill" href="/wallet">${money(user.balanceCents || 0)}<span>TEST</span></a><a class="user-pill" href="/profile"><span class="mini-avatar">${initials(user.username)}</span>@${esc(user.username)}</a><form method="post" action="/logout" onsubmit="return confirm('Sign out of PrivateFrontier? Your Discord account will stay connected, and you can sign back in anytime.')"><button class="icon-btn" title="Sign out" type="submit">↗</button></form></div>
+    <div class="account-mini">
+      <a class="nav-icon-link ${active==='search'?'active':''}" href="/search" title="Search">⌕</a>
+      <a class="nav-icon-link notification-link ${active==='notifications'?'active':''}" href="/notifications" title="Notifications">♢${unread?`<span class="notification-badge">${unread>99?'99+':unread}</span>`:''}</a>
+      <a class="balance-pill" href="/wallet">${money(user.balanceCents || 0)}<span>TOKENS</span></a>
+      <a class="user-pill" href="/profile"><span class="mini-avatar">${initials(user.displayName||user.username)}</span><span><b>${esc(user.displayName||user.username)}</b><small>@${esc(user.username)}</small></span></a>
+      <a class="nav-icon-link" href="/settings" title="Settings">⚙</a>
+      <form method="post" action="/logout" onsubmit="return confirm('Sign out of PrivateFrontier? Your Discord account will stay connected, and you can sign back in anytime.')"><button class="icon-btn" title="Sign out" type="submit">↗</button></form>
+    </div>
   </header>` : '';
-  // Balance pill is filled client-free by replacing a placeholder from pages if desired; keeping header simple avoids DB in layout.
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800;900&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"></head><body><div class="ambient-layer" aria-hidden="true"><i class="ambient-orb orb-one"></i><i class="ambient-orb orb-two"></i><i class="ambient-streak"></i></div>${nav}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer><span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><a href="/support">Support</a><span class="dot">•</span><span>Private access</span></footer></body></html>`;
+  const maintenanceBanner = maintenance?.enabled ? `<div class="maintenance-banner"><b>Maintenance</b><span>${esc(maintenance.message || 'Some PrivateFrontier features are temporarily limited.')}</span></div>` : '';
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800;900&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"></head><body><div class="ambient-layer" aria-hidden="true"><i class="ambient-orb orb-one"></i><i class="ambient-orb orb-two"></i><i class="ambient-streak"></i></div>${nav}${maintenanceBanner}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer><span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><a href="/support">Support</a><span class="dot">•</span><a href="/transactions">Transactions</a><span class="dot">•</span><span>Private access</span></footer></body></html>`;
 }
 
 function accessPage(message='') { return layout({title:'Private Access',body:`<main class="access-shell"><section class="access-card"><div class="access-top"><div class="brand-large"><span>PRIVATE</span><b>FRONTIER</b></div><span class="private-badge">PRIVATE ACCESS</span></div><h1>Competitive matches.<br><em>For invited players.</em></h1><p class="muted">Enter an owner-issued code to access the private platform.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/access" class="stack"><label>Invitation code</label><input name="code" autocomplete="one-time-code" placeholder="PF-XXXX-XXXX" required><button class="primary big" type="submit">Continue</button></form><div class="legal-note"><span class="test-dot"></span> TEST MODE · No real-money deposits or withdrawals are enabled.</div></section></main>`}); }
