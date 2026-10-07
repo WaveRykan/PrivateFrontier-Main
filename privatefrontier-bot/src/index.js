@@ -819,6 +819,101 @@ async function grantHigherUpsAccess(room, guild, config) {
   return '<@' + guild.ownerId + '>';
 }
 
+function reopenReviewEmbed(ticket) {
+  const reopen = ticket.reopenRequest || {};
+  const e = embed(
+    'Reopen Request • ' + (ticket.categoryLabel || 'Support'),
+    'A resolved ticket has been submitted for review. **Do not reopen it automatically** — review the explanation first.',
+    COLORS.yellow
+  ).addFields(
+    { name: 'Ticket', value: ticket.id, inline: true },
+    { name: 'Player', value: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : '@' + (ticket.username || 'Unknown'), inline: true },
+    { name: 'Current status', value: String(ticket.status || 'resolved').toUpperCase(), inline: true },
+    { name: 'Why should it be reopened?', value: truncate(reopen.reason || 'No reason provided.', 1000), inline: false },
+    { name: 'What changed since resolution?', value: truncate(reopen.whatChanged || 'No update provided.', 1000), inline: false }
+  );
+  if (reopen.evidenceUrl) e.addFields({ name: 'New Streamable evidence', value: '[Open video](' + reopen.evidenceUrl + ')', inline: false });
+  if (ticket.discordChannelId) e.addFields({ name: 'Original Discord ticket', value: '<#' + ticket.discordChannelId + '>', inline: false });
+  e.addFields({ name: 'Website ticket', value: '[Open ticket](' + WEBSITE_URL + '/support/' + ticket.id + ')', inline: false });
+  return e;
+}
+
+function reopenReviewRow(ticketId, disabled = false) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('reopenreview:approve:' + ticketId)
+      .setLabel('Approve Reopen')
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('reopenreview:deny:' + ticketId)
+      .setLabel('Deny Reopen')
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(disabled)
+  );
+}
+
+function reviewRoomOverwrites(guild, config) {
+  const overwrites = [{
+    id: guild.roles.everyone.id,
+    type: OverwriteType.Role,
+    deny: PermissionFlagsBits.ViewChannel,
+    allow: 0n
+  }];
+  const allow = PermissionFlagsBits.ViewChannel |
+    PermissionFlagsBits.SendMessages |
+    PermissionFlagsBits.ReadMessageHistory |
+    PermissionFlagsBits.EmbedLinks |
+    PermissionFlagsBits.AttachFiles;
+
+  if (guild.members.me?.id) overwrites.push({ id: guild.members.me.id, type: OverwriteType.Member, allow, deny: 0n });
+  if (config.staffRoleId) overwrites.push({ id: config.staffRoleId, type: OverwriteType.Role, allow, deny: 0n });
+  if (config.higherUpsRoleId && config.higherUpsRoleId !== config.staffRoleId) {
+    overwrites.push({ id: config.higherUpsRoleId, type: OverwriteType.Role, allow, deny: 0n });
+  }
+  return overwrites;
+}
+
+async function ensureReopenRequestsRoom(guild, config) {
+  if (config.reopenRequestsChannelId) {
+    const existing = await guild.channels.fetch(config.reopenRequestsChannelId).catch(() => null);
+    if (existing?.type === ChannelType.GuildText) return existing;
+    config.reopenRequestsChannelId = null;
+  }
+
+  const supportHub = config.supportChannelId
+    ? await guild.channels.fetch(config.supportChannelId).catch(() => null)
+    : null;
+
+  const room = await guild.channels.create({
+    name: 'reopen-requests',
+    type: ChannelType.GuildText,
+    parent: supportHub?.parentId || undefined,
+    topic: 'PrivateFrontier resolved-ticket reopen requests awaiting staff review',
+    permissionOverwrites: reviewRoomOverwrites(guild, config),
+    reason: 'PrivateFrontier reopen request review room'
+  }).catch((err) => {
+    console.error('[support sync] reopen-requests room creation failed:', err.message || err);
+    return null;
+  });
+
+  if (!room) return null;
+  config.reopenRequestsChannelId = room.id;
+  const state = loadState();
+  guildConfig(state, guild.id).reopenRequestsChannelId = room.id;
+  saveState(state);
+
+  await room.send({
+    embeds: [embed(
+      'Reopen request review',
+      'Resolved tickets that ask to be reopened will appear here. Review the player\'s reason and new information before choosing **Approve Reopen** or **Deny Reopen**.',
+      COLORS.navy
+    )]
+  }).catch(() => {});
+
+  return room;
+}
+
 async function ensureSyncedSupportRoom(ticket) {
   const guild = client.guilds.cache.get(ticket.guildId) || await client.guilds.fetch(ticket.guildId).catch(() => null);
   if (!guild) return false;
