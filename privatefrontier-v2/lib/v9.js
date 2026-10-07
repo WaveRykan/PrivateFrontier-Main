@@ -240,7 +240,9 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/connections?msg='+encodeURIComponent('This verified connection is prepared but not enabled yet.')),true;
   }
   if(req.method==='POST'&&pathname==='/connections/roblox/remove'){
-    const auth=requireUser(req,res,db);if(!auth)return true;const c=auth.user.connections?.roblox;
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(db.settings.maintenance?.enabled||db.settings.maintenance?.transactions)return redirect(res,'/connections?msg='+encodeURIComponent('Token account changes are temporarily unavailable.')),true;
+    const c=auth.user.connections?.roblox;
     if(!c?.connected)return redirect(res,'/connections?msg='+encodeURIComponent('No Roblox account is connected.')),true;
     if(c.unlinkCooldownUntil&&Date.now()<new Date(c.unlinkCooldownUntil).getTime())return redirect(res,'/connections?msg='+encodeURIComponent('Roblox unlink is on cooldown.')),true;
     if(userBalance(db,auth.user.id)<200)return redirect(res,'/connections?msg='+encodeURIComponent('You need 2 Tokens to remove a Roblox account.')),true;
@@ -374,6 +376,7 @@ async function handle(ctx){
     if(action==='extend'){m.disputeDeadlineAt=new Date(Math.max(Date.now(),new Date(m.disputeDeadlineAt||0).getTime())+180000).toISOString();addSystem(m,'Staff extended the proof deadline by 3 minutes.','staff_action',auth.user.id)}
     else if(action==='pause'){if(!m.disputePausedAt)m.disputePausedAt=now();addSystem(m,'Staff paused the proof timer.','staff_action',auth.user.id)}
     else if(action==='resume'){if(m.disputePausedAt){const paused=Date.now()-new Date(m.disputePausedAt).getTime();m.disputeDeadlineAt=new Date(new Date(m.disputeDeadlineAt||Date.now()).getTime()+paused).toISOString();m.disputePausedAt=null}addSystem(m,'Staff resumed the proof timer.','staff_action',auth.user.id)}
+    else if(action==='request_evidence'){m.status='disputed';m.disputePausedAt=null;m.disputeDeadlineAt=new Date(Date.now()+180000).toISOString();addSystem(m,'Staff requested additional evidence. A new 3-minute proof window is open.','staff_action',auth.user.id);for(const uid of [m.creatorId,m.joinerId])notify(db,uid,'match_dispute','More evidence requested',reason,'/matches/'+m.id)}
     else if(action==='award_creator')settle(db,m,m.creatorId,'staff',reason);
     else if(action==='award_joiner')settle(db,m,m.joinerId,'staff',reason);
     else if(action==='no_contest')refund(db,m,'No contest: '+reason,'no_contest');
@@ -415,6 +418,35 @@ async function handle(ctx){
   const teamRole=pathname.match(/^\/teams\/(team_[a-f0-9]+)\/role$/);
   if(req.method==='POST'&&teamRole){
     const auth=requireUser(req,res,db);if(!auth)return true;const team=db.teams.find(t=>t.id===teamRole[1]);if(!team||team.ownerId!==auth.user.id)return send(res,403,'Forbidden'),true;const body=await parseBody(req),memberId=String(body.memberId||''),role=String(body.role||'member');if(!team.memberIds.includes(memberId)||memberId===team.ownerId||!['captain','member'].includes(role))return redirect(res,'/teams?msg='+encodeURIComponent('Invalid team role change.')),true;team.roles=team.roles||{};team.roles[memberId]=role;team.activity=team.activity||[];team.activity.push({id:id('tact'),type:'role_change',actorUserId:auth.user.id,targetUserId:memberId,text:'Role changed to '+role,createdAt:now()});audit(db,{actorUserId:auth.user.id,action:'team_role_changed',targetType:'team',targetId:team.id,after:{memberId,role}});saveDb(db);return redirect(res,'/teams?msg='+encodeURIComponent('Team role updated.')),true;
+  }
+
+  if(req.method==='GET'&&pathname==='/admin/platform'){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;return send(res,200,v.adminPlatformPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  if(req.method==='POST'&&pathname==='/admin/platform/maintenance'){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    const before={...(db.settings.maintenance||{})};
+    db.settings.maintenance={
+      enabled:body.enabled==='1',
+      message:String(body.message||'').trim().slice(0,180),
+      matchCreate:body.matchCreate==='1',
+      matchJoin:body.matchJoin==='1',
+      transactions:body.transactions==='1',
+      support:body.support==='1'
+    };
+    audit(db,{actorUserId:auth.user.id,action:'maintenance_updated',targetType:'platform',targetId:'maintenance',before,after:db.settings.maintenance});
+    saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Maintenance controls updated.')),true;
+  }
+  if(req.method==='POST'&&pathname==='/admin/announcements'){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const body=await parseBody(req),title=String(body.title||'').trim().slice(0,100),message=String(body.message||'').trim().slice(0,1500),href=String(body.href||'').trim().slice(0,300);
+    if(title.length<3||message.length<5|| (href&&!href.startsWith('/')))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Use a valid title, message and optional internal link.')),true;
+    const item={id:id('ann'),title,message,href:href||'',createdByUserId:auth.user.id,createdAt:now()};db.announcements.push(item);
+    for(const u of db.users){if(!u.bannedAt)notify(db,u.id,'announcement',title,message,href||'/notifications')}
+    audit(db,{actorUserId:auth.user.id,action:'announcement_published',targetType:'announcement',targetId:item.id,after:{title,href}});
+    saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Announcement published to user inboxes.')),true;
+  }
+  if(req.method==='GET'&&pathname==='/admin/audit'){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;return send(res,200,v.auditPage(db,auth.user)),true;
   }
 
   const staffNote=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/note$/);
