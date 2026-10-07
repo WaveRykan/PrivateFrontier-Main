@@ -5,12 +5,18 @@ const crypto = require('crypto');
 const querystring = require('querystring');
 
 const { loadDb, saveDb, id, now, userBalance, appendLedger } = require('./lib/store');
-const { hashPassword, verifyPassword, createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
+const { createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
 const views = require('./lib/html');
 
 const PORT = Number(process.env.PORT || 3000);
-const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'owner@privatefrontier.gg').toLowerCase();
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'ChangeMe123!';
+const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
+const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
+const DISCORD_GUILD_ID = process.env.DISCORD_GUILD_ID || '';
+const DISCORD_VERIFIED_ROLE_ID = process.env.DISCORD_VERIFIED_ROLE_ID || '';
+const DISCORD_OWNER_ID = process.env.DISCORD_OWNER_ID || '';
+const DISCORD_REDIRECT_URI = process.env.DISCORD_REDIRECT_URI || `http://localhost:${PORT}/auth/discord/callback`;
+const DISCORD_INVITE_URL = process.env.DISCORD_INVITE_URL || '';
+const BOT_API_KEY = process.env.BOT_API_KEY || '';
 
 function seedAdmin() {
   const db = loadDb();
@@ -19,9 +25,8 @@ function seedAdmin() {
     admin = {
       id: id('usr'),
       username: 'owner',
-      email: ADMIN_EMAIL,
-      passwordHash: hashPassword(ADMIN_PASSWORD),
       isAdmin: true,
+      discordId: null,
       createdAt: now()
     };
     db.users.push(admin);
@@ -32,8 +37,7 @@ function seedAdmin() {
       note: 'Owner test balance'
     });
     saveDb(db);
-    console.log(`[seed] Admin created: ${ADMIN_EMAIL}`);
-    if (!process.env.ADMIN_PASSWORD) console.log('[seed] Development password: ChangeMe123! (set ADMIN_PASSWORD before deployment)');
+    console.log('[seed] Owner account created. Link it with DISCORD_OWNER_ID on first Discord sign-in.');
   }
 }
 
@@ -42,12 +46,17 @@ function send(res, status, body, headers = {}) {
   res.end(body);
 }
 
+function sendJson(res, status, value, headers = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(JSON.stringify(value));
+}
+
 function redirect(res, location, headers = {}) {
   res.writeHead(303, { Location: location, ...headers });
   res.end();
 }
 
-function parseBody(req) {
+function readRawBody(req) {
   return new Promise((resolve, reject) => {
     let data = '';
     req.on('data', (chunk) => {
@@ -57,9 +66,19 @@ function parseBody(req) {
         req.destroy();
       }
     });
-    req.on('end', () => resolve(querystring.parse(data)));
+    req.on('end', () => resolve(data));
     req.on('error', reject);
   });
+}
+
+async function parseBody(req) {
+  return querystring.parse(await readRawBody(req));
+}
+
+async function parseJsonBody(req) {
+  const raw = await readRawBody(req);
+  if (!raw) return {};
+  return JSON.parse(raw);
 }
 
 function currentUser(req, db) {
