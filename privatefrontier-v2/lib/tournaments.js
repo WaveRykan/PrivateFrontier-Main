@@ -309,8 +309,13 @@ function pairIdsBySeed(tournament, ids, stageNumber) {
   const records = ids.map((entrantId) => entrantRecord(tournament, entrantId)).filter(Boolean).sort((a, b) => Number(a.seed || 9999) - Number(b.seed || 9999));
   if (records.length <= 1) return { pairs: [], byes: records.map((item) => item.id) };
 
-  let byes = 0;
-  if (records.length % 2 === 1) byes = 1;
+  let byes;
+  if (stageNumber === 1) {
+    const targetSize = 2 ** Math.ceil(Math.log2(records.length));
+    byes = Math.max(0, targetSize - records.length);
+  } else {
+    byes = records.length % 2;
+  }
   const byeIds = records.slice(0, byes).map((item) => item.id);
   const pool = records.slice(byes);
   const pairs = [];
