@@ -1919,7 +1919,8 @@ async function handler(req, res) {
   if (req.method === 'POST' && teamInvite) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const team = db.teams.find((t) => t.id === teamInvite[1]);
-    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    const canInvite = team && (team.ownerId === auth.user.id || (team.captainIds || []).includes(auth.user.id));
+    if (!canInvite) return send(res, 403, 'Forbidden');
     const body = await parseBody(req);
     const username = String(body.username || '').trim().replace(/^@/, '');
     const target = db.users.find((u) => u.username.toLowerCase() === username.toLowerCase());
