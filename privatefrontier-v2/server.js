@@ -1595,8 +1595,9 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const body = await parseBody(req);
     const code = String(body.code || '').trim().toUpperCase();
-    const match = db.matches.find((m) => m.visibility === 'private' && m.joinCode === code && m.status === 'waiting');
-    if (!match) return redirect(res, '/matches?msg=' + encodeURIComponent('Private match code not found or no longer available.'));
+    let match = db.matches.find((m) => m.visibility === 'private' && m.joinCode === code && m.status === 'waiting');
+    if (match && advanceMatchState(db, match)) saveDb(db);
+    if (!match || match.status !== 'waiting') return redirect(res, '/matches?msg=' + encodeURIComponent('Private match code not found or no longer available.'));
     return redirect(res, '/matches/' + match.id + '?code=' + encodeURIComponent(code));
   }
 
@@ -1616,6 +1617,7 @@ async function handler(req, res) {
   if (req.method === 'POST' && joinMatch) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === joinMatch[1]);
+    if (match && advanceMatchState(db, match)) saveDb(db);
     if (!match || match.status !== 'waiting') return redirect(res, '/matches?msg=' + encodeURIComponent('Match is not available.'));
     if (match.creatorId === auth.user.id) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('You created this match.'));
     const body = await parseBody(req);
