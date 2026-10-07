@@ -1356,11 +1356,16 @@ async function handler(req, res) {
   if (req.method === 'GET' && pathname === '/support') {
     const auth = requireUser(req, res, db); if (!auth) return;
     const matchId = extractMatchId(url.searchParams.get('match') || '');
-    return send(res, 200, views.supportPage(db, auth.user, '', matchId));
+    const reportPlayer = String(url.searchParams.get('player') || '').trim();
+    const maintenanceBlocked = db.settings?.maintenance?.enabled || db.settings?.maintenance?.support;
+    return send(res, maintenanceBlocked ? 503 : 200, views.supportPage(db, auth.user, maintenanceBlocked ? 'Support ticket creation is temporarily unavailable.' : '', matchId, reportPlayer));
   }
 
   if (req.method === 'POST' && pathname === '/support') {
     const auth = requireUser(req, res, db); if (!auth) return;
+    if (db.settings?.maintenance?.enabled || db.settings?.maintenance?.support) {
+      return redirect(res, '/support?msg=' + encodeURIComponent('Support ticket creation is temporarily unavailable.'));
+    }
     const body = await parseBody(req);
     const category = String(body.category || '');
     const details = String(body.details || '').trim();
@@ -1368,9 +1373,15 @@ async function handler(req, res) {
     const rawMatchLink = String(body.matchLink || body.matchId || '').trim();
     const matchId = extractMatchId(rawMatchLink);
     const categoryInfo = SUPPORT_CATEGORIES[category];
-    const openCount = db.supportRequests.filter((r) => r.userId === auth.user.id && ['open', 'escalated'].includes(String(r.status || 'open'))).length;
+    const openRequests = db.supportRequests.filter((r) => r.userId === auth.user.id && ['open', 'escalated'].includes(String(r.status || 'open')));
+    const openCount = openRequests.length;
+    const duplicate = openRequests.find((r) => r.category === category && String(r.matchId || '') === String(matchId || ''));
+    const latest = db.supportRequests.filter((r) => r.userId === auth.user.id).slice().sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+    const cooldownActive = latest && Date.now() - new Date(latest.createdAt).getTime() < 30000;
 
     let invalid = !categoryInfo ? 'Choose a valid support category.'
+      : duplicate ? 'You already have an open ticket for this same category and match. Please use the existing conversation.'
+      : cooldownActive ? 'Please wait 30 seconds before opening another support ticket.'
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
       : details.length > 3500 ? 'Support details are too long.'
       : !validStreamableUrl(evidenceUrl) ? 'Evidence must be a Streamable link (streamable.com).'
