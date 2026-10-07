@@ -632,7 +632,12 @@ async function handler(req, res) {
           request: supportBotView(db, request)
         }));
 
-      return sendJson(res, 200, { tickets, messages: messages.slice(0, 50), updates });
+      const reopenRequests = db.supportRequests
+        .filter((request) => request.reopenRequest?.status === 'pending' && !request.reopenRequest.discordReviewMessageId)
+        .slice(0, 50)
+        .map((request) => ({ request: supportBotView(db, request) }));
+
+      return sendJson(res, 200, { tickets, messages: messages.slice(0, 50), updates, reopenRequests });
     }
 
     const linkSupport = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/link$/);
