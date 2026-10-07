@@ -160,6 +160,11 @@ function normalizeDb(db) {
   for (const team of db.teams) {
     if (!Array.isArray(team.memberIds)) team.memberIds = team.ownerId ? [team.ownerId] : [];
     if (team.ownerId && !team.memberIds.includes(team.ownerId)) team.memberIds.unshift(team.ownerId);
+    team.memberIds = [...new Set(team.memberIds.filter(Boolean))];
+    // PrivateFrontier teams are the persistent roster used for 2v2: owner + one teammate.
+    // Do not silently delete legacy members; mark every team as 2-player capacity and
+    // require owners to remove any legacy extras before using the roster competitively.
+    team.maxMembers = 2;
     if (!team.roles || typeof team.roles !== 'object') team.roles = {};
     if (team.ownerId) team.roles[team.ownerId] = 'owner';
     for (const memberId of team.memberIds) if (!team.roles[memberId]) team.roles[memberId] = 'member';
