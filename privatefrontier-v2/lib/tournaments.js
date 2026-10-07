@@ -705,6 +705,10 @@ function queueLadderEntrant(db, tournament, user) {
 
   tournament.ladderQueue = tournament.ladderQueue.filter((candidateId) => candidateId !== entrant.id && candidateId !== opponentId);
   const node = createLadderMatch(db, tournament, opponentId, entrant.id);
+  if (!node.matchId) {
+    tournament.needsAdmin = true;
+    return { error: 'The tournament match could not be created because one roster is no longer valid. Staff has been notified.' };
+  }
   audit(db, {
     actorUserId: user.id,
     action: 'tournament_open_match_created',
@@ -1000,6 +1004,13 @@ function syncLadderMatches(db, tournament) {
   return changed;
 }
 
+function refreshTournamentNeedsAdmin(tournament) {
+  const stageIssue = (tournament.bracketStages || []).some((stage) => (stage.matches || []).some((node) => node.status === 'needs_admin'));
+  const ladderIssue = (tournament.ladderMatches || []).some((node) => node.status === 'needs_admin');
+  tournament.needsAdmin = Boolean(stageIssue || ladderIssue || tournament.phaseIssue);
+  return tournament.needsAdmin;
+}
+
 function syncTournament(db, tournament) {
   ensureTournament(tournament);
   if (tournament.status !== 'running') return false;
@@ -1008,6 +1019,7 @@ function syncTournament(db, tournament) {
   if (syncStageMatches(db, tournament)) changed = true;
   if (isLadderFormat(tournament) && syncLadderMatches(db, tournament)) changed = true;
 
+  refreshTournamentNeedsAdmin(tournament);
   if (tournament.pausedAt) return changed;
 
   if (isLadderFormat(tournament)) {
@@ -1256,6 +1268,7 @@ function forceBracketWinner(db, tournament, bracketMatchId, winnerEntrantId, rea
     targetId: tournament.id,
     after: { bracketMatchId, winnerEntrantId, reason: cleanReason }
   });
+  refreshTournamentNeedsAdmin(tournament);
   syncTournament(db, tournament);
   return { tournament, bracketMatch };
 }
