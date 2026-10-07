@@ -1,6 +1,7 @@
 'use strict';
 
 require('dotenv').config();
+const crypto = require('crypto');
 
 const {
   ActivityType,
@@ -190,16 +191,24 @@ class PlatformApi {
     });
   }
 
-  supportStatus(requestId, status) {
+  supportClaim(requestId, discordId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/claim', {
+      method: 'POST',
+      body: JSON.stringify({ discordId })
+    });
+  }
+
+  supportStatus(requestId, status, metadata = {}) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/status', {
       method: 'POST',
-      body: JSON.stringify({ status })
+      body: JSON.stringify({ status, ...metadata })
     });
   }
 }
 
 const api = new PlatformApi();
 const cooldowns = new Map();
+const pendingTicketOpens = new Map();
 
 function nowIso() { return new Date().toISOString(); }
 
