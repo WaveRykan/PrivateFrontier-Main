@@ -436,6 +436,15 @@ async function handler(req, res) {
     return;
   }
 
+  // Self-hosted brand logo (see public/brand/logo.png), served like the fonts above.
+  if (req.method === 'GET' && pathname === '/brand/logo.png') {
+    const file = path.join(__dirname, 'public', 'brand', 'logo.png');
+    if (!fs.existsSync(file)) return send(res, 404, 'Not found');
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public,max-age=31536000,immutable' });
+    res.end(fs.readFileSync(file));
+    return;
+  }
+
   let db = loadDb();
   const requestIp = clientIp(req);
   const preAuth = currentUser(req, db);
