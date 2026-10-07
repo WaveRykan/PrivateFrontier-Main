@@ -111,6 +111,18 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   audit(db,{actorUserId:by==='players'?winnerId:null,action:'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason}});
   for(const uid of winners)notify(db,uid,'match_result','Match won',(winnerPayouts.find(x=>x.userId===uid)?.amountCents?money(winnerPayouts.find(x=>x.userId===uid).amountCents):'Prize')+' was added to your available Token balance.','/matches/'+match.id);
   for(const uid of players.filter(uid=>!winners.includes(uid)))notify(db,uid,'match_result','Match settled','The result for '+match.id+' has been settled.','/matches/'+match.id);
+  for(const captainId of [match.creatorId,match.joinerId].filter(Boolean)){
+    const captain=db.users.find(u=>u.id===captainId);if(!captain)continue;
+    const side=captainId===match.creatorId?'creator':'joiner';
+    const teammateId=match.mode==='2v2'?sideIds(match,side).find(uid=>uid!==captainId):null;
+    const teamId=side==='creator'?match.creatorTeamId:match.joinerTeamId;
+    captain.lastMatchSettings={
+      mode:match.mode,region:match.region,ruleset:match.ruleset,firstTo:match.firstTo,entryCents:match.entryCents,
+      platformPreference:match.platformPreference,strictPlatformLock:Boolean(match.strictPlatformLock),
+      visibility:match.visibility,spectatorVisible:match.spectatorVisible!==false,
+      rosterChoice:match.mode==='2v2'&&teamId&&teammateId?teamId+'|'+teammateId:null
+    };
+  }
   for(const uid of players)qualifyReferrals(db,uid);
   return true;
 }
