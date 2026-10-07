@@ -22,7 +22,7 @@ function layout({ title, body, user=null, active='', flash='' }) {
     <div class="account-mini"><a class="balance-pill" href="/wallet">${money(user.balanceCents || 0)}<span>TEST</span></a><a class="user-pill" href="/profile"><span class="mini-avatar">${initials(user.username)}</span>@${esc(user.username)}</a><form method="post" action="/logout"><button class="icon-btn" title="Log out" type="submit">↗</button></form></div>
   </header>` : '';
   // Balance pill is filled client-free by replacing a placeholder from pages if desired; keeping header simple avoids DB in layout.
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800;900&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"></head><body><div class="ambient-layer" aria-hidden="true"><i class="ambient-orb orb-one"></i><i class="ambient-orb orb-two"></i><i class="ambient-streak"></i></div>${nav}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer><span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><span>Private access</span></footer></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800;900&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"></head><body><div class="ambient-layer" aria-hidden="true"><i class="ambient-orb orb-one"></i><i class="ambient-orb orb-two"></i><i class="ambient-streak"></i></div>${nav}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer><span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><a href="/support">Support</a><span class="dot">•</span><span>Private access</span></footer></body></html>`;
 }
 
 function accessPage(message='') { return layout({title:'Private Access',body:`<main class="access-shell"><section class="access-card"><div class="access-top"><div class="brand-large"><span>PRIVATE</span><b>FRONTIER</b></div><span class="private-badge">PRIVATE ACCESS</span></div><h1>Competitive matches.<br><em>For invited players.</em></h1><p class="muted">Enter an owner-issued code to access the private platform.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/access" class="stack"><label>Invitation code</label><input name="code" autocomplete="one-time-code" placeholder="PF-XXXX-XXXX" required><button class="primary big" type="submit">Continue</button></form><div class="legal-note"><span class="test-dot"></span> TEST MODE · No real-money deposits or withdrawals are enabled.</div></section></main>`}); }
@@ -226,13 +226,86 @@ function walletPage(db,user){ const bal=userBalance(db,user.id), tx=db.ledger.fi
 function tournamentsPage(db,user){ const list=db.tournaments.slice().reverse(); return layout({title:'Tournaments',user,active:'tournaments',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">FREE EVENTS</div><h1>Tournaments</h1><p class="muted">Private events can run separately from paid-entry match challenges.</p></div></section>${list.length?`<section class="tournament-grid">${list.map(t=>tournamentCard(db,t,user)).join('')}</section>`:`<section class="panel empty-state"><b>No tournaments scheduled yet.</b><span>The owner can create a free-entry tournament from the admin panel.</span></section>`}</main>`}); }
 function tournamentCard(db,t,user){ const joined=(t.playerIds||[]).includes(user.id); return `<article class="tournament-card"><div class="tournament-glow"></div><div class="tournament-top"><span class="mode-badge">${esc(t.mode)}</span><span class="status ${esc(t.status)}">${esc(t.status.toUpperCase())}</span></div><div class="eyebrow">PRIVATE EVENT</div><h2>${esc(t.title)}</h2><p>${esc(t.region)} · ${t.maxPlayers} players · Free entry</p><div class="tournament-numbers"><span><small>JOINED</small><b>${(t.playerIds||[]).length}/${t.maxPlayers}</b></span><span><small>TEST PRIZE</small><b>${money(t.prizeCents)}</b></span></div>${t.status==='open'&&!joined?`<form method="post" action="/tournaments/${esc(t.id)}/join"><button class="primary wide-button" type="submit">Join tournament</button></form>`:joined?`<div class="joined-badge">✓ You're registered</div>`:`<div class="joined-badge">Registration closed</div>`}</article>`; }
 
+function supportPage(db,user,message='',selectedMatchId=''){
+  const categories=[
+    ['not_marking','Opponent Not Marking','Opponent is not confirming the correct match result.',true],
+    ['cheating','Opponent Cheating','Report suspected cheating, exploits, macros or unfair assistance.',true],
+    ['rules','Settings / Rule Issue','A disagreement about match settings or platform rules.',true],
+    ['bugs','Bug Report','Something on the site or match flow is not working correctly.',false],
+    ['payment','Payment / Withdrawal','Questions about payment or withdrawal features. Real-money payments are disabled in this build.',false],
+    ['match_issue','Match Issue','Another issue tied to a specific PrivateFrontier match.',true],
+    ['tournament','Tournament Issue','Questions or problems involving a tournament.',false],
+    ['account','Account Issue','Login, profile, access or account-related problems.',false],
+    ['general','General Support','Anything that does not fit another category.',false]
+  ];
+  const selected=selectedMatchId&&db.matches.find(m=>m.id===selectedMatchId)?selectedMatchId:'';
+  const open=(db.supportRequests||[]).filter(r=>r.userId===user.id&&r.status==='open').slice().reverse().slice(0,5);
+  const ok=String(message||'').startsWith('Support request ');
+  return layout({title:'Support',user,active:'support',body:`<main class="app-shell">
+    <section class="page-head support-head"><div><div class="eyebrow">PLAYER SUPPORT</div><h1>How can we help?</h1><p class="muted">Choose the issue type and include the match link when the problem is tied to a match.</p></div></section>
+    ${message?`<div class="${ok?'success':'error'}">${esc(message)}</div>`:''}
+    <form method="post" action="/support" class="support-layout">
+      <section class="panel support-form-panel">
+        <div class="panel-head"><div><small class="eyebrow">STEP 1</small><h3>Select a category</h3></div></div>
+        <div class="support-category-grid">
+          ${categories.map(([value,label,description,requiresMatch],i)=>`<label class="support-category"><input type="radio" name="category" value="${value}" data-match-required="${requiresMatch?'1':'0'}" ${selected?(value==='match_issue'?'checked':''):(i===0?'checked':'')}><span><b>${esc(label)}</b><small>${esc(description)}</small>${requiresMatch?'<em>Match link required</em>':''}</span></label>`).join('')}
+        </div>
+        <div class="support-fields">
+          <label>PrivateFrontier match link <span class="field-note" id="matchRequirement">Required for this category</span></label>
+          <div class="support-link-row"><input id="supportMatchLink" name="matchLink" value="${selected?`/matches/${esc(selected)}`:''}" placeholder="https://privatefrontier.gg/matches/mat_..."><button type="button" class="secondary" id="useCurrentMatch" ${selected?'':'disabled'}>Use selected match</button></div>
+          <label>Evidence link <span class="field-note">Optional</span></label>
+          <input name="evidenceUrl" placeholder="https://...">
+          <label>Explain the issue</label>
+          <textarea name="details" minlength="8" maxlength="3500" rows="7" placeholder="Tell staff what happened, what you expected, and anything they should check." required></textarea>
+          <button class="primary big" type="submit">Submit support request</button>
+        </div>
+      </section>
+      <aside class="support-sidebar">
+        <div class="summary-card"><small>MATCH SUPPORT</small><strong>Use the exact match link</strong><p>Open the match page, press Copy Link, and paste it here. This lets staff inspect the correct match immediately.</p></div>
+        <div class="summary-card"><small>SECURITY</small><strong>Never send passwords</strong><p>Do not include passwords, Discord tokens, payment secrets or account recovery codes.</p></div>
+        <div class="summary-card"><small>OPEN REQUESTS</small><strong>${open.length}</strong><p>You can have up to 5 open website support requests at once.</p></div>
+      </aside>
+    </form>
+    <section class="panel support-history"><div class="panel-head"><h3>Your open requests</h3><span>Latest 5</span></div>${open.length?open.map(r=>`<div class="support-history-row"><div><b>${esc(r.categoryLabel||r.category)}</b><small>${esc(r.id)} · ${fmtDate(r.createdAt)}</small></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span>${r.matchId?`<a href="/matches/${esc(r.matchId)}">Open match →</a>`:'<span></span>'}</div>`).join(''):'<div class="empty">No open support requests.</div>'}</section>
+    <script>
+      (() => {
+        const radios=[...document.querySelectorAll('[data-match-required]')];
+        const input=document.getElementById('supportMatchLink');
+        const note=document.getElementById('matchRequirement');
+        const selected='${esc(selected)}';
+        const sync=()=>{
+          const active=radios.find(r=>r.checked);
+          const required=active?.dataset.matchRequired==='1';
+          input.required=required;
+          note.textContent=required?'Required for this category':'Optional for this category';
+        };
+        radios.forEach(r=>r.addEventListener('change',sync));
+        sync();
+        document.getElementById('useCurrentMatch')?.addEventListener('click',()=>{
+          if(selected) input.value=location.origin+'/matches/'+selected;
+        });
+      })();
+    </script>
+  </main>`});
+}
+
+function supportAdminPage(db,user,flash=''){
+  const requests=(db.supportRequests||[]).slice().reverse();
+  const openCount=requests.filter(r=>r.status==='open').length;
+  return layout({title:'Support Queue',user,active:'admin',flash,body:`<main class="app-shell">
+    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Support queue</h1><p class="muted">Website support requests with match and evidence links.</p></div><a class="button secondary" href="/admin">← Admin panel</a></section>
+    <section class="stats-grid"><div class="stat"><div class="stat-label">OPEN</div><div class="stat-value">${openCount}</div></div><div class="stat"><div class="stat-label">TOTAL</div><div class="stat-value">${requests.length}</div></div></section>
+    <section class="support-admin-list">${requests.length?requests.map(r=>{const requester=player(db,r.userId);return `<article class="panel support-admin-card"><div class="panel-head"><div><small>${esc(r.id)}</small><h3>${esc(r.categoryLabel||r.category)}</h3></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span></div><div class="support-admin-meta"><span><small>PLAYER</small><b>@${esc(requester?.username||'Unknown')}</b></span><span><small>CREATED</small><b>${esc(fmtDate(r.createdAt))}</b></span>${r.matchId?`<span><small>MATCH</small><a href="/matches/${esc(r.matchId)}">${esc(r.matchId)}</a></span>`:''}</div><p class="support-details">${esc(r.details)}</p><div class="support-admin-actions">${r.evidenceUrl?`<a class="button secondary small" href="${esc(r.evidenceUrl)}" target="_blank" rel="noopener">Open evidence</a>`:''}${r.matchId?`<a class="button secondary small" href="/matches/${esc(r.matchId)}">Open match</a>`:''}<form method="post" action="/admin/support/${esc(r.id)}/${r.status==='open'?'close':'reopen'}"><button class="${r.status==='open'?'danger-outline':'secondary'} small" type="submit">${r.status==='open'?'Close request':'Reopen request'}</button></form></div></article>`}).join(''):'<section class="panel empty-state"><b>No support requests yet.</b></section>'}</section>
+  </main>`});
+}
+
 function rulesPage(db,user){ return layout({title:'Rules',user,active:'',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PLATFORM RULES</div><h1>Match rules</h1><p class="muted">A simple ruleset for PrivateFrontier testing. Replace with lawyer-reviewed production terms before real-money launch.</p></div></section><section class="rules-list"><article><b>01</b><div><h3>Match confirmation</h3><p>Both captains submit the winner. Matching reports settle automatically. Conflicting reports create a dispute.</p></div></article><article><b>02</b><div><h3>Locked entries</h3><p>Test credits are locked when a challenge is created or joined. They cannot be used in another match until settlement or refund.</p></div></article><article><b>03</b><div><h3>Disputes</h3><p>During a dispute, entries remain locked. The owner can award either side or cancel and refund the match.</p></div></article><article><b>04</b><div><h3>Fair play</h3><p>Cheating, collusion, multi-account abuse, false result reporting and intentionally exploiting the platform can result in removal.</p></div></article><article><b>05</b><div><h3>Private access</h3><p>Accounts require one-use owner invitations. Access can be revoked by the owner.</p></div></article><article><b>06</b><div><h3>Test environment</h3><p>Current balances are simulated credits only. Real payment, withdrawal and KYC logic is intentionally disabled.</p></div></article></section></main>`}); }
 
 function adminPage(db,user,flash=''){
   const disputes=db.matches.filter(m=>m.status==='disputed'), openCodes=db.inviteCodes.filter(c=>!c.usedByUserId&&!c.revokedAt);
   const blocked=db.users.filter(u=>u.bannedAt).length, hidden=db.users.filter(u=>u.profileHiddenAt||u.leaderboardHiddenAt).length;
   return layout({title:'Admin',user,active:'admin',flash,body:`<main class="app-shell">
-    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Admin panel</h1></div></section>
+    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Admin panel</h1></div><a class="button secondary" href="/admin/support">Support queue →</a></section>
     <section class="stats-grid admin-stats">
       ${statCard('USERS',String(db.users.length))}
       ${statCard('OPEN INVITES',String(openCodes.length))}
@@ -263,4 +336,4 @@ function adminPage(db,user,flash=''){
   </main>`});
 }
 
-module.exports={esc,layout,accessPage,registerPage,loginPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,tournamentsPage,rulesPage,adminPage};
+module.exports={esc,layout,accessPage,registerPage,loginPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,tournamentsPage,supportPage,supportAdminPage,rulesPage,adminPage};
