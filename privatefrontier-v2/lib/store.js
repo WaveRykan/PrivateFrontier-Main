@@ -151,6 +151,19 @@ function normalizeDb(db) {
   }
 
   for (const match of db.matches) {
+    if (!Array.isArray(match.creatorPlayerIds)) match.creatorPlayerIds = match.creatorId ? [match.creatorId] : [];
+    if (!Array.isArray(match.joinerPlayerIds)) match.joinerPlayerIds = match.joinerId ? [match.joinerId] : [];
+    match.creatorPlayerIds = [...new Set(match.creatorPlayerIds.filter(Boolean))];
+    match.joinerPlayerIds = [...new Set(match.joinerPlayerIds.filter(Boolean))];
+    if (match.creatorId && !match.creatorPlayerIds.includes(match.creatorId)) match.creatorPlayerIds.unshift(match.creatorId);
+    if (match.joinerId && !match.joinerPlayerIds.includes(match.joinerId)) match.joinerPlayerIds.unshift(match.joinerId);
+    if (match.creatorTeamId === undefined) match.creatorTeamId = null;
+    if (match.joinerTeamId === undefined) match.joinerTeamId = null;
+    if (!Array.isArray(match.winnerPlayerIds)) {
+      match.winnerPlayerIds = match.winnerId
+        ? (match.winnerId === match.creatorId ? [...match.creatorPlayerIds] : match.winnerId === match.joinerId ? [...match.joinerPlayerIds] : [match.winnerId])
+        : [];
+    }
     if (!Array.isArray(match.readyUserIds)) match.readyUserIds = [];
     if (!Array.isArray(match.reports)) match.reports = [];
     if (!Array.isArray(match.chat)) match.chat = [];
@@ -202,8 +215,13 @@ function money(cents) {
   return `${value.toFixed(digits)} Token${Math.abs(value) === 1 ? '' : 's'}`;
 }
 function userBalance(db, userId) { return db.ledger.filter((e) => e.userId === userId).reduce((s, e) => s + Number(e.amountCents || 0), 0); }
+function matchPlayerIds(match) {
+  const creator = Array.isArray(match.creatorPlayerIds) && match.creatorPlayerIds.length ? match.creatorPlayerIds : (match.creatorId ? [match.creatorId] : []);
+  const joiner = Array.isArray(match.joinerPlayerIds) && match.joinerPlayerIds.length ? match.joinerPlayerIds : (match.joinerId ? [match.joinerId] : []);
+  return [...new Set([...creator, ...joiner].filter(Boolean))];
+}
 function userLockedBalance(db, userId) {
-  const active = new Set(db.matches.filter(m => [m.creatorId,m.joinerId].includes(userId) && !['settled','cancelled'].includes(m.status)).map(m => m.id));
+  const active = new Set(db.matches.filter(m => matchPlayerIds(m).includes(userId) && !['settled','cancelled','no_contest'].includes(m.status)).map(m => m.id));
   let locked = 0;
   for (const entry of db.ledger) {
     if (entry.userId !== userId || !active.has(entry.matchId)) continue;
@@ -250,18 +268,21 @@ function addMatchEvent(match, type, text, actorUserId = null, meta = null) {
   match.events.push(event);
   return event;
 }
-function userMatches(db, userId) { return db.matches.filter((m) => m.creatorId === userId || m.joinerId === userId); }
+function userMatches(db, userId) { return db.matches.filter((m) => matchPlayerIds(m).includes(userId)); }
 function userStats(db, userId) {
   const settled = userMatches(db, userId).filter((m) => m.status === 'settled');
-  const wins = settled.filter((m) => m.winnerId === userId).length;
+  const wins = settled.filter((m) => (Array.isArray(m.winnerPlayerIds) && m.winnerPlayerIds.includes(userId)) || m.winnerId === userId).length;
   const losses = settled.length - wins;
   const earnedCents = db.ledger.filter((e) => e.userId === userId && e.type === 'match_prize').reduce((s,e)=>s+Number(e.amountCents||0),0);
   const feesPaidEntryCents = settled.reduce((sum, m) => sum + Number(m.entryCents || 0), 0);
   const profitCents = db.ledger.filter((e) => e.userId === userId && ['match_lock','match_prize','match_refund'].includes(e.type)).reduce((s,e)=>s+Number(e.amountCents||0),0);
   let streak = 0;
   const ordered = settled.slice().sort((a,b) => new Date(b.settledAt || b.createdAt) - new Date(a.settledAt || a.createdAt));
-  for (const m of ordered) { if (m.winnerId === userId) streak++; else break; }
+  for (const m of ordered) {
+    const won = (Array.isArray(m.winnerPlayerIds) && m.winnerPlayerIds.includes(userId)) || m.winnerId === userId;
+    if (won) streak++; else break;
+  }
   return { matches: settled.length, wins, losses, earnedCents, profitCents, streak, feesPaidEntryCents };
 }
 
-module.exports = { DB_FILE, DATA_DIR, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, addMatchEvent, userMatches, userStats };
+module.exports = { DB_FILE, DATA_DIR, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, addMatchEvent, matchPlayerIds, userMatches, userStats };
