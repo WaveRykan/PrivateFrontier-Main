@@ -61,7 +61,10 @@ function discordAccessDeniedPage(message='Discord access required.',inviteUrl=''
 
 function bannedPage(message='Access blocked'){ return layout({title:'Access Blocked',body:`<main class="access-shell"><section class="access-card banned-card">${logoMark('card-emblem')}<div class="private-badge danger-badge">ACCESS BLOCKED</div><h2>PrivateFrontier access denied</h2><p class="muted">${esc(message)}</p><p class="tiny">If this was changed by mistake, contact the owner.</p></section></main>`}); }
 function statCard(label,value,sub='',tone=''){ return `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div>${sub?`<div class="stat-sub">${esc(sub)}</div>`:''}</article>`; }
-function userAvatar(u,size=''){ return `<span class="avatar ${size}">${initials(u?.username || '?')}</span>`; }
+function userAvatar(u,size=''){
+  const cosmetics=u?.profileCosmetics||{},skin=cosmetics.avatar||'default',border=cosmetics.border||'none';
+  return `<span class="avatar ${size} avatar-skin-${esc(skin)} avatar-border-${esc(border)}"><span>${initials(u?.displayName||u?.username||'?')}</span></span>`;
+}
 
 function matchCard(db,m,user=null){
   const creatorIds=Array.isArray(m.creatorPlayerIds)&&m.creatorPlayerIds.length?m.creatorPlayerIds:(m.creatorId?[m.creatorId]:[]);
@@ -72,205 +75,56 @@ function matchCard(db,m,user=null){
   const roster=(list,openLabel)=>list.length?list.map(x=>`<span>@${esc(x.username)}${marked(x.id)?' <em class="private-marker">★ MARKED</em>':''}</span>`).join('<small> + </small>'):`<span class="open-seat">${openLabel}</span>`;
   return `<a class="match-card" href="/matches/${esc(m.id)}"><div class="match-card-top"><span class="mode-badge">${esc(m.mode)}</span><span class="region-badge">${esc(m.region)}</span><span class="status ${esc(m.status)}">${esc(m.status.toUpperCase())}</span></div><div class="players-inline"><div>${creators.length?userAvatar(creators[0],'sm'):'<span class="avatar sm">?</span>'}<span>${roster(creators,'CREATOR')}</span></div><b>VS</b><div>${joiners.length?userAvatar(joiners[0],'sm'):'<span class="avatar sm">?</span>'}<span>${roster(joiners,m.mode==='2v2'?'OPEN TEAM':'OPEN SEAT')}</span></div></div><div class="match-card-bottom"><span><small>ENTRY / PLAYER</small><b>${money(m.entryCents)}</b></span><span><small>WINNING SIDE</small><b>${money(prize)}</b></span><span class="card-action">${mine?'Open':'View'} →</span></div></a>`;
 }
-function leaderboardRows(db,metric='earned'){ const rows=db.users.filter(u=>!u.isAdmin&&!u.leaderboardHiddenAt&&!u.profileHiddenAt&&!u.bannedAt).map(u=>({u,s:userStats(db,u.id)})); const key=metric==='wins'?'wins':metric==='profit'?'profitCents':'earnedCents'; rows.sort((a,b)=>b.s[key]-a.s[key]); return rows.slice(0,10).map((r,i)=>`<a class="leader-row" href="/players/${encodeURIComponent(r.u.username)}"><span class="rank-num ${i<3?'top':''}">${i+1}</span>${userAvatar(r.u,'sm')}<span class="leader-name"><b>@${esc(r.u.username)}</b><small>${r.s.wins}W · ${r.s.losses}L</small></span><strong>${metric==='wins'?r.s.wins:money(r.s[key])}</strong></a>`).join('') || `<div class="empty">No ranked players yet.</div>`; }
-
-function dashboardPage(db,user,flash=''){
-  const s=userStats(db,user.id), balance=userBalance(db,user.id), streamer=Boolean(user.streamerMode?.enabled), shownBalance=streamer&&user.streamerMode?.hideBalance?'•••• Tokens':money(balance);
-  const open=db.matches.filter(m=>m.status==='waiting'&&!matchPlayerIds(m).includes(user.id)&&m.visibility!=='private').slice(-6).reverse();
-  const mine=db.matches.filter(m=>matchPlayerIds(m).includes(user.id)&&['waiting','ready','active','confirming','disputed','staff_review'].includes(m.status)).slice(-4).reverse();
-  const completed=db.matches.filter(m=>m.status==='settled').length;
-  const platformEarned=db.matches.filter(m=>m.status==='settled').reduce((x,m)=>x+(m.feeCents||0),0);
-  return layout({title:'Discover',user,active:'dashboard',flash,body:`<main class="app-shell"><section class="hero-banner"><div>${heroLockup()}<div class="eyebrow">PRIVATE COMPETITIVE HUB</div><h1>Play matches.<br><span>Build your record.</span></h1><p>Invite-only 1v1 and 2v2 competition across EU, NA and ME.</p><div class="hero-actions"><a class="button primary" href="/matches/create">Create a match</a><a class="button secondary" href="/matches">Browse matches</a></div></div><div class="hero-side"><div class="wallet-card"><small>YOUR TEST BALANCE</small><strong>${esc(shownBalance)}</strong><a href="/wallet">Open wallet →</a></div><div class="record-mini"><span><small>RECORD</small><b>${s.wins}W ${s.losses}L</b></span><span><small>WIN RATE</small><b>${pct(s.wins,s.matches)}%</b></span><span><small>STREAK</small><b>${s.streak}</b></span></div></div></section>
-  <div class="section-title compact"><div><div class="eyebrow">OPEN NOW</div><h2>Available matches</h2></div><a href="/matches">See all →</a></div>${open.length?`<section class="cards-grid">${open.map(m=>matchCard(db,m,user)).join('')}</section>`:`<section class="panel empty-state"><b>No open matches right now.</b><span>Create a challenge and invite someone in.</span></section>`}
-  <div class="stats-grid wide-stats"><div class="stat"><div class="stat-label">SETTLED MATCHES</div><div class="stat-value">${completed}</div></div><div class="stat"><div class="stat-label">TEST PLATFORM FEES</div><div class="stat-value">${money(platformEarned)}</div></div><div class="stat"><div class="stat-label">YOUR MATCHES</div><div class="stat-value">${s.matches}</div></div></div>
-  <div class="dashboard-grid"><section><div class="section-title compact"><div><div class="eyebrow">YOUR ACTIVITY</div><h2>Active matches</h2></div></div><div class="panel">${mine.length?mine.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">Nothing active.</div>`}</div></section><section><div class="section-title compact"><div><div class="eyebrow">TOP PLAYERS</div><h2>Leaderboard</h2></div><a href="/leaderboard">Full board →</a></div><div class="panel">${leaderboardRows(db,'earned')}</div></section></div></main>`});
+function leaderboardPlayerRows(db,metric='earned'){
+  const rows=db.users.filter(u=>!u.isAdmin&&!u.leaderboardHiddenAt&&!u.profileHiddenAt&&!u.bannedAt).map(u=>({u,s:userStats(db,u.id)}));
+  const key=metric==='wins'?'wins':metric==='profit'?'profitCents':'earnedCents';
+  rows.sort((a,b)=>b.s[key]-a.s[key]||b.s.wins-a.s.wins||String(a.u.username).localeCompare(String(b.u.username)));
+  return {rows,key};
 }
-function compactMatchRow(db,m,user=null){
-  const creatorIds=Array.isArray(m.creatorPlayerIds)&&m.creatorPlayerIds.length?m.creatorPlayerIds:(m.creatorId?[m.creatorId]:[]);
-  const joinerIds=Array.isArray(m.joinerPlayerIds)&&m.joinerPlayerIds.length?m.joinerPlayerIds:(m.joinerId?[m.joinerId]:[]);
-  const ownCreator=user?creatorIds.includes(user.id):false,opponentIds=user?(ownCreator?joinerIds:creatorIds):joinerIds;
-  const opponents=opponentIds.map(id=>player(db,id)).filter(Boolean);
-  const label=opponents.length?opponents.map(x=>'@'+esc(x.username)).join(' + '):'Waiting for opponent';
-  return `<a class="compact-match" href="/matches/${esc(m.id)}"><span class="mode-box">${esc(m.mode)}</span><span><b>${label==='Waiting for opponent'?label:'vs '+label}</b><small>${esc(m.region)} · ${money(m.entryCents)} / player</small></span><span class="status ${esc(m.status)}">${esc(m.status.toUpperCase())}</span></a>`;
-}
-function matchesPage(db,user,flash='',filters={}){ let available=db.matches.filter(m=>m.status==='waiting'&&m.creatorId!==user.id); if(filters.mode)available=available.filter(m=>m.mode===filters.mode); if(filters.region)available=available.filter(m=>m.region===filters.region); if(filters.entry)available=available.filter(m=>m.entryCents===Number(filters.entry)); available=available.slice().reverse(); const mine=db.matches.filter(m=>[m.creatorId,m.joinerId].includes(user.id)).slice().reverse(); return layout({title:'Matches',user,active:'matches',flash,body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">MATCHMAKING</div><h1>Find your next match</h1><p class="muted">Browse open challenges or create your own.</p></div><a class="button primary" href="/matches/create">+ Create match</a></section><form class="filter-bar" method="get" action="/matches"><select name="mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option ${filters.mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option ${filters.region===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="entry"><option value="">All entries</option>${db.settings.allowedEntriesCents.map(x=>`<option value="${x}" ${String(filters.entry)===String(x)?'selected':''}>${money(x)}</option>`).join('')}</select><button class="secondary" type="submit">Apply filters</button><a class="filter-clear" href="/matches">Reset</a></form><div class="section-title compact"><h2>Open challenges <span class="count-badge">${available.length}</span></h2></div>${available.length?`<section class="cards-grid">${available.map(m=>matchCard(db,m,user)).join('')}</section>`:`<section class="panel empty-state"><b>No matches fit these filters.</b><span>Try another region/entry or create a challenge.</span></section>`}<div class="section-title"><h2>Your matches</h2></div><section class="panel">${mine.length?mine.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">You haven't created or joined a match yet.</div>`}</section></main>`}); }
-
-function createMatchPage(db,user,message=''){ return layout({title:'Create Match',user,active:'matches',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">CREATE CHALLENGE</div><h1>Set up a match</h1><p class="muted">Choose the format, rules and score target. Your entry is locked when you create the challenge.</p></div></section>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/matches/create" class="create-layout"><section class="panel form-panel stack"><label>Mode</label><div class="radio-grid">${db.settings.modes.map((m,i)=>`<label class="choice"><input type="radio" name="mode" value="${esc(m)}" ${i===0?'checked':''}><span><b>${esc(m)}</b><small>${m==='1v1'?'Solo duel':'Captain vs captain'}</small></span></label>`).join('')}</div><label>Region</label><div class="radio-grid three">${db.settings.regions.map((r,i)=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(r)}" ${i===0?'checked':''}><span>${esc(r)}</span></label>`).join('')}</div><label>Ruleset</label><div class="radio-grid">${db.settings.rulesets.map((r,i)=>`<label class="choice"><input type="radio" name="ruleset" value="${esc(r)}" ${i===0?'checked':''}><span><b>${esc(r)}</b><small>${r==='Competitive'?'Tighter competitive rules':'Default PrivateFrontier rules'}</small></span></label>`).join('')}</div><label>First to</label><div class="radio-grid three">${db.settings.allowedFirstTo.map((v,i)=>`<label class="choice compact-choice"><input type="radio" name="firstTo" value="${v}" ${i===1?'checked':''}><span>First to ${v}</span></label>`).join('')}</div><label>Entry per side</label><div class="radio-grid four">${db.settings.allowedEntriesCents.map((v,i)=>`<label class="choice compact-choice"><input type="radio" name="entryCents" value="${v}" ${i===1?'checked':''}><span>${money(v)}</span></label>`).join('')}</div><button class="primary big" type="submit">Create challenge</button></section><aside class="create-summary"><div class="summary-card"><small>READY CHECK</small><strong>Both players</strong><p>The match does not start until both captains press Ready.</p></div><div class="summary-card"><small>RESULT LOGIC</small><strong>2 confirmations</strong><p>Both captains submit a winner. A disagreement moves the match to admin review.</p></div><div class="summary-card"><small>YOUR BALANCE</small><strong>${money(userBalance(db,user.id))}</strong><p>Test credits only in this build.</p></div></aside></form></main>`}); }
-
-function matchPage(db,user,m,flash=''){
-  const a=player(db,m.creatorId), b=player(db,m.joinerId);
-  const isParticipant=[m.creatorId,m.joinerId].includes(user.id);
-  const isCreator=m.creatorId===user.id;
-  const opp=isCreator?b:a;
-  const pot=m.entryCents*2;
-  const prize=Math.floor(pot*(100-db.settings.platformFeePercent)/100);
-  const report=m.reports?.find(r=>r.reporterId===user.id);
-  const firstTo=Number(m.firstTo||5);
-  const ruleset=m.ruleset||'Standard';
-  const readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];
-  const selfReady=readyUserIds.includes(user.id);
-  const creatorReady=readyUserIds.includes(m.creatorId);
-  const joinerReady=m.joinerId?readyUserIds.includes(m.joinerId):false;
-  const stageIndex=m.status==='waiting'?0:m.status==='ready'?1:['active','confirming','disputed'].includes(m.status)?2:3;
-  const stageLabels=['Waiting for opponent','Ready up','Match started','Match concluded'];
-  const timeline=stageLabels.map((label,i)=>`<div class="match-step ${i<stageIndex?'done':i===stageIndex?'current':''}"><span>${i<stageIndex?'✓':i===stageIndex?'•':i+1}</span><b>${label}</b></div>`).join('');
-  let action='';
-
-  if(m.status==='waiting'){
-    action=isCreator
-      ?`<div class="action-state action-state-split"><div class="waiting-copy"><div class="pulse-dot"></div><div><b>Waiting for an opponent</b><span>Share the invite link. Your ${money(m.entryCents)} entry is locked.</span></div></div><form method="post" action="/matches/${esc(m.id)}/cancel" onsubmit="return confirm('Cancel this match and refund your entry?')"><button class="danger-outline big" type="submit">Cancel match</button></form></div>`
-      :`<form method="post" action="/matches/${esc(m.id)}/join"><button class="primary big wide-button" type="submit">Join match · ${money(m.entryCents)}</button></form>`;
-  } else if(m.status==='ready'){
-    if(isParticipant){
-      const readyButton=selfReady
-        ?`<div class="success"><b>You are ready.</b><br>Waiting for the other captain.</div>`
-        :`<form method="post" action="/matches/${esc(m.id)}/ready"><button class="primary big wide-button" type="submit">Ready up</button></form>`;
-      const exitButton=isCreator
-        ?`<form method="post" action="/matches/${esc(m.id)}/cancel" onsubmit="return confirm('Cancel this match and refund both locked entries?')"><button class="danger-outline" type="submit">Cancel before start</button></form>`
-        :`<form method="post" action="/matches/${esc(m.id)}/leave" onsubmit="return confirm('Leave before the match starts and refund your entry?')"><button class="danger-outline" type="submit">Leave match</button></form>`;
-      action=`<div class="ready-action"><div><p class="result-kicker">READY CHECK</p><p class="result-question">Both captains must confirm before the match starts.</p></div>${readyButton}<div class="prestart-exit">${exitButton}</div></div>`;
-    } else {
-      action=`<div class="neutral-box">Both captains are completing the ready check.</div>`;
+function leaderboardTeamRows(db){
+  const rows=(db.teams||[]).map(team=>{
+    let earnedCents=0,wins=0,losses=0;
+    for(const m of db.matches||[]){
+      if(m.status!=='settled')continue;
+      const creator=m.creatorTeamId===team.id,joiner=m.joinerTeamId===team.id;
+      if(!creator&&!joiner)continue;
+      const won=creator?m.winnerId===m.creatorId:m.winnerId===m.joinerId;
+      if(won){wins++;earnedCents+=Number(m.prizeCents||0)}else losses++;
     }
-  } else if(isParticipant&&['active','confirming'].includes(m.status)){
-    action=report
-      ?`<div class="success">Your result is locked in. Waiting for the other captain.</div>`
-      :`<div><div class="result-head"><div><p class="result-kicker">RESULT CONFIRMATION</p><p class="result-question">Who won this match?</p></div></div><div class="result-actions"><form method="post" action="/matches/${esc(m.id)}/report"><input type="hidden" name="winnerId" value="${esc(user.id)}"><button class="primary big" type="submit">I won</button></form><form method="post" action="/matches/${esc(m.id)}/report"><input type="hidden" name="winnerId" value="${esc(opp?.id||'')}"><button class="secondary big" type="submit">Opponent won</button></form></div></div>`;
-  } else if(m.status==='disputed'){
-    action=`<div class="error"><b>Results do not match.</b><br>Funds stay locked while an admin reviews the dispute.</div>`;
-  } else if(m.status==='settled'){
-    const w=player(db,m.winnerId);
-    action=`<div class="success"><b>@${esc(w?.username||'unknown')} won ${money(m.prizeCents||prize)}</b><br>The match has been settled.</div>`;
-  } else if(m.status==='cancelled'){
-    action=`<div class="neutral-box">This match was cancelled and locked entries were refunded.</div>`;
+    return {team,earnedCents,wins,losses};
+  }).sort((a,b)=>b.earnedCents-a.earnedCents||b.wins-a.wins||String(a.team.name).localeCompare(String(b.team.name)));
+  return rows;
+}
+function leaderboardRows(db,metric='earned'){
+  if(metric==='teams'){
+    const rows=leaderboardTeamRows(db);
+    return rows.slice(0,10).map((r,i)=>`<div class="leader-row"><span class="rank-num ${i<3?'top':''}">${i+1}</span><span class="team-icon mini-team-icon">${initials(r.team.name)}</span><span class="leader-name"><b>${esc(r.team.name)}</b><small>${r.wins}W · ${r.losses}L</small></span><strong>${money(r.earnedCents)}</strong></div>`).join('')||`<div class="empty">No ranked teams yet.</div>`;
   }
-
-  const standardRules=`<ul class="match-rule-list"><li>Play the selected first-to score exactly as shown.</li><li>Both captains must confirm the final winner.</li><li>Leaving after both players ready is not supported.</li><li>Conflicting results move the match to staff review.</li></ul>`;
-  const competitiveRules=`<ul class="match-rule-list"><li>Use the agreed competitive settings for the full match.</li><li>No exploits, automation, macros or outside assistance.</li><li>Keep evidence if a rule violation or disconnect occurs.</li><li>Staff may void or settle a disputed match after review.</li></ul>`;
-
-  return layout({title:`${m.mode} ${m.region}`,user,active:'matches',flash,body:`<main class="app-shell match-shell">
-    <div class="match-id-line"><a href="/matches">← Back to matches</a><span>${esc(m.id)}</span></div>
-
-    <section class="match-command">
-      <div class="match-command-title"><div><div class="eyebrow">PRIVATE MATCH</div><h1>${esc(m.mode)} · ${esc(ruleset)}</h1><p>Created ${fmtDate(m.createdAt)}</p></div><span class="status ${esc(m.status)}">${esc(m.status.toUpperCase())}</span></div>
-
-      <div class="match-meta-grid">
-        <div><small>GAME</small><b>Frontier</b></div>
-        <div><small>PLATFORM</small><b>Roblox</b></div>
-        <div><small>REGION</small><b>${esc(m.region)}</b></div>
-        <div><small>RULESET</small><b>${esc(ruleset)}</b></div>
-        <div><small>FIRST TO</small><b>${firstTo}</b></div>
-        <div><small>ENTRY</small><b>${money(m.entryCents)}</b></div>
-        <div><small>PRIZE</small><b>${money(prize)}</b></div>
-        <div class="invite-meta"><small>INVITE</small><button type="button" class="copy-link-btn" data-copy-current>Copy Link</button></div>
-      </div>
-
-      <div class="match-timeline">${timeline}</div>
-
-      <div class="team-duel-grid">
-        <article class="team-side creator-side"><div class="team-side-head"><span>CREATING SIDE</span><span class="ready-pill ${creatorReady?'is-ready':''}">${creatorReady?'READY':'NOT READY'}</span></div><div class="team-player-line">${userAvatar(a,'lg')}<div><strong>@${esc(a?.username||'Unknown')}</strong><small>Captain</small>${a&&!a.profileHiddenAt?`<a class="inspect-link" href="/players/${encodeURIComponent(a.username)}">Inspect profile</a>`:''}</div></div></article>
-        <div class="vs-core"><span>VS</span><b>FT${firstTo}</b></div>
-        <article class="team-side joining-side"><div class="team-side-head"><span>JOINING SIDE</span><span class="ready-pill ${joinerReady?'is-ready':''}">${b?(joinerReady?'READY':'NOT READY'):'OPEN'}</span></div><div class="team-player-line">${b?userAvatar(b,'lg'):'<span class="avatar lg">?</span>'}<div><strong>${b?`@${esc(b.username)}`:'Waiting...'}</strong><small>${b?'Captain':'Open seat'}</small>${b&&!b.profileHiddenAt?`<a class="inspect-link" href="/players/${encodeURIComponent(b.username)}">Inspect profile</a>`:''}</div></div></article>
-      </div>
-    </section>
-
-    <section class="panel action-panel"><div class="panel-head"><h3>${m.status==='ready'?'Ready check':m.status==='waiting'?'Match status':'Result confirmation'}</h3><a href="/support?match=${encodeURIComponent(m.id)}">Need support?</a></div><div class="panel-body">${action||`<div class="empty">Spectator view only.</div>`}</div></section>
-
-    <section class="panel match-rules-panel">
-      <div class="panel-head"><div><small class="eyebrow">MATCH RULES</small><h3>Rules & match details</h3></div><a href="/rules">Full platform rules →</a></div>
-      <div class="rules-layout">
-        <div>
-          <div class="rule-tabs"><button type="button" class="rule-tab active" data-rule-tab="selected">${esc(ruleset)}</button><button type="button" class="rule-tab" data-rule-tab="general">General</button></div>
-          <div class="rule-panel active" data-rule-panel="selected">${ruleset==='Competitive'?competitiveRules:standardRules}</div>
-          <div class="rule-panel" data-rule-panel="general">${standardRules}</div>
-        </div>
-        <aside class="match-detail-box"><small>MATCH ID</small><b>${esc(m.id)}</b><button type="button" class="ghost small" data-copy-text="${esc(m.id)}">Copy ID</button><small>SUPPORT</small><a class="button secondary" href="/support?match=${encodeURIComponent(m.id)}">Open support</a></aside>
-      </div>
-    </section>
-
-    <script>
-      (() => {
-        const copy = async (text, button) => {
-          try {
-            await navigator.clipboard.writeText(text);
-            const before = button.textContent;
-            button.textContent = 'Copied!';
-            button.classList.add('copied');
-            setTimeout(() => { button.textContent = before; button.classList.remove('copied'); }, 1600);
-          } catch {
-            button.textContent = 'Copy failed';
-          }
-        };
-        document.querySelectorAll('[data-copy-current]').forEach(btn => btn.addEventListener('click', () => copy(location.origin + location.pathname, btn)));
-        document.querySelectorAll('[data-copy-text]').forEach(btn => btn.addEventListener('click', () => copy(btn.dataset.copyText, btn)));
-        document.querySelectorAll('[data-rule-tab]').forEach(btn => btn.addEventListener('click', () => {
-          document.querySelectorAll('[data-rule-tab]').forEach(x => x.classList.toggle('active', x === btn));
-          document.querySelectorAll('[data-rule-panel]').forEach(x => x.classList.toggle('active', x.dataset.rulePanel === btn.dataset.ruleTab));
-        }));
-      })();
-    </script>
+  const {rows,key}=leaderboardPlayerRows(db,metric);
+  return rows.slice(0,10).map((r,i)=>`<a class="leader-row" href="/players/${encodeURIComponent(r.u.username)}"><span class="rank-num ${i<3?'top':''}">${i+1}</span>${userAvatar(r.u,'sm')}<span class="leader-name"><b>@${esc(r.u.username)}</b><small>${r.s.wins}W · ${r.s.losses}L</small></span><strong>${metric==='wins'?r.s.wins:money(r.s[key])}</strong></a>`).join('') || `<div class="empty">No ranked players yet.</div>`;
+}
+function leaderboardPage(db,user,metric='earned'){
+  const valid=['earned','profit','wins','teams'].includes(metric)?metric:'earned';
+  const isTeams=valid==='teams';
+  const playerData=isTeams?null:leaderboardPlayerRows(db,valid);
+  const teamData=isTeams?leaderboardTeamRows(db):null;
+  const rows=isTeams?teamData:playerData.rows;
+  const metricValue=(r)=>isTeams?money(r.earnedCents):valid==='wins'?String(r.s.wins):money(r.s[playerData.key]);
+  const name=(r)=>isTeams?r.team.name:'@'+r.u.username;
+  const sub=(r)=>isTeams?`${r.wins} wins`:`${r.s.wins} wins · ${r.s.losses} losses`;
+  const face=(r,size)=>isTeams?`<span class="team-icon ${size}">${initials(r.team.name)}</span>`:userAvatar(r.u,size);
+  const href=(r)=>isTeams?'#':`/players/${encodeURIComponent(r.u.username)}`;
+  const podiumOrder=[rows[1],rows[0],rows[2]].filter(Boolean);
+  const podiumRanks=[2,1,3].filter((_,i)=>[rows[1],rows[0],rows[2]][i]);
+  const podium=podiumOrder.length?`<section class="leader-podium">${podiumOrder.map((r,i)=>`<a class="leader-podium-card place-${podiumRanks[i]}" href="${href(r)}"><div class="podium-crown">${podiumRanks[i]===1?'♛':''}</div><div class="podium-avatar">${face(r,'xl')}</div><span class="podium-rank">${podiumRanks[i]}</span><h3>${esc(name(r))}</h3><small>${esc(sub(r))}</small><div class="podium-score"><span>${valid==='wins'?'WINS':'EARNED'}</span><strong>${esc(metricValue(r))}</strong></div><div class="podium-block"></div></a>`).join('')}</section>`:'<section class="panel empty-state"><b>No leaderboard data yet.</b></section>';
+  const remaining=rows.slice(3,10);
+  return layout({title:'Leaderboard',user,active:'leaderboard',body:`<main class="app-shell leaderboard-shell">
+    <section class="leaderboard-hero-head"><div><div class="eyebrow">TOP PLAYERS</div><h1>Leaderboard</h1><p class="muted">The strongest records across settled PrivateFrontier competition.</p></div></section>
+    <div class="leaderboard-tabs"><a class="${valid==='earned'?'active':''}" href="/leaderboard?metric=earned">Most Earned</a><a class="${valid==='profit'?'active':''}" href="/leaderboard?metric=profit">Most Profit</a><a class="${valid==='wins'?'active':''}" href="/leaderboard?metric=wins">Most Wins</a><a class="${valid==='teams'?'active':''}" href="/leaderboard?metric=teams">Most Earned Teams</a></div>
+    ${podium}
+    <section class="leaderboard-list">${remaining.map((r,i)=>`<a class="leaderboard-rank-row" href="${href(r)}"><b class="leaderboard-place">${i+4}</b>${face(r,'sm')}<span><strong>${esc(name(r))}</strong><small>${esc(sub(r))}</small></span><div><small>${valid==='wins'?'WINS':'EARNED'}</small><strong>${esc(metricValue(r))}</strong></div><em>Stats →</em></a>`).join('')||'<div class="panel empty">More ranked competitors will appear here.</div>'}</section>
   </main>`});
 }
-
-
-function profilePage(db,user,target=user){
-  const s=userStats(db,target.id), bal=userBalance(db,target.id), self=target.id===user.id;
-  const matches=db.matches.filter(m=>[m.creatorId,m.joinerId].includes(target.id)).slice().reverse().slice(0,12);
-  const ranked=db.users.filter(u=>!u.isAdmin&&!u.leaderboardHiddenAt&&!u.profileHiddenAt&&!u.bannedAt)
-    .map(u=>({u,s:userStats(db,u.id)})).sort((a,b)=>b.s.earnedCents-a.s.earnedCents);
-  const rankIndex=ranked.findIndex(r=>r.u.id===target.id);
-  const rank=rankIndex>=0?rankIndex+1:null;
-  const visibility=(target.profileHiddenAt?'HIDDEN':target.leaderboardHiddenAt?'LEADERBOARD HIDDEN':'PUBLIC');
-  return layout({title:`@${target.username}`,user,active:self?'profile':'players',body:`<main class="app-shell">
-    <section class="inspect-hero">
-      <div class="inspect-avatar-wrap">${userAvatar(target,'xl')}<span class="online-ring"></span></div>
-      <div class="inspect-main">
-        <div class="eyebrow">PLAYER PROFILE</div>
-        <h1>@${esc(target.username)}</h1>
-        <div class="profile-tags"><span>COMPETITOR</span>${target.discordId?'<span>DISCORD VERIFIED</span>':''}${rank?`<span>#${rank} GLOBAL</span>`:''}<span>${visibility}</span></div>
-        <p>Joined ${new Date(target.createdAt).toLocaleDateString()}</p>
-      </div>
-      ${self?`<a class="button secondary profile-wallet" href="/wallet">Wallet <b>${money(bal)}</b></a>`:''}
-    </section>
-    <section class="inspect-stats">
-      ${statCard('WINS',String(s.wins))}
-      ${statCard('LOSSES',String(s.losses))}
-      ${statCard('WIN RATE',`${pct(s.wins,s.matches)}%`)}
-      ${statCard('EARNED',money(s.earnedCents))}
-      ${statCard('PROFIT',money(s.profitCents),'',s.profitCents>=0?'good':'bad')}
-      ${statCard('STREAK',String(s.streak))}
-    </section>
-    <div class="profile-grid inspect-grid">
-      <section class="panel"><div class="panel-head"><h3>Match history</h3><span>${s.matches} settled</span></div>
-        ${matches.length?matches.map(m=>compactMatchRow(db,m,target)).join(''):`<div class="empty">No match history yet.</div>`}
-      </section>
-      <aside class="panel profile-summary">
-        <div class="panel-head"><h3>Overview</h3></div>
-        <div class="summary-list">
-          <span><small>Global rank</small><b>${rank?`#${rank}`:'Unranked'}</b></span>
-          <span><small>Total matches</small><b>${s.matches}</b></span>
-          <span><small>Total earned</small><b>${money(s.earnedCents)}</b></span>
-          <span><small>Current streak</small><b>${s.streak}</b></span>
-          <span><small>Profile status</small><b>${visibility}</b></span>
-        </div>
-      </aside>
-    </div>
-  </main>`});
-}
-
-function playersPage(db,user,query=''){
-  const q=String(query||'').trim().toLowerCase();
-  let players=db.users.filter(u=>!u.isAdmin&&!u.profileHiddenAt&&!u.bannedAt);
-  if(q) players=players.filter(u=>u.username.toLowerCase().includes(q));
-  players=players.slice(0,30);
-  return layout({title:'Players',user,active:'players',body:`<main class="app-shell">
-    <section class="page-head players-head"><div><div class="eyebrow">PLAYER INSPECT</div><h1>Find a player</h1><p class="muted">Search profiles, records and match history.</p></div></section>
-    <form class="player-search" method="get" action="/players"><input name="q" value="${esc(query)}" placeholder="Search username" autocomplete="off"><button class="primary" type="submit">Search</button></form>
-    <section class="player-results">${players.map(p=>{const s=userStats(db,p.id);return `<a class="player-inspect-card" href="/players/${encodeURIComponent(p.username)}">${userAvatar(p,'lg')}<div><small>PLAYER</small><h3>@${esc(p.username)}</h3><p>${s.wins} wins <span>•</span> ${pct(s.wins,s.matches)}% win rate</p></div><div class="inspect-metrics"><b>${money(s.earnedCents)}</b><small>earned</small></div><span class="inspect-arrow">Inspect →</span></a>`}).join('')||`<div class="panel empty-state"><b>No players found.</b><span>Try another username.</span></div>`}</section>
-  </main>`});
-}
-
-function leaderboardPage(db,user,metric='earned'){ const valid=['earned','profit','wins'].includes(metric)?metric:'earned'; return layout({title:'Leaderboard',user,active:'leaderboard',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">TOP PLAYERS</div><h1>Leaderboard</h1><p class="muted">Ranked from settled matches on PrivateFrontier.</p></div></section><div class="tab-row"><a class="${valid==='earned'?'active':''}" href="/leaderboard?metric=earned">Most earned</a><a class="${valid==='profit'?'active':''}" href="/leaderboard?metric=profit">Most profit</a><a class="${valid==='wins'?'active':''}" href="/leaderboard?metric=wins">Most wins</a></div><section class="leaderboard panel">${leaderboardRows(db,valid)}</section></main>`}); }
 
 function walletPage(db,user){ const bal=userBalance(db,user.id), tx=db.ledger.filter(e=>e.userId===user.id).slice().reverse(); return layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell"><section class="wallet-hero"><div><div class="eyebrow">TEST WALLET</div><h1>${money(bal)}</h1><p>Available test balance</p></div><div class="wallet-actions"><button class="button secondary disabled" disabled>Add funds · coming later</button><button class="button secondary disabled" disabled>Withdraw · coming later</button></div></section><div class="notice-bar"><b>TEST MODE</b><span>This wallet is simulated. No funds have real-world value and no payment methods are connected.</span></div><section class="panel"><div class="panel-head"><h3>Transaction history</h3><span>${tx.length} entries</span></div><div class="ledger">${tx.map(t=>`<div><span><b>${esc(t.note||t.type.replaceAll('_',' '))}</b><small>${fmtDate(t.createdAt)} · ${esc(t.type.replaceAll('_',' '))}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${t.amountCents>=0?'+':''}${money(t.amountCents)}</strong></div>`).join('')||`<div class="empty">No transactions.</div>`}</div></section></main>`}); }
 
@@ -521,89 +375,66 @@ function rulesPage(db,user){ return layout({title:'Rules',user,active:'',body:`<
 
 function adminPage(db,user,flash=''){
   const disputes=db.matches.filter(m=>['disputed','staff_review'].includes(m.status));
+  const activeMatches=db.matches.filter(m=>['waiting','ready','active','confirming','disputed','staff_review'].includes(m.status)).slice().reverse().slice(0,12);
   const blocked=db.users.filter(u=>u.bannedAt).length, hidden=db.users.filter(u=>u.profileHiddenAt||u.leaderboardHiddenAt).length;
   const linked=db.users.filter(u=>u.discordId).length;
-  return layout({title:'Admin',user,active:'admin',flash,body:`<main class="app-shell">
-    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Admin panel</h1></div><div class="page-head-actions"><a class="button secondary" href="/admin/support">Support queue</a><a class="button secondary" href="/admin/platform">Platform controls</a><a class="button secondary" href="/admin/audit">Audit log</a></div></section>
-    <section class="stats-grid admin-stats">
+  const queued=(db.matchmakingQueue||[]).length;
+  const openSupport=(db.supportRequests||[]).filter(r=>['open','escalated'].includes(String(r.status||'open'))).length;
+  const tokenRequests=(db.tokenPurchaseRequests||[]).slice().reverse();
+  const pendingTokenRequests=tokenRequests.filter(r=>r.status==='pending');
+  const circulation=db.ledger.filter(x=>x.userId).reduce((sum,x)=>sum+Number(x.amountCents||0),0);
+  const cosmeticOptions={
+    avatar:['cyan','scarlet','violet','gold','emerald'],
+    title:['challenger','veteran','champion','elite'],
+    border:['cyan','scarlet','gold','diamond']
+  };
+  return layout({title:'Admin',user,active:'admin',flash,body:`<main class="app-shell admin-command-center">
+    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Admin Command Center</h1><p class="muted">Moderation, Token requests, live competition, cosmetics and platform operations.</p></div><div class="page-head-actions"><a class="button secondary" href="/admin/support">Support queue</a><a class="button secondary" href="/admin/platform">Platform controls</a><a class="button secondary" href="/admin/audit">Audit log</a></div></section>
+
+    <section class="admin-command-stats">
       ${statCard('USERS',String(db.users.length))}
-      ${statCard('DISCORD LINKED',String(linked))}
-      ${statCard('BLOCKED',String(blocked),blocked?'Restricted':'Clear',blocked?'bad':'good')}
-      ${statCard('HIDDEN',String(hidden))}
+      ${statCard('ACTIVE MATCHES',String(activeMatches.length))}
+      ${statCard('MATCHMAKING',String(queued),'queued')}
+      ${statCard('TOKEN REQUESTS',String(pendingTokenRequests.length),'pending',pendingTokenRequests.length?'bad':'good')}
+      ${statCard('OPEN SUPPORT',String(openSupport))}
+      ${statCard('TOKENS IN CIRCULATION',money(circulation))}
     </section>
-    <section class="admin-grid">
-      <div class="panel"><div class="panel-head"><h3>Discord access</h3></div>
-        <div class="panel-body"><div class="summary-list">
-          <span><small>Login method</small><b>Discord OAuth</b></span>
-          <span><small>Linked accounts</small><b>${linked}</b></span>
-          <span><small>Gate</small><b>Verified Discord role</b></span>
-          <span><small>Password login</small><b>Disabled</b></span>
-        </div></div>
-      </div>
-      <div class="panel"><div class="panel-head"><h3>Disputes</h3><span>Reason required for every staff decision</span></div>${disputes.length?disputes.map(m=>{const a=player(db,m.creatorId),b=player(db,m.joinerId);return `<div class="dispute-card"><div><strong>${esc(m.mode)} ${esc(m.region)} ${money(m.entryCents)}</strong><span>@${esc(a?.username)} vs @${esc(b?.username)}</span></div><a class="button secondary small" href="/matches/${esc(m.id)}">Open dispute controls →</a></div>`}).join(''):`<div class="empty">No disputes.</div>`}</div>
+
+    <section class="admin-ops-grid">
+      <article class="panel"><div class="panel-head"><div><small class="eyebrow">REVIEW QUEUE</small><h3>Token requests</h3></div><span>${pendingTokenRequests.length} pending</span></div>
+        <div class="admin-token-requests">${pendingTokenRequests.length?pendingTokenRequests.map(r=>{const target=player(db,r.userId);return `<div class="admin-token-request"><div>${userAvatar(target,'sm')}<span><b>@${esc(target?.username||'Unknown')}</b><small>${money(r.amountCents)} · ${fmtDate(r.createdAt)}${r.referralCode?' · code '+esc(r.referralCode):''}</small></span></div><div class="admin-token-request-actions"><form method="post" action="/admin/token-requests/${esc(r.id)}/approve"><button class="primary small" type="submit">Approve</button></form><form method="post" action="/admin/token-requests/${esc(r.id)}/reject"><input name="reason" minlength="5" maxlength="500" placeholder="Rejection reason" required><button class="danger-outline small" type="submit">Reject</button></form></div></div>`}).join(''):'<div class="empty">No Token requests waiting.</div>'}</div>
+      </article>
+      <article class="panel"><div class="panel-head"><div><small class="eyebrow">LIVE OPERATIONS</small><h3>Active matches</h3></div><span>${activeMatches.length} active</span></div><div class="admin-live-matches">${activeMatches.length?activeMatches.map(m=>{const a=player(db,m.creatorId),b=player(db,m.joinerId);return `<a href="/matches/${esc(m.id)}"><span class="status ${esc(m.status)}">${esc(String(m.status).toUpperCase())}</span><div><b>${esc(m.mode)} · ${esc(m.region)}</b><small>@${esc(a?.username||'Unknown')} vs ${b?'@'+esc(b.username):'Open'} · ${money(m.entryCents)}</small></div><em>Manage →</em></a>`}).join(''):'<div class="empty">No active matches.</div>'}</div></article>
     </section>
-    <section class="panel moderation-panel"><div class="panel-head"><h3>Player moderation</h3><span>Visibility, profile access and bans</span></div>
-      <div class="moderation-list">${db.users.filter(u=>!u.isAdmin).map(u=>{const s=userStats(db,u.id);return `<article class="moderation-user">
-        <div class="moderation-identity">${userAvatar(u,'sm')}<div><b>@${esc(u.username)}</b><small>${esc(u.email)}</small><small>IP: ${esc(u.lastIp||'not recorded')}</small></div></div>
-        <div class="moderation-stats"><span>${s.wins}W ${s.losses}L</span><span>${money(userBalance(db,u.id))}</span></div>
-        <div class="moderation-flags">${u.bannedAt?'<span class="flag banned">BLOCKED</span>':''}${u.profileHiddenAt?'<span class="flag hidden">PROFILE HIDDEN</span>':''}${u.leaderboardHiddenAt?'<span class="flag hidden">LEADERBOARD HIDDEN</span>':''}<span class="flag">${esc(String(u.accountStanding||'good').toUpperCase())}</span></div>
+
+    <section class="panel moderation-panel"><div class="panel-head"><div><h3>Player administration</h3><span>Moderation, balances, matchmaking access and profile lockers</span></div><span>${blocked} blocked · ${hidden} hidden · ${linked} Discord-linked</span></div>
+      <div class="moderation-list">${db.users.filter(u=>!u.isAdmin).map(u=>{const s=userStats(db,u.id),queue=(db.matchmakingQueue||[]).some(q=>q.userId===u.id);return `<article class="moderation-user">
+        <div class="moderation-identity">${userAvatar(u,'sm')}<div><b>@${esc(u.username)}</b><small>${esc(u.discordUsername?'Discord @'+u.discordUsername:(u.email||'Discord-linked account'))}</small><small>IP: ${esc(u.lastIp||'not recorded')}</small></div></div>
+        <div class="moderation-stats"><span>${s.wins}W ${s.losses}L</span><span>${money(userBalance(db,u.id))}</span>${queue?'<span>IN MATCHMAKING</span>':''}</div>
+        <div class="moderation-flags">${u.bannedAt?'<span class="flag banned">BLOCKED</span>':''}${u.profileHiddenAt?'<span class="flag hidden">PROFILE HIDDEN</span>':''}${u.leaderboardHiddenAt?'<span class="flag hidden">LEADERBOARD HIDDEN</span>':''}${u.tokenPurchaseBlocked?'<span class="flag banned">TOKEN REQUESTS OFF</span>':''}<span class="flag">${esc(String(u.accountStanding||'good').toUpperCase())}</span></div>
         <div class="moderation-actions">
           <form method="post" action="/admin/users/${u.id}/${u.leaderboardHiddenAt?'show-leaderboard':'hide-leaderboard'}"><button class="ghost small" type="submit">${u.leaderboardHiddenAt?'Restore leaderboard':'Remove leaderboard'}</button></form>
           <form method="post" action="/admin/users/${u.id}/${u.profileHiddenAt?'show-profile':'hide-profile'}"><button class="ghost small" type="submit">${u.profileHiddenAt?'Show profile':'Hide profile'}</button></form>
           <form method="post" action="/admin/users/${u.id}/${u.bannedAt?'unban':'ban'}" onsubmit="return confirm('${u.bannedAt?'Unblock this account and its stored IP bans?':'Block this account and ban its known IP addresses?'}')"><button class="${u.bannedAt?'secondary':'danger-outline'} small" type="submit">${u.bannedAt?'Unblock':'Block account'}</button></form>
+          <form method="post" action="/admin/users/${u.id}/token-requests/${u.tokenPurchaseBlocked?'unblock':'block'}"><button class="ghost small" type="submit">${u.tokenPurchaseBlocked?'Restore Token requests':'Block Token requests'}</button></form>
+          ${queue?`<form method="post" action="/admin/users/${u.id}/matchmaking/clear"><button class="ghost small" type="submit">Clear matchmaking</button></form>`:''}
           <a class="button secondary small" href="/players/${encodeURIComponent(u.username)}">Inspect</a>
           <form method="post" action="/admin/users/${u.id}/standing"><select name="standing" class="compact-admin-select"><option value="good" ${u.accountStanding==='good'?'selected':''}>Good Standing</option><option value="warning" ${u.accountStanding==='warning'?'selected':''}>Warning</option><option value="restricted" ${u.accountStanding==='restricted'?'selected':''}>Restricted</option><option value="suspended" ${u.accountStanding==='suspended'?'selected':''}>Suspended</option></select><button class="ghost small" type="submit">Set</button></form>
           <details class="staff-note-control"><summary>Private staff note (${(u.staffNotes||[]).length})</summary><form method="post" action="/admin/users/${u.id}/note"><input name="note" maxlength="1000" placeholder="Only staff can see this" required><button class="secondary small" type="submit">Add note</button></form>${(u.staffNotes||[]).slice().reverse().slice(0,3).map(n=>`<small>${esc(n.text)} · ${esc(fmtDate(n.createdAt))}</small>`).join('')}</details>
           <details class="staff-note-control"><summary>Adjust Tokens</summary><form method="post" action="/admin/users/${u.id}/tokens" class="token-adjust-form"><input type="number" name="amountTokens" step="0.01" placeholder="+/- Tokens" required><input name="reason" minlength="5" maxlength="500" placeholder="Required reason" required><button class="secondary small" type="submit">Record adjustment</button></form></details>
+          <details class="staff-note-control"><summary>Profile locker</summary><form method="post" action="/admin/users/${u.id}/cosmetics" class="cosmetic-admin-form"><select name="type"><option value="avatar">Avatar</option><option value="title">Title</option><option value="border">Border</option></select><select name="item"><optgroup label="Avatars">${cosmeticOptions.avatar.map(x=>`<option value="${x}">${x}</option>`).join('')}</optgroup><optgroup label="Titles">${cosmeticOptions.title.map(x=>`<option value="${x}">${x}</option>`).join('')}</optgroup><optgroup label="Borders">${cosmeticOptions.border.map(x=>`<option value="${x}">${x}</option>`).join('')}</optgroup></select><select name="action"><option value="grant">Grant</option><option value="revoke">Revoke</option></select><button class="secondary small" type="submit">Apply</button></form><small>Unlocked: ${(u.ownedAvatars||[]).length} avatars · ${(u.ownedTitles||[]).length} titles · ${(u.ownedBorders||[]).length} borders</small></details>
         </div>
       </article>`}).join('')||'<div class="empty">No players yet.</div>'}</div>
     </section>
+
+    <section class="admin-grid">
+      <div class="panel"><div class="panel-head"><h3>Discord access</h3></div><div class="panel-body"><div class="summary-list"><span><small>Login method</small><b>Discord OAuth</b></span><span><small>Linked accounts</small><b>${linked}</b></span><span><small>Gate</small><b>Verified Discord role</b></span><span><small>Password login</small><b>Disabled</b></span></div></div></div>
+      <div class="panel"><div class="panel-head"><h3>Disputes</h3><span>Reason required for every staff decision</span></div>${disputes.length?disputes.map(m=>{const a=player(db,m.creatorId),b=player(db,m.joinerId);return `<div class="dispute-card"><div><strong>${esc(m.mode)} ${esc(m.region)} ${money(m.entryCents)}</strong><span>@${esc(a?.username)} vs @${esc(b?.username)}</span></div><a class="button secondary small" href="/matches/${esc(m.id)}">Open dispute controls →</a></div>`}).join(''):`<div class="empty">No disputes.</div>`}</div>
+    </section>
+
     <section class="panel"><div class="panel-head"><h3>Tournaments</h3><span>Test Token prizes are ledgered</span></div><form class="tournament-form" method="post" action="/admin/tournaments"><input name="title" placeholder="Friday Cup" required><select name="mode">${db.settings.modes.map(x=>`<option>${x}</option>`).join('')}</select><select name="region">${db.settings.regions.map(x=>`<option>${x}</option>`).join('')}</select><input type="number" min="2" max="128" name="maxPlayers" value="16"><input type="number" min="0" step="0.01" name="prizeTokens" value="100" title="Prize in Tokens"><button class="primary" type="submit">Create</button></form>
       <div class="admin-tournament-list">${db.tournaments.slice().reverse().map(t=>{const players=(t.playerIds||[]).map(id=>player(db,id)).filter(Boolean);return `<div class="admin-tournament-row"><div><b>${esc(t.title)}</b><small>${esc(t.id)} · ${esc(t.status)} · ${money(t.prizeCents||0)} prize · ${players.length}/${t.maxPlayers}</small></div>${['open','full'].includes(t.status)&&players.length?`<form method="post" action="/admin/tournaments/${esc(t.id)}/settle"><select name="winnerId" required><option value="">Choose winner</option>${players.map(u=>`<option value="${esc(u.id)}">@${esc(u.username)}</option>`).join('')}</select><input name="reason" minlength="5" maxlength="300" placeholder="Required result reason" required><button class="secondary small" type="submit">Award prize</button></form>`:t.status==='completed'?`<span class="success compact-success">Winner @${esc(player(db,t.winnerId)?.username||'Unknown')}</span>`:'<span class="status '+esc(t.status)+'">'+esc(String(t.status).toUpperCase())+'</span>'}</div>`}).join('')||'<div class="empty">No tournaments yet.</div>'}</div>
     </section>
-  </main>`});
-}
-
-function liveMatchesPage(db,user,flash='',filters={}){
-  const tab=filters.tab==='ongoing'?'ongoing':'available';
-  const applyFilters=(items)=>{
-    let list=items;
-    if(filters.mode) list=list.filter(m=>m.mode===filters.mode);
-    if(filters.region) list=list.filter(m=>m.region===filters.region);
-    if(filters.entry) list=list.filter(m=>m.entryCents===Number(filters.entry));
-    return list.slice().reverse();
-  };
-  const availableAll=db.matches.filter(m=>m.status==='waiting'&&m.visibility!=='private');
-  const ongoingAll=db.matches.filter(m=>['ready','active','confirming','disputed','staff_review'].includes(m.status)&&m.visibility!=='private'&&m.spectatorVisible!==false);
-  const shown=applyFilters(tab==='ongoing'?ongoingAll:availableAll);
-  const mine=db.matches.filter(m=>matchPlayerIds(m).includes(user.id)).slice().reverse().slice(0,20);
-  const href=(next)=>`/matches?tab=${next}${filters.mode?'&mode='+encodeURIComponent(filters.mode):''}${filters.region?'&region='+encodeURIComponent(filters.region):''}${filters.entry?'&entry='+encodeURIComponent(filters.entry):''}`;
-  return layout({title:'Matches',user,active:'matches',flash,body:`<main class="app-shell live-matches-shell">
-    <section class="page-head matches-page-head"><div><div class="eyebrow">PLAY NOW</div><h1>Live Matches</h1><p class="muted">Browse challenges waiting for players or watch matches already in progress.</p></div><div class="page-head-actions"><a class="button secondary" href="/matchmaking">Matchmaking</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
-    <div class="live-match-tabs"><a class="${tab==='available'?'active':''}" href="${href('available')}">Available <span>${availableAll.length}</span></a><a class="${tab==='ongoing'?'active':''}" href="${href('ongoing')}">Ongoing <span>${ongoingAll.length}</span></a></div>
-    <form class="filter-bar" method="get" action="/matches"><input type="hidden" name="tab" value="${tab}"><select name="mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option ${filters.mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option ${filters.region===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="entry"><option value="">All entries</option>${db.settings.allowedEntriesCents.map(x=>`<option value="${x}" ${String(filters.entry)===String(x)?'selected':''}>${money(x)}</option>`).join('')}</select><button class="secondary" type="submit">Apply filters</button><a class="filter-clear" href="/matches?tab=${tab}">Reset</a></form>
-    <div class="section-title compact"><h2>${tab==='ongoing'?'Ongoing matches':'Available matches'} <span class="count-badge">${shown.length}</span></h2><span class="muted">${tab==='ongoing'?'Ready checks, active games and reviews':'Open public challenges'}</span></div>
-    ${shown.length?`<section class="cards-grid">${shown.map(m=>matchCard(db,m,user)).join('')}</section>`:`<section class="panel empty-state"><b>${tab==='ongoing'?'No ongoing matches right now.':'No matches fit these filters.'}</b><span>${tab==='ongoing'?'Active matches will appear here automatically.':'Try another region/entry or create a challenge.'}</span></section>`}
-    <div class="section-title"><h2>Your matches</h2></div><section class="panel">${mine.length?mine.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">You haven't created or joined a match yet.</div>`}</section>
-  </main>`});
-}
-
-function matchmakingPage(db,user,flash=''){
-  const queue=(db.matchmakingQueue||[]).find(q=>q.userId===user.id);
-  const waiting=(db.matchmakingQueue||[]).length;
-  const matched=db.matches.filter(m=>m.source==='matchmaking'&&matchPlayerIds(m).includes(user.id)).slice().reverse().slice(0,6);
-  return layout({title:'Matchmaking',user,active:'matchmaking',body:`<main class="app-shell matchmaking-shell">
-    <section class="matchmaking-hero"><div><div class="eyebrow">AUTOMATIC SOLO QUEUE</div><h1>Matchmaking</h1><p>Choose your rules once. PrivateFrontier pairs you with the first compatible verified 1v1 player and creates the match automatically.</p></div><div class="matchmaking-status-card"><small>PLAYERS SEARCHING</small><strong>${waiting}</strong><span>${queue?'You are in queue':'Not currently queued'}</span></div></section>
-    ${flash?`<div class="flash-inline">${esc(flash)}</div>`:''}
-    ${queue?`<section class="panel queue-active-card"><div><span class="queue-pulse"></span><div><small>SEARCHING NOW</small><h2>${esc(queue.mode)} · ${esc(queue.region)}</h2><p>${money(queue.entryCents)} entry · FT${queue.firstTo} · ${esc(queue.ruleset)}</p><span>Joined ${fmtDate(queue.createdAt)}</span></div></div><form method="post" action="/matchmaking/leave"><button class="danger-outline" type="submit">Cancel search</button></form></section>`:`<form class="matchmaking-grid" method="post" action="/matchmaking/join">
-      <section class="panel form-panel stack"><label>Mode</label><div class="radio-grid">${db.settings.modes.filter(m=>m==='1v1').map((m,i)=>`<label class="choice"><input type="radio" name="mode" value="${esc(m)}" ${i===0?'checked':''}><span><b>${esc(m)}</b><small>${m==='1v1'?'Solo queue':'Team queue'}</small></span></label>`).join('')}</div>
-      <label>Region</label><div class="radio-grid three">${db.settings.regions.map((r,i)=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(r)}" ${i===0?'checked':''}><span>${esc(r)}</span></label>`).join('')}</div>
-      <label>Entry</label><div class="radio-grid four">${db.settings.allowedEntriesCents.map((v,i)=>`<label class="choice compact-choice"><input type="radio" name="entryCents" value="${v}" ${i===1?'checked':''}><span>${money(v)}</span></label>`).join('')}</div>
-      <div class="split-fields"><label>First to<select name="firstTo">${db.settings.allowedFirstTo.map(v=>`<option value="${v}" ${v===5?'selected':''}>FT${v}</option>`).join('')}</select></label><label>Ruleset<select name="ruleset">${db.settings.rulesets.map(r=>`<option>${esc(r)}</option>`).join('')}</select></label></div>
-      <button class="primary big" type="submit">Start Matchmaking</button></section>
-      <aside class="matchmaking-info"><article><b>1</b><div><strong>Enter the queue</strong><span>Your Tokens are checked, but not locked yet.</span></div></article><article><b>2</b><div><strong>Compatible player found</strong><span>Mode, region, entry, score target and ruleset must all match.</span></div></article><article><b>3</b><div><strong>Ready check starts</strong><span>Both entries are locked only after the match is created.</span></div></article></aside>
-    </form>`}
-    <div class="section-title"><div><div class="eyebrow">RECENT</div><h2>Matchmaking activity</h2></div><a href="/matches?tab=ongoing">View live matches →</a></div><section class="panel">${matched.length?matched.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">No matchmaking-created matches yet.</div>`}</section>
   </main>`});
 }
 
