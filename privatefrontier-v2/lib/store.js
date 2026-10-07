@@ -39,6 +39,7 @@ function normalizeDb(db) {
   for (const request of db.supportRequests) {
     if (!Array.isArray(request.messages)) request.messages = [];
     if (!request.status) request.status = 'open';
+    if (!request.discordChannelId && request.discordThreadId) request.discordChannelId = request.discordThreadId;
   }
   for (const team of db.teams) {
     if (!Array.isArray(team.memberIds)) team.memberIds = team.ownerId ? [team.ownerId] : [];
