@@ -752,6 +752,7 @@ function makeStage(db, tournament) {
     id: id('tstage'),
     number,
     label: tournament.format === 'double_elimination' ? 'Stage ' + number : 'Round ' + number,
+    kind: 'elimination',
     createdAt: now(),
     completedAt: null,
     matches: []
@@ -831,6 +832,7 @@ function markBracketResult(db, tournament, stage, bracketMatch, winnerEntrantId,
   bracketMatch.status = 'settled';
   bracketMatch.settledAt = now();
   bracketMatch.reason = reason;
+  addOpponentHistory(tournament, bracketMatch.entrantAId, bracketMatch.entrantBId, bracketMatch.matchId || null);
 
   const winnerPlayers = entrantPlayerIds(db, tournament, winnerEntrantId);
   const loserPlayers = entrantPlayerIds(db, tournament, loserEntrantId);
@@ -895,11 +897,13 @@ function completeTournament(db, tournament, championEntrantId, reason = 'Bracket
   tournament.completedAt = now();
   tournament.resultReason = reason;
 
-  const lastResolved = tournament.bracketStages.slice().reverse().flatMap((stage) => stage.matches.slice().reverse()).find((match) => match.loserEntrantId);
-  if (lastResolved) {
-    const runner = entrantRecord(tournament, lastResolved.loserEntrantId);
-    if (runner) runner.placement = 2;
-    tournament.runnerUpEntrantId = lastResolved.loserEntrantId;
+  if (isEliminationFormat(tournament)) {
+    const lastResolved = tournament.bracketStages.slice().reverse().flatMap((stage) => stage.matches.slice().reverse()).find((match) => match.loserEntrantId);
+    if (lastResolved) {
+      const runner = entrantRecord(tournament, lastResolved.loserEntrantId);
+      if (runner) runner.placement = 2;
+      tournament.runnerUpEntrantId = lastResolved.loserEntrantId;
+    }
   }
 
   awardTournamentPrize(db, tournament, championEntrantId);
