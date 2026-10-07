@@ -1781,7 +1781,7 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/profile') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.profilePage(db, auth.user, auth.user));
+    return send(res, 200, views.profilePage(db, auth.user, auth.user, url.searchParams.get('msg') || ''));
   }
 
   if (req.method === 'GET' && pathname === '/players') {
@@ -1795,7 +1795,7 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const target = db.users.find((u) => u.username.toLowerCase() === decodeURIComponent(playerProfile[1]).toLowerCase());
     if (!target || ((target.profileHiddenAt || target.bannedAt) && !auth.user.isAdmin && target.id !== auth.user.id)) return send(res, 404, views.layout({ title: 'Player Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Player not found.</div></main>' }));
-    return send(res, 200, views.profilePage(db, auth.user, target));
+    return send(res, 200, views.profilePage(db, auth.user, target, url.searchParams.get('msg') || ''));
   }
 
   if (req.method === 'GET' && pathname === '/leaderboard') {
@@ -1836,12 +1836,15 @@ async function handler(req, res) {
       name,
       ownerId: auth.user.id,
       memberIds: [auth.user.id],
+      captainIds: [],
       maxMembers: 5,
       wins: 0,
       losses: 0,
+      activity: [{ id: id('tevt'), type: 'created', text: '@' + auth.user.username + ' created the team.', actorUserId: auth.user.id, createdAt: now() }],
       createdAt: now()
     };
     db.teams.push(team);
+    addAudit(db, { actorUserId: auth.user.id, action: 'create_team', entityType: 'team', entityId: team.id, after: { name: team.name } });
     saveDb(db);
     return redirect(res, '/teams?msg=' + encodeURIComponent('Team created.'));
   }
@@ -1860,14 +1863,21 @@ async function handler(req, res) {
     if ((team.memberIds || []).length >= (team.maxMembers || 5)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
     const existing = db.teamInvites.find((x) => x.teamId === team.id && x.invitedUserId === target.id && x.status === 'pending');
     if (!existing) {
-      db.teamInvites.push({
+      const createdAt = now();
+      const invite = {
         id: id('tinv'),
         teamId: team.id,
         invitedUserId: target.id,
         invitedByUserId: auth.user.id,
         status: 'pending',
-        createdAt: now()
-      });
+        createdAt,
+        expiresAt: new Date(Date.now() + Number(db.settings.teamInviteExpiryHours || 72) * 3600000).toISOString()
+      };
+      db.teamInvites.push(invite);
+      team.activity = Array.isArray(team.activity) ? team.activity : [];
+      team.activity.push({ id: id('tevt'), type: 'invite', text: '@' + auth.user.username + ' invited @' + target.username + '.', actorUserId: auth.user.id, targetUserId: target.id, createdAt });
+      addNotification(db, target.id, { type: 'team', title: 'Team invite', message: '@' + auth.user.username + ' invited you to ' + team.name + '.', href: '/teams' });
+      addAudit(db, { actorUserId: auth.user.id, action: 'invite_team_member', entityType: 'team', entityId: team.id, metadata: { targetUserId: target.id, inviteId: invite.id } });
       saveDb(db);
     }
     return redirect(res, '/teams?msg=' + encodeURIComponent('Team invite sent.'));
@@ -1878,6 +1888,12 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const invite = db.teamInvites.find((x) => x.id === teamInviteAction[1] && x.invitedUserId === auth.user.id && x.status === 'pending');
     if (!invite) return redirect(res, '/teams?msg=' + encodeURIComponent('Invite not found.'));
+    if (invite.expiresAt && Date.now() > new Date(invite.expiresAt).getTime()) {
+      invite.status = 'expired';
+      invite.respondedAt = now();
+      saveDb(db);
+      return redirect(res, '/teams?msg=' + encodeURIComponent('That team invite expired.'));
+    }
     const team = db.teams.find((t) => t.id === invite.teamId);
     if (!team) {
       invite.status = 'expired';
@@ -1889,9 +1905,16 @@ async function handler(req, res) {
       if (!team.memberIds.includes(auth.user.id)) team.memberIds.push(auth.user.id);
       invite.status = 'accepted';
       invite.respondedAt = now();
+      team.activity = Array.isArray(team.activity) ? team.activity : [];
+      team.activity.push({ id: id('tevt'), type: 'joined', text: '@' + auth.user.username + ' joined the team.', actorUserId: auth.user.id, createdAt: now() });
+      addNotification(db, team.ownerId, { type: 'team', title: 'Player joined team', message: '@' + auth.user.username + ' joined ' + team.name + '.', href: '/teams' });
+      addAudit(db, { actorUserId: auth.user.id, action: 'accept_team_invite', entityType: 'team', entityId: team.id });
     } else {
       invite.status = 'declined';
       invite.respondedAt = now();
+      team.activity = Array.isArray(team.activity) ? team.activity : [];
+      team.activity.push({ id: id('tevt'), type: 'declined', text: '@' + auth.user.username + ' declined a team invite.', actorUserId: auth.user.id, createdAt: now() });
+      addAudit(db, { actorUserId: auth.user.id, action: 'decline_team_invite', entityType: 'team', entityId: team.id });
     }
     saveDb(db);
     return redirect(res, '/teams?msg=' + encodeURIComponent(teamInviteAction[2] === 'accept' ? 'Team joined.' : 'Invite declined.'));
@@ -1904,6 +1927,11 @@ async function handler(req, res) {
     if (!team || !team.memberIds.includes(auth.user.id)) return redirect(res, '/teams');
     if (team.ownerId === auth.user.id) return redirect(res, '/teams?msg=' + encodeURIComponent('Team owners must delete the team instead of leaving it.'));
     team.memberIds = team.memberIds.filter((uid) => uid !== auth.user.id);
+    team.captainIds = (team.captainIds || []).filter((uid) => uid !== auth.user.id);
+    team.activity = Array.isArray(team.activity) ? team.activity : [];
+    team.activity.push({ id: id('tevt'), type: 'left', text: '@' + auth.user.username + ' left the team.', actorUserId: auth.user.id, createdAt: now() });
+    addNotification(db, team.ownerId, { type: 'team', title: 'Player left team', message: '@' + auth.user.username + ' left ' + team.name + '.', href: '/teams' });
+    addAudit(db, { actorUserId: auth.user.id, action: 'leave_team', entityType: 'team', entityId: team.id });
     saveDb(db);
     return redirect(res, '/teams?msg=' + encodeURIComponent('You left the team.'));
   }
@@ -1916,10 +1944,36 @@ async function handler(req, res) {
     const body = await parseBody(req);
     const memberId = String(body.memberId || '');
     if (memberId && memberId !== team.ownerId) {
+      const removed = db.users.find((u) => u.id === memberId);
       team.memberIds = team.memberIds.filter((uid) => uid !== memberId);
+      team.captainIds = (team.captainIds || []).filter((uid) => uid !== memberId);
+      team.activity = Array.isArray(team.activity) ? team.activity : [];
+      team.activity.push({ id: id('tevt'), type: 'removed', text: (removed ? '@' + removed.username : 'A member') + ' was removed by @' + auth.user.username + '.', actorUserId: auth.user.id, targetUserId: memberId, createdAt: now() });
+      addNotification(db, memberId, { type: 'team', title: 'Removed from team', message: 'You were removed from ' + team.name + '.', href: '/teams' });
+      addAudit(db, { actorUserId: auth.user.id, action: 'remove_team_member', entityType: 'team', entityId: team.id, metadata: { memberId } });
       saveDb(db);
     }
     return redirect(res, '/teams?msg=' + encodeURIComponent('Team member updated.'));
+  }
+
+  const teamCaptain = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/captain$/);
+  if (req.method === 'POST' && teamCaptain) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const team = db.teams.find((t) => t.id === teamCaptain[1]);
+    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    const body = await parseBody(req);
+    const memberId = String(body.memberId || '');
+    if (!memberId || memberId === team.ownerId || !(team.memberIds || []).includes(memberId)) return redirect(res, '/teams?msg=' + encodeURIComponent('Invalid team member.'));
+    team.captainIds = Array.isArray(team.captainIds) ? team.captainIds : [];
+    const becomingCaptain = !team.captainIds.includes(memberId);
+    team.captainIds = becomingCaptain ? [...team.captainIds, memberId] : team.captainIds.filter((uid) => uid !== memberId);
+    const member = db.users.find((u) => u.id === memberId);
+    team.activity = Array.isArray(team.activity) ? team.activity : [];
+    team.activity.push({ id: id('tevt'), type: 'captain', text: (member ? '@' + member.username : 'A member') + (becomingCaptain ? ' was promoted to Captain.' : ' is no longer a Captain.'), actorUserId: auth.user.id, targetUserId: memberId, createdAt: now() });
+    addNotification(db, memberId, { type: 'team', title: becomingCaptain ? 'Promoted to Captain' : 'Captain role removed', message: team.name + ' updated your team role.', href: '/teams' });
+    addAudit(db, { actorUserId: auth.user.id, action: becomingCaptain ? 'promote_team_captain' : 'demote_team_captain', entityType: 'team', entityId: team.id, metadata: { memberId } });
+    saveDb(db);
+    return redirect(res, '/teams?msg=' + encodeURIComponent(becomingCaptain ? 'Captain promoted.' : 'Captain role removed.'));
   }
 
   const teamDelete = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/delete$/);
@@ -2293,23 +2347,8 @@ async function handler(req, res) {
     return send(res, 200, views.supportAdminPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
-  const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(resolve|close)$/);
-  if (req.method === 'POST' && supportAction) {
-    const auth = requireAdmin(req, res, db); if (!auth) return;
-    const request = db.supportRequests.find((r) => r.id === supportAction[1]);
-    if (!request) return redirect(res, '/admin/support?msg=Support%20request%20not%20found');
-    request.status = 'resolved';
-    request.resolvedAt = now();
-    request.resolvedByDiscordId = auth.user.discordId || null;
-    request.emergencyEscalatedAt = null;
-    request.emergencyEscalatedByDiscordId = null;
-    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
-    request.updatedAt = now();
-    request.updatedByUserId = auth.user.id;
-    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'resolve support request ' + request.id, createdAt: now() });
-    saveDb(db);
-    return redirect(res, '/admin/support?msg=' + encodeURIComponent('Support request resolved'));
-  }
+  // Resolution is intentionally handled from the live ticket page so staff must record a reason.
+
 
   if (req.method === 'GET' && pathname === '/admin') {
     const auth = requireAdmin(req, res, db); if (!auth) return;
