@@ -1,8 +1,8 @@
 {
   "name": "privatefrontier-mvp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
-  "description": "PrivateFrontier V6 Discord-gated competitive match platform using test credits.",
+  "description": "PrivateFrontier V7 Discord-gated competitive match platform using test credits.",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js"
