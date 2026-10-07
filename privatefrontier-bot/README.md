@@ -1,36 +1,101 @@
 # PrivateFrontier Discord Bot
 
-This is the custom PrivateFrontier Discord bot. It is kept in its own folder so website development can stay paused while the Discord side is built.
+FrontierBOT V2 is the Discord-side foundation for PrivateFrontier. This update does **not** change the website.
 
-## Current commands
+## Commands
 
-**General**
+### General
 - `/help`
 - `/status`
 - `/website`
+- `/rules`
+- `/botinfo`
+- `/permissions`
+- `/userinfo [user]`
 
-**Account**
+### Website-ready
+These stay prepared for the future PrivateFrontier API. Until the API is connected, they return a clean paused-integration message instead of fake data.
 - `/link code`
 - `/unlink`
 - `/profile [username]`
 - `/balance`
-
-**Competition**
 - `/leaderboard [category]`
 - `/matches [mode] [region]`
 - `/match id`
 - `/tournaments`
 
-**Staff**
-- `/announce title message` — requires Manage Server
+### Support
+- `/support` opens a form
+- `/report user reason`
+- `/case id`
+- Staff can Claim, Close and Reopen support/report cases with buttons
+- Support/report spam has a cooldown
+- Cases persist in `data/state.json`
 
-## Website integration
+### Server setup
+- `/setup view`
+- `/setup set support_channel logs_channel announcements_channel staff_role`
 
-The bot itself can run now. Commands that require website data are already wired to a private API contract, but the website API endpoints are intentionally not being added while website work is paused.
+### Moderation / staff
+- `/warn`
+- `/warnings`
+- `/clearwarnings`
+- `/timeout`
+- `/untimeout`
+- `/kick`
+- `/ban`
+- `/unban`
+- `/purge`
+- `/announce`
+- `/maintenance`
 
-Until that integration is added, those commands respond with a clear “website connection comes next” message instead of fake data.
+Warnings, cases and server bot configuration persist locally.
 
-Expected future endpoints:
+## .env
+
+Copy `.env.example` to `.env` and fill in:
+
+```env
+DISCORD_TOKEN=your_bot_token
+DISCORD_CLIENT_ID=your_application_id
+DISCORD_GUILD_ID=your_test_server_id
+BOT_OWNER_ID=your_discord_user_id_optional
+
+PRIVATEFRONTIER_URL=http://localhost:3000
+PRIVATEFRONTIER_API_URL=http://localhost:3000
+BOT_API_KEY=
+```
+
+Never commit `.env` or share the bot token.
+
+## Run
+
+```bash
+npm install
+npm start
+```
+
+## Bot permissions for all V2 features
+
+Keep **Administrator OFF**. Give the bot only what you actually use:
+
+- View Channels
+- Send Messages
+- Embed Links
+- Read Message History
+- Use Application Commands
+- Manage Messages — needed for `/purge`
+- Moderate Members — needed for `/timeout`
+- Kick Members — needed for `/kick`
+- Ban Members — needed for `/ban`
+
+Support cases are posted into a configured staff channel, so Manage Channels is not required.
+
+No privileged gateway intents are required for the current V2 command set.
+
+## Website integration later
+
+The website stays frozen in this update. When website work resumes, FrontierBOT is ready for:
 
 - `POST /api/bot/link`
 - `POST /api/bot/unlink`
@@ -40,45 +105,3 @@ Expected future endpoints:
 - `GET /api/bot/matches`
 - `GET /api/bot/matches/:id`
 - `GET /api/bot/tournaments`
-
-## Setup
-
-1. Create an app in the Discord Developer Portal.
-2. Add a Bot to the app.
-3. Copy the Bot Token.
-4. Copy the Application / Client ID.
-5. In Discord, enable Developer Mode and copy your server ID.
-6. Copy `.env.example` to `.env`.
-7. Fill in the values.
-
-```env
-DISCORD_TOKEN=your_bot_token
-DISCORD_CLIENT_ID=your_application_id
-DISCORD_GUILD_ID=your_test_server_id
-
-PRIVATEFRONTIER_URL=http://localhost:3000
-PRIVATEFRONTIER_API_URL=http://localhost:3000
-BOT_API_KEY=
-```
-
-Never put your real bot token in GitHub or send it in a public message.
-
-Then run:
-
-```bash
-npm install
-npm start
-```
-
-Keeping `DISCORD_GUILD_ID` set while testing makes command updates appear in that server immediately. Later, it can be removed to register global commands.
-
-## Current permissions
-
-The bot currently needs:
-
-- View Channels
-- Send Messages
-- Embed Links
-- Use Application Commands
-
-`/announce` is additionally limited to members with Manage Server.
