@@ -1038,6 +1038,26 @@ async function syncSupportOutbox() {
 
       await api.supportStateDelivered(request.id, item.version).catch(() => {});
     }
+
+    for (const item of outbox.reopenRequests || []) {
+      const request = item.request || {};
+      const guild = client.guilds.cache.get(request.guildId || GUILD_ID) || await client.guilds.fetch(request.guildId || GUILD_ID).catch(() => null);
+      if (!guild) continue;
+      const state = loadState();
+      const config = guildConfig(state, guild.id);
+      const reviewRoom = await ensureReopenRequestsRoom(guild, config);
+      if (!reviewRoom) continue;
+
+      const reviewMessage = await reviewRoom.send({
+        embeds: [reopenReviewEmbed(request)],
+        components: [reopenReviewRow(request.id)]
+      }).catch(() => null);
+      if (!reviewMessage) continue;
+
+      await api.supportReopenReviewLink(request.id, reviewRoom.id, reviewMessage.id).catch(async () => {
+        await reviewMessage.delete().catch(() => {});
+      });
+    }
   } catch (err) {
     if (err.code !== 'API_NOT_CONFIGURED') console.error('[support sync]', err.message || err);
   } finally {
