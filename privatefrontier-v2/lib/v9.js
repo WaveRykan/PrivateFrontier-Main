@@ -360,6 +360,16 @@ async function handle(ctx){
     return send(res,200,v.matchesPage(db,auth.user,url.searchParams.get('msg')||'',filters)),true;
   }
 
+  const deletePreset=pathname.match(/^\/matches\/presets\/(0|1)\/delete$/);
+  if(req.method==='POST'&&deletePreset){
+    const auth=requireUser(req,res,db);if(!auth)return true;const index=Number(deletePreset[1]);
+    auth.user.savedMatchPresets=Array.isArray(auth.user.savedMatchPresets)?auth.user.savedMatchPresets:[];
+    if(index<0||index>=auth.user.savedMatchPresets.length)return redirect(res,'/matches/create?msg='+encodeURIComponent('Preset not found.')),true;
+    const removed=auth.user.savedMatchPresets.splice(index,1)[0];
+    audit(db,{actorUserId:auth.user.id,action:'match_preset_deleted',targetType:'user',targetId:auth.user.id,before:removed});
+    saveDb(db);return redirect(res,'/matches/create?msg='+encodeURIComponent('Saved preset deleted.')),true;
+  }
+
   if(req.method==='GET'&&pathname==='/matches/create'){
     const auth=requireUser(req,res,db);if(!auth)return true;const pi=url.searchParams.has('preset')?Number(url.searchParams.get('preset')):null;return send(res,200,v.createMatchPage(db,auth.user,url.searchParams.get('msg')||'',Number.isInteger(pi)?pi:null)),true;
   }
