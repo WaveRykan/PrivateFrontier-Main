@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const querystring = require('querystring');
 
-const { loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify } = require('./lib/store');
+const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify } = require('./lib/store');
 const { createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
 const views = require('./lib/html');
 const v9 = require('./lib/v9');
@@ -431,6 +431,38 @@ async function handler(req, res) {
 
   if (pathname.startsWith('/api/bot/')) {
     if (!botApiAuthorized(req)) return sendJson(res, BOT_API_KEY ? 401 : 503, { message: BOT_API_KEY ? 'Unauthorized.' : 'Bot API is not configured.' });
+
+    const botSupportAttachment = pathname.match(/^\/api\/bot\/support-attachments\/(att_[a-f0-9]+)$/);
+    if (req.method === 'GET' && botSupportAttachment) {
+      let found = null;
+      for (const request of db.supportRequests || []) {
+        for (const message of request.messages || []) {
+          const attachment = (message.attachments || []).find((a) => a.id === botSupportAttachment[1] && a.storageName);
+          if (attachment) { found = attachment; break; }
+        }
+        if (found) break;
+      }
+      if (!found) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Attachment not found.');
+        return;
+      }
+      const file = path.join(DATA_DIR, 'uploads', path.basename(found.storageName));
+      if (!fs.existsSync(file)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Attachment not found.');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': found.mime || 'application/octet-stream',
+        'Content-Disposition': 'attachment; filename="' + String(found.name || 'attachment').replace(/["\r\n]/g, '_') + '"',
+        'Content-Length': fs.statSync(file).size,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private,no-store'
+      });
+      fs.createReadStream(file).pipe(res);
+      return;
+    }
 
     if (req.method === 'GET' && pathname === '/api/bot/me') {
       const discordId = String(url.searchParams.get('discordId') || '');
