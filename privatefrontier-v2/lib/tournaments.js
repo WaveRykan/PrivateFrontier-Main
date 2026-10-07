@@ -937,6 +937,14 @@ function completeTournament(db, tournament, championEntrantId, reason = 'Bracket
       if (runner) runner.placement = 2;
       tournament.runnerUpEntrantId = lastResolved.loserEntrantId;
     }
+    const runnerId = tournament.runnerUpEntrantId || null;
+    const remaining = tournament.entrants.filter((entrant) => entrant.id !== championEntrantId && entrant.id !== runnerId);
+    remaining.sort((a,b) => {
+      const aStage = Number.isFinite(Number(a.eliminatedStage)) ? Number(a.eliminatedStage) : -1;
+      const bStage = Number.isFinite(Number(b.eliminatedStage)) ? Number(b.eliminatedStage) : -1;
+      return bStage - aStage || Number(b.wins||0) - Number(a.wins||0) || Number(a.seed||9999) - Number(b.seed||9999);
+    });
+    remaining.forEach((entrant,index)=>{ entrant.placement = index + 3; });
   }
 
   awardTournamentPrize(db, tournament, championEntrantId);
