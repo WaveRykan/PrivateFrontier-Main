@@ -624,6 +624,21 @@ function adminDisputeList(db){
   }).join('');
 }
 
+function moderationControls(u){
+  const notes=Array.isArray(u.staffNotes)?u.staffNotes.slice().reverse().slice(0,2):[];
+  return `<div class="moderation-actions">
+    <form method="post" action="/admin/users/${u.id}/${u.leaderboardHiddenAt?'show-leaderboard':'hide-leaderboard'}"><button class="ghost small" type="submit">${u.leaderboardHiddenAt?'Restore leaderboard':'Remove leaderboard'}</button></form>
+    <form method="post" action="/admin/users/${u.id}/${u.profileHiddenAt?'show-profile':'hide-profile'}"><button class="ghost small" type="submit">${u.profileHiddenAt?'Show profile':'Hide profile'}</button></form>
+    <form method="post" action="/admin/users/${u.id}/${u.bannedAt?'unban':'ban'}" onsubmit="return confirm('${u.bannedAt?'Unblock this account and its stored IP bans?':'Block this account and ban its known IP addresses?'}')"><button class="${u.bannedAt?'secondary':'danger-outline'} small" type="submit">${u.bannedAt?'Unblock':'Block account'}</button></form>
+    <a class="button secondary small" href="/players/${encodeURIComponent(u.username)}">Inspect</a>
+  </div>
+  <div class="moderation-internal">
+    <form method="post" action="/admin/users/${u.id}/standing" class="inline-form"><label>Internal standing</label><select name="standing"><option value="good" ${u.accountStanding==='good'?'selected':''}>Good standing</option><option value="warning" ${u.accountStanding==='warning'?'selected':''}>Warning</option><option value="restricted" ${u.accountStanding==='restricted'?'selected':''}>Restricted</option></select><button class="secondary small" type="submit">Save</button></form>
+    <form method="post" action="/admin/users/${u.id}/note" class="inline-form"><input name="note" maxlength="1000" placeholder="Private staff note" required><button class="secondary small" type="submit">Add note</button></form>
+    ${notes.length?`<div class="staff-notes">${notes.map(n=>`<div><b>${esc(n.text)}</b><small>${fmtDate(n.createdAt)}</small></div>`).join('')}</div>`:'<span class="field-note">No private staff notes.</span>'}
+  </div>`;
+}
+
 function adminPage(db,user,flash=''){
   const disputes=db.matches.filter(m=>['disputed','staff_review'].includes(m.status));
   const blocked=db.users.filter(u=>u.bannedAt).length, hidden=db.users.filter(u=>u.profileHiddenAt||u.leaderboardHiddenAt).length;
@@ -652,12 +667,7 @@ function adminPage(db,user,flash=''){
         <div class="moderation-identity">${userAvatar(u,'sm')}<div><b>@${esc(u.username)}</b><small>${esc(u.email)}</small><small>IP: ${esc(u.lastIp||'not recorded')}</small></div></div>
         <div class="moderation-stats"><span>${s.wins}W ${s.losses}L</span><span>${money(userBalance(db,u.id))}</span></div>
         <div class="moderation-flags">${u.bannedAt?'<span class="flag banned">BLOCKED</span>':''}${u.profileHiddenAt?'<span class="flag hidden">PROFILE HIDDEN</span>':''}${u.leaderboardHiddenAt?'<span class="flag hidden">LEADERBOARD HIDDEN</span>':''}</div>
-        <div class="moderation-actions">
-          <form method="post" action="/admin/users/${u.id}/${u.leaderboardHiddenAt?'show-leaderboard':'hide-leaderboard'}"><button class="ghost small" type="submit">${u.leaderboardHiddenAt?'Restore leaderboard':'Remove leaderboard'}</button></form>
-          <form method="post" action="/admin/users/${u.id}/${u.profileHiddenAt?'show-profile':'hide-profile'}"><button class="ghost small" type="submit">${u.profileHiddenAt?'Show profile':'Hide profile'}</button></form>
-          <form method="post" action="/admin/users/${u.id}/${u.bannedAt?'unban':'ban'}" onsubmit="return confirm('${u.bannedAt?'Unblock this account and its stored IP bans?':'Block this account and ban its known IP addresses?'}')"><button class="${u.bannedAt?'secondary':'danger-outline'} small" type="submit">${u.bannedAt?'Unblock':'Block account'}</button></form>
-          <a class="button secondary small" href="/players/${encodeURIComponent(u.username)}">Inspect</a>
-        </div>
+        ${moderationControls(u)}
       </article>`}).join('')||'<div class="empty">No players yet.</div>'}</div>
     </section>
     <section class="panel"><div class="panel-head"><h3>Create tournament</h3></div><form class="tournament-form" method="post" action="/admin/tournaments"><input name="title" placeholder="Friday Cup" required><select name="mode">${db.settings.modes.map(x=>`<option>${x}</option>`).join('')}</select><select name="region">${db.settings.regions.map(x=>`<option>${x}</option>`).join('')}</select><input type="number" min="2" max="128" name="maxPlayers" value="16"><input type="number" min="0" name="prizeCents" value="10000" title="Prize in cents"><button class="primary" type="submit">Create</button></form></section>
