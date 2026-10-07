@@ -1450,3 +1450,126 @@ input::placeholder,textarea::placeholder{color:var(--ink-4)}
   .reef-aurora{animation:none}
   *,*:before,*:after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
 }
+
+
+/* ==========================================================================
+   Part 1 upgrade: Rubik + live matches + matchmaking + tournament spotlight
+   ========================================================================== */
+:root{
+  --font-display:"Rubik",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-body:"Rubik",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+html,body,button,input,select,textarea{font-family:var(--font-body)!important}
+h1,h2,h3,h4,h5,h6,.brand-word,.hero-lockup-word,.stat-value,.trn-card-title{font-family:var(--font-display)!important}
+
+.live-match-tabs{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;
+  padding:5px;margin:0 0 18px;border:1px solid var(--hairline);
+  background:rgba(16,16,18,.84);border-radius:var(--r-lg)
+}
+.live-match-tabs a{
+  display:flex;align-items:center;justify-content:center;gap:9px;min-height:44px;
+  border-radius:var(--r);font-weight:700;color:var(--ink-3);transition:.18s
+}
+.live-match-tabs a span{
+  min-width:28px;padding:2px 8px;text-align:center;border-radius:999px;
+  background:rgba(255,255,255,.06);font-size:12px
+}
+.live-match-tabs a:hover{color:var(--ink);background:rgba(255,255,255,.035)}
+.live-match-tabs a.active{
+  background:linear-gradient(135deg,#ffc400,#ffb000);color:#171000;
+  box-shadow:0 8px 24px rgba(255,190,0,.15)
+}
+.live-match-tabs a.active span{background:rgba(0,0,0,.18);color:#171000}
+.matches-page-head{margin-bottom:14px}
+
+.matchmaking-hero{
+  display:grid;grid-template-columns:minmax(0,1.5fr) minmax(220px,.5fr);gap:24px;
+  padding:34px;margin-bottom:18px;border:1px solid rgba(255,196,0,.2);
+  border-radius:var(--r-lg);background:
+    radial-gradient(circle at 86% 20%,rgba(255,196,0,.11),transparent 28%),
+    linear-gradient(135deg,#0d0d0f,#111113 60%,#171205);
+  box-shadow:var(--carbon-shadow)
+}
+.matchmaking-hero h1{font-size:48px;line-height:1;margin:3px 0 12px}
+.matchmaking-hero p{max-width:710px;margin:0;color:var(--ink-3)}
+.matchmaking-status-card{
+  min-height:150px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  border:1px solid rgba(255,196,0,.22);border-radius:var(--r-lg);
+  background:rgba(7,7,8,.72);text-align:center
+}
+.matchmaking-status-card small{font-size:10px;letter-spacing:.15em;color:#d8a900}
+.matchmaking-status-card strong{font-size:46px;line-height:1;margin:8px 0;color:#ffc400}
+.matchmaking-status-card span{font-size:12px;color:var(--ink-3)}
+.matchmaking-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,.55fr);gap:18px}
+.matchmaking-info{display:flex;flex-direction:column;gap:10px}
+.matchmaking-info article{
+  display:flex;gap:13px;padding:18px;border:1px solid var(--hairline);border-radius:var(--r-lg);
+  background:var(--carbon-surface);box-shadow:var(--carbon-shadow)
+}
+.matchmaking-info article>b{
+  width:32px;height:32px;display:grid;place-items:center;flex:none;border-radius:50%;
+  border:1px solid rgba(255,196,0,.35);background:rgba(255,196,0,.08);color:#ffc400
+}
+.matchmaking-info article div{display:flex;flex-direction:column;gap:3px}
+.matchmaking-info article span{font-size:12px;color:var(--ink-3)}
+.queue-active-card{
+  display:flex;align-items:center;justify-content:space-between;gap:22px;padding:24px;
+  border-color:rgba(255,196,0,.25)
+}
+.queue-active-card>div{display:flex;align-items:center;gap:16px}
+.queue-active-card h2{margin:2px 0 3px}
+.queue-active-card p,.queue-active-card span{margin:0;color:var(--ink-3)}
+.queue-pulse{
+  width:14px;height:14px;border-radius:50%;background:#ffc400;box-shadow:0 0 0 0 rgba(255,196,0,.5);
+  animation:queuePulse 1.6s infinite
+}
+@keyframes queuePulse{70%{box-shadow:0 0 0 12px rgba(255,196,0,0)}100%{box-shadow:0 0 0 0 rgba(255,196,0,0)}}
+.flash-inline{margin:0 0 16px;padding:12px 14px;border:1px solid rgba(255,196,0,.2);background:rgba(255,196,0,.06);border-radius:var(--r);color:#e8d28a}
+
+.tournament-feature{
+  display:grid;grid-template-columns:minmax(320px,.85fr) minmax(0,1.15fr);gap:58px;
+  align-items:center;min-height:430px;padding:38px 42px;margin:0 0 44px;
+  border:1px solid rgba(255,196,0,.13);border-radius:var(--r-lg);
+  background:radial-gradient(circle at 16% 50%,rgba(255,196,0,.07),transparent 30%),#09090a;
+  overflow:hidden
+}
+.tournament-stack{position:relative;min-height:260px}
+.tournament-mini-card{
+  position:absolute;left:8%;right:8%;padding:17px;border:1px solid rgba(255,196,0,.22);
+  border-radius:12px;background:#111113;box-shadow:0 16px 45px rgba(0,0,0,.38);
+  transform-origin:center
+}
+.tournament-mini-card.mini-0{top:0;z-index:3;transform:rotate(2deg)}
+.tournament-mini-card.mini-1{top:62px;left:12%;right:4%;z-index:2;transform:rotate(-1deg);opacity:.86}
+.tournament-mini-card.mini-2{top:122px;left:16%;right:0;z-index:1;transform:rotate(-3deg);opacity:.7}
+.tournament-mini-card>div:first-child{display:flex;align-items:center;gap:8px}
+.tournament-mini-card>div:first-child span{
+  display:grid;place-items:center;min-width:28px;height:28px;padding:0 7px;border-radius:6px;
+  background:#2a1438;color:#d6a8ff;font-size:11px;font-weight:800
+}
+.tournament-mini-card b{font-size:14px}
+.tournament-mini-card small{display:block;margin:10px 0;color:var(--ink-4)}
+.tournament-mini-card>div:last-child{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.tournament-mini-card em{
+  font-style:normal;color:#5ee190;background:rgba(52,199,123,.09);
+  border:1px solid rgba(52,199,123,.25);padding:4px 8px;border-radius:6px;font-size:11px;font-weight:800
+}
+.tournament-mini-card strong{color:#ffc400;font-size:12px}
+.tournament-feature-copy .feature-pill{
+  display:inline-flex;padding:5px 11px;border:1px solid rgba(255,196,0,.28);
+  border-radius:999px;background:rgba(255,196,0,.06);color:#ffc400;
+  font-size:11px;font-weight:800;letter-spacing:.08em
+}
+.tournament-feature-copy h1{font-size:48px;line-height:1.02;margin:20px 0 14px}
+.tournament-feature-copy p{max-width:610px;color:var(--ink-3);font-size:16px}
+.tournament-feature-copy ul{list-style:none;margin:24px 0;padding:0;display:grid;gap:10px;color:var(--ink-2)}
+.tournament-feature-copy li:before{content:"✓";display:inline-grid;place-items:center;width:22px;height:22px;margin-right:10px;border-radius:6px;background:rgba(255,196,0,.08);color:#ffc400}
+.tournament-cta{background:#ffc400!important;color:#171000!important;border:1px solid #ffc400!important}
+
+@media(max-width:860px){
+  .matchmaking-hero,.matchmaking-grid,.tournament-feature{grid-template-columns:1fr}
+  .tournament-feature{gap:18px;padding:26px 20px}
+  .tournament-stack{min-height:240px}
+  .queue-active-card{align-items:flex-start;flex-direction:column}
+}
