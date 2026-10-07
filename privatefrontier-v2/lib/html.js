@@ -469,15 +469,132 @@ function adminPage(db,user,flash=''){
 }
 
 function dashboardPage(db,user,flash=''){
-  const s=userStats(db,user.id), balance=userBalance(db,user.id), streamer=Boolean(user.streamerMode?.enabled), shownBalance=streamer&&user.streamerMode?.hideBalance?'•••• Tokens':money(balance);
-  const open=db.matches.filter(m=>m.status==='waiting'&&!matchPlayerIds(m).includes(user.id)&&m.visibility!=='private').slice(-6).reverse();
-  const mine=db.matches.filter(m=>matchPlayerIds(m).includes(user.id)&&['waiting','ready','active','confirming','disputed','staff_review'].includes(m.status)).slice(-4).reverse();
-  const completed=db.matches.filter(m=>m.status==='settled').length;
-  const platformEarned=db.matches.filter(m=>m.status==='settled').reduce((x,m)=>x+(m.feeCents||0),0);
-  return layout({title:'Discover',user,active:'dashboard',flash,body:`<main class="app-shell"><section class="hero-banner"><div>${heroLockup()}<div class="eyebrow">PRIVATE COMPETITIVE HUB</div><h1>Play matches.<br><span>Build your record.</span></h1><p>Invite-only 1v1 and 2v2 competition across EU, NA and ME.</p><div class="hero-actions"><a class="button primary" href="/matches/create">Create a match</a><a class="button secondary" href="/matches">Browse matches</a></div></div><div class="hero-side"><div class="wallet-card"><small>YOUR TEST BALANCE</small><strong>${esc(shownBalance)}</strong><a href="/wallet">Open wallet →</a></div><div class="record-mini"><span><small>RECORD</small><b>${s.wins}W ${s.losses}L</b></span><span><small>WIN RATE</small><b>${pct(s.wins,s.matches)}%</b></span><span><small>STREAK</small><b>${s.streak}</b></span></div></div></section>
-  <div class="section-title compact"><div><div class="eyebrow">OPEN NOW</div><h2>Available matches</h2></div><a href="/matches">See all →</a></div>${open.length?`<section class="cards-grid">${open.map(m=>matchCard(db,m,user)).join('')}</section>`:`<section class="panel empty-state"><b>No open matches right now.</b><span>Create a challenge and invite someone in.</span></section>`}
-  <div class="stats-grid wide-stats"><div class="stat"><div class="stat-label">SETTLED MATCHES</div><div class="stat-value">${completed}</div></div><div class="stat"><div class="stat-label">TEST PLATFORM FEES</div><div class="stat-value">${money(platformEarned)}</div></div><div class="stat"><div class="stat-label">YOUR MATCHES</div><div class="stat-value">${s.matches}</div></div></div>
-  <div class="dashboard-grid"><section><div class="section-title compact"><div><div class="eyebrow">YOUR ACTIVITY</div><h2>Active matches</h2></div></div><div class="panel">${mine.length?mine.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">Nothing active.</div>`}</div></section><section><div class="section-title compact"><div><div class="eyebrow">TOP PLAYERS</div><h2>Leaderboard</h2></div><a href="/leaderboard">Full board →</a></div><div class="panel">${leaderboardRows(db,'earned')}</div></section></div></main>`});
+  const nowMs=Date.now();
+  const fmtCount=(value)=>new Intl.NumberFormat('en-US',{maximumFractionDigits:0}).format(Number(value||0));
+  const fmtTokens=(cents)=>{
+    const value=Number(cents||0)/100;
+    return new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(value);
+  };
+  const onlinePlayers=(db.users||[]).filter(u=>{
+    if(u.bannedAt)return false;
+    const seen=new Date(u.lastSeenAt||0).getTime();
+    return Number.isFinite(seen)&&seen>0&&nowMs-seen<=15*60*1000;
+  }).length;
+  const verifiedPlayers=(db.users||[]).filter(u=>u.discordId&&!u.bannedAt).length;
+  const settledMatches=(db.matches||[]).filter(m=>m.status==='settled');
+  const activeMatches=(db.matches||[]).filter(m=>['ready','active','confirming','disputed','staff_review'].includes(String(m.status||''))).length;
+  const tokensWonCents=(db.ledger||[])
+    .filter(e=>['match_prize','tournament_prize'].includes(String(e.type||'')))
+    .reduce((sum,e)=>sum+Math.max(0,Number(e.amountCents||0)),0);
+  const liveTournaments=(db.tournaments||[])
+    .filter(t=>t.status!=='completed')
+    .slice()
+    .reverse()
+    .slice(0,3);
+  const topPlayers=leaderboardPlayerRows(db,'earned').rows.slice(0,7);
+
+  const tournamentCards=liveTournaments.length
+    ? liveTournaments.map((t,i)=>{
+        const registered=(t.playerIds||[]).length,max=Number(t.maxPlayers||0),pctFull=max?Math.min(100,Math.round(registered/max*100)):0;
+        return `<a class="home-tournament-card home-tournament-card-${i}" href="/tournaments">
+          <div class="home-tournament-card-top"><span class="home-game-chip">RBX</span><b>${esc(t.title||'Tournament')}</b><em>${esc(String(t.status||'open').toUpperCase())}</em></div>
+          <div class="home-tournament-card-meta"><span>${registered}/${max||'—'} players</span><span>${esc(t.mode||'Open')}</span></div>
+          <div class="home-tournament-progress"><span style="width:${pctFull}%"></span></div>
+          <div class="home-tournament-card-bottom"><strong>FREE ENTRY</strong><b>${tokenIcon('tiny')} ${fmtTokens(t.prizeCents)} prize</b></div>
+        </a>`;
+      }).join('')
+    : `<div class="home-tournament-empty"><div class="home-empty-icon">+</div><b>No live tournaments right now</b><span>New tournaments created by staff will appear here automatically.</span></div>`;
+
+  const leaderboardRowsHome=topPlayers.length
+    ? topPlayers.map((row,i)=>`<a class="home-leader-row ${i===0?'is-first':''}" href="/players/${encodeURIComponent(row.u.username)}">
+        <span class="home-leader-rank">${i===0?'♛':i+1}</span>
+        ${userAvatar(row.u,'sm')}
+        <span class="home-leader-name"><b>@${esc(row.u.username)}</b><small>${fmtCount(row.s.wins)} win${row.s.wins===1?'':'s'}</small></span>
+        <strong>${tokenIcon('tiny')} ${fmtTokens(row.s.earnedCents)}</strong>
+      </a>`).join('')
+    : `<div class="home-leader-empty"><b>No ranked players yet</b><span>Settled matches will populate the leaderboard.</span></div>`;
+
+  return layout({title:'Home',user,active:'dashboard',flash,body:`<main class="home-dashboard">
+    <section class="home-hero">
+      <div class="home-hero-inner">
+        <div class="home-online-pill"><i></i><b>${fmtCount(Math.max(onlinePlayers,1))}</b> Player${Math.max(onlinePlayers,1)===1?'':'s'} Online</div>
+        <div class="home-brand-lockup">${logoMark('home-brand-logo')}<h1>PrivateFrontier</h1></div>
+        <h2>Play <span class="home-matches-word">Matches</span>, Win <span class="home-token-word">Tokens</span></h2>
+        <p>Compete with <b>${fmtCount(verifiedPlayers)}</b> verified player${verifiedPlayers===1?'':'s'} in matches and free-to-enter tournaments.</p>
+
+        <div class="home-hero-stats">
+          <span><b>▶</b><strong>${fmtCount(settledMatches.length)}</strong> Matches Played</span>
+          <span>${tokenIcon('tiny')}<strong>${fmtTokens(tokensWonCents)}</strong> Tokens Won</span>
+          <span><b>◎</b><strong>${fmtCount(activeMatches)}</strong> Active Matches</span>
+        </div>
+
+        <div class="home-hero-actions">
+          <a class="home-primary-button" href="/matchmaking">⚔ Play Now</a>
+          <a class="home-secondary-button" href="/discord">Join Discord</a>
+        </div>
+
+        <div class="home-game-heading">Select Your Game</div>
+        <a class="home-game-card" href="/matchmaking" aria-label="Play Roblox Frontier">
+          <span class="home-roblox-mark" aria-hidden="true"><i></i></span>
+          <span class="home-game-copy"><b>ROBLOX</b><small>Frontier</small></span>
+          <span class="home-game-arrow">→</span>
+        </a>
+
+        <a class="home-discover" href="#home-tournaments"><span>DISCOVER</span><b>⌄</b></a>
+      </div>
+    </section>
+
+    <section class="home-section home-tournaments" id="home-tournaments">
+      <div class="home-section-inner home-split">
+        <div class="home-tournament-visual">
+          <div class="home-tournament-stack">${tournamentCards}</div>
+        </div>
+        <div class="home-section-copy">
+          <span class="home-section-pill">🏆 FREE-TO-ENTER TOURNAMENTS</span>
+          <h2>Free to Enter,<br>Win Tokens</h2>
+          <p>Join PrivateFrontier tournaments, outlast the competition, and earn Token prizes without an entry fee.</p>
+          <ul>
+            <li><span>⚡</span>No entry fee — verified players can join</li>
+            <li><span>↗</span>Live standings and tournament results</li>
+            <li><span>⚔</span>Solo and team competition supported</li>
+          </ul>
+          <a class="home-primary-button" href="/tournaments">🏆 Browse Tournaments</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="home-section home-rankings">
+      <div class="home-section-inner home-split home-split-rankings">
+        <div class="home-section-copy">
+          <span class="home-section-pill">♛ LEADERBOARD</span>
+          <h2>Rise Through<br>The Rankings</h2>
+          <p>Every settled match builds your record. Climb the platform leaderboards and earn your place at the top.</p>
+          <ul>
+            <li><span>★</span>Global ranking across verified players</li>
+            <li><span>🏆</span>Tournament results feed your profile</li>
+            <li><span>${tokenIcon('tiny')}</span>Top earners are featured automatically</li>
+          </ul>
+          <a class="home-primary-button" href="/leaderboard">View Leaderboard</a>
+        </div>
+        <div class="home-leaderboard-card">
+          <header><div><span>🏆</span><b>Global Leaderboard</b></div><small>MOST EARNED</small></header>
+          <div class="home-leaderboard-list">${leaderboardRowsHome}</div>
+          <a class="home-leaderboard-more" href="/leaderboard">View Full Leaderboard →</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="home-final-cta">
+      <div>
+        <h2>Ready to compete?</h2>
+        <p>Find your next match or join a free tournament.</p>
+        <div>
+          <a class="home-primary-button" href="/tournaments">⚔ Find a Tournament</a>
+          <a class="home-secondary-button" href="/discord">Join Community</a>
+        </div>
+      </div>
+    </section>
+  </main>`});
 }
 
 function matchesPage(db,user,flash='',filters={}){ let available=db.matches.filter(m=>m.status==='waiting'&&m.creatorId!==user.id); if(filters.mode)available=available.filter(m=>m.mode===filters.mode); if(filters.region)available=available.filter(m=>m.region===filters.region); if(filters.entry)available=available.filter(m=>m.entryCents===Number(filters.entry)); available=available.slice().reverse(); const mine=db.matches.filter(m=>[m.creatorId,m.joinerId].includes(user.id)).slice().reverse(); return layout({title:'Matches',user,active:'matches',flash,body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">MATCHMAKING</div><h1>Find your next match</h1><p class="muted">Browse open challenges or create your own.</p></div><a class="button primary" href="/matches/create">+ Create match</a></section><form class="filter-bar" method="get" action="/matches"><select name="mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option ${filters.mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option ${filters.region===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="entry"><option value="">All entries</option>${db.settings.allowedEntriesCents.map(x=>`<option value="${x}" ${String(filters.entry)===String(x)?'selected':''}>${money(x)}</option>`).join('')}</select><button class="secondary" type="submit">Apply filters</button><a class="filter-clear" href="/matches">Reset</a></form><div class="section-title compact"><h2>Open challenges <span class="count-badge">${available.length}</span></h2></div>${available.length?`<section class="cards-grid">${available.map(m=>matchCard(db,m,user)).join('')}</section>`:`<section class="panel empty-state"><b>No matches fit these filters.</b><span>Try another region/entry or create a challenge.</span></section>`}<div class="section-title"><h2>Your matches</h2></div><section class="panel">${mine.length?mine.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">You haven't created or joined a match yet.</div>`}</section></main>`}); }
