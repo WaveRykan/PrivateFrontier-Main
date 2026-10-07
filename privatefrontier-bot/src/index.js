@@ -20,7 +20,7 @@ const {
   TextInputStyle
 } = require('discord.js');
 
-const { loadState, saveState, guildConfig, getWarnings, addWarning, clearWarnings, createCase, findCase } = require('./storage');
+const { loadState, saveState, guildConfig, getWarnings, addWarning, clearWarnings, createCase, findCase, addCaseNote, addModerationAction, getModerationHistory } = require('./storage');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID;
@@ -190,13 +190,17 @@ async function safeReply(interaction, payload) {
 }
 
 function caseEmbed(record) {
-  return embed(record.type === 'report' ? `Player Report ${record.id}` : `Support Case ${record.id}`, record.details || 'No details provided.')
+  const e = embed(record.type === 'report' ? `Player Report ${record.id}` : `Support Case ${record.id}`, record.details || 'No details provided.')
     .addFields(
+      { name: 'Subject', value: truncate(record.subject || 'No subject', 200), inline: false },
       { name: 'Submitted by', value: `<@${record.userId}>`, inline: true },
       { name: 'Target', value: record.targetUserId ? `<@${record.targetUserId}>` : 'None', inline: true },
       { name: 'Status', value: String(record.status || 'open').toUpperCase(), inline: true },
-      { name: 'Claimed by', value: record.claimedBy ? `<@${record.claimedBy}>` : 'Unclaimed', inline: true }
+      { name: 'Claimed by', value: record.claimedBy ? `<@${record.claimedBy}>` : 'Unclaimed', inline: true },
+      { name: 'Staff notes', value: String(Array.isArray(record.notes) ? record.notes.length : 0), inline: true }
     );
+  if (record.closeReason) e.addFields({ name: 'Close reason', value: truncate(record.closeReason, 500), inline: false });
+  return e;
 }
 
 function caseRow(caseId, closed = false) {
@@ -352,6 +356,73 @@ const builders = [
     .setName('case')
     .setDescription('Look up a support or report case')
     .addStringOption(o => o.setName('id').setDescription('Case ID, for example PF-00001').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('cases')
+    .setDescription('List support and report cases')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addStringOption(o => o.setName('status').setDescription('Case status').setRequired(false).addChoices(
+      { name: 'Open', value: 'open' },
+      { name: 'Closed', value: 'closed' },
+      { name: 'All', value: 'all' }
+    ))
+    .addUserOption(o => o.setName('user').setDescription('Filter by submitter').setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName('case_note')
+    .setDescription('Add a private staff note to a case')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addStringOption(o => o.setName('id').setDescription('Case ID').setRequired(true))
+    .addStringOption(o => o.setName('note').setDescription('Private staff note').setRequired(true).setMaxLength(1000)),
+
+  new SlashCommandBuilder()
+    .setName('case_reply')
+    .setDescription('Send a case update to the submitter')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addStringOption(o => o.setName('id').setDescription('Case ID').setRequired(true))
+    .addStringOption(o => o.setName('message').setDescription('Message to send').setRequired(true).setMaxLength(1500)),
+
+  new SlashCommandBuilder()
+    .setName('modhistory')
+    .setDescription('View stored moderation history for a member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('matchpost')
+    .setDescription('Post a formatted PrivateFrontier match announcement')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption(o => o.setName('mode').setDescription('Match mode').setRequired(true).addChoices(
+      { name: '1v1', value: '1v1' },
+      { name: '2v2', value: '2v2' }
+    ))
+    .addStringOption(o => o.setName('region').setDescription('Region').setRequired(true).addChoices(
+      { name: 'EU', value: 'EU' },
+      { name: 'NA', value: 'NA' },
+      { name: 'ME', value: 'ME' }
+    ))
+    .addStringOption(o => o.setName('entry').setDescription('Entry amount or Free').setRequired(true).setMaxLength(50))
+    .addStringOption(o => o.setName('details').setDescription('Optional match details').setRequired(false).setMaxLength(1000))
+    .addChannelOption(o => o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText).setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName('tournamentpost')
+    .setDescription('Post a formatted PrivateFrontier tournament announcement')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption(o => o.setName('title').setDescription('Tournament title').setRequired(true).setMaxLength(120))
+    .addStringOption(o => o.setName('mode').setDescription('Mode').setRequired(true).addChoices(
+      { name: '1v1', value: '1v1' },
+      { name: '2v2', value: '2v2' }
+    ))
+    .addStringOption(o => o.setName('region').setDescription('Region').setRequired(true).addChoices(
+      { name: 'EU', value: 'EU' },
+      { name: 'NA', value: 'NA' },
+      { name: 'ME', value: 'ME' }
+    ))
+    .addStringOption(o => o.setName('prize').setDescription('Prize description').setRequired(true).setMaxLength(80))
+    .addIntegerOption(o => o.setName('slots').setDescription('Maximum entrants or teams').setRequired(true).setMinValue(2).setMaxValue(512))
+    .addStringOption(o => o.setName('start').setDescription('Start time text').setRequired(false).setMaxLength(100))
+    .addChannelOption(o => o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText).setRequired(false)),
 
   new SlashCommandBuilder()
     .setName('setup')
