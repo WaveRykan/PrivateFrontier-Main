@@ -230,7 +230,6 @@ function seed() {
   const pages=[
     ['dashboard',()=>html.dashboardPage(db,owner,'')],
     ['matches',()=>v9html.matchesPage(db,owner,'',{})],
-    ['matchmaking',()=>v9html.matchmakingPage(db,owner,'',{})],
     ['create match',()=>v9html.createMatchPage(db,owner,'',null)],
     ['profile',()=>v9html.profilePage(db,owner,owner,'')],
     ['settings',()=>v9html.settingsPage(db,owner,'')],

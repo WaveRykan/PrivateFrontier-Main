@@ -1156,110 +1156,6 @@ async function handler(req, res) {
     return send(res, 200, views.liveMatchesPage(db, auth.user, url.searchParams.get('msg') || '', { tab: url.searchParams.get('tab') || 'available', mode: url.searchParams.get('mode') || '', region: url.searchParams.get('region') || '', entry: url.searchParams.get('entry') || '' }));
   }
 
-  if (req.method === 'GET' && pathname === '/matchmaking') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.matchmakingPage(db, auth.user, url.searchParams.get('msg') || ''));
-  }
-
-  if (req.method === 'POST' && pathname === '/matchmaking/join') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const body = await parseBody(req);
-    const mode = String(body.mode || '');
-    const region = String(body.region || '');
-    const firstTo = Number(body.firstTo || 5);
-    const ruleset = String(body.ruleset || 'Standard');
-    const entryCents = Number(body.entryCents || 0);
-
-    const invalid = mode !== '1v1' ? 'Automatic matchmaking currently supports 1v1 only.'
-      : !db.settings.regions.includes(region) ? 'Invalid region.'
-      : !db.settings.allowedFirstTo.includes(firstTo) ? 'Invalid first-to target.'
-      : !db.settings.rulesets.includes(ruleset) ? 'Invalid ruleset.'
-      : !db.settings.allowedEntriesCents.includes(entryCents) ? 'Invalid entry amount.'
-      : auth.user.maxEntryCents != null && entryCents > Number(auth.user.maxEntryCents) ? 'This entry is above your account limit.'
-      : userBalance(db, auth.user.id) < entryCents ? 'Not enough Tokens for this queue.'
-      : '';
-    if (invalid) return redirect(res, '/matchmaking?msg=' + encodeURIComponent(invalid));
-
-    db.matchmakingQueue = Array.isArray(db.matchmakingQueue) ? db.matchmakingQueue : [];
-    if (db.matchmakingQueue.some(q => q.userId === auth.user.id)) {
-      return redirect(res, '/matchmaking?msg=' + encodeURIComponent('You are already searching.'));
-    }
-
-    const compatible = (q) => q.userId !== auth.user.id
-      && q.mode === mode
-      && q.region === region
-      && Number(q.entryCents) === entryCents
-      && Number(q.firstTo) === firstTo
-      && q.ruleset === ruleset;
-
-    let opponentQueue = null;
-    for (const q of db.matchmakingQueue.filter(compatible)) {
-      const opponent = db.users.find(u => u.id === q.userId && !u.bannedAt);
-      if (!opponent || userBalance(db, q.userId) < entryCents) {
-        db.matchmakingQueue = db.matchmakingQueue.filter(x => x.id !== q.id);
-        continue;
-      }
-      opponentQueue = q;
-      break;
-    }
-
-    if (!opponentQueue) {
-      db.matchmakingQueue.push({
-        id: id('mmq'),
-        userId: auth.user.id,
-        mode, region, firstTo, ruleset, entryCents,
-        createdAt: now()
-      });
-      audit(db, { actorUserId: auth.user.id, action: 'matchmaking_join', targetType: 'matchmaking', meta: { mode, region, firstTo, ruleset, entryCents } });
-      saveDb(db);
-      return redirect(res, '/matchmaking?msg=' + encodeURIComponent('Searching for a compatible player.'));
-    }
-
-    const opponent = db.users.find(u => u.id === opponentQueue.userId);
-    if (!opponent || userBalance(db, opponent.id) < entryCents || userBalance(db, auth.user.id) < entryCents) {
-      return redirect(res, '/matchmaking?msg=' + encodeURIComponent('A player was found but one balance changed. Search again.'));
-    }
-
-    db.matchmakingQueue = db.matchmakingQueue.filter(q => q.id !== opponentQueue.id && q.userId !== auth.user.id);
-    const match = {
-      id: id('mat'),
-      source: 'matchmaking',
-      mode, region, firstTo, ruleset, entryCents,
-      creatorId: opponent.id,
-      joinerId: auth.user.id,
-      creatorPlayerIds: [opponent.id],
-      joinerPlayerIds: [auth.user.id],
-      visibility: 'public',
-      spectatorVisible: true,
-      status: 'ready',
-      readyUserIds: [],
-      reports: [],
-      events: [],
-      createdAt: now(),
-      joinedAt: now()
-    };
-    db.matches.push(match);
-    appendLedger(db, { userId: opponent.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Matchmaking entry locked' });
-    appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Matchmaking entry locked' });
-    notify(db, opponent.id, 'match_found', 'Match found', 'A compatible matchmaking opponent was found.', '/matches/' + match.id);
-    notify(db, auth.user.id, 'match_found', 'Match found', 'A compatible matchmaking opponent was found.', '/matches/' + match.id);
-    audit(db, { actorUserId: auth.user.id, action: 'matchmaking_matched', targetType: 'match', targetId: match.id, meta: { opponentUserId: opponent.id, mode, region, firstTo, ruleset, entryCents } });
-    saveDb(db);
-    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Match found. Complete the ready check.'));
-  }
-
-  if (req.method === 'POST' && pathname === '/matchmaking/leave') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    db.matchmakingQueue = Array.isArray(db.matchmakingQueue) ? db.matchmakingQueue : [];
-    const before = db.matchmakingQueue.length;
-    db.matchmakingQueue = db.matchmakingQueue.filter(q => q.userId !== auth.user.id);
-    if (db.matchmakingQueue.length !== before) {
-      audit(db, { actorUserId: auth.user.id, action: 'matchmaking_leave', targetType: 'matchmaking' });
-      saveDb(db);
-    }
-    return redirect(res, '/matchmaking?msg=' + encodeURIComponent('Matchmaking cancelled.'));
-  }
-
   if (req.method === 'GET' && pathname === '/matches/create') {
     const auth = requireUser(req, res, db); if (!auth) return;
     return send(res, 200, views.createMatchPage(db, auth.user));
@@ -1631,6 +1527,17 @@ async function handler(req, res) {
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament registration confirmed.'));
   }
 
+  const withdrawTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/withdraw$/);
+  if (req.method === 'POST' && withdrawTournament) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === withdrawTournament[1]);
+    if (!tournament) return redirect(res, '/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const result = tournamentEngine.withdrawEntrant(db, tournament, auth.user);
+    if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
+    saveDb(db);
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('You left the tournament. Your slot is open again.'));
+  }
+
   const checkInTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/check-in$/);
   if (req.method === 'POST' && checkInTournament) {
     const auth = requireUser(req, res, db); if (!auth) return;
@@ -1967,6 +1874,9 @@ async function handler(req, res) {
     const advancePerGroup = Math.max(1, Math.min(groupSize - 1, Number(body.advancePerGroup || 2)));
     const saveTemplate = String(body.saveTemplate || '') === '1';
     const templateName = String(body.templateName || title || '').trim().slice(0,60);
+    const schedule = tournamentEngine.parseStartsAt(body);
+    if (schedule.error) return redirect(res, '/admin?msg=' + encodeURIComponent(schedule.error) + '#tournamentBuilder');
+    const checkInLeadMinutes = Math.max(5, Math.min(240, Number(body.checkInLeadMinutes || 15) || 15));
     if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region) || !db.settings.rulesets.includes(ruleset) || !db.settings.allowedFirstTo.includes(firstTo)
       || !Number.isFinite(maxEntrants) || !Number.isFinite(prizeCents) || !Number.isFinite(swissRounds) || !Number.isFinite(openDurationMinutes)
       || !Number.isFinite(maxOpponentRepeats) || !Number.isFinite(repeatCooldownMinutes) || !Number.isFinite(pointsPerWin) || !Number.isFinite(pointsPerLoss)
@@ -2016,7 +1926,9 @@ async function handler(req, res) {
       groups: [],
       groupRoundSchedule: [],
       pausedAt: null,
-      endsAt: null
+      endsAt: null,
+      startsAt: schedule.startsAt,
+      checkInLeadMinutes
     };
     db.tournaments.push(tournament);
     if (saveTemplate && templateName) {
@@ -2033,6 +1945,7 @@ async function handler(req, res) {
         prizeTokens: prizeCents / 100,
         seeding,
         checkInRequired,
+        checkInLeadMinutes,
         spectatorVisible,
         swissRounds,
         openDurationMinutes,
@@ -2052,13 +1965,13 @@ async function handler(req, res) {
       audit(db, { actorUserId: auth.user.id, action:'tournament_template_saved', targetType:'tournament_template', after:{name:templateName,format,mode} });
     }
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'Created tournament ' + title, createdAt: now() });
-    for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', title + ' is now open in ' + region + '.', '/tournaments/' + tournament.id);
+    for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', title + ' is now open in ' + region + '.' + (schedule.startsAt ? ' It has a scheduled start time.' : ''), '/tournaments/' + tournament.id);
     audit(db, {
       actorUserId: auth.user.id,
       action: 'tournament_created',
       targetType: 'tournament',
       targetId: tournament.id,
-      after: { title, format, mode, region, ruleset, firstTo, maxEntrants, prizeCents, seeding, checkInRequired, swissRounds, openDurationMinutes, maxOpponentRepeats, repeatCooldownMinutes, pointsPerWin, pointsPerLoss, groupSize, advancePerGroup }
+      after: { title, format, mode, region, ruleset, firstTo, maxEntrants, prizeCents, seeding, checkInRequired, checkInLeadMinutes, startsAt: schedule.startsAt, swissRounds, openDurationMinutes, maxOpponentRepeats, repeatCooldownMinutes, pointsPerWin, pointsPerLoss, groupSize, advancePerGroup }
     });
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament created.'));
@@ -2109,6 +2022,23 @@ async function handler(req, res) {
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Registration reopened. Existing check-ins were reset.'));
+  }
+
+  const scheduleTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/schedule$/);
+  if (req.method === 'POST' && scheduleTournament) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === scheduleTournament[1]);
+    if (!tournament) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament not found.'));
+    const body = await parseBody(req);
+    const clearing = String(body.clear || '') === '1';
+    const schedule = clearing ? { startsAt: null } : tournamentEngine.parseStartsAt(body);
+    if (schedule.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(schedule.error));
+    if (!clearing && !schedule.startsAt) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Choose a start date and time.'));
+    if (body.checkInLeadMinutes !== undefined) tournament.checkInLeadMinutes = Math.max(5, Math.min(240, Number(body.checkInLeadMinutes) || 15));
+    const result = tournamentEngine.rescheduleTournament(db, tournament, schedule.startsAt, auth.user.id);
+    if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
+    saveDb(db);
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(clearing ? 'Scheduled start removed. Start the tournament manually.' : 'Start time saved. Registered players were notified.'));
   }
 
   const openTournamentCheckIn = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/open-checkin$/);
@@ -2267,6 +2197,8 @@ setInterval(() => {
     for (const match of db.matches || []) {
       if (v9.applyDeadlines(db, match)) changed = true;
     }
+    // Matchmaking is retired; nothing can pair a leftover queue entry any more.
+    if ((db.matchmakingQueue || []).length) { db.matchmakingQueue = []; changed = true; }
     if (tournamentEngine.syncAllTournaments(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {

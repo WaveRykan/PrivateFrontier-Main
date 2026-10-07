@@ -18,8 +18,12 @@ const LOSS_LIMITS = {
   double_elimination: 2,
   groups_bracket: 1
 };
-const ELIMINATION_FORMATS = new Set(['single_elimination','double_elimination']); 
+const ELIMINATION_FORMATS = new Set(['single_elimination','double_elimination']);
 const LADDER_FORMATS = new Set(['most_wins','points_race']);
+const PRE_START_STATUSES = ['open','full','checkin'];
+const CHECKIN_LEAD_DEFAULT_MINUTES = 15;
+const START_REMINDER_MINUTES = 15;
+const MAX_SCHEDULE_DAYS = 90;
 
 function formatLabel(format) {
   return FORMAT_LABELS[format] || FORMAT_LABELS.single_elimination;
@@ -73,6 +77,11 @@ function ensureTournament(tournament) {
   if (tournament.pausedAt === undefined) tournament.pausedAt = null;
   if (tournament.endsAt === undefined) tournament.endsAt = null;
   if (tournament.finalizingAt === undefined) tournament.finalizingAt = null;
+  if (tournament.startsAt === undefined || !Number.isFinite(Date.parse(tournament.startsAt || ''))) tournament.startsAt = null;
+  tournament.checkInLeadMinutes = Math.max(5, Math.min(240, Number(tournament.checkInLeadMinutes ?? CHECKIN_LEAD_DEFAULT_MINUTES) || CHECKIN_LEAD_DEFAULT_MINUTES));
+  if (tournament.scheduleMissedAt === undefined) tournament.scheduleMissedAt = null;
+  if (tournament.scheduleIssue === undefined) tournament.scheduleIssue = null;
+  if (tournament.startReminderSentAt === undefined) tournament.startReminderSentAt = null;
 
   if (!tournament.entrants.length && tournament.mode !== '2v2' && tournament.playerIds.length) {
     tournament.entrants = tournament.playerIds.map((userId, index) => ({
@@ -1137,9 +1146,111 @@ function syncTournament(db, tournament) {
   return changed;
 }
 
-function syncAllTournaments(db) {
+// Reads the admin form's start time. The browser sends `startsAt` as an ISO string
+// (converted from the admin's own timezone); without JavaScript we fall back to the raw
+// datetime-local value plus the reported timezone offset, and finally to UTC.
+function parseStartsAt(input = {}, nowMs = Date.now()) {
+  const iso = String(input.startsAt || '').trim();
+  const local = String(input.startsAtLocal || '').trim();
+  if (!iso && !local) return { startsAt: null };
+  let ms = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(ms) && local) {
+    const parts = local.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
+    if (parts) {
+      const offset = Math.max(-840, Math.min(840, Number(input.startsAtTz) || 0));
+      ms = Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]), Number(parts[4]), Number(parts[5])) + offset * 60000;
+    }
+  }
+  if (!Number.isFinite(ms)) return { error: 'Choose a valid start date and time.' };
+  if (ms < nowMs + 60000) return { error: 'The start time must be at least one minute in the future.' };
+  if (ms > nowMs + MAX_SCHEDULE_DAYS * 86400000) return { error: 'Tournaments can be scheduled up to ' + MAX_SCHEDULE_DAYS + ' days ahead.' };
+  return { startsAt: new Date(ms).toISOString() };
+}
+
+// Runs every tick for tournaments that have not started: opens check-in ahead of time,
+// sends one "starting soon" reminder, and starts the event at its scheduled time. If the
+// start fails (for example too few checked-in entrants) the schedule is parked and staff
+// decide what happens next, instead of retrying silently every few seconds.
+function applySchedule(db, tournament, nowMs = Date.now()) {
+  ensureTournament(tournament);
+  if (!tournament.startsAt || tournament.scheduleMissedAt) return false;
+  if (!PRE_START_STATUSES.includes(String(tournament.status))) return false;
+  const startMs = Date.parse(tournament.startsAt);
+  let changed = false;
+
+  if (tournament.checkInRequired && ['open','full'].includes(String(tournament.status)) && nowMs >= startMs - tournament.checkInLeadMinutes * 60000) {
+    if (!openCheckIn(db, tournament, null).error) changed = true;
+  }
+
+  if (!tournament.startReminderSentAt && nowMs < startMs && nowMs >= startMs - START_REMINDER_MINUTES * 60000) {
+    tournament.startReminderSentAt = now();
+    const detail = tournament.title + ' starts in about ' + Math.max(1, Math.round((startMs - nowMs) / 60000)) + ' minutes.' + (tournament.status === 'checkin' ? ' Check in now to keep your slot.' : '');
+    for (const uid of registeredPlayerIds(db, tournament)) notify(db, uid, 'tournament', 'Tournament starting soon', detail, '/tournaments/' + tournament.id);
+    changed = true;
+  }
+
+  if (nowMs >= startMs) {
+    const result = startTournament(db, tournament, null);
+    if (result.error) {
+      tournament.scheduleMissedAt = now();
+      tournament.scheduleIssue = result.error;
+      tournament.needsAdmin = true;
+      for (const admin of (db.users || []).filter((u) => u.isAdmin)) {
+        notify(db, admin.id, 'admin', 'Tournament did not start', tournament.title + ': ' + result.error + ' Start it, pick a new time or cancel it.', '/tournaments/' + tournament.id);
+      }
+      for (const uid of registeredPlayerIds(db, tournament)) {
+        notify(db, uid, 'tournament', 'Tournament delayed', tournament.title + ' did not start on time. Staff will start, reschedule or cancel it.', '/tournaments/' + tournament.id);
+      }
+      audit(db, { action: 'tournament_schedule_missed', targetType: 'tournament', targetId: tournament.id, after: { startsAt: tournament.startsAt, reason: result.error } });
+    } else {
+      tournament.startedBySchedule = true;
+    }
+    changed = true;
+  }
+  return changed;
+}
+
+function rescheduleTournament(db, tournament, startsAt, actorUserId = null) {
+  ensureTournament(tournament);
+  if (!PRE_START_STATUSES.includes(String(tournament.status))) return { error: 'Only tournaments that have not started can be rescheduled.' };
+  const before = tournament.startsAt;
+  tournament.startsAt = startsAt || null;
+  tournament.scheduleMissedAt = null;
+  tournament.scheduleIssue = null;
+  tournament.startReminderSentAt = null;
+  tournament.needsAdmin = false;
+  const message = startsAt
+    ? tournament.title + ' now starts at the new scheduled time. Open the tournament to see it in your timezone.'
+    : tournament.title + ' no longer has a fixed start time. Staff will start it manually.';
+  for (const uid of registeredPlayerIds(db, tournament)) notify(db, uid, 'tournament', 'Tournament start time changed', message, '/tournaments/' + tournament.id);
+  audit(db, { actorUserId, action: 'tournament_rescheduled', targetType: 'tournament', targetId: tournament.id, before: { startsAt: before }, after: { startsAt: tournament.startsAt } });
+  return { tournament };
+}
+
+// Lets a player (or either member of a registered 2v2 team) give their slot back before
+// the event starts, so full events can refill instead of carrying a no-show.
+function withdrawEntrant(db, tournament, user) {
+  ensureTournament(tournament);
+  if (!PRE_START_STATUSES.includes(String(tournament.status))) return { error: 'You can only leave a tournament before it starts.' };
+  const entrant = tournament.entrants.find((candidate) => entrantPlayerIds(db, tournament, candidate.id).includes(user.id));
+  if (!entrant) return { error: 'You are not registered for this tournament.' };
+  const affected = entrantPlayerIds(db, tournament, entrant.id);
+  tournament.entrants = tournament.entrants.filter((candidate) => candidate.id !== entrant.id);
+  tournament.teamIds = (tournament.teamIds || []).filter((teamId) => teamId !== entrant.id);
+  tournament.playerIds = registeredPlayerIds(db, tournament);
+  tournament.entrants.forEach((candidate, index) => { candidate.registrationIndex = index; });
+  if (tournament.status === 'full') tournament.status = 'open';
+  for (const uid of affected.filter((uid) => uid !== user.id)) {
+    notify(db, uid, 'tournament', 'Tournament entry withdrawn', '@' + user.username + ' withdrew your team from ' + tournament.title + '.', '/tournaments/' + tournament.id);
+  }
+  audit(db, { actorUserId: user.id, action: 'tournament_withdrawn', targetType: 'tournament', targetId: tournament.id, after: { entrantId: entrant.id, entrantType: entrant.type } });
+  return { tournament, entrant };
+}
+
+function syncAllTournaments(db, nowMs = Date.now()) {
   let changed = false;
   for (const tournament of db.tournaments || []) {
+    if (applySchedule(db, tournament, nowMs)) changed = true;
     if (syncTournament(db, tournament)) changed = true;
   }
   return changed;
@@ -1303,7 +1414,7 @@ function openCheckIn(db, tournament, actorUserId = null) {
   tournament.checkInRequired = true;
   for (const entrant of tournament.entrants) {
     for (const uid of entrantPlayerIds(db, tournament, entrant.id)) {
-      notify(db, uid, 'tournament', 'Tournament check-in open', 'Check in for ' + tournament.title + ' before staff starts the bracket.', '/tournaments/' + tournament.id);
+      notify(db, uid, 'tournament', 'Tournament check-in open', 'Check in for ' + tournament.title + ' before it starts, or your slot is released.', '/tournaments/' + tournament.id);
     }
   }
   audit(db, { actorUserId, action: 'tournament_checkin_opened', targetType: 'tournament', targetId: tournament.id });
@@ -1500,6 +1611,10 @@ module.exports = {
   reopenRegistration,
   openCheckIn,
   startTournament,
+  parseStartsAt,
+  applySchedule,
+  rescheduleTournament,
+  withdrawEntrant,
   syncTournament,
   syncAllTournaments,
   bracketMatchById,
