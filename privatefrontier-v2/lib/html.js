@@ -113,16 +113,17 @@ function leaderboardPage(db,user,metric='earned'){
   const name=(r)=>isTeams?r.team.name:'@'+r.u.username;
   const sub=(r)=>isTeams?`${r.wins} wins`:`${r.s.wins} wins · ${r.s.losses} losses`;
   const face=(r,size)=>isTeams?`<span class="team-icon ${size}">${initials(r.team.name)}</span>`:userAvatar(r.u,size);
-  const href=(r)=>isTeams?'#':`/players/${encodeURIComponent(r.u.username)}`;
+  const href=(r)=>isTeams?'/teams':`/players/${encodeURIComponent(r.u.username)}`;
+  const metricLabel=valid==='wins'?'WINS':valid==='profit'?'PROFIT':valid==='teams'?'TEAM EARNED':'EARNED';
   const podiumOrder=[rows[1],rows[0],rows[2]].filter(Boolean);
   const podiumRanks=[2,1,3].filter((_,i)=>[rows[1],rows[0],rows[2]][i]);
-  const podium=podiumOrder.length?`<section class="leader-podium">${podiumOrder.map((r,i)=>`<a class="leader-podium-card place-${podiumRanks[i]}" href="${href(r)}"><div class="podium-crown">${podiumRanks[i]===1?'♛':''}</div><div class="podium-avatar">${face(r,'xl')}</div><span class="podium-rank">${podiumRanks[i]}</span><h3>${esc(name(r))}</h3><small>${esc(sub(r))}</small><div class="podium-score"><span>${valid==='wins'?'WINS':'EARNED'}</span><strong>${esc(metricValue(r))}</strong></div><div class="podium-block"></div></a>`).join('')}</section>`:'<section class="panel empty-state"><b>No leaderboard data yet.</b></section>';
+  const podium=podiumOrder.length?`<section class="leader-podium">${podiumOrder.map((r,i)=>`<a class="leader-podium-card place-${podiumRanks[i]}" href="${href(r)}"><div class="podium-crown">${podiumRanks[i]===1?'♛':''}</div><div class="podium-avatar">${face(r,'xl')}</div><span class="podium-rank">${podiumRanks[i]}</span><h3>${esc(name(r))}</h3><small>${esc(sub(r))}</small><div class="podium-score"><span>${metricLabel}</span><strong>${esc(metricValue(r))}</strong></div><div class="podium-block"></div></a>`).join('')}</section>`:'<section class="panel empty-state"><b>No leaderboard data yet.</b></section>';
   const remaining=rows.slice(3,10);
   return layout({title:'Leaderboard',user,active:'leaderboard',body:`<main class="app-shell leaderboard-shell">
     <section class="leaderboard-hero-head"><div><div class="eyebrow">TOP PLAYERS</div><h1>Leaderboard</h1><p class="muted">The strongest records across settled PrivateFrontier competition.</p></div></section>
     <div class="leaderboard-tabs"><a class="${valid==='earned'?'active':''}" href="/leaderboard?metric=earned">Most Earned</a><a class="${valid==='profit'?'active':''}" href="/leaderboard?metric=profit">Most Profit</a><a class="${valid==='wins'?'active':''}" href="/leaderboard?metric=wins">Most Wins</a><a class="${valid==='teams'?'active':''}" href="/leaderboard?metric=teams">Most Earned Teams</a></div>
     ${podium}
-    <section class="leaderboard-list">${remaining.map((r,i)=>`<a class="leaderboard-rank-row" href="${href(r)}"><b class="leaderboard-place">${i+4}</b>${face(r,'sm')}<span><strong>${esc(name(r))}</strong><small>${esc(sub(r))}</small></span><div><small>${valid==='wins'?'WINS':'EARNED'}</small><strong>${esc(metricValue(r))}</strong></div><em>Stats →</em></a>`).join('')||'<div class="panel empty">More ranked competitors will appear here.</div>'}</section>
+    <section class="leaderboard-list">${remaining.map((r,i)=>`<a class="leaderboard-rank-row" href="${href(r)}"><b class="leaderboard-place">${i+4}</b>${face(r,'sm')}<span><strong>${esc(name(r))}</strong><small>${esc(sub(r))}</small></span><div><small>${metricLabel}</small><strong>${esc(metricValue(r))}</strong></div><em>Stats →</em></a>`).join('')||'<div class="panel empty">More ranked competitors will appear here.</div>'}</section>
   </main>`});
 }
 
