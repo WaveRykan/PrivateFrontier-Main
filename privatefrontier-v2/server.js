@@ -330,6 +330,8 @@ function supportBotView(db, request) {
     resolvedByDiscordId: request.resolvedByDiscordId || null,
     emergencyEscalatedAt: request.emergencyEscalatedAt || null,
     emergencyEscalatedByDiscordId: request.emergencyEscalatedByDiscordId || null,
+    emergencyMisuseWarningAt: request.emergencyMisuseWarningAt || null,
+    emergencyMisuseWarningByDiscordId: request.emergencyMisuseWarningByDiscordId || null,
     discordChannelId: supportDiscordChannelId(request) || null,
     discordStaffMessageId: request.discordStaffMessageId || null,
     discordStateVersion: Number(request.discordStateVersion || 0),
@@ -563,6 +565,8 @@ async function handler(req, res) {
         resolvedByDiscordId: null,
         emergencyEscalatedAt: null,
         emergencyEscalatedByDiscordId: null,
+        emergencyMisuseWarningAt: null,
+        emergencyMisuseWarningByDiscordId: null,
         discordStateVersion: 0,
         discordStateDeliveredVersion: 0,
         discordChannelId: null,
@@ -751,6 +755,23 @@ async function handler(req, res) {
         request.emergencyEscalatedByDiscordId = null;
       }
 
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+
+    const emergencyWarning = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/emergency-warning$/);
+    if (req.method === 'POST' && emergencyWarning) {
+      const request = db.supportRequests.find((r) => r.id === emergencyWarning[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      if (request.status !== 'escalated') return sendJson(res, 409, { message: 'Only escalated tickets can receive an emergency misuse warning.' });
+      if (request.emergencyMisuseWarningAt) return sendJson(res, 409, { message: 'An emergency misuse warning has already been issued for this ticket.' });
+      const body = await parseJsonBody(req);
+      const discordId = String(body.discordId || '').trim();
+      if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord moderator ID required.' });
+      request.emergencyMisuseWarningAt = now();
+      request.emergencyMisuseWarningByDiscordId = discordId;
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
       saveDb(db);
