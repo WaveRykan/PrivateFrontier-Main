@@ -396,8 +396,32 @@ async function handle(ctx){
   }
   const supportClaim=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/claim$/);
   if(req.method==='POST'&&supportClaim){
-    const auth=requireAdmin(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportClaim[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;if(r.claimedByDiscordId&&r.claimedByDiscordId!==auth.user.discordId)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket is already claimed.')),true;r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);r.claimedAt=r.claimedAt||now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket claimed by @'+auth.user.username+'.'});notify(db,r.userId,'ticket_claimed','Ticket claimed','@'+auth.user.username+' is handling your ticket.','/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_claimed',targetType:'support',targetId:r.id});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket claimed.')),true;
+    const auth=requireAdmin(req,res,db);if(!auth)return true;
+    const r=db.supportRequests.find(x=>x.id===supportClaim[1]);
+    if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
+    const previousClaim=r.claimedByDiscordId||null;
+    r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);
+    r.claimedAt=now();
+    r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+    supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:(previousClaim&&previousClaim!==r.claimedByDiscordId?'Ticket taken over by ':'Ticket claimed by ')+'@'+auth.user.username+'.'});
+    notify(db,r.userId,'ticket_claimed',previousClaim&&previousClaim!==r.claimedByDiscordId?'Ticket taken over':'Ticket claimed','@'+auth.user.username+' is handling your ticket.','/support/'+r.id);
+    audit(db,{actorUserId:auth.user.id,action:previousClaim&&previousClaim!==r.claimedByDiscordId?'support_claim_takeover':'support_claimed',targetType:'support',targetId:r.id,before:{claimedByDiscordId:previousClaim},after:{claimedByDiscordId:r.claimedByDiscordId}});
+    saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(previousClaim&&previousClaim!==r.claimedByDiscordId?'Ticket taken over.':'Ticket claimed.')),true;
   }
+
+  const supportEmergency=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/emergency$/);
+  if(req.method==='POST'&&supportEmergency){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const r=db.supportRequests.find(x=>x.id===supportEmergency[1]&&x.userId===auth.user.id);
+    if(!r||!['resolved','closed'].includes(String(r.status||'').toLowerCase()))return redirect(res,'/support?msg='+encodeURIComponent('Emergency escalation is unavailable.')),true;
+    const resolvedAt=new Date(r.resolvedAt||0).getTime();
+    if(!Number.isFinite(resolvedAt)||resolvedAt<=0||Date.now()>resolvedAt+30000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('The 30-second Emergency Escalation window has expired. Use Request Reopen for normal follow-up.')),true;
+    r.status='escalated';r.emergencyEscalatedAt=now();r.emergencyEscalatedByDiscordId=auth.user.discordId||null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+    supportMessage(r,{user:auth.user,role:'user',kind:'system',content:'Emergency Escalation requested. Higher-ups review is required.'});
+    audit(db,{actorUserId:auth.user.id,action:'support_emergency_escalated',targetType:'support',targetId:r.id});
+    saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Emergency Escalation sent to higher-ups.')),true;
+  }
+
   const supportResolve=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
   if(req.method==='POST'&&supportResolve){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),category=String(body.resolutionCategory||'Other').trim().slice(0,60),reason=String(body.resolutionReason||'').trim();if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
