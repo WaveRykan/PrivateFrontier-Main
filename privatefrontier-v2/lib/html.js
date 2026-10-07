@@ -282,36 +282,55 @@ function tournamentDetailPage(db,user,t,flash=''){
   const lossLimit=tournamentEngine.lossLimit(t);
   const active=tournamentEngine.activeEntrants(t);
   const championName=t.championEntrantId?tournamentEngine.entrantName(db,t,t.championEntrantId):null;
+  const ladder=tournamentEngine.isLadderFormat(t);
+  const elimination=tournamentEngine.isEliminationFormat(t);
+  const standings=tournamentEngine.standings(db,t);
+  const entrantPlayers=entrant?tournamentEngine.entrantPlayerIds(db,t,entrant.id):[];
+  const queued=entrant&&(t.ladderQueue||[]).includes(entrant.id);
+  const activeTournamentMatch=entrant?(db.matches||[]).find(m=>m.tournamentId===t.id&&!['settled','cancelled','no_contest'].includes(String(m.status))&&matchPlayerIds(m).some(uid=>entrantPlayers.includes(uid))):null;
+  const formatHint=t.format==='single_elimination'?'One loss eliminates you.'
+    :t.format==='double_elimination'?'First loss moves you to the elimination side. The second loss eliminates you.'
+    :t.format==='round_robin'?'Every entrant plays the full scheduled field. Final placement comes from the standings.'
+    :t.format==='swiss'?Number(t.swissRounds||3)+' Swiss rounds. Players are paired against similar records while repeats are avoided when possible.'
+    :t.format==='most_wins'?'Play as many eligible matches as possible. Most wins takes first place.'
+    :t.format==='points_race'?Number(t.pointsPerWin||0)+' points per win · '+Number(t.pointsPerLoss||0)+' per loss. Highest points wins.'
+    :'Group stage first, then the best entrants advance to a knockout bracket.';
+
+  const recordFor=(item)=>{
+    if(t.format==='groups_bracket'&&t.phase==='groups') return {wins:Number(item.groupWins||0),losses:Number(item.groupLosses||0),points:Number(item.groupPoints||0),played:Number(item.groupWins||0)+Number(item.groupLosses||0)};
+    return {wins:Number(item.wins||0),losses:Number(item.losses||0),points:Number(item.points||0),played:Number(item.matchesPlayed||Number(item.wins||0)+Number(item.losses||0))};
+  };
   const entrantCard=(item)=>{
     const name=tournamentEngine.entrantName(db,t,item.id);
     const ids=tournamentEngine.entrantPlayerIds(db,t,item.id);
     const players=ids.map(uid=>player(db,uid)).filter(Boolean);
+    const rec=recordFor(item);
+    const recordText=elimination?rec.wins+'W · '+rec.losses+'/'+(lossLimit||1)+' losses':t.format==='most_wins'?rec.wins+'W · '+rec.losses+'L':rec.points+' pts · '+rec.wins+'W '+rec.losses+'L';
+    const dq=user.isAdmin&&!['champion','disqualified','withdrawn','no_show'].includes(String(item.status))&&!['completed','cancelled'].includes(t.status)?`<details class="tournament-dq"><summary>DQ</summary><form method="post" action="/admin/tournaments/${esc(t.id)}/entrants/${encodeURIComponent(item.id)}/disqualify"><input name="reason" minlength="5" maxlength="300" placeholder="Required reason" required><button class="danger-outline small" type="submit">Disqualify</button></form></details>`:'';
     return `<article class="tournament-entrant ${item.status==='champion'?'champion':''} ${['eliminated','no_show','disqualified'].includes(item.status)?'eliminated':''}">
       <span class="tournament-seed">${item.seed?'#'+item.seed:'—'}</span>
-      <div class="tournament-entrant-main"><b>${esc(name)}</b><small>${item.type==='team'?players.map(p=>'@'+p.username).join(' + '):'@'+esc(players[0]?.username||name)}</small></div>
-      <div class="tournament-entrant-record"><strong>${Number(item.wins||0)}W</strong><span>${Number(item.losses||0)}/${lossLimit} losses</span></div>
-      <em>${esc(String(item.status||'registered').replaceAll('_',' '))}</em>
+      <div class="tournament-entrant-main"><b>${esc(name)}</b><small>${item.type==='team'?players.map(p=>'@'+p.username).join(' + '):'@'+esc(players[0]?.username||name)}${item.groupId?' · '+esc((t.groups||[]).find(g=>g.id===item.groupId)?.label||item.groupId):''}</small></div>
+      <div class="tournament-entrant-record"><strong>${esc(recordText)}</strong><span>${rec.played} played</span></div>
+      <em>${esc(String(item.status||'registered').replaceAll('_',' '))}</em>${dq}
     </article>`;
   };
+
   const matchCard=(stage,node)=>{
     const a=node.entrantAId?tournamentEngine.entrantName(db,t,node.entrantAId):'TBD';
     const b=node.entrantBId?tournamentEngine.entrantName(db,t,node.entrantBId):'BYE';
     const winner=node.winnerEntrantId?tournamentEngine.entrantName(db,t,node.winnerEntrantId):null;
     const unresolved=!node.winnerEntrantId&&node.entrantAId&&node.entrantBId;
-    const adminForm=user.isAdmin&&unresolved?`<form class="tournament-force-result" method="post" action="/admin/tournaments/${esc(t.id)}/bracket/${esc(node.id)}/winner">
-      <select name="winnerEntrantId" required><option value="">Forfeit / staff winner</option><option value="${esc(node.entrantAId)}">${esc(a)}</option><option value="${esc(node.entrantBId)}">${esc(b)}</option></select>
-      <input name="reason" minlength="5" maxlength="300" placeholder="Required staff reason" required>
-      <button class="danger-outline small" type="submit">Advance</button>
-    </form>`:''; 
-    return `<article class="bracket-match ${esc(node.status)}">
-      <div class="bracket-match-meta"><span>${node.lossGroup==='final'?'CROSS-BRACKET FINAL':node.lossGroup===1?'1-LOSS SIDE':node.lossGroup===0&&t.format==='double_elimination'?'UNBEATEN SIDE':'BRACKET'}</span><em>${esc(String(node.status||'pending').toUpperCase())}</em></div>
-      <div class="bracket-slot ${winner&&winner===a?'winner':''}"><b>${esc(a)}</b><span>${node.winnerEntrantId===node.entrantAId?'WINNER':''}</span></div>
-      <div class="bracket-slot ${winner&&winner===b?'winner':''}"><b>${esc(b)}</b><span>${node.winnerEntrantId===node.entrantBId?'WINNER':''}</span></div>
-      <div class="bracket-match-actions">${node.matchId?`<a href="/matches/${esc(node.matchId)}">Open match →</a>`:node.status==='bye'?'<span>Automatic bye</span>':node.issue?`<span class="danger-text">${esc(node.issue)}</span>`:'<span>Waiting</span>'}</div>
-      ${adminForm}
-    </article>`;
+    const adminForm=user.isAdmin&&unresolved?`<form class="tournament-force-result" method="post" action="/admin/tournaments/${esc(t.id)}/bracket/${esc(node.id)}/winner"><select name="winnerEntrantId" required><option value="">Staff winner / forfeit</option><option value="${esc(node.entrantAId)}">${esc(a)}</option><option value="${esc(node.entrantBId)}">${esc(b)}</option></select><input name="reason" minlength="5" maxlength="300" placeholder="Required staff reason" required><button class="danger-outline small" type="submit">Record result</button></form>`:'';
+    const stageType=stage.kind==='group'?(t.groups||[]).find(g=>g.id===node.groupId)?.label||'GROUP':stage.kind==='swiss'?'SWISS':stage.kind==='round_robin'?'ROUND ROBIN':node.lossGroup==='final'?'CROSS-BRACKET FINAL':node.lossGroup===1?'1-LOSS SIDE':node.lossGroup===0&&t.format==='double_elimination'?'UNBEATEN SIDE':'BRACKET';
+    return `<article class="bracket-match ${esc(node.status)}"><div class="bracket-match-meta"><span>${esc(stageType)}</span><em>${esc(String(node.status||'pending').toUpperCase())}</em></div><div class="bracket-slot ${winner&&winner===a?'winner':''}"><b>${esc(a)}</b><span>${node.winnerEntrantId===node.entrantAId?'WINNER':''}</span></div><div class="bracket-slot ${winner&&winner===b?'winner':''}"><b>${esc(b)}</b><span>${node.winnerEntrantId===node.entrantBId?'WINNER':''}</span></div><div class="bracket-match-actions">${node.matchId?`<a href="/matches/${esc(node.matchId)}">Open match →</a>`:node.status==='bye'?'<span>Automatic bye</span>':node.issue?`<span class="danger-text">${esc(node.issue)}</span>`:'<span>Waiting</span>'}</div>${adminForm}</article>`;
   };
-  const bracket=t.bracketStages.length?`<div class="tournament-bracket-scroll"><div class="tournament-bracket">${t.bracketStages.map(stage=>`<section class="bracket-stage"><header><span>STAGE ${stage.number}</span><h3>${esc(stage.label)}</h3><small>${stage.completedAt?'Complete':'In progress'}</small></header><div class="bracket-stage-matches">${stage.matches.map(node=>matchCard(stage,node)).join('')}</div></section>`).join('')}</div></div>`:`<section class="panel empty-state"><b>Bracket not generated yet.</b><span>The bracket appears automatically when staff starts the tournament.</span></section>`;
+
+  const roundBoard=t.bracketStages.length?`<div class="tournament-bracket-scroll"><div class="tournament-bracket">${t.bracketStages.map(stage=>`<section class="bracket-stage"><header><span>${esc(String(stage.kind||'elimination').replaceAll('_',' ').toUpperCase())}</span><h3>${esc(stage.label)}</h3><small>${stage.completedAt?'Complete':'In progress'}</small></header><div class="bracket-stage-matches">${stage.matches.map(node=>matchCard(stage,node)).join('')}</div></section>`).join('')}</div></div>`:`<section class="panel empty-state"><b>Competition has not generated matches yet.</b><span>Matches appear automatically when staff starts the tournament.</span></section>`;
+  const standingsTable=(rows,label='Standings')=>`<section class="panel tournament-standings"><div class="panel-head"><div><small class="eyebrow">LIVE TABLE</small><h3>${esc(label)}</h3></div></div><div class="tournament-standing-list">${rows.map(row=>`<div class="tournament-standing-row"><b>#${row.rank}</b><span><strong>${esc(row.name)}</strong><small>${row.played} played</small></span><span>${row.wins}W</span><span>${row.losses}L</span><strong>${row.points} pts</strong></div>`).join('')||'<div class="empty">No results yet.</div>'}</div></section>`;
+  const groupsBoard=t.format==='groups_bracket'&&t.phase==='groups'?`<div class="tournament-groups-grid">${(t.groups||[]).map(group=>standingsTable(tournamentEngine.standings(db,t,{groupId:group.id}),group.label)).join('')}</div>`:'';
+  const ladderMatches=(t.ladderMatches||[]).slice().reverse().slice(0,12);
+  const ladderBoard=ladder?`<section class="tournament-ladder-grid">${standingsTable(standings,t.format==='most_wins'?'Most Wins standings':'Points Race standings')}<section class="panel"><div class="panel-head"><div><small class="eyebrow">RECENT</small><h3>Open-format matches</h3></div><span>${(t.ladderMatches||[]).length} created</span></div><div class="tournament-ladder-matches">${ladderMatches.map(node=>{const a=tournamentEngine.entrantName(db,t,node.entrantAId),b=tournamentEngine.entrantName(db,t,node.entrantBId);return `<a href="${node.matchId?'/matches/'+esc(node.matchId):'#'}"><span>${esc(a)} vs ${esc(b)}</span><strong>${node.winnerEntrantId?'Winner: '+esc(tournamentEngine.entrantName(db,t,node.winnerEntrantId)):esc(String(node.status||'active'))}</strong></a>`}).join('')||'<div class="empty">No ladder matches yet.</div>'}</div></section></section>`:'';
+
   let playerAction='';
   if(['open','full'].includes(t.status)&&!entrant){
     if(t.mode==='2v2'){
@@ -320,25 +339,19 @@ function tournamentDetailPage(db,user,t,flash=''){
   }else if(entrant&&t.status==='checkin'){
     const checked=entrant.checkedInUserIds.includes(user.id);
     playerAction=checked?`<div class="tournament-join-box success"><div><small>CHECK-IN</small><b>You are checked in${entrant.checkedInAt?' · roster complete':' · waiting for teammate'}.</b></div></div>`:`<form class="tournament-join-box" method="post" action="/tournaments/${esc(t.id)}/check-in"><div><small>CHECK-IN OPEN</small><b>Confirm that you are here and ready to play.</b></div><button class="primary" type="submit">Check in</button></form>`;
+  }else if(entrant&&t.status==='running'&&ladder){
+    playerAction=activeTournamentMatch?`<div class="tournament-join-box success"><div><small>YOUR OPEN MATCH</small><b>An opponent has been found.</b></div><a class="button primary" href="/matches/${esc(activeTournamentMatch.id)}">Open match</a></div>`:queued?`<form class="tournament-join-box" method="post" action="/tournaments/${esc(t.id)}/leave-queue"><div><small>SEARCHING</small><b>Waiting for an eligible opponent.</b><span>Repeat-opponent limits and cooldowns are enforced automatically.</span></div><button class="danger-outline" type="submit">Cancel search</button></form>`:`<form class="tournament-join-box" method="post" action="/tournaments/${esc(t.id)}/queue"><div><small>${t.format==='most_wins'?'MOST WINS':'POINTS RACE'}</small><b>Find your next tournament match.</b><span>${Number(t.maxOpponentRepeats||2)} max scored match${Number(t.maxOpponentRepeats||2)===1?'':'es'} per opponent · ${Number(t.repeatCooldownMinutes||0)}m repeat cooldown.</span></div><button class="primary" type="submit">Find opponent</button></form>`;
   }else if(entrant){
-    playerAction=`<div class="tournament-join-box success"><div><small>YOUR STATUS</small><b>${esc(String(entrant.status||'registered').replaceAll('_',' '))} · ${Number(entrant.wins||0)}W / ${Number(entrant.losses||0)}L</b></div></div>`;
+    const rec=recordFor(entrant);
+    playerAction=`<div class="tournament-join-box success"><div><small>YOUR STATUS</small><b>${esc(String(entrant.status||'registered').replaceAll('_',' '))} · ${rec.wins}W / ${rec.losses}L${!elimination?' · '+rec.points+' pts':''}</b></div></div>`;
   }
 
-  const adminControls=user.isAdmin?`<section class="panel tournament-admin-controls"><div class="panel-head"><div><small class="eyebrow">ADMIN</small><h3>Tournament controls</h3></div><span>${t.needsAdmin?'Bracket needs staff attention':''}</span></div><div class="tournament-admin-actions">
-    ${['open','full'].includes(t.status)&&t.checkInRequired?`<form method="post" action="/admin/tournaments/${esc(t.id)}/open-checkin"><button class="secondary" type="submit">Open check-in</button></form>`:''}
-    ${['open','full','checkin'].includes(t.status)?`<form method="post" action="/admin/tournaments/${esc(t.id)}/start" onsubmit="return confirm('Start the bracket now? Registration will close.')"><button class="primary" type="submit">Start bracket</button></form>`:''}
-    ${!['completed','cancelled'].includes(t.status)?`<form class="tournament-cancel-form" method="post" action="/admin/tournaments/${esc(t.id)}/cancel" onsubmit="return confirm('Cancel this tournament?')"><input name="reason" minlength="5" maxlength="300" placeholder="Cancellation reason" required><button class="danger-outline" type="submit">Cancel tournament</button></form>`:''}
-  </div></section>`:''; 
+  const canManualFinalize=['round_robin','swiss','most_wins','points_race'].includes(t.format)&&t.status==='running';
+  const adminControls=user.isAdmin?`<section class="panel tournament-admin-controls"><div class="panel-head"><div><small class="eyebrow">ADMIN</small><h3>Tournament controls</h3></div><span>${t.needsAdmin?'Competition needs staff attention':t.pausedAt?'PAUSED':''}</span></div><div class="tournament-admin-actions">${['open','full'].includes(t.status)&&t.checkInRequired?`<form method="post" action="/admin/tournaments/${esc(t.id)}/open-checkin"><button class="secondary" type="submit">Open check-in</button></form>`:''}${['open','full','checkin'].includes(t.status)?`<form method="post" action="/admin/tournaments/${esc(t.id)}/start" onsubmit="return confirm('Start this tournament now? Registration will close.')"><button class="primary" type="submit">Start tournament</button></form>`:''}${t.status==='running'&&!t.pausedAt?`<form method="post" action="/admin/tournaments/${esc(t.id)}/pause"><button class="secondary" type="submit">Pause</button></form>`:''}${t.status==='running'&&t.pausedAt?`<form method="post" action="/admin/tournaments/${esc(t.id)}/resume"><button class="primary" type="submit">Resume</button></form>`:''}${canManualFinalize?`<form class="tournament-finalize-form" method="post" action="/admin/tournaments/${esc(t.id)}/finalize" onsubmit="return confirm('Finalize using the current standings?')"><input name="reason" minlength="5" maxlength="300" placeholder="Finalization reason" required><button class="secondary" type="submit">Finalize standings</button></form>`:''}${!['completed','cancelled'].includes(t.status)?`<form class="tournament-cancel-form" method="post" action="/admin/tournaments/${esc(t.id)}/cancel" onsubmit="return confirm('Cancel this tournament?')"><input name="reason" minlength="5" maxlength="300" placeholder="Cancellation reason" required><button class="danger-outline" type="submit">Cancel tournament</button></form>`:''}</div></section>`:'';
 
-  return layout({title:t.title,user,active:'tournaments',flash,body:`<main class="app-shell tournament-detail-shell">
-    <section class="tournament-detail-hero"><div><div class="eyebrow">${esc(tournamentEngine.formatLabel(t.format))}</div><h1>${esc(t.title)}</h1><p>${esc(t.mode)} · ${esc(t.region)} · FT${Number(t.firstTo||5)} · ${esc(t.ruleset||'Standard')}</p><div class="trn-card-pills"><span class="trn-pill">${esc(String(t.status).toUpperCase())}</span><span class="trn-pill">${esc(String(t.seeding).toUpperCase())} SEEDING</span><span class="trn-pill">${t.checkInRequired?'CHECK-IN REQUIRED':'NO CHECK-IN'}</span></div></div><div class="tournament-detail-prize"><small>PRIZE</small><strong>${tokenIcon('small')} ${money(t.prizeCents||0)}</strong><span>${championName?'Champion: '+esc(championName):active.length+' active entrant'+(active.length===1?'':'s')}</span></div></section>
-    ${playerAction}
-    ${adminControls}
-    <section class="tournament-detail-grid">
-      <div class="tournament-main-column"><div class="section-title compact"><div><div class="eyebrow">LIVE BRACKET</div><h2>${esc(tournamentEngine.formatLabel(t.format))}</h2></div><span class="muted">${t.format==='double_elimination'?'Two losses eliminate an entrant.':'One loss eliminates an entrant.'}</span></div>${bracket}</div>
-      <aside class="tournament-roster-panel panel"><div class="panel-head"><div><small class="eyebrow">ENTRANTS</small><h3>${t.entrants.length}/${max} registered</h3></div></div><div class="tournament-entrant-list">${t.entrants.length?t.entrants.slice().sort((a,b)=>(a.seed||999)-(b.seed||999)||a.registrationIndex-b.registrationIndex).map(entrantCard).join(''):'<div class="empty">No entrants yet.</div>'}</div></aside>
-    </section>
-  </main>`});
+  const phaseLabel=t.pausedAt?'PAUSED':t.format==='groups_bracket'?(t.phase==='groups'?'GROUP STAGE':'KNOCKOUT BRACKET'):ladder?'OPEN MATCH WINDOW':t.format==='swiss'?'SWISS ROUNDS':t.format==='round_robin'?'ROUND ROBIN':'BRACKET';
+  const endLabel=t.endsAt?` · Ends ${esc(fmtDate(t.endsAt))}`:'';
+  return layout({title:t.title,user,active:'tournaments',flash,body:`<main class="app-shell tournament-detail-shell"><section class="tournament-detail-hero"><div><div class="eyebrow">${esc(tournamentEngine.formatLabel(t.format))}</div><h1>${esc(t.title)}</h1><p>${esc(t.mode)} · ${esc(t.region)} · FT${Number(t.firstTo||5)} · ${esc(t.ruleset||'Standard')}</p><div class="trn-card-pills"><span class="trn-pill">${esc(String(t.status).toUpperCase())}</span><span class="trn-pill">${esc(phaseLabel)}</span><span class="trn-pill">${esc(String(t.seeding).toUpperCase())} SEEDING</span><span class="trn-pill">${t.checkInRequired?'CHECK-IN REQUIRED':'NO CHECK-IN'}</span></div><p class="tournament-format-hint">${esc(formatHint)}${endLabel}</p></div><div class="tournament-detail-prize"><small>PRIZE</small><strong>${tokenIcon('small')} ${money(t.prizeCents||0)}</strong><span>${championName?'Champion: '+esc(championName):active.length+' active entrant'+(active.length===1?'':'s')}</span></div></section>${playerAction}${adminControls}${groupsBoard}${ladderBoard}${!ladder?`<section class="tournament-detail-grid"><div class="tournament-main-column"><div class="section-title compact"><div><div class="eyebrow">${esc(phaseLabel)}</div><h2>${t.format==='groups_bracket'&&t.phase==='groups'?'Scheduled group matches':t.format==='swiss'?'Swiss pairings':t.format==='round_robin'?'Round schedule':'Live bracket'}</h2></div><span class="muted">${esc(formatHint)}</span></div>${roundBoard}${!elimination&&t.format!=='groups_bracket'?standingsTable(standings):''}</div><aside class="tournament-roster-panel panel"><div class="panel-head"><div><small class="eyebrow">ENTRANTS</small><h3>${t.entrants.length}/${max} registered</h3></div></div><div class="tournament-entrant-list">${t.entrants.length?t.entrants.slice().sort((a,b)=>(a.seed||999)-(b.seed||999)||a.registrationIndex-b.registrationIndex).map(entrantCard).join(''):'<div class="empty">No entrants yet.</div>'}</div></aside></section>`:`<section class="panel tournament-roster-panel"><div class="panel-head"><div><small class="eyebrow">ENTRANTS</small><h3>${t.entrants.length}/${max} registered</h3></div></div><div class="tournament-entrant-list">${t.entrants.length?t.entrants.slice().sort((a,b)=>(a.seed||999)-(b.seed||999)||a.registrationIndex-b.registrationIndex).map(entrantCard).join(''):'<div class="empty">No entrants yet.</div>'}</div></section>`}</main>`});
 }
 
 function supportPage(db,user,message='',selectedMatchId='',selectedPlayer=''){
