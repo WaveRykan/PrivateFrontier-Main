@@ -6,9 +6,10 @@ const path = require('path');
 const crypto = require('crypto');
 const querystring = require('querystring');
 
-const { loadDb, saveDb, id, now, userBalance, appendLedger, userStats } = require('./lib/store');
+const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify, snapshotSupportTranscript } = require('./lib/store');
 const { createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
 const views = require('./lib/html');
+const v9 = require('./lib/v9');
 
 const PORT = Number(process.env.PORT || 3000);
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
@@ -19,6 +20,7 @@ const DISCORD_OWNER_ID = process.env.DISCORD_OWNER_ID || '';
 const DISCORD_REDIRECT_URI = process.env.DISCORD_REDIRECT_URI || `http://localhost:${PORT}/auth/discord/callback`;
 const DISCORD_INVITE_URL = process.env.DISCORD_INVITE_URL || '';
 const BOT_API_KEY = process.env.BOT_API_KEY || '';
+const SUPPORT_RESOLUTION_CATEGORIES = ['Solved','Refunded','Rule Explained','Player Warned','No Action Required','Duplicate','Other'];
 
 function seedAdmin() {
   const db = loadDb();
@@ -100,13 +102,28 @@ function requireUser(req, res, db) {
     redirect(res, '/login?message=' + encodeURIComponent('Discord verification is required. Sign in with your verified Discord account.'));
     return null;
   }
-  if (auth.user.bannedAt) {
-    send(res, 403, views.bannedPage('This account has been blocked by the owner.'));
+  if (auth.user.bannedAt || auth.user.accountStanding === 'suspended') {
+    send(res, 403, views.bannedPage(auth.user.bannedAt ? 'This account has been blocked by the owner.' : 'This account is currently suspended. Contact support if you believe this is a mistake.'));
     return null;
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
   auth.user.balanceCents = userBalance(db, auth.user.id);
-  if (ipChanged) saveDb(db);
+  const unread = (db.notifications || []).filter((n) => n.userId === auth.user.id && !n.readAt);
+  auth.user.unreadNotificationsCount = unread.length;
+  auth.user.unreadMatchCount = unread.filter((n) => String(n.type || '').startsWith('match')).length;
+  auth.user.unreadSupportCount = unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length;
+  auth.user.unreadTeamCount = unread.filter((n) => String(n.type || '').startsWith('team')).length;
+  auth.user.platformMaintenance = db.settings?.maintenance || null;
+  const session = (db.sessions || []).find((s) => s.token === auth.token);
+  let sessionChanged = false;
+  if (session) {
+    const last = new Date(session.lastSeenAt || session.createdAt || 0).getTime();
+    if (!Number.isFinite(last) || Date.now() - last > 5 * 60 * 1000) {
+      session.lastSeenAt = now();
+      sessionChanged = true;
+    }
+  }
+  if (ipChanged || sessionChanged) saveDb(db);
   return auth;
 }
 
@@ -213,6 +230,11 @@ function oauthStateCookie(value, maxAge = 600) {
 
 function clearOauthStateCookie() {
   return oauthStateCookie('', 0);
+}
+
+function clearReferralCookie() {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `pf_referral=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
 }
 
 function sanitizeDiscordUsername(identity, db) {
@@ -328,6 +350,8 @@ function supportBotView(db, request) {
     claimedAt: request.claimedAt || null,
     resolvedAt: request.resolvedAt || null,
     resolvedByDiscordId: request.resolvedByDiscordId || null,
+    resolutionCategory: request.resolutionCategory || null,
+    resolutionReason: request.resolutionReason || null,
     emergencyEscalatedAt: request.emergencyEscalatedAt || null,
     emergencyEscalatedByDiscordId: request.emergencyEscalatedByDiscordId || null,
     emergencyMisuseWarningAt: request.emergencyMisuseWarningAt || null,
@@ -351,6 +375,7 @@ function createSupportMessage(request, data = {}) {
     source: data.source === 'discord' ? 'discord' : 'website',
     kind: data.kind || 'message',
     content: String(data.content || '').trim().slice(0, 2000),
+    attachments: Array.isArray(data.attachments) ? data.attachments.slice(0, 5) : [],
     createdAt: now(),
     discordDeliveredAt: data.discordDeliveredAt || null
   };
@@ -407,6 +432,38 @@ async function handler(req, res) {
 
   if (pathname.startsWith('/api/bot/')) {
     if (!botApiAuthorized(req)) return sendJson(res, BOT_API_KEY ? 401 : 503, { message: BOT_API_KEY ? 'Unauthorized.' : 'Bot API is not configured.' });
+
+    const botSupportAttachment = pathname.match(/^\/api\/bot\/support-attachments\/(att_[a-f0-9]+)$/);
+    if (req.method === 'GET' && botSupportAttachment) {
+      let found = null;
+      for (const request of db.supportRequests || []) {
+        for (const message of request.messages || []) {
+          const attachment = (message.attachments || []).find((a) => a.id === botSupportAttachment[1] && a.storageName);
+          if (attachment) { found = attachment; break; }
+        }
+        if (found) break;
+      }
+      if (!found) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Attachment not found.');
+        return;
+      }
+      const file = path.join(DATA_DIR, 'uploads', path.basename(found.storageName));
+      if (!fs.existsSync(file)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Attachment not found.');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': found.mime || 'application/octet-stream',
+        'Content-Disposition': 'attachment; filename="' + String(found.name || 'attachment').replace(/["\r\n]/g, '_') + '"',
+        'Content-Length': fs.statSync(file).size,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private,no-store'
+      });
+      fs.createReadStream(file).pipe(res);
+      return;
+    }
 
     if (req.method === 'GET' && pathname === '/api/bot/me') {
       const discordId = String(url.searchParams.get('discordId') || '');
@@ -589,6 +646,8 @@ async function handler(req, res) {
         discordDeliveredAt: now()
       });
       db.supportRequests.push(request);
+      for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_new', 'New support ticket', request.categoryLabel + ' · ' + request.id, '/support/' + request.id);
+      audit(db, { actorDiscordId: discordId, action: 'support_created', targetType: 'support', targetId: request.id, after: { category, matchId: request.matchId, source: 'discord' } });
       saveDb(db);
       return sendJson(res, 201, { request: { id: request.id, categoryLabel: request.categoryLabel, status: request.status } });
     }
@@ -613,6 +672,7 @@ async function handler(req, res) {
                 authorName: message.authorName,
                 authorRole: message.authorRole,
                 content: message.content,
+                attachments: Array.isArray(message.attachments) ? message.attachments : [],
                 createdAt: message.createdAt
               }
             });
@@ -680,15 +740,31 @@ async function handler(req, res) {
       if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Support request is resolved.' });
       const body = await parseJsonBody(req);
       const content = String(body.content || '').trim();
-      if (!content || content.length > 2000) return sendJson(res, 400, { message: 'Message must be 1–2000 characters.' });
+      const attachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5).map((a) => ({
+        id: String(a.id || id('att')).slice(0, 80),
+        name: String(a.name || 'Discord attachment').slice(0, 120),
+        mime: String(a.mime || '').slice(0, 120),
+        size: Number(a.size || 0),
+        kind: String(a.mime || '').startsWith('image/') ? 'image' : 'file',
+        url: String(a.url || '').slice(0, 2000),
+        source: 'discord'
+      })).filter((a) => /^https:\/\//i.test(a.url)) : [];
+      if ((!content && !attachments.length) || content.length > 2000) return sendJson(res, 400, { message: 'Message must contain text or an attachment, with text limited to 2000 characters.' });
       const message = createSupportMessage(request, {
         authorDiscordId: String(body.authorDiscordId || ''),
         authorName: String(body.authorName || 'Staff'),
         authorRole: body.authorRole === 'user' ? 'user' : 'staff',
         source: 'discord',
         content,
+        attachments,
         discordDeliveredAt: now()
       });
+      if (message.authorRole === 'staff') {
+        notify(db, request.userId, 'ticket_reply', 'New support reply', (message.authorName || 'Staff') + ' replied to ' + request.id + '.', '/support/' + request.id);
+      } else {
+        for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_reply', 'Player replied to support', '@' + (message.authorName || 'Player') + ' replied to ' + request.id + '.', '/support/' + request.id);
+      }
+      audit(db, { actorDiscordId: message.authorDiscordId || null, action: 'support_discord_message', targetType: 'support', targetId: request.id, meta: { authorRole: message.authorRole, attachmentCount: attachments.length } });
       saveDb(db);
       return sendJson(res, 201, { message: { id: message.id } });
     }
@@ -717,14 +793,18 @@ async function handler(req, res) {
       if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Resolved tickets cannot be claimed.' });
       const body = await parseJsonBody(req);
       const discordId = String(body.discordId || '').trim();
+      const takeover = body.takeover === true;
       if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
-      if (request.claimedByDiscordId && request.claimedByDiscordId !== discordId) {
+      const previousClaim = request.claimedByDiscordId || null;
+      if (previousClaim && previousClaim !== discordId && !takeover) {
         return sendJson(res, 409, { message: 'This ticket is already claimed.' });
       }
       request.claimedByDiscordId = discordId;
-      request.claimedAt = request.claimedAt || now();
+      request.claimedAt = now();
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      notify(db, request.userId, 'ticket_claimed', takeover && previousClaim !== discordId ? 'Ticket taken over' : 'Ticket claimed', 'Support staff is handling ' + request.id + '.', '/support/' + request.id);
+      audit(db, { actorDiscordId: discordId, action: takeover && previousClaim !== discordId ? 'support_claim_takeover' : 'support_claimed', targetType: 'support', targetId: request.id, before: { claimedByDiscordId: previousClaim }, after: { claimedByDiscordId: discordId } });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
@@ -739,13 +819,34 @@ async function handler(req, res) {
       if (!['open', 'resolved', 'escalated'].includes(status)) return sendJson(res, 400, { message: 'Invalid status.' });
 
       const actorDiscordId = String(body.actorDiscordId || '').trim() || null;
+      const actorRole = String(body.actorRole || '').toLowerCase();
+      const rawResolutionCategory = String(body.resolutionCategory || '').trim().slice(0, 60);
+      const resolutionCategory = SUPPORT_RESOLUTION_CATEGORIES.find((x) => x.toLowerCase() === rawResolutionCategory.toLowerCase()) || null;
+      const resolutionReason = String(body.resolutionReason || '').trim().slice(0, 1500);
 
       if (status === 'resolved') {
+        if (actorRole === 'staff' && !resolutionCategory) {
+          return sendJson(res, 400, { message: 'Staff must choose a valid resolution category.' });
+        }
+        if (actorRole === 'staff' && resolutionReason.length < 8) {
+          return sendJson(res, 400, { message: 'Staff must provide a clear resolution reason.' });
+        }
         request.status = 'resolved';
         request.resolvedAt = now();
         request.resolvedByDiscordId = actorDiscordId;
+        request.resolutionCategory = actorRole === 'staff' ? resolutionCategory : 'Resolved by player';
+        request.resolutionReason = resolutionReason || (actorRole === 'user' ? 'Ticket owner confirmed the issue was resolved.' : null);
         request.emergencyEscalatedAt = null;
         request.emergencyEscalatedByDiscordId = null;
+        createSupportMessage(request, {
+          authorDiscordId: actorDiscordId,
+          authorName: actorRole === 'staff' ? 'Support Staff' : 'Ticket Owner',
+          authorRole: actorRole === 'staff' ? 'staff' : 'user',
+          source: 'discord',
+          kind: 'system',
+          content: 'Ticket resolved — ' + request.resolutionCategory + (request.resolutionReason ? ': ' + request.resolutionReason : ''),
+          discordDeliveredAt: now()
+        });
       } else if (status === 'escalated') {
         const resolvedAt = new Date(request.resolvedAt || 0).getTime();
         if (!['resolved', 'closed'].includes(String(request.status || '')) || !Number.isFinite(resolvedAt) || resolvedAt <= 0 || Date.now() > resolvedAt + 30000) {
@@ -758,12 +859,18 @@ async function handler(req, res) {
         request.status = 'open';
         request.resolvedAt = null;
         request.resolvedByDiscordId = null;
+        request.resolutionCategory = null;
+        request.resolutionReason = null;
         request.emergencyEscalatedAt = null;
         request.emergencyEscalatedByDiscordId = null;
       }
 
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      if (status === 'resolved' && actorRole === 'staff') notify(db, request.userId, 'ticket_resolved', 'Support ticket resolved', (request.resolutionCategory || 'Resolved') + ': ' + (request.resolutionReason || ''), '/support/' + request.id);
+      if (status === 'escalated') for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_emergency', 'Emergency support escalation', request.id + ' needs higher-level review.', '/support/' + request.id);
+      audit(db, { actorDiscordId, action: 'support_status_' + status, targetType: 'support', targetId: request.id, after: { status, resolutionCategory: request.resolutionCategory, resolutionReason: request.resolutionReason } });
+      if (status === 'resolved') snapshotSupportTranscript(db, request);
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
@@ -781,6 +888,8 @@ async function handler(req, res) {
       request.emergencyMisuseWarningByDiscordId = discordId;
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      notify(db, request.userId, 'moderation', 'Support warning issued', 'Staff reviewed your Emergency Escalation and recorded a misuse warning.', '/support/' + request.id);
+      audit(db, { actorDiscordId: discordId, action: 'support_emergency_misuse_warning', targetType: 'support', targetId: request.id });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
@@ -822,6 +931,8 @@ async function handler(req, res) {
       };
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_reopen', 'Reopen request pending', request.id + ' needs review.', '/support/' + request.id);
+      audit(db, { actorDiscordId: requestedByDiscordId, action: 'support_reopen_requested', targetType: 'support', targetId: request.id, after: { reason, whatChanged } });
       saveDb(db);
       return sendJson(res, 201, { request: supportBotView(db, request) });
     }
@@ -869,6 +980,8 @@ async function handler(req, res) {
 
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      notify(db, request.userId, 'ticket_reopen', decision === 'approved' ? 'Reopen approved' : 'Reopen denied', decision === 'approved' ? 'Your support ticket has been reopened.' : ('Your reopen request was denied' + (note ? ': ' + note : '.')), '/support/' + request.id);
+      audit(db, { actorDiscordId: reviewerDiscordId, action: 'support_reopen_' + decision, targetType: 'support', targetId: request.id, after: { note } });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
@@ -965,10 +1078,32 @@ async function handler(req, res) {
         return send(res, 403, views.discordAccessDeniedPage('Access from this network is restricted.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
       }
 
-      const session = createSession(db, user.id);
+      const referralCode = String(parseCookies(req).pf_referral || '').trim();
+      if (linked.created && referralCode) {
+        const referrer = db.users.find((u) => String(u.referralCode || '').toUpperCase() === referralCode.toUpperCase());
+        if (referrer && referrer.id !== user.id && !db.referrals.some((r) => r.referredUserId === user.id)) {
+          db.referrals.push({
+            id: id('ref'),
+            referrerUserId: referrer.id,
+            referredUserId: user.id,
+            status: 'pending',
+            rewardCents: 0,
+            createdAt: now(),
+            qualifiedAt: null
+          });
+        }
+      }
+      const userAgent = String(req.headers['user-agent'] || '');
+      const knownDevice = (db.sessions || []).some((s) => s.userId === user.id && s.ip === requestIp && s.userAgent === userAgent);
+      const session = createSession(db, user.id, { ip: requestIp, userAgent });
+      if (!linked.created && !knownDevice) {
+        notify(db, user.id, 'security', 'New sign-in', 'A new PrivateFrontier session signed in through Discord.', '/settings');
+        audit(db, { actorUserId: user.id, action: 'new_device_signin', targetType: 'session', targetId: session.id, meta: { ip: requestIp, userAgent: userAgent.slice(0, 120) } });
+      }
       saveDb(db);
-      return redirect(res, linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. PrivateFrontier account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.'), {
-        'Set-Cookie': [sessionCookie(session), clearOauthStateCookie()]
+      const needsOnboarding = !user.onboarding?.completedAt;
+      return redirect(res, needsOnboarding ? '/onboarding' : (linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. PrivateFrontier account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.')), {
+        'Set-Cookie': [sessionCookie(session), clearOauthStateCookie(), clearReferralCookie()]
       });
     } catch (err) {
       console.error('[discord oauth]', err);
@@ -982,6 +1117,10 @@ async function handler(req, res) {
     saveDb(db);
     return redirect(res, '/', { 'Set-Cookie': clearSessionCookie() });
   }
+
+  if (await v9.handle({
+    req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin, botApiAuthorized
+  })) return;
 
   if (req.method === 'GET' && pathname === '/dashboard') {
     const auth = requireUser(req, res, db); if (!auth) return;
@@ -1150,6 +1289,9 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/teams') {
     const auth = requireUser(req, res, db); if (!auth) return;
+    let changed = false;
+    for (const n of db.notifications || []) if (n.userId === auth.user.id && !n.readAt && String(n.type || '').startsWith('team')) { n.readAt = now(); changed = true; }
+    if (changed) saveDb(db);
     return send(res, 200, views.teamsPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
@@ -1176,12 +1318,15 @@ async function handler(req, res) {
       name,
       ownerId: auth.user.id,
       memberIds: [auth.user.id],
+      roles: { [auth.user.id]: 'owner' },
+      activity: [{ id: id('tact'), type: 'created', actorUserId: auth.user.id, text: 'Team created', createdAt: now() }],
       maxMembers: 5,
       wins: 0,
       losses: 0,
       createdAt: now()
     };
     db.teams.push(team);
+    audit(db, { actorUserId: auth.user.id, action: 'team_created', targetType: 'team', targetId: team.id, after: { name } });
     saveDb(db);
     return redirect(res, '/teams?msg=' + encodeURIComponent('Team created.'));
   }
@@ -1190,7 +1335,8 @@ async function handler(req, res) {
   if (req.method === 'POST' && teamInvite) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const team = db.teams.find((t) => t.id === teamInvite[1]);
-    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    const teamRole = team?.roles?.[auth.user.id] || (team?.ownerId === auth.user.id ? 'owner' : 'member');
+    if (!team || !['owner','captain'].includes(teamRole)) return send(res, 403, 'Forbidden');
     const body = await parseBody(req);
     const username = String(body.username || '').trim().replace(/^@/, '');
     const target = db.users.find((u) => u.username.toLowerCase() === username.toLowerCase());
@@ -1206,8 +1352,13 @@ async function handler(req, res) {
         invitedUserId: target.id,
         invitedByUserId: auth.user.id,
         status: 'pending',
-        createdAt: now()
+        createdAt: now(),
+        expiresAt: new Date(Date.now() + Number(db.settings.teamInviteExpiryHours || 72) * 3600000).toISOString()
       });
+      team.activity = Array.isArray(team.activity) ? team.activity : [];
+      team.activity.push({ id: id('tact'), type: 'invite', actorUserId: auth.user.id, targetUserId: target.id, text: '@' + auth.user.username + ' invited @' + target.username, createdAt: now() });
+      notify(db, target.id, 'team_invite', 'Team invite', '@' + auth.user.username + ' invited you to ' + team.name + '.', '/teams');
+      audit(db, { actorUserId: auth.user.id, action: 'team_invite_sent', targetType: 'team', targetId: team.id, after: { targetUserId: target.id } });
       saveDb(db);
     }
     return redirect(res, '/teams?msg=' + encodeURIComponent('Team invite sent.'));
@@ -1227,11 +1378,19 @@ async function handler(req, res) {
     if (teamInviteAction[2] === 'accept') {
       if ((team.memberIds || []).length >= (team.maxMembers || 5)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
       if (!team.memberIds.includes(auth.user.id)) team.memberIds.push(auth.user.id);
+      team.roles = team.roles || {};
+      team.roles[auth.user.id] = 'member';
+      team.activity = Array.isArray(team.activity) ? team.activity : [];
+      team.activity.push({ id: id('tact'), type: 'joined', actorUserId: auth.user.id, targetUserId: auth.user.id, text: '@' + auth.user.username + ' joined the team', createdAt: now() });
       invite.status = 'accepted';
       invite.respondedAt = now();
+      notify(db, team.ownerId, 'team_update', 'Team member joined', '@' + auth.user.username + ' joined ' + team.name + '.', '/teams');
+      audit(db, { actorUserId: auth.user.id, action: 'team_joined', targetType: 'team', targetId: team.id });
     } else {
       invite.status = 'declined';
       invite.respondedAt = now();
+      team.activity = Array.isArray(team.activity) ? team.activity : [];
+      team.activity.push({ id: id('tact'), type: 'invite_declined', actorUserId: auth.user.id, targetUserId: auth.user.id, text: '@' + auth.user.username + ' declined an invite', createdAt: now() });
     }
     saveDb(db);
     return redirect(res, '/teams?msg=' + encodeURIComponent(teamInviteAction[2] === 'accept' ? 'Team joined.' : 'Invite declined.'));
@@ -1244,8 +1403,34 @@ async function handler(req, res) {
     if (!team || !team.memberIds.includes(auth.user.id)) return redirect(res, '/teams');
     if (team.ownerId === auth.user.id) return redirect(res, '/teams?msg=' + encodeURIComponent('Team owners must delete the team instead of leaving it.'));
     team.memberIds = team.memberIds.filter((uid) => uid !== auth.user.id);
+    if (team.roles) delete team.roles[auth.user.id];
+    team.activity = Array.isArray(team.activity) ? team.activity : [];
+    team.activity.push({ id: id('tact'), type: 'left', actorUserId: auth.user.id, targetUserId: auth.user.id, text: '@' + auth.user.username + ' left the team', createdAt: now() });
+    audit(db, { actorUserId: auth.user.id, action: 'team_left', targetType: 'team', targetId: team.id });
     saveDb(db);
     return redirect(res, '/teams?msg=' + encodeURIComponent('You left the team.'));
+  }
+
+  const teamTransfer = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/transfer$/);
+  if (req.method === 'POST' && teamTransfer) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const team = db.teams.find((t) => t.id === teamTransfer[1]);
+    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    const body = await parseBody(req);
+    const memberId = String(body.memberId || '');
+    const newOwner = db.users.find((u) => u.id === memberId);
+    if (!newOwner || memberId === team.ownerId || !(team.memberIds || []).includes(memberId)) return redirect(res, '/teams?msg=' + encodeURIComponent('Choose a current team member as the new owner.'));
+    const previousOwnerId = team.ownerId;
+    team.ownerId = memberId;
+    team.roles = team.roles || {};
+    team.roles[memberId] = 'owner';
+    team.roles[previousOwnerId] = 'captain';
+    team.activity = Array.isArray(team.activity) ? team.activity : [];
+    team.activity.push({ id: id('tact'), type: 'ownership_transfer', actorUserId: auth.user.id, targetUserId: memberId, text: 'Ownership transferred to @' + newOwner.username, createdAt: now() });
+    notify(db, memberId, 'team_update', 'You are now team owner', 'Ownership of ' + team.name + ' was transferred to you.', '/teams');
+    audit(db, { actorUserId: auth.user.id, action: 'team_ownership_transferred', targetType: 'team', targetId: team.id, before: { ownerId: previousOwnerId }, after: { ownerId: memberId } });
+    saveDb(db);
+    return redirect(res, '/teams?msg=' + encodeURIComponent('Team ownership transferred. You are now a captain.'));
   }
 
   const teamRemove = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/remove$/);
@@ -1256,7 +1441,13 @@ async function handler(req, res) {
     const body = await parseBody(req);
     const memberId = String(body.memberId || '');
     if (memberId && memberId !== team.ownerId) {
+      const removed = db.users.find((u) => u.id === memberId);
       team.memberIds = team.memberIds.filter((uid) => uid !== memberId);
+      if (team.roles) delete team.roles[memberId];
+      team.activity = Array.isArray(team.activity) ? team.activity : [];
+      team.activity.push({ id: id('tact'), type: 'removed', actorUserId: auth.user.id, targetUserId: memberId, text: '@' + (removed?.username || 'player') + ' was removed', createdAt: now() });
+      notify(db, memberId, 'team_update', 'Removed from team', 'You were removed from ' + team.name + '.', '/teams');
+      audit(db, { actorUserId: auth.user.id, action: 'team_member_removed', targetType: 'team', targetId: team.id, after: { memberId } });
       saveDb(db);
     }
     return redirect(res, '/teams?msg=' + encodeURIComponent('Team member updated.'));
@@ -1267,20 +1458,24 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const team = db.teams.find((t) => t.id === teamDelete[1]);
     if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    const formerMembers = (team.memberIds || []).filter((uid) => uid !== auth.user.id);
     db.teams = db.teams.filter((t) => t.id !== team.id);
     db.teamInvites = db.teamInvites.filter((x) => x.teamId !== team.id);
+    for (const uid of formerMembers) notify(db, uid, 'team_update', 'Team deleted', team.name + ' was deleted by its owner.', '/teams');
+    audit(db, { actorUserId: auth.user.id, action: 'team_deleted', targetType: 'team', targetId: team.id, before: { name: team.name, members: team.memberIds } });
     saveDb(db);
     return redirect(res, '/teams?msg=' + encodeURIComponent('Team deleted.'));
   }
 
   if (req.method === 'GET' && pathname === '/tournaments') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.tournamentsPage(db, auth.user));
+    return send(res, 200, views.tournamentsPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
   const joinTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/join$/);
   if (req.method === 'POST' && joinTournament) {
     const auth = requireUser(req, res, db); if (!auth) return;
+    if (auth.user.accountStanding === 'restricted') return redirect(res, '/tournaments?msg=' + encodeURIComponent('Your account is restricted from competitive events.'));
     const t = db.tournaments.find((x) => x.id === joinTournament[1]);
     if (!t || t.status !== 'open') return redirect(res, '/tournaments');
     t.playerIds = Array.isArray(t.playerIds) ? t.playerIds : [];
@@ -1293,11 +1488,17 @@ async function handler(req, res) {
   if (req.method === 'GET' && pathname === '/support') {
     const auth = requireUser(req, res, db); if (!auth) return;
     const matchId = extractMatchId(url.searchParams.get('match') || '');
-    return send(res, 200, views.supportPage(db, auth.user, '', matchId));
+    const reportPlayer = String(url.searchParams.get('player') || '').trim();
+    const maintenanceBlocked = db.settings?.maintenance?.enabled || db.settings?.maintenance?.support;
+    const message = maintenanceBlocked ? 'Support ticket creation is temporarily unavailable.' : (url.searchParams.get('msg') || '');
+    return send(res, maintenanceBlocked ? 503 : 200, views.supportPage(db, auth.user, message, matchId, reportPlayer));
   }
 
   if (req.method === 'POST' && pathname === '/support') {
     const auth = requireUser(req, res, db); if (!auth) return;
+    if (db.settings?.maintenance?.enabled || db.settings?.maintenance?.support) {
+      return redirect(res, '/support?msg=' + encodeURIComponent('Support ticket creation is temporarily unavailable.'));
+    }
     const body = await parseBody(req);
     const category = String(body.category || '');
     const details = String(body.details || '').trim();
@@ -1305,9 +1506,15 @@ async function handler(req, res) {
     const rawMatchLink = String(body.matchLink || body.matchId || '').trim();
     const matchId = extractMatchId(rawMatchLink);
     const categoryInfo = SUPPORT_CATEGORIES[category];
-    const openCount = db.supportRequests.filter((r) => r.userId === auth.user.id && ['open', 'escalated'].includes(String(r.status || 'open'))).length;
+    const openRequests = db.supportRequests.filter((r) => r.userId === auth.user.id && ['open', 'escalated'].includes(String(r.status || 'open')));
+    const openCount = openRequests.length;
+    const duplicate = openRequests.find((r) => r.category === category && String(r.matchId || '') === String(matchId || ''));
+    const latest = db.supportRequests.filter((r) => r.userId === auth.user.id).slice().sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+    const cooldownActive = latest && Date.now() - new Date(latest.createdAt).getTime() < 30000;
 
     let invalid = !categoryInfo ? 'Choose a valid support category.'
+      : duplicate ? 'You already have an open ticket for this same category and match. Please use the existing conversation.'
+      : cooldownActive ? 'Please wait 30 seconds before opening another support ticket.'
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
       : details.length > 3500 ? 'Support details are too long.'
       : !validStreamableUrl(evidenceUrl) ? 'Evidence must be a Streamable link (streamable.com).'
@@ -1321,7 +1528,10 @@ async function handler(req, res) {
       else {
         match = db.matches.find((m) => m.id === matchId);
         if (!match) invalid = 'That PrivateFrontier match could not be found.';
-        else if (![match.creatorId, match.joinerId].includes(auth.user.id) && !auth.user.isAdmin) invalid = 'You can only submit match support for a match you participated in.';
+        else {
+          const participantIds = [...new Set([...(Array.isArray(match.creatorPlayerIds) && match.creatorPlayerIds.length ? match.creatorPlayerIds : [match.creatorId]), ...(Array.isArray(match.joinerPlayerIds) && match.joinerPlayerIds.length ? match.joinerPlayerIds : (match.joinerId ? [match.joinerId] : []))].filter(Boolean))];
+          if (!participantIds.includes(auth.user.id) && !auth.user.isAdmin) invalid = 'You can only submit match support for a match you participated in.';
+        }
       }
     }
 
@@ -1366,6 +1576,8 @@ async function handler(req, res) {
       content: details
     });
     db.supportRequests.push(request);
+    for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_new', 'New support ticket', request.categoryLabel + ' · @' + auth.user.username, '/support/' + request.id);
+    audit(db, { actorUserId: auth.user.id, action: 'support_created', targetType: 'support', targetId: request.id, after: { category, matchId: request.matchId, source: 'website' } });
     saveDb(db);
     return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Support request submitted. Discord staff can reply from the synced ticket room.'));
   }
@@ -1442,6 +1654,10 @@ async function handler(req, res) {
     };
     request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
     request.updatedAt = now();
+    for (const admin of db.users.filter((u) => u.isAdmin)) {
+      notify(db, admin.id, 'ticket_reopen', 'Reopen request pending', request.id + ' needs review.', '/support/' + request.id);
+    }
+    audit(db, { actorUserId: auth.user.id, action: 'support_reopen_requested', targetType: 'support', targetId: request.id, after: { reason, whatChanged, evidenceUrl: evidenceUrl || null } });
     saveDb(db);
     return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Reopen request submitted for staff review.'));
   }
@@ -1484,19 +1700,7 @@ async function handler(req, res) {
   const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(resolve|close)$/);
   if (req.method === 'POST' && supportAction) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
-    const request = db.supportRequests.find((r) => r.id === supportAction[1]);
-    if (!request) return redirect(res, '/admin/support?msg=Support%20request%20not%20found');
-    request.status = 'resolved';
-    request.resolvedAt = now();
-    request.resolvedByDiscordId = auth.user.discordId || null;
-    request.emergencyEscalatedAt = null;
-    request.emergencyEscalatedByDiscordId = null;
-    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
-    request.updatedAt = now();
-    request.updatedByUserId = auth.user.id;
-    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'resolve support request ' + request.id, createdAt: now() });
-    saveDb(db);
-    return redirect(res, '/admin/support?msg=' + encodeURIComponent('Support request resolved'));
+    return redirect(res, '/support/' + supportAction[1] + '?msg=' + encodeURIComponent('V9 requires a resolution category and written reason. Use Resolve Ticket on this page.'));
   }
 
   if (req.method === 'GET' && pathname === '/admin') {
@@ -1524,6 +1728,7 @@ async function handler(req, res) {
     const target = db.users.find((u) => u.id === adminUserAction[1]);
     const action = adminUserAction[2];
     if (!target || target.isAdmin) return redirect(res, '/admin?msg=Invalid%20user');
+    const beforeState = { bannedAt: target.bannedAt || null, profileHiddenAt: target.profileHiddenAt || null, leaderboardHiddenAt: target.leaderboardHiddenAt || null };
 
     if (action === 'hide-leaderboard') target.leaderboardHiddenAt = now();
     if (action === 'show-leaderboard') target.leaderboardHiddenAt = null;
@@ -1552,6 +1757,8 @@ async function handler(req, res) {
     }
 
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `${action} @${target.username}`, createdAt: now() });
+    audit(db, { actorUserId: auth.user.id, action: 'admin_user_' + action.replaceAll('-', '_'), targetType: 'user', targetId: target.id, before: beforeState, after: { bannedAt: target.bannedAt || null, profileHiddenAt: target.profileHiddenAt || null, leaderboardHiddenAt: target.leaderboardHiddenAt || null } });
+    notify(db, target.id, action === 'ban' ? 'security' : 'moderation', 'Account status updated', 'Staff changed your PrivateFrontier account status.', '/profile');
     saveDb(db);
     return redirect(res, '/admin?msg=Player%20updated');
   }
@@ -1563,35 +1770,55 @@ async function handler(req, res) {
     const mode = String(body.mode || '');
     const region = String(body.region || '');
     const maxPlayers = Math.max(2, Math.min(128, Number(body.maxPlayers || 16)));
-    const prizeCents = Math.max(0, Math.min(100000000, Number(body.prizeCents || 0)));
+    const prizeCents = Math.max(0, Math.min(100000000, Math.round(Number(body.prizeTokens || 0) * 100)));
     if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region)) return redirect(res, '/admin?msg=Invalid%20tournament');
-    db.tournaments.push({ id: id('trn'), title, mode, region, maxPlayers, prizeCents, status: 'open', playerIds: [], createdAt: now(), createdByUserId: auth.user.id });
+    const tournament = { id: id('trn'), title, mode, region, maxPlayers, prizeCents, status: 'open', playerIds: [], createdAt: now(), createdByUserId: auth.user.id };
+    db.tournaments.push(tournament);
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Created tournament ${title}`, createdAt: now() });
+    for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', title + ' is now open in ' + region + '.', '/tournaments');
+    audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { title, mode, region, maxPlayers, prizeCents } });
     saveDb(db);
     return redirect(res, '/admin?msg=Tournament%20created');
+  }
+
+  const settleTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/settle$/);
+  if (req.method === 'POST' && settleTournament) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const tournament = db.tournaments.find((t) => t.id === settleTournament[1]);
+    if (!tournament || !['open','full'].includes(String(tournament.status || ''))) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament is not available for settlement.'));
+    const body = await parseBody(req);
+    const winnerId = String(body.winnerId || '');
+    const reason = String(body.reason || '').trim().slice(0, 300);
+    if (!(tournament.playerIds || []).includes(winnerId) || reason.length < 5) return redirect(res, '/admin?msg=' + encodeURIComponent('Choose a registered winner and provide a result reason.'));
+    const winner = db.users.find((u) => u.id === winnerId);
+    if (!winner) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament winner account was not found.'));
+    let transactionId = null;
+    if (Number(tournament.prizeCents || 0) > 0) {
+      const tx = appendLedger(db, { userId: winnerId, amountCents: Number(tournament.prizeCents), type: 'tournament_prize', tournamentId: tournament.id, note: 'Tournament prize: ' + tournament.title, actorUserId: auth.user.id });
+      transactionId = tx.id;
+    }
+    tournament.status = 'completed';
+    tournament.winnerId = winnerId;
+    tournament.completedAt = now();
+    tournament.completedByUserId = auth.user.id;
+    tournament.resultReason = reason;
+    tournament.prizeTransactionId = transactionId;
+    for (const uid of tournament.playerIds || []) notify(db, uid, 'tournament', 'Tournament completed', '@' + winner.username + ' won ' + tournament.title + '.', '/tournaments');
+    audit(db, { actorUserId: auth.user.id, action: 'tournament_settled', targetType: 'tournament', targetId: tournament.id, after: { winnerId, reason, prizeCents: tournament.prizeCents, transactionId } });
+    saveDb(db);
+    return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament settled and prize transaction recorded.'));
   }
 
   const settleAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/settle$/);
   if (req.method === 'POST' && settleAdmin) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === settleAdmin[1]);
-    const body = await parseBody(req);
-    if (match && settleMatch(db, match, String(body.winnerId || ''), 'admin')) {
-      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Settled ${match.id}`, createdAt: now() });
-      saveDb(db);
-    }
-    return redirect(res, '/admin?msg=Dispute%20settled');
+    return redirect(res, '/matches/' + settleAdmin[1] + '?msg=' + encodeURIComponent('V9 requires a staff decision reason. Use the dispute controls on this match.'));
   }
 
   const cancelAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/cancel$/);
   if (req.method === 'POST' && cancelAdmin) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === cancelAdmin[1]);
-    if (match && refundMatch(db, match)) {
-      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Refunded ${match.id}`, createdAt: now() });
-      saveDb(db);
-    }
-    return redirect(res, '/admin?msg=Match%20refunded');
+    return redirect(res, '/matches/' + cancelAdmin[1] + '?msg=' + encodeURIComponent('V9 requires a staff decision reason. Use No Contest + Refund on the match page.'));
   }
 
   return send(res, 404, views.layout({ title: 'Not Found', body: '<main class="access-shell"><section class="access-card"><h2>404</h2><p class="muted">Page not found.</p><a class="button primary" href="/">Go home</a></section></main>' }));
@@ -1604,4 +1831,17 @@ const server = http.createServer((req, res) => {
     send(res, 500, views.layout({ title: 'Error', body: '<main class="access-shell"><section class="access-card"><div class="error">Something went wrong.</div></section></main>' }));
   });
 });
-server.listen(PORT, '0.0.0.0', () => console.log(`PrivateFrontier MVP running on http://localhost:${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`PrivateFrontier V9 running on http://localhost:${PORT}`));
+
+setInterval(() => {
+  try {
+    const db = loadDb();
+    let changed = false;
+    for (const match of db.matches || []) {
+      if (v9.applyDeadlines(db, match)) changed = true;
+    }
+    if (changed) saveDb(db);
+  } catch (err) {
+    console.error('[v9 match deadlines]', err);
+  }
+}, 5000).unref();
