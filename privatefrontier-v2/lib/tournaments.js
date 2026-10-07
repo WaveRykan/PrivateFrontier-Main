@@ -1245,7 +1245,8 @@ function forceBracketWinner(db, tournament, bracketMatchId, winnerEntrantId, rea
     }
   }
 
-  markBracketResult(db, tournament, found.stage, bracketMatch, winnerEntrantId, cleanReason);
+  if ((found.stage.kind || 'elimination') === 'elimination') markBracketResult(db, tournament, found.stage, bracketMatch, winnerEntrantId, cleanReason);
+  else recordStandingResult(db, tournament, found.stage, bracketMatch, winnerEntrantId, cleanReason);
   audit(db, {
     actorUserId,
     action: 'tournament_bracket_force_result',
@@ -1255,6 +1256,103 @@ function forceBracketWinner(db, tournament, bracketMatchId, winnerEntrantId, rea
   });
   syncTournament(db, tournament);
   return { tournament, bracketMatch };
+}
+
+
+function pauseTournament(db, tournament, actorUserId = null) {
+  ensureTournament(tournament);
+  if (tournament.status !== 'running') return { error: 'Only a running tournament can be paused.' };
+  if (tournament.pausedAt) return { error: 'Tournament is already paused.' };
+  tournament.pausedAt = now();
+  tournament.ladderQueue = [];
+  for (const uid of registeredPlayerIds(db, tournament)) {
+    notify(db, uid, 'tournament', 'Tournament paused', tournament.title + ' has been paused by staff. Existing live matches may still be resolved.', '/tournaments/' + tournament.id);
+  }
+  audit(db, { actorUserId, action:'tournament_paused', targetType:'tournament', targetId:tournament.id });
+  return { tournament };
+}
+
+function resumeTournament(db, tournament, actorUserId = null) {
+  ensureTournament(tournament);
+  if (tournament.status !== 'running') return { error: 'Only a running tournament can be resumed.' };
+  if (!tournament.pausedAt) return { error: 'Tournament is not paused.' };
+  const pausedAt = tournament.pausedAt;
+  if (tournament.endsAt) {
+    const pauseMs = Math.max(0, Date.now() - new Date(pausedAt).getTime());
+    tournament.endsAt = new Date(new Date(tournament.endsAt).getTime() + pauseMs).toISOString();
+  }
+  tournament.pausedAt = null;
+  for (const uid of registeredPlayerIds(db, tournament)) {
+    notify(db, uid, 'tournament', 'Tournament resumed', tournament.title + ' is live again.', '/tournaments/' + tournament.id);
+  }
+  audit(db, { actorUserId, action:'tournament_resumed', targetType:'tournament', targetId:tournament.id });
+  syncTournament(db, tournament);
+  return { tournament };
+}
+
+function settleLinkedMatchAsForfeit(db, tournament, node, winnerEntrantId, reason, actorUserId = null) {
+  if (!node?.matchId) return;
+  const linked = db.matches.find((candidate) => candidate.id === node.matchId);
+  if (!linked || linked.status === 'settled') return;
+  const winnerPlayers = entrantPlayerIds(db, tournament, winnerEntrantId);
+  linked.status = 'settled';
+  linked.winnerId = entrantCaptainId(db, tournament, winnerEntrantId);
+  linked.winnerPlayerIds = winnerPlayers;
+  linked.winnerPayouts = [];
+  linked.prizeCents = 0;
+  linked.feeCents = 0;
+  linked.settledBy = 'tournament_admin';
+  linked.settledAt = now();
+  addMatchEvent(linked, 'tournament_forfeit', 'Tournament staff awarded the match by forfeit. Reason: ' + reason, actorUserId, { tournamentId:tournament.id });
+}
+
+function disqualifyEntrant(db, tournament, entrantId, reason, actorUserId = null) {
+  ensureTournament(tournament);
+  const entrant = entrantRecord(tournament, entrantId);
+  if (!entrant) return { error:'Tournament entrant was not found.' };
+  if (['champion','disqualified','withdrawn','no_show'].includes(String(entrant.status))) return { error:'This entrant cannot be disqualified from its current state.' };
+  const cleanReason = String(reason || '').trim().slice(0,300);
+  if (cleanReason.length < 5) return { error:'Provide a disqualification reason of at least 5 characters.' };
+
+  for (const stage of tournament.bracketStages || []) {
+    for (const node of stage.matches || []) {
+      if (node.winnerEntrantId || ![node.entrantAId,node.entrantBId].includes(entrantId)) continue;
+      const opponentId = node.entrantAId === entrantId ? node.entrantBId : node.entrantAId;
+      if (!opponentId) continue;
+      settleLinkedMatchAsForfeit(db,tournament,node,opponentId,cleanReason,actorUserId);
+      if ((stage.kind || 'elimination') === 'elimination') markBracketResult(db,tournament,stage,node,opponentId,'Disqualification: '+cleanReason);
+      else recordStandingResult(db,tournament,stage,node,opponentId,'Disqualification: '+cleanReason);
+    }
+  }
+  for (const node of tournament.ladderMatches || []) {
+    if (node.winnerEntrantId || node.status === 'void' || ![node.entrantAId,node.entrantBId].includes(entrantId)) continue;
+    const opponentId = node.entrantAId === entrantId ? node.entrantBId : node.entrantAId;
+    if (!opponentId) continue;
+    settleLinkedMatchAsForfeit(db,tournament,node,opponentId,cleanReason,actorUserId);
+    recordStandingResult(db,tournament,{kind:'ladder',number:0},node,opponentId,'Disqualification: '+cleanReason);
+  }
+
+  entrant.status = 'disqualified';
+  entrant.disqualifiedAt = now();
+  entrant.disqualifiedByUserId = actorUserId;
+  entrant.disqualificationReason = cleanReason;
+  tournament.ladderQueue = (tournament.ladderQueue || []).filter((id) => id !== entrantId);
+  for (const uid of entrantPlayerIds(db,tournament,entrantId)) {
+    notify(db,uid,'tournament','Tournament disqualification','Your entry in '+tournament.title+' was disqualified. '+cleanReason,'/tournaments/'+tournament.id);
+  }
+  audit(db,{actorUserId,action:'tournament_entrant_disqualified',targetType:'tournament',targetId:tournament.id,after:{entrantId,reason:cleanReason}});
+  syncTournament(db,tournament);
+  return { tournament, entrant };
+}
+
+function finalizeTournament(db, tournament, reason, actorUserId = null) {
+  ensureTournament(tournament);
+  const cleanReason = String(reason || '').trim().slice(0,300);
+  if (cleanReason.length < 5) return { error:'Provide a finalization reason of at least 5 characters.' };
+  if (!['round_robin','swiss','most_wins','points_race'].includes(tournament.format)) {
+    return { error:'This tournament format completes through its bracket flow.' };
+  }
+  return finalizeByStandings(db,tournament,cleanReason,actorUserId);
 }
 
 function cancelTournament(db, tournament, reason, actorUserId = null) {
