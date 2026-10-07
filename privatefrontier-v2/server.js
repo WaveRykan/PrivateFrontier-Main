@@ -1924,7 +1924,7 @@ async function handler(req, res) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
     const body = await parseBody(req);
     const title = String(body.title || '').trim().slice(0, 60);
-    const format = ['single_elimination','double_elimination'].includes(String(body.format)) ? String(body.format) : 'single_elimination';
+    const format = ['single_elimination','double_elimination','round_robin','swiss','most_wins','points_race','groups_bracket'].includes(String(body.format)) ? String(body.format) : 'single_elimination';
     const mode = String(body.mode || '');
     const region = String(body.region || '');
     const ruleset = String(body.ruleset || 'Standard');
@@ -1934,6 +1934,14 @@ async function handler(req, res) {
     const seeding = ['registration','random','ranked'].includes(String(body.seeding)) ? String(body.seeding) : 'registration';
     const checkInRequired = String(body.checkInRequired || '') === '1';
     const spectatorVisible = String(body.spectatorVisible || '') === '1';
+    const swissRounds = Math.max(2, Math.min(10, Number(body.swissRounds || 4)));
+    const openDurationMinutes = Math.max(0, Math.min(1440, Number(body.openDurationMinutes || 60)));
+    const maxOpponentRepeats = Math.max(1, Math.min(20, Number(body.maxOpponentRepeats || 2)));
+    const repeatCooldownMinutes = Math.max(0, Math.min(1440, Number(body.repeatCooldownMinutes || 10)));
+    const pointsPerWin = Math.max(0, Math.min(100, Number(body.pointsPerWin ?? 3)));
+    const pointsPerLoss = Math.max(0, Math.min(100, Number(body.pointsPerLoss ?? 0)));
+    const groupSize = Math.max(3, Math.min(8, Number(body.groupSize || 4)));
+    const advancePerGroup = Math.max(1, Math.min(groupSize - 1, Number(body.advancePerGroup || 2)));
     if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region) || !db.settings.rulesets.includes(ruleset) || !db.settings.allowedFirstTo.includes(firstTo)) {
       return redirect(res, '/admin?msg=' + encodeURIComponent('Invalid tournament settings.'));
     }
@@ -1961,7 +1969,24 @@ async function handler(req, res) {
       prizeTransactionIds: [],
       createdAt: now(),
       createdByUserId: auth.user.id,
-      needsAdmin: false
+      needsAdmin: false,
+      phase: ['most_wins','points_race'].includes(format) ? 'ladder' : format === 'groups_bracket' ? 'groups' : 'competition',
+      swissRounds,
+      openDurationMinutes,
+      maxOpponentRepeats,
+      repeatCooldownMinutes,
+      pointsPerWin,
+      pointsPerLoss,
+      groupSize,
+      advancePerGroup,
+      ladderQueue: [],
+      ladderMatches: [],
+      opponentHistory: [],
+      roundSchedule: [],
+      groups: [],
+      groupRoundSchedule: [],
+      pausedAt: null,
+      endsAt: null
     };
     db.tournaments.push(tournament);
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'Created tournament ' + title, createdAt: now() });
@@ -1971,7 +1996,7 @@ async function handler(req, res) {
       action: 'tournament_created',
       targetType: 'tournament',
       targetId: tournament.id,
-      after: { title, format, mode, region, ruleset, firstTo, maxEntrants, prizeCents, seeding, checkInRequired }
+      after: { title, format, mode, region, ruleset, firstTo, maxEntrants, prizeCents, seeding, checkInRequired, swissRounds, openDurationMinutes, maxOpponentRepeats, repeatCooldownMinutes, pointsPerWin, pointsPerLoss, groupSize, advancePerGroup }
     });
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament created.'));
