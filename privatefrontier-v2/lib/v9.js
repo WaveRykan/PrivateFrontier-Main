@@ -206,6 +206,14 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/settings'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.settingsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
+  if(req.method==='POST'&&pathname==='/settings/identity'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    const displayName=String(body.displayName||'').trim();
+    if(displayName.length<2||displayName.length>28)return redirect(res,'/settings?msg='+encodeURIComponent('Display name must be 2–28 characters.')),true;
+    const before=auth.user.displayName||auth.user.username;auth.user.displayName=displayName;
+    audit(db,{actorUserId:auth.user.id,action:'display_name_updated',targetType:'user',targetId:auth.user.id,before,after:displayName});
+    saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Display name saved.')),true;
+  }
   if(req.method==='POST'&&pathname==='/settings/preferences'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req),platform=String(body.platform||''),region=String(body.region||'');
     if(!['pc','mobile','both'].includes(platform)||!db.settings.regions.includes(region))return redirect(res,'/settings?msg='+encodeURIComponent('Invalid preferences.')),true;
