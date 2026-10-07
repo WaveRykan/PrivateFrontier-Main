@@ -46,6 +46,10 @@ function settingsPage(db,user,message=''){
   return base.layout({title:'Settings',user,active:'settings',flash:'',body:`<main class="app-shell">
     <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Settings</h1><p class="muted">Match preferences, privacy and session security.</p></div><a class="button secondary" href="/connections">Connections</a></section>
     ${notice(message)}
+    <form class="panel identity-settings" method="post" action="/settings/identity">
+      <div class="panel-head"><div><h3>Identity</h3><span>These three names are shown separately on your profile.</span></div></div>
+      <div class="identity-fields"><label>PrivateFrontier username<input value="@${esc(user.username)}" readonly></label><label>Display name<input name="displayName" minlength="2" maxlength="28" value="${esc(user.displayName||user.username)}" required></label><label>Discord username<input value="${user.discordUsername?'@'+esc(user.discordUsername):'Connected Discord account'}" readonly></label><button class="primary" type="submit">Save display name</button></div>
+    </form>
     <div class="settings-grid">
       <form class="panel stack" method="post" action="/settings/preferences">
         <div class="panel-head"><h3>Match preferences</h3></div>
@@ -78,7 +82,7 @@ function streamerPreviewPage(db,user){
 
 function connectionsPage(db,user,message=''){
   const c=user.connections||{};
-  const card=(key,label,detail,connected,disabled=false)=>`<article class="connection-card"><div class="connection-icon">${label.slice(0,1)}</div><div><h3>${esc(label)}</h3><p>${esc(detail)}</p></div><div class="connection-action"><span class="connection-status ${connected?'connected':''}">${connected?'Connected':'Not connected'}</span>${disabled?`<button class="secondary" disabled>Coming soon</button>`:`<form method="post" action="/connections/${key}/connect"><button class="secondary" type="submit">${connected?'Connected':'Connect'}</button></form>`}</div></article>`;
+  const card=(key,label,detail,connected,disabled=false)=>`<article class="connection-card"><div class="connection-icon">${label.slice(0,1)}</div><div><h3>${esc(label)}</h3><p>${esc(detail)}</p></div><div class="connection-action"><span class="connection-status ${connected?'connected':''}">${connected?'Connected':'Not connected'}</span>${disabled?`<button class="secondary" disabled>${connected?'Connected':'Connect'}</button>`:`<form method="post" action="/connections/${key}/connect"><button class="secondary" type="submit">${connected?'Connected':'Connect'}</button></form>`}</div></article>`;
   return base.layout({title:'Connections',user,active:'settings',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">ACCOUNT LINKS</div><h1>Connections</h1><p class="muted">Discord is your current sign-in. More verified connections are prepared for later integration.</p></div><a class="button secondary" href="/settings">Settings</a></section>${notice(message)}
   <section class="connection-list">
     ${card('discord','Discord',c.discord?.username?'@'+c.discord.username:'Verified Discord account',true,true)}
