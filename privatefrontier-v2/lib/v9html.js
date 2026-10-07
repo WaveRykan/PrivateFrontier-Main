@@ -63,8 +63,8 @@ function settingsPage(db,user,message=''){
   const sessions=(db.sessions||[]).filter(s=>s.userId===user.id).slice().reverse();
   const connections=user.connections||{};
   const hideIdentity=Boolean(user.streamerMode?.enabled&&user.streamerMode?.hideUsername);
-  const connectionCard=(key,label,detail,connected,disabled=false)=>\`<article class="connection-card settings-connection-card"><div class="connection-icon">${label.slice(0,1)}</div><div><h3>${esc(label)}</h3><p>${esc(detail)}</p></div><div class="connection-action"><span class="connection-status ${connected?'connected':''}">${connected?'Connected':'Not connected'}</span>${disabled?\`<button class="secondary" disabled>${connected?'Connected':'Coming soon'}</button>\`:\`<form method="post" action="/connections/${key}/connect"><button class="secondary" type="submit">${connected?'Connected':'Connect'}</button></form>\`}</div></article>\`;
-  return base.layout({title:'Settings',user,active:'settings',flash:'',body:\`<main class="app-shell">
+  const connectionCard=(key,label,detail,connected,disabled=false)=>`<article class="connection-card settings-connection-card"><div class="connection-icon">${label.slice(0,1)}</div><div><h3>${esc(label)}</h3><p>${esc(detail)}</p></div><div class="connection-action"><span class="connection-status ${connected?'connected':''}">${connected?'Connected':'Not connected'}</span>${disabled?`<button class="secondary" disabled>${connected?'Connected':'Coming soon'}</button>`:`<form method="post" action="/connections/${key}/connect"><button class="secondary" type="submit">${connected?'Connected':'Connect'}</button></form>`}</div></article>`;
+  return base.layout({title:'Settings',user,active:'settings',flash:'',body:`<main class="app-shell">
     <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Settings</h1><p class="muted">Identity, match preferences, connections and session security.</p></div><a class="button secondary" href="/settings/streamer">Streamer Mode</a></section>
     ${notice(message)}
     <form class="panel identity-settings" method="post" action="/settings/identity">
@@ -76,8 +76,8 @@ function settingsPage(db,user,message=''){
       <form class="panel stack settings-preferences-card" method="post" action="/settings/preferences">
         <div class="panel-head"><div><h3>Match preferences</h3><span>Defaults used when browsing and creating competition.</span></div></div>
         <label>Platform</label><select name="platform"><option value="both" ${user.platformPreference==='both'?'selected':''}>Both</option><option value="pc" ${user.platformPreference==='pc'?'selected':''}>PC</option><option value="mobile" ${user.platformPreference==='mobile'?'selected':''}>Mobile</option></select>
-        <label>Main region</label><select name="region">${db.settings.regions.map(r=>\`<option ${user.mainRegion===r?'selected':''}>${esc(r)}</option>\`).join('')}</select>
-        <label>Acceptable regions</label><div class="check-grid">${db.settings.regions.map(r=>\`<label><input type="checkbox" name="acceptableRegion" value="${esc(r)}" ${(user.acceptableRegions||[]).includes(r)?'checked':''}> ${esc(r)}</label>\`).join('')}</div>
+        <label>Main region</label><select name="region">${db.settings.regions.map(r=>`<option ${user.mainRegion===r?'selected':''}>${esc(r)}</option>`).join('')}</select>
+        <label>Acceptable regions</label><div class="check-grid">${db.settings.regions.map(r=>`<label><input type="checkbox" name="acceptableRegion" value="${esc(r)}" ${(user.acceptableRegions||[]).includes(r)?'checked':''}> ${esc(r)}</label>`).join('')}</div>
         <label>Personal maximum entry <small>Optional safety limit</small></label><input name="maxEntryTokens" type="number" min="0.5" step="0.01" value="${user.maxEntryCents?Number(user.maxEntryCents)/100:''}" placeholder="No personal limit">
         <small class="field-note">PrivateFrontier refuses match entries above your personal limit.</small>
         <button class="primary" type="submit">Save preferences</button>
@@ -91,7 +91,7 @@ function settingsPage(db,user,message=''){
           ${connectionCard('twitch','Twitch',connections.twitch?.connected?(connections.twitch.username||'Connected Twitch account'):'OAuth connection coming later.',Boolean(connections.twitch?.connected),true)}
           ${connectionCard('x','X',connections.x?.connected?(connections.x.username||'Connected X account'):'OAuth connection coming later.',Boolean(connections.x?.connected),true)}
         </div>
-        ${connections.roblox?.connected?\`<div class="embedded-connection-danger"><span><b>Remove Roblox connection</b><small>Costs 2 Tokens and starts the unlink cooldown.</small></span><form method="post" action="/connections/roblox/remove" onsubmit="return confirm('Remove this Roblox account for exactly 2 Tokens?')"><button class="danger-outline small" type="submit">Remove for 2 Tokens</button></form></div>\`:''}
+        ${connections.roblox?.connected?`<div class="embedded-connection-danger"><span><b>Remove Roblox connection</b><small>Costs 2 Tokens and starts the unlink cooldown.</small></span><form method="post" action="/connections/roblox/remove" onsubmit="return confirm('Remove this Roblox account for exactly 2 Tokens?')"><button class="danger-outline small" type="submit">Remove for 2 Tokens</button></form></div>`:''}
       </section>
     </div>
 
@@ -109,14 +109,14 @@ function settingsPage(db,user,message=''){
     </form>
 
     <section class="panel"><div class="panel-head"><h3>Sessions & devices</h3><form method="post" action="/settings/sessions/signout-others" onsubmit="return confirm('Sign out every other PrivateFrontier session?')"><button class="secondary small" type="submit">Sign out other sessions</button></form></div>
-      <div class="session-list">${sessions.map((s,i)=>\`<div><span><b>${i===0?'Current/recent session':'Session'}</b><small>${esc(s.userAgent||'Unknown device')} · ${esc(s.ip||'Unknown network')}</small></span><span>${fmt(s.lastSeenAt||s.createdAt)}</span></div>\`).join('')||'<div class="empty">No active sessions.</div>'}</div>
+      <div class="session-list">${sessions.map((s,i)=>`<div><span><b>${i===0?'Current/recent session':'Session'}</b><small>${esc(s.userAgent||'Unknown device')} · ${esc(s.ip||'Unknown network')}</small></span><span>${fmt(s.lastSeenAt||s.createdAt)}</span></div>`).join('')||'<div class="empty">No active sessions.</div>'}</div>
     </section>
-  </main>\`});
+  </main>`});
 }
 
 function streamerSettingsPage(db,user,message=''){
   const sm=user.streamerMode||{};
-  return base.layout({title:'Streamer Mode',user,active:'settings',body:\`<main class="app-shell narrow streamer-settings-page">
+  return base.layout({title:'Streamer Mode',user,active:'settings',body:`<main class="app-shell narrow streamer-settings-page">
     <section class="page-head"><div><div class="eyebrow">PRIVACY</div><h1>Streamer Mode</h1><p class="muted">Choose what PrivateFrontier hides while you stream or share your screen.</p></div><a class="button secondary" href="/settings">← Settings</a></section>
     ${notice(message)}
     <form class="panel streamer-settings-card" method="post" action="/settings/streamer">
@@ -130,17 +130,17 @@ function streamerSettingsPage(db,user,message=''){
       </div>
       <div class="streamer-form-actions"><a class="button secondary" href="/settings/streamer-preview">Open Preview</a><button class="primary" type="submit">Save Streamer Mode</button></div>
     </form>
-  </main>\`});
+  </main>`});
 }
 
 function streamerPreviewPage(db,user){
   const sm=user.streamerMode||{};
-  return base.layout({title:'Streamer Preview',user,active:'settings',body:\`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">STREAMER MODE</div><h1>Privacy preview</h1><p class="muted">This is how protected values are represented while your current streamer settings are enabled.</p></div><a class="button secondary" href="/settings/streamer">← Streamer Mode</a></section>
-  <section class="panel streamer-preview"><div><small>USERNAME</small><b>${sm.enabled&&sm.hideUsername?'••••••••':'@'+esc(user.username)}</b></div><div><small>TOKEN BALANCE</small><b>${sm.enabled&&sm.hideBalance?'•••• Tokens':base.tokenIcon('inline')+money(userBalance(db,user.id))}</b></div><div><small>EARNINGS</small><b>${sm.enabled&&sm.hideEarnings?'•••• Tokens':base.tokenIcon('inline')+money(userStats(db,user.id).earnedCents)}</b></div><div><small>MATCH DETAILS</small><b>${sm.enabled&&sm.hideMatchDetails?'Hidden':'Visible'}</b></div></section></main>\`});
+  return base.layout({title:'Streamer Preview',user,active:'settings',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">STREAMER MODE</div><h1>Privacy preview</h1><p class="muted">This is how protected values are represented while your current streamer settings are enabled.</p></div><a class="button secondary" href="/settings/streamer">← Streamer Mode</a></section>
+  <section class="panel streamer-preview"><div><small>USERNAME</small><b>${sm.enabled&&sm.hideUsername?'••••••••':'@'+esc(user.username)}</b></div><div><small>TOKEN BALANCE</small><b>${sm.enabled&&sm.hideBalance?'•••• Tokens':base.tokenIcon('inline')+money(userBalance(db,user.id))}</b></div><div><small>EARNINGS</small><b>${sm.enabled&&sm.hideEarnings?'•••• Tokens':base.tokenIcon('inline')+money(userStats(db,user.id).earnedCents)}</b></div><div><small>MATCH DETAILS</small><b>${sm.enabled&&sm.hideMatchDetails?'Hidden':'Visible'}</b></div></section></main>`});
 }
 
 function connectionsPage(db,user,message=''){
-  return base.layout({title:'Connections',user,active:'settings',body:\`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">ACCOUNT LINKS</div><h1>Connections moved</h1><p class="muted">Connections now live directly inside Settings so they are easier to find.</p></div><a class="button primary" href="/settings#connections">Open Settings Connections</a></section>${notice(message)}</main>\`});
+  return base.layout({title:'Connections',user,active:'settings',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">ACCOUNT LINKS</div><h1>Connections moved</h1><p class="muted">Connections now live directly inside Settings so they are easier to find.</p></div><a class="button primary" href="/settings#connections">Open Settings Connections</a></section>${notice(message)}</main>`});
 }
 
 function notificationsPage(db,user){
