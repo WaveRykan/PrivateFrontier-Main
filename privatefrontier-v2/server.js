@@ -1469,6 +1469,7 @@ async function handler(req, res) {
   const joinTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/join$/);
   if (req.method === 'POST' && joinTournament) {
     const auth = requireUser(req, res, db); if (!auth) return;
+    if (auth.user.accountStanding === 'restricted') return redirect(res, '/tournaments?msg=' + encodeURIComponent('Your account is restricted from competitive events.'));
     const t = db.tournaments.find((x) => x.id === joinTournament[1]);
     if (!t || t.status !== 'open') return redirect(res, '/tournaments');
     t.playerIds = Array.isArray(t.playerIds) ? t.playerIds : [];
