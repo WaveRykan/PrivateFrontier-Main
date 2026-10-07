@@ -26,7 +26,8 @@ function layout({ title, body, user=null, active='', flash='' }) {
   };
   const navItem = (key, href, label, count = 0) => `<a class="${active===key?'active':''}" href="${href}"${active===key?' aria-current="page"':''}>${label}${count?`<span class="nav-count">${Math.min(99,count)}</span>`:''}</a>`;
   const navLinks = user ? [
-    navItem('dashboard','/dashboard','Matches',user.unreadMatchCount),
+    navItem('matches','/matches','Matches',user.unreadMatchCount),
+    navItem('matchmaking','/matchmaking','Matchmaking'),
     navItem('tournaments','/tournaments','Tournaments'),
     navItem('leaderboard','/leaderboard','Leaderboard'),
     navItem('players','/players','Players'),
@@ -36,14 +37,14 @@ function layout({ title, body, user=null, active='', flash='' }) {
     user.isAdmin?navItem('admin','/admin','Admin'):''
   ].join('') : '';
   const sideLinks = user ? [
-    { sec:'COMPETE', items:[['dashboard','/dashboard','Matches',user.unreadMatchCount],['tournaments','/tournaments','Tournaments'],['leaderboard','/leaderboard','Leaderboard']] },
+    { sec:'COMPETE', items:[['matches','/matches','Matches',user.unreadMatchCount],['matchmaking','/matchmaking','Matchmaking'],['tournaments','/tournaments','Tournaments'],['leaderboard','/leaderboard','Leaderboard']] },
     { sec:'COMMUNITY', items:[['players','/players','Players'],['teams','/teams','Teams',user.unreadTeamCount],['referrals','/referrals','Referrals']] },
     { sec:'PROFILE', items:[['support','/support','Support',user.unreadSupportCount],['profile','/profile','Profile'],['wallet','/wallet','Wallet'],user.isAdmin?['admin','/admin','Admin']:null].filter(Boolean) }
   ] : [];
   const sidebarNav = sideLinks.map(s=>`<div class="sidebar-section"><small>${s.sec}</small>${s.items.map(([k,h,l,c])=>`<a class="${active===k?'active':''}" href="${h}">${l}${c?`<span class="nav-count">${Math.min(99,c)}</span>`:''}</a>`).join('')}</div>`).join('');
   const nav = user ? `<aside class="sidebar"><a class="sidebar-brand" href="/dashboard" aria-label="PrivateFrontier home">${logoMark('brand-logo')}<span class="brand-word">PRIVATE<b>FRONTIER</b></span></a><nav class="sidebar-nav" aria-label="Main">${sidebarNav}</nav><div class="sidebar-footer"><a class="sidebar-tokens" href="/wallet"><span class="coin-icon">●</span> Purchase Tokens</a></div></aside><div class="main-wrap"><header class="topbar"><div class="topbar-search">${icons.search}<input type="search" name="q" placeholder="Search players" aria-label="Search players"></div><div class="topbar-right"><a class="balance-pill" href="/wallet" aria-label="Wallet balance"><span class="coin-icon">●</span>${esc(headerBalance)}</a><a class="nav-icon-link notification-link ${active==='notifications'?'active':''}" href="/notifications" title="Notifications" aria-label="Notifications${unread?` (${unread} unread)`:''}">${icons.bell}${unread?`<span class="notification-badge">${unread>99?'99+':unread}</span>`:''}</a><a class="user-pill" href="/profile" aria-label="Your profile"><span class="mini-avatar">${initials(headerName)}</span><span><b>${esc(headerName)}</b><small>${esc(headerUsername)}</small></span></a><form method="post" action="/logout" onsubmit="return confirm('Sign out of PrivateFrontier? Your Discord account will stay connected, and you can sign back in anytime.')"><button class="icon-btn" title="Sign out" aria-label="Sign out" type="submit">${icons.logout}</button></form><details class="mobile-nav"><summary class="icon-btn" aria-label="Open menu">${icons.menu}</summary><nav class="mobile-nav-panel" aria-label="Mobile">${navLinks}<hr><a href="/wallet">Wallet</a><a href="/settings">Settings</a></nav></details></div></header>` : '';
   const maintenanceBanner = maintenance?.enabled ? `<div class="maintenance-banner"><b>Maintenance</b><span>${esc(maintenance.message || 'Some PrivateFrontier features are temporarily limited.')}</span></div>` : '';
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preload" href="/fonts/inter-var.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/fonts/rajdhani-700.woff2" as="font" type="font/woff2" crossorigin><link rel="icon" href="/brand/logo.png" sizes="any"><link rel="apple-touch-icon" href="/brand/logo.png"><link rel="stylesheet" href="/styles.css?v=24"></head><body class="${user?'app-body':'guest-body'}"><div class="reef-layer" aria-hidden="true"><div class="reef-aurora"></div></div>${nav}${maintenanceBanner}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer class="footer">${logoMark('footer-logo')}<span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><a href="/support">Support</a><span class="dot">•</span><a href="/transactions">Transactions</a><span class="dot">•</span><span>Private access</span></footer>${user?'</div>':''}<script>document.addEventListener('click',async e=>{const b=e.target.closest('[data-copy]');if(!b)return;try{await navigator.clipboard.writeText(b.dataset.copy);const old=b.textContent;b.textContent='Copied';setTimeout(()=>b.textContent=old,1000)}catch{}})</script></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="icon" href="/brand/logo.png" sizes="any"><link rel="apple-touch-icon" href="/brand/logo.png"><link rel="stylesheet" href="/styles.css?v=25"></head><body class="${user?'app-body':'guest-body'}"><div class="reef-layer" aria-hidden="true"><div class="reef-aurora"></div></div>${nav}${maintenanceBanner}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer class="footer">${logoMark('footer-logo')}<span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><a href="/support">Support</a><span class="dot">•</span><a href="/transactions">Transactions</a><span class="dot">•</span><span>Private access</span></footer>${user?'</div>':''}<script>document.addEventListener('click',async e=>{const b=e.target.closest('[data-copy]');if(!b)return;try{await navigator.clipboard.writeText(b.dataset.copy);const old=b.textContent;b.textContent='Copied';setTimeout(()=>b.textContent=old,1000)}catch{}})</script></body></html>`;
 }
 
 function accessPage(message='') { return layout({title:'Private Access',body:`<main class="access-shell"><section class="access-card"><div class="access-top"><div class="brand-large"><span>PRIVATE</span><b>FRONTIER</b></div><span class="private-badge">PRIVATE ACCESS</span></div><h1>Competitive matches.<br><em>For invited players.</em></h1><p class="muted">Enter an owner-issued code to access the private platform.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/access" class="stack"><label>Invitation code</label><input name="code" autocomplete="one-time-code" placeholder="PF-XXXX-XXXX" required><button class="primary big" type="submit">Continue</button></form><div class="legal-note"><span class="test-dot"></span> TEST MODE · No real-money deposits or withdrawals are enabled.</div></section></main>`}); }
@@ -316,7 +317,11 @@ function tournamentsPage(db,user,flash='',filters={}){
   const regions = db.settings.regions;
   const regionPill = (r) => `<a class="trn-region-pill ${region===r?'active':''}" href="/tournaments?tab=${tab}${r?'&region='+r:''}${q?'&q='+encodeURIComponent(q):''}">${esc(r)}</a>`;
   return layout({title:'Tournaments',user,active:'tournaments',flash,body:`<main class="app-shell trn-lobby">
-    <section class="trn-head">
+    <section class="tournament-feature">
+      <div class="tournament-stack">${(list.length?list.slice(0,3):[{title:'Friday Tournament',mode:'1v1',prizeCents:50000,playerIds:[],maxPlayers:500}]).map((t,i)=>`<div class="tournament-mini-card mini-${i}"><div><span>${esc(t.mode||'1v1')}</span><b>${esc(t.title||'Tournament')}</b></div><small>${(t.playerIds||[]).length}/${t.maxPlayers||'—'} players</small><div><em>FREE ENTRY</em><strong>🏆 ${money(t.prizeCents||0)} prize</strong></div></div>`).join('')}</div>
+      <div class="tournament-feature-copy"><span class="feature-pill">🏆 FREE-TO-ENTER TOURNAMENTS</span><h1>Free to Enter,<br>Win Tokens</h1><p>Join free-to-enter tournaments across multiple formats, climb the bracket, and compete for Token prizes.</p><ul><li>No entry fee — verified players can join</li><li>Bracket and leaderboard formats</li><li>Solo and team events supported</li></ul><a class="button tournament-cta" href="#tournament-list">Browse Tournaments</a></div>
+    </section>
+    <section class="trn-head" id="tournament-list">
       <div class="trn-head-titles"><div class="eyebrow">FREE EVENTS</div><h1>Tournaments</h1><p class="muted">Private events run separately from paid-entry match challenges.</p></div>
       <div class="trn-head-controls">
         <div class="trn-tabs">
@@ -559,4 +564,47 @@ function adminPage(db,user,flash=''){
   </main>`});
 }
 
-module.exports={esc,layout,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,teamsPage,createTeamPage,tournamentsPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};
+function liveMatchesPage(db,user,flash='',filters={}){
+  const tab=filters.tab==='ongoing'?'ongoing':'available';
+  const applyFilters=(items)=>{
+    let list=items;
+    if(filters.mode) list=list.filter(m=>m.mode===filters.mode);
+    if(filters.region) list=list.filter(m=>m.region===filters.region);
+    if(filters.entry) list=list.filter(m=>m.entryCents===Number(filters.entry));
+    return list.slice().reverse();
+  };
+  const availableAll=db.matches.filter(m=>m.status==='waiting'&&m.visibility!=='private');
+  const ongoingAll=db.matches.filter(m=>['ready','active','confirming','disputed','staff_review'].includes(m.status)&&m.visibility!=='private'&&m.spectatorVisible!==false);
+  const shown=applyFilters(tab==='ongoing'?ongoingAll:availableAll);
+  const mine=db.matches.filter(m=>matchPlayerIds(m).includes(user.id)).slice().reverse().slice(0,20);
+  const href=(next)=>`/matches?tab=${next}${filters.mode?'&mode='+encodeURIComponent(filters.mode):''}${filters.region?'&region='+encodeURIComponent(filters.region):''}${filters.entry?'&entry='+encodeURIComponent(filters.entry):''}`;
+  return layout({title:'Matches',user,active:'matches',flash,body:`<main class="app-shell live-matches-shell">
+    <section class="page-head matches-page-head"><div><div class="eyebrow">PLAY NOW</div><h1>Live Matches</h1><p class="muted">Browse challenges waiting for players or watch matches already in progress.</p></div><div class="page-head-actions"><a class="button secondary" href="/matchmaking">Matchmaking</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
+    <div class="live-match-tabs"><a class="${tab==='available'?'active':''}" href="${href('available')}">Available <span>${availableAll.length}</span></a><a class="${tab==='ongoing'?'active':''}" href="${href('ongoing')}">Ongoing <span>${ongoingAll.length}</span></a></div>
+    <form class="filter-bar" method="get" action="/matches"><input type="hidden" name="tab" value="${tab}"><select name="mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option ${filters.mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option ${filters.region===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="entry"><option value="">All entries</option>${db.settings.allowedEntriesCents.map(x=>`<option value="${x}" ${String(filters.entry)===String(x)?'selected':''}>${money(x)}</option>`).join('')}</select><button class="secondary" type="submit">Apply filters</button><a class="filter-clear" href="/matches?tab=${tab}">Reset</a></form>
+    <div class="section-title compact"><h2>${tab==='ongoing'?'Ongoing matches':'Available matches'} <span class="count-badge">${shown.length}</span></h2><span class="muted">${tab==='ongoing'?'Ready checks, active games and reviews':'Open public challenges'}</span></div>
+    ${shown.length?`<section class="cards-grid">${shown.map(m=>matchCard(db,m,user)).join('')}</section>`:`<section class="panel empty-state"><b>${tab==='ongoing'?'No ongoing matches right now.':'No matches fit these filters.'}</b><span>${tab==='ongoing'?'Active matches will appear here automatically.':'Try another region/entry or create a challenge.'}</span></section>`}
+    <div class="section-title"><h2>Your matches</h2></div><section class="panel">${mine.length?mine.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">You haven't created or joined a match yet.</div>`}</section>
+  </main>`});
+}
+
+function matchmakingPage(db,user,flash=''){
+  const queue=(db.matchmakingQueue||[]).find(q=>q.userId===user.id);
+  const waiting=(db.matchmakingQueue||[]).length;
+  const matched=db.matches.filter(m=>m.source==='matchmaking'&&matchPlayerIds(m).includes(user.id)).slice().reverse().slice(0,6);
+  return layout({title:'Matchmaking',user,active:'matchmaking',body:`<main class="app-shell matchmaking-shell">
+    <section class="matchmaking-hero"><div><div class="eyebrow">AUTOMATIC QUEUE</div><h1>Matchmaking</h1><p>Choose your rules once. PrivateFrontier pairs you with the first compatible verified player and creates the match automatically.</p></div><div class="matchmaking-status-card"><small>PLAYERS SEARCHING</small><strong>${waiting}</strong><span>${queue?'You are in queue':'Not currently queued'}</span></div></section>
+    ${flash?`<div class="flash-inline">${esc(flash)}</div>`:''}
+    ${queue?`<section class="panel queue-active-card"><div><span class="queue-pulse"></span><div><small>SEARCHING NOW</small><h2>${esc(queue.mode)} · ${esc(queue.region)}</h2><p>${money(queue.entryCents)} entry · FT${queue.firstTo} · ${esc(queue.ruleset)}</p><span>Joined ${fmtDate(queue.createdAt)}</span></div></div><form method="post" action="/matchmaking/leave"><button class="danger-outline" type="submit">Cancel search</button></form></section>`:`<form class="matchmaking-grid" method="post" action="/matchmaking/join">
+      <section class="panel form-panel stack"><label>Mode</label><div class="radio-grid">${db.settings.modes.map((m,i)=>`<label class="choice"><input type="radio" name="mode" value="${esc(m)}" ${i===0?'checked':''}><span><b>${esc(m)}</b><small>${m==='1v1'?'Solo queue':'Team queue'}</small></span></label>`).join('')}</div>
+      <label>Region</label><div class="radio-grid three">${db.settings.regions.map((r,i)=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(r)}" ${i===0?'checked':''}><span>${esc(r)}</span></label>`).join('')}</div>
+      <label>Entry</label><div class="radio-grid four">${db.settings.allowedEntriesCents.map((v,i)=>`<label class="choice compact-choice"><input type="radio" name="entryCents" value="${v}" ${i===1?'checked':''}><span>${money(v)}</span></label>`).join('')}</div>
+      <div class="split-fields"><label>First to<select name="firstTo">${db.settings.allowedFirstTo.map(v=>`<option value="${v}" ${v===5?'selected':''}>FT${v}</option>`).join('')}</select></label><label>Ruleset<select name="ruleset">${db.settings.rulesets.map(r=>`<option>${esc(r)}</option>`).join('')}</select></label></div>
+      <button class="primary big" type="submit">Start Matchmaking</button></section>
+      <aside class="matchmaking-info"><article><b>1</b><div><strong>Enter the queue</strong><span>Your Tokens are checked, but not locked yet.</span></div></article><article><b>2</b><div><strong>Compatible player found</strong><span>Mode, region, entry, score target and ruleset must all match.</span></div></article><article><b>3</b><div><strong>Ready check starts</strong><span>Both entries are locked only after the match is created.</span></div></article></aside>
+    </form>`}
+    <div class="section-title"><div><div class="eyebrow">RECENT</div><h2>Matchmaking activity</h2></div><a href="/matches?tab=ongoing">View live matches →</a></div><section class="panel">${matched.length?matched.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">No matchmaking-created matches yet.</div>`}</section>
+  </main>`});
+}
+
+module.exports={esc,layout,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,liveMatchesPage,matchmakingPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,teamsPage,createTeamPage,tournamentsPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};
