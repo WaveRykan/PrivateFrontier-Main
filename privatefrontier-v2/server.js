@@ -1521,7 +1521,10 @@ async function handler(req, res) {
       else {
         match = db.matches.find((m) => m.id === matchId);
         if (!match) invalid = 'That PrivateFrontier match could not be found.';
-        else if (![match.creatorId, match.joinerId].includes(auth.user.id) && !auth.user.isAdmin) invalid = 'You can only submit match support for a match you participated in.';
+        else {
+          const participantIds = [...new Set([...(Array.isArray(match.creatorPlayerIds) && match.creatorPlayerIds.length ? match.creatorPlayerIds : [match.creatorId]), ...(Array.isArray(match.joinerPlayerIds) && match.joinerPlayerIds.length ? match.joinerPlayerIds : (match.joinerId ? [match.joinerId] : []))].filter(Boolean))];
+          if (!participantIds.includes(auth.user.id) && !auth.user.isAdmin) invalid = 'You can only submit match support for a match you participated in.';
+        }
       }
     }
 
