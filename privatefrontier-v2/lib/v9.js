@@ -39,8 +39,39 @@ function messageForMatch(match,userId,text){
   const msg={id:id('mmsg'),userId,content:String(text||'').trim().slice(0,500),createdAt:now()};
   match.chat.push(msg);return msg;
 }
-function participant(match,userId){return [match.creatorId,match.joinerId].includes(userId);}
-function opponentId(match,userId){return match.creatorId===userId?match.joinerId:match.creatorId;}
+function sideIds(match,side){
+  const key=side==='creator'?'creatorPlayerIds':'joinerPlayerIds';
+  const captain=side==='creator'?match.creatorId:match.joinerId;
+  const list=Array.isArray(match[key])&&match[key].length?match[key]:(captain?[captain]:[]);
+  return [...new Set(list.filter(Boolean))];
+}
+function matchPlayerIds(match){return [...new Set([...sideIds(match,'creator'),...sideIds(match,'joiner')])];}
+function participant(match,userId){return matchPlayerIds(match).includes(userId);}
+function isCaptain(match,userId){return [match.creatorId,match.joinerId].includes(userId);}
+function sideForUser(match,userId){
+  if(sideIds(match,'creator').includes(userId))return 'creator';
+  if(sideIds(match,'joiner').includes(userId))return 'joiner';
+  return null;
+}
+function opponentIds(match,userId){
+  const side=sideForUser(match,userId);
+  return side==='creator'?sideIds(match,'joiner'):side==='joiner'?sideIds(match,'creator'):[];
+}
+function opponentId(match,userId){
+  const side=sideForUser(match,userId);
+  return side==='creator'?match.joinerId:side==='joiner'?match.creatorId:null;
+}
+function resolveRosterChoice(db,user,value){
+  const raw=String(value||'');
+  const split=raw.split('|');
+  if(split.length!==2)return {error:'Choose a valid 2v2 teammate.'};
+  const [teamId,teammateId]=split;
+  const team=db.teams.find(t=>t.id===teamId&&(t.memberIds||[]).includes(user.id)&&(t.memberIds||[]).includes(teammateId));
+  const teammate=db.users.find(u=>u.id===teammateId);
+  if(!team||!teammate||teammate.id===user.id)return {error:'Choose a current teammate from one of your teams.'};
+  if(teammate.bannedAt||['restricted','suspended'].includes(String(teammate.accountStanding||'good')))return {error:'That teammate is not eligible for competitive matches.'};
+  return {team,teammate,rosterChoice:team.id+'|'+teammate.id};
+}
 function addSystem(match,text,type='system',actorUserId=null,meta=null){return addMatchEvent(match,type,text,actorUserId,meta);}
 function supportMessage(request,{user=null,role='user',content='',attachments=[],kind='message',source='website'}={}){
   request.messages=Array.isArray(request.messages)?request.messages:[];
@@ -50,28 +81,39 @@ function supportMessage(request,{user=null,role='user',content='',attachments=[]
 function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
   if(![match.creatorId,match.joinerId].includes(winnerId))return false;
-  const pool=Number(match.entryCents||0)*2;
+  const winningSide=winnerId===match.creatorId?'creator':'joiner';
+  const winners=sideIds(match,winningSide);
+  const players=matchPlayerIds(match);
+  if(!winners.length||players.length<2)return false;
+  const pool=Number(match.entryCents||0)*players.length;
   const fee=Math.round(pool*Number(db.settings.platformFeePercent||10)/100);
   const prize=pool-fee;
-  appendLedger(db,{userId:winnerId,amountCents:prize,type:'match_prize',matchId:match.id,note:'Match prize'});
+  const each=Math.floor(prize/winners.length);
+  let remainder=prize-(each*winners.length);
+  const winnerPayouts=[];
+  for(const uid of winners){
+    const payout=each+(remainder>0?1:0);if(remainder>0)remainder--;
+    appendLedger(db,{userId:uid,amountCents:payout,type:'match_prize',matchId:match.id,note:'Match prize'});
+    winnerPayouts.push({userId:uid,amountCents:payout});
+  }
   appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% PrivateFrontier platform fee'});
-  match.status='settled';match.winnerId=winnerId;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
-  addSystem(match,'Match settled. Winner: @'+(db.users.find(u=>u.id===winnerId)?.username||'player')+'. '+money(prize)+' paid.','settled',winnerId,{feeCents:fee,reason});
-  audit(db,{actorUserId:by==='players'?winnerId:null,action:'match_settled',targetType:'match',targetId:match.id,after:{winnerId,prizeCents:prize,feeCents:fee,by,reason}});
-  notify(db,winnerId,'match_result','Match won',money(prize)+' was added to your available Token balance.','/matches/'+match.id);
-  const loser=opponentId(match,winnerId);if(loser)notify(db,loser,'match_result','Match settled','The result for '+match.id+' has been settled.','/matches/'+match.id);
-  qualifyReferrals(db,winnerId);
-  if(loser)qualifyReferrals(db,loser);
+  match.status='settled';match.winnerId=winnerId;match.winnerPlayerIds=[...winners];match.winnerPayouts=winnerPayouts;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
+  const label=match.mode==='2v2'?'Winning team':'Winner';
+  addSystem(match,'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+money(prize)+' paid across the winning side.','settled',winnerId,{feeCents:fee,reason});
+  audit(db,{actorUserId:by==='players'?winnerId:null,action:'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason}});
+  for(const uid of winners)notify(db,uid,'match_result','Match won',(winnerPayouts.find(x=>x.userId===uid)?.amountCents?money(winnerPayouts.find(x=>x.userId===uid).amountCents):'Prize')+' was added to your available Token balance.','/matches/'+match.id);
+  for(const uid of players.filter(uid=>!winners.includes(uid)))notify(db,uid,'match_result','Match settled','The result for '+match.id+' has been settled.','/matches/'+match.id);
+  for(const uid of players)qualifyReferrals(db,uid);
   return true;
 }
 function refund(db,match,reason='Match cancelled',status='cancelled'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
-  if(match.creatorId)appendLedger(db,{userId:match.creatorId,amountCents:Number(match.entryCents||0),type:'match_refund',matchId:match.id,note:reason});
-  if(match.joinerId)appendLedger(db,{userId:match.joinerId,amountCents:Number(match.entryCents||0),type:'match_refund',matchId:match.id,note:reason});
+  const players=matchPlayerIds(match);
+  for(const uid of players)appendLedger(db,{userId:uid,amountCents:Number(match.entryCents||0),type:'match_refund',matchId:match.id,note:reason});
   match.status=status;match.cancelledAt=now();match.cancelReason=reason;
-  addSystem(match,reason+'. Locked Tokens refunded.',status,null);
-  audit(db,{action:'match_refund',targetType:'match',targetId:match.id,after:{reason,status}});
-  for(const uid of [match.creatorId,match.joinerId].filter(Boolean))notify(db,uid,'match_cancelled','Match cancelled',reason+' Your locked entry was refunded.','/matches/'+match.id);
+  addSystem(match,reason+'. Locked Tokens refunded to every rostered player.',status,null);
+  audit(db,{action:'match_refund',targetType:'match',targetId:match.id,after:{reason,status,playerIds:players}});
+  for(const uid of players)notify(db,uid,'match_cancelled','Match cancelled',reason+' Your locked entry was refunded.','/matches/'+match.id);
   return true;
 }
 function qualifyReferrals(db,userId){
@@ -117,13 +159,20 @@ function applyDeadlines(db,match){
 function createMatch(db,user,raw={}){
   const mode=String(raw.mode||'1v1'),region=String(raw.region||user.mainRegion||'EU'),ruleset=String(raw.ruleset||'Standard');
   const firstTo=Number(raw.firstTo||5);
+  const platformPreference=['pc','mobile','both'].includes(String(raw.platformPreference))?String(raw.platformPreference):'both';
+  const strictPlatformLock=(raw.strictPlatformLock===true||String(raw.strictPlatformLock||'')==='1')&&platformPreference!=='both';
+  const visibility=String(raw.visibility)==='private'?'private':'public';
+  const spectatorVisible=raw.spectatorVisible===false?false:(raw.spectatorVisible===true||String(raw.spectatorVisible||'')==='1');
+  let creatorPlayerIds=[user.id],creatorTeamId=null,rosterChoice=null,teammate=null;
+  if(mode==='2v2'){
+    const roster=resolveRosterChoice(db,user,raw.rosterChoice);
+    if(roster.error)return {error:roster.error};
+    creatorPlayerIds=[user.id,roster.teammate.id];creatorTeamId=roster.team.id;rosterChoice=roster.rosterChoice;teammate=roster.teammate;
+    if(strictPlatformLock&&creatorPlayerIds.some(uid=>{const u=db.users.find(x=>x.id===uid);return u&&u.platformPreference!=='both'&&u.platformPreference!==platformPreference;}))return {error:'Every player on your 2v2 roster must be compatible with the strict platform lock.'};
+  }
   let entryCents=Number(raw.entryCents||raw.entryPreset||100);
   if(raw.customEntryTokens!==undefined&&String(raw.customEntryTokens).trim()!=='')entryCents=Math.round(Number(raw.customEntryTokens)*100);
-  if(String(raw.allIn||'')==='1')entryCents=userBalance(db,user.id);
-  const platformPreference=['pc','mobile','both'].includes(String(raw.platformPreference))?String(raw.platformPreference):'both';
-  const strictPlatformLock=(raw.strictPlatformLock === true || String(raw.strictPlatformLock||'')==='1')&&platformPreference!=='both';
-  const visibility=String(raw.visibility)==='private'?'private':'public';
-  const spectatorVisible=raw.spectatorVisible === false ? false : (raw.spectatorVisible === true || String(raw.spectatorVisible||'')==='1');
+  if(String(raw.allIn||'')==='1')entryCents=Math.min(...creatorPlayerIds.map(uid=>userBalance(db,uid)));
   const min=Number(db.settings.minimumEntryCents||50),max=Number(db.settings.maximumEntryCents||100000);
   const invalid=!db.settings.modes.includes(mode)?'Invalid mode.'
     :!db.settings.regions.includes(region)?'Invalid region.'
@@ -131,14 +180,15 @@ function createMatch(db,user,raw={}){
     :!db.settings.allowedFirstTo.includes(firstTo)?'Invalid score target.'
     :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
     :entryCents>max?'Entry exceeds the platform maximum.'
-    :userBalance(db,user.id)<entryCents?'Not enough available Tokens.'
+    :creatorPlayerIds.some(uid=>userBalance(db,uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available.'
     :'';
   if(invalid)return {error:invalid};
-  const match={id:id('mat'),mode,region,ruleset,firstTo,entryCents,creatorId:user.id,joinerId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
-  db.matches.push(match);appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
-  addSystem(match,'Match created by @'+user.username+'.','created',user.id);
+  const match={id:id('mat'),mode,region,ruleset,firstTo,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
+  db.matches.push(match);
+  for(const uid of creatorPlayerIds)appendLedger(db,{userId:uid,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+  addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'.','created',user.id);
   if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
-  user.lastMatchSettings={mode,region,ruleset,firstTo,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible};
+  user.lastMatchSettings={mode,region,ruleset,firstTo,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
   const presetName=String(raw.savePresetName||'').trim().slice(0,24);
   if(presetName){
     user.savedMatchPresets=Array.isArray(user.savedMatchPresets)?user.savedMatchPresets:[];
@@ -146,7 +196,8 @@ function createMatch(db,user,raw={}){
     if(user.savedMatchPresets.length>=2)user.savedMatchPresets.shift();
     user.savedMatchPresets.push(next);
   }
-  audit(db,{actorUserId:user.id,action:'match_created',targetType:'match',targetId:match.id,after:user.lastMatchSettings});
+  audit(db,{actorUserId:user.id,action:'match_created',targetType:'match',targetId:match.id,after:{...user.lastMatchSettings,creatorPlayerIds,creatorTeamId}});
+  for(const uid of creatorPlayerIds.filter(uid=>uid!==user.id))notify(db,uid,'match_joined','Added to 2v2 match','@'+user.username+' selected you as their teammate. Your '+money(entryCents)+' entry is locked.','/matches/'+match.id);
   return {match};
 }
 function parseMultipart(req,maxBytes){
