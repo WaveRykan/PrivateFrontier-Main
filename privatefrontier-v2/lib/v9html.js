@@ -68,6 +68,18 @@ function settingsPage(db,user,message=''){
         <button class="primary" type="submit">Save streamer mode</button>
       </form>
     </div>
+    <form class="panel notification-preferences" method="post" action="/settings/notifications">
+      <div class="panel-head"><div><h3>Notification preferences</h3><span>Security alerts always stay enabled.</span></div></div>
+      <div class="notification-pref-grid">
+        <label class="toggle-row"><span><b>Matches</b><small>Ready checks, result changes, disputes and rematches</small></span><input type="checkbox" name="matches" value="1" ${(user.notificationPreferences?.matches??true)?'checked':''}></label>
+        <label class="toggle-row"><span><b>Support</b><small>Ticket replies, claims, resolutions and reopen decisions</small></span><input type="checkbox" name="support" value="1" ${(user.notificationPreferences?.support??true)?'checked':''}></label>
+        <label class="toggle-row"><span><b>Teams</b><small>Team invites, role changes and membership updates</small></span><input type="checkbox" name="teams" value="1" ${(user.notificationPreferences?.teams??true)?'checked':''}></label>
+        <label class="toggle-row"><span><b>Referrals</b><small>Qualification and reward updates</small></span><input type="checkbox" name="referrals" value="1" ${(user.notificationPreferences?.referrals??true)?'checked':''}></label>
+        <label class="toggle-row"><span><b>Tournaments</b><small>New tournament and competition updates</small></span><input type="checkbox" name="tournaments" value="1" ${(user.notificationPreferences?.tournaments??true)?'checked':''}></label>
+        <label class="toggle-row"><span><b>Announcements</b><small>PrivateFrontier platform announcements</small></span><input type="checkbox" name="announcements" value="1" ${(user.notificationPreferences?.announcements??true)?'checked':''}></label>
+      </div>
+      <button class="primary" type="submit">Save notification preferences</button>
+    </form>
     <section class="panel"><div class="panel-head"><h3>Sessions & devices</h3><form method="post" action="/settings/sessions/signout-others" onsubmit="return confirm('Sign out every other PrivateFrontier session?')"><button class="secondary small" type="submit">Sign out other sessions</button></form></div>
       <div class="session-list">${sessions.map((s,i)=>`<div><span><b>${i===0?'Current/recent session':'Session'}</b><small>${esc(s.userAgent||'Unknown device')} · ${esc(s.ip||'Unknown network')}</small></span><span>${fmt(s.lastSeenAt||s.createdAt)}</span></div>`).join('')||'<div class="empty">No active sessions.</div>'}</div>
     </section>
