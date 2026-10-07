@@ -191,6 +191,23 @@ class PlatformApi {
     });
   }
 
+  async supportAttachment(attachmentId) {
+    if (!this.enabled) {
+      const err = new Error('Website integration is not connected yet.');
+      err.code = 'API_NOT_CONFIGURED';
+      throw err;
+    }
+    const response = await fetch(API_URL + '/api/bot/support/attachments/' + encodeURIComponent(attachmentId), {
+      headers: { authorization: 'Bearer ' + BOT_API_KEY }
+    });
+    if (!response.ok) {
+      const err = new Error('Could not download support attachment.');
+      err.status = response.status;
+      throw err;
+    }
+    return Buffer.from(await response.arrayBuffer());
+  }
+
   supportClaim(requestId, discordId) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/claim', {
       method: 'POST',
@@ -646,6 +663,8 @@ function syncedSupportEmbed(ticket) {
   if (ticket.matchId) e.addFields({ name: 'Match', value: '[Open match](' + WEBSITE_URL + '/matches/' + ticket.matchId + ')', inline: false });
   if (ticket.evidenceUrl) e.addFields({ name: 'Streamable evidence', value: '[Open video](' + ticket.evidenceUrl + ')', inline: false });
   if (ticket.resolvedAt) e.addFields({ name: 'Resolved', value: '<t:' + Math.floor(new Date(ticket.resolvedAt).getTime() / 1000) + ':R>', inline: true });
+  if (ticket.resolutionCategory) e.addFields({ name: 'Resolution', value: String(ticket.resolutionCategory).slice(0, 100), inline: true });
+  if (ticket.resolutionReason) e.addFields({ name: 'Resolution reason', value: truncate(ticket.resolutionReason, 1000), inline: false });
   if (ticket.emergencyEscalatedAt) e.addFields({ name: 'Emergency escalation', value: '<t:' + Math.floor(new Date(ticket.emergencyEscalatedAt).getTime() / 1000) + ':R>', inline: true });
   e.addFields({ name: 'Website chat', value: '[Open synced conversation](' + WEBSITE_URL + '/support/' + ticket.id + ')', inline: false });
   return e;
@@ -1002,9 +1021,25 @@ async function syncSupportOutbox() {
       const room = await guild.channels.fetch(channelId).catch(() => null);
       if (!room?.isTextBased()) continue;
       const msg = item.message || {};
-      const title = (msg.authorRole === 'staff' ? 'Website staff reply' : 'Website player reply') + ' • ' + (msg.authorName || 'Unknown');
+      const title = (msg.authorRole === 'system' ? 'Website ticket update' : msg.authorRole === 'staff' ? 'Website staff reply' : 'Website player reply') + ' • ' + (msg.authorName || 'Unknown');
+      const files = [];
+      const externalLinks = [];
+      for (const attachment of msg.attachments || []) {
+        if (attachment.externalUrl) {
+          externalLinks.push('[' + (attachment.name || 'attachment') + '](' + attachment.externalUrl + ')');
+          continue;
+        }
+        try {
+          const data = await api.supportAttachment(attachment.id);
+          files.push({ attachment: data, name: attachment.name || 'attachment' });
+        } catch (err) {
+          externalLinks.push('Attachment unavailable: ' + (attachment.name || attachment.id));
+        }
+      }
+      const description = [truncate(msg.content || '', 1800), externalLinks.join('\n')].filter(Boolean).join('\n\n') || 'Attachment';
       const sent = await room.send({
-        embeds: [embed(title, truncate(msg.content || '', 2000), msg.authorRole === 'staff' ? COLORS.navy : COLORS.red)]
+        embeds: [embed(title, description, msg.authorRole === 'system' ? COLORS.yellow : msg.authorRole === 'staff' ? COLORS.navy : COLORS.red)],
+        files
       }).catch(() => null);
       if (sent) await api.supportDelivered(msg.id).catch(() => {});
     }
