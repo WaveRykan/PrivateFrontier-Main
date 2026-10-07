@@ -741,14 +741,18 @@ async function handler(req, res) {
       if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Resolved tickets cannot be claimed.' });
       const body = await parseJsonBody(req);
       const discordId = String(body.discordId || '').trim();
+      const takeover = body.takeover === true;
       if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
-      if (request.claimedByDiscordId && request.claimedByDiscordId !== discordId) {
+      const previousClaim = request.claimedByDiscordId || null;
+      if (previousClaim && previousClaim !== discordId && !takeover) {
         return sendJson(res, 409, { message: 'This ticket is already claimed.' });
       }
       request.claimedByDiscordId = discordId;
-      request.claimedAt = request.claimedAt || now();
+      request.claimedAt = now();
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      notify(db, request.userId, 'ticket_claimed', takeover && previousClaim !== discordId ? 'Ticket taken over' : 'Ticket claimed', 'Support staff is handling ' + request.id + '.', '/support/' + request.id);
+      audit(db, { actorDiscordId: discordId, action: takeover && previousClaim !== discordId ? 'support_claim_takeover' : 'support_claimed', targetType: 'support', targetId: request.id, before: { claimedByDiscordId: previousClaim }, after: { claimedByDiscordId: discordId } });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
