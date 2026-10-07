@@ -495,6 +495,8 @@ function supportBotView(db, request) {
     claimedAt: request.claimedAt || null,
     resolvedAt: request.resolvedAt || null,
     resolvedByDiscordId: request.resolvedByDiscordId || null,
+    resolutionReason: request.resolutionReason || null,
+    resolutionCategory: request.resolutionCategory || null,
     emergencyEscalatedAt: request.emergencyEscalatedAt || null,
     emergencyEscalatedByDiscordId: request.emergencyEscalatedByDiscordId || null,
     emergencyMisuseWarningAt: request.emergencyMisuseWarningAt || null,
@@ -509,15 +511,17 @@ function supportBotView(db, request) {
 
 function createSupportMessage(request, data = {}) {
   request.messages = Array.isArray(request.messages) ? request.messages : [];
+  const role = ['staff','system'].includes(data.authorRole) ? data.authorRole : 'user';
   const message = {
     id: id('smsg'),
     authorUserId: data.authorUserId || null,
     authorDiscordId: data.authorDiscordId || null,
-    authorName: String(data.authorName || 'Unknown').slice(0, 80),
-    authorRole: data.authorRole === 'staff' ? 'staff' : 'user',
+    authorName: String(data.authorName || (role === 'system' ? 'PrivateFrontier' : 'Unknown')).slice(0, 80),
+    authorRole: role,
     source: data.source === 'discord' ? 'discord' : 'website',
-    kind: data.kind || 'message',
+    kind: data.kind || (role === 'system' ? 'system' : 'message'),
     content: String(data.content || '').trim().slice(0, 2000),
+    attachments: Array.isArray(data.attachments) ? data.attachments.slice(0, 5) : [],
     createdAt: now(),
     discordDeliveredAt: data.discordDeliveredAt || null
   };
