@@ -1148,7 +1148,111 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/matches') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.matchesPage(db, auth.user, url.searchParams.get('msg') || '', { mode: url.searchParams.get('mode') || '', region: url.searchParams.get('region') || '', entry: url.searchParams.get('entry') || '' }));
+    return send(res, 200, views.liveMatchesPage(db, auth.user, url.searchParams.get('msg') || '', { tab: url.searchParams.get('tab') || 'available', mode: url.searchParams.get('mode') || '', region: url.searchParams.get('region') || '', entry: url.searchParams.get('entry') || '' }));
+  }
+
+  if (req.method === 'GET' && pathname === '/matchmaking') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.matchmakingPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  if (req.method === 'POST' && pathname === '/matchmaking/join') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const mode = String(body.mode || '');
+    const region = String(body.region || '');
+    const firstTo = Number(body.firstTo || 5);
+    const ruleset = String(body.ruleset || 'Standard');
+    const entryCents = Number(body.entryCents || 0);
+
+    const invalid = mode !== '1v1' ? 'Automatic matchmaking currently supports 1v1 only.'
+      : !db.settings.regions.includes(region) ? 'Invalid region.'
+      : !db.settings.allowedFirstTo.includes(firstTo) ? 'Invalid first-to target.'
+      : !db.settings.rulesets.includes(ruleset) ? 'Invalid ruleset.'
+      : !db.settings.allowedEntriesCents.includes(entryCents) ? 'Invalid entry amount.'
+      : auth.user.maxEntryCents != null && entryCents > Number(auth.user.maxEntryCents) ? 'This entry is above your account limit.'
+      : userBalance(db, auth.user.id) < entryCents ? 'Not enough Tokens for this queue.'
+      : '';
+    if (invalid) return redirect(res, '/matchmaking?msg=' + encodeURIComponent(invalid));
+
+    db.matchmakingQueue = Array.isArray(db.matchmakingQueue) ? db.matchmakingQueue : [];
+    if (db.matchmakingQueue.some(q => q.userId === auth.user.id)) {
+      return redirect(res, '/matchmaking?msg=' + encodeURIComponent('You are already searching.'));
+    }
+
+    const compatible = (q) => q.userId !== auth.user.id
+      && q.mode === mode
+      && q.region === region
+      && Number(q.entryCents) === entryCents
+      && Number(q.firstTo) === firstTo
+      && q.ruleset === ruleset;
+
+    let opponentQueue = null;
+    for (const q of db.matchmakingQueue.filter(compatible)) {
+      const opponent = db.users.find(u => u.id === q.userId && !u.bannedAt);
+      if (!opponent || userBalance(db, q.userId) < entryCents) {
+        db.matchmakingQueue = db.matchmakingQueue.filter(x => x.id !== q.id);
+        continue;
+      }
+      opponentQueue = q;
+      break;
+    }
+
+    if (!opponentQueue) {
+      db.matchmakingQueue.push({
+        id: id('mmq'),
+        userId: auth.user.id,
+        mode, region, firstTo, ruleset, entryCents,
+        createdAt: now()
+      });
+      audit(db, { actorUserId: auth.user.id, action: 'matchmaking_join', targetType: 'matchmaking', meta: { mode, region, firstTo, ruleset, entryCents } });
+      saveDb(db);
+      return redirect(res, '/matchmaking?msg=' + encodeURIComponent('Searching for a compatible player.'));
+    }
+
+    const opponent = db.users.find(u => u.id === opponentQueue.userId);
+    if (!opponent || userBalance(db, opponent.id) < entryCents || userBalance(db, auth.user.id) < entryCents) {
+      return redirect(res, '/matchmaking?msg=' + encodeURIComponent('A player was found but one balance changed. Search again.'));
+    }
+
+    db.matchmakingQueue = db.matchmakingQueue.filter(q => q.id !== opponentQueue.id && q.userId !== auth.user.id);
+    const match = {
+      id: id('mat'),
+      source: 'matchmaking',
+      mode, region, firstTo, ruleset, entryCents,
+      creatorId: opponent.id,
+      joinerId: auth.user.id,
+      creatorPlayerIds: [opponent.id],
+      joinerPlayerIds: [auth.user.id],
+      visibility: 'public',
+      spectatorVisible: true,
+      status: 'ready',
+      readyUserIds: [],
+      reports: [],
+      events: [],
+      createdAt: now(),
+      joinedAt: now()
+    };
+    db.matches.push(match);
+    appendLedger(db, { userId: opponent.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Matchmaking entry locked' });
+    appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Matchmaking entry locked' });
+    notify(db, opponent.id, 'match_found', 'Match found', 'A compatible matchmaking opponent was found.', '/matches/' + match.id);
+    notify(db, auth.user.id, 'match_found', 'Match found', 'A compatible matchmaking opponent was found.', '/matches/' + match.id);
+    audit(db, { actorUserId: auth.user.id, action: 'matchmaking_matched', targetType: 'match', targetId: match.id, meta: { opponentUserId: opponent.id, mode, region, firstTo, ruleset, entryCents } });
+    saveDb(db);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Match found. Complete the ready check.'));
+  }
+
+  if (req.method === 'POST' && pathname === '/matchmaking/leave') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    db.matchmakingQueue = Array.isArray(db.matchmakingQueue) ? db.matchmakingQueue : [];
+    const before = db.matchmakingQueue.length;
+    db.matchmakingQueue = db.matchmakingQueue.filter(q => q.userId !== auth.user.id);
+    if (db.matchmakingQueue.length !== before) {
+      audit(db, { actorUserId: auth.user.id, action: 'matchmaking_leave', targetType: 'matchmaking' });
+      saveDb(db);
+    }
+    return redirect(res, '/matchmaking?msg=' + encodeURIComponent('Matchmaking cancelled.'));
   }
 
   if (req.method === 'GET' && pathname === '/matches/create') {
