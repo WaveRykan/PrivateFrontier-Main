@@ -229,10 +229,10 @@ class PlatformApi {
     });
   }
 
-  supportClaim(requestId, discordId) {
+  supportClaim(requestId, discordId, takeover = false) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/claim', {
       method: 'POST',
-      body: JSON.stringify({ discordId })
+      body: JSON.stringify({ discordId, takeover })
     });
   }
 
@@ -699,9 +699,9 @@ function syncedTicketActionRow(ticket) {
     return new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId('syncticket:claim:' + ticket.id)
-        .setLabel(claimed ? 'Claimed' : 'Claim Ticket')
+        .setLabel(claimed ? 'Take Over' : 'Claim Ticket')
         .setStyle(ButtonStyle.Primary)
-        .setDisabled(claimed),
+        .setDisabled(false),
       new ButtonBuilder()
         .setCustomId('syncticket:resolve:' + ticket.id)
         .setLabel('Resolve Ticket')
@@ -738,9 +738,9 @@ function syncedTicketActionRow(ticket) {
         .setDisabled(true),
       new ButtonBuilder()
         .setCustomId('syncticket:claim:' + ticket.id)
-        .setLabel(claimed ? 'Claimed' : 'Claim Ticket')
+        .setLabel(claimed ? 'Take Over' : 'Claim Ticket')
         .setStyle(ButtonStyle.Primary)
-        .setDisabled(claimed),
+        .setDisabled(false),
       new ButtonBuilder()
         .setCustomId('syncticket:resolve:' + ticket.id)
         .setLabel('Resolve Ticket')
@@ -1075,9 +1075,16 @@ async function syncSupportOutbox() {
         scheduleEmergencyExpiry(room, request);
       } else if (status === 'escalated') {
         await setTicketOwnerSendPermission(room, request.discordUserId, true);
-        await grantHigherUpsAccess(room, guild, config);
+        const higherUpsMention = await grantHigherUpsAccess(room, guild, config);
         await room.setName(('emergency-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
         await refreshSyncedSupportMessage(room, request);
+        if (Number(item.version || 0) > Number(request.discordStateDeliveredVersion || 0)) {
+          await room.send({
+            content: higherUpsMention,
+            embeds: [embed('Emergency Escalation', 'The ticket owner escalated this resolved ticket from the website. Higher-level review is required.', COLORS.red)],
+            allowedMentions: config.higherUpsRoleId ? { roles: [config.higherUpsRoleId], users: [] } : { roles: [], users: [guild.ownerId] }
+          }).catch(() => {});
+        }
       } else {
         await setTicketOwnerSendPermission(room, request.discordUserId, true);
         await room.setName(('ticket-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
@@ -1542,18 +1549,23 @@ client.on('interactionCreate', async interaction => {
 
       const isTicketOwner = request.discordUserId === interaction.user.id;
       const isStaff = hasStaffAccess(interaction, config);
+      const isHigherUp = hasHigherUpsAccess(interaction, config);
       const status = String(request.status || 'open').toLowerCase();
 
       if (action === 'claim') {
         if (!isStaff) return safeReply(interaction, { content: 'Only support staff can claim tickets.', ephemeral: true });
         if (status !== 'open' && status !== 'escalated') return safeReply(interaction, { content: 'Resolved tickets cannot be claimed.', ephemeral: true });
-        if (request.claimedByDiscordId) {
-          return safeReply(interaction, { content: 'This ticket is already claimed by <@' + request.claimedByDiscordId + '>.' , ephemeral: true });
+        const takeover = Boolean(request.claimedByDiscordId && request.claimedByDiscordId !== interaction.user.id);
+        if (takeover && !isHigherUp) {
+          return safeReply(interaction, { content: 'This ticket is already claimed by <@' + request.claimedByDiscordId + '>. Only higher-ups can take it over.', ephemeral: true });
+        }
+        if (request.claimedByDiscordId === interaction.user.id) {
+          return safeReply(interaction, { content: 'You already own this ticket claim.', ephemeral: true });
         }
 
         await interaction.deferReply({ ephemeral: true });
         try {
-          await api.supportClaim(request.id, interaction.user.id);
+          await api.supportClaim(request.id, interaction.user.id, takeover);
           request = (await api.supportByChannel(interaction.channelId)).request;
           await refreshSyncedSupportMessage(interaction.channel, request);
           await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
@@ -1562,7 +1574,7 @@ client.on('interactionCreate', async interaction => {
             '**' + request.id + '** was claimed by <@' + interaction.user.id + '>.',
             COLORS.navy
           ));
-          return interaction.editReply({ content: 'You claimed **' + request.id + '**.' });
+          return interaction.editReply({ content: takeover ? 'You took over **' + request.id + '**.' : 'You claimed **' + request.id + '**.' });
         } catch (err) {
           return interaction.editReply({ content: err.message || 'I could not claim this ticket.' });
         }
