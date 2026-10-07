@@ -126,6 +126,17 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.ok(second.entrant.checkedInAt);
 })();
 
+(function testProperFirstRoundByes() {
+  const db=seed();
+  const t=baseTournament('trn_byes',{maxEntrants:8,maxPlayers:8,prizeCents:0});
+  db.tournaments.push(t);
+  for (const u of db.users.slice(0,6)) tournaments.registerEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  const first=t.bracketStages[0];
+  assert.equal(first.matches.filter(m=>m.status==='bye').length,2,'six entrants should receive two first-round byes into an eight-slot bracket');
+  assert.equal(first.matches.filter(m=>m.matchId).length,2,'remaining four entrants should play two first-round matches');
+})();
+
 (function testForcedBracketWinner() {
   const db=seed();
   const t=baseTournament('trn_force',{prizeCents:0});
