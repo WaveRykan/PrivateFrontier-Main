@@ -5,7 +5,16 @@ const esc = base.esc;
 const fmt = (v) => { try { return new Date(v).toLocaleString(); } catch { return ''; } };
 const p = (db,id) => db.users.find(u=>u.id===id);
 const initials = (name='PF') => String(name).slice(0,2).toUpperCase();
-const avatar = (u,size='') => `<span class="avatar ${size}">${initials(u?.displayName||u?.username||'?')}</span>`;
+const cosmeticLabels={
+  avatar:{default:'Default',cyan:'Cyan Core',scarlet:'Scarlet Core',violet:'Violet Core',gold:'Gold Core',emerald:'Emerald Core'},
+  title:{competitor:'Competitor',challenger:'Challenger',veteran:'Veteran',champion:'Champion',elite:'Elite'},
+  border:{none:'No Border',cyan:'Cyan Border',scarlet:'Scarlet Border',gold:'Gold Border',diamond:'Diamond Border'}
+};
+const avatar = (u,size='') => {
+  const cosmetics=u?.profileCosmetics||{},skin=cosmetics.avatar||'default',border=cosmetics.border||'none';
+  return `<span class="avatar ${size} avatar-skin-${esc(skin)} avatar-border-${esc(border)}"><span>${initials(u?.displayName||u?.username||'?')}</span></span>`;
+};
+const profileTitle=(u)=>cosmeticLabels.title[u?.profileCosmetics?.title||'competitor']||'Competitor';
 const tokenNumber = (cents) => {
   const n=Number(cents||0)/100;
   return Number.isInteger(n)?String(n):n.toFixed(2).replace(/0$/,'');
@@ -142,27 +151,45 @@ function walletPage(db,user,message='',filter='all'){
     refunds:new Set(['match_refund']),
     referrals:new Set(['referral_reward']),
     tournaments:new Set(['tournament_prize']),
-    account:new Set(['roblox_unlink','admin_adjustment','test_credit'])
+    account:new Set(['roblox_unlink','admin_adjustment','test_credit','test_purchase_credit'])
   };
   let tx=db.ledger.filter(e=>e.userId===user.id).slice().reverse();
   const valid=['all','matches','refunds','referrals','tournaments','account'].includes(filter)?filter:'all';
   if(valid!=='all')tx=tx.filter(e=>groups[valid]?.has(e.type));
   const tab=(key,label)=>`<a class="${valid===key?'active':''}" href="/transactions?type=${key}">${label}</a>`;
   const related=(t)=>t.matchId?`<a href="/matches/${esc(t.matchId)}">Match ${esc(t.matchId)}</a>`:t.referralId?`<a href="/referrals">Referral ${esc(t.referralId)}</a>`:t.tournamentId?`<a href="/tournaments">Tournament ${esc(t.tournamentId)}</a>`:t.supportId?`<a href="/support/${esc(t.supportId)}">Support ${esc(t.supportId)}</a>`:'';
-  return base.layout({title:'Transactions',user,active:'wallet',body:`<main class="app-shell"><section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1><span class="pf-token-mark" aria-hidden="true">PF</span>${shown(available)}</h1><p>Available · ${shown(locked)} locked · ${shown(total)} total account value</p></div><div class="wallet-actions"><button class="button secondary disabled" disabled>Add Tokens · disabled</button><button class="button secondary disabled" disabled>Withdraw · disabled</button></div></section>${notice(message)}
-  <div class="notice-bar"><b>TEST MODE</b><span>Tokens are platform test credits in this build. Real-money deposits and withdrawals remain disabled.</span></div>
+  const requests=(db.tokenPurchaseRequests||[]).filter(x=>x.userId===user.id).slice().reverse().slice(0,6);
+  const pending=requests.find(x=>x.status==='pending');
+  const amounts=[5,10,20,50,100];
+  return base.layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell">${notice(message)}
+  <section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1><span class="pf-token-mark" aria-hidden="true">PF</span>${shown(available)}</h1><p>Available · ${shown(locked)} locked · ${shown(total)} total account value</p></div><div class="wallet-actions"><button class="button token-buy-open" type="button" onclick="document.getElementById('tokenPurchase').scrollIntoView({behavior:'smooth'})">Purchase Tokens</button><button class="button secondary disabled" disabled>Withdraw · disabled</button></div></section>
+  <div class="notice-bar"><b>TEST MODE</b><span>The selector below does not charge real money. Token requests require admin approval while payments remain disabled.</span></div>
+
+  <section class="token-purchase-panel panel" id="tokenPurchase">
+    <div class="panel-head"><div><small class="eyebrow">WALLET</small><h3>Purchase Tokens</h3></div><span>${user.tokenPurchaseBlocked?'Requests disabled by staff':pending?'1 request pending':'Admin-approved test credit'}</span></div>
+    <div class="token-purchase-balance"><small>YOUR BALANCE</small><strong>${shown(available)}</strong></div>
+    ${user.tokenPurchaseBlocked?'<div class="error">Token requests are disabled for this account. Contact support if you think this is a mistake.</div>':pending?`<div class="token-request-pending"><b>Request pending</b><span>${money(pending.amountCents)} · submitted ${fmt(pending.createdAt)}</span><small>An admin must approve or reject this request before you can submit another.</small></div>`:`<form method="post" action="/wallet/token-request" class="token-purchase-form">
+      <label>Referral code <small>Optional</small></label><div class="token-referral-row"><input name="referralCode" maxlength="32" placeholder="Enter code"><span>Apply at review</span></div>
+      <div class="token-package-list">${amounts.map((amount,i)=>`<label class="token-package"><input type="radio" name="amountTokens" value="${amount}" ${i===1?'checked':''}><span class="token-coin">PF</span><b>${amount} Tokens</b>${amount===10?'<em>MOST POPULAR</em>':''}<strong>$${amount.toFixed(2)}</strong></label>`).join('')}</div>
+      <p class="token-purchase-note">Displayed dollar amounts are design/reference values only in Test Mode. Submitting this form does not make a payment.</p>
+      <button class="token-purchase-submit" type="submit">REQUEST TOKENS</button>
+    </form>`}
+    ${requests.length?`<details class="token-request-history"><summary>Recent Token requests</summary><div>${requests.map(r=>`<span><b>${money(r.amountCents)}</b><small>${esc(String(r.status).toUpperCase())} · ${fmt(r.createdAt)}${r.decisionReason?' · '+esc(r.decisionReason):''}</small></span>`).join('')}</div></details>`:''}
+  </section>
+
   <div class="tab-row transaction-tabs">${tab('all','All')}${tab('matches','Matches')}${tab('refunds','Refunds')}${tab('referrals','Referrals')}${tab('tournaments','Tournament Prizes')}${tab('account','Account')}</div>
   <section class="panel"><div class="panel-head"><h3>Transactions</h3><span>${tx.length} records · unique transaction IDs</span></div><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code>${esc(t.id)}</code><span><b>${esc(t.note||String(t.type).replaceAll('_',' '))}</b><small>${fmt(t.createdAt)} · ${esc(t.type)} ${related(t)?'· '+related(t):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${hideAmounts?'••••':((t.amountCents>=0?'+':'')+money(t.amountCents))}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy</button></div>`).join('')||'<div class="empty">No transactions in this category.</div>'}</div></section>
   <script>document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1200)})</script></main>`});
 }
-
 function profilePage(db,user,target=user,message=''){
   const self=user.id===target.id,s=userStats(db,target.id),m=markerFor(db,user.id,target.id);
   const streamer=self&&Boolean(user.streamerMode?.enabled),hideName=streamer&&user.streamerMode?.hideUsername,hideEarnings=streamer&&user.streamerMode?.hideEarnings;
   const shownDisplay=hideName?'Streamer':(target.displayName||target.username),shownUsername=hideName?'hidden':target.username,shownDiscord=hideName?'hidden':target.discordUsername;
   const encounters=db.matches.filter(x=>x.status==='settled'&&participantForView(x,user.id)&&participantForView(x,target.id)&&sideFor(x,user.id)&&sideFor(x,target.id)&&sideFor(x,user.id)!==sideFor(x,target.id)).length;
-  const c=target.connections||{};
+  const connections=target.connections||{};
   const history=db.matches.filter(x=>x.status==='settled'&&participantForView(x,target.id)).slice().sort((x,y)=>new Date(y.settledAt||y.createdAt)-new Date(x.settledAt||x.createdAt)).slice(0,12);
+  const cosmetics=target.profileCosmetics||{avatar:'default',title:'competitor',border:'none'};
+  const ownedAvatars=target.ownedAvatars||['default'],ownedTitles=target.ownedTitles||['competitor'],ownedBorders=target.ownedBorders||['none'];
   const historyRow=(match)=>{
     const side=sideFor(match,target.id),opposite=side==='creator'?'joiner':'creator';
     const opponents=sideIds(match,opposite).map(uid=>p(db,uid)).filter(Boolean);
@@ -170,15 +197,26 @@ function profilePage(db,user,target=user,message=''){
     const opponentText=opponents.length?opponents.map(x=>'@'+x.username).join(' + '):'Unknown opponent';
     return `<a class="compact-match" href="/matches/${esc(match.id)}"><span class="mode-box">${esc(match.mode)}</span><span><b>${won?'WIN':'LOSS'} · ${esc(opponentText)}</b><small>${esc(match.region)} · ${money(match.entryCents)} / player · ${fmt(match.settledAt||match.createdAt)}</small></span><span class="status ${won?'settled':'cancelled'}">${won?'W':'L'}</span></a>`;
   };
+  const cosmeticOption=(type,id,selected)=>`<label class="cosmetic-option ${selected===id?'selected':''}"><input type="radio" name="${type}" value="${esc(id)}" ${selected===id?'checked':''}><span class="cosmetic-swatch cosmetic-${type}-${esc(id)}">${type==='avatar'?initials(shownDisplay):type==='title'?esc(cosmeticLabels.title[id]||id):''}</span><b>${esc(cosmeticLabels[type][id]||id)}</b></label>`;
   return base.layout({title:`@${shownUsername}`,user,active:self?'profile':'players',body:`<main class="app-shell">${notice(message)}
-    <section class="inspect-hero"><div class="inspect-avatar-wrap">${hideName?'<span class="avatar xl">ST</span>':avatar(target,'xl')}</div><div class="inspect-main"><div class="eyebrow">PLAYER PROFILE</div><h1>${esc(shownDisplay)}</h1><p class="profile-identity"><b>Username:</b> @${esc(shownUsername)} · <b>Discord:</b> ${shownDiscord?'@'+esc(shownDiscord):'Not shown'}</p><div class="profile-tags">${(self||user.isAdmin)?`<span>${esc(String(target.accountStanding||'good').toUpperCase())}</span>`:''}${target.discordId?'<span>DISCORD VERIFIED</span>':''}${target.mainRegion?`<span>${esc(target.mainRegion)}</span>`:''}${target.platformPreference?`<span>${esc(String(target.platformPreference).toUpperCase())}</span>`:''}</div></div>${self?'<a class="button secondary" href="/settings">Edit settings</a>':''}</section>
+    <section class="inspect-hero profile-cosmetic-border profile-border-${esc(cosmetics.border||'none')}"><div class="inspect-avatar-wrap">${hideName?'<span class="avatar xl">ST</span>':avatar(target,'xl')}</div><div class="inspect-main"><div class="eyebrow">PLAYER PROFILE</div><h1>${esc(shownDisplay)}</h1><div class="profile-equipped-title">${esc(profileTitle(target))}</div><p class="profile-identity"><b>Username:</b> @${esc(shownUsername)} · <b>Discord:</b> ${shownDiscord?'@'+esc(shownDiscord):'Not shown'}</p><div class="profile-tags">${(self||user.isAdmin)?`<span>${esc(String(target.accountStanding||'good').toUpperCase())}</span>`:''}${target.discordId?'<span>DISCORD VERIFIED</span>':''}${target.mainRegion?`<span>${esc(target.mainRegion)}</span>`:''}${target.platformPreference?`<span>${esc(String(target.platformPreference).toUpperCase())}</span>`:''}</div></div>${self?'<div class="profile-self-actions"><button class="button primary" type="button" onclick="document.getElementById(\'profileCustomizeDialog\').showModal()">Customize Profile</button><a class="button secondary" href="/settings">Settings</a></div>':''}</section>
+
+    ${self?`<dialog class="profile-customize-dialog" id="profileCustomizeDialog"><form method="post" action="/profile/customize" class="profile-customize-form"><header><div><small>PROFILE</small><h2>Customize</h2></div><button type="button" class="dialog-close" onclick="document.getElementById('profileCustomizeDialog').close()">×</button></header><div class="profile-customize-body">
+      <aside class="customize-preview"><small>PREVIEW</small><div class="customize-avatar avatar avatar-skin-${esc(cosmetics.avatar||'default')} avatar-border-${esc(cosmetics.border||'none')}" id="customizeAvatar"><span>${initials(shownDisplay)}</span></div><b>${esc(shownDisplay)}</b><span id="customizeTitle">${esc(profileTitle(target))}</span></aside>
+      <section class="customize-locker"><div class="customize-tabs"><button type="button" class="active" data-customize-tab="avatars">Avatars</button><button type="button" data-customize-tab="titles">Titles</button><button type="button" data-customize-tab="borders">Borders</button></div>
+        <div class="customize-panel active" data-customize-panel="avatars"><div class="cosmetic-grid">${ownedAvatars.map(id=>cosmeticOption('avatar',id,cosmetics.avatar||'default')).join('')}</div></div>
+        <div class="customize-panel" data-customize-panel="titles"><div class="cosmetic-grid">${ownedTitles.map(id=>cosmeticOption('title',id,cosmetics.title||'competitor')).join('')}</div></div>
+        <div class="customize-panel" data-customize-panel="borders"><div class="cosmetic-grid">${ownedBorders.map(id=>cosmeticOption('border',id,cosmetics.border||'none')).join('')}</div></div>
+      </section>
+    </div><footer><button type="button" class="secondary" onclick="document.getElementById('profileCustomizeDialog').close()">Cancel</button><button class="primary" type="submit">Save Changes</button></footer></form></dialog>`:''}
+
     ${!self?`<section class="panel player-marker-card"><div><small>PRIVATE PLAYER MARKER</small><h3>${m?'Marked player':'Mark this player'}</h3><p>Only you can see this marker. The other player is never notified. You have ${encounters?'played this player '+encounters+' time(s).':'no settled match against this player yet.'}</p></div><form method="post" action="/players/${encodeURIComponent(target.username)}/marker"><input name="note" maxlength="120" value="${esc(m?.note||'')}" placeholder="Private note, e.g. Played before">${m?'<button class="secondary" name="action" value="save" type="submit">Update marker</button><button class="danger-outline" name="action" value="remove" type="submit">Remove</button>':'<button class="primary" name="action" value="save" type="submit">Mark player</button>'}</form></section>`:''}
     <section class="inspect-stats"><article class="stat"><small>WINS</small><b>${s.wins}</b></article><article class="stat"><small>LOSSES</small><b>${s.losses}</b></article><article class="stat"><small>WIN RATE</small><b>${s.matches?Math.round(s.wins/s.matches*100):0}%</b></article><article class="stat"><small>EARNED</small><b>${hideEarnings?'•••• Tokens':money(s.earnedCents)}</b></article><article class="stat"><small>STREAK</small><b>${s.streak}</b></article></section>
-    <div class="profile-grid"><section class="panel"><div class="panel-head"><h3>Connections</h3></div><div class="summary-list"><span><small>Discord</small><b>${c.discord?.connected?'Connected':'Not connected'}</b></span><span><small>Roblox</small><b>${c.roblox?.connected?'Connected':'Coming soon'}</b></span><span><small>Twitch</small><b>${c.twitch?.connected?'Connected':'Coming soon'}</b></span><span><small>X</small><b>${c.x?.connected?'Connected':'Coming soon'}</b></span></div></section><section class="panel"><div class="panel-head"><h3>Player actions</h3></div>${!self?`<a class="button secondary" href="/support?player=${encodeURIComponent(target.username)}">Report / contact support</a>`:'<a class="button secondary" href="/connections">Manage connections</a>'}</section></div>
+    <div class="profile-grid"><section class="panel"><div class="panel-head"><h3>Connections</h3></div><div class="summary-list"><span><small>Discord</small><b>${connections.discord?.connected?'Connected':'Not connected'}</b></span><span><small>Roblox</small><b>${connections.roblox?.connected?'Connected':'Coming soon'}</b></span><span><small>Twitch</small><b>${connections.twitch?.connected?'Connected':'Coming soon'}</b></span><span><small>X</small><b>${connections.x?.connected?'Connected':'Coming soon'}</b></span></div></section><section class="panel"><div class="panel-head"><h3>Player actions</h3></div>${!self?`<a class="button secondary" href="/support?player=${encodeURIComponent(target.username)}">Report / contact support</a>`:'<a class="button secondary" href="/connections">Manage connections</a>'}</section></div>
     <section class="panel profile-history"><div class="panel-head"><h3>Match history</h3><span>${s.matches} settled</span></div>${streamer&&user.streamerMode?.hideMatchDetails?'<div class="empty">Match details are hidden by Streamer Mode preview.</div>':history.length?history.map(historyRow).join(''):'<div class="empty">No settled matches yet.</div>'}</section>
+    ${self?`<script>(()=>{const d=document.getElementById('profileCustomizeDialog');if(!d)return;const tabs=[...d.querySelectorAll('[data-customize-tab]')],panels=[...d.querySelectorAll('[data-customize-panel]')];tabs.forEach(t=>t.onclick=()=>{tabs.forEach(x=>x.classList.toggle('active',x===t));panels.forEach(x=>x.classList.toggle('active',x.dataset.customizePanel===t.dataset.customizeTab))});d.querySelectorAll('input[name="avatar"]').forEach(i=>i.onchange=()=>{const a=document.getElementById('customizeAvatar');a.className='customize-avatar avatar avatar-skin-'+i.value+' avatar-border-'+(d.querySelector('input[name="border"]:checked')?.value||'none')});d.querySelectorAll('input[name="border"]').forEach(i=>i.onchange=()=>{const a=document.getElementById('customizeAvatar');a.className='customize-avatar avatar avatar-skin-'+(d.querySelector('input[name="avatar"]:checked')?.value||'default')+' avatar-border-'+i.value});d.querySelectorAll('input[name="title"]').forEach(i=>i.onchange=()=>{const label=i.closest('.cosmetic-option')?.querySelector('b')?.textContent||i.value;document.getElementById('customizeTitle').textContent=label});})();</script>`:''}
   </main>`});
 }
-
 function matchesPage(db,user,message='',filters={}){
   const mode=String(filters.mode||''),region=String(filters.region||''),platform=String(filters.platform||''),entry=String(filters.entry||'');
   const tab=String(filters.tab||'available')==='ongoing'?'ongoing':'available';
