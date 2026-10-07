@@ -61,6 +61,7 @@ function normalizeDb(db) {
     if (!Array.isArray(db[key])) db[key] = [];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
+  db.settings.platformFeePercent = 10;
   db.settings.maintenance = { ...base.settings.maintenance, ...(db.settings.maintenance || {}) };
 
   if (oldSchema < 9) {
