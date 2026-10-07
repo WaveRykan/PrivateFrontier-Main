@@ -6,8 +6,8 @@ const path = require('path');
 const crypto = require('crypto');
 const querystring = require('querystring');
 
-const { loadDb, saveDb, id, now, userBalance, appendLedger, userStats } = require('./lib/store');
-const { createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
+const { DATA_DIR, loadDb, saveDb, id, now, money, tokenAmount, userBalance, appendLedger, addAudit, addNotification, userStats } = require('./lib/store');
+const { createSession, getSessionUser, getSession, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
 const views = require('./lib/html');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -83,6 +83,156 @@ async function parseJsonBody(req) {
   return JSON.parse(raw);
 }
 
+function readRawBuffer(req, maxBytes = 10 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Upload is too large.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+const SUPPORT_UPLOAD_DIR = path.join(DATA_DIR, 'uploads', 'support');
+fs.mkdirSync(SUPPORT_UPLOAD_DIR, { recursive: true });
+
+const SAFE_ATTACHMENT_TYPES = new Map([
+  ['image/png', '.png'],
+  ['image/jpeg', '.jpg'],
+  ['image/webp', '.webp'],
+  ['image/gif', '.gif'],
+  ['application/pdf', '.pdf'],
+  ['text/plain', '.txt'],
+  ['video/mp4', '.mp4'],
+  ['video/webm', '.webm']
+]);
+
+function safeAttachmentName(name = 'attachment') {
+  return String(name || 'attachment').replace(/[^A-Za-z0-9._ -]+/g, '_').slice(0, 120) || 'attachment';
+}
+
+function addMatchTimeline(match, type, text, actorUserId = null, metadata = null) {
+  match.timeline = Array.isArray(match.timeline) ? match.timeline : [];
+  const event = { id: id('evt'), type, text: String(text || '').slice(0, 500), actorUserId, metadata, createdAt: now() };
+  match.timeline.push(event);
+  if (match.timeline.length > 500) match.timeline = match.timeline.slice(-500);
+  match.lastActivityAt = event.createdAt;
+  return event;
+}
+
+function addMatchChat(match, { authorUserId = null, authorName = 'System', role = 'player', content = '', kind = 'message', attachments = [] }) {
+  match.chatMessages = Array.isArray(match.chatMessages) ? match.chatMessages : [];
+  const message = {
+    id: id('mmsg'),
+    authorUserId,
+    authorName: String(authorName || 'Unknown').slice(0, 80),
+    role,
+    content: String(content || '').trim().slice(0, 2000),
+    kind,
+    attachments: Array.isArray(attachments) ? attachments : [],
+    createdAt: now()
+  };
+  match.chatMessages.push(message);
+  if (match.chatMessages.length > 1000) match.chatMessages = match.chatMessages.slice(-1000);
+  match.lastActivityAt = message.createdAt;
+  return message;
+}
+
+function matchParticipants(match) {
+  return [match.creatorId, match.joinerId].filter(Boolean);
+}
+
+function otherMatchPlayerId(match, userId) {
+  return match.creatorId === userId ? match.joinerId : match.creatorId;
+}
+
+function randomMatchCode(db) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  do {
+    code = Array.from({ length: 7 }, () => chars[crypto.randomInt(chars.length)]).join('');
+  } while (db.matches.some((m) => m.joinCode === code && ['waiting','ready','active','confirming','disputed','staff_review'].includes(m.status)));
+  return code;
+}
+
+function advanceMatchState(db, match) {
+  if (!match) return false;
+  let changed = false;
+
+  if (match.status === 'active' && match.startedAt && !match.resultAvailableAt) {
+    match.resultAvailableAt = new Date(new Date(match.startedAt).getTime() + Number(db.settings.resultDelaySeconds || 120) * 1000).toISOString();
+    changed = true;
+  }
+
+  if (match.status === 'disputed' && match.evidenceDeadlineAt && Date.now() >= new Date(match.evidenceDeadlineAt).getTime()) {
+    const submittedBy = new Set((match.evidenceSubmissions || []).map((x) => x.userId));
+    const players = matchParticipants(match);
+    const withEvidence = players.filter((uid) => submittedBy.has(uid));
+
+    if (withEvidence.length === 1) {
+      const winnerId = withEvidence[0];
+      addMatchTimeline(match, 'evidence_timeout', 'Evidence window expired. Only one player submitted proof.', winnerId);
+      addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Evidence timer expired. Only one player submitted proof, so that player wins automatically.' });
+      settleMatch(db, match, winnerId, 'evidence_timeout');
+    } else {
+      match.status = 'staff_review';
+      addMatchTimeline(match, 'staff_review', withEvidence.length === 2 ? 'Both players submitted evidence. Staff review required.' : 'No player submitted evidence. Staff review required.');
+      addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: withEvidence.length === 2 ? 'Both players submitted proof. The dispute was sent to staff review.' : 'No proof was submitted before the deadline. The dispute was sent to staff review.' });
+    }
+    changed = true;
+  }
+
+  return changed;
+}
+
+function qualifyReferralIfNeeded(db, userId) {
+  const user = db.users.find((u) => u.id === userId);
+  if (!user || !user.referredByUserId || user.referralQualifiedAt) return false;
+  const settledCount = db.matches.filter((m) => m.status === 'settled' && [m.creatorId, m.joinerId].includes(userId)).length;
+  if (settledCount < 1) return false;
+
+  user.referralQualifiedAt = now();
+  let referral = db.referrals.find((r) => r.referredUserId === userId);
+  if (!referral) {
+    referral = { id: id('ref'), referrerUserId: user.referredByUserId, referredUserId: userId, status: 'qualified', createdAt: user.createdAt || now(), qualifiedAt: now(), rewardedAt: null };
+    db.referrals.push(referral);
+  } else {
+    referral.status = 'qualified';
+    referral.qualifiedAt = now();
+  }
+
+  if (!referral.rewardedAt) {
+    appendLedger(db, {
+      userId: referral.referrerUserId,
+      amountCents: Number(db.settings.referralRewardCents || 100),
+      type: 'referral_reward',
+      referralId: referral.id,
+      note: 'Qualified referral reward'
+    });
+    referral.rewardedAt = now();
+    addNotification(db, referral.referrerUserId, {
+      type: 'referral',
+      title: 'Referral qualified',
+      message: 'A referred player completed their first settled match. Your Token reward was added.',
+      href: '/referrals'
+    });
+  }
+  return true;
+}
+
+function playerPlayedCount(db, aId, bId) {
+  if (!aId || !bId || aId === bId) return 0;
+  return db.matches.filter((m) => [m.creatorId, m.joinerId].includes(aId) && [m.creatorId, m.joinerId].includes(bId) && ['settled','cancelled','disputed','staff_review'].includes(m.status)).length;
+}
+
 function currentUser(req, db) {
   const token = parseCookies(req).pf_session;
   return { token, user: getSessionUser(db, token) };
@@ -106,6 +256,12 @@ function requireUser(req, res, db) {
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
   auth.user.balanceCents = userBalance(db, auth.user.id);
+  const pathname = safePath(req.url || '/');
+  if (!auth.user.onboardingCompletedAt && !auth.user.isAdmin && !['/onboarding','/logout'].includes(pathname)) {
+    if (ipChanged) saveDb(db);
+    redirect(res, '/onboarding');
+    return null;
+  }
   if (ipChanged) saveDb(db);
   return auth;
 }
