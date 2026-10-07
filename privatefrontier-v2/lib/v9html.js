@@ -140,16 +140,17 @@ function walletPage(db,user,message='',filter='all'){
     matches:new Set(['match_lock','match_prize']),
     refunds:new Set(['match_refund']),
     referrals:new Set(['referral_reward']),
+    tournaments:new Set(['tournament_prize']),
     account:new Set(['roblox_unlink','admin_adjustment','test_credit'])
   };
   let tx=db.ledger.filter(e=>e.userId===user.id).slice().reverse();
-  const valid=['all','matches','refunds','referrals','account'].includes(filter)?filter:'all';
+  const valid=['all','matches','refunds','referrals','tournaments','account'].includes(filter)?filter:'all';
   if(valid!=='all')tx=tx.filter(e=>groups[valid]?.has(e.type));
   const tab=(key,label)=>`<a class="${valid===key?'active':''}" href="/transactions?type=${key}">${label}</a>`;
-  const related=(t)=>t.matchId?`<a href="/matches/${esc(t.matchId)}">Match ${esc(t.matchId)}</a>`:t.referralId?`<a href="/referrals">Referral ${esc(t.referralId)}</a>`:t.supportId?`<a href="/support/${esc(t.supportId)}">Support ${esc(t.supportId)}</a>`:'';
+  const related=(t)=>t.matchId?`<a href="/matches/${esc(t.matchId)}">Match ${esc(t.matchId)}</a>`:t.referralId?`<a href="/referrals">Referral ${esc(t.referralId)}</a>`:t.tournamentId?`<a href="/tournaments">Tournament ${esc(t.tournamentId)}</a>`:t.supportId?`<a href="/support/${esc(t.supportId)}">Support ${esc(t.supportId)}</a>`:'';
   return base.layout({title:'Transactions',user,active:'wallet',body:`<main class="app-shell"><section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1>${shown(available)}</h1><p>Available · ${shown(locked)} locked · ${shown(total)} total account value</p></div><div class="wallet-actions"><button class="button secondary disabled" disabled>Add Tokens · disabled</button><button class="button secondary disabled" disabled>Withdraw · disabled</button></div></section>${notice(message)}
   <div class="notice-bar"><b>TEST MODE</b><span>Tokens are platform test credits in this build. Real-money deposits and withdrawals remain disabled.</span></div>
-  <div class="tab-row transaction-tabs">${tab('all','All')}${tab('matches','Matches')}${tab('refunds','Refunds')}${tab('referrals','Referrals')}${tab('account','Account')}</div>
+  <div class="tab-row transaction-tabs">${tab('all','All')}${tab('matches','Matches')}${tab('refunds','Refunds')}${tab('referrals','Referrals')}${tab('tournaments','Tournament Prizes')}${tab('account','Account')}</div>
   <section class="panel"><div class="panel-head"><h3>Transactions</h3><span>${tx.length} records · unique transaction IDs</span></div><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code>${esc(t.id)}</code><span><b>${esc(t.note||String(t.type).replaceAll('_',' '))}</b><small>${fmt(t.createdAt)} · ${esc(t.type)} ${related(t)?'· '+related(t):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${hideAmounts?'••••':((t.amountCents>=0?'+':'')+money(t.amountCents))}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy</button></div>`).join('')||'<div class="empty">No transactions in this category.</div>'}</div></section>
   <script>document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1200)})</script></main>`});
 }
