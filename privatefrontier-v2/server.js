@@ -1419,12 +1419,18 @@ async function handler(req, res) {
     let changed = false;
     for (const match of db.matches) if (advanceMatchState(db, match)) changed = true;
     if (changed) saveDb(db);
-    return send(res, 200, views.matchesPage(db, auth.user, url.searchParams.get('msg') || '', {
+    const hasFilterQuery = ['mode','region','entry','platform'].some((key) => url.searchParams.has(key));
+    const filters = hasFilterQuery ? {
       mode: url.searchParams.get('mode') || '',
       region: url.searchParams.get('region') || '',
       entry: url.searchParams.get('entry') || '',
       platform: url.searchParams.get('platform') || ''
-    }));
+    } : { ...(auth.user.savedMatchFilters || { mode:'',region:'',entry:'',platform:'' }) };
+    if (hasFilterQuery) {
+      auth.user.savedMatchFilters = filters;
+      saveDb(db);
+    }
+    return send(res, 200, views.matchesPage(db, auth.user, url.searchParams.get('msg') || '', filters));
   }
 
   if (req.method === 'GET' && pathname === '/matches/create') {
