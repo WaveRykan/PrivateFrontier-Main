@@ -1216,11 +1216,14 @@ client.on('interactionCreate', async interaction => {
     }
 
     if (interaction.commandName === 'support') {
-      const modal = new ModalBuilder().setCustomId('support:open').setTitle('PrivateFrontier Support');
-      const subject = new TextInputBuilder().setCustomId('subject').setLabel('What do you need help with?').setStyle(TextInputStyle.Short).setMaxLength(100).setRequired(true);
-      const details = new TextInputBuilder().setCustomId('details').setLabel('Explain the issue').setStyle(TextInputStyle.Paragraph).setMaxLength(3500).setRequired(true);
-      modal.addComponents(new ActionRowBuilder().addComponents(subject), new ActionRowBuilder().addComponents(details));
-      return interaction.showModal(modal);
+      if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
+        return interaction.reply({ content: 'You must be verified in the PrivateFrontier Discord server before using platform support.', ephemeral: true });
+      }
+      return interaction.reply({
+        embeds: [ticketPanelEmbed()],
+        components: [ticketPanelRow()],
+        ephemeral: true
+      });
     }
 
     if (interaction.commandName === 'report') {
