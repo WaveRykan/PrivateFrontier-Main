@@ -1706,6 +1706,24 @@ async function handler(req, res) {
     return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Private join code regenerated.'));
   }
 
+  const playerMark = pathname.match(/^\/players\/([A-Za-z0-9_]{3,20})\/mark$/);
+  if (req.method === 'POST' && playerMark) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const target = db.users.find((u) => u.username.toLowerCase() === decodeURIComponent(playerMark[1]).toLowerCase());
+    if (!target || target.id === auth.user.id) return redirect(res, '/players');
+    const existingIndex = db.playerMarkers.findIndex((x) => x.ownerUserId === auth.user.id && x.targetUserId === target.id);
+    if (existingIndex >= 0) {
+      db.playerMarkers.splice(existingIndex, 1);
+      addAudit(db, { actorUserId: auth.user.id, action: 'unmark_player', entityType: 'user', entityId: target.id });
+      saveDb(db);
+      return redirect(res, '/players/' + encodeURIComponent(target.username) + '?msg=' + encodeURIComponent('Private marker removed.'));
+    }
+    db.playerMarkers.push({ id: id('mark'), ownerUserId: auth.user.id, targetUserId: target.id, createdAt: now() });
+    addAudit(db, { actorUserId: auth.user.id, action: 'mark_player', entityType: 'user', entityId: target.id });
+    saveDb(db);
+    return redirect(res, '/players/' + encodeURIComponent(target.username) + '?msg=' + encodeURIComponent('Player marked privately. Only you can see this marker.'));
+  }
+
   if (req.method === 'GET' && pathname === '/profile') {
     const auth = requireUser(req, res, db); if (!auth) return;
     return send(res, 200, views.profilePage(db, auth.user, auth.user));
