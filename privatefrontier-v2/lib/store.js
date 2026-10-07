@@ -157,6 +157,7 @@ function normalizeDb(db) {
     if (!Array.isArray(match.events)) match.events = [];
     if (!Array.isArray(match.cancelVotes)) match.cancelVotes = [];
     if (!Array.isArray(match.evidence)) match.evidence = [];
+    if (!Number.isInteger(match.evidenceRound)) match.evidenceRound = match.evidence.length ? 1 : 0;
     if (!match.platformPreference) match.platformPreference = 'both';
     if (match.strictPlatformLock === undefined) match.strictPlatformLock = false;
     if (!match.visibility) match.visibility = 'public';
