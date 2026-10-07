@@ -13,13 +13,13 @@ function layout({ title, body, user=null, active='', flash='' }) {
     <a class="brand" href="/dashboard"><span class="brand-mark">PF</span><span class="brand-word">PRIVATE<b>FRONTIER</b></span></a>
     <nav>
       <a class="${active==='dashboard'?'active':''}" href="/dashboard">Discover</a>
-      <a class="${active==='matches'?'active':''}" href="/matches">Matches</a>
+      <a class="${active==='matches'?'active':''}" href="/matches">Matches${user.unreadMatchCount?`<span class="nav-count">${Math.min(99,user.unreadMatchCount)}</span>`:''}</a>
       <a class="${active==='tournaments'?'active':''}" href="/tournaments">Tournaments</a>
       <a class="${active==='leaderboard'?'active':''}" href="/leaderboard">Leaderboard</a>
       <a class="${active==='players'?'active':''}" href="/players">Players</a>
-      <a class="${active==='teams'?'active':''}" href="/teams">Teams</a>
+      <a class="${active==='teams'?'active':''}" href="/teams">Teams${user.unreadTeamCount?`<span class="nav-count">${Math.min(99,user.unreadTeamCount)}</span>`:''}</a>
       <a class="${active==='referrals'?'active':''}" href="/referrals">Referrals</a>
-      <a class="${active==='support'?'active':''}" href="/support">Support</a>
+      <a class="${active==='support'?'active':''}" href="/support">Support${user.unreadSupportCount?`<span class="nav-count">${Math.min(99,user.unreadSupportCount)}</span>`:''}</a>
       ${user.isAdmin?`<a class="${active==='admin'?'active':''}" href="/admin">Admin</a>`:''}
     </nav>
     <div class="account-mini">
