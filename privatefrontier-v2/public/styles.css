@@ -1974,6 +1974,9 @@ h3,h4{font-family:var(--font-display);font-weight:600;letter-spacing:.02em;color
 /* Reef plate, HUD grid, scan sweep and crystal butterflies sit behind the content. */
 .reef-layer{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:0}
 main,footer{position:relative;z-index:1}
+/* Drifting aurora glow — soft cyan/violet light behind the icons */
+.reef-aurora{position:absolute;inset:-25%;background:radial-gradient(circle at 28% 18%,rgba(34,230,255,.10),transparent 42%),radial-gradient(circle at 72% 58%,rgba(120,80,255,.08),transparent 46%),radial-gradient(circle at 48% 88%,rgba(34,230,255,.07),transparent 38%);animation:aurora-drift 32s ease-in-out infinite alternate;will-change:transform}
+@keyframes aurora-drift{0%{transform:translate(0,0) scale(1) rotate(0deg)}33%{transform:translate(50px,-35px) scale(1.12) rotate(4deg)}66%{transform:translate(-40px,45px) scale(.94) rotate(-3deg)}100%{transform:translate(25px,-25px) scale(1.08) rotate(2deg)}}
 /* Floating Roblox-icon field — fills the whole background */
 /* Crisp black Roblox icons drifting over the lava field */
 .rbx-field{position:absolute;inset:0}
@@ -1996,22 +1999,24 @@ main,footer{position:relative;z-index:1}
 .rbx-field .rx:nth-child(14){width:52px;height:52px;top:68%;left:52%;animation:float-b 24s ease-in-out infinite alternate;animation-delay:-2s}
 .rbx-field .rx:nth-child(15){width:42px;height:42px;top:74%;right:14%;animation:float-c 26s ease-in-out infinite alternate;animation-delay:-14s}
 .rbx-field .rx:nth-child(16){width:46px;height:46px;top:82%;left:28%;animation:float-a 25s ease-in-out infinite alternate;animation-delay:-7s}
-.rbx-field .rx:nth-child(17){width:44px;height:44px;top:88%;right:30%;animation:float-b 26s ease-in-out infinite alternate;animation-delay:-3s}
-.rbx-field .rx:nth-child(18){width:50px;height:50px;top:14%;left:24%;animation:float-c 24s ease-in-out infinite alternate;animation-delay:-6s}
-.rbx-field .rx:nth-child(19){width:38px;height:38px;top:30%;right:40%;animation:float-a 27s ease-in-out infinite alternate;animation-delay:-9s}
-.rbx-field .rx:nth-child(20){width:46px;height:46px;top:48%;left:2%;animation:float-b 25s ease-in-out infinite alternate;animation-delay:-12s}
-.rbx-field .rx:nth-child(21){width:42px;height:42px;top:92%;left:60%;animation:float-c 23s ease-in-out infinite alternate;animation-delay:-5s}
-.rbx-field .rx:nth-child(22){width:48px;height:48px;top:8%;right:48%;animation:float-a 29s ease-in-out infinite alternate;animation-delay:-10s}
-.rbx-field .rx:nth-child(23){width:40px;height:40px;top:56%;left:62%;animation:float-b 26s ease-in-out infinite alternate;animation-delay:-2s}
-.rbx-field .rx:nth-child(24){width:52px;height:52px;top:34%;right:2%;animation:float-c 24s ease-in-out infinite alternate;animation-delay:-13s}
-.rbx-field .rx:nth-child(25){width:44px;height:44px;top:78%;left:6%;animation:float-a 28s ease-in-out infinite alternate;animation-delay:-7s}
-.rbx-field .rx:nth-child(26){width:38px;height:38px;top:18%;right:30%;animation:float-b 25s ease-in-out infinite alternate;animation-delay:-11s}
-.rbx-field .rx:nth-child(27){width:46px;height:46px;top:64%;right:40%;animation:float-c 27s ease-in-out infinite alternate;animation-delay:-4s}
-.rbx-field .rx:nth-child(28){width:50px;height:50px;top:96%;left:40%;animation:float-a 26s ease-in-out infinite alternate;animation-delay:-8s}
-@keyframes float-a{0%{transform:translate(0,0) rotate(-2deg)}33%{transform:translate(28px,-22px) rotate(2deg)}66%{transform:translate(-18px,20px) rotate(-1deg)}100%{transform:translate(20px,-12px) rotate(3deg)}}
-@keyframes float-b{0%{transform:translate(0,0) rotate(2deg)}33%{transform:translate(-26px,24px) rotate(-2deg)}66%{transform:translate(22px,-18px) rotate(1deg)}100%{transform:translate(-16px,-22px) rotate(-3deg)}}
-@keyframes float-c{0%{transform:translate(0,0) rotate(-1deg)}33%{transform:translate(24px,18px) rotate(3deg)}66%{transform:translate(-24px,-20px) rotate(-2deg)}100%{transform:translate(18px,22px) rotate(2deg)}}
-@media(prefers-reduced-motion:reduce){.rbx-field .rx{animation-duration:50s}}
+.rbx-field .rx:nth-child(17){width:44px;height:44px;top:88%;right:30%;animation:float-d 26s ease-in-out infinite alternate;animation-delay:-3s}
+.rbx-field .rx:nth-child(18){width:50px;height:50px;top:14%;left:24%;animation:float-e 24s ease-in-out infinite alternate;animation-delay:-6s}
+.rbx-field .rx:nth-child(19){width:38px;height:38px;top:30%;right:40%;animation:float-d 27s ease-in-out infinite alternate;animation-delay:-9s}
+.rbx-field .rx:nth-child(20){width:46px;height:46px;top:48%;left:2%;animation:float-e 25s ease-in-out infinite alternate;animation-delay:-12s}
+.rbx-field .rx:nth-child(21){width:42px;height:42px;top:92%;left:60%;animation:float-d 23s ease-in-out infinite alternate;animation-delay:-5s}
+.rbx-field .rx:nth-child(22){width:48px;height:48px;top:8%;right:48%;animation:float-e 29s ease-in-out infinite alternate;animation-delay:-10s}
+.rbx-field .rx:nth-child(23){width:40px;height:40px;top:56%;left:62%;animation:float-d 26s ease-in-out infinite alternate;animation-delay:-2s}
+.rbx-field .rx:nth-child(24){width:52px;height:52px;top:34%;right:2%;animation:float-e 24s ease-in-out infinite alternate;animation-delay:-13s}
+.rbx-field .rx:nth-child(25){width:44px;height:44px;top:78%;left:6%;animation:float-d 28s ease-in-out infinite alternate;animation-delay:-7s}
+.rbx-field .rx:nth-child(26){width:38px;height:38px;top:18%;right:30%;animation:float-e 25s ease-in-out infinite alternate;animation-delay:-11s}
+.rbx-field .rx:nth-child(27){width:46px;height:46px;top:64%;right:40%;animation:float-d 27s ease-in-out infinite alternate;animation-delay:-4s}
+.rbx-field .rx:nth-child(28){width:50px;height:50px;top:96%;left:40%;animation:float-e 26s ease-in-out infinite alternate;animation-delay:-8s}
+@keyframes float-a{0%{transform:translate(0,0) rotate(-12deg) scale(1)}33%{transform:translate(90px,-65px) rotate(14deg) scale(1.1)}66%{transform:translate(-55px,60px) rotate(-8deg) scale(.94)}100%{transform:translate(70px,-40px) rotate(20deg) scale(1.06)}}
+@keyframes float-b{0%{transform:translate(0,0) rotate(10deg) scale(1)}33%{transform:translate(-80px,70px) rotate(-14deg) scale(1.08)}66%{transform:translate(65px,-55px) rotate(8deg) scale(.95)}100%{transform:translate(-50px,-65px) rotate(-18deg) scale(1.05)}}
+@keyframes float-c{0%{transform:translate(0,0) rotate(-8deg) scale(1)}33%{transform:translate(75px,55px) rotate(16deg) scale(1.07)}66%{transform:translate(-70px,-60px) rotate(-10deg) scale(.96)}100%{transform:translate(55px,65px) rotate(12deg) scale(1.04)}}
+@keyframes float-d{0%{transform:translate(0,0) rotate(6deg) scale(1)}33%{transform:translate(-90px,-50px) rotate(-18deg) scale(1.09)}66%{transform:translate(60px,70px) rotate(10deg) scale(.93)}100%{transform:translate(-40px,45px) rotate(-14deg) scale(1.06)}}
+@keyframes float-e{0%{transform:translate(0,0) rotate(-14deg) scale(1)}33%{transform:translate(85px,60px) rotate(12deg) scale(.95)}66%{transform:translate(-65px,-45px) rotate(-16deg) scale(1.1)}100%{transform:translate(45px,-70px) rotate(18deg) scale(1.03)}}
+@media(prefers-reduced-motion:reduce){.rbx-field .rx{animation-duration:50s}.reef-aurora{animation-duration:90s}}
 @media(max-width:760px){.rbx-field .rx{opacity:.5}}
 @keyframes enter{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
 @keyframes scan{0%{transform:translateY(0)}100%{transform:translateY(7200px)}}
