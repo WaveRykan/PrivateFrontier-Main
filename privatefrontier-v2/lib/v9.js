@@ -69,6 +69,8 @@ function resolveRosterChoice(db,user,value){
   const team=db.teams.find(t=>t.id===teamId&&(t.memberIds||[]).includes(user.id)&&(t.memberIds||[]).includes(teammateId));
   const teammate=db.users.find(u=>u.id===teammateId);
   if(!team||!teammate||teammate.id===user.id)return {error:'Choose a current teammate from one of your teams.'};
+  const role=team.ownerId===user.id?'owner':String(team.roles?.[user.id]||'member');
+  if(!['owner','captain'].includes(role))return {error:'Only a Team Owner or Captain can captain a 2v2 roster.'};
   if(teammate.bannedAt||['restricted','suspended'].includes(String(teammate.accountStanding||'good')))return {error:'That teammate is not eligible for competitive matches.'};
   return {team,teammate,rosterChoice:team.id+'|'+teammate.id};
 }
