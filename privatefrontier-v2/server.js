@@ -426,6 +426,16 @@ async function handler(req, res) {
     return;
   }
 
+  // Self-hosted woff2 fonts (see the @font-face block in public/styles.css).
+  if (req.method === 'GET' && pathname.startsWith('/fonts/')) {
+    const name = path.basename(pathname);
+    const file = path.join(__dirname, 'public', 'fonts', name);
+    if (!/^[a-z0-9-]+\.woff2$/.test(name) || !fs.existsSync(file)) return send(res, 404, 'Not found');
+    res.writeHead(200, { 'Content-Type': 'font/woff2', 'Cache-Control': 'public,max-age=31536000,immutable' });
+    res.end(fs.readFileSync(file));
+    return;
+  }
+
   let db = loadDb();
   const requestIp = clientIp(req);
   const preAuth = currentUser(req, db);

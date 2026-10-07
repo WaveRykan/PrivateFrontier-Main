@@ -41,6 +41,29 @@ the harness never touches it.
 - **Healthchecks** probe rendered pages (`/login` for the website, `/__preview` for the
   harness), not just open ports.
 
+## Frontend design system
+
+All styling is one file, `privatefrontier-v2/public/styles.css`, in four layers:
+1 tokens, 2 legacy layouts, 3 previous design system, **4 Neon Reef HUD** (current
+look: clipped HUD panels, telemetry grid, crystal butterflies). Layer 4 is last and
+authoritative — add new visual rules there, not earlier.
+
+- Fonts are **self-hosted** in `public/fonts/` (`inter-var.woff2` is the variable file
+  for 400–700, plus Rajdhani 600/700) and served by a `/fonts/` route in `server.js`.
+  Only those weights are declared, and `html{font-synthesis-weight:none}` stops the
+  browser from faking a bold — synthetic bold is what made headings look blurry before.
+  Do not reintroduce a webfont CDN link or request a weight that is not in `public/fonts`.
+- The page shell is built in `lib/html.js` `layout()`: it renders the background layers
+  (`.reef-layer`: reef plate image, `.reef-grid`, `.reef-scan`, three `.bf` butterflies)
+  and the footer. Butterfly images come from the design's asset URLs; do not swap them.
+- `/styles.css` is served with `max-age=300`, so **bump the `?v=` query on the
+  stylesheet link in `layout()` when you change the CSS**, otherwise browsers keep the
+  old sheet for five minutes.
+- Motion honours `prefers-reduced-motion`: entrances and the scan sweep switch off, and
+  the butterflies keep drifting at half speed (they are an explicit product request).
+  Note that the Base44 preview iframe reports *reduce*, so the butterflies there look
+  slower than in a normal browser.
+
 ## Verify changes
 
 ```bash
