@@ -48,7 +48,9 @@ const COLORS = {
 };
 
 function money(cents = 0) {
-  return `$${(Number(cents || 0) / 100).toFixed(2)}`;
+  const value = Number(cents || 0) / 100;
+  const digits = Number.isInteger(value) ? 0 : Math.abs(value * 10 - Math.round(value * 10)) < 1e-9 ? 1 : 2;
+  return value.toFixed(digits) + ' Token' + (Math.abs(value) === 1 ? '' : 's');
 }
 
 function embed(title, description = '', color = COLORS.red) {
@@ -62,6 +64,42 @@ function embed(title, description = '', color = COLORS.red) {
 
 function errorEmbed(message) {
   return embed('Could not complete that', message, COLORS.red);
+}
+
+async function websiteAttachmentFiles(attachments = []) {
+  const files = [];
+  let total = 0;
+  for (const attachment of attachments.slice(0, 5)) {
+    const raw = String(attachment?.url || '');
+    if (!raw) continue;
+    let target;
+    try {
+      target = new URL(raw, API_URL + '/');
+      if (!['http:', 'https:'].includes(target.protocol)) continue;
+    } catch {
+      continue;
+    }
+    try {
+      const response = await fetch(target);
+      if (!response.ok) continue;
+      const arrayBuffer = await response.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      total += buffer.length;
+      if (total > 15 * 1024 * 1024) break;
+      files.push({
+        attachment: buffer,
+        name: String(attachment.name || 'attachment').replace(/[\\/]/g, '_').slice(0, 120)
+      });
+    } catch {
+      // A text link is still included in the embed below when file fetching is unavailable.
+    }
+  }
+  return files;
+}
+
+function absoluteWebsiteAttachmentUrl(value = '') {
+  try { return new URL(String(value || ''), WEBSITE_URL + '/').toString(); }
+  catch { return ''; }
 }
 
 function websiteButton(url = WEBSITE_URL, label = 'Open PrivateFrontier') {
@@ -646,6 +684,8 @@ function syncedSupportEmbed(ticket) {
   if (ticket.matchId) e.addFields({ name: 'Match', value: '[Open match](' + WEBSITE_URL + '/matches/' + ticket.matchId + ')', inline: false });
   if (ticket.evidenceUrl) e.addFields({ name: 'Streamable evidence', value: '[Open video](' + ticket.evidenceUrl + ')', inline: false });
   if (ticket.resolvedAt) e.addFields({ name: 'Resolved', value: '<t:' + Math.floor(new Date(ticket.resolvedAt).getTime() / 1000) + ':R>', inline: true });
+  if (ticket.resolutionCategory) e.addFields({ name: 'Resolution', value: truncate(ticket.resolutionCategory, 100), inline: true });
+  if (ticket.resolutionReason) e.addFields({ name: 'Resolution reason', value: truncate(ticket.resolutionReason, 900), inline: false });
   if (ticket.emergencyEscalatedAt) e.addFields({ name: 'Emergency escalation', value: '<t:' + Math.floor(new Date(ticket.emergencyEscalatedAt).getTime() / 1000) + ':R>', inline: true });
   e.addFields({ name: 'Website chat', value: '[Open synced conversation](' + WEBSITE_URL + '/support/' + ticket.id + ')', inline: false });
   return e;
@@ -1003,8 +1043,15 @@ async function syncSupportOutbox() {
       if (!room?.isTextBased()) continue;
       const msg = item.message || {};
       const title = (msg.authorRole === 'staff' ? 'Website staff reply' : 'Website player reply') + ' • ' + (msg.authorName || 'Unknown');
+      const links = (msg.attachments || []).map(a => {
+        const href = absoluteWebsiteAttachmentUrl(a.url);
+        return href ? '[' + truncate(a.name || 'Attachment', 80) + '](' + href + ')' : '';
+      }).filter(Boolean);
+      const description = [truncate(msg.content || '', 1700), links.length ? '**Attachments**\n' + links.join('\n') : ''].filter(Boolean).join('\n\n') || 'Attachment';
+      const files = await websiteAttachmentFiles(msg.attachments || []);
       const sent = await room.send({
-        embeds: [embed(title, truncate(msg.content || '', 2000), msg.authorRole === 'staff' ? COLORS.navy : COLORS.red)]
+        embeds: [embed(title, description, msg.authorRole === 'staff' ? COLORS.navy : COLORS.red)],
+        files
       }).catch(() => null);
       if (sent) await api.supportDelivered(msg.id).catch(() => {});
     }
@@ -1414,7 +1461,14 @@ client.on('messageCreate', async message => {
   if (!isLegacyThread && !isTicketRoom) return;
 
   const content = String(message.content || '').trim();
-  if (!content) return;
+  const attachments = [...message.attachments.values()].slice(0, 5).map(a => ({
+    id: a.id,
+    name: a.name || 'Discord attachment',
+    mime: a.contentType || '',
+    size: Number(a.size || 0),
+    url: a.url
+  }));
+  if (!content && !attachments.length) return;
 
   try {
     const lookup = await api.supportByChannel(message.channel.id);
@@ -1426,7 +1480,8 @@ client.on('messageCreate', async message => {
       authorDiscordId: message.author.id,
       authorName: message.member?.displayName || message.author.globalName || message.author.username,
       authorRole,
-      content
+      content,
+      attachments
     });
   } catch (err) {
     if (err.status !== 404 && err.code !== 'API_NOT_CONFIGURED') {
@@ -1517,15 +1572,42 @@ client.on('interactionCreate', async interaction => {
         if (!isTicketOwner && !isStaff) return safeReply(interaction, { content: 'Only the ticket owner or support staff can resolve this ticket.', ephemeral: true });
         if (status !== 'open' && status !== 'escalated') return safeReply(interaction, { content: 'This ticket is already resolved.', ephemeral: true });
 
+        if (isStaff) {
+          const modal = new ModalBuilder()
+            .setCustomId('syncticket:resolveform:' + request.id)
+            .setTitle('Resolve Support Ticket');
+          const category = new TextInputBuilder()
+            .setCustomId('resolution_category')
+            .setLabel('Resolution category')
+            .setStyle(TextInputStyle.Short)
+            .setPlaceholder('Solved / Refunded / Rule Explained / Other')
+            .setRequired(true)
+            .setMinLength(3)
+            .setMaxLength(60);
+          const reason = new TextInputBuilder()
+            .setCustomId('resolution_reason')
+            .setLabel('Why is this ticket resolved?')
+            .setStyle(TextInputStyle.Paragraph)
+            .setPlaceholder('Explain what solved the issue and what action was taken.')
+            .setRequired(true)
+            .setMinLength(8)
+            .setMaxLength(1500);
+          modal.addComponents(
+            new ActionRowBuilder().addComponents(category),
+            new ActionRowBuilder().addComponents(reason)
+          );
+          return interaction.showModal(modal);
+        }
+
         const row = new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId('syncticket:resolveyes:' + request.id).setLabel('Yes, Resolve Ticket').setStyle(ButtonStyle.Success),
+          new ButtonBuilder().setCustomId('syncticket:resolveyes:' + request.id).setLabel('Yes, My Issue Is Resolved').setStyle(ButtonStyle.Success),
           new ButtonBuilder().setCustomId('syncticket:cancel:' + request.id).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
         );
 
         return interaction.reply({
           embeds: [embed(
-            'Mark this ticket as resolved?',
-            'Only resolve this ticket if the issue is **genuinely solved**. Do **not** mark it resolved just because a staff member, opponent, or another player tells you to.\n\nOnce resolved, the ticket will be locked. If something seriously wrong happens immediately afterward, the ticket owner has **30 seconds** to use Emergency Escalation.',
+            'Confirm your issue is resolved?',
+            'Only resolve this ticket if your issue is genuinely solved. Once resolved, the ticket is locked. You have a 30-second Emergency Escalation window for a serious unresolved problem.',
             COLORS.yellow
           )],
           components: [row],
@@ -1541,7 +1623,7 @@ client.on('interactionCreate', async interaction => {
         try {
           await api.supportStatus(request.id, 'resolved', {
             actorDiscordId: interaction.user.id,
-            actorRole: isTicketOwner ? 'user' : 'staff'
+            actorRole: 'user'
           });
           request = (await api.supportByChannel(interaction.channelId)).request;
 
@@ -1889,6 +1971,67 @@ client.on('interactionCreate', async interaction => {
       return interaction.showModal(modal);
     }
 
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('syncticket:resolveform:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const requestId = interaction.customId.split(':')[2];
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Support staff access required.', ephemeral: true });
+
+      let lookup;
+      try {
+        lookup = await api.supportByChannel(interaction.channelId);
+      } catch {
+        return safeReply(interaction, { content: 'I could not load this ticket. Please try again.', ephemeral: true });
+      }
+      let request = lookup.request;
+      if (!request || request.id !== requestId || !['open', 'escalated'].includes(String(request.status || '').toLowerCase())) {
+        return safeReply(interaction, { content: 'This ticket can no longer be resolved from this form.', ephemeral: true });
+      }
+
+      const resolutionCategory = getModalValue(interaction, 'resolution_category').trim();
+      const resolutionReason = getModalValue(interaction, 'resolution_reason').trim();
+      if (resolutionCategory.length < 3 || resolutionReason.length < 8) {
+        return safeReply(interaction, { content: 'A resolution category and clear reason are required.', ephemeral: true });
+      }
+
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        await api.supportStatus(request.id, 'resolved', {
+          actorDiscordId: interaction.user.id,
+          actorRole: 'staff',
+          resolutionCategory,
+          resolutionReason
+        });
+        request = (await api.supportByChannel(interaction.channelId)).request;
+
+        await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, false);
+        const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+        await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket resolved').catch(() => {});
+        await refreshSyncedSupportMessage(interaction.channel, request);
+        await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
+        scheduleEmergencyExpiry(interaction.channel, request);
+
+        await interaction.channel.send({
+          embeds: [embed(
+            'Ticket resolved • ' + truncate(resolutionCategory, 80),
+            'Resolved by <@' + interaction.user.id + '>.\n\n**Reason:** ' + truncate(resolutionReason, 1200) + '\n\nThe ticket owner has **30 seconds** to use Emergency Escalation only for a serious unresolved problem.',
+            COLORS.green
+          )]
+        }).catch(() => {});
+
+        await sendGuildLog(interaction.guild, config, embed(
+          'Support ticket resolved',
+          '**' + request.id + '** was resolved by <@' + interaction.user.id + '>.\n**Category:** ' + truncate(resolutionCategory, 100) + '\n**Reason:** ' + truncate(resolutionReason, 1200),
+          COLORS.green
+        ));
+
+        return interaction.editReply({ embeds: [embed('Ticket resolved', 'The resolution reason was recorded and synced to the website.', COLORS.green)] });
+      } catch (err) {
+        return interaction.editReply({ embeds: [errorEmbed(err.message || 'I could not resolve this ticket.')] });
+      }
+    }
+
     if (interaction.isModalSubmit() && interaction.customId.startsWith('reopenreview:submit:')) {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
       const parts = interaction.customId.split(':');
@@ -2179,7 +2322,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'botinfo') {
       return interaction.reply({
         embeds: [embed('FrontierBOT',
-          '**Version:** 7.0\n**Servers:** ' + client.guilds.cache.size +
+          '**Version:** 9.0\n**Servers:** ' + client.guilds.cache.size +
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
           '\n**Persistent moderation:** Enabled')],
