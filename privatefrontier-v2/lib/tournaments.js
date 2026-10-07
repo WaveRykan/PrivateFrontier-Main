@@ -5,20 +5,37 @@ const {
 
 const FORMAT_LABELS = {
   single_elimination: 'Single Elimination',
-  double_elimination: 'Double Elimination'
+  double_elimination: 'Double Elimination',
+  round_robin: 'Round Robin',
+  swiss: 'Swiss',
+  most_wins: 'Most Wins',
+  points_race: 'Points Race',
+  groups_bracket: 'Groups → Bracket'
 };
 
 const LOSS_LIMITS = {
   single_elimination: 1,
-  double_elimination: 2
+  double_elimination: 2,
+  groups_bracket: 1
 };
+const ELIMINATION_FORMATS = new Set(['single_elimination','double_elimination']); 
+const LADDER_FORMATS = new Set(['most_wins','points_race']);
 
 function formatLabel(format) {
   return FORMAT_LABELS[format] || FORMAT_LABELS.single_elimination;
 }
 
 function lossLimit(tournament) {
-  return LOSS_LIMITS[tournament?.format] || 1;
+  if (tournament?.format === 'groups_bracket' && tournament.phase !== 'bracket') return null;
+  return LOSS_LIMITS[tournament?.format] || null;
+}
+
+function isEliminationFormat(tournament) {
+  return ELIMINATION_FORMATS.has(tournament?.format) || (tournament?.format === 'groups_bracket' && tournament.phase === 'bracket');
+}
+
+function isLadderFormat(tournament) {
+  return LADDER_FORMATS.has(tournament?.format);
 }
 
 function ensureTournament(tournament) {
@@ -38,6 +55,24 @@ function ensureTournament(tournament) {
   if (!Number.isInteger(Number(tournament.firstTo))) tournament.firstTo = 5;
   if (tournament.checkInRequired === undefined) tournament.checkInRequired = false;
   if (!tournament.status) tournament.status = 'open';
+  if (!tournament.phase) tournament.phase = isLadderFormat(tournament) ? 'ladder' : tournament.format === 'groups_bracket' ? 'groups' : 'competition';
+  if (!Array.isArray(tournament.ladderQueue)) tournament.ladderQueue = [];
+  if (!Array.isArray(tournament.ladderMatches)) tournament.ladderMatches = [];
+  if (!Array.isArray(tournament.opponentHistory)) tournament.opponentHistory = [];
+  if (!Array.isArray(tournament.roundSchedule)) tournament.roundSchedule = [];
+  if (!Array.isArray(tournament.groups)) tournament.groups = [];
+  if (!Array.isArray(tournament.groupRoundSchedule)) tournament.groupRoundSchedule = [];
+  tournament.swissRounds = Math.max(2, Math.min(10, Number(tournament.swissRounds || Math.max(3, Math.ceil(Math.log2(Math.max(2, tournament.maxEntrants))) + 1))));
+  tournament.openDurationMinutes = Math.max(0, Math.min(1440, Number(tournament.openDurationMinutes || 60)));
+  tournament.maxOpponentRepeats = Math.max(1, Math.min(20, Number(tournament.maxOpponentRepeats || 2)));
+  tournament.repeatCooldownMinutes = Math.max(0, Math.min(1440, Number(tournament.repeatCooldownMinutes || 10)));
+  tournament.pointsPerWin = Math.max(0, Math.min(100, Number(tournament.pointsPerWin ?? 3)));
+  tournament.pointsPerLoss = Math.max(0, Math.min(100, Number(tournament.pointsPerLoss ?? 0)));
+  tournament.groupSize = Math.max(3, Math.min(8, Number(tournament.groupSize || 4)));
+  tournament.advancePerGroup = Math.max(1, Math.min(tournament.groupSize - 1, Number(tournament.advancePerGroup || 2)));
+  if (tournament.pausedAt === undefined) tournament.pausedAt = null;
+  if (tournament.endsAt === undefined) tournament.endsAt = null;
+  if (tournament.finalizingAt === undefined) tournament.finalizingAt = null;
 
   if (!tournament.entrants.length && tournament.mode !== '2v2' && tournament.playerIds.length) {
     tournament.entrants = tournament.playerIds.map((userId, index) => ({
@@ -66,6 +101,12 @@ function ensureTournament(tournament) {
     if (entrant.seed === undefined) entrant.seed = null;
     if (!Number.isInteger(Number(entrant.losses))) entrant.losses = 0;
     if (!Number.isInteger(Number(entrant.wins))) entrant.wins = 0;
+    if (!Number.isInteger(Number(entrant.points))) entrant.points = 0;
+    if (!Number.isInteger(Number(entrant.matchesPlayed))) entrant.matchesPlayed = Number(entrant.wins || 0) + Number(entrant.losses || 0);
+    if (!Number.isInteger(Number(entrant.groupWins))) entrant.groupWins = 0;
+    if (!Number.isInteger(Number(entrant.groupLosses))) entrant.groupLosses = 0;
+    if (!Number.isInteger(Number(entrant.groupPoints))) entrant.groupPoints = 0;
+    if (entrant.groupId === undefined) entrant.groupId = null;
     if (!entrant.status) entrant.status = 'registered';
     if (entrant.eliminatedAt === undefined) entrant.eliminatedAt = null;
     if (entrant.eliminatedStage === undefined) entrant.eliminatedStage = null;
@@ -108,12 +149,10 @@ function entrantName(db, tournament, entrantId) {
 function activeEntrants(tournament) {
   ensureTournament(tournament);
   const limit = lossLimit(tournament);
-  return tournament.entrants.filter((entrant) =>
-    entrant.status !== 'withdrawn' &&
-    entrant.status !== 'no_show' &&
-    entrant.status !== 'disqualified' &&
-    Number(entrant.losses || 0) < limit
-  );
+  return tournament.entrants.filter((entrant) => {
+    if (['withdrawn','no_show','disqualified','eliminated'].includes(String(entrant.status))) return false;
+    return limit == null || Number(entrant.losses || 0) < limit;
+  });
 }
 
 function registeredPlayerIds(db, tournament) {
