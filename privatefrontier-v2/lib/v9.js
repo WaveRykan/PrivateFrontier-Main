@@ -176,16 +176,27 @@ function parseMultipart(req,maxBytes){
     });req.on('error',reject);
   });
 }
+function attachmentContentLooksSafe(mime,data){
+  const type=String(mime||'').toLowerCase();
+  if(type==='image/png')return data.length>=8&&data.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+  if(type==='image/jpeg')return data.length>=3&&data[0]===0xff&&data[1]===0xd8&&data[2]===0xff;
+  if(type==='image/gif'){const h=data.subarray(0,6).toString('ascii');return h==='GIF87a'||h==='GIF89a'}
+  if(type==='image/webp')return data.length>=12&&data.subarray(0,4).toString('ascii')==='RIFF'&&data.subarray(8,12).toString('ascii')==='WEBP';
+  if(type==='application/pdf')return data.length>=5&&data.subarray(0,5).toString('ascii')==='%PDF-';
+  if(type==='text/plain')return !data.includes(0);
+  return false;
+}
 function saveSupportAttachments(parts,requestId){
   const files=parts.filter(x=>x.name==='attachments'&&x.filename);
   if(files.length>5)throw new Error('Maximum 5 attachments per message');
   const out=[],dir=path.join(DATA_DIR,'uploads');fs.mkdirSync(dir,{recursive:true});
   for(const file of files){
-    const ext=safeSupportTypes.get(String(file.mime).toLowerCase());
-    if(!ext)throw new Error('Unsupported attachment type');
-    const filename=crypto.randomBytes(18).toString('hex')+'.'+ext;
-    fs.writeFileSync(path.join(dir,filename),file.data);
-    out.push({id:id('att'),name:path.basename(file.filename).slice(0,120),mime:file.mime,size:file.data.length,kind:file.mime.startsWith('image/')?'image':'file',url:'/uploads/'+filename,createdAt:now(),requestId});
+    const mime=String(file.mime||'').toLowerCase();
+    const ext=safeSupportTypes.get(mime);
+    if(!ext||!attachmentContentLooksSafe(mime,file.data))throw new Error('Attachment content does not match an allowed file type');
+    const attachmentId=id('att'),storageName=crypto.randomBytes(18).toString('hex')+'.'+ext;
+    fs.writeFileSync(path.join(dir,storageName),file.data);
+    out.push({id:attachmentId,name:path.basename(file.filename).slice(0,120),mime,size:file.data.length,kind:mime.startsWith('image/')?'image':'file',url:'/support-files/'+attachmentId,storageName,createdAt:now(),requestId});
   }
   return out;
 }
@@ -194,12 +205,21 @@ function fieldFromParts(parts,name){const x=parts.find(p=>p.name===name&&!p.file
 async function handle(ctx){
   const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin}=ctx;
 
-  if(req.method==='GET'&&pathname.startsWith('/uploads/')){
-    const name=path.basename(pathname.slice('/uploads/'.length));
-    if(!/^[a-f0-9]{36}\.(png|jpg|webp|gif|pdf|txt)$/.test(name))return false;
-    const file=path.join(DATA_DIR,'uploads',name);if(!fs.existsSync(file)){res.writeHead(404);res.end();return true}
-    const ext=path.extname(name).slice(1),types={png:'image/png',jpg:'image/jpeg',webp:'image/webp',gif:'image/gif',pdf:'application/pdf',txt:'text/plain; charset=utf-8'};
-    res.writeHead(200,{'Content-Type':types[ext]||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':'private,max-age=3600'});fs.createReadStream(file).pipe(res);return true;
+  const supportFile=pathname.match(/^\/support-files\/(att_[a-f0-9]+)$/);
+  if(req.method==='GET'&&supportFile){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    let found=null,request=null;
+    for(const candidate of db.supportRequests||[]){
+      for(const message of candidate.messages||[]){
+        const attachment=(message.attachments||[]).find(a=>a.id===supportFile[1]&&a.storageName);
+        if(attachment){found=attachment;request=candidate;break}
+      }
+      if(found)break;
+    }
+    if(!found||!request||(!auth.user.isAdmin&&request.userId!==auth.user.id)){res.writeHead(404);res.end();return true}
+    const file=path.join(DATA_DIR,'uploads',path.basename(found.storageName));
+    if(!fs.existsSync(file)){res.writeHead(404);res.end();return true}
+    res.writeHead(200,{'Content-Type':found.mime||'application/octet-stream','Content-Disposition':'inline; filename="'+String(found.name||'attachment').replace(/["\r\n]/g,'_')+'"','X-Content-Type-Options':'nosniff','Cache-Control':'private,no-store'});fs.createReadStream(file).pipe(res);return true;
   }
 
   const ref=pathname.match(/^\/r\/([A-Z0-9]{6,32})$/i);
