@@ -284,31 +284,39 @@ function matchPage(db,user,m,flash='',options={}){
   </main>`});
 }
 
-function profilePage(db,user,target=user){
+function profilePage(db,user,target=user,flash=''){
   const s=userStats(db,target.id), bal=userBalance(db,target.id), self=target.id===user.id;
   const matches=db.matches.filter(m=>[m.creatorId,m.joinerId].includes(target.id)).slice().reverse().slice(0,12);
   const ranked=db.users.filter(u=>!u.isAdmin&&!u.leaderboardHiddenAt&&!u.profileHiddenAt&&!u.bannedAt)
     .map(u=>({u,s:userStats(db,u.id)})).sort((a,b)=>b.s.earnedCents-a.s.earnedCents);
-  const rankIndex=ranked.findIndex(r=>r.u.id===target.id);
-  const rank=rankIndex>=0?rankIndex+1:null;
+  const rankIndex=ranked.findIndex(r=>r.u.id===target.id), rank=rankIndex>=0?rankIndex+1:null;
   const visibility=(target.profileHiddenAt?'HIDDEN':target.leaderboardHiddenAt?'LEADERBOARD HIDDEN':'PUBLIC');
-  return layout({title:`@${target.username}`,user,active:self?'profile':'players',body:`<main class="app-shell">
+  const marker=!self&&db.playerMarkers.some(x=>x.ownerUserId===user.id&&x.targetUserId===target.id);
+  const played=!self?db.matches.filter(m=>[m.creatorId,m.joinerId].includes(user.id)&&[m.creatorId,m.joinerId].includes(target.id)&&['settled','cancelled','disputed','staff_review'].includes(m.status)).length:0;
+  const streamSelf=self&&target.streamerMode?.enabled;
+  const displayUser=streamSelf&&target.streamerMode?.hideUsername?'Anonymous':('@'+target.username);
+  const shownEarned=streamSelf&&target.streamerMode?.hideEarnings?'•••':money(s.earnedCents);
+  return layout({title:self?'Profile':('@'+target.username),user,active:self?'profile':'players',flash,body:`<main class="app-shell">
     <section class="inspect-hero">
       <div class="inspect-avatar-wrap">${userAvatar(target,'xl')}<span class="online-ring"></span></div>
       <div class="inspect-main">
         <div class="eyebrow">PLAYER PROFILE</div>
-        <h1>@${esc(target.username)}</h1>
-        <div class="profile-tags"><span>COMPETITOR</span>${target.discordId?'<span>DISCORD VERIFIED</span>':''}${rank?`<span>#${rank} GLOBAL</span>`:''}<span>${visibility}</span></div>
+        <h1>${esc(target.displayName||target.username)}</h1>
+        <p class="profile-usernames"><b>PrivateFrontier:</b> ${esc(displayUser)} ${target.discordUsername?`<span>·</span> <b>Discord:</b> @${esc(target.discordUsername)}`:''}</p>
+        <div class="profile-tags"><span>COMPETITOR</span>${target.discordId?'<span>DISCORD VERIFIED</span>':''}${rank?`<span>#${rank} GLOBAL</span>`:''}<span>${visibility}</span>${marker?'<span>★ PRIVATELY MARKED</span>':''}</div>
         <p>Joined ${new Date(target.createdAt).toLocaleDateString()}</p>
       </div>
-      ${self?`<a class="button secondary profile-wallet" href="/wallet">Wallet <b>${money(bal)}</b></a>`:''}
+      <div class="profile-hero-actions">
+        ${self?`<a class="button secondary" href="/settings">Edit profile</a><a class="button secondary" href="/connections">Connections</a><a class="button secondary" href="/transactions">Transactions</a>`:`<form method="post" action="/players/${encodeURIComponent(target.username)}/mark"><button class="secondary" type="submit">${marker?'Remove private marker':'★ Mark player privately'}</button></form>`}
+      </div>
     </section>
+    ${!self?`<div class="notice-bar"><b>PRIVATE MEMORY</b><span>${played>0?`You have played this player ${played} time${played===1?'':'s'} before.`:'No previous completed/cancelled matches found between you.'} ${marker?'Only you can see your marker.':'You can mark them privately so you recognize them later.'}</span></div>`:''}
     <section class="inspect-stats">
       ${statCard('WINS',String(s.wins))}
       ${statCard('LOSSES',String(s.losses))}
-      ${statCard('WIN RATE',`${pct(s.wins,s.matches)}%`)}
-      ${statCard('EARNED',money(s.earnedCents))}
-      ${statCard('PROFIT',money(s.profitCents),'',s.profitCents>=0?'good':'bad')}
+      ${statCard('WIN RATE',pct(s.wins,s.matches)+'%')}
+      ${statCard('EARNED',shownEarned)}
+      ${statCard('PROFIT',streamSelf&&target.streamerMode?.hideEarnings?'•••':money(s.profitCents),'',s.profitCents>=0?'good':'bad')}
       ${statCard('STREAK',String(s.streak))}
     </section>
     <div class="profile-grid inspect-grid">
@@ -318,10 +326,12 @@ function profilePage(db,user,target=user){
       <aside class="panel profile-summary">
         <div class="panel-head"><h3>Overview</h3></div>
         <div class="summary-list">
-          <span><small>Global rank</small><b>${rank?`#${rank}`:'Unranked'}</b></span>
+          <span><small>Display name</small><b>${esc(target.displayName||target.username)}</b></span>
+          <span><small>Discord username</small><b>${target.discordUsername?'@'+esc(target.discordUsername):'Not available'}</b></span>
+          <span><small>Main platform</small><b>${esc(target.preferredPlatform||'Both')}</b></span>
+          <span><small>Main region</small><b>${esc(target.primaryRegion||'Not set')}</b></span>
+          <span><small>Global rank</small><b>${rank?'#'+rank:'Unranked'}</b></span>
           <span><small>Total matches</small><b>${s.matches}</b></span>
-          <span><small>Total earned</small><b>${money(s.earnedCents)}</b></span>
-          <span><small>Current streak</small><b>${s.streak}</b></span>
           <span><small>Profile status</small><b>${visibility}</b></span>
         </div>
       </aside>
@@ -343,8 +353,58 @@ function playersPage(db,user,query=''){
 
 function leaderboardPage(db,user,metric='earned'){ const valid=['earned','profit','wins'].includes(metric)?metric:'earned'; return layout({title:'Leaderboard',user,active:'leaderboard',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">TOP PLAYERS</div><h1>Leaderboard</h1><p class="muted">Ranked from settled matches on PrivateFrontier.</p></div></section><div class="tab-row"><a class="${valid==='earned'?'active':''}" href="/leaderboard?metric=earned">Most earned</a><a class="${valid==='profit'?'active':''}" href="/leaderboard?metric=profit">Most profit</a><a class="${valid==='wins'?'active':''}" href="/leaderboard?metric=wins">Most wins</a></div><section class="leaderboard panel">${leaderboardRows(db,valid)}</section></main>`}); }
 
-function walletPage(db,user){ const bal=userBalance(db,user.id), tx=db.ledger.filter(e=>e.userId===user.id).slice().reverse(); return layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell"><section class="wallet-hero"><div><div class="eyebrow">TEST WALLET</div><h1>${money(bal)}</h1><p>Available test balance</p></div><div class="wallet-actions"><button class="button secondary disabled" disabled>Add funds · coming later</button><button class="button secondary disabled" disabled>Withdraw · coming later</button></div></section><div class="notice-bar"><b>TEST MODE</b><span>This wallet is simulated. No funds have real-world value and no payment methods are connected.</span></div><section class="panel"><div class="panel-head"><h3>Transaction history</h3><span>${tx.length} entries</span></div><div class="ledger">${tx.map(t=>`<div><span><b>${esc(t.note||t.type.replaceAll('_',' '))}</b><small>${fmtDate(t.createdAt)} · ${esc(t.type.replaceAll('_',' '))}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${t.amountCents>=0?'+':''}${money(t.amountCents)}</strong></div>`).join('')||`<div class="empty">No transactions.</div>`}</div></section></main>`}); }
+function walletPage(db,user){
+  const bal=userBalance(db,user.id), tx=db.ledger.filter(e=>e.userId===user.id).slice().reverse().slice(0,12);
+  const hidden=user.streamerMode?.enabled&&user.streamerMode?.hideTokenBalance;
+  return layout({title:'Tokens',user,active:'wallet',body:`<main class="app-shell">
+    <section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1>${hidden?'••• Tokens':money(bal)}</h1><p>Available test Token balance</p></div><div class="wallet-actions"><a class="button secondary" href="/transactions">Transaction history</a><button class="button secondary disabled" disabled>Buy Tokens · later</button><button class="button secondary disabled" disabled>Withdraw · later</button></div></section>
+    <div class="notice-bar"><b>TEST MODE</b><span>Current Tokens are simulated test credits. Real deposits and withdrawals are disabled.</span></div>
+    <section class="panel"><div class="panel-head"><h3>Recent transactions</h3><a href="/transactions">View all →</a></div><div class="ledger">${tx.map(t=>`<div><span><b>${esc(t.note||t.type.replaceAll('_',' '))}</b><small>${fmtDate(t.createdAt)} · ${esc(t.id)}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${t.amountCents>=0?'+':''}${money(t.amountCents)}</strong></div>`).join('')||`<div class="empty">No transactions.</div>`}</div></section>
+  </main>`});
+}
 
+function onboardingPage(db,user,message=''){
+  return layout({title:'Finish Setup',user:null,body:`<main class="access-shell"><section class="access-card wide onboarding-card"><div class="private-badge">ONE-TIME SETUP</div><h2>Finish your PrivateFrontier setup</h2><p class="muted">Two quick questions help us default matchmaking correctly. You can change them later.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/onboarding" class="stack"><label>What platform do you normally play on?</label><div class="radio-grid three">${db.settings.platforms.map(p=>`<label class="choice compact-choice"><input type="radio" name="preferredPlatform" value="${esc(p)}" ${p==='Both'?'checked':''}><span>${esc(p)}</span></label>`).join('')}</div><label>What is your main region?</label><div class="radio-grid three">${db.settings.regions.map((r,i)=>`<label class="choice compact-choice"><input type="radio" name="primaryRegion" value="${esc(r)}" ${i===0?'checked':''}><span>${esc(r)}</span></label>`).join('')}</div><button class="primary big" type="submit">Continue to PrivateFrontier</button></form><div class="legal-note">These are preferences. Match creators can still allow other platforms and regions where appropriate.</div></section></main>`});
+}
+
+function settingsPage(db,user,message=''){
+  const sm=user.streamerMode||{};
+  const sessions=(db.sessions||[]).filter(s=>s.userId===user.id&&new Date(s.expiresAt).getTime()>Date.now()).slice().reverse();
+  return layout({title:'Settings',user,active:'settings',flash:message,body:`<main class="app-shell">
+    <section class="page-head"><div><div class="eyebrow">MANAGE ACCOUNT</div><h1>Settings</h1><p class="muted">Profile defaults, Streamer Mode and session security.</p></div><a class="button secondary" href="/connections">Connections →</a></section>
+    <section class="settings-grid">
+      <article class="panel"><div class="panel-head"><div><small class="eyebrow">PROFILE</small><h3>Identity & matchmaking defaults</h3></div></div><form method="post" action="/settings/profile" class="panel-body stack"><label>PrivateFrontier username</label><input value="${esc(user.username)}" disabled><label>Discord username</label><input value="${esc(user.discordUsername||'Not available')}" disabled><label>Display name</label><input name="displayName" value="${esc(user.displayName||user.username)}" minlength="2" maxlength="32" required><label>Default platform</label><select name="preferredPlatform">${db.settings.platforms.map(p=>`<option ${user.preferredPlatform===p?'selected':''}>${esc(p)}</option>`).join('')}</select><label>Main region</label><select name="primaryRegion">${db.settings.regions.map(r=>`<option ${user.primaryRegion===r?'selected':''}>${esc(r)}</option>`).join('')}</select><button class="primary" type="submit">Save profile settings</button></form></article>
+      <article class="panel"><div class="panel-head"><div><small class="eyebrow">PRIVACY</small><h3>Streamer Mode</h3></div></div><form method="post" action="/settings/streamer" class="panel-body stack"><label class="switch-line"><input type="checkbox" name="enabled" ${sm.enabled?'checked':''}><span><b>Enable Streamer Mode</b><small>Turns on the privacy choices below while you use the site.</small></span></label><label class="switch-line"><input type="checkbox" name="hideTokenBalance" ${sm.hideTokenBalance?'checked':''}><span><b>Hide Token balance</b><small>Replaces your balance with dots on your own screen.</small></span></label><label class="switch-line"><input type="checkbox" name="hideEarnings" ${sm.hideEarnings?'checked':''}><span><b>Hide earnings</b><small>Hides earned/profit figures on your own profile view.</small></span></label><label class="switch-line"><input type="checkbox" name="hideUsername" ${sm.hideUsername?'checked':''}><span><b>Hide username</b><small>Shows Anonymous in the top bar on your own screen.</small></span></label><button class="primary" type="submit">Save Streamer Mode</button></form></article>
+    </section>
+    <section class="panel"><div class="panel-head"><h3>Active sessions</h3><form method="post" action="/settings/sessions/signout-other" onsubmit="return confirm('Sign out every other PrivateFrontier session?')"><button class="danger-outline small" type="submit">Sign out other sessions</button></form></div><div class="ledger">${sessions.map(s=>`<div><span><b>${esc((s.userAgent||'Unknown device').slice(0,80))}</b><small>IP ${esc(s.ip||'Unknown')} · Last active ${fmtDate(s.lastSeenAt||s.createdAt)}</small></span><strong>${fmtDate(s.createdAt)}</strong></div>`).join('')||'<div class="empty">No active sessions.</div>'}</div></section>
+  </main>`});
+}
+
+function connectionsPage(db,user,message=''){
+  const connections=user.connections||{};
+  const row=(name,key,description,tone='')=>{const x=connections[key]||{status:'disconnected'}, connected=x.status==='connected';return `<div class="connection-row"><div class="connection-icon ${tone}">${esc(name.slice(0,1))}</div><div class="connection-copy"><b>${esc(name)}</b><small>${connected?esc(x.username||x.displayName||'Connected'):esc(description)}</small></div><span class="connection-status ${connected?'connected':''}">● ${connected?'Connected':'Not connected'}</span>${connected&&key==='roblox'?`<form method="post" action="/connections/roblox/remove" onsubmit="return confirm('Remove this Roblox account? This costs ${money(db.settings.robloxUnlinkFeeCents||200)} and will be recorded in Transactions.')"><button class="danger-outline small" type="submit">Remove · ${money(db.settings.robloxUnlinkFeeCents||200)}</button></form>`:!connected?`<form method="post" action="/connections/${key}/connect"><button class="secondary small" type="submit">Connect</button></form>`:''}</div>`};
+  return layout({title:'Connections',user,active:'connections',flash:message,body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">CONNECTED ACCOUNTS</div><h1>Connections</h1><p class="muted">Discord is connected for login. Roblox, Twitch and X are prepared for later integrations.</p></div></section><section class="panel connections-panel">${row('Discord','discord','Required for access','discord')}${row('Roblox','roblox','Connection coming later','roblox')}${row('Twitch','twitch','Connection coming later','twitch')}${row('X (Twitter)','x','Connection coming later','x')}</section><div class="notice-bar"><b>ROBLOX REMOVAL</b><span>When Roblox connection is enabled later, removing it will cost ${money(db.settings.robloxUnlinkFeeCents||200)} and create a permanent transaction entry.</span></div></main>`});
+}
+
+function transactionsPage(db,user,type='all'){
+  let tx=db.ledger.filter(e=>e.userId===user.id).slice().reverse();
+  const groups={match:['match_lock','match_prize','match_refund'],referral:['referral_reward'],connections:['connection_unlink_fee'],credits:['test_credit']};
+  if(type!=='all'&&groups[type]) tx=tx.filter(t=>groups[type].includes(t.type));
+  return layout({title:'Transactions',user,active:'wallet',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">TOKEN LEDGER</div><h1>Transaction history</h1><p class="muted">Every Token movement has a permanent transaction ID and related match/referral information when available.</p></div><a class="button secondary" href="/wallet">← Token wallet</a></section><div class="filter-bar transaction-filters">${[['all','All'],['match','Matches'],['referral','Referrals'],['connections','Connections'],['credits','Credits']].map(([v,l])=>`<a class="button ${type===v?'primary':'secondary'} small" href="/transactions?type=${v}">${l}</a>`).join('')}</div><section class="panel"><div class="panel-head"><h3>Transactions</h3><span>${tx.length} entries</span></div><div class="ledger">${tx.map(t=>`<div class="transaction-row"><span><b>${esc(t.note||t.type.replaceAll('_',' '))}</b><small>${fmtDate(t.createdAt)} · ${esc(t.id)}${t.matchId?' · '+esc(t.matchId):''}${t.referralId?' · '+esc(t.referralId):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${t.amountCents>=0?'+':''}${money(t.amountCents)}</strong></div>`).join('')||'<div class="empty">No transactions in this category.</div>'}</div></section></main>`});
+}
+
+function referralsPage(db,user){
+  const rows=(db.referrals||[]).filter(r=>r.referrerUserId===user.id).slice().reverse();
+  const qualified=rows.filter(r=>r.status==='qualified').length;
+  const rewarded=rows.filter(r=>r.rewardedAt).length;
+  const earned=rows.filter(r=>r.rewardedAt).length*Number(db.settings.referralRewardCents||100);
+  return layout({title:'Referrals',user,active:'referrals',body:`<main class="app-shell"><section class="referral-hero panel"><div><div class="eyebrow">INVITE FRIENDS</div><h1>Bring friends.<br><span>Earn Tokens.</span></h1><p>A referral qualifies after the referred player verifies their account and completes their first settled match.</p></div><div class="referral-link-box"><small>YOUR REFERRAL LINK</small><div class="copy-field"><input id="refLink" value="/r/${esc(user.referralCode||'')}" readonly><button class="primary" type="button" onclick="navigator.clipboard.writeText(location.origin+document.getElementById('refLink').value)">Copy link</button></div></div></section><section class="stats-grid">${statCard('REFERRED',String(rows.length))}${statCard('QUALIFIED',String(qualified))}${statCard('REWARDED',String(rewarded))}${statCard('TOKENS EARNED',money(earned))}</section><section class="panel"><div class="panel-head"><h3>Referral progress</h3><span>${money(db.settings.referralRewardCents||100)} per qualified referral</span></div><div class="ledger">${rows.map(r=>{const u=player(db,r.referredUserId);return `<div><span><b>@${esc(u?.username||'Unknown')}</b><small>Joined ${fmtDate(r.createdAt)}${r.qualifiedAt?' · Qualified '+fmtDate(r.qualifiedAt):' · Waiting for first settled match'}</small></span><strong class="${r.status==='qualified'?'positive':''}">${esc(String(r.status||'pending').toUpperCase())}</strong></div>`}).join('')||'<div class="empty">No referrals yet. Share your private link.</div>'}</div></section></main>`});
+}
+
+function notificationsPage(db,user){
+  const items=(db.notifications||[]).filter(n=>n.userId===user.id).slice().reverse().slice(0,100);
+  return layout({title:'Notifications',user,active:'notifications',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">INBOX</div><h1>Notifications</h1><p class="muted">Match, team, support and referral updates.</p></div><form method="post" action="/notifications/read-all"><button class="secondary" type="submit">Mark all read</button></form></section><section class="panel notification-list">${items.map(n=>`<a class="notification-row ${n.readAt?'':'unread'}" href="${esc(n.href||'#')}"><span class="notification-dot"></span><span><b>${esc(n.title)}</b><small>${esc(n.message||'')} · ${fmtDate(n.createdAt)}</small></span></a>`).join('')||'<div class="empty">No notifications yet.</div>'}</section></main>`});
+}
 
 function createTeamPage(db,user,message=''){
   return layout({title:'Create Team',user,active:'teams',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">TEAMS</div><h1>Create a team</h1><p class="muted">Create a persistent squad and invite other verified PrivateFrontier players.</p></div><a class="button secondary" href="/teams">← My teams</a></section>${message?`<div class="error">${esc(message)}</div>`:''}<form class="panel form-panel stack" method="post" action="/teams/create"><label>Team name</label><input name="name" minlength="2" maxlength="28" placeholder="Frontier Elite" required><div class="team-create-note"><b>Up to 5 members</b><span>You are the team owner. You can invite, remove, or delete the team later.</span></div><button class="primary big" type="submit">Create team</button></form></main>`});
