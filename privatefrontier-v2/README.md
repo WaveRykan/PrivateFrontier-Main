@@ -53,4 +53,4 @@ Then open http://localhost:3000.
 
 Development data is stored in data/db.json. Existing V8 data is normalized forward to V9.
 
-V9 intentionally does not enable real-money or crypto deposits/withdrawals. Before production use involving money, the project still needs a production transactional database, backups, stronger production rate limiting/session protections, legal/platform review, approved payment/custody infrastructure, KYC/age/country controls where required, and a deliberate four-player 2v2 roster/economy design rather than pretending the current two-side match record is a complete four-player settlement system.
+V9 intentionally does not enable real-money or crypto deposits/withdrawals. The V9 match model now supports four-player 2v2 rosters, per-player Token locks, four-player pools, captain result reporting, and split winning-side payouts. Before any production use involving money, the project still needs a production transactional database, backups, stronger production rate limiting/session protections, legal/platform review, approved payment/custody infrastructure, and KYC/age/country controls where required.
