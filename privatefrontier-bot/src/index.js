@@ -1863,6 +1863,55 @@ client.on('interactionCreate', async interaction => {
       return interaction.showModal(modal);
     }
 
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('syncticket:reopensubmit:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const requestId = interaction.customId.split(':')[2];
+
+      let lookup;
+      try {
+        lookup = await api.supportByChannel(interaction.channelId);
+      } catch {
+        return safeReply(interaction, { content: 'I could not load this ticket. Please try again.', ephemeral: true });
+      }
+
+      const request = lookup.request;
+      if (!request || request.id !== requestId) return safeReply(interaction, { content: 'This reopen request is no longer valid.', ephemeral: true });
+      if (request.discordUserId !== interaction.user.id) return safeReply(interaction, { content: 'Only the ticket owner can request reopening.', ephemeral: true });
+      if (!['resolved', 'closed'].includes(String(request.status || '').toLowerCase())) return safeReply(interaction, { content: 'Only resolved tickets can request reopening.', ephemeral: true });
+      if (request.reopenRequest?.status === 'pending') return safeReply(interaction, { content: 'A reopen request is already pending staff review.', ephemeral: true });
+
+      const reason = getModalValue(interaction, 'reopen_reason');
+      const whatChanged = getModalValue(interaction, 'reopen_changed');
+      const evidenceUrl = getModalValue(interaction, 'reopen_evidence');
+
+      if (evidenceUrl && !validStreamableLink(evidenceUrl)) {
+        return safeReply(interaction, { content: 'New evidence must be a Streamable link, for example https://streamable.com/xxxxx.', ephemeral: true });
+      }
+
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        const result = await api.supportReopenRequest(request.id, {
+          requestedByDiscordId: interaction.user.id,
+          reason,
+          whatChanged,
+          evidenceUrl
+        });
+        await refreshSyncedSupportMessage(interaction.channel, result.request);
+        await api.supportStateDelivered(result.request.id, result.request.discordStateVersion || 0).catch(() => {});
+        await syncSupportOutbox().catch(() => {});
+
+        return interaction.editReply({
+          embeds: [embed(
+            'Reopen request submitted',
+            'Your ticket was **not reopened yet**. Staff will review your explanation in the private **reopen-requests** room and either approve or deny the request.',
+            COLORS.green
+          )]
+        });
+      } catch (err) {
+        return interaction.editReply({ embeds: [errorEmbed(err.message || 'I could not submit the reopen request.')] });
+      }
+    }
+
     if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket:submit:')) {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be submitted inside the PrivateFrontier server.', ephemeral: true });
       if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
