@@ -52,4 +52,5 @@ Requires Node.js 24.17+.
 
 npm install
 npm start
-npm run check
+node --check src/index.js
+node --check src/storage.js
