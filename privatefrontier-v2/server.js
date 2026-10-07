@@ -1144,6 +1144,7 @@ async function handler(req, res) {
       evidenceUrl: evidenceUrl || null,
       details,
       status: 'open',
+      discordChannelId: null,
       discordThreadId: null,
       discordStaffMessageId: null,
       messages: [],
