@@ -2033,6 +2033,150 @@ async function handler(req, res) {
     return redirect(res, '/support/' + request.id);
   }
 
+  const supportClaimWeb = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/claim$/);
+  if (req.method === 'POST' && supportClaimWeb) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const request = db.supportRequests.find((r) => r.id === supportClaimWeb[1]);
+    if (!request) return send(res, 404, 'Support request not found.');
+    if (!['open','escalated'].includes(String(request.status || ''))) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Resolved tickets cannot be claimed.'));
+    if (request.claimedByDiscordId && request.claimedByDiscordId !== auth.user.discordId) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('This ticket is already claimed by another staff member.'));
+    request.claimedByDiscordId = auth.user.discordId || request.claimedByDiscordId || null;
+    request.claimedAt = request.claimedAt || now();
+    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+    createSupportMessage(request, {
+      authorUserId: auth.user.id,
+      authorDiscordId: auth.user.discordId || null,
+      authorName: 'PrivateFrontier',
+      authorRole: 'system',
+      source: 'website',
+      kind: 'claim',
+      content: 'Ticket claimed by @' + auth.user.username + '.'
+    });
+    addAudit(db, { actorUserId: auth.user.id, action: 'claim_support_ticket', entityType: 'support', entityId: request.id });
+    saveDb(db);
+    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Ticket claimed.'));
+  }
+
+  const supportResolveWeb = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
+  if (req.method === 'POST' && supportResolveWeb) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = supportRequestForUser(db, supportResolveWeb[1], auth.user);
+    if (!request) return send(res, 404, 'Support request not found.');
+    if (!['open','escalated'].includes(String(request.status || ''))) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('This ticket is already resolved.'));
+    const body = await parseBody(req);
+    const resolutionReason = String(body.resolutionReason || '').trim();
+    const resolutionCategory = String(body.resolutionCategory || 'Solved').trim();
+    if (resolutionReason.length < 5 || resolutionReason.length > 1500) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Explain why the ticket is resolved in 5–1500 characters.'));
+
+    request.status = 'resolved';
+    request.resolvedAt = now();
+    request.resolvedByDiscordId = auth.user.discordId || null;
+    request.resolutionReason = resolutionReason;
+    request.resolutionCategory = resolutionCategory.slice(0,80);
+    request.emergencyEscalatedAt = null;
+    request.emergencyEscalatedByDiscordId = null;
+    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+    createSupportMessage(request, {
+      authorUserId: auth.user.id,
+      authorDiscordId: auth.user.discordId || null,
+      authorName: 'PrivateFrontier',
+      authorRole: 'system',
+      source: 'website',
+      kind: 'resolution',
+      content: 'Ticket resolved by @' + auth.user.username + ' (' + request.resolutionCategory + '): ' + resolutionReason
+    });
+    if (auth.user.id !== request.userId) addNotification(db, request.userId, { type: 'support', title: 'Support ticket resolved', message: resolutionReason, href: '/support/' + request.id });
+    addAudit(db, { actorUserId: auth.user.id, action: 'resolve_support_ticket', entityType: 'support', entityId: request.id, after: { resolutionCategory: request.resolutionCategory, resolutionReason } });
+    saveDb(db);
+    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Ticket resolved. The 30-second emergency window has started.'));
+  }
+
+  const supportEmergencyWeb = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/emergency$/);
+  if (req.method === 'POST' && supportEmergencyWeb) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = db.supportRequests.find((r) => r.id === supportEmergencyWeb[1] && r.userId === auth.user.id);
+    if (!request) return send(res, 404, 'Support request not found.');
+    if (request.status !== 'resolved' || !request.resolvedAt) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Emergency escalation is only available immediately after resolution.'));
+    if (Date.now() > new Date(request.resolvedAt).getTime() + 30000) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('The 30-second emergency escalation window has expired.'));
+    request.status = 'escalated';
+    request.emergencyEscalatedAt = now();
+    request.emergencyEscalatedByDiscordId = auth.user.discordId || null;
+    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+    createSupportMessage(request, {
+      authorUserId: auth.user.id,
+      authorDiscordId: auth.user.discordId || null,
+      authorName: 'PrivateFrontier',
+      authorRole: 'system',
+      source: 'website',
+      kind: 'emergency',
+      content: 'Emergency Escalation requested by the ticket owner. Higher-ups review required.'
+    });
+    addAudit(db, { actorUserId: auth.user.id, action: 'emergency_escalate_support', entityType: 'support', entityId: request.id });
+    saveDb(db);
+    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Emergency escalation sent to higher-ups.'));
+  }
+
+  const supportAttachmentUpload = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/attachment$/);
+  if (req.method === 'POST' && supportAttachmentUpload) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = supportRequestForUser(db, supportAttachmentUpload[1], auth.user);
+    if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+    if (!['open','escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Resolved tickets cannot receive new attachments.' });
+
+    const contentType = String(req.headers['content-type'] || '').split(';')[0].toLowerCase();
+    const ext = SAFE_ATTACHMENT_TYPES.get(contentType);
+    if (!ext) return sendJson(res, 415, { message: 'Unsupported file type. Use PNG, JPG, WEBP, GIF, PDF, TXT, MP4 or WEBM.' });
+
+    const maxBytes = Number(db.settings.attachmentMaxBytes || 10 * 1024 * 1024);
+    let data;
+    try { data = await readRawBuffer(req, maxBytes); }
+    catch (err) { return sendJson(res, 413, { message: err.message || 'Upload is too large.' }); }
+    if (!data.length) return sendJson(res, 400, { message: 'The uploaded file is empty.' });
+
+    const originalName = safeAttachmentName(decodeURIComponent(String(req.headers['x-file-name'] || 'attachment' + ext)));
+    const attachmentId = id('att');
+    const storageKey = attachmentId + ext;
+    fs.writeFileSync(path.join(SUPPORT_UPLOAD_DIR, storageKey), data);
+    const attachment = { id: attachmentId, name: originalName, contentType, size: data.length, storageKey };
+    const message = createSupportMessage(request, {
+      authorUserId: auth.user.id,
+      authorDiscordId: auth.user.discordId || null,
+      authorName: auth.user.username,
+      authorRole: auth.user.isAdmin ? 'staff' : 'user',
+      source: 'website',
+      kind: 'attachment',
+      content: '',
+      attachments: [attachment]
+    });
+    addAudit(db, { actorUserId: auth.user.id, action: 'upload_support_attachment', entityType: 'support', entityId: request.id, metadata: { attachmentId, name: originalName, size: data.length } });
+    saveDb(db);
+    return sendJson(res, 201, { ok: true, messageId: message.id, attachment: { id: attachment.id, name: attachment.name, contentType: attachment.contentType, size: attachment.size } });
+  }
+
+  const supportAttachmentDownload = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/attachments\/(att_[a-f0-9]+)$/);
+  if (req.method === 'GET' && supportAttachmentDownload) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = supportRequestForUser(db, supportAttachmentDownload[1], auth.user);
+    if (!request) return send(res, 404, 'Attachment not found.');
+    let attachment = null;
+    for (const message of request.messages || []) {
+      attachment = (message.attachments || []).find((a) => a.id === supportAttachmentDownload[2]);
+      if (attachment) break;
+    }
+    if (!attachment || !attachment.storageKey) return send(res, 404, 'Attachment not found.');
+    const filePath = path.join(SUPPORT_UPLOAD_DIR, path.basename(attachment.storageKey));
+    if (!fs.existsSync(filePath)) return send(res, 404, 'Attachment file is missing.');
+    res.writeHead(200, {
+      'Content-Type': attachment.contentType || 'application/octet-stream',
+      'Content-Length': fs.statSync(filePath).size,
+      'Content-Disposition': (String(attachment.contentType || '').startsWith('image/') || String(attachment.contentType || '').startsWith('video/')) ? 'inline' : 'attachment; filename="' + safeAttachmentName(attachment.name) + '"',
+      'Cache-Control': 'private,max-age=300',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    fs.createReadStream(filePath).pipe(res);
+    return;
+  }
+
   const supportReopenRequest = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reopen-request$/);
   if (req.method === 'POST' && supportReopenRequest) {
     const auth = requireUser(req, res, db); if (!auth) return;
@@ -2094,7 +2238,15 @@ async function handler(req, res) {
         authorName: message.authorName,
         authorRole: message.authorRole,
         source: message.source,
+        kind: message.kind || 'message',
         content: message.content,
+        attachments: (message.attachments || []).map((a) => ({
+          id: a.id,
+          name: a.name,
+          contentType: a.contentType,
+          size: a.size,
+          url: a.externalUrl || ('/support/' + request.id + '/attachments/' + a.id)
+        })),
         createdAt: message.createdAt
       }))
     });
