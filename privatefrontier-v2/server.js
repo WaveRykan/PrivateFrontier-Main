@@ -311,6 +311,31 @@ function supportDiscordChannelId(request) {
   return String(request?.discordChannelId || request?.discordThreadId || '');
 }
 
+function supportBotView(db, request) {
+  const user = db.users.find((u) => u.id === request.userId);
+  return {
+    id: request.id,
+    guildId: request.guildId,
+    discordUserId: request.discordUserId || user?.discordId || null,
+    username: user?.username || request.discordUsername || 'Unknown',
+    category: request.category,
+    categoryLabel: request.categoryLabel,
+    matchId: request.matchId || null,
+    evidenceUrl: request.evidenceUrl || null,
+    details: request.details || '',
+    status: request.status || 'open',
+    claimedByDiscordId: request.claimedByDiscordId || null,
+    claimedAt: request.claimedAt || null,
+    resolvedAt: request.resolvedAt || null,
+    resolvedByDiscordId: request.resolvedByDiscordId || null,
+    emergencyEscalatedAt: request.emergencyEscalatedAt || null,
+    emergencyEscalatedByDiscordId: request.emergencyEscalatedByDiscordId || null,
+    discordChannelId: supportDiscordChannelId(request) || null,
+    discordStaffMessageId: request.discordStaffMessageId || null,
+    createdAt: request.createdAt
+  };
+}
+
 function createSupportMessage(request, data = {}) {
   request.messages = Array.isArray(request.messages) ? request.messages : [];
   const message = {
@@ -531,6 +556,12 @@ async function handler(req, res) {
         evidenceUrl: evidenceUrl || null,
         details,
         status: 'open',
+        claimedByDiscordId: null,
+        claimedAt: null,
+        resolvedAt: null,
+        resolvedByDiscordId: null,
+        emergencyEscalatedAt: null,
+        emergencyEscalatedByDiscordId: null,
         discordChannelId: null,
         discordThreadId: null,
         discordStaffMessageId: null,
