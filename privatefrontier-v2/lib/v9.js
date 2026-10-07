@@ -770,4 +770,4 @@ async function handle(ctx){
 
   return false;
 }
-module.exports={handle,qualifyReferrals,applyDeadlines};
+module.exports={handle,qualifyReferrals,applyDeadlines,_test:{createMatch,settle,refund,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock}};
