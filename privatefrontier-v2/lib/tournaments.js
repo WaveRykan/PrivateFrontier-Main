@@ -366,6 +366,383 @@ function pairIdsBySeed(tournament, ids, stageNumber) {
   return { pairs, byes: byeIds };
 }
 
+
+function pairKey(a, b) {
+  return [String(a || ''), String(b || '')].sort().join('::');
+}
+
+function pairHistory(tournament, a, b) {
+  const key = pairKey(a, b);
+  return (tournament.opponentHistory || []).filter((item) => pairKey(item.entrantAId, item.entrantBId) === key);
+}
+
+function addOpponentHistory(tournament, entrantAId, entrantBId, matchId = null) {
+  if (!entrantAId || !entrantBId) return;
+  tournament.opponentHistory = Array.isArray(tournament.opponentHistory) ? tournament.opponentHistory : [];
+  tournament.opponentHistory.push({
+    entrantAId,
+    entrantBId,
+    matchId,
+    playedAt: now()
+  });
+  if (tournament.opponentHistory.length > 2000) tournament.opponentHistory = tournament.opponentHistory.slice(-2000);
+}
+
+function standings(db, tournament, options = {}) {
+  ensureTournament(tournament);
+  const groupId = options.groupId || null;
+  let rows = tournament.entrants.filter((entrant) => {
+    if (['withdrawn','no_show','disqualified'].includes(String(entrant.status))) return false;
+    if (groupId && entrant.groupId !== groupId) return false;
+    return true;
+  });
+
+  const value = (entrant) => {
+    if (groupId) {
+      return {
+        points: Number(entrant.groupPoints || 0),
+        wins: Number(entrant.groupWins || 0),
+        losses: Number(entrant.groupLosses || 0),
+        played: Number(entrant.groupWins || 0) + Number(entrant.groupLosses || 0)
+      };
+    }
+    return {
+      points: Number(entrant.points || 0),
+      wins: Number(entrant.wins || 0),
+      losses: Number(entrant.losses || 0),
+      played: Number(entrant.matchesPlayed || (Number(entrant.wins || 0) + Number(entrant.losses || 0)))
+    };
+  };
+
+  rows = rows.slice().sort((a, b) => {
+    const av = value(a), bv = value(b);
+    if (tournament.format === 'most_wins' && !groupId) {
+      return bv.wins - av.wins || av.losses - bv.losses || av.played - bv.played || Number(a.seed || 9999) - Number(b.seed || 9999) || a.registrationIndex - b.registrationIndex;
+    }
+    return bv.points - av.points || bv.wins - av.wins || av.losses - bv.losses || av.played - bv.played || Number(a.seed || 9999) - Number(b.seed || 9999) || a.registrationIndex - b.registrationIndex;
+  });
+
+  return rows.map((entrant, index) => ({
+    entrant,
+    rank: index + 1,
+    ...value(entrant),
+    name: entrantName(db, tournament, entrant.id)
+  }));
+}
+
+function recordStandingResult(db, tournament, stage, node, winnerEntrantId, reason = 'Match result') {
+  if (!node || node.winnerEntrantId) return false;
+  if (![node.entrantAId, node.entrantBId].includes(winnerEntrantId)) return false;
+  const loserEntrantId = winnerEntrantId === node.entrantAId ? node.entrantBId : node.entrantAId;
+  const winner = entrantRecord(tournament, winnerEntrantId);
+  const loser = entrantRecord(tournament, loserEntrantId);
+  if (!winner || !loser) return false;
+
+  const isGroup = stage?.kind === 'group';
+  if (isGroup) {
+    winner.groupWins = Number(winner.groupWins || 0) + 1;
+    loser.groupLosses = Number(loser.groupLosses || 0) + 1;
+    winner.groupPoints = Number(winner.groupPoints || 0) + Number(tournament.pointsPerWin || 0);
+    loser.groupPoints = Number(loser.groupPoints || 0) + Number(tournament.pointsPerLoss || 0);
+  } else {
+    winner.wins = Number(winner.wins || 0) + 1;
+    loser.losses = Number(loser.losses || 0) + 1;
+    winner.matchesPlayed = Number(winner.matchesPlayed || 0) + 1;
+    loser.matchesPlayed = Number(loser.matchesPlayed || 0) + 1;
+    winner.points = Number(winner.points || 0) + Number(tournament.pointsPerWin || 0);
+    loser.points = Number(loser.points || 0) + Number(tournament.pointsPerLoss || 0);
+  }
+
+  node.winnerEntrantId = winnerEntrantId;
+  node.loserEntrantId = loserEntrantId;
+  node.status = 'settled';
+  node.settledAt = now();
+  node.reason = reason;
+  addOpponentHistory(tournament, node.entrantAId, node.entrantBId, node.matchId || null);
+
+  for (const uid of entrantPlayerIds(db, tournament, winnerEntrantId)) {
+    notify(db, uid, 'tournament', 'Tournament match won', 'Your result in ' + tournament.title + ' was recorded.', '/tournaments/' + tournament.id);
+  }
+  for (const uid of entrantPlayerIds(db, tournament, loserEntrantId)) {
+    notify(db, uid, 'tournament', 'Tournament result recorded', 'Your result in ' + tournament.title + ' was recorded.', '/tournaments/' + tournament.id);
+  }
+  return true;
+}
+
+function roundRobinRounds(ids) {
+  const list = ids.slice();
+  if (list.length % 2) list.push(null);
+  if (list.length < 2) return [];
+  const fixed = list[0];
+  let rotating = list.slice(1);
+  const rounds = [];
+  for (let round = 0; round < list.length - 1; round++) {
+    const current = [fixed, ...rotating];
+    const pairs = [];
+    for (let i = 0; i < current.length / 2; i++) {
+      const a = current[i];
+      const b = current[current.length - 1 - i];
+      if (a && b) pairs.push([a, b]);
+    }
+    rounds.push(pairs);
+    rotating = [rotating[rotating.length - 1], ...rotating.slice(0, -1)];
+  }
+  return rounds;
+}
+
+function createCompetitionStage(db, tournament, label, kind, pairs, extra = {}) {
+  const stage = {
+    id: id('tstage'),
+    number: tournament.bracketStages.length + 1,
+    label,
+    kind,
+    createdAt: now(),
+    completedAt: null,
+    matches: [],
+    ...extra
+  };
+  for (const pair of pairs) {
+    const entrantAId = pair[0], entrantBId = pair[1], meta = pair[2] || {};
+    if (!entrantAId || !entrantBId) continue;
+    const node = {
+      id: id('tbm'),
+      lossGroup: null,
+      entrantAId,
+      entrantBId,
+      matchId: null,
+      status: 'pending',
+      winnerEntrantId: null,
+      loserEntrantId: null,
+      createdAt: now(),
+      settledAt: null,
+      reason: null,
+      ...meta
+    };
+    stage.matches.push(node);
+    createTournamentMatch(db, tournament, stage, node);
+  }
+  tournament.bracketStages.push(stage);
+  return stage;
+}
+
+function buildRoundRobinSchedule(tournament, entrants) {
+  tournament.roundSchedule = roundRobinRounds(entrants.map((entrant) => entrant.id));
+  tournament.roundCursor = 0;
+}
+
+function makeNextRoundRobinStage(db, tournament) {
+  const index = Number(tournament.roundCursor || 0);
+  const pairs = tournament.roundSchedule[index];
+  if (!pairs) return null;
+  tournament.roundCursor = index + 1;
+  return createCompetitionStage(db, tournament, 'Round ' + (index + 1), 'round_robin', pairs);
+}
+
+function swissPairings(tournament) {
+  const rows = standings(null, tournament);
+  const pool = rows.map((row) => row.entrant);
+  let byeEntrant = null;
+  if (pool.length % 2) {
+    const reversed = pool.slice().reverse();
+    byeEntrant = reversed.find((entrant) => Number(entrant.swissByes || 0) === 0) || reversed[0];
+    pool.splice(pool.indexOf(byeEntrant), 1);
+  }
+
+  const pairs = [];
+  while (pool.length >= 2) {
+    const first = pool.shift();
+    let idx = pool.findIndex((candidate) => pairHistory(tournament, first.id, candidate.id).length === 0);
+    if (idx < 0) idx = 0;
+    const second = pool.splice(idx, 1)[0];
+    pairs.push([first.id, second.id]);
+  }
+  return { pairs, byeEntrant };
+}
+
+function makeSwissStage(db, tournament) {
+  const round = Number(tournament.roundCursor || 0) + 1;
+  if (round > Number(tournament.swissRounds || 3)) return null;
+  const { pairs, byeEntrant } = swissPairings(tournament);
+  if (byeEntrant) {
+    byeEntrant.swissByes = Number(byeEntrant.swissByes || 0) + 1;
+    byeEntrant.points = Number(byeEntrant.points || 0) + Number(tournament.pointsPerWin || 0);
+  }
+  tournament.roundCursor = round;
+  const stage = createCompetitionStage(db, tournament, 'Swiss Round ' + round, 'swiss', pairs, {
+    byeEntrantId: byeEntrant?.id || null
+  });
+  if (!stage.matches.length) stage.completedAt = now();
+  return stage;
+}
+
+function setupGroups(tournament, entrants) {
+  const groupCount = Math.max(1, Math.ceil(entrants.length / Number(tournament.groupSize || 4)));
+  tournament.groups = Array.from({ length: groupCount }, (_, index) => ({
+    id: 'group_' + String.fromCharCode(65 + index),
+    label: 'Group ' + String.fromCharCode(65 + index),
+    entrantIds: []
+  }));
+  entrants.forEach((entrant, index) => {
+    const row = Math.floor(index / groupCount);
+    const col = index % groupCount;
+    const groupIndex = row % 2 === 0 ? col : Math.max(0, groupCount - 1 - col);
+    const group = tournament.groups[groupIndex] || tournament.groups[0];
+    group.entrantIds.push(entrant.id);
+    entrant.groupId = group.id;
+  });
+
+  const perGroup = tournament.groups.map((group) => roundRobinRounds(group.entrantIds));
+  const maxRounds = Math.max(0, ...perGroup.map((rounds) => rounds.length));
+  tournament.groupRoundSchedule = Array.from({ length: maxRounds }, (_, roundIndex) => {
+    const combined = [];
+    tournament.groups.forEach((group, groupIndex) => {
+      const pairs = perGroup[groupIndex][roundIndex] || [];
+      for (const pair of pairs) combined.push([pair[0], pair[1], { groupId: group.id }]);
+    });
+    return combined;
+  });
+  tournament.groupRoundCursor = 0;
+}
+
+function makeNextGroupStage(db, tournament) {
+  const index = Number(tournament.groupRoundCursor || 0);
+  const pairs = tournament.groupRoundSchedule[index];
+  if (!pairs) return null;
+  tournament.groupRoundCursor = index + 1;
+  return createCompetitionStage(db, tournament, 'Group Round ' + (index + 1), 'group', pairs);
+}
+
+function promoteGroupsToBracket(db, tournament) {
+  const qualifiers = [];
+  for (const group of tournament.groups || []) {
+    const rows = standings(db, tournament, { groupId: group.id });
+    const advancing = rows.slice(0, Math.min(Number(tournament.advancePerGroup || 2), rows.length));
+    qualifiers.push(...advancing.map((row) => row.entrant));
+    for (const row of rows.slice(advancing.length)) {
+      row.entrant.status = 'eliminated';
+      row.entrant.eliminatedAt = now();
+      row.entrant.eliminatedStage = 'groups';
+    }
+  }
+  if (qualifiers.length < 2) return { error: 'Not enough group-stage qualifiers to create the bracket.' };
+
+  qualifiers.sort((a, b) => Number(b.groupPoints || 0) - Number(a.groupPoints || 0) || Number(b.groupWins || 0) - Number(a.groupWins || 0) || a.registrationIndex - b.registrationIndex);
+  qualifiers.forEach((entrant, index) => {
+    entrant.seed = index + 1;
+    entrant.wins = 0;
+    entrant.losses = 0;
+    entrant.matchesPlayed = 0;
+    entrant.points = 0;
+    entrant.status = 'active';
+  });
+  tournament.phase = 'bracket';
+  tournament.roundCursor = 0;
+  makeStage(db, tournament);
+  return { qualifiers };
+}
+
+function entrantHasActiveTournamentMatch(db, tournament, entrantId) {
+  const ids = entrantPlayerIds(db, tournament, entrantId);
+  return (db.matches || []).some((match) =>
+    match.tournamentId === tournament.id &&
+    !['settled','cancelled','no_contest'].includes(String(match.status)) &&
+    ids.some((uid) => (match.creatorPlayerIds || [match.creatorId]).includes(uid) || (match.joinerPlayerIds || [match.joinerId]).includes(uid))
+  );
+}
+
+function canPairLadderEntrants(tournament, a, b) {
+  const history = pairHistory(tournament, a, b);
+  if (history.length >= Number(tournament.maxOpponentRepeats || 2)) return false;
+  const last = history[history.length - 1];
+  if (last && Number(tournament.repeatCooldownMinutes || 0) > 0) {
+    const waitMs = Number(tournament.repeatCooldownMinutes) * 60000;
+    if (Date.now() - new Date(last.playedAt || 0).getTime() < waitMs) return false;
+  }
+  return true;
+}
+
+function createLadderMatch(db, tournament, entrantAId, entrantBId) {
+  const node = {
+    id: id('tbm'),
+    entrantAId,
+    entrantBId,
+    matchId: null,
+    status: 'pending',
+    winnerEntrantId: null,
+    loserEntrantId: null,
+    createdAt: now(),
+    settledAt: null,
+    reason: null
+  };
+  tournament.ladderMatches.push(node);
+  createTournamentMatch(db, tournament, { number: 0, label: formatLabel(tournament.format), kind: 'ladder' }, node);
+  return node;
+}
+
+function queueLadderEntrant(db, tournament, user) {
+  ensureTournament(tournament);
+  if (!isLadderFormat(tournament)) return { error: 'This tournament does not use open matchmaking.' };
+  if (tournament.status !== 'running') return { error: 'This tournament is not currently running.' };
+  if (tournament.pausedAt) return { error: 'Tournament matchmaking is paused by staff.' };
+  if (tournament.endsAt && new Date(tournament.endsAt).getTime() <= Date.now()) return { error: 'The tournament match window has ended.' };
+
+  const entrant = tournament.entrants.find((candidate) => entrantPlayerIds(db, tournament, candidate.id).includes(user.id));
+  if (!entrant || ['withdrawn','no_show','disqualified','eliminated'].includes(String(entrant.status))) return { error: 'You are not an active entrant.' };
+  if (entrant.type === 'team' && entrantCaptainId(db, tournament, entrant.id) !== user.id) return { error: 'Only the team owner can queue the 2v2 roster.' };
+  if (entrantHasActiveTournamentMatch(db, tournament, entrant.id)) return { error: 'Finish your current tournament match before searching again.' };
+
+  tournament.ladderQueue = tournament.ladderQueue.filter((entrantId) => entrantRecord(tournament, entrantId));
+  if (!tournament.ladderQueue.includes(entrant.id)) tournament.ladderQueue.push(entrant.id);
+
+  const opponentId = tournament.ladderQueue.find((candidateId) =>
+    candidateId !== entrant.id &&
+    !entrantHasActiveTournamentMatch(db, tournament, candidateId) &&
+    canPairLadderEntrants(tournament, entrant.id, candidateId)
+  );
+  if (!opponentId) return { queued: true, entrant };
+
+  tournament.ladderQueue = tournament.ladderQueue.filter((candidateId) => candidateId !== entrant.id && candidateId !== opponentId);
+  const node = createLadderMatch(db, tournament, opponentId, entrant.id);
+  audit(db, {
+    actorUserId: user.id,
+    action: 'tournament_open_match_created',
+    targetType: 'tournament',
+    targetId: tournament.id,
+    after: { competitionMatchId: node.id, entrantAId: opponentId, entrantBId: entrant.id }
+  });
+  return { queued: false, matched: true, entrant, node };
+}
+
+function leaveLadderQueue(db, tournament, user) {
+  ensureTournament(tournament);
+  const entrant = tournament.entrants.find((candidate) => entrantPlayerIds(db, tournament, candidate.id).includes(user.id));
+  if (!entrant) return { error: 'You are not registered.' };
+  const before = tournament.ladderQueue.length;
+  tournament.ladderQueue = tournament.ladderQueue.filter((entrantId) => entrantId !== entrant.id);
+  return { removed: before !== tournament.ladderQueue.length };
+}
+
+function finalizeByStandings(db, tournament, reason = 'Tournament standings finalized', actorUserId = null) {
+  ensureTournament(tournament);
+  if (tournament.status === 'completed') return { error: 'Tournament is already completed.' };
+  const unresolved = (db.matches || []).some((match) => match.tournamentId === tournament.id && !['settled','cancelled','no_contest'].includes(String(match.status)));
+  if (unresolved) return { error: 'Finish or resolve active tournament matches before finalizing.' };
+  const rows = standings(db, tournament);
+  if (!rows.length) return { error: 'No eligible entrants are available to rank.' };
+  rows.forEach((row, index) => { row.entrant.placement = index + 1; });
+  tournament.runnerUpEntrantId = rows[1]?.entrant.id || null;
+  completeTournament(db, tournament, rows[0].entrant.id, reason);
+  tournament.completedByUserId = actorUserId;
+  audit(db, {
+    actorUserId,
+    action: 'tournament_standings_finalized',
+    targetType: 'tournament',
+    targetId: tournament.id,
+    after: { championEntrantId: rows[0].entrant.id, format: tournament.format, reason }
+  });
+  return { tournament, rows };
+}
+
 function makeStage(db, tournament) {
   ensureTournament(tournament);
   const active = activeEntrants(tournament);
