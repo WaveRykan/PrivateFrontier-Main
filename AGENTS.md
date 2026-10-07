@@ -78,5 +78,13 @@ docker compose -f docker-compose.base44.yml exec -T web npm run verify   # node 
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/login
 ```
 
-`npm run verify` covers syntax checks and the V9 store smoke tests, and needs no
-network or database.
+`npm run verify` covers syntax checks, the V9 store, tournament, gift card and admin
+smoke tests, and `scripts/site-smoke.js`, which boots the real server on the preview
+dummy data in a temporary folder and opens every major page as a guest, a player and an
+admin. It needs no network or database and never touches `data/db.json`.
+
+Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js`; ticket
+stages are derived in `lib/support.js` (FrontierBOT only knows open / escalated /
+resolved); moderation and timed standings are in `lib/moderation.js`; gift cards in
+`lib/giftcards.js`. Feature maintenance switches are listed once in
+`MAINTENANCE_FEATURES` (`lib/store.js`) and checked with `featurePaused(db, key)`.

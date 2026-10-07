@@ -10,7 +10,8 @@
     "test:v9": "node scripts/v9-smoke.js",
     "test:giftcards": "node scripts/giftcard-smoke.js",
     "test:admin": "node scripts/admin-smoke.js",
-    "verify": "npm run check && npm run test:v9 && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin",
+    "test:site": "node scripts/site-smoke.js",
+    "verify": "npm run check && npm run test:v9 && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin && npm run test:site",
     "preview": "node preview/run.js",
     "test:homepage": "node scripts/homepage-smoke.js",
     "test:tournaments": "node scripts/tournament-smoke.js"

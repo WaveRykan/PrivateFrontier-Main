@@ -118,6 +118,11 @@ function requireUser(req, res, db) {
   auth.user.balanceCents = userBalance(db, auth.user.id);
   const unread = (db.notifications || []).filter((n) => n.userId === auth.user.id && !n.readAt);
   auth.user.unreadNotificationsCount = unread.length;
+  // For the bell drop-down. Non-enumerable so it is never written back into db.json.
+  Object.defineProperty(auth.user, 'recentNotifications', {
+    value: (db.notifications || []).filter((n) => n.userId === auth.user.id).sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0)).slice(0, 6),
+    enumerable: false, configurable: true, writable: true
+  });
   auth.user.unreadMatchCount = unread.filter((n) => String(n.type || '').startsWith('match')).length;
   auth.user.unreadSupportCount = unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length;
   auth.user.unreadTeamCount = unread.filter((n) => String(n.type || '').startsWith('team')).length;
@@ -139,7 +144,7 @@ function requireAdmin(req, res, db) {
   const auth = requireUser(req, res, db);
   if (!auth) return null;
   if (!auth.user.isAdmin) {
-    send(res, 403, views.layout({ title: 'Forbidden', user: auth.user, body: '<main class="app-shell"><div class="error">Admin access required.</div></main>' }));
+    send(res, 403, views.errorPage({ status: 403, user: auth.user }));
     return null;
   }
   return auth;
@@ -1236,7 +1241,7 @@ async function handler(req, res) {
   if (req.method === 'GET' && matchView) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === matchView[1]);
-    if (!match) return send(res, 404, views.layout({ title: 'Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Match not found.</div></main>' }));
+    if (!match) return send(res, 404, views.errorPage({ status: 404, title: 'Match not found', user: auth.user }));
     return send(res, 200, views.matchPage(db, auth.user, match, url.searchParams.get('msg') || ''));
   }
 
@@ -1261,7 +1266,7 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === readyMatch[1]);
     if (!match || match.status !== 'ready' || !match.joinerId) return redirect(res, '/matches?msg=Match%20is%20not%20ready');
-    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
     match.readyUserIds = Array.isArray(match.readyUserIds) ? match.readyUserIds : [];
     if (!match.readyUserIds.includes(auth.user.id)) match.readyUserIds.push(auth.user.id);
     if ([match.creatorId, match.joinerId].every((uid) => match.readyUserIds.includes(uid))) {
@@ -1277,7 +1282,7 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === cancelMatch[1]);
     if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
-    if (match.creatorId !== auth.user.id) return send(res, 403, 'Forbidden');
+    if (match.creatorId !== auth.user.id) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
     if (!['waiting', 'ready'].includes(match.status) || (match.reports?.length || 0) > 0) return redirect(res, `/matches/${match.id}?msg=This%20match%20can%20no%20longer%20be%20cancelled`);
     refundMatch(db, match, 'Creator cancelled before match start');
     saveDb(db);
@@ -1289,7 +1294,7 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === leaveMatch[1]);
     if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
-    if (match.joinerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    if (match.joinerId !== auth.user.id) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
     if (match.status !== 'ready' || (match.reports?.length || 0) > 0) {
       return redirect(res, `/matches/${match.id}?msg=You%20can%20only%20leave%20before%20both%20players%20ready%20up`);
     }
@@ -1310,7 +1315,7 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === reportMatch[1]);
     if (!match || !['active', 'confirming'].includes(match.status)) return redirect(res, '/matches');
-    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
     if (match.reports.some((r) => r.reporterId === auth.user.id)) return redirect(res, `/matches/${match.id}?msg=Result%20already%20submitted`);
     const body = await parseBody(req);
     const winnerId = String(body.winnerId || '');
@@ -1340,7 +1345,7 @@ async function handler(req, res) {
   if (req.method === 'GET' && playerProfile) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const target = db.users.find((u) => u.username.toLowerCase() === decodeURIComponent(playerProfile[1]).toLowerCase());
-    if (!target || ((target.profileHiddenAt || target.bannedAt) && !auth.user.isAdmin && target.id !== auth.user.id)) return send(res, 404, views.layout({ title: 'Player Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Player not found.</div></main>' }));
+    if (!target || ((target.profileHiddenAt || target.bannedAt) && !auth.user.isAdmin && target.id !== auth.user.id)) return send(res, 404, views.errorPage({ status: 404, title: 'Player not found', user: auth.user }));
     return send(res, 200, views.profilePage(db, auth.user, target));
   }
 
@@ -1404,7 +1409,7 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const team = db.teams.find((t) => t.id === teamInvite[1]);
     const teamRole = team?.roles?.[auth.user.id] || (team?.ownerId === auth.user.id ? 'owner' : 'member');
-    if (!team || !['owner','captain'].includes(teamRole)) return send(res, 403, 'Forbidden');
+    if (!team || !['owner','captain'].includes(teamRole)) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
     if (featurePaused(db, 'teams')) return redirect(res, '/teams?msg=' + encodeURIComponent('Team changes are temporarily unavailable.'));
     const body = await parseBody(req);
     const username = String(body.username || '').trim().replace(/^@/, '');
@@ -1493,7 +1498,7 @@ async function handler(req, res) {
   if (req.method === 'POST' && teamTransfer) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const team = db.teams.find((t) => t.id === teamTransfer[1]);
-    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    if (!team || team.ownerId !== auth.user.id) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
     const body = await parseBody(req);
     const memberId = String(body.memberId || '');
     const newOwner = db.users.find((u) => u.id === memberId);
@@ -1515,7 +1520,7 @@ async function handler(req, res) {
   if (req.method === 'POST' && teamRemove) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const team = db.teams.find((t) => t.id === teamRemove[1]);
-    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    if (!team || team.ownerId !== auth.user.id) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
     const body = await parseBody(req);
     const memberId = String(body.memberId || '');
     const removeLock = memberId && memberId !== team.ownerId ? teamRosterLock(db, team) : '';
@@ -1537,7 +1542,7 @@ async function handler(req, res) {
   if (req.method === 'POST' && teamDelete) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const team = db.teams.find((t) => t.id === teamDelete[1]);
-    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    if (!team || team.ownerId !== auth.user.id) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
     const deleteLock = teamRosterLock(db, team);
     if (deleteLock) return redirect(res, '/teams?msg=' + encodeURIComponent(deleteLock));
     const formerMembers = (team.memberIds || []).filter((uid) => uid !== auth.user.id);
@@ -1728,7 +1733,7 @@ async function handler(req, res) {
   if (req.method === 'GET' && supportView) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const request = supportRequestForUser(db, supportView[1], auth.user);
-    if (!request) return send(res, 404, views.layout({ title: 'Support Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Support request not found.</div></main>' }));
+    if (!request) return send(res, 404, views.errorPage({ status: 404, title: 'Ticket not found', user: auth.user }));
     return send(res, 200, views.supportThreadPage(db, auth.user, request, url.searchParams.get('msg') || ''));
   }
 
@@ -1736,7 +1741,7 @@ async function handler(req, res) {
   if (req.method === 'POST' && supportReply) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const request = supportRequestForUser(db, supportReply[1], auth.user);
-    if (!request) return send(res, 404, 'Support request not found.');
+    if (!request) return send(res, 404, views.errorPage({ status: 404, title: 'Ticket not found', user: auth.user }));
     if (!['open', 'escalated'].includes(String(request.status || ''))) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('This support request is resolved.'));
     const body = await parseBody(req);
     const messageText = String(body.message || '').trim();
@@ -1757,7 +1762,7 @@ async function handler(req, res) {
   if (req.method === 'POST' && supportReopenRequest) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const request = supportRequestForUser(db, supportReopenRequest[1], auth.user);
-    if (!request) return send(res, 404, 'Support request not found.');
+    if (!request) return send(res, 404, views.errorPage({ status: 404, title: 'Ticket not found', user: auth.user }));
     if (!['resolved', 'closed'].includes(String(request.status || ''))) {
       return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Only resolved tickets can request reopening.'));
     }
@@ -2267,14 +2272,17 @@ async function handler(req, res) {
     return redirect(res, '/matches/' + cancelAdmin[1] + '?msg=' + encodeURIComponent('V9 requires a staff decision reason. Use No Contest + Refund on the match page.'));
   }
 
-  return send(res, 404, views.layout({ title: 'Not Found', body: '<main class="access-shell"><section class="access-card"><h2>404</h2><p class="muted">Page not found.</p><a class="button primary" href="/">Go home</a></section></main>' }));
+  // Unknown address: show the 404 inside the app shell when the visitor is signed in.
+  const lost = currentUser(req, db).user;
+  return send(res, 404, views.errorPage({ status: 404, user: lost && lost.discordId && !lost.bannedAt ? lost : null }));
 }
 
 seedAdmin();
 const server = http.createServer((req, res) => {
   handler(req, res).catch((err) => {
     console.error(err);
-    send(res, 500, views.layout({ title: 'Error', body: '<main class="access-shell"><section class="access-card"><div class="error">Something went wrong.</div></section></main>' }));
+    if (res.headersSent) { try { res.end(); } catch {} return; }
+    send(res, 500, views.errorPage({ status: 500 }));
   });
 });
 server.listen(PORT, '0.0.0.0', () => console.log(`PrivateFrontier V9 running on http://localhost:${PORT}`));

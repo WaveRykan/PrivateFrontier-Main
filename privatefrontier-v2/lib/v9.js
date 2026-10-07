@@ -5,6 +5,7 @@ const {
   DATA_DIR,id,now,money,userBalance,userStats,appendLedger,audit,notify,snapshotSupportTranscript,addMatchEvent,MAINTENANCE_FEATURES,featurePaused
 }=require('./store');
 const v=require('./v9html');
+const errorView=(opts)=>require('./html').errorPage(opts);
 const giftCards=require('./giftcards');
 const supportHelpers=require('./support');
 const moderation=require('./moderation');
@@ -574,10 +575,24 @@ async function handle(ctx){
   }
 
   if(req.method==='GET'&&pathname==='/notifications'){
-    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.notificationsPage(db,auth.user)),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.notificationsPage(db,auth.user,{tab:url.searchParams.get('tab')||'all',page:Number(url.searchParams.get('page')||1)},url.searchParams.get('msg')||'')),true;
   }
   if(req.method==='POST'&&pathname==='/notifications/read-all'){
-    const auth=requireUser(req,res,db);if(!auth)return true;for(const n of db.notifications)if(n.userId===auth.user.id&&!n.readAt)n.readAt=now();saveDb(db);return redirect(res,'/notifications'),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    let count=0;for(const n of db.notifications)if(n.userId===auth.user.id&&!n.readAt){n.readAt=now();count++}
+    if(count)saveDb(db);
+    // From the bell drop-down, stay on the page the player was on (same site only).
+    const back=String(body.returnTo||'');
+    let referer='';try{const u=new URL(String(req.headers.referer||''));if(u.host===req.headers.host&&u.pathname.startsWith('/')&&!u.pathname.startsWith('//'))referer=u.pathname+u.search}catch{}
+    return redirect(res,/^\/notifications(\?[a-z0-9=&]*)?$/i.test(back)?back:referer||'/notifications'),true;
+  }
+  const notificationRead=pathname.match(/^\/notifications\/(ntf_[a-f0-9]+)\/read$/);
+  if(req.method==='POST'&&notificationRead){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    const n=db.notifications.find(x=>x.id===notificationRead[1]&&x.userId===auth.user.id);
+    if(n&&!n.readAt){n.readAt=now();saveDb(db)}
+    const back=String(body.returnTo||'');
+    return redirect(res,/^\/notifications(\?[a-z0-9=&]*)?$/i.test(back)?back:'/notifications'),true;
   }
   const notificationOpen=pathname.match(/^\/notifications\/(ntf_[a-f0-9]+)\/open$/);
   if(req.method==='GET'&&notificationOpen){
@@ -722,7 +737,7 @@ async function handle(ctx){
   const publicProfile=pathname.match(/^\/players\/([A-Za-z0-9_]{3,20})$/);
   if(req.method==='GET'&&publicProfile){
     const auth=requireUser(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.username.toLowerCase()===decodeURIComponent(publicProfile[1]).toLowerCase());
-    if(!target||((target.profileHiddenAt||target.bannedAt)&&!auth.user.isAdmin&&target.id!==auth.user.id))return send(res,404,'Player not found.'),true;
+    if(!target||((target.profileHiddenAt||target.bannedAt)&&!auth.user.isAdmin&&target.id!==auth.user.id))return send(res,404,errorView({status:404,title:'Player not found',message:'This player does not exist or their profile is hidden.',user:auth.user})),true;
     return send(res,200,v.profilePage(db,auth.user,target,url.searchParams.get('msg')||'')),true;
   }
   const markerRoute=pathname.match(/^\/players\/([A-Za-z0-9_]{3,20})\/marker$/);
@@ -812,7 +827,7 @@ async function handle(ctx){
 
   const matchView=pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
   if(req.method==='GET'&&matchView){
-    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,'Match not found.'),true;let changed=applyDeadlines(db,match);if(markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&!auth.user.isAdmin)return send(res,403,'This match is private to its participants.'),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;let changed=applyDeadlines(db,match);if(markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&!auth.user.isAdmin)return send(res,403,'This match is private to its participants.'),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
   }
   const matchLive=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/live$/);
   if(req.method==='GET'&&matchLive){
@@ -1044,11 +1059,11 @@ async function handle(ctx){
 
   const supportThread=pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
   if(req.method==='GET'&&supportThread){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id))return send(res,404,'Support request not found.'),true;if(markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id))saveDb(db);return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;if(markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id))saveDb(db);return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
   }
   const supportReply=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reply$/);
   if(req.method==='POST'&&supportReply){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportReply[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id))return send(res,404,'Support request not found.'),true;if(!['open','escalated'].includes(String(r.status)))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('This ticket is resolved.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportReply[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;if(!['open','escalated'].includes(String(r.status)))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('This ticket is resolved.')),true;
     const recentReplies=(r.messages||[]).filter(m=>m.authorUserId===auth.user.id&&m.source==='website'&&Date.now()-new Date(m.createdAt).getTime()<10000);
     if(recentReplies.length>=6)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Please slow down before sending more support messages.')),true;
     let content='',attachments=[],parts=null;
@@ -1173,7 +1188,7 @@ async function handle(ctx){
 
   const teamRole=pathname.match(/^\/teams\/(team_[a-f0-9]+)\/role$/);
   if(req.method==='POST'&&teamRole){
-    const auth=requireUser(req,res,db);if(!auth)return true;const team=db.teams.find(t=>t.id===teamRole[1]);if(!team||team.ownerId!==auth.user.id)return send(res,403,'Forbidden'),true;const body=await parseBody(req),memberId=String(body.memberId||''),role=String(body.role||'member');if(!team.memberIds.includes(memberId)||memberId===team.ownerId||!['captain','member'].includes(role))return redirect(res,'/teams?msg='+encodeURIComponent('Invalid team role change.')),true;team.roles=team.roles||{};team.roles[memberId]=role;team.activity=team.activity||[];team.activity.push({id:id('tact'),type:'role_change',actorUserId:auth.user.id,targetUserId:memberId,text:'Role changed to '+role,createdAt:now()});audit(db,{actorUserId:auth.user.id,action:'team_role_changed',targetType:'team',targetId:team.id,after:{memberId,role}});saveDb(db);return redirect(res,'/teams?msg='+encodeURIComponent('Team role updated.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const team=db.teams.find(t=>t.id===teamRole[1]);if(!team||team.ownerId!==auth.user.id)return send(res,403,errorView({status:403,title:'Not allowed',message:'Only the team owner can do that.',user:auth.user,actions:'<a class="button primary" href="/teams">Back to Teams</a>'})),true;const body=await parseBody(req),memberId=String(body.memberId||''),role=String(body.role||'member');if(!team.memberIds.includes(memberId)||memberId===team.ownerId||!['captain','member'].includes(role))return redirect(res,'/teams?msg='+encodeURIComponent('Invalid team role change.')),true;team.roles=team.roles||{};team.roles[memberId]=role;team.activity=team.activity||[];team.activity.push({id:id('tact'),type:'role_change',actorUserId:auth.user.id,targetUserId:memberId,text:'Role changed to '+role,createdAt:now()});audit(db,{actorUserId:auth.user.id,action:'team_role_changed',targetType:'team',targetId:team.id,after:{memberId,role}});saveDb(db);return redirect(res,'/teams?msg='+encodeURIComponent('Team role updated.')),true;
   }
 
   if(req.method==='GET'&&pathname==='/admin/platform'){
@@ -1216,7 +1231,7 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Announcement published to user inboxes.')),true;
   }
   if(req.method==='GET'&&pathname==='/admin/audit'){
-    const auth=requireAdmin(req,res,db);if(!auth)return true;return send(res,200,v.auditPage(db,auth.user)),true;
+    const auth=requireAdmin(req,res,db);if(!auth)return true;return send(res,200,v.auditPage(db,auth.user,{q:url.searchParams.get('q')||''})),true;
   }
 
   const staffNote=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/note$/);

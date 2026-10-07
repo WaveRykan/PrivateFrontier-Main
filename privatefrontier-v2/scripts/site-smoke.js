@@ -1,0 +1,184 @@
+'use strict';
+// Full-site render test. Boots the real server.js on the preview dummy data inside a
+// throwaway folder, then opens every major page as a guest, a player and an admin, and runs
+// a few end-to-end flows (gift card redeem, notifications, FrontierBOT sync endpoints).
+// It fails on an unexpected status code, a server error, a missing app shell, or visible
+// text that means a template broke ("undefined", "NaN", "[object Object]", "Invalid Date").
+// The real data/db.json is never touched.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const assert = require('node:assert/strict');
+const { spawn } = require('child_process');
+
+const APP = path.join(__dirname, '..');
+const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-site-smoke-'));
+const PORT = 3900 + Math.floor(Math.random() * 900);
+const BOT_KEY = 'site-smoke-bot-key';
+let child = null;
+
+function cleanup() {
+  if (child && !child.killed) child.kill();
+  const link = path.join(SANDBOX, 'node_modules');
+  try { fs.unlinkSync(link); } catch { try { fs.rmdirSync(link); } catch {} }
+  try { fs.rmSync(SANDBOX, { recursive: true, force: true }); } catch {}
+}
+process.on('exit', cleanup);
+
+for (const item of ['server.js', 'package.json', 'lib', 'public']) fs.cpSync(path.join(APP, item), path.join(SANDBOX, item), { recursive: true });
+fs.mkdirSync(path.join(SANDBOX, 'data'), { recursive: true });
+fs.symlinkSync(path.join(APP, 'node_modules'), path.join(SANDBOX, 'node_modules'), 'junction');
+
+const store = require(path.join(SANDBOX, 'lib', 'store.js'));
+const dbFile = path.resolve(store.DB_FILE);
+assert.ok(dbFile.startsWith(SANDBOX + path.sep), 'the smoke test must only ever write inside its sandbox');
+const { db, sessions, ids } = require(path.join(APP, 'preview', 'seed.js'))(SANDBOX);
+fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
+
+function request(method, pathname, { who = null, form = null, json = null, headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const body = form ? new URLSearchParams(form).toString() : json ? JSON.stringify(json) : null;
+    const req = http.request({
+      host: '127.0.0.1', port: PORT, method, path: pathname,
+      headers: {
+        ...(who ? { cookie: 'pf_session=' + sessions[who] } : {}),
+        ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
+        ...(json ? { 'content-type': 'application/json' } : {}),
+        ...(body ? { 'content-length': Buffer.byteLength(body) } : {}),
+        ...headers
+      }
+    }, (res) => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+async function waitForServer() {
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    try { if ((await request('GET', '/login')).status === 200) return; } catch {}
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error('server did not start on port ' + PORT);
+}
+
+function visibleText(html) {
+  return html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ');
+}
+
+const problems = [];
+async function page(who, pathname, expected = 200, check = null) {
+  const res = await request('GET', pathname, { who });
+  const label = (who || 'guest') + ' GET ' + pathname;
+  if (res.status !== expected) { problems.push(`${label}: expected ${expected}, got ${res.status}${res.headers.location ? ' → ' + res.headers.location : ''}`); return res; }
+  if (res.status === 200 && String(res.headers['content-type'] || '').includes('text/html')) {
+    const text = visibleText(res.body);
+    const broken = text.match(/\bundefined\b|\bNaN\b|\[object Object\]|Invalid Date/);
+    if (broken) problems.push(`${label}: visible "${broken[0]}" near "${text.slice(Math.max(0, broken.index - 60), broken.index + 40).replace(/\s+/g, ' ').trim()}"`);
+    if (who && pathname !== '/admin/live' && !res.body.includes('class="sidebar"')) problems.push(`${label}: missing the signed-in app shell`);
+  }
+  if (check) {
+    try { check(res); } catch (err) { problems.push(`${label}: ${err.message}`); }
+  }
+  return res;
+}
+
+(async () => {
+  child = spawn(process.execPath, ['server.js'], {
+    cwd: SANDBOX,
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY }
+  });
+  let serverErrors = '';
+  child.stderr.on('data', (d) => { serverErrors += d; });
+  await waitForServer();
+
+  // ---- Guest
+  await page(null, '/login');
+  await page(null, '/dashboard', 303);
+  await page(null, '/admin', 303);
+  await page(null, '/this-page-does-not-exist', 404, (r) => assert.match(r.body, /Page not found/));
+
+  // ---- Player: every page in the navigation and the main detail pages
+  const playerPages = [
+    '/dashboard', '/matches', '/matches?tab=ongoing', '/matches/create', '/matches/code',
+    '/matches/' + ids.live1v1, '/matches/' + ids.ready2v2, '/matches/' + ids.settled,
+    '/wallet', '/transactions?type=giftcards', '/leaderboard', '/referrals',
+    '/profile', '/players/' + ids.vortex.username, '/players', '/teams', '/teams/create',
+    '/tournaments', '/tournaments?tab=past', '/tournaments/' + ids.tournament,
+    '/support', '/support/' + ids.supportOpen, '/support/' + ids.supportResolved,
+    '/notifications', '/notifications?tab=unread', '/notifications?tab=tournaments',
+    '/settings', '/settings/streamer', '/search?q=vortex', '/rules'
+  ];
+  for (const p of playerPages) await page('player', p);
+  await page('player', '/dashboard', 200, (r) => {
+    for (const href of ['/dashboard', '/matches', '/tournaments', '/leaderboard', '/teams', '/referrals', '/wallet', '/notifications', '/profile', '/settings', '/support']) {
+      assert.ok(r.body.includes(`href="${href}"`), 'navigation links to ' + href);
+    }
+    assert.ok(!r.body.includes('href="/matchmaking"'), 'no Matchmaking links anywhere in the shell');
+    assert.ok(r.body.includes('class="notif-menu"'), 'bell drop-down is present');
+  });
+  await page('player', '/matches', 200, (r) => assert.ok(!/>Matchmaking</.test(r.body), 'no Matchmaking button on the Matches page'));
+  await page('player', '/matchmaking', 303, (r) => assert.equal(r.headers.location, '/matches'));
+  await page('player', '/admin', 403, (r) => assert.match(r.body, /staff only/));
+  await page('player', '/matches/mat_ffffffffffffffff', 404, (r) => assert.match(r.body, /Match not found/));
+  await page('player', '/support/sup_ffffffffffffffff', 404, (r) => assert.match(r.body, /Ticket not found/));
+  await page('player', '/fonts/rubik-latin.woff2', 200, (r) => assert.equal(r.headers['content-type'], 'font/woff2'));
+  await page('player', '/styles.css', 200, (r) => assert.ok(!r.body.includes('fonts.googleapis.com'), 'no webfont CDN'));
+
+  // ---- Admin: every admin tab and the staff view of a dispute
+  const adminPages = ['/admin', '/admin/players', '/admin/players?filter=flagged&sort=name', '/admin/support', '/admin/support?stage=resolved',
+    '/admin/tournaments', '/admin/gift-cards', '/admin/gift-cards?status=disabled', '/admin/platform', '/admin/audit', '/matches/' + ids.disputed];
+  for (const p of adminPages) await page('admin', p, 200, p.startsWith('/admin') ? (r) => assert.ok(r.body.includes('class="admin-nav"'), 'admin tab bar') : null);
+  await page('admin', '/admin/live', 200, (r) => assert.ok(r.body.includes('Needs attention') && !r.body.includes('<html'), 'live fragment only'));
+
+  // ---- Flow: redeem the demo promo code as the player
+  const before = (await request('GET', '/wallet', { who: 'player' })).body;
+  const redeem = await request('POST', '/wallet/redeem', { who: 'player', form: { code: 'launch-2026' } });
+  if (redeem.status !== 303 || !/Gift%20card%20redeemed/.test(redeem.headers.location || '')) problems.push('player redeem: unexpected ' + redeem.status + ' ' + redeem.headers.location);
+  const again = await request('POST', '/wallet/redeem', { who: 'player', form: { code: 'LAUNCH2026' } });
+  if (!/already%20redeemed/.test(again.headers.location || '')) problems.push('second redeem of the same code was not refused');
+  const after = (await request('GET', '/transactions?type=giftcards', { who: 'player' })).body;
+  if (before === after || !after.includes('+5 Tokens')) problems.push('gift card transaction missing from the wallet');
+
+  // ---- Flow: notifications mark-all-read returns to the inbox
+  const readAll = await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications?tab=unread' } });
+  if (readAll.headers.location !== '/notifications?tab=unread') problems.push('mark all read did not return to the inbox tab');
+
+  // ---- Flow: FrontierBOT endpoints and missing-room recovery
+  const auth = { authorization: 'Bearer ' + BOT_KEY };
+  const denied = await request('GET', '/api/bot/support/outbox');
+  if (denied.status !== 401) problems.push('bot API accepted a request without the key');
+  const outbox = await request('GET', '/api/bot/support/outbox', { headers: auth });
+  const firstTickets = JSON.parse(outbox.body).tickets || [];
+  if (!firstTickets.some((t) => t.id === ids.supportOpen)) problems.push('open ticket without a Discord room should be in the outbox');
+  await request('POST', '/api/bot/support/' + ids.supportOpen + '/link', { headers: auth, json: { channelId: '123456789012345678', staffMessageId: '1' } });
+  const linked = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+  if (linked.tickets.some((t) => t.id === ids.supportOpen)) problems.push('linked ticket should leave the outbox');
+  const missing = await request('POST', '/api/bot/support/' + ids.supportOpen + '/channel-missing', { headers: auth, json: { channelId: '123456789012345678' } });
+  if (missing.status !== 200 || !JSON.parse(missing.body).relinkPending) problems.push('channel-missing was not accepted');
+  const relink = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+  if (!relink.tickets.some((t) => t.id === ids.supportOpen)) problems.push('ticket with a deleted room should be queued for a new room');
+  await page('admin', '/admin', 200, (r) => assert.match(visibleText(r.body), /Online/, 'bot shows online after polling'));
+
+  if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
+
+  if (problems.length) {
+    console.error('Site smoke test found ' + problems.length + ' problem(s):\n- ' + problems.join('\n- '));
+    process.exitCode = 1;
+  } else {
+    console.log('PrivateFrontier site smoke test passed (' + (playerPages.length + adminPages.length + 12) + ' pages and 4 flows)');
+  }
+  cleanup();
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+  cleanup();
+});
