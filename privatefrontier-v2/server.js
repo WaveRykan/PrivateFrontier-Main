@@ -1628,19 +1628,7 @@ async function handler(req, res) {
   const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(resolve|close)$/);
   if (req.method === 'POST' && supportAction) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
-    const request = db.supportRequests.find((r) => r.id === supportAction[1]);
-    if (!request) return redirect(res, '/admin/support?msg=Support%20request%20not%20found');
-    request.status = 'resolved';
-    request.resolvedAt = now();
-    request.resolvedByDiscordId = auth.user.discordId || null;
-    request.emergencyEscalatedAt = null;
-    request.emergencyEscalatedByDiscordId = null;
-    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
-    request.updatedAt = now();
-    request.updatedByUserId = auth.user.id;
-    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'resolve support request ' + request.id, createdAt: now() });
-    saveDb(db);
-    return redirect(res, '/admin/support?msg=' + encodeURIComponent('Support request resolved'));
+    return redirect(res, '/support/' + supportAction[1] + '?msg=' + encodeURIComponent('V9 requires a resolution category and written reason. Use Resolve Ticket on this page.'));
   }
 
   if (req.method === 'GET' && pathname === '/admin') {
@@ -1709,8 +1697,11 @@ async function handler(req, res) {
     const maxPlayers = Math.max(2, Math.min(128, Number(body.maxPlayers || 16)));
     const prizeCents = Math.max(0, Math.min(100000000, Number(body.prizeCents || 0)));
     if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region)) return redirect(res, '/admin?msg=Invalid%20tournament');
-    db.tournaments.push({ id: id('trn'), title, mode, region, maxPlayers, prizeCents, status: 'open', playerIds: [], createdAt: now(), createdByUserId: auth.user.id });
+    const tournament = { id: id('trn'), title, mode, region, maxPlayers, prizeCents, status: 'open', playerIds: [], createdAt: now(), createdByUserId: auth.user.id };
+    db.tournaments.push(tournament);
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Created tournament ${title}`, createdAt: now() });
+    for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', title + ' is now open in ' + region + '.', '/tournaments');
+    audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { title, mode, region, maxPlayers, prizeCents } });
     saveDb(db);
     return redirect(res, '/admin?msg=Tournament%20created');
   }
@@ -1718,24 +1709,13 @@ async function handler(req, res) {
   const settleAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/settle$/);
   if (req.method === 'POST' && settleAdmin) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === settleAdmin[1]);
-    const body = await parseBody(req);
-    if (match && settleMatch(db, match, String(body.winnerId || ''), 'admin')) {
-      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Settled ${match.id}`, createdAt: now() });
-      saveDb(db);
-    }
-    return redirect(res, '/admin?msg=Dispute%20settled');
+    return redirect(res, '/matches/' + settleAdmin[1] + '?msg=' + encodeURIComponent('V9 requires a staff decision reason. Use the dispute controls on this match.'));
   }
 
   const cancelAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/cancel$/);
   if (req.method === 'POST' && cancelAdmin) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === cancelAdmin[1]);
-    if (match && refundMatch(db, match)) {
-      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Refunded ${match.id}`, createdAt: now() });
-      saveDb(db);
-    }
-    return redirect(res, '/admin?msg=Match%20refunded');
+    return redirect(res, '/matches/' + cancelAdmin[1] + '?msg=' + encodeURIComponent('V9 requires a staff decision reason. Use No Contest + Refund on the match page.'));
   }
 
   return send(res, 404, views.layout({ title: 'Not Found', body: '<main class="access-shell"><section class="access-card"><h2>404</h2><p class="muted">Page not found.</p><a class="button primary" href="/">Go home</a></section></main>' }));
