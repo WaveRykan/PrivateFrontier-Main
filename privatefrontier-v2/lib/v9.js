@@ -72,6 +72,12 @@ function resolveRosterChoice(db,user,value){
   if(teammate.bannedAt||['restricted','suspended'].includes(String(teammate.accountStanding||'good')))return {error:'That teammate is not eligible for competitive matches.'};
   return {team,teammate,rosterChoice:team.id+'|'+teammate.id};
 }
+function hasEntryLock(db,matchId,userId){
+  return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_lock');
+}
+function hasEntryRefund(db,matchId,userId){
+  return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_refund');
+}
 function addSystem(match,text,type='system',actorUserId=null,meta=null){return addMatchEvent(match,type,text,actorUserId,meta);}
 function supportMessage(request,{user=null,role='user',content='',attachments=[],kind='message',source='website'}={}){
   request.messages=Array.isArray(request.messages)?request.messages:[];
@@ -108,12 +114,17 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
 }
 function refund(db,match,reason='Match cancelled',status='cancelled'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
-  const players=matchPlayerIds(match);
-  for(const uid of players)appendLedger(db,{userId:uid,amountCents:Number(match.entryCents||0),type:'match_refund',matchId:match.id,note:reason});
+  const players=matchPlayerIds(match),refunded=[];
+  for(const uid of players){
+    if(hasEntryLock(db,match.id,uid)&&!hasEntryRefund(db,match.id,uid)){
+      appendLedger(db,{userId:uid,amountCents:Number(match.entryCents||0),type:'match_refund',matchId:match.id,note:reason});
+      refunded.push(uid);
+    }
+  }
   match.status=status;match.cancelledAt=now();match.cancelReason=reason;
-  addSystem(match,reason+'. Locked Tokens refunded to every rostered player.',status,null);
-  audit(db,{action:'match_refund',targetType:'match',targetId:match.id,after:{reason,status,playerIds:players}});
-  for(const uid of players)notify(db,uid,'match_cancelled','Match cancelled',reason+' Your locked entry was refunded.','/matches/'+match.id);
+  addSystem(match,reason+'. Locked Tokens were returned to every player who had committed an entry.',status,null);
+  audit(db,{action:'match_refund',targetType:'match',targetId:match.id,after:{reason,status,refundedPlayerIds:refunded}});
+  for(const uid of players)notify(db,uid,'match_cancelled','Match cancelled',reason+(refunded.includes(uid)?' Your locked entry was refunded.':' No Token entry had been locked from your account.'),'/matches/'+match.id);
   return true;
 }
 function qualifyReferrals(db,userId){
@@ -185,8 +196,8 @@ function createMatch(db,user,raw={}){
   if(invalid)return {error:invalid};
   const match={id:id('mat'),mode,region,ruleset,firstTo,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
   db.matches.push(match);
-  for(const uid of creatorPlayerIds)appendLedger(db,{userId:uid,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
-  addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'.','created',user.id);
+  appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+  addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked; teammates commit their own entry when they Ready.','created',user.id);
   if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
   user.lastMatchSettings={mode,region,ruleset,firstTo,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
   const presetName=String(raw.savePresetName||'').trim().slice(0,24);
@@ -197,7 +208,7 @@ function createMatch(db,user,raw={}){
     user.savedMatchPresets.push(next);
   }
   audit(db,{actorUserId:user.id,action:'match_created',targetType:'match',targetId:match.id,after:{...user.lastMatchSettings,creatorPlayerIds,creatorTeamId}});
-  for(const uid of creatorPlayerIds.filter(uid=>uid!==user.id))notify(db,uid,'match_joined','Added to 2v2 match','@'+user.username+' selected you as their teammate. Your '+money(entryCents)+' entry is locked.','/matches/'+match.id);
+  for(const uid of creatorPlayerIds.filter(uid=>uid!==user.id))notify(db,uid,'match_joined','Added to 2v2 match','@'+user.username+' selected you as their teammate. Your '+money(entryCents)+' entry will only lock when you personally press Ready.','/matches/'+match.id);
   return {match};
 }
 function parseMultipart(req,maxBytes){
@@ -471,10 +482,10 @@ async function handle(ctx){
     const incompatible=joinerPlayerIds.filter(uid=>{const u=db.users.find(x=>x.id===uid);return match.platformPreference!=='both'&&u&&u.platformPreference!=='both'&&u.platformPreference!==match.platformPreference;});
     if(incompatible.length&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players. Everyone on your roster must be compatible.')),true;
     match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
-    for(const uid of joinerPlayerIds)appendLedger(db,{userId:uid,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
-    addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match.','joined',auth.user.id);
+    appendLedger(db,{userId:auth.user.id,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+    addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked; teammates commit their own entry when they Ready.','joined',auth.user.id);
     for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined','Opponent side joined','The opposing roster joined your match. Ready up when prepared.','/matches/'+match.id);
-    for(const uid of joinerPlayerIds)notify(db,uid,'match_joined','Match joined','Your '+money(match.entryCents)+' entry is locked. Every rostered player must Ready before play begins.','/matches/'+match.id);
+    for(const uid of joinerPlayerIds)notify(db,uid,'match_joined','Match joined',uid===auth.user.id?('Your '+money(match.entryCents)+' captain entry is locked. Every rostered player must Ready before play begins.'):('You were selected as a teammate. Your '+money(match.entryCents)+' entry will lock only when you personally press Ready.'),'/matches/'+match.id);
     audit(db,{actorUserId:auth.user.id,action:'match_joined',targetType:'match',targetId:match.id,after:{joinerPlayerIds,joinerTeamId}});
     saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Joined. Every rostered player must Ready.')),true;
   }
@@ -499,7 +510,12 @@ async function handle(ctx){
     if(m.status!=='ready'||!participant(m,auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The ready check is no longer active.')),true;
     m.readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];
     if(!m.readyUserIds.includes(auth.user.id)){
-      m.readyUserIds.push(auth.user.id);addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);
+      if(!hasEntryLock(db,m.id,auth.user.id)){
+        if(userBalance(db,auth.user.id)<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
+        appendLedger(db,{userId:auth.user.id,amountCents:-Number(m.entryCents||0),type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
+        addSystem(m,'@'+auth.user.username+' committed '+money(m.entryCents)+' and is ready.','ready',auth.user.id);
+      }else addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);
+      m.readyUserIds.push(auth.user.id);
       for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_ready','Player ready','@'+auth.user.username+' is ready.','/matches/'+m.id);
     }
     const required=matchPlayerIds(m);
