@@ -133,6 +133,7 @@ function normalizeDb(db) {
     if (request.emergencyMisuseWarningAt === undefined) request.emergencyMisuseWarningAt = null;
     if (request.emergencyMisuseWarningByDiscordId === undefined) request.emergencyMisuseWarningByDiscordId = null;
     if (request.reopenRequest === undefined) request.reopenRequest = null;
+    if (request.feedback === undefined) request.feedback = null;
     if (!Number.isInteger(request.discordStateVersion)) request.discordStateVersion = 0;
     if (!Number.isInteger(request.discordStateDeliveredVersion)) request.discordStateDeliveredVersion = 0;
     for (const message of request.messages) {
