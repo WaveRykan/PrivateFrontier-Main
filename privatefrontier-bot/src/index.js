@@ -30,6 +30,7 @@ const WEBSITE_URL = (process.env.PRIVATEFRONTIER_URL || 'http://localhost:3000')
 const API_URL = (process.env.PRIVATEFRONTIER_API_URL || WEBSITE_URL).replace(/\/$/, '');
 const BOT_API_KEY = process.env.BOT_API_KEY || '';
 const BOT_OWNER_ID = process.env.BOT_OWNER_ID || '';
+const VERIFIED_ROLE_ID = process.env.DISCORD_VERIFIED_ROLE_ID || '';
 
 if (!TOKEN || !CLIENT_ID) {
   console.error('Missing DISCORD_TOKEN or DISCORD_CLIENT_ID. Copy .env.example to .env and fill them in.');
@@ -149,6 +150,49 @@ class PlatformApi {
 
   tournaments() {
     return this.request('/api/bot/tournaments');
+  }
+
+  supportCreate(payload) {
+    return this.request('/api/bot/support/create', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  supportOutbox() {
+    return this.request('/api/bot/support/outbox');
+  }
+
+  supportLink(requestId, threadId, staffMessageId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/link', {
+      method: 'POST',
+      body: JSON.stringify({ threadId, staffMessageId })
+    });
+  }
+
+  supportByThread(threadId) {
+    return this.request('/api/bot/support/thread/' + encodeURIComponent(threadId));
+  }
+
+  supportMessage(requestId, payload) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/messages', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  supportDelivered(messageId) {
+    return this.request('/api/bot/support/messages/' + encodeURIComponent(messageId) + '/delivered', {
+      method: 'POST',
+      body: '{}'
+    });
+  }
+
+  supportStatus(requestId, status) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/status', {
+      method: 'POST',
+      body: JSON.stringify({ status })
+    });
   }
 }
 
