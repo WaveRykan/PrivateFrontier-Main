@@ -2577,6 +2577,38 @@ async function handler(req, res) {
     return redirect(res, `/admin?msg=${encodeURIComponent(`${count} invite code(s) generated`)}`);
   }
 
+  const adminStanding = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/standing$/);
+  if (req.method === 'POST' && adminStanding) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const target = db.users.find((u) => u.id === adminStanding[1]);
+    if (!target || target.isAdmin) return redirect(res, '/admin?msg=' + encodeURIComponent('Invalid user.'));
+    const body = await parseBody(req);
+    const standing = String(body.standing || '').toLowerCase();
+    if (!['good','warning','restricted'].includes(standing)) return redirect(res, '/admin?msg=' + encodeURIComponent('Invalid account standing.'));
+    const before = target.accountStanding || 'good';
+    target.accountStanding = standing;
+    addAudit(db, { actorUserId: auth.user.id, action: 'set_account_standing', entityType: 'user', entityId: target.id, before: { standing: before }, after: { standing } });
+    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'Set @' + target.username + ' standing to ' + standing, createdAt: now() });
+    saveDb(db);
+    return redirect(res, '/admin?msg=' + encodeURIComponent('Account standing updated.'));
+  }
+
+  const adminStaffNote = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/note$/);
+  if (req.method === 'POST' && adminStaffNote) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const target = db.users.find((u) => u.id === adminStaffNote[1]);
+    if (!target || target.isAdmin) return redirect(res, '/admin?msg=' + encodeURIComponent('Invalid user.'));
+    const body = await parseBody(req);
+    const note = String(body.note || '').trim().slice(0, 1000);
+    if (note.length < 3) return redirect(res, '/admin?msg=' + encodeURIComponent('Staff note must be at least 3 characters.'));
+    target.staffNotes = Array.isArray(target.staffNotes) ? target.staffNotes : [];
+    target.staffNotes.push({ id: id('note'), text: note, adminUserId: auth.user.id, createdAt: now() });
+    target.staffNotes = target.staffNotes.slice(-100);
+    addAudit(db, { actorUserId: auth.user.id, action: 'add_staff_note', entityType: 'user', entityId: target.id, metadata: { noteId: target.staffNotes[target.staffNotes.length-1].id } });
+    saveDb(db);
+    return redirect(res, '/admin?msg=' + encodeURIComponent('Private staff note added.'));
+  }
+
   const adminUserAction = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/(hide-leaderboard|show-leaderboard|hide-profile|show-profile|ban|unban)$/);
   if (req.method === 'POST' && adminUserAction) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
