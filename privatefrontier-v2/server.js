@@ -110,8 +110,15 @@ function requireUser(req, res, db) {
   auth.user.unreadNotificationsCount = (db.notifications || []).filter((n) => n.userId === auth.user.id && !n.readAt).length;
   auth.user.platformMaintenance = db.settings?.maintenance || null;
   const session = (db.sessions || []).find((s) => s.token === auth.token);
-  if (session) session.lastSeenAt = now();
-  if (ipChanged) saveDb(db);
+  let sessionChanged = false;
+  if (session) {
+    const last = new Date(session.lastSeenAt || session.createdAt || 0).getTime();
+    if (!Number.isFinite(last) || Date.now() - last > 5 * 60 * 1000) {
+      session.lastSeenAt = now();
+      sessionChanged = true;
+    }
+  }
+  if (ipChanged || sessionChanged) saveDb(db);
   return auth;
 }
 
@@ -1042,7 +1049,13 @@ async function handler(req, res) {
           });
         }
       }
-      const session = createSession(db, user.id, { ip: requestIp, userAgent: req.headers['user-agent'] || '' });
+      const userAgent = String(req.headers['user-agent'] || '');
+      const knownDevice = (db.sessions || []).some((s) => s.userId === user.id && s.ip === requestIp && s.userAgent === userAgent);
+      const session = createSession(db, user.id, { ip: requestIp, userAgent });
+      if (!linked.created && !knownDevice) {
+        notify(db, user.id, 'security', 'New sign-in', 'A new PrivateFrontier session signed in through Discord.', '/settings');
+        audit(db, { actorUserId: user.id, action: 'new_device_signin', targetType: 'session', targetId: session.id, meta: { ip: requestIp, userAgent: userAgent.slice(0, 120) } });
+      }
       saveDb(db);
       const needsOnboarding = !user.onboarding?.completedAt;
       return redirect(res, needsOnboarding ? '/onboarding' : (linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. PrivateFrontier account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.')), {
