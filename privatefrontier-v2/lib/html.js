@@ -583,7 +583,7 @@ function supportAdminPage(db,user,flash=''){
 function rulesPage(db,user){ return layout({title:'Rules',user,active:'',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PLATFORM RULES</div><h1>Match rules</h1><p class="muted">A simple ruleset for PrivateFrontier testing. Replace with lawyer-reviewed production terms before real-money launch.</p></div></section><section class="rules-list"><article><b>01</b><div><h3>Match confirmation</h3><p>Both captains submit the winner. Matching reports settle automatically. Conflicting reports create a dispute.</p></div></article><article><b>02</b><div><h3>Locked entries</h3><p>Test credits are locked when a challenge is created or joined. They cannot be used in another match until settlement or refund.</p></div></article><article><b>03</b><div><h3>Disputes</h3><p>During a dispute, entries remain locked. The owner can award either side or cancel and refund the match.</p></div></article><article><b>04</b><div><h3>Fair play</h3><p>Cheating, collusion, multi-account abuse, false result reporting and intentionally exploiting the platform can result in removal.</p></div></article><article><b>05</b><div><h3>Private access</h3><p>Sign-in requires Discord membership and the configured verified role. Platform access can also be restricted by the owner.</p></div></article><article><b>06</b><div><h3>Test environment</h3><p>Current balances are simulated credits only. Real payment, withdrawal and KYC logic is intentionally disabled.</p></div></article></section></main>`}); }
 
 function adminPage(db,user,flash=''){
-  const disputes=db.matches.filter(m=>m.status==='disputed');
+  const disputes=db.matches.filter(m=>['disputed','staff_review'].includes(m.status));
   const blocked=db.users.filter(u=>u.bannedAt).length, hidden=db.users.filter(u=>u.profileHiddenAt||u.leaderboardHiddenAt).length;
   const linked=db.users.filter(u=>u.discordId).length;
   return layout({title:'Admin',user,active:'admin',flash,body:`<main class="app-shell">
@@ -622,4 +622,4 @@ function adminPage(db,user,flash=''){
   </main>`});
 }
 
-module.exports={esc,layout,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,teamsPage,createTeamPage,tournamentsPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};
+module.exports={esc,layout,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,onboardingPage,settingsPage,connectionsPage,transactionsPage,referralsPage,notificationsPage,teamsPage,createTeamPage,tournamentsPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};
