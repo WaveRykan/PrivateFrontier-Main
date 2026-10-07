@@ -388,6 +388,12 @@ const builders = [
     .addStringOption(o => o.setName('reason').setDescription('Reason').setRequired(false).setMaxLength(1000)),
 
   new SlashCommandBuilder()
+    .setName('untimeout')
+    .setDescription('Remove a member timeout')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true)),
+
+  new SlashCommandBuilder()
     .setName('kick')
     .setDescription('Kick a member')
     .setDefaultMemberPermissions(PermissionFlagsBits.KickMembers)
@@ -399,6 +405,13 @@ const builders = [
     .setDescription('Ban a member')
     .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers)
     .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Reason').setRequired(false).setMaxLength(1000)),
+
+  new SlashCommandBuilder()
+    .setName('unban')
+    .setDescription('Unban a user by Discord user ID')
+    .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers)
+    .addStringOption(o => o.setName('user_id').setDescription('Discord user ID').setRequired(true))
     .addStringOption(o => o.setName('reason').setDescription('Reason').setRequired(false).setMaxLength(1000)),
 
   new SlashCommandBuilder()
@@ -487,9 +500,11 @@ const client = new Client({
 
 client.once('ready', () => {
   console.log(`PrivateFrontier bot logged in as ${client.user.tag}`);
+  const state = loadState();
+  const maintenance = Boolean(state.maintenance?.enabled);
   client.user.setPresence({
-    activities: [{ name: 'PrivateFrontier matches', type: ActivityType.Competing }],
-    status: 'online'
+    activities: [{ name: maintenance ? 'Maintenance' : 'PrivateFrontier matches', type: maintenance ? ActivityType.Watching : ActivityType.Competing }],
+    status: maintenance ? 'idle' : 'online'
   });
 });
 
@@ -721,6 +736,16 @@ client.on('interactionCreate', async interaction => {
       return interaction.reply({ content: '<@' + target.id + '> timed out for ' + minutes + ' minute(s).', ephemeral: true });
     }
 
+    if (interaction.commandName === 'untimeout') {
+      const target = interaction.options.getUser('user', true);
+      const member = await interaction.guild.members.fetch(target.id).catch(() => null);
+      if (!member) return interaction.reply({ content: 'Member not found.', ephemeral: true });
+      if (!member.moderatable) return interaction.reply({ content: 'I cannot edit this member timeout. Check role hierarchy and bot permissions.', ephemeral: true });
+      await member.timeout(null, 'Timeout removed by ' + interaction.user.tag);
+      await sendGuildLog(interaction.guild, config, embed('Timeout removed', '<@' + target.id + '>\nModerator: <@' + interaction.user.id + '>', COLORS.green));
+      return interaction.reply({ content: 'Removed timeout from <@' + target.id + '>.', ephemeral: true });
+    }
+
     if (interaction.commandName === 'kick') {
       const target = interaction.options.getUser('user', true);
       const reason = interaction.options.getString('reason') || 'No reason provided';
@@ -741,6 +766,17 @@ client.on('interactionCreate', async interaction => {
       await interaction.guild.members.ban(target.id, { reason });
       await sendGuildLog(interaction.guild, config, embed('Member banned', target.tag + ' (' + target.id + ')\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.yellow));
       return interaction.reply({ content: target.tag + ' was banned.', ephemeral: true });
+    }
+
+    if (interaction.commandName === 'unban') {
+      const userId = interaction.options.getString('user_id', true).trim();
+      const reason = interaction.options.getString('reason') || 'No reason provided';
+      if (!/^\d{17,20}$/.test(userId)) return interaction.reply({ content: 'Enter a valid Discord user ID.', ephemeral: true });
+      const existing = await interaction.guild.bans.fetch(userId).catch(() => null);
+      if (!existing) return interaction.reply({ content: 'That user is not currently banned.', ephemeral: true });
+      await interaction.guild.members.unban(userId, reason);
+      await sendGuildLog(interaction.guild, config, embed('User unbanned', existing.user.tag + ' (' + userId + ')\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.green));
+      return interaction.reply({ content: existing.user.tag + ' was unbanned.', ephemeral: true });
     }
 
     if (interaction.commandName === 'purge') {
@@ -906,6 +942,17 @@ async function registerCommands() {
     console.log(`Registered ${commands.length} global commands.`);
   }
 }
+
+process.on('SIGINT', () => {
+  console.log('Shutting down FrontierBOT...');
+  client.destroy();
+  process.exit(0);
+});
+
+process.on('SIGTERM', () => {
+  client.destroy();
+  process.exit(0);
+});
 
 (async () => {
   await registerCommands();
