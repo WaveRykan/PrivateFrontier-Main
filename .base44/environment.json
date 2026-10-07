@@ -1,0 +1,15 @@
+{
+  "previewPort": 3000,
+  "healthPath": "/",
+  "startCommand": "docker compose -f docker-compose.base44.yml up -d",
+  "secrets": [
+    { "name": "DISCORD_CLIENT_ID", "description": "Discord OAuth application client ID from the Discord Developer Portal", "requiredAtBoot": false },
+    { "name": "DISCORD_CLIENT_SECRET", "description": "Discord OAuth application client secret from the Discord Developer Portal", "requiredAtBoot": false },
+    { "name": "DISCORD_GUILD_ID", "description": "Discord server (guild) ID that members must belong to", "requiredAtBoot": false },
+    { "name": "DISCORD_VERIFIED_ROLE_ID", "description": "Discord role ID required for access verification", "requiredAtBoot": false },
+    { "name": "DISCORD_OWNER_ID", "description": "Discord user ID of the platform owner (linked to admin account on first login)", "requiredAtBoot": false },
+    { "name": "DISCORD_INVITE_URL", "description": "Discord server invite URL shown on the verify screen", "requiredAtBoot": false },
+    { "name": "DISCORD_REDIRECT_URI", "description": "Discord OAuth redirect URI (defaults to http://localhost:3000/auth/discord/callback)", "requiredAtBoot": false },
+    { "name": "BOT_API_KEY", "description": "Shared secret for FrontierBOT support sync API (optional, disables bot API if unset)", "requiredAtBoot": false }
+  ]
+}

@@ -55,7 +55,39 @@ function registerPage(code,message=''){ return layout({title:'Create Account',bo
 function loginPage(message=''){ return layout({title:'Login',body:`<main class="access-shell"><section class="access-card wide"><div class="eyebrow">MEMBER LOGIN</div><h2>Welcome back</h2><p class="muted">Sign in to access your matches and account.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/login" class="stack"><label>Email</label><input type="email" name="email" required><label>Password</label><input type="password" name="password" required><button class="primary big" type="submit">Log in</button></form><p class="tiny">Registration requires an owner-generated invitation.</p></section></main>`}); }
 
 function discordLoginPage({message='',inviteUrl='',configured=true}={}){
-  return layout({title:'Discord Access',body:`<main class="access-shell"><section class="access-card discord-login-card"><div class="access-top"><div class="brand-large"><span>PRIVATE</span><b>FRONTIER</b></div><span class="private-badge">DISCORD ACCESS</span></div><h1>Join. Verify. Play.</h1><p class="muted">PrivateFrontier uses the official Discord server for access. Join the server first, complete server verification, then verify your access here.</p>${message?`<div class="error">${esc(message)}</div>`:''}<div class="discord-access-steps"><div class="discord-access-step"><span class="step-number">1</span><div><b>Join the Discord server</b><small>Already in the server? Skip to step 2.</small></div>${inviteUrl?`<a class="button secondary" href="${esc(inviteUrl)}" target="_blank" rel="noopener">Join server</a>`:`<span class="step-missing">Invite not configured</span>`}</div><div class="discord-access-step"><span class="step-number">2</span><div><b>Verify your access</b><small>After you receive the Verified role, continue below.</small></div>${configured?`<a class="button discord-auth-button" href="/auth/discord"><span class="discord-dot">●</span> Verify & Continue</a>`:`<span class="step-missing">Login not configured</span>`}</div></div><div class="discord-login-notes"><span>✓ Discord membership checked on every sign-in</span><span>✓ Verified role required</span><span>✓ Restricted accounts cannot enter</span></div><div class="legal-note"><span class="test-dot"></span> TEST MODE · No real-money deposits or withdrawals are enabled.</div></section></main>`});
+  const svgShield='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.5 8.5 8 11 4.5-2.5 8-6 8-11V5l-8-3z"/><path d="m9 12 2 2 4-4"/></svg>';
+  const svgSword='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 3.5 21 3l-.5 6.5L9 21l-3-3L14.5 3.5z"/><path d="m3 21 3-3"/><path d="m13 7 4 4"/></svg>';
+  const svgTrophy='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v3a6 6 0 0 1-12 0V4z"/><path d="M6 5H3v1a3 3 0 0 0 3 3"/><path d="M18 5h3v1a3 3 0 0 1-3 3"/><path d="M10 13v4a2 2 0 0 0 4 0v-4"/><path d="M8 21h8"/></svg>';
+  const svgUsers='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 21v-1a6 6 0 0 1 12 0v1"/><path d="M16 11a3 3 0 0 0 0-6"/><path d="M21 21v-1a6 6 0 0 0-4-5.7"/></svg>';
+  const svgDiscord='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.3 5.3A17 17 0 0 0 15 4l-.2.4a13 13 0 0 1 3.8 1.9 12 12 0 0 0-10.8 0A13 13 0 0 1 11.6 4L11.4 4a17 17 0 0 0-4.3 1.3C3.7 9.3 3 13.2 3.3 17a17 17 0 0 0 5.2 2.6l.5-1a11 11 0 0 1-1.7-.8l.4-.3a12 12 0 0 0 10.6 0l.4.3a11 11 0 0 1-1.7.8l.5 1a17 17 0 0 0 5.2-2.6c.4-4.5-.6-8.4-3.4-11.7zM9 15c-.8 0-1.5-.8-1.5-1.8s.7-1.8 1.5-1.8 1.5.8 1.5 1.8S9.8 15 9 15zm6 0c-.8 0-1.5-.8-1.5-1.8s.7-1.8 1.5-1.8 1.5.8 1.5 1.8S15.8 15 15 15z"/></svg>';
+  return layout({title:'Discord Access',body:`<main class="discord-access-shell">
+    <div class="discord-access-layout">
+      <aside class="discord-access-hero">
+        <div class="dah-brand"><span class="dah-mark">PF</span><span class="dah-word">PRIVATE<b>FRONTIER</b></span></div>
+        <div class="dah-badge"><span class="test-dot"></span> TEST MODE · NO REAL MONEY</div>
+        <h1 class="dah-title">Join.<br>Verify.<br><em>Play.</em></h1>
+        <p class="dah-sub">Discord-gated competitive matches. 1v1 & 2v2 across EU, NA and ME.</p>
+        <div class="dah-features">
+          <div class="dah-feature"><span class="dah-ficon">${svgShield}</span><div><b>Discord Secured</b><small>Membership & Verified role checked every sign-in</small></div></div>
+          <div class="dah-feature"><span class="dah-ficon">${svgSword}</span><div><b>1v1 & 2v2 Matches</b><small>Create challenges, lock entries, confirm results</small></div></div>
+          <div class="dah-feature"><span class="dah-ficon">${svgTrophy}</span><div><b>Ranked Leaderboards</b><small>Earn from wins, climb the global standings</small></div></div>
+          <div class="dah-feature"><span class="dah-ficon">${svgUsers}</span><div><b>Teams & Tournaments</b><small>Squads, free-entry events and support tickets</small></div></div>
+        </div>
+        <div class="dah-stats"><span><b>1v1 / 2v2</b><small>Formats</small></span><span><b>EU · NA · ME</b><small>Regions</small></span><span><b>Test Credits</b><small>Economy</small></span></div>
+      </aside>
+      <section class="discord-access-panel">
+        <div class="dap-top"><span class="dap-discord-icon">${svgDiscord}</span><span class="private-badge">DISCORD ACCESS</span></div>
+        ${message?`<div class="error">${esc(message)}</div>`:''}
+        <div class="dap-steps">
+          <div class="dap-step ${inviteUrl?'':'disabled'}"><span class="dap-step-num">1</span><div class="dap-step-body"><b>Join the Discord server</b><small>Already a member? Skip to step 2.</small></div>${inviteUrl?`<a class="button secondary dap-step-btn" href="${esc(inviteUrl)}" target="_blank" rel="noopener">Join server</a>`:`<span class="step-missing">Not configured</span>`}</div>
+          <div class="dap-step ${configured?'':'disabled'}"><span class="dap-step-num">2</span><div class="dap-step-body"><b>Verify your access</b><small>Sign in with Discord to confirm your Verified role.</small></div>${configured?`<a class="button discord-auth-button dap-step-btn" href="/auth/discord"><span class="discord-dot">●</span> Verify & Continue</a>`:`<span class="step-missing">Not configured</span>`}</div>
+        </div>
+        <div class="dap-verify-cta">${configured?`<a class="dap-verify-button" href="/auth/discord"><span class="dap-vb-icon">${svgDiscord}</span><span>Verify with Discord & Enter</span><span class="dap-vb-arrow">→</span></a>`:''}</div>
+        <div class="dap-notes"><span class="dap-note"><span class="dap-check">✓</span> Discord membership checked on every sign-in</span><span class="dap-note"><span class="dap-check">✓</span> Verified role required to enter</span><span class="dap-note"><span class="dap-check">✓</span> Restricted accounts cannot join</span></div>
+        <div class="legal-note"><span class="test-dot"></span> TEST MODE · No real-money deposits or withdrawals are enabled.</div>
+      </section>
+    </div>
+  </main>`});
 }
 
 function discordAccessDeniedPage(message='Discord access required.',inviteUrl=''){
