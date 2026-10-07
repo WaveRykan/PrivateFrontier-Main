@@ -797,6 +797,8 @@ async function handler(req, res) {
                 authorName: message.authorName,
                 authorRole: message.authorRole,
                 content: message.content,
+                attachments: message.attachments || [],
+                kind: message.kind || 'message',
                 createdAt: message.createdAt
               }
             });
@@ -864,13 +866,21 @@ async function handler(req, res) {
       if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Support request is resolved.' });
       const body = await parseJsonBody(req);
       const content = String(body.content || '').trim();
-      if (!content || content.length > 2000) return sendJson(res, 400, { message: 'Message must be 1–2000 characters.' });
+      const attachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5).map((a) => ({
+        id: String(a.id || id('att')).slice(0, 80),
+        name: safeAttachmentName(a.name || 'attachment'),
+        contentType: String(a.contentType || 'application/octet-stream').slice(0,120),
+        size: Math.max(0, Number(a.size || 0)),
+        externalUrl: String(a.externalUrl || '').slice(0,1000)
+      })) : [];
+      if ((!content && attachments.length === 0) || content.length > 2000) return sendJson(res, 400, { message: 'Message or attachment required. Text must be at most 2000 characters.' });
       const message = createSupportMessage(request, {
         authorDiscordId: String(body.authorDiscordId || ''),
         authorName: String(body.authorName || 'Staff'),
         authorRole: body.authorRole === 'user' ? 'user' : 'staff',
         source: 'discord',
         content,
+        attachments,
         discordDeliveredAt: now()
       });
       saveDb(db);
@@ -923,13 +933,26 @@ async function handler(req, res) {
       if (!['open', 'resolved', 'escalated'].includes(status)) return sendJson(res, 400, { message: 'Invalid status.' });
 
       const actorDiscordId = String(body.actorDiscordId || '').trim() || null;
+      const resolutionReason = String(body.resolutionReason || '').trim().slice(0, 1500);
+      const resolutionCategory = String(body.resolutionCategory || 'Solved').trim().slice(0, 80);
 
       if (status === 'resolved') {
+        if (resolutionReason.length < 5) return sendJson(res, 400, { message: 'A resolution reason is required.' });
         request.status = 'resolved';
         request.resolvedAt = now();
         request.resolvedByDiscordId = actorDiscordId;
+        request.resolutionReason = resolutionReason;
+        request.resolutionCategory = resolutionCategory;
         request.emergencyEscalatedAt = null;
         request.emergencyEscalatedByDiscordId = null;
+        createSupportMessage(request, {
+          authorDiscordId: actorDiscordId,
+          authorName: 'PrivateFrontier',
+          authorRole: 'system',
+          source: body.actorRole === 'staff' ? 'discord' : 'website',
+          kind: 'resolution',
+          content: 'Ticket resolved (' + resolutionCategory + '): ' + resolutionReason
+        });
       } else if (status === 'escalated') {
         const resolvedAt = new Date(request.resolvedAt || 0).getTime();
         if (!['resolved', 'closed'].includes(String(request.status || '')) || !Number.isFinite(resolvedAt) || resolvedAt <= 0 || Date.now() > resolvedAt + 30000) {
@@ -942,6 +965,8 @@ async function handler(req, res) {
         request.status = 'open';
         request.resolvedAt = null;
         request.resolvedByDiscordId = null;
+        request.resolutionReason = null;
+        request.resolutionCategory = null;
         request.emergencyEscalatedAt = null;
         request.emergencyEscalatedByDiscordId = null;
       }
