@@ -94,6 +94,12 @@ function requireUser(req, res, db) {
     redirect(res, '/login');
     return null;
   }
+  if (!auth.user.discordId) {
+    if (auth.token) destroySession(db, auth.token);
+    saveDb(db);
+    redirect(res, '/login?message=' + encodeURIComponent('Discord verification is required. Sign in with your verified Discord account.'));
+    return null;
+  }
   if (auth.user.bannedAt) {
     send(res, 403, views.bannedPage('This account has been blocked by the owner.'));
     return null;
