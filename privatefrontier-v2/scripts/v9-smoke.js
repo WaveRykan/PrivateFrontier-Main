@@ -3,6 +3,8 @@ const {
   defaultDb, normalizeDb, appendLedger, userBalance, userLockedBalance, notify, snapshotSupportTranscript, matchPlayerIds, userStats
 } = require('../lib/store');
 const { _test } = require('../lib/v9');
+const html = require('../lib/html');
+const v9html = require('../lib/v9html');
 
 function user(id, username) {
   return {
@@ -153,6 +155,51 @@ function seed() {
   assert.equal(db.notifications.length,count);
   const security=notify(db,u.id,'security','Security','Always delivered','/settings');
   assert.ok(security);
+})();
+
+
+(function testCriticalPagesRenderWithMatchData() {
+  const db=seed();
+  const owner=db.users[0], opponent=db.users[2];
+  owner.isAdmin=true;
+  owner.onboarding={completedAt:new Date().toISOString(),platform:'both',region:'EU'};
+  owner.notificationPreferences={matches:true,support:true,teams:true,referrals:true,tournaments:true,announcements:true};
+  owner.connections={discord:{connected:true,username:'Alpha',id:owner.discordId},roblox:{connected:false},twitch:{connected:false},x:{connected:false}};
+  owner.streamerMode={enabled:false,hideBalance:true,hideEarnings:true,hideUsername:false,hideMatchDetails:false};
+  db.sessions.push({id:'ses_smoke',token:'smoke',userId:owner.id,ip:'127.0.0.1',userAgent:'Smoke Browser',createdAt:new Date().toISOString(),lastSeenAt:new Date().toISOString()});
+
+  const created=_test.createMatch(db,owner,{
+    mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,
+    platformPreference:'both',visibility:'public',spectatorVisible:'1'
+  });
+  assert.ok(created.match);
+  created.match.joinerId=opponent.id;
+  created.match.joinerPlayerIds=[opponent.id];
+  created.match.status='active';
+
+  const pages=[
+    ['dashboard',()=>html.dashboardPage(db,owner,'')],
+    ['matches',()=>v9html.matchesPage(db,owner,'',{})],
+    ['profile',()=>v9html.profilePage(db,owner,owner,'')],
+    ['settings',()=>v9html.settingsPage(db,owner,'')],
+    ['streamer',()=>v9html.streamerSettingsPage(db,owner,'')],
+    ['wallet',()=>v9html.walletPage(db,owner,'','all')],
+    ['leaderboard',()=>html.leaderboardPage(db,owner,'earned')],
+    ['admin',()=>html.adminPage(db,owner,'')],
+    ['tournaments',()=>html.tournamentsPage(db,owner,'',{})],
+    ['support',()=>html.supportPage(db,owner,'','','')]
+  ];
+  for(const [name,render] of pages){
+    const output=render();
+    assert.equal(typeof output,'string',name+' should return HTML');
+    assert.ok(output.includes('<!doctype html>'),name+' should render a full page');
+    assert.ok(!output.includes('undefined is not defined'),name+' should not expose a missing helper');
+  }
+
+  const dashboard=html.dashboardPage(db,owner,'');
+  assert.ok(!dashboard.includes('href="/players">Players</a>'),'Players must not appear in primary navigation');
+  assert.ok(dashboard.includes('id="globalPlayerSearch"'),'topbar player search should be present');
+  assert.ok(dashboard.includes('pf-token-icon'),'PF Token mark should be used in the authenticated shell');
 })();
 
 console.log('PrivateFrontier V9 smoke tests passed');

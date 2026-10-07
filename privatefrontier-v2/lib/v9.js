@@ -2,7 +2,7 @@ const fs=require('fs');
 const path=require('path');
 const crypto=require('crypto');
 const {
-  DATA_DIR,id,now,money,userBalance,appendLedger,audit,notify,snapshotSupportTranscript,addMatchEvent
+  DATA_DIR,id,now,money,userBalance,userStats,appendLedger,audit,notify,snapshotSupportTranscript,addMatchEvent
 }=require('./store');
 const v=require('./v9html');
 
@@ -344,6 +344,9 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/settings'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.settingsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
+  if(req.method==='GET'&&pathname==='/settings/streamer'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.streamerSettingsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
   if(req.method==='POST'&&pathname==='/settings/identity'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
     const displayName=String(body.displayName||'').trim();
@@ -387,7 +390,7 @@ async function handle(ctx){
   if(req.method==='POST'&&pathname==='/settings/streamer'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
     auth.user.streamerMode={enabled:body.enabled==='1',hideBalance:body.hideBalance==='1',hideEarnings:body.hideEarnings==='1',hideUsername:body.hideUsername==='1',hideMatchDetails:body.hideMatchDetails==='1'};
-    saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Streamer Mode saved.')),true;
+    saveDb(db);return redirect(res,'/settings/streamer?msg='+encodeURIComponent('Streamer Mode saved.')),true;
   }
   if(req.method==='GET'&&pathname==='/settings/streamer-preview'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.streamerPreviewPage(db,auth.user)),true;
@@ -397,20 +400,20 @@ async function handle(ctx){
   }
 
   if(req.method==='GET'&&pathname==='/connections'){
-    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.connectionsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/settings#connections'),true;
   }
   if(req.method==='POST'&&/^\/connections\/(roblox|twitch|x)\/connect$/.test(pathname)){
-    const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/connections?msg='+encodeURIComponent('This verified connection is prepared but not enabled yet.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/settings?msg='+encodeURIComponent('This verified connection is prepared but not enabled yet.')),true;
   }
   if(req.method==='POST'&&pathname==='/connections/roblox/remove'){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    if(db.settings.maintenance?.enabled||db.settings.maintenance?.transactions)return redirect(res,'/connections?msg='+encodeURIComponent('Token account changes are temporarily unavailable.')),true;
+    if(db.settings.maintenance?.enabled||db.settings.maintenance?.transactions)return redirect(res,'/settings?msg='+encodeURIComponent('Token account changes are temporarily unavailable.')),true;
     const c=auth.user.connections?.roblox;
-    if(!c?.connected)return redirect(res,'/connections?msg='+encodeURIComponent('No Roblox account is connected.')),true;
-    if(c.unlinkCooldownUntil&&Date.now()<new Date(c.unlinkCooldownUntil).getTime())return redirect(res,'/connections?msg='+encodeURIComponent('Roblox unlink is on cooldown.')),true;
-    if(userBalance(db,auth.user.id)<200)return redirect(res,'/connections?msg='+encodeURIComponent('You need 2 Tokens to remove a Roblox account.')),true;
+    if(!c?.connected)return redirect(res,'/settings?msg='+encodeURIComponent('No Roblox account is connected.')),true;
+    if(c.unlinkCooldownUntil&&Date.now()<new Date(c.unlinkCooldownUntil).getTime())return redirect(res,'/settings?msg='+encodeURIComponent('Roblox unlink is on cooldown.')),true;
+    if(userBalance(db,auth.user.id)<200)return redirect(res,'/settings?msg='+encodeURIComponent('You need 2 Tokens to remove a Roblox account.')),true;
     const before={...c};appendLedger(db,{userId:auth.user.id,amountCents:-200,type:'roblox_unlink',note:'Roblox account unlink fee',actorUserId:auth.user.id});auth.user.connections.roblox={connected:false,username:null,userId:null,connectedAt:null,placeholder:true,unlinkCooldownUntil:new Date(Date.now()+24*3600000).toISOString()};
-    audit(db,{actorUserId:auth.user.id,action:'roblox_unlinked',targetType:'connection',targetId:auth.user.id,before,after:auth.user.connections.roblox});notify(db,auth.user.id,'security','Roblox connection removed','2 Tokens were charged and recorded in Transactions.','/wallet');saveDb(db);return redirect(res,'/connections?msg='+encodeURIComponent('Roblox account removed for 2 Tokens.')),true;
+    audit(db,{actorUserId:auth.user.id,action:'roblox_unlinked',targetType:'connection',targetId:auth.user.id,before,after:auth.user.connections.roblox});notify(db,auth.user.id,'security','Roblox connection removed','2 Tokens were charged and recorded in Transactions.','/wallet');saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Roblox account removed for 2 Tokens.')),true;
   }
 
   if(req.method==='GET'&&pathname==='/notifications'){
@@ -427,6 +430,16 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/referrals'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.referralsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
+  if(req.method==='GET'&&pathname==='/api/search/players'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const q=String(url.searchParams.get('q')||'').trim().toLowerCase().slice(0,40);
+    const players=q?db.users.filter(u=>!u.bannedAt&&!u.profileHiddenAt&&((u.username||'').toLowerCase().includes(q)||(u.displayName||'').toLowerCase().includes(q))).slice(0,8).map(u=>{
+      const stats=userStats(db,u.id);
+      return {username:u.username,displayName:u.displayName||u.username,wins:stats.wins,losses:stats.losses};
+    }):[];
+    return sendJson(res,200,{players}),true;
+  }
+
   if(req.method==='GET'&&pathname==='/search'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.searchPage(db,auth.user,url.searchParams.get('q')||'')),true;
   }
