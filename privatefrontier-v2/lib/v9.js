@@ -12,6 +12,13 @@ const safeSupportTypes=new Map([
   ['application/pdf','pdf'],['text/plain','txt']
 ]);
 const supportResolutionCategories=['Solved','Refunded','Rule Explained','Player Warned','No Action Required','Duplicate','Other'];
+const tokenPurchaseOptions=new Set([500,1000,2000,5000,10000]);
+const cosmeticCatalog={
+  avatar:new Set(['default','cyan','scarlet','violet','gold','emerald']),
+  title:new Set(['competitor','challenger','veteran','champion','elite']),
+  border:new Set(['none','cyan','scarlet','gold','diamond'])
+};
+const cosmeticField={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders'};
 
 function markNotificationsRead(db,userId,test){
   let changed=false;
@@ -423,6 +430,94 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/search'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.searchPage(db,auth.user,url.searchParams.get('q')||'')),true;
   }
+  if(req.method==='POST'&&pathname==='/wallet/token-request'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(db.settings.maintenance?.enabled||db.settings.maintenance?.transactions)return redirect(res,'/wallet?msg='+encodeURIComponent('Token requests are temporarily unavailable.')),true;
+    if(auth.user.tokenPurchaseBlocked)return redirect(res,'/wallet?msg='+encodeURIComponent('Token requests are disabled for this account.')),true;
+    const body=await parseBody(req),amountCents=Math.round(Number(body.amountTokens||0)*100),referralCode=String(body.referralCode||'').trim().toUpperCase().slice(0,32);
+    if(!tokenPurchaseOptions.has(amountCents))return redirect(res,'/wallet?msg='+encodeURIComponent('Choose one of the available Token amounts.')),true;
+    db.tokenPurchaseRequests=Array.isArray(db.tokenPurchaseRequests)?db.tokenPurchaseRequests:[];
+    if(db.tokenPurchaseRequests.some(x=>x.userId===auth.user.id&&x.status==='pending'))return redirect(res,'/wallet?msg='+encodeURIComponent('You already have a Token request waiting for admin review.')),true;
+    const request={id:id('tpr'),userId:auth.user.id,amountCents,referralCode:referralCode||null,status:'pending',createdAt:now(),handledAt:null,handledByUserId:null,decisionReason:null,transactionId:null};
+    db.tokenPurchaseRequests.push(request);
+    for(const admin of db.users.filter(u=>u.isAdmin))notify(db,admin.id,'admin','Token request pending','@'+auth.user.username+' requested '+money(amountCents)+'.','/admin');
+    audit(db,{actorUserId:auth.user.id,action:'token_purchase_requested',targetType:'token_request',targetId:request.id,after:{amountCents,referralCode:request.referralCode}});
+    saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent('Token request submitted for admin review.')),true;
+  }
+
+  if(req.method==='POST'&&pathname==='/profile/customize'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const body=await parseBody(req),avatarId=String(body.avatar||'default'),titleId=String(body.title||'competitor'),borderId=String(body.border||'none');
+    const ownedAvatars=Array.isArray(auth.user.ownedAvatars)?auth.user.ownedAvatars:['default'];
+    const ownedTitles=Array.isArray(auth.user.ownedTitles)?auth.user.ownedTitles:['competitor'];
+    const ownedBorders=Array.isArray(auth.user.ownedBorders)?auth.user.ownedBorders:['none'];
+    if(!cosmeticCatalog.avatar.has(avatarId)||!ownedAvatars.includes(avatarId)||!cosmeticCatalog.title.has(titleId)||!ownedTitles.includes(titleId)||!cosmeticCatalog.border.has(borderId)||!ownedBorders.includes(borderId)){
+      return redirect(res,'/profile?msg='+encodeURIComponent('One or more selected profile items are not unlocked.')),true;
+    }
+    const before={...(auth.user.profileCosmetics||{})};
+    auth.user.profileCosmetics={avatar:avatarId,title:titleId,border:borderId};
+    audit(db,{actorUserId:auth.user.id,action:'profile_cosmetics_updated',targetType:'user',targetId:auth.user.id,before,after:auth.user.profileCosmetics});
+    saveDb(db);return redirect(res,'/profile?msg='+encodeURIComponent('Profile customization saved.')),true;
+  }
+
+  const tokenRequestAction=pathname.match(/^\/admin\/token-requests\/(tpr_[a-f0-9]+)\/(approve|reject)$/);
+  if(req.method==='POST'&&tokenRequestAction){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;
+    const request=(db.tokenPurchaseRequests||[]).find(x=>x.id===tokenRequestAction[1]);
+    if(!request||request.status!=='pending')return redirect(res,'/admin?msg='+encodeURIComponent('Token request is no longer pending.')),true;
+    const target=db.users.find(u=>u.id===request.userId);
+    if(!target)return redirect(res,'/admin?msg='+encodeURIComponent('Request owner was not found.')),true;
+    const body=await parseBody(req),decision=tokenRequestAction[2],reason=String(body.reason||'').trim().slice(0,500);
+    if(decision==='reject'&&reason.length<5)return redirect(res,'/admin?msg='+encodeURIComponent('A rejection reason of at least 5 characters is required.')),true;
+    request.status=decision==='approve'?'approved':'rejected';request.handledAt=now();request.handledByUserId=auth.user.id;request.decisionReason=reason||null;
+    if(decision==='approve'){
+      const tx=appendLedger(db,{userId:target.id,amountCents:Number(request.amountCents||0),type:'test_purchase_credit',note:'Admin-approved test Token request',actorUserId:auth.user.id});
+      request.transactionId=tx.id;
+      notify(db,target.id,'security','Token request approved',money(request.amountCents)+' was added to your test Token balance.','/wallet');
+    }else notify(db,target.id,'security','Token request rejected',reason||'Your Token request was not approved.','/wallet');
+    audit(db,{actorUserId:auth.user.id,action:'token_request_'+decision,targetType:'token_request',targetId:request.id,after:{status:request.status,reason,transactionId:request.transactionId}});
+    saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent('Token request '+request.status+'.')),true;
+  }
+
+  const tokenRequestBlock=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/token-requests\/(block|unblock)$/);
+  if(req.method==='POST'&&tokenRequestBlock){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===tokenRequestBlock[1]);
+    if(!target||target.isAdmin)return redirect(res,'/admin?msg='+encodeURIComponent('Player not found.')),true;
+    const blocked=tokenRequestBlock[2]==='block';const before=Boolean(target.tokenPurchaseBlocked);target.tokenPurchaseBlocked=blocked;
+    if(blocked){for(const request of db.tokenPurchaseRequests||[])if(request.userId===target.id&&request.status==='pending'){request.status='rejected';request.handledAt=now();request.handledByUserId=auth.user.id;request.decisionReason='Token requests disabled by staff.'}}
+    audit(db,{actorUserId:auth.user.id,action:blocked?'token_requests_blocked':'token_requests_unblocked',targetType:'user',targetId:target.id,before,after:blocked});
+    notify(db,target.id,'security','Token request access updated',blocked?'Staff disabled Token requests for your account.':'Staff restored Token requests for your account.','/wallet');
+    saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent(blocked?'Token requests blocked.':'Token requests restored.')),true;
+  }
+
+  const cosmeticAdmin=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/cosmetics$/);
+  if(req.method==='POST'&&cosmeticAdmin){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===cosmeticAdmin[1]);
+    if(!target)return redirect(res,'/admin?msg='+encodeURIComponent('Player not found.')),true;
+    const body=await parseBody(req),type=String(body.type||''),item=String(body.item||''),action=String(body.action||'grant');
+    const field=cosmeticField[type];
+    if(!field||!cosmeticCatalog[type]?.has(item))return redirect(res,'/admin?msg='+encodeURIComponent('Invalid cosmetic item.')),true;
+    target[field]=Array.isArray(target[field])?target[field]:[];
+    const protectedItem=(type==='avatar'&&item==='default')||(type==='title'&&item==='competitor')||(type==='border'&&item==='none');
+    if(action==='revoke'&&!protectedItem){
+      target[field]=target[field].filter(x=>x!==item);
+      if(target.profileCosmetics?.[type]===item)target.profileCosmetics[type]=type==='avatar'?'default':type==='title'?'competitor':'none';
+    }else if(!target[field].includes(item))target[field].push(item);
+    audit(db,{actorUserId:auth.user.id,action:'profile_cosmetic_'+(action==='revoke'?'revoked':'granted'),targetType:'user',targetId:target.id,after:{type,item}});
+    notify(db,target.id,'security','Profile locker updated',(action==='revoke'?'Removed ':'Unlocked ')+type+' '+item+'.','/profile');
+    saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent('Profile cosmetic updated.')),true;
+  }
+
+  const clearMatchmaking=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/matchmaking\/clear$/);
+  if(req.method==='POST'&&clearMatchmaking){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===clearMatchmaking[1]);
+    if(!target)return redirect(res,'/admin?msg='+encodeURIComponent('Player not found.')),true;
+    const before=(db.matchmakingQueue||[]).length;db.matchmakingQueue=(db.matchmakingQueue||[]).filter(q=>q.userId!==target.id);
+    audit(db,{actorUserId:auth.user.id,action:'matchmaking_queue_cleared',targetType:'user',targetId:target.id,after:{removed:before-db.matchmakingQueue.length}});
+    if(before!==db.matchmakingQueue.length)notify(db,target.id,'match','Matchmaking search cancelled','Staff removed your active matchmaking search.','/matchmaking');
+    saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent('Matchmaking queue cleared for player.')),true;
+  }
+
   if(req.method==='GET'&&(pathname==='/wallet'||pathname==='/transactions')){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.walletPage(db,auth.user,url.searchParams.get('msg')||'',url.searchParams.get('type')||'all')),true;
   }
