@@ -1447,7 +1447,7 @@ async function handler(req, res) {
       memberIds: [auth.user.id],
       roles: { [auth.user.id]: 'owner' },
       activity: [{ id: id('tact'), type: 'created', actorUserId: auth.user.id, text: 'Team created', createdAt: now() }],
-      maxMembers: 5,
+      maxMembers: 2,
       wins: 0,
       losses: 0,
       createdAt: now()
@@ -1470,7 +1470,7 @@ async function handler(req, res) {
     if (!target) return redirect(res, '/teams?msg=' + encodeURIComponent('Player not found.'));
     if (!target.discordId) return redirect(res, '/teams?msg=' + encodeURIComponent('That player must sign in with Discord before joining teams.'));
     if ((team.memberIds || []).includes(target.id)) return redirect(res, '/teams?msg=' + encodeURIComponent('That player is already on the team.'));
-    if ((team.memberIds || []).length >= (team.maxMembers || 5)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
+    if ((team.memberIds || []).length >= (team.maxMembers || 2)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
     const existing = db.teamInvites.find((x) => x.teamId === team.id && x.invitedUserId === target.id && x.status === 'pending');
     if (!existing) {
       db.teamInvites.push({
@@ -1503,10 +1503,16 @@ async function handler(req, res) {
       return redirect(res, '/teams?msg=' + encodeURIComponent('That team no longer exists.'));
     }
     if (teamInviteAction[2] === 'accept') {
-      if ((team.memberIds || []).length >= (team.maxMembers || 5)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
+      if ((team.memberIds || []).length >= (team.maxMembers || 2)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
       if (!team.memberIds.includes(auth.user.id)) team.memberIds.push(auth.user.id);
       team.roles = team.roles || {};
       team.roles[auth.user.id] = 'member';
+      for (const otherInvite of db.teamInvites || []) {
+        if (otherInvite.teamId === team.id && otherInvite.id !== invite.id && otherInvite.status === 'pending') {
+          otherInvite.status = 'expired';
+          otherInvite.respondedAt = now();
+        }
+      }
       team.activity = Array.isArray(team.activity) ? team.activity : [];
       team.activity.push({ id: id('tact'), type: 'joined', actorUserId: auth.user.id, targetUserId: auth.user.id, text: '@' + auth.user.username + ' joined the team', createdAt: now() });
       invite.status = 'accepted';
@@ -1551,7 +1557,7 @@ async function handler(req, res) {
     team.ownerId = memberId;
     team.roles = team.roles || {};
     team.roles[memberId] = 'owner';
-    team.roles[previousOwnerId] = 'captain';
+    team.roles[previousOwnerId] = 'member';
     team.activity = Array.isArray(team.activity) ? team.activity : [];
     team.activity.push({ id: id('tact'), type: 'ownership_transfer', actorUserId: auth.user.id, targetUserId: memberId, text: 'Ownership transferred to @' + newOwner.username, createdAt: now() });
     notify(db, memberId, 'team_update', 'You are now team owner', 'Ownership of ' + team.name + ' was transferred to you.', '/teams');
