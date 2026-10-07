@@ -672,12 +672,18 @@ function syncedTicketActionRow(ticket) {
   if (status === 'resolved' || status === 'closed') {
     const resolvedAt = new Date(ticket.resolvedAt || 0).getTime();
     const emergencyAvailable = Number.isFinite(resolvedAt) && resolvedAt > 0 && Date.now() <= resolvedAt + 30000;
+    const reopenPending = ticket.reopenRequest?.status === 'pending';
     return new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId('syncticket:emergency:' + ticket.id)
         .setLabel(emergencyAvailable ? 'Emergency Escalation' : 'Emergency Window Expired')
         .setStyle(ButtonStyle.Danger)
-        .setDisabled(!emergencyAvailable)
+        .setDisabled(!emergencyAvailable),
+      new ButtonBuilder()
+        .setCustomId('syncticket:reopen:' + ticket.id)
+        .setLabel(reopenPending ? 'Reopen Request Pending' : 'Request Reopen')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(reopenPending)
     );
   }
 
