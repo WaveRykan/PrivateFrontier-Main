@@ -1,0 +1,356 @@
+// Admin area views: live overview, Players (moderation), Tournaments and the Support queue.
+// Every page shares base.adminNav so staff can move between areas without the back button.
+const base = require('./html');
+const { money, userBalance, userStats, matchPlayerIds } = require('./store');
+const tournamentEngine = require('./tournaments');
+const support = require('./support');
+const moderation = require('./moderation');
+const runtime = require('./runtime');
+
+const esc = base.esc;
+const t = base.localTime;
+const player = (db, id) => (db.users || []).find((u) => u.id === id);
+const ACTIVE_MATCH = ['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review'];
+const DAY_MS = 86400000;
+
+function notice(message = '') {
+  if (!message) return '';
+  const bad = /\b(not|cannot|must|invalid|too many|already|unavailable|failed|required|choose|give)\b/i.test(message);
+  return `<div class="${bad ? 'error' : 'success'}" role="${bad ? 'alert' : 'status'}">${esc(message)}</div>`;
+}
+
+function pageHead(eyebrow, title, text, actions = '') {
+  return `<section class="page-head"><div><div class="eyebrow">${esc(eyebrow)}</div><h1>${esc(title)}</h1><p class="muted">${esc(text)}</p></div>${actions ? `<div class="page-head-actions">${actions}</div>` : ''}</section>`;
+}
+
+function stat(label, value, sub = '', tone = '', href = '') {
+  const inner = `<div class="stat-label">${esc(label)}</div><div class="stat-value">${value}</div>${sub ? `<div class="stat-sub">${sub}</div>` : ''}`;
+  return href ? `<a class="stat ${tone}" href="${href}">${inner}</a>` : `<article class="stat ${tone}">${inner}</article>`;
+}
+
+function emptyState(title, text = '') {
+  return `<div class="empty-state compact"><b>${esc(title)}</b>${text ? `<span>${esc(text)}</span>` : ''}</div>`;
+}
+
+const AUDIT_LABELS = {
+  tournament_created: 'created a tournament', tournament_started: 'started a tournament', tournament_cancelled: 'cancelled a tournament',
+  tournament_rescheduled: 'changed a tournament start time', tournament_schedule_missed: 'Tournament missed its start time',
+  gift_cards_created: 'created gift cards', gift_card_redeemed: 'redeemed a gift card', gift_card_disabled: 'disabled a gift card',
+  support_created: 'opened a support ticket', support_resolved: 'resolved a ticket', support_claimed: 'claimed a ticket', support_unclaimed: 'released a ticket',
+  support_discord_room_missing: 'Discord room for a ticket was missing and is being recreated',
+  account_standing_changed: 'changed a player standing', account_standing_expired: 'A time-limited standing ended',
+  token_admin_adjustment: 'adjusted Tokens', token_purchase_requested: 'requested Tokens', token_request_approve: 'approved a Token request', token_request_reject: 'rejected a Token request',
+  maintenance_updated: 'changed maintenance switches', announcement_published: 'published an announcement',
+  admin_user_ban: 'blocked a player', admin_user_unban: 'unblocked a player', staff_note_added: 'added a staff note',
+  match_created: 'created a match', match_settled: 'settled a match'
+};
+
+function auditLine(db, row) {
+  const actor = player(db, row.actorUserId);
+  const who = actor ? '@' + actor.username : row.actorDiscordId ? 'Discord staff' : 'System';
+  const label = AUDIT_LABELS[row.action] || String(row.action || '').replaceAll('_', ' ');
+  const systemSentence = !actor && !row.actorDiscordId && /^[A-Z]/.test(label);
+  const target = row.targetType === 'user' ? player(db, row.targetId) : null;
+  const link = row.targetType === 'match' ? '/matches/' + row.targetId : row.targetType === 'support' ? '/support/' + row.targetId : row.targetType === 'tournament' ? '/tournaments/' + row.targetId : row.targetType === 'user' && target ? '/admin/players?q=' + encodeURIComponent(target.username) : '';
+  return `<div class="activity-row"><span><b>${systemSentence ? esc(label) : esc(who) + ' ' + esc(label)}</b><small>${target ? '@' + esc(target.username) + ' · ' : ''}${t(row.createdAt, 'relative')}</small></span>${link ? `<a href="${link}">Open →</a>` : ''}</div>`;
+}
+
+// ---------------------------------------------------------------- Overview
+
+function attentionItems(db, nowMs = Date.now()) {
+  const items = [];
+  const bot = runtime.botStatus(nowMs);
+  for (const m of (db.matches || []).filter((x) => ['disputed', 'staff_review'].includes(x.status))) {
+    const names = matchPlayerIds(m).map((id) => '@' + (player(db, id)?.username || '?'));
+    items.push({ tone: 'bad', title: m.status === 'disputed' ? 'Match dispute' : 'Match needs a staff decision', text: `${m.mode} · ${m.region} · ${money(m.entryCents)} · ${names.join(' vs ')}`, href: '/matches/' + m.id, action: 'Review' });
+  }
+  for (const r of (db.supportRequests || []).filter(support.isOpenTicket)) {
+    const stage = support.ticketStage(r);
+    const who = '@' + (player(db, r.userId)?.username || 'player');
+    if (stage === 'escalated') items.push({ tone: 'bad', title: 'Escalated ticket', text: `${r.categoryLabel || 'Support'} · ${who}`, href: '/support/' + r.id, action: 'Open' });
+    else if (support.isOverdue(r, nowMs)) items.push({ tone: 'warn', title: stage === 'new' ? 'Unclaimed ticket' : 'Player waiting on staff', text: `${r.categoryLabel || 'Support'} · ${who} · ${stage === 'new' ? 'opened' : 'last reply'} ${t(support.waitingSince(r), 'relative')}`, href: '/support/' + r.id, action: stage === 'new' ? 'Claim' : 'Reply' });
+  }
+  const pendingTokens = (db.tokenPurchaseRequests || []).filter((r) => r.status === 'pending');
+  if (pendingTokens.length) items.push({ tone: 'warn', title: pendingTokens.length + ' Token request' + (pendingTokens.length === 1 ? '' : 's') + ' waiting', text: 'Approve or reject them below.', href: '#token-requests', action: 'Review' });
+  for (const tr of db.tournaments || []) {
+    tournamentEngine.ensureTournament(tr);
+    if (tr.scheduleMissedAt && ['open', 'full', 'checkin'].includes(tr.status)) items.push({ tone: 'bad', title: 'Tournament missed its start time', text: `${tr.title} · ${tr.scheduleIssue || ''}`, href: '/tournaments/' + tr.id, action: 'Decide' });
+    else if (tr.needsAdmin && tr.status === 'running') items.push({ tone: 'warn', title: 'Tournament needs staff', text: tr.title + (tr.phaseIssue ? ' · ' + tr.phaseIssue : ''), href: '/tournaments/' + tr.id, action: 'Open' });
+  }
+  const stuck = (db.supportRequests || []).reduce((n, r) => n + support.pendingDiscordMessages(r, nowMs, support.DISCORD_STUCK_MS).length, 0);
+  if (stuck) items.push({ tone: 'bad', title: stuck + ' support repl' + (stuck === 1 ? 'y has' : 'ies have') + ' not reached Discord', text: bot.online ? 'FrontierBOT is online but has not delivered them. Check its permissions in the ticket rooms.' : 'FrontierBOT is offline. Replies will be delivered when it reconnects.', href: '/admin/support', action: 'Open queue' });
+  const m = db.settings.maintenance || {};
+  const paused = maintenancePausedList(m);
+  if (m.enabled) items.push({ tone: 'warn', title: 'Global maintenance is ON', text: m.message || 'Players see a maintenance banner.', href: '/admin/platform', action: 'Manage' });
+  else if (paused.length) items.push({ tone: 'info', title: 'Paused features', text: paused.join(', '), href: '/admin/platform', action: 'Manage' });
+  return items;
+}
+
+function maintenancePausedList(m = {}) {
+  const names = { matchCreate: 'Match creation', matchJoin: 'Match joining', transactions: 'Token transactions', tokenRequests: 'Token requests', support: 'Support tickets', giftCards: 'Gift cards', tournaments: 'Tournaments', teams: 'Teams', profileEdits: 'Profile edits' };
+  return Object.keys(names).filter((key) => m[key]).map((key) => names[key]);
+}
+
+function todayNumbers(db, nowMs = Date.now()) {
+  const since = nowMs - DAY_MS;
+  const recent = (iso) => Date.parse(iso || 0) >= since;
+  const ledger = (db.ledger || []).filter((e) => recent(e.createdAt));
+  const settled = (db.matches || []).filter((m) => m.status === 'settled' && recent(m.settledAt));
+  return [
+    ['New players', (db.users || []).filter((u) => !u.isAdmin && recent(u.createdAt)).length],
+    ['Matches created', (db.matches || []).filter((m) => recent(m.createdAt)).length],
+    ['Matches settled', settled.length],
+    ['Prizes paid', money(ledger.filter((e) => ['match_prize', 'tournament_prize'].includes(e.type)).reduce((s, e) => s + Number(e.amountCents || 0), 0))],
+    ['Platform fees', money(settled.reduce((s, m) => s + Number(m.feeCents || 0), 0))],
+    ['Gift cards redeemed', ledger.filter((e) => e.type === 'gift_card_redeem').length],
+    ['Tickets opened', (db.supportRequests || []).filter((r) => recent(r.createdAt)).length],
+    ['Tickets resolved', (db.supportRequests || []).filter((r) => recent(r.resolvedAt)).length]
+  ];
+}
+
+function overviewLive(db, user, nowMs = Date.now()) {
+  const bot = runtime.botStatus(nowMs);
+  const players = (db.users || []).filter((u) => !u.isAdmin);
+  const online = players.filter((u) => nowMs - Date.parse(u.lastSeenAt || 0) < 5 * 60000).length;
+  const live = (db.matches || []).filter((m) => ACTIVE_MATCH.includes(m.status));
+  const openTickets = (db.supportRequests || []).filter(support.isOpenTicket);
+  const unclaimed = openTickets.filter((r) => support.ticketStage(r) === 'new').length;
+  const pendingTokens = (db.tokenPurchaseRequests || []).filter((r) => r.status === 'pending');
+  const attention = attentionItems(db, nowMs);
+  const upcoming = (db.tournaments || []).filter((tr) => ['open', 'full', 'checkin', 'running'].includes(tr.status)).slice().sort((a, b) => Date.parse(a.startsAt || a.createdAt || 0) - Date.parse(b.startsAt || b.createdAt || 0)).slice(0, 5);
+  const recentAudit = (db.auditLog || []).slice(-12).reverse();
+
+  return `<section class="admin-command-stats admin-stats-6">
+      ${stat('PLAYERS ONLINE', String(online), players.length + ' players total', '', '/admin/players?sort=recent')}
+      ${stat('LIVE MATCHES', String(live.length), live.filter((m) => m.status === 'waiting').length + ' waiting for an opponent')}
+      ${stat('NEEDS ATTENTION', String(attention.filter((i) => i.tone !== 'info').length), attention.length ? 'see list below' : 'all clear', attention.some((i) => i.tone === 'bad') ? 'bad' : attention.length ? 'warn' : 'good')}
+      ${stat('OPEN TICKETS', String(openTickets.length), unclaimed + ' unclaimed', unclaimed ? 'warn' : '', '/admin/support')}
+      ${stat('TOKEN REQUESTS', String(pendingTokens.length), 'pending review', pendingTokens.length ? 'warn' : '', '#token-requests')}
+      ${stat('DISCORD BOT', `<span class="bot-dot ${bot.online ? 'on' : 'off'}"></span>${esc(bot.label)}`, bot.lastSeenAt ? 'last sync ' + t(bot.lastSeenAt, 'relative') : 'no sync since the website restarted', bot.online ? 'good' : 'bad')}
+    </section>
+    <section class="admin-two-col admin-wide-left">
+      <article class="panel"><div class="panel-head"><div><small class="eyebrow">ACTION LIST</small><h3>Needs attention</h3></div><span>${attention.length || 'Nothing'} item${attention.length === 1 ? '' : 's'}</span></div>
+        <div class="attention-list">${attention.length ? attention.map((i) => `<a class="attention-item ${i.tone}" href="${i.href}"><span class="attention-dot"></span><span><b>${esc(i.title)}</b><small>${i.text}</small></span><em>${esc(i.action)} →</em></a>`).join('') : emptyState('All clear', 'Nothing needs staff right now. This list refreshes on its own.')}</div>
+      </article>
+      <article class="panel"><div class="panel-head"><div><small class="eyebrow">LAST 24 HOURS</small><h3>Today</h3></div></div>
+        <div class="today-grid">${todayNumbers(db, nowMs).map(([label, value]) => `<span><small>${esc(label)}</small><b>${typeof value === 'number' ? value : esc(value)}</b></span>`).join('')}</div>
+      </article>
+    </section>
+    <section class="admin-two-col">
+      <article class="panel"><div class="panel-head"><div><small class="eyebrow">LIVE</small><h3>Active matches</h3></div><span>${live.length} active</span></div>
+        <div class="admin-live-matches">${live.length ? live.slice().reverse().slice(0, 8).map((m) => { const names = matchPlayerIds(m).map((id) => '@' + esc(player(db, id)?.username || '?')); return `<a href="/matches/${esc(m.id)}"><span class="status ${esc(m.status)}">${esc(String(m.status).replace('_', ' ').toUpperCase())}</span><div><b>${esc(m.mode)} · ${esc(m.region)} · ${money(m.entryCents)}</b><small>${names.length ? names.join(' vs ') : 'Waiting for players'}</small></div><em>Manage →</em></a>`; }).join('') : emptyState('No active matches', 'Matches show up here while they are open or in progress.')}</div>
+      </article>
+      <article class="panel" id="token-requests"><div class="panel-head"><div><small class="eyebrow">REVIEW QUEUE</small><h3>Token requests</h3></div><span>${pendingTokens.length} pending</span></div>
+        <div class="admin-token-requests">${pendingTokens.length ? pendingTokens.map((r) => { const target = player(db, r.userId); return `<div class="admin-token-request"><div>${base.userAvatar(target, 'sm')}<span><b>@${esc(target?.username || 'Unknown')}</b><small>${money(r.amountCents)} · ${t(r.createdAt, 'relative')}</small></span></div><div class="admin-token-request-actions"><form method="post" action="/admin/token-requests/${esc(r.id)}/approve" data-confirm="Add ${money(r.amountCents)} to @${esc(target?.username || 'this player')}'s wallet?"><button class="primary small" type="submit">Approve</button></form><form method="post" action="/admin/token-requests/${esc(r.id)}/reject"><input name="reason" minlength="5" maxlength="500" placeholder="Reason for rejecting" required><button class="danger-outline small" type="submit">Reject</button></form></div></div>`; }).join('') : emptyState('No Token requests waiting')}</div>
+      </article>
+    </section>
+    <section class="admin-two-col">
+      <article class="panel"><div class="panel-head"><div><small class="eyebrow">EVENTS</small><h3>Tournaments</h3></div><a class="button secondary small" href="/admin/tournaments">Manage</a></div>
+        <div class="admin-tournament-mini">${upcoming.length ? upcoming.map((tr) => { tournamentEngine.ensureTournament(tr); return `<a href="/tournaments/${esc(tr.id)}"><span><b>${esc(tr.title)}</b><small>${esc(tournamentEngine.formatLabel(tr.format))} · ${tr.entrants.length}/${tr.maxEntrants} · ${esc(tr.status)}</small></span><em>${tr.status === 'running' ? 'Live' : tr.startsAt && !tr.scheduleMissedAt ? 'Starts ' + t(tr.startsAt, 'short') : tr.scheduleMissedAt ? 'Missed start' : 'Manual start'}</em></a>`; }).join('') : emptyState('No upcoming tournaments', 'Create one from the Tournaments tab.')}</div>
+      </article>
+      <article class="panel"><div class="panel-head"><div><small class="eyebrow">AUDIT</small><h3>Recent activity</h3></div><a class="button secondary small" href="/admin/audit">Full log</a></div>
+        <div class="activity-list">${recentAudit.length ? recentAudit.map((row) => auditLine(db, row)).join('') : emptyState('No activity yet')}</div>
+      </article>
+    </section>
+    <p class="admin-live-stamp muted">Updated ${t(new Date(nowMs).toISOString(), 'time')} · refreshes every 15 seconds while this tab is open</p>`;
+}
+
+function overviewPage(db, user, message = '') {
+  return base.layout({ title: 'Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
+    ${pageHead('OWNER CONTROL', 'Admin overview', 'What needs staff right now, live activity and today\'s numbers.', `<a class="button secondary" href="/admin/players">Find a player</a><a class="button primary" href="/admin/support">Support queue</a>`)}
+    ${base.adminNav('overview')}
+    <div id="adminLive" data-live-url="/admin/live">${overviewLive(db, user)}</div>
+    <script>(()=>{const box=document.getElementById('adminLive');if(!box)return;let busy=false;const busyUi=()=>box.contains(document.activeElement)&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)||box.querySelector('details[open]')||document.querySelector('dialog[open]');const tick=async()=>{if(busy||document.hidden||busyUi())return;busy=true;try{const r=await fetch(box.dataset.liveUrl,{headers:{accept:'text/html'}});if(r.ok&&r.headers.get('content-type')?.includes('text/html')){const html=await r.text();if(!busyUi()){box.innerHTML=html;if(window.pfLocalize)window.pfLocalize(box)}}}catch{}busy=false};setInterval(tick,15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})})()</script>
+  </main>` });
+}
+
+// ---------------------------------------------------------------- Players
+
+const PAGE_SIZE = 25;
+const COSMETIC_OPTIONS = {
+  avatar: ['cyan', 'scarlet', 'violet', 'gold', 'emerald'],
+  title: ['challenger', 'veteran', 'champion', 'elite'],
+  border: ['cyan', 'scarlet', 'gold', 'diamond']
+};
+
+function playerFlags(u) {
+  const standing = moderation.standingKey(u.accountStanding);
+  return [
+    u.bannedAt ? '<span class="flag banned">BLOCKED</span>' : '',
+    standing !== 'good' ? `<span class="flag standing-${standing}">${esc(moderation.STANDING_LABELS[standing].toUpperCase())}${u.standingExpiresAt ? ' · ENDS ' + t(u.standingExpiresAt, 'short') : ''}</span>` : '',
+    u.profileHiddenAt ? '<span class="flag hidden">PROFILE HIDDEN</span>' : '',
+    u.leaderboardHiddenAt ? '<span class="flag hidden">OFF LEADERBOARD</span>' : '',
+    u.tokenPurchaseBlocked ? '<span class="flag banned">NO TOKEN REQUESTS</span>' : ''
+  ].join('');
+}
+
+function playerHistory(db, u) {
+  const rows = [
+    ...(u.moderationHistory || []).map((h) => ({ at: h.createdAt, by: h.byUserId, text: h.action === 'standing' ? `Standing ${moderation.STANDING_LABELS[moderation.standingKey(h.from)]} → ${moderation.STANDING_LABELS[moderation.standingKey(h.to)]}${h.expiresAt ? ' until ' + t(h.expiresAt, 'short') : ''}` : h.action === 'tokens' ? `${h.amountCents > 0 ? '+' : ''}${money(h.amountCents)} Tokens` : String(h.action).replaceAll('_', ' '), reason: h.reason })),
+    ...(u.staffNotes || []).map((n) => ({ at: n.createdAt, by: n.authorUserId, text: 'Staff note', reason: n.text }))
+  ].sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0)).slice(0, 12);
+  if (!rows.length) return '<p class="muted">No staff actions recorded yet.</p>';
+  return `<div class="mod-history">${rows.map((r) => `<span><b>${r.text}</b>${r.reason ? `<em>${esc(r.reason)}</em>` : ''}<small>${t(r.at, 'short')} · ${r.by ? '@' + esc(player(db, r.by)?.username || 'staff') : 'system'}</small></span>`).join('')}</div>`;
+}
+
+function playerManage(db, u, returnTo) {
+  const ret = `<input type="hidden" name="returnTo" value="${esc(returnTo)}">`;
+  const standing = moderation.standingKey(u.accountStanding);
+  return `<div class="player-manage">
+    <form class="mod-card" method="post" action="/admin/users/${u.id}/standing">${ret}
+      <h4>Account standing</h4>
+      <label><span>Standing</span><select name="standing">${moderation.STANDINGS.map((s) => `<option value="${s}" ${standing === s ? 'selected' : ''}>${moderation.STANDING_LABELS[s]} — ${esc(moderation.STANDING_EFFECTS[s])}</option>`).join('')}</select></label>
+      <label><span>For how long</span><select name="durationHours">${moderation.DURATIONS_HOURS.map((h) => `<option value="${h}">${moderation.durationLabel(h)}</option>`).join('')}</select><small>Only applies to Restricted and Suspended.</small></label>
+      <label><span>Reason · the player sees this</span><input name="reason" maxlength="500" placeholder="e.g. Repeated false result reports" value="${esc(u.standingReason || '')}"></label>
+      <button class="primary small" type="submit">Save standing</button>
+    </form>
+    <div class="mod-card">
+      <h4>Visibility & access</h4>
+      <div class="mod-actions">
+        <form method="post" action="/admin/users/${u.id}/${u.leaderboardHiddenAt ? 'show-leaderboard' : 'hide-leaderboard'}">${ret}<button class="ghost small" type="submit">${u.leaderboardHiddenAt ? 'Show on leaderboard' : 'Remove from leaderboard'}</button></form>
+        <form method="post" action="/admin/users/${u.id}/${u.profileHiddenAt ? 'show-profile' : 'hide-profile'}">${ret}<button class="ghost small" type="submit">${u.profileHiddenAt ? 'Show profile' : 'Hide profile'}</button></form>
+        <form method="post" action="/admin/users/${u.id}/token-requests/${u.tokenPurchaseBlocked ? 'unblock' : 'block'}">${ret}<button class="ghost small" type="submit">${u.tokenPurchaseBlocked ? 'Allow Token requests' : 'Block Token requests'}</button></form>
+      </div>
+      ${u.bannedAt
+        ? `<form method="post" action="/admin/users/${u.id}/unban" data-confirm="Unblock @${esc(u.username)} and lift their IP bans?">${ret}<p class="muted">Blocked ${t(u.bannedAt, 'short')}${u.banReason ? ' · ' + esc(u.banReason) : ''}</p><button class="secondary small" type="submit">Unblock account</button></form>`
+        : `<form class="mod-inline" method="post" action="/admin/users/${u.id}/ban" data-confirm="Block @${esc(u.username)}? They are signed out everywhere and their known IP addresses are banned." data-confirm-tone="danger">${ret}<input name="reason" minlength="5" maxlength="500" placeholder="Reason for blocking" required><button class="danger-outline small" type="submit">Block account</button></form>`}
+    </div>
+    <form class="mod-card" method="post" action="/admin/users/${u.id}/tokens" data-confirm="Record this Token adjustment for @${esc(u.username)}? It appears in their transaction history.">${ret}
+      <h4>Adjust Tokens</h4>
+      <p class="muted">Balance ${money(userBalance(db, u.id))}. Use a minus sign to remove Tokens.</p>
+      <label><span>Amount</span><input type="number" name="amountTokens" step="0.01" placeholder="+5 or -2.5" required></label>
+      <label><span>Reason · the player sees this</span><input name="reason" minlength="5" maxlength="500" required></label>
+      <button class="secondary small" type="submit">Record adjustment</button>
+    </form>
+    <form class="mod-card" method="post" action="/admin/users/${u.id}/note">${ret}
+      <h4>Private staff note</h4>
+      <p class="muted">Only staff can see notes.</p>
+      <label><span>Note</span><textarea name="note" maxlength="1000" rows="3" required></textarea></label>
+      <button class="secondary small" type="submit">Add note</button>
+    </form>
+    <div class="mod-card">
+      <h4>Profile locker</h4>
+      <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders unlocked</p>
+      ${['avatar', 'title', 'border'].map((type) => `<form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<input type="hidden" name="type" value="${type}"><select name="item" aria-label="${type}">${COSMETIC_OPTIONS[type].map((x) => `<option value="${x}">${x} ${type}</option>`).join('')}</select><select name="action" aria-label="Grant or revoke"><option value="grant">Grant</option><option value="revoke">Revoke</option></select><button class="secondary small" type="submit">Apply</button></form>`).join('')}
+    </div>
+    <div class="mod-card"><h4>History</h4>${playerHistory(db, u)}</div>
+  </div>`;
+}
+
+function playersPage(db, user, message = '', filters = {}) {
+  const filter = ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new'].includes(filters.filter) ? filters.filter : 'all';
+  const sort = ['recent', 'newest', 'name', 'balance'].includes(filters.sort) ? filters.sort : 'recent';
+  const q = String(filters.q || '').trim();
+  const all = moderation.searchPlayers(db, { q, filter, sort });
+  const pages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
+  const page = Math.min(pages, Math.max(1, Math.floor(Number(filters.page) || 1)));
+  const list = all.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const qs = (extra = {}) => {
+    const p = new URLSearchParams();
+    const v = { q, filter, sort, page, ...extra };
+    if (v.q) p.set('q', v.q);
+    if (v.filter !== 'all') p.set('filter', v.filter);
+    if (v.sort !== 'recent') p.set('sort', v.sort);
+    if (Number(v.page) > 1) p.set('page', v.page);
+    if (v.open) p.set('open', v.open);
+    const s = p.toString();
+    return '/admin/players' + (s ? '?' + s : '');
+  };
+  const counts = {};
+  for (const key of ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new']) counts[key] = moderation.searchPlayers(db, { q, filter: key }).length;
+  const tab = (key, label) => `<a class="${filter === key ? 'active' : ''}" href="${qs({ filter: key, page: 1 })}">${label}<span class="tab-count">${counts[key]}</span></a>`;
+  const row = (u) => {
+    const s = userStats(db, u.id);
+    const open = filters.open === u.id || (all.length === 1 && q);
+    return `<details class="player-row" ${open ? 'open' : ''} id="p-${esc(u.id)}"><summary>
+      <span class="player-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)}</b><small>${u.discordUsername ? 'Discord @' + esc(u.discordUsername) : 'No Discord'} · joined ${t(u.createdAt, 'date')}</small></span></span>
+      <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${money(userBalance(db, u.id))}</small></span>
+      <span class="player-row-seen"><b>${u.lastSeenAt ? t(u.lastSeenAt, 'relative') : '—'}</b><small>last seen</small></span>
+      <span class="player-row-flags">${playerFlags(u) || '<span class="flag ok">GOOD STANDING</span>'}</span>
+      <span class="player-row-actions"><a class="button ghost small" href="/players/${encodeURIComponent(u.username)}">Profile</a><span class="button secondary small player-manage-toggle">Manage</span></span>
+    </summary>${playerManage(db, u, qs({ open: u.id }))}<p class="muted player-ip">IP ${esc(u.lastIp || 'not recorded')} · ID ${esc(u.id)}</p></details>`;
+  };
+  return base.layout({ title: 'Players · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
+    ${pageHead('OWNER CONTROL', 'Players', 'Search any player, then open Manage for standing, blocks, Tokens, notes and history.')}
+    ${base.adminNav('players')}
+    <form class="admin-filter-bar" method="get" action="/admin/players">
+      <input name="q" value="${esc(q)}" placeholder="Search username, Discord, ID or IP" aria-label="Search players" autofocus>
+      ${filter !== 'all' ? `<input type="hidden" name="filter" value="${esc(filter)}">` : ''}
+      <select name="sort" aria-label="Sort players"><option value="recent" ${sort === 'recent' ? 'selected' : ''}>Recently active</option><option value="newest" ${sort === 'newest' ? 'selected' : ''}>Newest accounts</option><option value="name" ${sort === 'name' ? 'selected' : ''}>Name A–Z</option><option value="balance" ${sort === 'balance' ? 'selected' : ''}>Highest balance</option></select>
+      <button class="primary" type="submit">Search</button>${q || filter !== 'all' || sort !== 'recent' ? '<a class="button ghost" href="/admin/players">Clear</a>' : ''}
+    </form>
+    <nav class="tab-row" aria-label="Player filter">${tab('all', 'All')}${tab('flagged', 'Flagged')}${tab('blocked', 'Blocked')}${tab('restricted', 'Restricted / suspended')}${tab('warning', 'Warnings')}${tab('notes', 'Has notes')}${tab('new', 'New this week')}</nav>
+    <section class="panel player-list">${list.length ? list.map(row).join('') : emptyState(q ? 'No players match "' + q + '".' : 'No players in this group.', 'Try another filter or clear the search.')}</section>
+    ${pages > 1 ? `<nav class="pager" aria-label="Pages">${page > 1 ? `<a class="button secondary small" href="${qs({ page: page - 1 })}">← Previous</a>` : '<span></span>'}<span class="muted">Page ${page} of ${pages} · ${all.length} players</span>${page < pages ? `<a class="button secondary small" href="${qs({ page: page + 1 })}">Next →</a>` : '<span></span>'}</nav>` : `<p class="muted pager-note">${all.length} player${all.length === 1 ? '' : 's'}</p>`}
+    ${filters.open ? `<script>document.getElementById(${JSON.stringify('p-' + filters.open)})?.scrollIntoView({block:'start'})</script>` : ''}
+  </main>` });
+}
+
+// ---------------------------------------------------------------- Tournaments
+
+function tournamentsAdminPage(db, user, message = '') {
+  return base.layout({ title: 'Tournaments · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
+    ${pageHead('OWNER CONTROL', 'Tournaments', 'Create events, reuse templates and jump into any tournament to run it.', '<a class="button secondary" href="/tournaments">Player view</a>')}
+    ${base.adminNav('tournaments')}
+    ${base.tournamentAdminSection(db)}
+  </main>` });
+}
+
+// ---------------------------------------------------------------- Support queue
+
+function supportQueuePage(db, user, message = '', filters = {}) {
+  const nowMs = Date.now();
+  const stages = ['active', 'new', 'waiting_staff', 'waiting_player', 'escalated', 'resolved'];
+  const stage = stages.includes(filters.stage) ? filters.stage : 'active';
+  const q = String(filters.q || '').trim().toLowerCase();
+  const mine = Boolean(filters.mine);
+  const myClaim = (r) => r.claimedByDiscordId && (r.claimedByDiscordId === user.discordId || r.claimedByDiscordId === 'web:' + user.id);
+  const all = (db.supportRequests || []).slice();
+  const matchesQuery = (r) => !q || [r.id, r.categoryLabel, r.details, r.matchId, player(db, r.userId)?.username].some((v) => String(v || '').toLowerCase().includes(q));
+  const inStage = (r, key) => key === 'active' ? support.isOpenTicket(r) : support.ticketStage(r) === key;
+  const counts = {};
+  for (const key of stages) counts[key] = all.filter((r) => inStage(r, key) && matchesQuery(r) && (!mine || myClaim(r))).length;
+  let list = all.filter((r) => inStage(r, stage) && matchesQuery(r) && (!mine || myClaim(r)));
+  list.sort(stage === 'resolved'
+    ? (a, b) => Date.parse(b.resolvedAt || b.updatedAt || 0) - Date.parse(a.resolvedAt || a.updatedAt || 0)
+    : (a, b) => Date.parse(support.waitingSince(a) || 0) - Date.parse(support.waitingSince(b) || 0));
+  list = list.slice(0, 150);
+  const bot = runtime.botStatus(nowMs);
+  const stuck = all.reduce((n, r) => n + support.pendingDiscordMessages(r, nowMs, support.DISCORD_STUCK_MS).length, 0);
+  const qs = (extra = {}) => {
+    const p = new URLSearchParams();
+    const v = { stage, q: filters.q || '', mine, ...extra };
+    if (v.stage !== 'active') p.set('stage', v.stage);
+    if (v.q) p.set('q', v.q);
+    if (v.mine) p.set('mine', '1');
+    const s = p.toString();
+    return '/admin/support' + (s ? '?' + s : '');
+  };
+  const tab = (key, label) => `<a class="${stage === key ? 'active' : ''}" href="${qs({ stage: key })}">${label}<span class="tab-count">${counts[key]}</span></a>`;
+  const row = (r) => {
+    const s = support.ticketStage(r), requester = player(db, r.userId), overdue = support.isOverdue(r, nowMs);
+    const claimer = support.staffNameForDiscordId(db, r.claimedByDiscordId);
+    const pending = support.pendingDiscordMessages(r, nowMs).length;
+    return `<article class="ticket-row ${overdue ? 'overdue' : ''}">
+      <span class="ticket-stage ${s}">${esc(support.STAGE_LABELS[s])}</span>
+      <div class="ticket-row-main"><b>${esc(r.categoryLabel || r.category || 'Support')} · @${esc(requester?.username || 'unknown')}</b><small>${esc(String(r.details || '').slice(0, 140))}</small></div>
+      <div class="ticket-row-meta"><b>${{ new: 'Opened', waiting_staff: 'Player wrote', waiting_player: 'Staff replied', escalated: 'Escalated', resolved: 'Resolved' }[s]} ${t(support.waitingSince(r), 'relative')}</b><small>${claimer ? 'Handled by ' + esc(claimer) : 'Unclaimed'}${r.matchId ? ` · <a href="/matches/${esc(r.matchId)}">match</a>` : ''}${overdue ? ' · <em class="danger-text">overdue</em>' : ''}${pending ? ` · ${pending} not in Discord yet` : ''}${!(r.discordChannelId || r.discordThreadId) && support.isOpenTicket(r) ? ' · no Discord room yet' : ''}</small></div>
+      <div class="ticket-row-actions">${s === 'new' ? `<form method="post" action="/support/${esc(r.id)}/claim"><button class="secondary small" type="submit">Claim</button></form>` : ''}<a class="button primary small" href="/support/${esc(r.id)}">Open</a></div>
+    </article>`;
+  };
+  return base.layout({ title: 'Support queue · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
+    ${pageHead('OWNER CONTROL', 'Support queue', 'Oldest waiting tickets come first. Claim one, reply, then resolve it with a reason.')}
+    ${base.adminNav('support')}
+    <div class="sync-health ${bot.online ? 'ok' : 'bad'}"><span class="bot-dot ${bot.online ? 'on' : 'off'}"></span><b>FrontierBOT ${esc(bot.label.toLowerCase())}</b><span>${bot.lastSeenAt ? 'Last Discord sync ' + t(bot.lastSeenAt, 'relative') + '.' : 'No Discord sync since the website restarted.'} ${stuck ? stuck + ' website repl' + (stuck === 1 ? 'y is' : 'ies are') + ' waiting to reach Discord.' : 'Every website reply has reached Discord.'}</span></div>
+    <form class="admin-filter-bar" method="get" action="/admin/support">
+      ${stage !== 'active' ? `<input type="hidden" name="stage" value="${esc(stage)}">` : ''}
+      <input name="q" value="${esc(filters.q || '')}" placeholder="Search ticket ID, player, category or text" aria-label="Search tickets">
+      <label class="check-inline"><input type="checkbox" name="mine" value="1" ${mine ? 'checked' : ''} onchange="this.form.submit()"> Only my tickets</label>
+      <button class="primary" type="submit">Search</button>${filters.q || mine ? `<a class="button ghost" href="${qs({ q: '', mine: false })}">Clear</a>` : ''}
+    </form>
+    <nav class="tab-row" aria-label="Ticket stage">${tab('active', 'All open')}${tab('new', 'New')}${tab('waiting_staff', 'Waiting on staff')}${tab('waiting_player', 'Waiting on player')}${tab('escalated', 'Escalated')}${tab('resolved', 'Resolved')}</nav>
+    <section class="panel ticket-list">${list.length ? list.map(row).join('') : emptyState(stage === 'resolved' ? 'No resolved tickets match.' : 'No tickets here.', stage === 'active' ? 'The queue is empty. New tickets from the website and Discord appear here.' : 'Try another tab.')}</section>
+  </main>` });
+}
+
+module.exports = { overviewPage, overviewLive, playersPage, tournamentsAdminPage, supportQueuePage, attentionItems, maintenancePausedList };

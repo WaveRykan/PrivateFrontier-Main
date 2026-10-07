@@ -54,7 +54,11 @@ function defaultDb() {
         matchJoin: false,
         transactions: false,
         support: false,
-        giftCards: false
+        giftCards: false,
+        tokenRequests: false,
+        tournaments: false,
+        teams: false,
+        profileEdits: false
       }
     }
   };
@@ -435,4 +439,21 @@ function userStats(db, userId) {
   return { matches: settled.length, wins, losses, earnedCents, profitCents, streak, feesPaidEntryCents };
 }
 
-module.exports = { DB_FILE, DATA_DIR, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats };
+// Feature switches on Admin → Platform. Global maintenance pauses every one of them.
+const MAINTENANCE_FEATURES = {
+  matchCreate: { label: 'Match creation', help: 'Create match and Quick Match.' },
+  matchJoin: { label: 'Match joining', help: 'Joining open or private matches.' },
+  tournaments: { label: 'Tournament registration', help: 'Registering, checking in and queueing in tournaments. Running brackets keep going.' },
+  teams: { label: 'Team changes', help: 'Creating teams, inviting and accepting invites.' },
+  support: { label: 'New support tickets', help: 'Existing ticket conversations stay open.' },
+  transactions: { label: 'Token transactions', help: 'Sensitive account changes such as connection fees, Token requests and gift cards.' },
+  tokenRequests: { label: 'Token requests', help: 'The Purchase Tokens request form only.' },
+  giftCards: { label: 'Gift card redemption', help: 'Players keep their codes and can redeem later.' },
+  profileEdits: { label: 'Profile edits', help: 'Display name, bio and identity changes.' }
+};
+function featurePaused(db, key) {
+  const m = db?.settings?.maintenance || {};
+  return Boolean(m.enabled || m[key]);
+}
+
+module.exports = { DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats };

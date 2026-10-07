@@ -224,6 +224,13 @@ class PlatformApi {
     });
   }
 
+  supportChannelMissing(requestId, channelId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/channel-missing', {
+      method: 'POST',
+      body: JSON.stringify({ channelId })
+    });
+  }
+
   supportClaim(requestId, discordId, takeover = false) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/claim', {
       method: 'POST',
@@ -1045,6 +1052,34 @@ async function ensureSyncedSupportRoom(ticket) {
   return true;
 }
 
+// Website messages already posted to Discord whose "delivered" acknowledgement has not
+// reached the website yet. If the ack fails, the next poll retries only the ack instead
+// of posting the same reply into the ticket room a second time.
+const postedWebsiteMessages = new Map();
+const POSTED_MESSAGE_MEMORY = 2000;
+
+function rememberPostedMessage(messageId) {
+  postedWebsiteMessages.set(messageId, Date.now());
+  if (postedWebsiteMessages.size > POSTED_MESSAGE_MEMORY) {
+    postedWebsiteMessages.delete(postedWebsiteMessages.keys().next().value);
+  }
+}
+
+// Discord error 10003 = Unknown Channel: the room was deleted, so the website should
+// forget the link and let the outbox create a new room. Other errors are transient.
+async function fetchTicketRoom(guild, requestId, channelId) {
+  let missing = false;
+  const room = await guild.channels.fetch(channelId).catch((err) => {
+    if (err?.code === 10003) missing = true;
+    return null;
+  });
+  if (missing) {
+    console.warn('[support sync] ticket room is gone, asking the website to relink:', requestId, channelId);
+    await api.supportChannelMissing(requestId, channelId).catch((err) => console.error('[support sync] could not report missing room for', requestId, err?.message || err));
+  }
+  return room;
+}
+
 let supportSyncBusy = false;
 async function syncSupportOutbox() {
   if (!api.enabled || supportSyncBusy) return;
@@ -1060,12 +1095,16 @@ async function syncSupportOutbox() {
     }
 
     for (const item of outbox.messages || []) {
+      const msg = item.message || {};
+      if (msg.id && postedWebsiteMessages.has(msg.id)) {
+        await api.supportDelivered(msg.id).then(() => postedWebsiteMessages.delete(msg.id)).catch(() => {});
+        continue;
+      }
       const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID).catch(() => null);
       if (!guild) continue;
       const channelId = item.channelId || item.threadId;
-      const room = await guild.channels.fetch(channelId).catch(() => null);
+      const room = await fetchTicketRoom(guild, item.requestId, channelId);
       if (!room?.isTextBased()) continue;
-      const msg = item.message || {};
       const title = (msg.authorRole === 'staff' ? 'Website staff reply' : 'Website player reply') + ' • ' + (msg.authorName || 'Unknown');
       const links = (msg.attachments || []).map(a => {
         const href = absoluteWebsiteAttachmentUrl(a.url);
@@ -1076,15 +1115,21 @@ async function syncSupportOutbox() {
       const sent = await room.send({
         embeds: [embed(title, description, msg.authorRole === 'staff' ? COLORS.navy : COLORS.red)],
         files
-      }).catch(() => null);
-      if (sent) await api.supportDelivered(msg.id).catch(() => {});
+      }).catch((err) => {
+        console.error('[support sync] could not post website reply', msg.id, 'to', channelId, err?.message || err);
+        return null;
+      });
+      if (sent) {
+        rememberPostedMessage(msg.id);
+        await api.supportDelivered(msg.id).then(() => postedWebsiteMessages.delete(msg.id)).catch(() => {});
+      }
     }
 
     for (const item of outbox.updates || []) {
       const request = item.request || {};
       const guild = client.guilds.cache.get(request.guildId || GUILD_ID) || await client.guilds.fetch(request.guildId || GUILD_ID).catch(() => null);
       if (!guild) continue;
-      const room = await guild.channels.fetch(request.discordChannelId).catch(() => null);
+      const room = await fetchTicketRoom(guild, request.id, request.discordChannelId);
       if (!room?.isTextBased()) continue;
 
       const state = loadState();

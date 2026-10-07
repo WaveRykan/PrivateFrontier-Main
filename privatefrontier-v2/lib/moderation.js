@@ -1,0 +1,129 @@
+// Player moderation: account standing with optional time limits, a per-player history of
+// staff actions, and the search/filter used by the admin Players page.
+const { id, now, audit, notify, userBalance } = require('./store');
+
+const STANDINGS = ['good', 'warning', 'restricted', 'suspended'];
+const STANDING_LABELS = { good: 'Good standing', warning: 'Warning', restricted: 'Restricted', suspended: 'Suspended' };
+const STANDING_EFFECTS = {
+  good: 'No limits.',
+  warning: 'A recorded warning. No limits yet.',
+  restricted: 'Cannot create, join or register for competitive play.',
+  suspended: 'Cannot sign in until the suspension ends.'
+};
+const DURATIONS_HOURS = [0, 1, 24, 72, 168, 720];
+
+function standingKey(value) {
+  const clean = String(value || 'good');
+  return clean === 'warned' ? 'warning' : STANDINGS.includes(clean) ? clean : 'good';
+}
+
+function durationLabel(hours) {
+  const h = Number(hours || 0);
+  if (!h) return 'Until staff lift it';
+  if (h < 24) return h + ' hour' + (h === 1 ? '' : 's');
+  const days = Math.round(h / 24);
+  return days + ' day' + (days === 1 ? '' : 's');
+}
+
+function addHistory(target, entry) {
+  target.moderationHistory = Array.isArray(target.moderationHistory) ? target.moderationHistory : [];
+  const item = { id: id('mod'), createdAt: now(), ...entry };
+  target.moderationHistory.push(item);
+  if (target.moderationHistory.length > 200) target.moderationHistory = target.moderationHistory.slice(-200);
+  return item;
+}
+
+function setStanding(db, admin, target, { standing, reason = '', durationHours = 0 } = {}, nowMs = Date.now()) {
+  if (!target || target.isAdmin) return { error: 'Player not found.' };
+  const value = standingKey(standing);
+  if (!STANDINGS.includes(String(standing || ''))) return { error: 'Choose a valid account standing.' };
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (value !== 'good' && cleanReason.length < 5) return { error: 'Give the player a reason of at least 5 characters.' };
+  const hours = Number(durationHours || 0);
+  if (!DURATIONS_HOURS.includes(hours)) return { error: 'Choose a valid duration.' };
+  const before = { standing: standingKey(target.accountStanding), expiresAt: target.standingExpiresAt || null };
+  target.accountStanding = value;
+  target.standingReason = value === 'good' ? null : cleanReason;
+  target.standingExpiresAt = value !== 'good' && value !== 'warning' && hours ? new Date(nowMs + hours * 3600000).toISOString() : null;
+  target.standingSetByUserId = admin.id;
+  target.standingSetAt = now();
+  if (value === 'suspended') db.sessions = (db.sessions || []).filter((s) => s.userId !== target.id);
+  addHistory(target, { action: 'standing', from: before.standing, to: value, reason: cleanReason || null, expiresAt: target.standingExpiresAt, byUserId: admin.id });
+  audit(db, { actorUserId: admin.id, action: 'account_standing_changed', targetType: 'user', targetId: target.id, before, after: { standing: value, reason: cleanReason || null, expiresAt: target.standingExpiresAt } });
+  const until = target.standingExpiresAt ? ' until ' + new Date(target.standingExpiresAt).toUTCString().replace(' GMT', ' UTC') : '';
+  const message = value === 'good'
+    ? 'Your account is back in good standing.'
+    : STANDING_LABELS[value] + until + '. Reason: ' + cleanReason;
+  notify(db, target.id, 'security', 'Account standing updated', message, '/settings');
+  return { target };
+}
+
+// Called from the server tick: time-limited restrictions and suspensions lift themselves.
+function expireStandings(db, nowMs = Date.now()) {
+  let changed = false;
+  for (const user of db.users || []) {
+    if (!user.standingExpiresAt) continue;
+    if (Date.parse(user.standingExpiresAt) > nowMs) continue;
+    const from = standingKey(user.accountStanding);
+    user.accountStanding = 'good';
+    user.standingReason = null;
+    user.standingExpiresAt = null;
+    addHistory(user, { action: 'standing', from, to: 'good', reason: 'Time limit ended', expiresAt: null, byUserId: null });
+    audit(db, { action: 'account_standing_expired', targetType: 'user', targetId: user.id, before: { standing: from }, after: { standing: 'good' } });
+    notify(db, user.id, 'security', 'Account standing restored', 'Your ' + STANDING_LABELS[from].toLowerCase() + ' has ended. Your account is back in good standing.', '/settings');
+    changed = true;
+  }
+  return changed;
+}
+
+const PLAYER_FILTERS = {
+  all: () => true,
+  flagged: (u) => standingKey(u.accountStanding) !== 'good' || u.bannedAt || u.profileHiddenAt || u.leaderboardHiddenAt || u.tokenPurchaseBlocked,
+  blocked: (u) => Boolean(u.bannedAt),
+  restricted: (u) => ['restricted', 'suspended'].includes(standingKey(u.accountStanding)),
+  warning: (u) => standingKey(u.accountStanding) === 'warning',
+  notes: (u) => (u.staffNotes || []).length > 0,
+  new: (u) => Date.now() - Date.parse(u.createdAt || 0) < 7 * 86400000
+};
+
+function searchPlayers(db, { q = '', filter = 'all', sort = 'recent' } = {}) {
+  const query = String(q || '').trim().toLowerCase().replace(/^@/, '');
+  const test = PLAYER_FILTERS[filter] || PLAYER_FILTERS.all;
+  let list = (db.users || []).filter((u) => !u.isAdmin && test(u));
+  if (query) {
+    list = list.filter((u) => [u.username, u.displayName, u.discordUsername, u.discordId, u.id, u.lastIp, ...(u.knownIps || [])]
+      .some((value) => String(value || '').toLowerCase().includes(query)));
+  }
+  const sorters = {
+    recent: (a, b) => Date.parse(b.lastSeenAt || b.createdAt || 0) - Date.parse(a.lastSeenAt || a.createdAt || 0),
+    newest: (a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0),
+    name: (a, b) => String(a.username).localeCompare(String(b.username)),
+    balance: (a, b) => userBalance(db, b.id) - userBalance(db, a.id)
+  };
+  return list.sort(sorters[sort] || sorters.recent);
+}
+
+function adminReturn(body, fallback = '/admin/players') {
+  const target = String(body?.returnTo || '');
+  return /^\/admin(\/[a-z-]+)?(\?[A-Za-z0-9=&%._+-]*)?$/.test(target) && !/[?&]msg=/.test(target) ? target : fallback;
+}
+
+function withMsg(path, msg) {
+  const clean = String(path || '/admin').split('#')[0];
+  return clean + (clean.includes('?') ? '&' : '?') + 'msg=' + encodeURIComponent(msg);
+}
+
+module.exports = {
+  STANDINGS,
+  STANDING_LABELS,
+  STANDING_EFFECTS,
+  DURATIONS_HOURS,
+  standingKey,
+  durationLabel,
+  addHistory,
+  setStanding,
+  expireStandings,
+  searchPlayers,
+  adminReturn,
+  withMsg
+};

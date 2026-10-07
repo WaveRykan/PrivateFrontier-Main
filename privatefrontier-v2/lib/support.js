@@ -1,0 +1,94 @@
+// Support ticket helpers shared by the staff queue, the admin dashboard and the ticket page.
+// A ticket's stored status stays open / escalated / resolved (FrontierBOT relies on those);
+// the finer "stage" below is derived from claim state and who spoke last, so it can never
+// drift out of sync with Discord.
+
+const OPEN_STATUSES = ['open', 'escalated'];
+const STAGE_LABELS = {
+  new: 'New · unclaimed',
+  waiting_staff: 'Waiting on staff',
+  waiting_player: 'Waiting on player',
+  escalated: 'Escalated',
+  resolved: 'Resolved'
+};
+const UNCLAIMED_OVERDUE_MS = 15 * 60 * 1000;
+const STAFF_REPLY_OVERDUE_MS = 60 * 60 * 1000;
+const DISCORD_STUCK_MS = 2 * 60 * 1000;
+
+function isOpenTicket(request) {
+  return OPEN_STATUSES.includes(String(request?.status || 'open'));
+}
+
+function lastConversationMessage(request) {
+  const messages = Array.isArray(request?.messages) ? request.messages : [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].kind !== 'system') return messages[i];
+  }
+  return null;
+}
+
+function ticketStage(request) {
+  const status = String(request?.status || 'open');
+  if (status === 'escalated') return 'escalated';
+  if (!OPEN_STATUSES.includes(status)) return 'resolved';
+  if (!request.claimedByDiscordId) return 'new';
+  const last = lastConversationMessage(request);
+  return last && last.authorRole === 'staff' ? 'waiting_player' : 'waiting_staff';
+}
+
+// When the current stage started, used to sort the queue oldest-waiting first.
+function waitingSince(request) {
+  const stage = ticketStage(request);
+  if (stage === 'new') return request.createdAt;
+  if (stage === 'escalated') return request.emergencyEscalatedAt || request.updatedAt || request.createdAt;
+  if (stage === 'resolved') return request.resolvedAt || request.updatedAt || request.createdAt;
+  return lastConversationMessage(request)?.createdAt || request.claimedAt || request.createdAt;
+}
+
+function isOverdue(request, nowMs = Date.now()) {
+  const stage = ticketStage(request);
+  const since = Date.parse(waitingSince(request) || '');
+  if (!Number.isFinite(since)) return false;
+  if (stage === 'new') return nowMs - since > UNCLAIMED_OVERDUE_MS;
+  if (stage === 'waiting_staff' || stage === 'escalated') return nowMs - since > STAFF_REPLY_OVERDUE_MS;
+  return false;
+}
+
+// Website-written messages that have not reached the ticket's Discord room yet.
+function pendingDiscordMessages(request, nowMs = Date.now(), olderThanMs = 0) {
+  if (!(request?.discordChannelId || request?.discordThreadId)) return [];
+  return (request.messages || []).filter((m) => m.source === 'website' && m.kind !== 'initial' && !m.discordDeliveredAt
+    && nowMs - Date.parse(m.createdAt || 0) >= olderThanMs);
+}
+
+// What the ticket page shows under a message the player or staff wrote on the website.
+function deliveryState(request, message) {
+  if (message.source !== 'website' || message.kind === 'system') return null;
+  if (message.discordDeliveredAt) return 'delivered';
+  if (!(request.discordChannelId || request.discordThreadId)) return 'room_pending';
+  return 'sending';
+}
+
+function staffNameForDiscordId(db, discordId) {
+  if (!discordId) return null;
+  if (String(discordId).startsWith('web:')) {
+    const user = (db.users || []).find((u) => u.id === String(discordId).slice(4));
+    return user ? '@' + user.username : 'staff';
+  }
+  const user = (db.users || []).find((u) => u.discordId === discordId);
+  return user ? '@' + user.username : 'Discord staff';
+}
+
+module.exports = {
+  OPEN_STATUSES,
+  STAGE_LABELS,
+  DISCORD_STUCK_MS,
+  isOpenTicket,
+  lastConversationMessage,
+  ticketStage,
+  waitingSince,
+  isOverdue,
+  pendingDiscordMessages,
+  deliveryState,
+  staffNameForDiscordId
+};
