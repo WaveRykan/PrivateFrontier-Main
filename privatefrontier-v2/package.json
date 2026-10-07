@@ -8,8 +8,9 @@
     "dev": "node --watch server.js",
     "check": "node --check server.js && node --check lib/store.js && node --check lib/auth.js && node --check lib/html.js && node --check lib/v9.js && node --check lib/v9html.js && node --check preview/run.js && node --check preview/seed.js",
     "test:v9": "node scripts/v9-smoke.js",
-    "verify": "npm run check && npm run test:v9",
-    "preview": "node preview/run.js"
+    "verify": "npm run check && npm run test:v9 && npm run test:homepage",
+    "preview": "node preview/run.js",
+    "test:homepage": "node scripts/homepage-smoke.js"
   },
   "engines": {
     "node": ">=20"
