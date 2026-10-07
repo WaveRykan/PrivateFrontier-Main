@@ -740,7 +740,7 @@ function scheduleEmergencyExpiry(room, ticket) {
 }
 
 async function setTicketOwnerSendPermission(room, discordUserId, canSend) {
-  if (!room || !discordUserId) return;
+  if (!room || !discordUserId || !room.permissionOverwrites?.edit) return;
   await room.permissionOverwrites.edit(discordUserId, {
     ViewChannel: true,
     ReadMessageHistory: true,
@@ -751,7 +751,7 @@ async function setTicketOwnerSendPermission(room, discordUserId, canSend) {
 }
 
 async function grantHigherUpsAccess(room, guild, config) {
-  if (config.higherUpsRoleId) {
+  if (config.higherUpsRoleId && room.permissionOverwrites?.edit) {
     await room.permissionOverwrites.edit(config.higherUpsRoleId, {
       ViewChannel: true,
       SendMessages: true,
