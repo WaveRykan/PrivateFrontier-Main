@@ -973,7 +973,7 @@ async function handler(req, res) {
           authorDiscordId: actorDiscordId,
           authorName: 'PrivateFrontier',
           authorRole: 'system',
-          source: body.actorRole === 'staff' ? 'discord' : 'website',
+          source: body.source === 'discord' ? 'discord' : 'website',
           kind: 'resolution',
           content: 'Ticket resolved (' + resolutionCategory + '): ' + resolutionReason
         });
@@ -1096,6 +1096,8 @@ async function handler(req, res) {
         request.claimedAt = null;
         request.resolvedAt = null;
         request.resolvedByDiscordId = null;
+        request.resolutionReason = null;
+        request.resolutionCategory = null;
         request.emergencyEscalatedAt = null;
         request.emergencyEscalatedByDiscordId = null;
       }
