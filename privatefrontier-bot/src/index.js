@@ -815,6 +815,13 @@ async function ensureSyncedSupportRoom(ticket) {
     return false;
   }
 
+  try {
+    await api.supportLink(ticket.id, room.id, staffMessage.id);
+  } catch (err) {
+    await room.delete('PrivateFrontier ticket could not be linked to the website').catch(() => {});
+    throw err;
+  }
+
   await room.send({
     embeds: [embed(
       'Private support room',
@@ -822,13 +829,6 @@ async function ensureSyncedSupportRoom(ticket) {
       COLORS.navy
     )]
   }).catch(() => {});
-
-  try {
-    await api.supportLink(ticket.id, room.id, staffMessage.id);
-  } catch (err) {
-    await room.delete('PrivateFrontier ticket could not be linked to the website').catch(() => {});
-    throw err;
-  }
 
   return true;
 }
