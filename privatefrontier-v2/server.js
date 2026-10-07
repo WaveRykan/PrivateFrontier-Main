@@ -337,7 +337,7 @@ function supportBotView(db, request) {
   const user = db.users.find((u) => u.id === request.userId);
   return {
     id: request.id,
-    guildId: request.guildId,
+    guildId: request.guildId || DISCORD_GUILD_ID || null,
     discordUserId: request.discordUserId || user?.discordId || null,
     username: user?.username || request.discordUsername || 'Unknown',
     category: request.category,
@@ -673,7 +673,7 @@ async function handler(req, res) {
 
     if (req.method === 'GET' && pathname === '/api/bot/support/outbox') {
       const tickets = db.supportRequests
-        .filter((r) => ['open', 'escalated'].includes(String(r.status || 'open')) && !supportDiscordChannelId(r) && r.guildId)
+        .filter((r) => ['open', 'escalated'].includes(String(r.status || 'open')) && !supportDiscordChannelId(r))
         .slice(0, 20)
         .map((r) => supportBotView(db, r));
 

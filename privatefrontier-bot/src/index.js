@@ -277,6 +277,7 @@ class PlatformApi {
 const api = new PlatformApi();
 const cooldowns = new Map();
 const pendingTicketOpens = new Map();
+const supportSyncFailureNotices = new Set();
 
 function nowIso() { return new Date().toISOString(); }
 
@@ -752,55 +753,47 @@ function syncedTicketActionRow(ticket) {
 }
 
 function ticketRoomPermissionOverwrites(guild, supportHub, config, ticket) {
-  const overwrites = new Map();
-
-  for (const overwrite of supportHub.permissionOverwrites.cache.values()) {
-    overwrites.set(overwrite.id, {
-      id: overwrite.id,
-      type: overwrite.type,
-      allow: overwrite.allow.bitfield,
-      deny: overwrite.deny.bitfield
-    });
-  }
-
-  const allowFlags = [
-    PermissionFlagsBits.ViewChannel,
-    PermissionFlagsBits.SendMessages,
-    PermissionFlagsBits.ReadMessageHistory,
-    PermissionFlagsBits.EmbedLinks,
-    PermissionFlagsBits.AttachFiles
-  ];
-
-  const allowFor = (id, type) => {
-    if (!id) return;
-    const existing = overwrites.get(id);
-    let allow = existing?.allow ?? 0n;
-    let deny = existing?.deny ?? 0n;
-    for (const flag of allowFlags) {
-      allow |= flag;
-      deny &= ~flag;
-    }
-    overwrites.set(id, { id, type, allow, deny });
+  const overwrites = [];
+  const allow = PermissionFlagsBits.ViewChannel |
+    PermissionFlagsBits.SendMessages |
+    PermissionFlagsBits.ReadMessageHistory |
+    PermissionFlagsBits.EmbedLinks |
+    PermissionFlagsBits.AttachFiles;
+  const denyView = PermissionFlagsBits.ViewChannel;
+  const seen = new Set();
+  const add = (id, type, allowBits = allow, denyBits = 0n) => {
+    if (!id || seen.has(String(id))) return;
+    seen.add(String(id));
+    overwrites.push({ id, type, allow: allowBits, deny: denyBits });
   };
 
-  const everyoneId = guild.roles.everyone.id;
-  const everyone = overwrites.get(everyoneId);
-  let everyoneAllow = everyone?.allow ?? 0n;
-  let everyoneDeny = everyone?.deny ?? 0n;
-  everyoneAllow &= ~PermissionFlagsBits.ViewChannel;
-  everyoneDeny |= PermissionFlagsBits.ViewChannel;
-  overwrites.set(everyoneId, {
-    id: everyoneId,
-    type: OverwriteType.Role,
-    allow: everyoneAllow,
-    deny: everyoneDeny
-  });
+  // Keep every synced ticket private by default. Do not clone arbitrary
+  // overwrites from the support hub because managed/integration roles can make
+  // channel creation fail on some Discord configurations.
+  add(guild.roles.everyone.id, OverwriteType.Role, 0n, denyView);
+  add(guild.members.me?.id, OverwriteType.Member);
+  add(guild.ownerId, OverwriteType.Member);
+  if (config.staffRoleId && guild.roles.cache.has(config.staffRoleId)) add(config.staffRoleId, OverwriteType.Role);
+  if (config.higherUpsRoleId && guild.roles.cache.has(config.higherUpsRoleId)) add(config.higherUpsRoleId, OverwriteType.Role);
+  add(ticket.discordUserId, OverwriteType.Member);
 
-  allowFor(guild.members.me?.id, OverwriteType.Member);
-  allowFor(config.staffRoleId, OverwriteType.Role);
-  allowFor(ticket.discordUserId, OverwriteType.Member);
+  return overwrites;
+}
 
-  return [...overwrites.values()];
+async function sendSupportSyncFailureNotice(supportHub, ticket, reason) {
+  if (!supportHub?.isTextBased?.() || supportSyncFailureNotices.has(ticket.id)) return;
+  supportSyncFailureNotices.add(ticket.id);
+  const detail = truncate(String(reason || 'Unknown Discord channel creation error'), 700);
+  await supportHub.send({
+    embeds: [embed(
+      'Support sync needs attention',
+      '**' + ticket.id + '** was created on the website, but FrontierBOT could not create its private Discord ticket room.\n\n' +
+      '**Reason:** ' + detail + '\n\n' +
+      'Check that FrontierBOT can **View Channel**, **Manage Channels**, **Send Messages**, **Embed Links**, **Attach Files**, and that its bot role is above any staff roles used for ticket permissions. The bot will keep retrying automatically.\n\n' +
+      '[Open website ticket](' + WEBSITE_URL + '/support/' + ticket.id + ')',
+      COLORS.yellow
+    )]
+  }).catch(() => {});
 }
 
 async function refreshSyncedSupportMessage(room, ticket) {
@@ -951,19 +944,39 @@ async function ensureReopenRequestsRoom(guild, config) {
 }
 
 async function ensureSyncedSupportRoom(ticket) {
-  const guild = client.guilds.cache.get(ticket.guildId) || await client.guilds.fetch(ticket.guildId).catch(() => null);
-  if (!guild) return false;
+  const guildId = ticket.guildId || GUILD_ID;
+  const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
+  if (!guild) {
+    console.error('[support sync] guild unavailable for ticket', ticket.id, guildId || '(missing)');
+    return false;
+  }
 
   const state = loadState();
   const config = guildConfig(state, guild.id);
-  if (!config.supportChannelId) return false;
+  if (!config.supportChannelId) {
+    console.error('[support sync] support channel is not configured for guild', guild.id);
+    return false;
+  }
 
   const supportHub = await guild.channels.fetch(config.supportChannelId).catch(() => null);
-  if (!supportHub || supportHub.type !== ChannelType.GuildText) return false;
+  if (!supportHub?.isTextBased?.()) {
+    console.error('[support sync] configured support channel is missing or is not text-based:', config.supportChannelId);
+    return false;
+  }
 
-  const me = guild.members.me;
-  if (!me?.permissions.has(PermissionFlagsBits.ManageChannels) || !me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
-    console.error('[support sync] FrontierBOT needs Manage Channels and Manage Roles to create private ticket rooms.');
+  const me = guild.members.me || await guild.members.fetchMe().catch(() => null);
+  const hubPermissions = me ? supportHub.permissionsFor(me) : null;
+  if (!me || !hubPermissions?.has(PermissionFlagsBits.ViewChannel) || !hubPermissions?.has(PermissionFlagsBits.SendMessages) || !me.permissions.has(PermissionFlagsBits.ManageChannels)) {
+    const reason = 'FrontierBOT is missing View Channel, Send Messages, or Manage Channels.';
+    console.error('[support sync] ' + reason);
+    await sendSupportSyncFailureNotice(supportHub, ticket, reason);
+    return false;
+  }
+
+  if (!ticket.discordUserId || !/^\d{10,30}$/.test(String(ticket.discordUserId))) {
+    const reason = 'The website ticket has no valid Discord user ID to grant access.';
+    console.error('[support sync]', ticket.id, reason);
+    await sendSupportSyncFailureNotice(supportHub, ticket, reason);
     return false;
   }
 
@@ -975,6 +988,7 @@ async function ensureSyncedSupportRoom(ticket) {
   const shortId = String(ticket.id || 'ticket').replace(/^sup_/, '').slice(0, 8).toLowerCase();
   const roomName = ('ticket-' + playerName + '-' + shortId).slice(0, 100);
 
+  let creationError = '';
   const room = await guild.channels.create({
     name: roomName,
     type: ChannelType.GuildText,
@@ -983,20 +997,30 @@ async function ensureSyncedSupportRoom(ticket) {
     permissionOverwrites: ticketRoomPermissionOverwrites(guild, supportHub, config, ticket),
     reason: 'PrivateFrontier synced support ticket'
   }).catch((err) => {
-    console.error('[support sync] ticket room creation failed:', err.message || err);
+    creationError = err?.message || String(err);
+    console.error('[support sync] ticket room creation failed:', creationError);
     return null;
   });
 
-  if (!room) return false;
+  if (!room) {
+    await sendSupportSyncFailureNotice(supportHub, ticket, creationError || 'Discord rejected private ticket room creation.');
+    return false;
+  }
 
   const row = syncedTicketActionRow(ticket);
   const staffMessage = await room.send({
     content: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : undefined,
     embeds: [syncedSupportEmbed(ticket)],
-    components: row ? [row] : []
-  }).catch(() => null);
+    components: row ? [row] : [],
+    allowedMentions: ticket.discordUserId ? { users: [ticket.discordUserId], roles: [] } : { parse: [] }
+  }).catch((err) => {
+    creationError = err?.message || String(err);
+    console.error('[support sync] initial ticket message failed:', creationError);
+    return null;
+  });
 
   if (!staffMessage) {
+    await sendSupportSyncFailureNotice(supportHub, ticket, creationError || 'Private ticket room was created but FrontierBOT could not post inside it.');
     await room.delete('PrivateFrontier ticket setup failed').catch(() => {});
     return false;
   }
@@ -1004,10 +1028,12 @@ async function ensureSyncedSupportRoom(ticket) {
   try {
     await api.supportLink(ticket.id, room.id, staffMessage.id);
   } catch (err) {
+    await sendSupportSyncFailureNotice(supportHub, ticket, 'Discord room was created, but linking it back to the website failed: ' + (err.message || err));
     await room.delete('PrivateFrontier ticket could not be linked to the website').catch(() => {});
     throw err;
   }
 
+  supportSyncFailureNotices.delete(ticket.id);
   await room.send({
     embeds: [embed(
       'Private support room',
@@ -1027,7 +1053,10 @@ async function syncSupportOutbox() {
     const outbox = await api.supportOutbox();
 
     for (const ticket of outbox.tickets || []) {
-      await ensureSyncedSupportRoom(ticket).catch(() => false);
+      await ensureSyncedSupportRoom(ticket).catch((err) => {
+        console.error('[support sync] ticket sync failed for', ticket.id, err?.message || err);
+        return false;
+      });
     }
 
     for (const item of outbox.messages || []) {

@@ -16,6 +16,7 @@ function defaultDb() {
     teams: [],
     teamInvites: [],
     supportRequests: [],
+    tokenPurchaseRequests: [],
     ledger: [],
     sessions: [],
     adminActions: [],
@@ -58,7 +59,7 @@ function defaultDb() {
 function normalizeDb(db) {
   const base = defaultDb();
   const oldSchema = Number(db.schemaVersion || 0);
-  for (const key of ['users','inviteCodes','matches','matchmakingQueue','tournaments','teams','teamInvites','supportRequests','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
+  for (const key of ['users','inviteCodes','matches','matchmakingQueue','tournaments','teams','teamInvites','supportRequests','tokenPurchaseRequests','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
     if (!Array.isArray(db[key])) db[key] = [];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
@@ -111,6 +112,22 @@ function normalizeDb(db) {
     if (!user.onboarding || typeof user.onboarding !== 'object') {
       user.onboarding = { completedAt: null, platform: user.platformPreference || null, region: user.mainRegion || null };
     }
+    if (!Array.isArray(user.ownedAvatars)) user.ownedAvatars = ['default','cyan'];
+    if (!Array.isArray(user.ownedTitles)) user.ownedTitles = ['competitor'];
+    if (!Array.isArray(user.ownedBorders)) user.ownedBorders = ['none'];
+    if (!user.ownedAvatars.includes('default')) user.ownedAvatars.unshift('default');
+    if (!user.ownedTitles.includes('competitor')) user.ownedTitles.unshift('competitor');
+    if (!user.ownedBorders.includes('none')) user.ownedBorders.unshift('none');
+    if (!user.profileCosmetics || typeof user.profileCosmetics !== 'object') user.profileCosmetics = {};
+    user.profileCosmetics.avatar = user.ownedAvatars.includes(user.profileCosmetics.avatar) ? user.profileCosmetics.avatar : 'default';
+    user.profileCosmetics.title = user.ownedTitles.includes(user.profileCosmetics.title) ? user.profileCosmetics.title : 'competitor';
+    user.profileCosmetics.border = user.ownedBorders.includes(user.profileCosmetics.border) ? user.profileCosmetics.border : 'none';
+    if (user.isAdmin) {
+      for (const item of ['default','cyan','scarlet','violet','gold','emerald']) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
+      for (const item of ['competitor','challenger','veteran','champion','elite']) if (!user.ownedTitles.includes(item)) user.ownedTitles.push(item);
+      for (const item of ['none','cyan','scarlet','gold','diamond']) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
+    }
+    if (user.tokenPurchaseBlocked === undefined) user.tokenPurchaseBlocked = false;
     if (!user.referralCode) user.referralCode = ('PF' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();
   }
 
