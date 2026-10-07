@@ -36,11 +36,12 @@ function seed() {
   const db = normalizeDb({
     users:[user('usr_1','Legacy')],
     matches:[{id:'mat_legacy',creatorId:'usr_1',joinerId:null,status:'waiting',entryCents:100}],
-    teams:[],teamInvites:[],supportRequests:[],ledger:[],sessions:[],adminActions:[],auditLog:[],notifications:[],referrals:[],playerMarkers:[],announcements:[],inviteCodes:[],tournaments:[],bannedIps:[],settings:{}
+    teams:[],teamInvites:[],supportRequests:[],ledger:[],sessions:[],adminActions:[],auditLog:[],notifications:[],referrals:[],playerMarkers:[],announcements:[],inviteCodes:[],tournaments:[],bannedIps:[],settings:{platformFeePercent:5}
   });
   assert.deepEqual(db.matches[0].creatorPlayerIds,['usr_1']);
   assert.deepEqual(db.matches[0].joinerPlayerIds,[]);
   assert.equal(db.schemaVersion,9);
+  assert.equal(db.settings.platformFeePercent,10,'legacy settings cannot lower the required 10% platform fee');
 })();
 
 (function testTwoVsTwoEconomy() {
