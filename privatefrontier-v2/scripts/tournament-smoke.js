@@ -272,4 +272,30 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.equal(entrant.status,'disqualified');
 })();
 
+
+(function testManualSeedingAndPreStartRosterControls() {
+  const db=seed();
+  const t=baseTournament('trn_manual',{seeding:'manual',maxEntrants:4,maxPlayers:4,prizeCents:0});
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
+  assert.ok(tournaments.setManualSeed(db,t,'usr_4',1,'usr_admin').entrant);
+  assert.ok(tournaments.setManualSeed(db,t,'usr_1',4,'usr_admin').entrant);
+  assert.match(tournaments.setManualSeed(db,t,'usr_2',1,'usr_admin').error,/already assigned/i);
+
+  const removed=tournaments.removeEntrantBeforeStart(db,t,'usr_3','Roster replacement requested','usr_admin');
+  assert.ok(removed.tournament);
+  assert.equal(t.entrants.some(e=>e.id==='usr_3'),false);
+  assert.equal(t.status,'open');
+
+  tournaments.registerEntrant(db,t,db.users.find(u=>u.id==='usr_5'));
+  assert.ok(tournaments.openCheckIn(db,t,'usr_admin').tournament);
+  assert.equal(t.status,'checkin');
+  assert.ok(tournaments.reopenRegistration(db,t,'usr_admin').tournament);
+  assert.ok(['open','full'].includes(t.status));
+  assert.equal(t.entrants.every(e=>!e.checkedInAt),true);
+
+  tournaments.startTournament(db,t,'usr_admin');
+  assert.equal(t.entrants.slice().sort((a,b)=>a.seed-b.seed)[0].id,'usr_4','manual #1 seed should stay first when bracket starts');
+})();
+
 console.log('PrivateFrontier tournament Piece 5A + 5B smoke tests passed');
