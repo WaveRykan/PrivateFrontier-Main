@@ -65,6 +65,8 @@ function settingsPage(db,user,message=''){
         <label>Platform</label><select name="platform"><option value="both" ${user.platformPreference==='both'?'selected':''}>Both</option><option value="pc" ${user.platformPreference==='pc'?'selected':''}>PC</option><option value="mobile" ${user.platformPreference==='mobile'?'selected':''}>Mobile</option></select>
         <label>Main region</label><select name="region">${db.settings.regions.map(r=>`<option ${user.mainRegion===r?'selected':''}>${esc(r)}</option>`).join('')}</select>
         <label>Acceptable regions</label><div class="check-grid">${db.settings.regions.map(r=>`<label><input type="checkbox" name="acceptableRegion" value="${esc(r)}" ${(user.acceptableRegions||[]).includes(r)?'checked':''}> ${esc(r)}</label>`).join('')}</div>
+        <label>Personal maximum entry <small>Optional safety limit</small></label><input name="maxEntryTokens" type="number" min="0.5" step="0.01" value="${user.maxEntryCents?Number(user.maxEntryCents)/100:''}" placeholder="No personal limit">
+        <small class="field-note">PrivateFrontier will refuse any match entry above this amount, including All In and 2v2 teammate selection.</small>
         <button class="primary" type="submit">Save preferences</button>
       </form>
       <form class="panel stack" method="post" action="/settings/streamer">
