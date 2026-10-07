@@ -320,8 +320,17 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
     const displayName=String(body.displayName||'').trim();
     if(displayName.length<2||displayName.length>28)return redirect(res,'/settings?msg='+encodeURIComponent('Display name must be 2–28 characters.')),true;
-    const before=auth.user.displayName||auth.user.username;auth.user.displayName=displayName;
+    const before=auth.user.displayName||auth.user.username;
+    if(displayName===before)return redirect(res,'/settings?msg='+encodeURIComponent('Display name is already set to that value.')),true;
+    const lastChange=new Date(auth.user.displayNameChangedAt||0).getTime();
+    const cooldownMs=24*60*60*1000;
+    if(Number.isFinite(lastChange)&&lastChange>0&&Date.now()-lastChange<cooldownMs){
+      const hours=Math.max(1,Math.ceil((cooldownMs-(Date.now()-lastChange))/3600000));
+      return redirect(res,'/settings?msg='+encodeURIComponent('Display name changes are limited to once every 24 hours. Try again in about '+hours+' hour(s).')),true;
+    }
+    auth.user.displayName=displayName;auth.user.displayNameChangedAt=now();
     audit(db,{actorUserId:auth.user.id,action:'display_name_updated',targetType:'user',targetId:auth.user.id,before,after:displayName});
+    notify(db,auth.user.id,'security','Display name changed','Your PrivateFrontier display name changed from '+before+' to '+displayName+'.','/settings');
     saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Display name saved.')),true;
   }
   if(req.method==='POST'&&pathname==='/settings/preferences'){
@@ -440,8 +449,21 @@ async function handle(ctx){
     auth.user.savedMatchPresets=Array.isArray(auth.user.savedMatchPresets)?auth.user.savedMatchPresets:[];
     if(index<0||index>=auth.user.savedMatchPresets.length)return redirect(res,'/matches/create?msg='+encodeURIComponent('Preset not found.')),true;
     const removed=auth.user.savedMatchPresets.splice(index,1)[0];
+    if(auth.user.favoritePresetIndex===index)auth.user.favoritePresetIndex=null;
+    else if(Number.isInteger(auth.user.favoritePresetIndex)&&auth.user.favoritePresetIndex>index)auth.user.favoritePresetIndex-=1;
     audit(db,{actorUserId:auth.user.id,action:'match_preset_deleted',targetType:'user',targetId:auth.user.id,before:removed});
     saveDb(db);return redirect(res,'/matches/create?msg='+encodeURIComponent('Saved preset deleted.')),true;
+  }
+
+  const favoritePreset=pathname.match(/^\/matches\/presets\/(0|1)\/favorite$/);
+  if(req.method==='POST'&&favoritePreset){
+    const auth=requireUser(req,res,db);if(!auth)return true;const index=Number(favoritePreset[1]);
+    auth.user.savedMatchPresets=Array.isArray(auth.user.savedMatchPresets)?auth.user.savedMatchPresets:[];
+    if(index<0||index>=auth.user.savedMatchPresets.length)return redirect(res,'/matches/create?msg='+encodeURIComponent('Preset not found.')),true;
+    const previous=auth.user.favoritePresetIndex;
+    auth.user.favoritePresetIndex=previous===index?null:index;
+    audit(db,{actorUserId:auth.user.id,action:auth.user.favoritePresetIndex===null?'match_preset_unfavorited':'match_preset_favorited',targetType:'user',targetId:auth.user.id,before:{favoritePresetIndex:previous},after:{favoritePresetIndex:auth.user.favoritePresetIndex}});
+    saveDb(db);return redirect(res,'/matches/create?preset='+index+'&msg='+encodeURIComponent(auth.user.favoritePresetIndex===index?'Preset marked as favorite.':'Preset removed from favorites.')),true;
   }
 
   if(req.method==='GET'&&pathname==='/matches/create'){
