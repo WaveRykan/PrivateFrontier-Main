@@ -1,6 +1,6 @@
-# PrivateFrontier Discord Bot V6
+# PrivateFrontier Discord Bot V7
 
-FrontierBOT V6 provides moderation, competition utilities and a support system that can synchronize live conversations with the PrivateFrontier website.
+FrontierBOT V7 provides moderation, competition utilities and a support system that synchronizes live conversations with the PrivateFrontier website.
 
 ## Support
 
@@ -23,6 +23,11 @@ FrontierBOT V6 provides moderation, competition utilities and a support system t
 - Website-created requests generate a separate private Discord ticket channel
 - Website replies are relayed into the matching Discord ticket channel
 - Messages typed by the player or staff in that ticket channel are relayed back to the website
+- Staff can **Claim Ticket** inside the room
+- Staff or the ticket owner can choose **Resolve Ticket**, followed by a confirmation warning
+- Resolving locks the ticket owner from sending messages and starts a 30-second **Emergency Escalation** window
+- Emergency escalation is ticket-owner-only, warns against misuse, reopens the room, and pings the configured higher-ups role (or server owner fallback)
+- Ticket creation asks for a final Yes/No confirmation before opening the room
 - Existing local case tools remain available as fallback when the website API is not configured
 
 ## Other commands
@@ -54,7 +59,7 @@ Staff cases:
 
 Server setup:
 - `/setup view`
-- `/setup set support_channel logs_channel announcements_channel staff_role`
+- `/setup set support_channel logs_channel announcements_channel staff_role higher_ups_role`
 
 Competition staff:
 - `/matchpost`
@@ -119,6 +124,7 @@ Give FrontierBOT:
 - Embed Links
 - Read Message History
 - Manage Channels — required to create a separate private room for each synced support ticket
+- Manage Roles — required to apply private per-ticket permission overwrites
 - Use Application Commands
 - Manage Messages — for `/purge`
 - Moderate Members — for `/timeout`
