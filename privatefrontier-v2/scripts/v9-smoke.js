@@ -254,4 +254,60 @@ function seed() {
   assert.ok(dashboard.includes('pf-token-icon'),'PF Token mark should be used in the authenticated shell');
 })();
 
+
+(function testPiece4TwoPlayerTeams() {
+  const db=seed();
+  assert.equal(db.teams[0].maxMembers,2,'normalized teams must have a two-player capacity');
+  assert.equal(db.teams[1].maxMembers,2,'all persistent teams are 2v2 rosters');
+
+  const member=db.users.find(u=>u.id==='usr_2');
+  const roster=_test.resolveRosterChoice(db,member,'team_a|usr_1');
+  assert.ok(!roster.error,'either member of a complete two-player team may captain 2v2');
+  assert.equal(roster.teammate.id,'usr_1');
+
+  const legacy=normalizeDb({
+    ...defaultDb(),
+    users:[user('usr_1','A'),user('usr_2','B'),user('usr_3','C')],
+    teams:[{id:'team_legacy',name:'Legacy',ownerId:'usr_1',memberIds:['usr_1','usr_2','usr_3'],roles:{usr_1:'owner'},activity:[],maxMembers:5}],
+    teamInvites:[{id:'tinv_legacy',teamId:'team_legacy',invitedUserId:'usr_3',invitedByUserId:'usr_1',status:'pending',createdAt:new Date().toISOString()}]
+  });
+  assert.equal(legacy.teams[0].maxMembers,2,'legacy team capacity is migrated to two');
+  assert.equal(legacy.teams[0].memberIds.length,3,'normalization must not silently delete legacy members');
+})();
+
+(function testPiece4MatchWorkspaceAndPostMatchActions() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1'),b=db.users.find(u=>u.id==='usr_3');
+  const created=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1'});
+  assert.ok(created.match);
+  const m=created.match;
+  m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';
+  appendLedger(db,{userId:b.id,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  assert.equal(_test.settle(db,m,a.id,'players','Piece 4 settled result'),true);
+
+  const output=v9html.matchPage(db,a,m,'');
+  assert.ok(output.includes('match-workspace-grid'),'match page should use the three-column workspace');
+  assert.ok(output.includes('match-workspace-left'),'details should have a dedicated left column');
+  assert.ok(output.includes('match-workspace-chat'),'chat should have a dedicated right column');
+  assert.ok(output.indexOf('Match details') < output.indexOf('Match controls'),'details should render to the left-side workspace before controls');
+  assert.ok(output.indexOf('Match controls') < output.indexOf('Match chat & activity'),'chat should render after the center controls');
+  assert.ok(output.includes('VICTORY'),'winner should get an explicit victory result');
+  assert.ok(output.includes('>Rematch<'),'settled captain should have Rematch');
+  assert.ok(output.includes('>Double<'),'settled captain should have Double');
+  assert.ok(output.includes('Double the stakes?'),'Double should include the short explanation dialog');
+
+  const loserOutput=v9html.matchPage(db,b,m,'');
+  assert.ok(loserOutput.includes('DEFEAT'),'loser should get an explicit defeat result');
+  assert.ok(loserOutput.includes('>Rematch<'),'losing captain should also have Rematch');
+  assert.ok(loserOutput.includes('>Double<'),'losing captain should also have Double');
+})();
+
+(function testPiece4TeamPagesExplainTwoPlayerLimit() {
+  const db=seed(),owner=db.users[0];
+  const createHtml=html.createTeamPage(db,owner,'');
+  const teamsHtml=html.teamsPage(db,owner,'');
+  assert.ok(createHtml.includes('2 players maximum'),'Create Team must explain the 2-player limit');
+  assert.ok(teamsHtml.includes('2V2 ROSTERS'),'Teams page should describe teams as 2v2 rosters');
+  assert.ok(!createHtml.includes('Up to 5 members'),'legacy five-member copy must be gone');
+})();
+
 console.log('PrivateFrontier V9 smoke tests passed');
