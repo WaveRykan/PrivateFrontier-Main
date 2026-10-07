@@ -189,15 +189,18 @@ function matchesPage(db,user,message='',filters={}){
     if(recentMap.size>=6)break;
   }
   const recent=[...recentMap.entries()].map(([userId,match])=>({player:p(db,userId),match,marker:markerFor(db,user.id,userId)})).filter(x=>x.player);
-  const rosterLabel=(m,side)=>{
+  const rosterLabel=(m,side,showPrivateMarkers=false)=>{
     const users=sideIds(m,side).map(uid=>p(db,uid)).filter(Boolean);
-    return users.length?users.map(x=>'@'+esc(x.username)).join(' + '):(side==='joiner'?'Open side':'Unknown');
+    if(!users.length)return side==='joiner'?'Open side':'Unknown';
+    return users.map(x=>{
+      const mark=showPrivateMarkers?markerFor(db,user.id,x.id):null;
+      return '@'+esc(x.username)+(mark?' <em class="private-marker">★ MARKED</em>':'');
+    }).join(' + ');
   };
   const card=m=>{
-    const creator=sideIds(m,'creator').map(uid=>p(db,uid)).filter(Boolean),mark=creator.length===1?markerFor(db,user.id,creator[0].id):null;
     const mismatch=user.platformPreference!=='both'&&m.platformPreference!=='both'&&user.platformPreference!==m.platformPreference;
     const expectedPlayers=m.mode==='2v2'?4:2,pool=Number(m.entryCents||0)*expectedPlayers,win=pool-Math.round(pool*.10);
-    return `<a class="match-card v9-match-card" href="/matches/${esc(m.id)}"><div class="match-card-top"><span class="mode-badge">${esc(m.mode)}</span><span class="region-badge">${esc(m.region)}</span><span class="platform-pill">${esc(String(m.platformPreference||'both').toUpperCase())}${m.strictPlatformLock?' · LOCKED':''}</span></div><div class="players-inline"><div><span class="avatar sm">${m.mode==='2v2'?'2V':'1V'}</span><span>${rosterLabel(m,'creator')} ${mark?'<em class="private-marker">★ MARKED</em>':''}</span></div><b>VS</b><div><span class="open-seat">OPEN ${m.mode==='2v2'?'TEAM':'SEAT'}</span></div></div><div class="match-card-bottom"><span><small>ENTRY / PLAYER</small><b>${money(m.entryCents)}</b></span><span><small>WINNING SIDE GETS</small><b>${money(win)}</b></span><span class="card-action">${mismatch&&!m.strictPlatformLock?'Preference warning →':'View →'}</span></div></a>`;
+    return `<a class="match-card v9-match-card" href="/matches/${esc(m.id)}"><div class="match-card-top"><span class="mode-badge">${esc(m.mode)}</span><span class="region-badge">${esc(m.region)}</span><span class="platform-pill">${esc(String(m.platformPreference||'both').toUpperCase())}${m.strictPlatformLock?' · LOCKED':''}</span></div><div class="players-inline"><div><span class="avatar sm">${m.mode==='2v2'?'2V':'1V'}</span><span>${rosterLabel(m,'creator',true)}</span></div><b>VS</b><div><span class="open-seat">OPEN ${m.mode==='2v2'?'TEAM':'SEAT'}</span></div></div><div class="match-card-bottom"><span><small>ENTRY / PLAYER</small><b>${money(m.entryCents)}</b></span><span><small>WINNING SIDE GETS</small><b>${money(win)}</b></span><span class="card-action">${mismatch&&!m.strictPlatformLock?'Preference warning →':'View →'}</span></div></a>`;
   };
   const compact=m=>{
     const side=sideFor(m,user.id),oppSide=side==='creator'?'joiner':'creator',opp=rosterLabel(m,oppSide);
