@@ -7,14 +7,20 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   Client,
   EmbedBuilder,
   GatewayIntentBits,
+  ModalBuilder,
   PermissionFlagsBits,
   REST,
   Routes,
-  SlashCommandBuilder
+  SlashCommandBuilder,
+  TextInputBuilder,
+  TextInputStyle
 } = require('discord.js');
+
+const { loadState, saveState, guildConfig, getWarnings, addWarning, clearWarnings, createCase, findCase } = require('./storage');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID;
@@ -22,6 +28,7 @@ const GUILD_ID = process.env.DISCORD_GUILD_ID || '';
 const WEBSITE_URL = (process.env.PRIVATEFRONTIER_URL || 'http://localhost:3000').replace(/\/$/, '');
 const API_URL = (process.env.PRIVATEFRONTIER_API_URL || WEBSITE_URL).replace(/\/$/, '');
 const BOT_API_KEY = process.env.BOT_API_KEY || '';
+const BOT_OWNER_ID = process.env.BOT_OWNER_ID || '';
 
 if (!TOKEN || !CLIENT_ID) {
   console.error('Missing DISCORD_TOKEN or DISCORD_CLIENT_ID. Copy .env.example to .env and fill them in.');
@@ -145,6 +152,91 @@ class PlatformApi {
 }
 
 const api = new PlatformApi();
+const cooldowns = new Map();
+
+function nowIso() { return new Date().toISOString(); }
+
+function truncate(text, max = 1000) {
+  const value = String(text || '');
+  return value.length > max ? value.slice(0, max - 1) + '…' : value;
+}
+
+function isOwner(interaction) {
+  return Boolean(
+    (BOT_OWNER_ID && interaction.user.id === BOT_OWNER_ID) ||
+    (interaction.guild && interaction.guild.ownerId === interaction.user.id)
+  );
+}
+
+function hasStaffAccess(interaction, config) {
+  if (!interaction.inGuild()) return false;
+  if (isOwner(interaction)) return true;
+  if (interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return true;
+  if (config?.staffRoleId && interaction.member?.roles?.cache?.has(config.staffRoleId)) return true;
+  return false;
+}
+
+function cooldownHit(key, ms) {
+  const last = cooldowns.get(key) || 0;
+  const wait = last + ms - Date.now();
+  if (wait > 0) return wait;
+  cooldowns.set(key, Date.now());
+  return 0;
+}
+
+async function safeReply(interaction, payload) {
+  if (interaction.deferred || interaction.replied) return interaction.editReply(payload).catch(() => {});
+  return interaction.reply(payload).catch(() => {});
+}
+
+function caseEmbed(record) {
+  return embed(record.type === 'report' ? `Player Report ${record.id}` : `Support Case ${record.id}`, record.details || 'No details provided.')
+    .addFields(
+      { name: 'Submitted by', value: `<@${record.userId}>`, inline: true },
+      { name: 'Target', value: record.targetUserId ? `<@${record.targetUserId}>` : 'None', inline: true },
+      { name: 'Status', value: String(record.status || 'open').toUpperCase(), inline: true },
+      { name: 'Claimed by', value: record.claimedBy ? `<@${record.claimedBy}>` : 'Unclaimed', inline: true }
+    );
+}
+
+function caseRow(caseId, closed = false) {
+  if (closed) {
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`case:reopen:${caseId}`).setLabel('Reopen').setStyle(ButtonStyle.Secondary)
+    );
+  }
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`case:claim:${caseId}`).setLabel('Claim').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(`case:close:${caseId}`).setLabel('Close').setStyle(ButtonStyle.Danger)
+  );
+}
+
+async function sendGuildLog(guild, config, logEmbed) {
+  if (!config?.logsChannelId) return;
+  const channel = await guild.channels.fetch(config.logsChannelId).catch(() => null);
+  if (channel?.isTextBased()) await channel.send({ embeds: [logEmbed] }).catch(() => {});
+}
+
+async function sendCaseToStaff(guild, config, record) {
+  if (!config?.supportChannelId) return null;
+  const channel = await guild.channels.fetch(config.supportChannelId).catch(() => null);
+  if (!channel?.isTextBased()) return null;
+  const message = await channel.send({ embeds: [caseEmbed(record)], components: [caseRow(record.id)] }).catch(() => null);
+  if (message) {
+    record.staffMessageId = message.id;
+    record.staffChannelId = channel.id;
+  }
+  return message;
+}
+
+async function updateCaseMessage(guild, record) {
+  if (!record.staffChannelId || !record.staffMessageId) return;
+  const channel = await guild.channels.fetch(record.staffChannelId).catch(() => null);
+  if (!channel?.isTextBased()) return;
+  const message = await channel.messages.fetch(record.staffMessageId).catch(() => null);
+  if (!message) return;
+  await message.edit({ embeds: [caseEmbed(record)], components: [caseRow(record.id, record.status === 'closed')] }).catch(() => {});
+}
 
 const builders = [
   new SlashCommandBuilder()
@@ -228,6 +320,100 @@ const builders = [
   new SlashCommandBuilder()
     .setName('tournaments')
     .setDescription('View current PrivateFrontier tournaments'),
+
+  new SlashCommandBuilder()
+    .setName('rules')
+    .setDescription('Show PrivateFrontier community rules'),
+
+  new SlashCommandBuilder()
+    .setName('botinfo')
+    .setDescription('Show FrontierBOT information'),
+
+  new SlashCommandBuilder()
+    .setName('userinfo')
+    .setDescription('Inspect a Discord member')
+    .addUserOption(o => o.setName('user').setDescription('Member to inspect').setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName('support')
+    .setDescription('Open a PrivateFrontier support request'),
+
+  new SlashCommandBuilder()
+    .setName('report')
+    .setDescription('Report a Discord user to PrivateFrontier staff')
+    .addUserOption(o => o.setName('user').setDescription('User to report').setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Short reason').setRequired(true).setMaxLength(500)),
+
+  new SlashCommandBuilder()
+    .setName('case')
+    .setDescription('Look up a support or report case')
+    .addStringOption(o => o.setName('id').setDescription('Case ID, for example PF-00001').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('setup')
+    .setDescription('Configure FrontierBOT for this server')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand(s => s.setName('view').setDescription('View current bot configuration'))
+    .addSubcommand(s => s.setName('set').setDescription('Set bot channels and staff role')
+      .addChannelOption(o => o.setName('support_channel').setDescription('Channel for support cases').addChannelTypes(ChannelType.GuildText).setRequired(false))
+      .addChannelOption(o => o.setName('logs_channel').setDescription('Channel for moderation logs').addChannelTypes(ChannelType.GuildText).setRequired(false))
+      .addChannelOption(o => o.setName('announcements_channel').setDescription('Default announcement channel').addChannelTypes(ChannelType.GuildText).setRequired(false))
+      .addRoleOption(o => o.setName('staff_role').setDescription('Role allowed to handle cases').setRequired(false))),
+
+  new SlashCommandBuilder()
+    .setName('warn')
+    .setDescription('Warn a server member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .addUserOption(o => o.setName('user').setDescription('Member to warn').setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Reason').setRequired(true).setMaxLength(1000)),
+
+  new SlashCommandBuilder()
+    .setName('warnings')
+    .setDescription('View warnings for a member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('clearwarnings')
+    .setDescription('Clear all warnings for a member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('timeout')
+    .setDescription('Timeout a member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true))
+    .addIntegerOption(o => o.setName('minutes').setDescription('1 to 40320 minutes').setMinValue(1).setMaxValue(40320).setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Reason').setRequired(false).setMaxLength(1000)),
+
+  new SlashCommandBuilder()
+    .setName('kick')
+    .setDescription('Kick a member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.KickMembers)
+    .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Reason').setRequired(false).setMaxLength(1000)),
+
+  new SlashCommandBuilder()
+    .setName('ban')
+    .setDescription('Ban a member')
+    .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers)
+    .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Reason').setRequired(false).setMaxLength(1000)),
+
+  new SlashCommandBuilder()
+    .setName('purge')
+    .setDescription('Delete recent messages')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addIntegerOption(o => o.setName('amount').setDescription('1 to 100 messages').setMinValue(1).setMaxValue(100).setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('maintenance')
+    .setDescription('Enable or disable FrontierBOT maintenance mode')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addBooleanOption(o => o.setName('enabled').setDescription('Maintenance mode state').setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Reason shown to users').setRequired(false).setMaxLength(500)),
+
 
   new SlashCommandBuilder()
     .setName('announce')
