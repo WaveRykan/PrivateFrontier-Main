@@ -411,7 +411,7 @@ function adminPage(db,user,flash=''){
   const blocked=db.users.filter(u=>u.bannedAt).length, hidden=db.users.filter(u=>u.profileHiddenAt||u.leaderboardHiddenAt).length;
   const linked=db.users.filter(u=>u.discordId).length;
   return layout({title:'Admin',user,active:'admin',flash,body:`<main class="app-shell">
-    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Admin panel</h1></div><a class="button secondary" href="/admin/support">Support queue →</a></section>
+    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Admin panel</h1></div><div class="page-head-actions"><a class="button secondary" href="/admin/support">Support queue</a><a class="button secondary" href="/admin/platform">Platform controls</a><a class="button secondary" href="/admin/audit">Audit log</a></div></section>
     <section class="stats-grid admin-stats">
       ${statCard('USERS',String(db.users.length))}
       ${statCard('DISCORD LINKED',String(linked))}
@@ -433,12 +433,14 @@ function adminPage(db,user,flash=''){
       <div class="moderation-list">${db.users.filter(u=>!u.isAdmin).map(u=>{const s=userStats(db,u.id);return `<article class="moderation-user">
         <div class="moderation-identity">${userAvatar(u,'sm')}<div><b>@${esc(u.username)}</b><small>${esc(u.email)}</small><small>IP: ${esc(u.lastIp||'not recorded')}</small></div></div>
         <div class="moderation-stats"><span>${s.wins}W ${s.losses}L</span><span>${money(userBalance(db,u.id))}</span></div>
-        <div class="moderation-flags">${u.bannedAt?'<span class="flag banned">BLOCKED</span>':''}${u.profileHiddenAt?'<span class="flag hidden">PROFILE HIDDEN</span>':''}${u.leaderboardHiddenAt?'<span class="flag hidden">LEADERBOARD HIDDEN</span>':''}</div>
+        <div class="moderation-flags">${u.bannedAt?'<span class="flag banned">BLOCKED</span>':''}${u.profileHiddenAt?'<span class="flag hidden">PROFILE HIDDEN</span>':''}${u.leaderboardHiddenAt?'<span class="flag hidden">LEADERBOARD HIDDEN</span>':''}<span class="flag">${esc(String(u.accountStanding||'good').toUpperCase())}</span></div>
         <div class="moderation-actions">
           <form method="post" action="/admin/users/${u.id}/${u.leaderboardHiddenAt?'show-leaderboard':'hide-leaderboard'}"><button class="ghost small" type="submit">${u.leaderboardHiddenAt?'Restore leaderboard':'Remove leaderboard'}</button></form>
           <form method="post" action="/admin/users/${u.id}/${u.profileHiddenAt?'show-profile':'hide-profile'}"><button class="ghost small" type="submit">${u.profileHiddenAt?'Show profile':'Hide profile'}</button></form>
           <form method="post" action="/admin/users/${u.id}/${u.bannedAt?'unban':'ban'}" onsubmit="return confirm('${u.bannedAt?'Unblock this account and its stored IP bans?':'Block this account and ban its known IP addresses?'}')"><button class="${u.bannedAt?'secondary':'danger-outline'} small" type="submit">${u.bannedAt?'Unblock':'Block account'}</button></form>
           <a class="button secondary small" href="/players/${encodeURIComponent(u.username)}">Inspect</a>
+          <form method="post" action="/admin/users/${u.id}/standing"><select name="standing" class="compact-admin-select"><option value="good" ${u.accountStanding==='good'?'selected':''}>Good Standing</option><option value="warning" ${u.accountStanding==='warning'?'selected':''}>Warning</option><option value="restricted" ${u.accountStanding==='restricted'?'selected':''}>Restricted</option><option value="suspended" ${u.accountStanding==='suspended'?'selected':''}>Suspended</option></select><button class="ghost small" type="submit">Set</button></form>
+          <details class="staff-note-control"><summary>Private staff note (${(u.staffNotes||[]).length})</summary><form method="post" action="/admin/users/${u.id}/note"><input name="note" maxlength="1000" placeholder="Only staff can see this" required><button class="secondary small" type="submit">Add note</button></form>${(u.staffNotes||[]).slice().reverse().slice(0,3).map(n=>`<small>${esc(n.text)} · ${esc(fmtDate(n.createdAt))}</small>`).join('')}</details>
         </div>
       </article>`}).join('')||'<div class="empty">No players yet.</div>'}</div>
     </section>
