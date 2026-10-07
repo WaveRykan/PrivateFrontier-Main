@@ -1741,3 +1741,117 @@ h1,h2,h3,h4,h5,h6,.brand-word,.hero-lockup-word,.stat-value,.trn-card-title{font
   .admin-token-request-actions{width:100%;flex-wrap:wrap}
   .cosmetic-admin-form{grid-template-columns:1fr}
 }
+
+
+/* ==========================================================================
+   Priority symmetry pass
+   ========================================================================== */
+.app-shell{max-width:var(--container);margin-left:auto;margin-right:auto}
+.page-head,.panel-head,.section-title.compact{align-items:center}
+.page-head>div:first-child,.panel-head>div:first-child,.section-title.compact>div:first-child{min-width:0;flex:1}
+.page-head-actions,.wallet-actions,.support-thread-actions,.hero-actions,.result-actions{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap
+}
+.page-head-actions>*,
+.page-head-actions>form>button,
+.wallet-actions>*,
+.hero-actions>*{min-height:42px}
+.page-head-actions>form{display:flex;margin:0}
+.page-head-actions>form>button{height:100%}
+
+.cards-grid,.tournament-grid,.trn-grid,.team-grid,.stats-grid,.admin-grid,.profile-grid,
+.dashboard-grid,.settings-grid,.support-layout,.create-layout,.admin-ops-grid,.matchmaking-grid,
+.inspect-grid,.support-chat-layout{
+  align-items:stretch
+}
+.cards-grid>*,
+.tournament-grid>*,
+.trn-grid>*,
+.team-grid>*,
+.stats-grid>*,
+.admin-grid>*,
+.profile-grid>*,
+.dashboard-grid>*,
+.settings-grid>*,
+.admin-ops-grid>*,
+.matchmaking-grid>*,
+.inspect-grid>*{min-width:0;height:100%}
+
+.match-card{display:flex;flex-direction:column;height:100%}
+.match-card-bottom{margin-top:auto}
+.trn-card{height:100%}
+.trn-card-foot{margin-top:auto}
+.summary-card{height:100%}
+.create-summary,.matchmaking-info{align-self:stretch}
+.create-summary>.summary-card,.matchmaking-info>article{flex:1}
+
+.stats-grid{grid-auto-rows:1fr}
+.stats-grid .stat{min-height:104px;display:flex;flex-direction:column;justify-content:center}
+.admin-command-stats{grid-auto-rows:1fr}
+.admin-command-stats .stat{height:100%}
+
+.radio-grid,.support-category-grid,.notification-pref-grid,.check-grid{grid-auto-rows:1fr}
+.choice,.choice>span,.support-category,.support-category>span{height:100%}
+.support-category>span{display:flex;flex-direction:column;justify-content:flex-start}
+.support-category>span em{margin-top:auto}
+
+.filter-bar{align-items:stretch}
+.filter-bar select,.filter-bar input,.filter-bar button,.filter-bar .filter-clear{
+  min-height:42px
+}
+.filter-bar .filter-clear{display:flex;align-items:center;padding:0 8px}
+
+input,select,textarea,button,.button{box-sizing:border-box}
+button,.button{line-height:1.15}
+button.primary,button.secondary,.button.primary,.button.secondary,.danger-outline,.ghost{
+  display:inline-flex;align-items:center;justify-content:center
+}
+
+.panel-head{min-height:58px}
+.panel-head h3{margin:0}
+.summary-list>span{min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:14px}
+.transaction-row,.compact-match,.leader-row,.support-history-row,.team-invite-row{
+  min-height:58px
+}
+
+.moderation-user{
+  display:grid;
+  grid-template-columns:minmax(220px,1.2fr) minmax(130px,.55fr) minmax(180px,.8fr) minmax(280px,1.45fr);
+  gap:14px;align-items:center
+}
+.moderation-identity,.moderation-stats,.moderation-flags,.moderation-actions{min-width:0}
+.moderation-stats,.moderation-flags{align-content:center}
+.moderation-actions{justify-content:flex-end}
+
+.admin-token-request{min-height:72px}
+.admin-live-matches>a{min-height:66px}
+.token-package{grid-template-columns:34px minmax(0,1fr) auto 86px}
+.token-package>strong{text-align:right;min-width:72px}
+
+.leaderboard-rank-row{min-height:64px}
+.leader-podium-card{height:100%;justify-content:flex-end}
+.podium-avatar{min-height:110px;display:flex;align-items:center;justify-content:center}
+
+.profile-grid>.panel,.admin-grid>.panel,.dashboard-grid>.panel,.dashboard-grid>section>.panel{height:100%}
+.profile-self-actions>*{min-width:126px}
+.cosmetic-grid{grid-auto-rows:1fr}
+.cosmetic-option{height:100%}
+
+.tournament-feature{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.tournament-feature>*{min-width:0}
+.tournament-feature-copy{display:flex;flex-direction:column;justify-content:center}
+
+@media(max-width:1050px){
+  .moderation-user{grid-template-columns:1fr 1fr}
+  .moderation-actions{grid-column:1/-1;justify-content:flex-start}
+}
+@media(max-width:760px){
+  .page-head,.panel-head,.section-title.compact{align-items:flex-start}
+  .page-head-actions,.wallet-actions,.support-thread-actions{width:100%}
+  .page-head-actions>*{flex:1 1 140px}
+  .moderation-user{grid-template-columns:1fr}
+  .moderation-actions{grid-column:auto}
+  .token-package{grid-template-columns:30px minmax(0,1fr) auto}
+  .token-package>em{display:none}
+  .token-package>strong{min-width:64px}
+}
