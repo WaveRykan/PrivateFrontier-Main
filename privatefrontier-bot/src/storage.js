@@ -8,9 +8,10 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 
 function defaultState() {
   return {
-    version: 1,
+    version: 2,
     guilds: {},
     warnings: {},
+    moderationActions: [],
     cases: [],
     nextCaseNumber: 1,
     maintenance: { enabled: false, reason: '' }
@@ -29,6 +30,7 @@ function normalizeState(state) {
   if (!state || typeof state !== 'object') return base;
   if (!state.guilds || typeof state.guilds !== 'object') state.guilds = {};
   if (!state.warnings || typeof state.warnings !== 'object') state.warnings = {};
+  if (!Array.isArray(state.moderationActions)) state.moderationActions = [];
   if (!Array.isArray(state.cases)) state.cases = [];
   if (!Number.isInteger(state.nextCaseNumber) || state.nextCaseNumber < 1) state.nextCaseNumber = 1;
   if (!state.maintenance || typeof state.maintenance !== 'object') state.maintenance = { enabled: false, reason: '' };
@@ -103,6 +105,27 @@ function findCase(state, caseId) {
   return state.cases.find(c => String(c.id).toUpperCase() === String(caseId).toUpperCase()) || null;
 }
 
+function addCaseNote(state, caseId, note) {
+  const record = findCase(state, caseId);
+  if (!record) return null;
+  record.notes ||= [];
+  record.notes.push(note);
+  return record;
+}
+
+function addModerationAction(state, action) {
+  state.moderationActions ||= [];
+  state.moderationActions.push(action);
+  if (state.moderationActions.length > 5000) {
+    state.moderationActions = state.moderationActions.slice(-5000);
+  }
+  return action;
+}
+
+function getModerationHistory(state, guildId, userId) {
+  return (state.moderationActions || []).filter(a => a.guildId === guildId && a.targetUserId === userId);
+}
+
 module.exports = {
   STATE_FILE,
   loadState,
@@ -112,5 +135,8 @@ module.exports = {
   addWarning,
   clearWarnings,
   createCase,
-  findCase
+  findCase,
+  addCaseNote,
+  addModerationAction,
+  getModerationHistory
 };
