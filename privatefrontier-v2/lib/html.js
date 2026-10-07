@@ -512,7 +512,7 @@ function tournamentAdminSection(db){
       <label><span>First to</span><select name="firstTo">${db.settings.allowedFirstTo.map(x=>`<option value="${x}" ${x===5?'selected':''}>FT${x}</option>`).join('')}</select></label>
       <label><span>Entrants</span><input type="number" min="2" max="128" name="maxEntrants" value="16" required></label>
       <label><span>Prize Tokens</span><input type="number" min="0" step="0.01" name="prizeTokens" value="100"></label>
-      <label><span>Seeding</span><select name="seeding"><option value="registration">Registration order</option><option value="random">Random</option><option value="ranked">PrivateFrontier ranking</option></select></label>
+      <label><span>Seeding</span><select name="seeding"><option value="registration">Registration order</option><option value="random">Random</option><option value="ranked">PrivateFrontier ranking</option><option value="manual">Manual seed order</option></select></label>
 
       <fieldset class="tournament-advanced-fields span-2" data-format-fields="swiss">
         <legend>Swiss options</legend>
