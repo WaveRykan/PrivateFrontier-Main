@@ -2608,22 +2608,51 @@ async function handler(req, res) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === settleAdmin[1]);
     const body = await parseBody(req);
-    if (match && settleMatch(db, match, String(body.winnerId || ''), 'admin')) {
-      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Settled ${match.id}`, createdAt: now() });
+    const reason = String(body.reason || '').trim().slice(0, 500);
+    const winnerId = String(body.winnerId || '');
+    if (!match || !['disputed','staff_review','confirming'].includes(match.status)) return redirect(res, '/admin?msg=' + encodeURIComponent('Match is not awaiting staff review.'));
+    if (reason.length < 5) return redirect(res, '/admin?msg=' + encodeURIComponent('A staff decision reason is required.'));
+    if (settleMatch(db, match, winnerId, 'admin')) {
+      match.staffDecision = { type: 'winner', winnerId, reason, adminUserId: auth.user.id, createdAt: now() };
+      addMatchTimeline(match, 'staff_decision', 'Staff awarded the match. Reason: ' + reason, auth.user.id, { winnerId });
+      addMatchChat(match, { authorName: 'PrivateFrontier Staff', role: 'system', kind: 'system', content: 'Staff resolved the dispute. Reason: ' + reason });
+      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'Settled ' + match.id + ': ' + reason, createdAt: now() });
+      addAudit(db, { actorUserId: auth.user.id, action: 'staff_settle_match', entityType: 'match', entityId: match.id, after: { winnerId, reason } });
       saveDb(db);
     }
-    return redirect(res, '/admin?msg=Dispute%20settled');
+    return redirect(res, '/admin?msg=' + encodeURIComponent('Dispute settled.'));
+  }
+
+  const extendEvidence = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/extend-evidence$/);
+  if (req.method === 'POST' && extendEvidence) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === extendEvidence[1]);
+    if (!match || match.status !== 'disputed') return redirect(res, '/admin?msg=' + encodeURIComponent('That match is not in the evidence stage.'));
+    const base = Math.max(Date.now(), match.evidenceDeadlineAt ? new Date(match.evidenceDeadlineAt).getTime() : Date.now());
+    match.evidenceDeadlineAt = new Date(base + 2 * 60 * 1000).toISOString();
+    addMatchTimeline(match, 'evidence_extended', 'Staff extended the proof deadline by 2 minutes.', auth.user.id);
+    addMatchChat(match, { authorName: 'PrivateFrontier Staff', role: 'system', kind: 'system', content: 'Staff extended the proof deadline by 2 minutes.' });
+    for (const uid of matchParticipants(match)) addNotification(db, uid, { type: 'dispute', title: 'Proof deadline extended', message: 'Staff added 2 minutes to the evidence window.', href: '/matches/' + match.id });
+    addAudit(db, { actorUserId: auth.user.id, action: 'extend_match_evidence', entityType: 'match', entityId: match.id, after: { evidenceDeadlineAt: match.evidenceDeadlineAt } });
+    saveDb(db);
+    return redirect(res, '/admin?msg=' + encodeURIComponent('Evidence deadline extended by 2 minutes.'));
   }
 
   const cancelAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/cancel$/);
   if (req.method === 'POST' && cancelAdmin) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === cancelAdmin[1]);
-    if (match && refundMatch(db, match)) {
-      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Refunded ${match.id}`, createdAt: now() });
+    const body = await parseBody(req);
+    const reason = String(body.reason || '').trim().slice(0, 500);
+    if (!match) return redirect(res, '/admin?msg=' + encodeURIComponent('Match not found.'));
+    if (reason.length < 5) return redirect(res, '/admin?msg=' + encodeURIComponent('A refund/no-contest reason is required.'));
+    if (refundMatch(db, match, 'Staff no contest: ' + reason)) {
+      match.staffDecision = { type: 'refund', reason, adminUserId: auth.user.id, createdAt: now() };
+      db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'Refunded ' + match.id + ': ' + reason, createdAt: now() });
+      addAudit(db, { actorUserId: auth.user.id, action: 'staff_refund_match', entityType: 'match', entityId: match.id, after: { reason } });
       saveDb(db);
     }
-    return redirect(res, '/admin?msg=Match%20refunded');
+    return redirect(res, '/admin?msg=' + encodeURIComponent('Match refunded / marked no contest.'));
   }
 
   return send(res, 404, views.layout({ title: 'Not Found', body: '<main class="access-shell"><section class="access-card"><h2>404</h2><p class="muted">Page not found.</p><a class="button primary" href="/">Go home</a></section></main>' }));
