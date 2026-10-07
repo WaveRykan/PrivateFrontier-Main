@@ -994,16 +994,42 @@ client.on('interactionCreate', async interaction => {
       }
 
       const evidenceUrl = getModalValue(interaction, 'evidence_link');
-      if (evidenceUrl) {
-        try {
-          const evidence = new URL(evidenceUrl);
-          if (!['http:', 'https:'].includes(evidence.protocol)) throw new Error('bad');
-        } catch {
-          return safeReply(interaction, { content: 'Evidence must be a valid http(s) link.', ephemeral: true });
-        }
+      if (evidenceUrl && !validStreamableLink(evidenceUrl)) {
+        return safeReply(interaction, { content: 'Evidence must be a Streamable link, for example https://streamable.com/xxxxx.', ephemeral: true });
       }
 
       const details = getModalValue(interaction, 'details');
+
+      if (api.enabled) {
+        try {
+          const synced = await api.supportCreate({
+            discordId: interaction.user.id,
+            discordUsername: interaction.user.username,
+            guildId: interaction.guildId,
+            category: categoryKey,
+            matchLink: matchLink || '',
+            evidenceUrl: evidenceUrl || '',
+            details
+          });
+          await syncSupportOutbox().catch(() => {});
+          const syncedId = synced.request?.id || 'ticket';
+          await sendGuildLog(interaction.guild, config, embed(
+            'Synced support ticket opened',
+            '**' + syncedId + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>',
+            COLORS.navy
+          ));
+          return safeReply(interaction, {
+            embeds: [embed('Ticket submitted', 'Your synced support ticket is **' + syncedId + '**. Staff can reply from Discord or the website.', COLORS.green)],
+            ephemeral: true
+          });
+        } catch (err) {
+          return safeReply(interaction, {
+            embeds: [errorEmbed(err.message || 'The website support sync could not create this ticket.')],
+            ephemeral: true
+          });
+        }
+      }
+
       const record = createCase(state, {
         guildId: interaction.guildId,
         userId: interaction.user.id,
