@@ -125,6 +125,56 @@ function seed() {
   assert.ok(allowed.match);
 })();
 
+(function testTwoVsTwoAutomaticMatchmaking() {
+  const db=seed();
+  const a=db.users.find(u=>u.id==='usr_1'),c=db.users.find(u=>u.id==='usr_3');
+  const qa={
+    id:'mmq_a',userId:a.id,mode:'2v2',region:'EU',firstTo:5,ruleset:'Standard',entryCents:100,
+    platformPreference:'both',rosterChoice:'team_a|usr_2',playerIds:['usr_1','usr_2'],teamId:'team_a',createdAt:new Date().toISOString()
+  };
+  const qb={
+    id:'mmq_b',userId:c.id,mode:'2v2',region:'EU',firstTo:5,ruleset:'Standard',entryCents:100,
+    platformPreference:'both',rosterChoice:'team_b|usr_4',playerIds:['usr_3','usr_4'],teamId:'team_b',createdAt:new Date().toISOString()
+  };
+  const beforeA=userBalance(db,'usr_1'),beforeC=userBalance(db,'usr_3');
+  const result=_test.createQueuedMatch(db,qa,qb);
+  assert.ok(result.match);
+  assert.equal(result.match.status,'ready');
+  assert.equal(result.match.source,'matchmaking');
+  assert.deepEqual(result.match.creatorPlayerIds,['usr_1','usr_2']);
+  assert.deepEqual(result.match.joinerPlayerIds,['usr_3','usr_4']);
+  assert.equal(userBalance(db,'usr_1'),beforeA-100,'matchmaking locks creator captain entry');
+  assert.equal(userBalance(db,'usr_3'),beforeC-100,'matchmaking locks joining captain entry');
+  assert.equal(userLockedBalance(db,'usr_2'),0,'2v2 teammate still locks only when Ready');
+})();
+
+(function testRematchAndDoubleOffers() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1'),b=db.users.find(u=>u.id==='usr_3');
+  const created=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1'});
+  assert.ok(created.match);
+  const old=created.match;
+  old.joinerId=b.id;old.joinerPlayerIds=[b.id];old.status='active';
+  appendLedger(db,{userId:b.id,amountCents:-100,type:'match_lock',matchId:old.id,note:'Entry locked'});
+  assert.equal(_test.settle(db,old,a.id,'players','Offer smoke result'),true);
+
+  const offered=_test.createMatchOffer(db,old,a,'double');
+  assert.ok(offered.offer);
+  assert.equal(offered.offer.status,'pending');
+  assert.equal(offered.offer.entryCents,200);
+  assert.equal(offered.offer.toUserId,b.id);
+
+  const accepted=_test.acceptMatchOffer(db,offered.offer,b);
+  assert.ok(accepted.match);
+  assert.equal(offered.offer.status,'accepted');
+  assert.equal(accepted.match.source,'double');
+  assert.equal(accepted.match.doubleStake,true);
+  assert.equal(accepted.match.entryCents,200);
+  assert.equal(accepted.match.status,'ready');
+  assert.equal(accepted.match.rematchOf,old.id);
+  assert.ok(userLockedBalance(db,a.id)>=200);
+  assert.ok(userLockedBalance(db,b.id)>=200);
+})();
+
 (function testSupportTranscriptSnapshot() {
   const db=seed();
   const request={
@@ -180,6 +230,8 @@ function seed() {
   const pages=[
     ['dashboard',()=>html.dashboardPage(db,owner,'')],
     ['matches',()=>v9html.matchesPage(db,owner,'',{})],
+    ['matchmaking',()=>v9html.matchmakingPage(db,owner,'',{})],
+    ['create match',()=>v9html.createMatchPage(db,owner,'',null)],
     ['profile',()=>v9html.profilePage(db,owner,owner,'')],
     ['settings',()=>v9html.settingsPage(db,owner,'')],
     ['streamer',()=>v9html.streamerSettingsPage(db,owner,'')],
