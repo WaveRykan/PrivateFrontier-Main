@@ -484,20 +484,74 @@ async function updateCaseMessage(guild, record) {
   await message.edit({ embeds: [caseEmbed(record)], components: [caseRow(record.id, record.status === 'closed')] }).catch(() => {});
 }
 
+function supportStatusLabel(ticket) {
+  const status = String(ticket.status || 'open').toLowerCase();
+  if (status === 'resolved' || status === 'closed') return 'RESOLVED';
+  if (status === 'escalated') return 'EMERGENCY ESCALATED';
+  return 'OPEN';
+}
+
 function syncedSupportEmbed(ticket) {
   const e = embed(
     ticket.categoryLabel || 'PrivateFrontier Support',
     truncate(ticket.details || 'No details provided.', 3500),
-    COLORS.navy
+    ticket.status === 'escalated' ? COLORS.red : COLORS.navy
   ).addFields(
     { name: 'Ticket', value: ticket.id, inline: true },
     { name: 'Player', value: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : '@' + (ticket.username || 'Unknown'), inline: true },
-    { name: 'Status', value: 'OPEN', inline: true }
+    { name: 'Status', value: supportStatusLabel(ticket), inline: true },
+    { name: 'Claimed by', value: ticket.claimedByDiscordId ? '<@' + ticket.claimedByDiscordId + '>' : 'Unclaimed', inline: true }
   );
+
   if (ticket.matchId) e.addFields({ name: 'Match', value: '[Open match](' + WEBSITE_URL + '/matches/' + ticket.matchId + ')', inline: false });
   if (ticket.evidenceUrl) e.addFields({ name: 'Streamable evidence', value: '[Open video](' + ticket.evidenceUrl + ')', inline: false });
+  if (ticket.resolvedAt) e.addFields({ name: 'Resolved', value: '<t:' + Math.floor(new Date(ticket.resolvedAt).getTime() / 1000) + ':R>', inline: true });
+  if (ticket.emergencyEscalatedAt) e.addFields({ name: 'Emergency escalation', value: '<t:' + Math.floor(new Date(ticket.emergencyEscalatedAt).getTime() / 1000) + ':R>', inline: true });
   e.addFields({ name: 'Website chat', value: '[Open synced conversation](' + WEBSITE_URL + '/support/' + ticket.id + ')', inline: false });
   return e;
+}
+
+function syncedTicketActionRow(ticket) {
+  const status = String(ticket.status || 'open').toLowerCase();
+
+  if (status === 'open') {
+    const claimed = Boolean(ticket.claimedByDiscordId);
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('syncticket:claim:' + ticket.id)
+        .setLabel(claimed ? 'Claimed' : 'Claim Ticket')
+        .setStyle(ButtonStyle.Primary)
+        .setDisabled(claimed),
+      new ButtonBuilder()
+        .setCustomId('syncticket:resolve:' + ticket.id)
+        .setLabel('Resolve Ticket')
+        .setStyle(ButtonStyle.Success)
+    );
+  }
+
+  if (status === 'resolved' || status === 'closed') {
+    const resolvedAt = new Date(ticket.resolvedAt || 0).getTime();
+    const emergencyAvailable = Number.isFinite(resolvedAt) && resolvedAt > 0 && Date.now() <= resolvedAt + 30000;
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('syncticket:emergency:' + ticket.id)
+        .setLabel(emergencyAvailable ? 'Emergency Escalation' : 'Emergency Window Expired')
+        .setStyle(ButtonStyle.Danger)
+        .setDisabled(!emergencyAvailable)
+    );
+  }
+
+  if (status === 'escalated') {
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('syncticket:escalated:' + ticket.id)
+        .setLabel('Escalated to Higher-Ups')
+        .setStyle(ButtonStyle.Danger)
+        .setDisabled(true)
+    );
+  }
+
+  return null;
 }
 
 function ticketRoomPermissionOverwrites(guild, supportHub, config, ticket) {
@@ -552,6 +606,57 @@ function ticketRoomPermissionOverwrites(guild, supportHub, config, ticket) {
   return [...overwrites.values()];
 }
 
+async function refreshSyncedSupportMessage(room, ticket) {
+  if (!room?.isTextBased() || !ticket?.discordStaffMessageId) return;
+  const message = await room.messages.fetch(ticket.discordStaffMessageId).catch(() => null);
+  if (!message) return;
+  const row = syncedTicketActionRow(ticket);
+  await message.edit({
+    embeds: [syncedSupportEmbed(ticket)],
+    components: row ? [row] : []
+  }).catch(() => {});
+}
+
+function scheduleEmergencyExpiry(room, ticket) {
+  const resolvedAt = new Date(ticket?.resolvedAt || 0).getTime();
+  if (!Number.isFinite(resolvedAt) || resolvedAt <= 0) return;
+  const delay = resolvedAt + 30500 - Date.now();
+  if (delay <= 0 || delay > 31000) return;
+
+  setTimeout(async () => {
+    try {
+      const lookup = await api.supportByChannel(room.id);
+      if (String(lookup.request?.status || '') !== 'resolved') return;
+      await refreshSyncedSupportMessage(room, lookup.request);
+    } catch {}
+  }, delay);
+}
+
+async function setTicketOwnerSendPermission(room, discordUserId, canSend) {
+  if (!room || !discordUserId) return;
+  await room.permissionOverwrites.edit(discordUserId, {
+    ViewChannel: true,
+    ReadMessageHistory: true,
+    SendMessages: canSend,
+    EmbedLinks: true,
+    AttachFiles: true
+  }).catch(() => {});
+}
+
+async function grantHigherUpsAccess(room, guild, config) {
+  if (config.higherUpsRoleId) {
+    await room.permissionOverwrites.edit(config.higherUpsRoleId, {
+      ViewChannel: true,
+      SendMessages: true,
+      ReadMessageHistory: true,
+      EmbedLinks: true,
+      AttachFiles: true
+    }).catch(() => {});
+    return '<@&' + config.higherUpsRoleId + '>';
+  }
+  return '<@' + guild.ownerId + '>';
+}
+
 async function ensureSyncedSupportRoom(ticket) {
   const guild = client.guilds.cache.get(ticket.guildId) || await client.guilds.fetch(ticket.guildId).catch(() => null);
   if (!guild) return false;
@@ -564,15 +669,18 @@ async function ensureSyncedSupportRoom(ticket) {
   if (!supportHub || supportHub.type !== ChannelType.GuildText) return false;
 
   const me = guild.members.me;
-  if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) return false;
+  if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+    console.error('[support sync] FrontierBOT needs Manage Channels to create separate ticket rooms.');
+    return false;
+  }
 
-  const roomNamePart = String(ticket.category || 'support')
+  const playerName = String(ticket.username || 'player')
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 18) || 'support';
-  const shortId = String(ticket.id || 'ticket').replace(/^sup_/, '').slice(0, 10).toLowerCase();
-  const roomName = ('ticket-' + roomNamePart + '-' + shortId).slice(0, 100);
+    .slice(0, 16) || 'player';
+  const shortId = String(ticket.id || 'ticket').replace(/^sup_/, '').slice(0, 8).toLowerCase();
+  const roomName = ('ticket-' + playerName + '-' + shortId).slice(0, 100);
 
   const room = await guild.channels.create({
     name: roomName,
@@ -581,13 +689,18 @@ async function ensureSyncedSupportRoom(ticket) {
     topic: ('PrivateFrontier synced support • ' + ticket.id + ' • ' + (ticket.categoryLabel || 'Support')).slice(0, 1024),
     permissionOverwrites: ticketRoomPermissionOverwrites(guild, supportHub, config, ticket),
     reason: 'PrivateFrontier synced support ticket'
-  }).catch(() => null);
+  }).catch((err) => {
+    console.error('[support sync] ticket room creation failed:', err.message || err);
+    return null;
+  });
 
   if (!room) return false;
 
+  const row = syncedTicketActionRow(ticket);
   const staffMessage = await room.send({
     content: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : undefined,
-    embeds: [syncedSupportEmbed(ticket)]
+    embeds: [syncedSupportEmbed(ticket)],
+    components: row ? [row] : []
   }).catch(() => null);
 
   if (!staffMessage) {
@@ -596,7 +709,11 @@ async function ensureSyncedSupportRoom(ticket) {
   }
 
   await room.send({
-    content: 'This ticket room is synced with the PrivateFrontier website. Messages typed here and replies sent from the website share the same conversation.'
+    embeds: [embed(
+      'Private support room',
+      'This room is synced with the PrivateFrontier website. The ticket owner and support staff can talk here. Use **Resolve Ticket** only when the issue is genuinely solved.',
+      COLORS.navy
+    )]
   }).catch(() => {});
 
   try {
