@@ -729,13 +729,13 @@ async function handler(req, res) {
         member = await discordApi('/users/@me/guilds/' + encodeURIComponent(DISCORD_GUILD_ID) + '/member', token.access_token);
       } catch (err) {
         if (err.status === 404 || err.status === 403) {
-          return redirect(res, '/login?message=' + encodeURIComponent('Discord access required. Join the PrivateFrontier server and complete verification before signing in.'), { 'Set-Cookie': clearOauthStateCookie() });
+          return redirect(res, '/login?message=' + encodeURIComponent('You are not in the PrivateFrontier Discord server yet. Join the server in Step 1, complete verification there, then click Verify & Continue again.'), { 'Set-Cookie': clearOauthStateCookie() });
         }
         throw err;
       }
 
       if (!Array.isArray(member.roles) || !member.roles.includes(DISCORD_VERIFIED_ROLE_ID)) {
-        return redirect(res, '/login?message=' + encodeURIComponent('Your Discord account is not verified for PrivateFrontier access. Complete verification in the server and try again.'), { 'Set-Cookie': clearOauthStateCookie() });
+        return redirect(res, '/login?message=' + encodeURIComponent('You are in the Discord server, but you do not have the Verified role yet. Complete the server verification, then click Verify & Continue again.'), { 'Set-Cookie': clearOauthStateCookie() });
       }
 
       const linked = ensureDiscordUser(db, identity, member, requestIp);

@@ -387,3 +387,15 @@ textarea:focus,
 .support-history-row{color:inherit;text-decoration:none}
 @media(max-width:1000px){.team-grid{grid-template-columns:1fr}.support-chat-layout{grid-template-columns:1fr}.support-thread-sidebar{display:grid;grid-template-columns:repeat(3,1fr)}}
 @media(max-width:760px){.support-chat-shell{width:min(100% - 24px,1320px)}.support-reply-form{grid-template-columns:1fr}.support-thread-sidebar{grid-template-columns:1fr}.team-invite-form{grid-template-columns:1fr}.team-card-head{grid-template-columns:auto 1fr}.team-owner-pill{grid-column:1/-1;width:max-content}.support-message{max-width:94%}}
+
+
+/* V6.1 Discord join + verify access flow */
+.discord-access-steps{display:flex;flex-direction:column;gap:10px}
+.discord-access-step{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:14px;border:1px solid #27354a;border-radius:12px;background:#0b1119}
+.discord-access-step .step-number{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:#141d2b;border:1px solid #384860;color:#e8edf6;font-size:11px;font-weight:900}
+.discord-access-step>div{display:flex;flex-direction:column;gap:3px}
+.discord-access-step b{font-size:12px}
+.discord-access-step small{font-size:9px;color:#7a8799}
+.discord-access-step .button{min-width:150px;justify-content:center}
+.step-missing{font-size:9px;color:#8894a6;border:1px solid #2a3547;border-radius:8px;padding:8px 10px}
+@media(max-width:650px){.discord-access-step{grid-template-columns:auto 1fr}.discord-access-step .button,.discord-access-step .step-missing{grid-column:1/-1;width:100%}}
