@@ -35,10 +35,14 @@ const rosterChoices=(db,user)=>(db.teams||[])
   .flatMap(team=>(team.memberIds||[]).filter(uid=>uid!==user.id).map(uid=>({team,player:p(db,uid)})))
   .filter(x=>x.player&&!x.player.bannedAt&&!['restricted','suspended'].includes(String(x.player.accountStanding||'good')));
 
+// Redirect messages carry no explicit tone, so problems are recognised first (so that
+// "This gift card has been disabled." is never shown as a green success).
+const NOTICE_ERROR=/\b(not|cannot|can't|must|invalid|too many|already|unavailable|expired|failed|could not|no longer|required|denied|missing|wrong|restricted|only)\b|been disabled|disabled for|choose |enter /i;
+const NOTICE_OK=/saved|created|updated|sent|ready|joined|marked|removed|resolved|submitted|read|cancelled|refunded|connected|redeemed|added|disabled|enabled|approved|rejected|blocked|restored|cleared|published|recorded|left|withdrawn|started|opened|deleted|transferred|accepted|declined|claimed|escalated|reopened/i;
 function notice(message=''){
   if(!message)return '';
-  const ok=/saved|created|updated|sent|ready|joined|marked|removed|resolved|submitted|read|cancelled|refunded|connected/i.test(message);
-  return `<div class="${ok?'success':'error'}">${esc(message)}</div>`;
+  const tone=NOTICE_ERROR.test(message)?'error':NOTICE_OK.test(message)?'success':'notice-info';
+  return `<div class="${tone}" role="${tone==='error'?'alert':'status'}">${esc(message)}</div>`;
 }
 
 function onboardingPage(db,user,message=''){
@@ -161,6 +165,11 @@ function referralsPage(db,user,message=''){
   <section class="panel"><div class="panel-head"><h3>Referral history</h3><span>Anti-abuse protected</span></div><div class="ledger">${referrals.map(r=>{const u=p(db,r.referredUserId);return `<div><span><b>@${esc(u?.username||'Pending')}</b><small>${esc(r.status)} · ${fmt(r.createdAt)}</small></span><strong>${r.rewardCents?money(r.rewardCents):'No reward yet'}</strong></div>`}).join('')||'<div class="empty">No referrals yet.</div>'}</div></section></main>`});
 }
 
+const TX_LABELS={
+  match_lock:'Match entry locked',match_prize:'Match prize',match_refund:'Match refund',referral_reward:'Referral reward',
+  tournament_prize:'Tournament prize',roblox_unlink:'Roblox unlink fee',admin_adjustment:'Staff adjustment',admin_credit:'Staff credit',
+  test_credit:'Starting test balance',test_purchase_credit:'Approved Token request',gift_card_redeem:'Gift card'
+};
 function walletPage(db,user,message='',filter='all'){
   const available=userBalance(db,user.id), locked=userLockedBalance(db,user.id), total=available+locked;
   const streamer=Boolean(user.streamerMode?.enabled),hideBalance=streamer&&user.streamerMode?.hideBalance,hideAmounts=hideBalance||(streamer&&user.streamerMode?.hideEarnings);
@@ -170,35 +179,50 @@ function walletPage(db,user,message='',filter='all'){
     refunds:new Set(['match_refund']),
     referrals:new Set(['referral_reward']),
     tournaments:new Set(['tournament_prize']),
-    account:new Set(['roblox_unlink','admin_adjustment','test_credit','test_purchase_credit'])
+    giftcards:new Set(['gift_card_redeem']),
+    account:new Set(['roblox_unlink','admin_adjustment','admin_credit','test_credit','test_purchase_credit'])
   };
-  let tx=db.ledger.filter(e=>e.userId===user.id).slice().reverse();
-  const valid=['all','matches','refunds','referrals','tournaments','account'].includes(filter)?filter:'all';
-  if(valid!=='all')tx=tx.filter(e=>groups[valid]?.has(e.type));
-  const tab=(key,label)=>`<a class="${valid===key?'active':''}" href="/transactions?type=${key}">${label}</a>`;
-  const related=(t)=>t.matchId?`<a href="/matches/${esc(t.matchId)}">Match ${esc(t.matchId)}</a>`:t.referralId?`<a href="/referrals">Referral ${esc(t.referralId)}</a>`:t.tournamentId?`<a href="/tournaments">Tournament ${esc(t.tournamentId)}</a>`:t.supportId?`<a href="/support/${esc(t.supportId)}">Support ${esc(t.supportId)}</a>`:'';
+  const all=db.ledger.filter(e=>e.userId===user.id).slice().reverse();
+  const valid=Object.keys(groups).includes(filter)?filter:'all';
+  const tx=valid==='all'?all:all.filter(e=>groups[valid].has(e.type));
+  const count=(key)=>key==='all'?all.length:all.filter(e=>groups[key].has(e.type)).length;
+  const tab=(key,label)=>`<a class="${valid===key?'active':''}" href="/transactions?type=${key}#transactions"${valid===key?' aria-current="page"':''}>${label}<span class="tab-count">${count(key)}</span></a>`;
+  const related=(t)=>t.matchId?`<a href="/matches/${esc(t.matchId)}">Match</a>`:t.referralId?`<a href="/referrals">Referral</a>`:t.tournamentId?`<a href="/tournaments/${esc(t.tournamentId)}">Tournament</a>`:t.supportId?`<a href="/support/${esc(t.supportId)}">Support ticket</a>`:'';
   const requests=(db.tokenPurchaseRequests||[]).filter(x=>x.userId===user.id).slice().reverse().slice(0,6);
   const pending=requests.find(x=>x.status==='pending');
   const amounts=[5,10,20,50,100];
-  return base.layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell">${notice(message)}
-  <section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1>${base.tokenIcon('large')}${shown(available)}</h1><p>Available · ${shown(locked)} locked · ${shown(total)} total account value</p></div><div class="wallet-actions"><button class="button token-buy-open" type="button" onclick="document.getElementById('tokenPurchase').scrollIntoView({behavior:'smooth'})">Purchase Tokens</button><button class="button secondary disabled" disabled>Withdraw · disabled</button></div></section>
-  <div class="notice-bar"><b>TEST MODE</b><span>The selector below does not charge real money. Token requests require admin approval while payments remain disabled.</span></div>
+  const m=db.settings.maintenance||{};
+  const redeemPaused=Boolean(m.enabled||m.transactions||m.giftCards);
+  const recentGifts=all.filter(e=>e.type==='gift_card_redeem').slice(0,3);
+  return base.layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell wallet-shell">${notice(message)}
+  <section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1>${base.tokenIcon('large')}${shown(available)}</h1><p>Available · ${shown(locked)} locked in matches · ${shown(total)} total</p></div><div class="wallet-actions"><a class="button secondary" href="#redeem">Redeem gift card</a><a class="button token-buy-open" href="#tokenPurchase">Purchase Tokens</a><button class="button secondary disabled" type="button" disabled title="Withdrawals are disabled in Test Mode">Withdraw · disabled</button></div></section>
+  <div class="notice-bar"><b>TEST MODE</b><span>Nothing here charges real money. Token requests need admin approval while payments are disabled.</span></div>
 
-  <section class="token-purchase-panel panel" id="tokenPurchase">
-    <div class="panel-head"><div><small class="eyebrow">WALLET</small><h3>Purchase Tokens</h3></div><span>${user.tokenPurchaseBlocked?'Requests disabled by staff':pending?'1 request pending':'Admin-approved test credit'}</span></div>
-    <div class="token-purchase-balance"><small>YOUR BALANCE</small><strong>${shown(available)}</strong></div>
-    ${user.tokenPurchaseBlocked?'<div class="error">Token requests are disabled for this account. Contact support if you think this is a mistake.</div>':pending?`<div class="token-request-pending"><b>Request pending</b><span>${money(pending.amountCents)} · submitted ${fmt(pending.createdAt)}</span><small>An admin must approve or reject this request before you can submit another.</small></div>`:`<form method="post" action="/wallet/token-request" class="token-purchase-form">
-      <label>Referral code <small>Optional</small></label><div class="token-referral-row"><input name="referralCode" maxlength="32" placeholder="Enter code"><span>Apply at review</span></div>
-      <div class="token-package-list">${amounts.map((amount,i)=>`<label class="token-package"><input type="radio" name="amountTokens" value="${amount}" ${i===1?'checked':''}>${base.tokenIcon('package')}<b>${amount} Tokens</b>${amount===10?'<em>MOST POPULAR</em>':''}<strong>$${amount.toFixed(2)}</strong></label>`).join('')}</div>
-      <p class="token-purchase-note">Displayed dollar amounts are design/reference values only in Test Mode. Submitting this form does not make a payment.</p>
-      <button class="token-purchase-submit" type="submit">REQUEST TOKENS</button>
-    </form>`}
-    ${requests.length?`<details class="token-request-history"><summary>Recent Token requests</summary><div>${requests.map(r=>`<span><b>${money(r.amountCents)}</b><small>${esc(String(r.status).toUpperCase())} · ${fmt(r.createdAt)}${r.decisionReason?' · '+esc(r.decisionReason):''}</small></span>`).join('')}</div></details>`:''}
+  <section class="wallet-action-grid">
+    <section class="panel wallet-redeem-panel" id="redeem">
+      <div class="panel-head"><div><small class="eyebrow">GIFT CARD</small><h3>Redeem a gift card</h3></div><span>${redeemPaused?'Temporarily paused':'Tokens are added instantly'}</span></div>
+      <div class="panel-body">
+        ${redeemPaused?`<div class="error">Gift card redemption is paused for maintenance. Your code will still work later.</div>`:`<form method="post" action="/wallet/redeem" class="wallet-redeem-form" autocomplete="off"><label for="giftCardCode">Gift card code</label><div class="wallet-redeem-row"><input id="giftCardCode" name="code" maxlength="40" placeholder="PF-XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" required><button class="primary" type="submit">Redeem</button></div></form>`}
+        <ul class="wallet-redeem-rules"><li>Codes are not case sensitive and dashes are optional.</li><li>Each code works once per account.</li><li>After 5 wrong codes, redeeming pauses for 15 minutes.</li></ul>
+        <div class="wallet-redeem-history"><small>RECENT GIFT CARDS</small>${recentGifts.length?recentGifts.map(t=>`<span><b>${hideAmounts?'••••':'+'+money(t.amountCents)}</b><em>${base.localTime(t.createdAt,'short')}</em></span>`).join(''):'<span class="muted">No gift cards redeemed yet.</span>'}</div>
+      </div>
+    </section>
+
+    <section class="token-purchase-panel panel" id="tokenPurchase">
+      <div class="panel-head"><div><small class="eyebrow">TOKENS</small><h3>Purchase Tokens</h3></div><span>${user.tokenPurchaseBlocked?'Requests disabled by staff':pending?'1 request pending':'Admin-approved test credit'}</span></div>
+      ${user.tokenPurchaseBlocked?'<div class="panel-body"><div class="error">Token requests are disabled for this account. Contact support if you think this is a mistake.</div></div>':pending?`<div class="panel-body"><div class="token-request-pending"><b>Request pending</b><span>${money(pending.amountCents)} · submitted ${base.localTime(pending.createdAt,'short')}</span><small>An admin must approve or reject this request before you can submit another.</small></div></div>`:`<form method="post" action="/wallet/token-request" class="token-purchase-form">
+        <div class="token-package-list">${amounts.map((amount,i)=>`<label class="token-package"><input type="radio" name="amountTokens" value="${amount}" ${i===1?'checked':''}>${base.tokenIcon('package')}<b>${amount} Tokens</b>${amount===10?'<em>MOST POPULAR</em>':''}<strong>$${amount.toFixed(2)}</strong></label>`).join('')}</div>
+        <p class="token-purchase-note">Dollar amounts are reference values only in Test Mode. Submitting does not make a payment.</p>
+        <button class="token-purchase-submit" type="submit">REQUEST TOKENS</button>
+      </form>`}
+      ${requests.length?`<details class="token-request-history"><summary>Recent Token requests (${requests.length})</summary><div>${requests.map(r=>`<span><b>${money(r.amountCents)}</b><small>${esc(String(r.status).toUpperCase())} · ${base.localTime(r.createdAt,'short')}${r.decisionReason?' · '+esc(r.decisionReason):''}</small></span>`).join('')}</div></details>`:''}
+    </section>
   </section>
 
-  <div class="tab-row transaction-tabs">${tab('all','All')}${tab('matches','Matches')}${tab('refunds','Refunds')}${tab('referrals','Referrals')}${tab('tournaments','Tournament Prizes')}${tab('account','Account')}</div>
-  <section class="panel"><div class="panel-head"><h3>Transactions</h3><span>${tx.length} records · unique transaction IDs</span></div><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code>${esc(t.id)}</code><span><b>${esc(t.note||String(t.type).replaceAll('_',' '))}</b><small>${fmt(t.createdAt)} · ${esc(t.type)} ${related(t)?'· '+related(t):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${hideAmounts?'••••':((t.amountCents>=0?'+':'')+money(t.amountCents))}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy</button></div>`).join('')||'<div class="empty">No transactions in this category.</div>'}</div></section>
-  <script>document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1200)})</script></main>`});
+  <div class="section-title compact" id="transactions"><div><div class="eyebrow">HISTORY</div><h2>Transactions</h2></div><span class="muted">${tx.length} record${tx.length===1?'':'s'}</span></div>
+  <nav class="tab-row transaction-tabs" aria-label="Transaction type">${tab('all','All')}${tab('matches','Matches')}${tab('refunds','Refunds')}${tab('tournaments','Tournaments')}${tab('giftcards','Gift cards')}${tab('referrals','Referrals')}${tab('account','Account')}</nav>
+  <section class="panel"><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code title="Transaction ID">${esc(t.id)}</code><span><b>${esc(t.note||TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}</b><small>${base.localTime(t.createdAt,'short')} · ${esc(TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}${related(t)?' · '+related(t):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${hideAmounts?'••••':((t.amountCents>=0?'+':'')+money(t.amountCents))}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy ID</button></div>`).join('')||`<div class="empty-state"><b>No transactions here yet.</b><span>${valid==='giftcards'?'Redeem a gift card above and it will show up here.':'Entries appear as soon as Tokens move in or out of your wallet.'}</span></div>`}</div></section>
+  </main>`});
 }
 function profilePage(db,user,target=user,message=''){
   const self=user.id===target.id,s=userStats(db,target.id),m=markerFor(db,user.id,target.id);
@@ -457,7 +481,8 @@ function adminPlatformPage(db,user,message=''){
   const m=db.settings.maintenance||{};
   const announcements=(db.announcements||[]).slice().reverse().slice(0,12);
   return base.layout({title:'Platform Controls',user,active:'admin',body:`<main class="app-shell">${notice(message)}
-    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Platform controls</h1><p class="muted">Maintenance switches and announcements are audited. Disabling one feature does not require taking the whole site offline.</p></div><div class="page-head-actions"><a class="button secondary" href="/admin/audit">Audit log</a><a class="button secondary" href="/admin">← Admin</a></div></section>
+    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Platform controls</h1><p class="muted">Maintenance switches and announcements are audited. Disabling one feature does not require taking the whole site offline.</p></div></section>
+    ${base.adminNav('platform')}
     <div class="settings-grid">
       <form class="panel stack" method="post" action="/admin/platform/maintenance">
         <div class="panel-head"><h3>Maintenance</h3><span>Feature-specific</span></div>
@@ -467,6 +492,7 @@ function adminPlatformPage(db,user,message=''){
         <label class="toggle-row"><span><b>Match joining</b></span><input type="checkbox" name="matchJoin" value="1" ${m.matchJoin?'checked':''}></label>
         <label class="toggle-row"><span><b>Token transactions</b><small>Protects sensitive non-settlement account changes such as connection fees.</small></span><input type="checkbox" name="transactions" value="1" ${m.transactions?'checked':''}></label>
         <label class="toggle-row"><span><b>Support creation</b><small>Existing ticket conversations remain readable.</small></span><input type="checkbox" name="support" value="1" ${m.support?'checked':''}></label>
+        <label class="toggle-row"><span><b>Gift card redemption</b><small>Players keep their codes; they can redeem once this is off again.</small></span><input type="checkbox" name="giftCards" value="1" ${m.giftCards?'checked':''}></label>
         <button class="primary" type="submit">Save maintenance controls</button>
       </form>
       <form class="panel stack" method="post" action="/admin/announcements">
@@ -497,7 +523,7 @@ function adminPlatformPage(db,user,message=''){
 
 function auditPage(db,user){
   const rows=(db.auditLog||[]).slice().reverse().slice(0,150);
-  return base.layout({title:'Audit Log',user,active:'admin',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">IMMUTABLE HISTORY</div><h1>Audit log</h1><p class="muted">Important Token, match, support, moderation, team and account actions.</p></div><a class="button secondary" href="/admin/platform">← Platform controls</a></section><section class="panel audit-table">${rows.map(row=>{const actor=p(db,row.actorUserId);return `<div><code>${esc(row.id)}</code><span><b>${esc(row.action)}</b><small>${actor?'@'+esc(actor.username):row.actorDiscordId?'Discord '+esc(row.actorDiscordId):'System'} · ${fmt(row.createdAt)}</small></span><span><small>${esc(row.targetType||'')}</small><b>${esc(row.targetId||'')}</b></span></div>`}).join('')||'<div class="empty">No V9 audit entries yet.</div>'}</section></main>`});
+  return base.layout({title:'Audit Log',user,active:'admin',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">IMMUTABLE HISTORY</div><h1>Audit log</h1><p class="muted">Important Token, match, support, moderation, team and account actions.</p></div></section>${base.adminNav('audit')}<section class="panel audit-table">${rows.map(row=>{const actor=p(db,row.actorUserId);return `<div><code>${esc(row.id)}</code><span><b>${esc(row.action)}</b><small>${actor?'@'+esc(actor.username):row.actorDiscordId?'Discord '+esc(row.actorDiscordId):'System'} · ${fmt(row.createdAt)}</small></span><span><small>${esc(row.targetType||'')}</small><b>${esc(row.targetId||'')}</b></span></div>`}).join('')||'<div class="empty">No V9 audit entries yet.</div>'}</section></main>`});
 }
 
 function searchPage(db,user,q=''){
@@ -509,4 +535,65 @@ function searchPage(db,user,q=''){
   return base.layout({title:'Search',user,active:'search',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">GLOBAL SEARCH</div><h1>Find anything</h1><p class="muted">Players, teams, match IDs and tournaments.</p></div></section><form class="player-search"><input name="q" value="${esc(q)}" placeholder="Search"><button class="primary">Search</button></form>${query?`<section class="search-results">${players.map(x=>`<a class="panel search-result" href="/players/${encodeURIComponent(x.username)}"><b>@${esc(x.username)}</b><span>Player</span></a>`).join('')}${teams.map(x=>`<a class="panel search-result" href="/teams"><b>${esc(x.name)}</b><span>Team · ${esc(x.id)}</span></a>`).join('')}${matches.map(x=>`<a class="panel search-result" href="/matches/${esc(x.id)}"><b>${esc(x.id)}</b><span>Match · ${esc(x.status)}</span></a>`).join('')}${tournaments.map(x=>`<a class="panel search-result" href="/tournaments"><b>${esc(x.title)}</b><span>Tournament · ${esc(x.id)}</span></a>`).join('')}${!players.length&&!teams.length&&!matches.length&&!tournaments.length?'<div class="panel empty-state">No results.</div>':''}</section>`:''}</main>`});
 }
 
-module.exports={onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage};
+function adminGiftCardsPage(db,user,message='',filters={}){
+  const giftCards=require('./giftcards');
+  const nowMs=Date.now();
+  const totals=giftCards.giftCardTotals(db,nowMs);
+  const status=['all','active','used_up','expired','disabled'].includes(filters.status)?filters.status:'all';
+  const q=String(filters.q||'').trim().toLowerCase();
+  const createdIds=String(filters.created||'').split(',').filter(Boolean);
+  const all=(db.giftCards||[]).slice().reverse();
+  const counts={all:all.length};
+  for(const card of all){const s=giftCards.giftCardStatus(card,nowMs);counts[s]=(counts[s]||0)+1}
+  let list=status==='all'?all:all.filter(card=>giftCards.giftCardStatus(card,nowMs)===status);
+  if(q)list=list.filter(card=>giftCards.normalizeCode(card.code).includes(giftCards.normalizeCode(q))||String(card.label||'').toLowerCase().includes(q));
+  const shownList=list.slice(0,200);
+  const created=createdIds.map(cid=>all.find(card=>card.id===cid)).filter(Boolean);
+  const statusLabel={active:'Active',used_up:'Used',expired:'Expired',disabled:'Disabled'};
+  const tab=(key,label)=>`<a class="${status===key?'active':''}" href="/admin/gift-cards?status=${key}${q?'&q='+encodeURIComponent(q):''}">${label}<span class="tab-count">${counts[key]||0}</span></a>`;
+  const row=(card)=>{
+    const s=giftCards.giftCardStatus(card,nowMs),uses=(card.redemptions||[]).length,creator=p(db,card.createdByUserId);
+    return `<article class="gift-card-row status-${s}">
+      <div class="gift-card-code"><code>${esc(card.code)}</code><small>${card.label?esc(card.label)+' · ':''}by @${esc(creator?.username||'staff')} · ${base.localTime(card.createdAt,'short')}</small></div>
+      <div class="gift-card-value"><b>${money(card.amountCents)}</b><small>per use</small></div>
+      <div class="gift-card-uses"><b>${uses}/${Number(card.maxRedemptions||1)}</b><small>used</small></div>
+      <div class="gift-card-expiry"><b>${card.expiresAt?base.localTime(card.expiresAt,'short'):'Never'}</b><small>expires</small></div>
+      <span class="gift-status ${s}">${statusLabel[s]||s}</span>
+      <div class="gift-card-actions"><button class="ghost small" type="button" data-copy="${esc(card.code)}">Copy</button>${card.disabledAt?`<form method="post" action="/admin/gift-cards/${esc(card.id)}/enable"><button class="secondary small" type="submit">Enable</button></form>`:`<form method="post" action="/admin/gift-cards/${esc(card.id)}/disable" data-confirm="Disable ${esc(card.code)}? Nobody will be able to redeem it until you enable it again. Tokens already redeemed stay in players' wallets." data-confirm-tone="danger"><input type="hidden" name="reason" value="Disabled from the gift card list"><button class="danger-outline small" type="submit">Disable</button></form>`}</div>
+      ${uses?`<details class="gift-card-redemptions"><summary>Redeemed by ${uses} player${uses===1?'':'s'}</summary><div>${(card.redemptions||[]).slice().reverse().map(r=>{const u=p(db,r.userId);return `<span><a href="/players/${encodeURIComponent(u?.username||'')}">@${esc(u?.username||'unknown')}</a><small>${base.localTime(r.redeemedAt,'short')} · ${esc(r.transactionId||'')}</small></span>`}).join('')}</div></details>`:''}
+    </article>`;
+  };
+  return base.layout({title:'Gift cards',user,active:'admin',body:`<main class="app-shell admin-shell">${notice(message)}
+    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Gift cards</h1><p class="muted">Create codes that add Tokens to a player's wallet. Every redemption is recorded in the ledger and audit log.</p></div></section>
+    ${base.adminNav('giftcards')}
+    <section class="admin-command-stats admin-stats-4">
+      <article class="stat"><div class="stat-label">ACTIVE CODES</div><div class="stat-value">${totals.active}</div><div class="stat-sub">${totals.count} created in total</div></article>
+      <article class="stat"><div class="stat-label">REDEMPTIONS</div><div class="stat-value">${totals.redemptions}</div><div class="stat-sub">across all codes</div></article>
+      <article class="stat"><div class="stat-label">TOKENS REDEEMED</div><div class="stat-value">${money(totals.redeemedCents)}</div><div class="stat-sub">added to wallets</div></article>
+      <article class="stat"><div class="stat-label">STILL REDEEMABLE</div><div class="stat-value">${money(totals.outstandingCents)}</div><div class="stat-sub">on active codes</div></article>
+    </section>
+    <section class="admin-two-col">
+      <form class="panel gift-card-create" method="post" action="/admin/gift-cards">
+        <div class="panel-head"><div><small class="eyebrow">NEW</small><h3>Create gift cards</h3></div><span>Max 50 per batch</span></div>
+        <div class="panel-body form-grid-2">
+          <label><span>Value · Tokens</span><input type="number" name="amountTokens" min="0.01" max="1000" step="0.01" value="10" required></label>
+          <label><span>Number of codes</span><input type="number" name="quantity" min="1" max="50" value="1" required></label>
+          <label><span>Uses per code</span><input type="number" name="maxRedemptions" min="1" max="10000" value="1" required><small>1 = single-use. Higher = shared promo code (still once per player).</small></label>
+          <label><span>Expires · optional</span><input type="datetime-local" name="expiresAtLocal" data-iso-target="expiresAt" data-min-now><input type="hidden" name="expiresAt"><input type="hidden" name="expiresAtTz"></label>
+          <label><span>Label · optional</span><input name="label" maxlength="80" placeholder="Discord giveaway"></label>
+          <label><span>Custom code · optional</span><input name="customCode" maxlength="24" placeholder="LAUNCH2026" autocapitalize="characters" spellcheck="false"><small>Only when creating one code.</small></label>
+          <button class="primary span-2" type="submit">Create gift cards</button>
+        </div>
+      </form>
+      <section class="panel gift-card-created">
+        ${created.length?`<div class="panel-head"><div><small class="eyebrow">JUST CREATED</small><h3>${created.length} new code${created.length===1?'':'s'}</h3></div><button class="secondary small" type="button" data-copy="${esc(created.map(c=>c.code).join('\n'))}">Copy all</button></div><div class="gift-card-created-list">${created.map(c=>`<span><code>${esc(c.code)}</code><b>${money(c.amountCents)}</b></span>`).join('')}</div><p class="muted panel-foot">Share these codes privately. Anyone with a code can redeem it.</p>`
+        :`<div class="panel-head"><div><small class="eyebrow">HOW IT WORKS</small><h3>Giving out Tokens</h3></div></div><ol class="admin-howto"><li><b>Create</b> one code per winner, or one shared code with several uses.</li><li><b>Share</b> the code privately, for example in a Discord DM.</li><li><b>Players redeem</b> it in Wallet → Redeem gift card. Tokens arrive instantly.</li><li><b>Disable</b> a code at any time if it leaks. Past redemptions are kept.</li></ol>`}
+      </section>
+    </section>
+    <div class="section-title compact"><div><div class="eyebrow">ALL CODES</div><h2>Gift card list</h2></div><form class="inline-search" method="get" action="/admin/gift-cards"><input type="hidden" name="status" value="${status}"><input name="q" value="${esc(filters.q||'')}" placeholder="Search code or label" aria-label="Search gift cards"><button class="secondary small" type="submit">Search</button></form></div>
+    <nav class="tab-row" aria-label="Gift card status">${tab('all','All')}${tab('active','Active')}${tab('used_up','Used')}${tab('expired','Expired')}${tab('disabled','Disabled')}</nav>
+    <section class="panel gift-card-list">${shownList.length?shownList.map(row).join(''):`<div class="empty-state"><b>${all.length?'No gift cards match this filter.':'No gift cards yet.'}</b><span>${all.length?'Try another tab or clear the search.':'Create your first code with the form above.'}</span></div>`}${list.length>shownList.length?`<p class="muted panel-foot">Showing the newest 200 of ${list.length}. Search to narrow the list.</p>`:''}</section>
+  </main>`});
+}
+
+module.exports={onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage};

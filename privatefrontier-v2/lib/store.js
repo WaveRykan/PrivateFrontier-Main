@@ -19,6 +19,7 @@ function defaultDb() {
     teamInvites: [],
     supportRequests: [],
     tokenPurchaseRequests: [],
+    giftCards: [],
     ledger: [],
     sessions: [],
     adminActions: [],
@@ -52,7 +53,8 @@ function defaultDb() {
         matchCreate: false,
         matchJoin: false,
         transactions: false,
-        support: false
+        support: false,
+        giftCards: false
       }
     }
   };
@@ -61,7 +63,7 @@ function defaultDb() {
 function normalizeDb(db) {
   const base = defaultDb();
   const oldSchema = Number(db.schemaVersion || 0);
-  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
+  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','giftCards','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
     if (!Array.isArray(db[key])) db[key] = [];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };

@@ -5,6 +5,7 @@ const {
   DATA_DIR,id,now,money,userBalance,userStats,appendLedger,audit,notify,snapshotSupportTranscript,addMatchEvent
 }=require('./store');
 const v=require('./v9html');
+const giftCards=require('./giftcards');
 
 const activeStatuses=new Set(['waiting','ready','active','confirming','disputed','staff_review']);
 const safeSupportTypes=new Map([
@@ -610,6 +611,37 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent('Token request submitted for admin review.')),true;
   }
 
+  if(req.method==='POST'&&pathname==='/wallet/redeem'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const m=db.settings.maintenance||{};
+    if(m.enabled||m.transactions||m.giftCards)return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redemption is temporarily unavailable.')+'#redeem'),true;
+    const body=await parseBody(req),result=giftCards.redeemGiftCard(db,auth.user,body.code);
+    if(result.error){if(result.counted)saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent(result.error)+'#redeem'),true}
+    saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redeemed: '+money(result.card.amountCents)+' added to your wallet.')),true;
+  }
+
+  if(req.method==='GET'&&pathname==='/admin/gift-cards'){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;
+    return send(res,200,v.adminGiftCardsPage(db,auth.user,url.searchParams.get('msg')||'',{status:url.searchParams.get('status')||'all',q:url.searchParams.get('q')||'',created:url.searchParams.get('created')||''})),true;
+  }
+  if(req.method==='POST'&&pathname==='/admin/gift-cards'){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;
+    const body=await parseBody(req);
+    const result=giftCards.createGiftCards(db,auth.user,body);
+    if(result.error)return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);
+    const created=result.cards.map(c=>c.id).join(',');
+    return redirect(res,'/admin/gift-cards?created='+encodeURIComponent(created)+'&msg='+encodeURIComponent(result.cards.length===1?'Gift card created.':result.cards.length+' gift cards created.')),true;
+  }
+  const giftCardToggle=pathname.match(/^\/admin\/gift-cards\/(gft_[a-f0-9]+)\/(disable|enable)$/);
+  if(req.method==='POST'&&giftCardToggle){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;
+    const body=await parseBody(req);
+    const result=giftCards.setGiftCardDisabled(db,auth.user,giftCardToggle[1],giftCardToggle[2]==='disable',body.reason);
+    if(result.error)return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(giftCardToggle[2]==='disable'?'Gift card disabled.':'Gift card enabled again.')),true;
+  }
+
   if(req.method==='POST'&&pathname==='/profile/customize'){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const body=await parseBody(req),avatarId=String(body.avatar||'default'),titleId=String(body.title||'competitor'),borderId=String(body.border||'none');
@@ -1147,7 +1179,8 @@ async function handle(ctx){
       matchCreate:body.matchCreate==='1',
       matchJoin:body.matchJoin==='1',
       transactions:body.transactions==='1',
-      support:body.support==='1'
+      support:body.support==='1',
+      giftCards:body.giftCards==='1'
     };
     audit(db,{actorUserId:auth.user.id,action:'maintenance_updated',targetType:'platform',targetId:'maintenance',before,after:db.settings.maintenance});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Maintenance controls updated.')),true;
