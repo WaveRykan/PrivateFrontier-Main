@@ -20,9 +20,9 @@ FrontierBOT V6 provides moderation, competition utilities and a support system t
 - Optional evidence must be a Streamable link
 - Verified-role gating is supported
 - When the website API is connected, Discord tickets become website support requests
-- Website-created requests generate Discord support threads
-- Website replies are relayed into the matching Discord thread
-- Human staff messages typed in the Discord thread are relayed back to the website
+- Website-created requests generate a separate private Discord ticket channel
+- Website replies are relayed into the matching Discord ticket channel
+- Messages typed by the player or staff in that ticket channel are relayed back to the website
 - Existing local case tools remain available as fallback when the website API is not configured
 
 ## Other commands
@@ -97,7 +97,7 @@ Never commit or share your bot token, Discord client secret, or API key.
 
 ## Live Discord → website replies
 
-For staff messages typed normally in support threads to appear on the website:
+For normal messages typed in synced Discord ticket channels to appear on the website:
 
 1. In the Discord Developer Portal, enable the bot's **Message Content Intent**.
 2. Set:
@@ -106,7 +106,7 @@ For staff messages typed normally in support threads to appear on the website:
    ```
 3. Restart FrontierBOT.
 
-If this environment variable is left false, the bot still starts safely and website → Discord support delivery still works, but normal Discord thread text cannot be mirrored back to the website.
+If this environment variable is left false, the bot still starts safely and website → Discord support delivery still works, but normal Discord ticket-channel text cannot be mirrored back to the website.
 
 ## Bot permissions
 
@@ -118,15 +118,14 @@ Give FrontierBOT:
 - Send Messages
 - Embed Links
 - Read Message History
-- Create Public Threads
-- Send Messages in Threads
+- Manage Channels — required to create a separate private room for each synced support ticket
 - Use Application Commands
 - Manage Messages — for `/purge`
 - Moderate Members — for `/timeout`
 - Kick Members — for `/kick`
 - Ban Members — for `/ban`
 
-The configured support channel should be private to staff if support threads should only be visible to staff.
+The configured support channel acts as the ticket hub. New synced requests create their own private sibling ticket channels. Existing support-channel permission overwrites are copied, and the ticket owner is added to their own room.
 
 ## Run
 
