@@ -454,10 +454,31 @@ async function handle(ctx){
     if(auth.user.accountStanding==='restricted')return redirect(res,'/matches?msg='+encodeURIComponent('Your account is restricted from joining competitive matches.')),true;
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchJoin)return redirect(res,'/matches?msg='+encodeURIComponent('Match joining is temporarily unavailable.')),true;
     const match=db.matches.find(m=>m.id===join[1]);
-    if(match?.invitedUserId&&match.invitedUserId!==auth.user.id)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This rematch invitation is reserved for the invited opponent.')),true;if(!match||match.status!=='waiting')return redirect(res,'/matches?msg='+encodeURIComponent('Match is not available.')),true;applyDeadlines(db,match);if(match.status!=='waiting'){saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Match expired.')),true}if(match.creatorId===auth.user.id)return redirect(res,'/matches/'+match.id),true;if(userBalance(db,auth.user.id)<match.entryCents)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Not enough available Tokens.')),true;
-    const mismatch=auth.user.platformPreference!=='both'&&match.platformPreference!=='both'&&auth.user.platformPreference!==match.platformPreference;if(mismatch&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players.')),true;
-    match.joinerId=auth.user.id;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();appendLedger(db,{userId:auth.user.id,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});addSystem(match,'@'+auth.user.username+' joined the match.','joined',auth.user.id);notify(db,match.creatorId,'match_joined','Opponent joined','@'+auth.user.username+' joined your match. Ready up when prepared.','/matches/'+match.id);notify(db,auth.user.id,'match_joined','Match joined','Your entry is locked. Both players must Ready before play begins.','/matches/'+match.id);audit(db,{actorUserId:auth.user.id,action:'match_joined',targetType:'match',targetId:match.id});saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Joined. Both players must Ready.')),true;
+    if(match?.invitedUserId&&match.invitedUserId!==auth.user.id)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This rematch invitation is reserved for the invited opponent.')),true;
+    if(!match||match.status!=='waiting')return redirect(res,'/matches?msg='+encodeURIComponent('Match is not available.')),true;
+    applyDeadlines(db,match);
+    if(match.status!=='waiting'){saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Match expired.')),true}
+    if(participant(match,auth.user.id))return redirect(res,'/matches/'+match.id),true;
+    const body=await parseBody(req);
+    let joinerPlayerIds=[auth.user.id],joinerTeamId=null,joinerTeammate=null;
+    if(match.mode==='2v2'){
+      const roster=resolveRosterChoice(db,auth.user,body.rosterChoice);
+      if(roster.error)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(roster.error)),true;
+      joinerPlayerIds=[auth.user.id,roster.teammate.id];joinerTeamId=roster.team.id;joinerTeammate=roster.teammate;
+      if(joinerPlayerIds.some(uid=>sideIds(match,'creator').includes(uid)))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('A player cannot be rostered on both sides of the same match.')),true;
+    }
+    if(joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available.')),true;
+    const incompatible=joinerPlayerIds.filter(uid=>{const u=db.users.find(x=>x.id===uid);return match.platformPreference!=='both'&&u&&u.platformPreference!=='both'&&u.platformPreference!==match.platformPreference;});
+    if(incompatible.length&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players. Everyone on your roster must be compatible.')),true;
+    match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
+    for(const uid of joinerPlayerIds)appendLedger(db,{userId:uid,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+    addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match.','joined',auth.user.id);
+    for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined','Opponent side joined','The opposing roster joined your match. Ready up when prepared.','/matches/'+match.id);
+    for(const uid of joinerPlayerIds)notify(db,uid,'match_joined','Match joined','Your '+money(match.entryCents)+' entry is locked. Every rostered player must Ready before play begins.','/matches/'+match.id);
+    audit(db,{actorUserId:auth.user.id,action:'match_joined',targetType:'match',targetId:match.id,after:{joinerPlayerIds,joinerTeamId}});
+    saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Joined. Every rostered player must Ready.')),true;
   }
+
   const cancelBeforeStart=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel-before-start$/);
   if(req.method==='POST'&&cancelBeforeStart){
     const auth=requireUser(req,res,db);if(!auth)return true;
@@ -472,35 +493,103 @@ async function handle(ctx){
 
   const readyRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/ready$/);
   if(req.method==='POST'&&readyRoute){
-    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===readyRoute[1]);if(!m)return redirect(res,'/matches'),true;if(applyDeadlines(db,m)){saveDb(db)}if(m.status!=='ready'||!participant(m,auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The ready check is no longer active.')),true;m.readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];if(!m.readyUserIds.includes(auth.user.id)){m.readyUserIds.push(auth.user.id);addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);const opp=opponentId(m,auth.user.id);if(opp)notify(db,opp,'match_ready','Opponent ready','@'+auth.user.username+' is ready.','/matches/'+m.id)}
-    if(m.readyUserIds.includes(m.creatorId)&&m.readyUserIds.includes(m.joinerId)){m.status='active';m.startedAt=now();m.resultAvailableAt=new Date(Date.now()+Number(db.settings.resultDelaySeconds||120)*1000).toISOString();m.resultSubmissionDeadlineAt=new Date(new Date(m.resultAvailableAt).getTime()+Number(db.settings.resultSubmissionTimeoutSeconds||600)*1000).toISOString();addSystem(m,'Both players are ready. Match started. Results unlock in 2 minutes.','started');for(const uid of [m.creatorId,m.joinerId])notify(db,uid,'match_started','Match started','Result reporting unlocks after 2 minutes.','/matches/'+m.id)}
-    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='active'?'Both players ready. Match started.':'Ready submitted.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const m=db.matches.find(x=>x.id===readyRoute[1]);if(!m)return redirect(res,'/matches'),true;
+    if(applyDeadlines(db,m)){saveDb(db)}
+    if(m.status!=='ready'||!participant(m,auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The ready check is no longer active.')),true;
+    m.readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];
+    if(!m.readyUserIds.includes(auth.user.id)){
+      m.readyUserIds.push(auth.user.id);addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);
+      for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_ready','Player ready','@'+auth.user.username+' is ready.','/matches/'+m.id);
+    }
+    const required=matchPlayerIds(m);
+    if(required.length>=2&&required.every(uid=>m.readyUserIds.includes(uid))){
+      m.status='active';m.startedAt=now();m.resultAvailableAt=new Date(Date.now()+Number(db.settings.resultDelaySeconds||120)*1000).toISOString();m.resultSubmissionDeadlineAt=new Date(new Date(m.resultAvailableAt).getTime()+Number(db.settings.resultSubmissionTimeoutSeconds||600)*1000).toISOString();
+      addSystem(m,'Every rostered player is ready. Match started. Results unlock in 2 minutes.','started');
+      for(const uid of required)notify(db,uid,'match_started','Match started','Result reporting unlocks after 2 minutes. Captains submit the final result.','/matches/'+m.id);
+    }
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='active'?'Everyone ready. Match started.':'Ready submitted.')),true;
   }
+
   const chatRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/chat$/);
   if(req.method==='POST'&&chatRoute){
-    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===chatRoute[1]);if(!m||!participant(m,auth.user.id)||!activeStatuses.has(m.status))return redirect(res,'/matches'),true;const body=await parseBody(req),text=String(body.message||'').trim();if(!text||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;const recent=(m.chat||[]).filter(x=>x.userId===auth.user.id&&Date.now()-new Date(x.createdAt).getTime()<10000);if(recent.length>=6)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Slow down for a moment.')),true;messageForMatch(m,auth.user.id,text);const opp=opponentId(m,auth.user.id);if(opp)notify(db,opp,'match_chat','New match message','@'+auth.user.username+' sent a message.','/matches/'+m.id);saveDb(db);return redirect(res,'/matches/'+m.id),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===chatRoute[1]);
+    if(!m||!participant(m,auth.user.id)||!activeStatuses.has(m.status))return redirect(res,'/matches'),true;
+    const body=await parseBody(req),text=String(body.message||'').trim();
+    if(!text||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;
+    const recent=(m.chat||[]).filter(x=>x.userId===auth.user.id&&Date.now()-new Date(x.createdAt).getTime()<10000);
+    if(recent.length>=6)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Slow down for a moment.')),true;
+    messageForMatch(m,auth.user.id,text);
+    for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_chat','New match message','@'+auth.user.username+' sent a message.','/matches/'+m.id);
+    saveDb(db);return redirect(res,'/matches/'+m.id),true;
   }
+
   const cancelVote=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel-vote$/);
   if(req.method==='POST'&&cancelVote){
-    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===cancelVote[1]);if(!m||!participant(m,auth.user.id)||!['active','confirming','disputed'].includes(m.status))return redirect(res,'/matches'),true;m.cancelVotes=Array.isArray(m.cancelVotes)?m.cancelVotes:[];if(!m.cancelVotes.includes(auth.user.id)){m.cancelVotes.push(auth.user.id);addSystem(m,'@'+auth.user.username+' voted to cancel the match.','cancel_vote',auth.user.id);const other=opponentId(m,auth.user.id);if(other)notify(db,other,'match_cancel_vote','Opponent voted to cancel','@'+auth.user.username+' voted to cancel the match.','/matches/'+m.id)}if(m.cancelVotes.includes(m.creatorId)&&m.cancelVotes.includes(m.joinerId))refund(db,m,'Both players voted to cancel');saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='cancelled'?'Match cancelled by both players.':'Cancel vote submitted.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===cancelVote[1]);
+    if(!m||!isCaptain(m,auth.user.id)||!['active','confirming','disputed'].includes(m.status))return redirect(res,'/matches'),true;
+    m.cancelVotes=Array.isArray(m.cancelVotes)?m.cancelVotes:[];
+    if(!m.cancelVotes.includes(auth.user.id)){
+      m.cancelVotes.push(auth.user.id);addSystem(m,'@'+auth.user.username+' voted to cancel the match.','cancel_vote',auth.user.id);
+      const other=opponentId(m,auth.user.id);if(other)notify(db,other,'match_cancel_vote','Opponent captain voted to cancel','@'+auth.user.username+' voted to cancel the match.','/matches/'+m.id);
+    }
+    if(m.cancelVotes.includes(m.creatorId)&&m.cancelVotes.includes(m.joinerId))refund(db,m,'Both captains voted to cancel');
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='cancelled'?'Match cancelled by both captains.':'Cancel vote submitted.')),true;
   }
+
   const report=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/report$/);
   if(req.method==='POST'&&report){
-    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===report[1]);if(!m)return redirect(res,'/matches'),true;if(applyDeadlines(db,m)){saveDb(db)}if(!participant(m,auth.user.id)||!['active','confirming'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Result submission is no longer available.')),true;if(Date.now()<new Date(m.resultAvailableAt||0).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Results unlock 2 minutes after the match starts.')),true;if(m.resultSubmissionDeadlineAt&&Date.now()>new Date(m.resultSubmissionDeadlineAt).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The result response window expired and staff review is required.')),true;if((m.reports||[]).some(x=>x.reporterId===auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Result already submitted.')),true;const body=await parseBody(req),winnerId=String(body.winnerId||''),reason=String(body.disputeReason||'different_winner');if(![m.creatorId,m.joinerId].includes(winnerId))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Invalid result.')),true;m.reports.push({reporterId:auth.user.id,winnerId,disputeReason:reason,createdAt:now()});addSystem(m,'@'+auth.user.username+' submitted a match result.','result_submitted',auth.user.id);const other=opponentId(m,auth.user.id);if(other)notify(db,other,'match_result','Opponent submitted a result','@'+auth.user.username+' submitted their result.','/matches/'+m.id);m.status='confirming';
-    if(m.reports.length>=2){if(m.reports[0].winnerId===m.reports[1].winnerId)settle(db,m,winnerId,'players','Both player reports matched');else{m.status='disputed';m.disputeReason=reason;m.evidenceRound=1;m.disputeDeadlineAt=new Date(Date.now()+Number(db.settings.disputeEvidenceSeconds||180)*1000).toISOString();addSystem(m,'Player reports conflict. Three-minute proof window started.','disputed');for(const uid of [m.creatorId,m.joinerId])notify(db,uid,'match_dispute','Proof required','Results conflict. Submit proof within 3 minutes.','/matches/'+m.id)}}
-    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='disputed'?'Results conflict. Submit proof within 3 minutes.':'Result submitted.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===report[1]);if(!m)return redirect(res,'/matches'),true;
+    if(applyDeadlines(db,m)){saveDb(db)}
+    if(!isCaptain(m,auth.user.id)||!['active','confirming'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Only team captains can submit the match result.')),true;
+    if(Date.now()<new Date(m.resultAvailableAt||0).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Results unlock 2 minutes after the match starts.')),true;
+    if(m.resultSubmissionDeadlineAt&&Date.now()>new Date(m.resultSubmissionDeadlineAt).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The result response window expired and staff review is required.')),true;
+    if((m.reports||[]).some(x=>x.reporterId===auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Result already submitted.')),true;
+    const body=await parseBody(req),winnerId=String(body.winnerId||''),reason=String(body.disputeReason||'different_winner');
+    if(![m.creatorId,m.joinerId].includes(winnerId))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Invalid result.')),true;
+    m.reports.push({reporterId:auth.user.id,winnerId,disputeReason:reason,createdAt:now()});addSystem(m,'Captain @'+auth.user.username+' submitted a match result.','result_submitted',auth.user.id);
+    const other=opponentId(m,auth.user.id);if(other)notify(db,other,'match_result','Opponent submitted a result','Captain @'+auth.user.username+' submitted their result.','/matches/'+m.id);m.status='confirming';
+    if(m.reports.length>=2){
+      if(m.reports[0].winnerId===m.reports[1].winnerId)settle(db,m,winnerId,'players','Both captain reports matched');
+      else{
+        m.status='disputed';m.disputeReason=reason;m.evidenceRound=1;m.disputeDeadlineAt=new Date(Date.now()+Number(db.settings.disputeEvidenceSeconds||180)*1000).toISOString();addSystem(m,'Captain reports conflict. Three-minute proof window started.','disputed');
+        for(const uid of [m.creatorId,m.joinerId])notify(db,uid,'match_dispute','Proof required','Results conflict. Captains must submit proof within 3 minutes.','/matches/'+m.id);
+      }
+    }
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='disputed'?'Results conflict. Captains must submit proof within 3 minutes.':'Result submitted.')),true;
   }
+
   const evidence=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/evidence$/);
   if(req.method==='POST'&&evidence){
-    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===evidence[1]);if(!m)return redirect(res,'/matches'),true;if(applyDeadlines(db,m)){saveDb(db)}if(m.status!=='disputed'||!participant(m,auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The proof window is no longer active.')),true;if(!m.disputePausedAt&&m.disputeDeadlineAt&&Date.now()>new Date(m.disputeDeadlineAt).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The proof deadline has expired.')),true;const round=Number(m.evidenceRound||1);if((m.evidence||[]).some(x=>x.userId===auth.user.id&&Number(x.round||1)===round))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof already submitted for this evidence round.')),true;const body=await parseBody(req),proofUrl=String(body.proofUrl||'').trim(),notes=String(body.notes||'').trim().slice(0,1000);if(!validProofUrl(proofUrl))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof must be a valid Streamable link.')),true;m.evidence.push({id:id('ev'),userId:auth.user.id,round,url:proofUrl,notes,createdAt:now()});addSystem(m,'@'+auth.user.username+' submitted proof.','evidence_submitted',auth.user.id);notify(db,opponentId(m,auth.user.id),'match_dispute','Opponent submitted proof','The proof status changed. Your opponent cannot see your private evidence content.','/matches/'+m.id);saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof submitted.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===evidence[1]);if(!m)return redirect(res,'/matches'),true;
+    if(applyDeadlines(db,m)){saveDb(db)}
+    if(m.status!=='disputed'||!isCaptain(m,auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Only captains can submit proof while the proof window is active.')),true;
+    if(!m.disputePausedAt&&m.disputeDeadlineAt&&Date.now()>new Date(m.disputeDeadlineAt).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The proof deadline has expired.')),true;
+    const round=Number(m.evidenceRound||1);
+    if((m.evidence||[]).some(x=>x.userId===auth.user.id&&Number(x.round||1)===round))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof already submitted for this evidence round.')),true;
+    const body=await parseBody(req),proofUrl=String(body.proofUrl||'').trim(),notes=String(body.notes||'').trim().slice(0,1000);
+    if(!validProofUrl(proofUrl))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof must be a valid Streamable link.')),true;
+    m.evidence.push({id:id('ev'),userId:auth.user.id,round,url:proofUrl,notes,createdAt:now()});addSystem(m,'Captain @'+auth.user.username+' submitted proof.','evidence_submitted',auth.user.id);
+    const other=opponentId(m,auth.user.id);if(other)notify(db,other,'match_dispute','Opponent submitted proof','The proof status changed. Your opponent cannot see your private evidence content.','/matches/'+m.id);
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof submitted.')),true;
   }
+
   const regen=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/regenerate-code$/);
   if(req.method==='POST'&&regen){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===regen[1]);if(!m||m.creatorId!==auth.user.id||m.visibility!=='private'||m.status!=='waiting')return redirect(res,'/matches'),true;const before=m.privateCode;m.privateCode=generatePrivateCode();m.privateExpiresAt=new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString();addSystem(m,'Private match code regenerated. The old code no longer works.','private_code',auth.user.id);audit(db,{actorUserId:auth.user.id,action:'private_code_regenerated',targetType:'match',targetId:m.id,before:{code:before},after:{code:m.privateCode}});saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Private code regenerated.')),true;
   }
   const rematch=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/rematch$/);
   if(req.method==='POST'&&rematch){
-    const auth=requireUser(req,res,db);if(!auth)return true;const old=db.matches.find(x=>x.id===rematch[1]);if(!old||old.status!=='settled'||!participant(old,auth.user.id))return redirect(res,'/matches'),true;const result=createMatch(db,auth.user,{mode:old.mode,region:old.region,ruleset:old.ruleset,firstTo:old.firstTo,entryCents:old.entryCents,platformPreference:old.platformPreference,strictPlatformLock:old.strictPlatformLock?'1':'',visibility:'private',spectatorVisible:old.spectatorVisible?'1':''});if(result.error)return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent(result.error)),true;result.match.rematchOf=old.id;result.match.invitedUserId=opponentId(old,auth.user.id);notify(db,result.match.invitedUserId,'rematch','Rematch invitation','@'+auth.user.username+' created a rematch with the same settings.','/matches/'+result.match.id);saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Rematch created. Share the private code with your opponent.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const old=db.matches.find(x=>x.id===rematch[1]);
+    if(!old||old.status!=='settled'||!isCaptain(old,auth.user.id))return redirect(res,'/matches?msg='+encodeURIComponent('Only a previous match captain can create a rematch.')),true;
+    const side=sideForUser(old,auth.user.id),ownIds=sideIds(old,side),teammateId=ownIds.find(uid=>uid!==auth.user.id);
+    const teamId=side==='creator'?old.creatorTeamId:old.joinerTeamId;
+    const rosterChoice=old.mode==='2v2'&&teamId&&teammateId?teamId+'|'+teammateId:null;
+    const result=createMatch(db,auth.user,{mode:old.mode,region:old.region,ruleset:old.ruleset,firstTo:old.firstTo,entryCents:old.entryCents,platformPreference:old.platformPreference,strictPlatformLock:old.strictPlatformLock?'1':'',visibility:'private',spectatorVisible:old.spectatorVisible?'1':'',rosterChoice});
+    if(result.error)return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent(result.error)),true;
+    result.match.rematchOf=old.id;result.match.invitedUserId=opponentId(old,auth.user.id);
+    notify(db,result.match.invitedUserId,'rematch','Rematch invitation','@'+auth.user.username+' created a rematch with the same settings.','/matches/'+result.match.id);
+    saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Rematch created. Share the private code with the opposing captain.')),true;
   }
 
   const adminMatch=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/v9-action$/);
