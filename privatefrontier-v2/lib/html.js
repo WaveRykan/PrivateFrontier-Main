@@ -25,7 +25,7 @@ function layout({ title, body, user=null, active='', flash='' }) {
       ${user.isAdmin?`<a class="${active==='admin'?'active':''}" href="/admin">Admin</a>`:''}
     </nav>
     <div class="account-mini">
-      <a class="icon-btn nav-icon-link" href="/notifications" title="Notifications">●</a>
+      <a class="icon-btn nav-icon-link notification-link" href="/notifications" title="Notifications">●${user.unreadNotifications?`<span class="nav-badge">${Math.min(99,user.unreadNotifications)}</span>`:''}</a>
       <a class="balance-pill" href="/wallet">${shownBalance}<span>TOKENS</span></a>
       <a class="user-pill" href="/profile"><span class="mini-avatar">${initials(streamer&&user.streamerMode.hideUsername?'PF':user.username)}</span>${shownUsername}</a>
       <a class="icon-btn nav-icon-link" href="/settings" title="Settings">⚙</a>
@@ -123,7 +123,7 @@ function createMatchPage(db,user,message=''){
         <div class="radio-grid three">${db.settings.allowedFirstTo.map((v,i)=>`<label class="choice compact-choice"><input type="radio" name="firstTo" value="${v}" ${i===1?'checked':''}><span>First to ${v}</span></label>`).join('')}</div>
 
         <label>Platform preference</label>
-        <div class="radio-grid three">${db.settings.platforms.map(p=>`<label class="choice compact-choice"><input type="radio" name="platformPreference" value="${esc(p)}" ${(user.preferredPlatform||'Both')===p?'checked':''}><span>${esc(p)}</span></label>`).join('')}</div>
+        <div class="radio-grid three">${db.settings.platforms.map(p=>`<label class="choice compact-choice"><input type="radio" name="platformPreference" value="${esc(p)}" ${p==='Both'?'checked':''}><span>${esc(p)}</span></label>`).join('')}</div>
         <label class="switch-line"><input type="checkbox" name="platformLock"><span><b>Strict platform lock</b><small>When enabled, players on a different platform cannot join. Without it, your platform choice is only a preference and they will see a warning.</small></span></label>
 
         <label>Match visibility</label>
