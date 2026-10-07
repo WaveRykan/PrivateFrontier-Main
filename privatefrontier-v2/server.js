@@ -371,66 +371,84 @@ async function handler(req, res) {
   if (req.method === 'GET' && pathname === '/') {
     const auth = currentUser(req, db);
     if (auth.user) return redirect(res, '/dashboard');
-    return send(res, 200, views.accessPage());
+    return redirect(res, '/login');
   }
 
-  if (req.method === 'POST' && pathname === '/access') {
-    const body = await parseBody(req);
-    const code = String(body.code || '').trim().toUpperCase();
-    const invite = db.inviteCodes.find((c) => c.code === code && !c.usedByUserId && !c.revokedAt);
-    if (!invite) return send(res, 400, views.accessPage('Invalid, used, or revoked access code.'));
-    return redirect(res, `/register?code=${encodeURIComponent(code)}`);
-  }
-
-  if (req.method === 'GET' && pathname === '/register') {
-    const code = String(url.searchParams.get('code') || '').trim().toUpperCase();
-    const invite = db.inviteCodes.find((c) => c.code === code && !c.usedByUserId && !c.revokedAt);
-    if (!invite) return redirect(res, '/');
-    return send(res, 200, views.registerPage(code));
-  }
-
-  if (req.method === 'POST' && pathname === '/register') {
-    const body = await parseBody(req);
-    const code = String(body.code || '').trim().toUpperCase();
-    const username = String(body.username || '').trim();
-    const email = String(body.email || '').trim().toLowerCase();
-    const password = String(body.password || '');
-    const invite = db.inviteCodes.find((c) => c.code === code && !c.usedByUserId && !c.revokedAt);
-    const invalid = !invite ? 'Invite code is no longer valid.'
-      : !/^[A-Za-z0-9_]{3,20}$/.test(username) ? 'Username must be 3–20 characters using letters, numbers, or underscore.'
-      : !/^\S+@\S+\.\S+$/.test(email) ? 'Enter a valid email.'
-      : password.length < 8 ? 'Password must be at least 8 characters.'
-      : db.users.some((u) => u.email === email) ? 'That email is already registered.'
-      : db.users.some((u) => u.username.toLowerCase() === username.toLowerCase()) ? 'That username is already taken.'
-      : '';
-    if (invalid) return send(res, 400, views.registerPage(code, invalid));
-
-    const user = { id: id('usr'), username, email, passwordHash: hashPassword(password), isAdmin: false, knownIps: requestIp ? [requestIp] : [], lastIp: requestIp || null, createdAt: now() };
-    db.users.push(user);
-    invite.usedByUserId = user.id;
-    invite.usedAt = now();
-    appendLedger(db, { userId: user.id, amountCents: db.settings.startingTestBalanceCents, type: 'test_credit', note: 'Starting test balance' });
-    const token = createSession(db, user.id);
-    saveDb(db);
-    return redirect(res, '/dashboard?msg=Account%20created', { 'Set-Cookie': sessionCookie(token) });
+  if (req.method === 'GET' && ['/access', '/register'].includes(pathname)) {
+    return redirect(res, '/login');
   }
 
   if (req.method === 'GET' && pathname === '/login') {
-    return send(res, 200, views.loginPage());
+    const auth = currentUser(req, db);
+    if (auth.user) return redirect(res, '/dashboard');
+    return send(res, 200, views.discordLoginPage({
+      message: url.searchParams.get('message') || '',
+      inviteUrl: DISCORD_INVITE_URL,
+      configured: Boolean(DISCORD_CLIENT_ID && DISCORD_CLIENT_SECRET && DISCORD_GUILD_ID && DISCORD_VERIFIED_ROLE_ID)
+    }));
   }
 
-  if (req.method === 'POST' && pathname === '/login') {
-    const body = await parseBody(req);
-    const email = String(body.email || '').trim().toLowerCase();
-    const password = String(body.password || '');
-    const user = db.users.find((u) => u.email === email);
-    if (!user || !verifyPassword(password, user.passwordHash)) return send(res, 401, views.loginPage('Incorrect email or password.'));
-    if (isIpBanned(db, requestIp) && !user.isAdmin) return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
-    if (user.bannedAt) return send(res, 403, views.bannedPage('This account has been blocked by the owner.'));
-    rememberUserIp(user, requestIp);
-    const token = createSession(db, user.id);
-    saveDb(db);
-    return redirect(res, '/dashboard', { 'Set-Cookie': sessionCookie(token) });
+  if (req.method === 'GET' && pathname === '/auth/discord') {
+    if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_GUILD_ID || !DISCORD_VERIFIED_ROLE_ID) {
+      return redirect(res, '/login?message=' + encodeURIComponent('Discord login is not configured yet.'));
+    }
+    const state = crypto.randomBytes(24).toString('hex');
+    const authorize = new URL('https://discord.com/oauth2/authorize');
+    authorize.searchParams.set('response_type', 'code');
+    authorize.searchParams.set('client_id', DISCORD_CLIENT_ID);
+    authorize.searchParams.set('scope', 'identify guilds.members.read');
+    authorize.searchParams.set('state', state);
+    authorize.searchParams.set('redirect_uri', DISCORD_REDIRECT_URI);
+    authorize.searchParams.set('prompt', 'consent');
+    return redirect(res, authorize.toString(), { 'Set-Cookie': oauthStateCookie(state) });
+  }
+
+  if (req.method === 'GET' && pathname === '/auth/discord/callback') {
+    const code = String(url.searchParams.get('code') || '');
+    const returnedState = String(url.searchParams.get('state') || '');
+    const expectedState = String(parseCookies(req).pf_oauth_state || '');
+
+    if (!code || !returnedState || !expectedState || !secureEqual(returnedState, expectedState)) {
+      return redirect(res, '/login?message=' + encodeURIComponent('Discord sign-in expired or could not be verified.'), { 'Set-Cookie': clearOauthStateCookie() });
+    }
+
+    try {
+      const token = await exchangeDiscordCode(code);
+      const identity = await discordApi('/users/@me', token.access_token);
+      let member;
+      try {
+        member = await discordApi('/users/@me/guilds/' + encodeURIComponent(DISCORD_GUILD_ID) + '/member', token.access_token);
+      } catch (err) {
+        if (err.status === 404 || err.status === 403) {
+          return redirect(res, '/login?message=' + encodeURIComponent('Discord access required. Join the PrivateFrontier server and complete verification before signing in.'), { 'Set-Cookie': clearOauthStateCookie() });
+        }
+        throw err;
+      }
+
+      if (!Array.isArray(member.roles) || !member.roles.includes(DISCORD_VERIFIED_ROLE_ID)) {
+        return redirect(res, '/login?message=' + encodeURIComponent('Your Discord account is not verified for PrivateFrontier access. Complete verification in the server and try again.'), { 'Set-Cookie': clearOauthStateCookie() });
+      }
+
+      const linked = ensureDiscordUser(db, identity, member, requestIp);
+      const user = linked.user;
+
+      if (user.bannedAt) {
+        return send(res, 403, views.discordAccessDeniedPage('Your PrivateFrontier access is restricted. Contact staff through the Discord server if you believe this is a mistake.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
+      }
+
+      if (isIpBanned(db, requestIp) && !user.isAdmin) {
+        return send(res, 403, views.discordAccessDeniedPage('Access from this network is restricted.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
+      }
+
+      const session = createSession(db, user.id);
+      saveDb(db);
+      return redirect(res, linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. PrivateFrontier account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.'), {
+        'Set-Cookie': [sessionCookie(session), clearOauthStateCookie()]
+      });
+    } catch (err) {
+      console.error('[discord oauth]', err);
+      return redirect(res, '/login?message=' + encodeURIComponent('Discord sign-in failed. Please try again.'), { 'Set-Cookie': clearOauthStateCookie() });
+    }
   }
 
   if (req.method === 'POST' && pathname === '/logout') {
