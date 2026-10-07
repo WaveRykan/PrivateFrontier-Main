@@ -176,6 +176,11 @@ function normalizeDb(db) {
       invite.expiresAt = new Date(new Date(invite.createdAt).getTime() + Number(db.settings.teamInviteExpiryHours || 72) * 3600000).toISOString();
     }
     if (invite.status === 'pending' && invite.expiresAt && new Date(invite.expiresAt).getTime() <= Date.now()) invite.status = 'expired';
+    const inviteTeam = db.teams.find((team) => team.id === invite.teamId);
+    if (invite.status === 'pending' && inviteTeam && (inviteTeam.memberIds || []).length >= 2 && !(inviteTeam.memberIds || []).includes(invite.invitedUserId)) {
+      invite.status = 'expired';
+      invite.respondedAt = invite.respondedAt || new Date().toISOString();
+    }
   }
 
   for (const match of db.matches) {
