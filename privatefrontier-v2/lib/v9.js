@@ -269,11 +269,13 @@ function saveSupportAttachments(parts,requestId){
 function fieldFromParts(parts,name){const x=parts.find(p=>p.name===name&&!p.filename);return x?x.data.toString('utf8'):'';}
 
 async function handle(ctx){
-  const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin}=ctx;
+  const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin,botApiAuthorized}=ctx;
 
   const supportFile=pathname.match(/^\/support-files\/(att_[a-f0-9]+)$/);
   if(req.method==='GET'&&supportFile){
-    const auth=requireUser(req,res,db);if(!auth)return true;
+    const botAuthorized=typeof botApiAuthorized==='function'&&botApiAuthorized(req);
+    const auth=botAuthorized?null:requireUser(req,res,db);
+    if(!botAuthorized&&!auth)return true;
     let found=null,request=null;
     for(const candidate of db.supportRequests||[]){
       for(const message of candidate.messages||[]){
@@ -282,7 +284,8 @@ async function handle(ctx){
       }
       if(found)break;
     }
-    if(!found||!request||(!auth.user.isAdmin&&request.userId!==auth.user.id)){res.writeHead(404);res.end();return true}
+    if(!found||!request){res.writeHead(404);res.end();return true}
+    if(!botAuthorized&&!auth.user.isAdmin&&request.userId!==auth.user.id){res.writeHead(404);res.end();return true}
     const file=path.join(DATA_DIR,'uploads',path.basename(found.storageName));
     if(!fs.existsSync(file)){res.writeHead(404);res.end();return true}
     res.writeHead(200,{'Content-Type':found.mime||'application/octet-stream','Content-Disposition':'inline; filename="'+String(found.name||'attachment').replace(/["\r\n]/g,'_')+'"','X-Content-Type-Options':'nosniff','Cache-Control':'private,no-store'});fs.createReadStream(file).pipe(res);return true;
