@@ -479,6 +479,16 @@ async function handle(ctx){
     audit(db,{actorUserId:auth.user.id,action:'maintenance_updated',targetType:'platform',targetId:'maintenance',before,after:db.settings.maintenance});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Maintenance controls updated.')),true;
   }
+  if(req.method==='POST'&&pathname==='/admin/platform/economy'){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    const min=Math.round(Number(body.minimumEntryTokens)*100),max=Math.round(Number(body.maximumEntryTokens)*100),referral=Math.round(Number(body.referralRewardTokens)*100);
+    if(!Number.isInteger(min)||!Number.isInteger(max)||!Number.isInteger(referral)||min<50||max<min||max>10000000||referral<0||referral>1000000)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Invalid Token economy limits.')),true;
+    const before={minimumEntryCents:db.settings.minimumEntryCents,maximumEntryCents:db.settings.maximumEntryCents,referralRewardCents:db.settings.referralRewardCents,platformFeePercent:db.settings.platformFeePercent};
+    db.settings.minimumEntryCents=min;db.settings.maximumEntryCents=max;db.settings.referralRewardCents=referral;db.settings.platformFeePercent=10;
+    audit(db,{actorUserId:auth.user.id,action:'economy_limits_updated',targetType:'platform',targetId:'token_economy',before,after:{minimumEntryCents:min,maximumEntryCents:max,referralRewardCents:referral,platformFeePercent:10}});
+    saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Token economy limits updated. Platform fee remains 10%.')),true;
+  }
+
   if(req.method==='POST'&&pathname==='/admin/announcements'){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const body=await parseBody(req),title=String(body.title||'').trim().slice(0,100),message=String(body.message||'').trim().slice(0,1500),href=String(body.href||'').trim().slice(0,300);
     if(title.length<3||message.length<5|| (href&&!href.startsWith('/')))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Use a valid title, message and optional internal link.')),true;
@@ -495,6 +505,18 @@ async function handle(ctx){
   if(req.method==='POST'&&staffNote){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===staffNote[1]);if(!target)return redirect(res,'/admin'),true;const body=await parseBody(req),note=String(body.note||'').trim().slice(0,1000);if(!note)return redirect(res,'/admin?msg='+encodeURIComponent('Staff note cannot be empty.')),true;target.staffNotes=Array.isArray(target.staffNotes)?target.staffNotes:[];target.staffNotes.push({id:id('note'),authorUserId:auth.user.id,text:note,createdAt:now()});audit(db,{actorUserId:auth.user.id,action:'staff_note_added',targetType:'user',targetId:target.id});saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent('Staff note added.')),true;
   }
+  const tokenAdjustment=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/tokens$/);
+  if(req.method==='POST'&&tokenAdjustment){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===tokenAdjustment[1]);if(!target)return redirect(res,'/admin?msg='+encodeURIComponent('Player not found.')),true;
+    const body=await parseBody(req),amountCents=Math.round(Number(body.amountTokens)*100),reason=String(body.reason||'').trim().slice(0,500);
+    if(!Number.isInteger(amountCents)||amountCents===0||Math.abs(amountCents)>10000000||reason.length<5)return redirect(res,'/admin?msg='+encodeURIComponent('Token adjustment needs a non-zero amount and a reason of at least 5 characters.')),true;
+    if(userBalance(db,target.id)+amountCents<0)return redirect(res,'/admin?msg='+encodeURIComponent('Adjustment would make the available Token balance negative.')),true;
+    const tx=appendLedger(db,{userId:target.id,amountCents,type:'admin_adjustment',note:reason,actorUserId:auth.user.id});
+    audit(db,{actorUserId:auth.user.id,action:'token_admin_adjustment',targetType:'user',targetId:target.id,after:{transactionId:tx.id,amountCents,reason}});
+    notify(db,target.id,'security','Token balance adjusted',(amountCents>0?'+':'')+money(amountCents)+' · '+reason,'/transactions');
+    saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent('Token adjustment recorded as '+tx.id+'.')),true;
+  }
+
   const standing=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/standing$/);
   if(req.method==='POST'&&standing){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===standing[1]);if(!target)return redirect(res,'/admin'),true;const body=await parseBody(req),value=String(body.standing||'good');if(!['good','warning','restricted','suspended'].includes(value))return redirect(res,'/admin'),true;const before=target.accountStanding;target.accountStanding=value;audit(db,{actorUserId:auth.user.id,action:'account_standing_changed',targetType:'user',targetId:target.id,before,after:value});notify(db,target.id,'security','Account standing updated','Your account standing is now '+value+'.','/profile');saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent('Account standing updated.')),true;
