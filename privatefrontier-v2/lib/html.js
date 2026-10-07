@@ -156,31 +156,44 @@ function walletPage(db,user){ const bal=userBalance(db,user.id), tx=db.ledger.fi
 
 
 function createTeamPage(db,user,message=''){
-  return layout({title:'Create Team',user,active:'teams',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">TEAMS</div><h1>Create a team</h1><p class="muted">Create a persistent squad and invite other verified PrivateFrontier players.</p></div><a class="button secondary" href="/teams">← My teams</a></section>${message?`<div class="error">${esc(message)}</div>`:''}<form class="panel form-panel stack" method="post" action="/teams/create"><label>Team name</label><input name="name" minlength="2" maxlength="28" placeholder="Frontier Elite" required><div class="team-create-note"><b>Up to 5 members</b><span>You are the team owner. You can invite, remove, or delete the team later.</span></div><button class="primary big" type="submit">Create team</button></form></main>`});
+  return layout({title:'Create Team',user,active:'teams',body:`<main class="app-shell narrow team-create-shell">
+    <section class="page-head"><div><div class="eyebrow">2V2 TEAMS</div><h1>Create a 2-player team</h1><p class="muted">Your team is exactly you + one teammate. Either player can use the completed team for 2v2 matches.</p></div><a class="button secondary" href="/teams">← My teams</a></section>
+    ${message?`<div class="error">${esc(message)}</div>`:''}
+    <form class="panel form-panel stack team-create-panel" method="post" action="/teams/create">
+      <label>Team name</label>
+      <input name="name" minlength="2" maxlength="28" placeholder="Frontier Elite" required>
+      <div class="team-create-note"><b>2 players maximum</b><span>You are player 1. After creating the team, invite exactly one teammate to fill the second slot.</span></div>
+      <button class="primary big" type="submit">Create 2v2 team</button>
+    </form>
+  </main>`});
 }
 
 function teamsPage(db,user,flash=''){
   const teams=(db.teams||[]).filter(t=>(t.memberIds||[]).includes(user.id));
-  const invites=(db.teamInvites||[]).filter(x=>x.invitedUserId===user.id&&x.status==='pending').map(x=>({invite:x,team:db.teams.find(t=>t.id===x.teamId)})).filter(x=>x.team);
+  const invites=(db.teamInvites||[]).filter(x=>x.invitedUserId===user.id&&x.status==='pending').map(x=>({invite:x,team:db.teams.find(t=>t.id===x.teamId)})).filter(x=>x.team&&(x.team.memberIds||[]).length<2);
   const card=(team)=>{
     const owner=player(db,team.ownerId);
     const members=(team.memberIds||[]).map(id=>player(db,id)).filter(Boolean);
-    const roleFor=(id)=>team.roles?.[id]||(id===team.ownerId?'owner':'member');
-    const selfRole=roleFor(user.id);
-    const owned=selfRole==='owner';
-    const canInvite=['owner','captain'].includes(selfRole);
+    const owned=team.ownerId===user.id;
+    const full=members.length===2;
+    const overCapacity=members.length>2;
+    const teammate=members.find(m=>m.id!==team.ownerId);
     const activity=(team.activity||[]).slice().reverse().slice(0,6);
-    return `<article class="panel team-card">
-      <div class="team-card-head"><div class="team-icon">${initials(team.name)}</div><div><small>${esc(selfRole.toUpperCase())}</small><h3>${esc(team.name)}</h3><p>${team.wins||0}W · ${team.losses||0}L · ${members.length}/${team.maxMembers||5} members · ${esc(team.id)}</p></div><span class="team-owner-pill">Owner @${esc(owner?.username||'Unknown')}</span></div>
-      <div class="team-member-list">${members.map(m=>{const r=roleFor(m.id);return `<div class="team-member">${userAvatar(m,'sm')}<span><b>@${esc(m.username)}</b><small>${esc(r.toUpperCase())}</small></span><div class="team-member-controls">${owned&&m.id!==team.ownerId?`<form method="post" action="/teams/${esc(team.id)}/role"><input type="hidden" name="memberId" value="${esc(m.id)}"><input type="hidden" name="role" value="${r==='captain'?'member':'captain'}"><button class="ghost small" type="submit">${r==='captain'?'Make Member':'Make Captain'}</button></form><form method="post" action="/teams/${esc(team.id)}/remove"><input type="hidden" name="memberId" value="${esc(m.id)}"><button class="ghost small" type="submit">Remove</button></form><form method="post" action="/teams/${esc(team.id)}/transfer" onsubmit="return confirm('Transfer team ownership to @${esc(m.username)}? You will become a captain.')"><input type="hidden" name="memberId" value="${esc(m.id)}"><button class="ghost small" type="submit">Transfer Owner</button></form>`:''}</div></div>`}).join('')}</div>
-      ${canInvite?`<form class="team-invite-form" method="post" action="/teams/${esc(team.id)}/invite"><input name="username" placeholder="Invite @username" required><button class="secondary" type="submit">Send invite</button></form>`:''}
+    return `<article class="panel team-card team-card-2v2">
+      <div class="team-card-head"><div class="team-icon">${initials(team.name)}</div><div><small>2V2 TEAM</small><h3>${esc(team.name)}</h3><p>${team.wins||0}W · ${team.losses||0}L · ${members.length}/2 players · ${esc(team.id)}</p></div><span class="team-owner-pill">Owner @${esc(owner?.username||'Unknown')}</span></div>
+      ${overCapacity?`<div class="error team-capacity-warning"><b>Legacy team is over the new 2-player limit.</b><span>Remove extra members before using this team in 2v2 matchmaking.</span></div>`:''}
+      <div class="team-roster-2v2">
+        <div class="team-slot filled">${owner?userAvatar(owner,'sm'):'<span class="avatar sm">?</span>'}<span><small>PLAYER 1 · OWNER</small><b>@${esc(owner?.username||'Unknown')}</b></span></div>
+        <div class="team-slot ${teammate?'filled':'open'}">${teammate?userAvatar(teammate,'sm'):'<span class="team-open-plus">+</span>'}<span><small>PLAYER 2 · TEAMMATE</small><b>${teammate?'@'+esc(teammate.username):'Open teammate slot'}</b></span>${owned&&teammate?`<div class="team-member-controls"><form method="post" action="/teams/${esc(team.id)}/remove"><input type="hidden" name="memberId" value="${esc(teammate.id)}"><button class="ghost small" type="submit">Remove</button></form><form method="post" action="/teams/${esc(team.id)}/transfer" onsubmit="return confirm('Transfer team ownership to @${esc(teammate.username)}?')"><input type="hidden" name="memberId" value="${esc(teammate.id)}"><button class="ghost small" type="submit">Transfer Owner</button></form></div>`:''}</span></div>
+      </div>
+      ${owned&&!full&&!overCapacity?`<form class="team-invite-form" method="post" action="/teams/${esc(team.id)}/invite"><input name="username" placeholder="Invite your one teammate by @username" required><button class="secondary" type="submit">Invite teammate</button></form>`:full?'<div class="team-ready-strip"><span>✓</span><div><b>2/2 · Team ready</b><small>Either player can captain this roster in Create Match or Matchmaking.</small></div></div>':''}
       ${activity.length?`<details class="team-activity"><summary>Recent team activity</summary><div>${activity.map(a=>`<span><b>${esc(a.text||a.type)}</b><small>${esc(fmtDate(a.createdAt))}</small></span>`).join('')}</div></details>`:''}
       <div class="team-footer-actions">${owned?`<form method="post" action="/teams/${esc(team.id)}/delete" onsubmit="return confirm('Delete this team permanently?')"><button class="danger-outline small" type="submit">Delete team</button></form>`:`<form method="post" action="/teams/${esc(team.id)}/leave" onsubmit="return confirm('Leave this team?')"><button class="danger-outline small" type="submit">Leave team</button></form>`}<button class="ghost small" type="button" data-copy-text="${esc(team.id)}">Copy Team ID</button></div>
     </article>`;
   };
-  return layout({title:'Teams',user,active:'teams',flash,body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">SQUADS</div><h1>Your teams</h1><p class="muted">Owners control the team. Captains can help invite players and handle competitive setup without delete permissions.</p></div><a class="button primary" href="/teams/create">+ New team</a></section>
-    ${invites.length?`<section class="panel team-invites"><div class="panel-head"><h3>Team invites</h3><span>${invites.length} pending</span></div>${invites.map(({invite,team})=>`<div class="team-invite-row"><div><b>${esc(team.name)}</b><small>Invited ${fmtDate(invite.createdAt)} · expires ${fmtDate(invite.expiresAt)}</small></div><div class="result-actions"><form method="post" action="/teams/invites/${esc(invite.id)}/accept"><button class="primary small" type="submit">Accept</button></form><form method="post" action="/teams/invites/${esc(invite.id)}/decline"><button class="secondary small" type="submit">Decline</button></form></div></div>`).join('')}</section>`:''}
-    <section class="team-grid">${teams.length?teams.map(card).join(''):`<section class="panel empty-state"><b>You are not in a team yet.</b><span>Create one or wait for an invite.</span><a class="button primary small-btn" href="/teams/create">Create team</a></section>`}</section>
+  return layout({title:'Teams',user,active:'teams',flash,body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">2V2 ROSTERS</div><h1>Your teams</h1><p class="muted">Each team is exactly two players: you and one teammate. No five-player squads, no extra roster slots.</p></div><a class="button primary" href="/teams/create">+ New 2v2 team</a></section>
+    ${invites.length?`<section class="panel team-invites"><div class="panel-head"><h3>Team invites</h3><span>${invites.length} pending</span></div>${invites.map(({invite,team})=>`<div class="team-invite-row"><div><b>${esc(team.name)}</b><small>One teammate slot · invited ${fmtDate(invite.createdAt)} · expires ${fmtDate(invite.expiresAt)}</small></div><div class="result-actions"><form method="post" action="/teams/invites/${esc(invite.id)}/accept"><button class="primary small" type="submit">Accept</button></form><form method="post" action="/teams/invites/${esc(invite.id)}/decline"><button class="secondary small" type="submit">Decline</button></form></div></div>`).join('')}</section>`:''}
+    <section class="team-grid">${teams.length?teams.map(card).join(''):`<section class="panel empty-state"><b>You do not have a 2v2 team yet.</b><span>Create one, then invite exactly one teammate.</span><a class="button primary small-btn" href="/teams/create">Create team</a></section>`}</section>
     <script>document.querySelectorAll('[data-copy-text]').forEach(b=>b.onclick=async()=>{await navigator.clipboard.writeText(b.dataset.copyText);b.textContent='Copied';setTimeout(()=>b.textContent='Copy Team ID',1200)})</script>
   </main>`});
 }
