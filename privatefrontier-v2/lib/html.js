@@ -263,7 +263,7 @@ function teamsPage(db,user,flash=''){
 function tournamentsPage(db,user){ const list=db.tournaments.slice().reverse(); return layout({title:'Tournaments',user,active:'tournaments',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">FREE EVENTS</div><h1>Tournaments</h1><p class="muted">Private events can run separately from paid-entry match challenges.</p></div></section>${list.length?`<section class="tournament-grid">${list.map(t=>tournamentCard(db,t,user)).join('')}</section>`:`<section class="panel empty-state"><b>No tournaments scheduled yet.</b><span>The owner can create a free-entry tournament from the admin panel.</span></section>`}</main>`}); }
 function tournamentCard(db,t,user){ const joined=(t.playerIds||[]).includes(user.id); return `<article class="tournament-card"><div class="tournament-glow"></div><div class="tournament-top"><span class="mode-badge">${esc(t.mode)}</span><span class="status ${esc(t.status)}">${esc(t.status.toUpperCase())}</span></div><div class="eyebrow">PRIVATE EVENT</div><h2>${esc(t.title)}</h2><p>${esc(t.region)} · ${t.maxPlayers} players · Free entry</p><div class="tournament-numbers"><span><small>JOINED</small><b>${(t.playerIds||[]).length}/${t.maxPlayers}</b></span><span><small>TEST PRIZE</small><b>${money(t.prizeCents)}</b></span></div>${t.status==='open'&&!joined?`<form method="post" action="/tournaments/${esc(t.id)}/join"><button class="primary wide-button" type="submit">Join tournament</button></form>`:joined?`<div class="joined-badge">✓ You're registered</div>`:`<div class="joined-badge">Registration closed</div>`}</article>`; }
 
-function supportPage(db,user,message='',selectedMatchId=''){
+function supportPage(db,user,message='',selectedMatchId='',selectedPlayer=''){
   const categories=[
     ['not_marking','Opponent Not Marking','Opponent is not confirming the correct match result.',true],
     ['cheating','Opponent Cheating','Report suspected cheating, exploits, macros or unfair assistance.',true],
@@ -276,6 +276,7 @@ function supportPage(db,user,message='',selectedMatchId=''){
     ['general','General Support','Anything that does not fit another category.',false]
   ];
   const selected=selectedMatchId&&db.matches.find(m=>m.id===selectedMatchId)?selectedMatchId:'';
+  const reportPlayer=String(selectedPlayer||'').trim().replace(/^@/,'').slice(0,20);
   const open=(db.supportRequests||[]).filter(r=>r.userId===user.id&&['open','escalated'].includes(String(r.status||'open'))).slice().reverse().slice(0,5);
   const ok=String(message||'').startsWith('Support request ');
   return layout({title:'Support',user,active:'support',body:`<main class="app-shell">
@@ -285,7 +286,7 @@ function supportPage(db,user,message='',selectedMatchId=''){
       <section class="panel support-form-panel">
         <div class="panel-head"><div><small class="eyebrow">STEP 1</small><h3>Select a category</h3></div></div>
         <div class="support-category-grid">
-          ${categories.map(([value,label,description,requiresMatch],i)=>`<label class="support-category"><input type="radio" name="category" value="${value}" data-match-required="${requiresMatch?'1':'0'}" ${selected?(value==='match_issue'?'checked':''):(i===0?'checked':'')}><span><b>${esc(label)}</b><small>${esc(description)}</small>${requiresMatch?'<em>Match link required</em>':''}</span></label>`).join('')}
+          ${categories.map(([value,label,description,requiresMatch],i)=>`<label class="support-category"><input type="radio" name="category" value="${value}" data-match-required="${requiresMatch?'1':'0'}" ${selected?(value==='match_issue'?'checked':''):reportPlayer?(value==='general'?'checked':''):(i===0?'checked':'')}><span><b>${esc(label)}</b><small>${esc(description)}</small>${requiresMatch?'<em>Match link required</em>':''}</span></label>`).join('')}
         </div>
         <div class="support-fields">
           <label>PrivateFrontier match link <span class="field-note" id="matchRequirement">Required for this category</span></label>
@@ -293,7 +294,7 @@ function supportPage(db,user,message='',selectedMatchId=''){
           <label>Streamable evidence <span class="field-note">Optional</span></label>
           <input name="evidenceUrl" placeholder="https://streamable.com/your-video">
           <label>Explain the issue</label>
-          <textarea name="details" minlength="8" maxlength="3500" rows="7" placeholder="Tell staff what happened, what you expected, and anything they should check." required></textarea>
+          <textarea name="details" minlength="8" maxlength="3500" rows="7" placeholder="Tell staff what happened, what you expected, and anything they should check." required>${reportPlayer?'Player: @'+esc(reportPlayer)+'\n':''}</textarea>
           <button class="primary big" type="submit">Submit support request</button>
         </div>
       </section>
