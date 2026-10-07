@@ -5,6 +5,7 @@ const {
 const { _test } = require('../lib/v9');
 const html = require('../lib/html');
 const v9html = require('../lib/v9html');
+const adminhtml = require('../lib/adminhtml');
 
 function user(id, username) {
   return {
@@ -236,7 +237,10 @@ function seed() {
     ['streamer',()=>v9html.streamerSettingsPage(db,owner,'')],
     ['wallet',()=>v9html.walletPage(db,owner,'','all')],
     ['leaderboard',()=>html.leaderboardPage(db,owner,'earned')],
-    ['admin',()=>html.adminPage(db,owner,'')],
+    ['admin',()=>adminhtml.overviewPage(db,owner,'')],
+    ['admin players',()=>adminhtml.playersPage(db,owner,'',{})],
+    ['admin support',()=>adminhtml.supportQueuePage(db,owner,'',{})],
+    ['admin tournaments',()=>adminhtml.tournamentsAdminPage(db,owner,'')],
     ['tournaments',()=>html.tournamentsPage(db,owner,'',{})],
     ['support',()=>html.supportPage(db,owner,'','','')]
   ];

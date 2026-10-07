@@ -13,6 +13,9 @@ FrontierBOT V9 provides PrivateFrontier moderation, competition utilities, and t
 - Existing 30-second Emergency Escalation, higher-up review, emergency misuse warning, and reviewed reopen-request workflows remain.
 - Reopen requests go to the private #reopen-requests room and must be approved/denied by staff.
 - Legacy V8 thread-linked tickets remain sync-compatible.
+- If a linked ticket room is deleted (Discord error 10003), FrontierBOT tells the website, which clears the link; the next sync creates a fresh room and delivers any website replies that never arrived.
+- A website reply that was posted but whose delivery acknowledgement failed is only re-acknowledged on the next sync, never posted twice.
+- Every outbox poll counts as a heartbeat: Admin → Overview and the Support queue show whether FrontierBOT is online.
 
 ## Commands
 
