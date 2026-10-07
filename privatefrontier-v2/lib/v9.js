@@ -240,6 +240,19 @@ async function handle(ctx){
     auth.user.platformPreference=platform;auth.user.mainRegion=region;auth.user.acceptableRegions=formValues(body,'acceptableRegion').filter(x=>db.settings.regions.includes(x));
     audit(db,{actorUserId:auth.user.id,action:'preferences_updated',targetType:'user',targetId:auth.user.id,before,after:{platformPreference:platform,mainRegion:region,acceptableRegions:auth.user.acceptableRegions}});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Preferences saved.')),true;
   }
+  if(req.method==='POST'&&pathname==='/settings/notifications'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    auth.user.notificationPreferences={
+      matches:body.matches==='1',
+      support:body.support==='1',
+      teams:body.teams==='1',
+      referrals:body.referrals==='1',
+      tournaments:body.tournaments==='1',
+      announcements:body.announcements==='1'
+    };
+    audit(db,{actorUserId:auth.user.id,action:'notification_preferences_updated',targetType:'user',targetId:auth.user.id,after:auth.user.notificationPreferences});
+    saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Notification preferences saved.')),true;
+  }
   if(req.method==='POST'&&pathname==='/settings/streamer'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
     auth.user.streamerMode={enabled:body.enabled==='1',hideBalance:body.hideBalance==='1',hideEarnings:body.hideEarnings==='1',hideUsername:body.hideUsername==='1',hideMatchDetails:body.hideMatchDetails==='1'};
