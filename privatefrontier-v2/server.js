@@ -568,6 +568,7 @@ async function handler(req, res) {
         emergencyEscalatedByDiscordId: null,
         emergencyMisuseWarningAt: null,
         emergencyMisuseWarningByDiscordId: null,
+        reopenRequest: null,
         discordStateVersion: 0,
         discordStateDeliveredVersion: 0,
         discordChannelId: null,
