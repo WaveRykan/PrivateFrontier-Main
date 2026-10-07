@@ -77,9 +77,9 @@ a:hover,a:focus-visible{background:#1b2230;outline:none}a span{color:#6b7588;fon
 ${section('Player — core', [p('/dashboard', 'Dashboard'), p('/matches', 'Matches list'), p('/matches/' + ids.live1v1, '1v1 match room (live)'), p('/matches/' + ids.ready2v2, '2v2 match room (ready check)'), p('/matches/' + ids.settled, '2v2 match (settled)'), p('/matches/create', 'Create match')])}
 ${section('Player — economy & ranking', [p('/wallet', 'Tokens / wallet'), p('/transactions', 'Transactions'), p('/leaderboard', 'Leaderboard'), p('/referrals', 'Referrals')])}
 ${section('Player — identity', [p('/profile', 'Profile'), p('/players/' + ids.vortex.username, 'Public profile'), p('/players', 'Players'), p('/teams', 'Teams')])}
-${section('Player — events & help', [p('/tournaments', 'Tournaments'), p('/support', 'Support'), p('/support/' + ids.supportOpen, 'Support thread (open)'), p('/support/' + ids.supportResolved, 'Support thread (resolved)'), p('/notifications', 'Notifications')])}
+${section('Player — events & help', [p('/tournaments', 'Tournaments'), p('/tournaments/' + ids.tournament, 'Tournament (scheduled start)'), p('/support', 'Support'), p('/support/' + ids.supportOpen, 'Support thread (open)'), p('/support/' + ids.supportResolved, 'Support thread (resolved)'), p('/notifications', 'Notifications')])}
 ${section('Player — account', [p('/settings', 'Settings'), p('/connections', 'Connections'), p('/search?q=vortex', 'Search'), p('/rules', 'Rules')])}
-${section('Admin', [a('/admin', 'Admin overview'), a('/admin/platform', 'Platform settings'), a('/admin/support', 'Support queue'), a('/admin/audit', 'Audit log'), a('/matches/' + ids.disputed, 'Disputed match (admin view)')])}
+${section('Admin', [a('/admin', 'Admin overview'), a('/admin/players', 'Players'), a('/admin/support', 'Support queue'), a('/admin/tournaments', 'Tournaments'), a('/admin/gift-cards', 'Gift cards'), a('/admin/platform', 'Platform settings'), a('/admin/audit', 'Audit log'), a('/matches/' + ids.disputed, 'Disputed match (admin view)')])}
 </div></main></body></html>`;
 }
 

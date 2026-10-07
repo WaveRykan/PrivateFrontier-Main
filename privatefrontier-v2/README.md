@@ -23,6 +23,15 @@ PrivateFrontier is a private, Discord-gated competitive match platform for the F
 - Referrals with qualification rules and configurable rewards; account creation by itself does not qualify.
 - Streamer Mode, privacy preview, notification preferences, global search, announcements, audit log, staff notes, account standing, and feature-specific maintenance controls.
 
+## Piece 6 additions
+
+- Gift cards: admins create single-use or shared codes (Admin → Gift cards); players redeem them in Wallet. Every redemption is a ledger entry.
+- Tournaments can have a start date and time: check-in opens and the event starts automatically, or waits for staff if too few players are ready. Players can leave before the start.
+- Admin overview refreshes itself and lists everything that needs staff. Players page with search, filters, timed restrictions/suspensions and per-player history. Support queue with ticket stages, overdue highlighting and Discord sync health.
+- Feature-specific maintenance switches for matches, tournaments, teams, support, Token requests, gift cards and profile edits.
+- Notifications center with tabs and a bell drop-down, one styled confirmation dialog, consistent empty/error states, and a phone menu that matches the sidebar.
+- Rubik is self-hosted; Matchmaking is retired in favour of Quick Match and the open match list.
+
 ## Environment setup
 
 Copy .env.example to .env. Required Discord login values:

@@ -3034,3 +3034,117 @@ a.stat:hover{border-color:var(--neon-line);background:rgba(0,229,255,.03)}
 .support-inline-controls .result-actions form{margin:0}
 .support-inline-controls .result-actions>*{width:auto!important}
 .support-inline-controls .result-actions .button,.support-inline-controls .result-actions button{min-height:40px;min-width:120px}
+
+
+/* ==========================================================================
+   Piece 6D: navigation, notifications, error pages, consistent states
+   ========================================================================== */
+/* Empty states look the same everywhere: dashed box, centred, short help line. */
+.empty,.empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;margin:14px;padding:26px 18px;border:1px dashed var(--hairline-2);border-radius:var(--r-lg);color:var(--ink-3);text-align:center;font-size:13px}
+.panel>.empty-state:only-child,.panel.empty-state{margin:0}
+section.panel.empty-state{border-style:dashed}
+.empty-state b,.empty b{color:var(--ink-2);font-size:14px}
+.empty-state span{max-width:420px;color:var(--ink-4)}
+
+/* Error pages */
+.error-shell{display:flex;align-items:center;justify-content:center;min-height:60vh}
+.error-card{width:min(520px,100%);display:flex;flex-direction:column;align-items:center;gap:10px;padding:40px 28px;text-align:center}
+.error-card h1{margin:0;font-size:28px}
+.error-card p{margin:0;max-width:380px}
+.error-code{font-size:56px;font-weight:800;line-height:1;color:var(--neon);letter-spacing:.04em}
+.error-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:10px}
+
+/* Bell drop-down */
+.notif-menu{position:relative}
+.notif-menu>summary{list-style:none;cursor:pointer}
+.notif-menu>summary::-webkit-details-marker{display:none}
+.notif-menu[open]>summary{color:var(--neon);border-color:var(--neon-line);background:var(--neon-soft)}
+.notif-popover{position:absolute;right:0;top:calc(100% + 8px);width:min(360px,calc(100vw - 32px));max-height:min(480px,75vh);overflow:auto;display:flex;flex-direction:column;background:rgba(16,16,18,.98);border:1px solid var(--hairline-2);border-radius:var(--r-lg);box-shadow:var(--carbon-shadow);z-index:70}
+.notif-popover-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-bottom:1px solid var(--hairline)}
+.notif-popover-head form{margin:0}
+.notif-popover-row{display:grid;grid-template-columns:10px minmax(0,1fr);gap:10px;align-items:start;padding:11px 14px;border-bottom:1px solid var(--hairline);color:inherit}
+.notif-popover-row:hover{background:rgba(255,255,255,.03)}
+.notif-popover-row .notification-dot{margin-top:6px}
+.notif-popover-row.unread .notification-dot{background:var(--neon);box-shadow:0 0 10px var(--neon)}
+.notif-popover-row>span:last-child{display:flex;flex-direction:column;min-width:0}
+.notif-popover-row b{font-size:13px}
+.notif-popover-row small{color:var(--ink-3);font-size:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.notif-popover-row em{font-style:normal;color:var(--ink-4);font-size:11px;margin-top:2px}
+.notif-popover-empty{padding:24px 14px;text-align:center;color:var(--ink-4);font-size:13px}
+.notif-popover-all{padding:12px 14px;text-align:center;color:var(--neon);font-size:13px;font-weight:600}
+
+/* Notifications page */
+.notification-row{grid-template-columns:10px minmax(0,1fr) auto}
+.notification-main{display:flex;flex-direction:column;min-width:0;color:inherit}
+.notification-main b{font-size:14px}
+.notification-main small{font-size:13px;color:var(--ink-3)}
+.notification-main em{font-style:normal;font-size:11px;color:var(--ink-4);text-transform:none;letter-spacing:0;margin-top:2px}
+.notification-row form{margin:0}
+.notification-read-mark{color:var(--ink-4);font-size:12px;padding:0 10px}
+
+/* Phone menu mirrors the sidebar sections */
+.mobile-nav-panel{min-width:240px;max-height:calc(100vh - 90px);overflow:auto}
+.mobile-nav-section{display:flex;flex-direction:column;padding:4px 0}
+.mobile-nav-section+.mobile-nav-section{border-top:1px solid var(--hairline);margin-top:4px;padding-top:8px}
+.mobile-nav-section small{padding:4px 12px;font-size:10px;font-weight:700;letter-spacing:.16em;color:var(--ink-4)}
+.mobile-nav-panel a{display:flex;align-items:center;justify-content:space-between}
+
+/* Settings */
+.settings-jump{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
+.settings-jump a{padding:7px 12px;border:1px solid var(--hairline);border-radius:99px;color:var(--ink-3);font-size:12px;font-weight:600}
+.settings-jump a:hover{color:var(--neon);border-color:var(--neon-line)}
+.standing-notice{display:flex;flex-direction:column;gap:4px;margin-bottom:14px;padding:14px 16px;border:1px solid rgba(255,176,32,.3);border-left:3px solid var(--warning);border-radius:var(--r);background:var(--warning-soft)}
+.standing-notice.restricted,.standing-notice.suspended{border-color:rgba(255,107,125,.3);border-left-color:#ff6b7d;background:rgba(255,107,125,.06)}
+.standing-notice span{color:var(--ink-2);font-size:13px}
+.standing-notice a{color:var(--neon);font-size:13px}
+[id]{scroll-margin-top:90px}
+/* Symmetry pass: shared form rows, filter bars, action rows */
+.identity-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px 14px;padding:18px;align-items:end}
+.identity-fields>label{display:flex;flex-direction:column;gap:6px;font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--ink-3);text-transform:uppercase}
+.identity-fields>label>input,.identity-fields>label>select{min-height:44px;font-size:14px;letter-spacing:0;text-transform:none;font-weight:400;color:var(--ink)}
+.identity-fields>label>small{font-size:11px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--ink-4)}
+.identity-fields>button{min-height:44px;align-self:end}
+.economy-controls .identity-fields{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.filter-bar select{flex:1 1 150px}
+.filter-bar>button,.filter-bar>.button{flex:0 0 auto}
+.team-footer-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px}
+.team-footer-actions form{margin:0}
+.action-links>a{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:58px;padding:0 18px;border-top:1px solid var(--hairline);color:var(--ink-2)}
+.action-links>a:first-child{border-top:0}
+.action-links>a:hover{background:rgba(255,255,255,.03);color:var(--neon)}
+.action-links>a small{font-size:14px;color:inherit;letter-spacing:0;text-transform:none}
+.action-links>a b{color:var(--neon)}
+.profile-grid{align-items:stretch}
+.page-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.page-head-actions form{margin:0}
+.page-head-actions .button,.page-head-actions button{min-height:42px}
+/* Tab rows stay on one line and scroll sideways instead of wrapping into a ragged second row. */
+.tab-row{flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding-bottom:2px}
+.tab-row::-webkit-scrollbar{display:none}
+.tab-row a{flex:0 0 auto;white-space:nowrap}
+/* Mobile: match room rosters stack, invisible support radios cannot widen the page */
+.support-category{position:relative;overflow:hidden}
+.support-category>input[type=radio]{max-width:100%}
+@media(max-width:760px){
+  .team-duel-grid,.match-workspace-center .team-duel-grid{grid-template-columns:minmax(0,1fr)!important;gap:8px}
+  .team-duel-grid .team-side{flex-direction:column;align-items:stretch;min-width:0}
+  .team-duel-grid>:not(.team-side){display:flex;align-items:center;justify-content:center;min-height:30px}
+  .team-duel-grid .roster-player{min-width:0;overflow-wrap:anywhere}
+  .match-command{overflow:visible}
+  .match-workspace-links{flex-wrap:wrap}
+}
+@media(max-width:760px){
+  .team-duel-grid .roster-player{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+}
+.audit-list{overflow:hidden}
+.audit-row{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) auto;gap:14px;align-items:center;padding:12px 18px;border-top:1px solid var(--hairline)}
+.audit-row:first-child{border-top:0}
+.audit-row>span{display:flex;flex-direction:column;min-width:0}
+.audit-row b{text-transform:capitalize;font-size:13px}
+.audit-row small{color:var(--ink-4);font-size:12px;text-transform:capitalize}
+.audit-row a{color:var(--neon);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.audit-row code{color:var(--ink-4);font-size:11px}
+@media(max-width:760px){.audit-row{grid-template-columns:minmax(0,1fr);gap:4px;padding:12px}}
+@media(max-width:760px){
+  .notif-popover{position:fixed;left:12px;right:12px;top:72px;width:auto;max-height:calc(100vh - 96px)}
+}

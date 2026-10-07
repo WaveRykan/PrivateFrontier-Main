@@ -1,5 +1,6 @@
 const base = require('./html');
 const { money, userBalance, userLockedBalance, userStats, MAINTENANCE_FEATURES } = require('./store');
+const { standingKey, STANDING_LABELS, STANDING_EFFECTS } = require('./moderation');
 const tournamentEngine = require('./tournaments');
 
 const esc = base.esc;
@@ -73,15 +74,17 @@ function settingsPage(db,user,message=''){
   const hideIdentity=Boolean(user.streamerMode?.enabled&&user.streamerMode?.hideUsername);
   const connectionCard=(key,label,detail,connected,disabled=false)=>`<article class="connection-card settings-connection-card"><div class="connection-icon">${label.slice(0,1)}</div><div><h3>${esc(label)}</h3><p>${esc(detail)}</p></div><div class="connection-action"><span class="connection-status ${connected?'connected':''}">${connected?'Connected':'Not connected'}</span>${disabled?`<button class="secondary" disabled>${connected?'Connected':'Coming soon'}</button>`:`<form method="post" action="/connections/${key}/connect"><button class="secondary" type="submit">${connected?'Connected':'Connect'}</button></form>`}</div></article>`;
   return base.layout({title:'Settings',user,active:'settings',flash:'',body:`<main class="app-shell">
-    <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Settings</h1><p class="muted">Identity, match preferences, connections and session security.</p></div><a class="button secondary" href="/settings/streamer">Streamer Mode</a></section>
+    <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Settings</h1><p class="muted">Identity, match preferences, connections, notifications and session security.</p></div><div class="page-head-actions"><a class="button secondary" href="/settings/streamer">Streamer Mode</a></div></section>
     ${notice(message)}
-    <form class="panel identity-settings" method="post" action="/settings/identity">
+    <nav class="settings-jump" aria-label="Settings sections"><a href="#identity">Identity</a><a href="#preferences">Match preferences</a><a href="#connections">Connections</a><a href="#notifications">Notifications</a><a href="#sessions">Sessions</a></nav>
+    ${standingKey(user.accountStanding)!=='good'?`<section class="standing-notice ${esc(standingKey(user.accountStanding))}"><b>Account standing: ${esc(STANDING_LABELS[standingKey(user.accountStanding)])}</b><span>${esc(STANDING_EFFECTS[standingKey(user.accountStanding)])}${user.standingReason?' Reason: '+esc(user.standingReason):''}${user.standingExpiresAt?' Ends '+base.localTime(user.standingExpiresAt)+'.':''}</span><a href="/support">Questions? Open a support ticket →</a></section>`:''}
+    <form class="panel identity-settings" method="post" action="/settings/identity" id="identity">
       <div class="panel-head"><div><h3>Identity</h3><span>Your PrivateFrontier, display and Discord names stay separate.</span></div></div>
-      <div class="identity-fields"><label>PrivateFrontier username<input value="@${esc(user.username)}" readonly></label><label>Display name<input name="displayName" minlength="2" maxlength="28" value="${esc(user.displayName||user.username)}" required><small>Can be changed once every 24 hours.</small></label><label>Discord username<input value="${user.discordUsername?'@'+esc(user.discordUsername):'Connected Discord account'}" readonly></label><button class="primary" type="submit">Save display name</button></div>
+      <div class="identity-fields"><label>PrivateFrontier username<input value="@${esc(user.username)}" readonly></label><label>Display name<input name="displayName" minlength="2" maxlength="28" value="${esc(user.displayName||user.username)}" required><small>${user.displayNameChangedAt&&Date.now()-Date.parse(user.displayNameChangedAt)<86400000?'Next change available '+base.localTime(new Date(Date.parse(user.displayNameChangedAt)+86400000).toISOString(),'short')+'.':'Can be changed once every 24 hours.'}</small></label><label>Discord username<input value="${user.discordUsername?'@'+esc(user.discordUsername):'Connected Discord account'}" readonly></label><button class="primary" type="submit">Save display name</button></div>
     </form>
 
     <div class="settings-grid settings-primary-grid">
-      <form class="panel stack settings-preferences-card" method="post" action="/settings/preferences">
+      <form class="panel stack settings-preferences-card" method="post" action="/settings/preferences" id="preferences">
         <div class="panel-head"><div><h3>Match preferences</h3><span>Defaults used when browsing and creating competition.</span></div></div>
         <label>Platform</label><select name="platform"><option value="both" ${user.platformPreference==='both'?'selected':''}>Both</option><option value="pc" ${user.platformPreference==='pc'?'selected':''}>PC</option><option value="mobile" ${user.platformPreference==='mobile'?'selected':''}>Mobile</option></select>
         <label>Main region</label><select name="region">${db.settings.regions.map(r=>`<option ${user.mainRegion===r?'selected':''}>${esc(r)}</option>`).join('')}</select>
@@ -103,7 +106,7 @@ function settingsPage(db,user,message=''){
       </section>
     </div>
 
-    <form class="panel notification-preferences" method="post" action="/settings/notifications">
+    <form class="panel notification-preferences" method="post" action="/settings/notifications" id="notifications">
       <div class="panel-head"><div><h3>Notification preferences</h3><span>Security alerts always stay enabled.</span></div></div>
       <div class="notification-pref-grid">
         <label class="toggle-row"><span><b>Matches</b><small>Ready checks, result changes, disputes and rematches</small></span><input type="checkbox" name="matches" value="1" ${(user.notificationPreferences?.matches??true)?'checked':''}></label>
@@ -116,8 +119,8 @@ function settingsPage(db,user,message=''){
       <button class="primary" type="submit">Save notification preferences</button>
     </form>
 
-    <section class="panel"><div class="panel-head"><h3>Sessions & devices</h3><form method="post" action="/settings/sessions/signout-others" data-confirm="Sign out every other PrivateFrontier session?"><button class="secondary small" type="submit">Sign out other sessions</button></form></div>
-      <div class="session-list">${sessions.map((s,i)=>`<div><span><b>${i===0?'Current/recent session':'Session'}</b><small>${esc(s.userAgent||'Unknown device')} · ${esc(s.ip||'Unknown network')}</small></span><span>${fmt(s.lastSeenAt||s.createdAt)}</span></div>`).join('')||'<div class="empty">No active sessions.</div>'}</div>
+    <section class="panel" id="sessions"><div class="panel-head"><h3>Sessions & devices</h3><form method="post" action="/settings/sessions/signout-others" data-confirm="Sign out every other PrivateFrontier session?"><button class="secondary small" type="submit">Sign out other sessions</button></form></div>
+      <div class="session-list">${sessions.map((s,i)=>`<div><span><b>${i===0?'Current/recent session':'Session'}</b><small>${esc(s.userAgent||'Unknown device')} · ${esc(s.ip||'Unknown network')}</small></span><span>${base.localTime(s.lastSeenAt||s.createdAt,'relative')}</span></div>`).join('')||'<div class="empty">No active sessions.</div>'}</div>
     </section>
   </main>`});
 }
@@ -151,10 +154,38 @@ function connectionsPage(db,user,message=''){
   return base.layout({title:'Connections',user,active:'settings',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">ACCOUNT LINKS</div><h1>Connections moved</h1><p class="muted">Connections now live directly inside Settings so they are easier to find.</p></div><a class="button primary" href="/settings#connections">Open Settings Connections</a></section>${notice(message)}</main>`});
 }
 
-function notificationsPage(db,user){
-  const list=(db.notifications||[]).filter(n=>n.userId===user.id).slice().reverse().slice(0,100);
-  return base.layout({title:'Notifications',user,active:'notifications',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">INBOX</div><h1>Notifications</h1><p class="muted">Match, support, team, referral and security updates.</p></div><form method="post" action="/notifications/read-all"><button class="secondary" type="submit">Mark all read</button></form></section>
-  <section class="panel notification-list">${list.map(n=>`<a class="notification-row ${n.readAt?'':'unread'}" href="/notifications/${esc(n.id)}/open"><span class="notification-dot"></span><span><b>${esc(n.title)}</b><small>${esc(n.message||'')} · ${fmt(n.createdAt)}</small></span><em>${esc(n.type||'update')}</em></a>`).join('')||'<div class="empty">You are all caught up.</div>'}</section></main>`});
+const NOTIFICATION_TABS=[
+  ['all','All',()=>true],
+  ['unread','Unread',n=>!n.readAt],
+  ['matches','Matches',n=>String(n.type||'').startsWith('match')||n.type==='rematch'],
+  ['tournaments','Tournaments',n=>n.type==='tournament'],
+  ['support','Support',n=>String(n.type||'').startsWith('ticket')||n.type==='moderation'],
+  ['teams','Teams',n=>String(n.type||'').startsWith('team')],
+  ['account','Wallet & account',n=>['wallet','security','referral','admin'].includes(String(n.type||''))],
+  ['announcements','Announcements',n=>n.type==='announcement']
+];
+const NOTIFICATION_LABELS={match:'Match',rematch:'Match',tournament:'Tournament',ticket:'Support',moderation:'Support',team:'Team',wallet:'Wallet',security:'Account',referral:'Referral',admin:'Staff',announcement:'Announcement'};
+function notificationLabel(type=''){
+  const key=Object.keys(NOTIFICATION_LABELS).find(k=>String(type).startsWith(k));
+  return key?NOTIFICATION_LABELS[key]:'Update';
+}
+function notificationsPage(db,user,filters={},message=''){
+  const PAGE=30;
+  const mine=(db.notifications||[]).filter(n=>n.userId===user.id).slice().sort((a,b)=>Date.parse(b.createdAt||0)-Date.parse(a.createdAt||0));
+  const tab=NOTIFICATION_TABS.find(([k])=>k===filters.tab)||NOTIFICATION_TABS[0];
+  const list=mine.filter(tab[2]);
+  const pages=Math.max(1,Math.ceil(list.length/PAGE)),page=Math.min(pages,Math.max(1,Math.floor(Number(filters.page)||1)));
+  const shown=list.slice((page-1)*PAGE,page*PAGE);
+  const unreadCount=mine.filter(n=>!n.readAt).length;
+  const here='/notifications'+(tab[0]!=='all'||page>1?'?'+[tab[0]!=='all'?'tab='+tab[0]:'',page>1?'page='+page:''].filter(Boolean).join('&'):'');
+  const tabLink=([key,label,test])=>{const count=key==='all'?mine.length:mine.filter(test).length;return `<a class="${tab[0]===key?'active':''}" href="/notifications${key==='all'?'':'?tab='+key}"${tab[0]===key?' aria-current="page"':''}>${label}<span class="tab-count">${count}</span></a>`};
+  const row=n=>`<div class="notification-row ${n.readAt?'':'unread'}"><span class="notification-dot" aria-hidden="true"></span><a class="notification-main" href="/notifications/${esc(n.id)}/open"><b>${esc(n.title)}</b><small>${esc(n.message||'')}</small><em>${esc(notificationLabel(n.type))} · ${base.localTime(n.createdAt,'relative')}</em></a>${n.readAt?'<span class="notification-read-mark" title="Read">✓</span>':`<form method="post" action="/notifications/${esc(n.id)}/read"><input type="hidden" name="returnTo" value="${esc(here)}"><button class="ghost small" type="submit" title="Mark as read">Mark read</button></form>`}</div>`;
+  return base.layout({title:'Notifications',user,active:'notifications',body:`<main class="app-shell narrow">${notice(message)}
+  <section class="page-head"><div><div class="eyebrow">INBOX</div><h1>Notifications</h1><p class="muted">${unreadCount?unreadCount+' unread · ':''}Match, tournament, support, team, wallet and account updates.</p></div><div class="page-head-actions"><a class="button secondary" href="/settings#notifications">Notification settings</a>${unreadCount?`<form method="post" action="/notifications/read-all"><input type="hidden" name="returnTo" value="${esc(here)}"><button class="primary" type="submit">Mark all read</button></form>`:''}</div></section>
+  <nav class="tab-row" aria-label="Notification type">${NOTIFICATION_TABS.map(tabLink).join('')}</nav>
+  <section class="panel notification-list">${shown.length?shown.map(row).join(''):`<div class="empty-state"><b>${tab[0]==='unread'?'You are all caught up.':'Nothing here yet.'}</b><span>${tab[0]==='all'?'Updates about your matches, tournaments, tickets and wallet will show up here.':'Try the All tab.'}</span></div>`}</section>
+  ${pages>1?`<nav class="pager" aria-label="Pages">${page>1?`<a class="button secondary small" href="/notifications?${tab[0]!=='all'?'tab='+tab[0]+'&':''}page=${page-1}">← Newer</a>`:'<span></span>'}<span class="muted">Page ${page} of ${pages}</span>${page<pages?`<a class="button secondary small" href="/notifications?${tab[0]!=='all'?'tab='+tab[0]+'&':''}page=${page+1}">Older →</a>`:'<span></span>'}</nav>`:''}
+  </main>`});
 }
 
 function referralsPage(db,user,message=''){
@@ -261,7 +292,7 @@ function profilePage(db,user,target=user,message=''){
 
     ${!self?`<section class="panel player-marker-card"><div><small>PRIVATE PLAYER MARKER</small><h3>${m?'Marked player':'Mark this player'}</h3><p>Only you can see this marker. The other player is never notified. You have ${encounters?'played this player '+encounters+' time(s).':'no settled match against this player yet.'}</p></div><form method="post" action="/players/${encodeURIComponent(target.username)}/marker"><input name="note" maxlength="120" value="${esc(m?.note||'')}" placeholder="Private note, e.g. Played before">${m?'<button class="secondary" name="action" value="save" type="submit">Update marker</button><button class="danger-outline" name="action" value="remove" type="submit">Remove</button>':'<button class="primary" name="action" value="save" type="submit">Mark player</button>'}</form></section>`:''}
     <section class="inspect-stats profile-stat-strip"><article class="stat"><small>WINS</small><b>${s.wins}</b></article><article class="stat"><small>LOSSES</small><b>${s.losses}</b></article><article class="stat"><small>WIN RATE</small><b>${s.matches?Math.round(s.wins/s.matches*100):0}%</b></article><article class="stat"><small>EARNED</small><b>${hideEarnings?'•••• Tokens':base.tokenIcon('inline')+money(s.earnedCents)}</b></article><article class="stat"><small>STREAK</small><b>${s.streak}</b></article></section>
-    <div class="profile-grid"><section class="panel"><div class="panel-head"><h3>Connections</h3></div><div class="summary-list"><span><small>Discord</small><b>${connections.discord?.connected?'Connected':'Not connected'}</b></span><span><small>Roblox</small><b>${connections.roblox?.connected?'Connected':'Coming soon'}</b></span><span><small>Twitch</small><b>${connections.twitch?.connected?'Connected':'Coming soon'}</b></span><span><small>X</small><b>${connections.x?.connected?'Connected':'Coming soon'}</b></span></div></section><section class="panel"><div class="panel-head"><h3>Player actions</h3></div>${!self?`<a class="button secondary" href="/support?player=${encodeURIComponent(target.username)}">Report / contact support</a>`:'<a class="button secondary" href="/settings#connections">Manage connections</a>'}</section></div>
+    <div class="profile-grid"><section class="panel"><div class="panel-head"><h3>Connections</h3></div><div class="summary-list"><span><small>Discord</small><b>${connections.discord?.connected?'Connected':'Not connected'}</b></span><span><small>Roblox</small><b>${connections.roblox?.connected?'Connected':'Coming soon'}</b></span><span><small>Twitch</small><b>${connections.twitch?.connected?'Connected':'Coming soon'}</b></span><span><small>X</small><b>${connections.x?.connected?'Connected':'Coming soon'}</b></span></div></section><section class="panel"><div class="panel-head"><h3>${self?'Quick links':'Player actions'}</h3></div><div class="summary-list action-links">${(self?[['Settings','/settings'],['Wallet & gift cards','/wallet'],['Notifications','/notifications'],['Manage connections','/settings#connections']]:[['Report or contact support','/support?player='+encodeURIComponent(target.username)],['See the leaderboard','/leaderboard'],['Browse open matches','/matches'],['Search players','/search?q='+encodeURIComponent(target.username)]]).map(([label,href])=>`<a href="${href}"><small>${esc(label)}</small><b>→</b></a>`).join('')}</div></section></div>
     ${tournamentHistory.length?`<section class="panel profile-tournament-history"><div class="panel-head"><div><h3>Tournament history</h3><span>${tournamentTitles} championship${tournamentTitles===1?'':'s'}</span></div><a href="/tournaments?tab=past">All tournaments →</a></div><div class="profile-tournament-list">${tournamentHistory.map(({t,entrant})=>{const placement=Number(entrant.placement||0);const result=placement===1?'CHAMPION':placement?('#'+placement):String(entrant.status||'entered').replaceAll('_',' ').toUpperCase();return `<a href="/tournaments/${esc(t.id)}"><span class="profile-tournament-trophy">${placement===1?'♛':placement?placement:'•'}</span><span><b>${esc(t.title)}</b><small>${esc(tournamentEngine.formatLabel(t.format))} · ${esc(t.mode)} · ${fmt(t.completedAt||t.startedAt||t.createdAt)}</small></span><strong>${esc(result)}</strong></a>`}).join('')}</div></section>`:''}
     <section class="panel profile-history"><div class="panel-head"><h3>Match history</h3><span>${s.matches} settled</span></div>${streamer&&user.streamerMode?.hideMatchDetails?'<div class="empty">Match details are hidden by Streamer Mode preview.</div>':history.length?history.map(historyRow).join(''):'<div class="empty">No settled matches yet.</div>'}</section>
     ${self?`<script>(()=>{const d=document.getElementById('profileCustomizeDialog');if(!d)return;const tabs=[...d.querySelectorAll('[data-customize-tab]')],panels=[...d.querySelectorAll('[data-customize-panel]')];tabs.forEach(t=>t.onclick=()=>{tabs.forEach(x=>x.classList.toggle('active',x===t));panels.forEach(x=>x.classList.toggle('active',x.dataset.customizePanel===t.dataset.customizeTab))});d.querySelectorAll('input[name="avatar"]').forEach(i=>i.onchange=()=>{const a=document.getElementById('customizeAvatar');a.className='customize-avatar avatar avatar-skin-'+i.value+' avatar-border-'+(d.querySelector('input[name="border"]:checked')?.value||'none')});d.querySelectorAll('input[name="border"]').forEach(i=>i.onchange=()=>{const a=document.getElementById('customizeAvatar');a.className='customize-avatar avatar avatar-skin-'+(d.querySelector('input[name="avatar"]:checked')?.value||'default')+' avatar-border-'+i.value});d.querySelectorAll('input[name="title"]').forEach(i=>i.onchange=()=>{const label=i.closest('.cosmetic-option')?.querySelector('b')?.textContent||i.value;document.getElementById('customizeTitle').textContent=label});})();</script>`:''}
@@ -522,9 +553,16 @@ function adminPlatformPage(db,user,message=''){
   </main>`});
 }
 
-function auditPage(db,user){
-  const rows=(db.auditLog||[]).slice().reverse().slice(0,150);
-  return base.layout({title:'Audit Log',user,active:'admin',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">IMMUTABLE HISTORY</div><h1>Audit log</h1><p class="muted">Important Token, match, support, moderation, team and account actions.</p></div></section>${base.adminNav('audit')}<section class="panel audit-table">${rows.map(row=>{const actor=p(db,row.actorUserId);return `<div><code>${esc(row.id)}</code><span><b>${esc(row.action)}</b><small>${actor?'@'+esc(actor.username):row.actorDiscordId?'Discord '+esc(row.actorDiscordId):'System'} · ${fmt(row.createdAt)}</small></span><span><small>${esc(row.targetType||'')}</small><b>${esc(row.targetId||'')}</b></span></div>`}).join('')||'<div class="empty">No V9 audit entries yet.</div>'}</section></main>`});
+function auditPage(db,user,filters={}){
+  const q=String(filters.q||'').trim().toLowerCase();
+  const all=(db.auditLog||[]).slice().reverse();
+  const matches=q?all.filter(row=>{const actor=p(db,row.actorUserId);const target=row.targetType==='user'?p(db,row.targetId):null;return [row.action,row.targetType,row.targetId,row.id,actor?.username,target?.username,row.actorDiscordId].some(v=>String(v||'').toLowerCase().includes(q))}):all;
+  const rows=matches.slice(0,200);
+  const link=(row)=>row.targetType==='match'?'/matches/'+row.targetId:row.targetType==='support'?'/support/'+row.targetId:row.targetType==='tournament'?'/tournaments/'+row.targetId:row.targetType==='user'&&p(db,row.targetId)?'/admin/players?q='+encodeURIComponent(p(db,row.targetId).username):row.targetType==='gift_card'?'/admin/gift-cards':'';
+  return base.layout({title:'Audit Log',user,active:'admin',body:`<main class="app-shell admin-shell"><section class="page-head"><div><div class="eyebrow">IMMUTABLE HISTORY</div><h1>Audit log</h1><p class="muted">Every important Token, match, support, moderation, team and account action, newest first.</p></div></section>${base.adminNav('audit')}
+    <form class="admin-filter-bar" method="get" action="/admin/audit"><input name="q" value="${esc(filters.q||'')}" placeholder="Search action, player, ticket or match ID" aria-label="Search the audit log"><button class="primary" type="submit">Search</button>${q?'<a class="button ghost" href="/admin/audit">Clear</a>':''}</form>
+    <section class="panel audit-list">${rows.map(row=>{const actor=p(db,row.actorUserId);const target=row.targetType==='user'?p(db,row.targetId):null;const href=link(row);return `<div class="audit-row"><span class="audit-main"><b>${esc(String(row.action||'').replaceAll('_',' '))}</b><small>${actor?'@'+esc(actor.username):row.actorDiscordId?'Discord staff':'System'} · ${base.localTime(row.createdAt,'short')}</small></span><span class="audit-target"><small>${esc(String(row.targetType||'').replaceAll('_',' '))}</small>${href?`<a href="${href}">${target?'@'+esc(target.username):esc(row.targetId||'open')}</a>`:`<b>${esc(row.targetId||'—')}</b>`}</span><code title="Audit ID">${esc(row.id)}</code></div>`}).join('')||`<div class="empty-state"><b>${q?'Nothing matches that search.':'No audit entries yet.'}</b></div>`}</section>
+    <p class="muted pager-note">Showing ${rows.length} of ${matches.length} entr${matches.length===1?'y':'ies'}.</p></main>`});
 }
 
 function searchPage(db,user,q=''){
