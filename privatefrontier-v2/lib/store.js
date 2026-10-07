@@ -7,6 +7,7 @@ const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 function defaultDb() {
   return {
+    schemaVersion: 9,
     users: [],
     inviteCodes: [],
     matches: [],
@@ -17,6 +18,11 @@ function defaultDb() {
     ledger: [],
     sessions: [],
     adminActions: [],
+    auditLog: [],
+    notifications: [],
+    referrals: [],
+    playerMarkers: [],
+    announcements: [],
     bannedIps: [],
     settings: {
       platformFeePercent: 10,
@@ -25,17 +31,72 @@ function defaultDb() {
       modes: ['1v1', '2v2'],
       allowedFirstTo: [3, 5, 7],
       rulesets: ['Standard', 'Competitive'],
-      allowedEntriesCents: [500, 1000, 2500, 5000]
+      allowedEntriesCents: [50, 100, 200, 500, 1000],
+      minimumEntryCents: 50,
+      maximumEntryCents: 100000,
+      supportUploadMaxBytes: 15 * 1024 * 1024,
+      resultDelaySeconds: 120,
+      disputeEvidenceSeconds: 180,
+      teamInviteExpiryHours: 72,
+      privateMatchExpiryMinutes: 60,
+      maintenance: {
+        enabled: false,
+        message: '',
+        matchCreate: false,
+        matchJoin: false,
+        transactions: false,
+        support: false
+      }
     }
   };
 }
 
 function normalizeDb(db) {
   const base = defaultDb();
-  for (const key of ['users','inviteCodes','matches','tournaments','teams','teamInvites','supportRequests','ledger','sessions','adminActions','bannedIps']) {
-    if (!Array.isArray(db[key])) db[key] = base[key];
+  const oldSchema = Number(db.schemaVersion || 0);
+  for (const key of ['users','inviteCodes','matches','tournaments','teams','teamInvites','supportRequests','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
+    if (!Array.isArray(db[key])) db[key] = [];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
+  db.settings.maintenance = { ...base.settings.maintenance, ...(db.settings.maintenance || {}) };
+
+  if (oldSchema < 9) {
+    db.settings.allowedEntriesCents = [50, 100, 200, 500, 1000];
+    db.settings.minimumEntryCents = 50;
+    db.settings.maximumEntryCents = 100000;
+  }
+
+  for (const user of db.users) {
+    if (user.displayName === undefined) user.displayName = user.discordGlobalName || user.username || 'Player';
+    if (!user.accountStanding) user.accountStanding = user.bannedAt ? 'suspended' : 'good';
+    if (!user.platformPreference) user.platformPreference = 'both';
+    if (!user.mainRegion) user.mainRegion = null;
+    if (!Array.isArray(user.acceptableRegions)) user.acceptableRegions = [];
+    if (!Array.isArray(user.savedMatchPresets)) user.savedMatchPresets = [];
+    if (!user.lastMatchSettings) user.lastMatchSettings = null;
+    if (!user.connections || typeof user.connections !== 'object') user.connections = {};
+    user.connections.discord = {
+      connected: Boolean(user.discordId),
+      username: user.discordUsername || null,
+      id: user.discordId || null
+    };
+    if (!user.connections.roblox) user.connections.roblox = { connected: false, username: null, userId: null, connectedAt: null, placeholder: true };
+    if (!user.connections.twitch) user.connections.twitch = { connected: false, username: null, connectedAt: null, placeholder: true };
+    if (!user.connections.x) user.connections.x = { connected: false, username: null, connectedAt: null, placeholder: true };
+    user.streamerMode = {
+      enabled: false,
+      hideBalance: true,
+      hideEarnings: true,
+      hideUsername: false,
+      hideMatchDetails: false,
+      ...(user.streamerMode || {})
+    };
+    if (!user.onboarding || typeof user.onboarding !== 'object') {
+      user.onboarding = { completedAt: null, platform: user.platformPreference || null, region: user.mainRegion || null };
+    }
+    if (!user.referralCode) user.referralCode = ('PF' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();
+  }
+
   for (const request of db.supportRequests) {
     if (!Array.isArray(request.messages)) request.messages = [];
     if (!request.status) request.status = 'open';
@@ -45,6 +106,8 @@ function normalizeDb(db) {
     if (request.claimedAt === undefined) request.claimedAt = null;
     if (request.resolvedAt === undefined) request.resolvedAt = null;
     if (request.resolvedByDiscordId === undefined) request.resolvedByDiscordId = null;
+    if (request.resolutionCategory === undefined) request.resolutionCategory = null;
+    if (request.resolutionReason === undefined) request.resolutionReason = null;
     if (request.emergencyEscalatedAt === undefined) request.emergencyEscalatedAt = null;
     if (request.emergencyEscalatedByDiscordId === undefined) request.emergencyEscalatedByDiscordId = null;
     if (request.emergencyMisuseWarningAt === undefined) request.emergencyMisuseWarningAt = null;
@@ -52,11 +115,48 @@ function normalizeDb(db) {
     if (request.reopenRequest === undefined) request.reopenRequest = null;
     if (!Number.isInteger(request.discordStateVersion)) request.discordStateVersion = 0;
     if (!Number.isInteger(request.discordStateDeliveredVersion)) request.discordStateDeliveredVersion = 0;
+    for (const message of request.messages) {
+      if (!Array.isArray(message.attachments)) message.attachments = [];
+    }
+    if (!request.feedback) request.feedback = null;
   }
+
   for (const team of db.teams) {
     if (!Array.isArray(team.memberIds)) team.memberIds = team.ownerId ? [team.ownerId] : [];
     if (team.ownerId && !team.memberIds.includes(team.ownerId)) team.memberIds.unshift(team.ownerId);
+    if (!team.roles || typeof team.roles !== 'object') team.roles = {};
+    if (team.ownerId) team.roles[team.ownerId] = 'owner';
+    for (const memberId of team.memberIds) if (!team.roles[memberId]) team.roles[memberId] = 'member';
+    if (!Array.isArray(team.activity)) team.activity = [];
   }
+
+  for (const invite of db.teamInvites) {
+    if (!invite.expiresAt && invite.createdAt) {
+      invite.expiresAt = new Date(new Date(invite.createdAt).getTime() + Number(db.settings.teamInviteExpiryHours || 72) * 3600000).toISOString();
+    }
+    if (invite.status === 'pending' && invite.expiresAt && new Date(invite.expiresAt).getTime() <= Date.now()) invite.status = 'expired';
+  }
+
+  for (const match of db.matches) {
+    if (!Array.isArray(match.readyUserIds)) match.readyUserIds = [];
+    if (!Array.isArray(match.reports)) match.reports = [];
+    if (!Array.isArray(match.chat)) match.chat = [];
+    if (!Array.isArray(match.events)) match.events = [];
+    if (!Array.isArray(match.cancelVotes)) match.cancelVotes = [];
+    if (!Array.isArray(match.evidence)) match.evidence = [];
+    if (!match.platformPreference) match.platformPreference = 'both';
+    if (match.strictPlatformLock === undefined) match.strictPlatformLock = false;
+    if (!match.visibility) match.visibility = 'public';
+    if (match.privateCode === undefined) match.privateCode = null;
+    if (match.privateExpiresAt === undefined) match.privateExpiresAt = null;
+    if (match.resultAvailableAt === undefined) match.resultAvailableAt = match.startedAt ? new Date(new Date(match.startedAt).getTime() + Number(db.settings.resultDelaySeconds || 120) * 1000).toISOString() : null;
+    if (match.disputeDeadlineAt === undefined) match.disputeDeadlineAt = null;
+    if (match.disputeReason === undefined) match.disputeReason = null;
+    if (match.disputePausedAt === undefined) match.disputePausedAt = null;
+    if (match.spectatorVisible === undefined) match.spectatorVisible = true;
+  }
+
+  db.schemaVersion = 9;
   return db;
 }
 
@@ -79,24 +179,61 @@ function saveDb(db) {
 
 function id(prefix = 'id') { return `${prefix}_${crypto.randomBytes(8).toString('hex')}`; }
 function now() { return new Date().toISOString(); }
-function money(cents) { return `$${(Number(cents || 0) / 100).toFixed(2)}`; }
-function userBalance(db, userId) { return db.ledger.filter((e) => e.userId === userId).reduce((s, e) => s + e.amountCents, 0); }
-function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, note = '' }) {
-  const entry = { id: id('txn'), userId, amountCents, type, matchId, tournamentId, note, createdAt: now() };
-  db.ledger.push(entry); return entry;
+function money(cents) {
+  const value = Number(cents || 0) / 100;
+  const digits = Number.isInteger(value) ? 0 : Math.abs(value * 10 - Math.round(value * 10)) < 1e-9 ? 1 : 2;
+  return `${value.toFixed(digits)} Token${Math.abs(value) === 1 ? '' : 's'}`;
+}
+function userBalance(db, userId) { return db.ledger.filter((e) => e.userId === userId).reduce((s, e) => s + Number(e.amountCents || 0), 0); }
+function userLockedBalance(db, userId) {
+  const active = new Set(db.matches.filter(m => [m.creatorId,m.joinerId].includes(userId) && !['settled','cancelled'].includes(m.status)).map(m => m.id));
+  let locked = 0;
+  for (const entry of db.ledger) {
+    if (entry.userId !== userId || !active.has(entry.matchId)) continue;
+    if (entry.type === 'match_lock') locked += Math.abs(Number(entry.amountCents || 0));
+    if (entry.type === 'match_refund' || entry.type === 'match_prize') locked = Math.max(0, locked - Math.abs(Number(entry.amountCents || 0)));
+  }
+  return locked;
+}
+function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null }) {
+  const balanceBeforeCents = userBalance(db, userId);
+  const entry = {
+    id: id('txn'), userId, amountCents: Number(amountCents || 0), type, matchId, tournamentId, referralId, supportId,
+    note, actorUserId, currency: 'TOKEN', balanceBeforeCents,
+    balanceAfterCents: balanceBeforeCents + Number(amountCents || 0), createdAt: now()
+  };
+  db.ledger.push(entry);
+  return entry;
+}
+function audit(db, { actorUserId = null, actorDiscordId = null, action, targetType = null, targetId = null, before = null, after = null, meta = null }) {
+  const event = { id: id('aud'), actorUserId, actorDiscordId, action: String(action || ''), targetType, targetId, before, after, meta, createdAt: now() };
+  db.auditLog.push(event);
+  return event;
+}
+function notify(db, userId, type, title, message = '', href = '') {
+  if (!userId) return null;
+  const item = { id: id('ntf'), userId, type, title: String(title || '').slice(0,120), message: String(message || '').slice(0,500), href: String(href || '').slice(0,500), createdAt: now(), readAt: null };
+  db.notifications.push(item);
+  return item;
+}
+function addMatchEvent(match, type, text, actorUserId = null, meta = null) {
+  match.events = Array.isArray(match.events) ? match.events : [];
+  const event = { id: id('mev'), type, text: String(text || '').slice(0,500), actorUserId, meta, createdAt: now() };
+  match.events.push(event);
+  return event;
 }
 function userMatches(db, userId) { return db.matches.filter((m) => m.creatorId === userId || m.joinerId === userId); }
 function userStats(db, userId) {
   const settled = userMatches(db, userId).filter((m) => m.status === 'settled');
   const wins = settled.filter((m) => m.winnerId === userId).length;
   const losses = settled.length - wins;
-  const earnedCents = db.ledger.filter((e) => e.userId === userId && e.type === 'match_prize').reduce((s,e)=>s+e.amountCents,0);
-  const feesPaidEntryCents = settled.reduce((sum, m) => sum + (m.entryCents || 0), 0);
-  const profitCents = db.ledger.filter((e) => e.userId === userId && ['match_lock','match_prize','match_refund'].includes(e.type)).reduce((s,e)=>s+e.amountCents,0);
+  const earnedCents = db.ledger.filter((e) => e.userId === userId && e.type === 'match_prize').reduce((s,e)=>s+Number(e.amountCents||0),0);
+  const feesPaidEntryCents = settled.reduce((sum, m) => sum + Number(m.entryCents || 0), 0);
+  const profitCents = db.ledger.filter((e) => e.userId === userId && ['match_lock','match_prize','match_refund'].includes(e.type)).reduce((s,e)=>s+Number(e.amountCents||0),0);
   let streak = 0;
   const ordered = settled.slice().sort((a,b) => new Date(b.settledAt || b.createdAt) - new Date(a.settledAt || a.createdAt));
   for (const m of ordered) { if (m.winnerId === userId) streak++; else break; }
   return { matches: settled.length, wins, losses, earnedCents, profitCents, streak, feesPaidEntryCents };
 }
 
-module.exports = { DB_FILE, loadDb, saveDb, id, now, money, userBalance, appendLedger, userMatches, userStats };
+module.exports = { DB_FILE, DATA_DIR, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, addMatchEvent, userMatches, userStats };
