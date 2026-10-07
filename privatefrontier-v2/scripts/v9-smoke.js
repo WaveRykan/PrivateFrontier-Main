@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {
-  defaultDb, normalizeDb, appendLedger, userBalance, userLockedBalance, notify, matchPlayerIds, userStats
+  defaultDb, normalizeDb, appendLedger, userBalance, userLockedBalance, notify, snapshotSupportTranscript, matchPlayerIds, userStats
 } = require('../lib/store');
 const { _test } = require('../lib/v9');
 
@@ -118,6 +118,28 @@ function seed() {
   assert.match(blocked.error,/personal maximum/i);
   const allowed=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:50,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'});
   assert.ok(allowed.match);
+})();
+
+(function testSupportTranscriptSnapshot() {
+  const db=seed();
+  const request={
+    id:'sup_smoke',
+    userId:'usr_1',
+    category:'general',
+    status:'resolved',
+    resolvedAt:new Date().toISOString(),
+    resolvedByDiscordId:'100000000000000001',
+    resolutionCategory:'Solved',
+    resolutionReason:'Issue verified and solved.',
+    messages:[{id:'smsg_1',authorUserId:'usr_1',authorName:'Alpha',authorRole:'user',source:'website',kind:'message',content:'Help',attachments:[],createdAt:new Date().toISOString()}],
+    transcriptSnapshots:[]
+  };
+  db.supportRequests.push(request);
+  const snap=snapshotSupportTranscript(db,request);
+  assert.equal(request.transcriptSnapshots.length,1);
+  assert.equal(snap.resolutionCategory,'Solved');
+  request.messages[0].content='Changed later';
+  assert.equal(snap.messages[0].content,'Help','snapshot stays immutable after later ticket changes');
 })();
 
 (function testNotificationPreferences() {
