@@ -1060,6 +1060,17 @@ async function handler(req, res) {
     return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
   }
 
+  const referralVisit = pathname.match(/^\/r\/([A-Fa-f0-9]{8})$/);
+  if (req.method === 'GET' && referralVisit) {
+    const code = referralVisit[1].toUpperCase();
+    const referrer = db.users.find((u) => u.referralCode === code);
+    if (!referrer) return redirect(res, '/login?message=' + encodeURIComponent('That referral link is invalid or expired.'));
+    const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+    return redirect(res, '/login?message=' + encodeURIComponent('Referral saved. Join the Discord server and verify to continue.'), {
+      'Set-Cookie': 'pf_ref=' + encodeURIComponent(code) + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800' + secure
+    });
+  }
+
   if (req.method === 'GET' && pathname === '/') {
     const auth = currentUser(req, db);
     if (auth.user) return redirect(res, '/dashboard');
@@ -1176,6 +1187,129 @@ async function handler(req, res) {
     if (token) destroySession(db, token);
     saveDb(db);
     return redirect(res, '/', { 'Set-Cookie': clearSessionCookie() });
+  }
+
+  if (req.method === 'GET' && pathname === '/onboarding') {
+    const auth = currentUser(req, db);
+    if (!auth.user) return redirect(res, '/login');
+    if (auth.user.bannedAt) return send(res, 403, views.bannedPage('This account has been blocked by the owner.'));
+    if (auth.user.onboardingCompletedAt) return redirect(res, '/dashboard');
+    return send(res, 200, views.onboardingPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  if (req.method === 'POST' && pathname === '/onboarding') {
+    const auth = currentUser(req, db);
+    if (!auth.user) return redirect(res, '/login');
+    const body = await parseBody(req);
+    const preferredPlatform = String(body.preferredPlatform || 'Both');
+    const primaryRegion = String(body.primaryRegion || '');
+    if (!db.settings.platforms.includes(preferredPlatform) || !db.settings.regions.includes(primaryRegion)) {
+      return send(res, 400, views.onboardingPage(db, auth.user, 'Choose a valid platform and region.'));
+    }
+    auth.user.preferredPlatform = preferredPlatform;
+    auth.user.primaryRegion = primaryRegion;
+    auth.user.onboardingCompletedAt = now();
+    addAudit(db, { actorUserId: auth.user.id, action: 'complete_onboarding', entityType: 'user', entityId: auth.user.id, after: { preferredPlatform, primaryRegion } });
+    saveDb(db);
+    return redirect(res, '/dashboard?msg=' + encodeURIComponent('Setup complete. Welcome to PrivateFrontier.'));
+  }
+
+  if (req.method === 'GET' && pathname === '/settings') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.settingsPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  if (req.method === 'POST' && pathname === '/settings/profile') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const displayName = String(body.displayName || '').trim();
+    const preferredPlatform = String(body.preferredPlatform || auth.user.preferredPlatform || 'Both');
+    const primaryRegion = String(body.primaryRegion || auth.user.primaryRegion || '');
+    if (displayName.length < 2 || displayName.length > 32) return redirect(res, '/settings?msg=' + encodeURIComponent('Display name must be 2–32 characters.'));
+    if (!db.settings.platforms.includes(preferredPlatform) || !db.settings.regions.includes(primaryRegion)) return redirect(res, '/settings?msg=' + encodeURIComponent('Invalid platform or region.'));
+    const before = { displayName: auth.user.displayName, preferredPlatform: auth.user.preferredPlatform, primaryRegion: auth.user.primaryRegion };
+    auth.user.displayName = displayName;
+    auth.user.preferredPlatform = preferredPlatform;
+    auth.user.primaryRegion = primaryRegion;
+    addAudit(db, { actorUserId: auth.user.id, action: 'update_profile_settings', entityType: 'user', entityId: auth.user.id, before, after: { displayName, preferredPlatform, primaryRegion } });
+    saveDb(db);
+    return redirect(res, '/settings?msg=' + encodeURIComponent('Profile settings updated.'));
+  }
+
+  if (req.method === 'POST' && pathname === '/settings/streamer') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    auth.user.streamerMode = {
+      enabled: body.enabled === 'on',
+      hideTokenBalance: body.hideTokenBalance === 'on',
+      hideEarnings: body.hideEarnings === 'on',
+      hideUsername: body.hideUsername === 'on'
+    };
+    addAudit(db, { actorUserId: auth.user.id, action: 'update_streamer_mode', entityType: 'user', entityId: auth.user.id, after: auth.user.streamerMode });
+    saveDb(db);
+    return redirect(res, '/settings?msg=' + encodeURIComponent('Streamer Mode settings saved.'));
+  }
+
+  if (req.method === 'POST' && pathname === '/settings/sessions/signout-other') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const current = getSession(db, auth.token);
+    db.sessions = db.sessions.filter((s) => s.userId !== auth.user.id || (current && s.id === current.id));
+    addAudit(db, { actorUserId: auth.user.id, action: 'sign_out_other_sessions', entityType: 'user', entityId: auth.user.id });
+    saveDb(db);
+    return redirect(res, '/settings?msg=' + encodeURIComponent('Other sessions signed out.'));
+  }
+
+  if (req.method === 'GET' && pathname === '/connections') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.connectionsPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  const connectionPlaceholder = pathname.match(/^\/connections\/(roblox|twitch|x)\/connect$/);
+  if (req.method === 'POST' && connectionPlaceholder) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return redirect(res, '/connections?msg=' + encodeURIComponent(connectionPlaceholder[1].toUpperCase() + ' connection is coming soon. No account was connected.'));
+  }
+
+  if (req.method === 'POST' && pathname === '/connections/roblox/remove') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const connection = auth.user.connections?.roblox;
+    if (!connection || connection.status !== 'connected') return redirect(res, '/connections?msg=' + encodeURIComponent('No Roblox account is connected.'));
+    const fee = Number(db.settings.robloxUnlinkFeeCents || 200);
+    if (userBalance(db, auth.user.id) < fee) return redirect(res, '/connections?msg=' + encodeURIComponent('You need ' + money(fee) + ' to remove the Roblox connection.'));
+    appendLedger(db, { userId: auth.user.id, amountCents: -fee, type: 'connection_unlink_fee', connectionProvider: 'roblox', note: 'Roblox account removal fee' });
+    auth.user.connections.roblox = { status: 'disconnected' };
+    addAudit(db, { actorUserId: auth.user.id, action: 'remove_roblox_connection', entityType: 'connection', entityId: auth.user.id, metadata: { feeCents: fee } });
+    saveDb(db);
+    return redirect(res, '/connections?msg=' + encodeURIComponent('Roblox connection removed. ' + money(fee) + ' was charged.'));
+  }
+
+  if (req.method === 'GET' && pathname === '/transactions') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.transactionsPage(db, auth.user, url.searchParams.get('type') || 'all'));
+  }
+
+  if (req.method === 'GET' && pathname === '/referrals') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    if (!auth.user.referralCode) {
+      let code;
+      do { code = crypto.randomBytes(4).toString('hex').toUpperCase(); }
+      while (db.users.some((u) => u.referralCode === code));
+      auth.user.referralCode = code;
+      saveDb(db);
+    }
+    return send(res, 200, views.referralsPage(db, auth.user));
+  }
+
+  if (req.method === 'GET' && pathname === '/notifications') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.notificationsPage(db, auth.user));
+  }
+
+  if (req.method === 'POST' && pathname === '/notifications/read-all') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    for (const item of db.notifications) if (item.userId === auth.user.id && !item.readAt) item.readAt = now();
+    saveDb(db);
+    return redirect(res, '/notifications');
   }
 
   if (req.method === 'GET' && pathname === '/dashboard') {
