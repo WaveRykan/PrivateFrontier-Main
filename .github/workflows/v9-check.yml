@@ -1,0 +1,43 @@
+name: PrivateFrontier V9 checks
+
+on:
+  push:
+    branches:
+      - privatefrontier-v9
+  pull_request:
+    paths:
+      - 'privatefrontier-v2/**'
+      - 'privatefrontier-bot/**'
+      - '.github/workflows/v9-check.yml'
+
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: privatefrontier-v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: privatefrontier-v2/package-lock.json
+      - run: npm ci
+      - run: npm run verify
+
+  bot:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: privatefrontier-bot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: privatefrontier-bot/package-lock.json
+      - run: npm ci
+      - run: node --check src/index.js
+      - run: node --check src/storage.js
