@@ -1774,6 +1774,34 @@ async function handler(req, res) {
     return redirect(res, '/admin?msg=Tournament%20created');
   }
 
+  const settleTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/settle$/);
+  if (req.method === 'POST' && settleTournament) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const tournament = db.tournaments.find((t) => t.id === settleTournament[1]);
+    if (!tournament || !['open','full'].includes(String(tournament.status || ''))) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament is not available for settlement.'));
+    const body = await parseBody(req);
+    const winnerId = String(body.winnerId || '');
+    const reason = String(body.reason || '').trim().slice(0, 300);
+    if (!(tournament.playerIds || []).includes(winnerId) || reason.length < 5) return redirect(res, '/admin?msg=' + encodeURIComponent('Choose a registered winner and provide a result reason.'));
+    const winner = db.users.find((u) => u.id === winnerId);
+    if (!winner) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament winner account was not found.'));
+    let transactionId = null;
+    if (Number(tournament.prizeCents || 0) > 0) {
+      const tx = appendLedger(db, { userId: winnerId, amountCents: Number(tournament.prizeCents), type: 'tournament_prize', tournamentId: tournament.id, note: 'Tournament prize: ' + tournament.title, actorUserId: auth.user.id });
+      transactionId = tx.id;
+    }
+    tournament.status = 'completed';
+    tournament.winnerId = winnerId;
+    tournament.completedAt = now();
+    tournament.completedByUserId = auth.user.id;
+    tournament.resultReason = reason;
+    tournament.prizeTransactionId = transactionId;
+    for (const uid of tournament.playerIds || []) notify(db, uid, 'tournament', 'Tournament completed', '@' + winner.username + ' won ' + tournament.title + '.', '/tournaments');
+    audit(db, { actorUserId: auth.user.id, action: 'tournament_settled', targetType: 'tournament', targetId: tournament.id, after: { winnerId, reason, prizeCents: tournament.prizeCents, transactionId } });
+    saveDb(db);
+    return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament settled and prize transaction recorded.'));
+  }
+
   const settleAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/settle$/);
   if (req.method === 'POST' && settleAdmin) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
