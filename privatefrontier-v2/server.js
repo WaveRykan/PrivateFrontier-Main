@@ -20,6 +20,7 @@ const DISCORD_OWNER_ID = process.env.DISCORD_OWNER_ID || '';
 const DISCORD_REDIRECT_URI = process.env.DISCORD_REDIRECT_URI || `http://localhost:${PORT}/auth/discord/callback`;
 const DISCORD_INVITE_URL = process.env.DISCORD_INVITE_URL || '';
 const BOT_API_KEY = process.env.BOT_API_KEY || '';
+const SUPPORT_RESOLUTION_CATEGORIES = ['Solved','Refunded','Rule Explained','Player Warned','No Action Required','Duplicate','Other'];
 
 function seedAdmin() {
   const db = loadDb();
@@ -819,17 +820,21 @@ async function handler(req, res) {
 
       const actorDiscordId = String(body.actorDiscordId || '').trim() || null;
       const actorRole = String(body.actorRole || '').toLowerCase();
-      const resolutionCategory = String(body.resolutionCategory || '').trim().slice(0, 60);
+      const rawResolutionCategory = String(body.resolutionCategory || '').trim().slice(0, 60);
+      const resolutionCategory = SUPPORT_RESOLUTION_CATEGORIES.find((x) => x.toLowerCase() === rawResolutionCategory.toLowerCase()) || null;
       const resolutionReason = String(body.resolutionReason || '').trim().slice(0, 1500);
 
       if (status === 'resolved') {
+        if (actorRole === 'staff' && !resolutionCategory) {
+          return sendJson(res, 400, { message: 'Staff must choose a valid resolution category.' });
+        }
         if (actorRole === 'staff' && resolutionReason.length < 8) {
           return sendJson(res, 400, { message: 'Staff must provide a clear resolution reason.' });
         }
         request.status = 'resolved';
         request.resolvedAt = now();
         request.resolvedByDiscordId = actorDiscordId;
-        request.resolutionCategory = resolutionCategory || (actorRole === 'staff' ? 'Other' : 'Resolved by player');
+        request.resolutionCategory = actorRole === 'staff' ? resolutionCategory : 'Resolved by player';
         request.resolutionReason = resolutionReason || (actorRole === 'user' ? 'Ticket owner confirmed the issue was resolved.' : null);
         request.emergencyEscalatedAt = null;
         request.emergencyEscalatedByDiscordId = null;
