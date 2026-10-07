@@ -1032,11 +1032,12 @@ const builders = [
     .setDescription('Configure FrontierBOT for this server')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addSubcommand(s => s.setName('view').setDescription('View current bot configuration'))
-    .addSubcommand(s => s.setName('set').setDescription('Set bot channels and staff role')
-      .addChannelOption(o => o.setName('support_channel').setDescription('Channel for support cases').addChannelTypes(ChannelType.GuildText).setRequired(false))
+    .addSubcommand(s => s.setName('set').setDescription('Set bot channels and support roles')
+      .addChannelOption(o => o.setName('support_channel').setDescription('Channel used as the support hub').addChannelTypes(ChannelType.GuildText).setRequired(false))
       .addChannelOption(o => o.setName('logs_channel').setDescription('Channel for moderation logs').addChannelTypes(ChannelType.GuildText).setRequired(false))
       .addChannelOption(o => o.setName('announcements_channel').setDescription('Default announcement channel').addChannelTypes(ChannelType.GuildText).setRequired(false))
-      .addRoleOption(o => o.setName('staff_role').setDescription('Role allowed to handle cases').setRequired(false))),
+      .addRoleOption(o => o.setName('staff_role').setDescription('Role allowed to handle normal support tickets').setRequired(false))
+      .addRoleOption(o => o.setName('higher_ups_role').setDescription('Role notified for emergency ticket escalations').setRequired(false))),
 
   new SlashCommandBuilder()
     .setName('warn')
@@ -1197,7 +1198,7 @@ client.on('messageCreate', async message => {
   if (!api.enabled || message.author.bot || !message.guild || !message.channel?.isTextBased()) return;
 
   const isLegacyThread = Boolean(message.channel.isThread?.());
-  const isTicketRoom = message.channel.type === ChannelType.GuildText && String(message.channel.name || '').startsWith('ticket-');
+  const isTicketRoom = message.channel.type === ChannelType.GuildText && /^(ticket|resolved|emergency)-/.test(String(message.channel.name || ''));
   if (!isLegacyThread && !isTicketRoom) return;
 
   const content = String(message.content || '').trim();
@@ -1206,7 +1207,7 @@ client.on('messageCreate', async message => {
   try {
     const lookup = await api.supportByChannel(message.channel.id);
     const request = lookup.request;
-    if (!request || request.status !== 'open') return;
+    if (!request || !['open', 'escalated'].includes(String(request.status || '').toLowerCase())) return;
 
     const authorRole = request.discordUserId && request.discordUserId === message.author.id ? 'user' : 'staff';
     await api.supportMessage(request.id, {
@@ -1854,7 +1855,8 @@ client.on('interactionCreate', async interaction => {
             '**Support channel:** ' + (config.supportChannelId ? '<#' + config.supportChannelId + '>' : 'Not set') +
             '\n**Logs channel:** ' + (config.logsChannelId ? '<#' + config.logsChannelId + '>' : 'Not set') +
             '\n**Announcements:** ' + (config.announcementsChannelId ? '<#' + config.announcementsChannelId + '>' : 'Not set') +
-            '\n**Staff role:** ' + (config.staffRoleId ? '<@&' + config.staffRoleId + '>' : 'Not set'))],
+            '\n**Staff role:** ' + (config.staffRoleId ? '<@&' + config.staffRoleId + '>' : 'Not set') +
+            '\n**Higher-ups role:** ' + (config.higherUpsRoleId ? '<@&' + config.higherUpsRoleId + '>' : 'Server owner fallback'))],
           ephemeral: true
         });
       }
@@ -1862,10 +1864,12 @@ client.on('interactionCreate', async interaction => {
       const logs = interaction.options.getChannel('logs_channel');
       const announcements = interaction.options.getChannel('announcements_channel');
       const staffRole = interaction.options.getRole('staff_role');
+      const higherUpsRole = interaction.options.getRole('higher_ups_role');
       if (support) config.supportChannelId = support.id;
       if (logs) config.logsChannelId = logs.id;
       if (announcements) config.announcementsChannelId = announcements.id;
       if (staffRole) config.staffRoleId = staffRole.id;
+      if (higherUpsRole) config.higherUpsRoleId = higherUpsRole.id;
       saveState(state);
       return interaction.reply({ embeds: [embed('Setup updated', 'FrontierBOT server configuration has been saved.', COLORS.green)], ephemeral: true });
     }
