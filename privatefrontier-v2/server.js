@@ -1696,6 +1696,7 @@ async function handler(req, res) {
     const target = db.users.find((u) => u.id === adminUserAction[1]);
     const action = adminUserAction[2];
     if (!target || target.isAdmin) return redirect(res, '/admin?msg=Invalid%20user');
+    const beforeState = { bannedAt: target.bannedAt || null, profileHiddenAt: target.profileHiddenAt || null, leaderboardHiddenAt: target.leaderboardHiddenAt || null };
 
     if (action === 'hide-leaderboard') target.leaderboardHiddenAt = now();
     if (action === 'show-leaderboard') target.leaderboardHiddenAt = null;
@@ -1724,6 +1725,8 @@ async function handler(req, res) {
     }
 
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `${action} @${target.username}`, createdAt: now() });
+    audit(db, { actorUserId: auth.user.id, action: 'admin_user_' + action.replaceAll('-', '_'), targetType: 'user', targetId: target.id, before: beforeState, after: { bannedAt: target.bannedAt || null, profileHiddenAt: target.profileHiddenAt || null, leaderboardHiddenAt: target.leaderboardHiddenAt || null } });
+    notify(db, target.id, action === 'ban' ? 'security' : 'moderation', 'Account status updated', 'Staff changed your PrivateFrontier account status.', '/profile');
     saveDb(db);
     return redirect(res, '/admin?msg=Player%20updated');
   }
