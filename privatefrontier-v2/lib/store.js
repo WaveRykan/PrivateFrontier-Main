@@ -78,7 +78,9 @@ function normalizeDb(db) {
     if (!user.mainRegion) user.mainRegion = null;
     if (!Array.isArray(user.acceptableRegions)) user.acceptableRegions = [];
     if (!Array.isArray(user.savedMatchPresets)) user.savedMatchPresets = [];
+    if (!Number.isInteger(user.favoritePresetIndex) || user.favoritePresetIndex < 0 || user.favoritePresetIndex >= user.savedMatchPresets.length) user.favoritePresetIndex = null;
     if (!user.lastMatchSettings) user.lastMatchSettings = null;
+    if (user.displayNameChangedAt === undefined) user.displayNameChangedAt = null;
     if (!user.connections || typeof user.connections !== 'object') user.connections = {};
     user.connections.discord = {
       connected: Boolean(user.discordId),
