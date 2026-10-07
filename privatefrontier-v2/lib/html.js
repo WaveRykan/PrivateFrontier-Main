@@ -267,12 +267,12 @@ function supportPage(db,user,message='',selectedMatchId=''){
     ['general','General Support','Anything that does not fit another category.',false]
   ];
   const selected=selectedMatchId&&db.matches.find(m=>m.id===selectedMatchId)?selectedMatchId:'';
-  const open=(db.supportRequests||[]).filter(r=>r.userId===user.id&&r.status==='open').slice().reverse().slice(0,5);
+  const open=(db.supportRequests||[]).filter(r=>r.userId===user.id&&['open','escalated'].includes(String(r.status||'open'))).slice().reverse().slice(0,5);
   const ok=String(message||'').startsWith('Support request ');
   return layout({title:'Support',user,active:'support',body:`<main class="app-shell">
     <section class="page-head support-head"><div><div class="eyebrow">PLAYER SUPPORT</div><h1>How can we help?</h1><p class="muted">Choose the issue type and include the match link when the problem is tied to a match.</p></div></section>
     ${message?`<div class="${ok?'success':'error'}">${esc(message)}</div>`:''}
-    <form method="post" action="/support" class="support-layout">
+    <form method="post" action="/support" class="support-layout" onsubmit="return confirm('Are you sure you want to open this support ticket? Please review the category, match link, evidence, and details before submitting.')">
       <section class="panel support-form-panel">
         <div class="panel-head"><div><small class="eyebrow">STEP 1</small><h3>Select a category</h3></div></div>
         <div class="support-category-grid">
@@ -294,7 +294,7 @@ function supportPage(db,user,message='',selectedMatchId=''){
         <div class="summary-card"><small>OPEN REQUESTS</small><strong>${open.length}</strong><p>You can have up to 5 open website support requests at once.</p></div>
       </aside>
     </form>
-    <section class="panel support-history"><div class="panel-head"><h3>Your open requests</h3><span>Latest 5</span></div>${open.length?open.map(r=>`<a class="support-history-row" href="/support/${esc(r.id)}"><div><b>${esc(r.categoryLabel||r.category)}</b><small>${esc(r.id)} · ${fmtDate(r.createdAt)}</small></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span><span class="support-chat-link">${r.discordThreadId?'Discord synced':'Waiting for Discord'} · Open chat →</span></a>`).join(''):'<div class="empty">No open support requests.</div>'}</section>
+    <section class="panel support-history"><div class="panel-head"><h3>Your open requests</h3><span>Latest 5</span></div>${open.length?open.map(r=>`<a class="support-history-row" href="/support/${esc(r.id)}"><div><b>${esc(r.categoryLabel||r.category)}</b><small>${esc(r.id)} · ${fmtDate(r.createdAt)}</small></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span><span class="support-chat-link">${(r.discordChannelId||r.discordThreadId)?'Discord synced':'Waiting for Discord'} · Open chat →</span></a>`).join(''):'<div class="empty">No open support requests.</div>'}</section>
     <script>
       (() => {
         const radios=[...document.querySelectorAll('[data-match-required]')];
@@ -321,20 +321,25 @@ function supportPage(db,user,message='',selectedMatchId=''){
 function supportThreadPage(db,user,request,flash=''){
   const requester=player(db,request.userId);
   const messages=(request.messages||[]);
-  const canReply=request.status==='open';
+  const status=String(request.status||'open');
+  const canReply=['open','escalated'].includes(status);
+  const reopen=request.reopenRequest||null;
+  const reopenPending=reopen?.status==='pending';
+  const canRequestReopen=['resolved','closed'].includes(status)&&!reopenPending;
   return layout({title:`Support ${request.id}`,user,active:user.isAdmin?'admin':'support',flash,body:`<main class="app-shell support-chat-shell">
     <section class="page-head"><div><div class="eyebrow">LIVE SUPPORT</div><h1>${esc(request.categoryLabel||request.category)}</h1><p class="muted">${esc(request.id)} · Created ${fmtDate(request.createdAt)}</p></div><div class="support-thread-actions"><span class="status ${esc(request.status)}">${esc(request.status.toUpperCase())}</span><a class="button secondary" href="${user.isAdmin?'/admin/support':'/support'}">← Back</a></div></section>
     <section class="support-chat-layout">
       <article class="panel support-chat-panel">
-        <div class="panel-head"><div><h3>Conversation</h3><span id="syncState">${request.discordThreadId?'Synced with Discord':'Connecting to Discord ticket…'}</span></div></div>
+        <div class="panel-head"><div><h3>Conversation</h3><span id="syncState">${(request.discordChannelId||request.discordThreadId)?'Synced with Discord':'Connecting to Discord ticket room…'}</span></div></div>
         <div class="support-messages" id="supportMessages">${messages.length?messages.map(m=>`<div class="support-message ${m.authorRole==='staff'?'staff':'user'}"><div class="support-message-meta"><b>${esc(m.authorName||'Unknown')}</b><span>${m.source==='discord'?'Discord':'Website'} · ${fmtDate(m.createdAt)}</span></div><p>${esc(m.content)}</p></div>`).join(''):`<div class="empty">No messages yet.</div>`}</div>
-        ${canReply?`<form class="support-reply-form" method="post" action="/support/${esc(request.id)}/reply"><textarea name="message" maxlength="2000" rows="3" placeholder="Reply to this ticket…" required></textarea><button class="primary" type="submit">Send reply</button></form>`:`<div class="neutral-box support-closed-note">This support request is closed.</div>`}
+        ${canReply?`<form class="support-reply-form" method="post" action="/support/${esc(request.id)}/reply"><textarea name="message" maxlength="2000" rows="3" placeholder="Reply to this ticket…" required></textarea><button class="primary" type="submit">Send reply</button></form>`:`<div class="neutral-box support-closed-note">This support request is resolved.</div>`}
+        ${reopenPending?`<div class="summary-card reopen-request-card"><small>REOPEN REQUEST</small><strong>Pending staff review</strong><p>Your request does not reopen the ticket automatically. Staff will review your explanation in Discord and either approve or deny it.</p><p><b>Reason:</b> ${esc(reopen.reason||'')}</p><p><b>What changed:</b> ${esc(reopen.whatChanged||'')}</p></div>`:canRequestReopen?`<section class="panel support-reopen-form"><div class="panel-head"><div><small class="eyebrow">REOPEN REQUEST</small><h3>Need this ticket reviewed again?</h3></div></div><div class="panel-body stack"><p class="muted">A reopen request never opens the ticket instantly. Staff must review and approve it first.</p><button class="secondary" type="button" onclick="if(confirm('Are you sure you want to request reopening this ticket? Only continue if the issue is still unresolved, came back after resolution, or you have important new information.')){this.hidden=true;document.getElementById('reopenForm-${esc(request.id)}').hidden=false}">Request Reopen</button><form id="reopenForm-${esc(request.id)}" method="post" action="/support/${esc(request.id)}/reopen-request" class="stack" hidden><div class="neutral-box">Explain exactly why staff should reopen the ticket. Your request will be reviewed in Discord before anything changes.</div><label>Why should this ticket be reopened?</label><textarea name="reason" minlength="10" maxlength="1500" rows="4" placeholder="Explain why the previous resolution no longer solves the issue." required></textarea><label>What changed since it was resolved?</label><textarea name="whatChanged" minlength="5" maxlength="1500" rows="3" placeholder="Describe new information, a recurring problem, or anything staff should review." required></textarea><label>New Streamable evidence <span class="field-note">Optional</span></label><input name="evidenceUrl" placeholder="https://streamable.com/your-video"><button class="secondary" type="submit">Submit Reopen Request</button></form></div></section>`:``}
       </article>
       <aside class="support-thread-sidebar">
         <div class="summary-card"><small>PLAYER</small><strong>@${esc(requester?.username||'Unknown')}</strong><p>${requester?.discordUsername?`Discord: @${esc(requester.discordUsername)}`:'Discord-linked account'}</p></div>
         ${request.matchId?`<div class="summary-card"><small>MATCH</small><strong>${esc(request.matchId)}</strong><a href="/matches/${esc(request.matchId)}">Open match →</a></div>`:''}
         ${request.evidenceUrl?`<div class="summary-card"><small>EVIDENCE</small><strong>Streamable</strong><a href="${esc(request.evidenceUrl)}" target="_blank" rel="noopener">Open evidence →</a></div>`:''}
-        <div class="summary-card"><small>DISCORD SYNC</small><strong>${request.discordThreadId?'Connected':'Pending'}</strong><p>Replies typed here and messages typed by staff in the Discord ticket thread share the same conversation.</p></div>
+        <div class="summary-card"><small>DISCORD SYNC</small><strong>${(request.discordChannelId||request.discordThreadId)?'Connected':'Pending'}</strong><p>Replies typed here and messages typed in the Discord ticket room share the same conversation.</p></div>
       </aside>
     </section>
     <script>
@@ -347,7 +352,7 @@ function supportThreadPage(db,user,request,flash=''){
           const next=JSON.stringify(data.messages);
           if(next===signature) return;
           signature=next;
-          sync.textContent=data.discordConnected?'Synced with Discord':'Connecting to Discord ticket…';
+          sync.textContent=data.discordConnected?'Synced with Discord':'Connecting to Discord ticket room…';
           list.innerHTML=data.messages.length?data.messages.map(m=>'<div class="support-message '+(m.authorRole==='staff'?'staff':'user')+'"><div class="support-message-meta"><b>'+escapeHtml(m.authorName||'Unknown')+'</b><span>'+escapeHtml(m.source==='discord'?'Discord':'Website')+' · '+new Date(m.createdAt).toLocaleString()+'</span></div><p>'+escapeHtml(m.content)+'</p></div>').join(''):'<div class="empty">No messages yet.</div>';
           list.scrollTop=list.scrollHeight;
         };
@@ -361,11 +366,11 @@ function supportThreadPage(db,user,request,flash=''){
 
 function supportAdminPage(db,user,flash=''){
   const requests=(db.supportRequests||[]).slice().reverse();
-  const openCount=requests.filter(r=>r.status==='open').length;
+  const openCount=requests.filter(r=>['open','escalated'].includes(String(r.status||'open'))).length;
   return layout({title:'Support Queue',user,active:'admin',flash,body:`<main class="app-shell">
     <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Support queue</h1><p class="muted">Website support requests with match and evidence links.</p></div><a class="button secondary" href="/admin">← Admin panel</a></section>
     <section class="stats-grid"><div class="stat"><div class="stat-label">OPEN</div><div class="stat-value">${openCount}</div></div><div class="stat"><div class="stat-label">TOTAL</div><div class="stat-value">${requests.length}</div></div></section>
-    <section class="support-admin-list">${requests.length?requests.map(r=>{const requester=player(db,r.userId);return `<article class="panel support-admin-card"><div class="panel-head"><div><small>${esc(r.id)}</small><h3>${esc(r.categoryLabel||r.category)}</h3></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span></div><div class="support-admin-meta"><span><small>PLAYER</small><b>@${esc(requester?.username||'Unknown')}</b></span><span><small>CREATED</small><b>${esc(fmtDate(r.createdAt))}</b></span>${r.matchId?`<span><small>MATCH</small><a href="/matches/${esc(r.matchId)}">${esc(r.matchId)}</a></span>`:''}</div><p class="support-details">${esc(r.details)}</p><div class="support-admin-actions"><a class="button primary small" href="/support/${esc(r.id)}">Open chat</a>${r.evidenceUrl?`<a class="button secondary small" href="${esc(r.evidenceUrl)}" target="_blank" rel="noopener">Open evidence</a>`:''}${r.matchId?`<a class="button secondary small" href="/matches/${esc(r.matchId)}">Open match</a>`:''}<form method="post" action="/admin/support/${esc(r.id)}/${r.status==='open'?'close':'reopen'}"><button class="${r.status==='open'?'danger-outline':'secondary'} small" type="submit">${r.status==='open'?'Close request':'Reopen request'}</button></form></div></article>`}).join(''):'<section class="panel empty-state"><b>No support requests yet.</b></section>'}</section>
+    <section class="support-admin-list">${requests.length?requests.map(r=>{const requester=player(db,r.userId);return `<article class="panel support-admin-card"><div class="panel-head"><div><small>${esc(r.id)}</small><h3>${esc(r.categoryLabel||r.category)}</h3></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span></div><div class="support-admin-meta"><span><small>PLAYER</small><b>@${esc(requester?.username||'Unknown')}</b></span><span><small>CREATED</small><b>${esc(fmtDate(r.createdAt))}</b></span>${r.matchId?`<span><small>MATCH</small><a href="/matches/${esc(r.matchId)}">${esc(r.matchId)}</a></span>`:''}</div><p class="support-details">${esc(r.details)}</p><div class="support-admin-actions"><a class="button primary small" href="/support/${esc(r.id)}">Open chat</a>${r.evidenceUrl?`<a class="button secondary small" href="${esc(r.evidenceUrl)}" target="_blank" rel="noopener">Open evidence</a>`:''}${r.matchId?`<a class="button secondary small" href="/matches/${esc(r.matchId)}">Open match</a>`:''}${['open','escalated'].includes(String(r.status||'open'))?`<form method="post" action="/admin/support/${esc(r.id)}/resolve" onsubmit="return confirm('Mark this support request as resolved? Only do this when the issue is genuinely solved.')"><button class="danger-outline small" type="submit">Resolve request</button></form>`:`<span class="field-note">${r.reopenRequest?.status==='pending'?'Reopen request pending in Discord':'Resolved · reopen requires review'}</span>`}</div></article>`}).join(''):'<section class="panel empty-state"><b>No support requests yet.</b></section>'}</section>
   </main>`});
 }
 

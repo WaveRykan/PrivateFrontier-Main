@@ -1,6 +1,7 @@
 'use strict';
 
 require('dotenv').config();
+const crypto = require('crypto');
 
 const {
   ActivityType,
@@ -12,6 +13,7 @@ const {
   EmbedBuilder,
   GatewayIntentBits,
   ModalBuilder,
+  OverwriteType,
   PermissionFlagsBits,
   REST,
   Routes,
@@ -164,15 +166,15 @@ class PlatformApi {
     return this.request('/api/bot/support/outbox');
   }
 
-  supportLink(requestId, threadId, staffMessageId) {
+  supportLink(requestId, channelId, staffMessageId) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/link', {
       method: 'POST',
-      body: JSON.stringify({ threadId, staffMessageId })
+      body: JSON.stringify({ channelId, staffMessageId })
     });
   }
 
-  supportByThread(threadId) {
-    return this.request('/api/bot/support/thread/' + encodeURIComponent(threadId));
+  supportByChannel(channelId) {
+    return this.request('/api/bot/support/channel/' + encodeURIComponent(channelId));
   }
 
   supportMessage(requestId, payload) {
@@ -189,16 +191,59 @@ class PlatformApi {
     });
   }
 
-  supportStatus(requestId, status) {
+  supportClaim(requestId, discordId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/claim', {
+      method: 'POST',
+      body: JSON.stringify({ discordId })
+    });
+  }
+
+  supportStatus(requestId, status, metadata = {}) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/status', {
       method: 'POST',
-      body: JSON.stringify({ status })
+      body: JSON.stringify({ status, ...metadata })
+    });
+  }
+
+  supportStateDelivered(requestId, version) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/state-delivered', {
+      method: 'POST',
+      body: JSON.stringify({ version })
+    });
+  }
+
+  supportEmergencyWarning(requestId, discordId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/emergency-warning', {
+      method: 'POST',
+      body: JSON.stringify({ discordId })
+    });
+  }
+
+  supportReopenRequest(requestId, payload) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/reopen-request', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  supportReopenReviewLink(requestId, channelId, messageId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/reopen-review-link', {
+      method: 'POST',
+      body: JSON.stringify({ channelId, messageId })
+    });
+  }
+
+  supportReopenDecision(requestId, decision, reviewerDiscordId, note = '') {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/reopen-decision', {
+      method: 'POST',
+      body: JSON.stringify({ decision, reviewerDiscordId, note })
     });
   }
 }
 
 const api = new PlatformApi();
 const cooldowns = new Map();
+const pendingTicketOpens = new Map();
 
 function nowIso() { return new Date().toISOString(); }
 
@@ -403,6 +448,15 @@ function hasStaffAccess(interaction, config) {
   if (isOwner(interaction)) return true;
   if (interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return true;
   if (config?.staffRoleId && interaction.member?.roles?.cache?.has(config.staffRoleId)) return true;
+  if (config?.higherUpsRoleId && interaction.member?.roles?.cache?.has(config.higherUpsRoleId)) return true;
+  return false;
+}
+
+function hasHigherUpsAccess(interaction, config) {
+  if (!interaction.inGuild()) return false;
+  if (isOwner(interaction)) return true;
+  if (interaction.guild?.ownerId === interaction.user.id) return true;
+  if (config?.higherUpsRoleId && interaction.member?.roles?.cache?.has(config.higherUpsRoleId)) return true;
   return false;
 }
 
@@ -417,6 +471,102 @@ function cooldownHit(key, ms) {
 async function safeReply(interaction, payload) {
   if (interaction.deferred || interaction.replied) return interaction.editReply(payload).catch(() => {});
   return interaction.reply(payload).catch(() => {});
+}
+
+async function createConfirmedTicket(interaction, pending) {
+  const category = TICKET_CATEGORIES[pending.categoryKey];
+  if (!category) return safeReply(interaction, { content: 'That ticket category is no longer available.', embeds: [], components: [] });
+
+  const wait = cooldownHit('ticket:' + pending.guildId + ':' + pending.userId, 60000);
+  if (wait > 0) {
+    return safeReply(interaction, {
+      content: 'Please wait ' + Math.ceil(wait / 1000) + ' seconds before opening another ticket.',
+      embeds: [],
+      components: []
+    });
+  }
+
+  const state = loadState();
+  const config = guildConfig(state, pending.guildId);
+  if (!config.supportChannelId) {
+    return safeReply(interaction, {
+      embeds: [embed('Support is not configured', 'A server manager needs to run /setup set and choose a support channel.', COLORS.yellow)],
+      components: []
+    });
+  }
+
+  if (api.enabled) {
+    try {
+      const synced = await api.supportCreate({
+        discordId: pending.userId,
+        discordUsername: pending.discordUsername,
+        guildId: pending.guildId,
+        category: pending.categoryKey,
+        matchLink: pending.matchLink || '',
+        evidenceUrl: pending.evidenceUrl || '',
+        details: pending.details
+      });
+
+      await syncSupportOutbox().catch(() => {});
+      const syncedId = synced.request?.id || 'ticket';
+
+      await sendGuildLog(interaction.guild, config, embed(
+        'Synced support ticket opened',
+        '**' + syncedId + '** • ' + category.label + '\nSubmitted by <@' + pending.userId + '>',
+        COLORS.navy
+      ));
+
+      return safeReply(interaction, {
+        content: '',
+        embeds: [embed(
+          'Ticket opened',
+          'Your private support room is being created for **' + syncedId + '**. Staff can reply from Discord or the website.',
+          COLORS.green
+        )],
+        components: []
+      });
+    } catch (err) {
+      return safeReply(interaction, {
+        content: '',
+        embeds: [errorEmbed(err.message || 'The website support sync could not create this ticket.')],
+        components: []
+      });
+    }
+  }
+
+  const record = createCase(state, {
+    guildId: pending.guildId,
+    userId: pending.userId,
+    type: 'support',
+    category: pending.categoryKey,
+    categoryLabel: category.label,
+    subject: category.label,
+    matchLink: pending.matchLink || null,
+    evidenceUrl: pending.evidenceUrl || null,
+    details: truncate(pending.details, 3500)
+  });
+
+  const sent = await sendCaseToStaff(interaction.guild, config, record);
+  if (!sent) {
+    return safeReply(interaction, {
+      content: '',
+      embeds: [errorEmbed('I could not send this ticket to the staff support channel. Check the configured channel and bot permissions.')],
+      components: []
+    });
+  }
+
+  saveState(state);
+  await sendGuildLog(interaction.guild, config, embed(
+    'Support ticket opened',
+    '**' + record.id + '** • ' + category.label + '\nSubmitted by <@' + pending.userId + '>',
+    COLORS.navy
+  ));
+
+  return safeReply(interaction, {
+    content: '',
+    embeds: [embed('Ticket opened', 'Your ticket is **' + record.id + '**. Staff can now review it.', COLORS.green)],
+    components: []
+  });
 }
 
 function caseEmbed(record) {
@@ -474,57 +624,363 @@ async function updateCaseMessage(guild, record) {
   await message.edit({ embeds: [caseEmbed(record)], components: [caseRow(record.id, record.status === 'closed')] }).catch(() => {});
 }
 
+function supportStatusLabel(ticket) {
+  const status = String(ticket.status || 'open').toLowerCase();
+  if (status === 'resolved' || status === 'closed') return 'RESOLVED';
+  if (status === 'escalated') return 'EMERGENCY ESCALATED';
+  return 'OPEN';
+}
+
 function syncedSupportEmbed(ticket) {
   const e = embed(
     ticket.categoryLabel || 'PrivateFrontier Support',
     truncate(ticket.details || 'No details provided.', 3500),
-    COLORS.navy
+    ticket.status === 'escalated' ? COLORS.red : COLORS.navy
   ).addFields(
     { name: 'Ticket', value: ticket.id, inline: true },
     { name: 'Player', value: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : '@' + (ticket.username || 'Unknown'), inline: true },
-    { name: 'Status', value: 'OPEN', inline: true }
+    { name: 'Status', value: supportStatusLabel(ticket), inline: true },
+    { name: 'Claimed by', value: ticket.claimedByDiscordId ? '<@' + ticket.claimedByDiscordId + '>' : 'Unclaimed', inline: true }
   );
+
   if (ticket.matchId) e.addFields({ name: 'Match', value: '[Open match](' + WEBSITE_URL + '/matches/' + ticket.matchId + ')', inline: false });
   if (ticket.evidenceUrl) e.addFields({ name: 'Streamable evidence', value: '[Open video](' + ticket.evidenceUrl + ')', inline: false });
+  if (ticket.resolvedAt) e.addFields({ name: 'Resolved', value: '<t:' + Math.floor(new Date(ticket.resolvedAt).getTime() / 1000) + ':R>', inline: true });
+  if (ticket.emergencyEscalatedAt) e.addFields({ name: 'Emergency escalation', value: '<t:' + Math.floor(new Date(ticket.emergencyEscalatedAt).getTime() / 1000) + ':R>', inline: true });
   e.addFields({ name: 'Website chat', value: '[Open synced conversation](' + WEBSITE_URL + '/support/' + ticket.id + ')', inline: false });
   return e;
 }
 
-async function ensureSyncedSupportThread(ticket) {
+function syncedTicketActionRow(ticket) {
+  const status = String(ticket.status || 'open').toLowerCase();
+
+  if (status === 'open') {
+    const claimed = Boolean(ticket.claimedByDiscordId);
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('syncticket:claim:' + ticket.id)
+        .setLabel(claimed ? 'Claimed' : 'Claim Ticket')
+        .setStyle(ButtonStyle.Primary)
+        .setDisabled(claimed),
+      new ButtonBuilder()
+        .setCustomId('syncticket:resolve:' + ticket.id)
+        .setLabel('Resolve Ticket')
+        .setStyle(ButtonStyle.Success)
+    );
+  }
+
+  if (status === 'resolved' || status === 'closed') {
+    const resolvedAt = new Date(ticket.resolvedAt || 0).getTime();
+    const emergencyAvailable = Number.isFinite(resolvedAt) && resolvedAt > 0 && Date.now() <= resolvedAt + 30000;
+    const reopenPending = ticket.reopenRequest?.status === 'pending';
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('syncticket:emergency:' + ticket.id)
+        .setLabel(emergencyAvailable ? 'Emergency Escalation' : 'Emergency Window Expired')
+        .setStyle(ButtonStyle.Danger)
+        .setDisabled(!emergencyAvailable),
+      new ButtonBuilder()
+        .setCustomId('syncticket:reopen:' + ticket.id)
+        .setLabel(reopenPending ? 'Reopen Request Pending' : 'Request Reopen')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(reopenPending)
+    );
+  }
+
+  if (status === 'escalated') {
+    const claimed = Boolean(ticket.claimedByDiscordId);
+    const warned = Boolean(ticket.emergencyMisuseWarningAt);
+    return new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('syncticket:escalated:' + ticket.id)
+        .setLabel('Emergency Escalated')
+        .setStyle(ButtonStyle.Danger)
+        .setDisabled(true),
+      new ButtonBuilder()
+        .setCustomId('syncticket:claim:' + ticket.id)
+        .setLabel(claimed ? 'Claimed' : 'Claim Ticket')
+        .setStyle(ButtonStyle.Primary)
+        .setDisabled(claimed),
+      new ButtonBuilder()
+        .setCustomId('syncticket:resolve:' + ticket.id)
+        .setLabel('Resolve Ticket')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId('syncticket:misusewarn:' + ticket.id)
+        .setLabel(warned ? 'Misuse Warning Issued' : 'Warn Emergency Misuse')
+        .setStyle(ButtonStyle.Danger)
+        .setDisabled(warned)
+    );
+  }
+
+  return null;
+}
+
+function ticketRoomPermissionOverwrites(guild, supportHub, config, ticket) {
+  const overwrites = new Map();
+
+  for (const overwrite of supportHub.permissionOverwrites.cache.values()) {
+    overwrites.set(overwrite.id, {
+      id: overwrite.id,
+      type: overwrite.type,
+      allow: overwrite.allow.bitfield,
+      deny: overwrite.deny.bitfield
+    });
+  }
+
+  const allowFlags = [
+    PermissionFlagsBits.ViewChannel,
+    PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.ReadMessageHistory,
+    PermissionFlagsBits.EmbedLinks,
+    PermissionFlagsBits.AttachFiles
+  ];
+
+  const allowFor = (id, type) => {
+    if (!id) return;
+    const existing = overwrites.get(id);
+    let allow = existing?.allow ?? 0n;
+    let deny = existing?.deny ?? 0n;
+    for (const flag of allowFlags) {
+      allow |= flag;
+      deny &= ~flag;
+    }
+    overwrites.set(id, { id, type, allow, deny });
+  };
+
+  const everyoneId = guild.roles.everyone.id;
+  const everyone = overwrites.get(everyoneId);
+  let everyoneAllow = everyone?.allow ?? 0n;
+  let everyoneDeny = everyone?.deny ?? 0n;
+  everyoneAllow &= ~PermissionFlagsBits.ViewChannel;
+  everyoneDeny |= PermissionFlagsBits.ViewChannel;
+  overwrites.set(everyoneId, {
+    id: everyoneId,
+    type: OverwriteType.Role,
+    allow: everyoneAllow,
+    deny: everyoneDeny
+  });
+
+  allowFor(guild.members.me?.id, OverwriteType.Member);
+  allowFor(config.staffRoleId, OverwriteType.Role);
+  allowFor(ticket.discordUserId, OverwriteType.Member);
+
+  return [...overwrites.values()];
+}
+
+async function refreshSyncedSupportMessage(room, ticket) {
+  if (!room?.isTextBased() || !ticket?.discordStaffMessageId) return;
+  const message = await room.messages.fetch(ticket.discordStaffMessageId).catch(() => null);
+  if (!message) return;
+  const row = syncedTicketActionRow(ticket);
+  await message.edit({
+    embeds: [syncedSupportEmbed(ticket)],
+    components: row ? [row] : []
+  }).catch(() => {});
+}
+
+function scheduleEmergencyExpiry(room, ticket) {
+  const resolvedAt = new Date(ticket?.resolvedAt || 0).getTime();
+  if (!Number.isFinite(resolvedAt) || resolvedAt <= 0) return;
+  const delay = resolvedAt + 30500 - Date.now();
+  if (delay <= 0 || delay > 31000) return;
+
+  setTimeout(async () => {
+    try {
+      const lookup = await api.supportByChannel(room.id);
+      if (String(lookup.request?.status || '') !== 'resolved') return;
+      await refreshSyncedSupportMessage(room, lookup.request);
+    } catch {}
+  }, delay);
+}
+
+async function setTicketOwnerSendPermission(room, discordUserId, canSend) {
+  if (!room || !discordUserId || !room.permissionOverwrites?.edit) return;
+  await room.permissionOverwrites.edit(discordUserId, {
+    ViewChannel: true,
+    ReadMessageHistory: true,
+    SendMessages: canSend,
+    EmbedLinks: true,
+    AttachFiles: true
+  }).catch(() => {});
+}
+
+async function grantHigherUpsAccess(room, guild, config) {
+  if (config.higherUpsRoleId && room.permissionOverwrites?.edit) {
+    await room.permissionOverwrites.edit(config.higherUpsRoleId, {
+      ViewChannel: true,
+      SendMessages: true,
+      ReadMessageHistory: true,
+      EmbedLinks: true,
+      AttachFiles: true
+    }).catch(() => {});
+    return '<@&' + config.higherUpsRoleId + '>';
+  }
+  return '<@' + guild.ownerId + '>';
+}
+
+function reopenReviewEmbed(ticket) {
+  const reopen = ticket.reopenRequest || {};
+  const e = embed(
+    'Reopen Request • ' + (ticket.categoryLabel || 'Support'),
+    'A resolved ticket has been submitted for review. **Do not reopen it automatically** — review the explanation first.',
+    COLORS.yellow
+  ).addFields(
+    { name: 'Ticket', value: ticket.id, inline: true },
+    { name: 'Player', value: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : '@' + (ticket.username || 'Unknown'), inline: true },
+    { name: 'Current status', value: String(ticket.status || 'resolved').toUpperCase(), inline: true },
+    { name: 'Why should it be reopened?', value: truncate(reopen.reason || 'No reason provided.', 1000), inline: false },
+    { name: 'What changed since resolution?', value: truncate(reopen.whatChanged || 'No update provided.', 1000), inline: false }
+  );
+  if (reopen.evidenceUrl) e.addFields({ name: 'New Streamable evidence', value: '[Open video](' + reopen.evidenceUrl + ')', inline: false });
+  if (ticket.discordChannelId) e.addFields({ name: 'Original Discord ticket', value: '<#' + ticket.discordChannelId + '>', inline: false });
+  e.addFields({ name: 'Website ticket', value: '[Open ticket](' + WEBSITE_URL + '/support/' + ticket.id + ')', inline: false });
+  return e;
+}
+
+function reopenReviewRow(ticketId, disabled = false) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('reopenreview:approve:' + ticketId)
+      .setLabel('Approve Reopen')
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId('reopenreview:deny:' + ticketId)
+      .setLabel('Deny Reopen')
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(disabled)
+  );
+}
+
+function reviewRoomOverwrites(guild, config) {
+  const overwrites = [{
+    id: guild.roles.everyone.id,
+    type: OverwriteType.Role,
+    deny: PermissionFlagsBits.ViewChannel,
+    allow: 0n
+  }];
+  const allow = PermissionFlagsBits.ViewChannel |
+    PermissionFlagsBits.SendMessages |
+    PermissionFlagsBits.ReadMessageHistory |
+    PermissionFlagsBits.EmbedLinks |
+    PermissionFlagsBits.AttachFiles;
+
+  if (guild.members.me?.id) overwrites.push({ id: guild.members.me.id, type: OverwriteType.Member, allow, deny: 0n });
+  if (guild.ownerId) overwrites.push({ id: guild.ownerId, type: OverwriteType.Member, allow, deny: 0n });
+  if (config.staffRoleId) overwrites.push({ id: config.staffRoleId, type: OverwriteType.Role, allow, deny: 0n });
+  if (config.higherUpsRoleId && config.higherUpsRoleId !== config.staffRoleId) {
+    overwrites.push({ id: config.higherUpsRoleId, type: OverwriteType.Role, allow, deny: 0n });
+  }
+  return overwrites;
+}
+
+async function ensureReopenRequestsRoom(guild, config) {
+  if (config.reopenRequestsChannelId) {
+    const existing = await guild.channels.fetch(config.reopenRequestsChannelId).catch(() => null);
+    if (existing?.type === ChannelType.GuildText) return existing;
+    config.reopenRequestsChannelId = null;
+  }
+
+  const supportHub = config.supportChannelId
+    ? await guild.channels.fetch(config.supportChannelId).catch(() => null)
+    : null;
+
+  const room = await guild.channels.create({
+    name: 'reopen-requests',
+    type: ChannelType.GuildText,
+    parent: supportHub?.parentId || undefined,
+    topic: 'PrivateFrontier resolved-ticket reopen requests awaiting staff review',
+    permissionOverwrites: reviewRoomOverwrites(guild, config),
+    reason: 'PrivateFrontier reopen request review room'
+  }).catch((err) => {
+    console.error('[support sync] reopen-requests room creation failed:', err.message || err);
+    return null;
+  });
+
+  if (!room) return null;
+  config.reopenRequestsChannelId = room.id;
+  const state = loadState();
+  guildConfig(state, guild.id).reopenRequestsChannelId = room.id;
+  saveState(state);
+
+  await room.send({
+    embeds: [embed(
+      'Reopen request review',
+      'Resolved tickets that ask to be reopened will appear here. Review the player\'s reason and new information before choosing **Approve Reopen** or **Deny Reopen**.',
+      COLORS.navy
+    )]
+  }).catch(() => {});
+
+  return room;
+}
+
+async function ensureSyncedSupportRoom(ticket) {
   const guild = client.guilds.cache.get(ticket.guildId) || await client.guilds.fetch(ticket.guildId).catch(() => null);
   if (!guild) return false;
+
   const state = loadState();
   const config = guildConfig(state, guild.id);
   if (!config.supportChannelId) return false;
-  const channel = await guild.channels.fetch(config.supportChannelId).catch(() => null);
-  if (!channel?.isTextBased() || channel.isThread?.()) return false;
+
+  const supportHub = await guild.channels.fetch(config.supportChannelId).catch(() => null);
+  if (!supportHub || supportHub.type !== ChannelType.GuildText) return false;
 
   const me = guild.members.me;
-  const perms = channel.permissionsFor(me);
-  if (!perms?.has(PermissionFlagsBits.SendMessages) || !perms?.has(PermissionFlagsBits.CreatePublicThreads) || !perms?.has(PermissionFlagsBits.SendMessagesInThreads)) {
+  if (!me?.permissions.has(PermissionFlagsBits.ManageChannels) || !me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
+    console.error('[support sync] FrontierBOT needs Manage Channels and Manage Roles to create private ticket rooms.');
     return false;
   }
 
-  const staffMessage = await channel.send({ embeds: [syncedSupportEmbed(ticket)] }).catch(() => null);
-  if (!staffMessage) return false;
+  const playerName = String(ticket.username || 'player')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 16) || 'player';
+  const shortId = String(ticket.id || 'ticket').replace(/^sup_/, '').slice(0, 8).toLowerCase();
+  const roomName = ('ticket-' + playerName + '-' + shortId).slice(0, 100);
 
-  const threadName = (ticket.id + ' • ' + (ticket.categoryLabel || 'Support')).slice(0, 100);
-  const thread = await staffMessage.startThread({
-    name: threadName,
-    autoArchiveDuration: 1440,
+  const room = await guild.channels.create({
+    name: roomName,
+    type: ChannelType.GuildText,
+    parent: supportHub.parentId || undefined,
+    topic: ('PrivateFrontier synced support • ' + ticket.id + ' • ' + (ticket.categoryLabel || 'Support')).slice(0, 1024),
+    permissionOverwrites: ticketRoomPermissionOverwrites(guild, supportHub, config, ticket),
     reason: 'PrivateFrontier synced support ticket'
+  }).catch((err) => {
+    console.error('[support sync] ticket room creation failed:', err.message || err);
+    return null;
+  });
+
+  if (!room) return false;
+
+  const row = syncedTicketActionRow(ticket);
+  const staffMessage = await room.send({
+    content: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : undefined,
+    embeds: [syncedSupportEmbed(ticket)],
+    components: row ? [row] : []
   }).catch(() => null);
 
-  if (!thread) {
-    await staffMessage.delete().catch(() => {});
+  if (!staffMessage) {
+    await room.delete('PrivateFrontier ticket setup failed').catch(() => {});
     return false;
   }
 
-  await thread.send({
-    content: 'This thread is synced with the PrivateFrontier website. Staff messages typed here will appear in the website support chat.'
+  try {
+    await api.supportLink(ticket.id, room.id, staffMessage.id);
+  } catch (err) {
+    await room.delete('PrivateFrontier ticket could not be linked to the website').catch(() => {});
+    throw err;
+  }
+
+  await room.send({
+    embeds: [embed(
+      'Private support room',
+      'This room is synced with the PrivateFrontier website. The ticket owner and support staff can talk here. Use **Resolve Ticket** only when the issue is genuinely solved.',
+      COLORS.navy
+    )]
   }).catch(() => {});
 
-  await api.supportLink(ticket.id, thread.id, staffMessage.id);
   return true;
 }
 
@@ -536,20 +992,72 @@ async function syncSupportOutbox() {
     const outbox = await api.supportOutbox();
 
     for (const ticket of outbox.tickets || []) {
-      await ensureSyncedSupportThread(ticket).catch(() => false);
+      await ensureSyncedSupportRoom(ticket).catch(() => false);
     }
 
     for (const item of outbox.messages || []) {
       const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID).catch(() => null);
       if (!guild) continue;
-      const thread = await guild.channels.fetch(item.threadId).catch(() => null);
-      if (!thread?.isThread?.()) continue;
+      const channelId = item.channelId || item.threadId;
+      const room = await guild.channels.fetch(channelId).catch(() => null);
+      if (!room?.isTextBased()) continue;
       const msg = item.message || {};
       const title = (msg.authorRole === 'staff' ? 'Website staff reply' : 'Website player reply') + ' • ' + (msg.authorName || 'Unknown');
-      const sent = await thread.send({
+      const sent = await room.send({
         embeds: [embed(title, truncate(msg.content || '', 2000), msg.authorRole === 'staff' ? COLORS.navy : COLORS.red)]
       }).catch(() => null);
       if (sent) await api.supportDelivered(msg.id).catch(() => {});
+    }
+
+    for (const item of outbox.updates || []) {
+      const request = item.request || {};
+      const guild = client.guilds.cache.get(request.guildId || GUILD_ID) || await client.guilds.fetch(request.guildId || GUILD_ID).catch(() => null);
+      if (!guild) continue;
+      const room = await guild.channels.fetch(request.discordChannelId).catch(() => null);
+      if (!room?.isTextBased()) continue;
+
+      const state = loadState();
+      const config = guildConfig(state, guild.id);
+      const status = String(request.status || 'open').toLowerCase();
+      const baseName = String(room.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+
+      if (status === 'resolved' || status === 'closed') {
+        await setTicketOwnerSendPermission(room, request.discordUserId, false);
+        await room.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
+        await refreshSyncedSupportMessage(room, request);
+        scheduleEmergencyExpiry(room, request);
+      } else if (status === 'escalated') {
+        await setTicketOwnerSendPermission(room, request.discordUserId, true);
+        await grantHigherUpsAccess(room, guild, config);
+        await room.setName(('emergency-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
+        await refreshSyncedSupportMessage(room, request);
+      } else {
+        await setTicketOwnerSendPermission(room, request.discordUserId, true);
+        await room.setName(('ticket-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
+        await refreshSyncedSupportMessage(room, request);
+      }
+
+      await api.supportStateDelivered(request.id, item.version).catch(() => {});
+    }
+
+    for (const item of outbox.reopenRequests || []) {
+      const request = item.request || {};
+      const guild = client.guilds.cache.get(request.guildId || GUILD_ID) || await client.guilds.fetch(request.guildId || GUILD_ID).catch(() => null);
+      if (!guild) continue;
+      const state = loadState();
+      const config = guildConfig(state, guild.id);
+      const reviewRoom = await ensureReopenRequestsRoom(guild, config);
+      if (!reviewRoom) continue;
+
+      const reviewMessage = await reviewRoom.send({
+        embeds: [reopenReviewEmbed(request)],
+        components: [reopenReviewRow(request.id)]
+      }).catch(() => null);
+      if (!reviewMessage) continue;
+
+      await api.supportReopenReviewLink(request.id, reviewRoom.id, reviewMessage.id).catch(async () => {
+        await reviewMessage.delete().catch(() => {});
+      });
     }
   } catch (err) {
     if (err.code !== 'API_NOT_CONFIGURED') console.error('[support sync]', err.message || err);
@@ -736,11 +1244,12 @@ const builders = [
     .setDescription('Configure FrontierBOT for this server')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addSubcommand(s => s.setName('view').setDescription('View current bot configuration'))
-    .addSubcommand(s => s.setName('set').setDescription('Set bot channels and staff role')
-      .addChannelOption(o => o.setName('support_channel').setDescription('Channel for support cases').addChannelTypes(ChannelType.GuildText).setRequired(false))
+    .addSubcommand(s => s.setName('set').setDescription('Set bot channels and support roles')
+      .addChannelOption(o => o.setName('support_channel').setDescription('Channel used as the support hub').addChannelTypes(ChannelType.GuildText).setRequired(false))
       .addChannelOption(o => o.setName('logs_channel').setDescription('Channel for moderation logs').addChannelTypes(ChannelType.GuildText).setRequired(false))
       .addChannelOption(o => o.setName('announcements_channel').setDescription('Default announcement channel').addChannelTypes(ChannelType.GuildText).setRequired(false))
-      .addRoleOption(o => o.setName('staff_role').setDescription('Role allowed to handle cases').setRequired(false))),
+      .addRoleOption(o => o.setName('staff_role').setDescription('Role allowed to handle normal support tickets').setRequired(false))
+      .addRoleOption(o => o.setName('higher_ups_role').setDescription('Role notified for emergency ticket escalations').setRequired(false))),
 
   new SlashCommandBuilder()
     .setName('warn')
@@ -898,19 +1407,25 @@ client.once('clientReady', () => {
 });
 
 client.on('messageCreate', async message => {
-  if (!api.enabled || message.author.bot || !message.guild || !message.channel?.isThread?.()) return;
+  if (!api.enabled || message.author.bot || !message.guild || !message.channel?.isTextBased()) return;
+
+  const isLegacyThread = Boolean(message.channel.isThread?.());
+  const isTicketRoom = message.channel.type === ChannelType.GuildText && /^(ticket|resolved|emergency)-/.test(String(message.channel.name || ''));
+  if (!isLegacyThread && !isTicketRoom) return;
+
   const content = String(message.content || '').trim();
   if (!content) return;
 
   try {
-    const lookup = await api.supportByThread(message.channel.id);
+    const lookup = await api.supportByChannel(message.channel.id);
     const request = lookup.request;
-    if (!request || request.status !== 'open') return;
+    if (!request || !['open', 'escalated'].includes(String(request.status || '').toLowerCase())) return;
 
+    const authorRole = request.discordUserId && request.discordUserId === message.author.id ? 'user' : 'staff';
     await api.supportMessage(request.id, {
       authorDiscordId: message.author.id,
       authorName: message.member?.displayName || message.author.globalName || message.author.username,
-      authorRole: 'staff',
+      authorRole,
       content
     });
   } catch (err) {
@@ -922,6 +1437,418 @@ client.on('messageCreate', async message => {
 
 client.on('interactionCreate', async interaction => {
   try {
+    if (interaction.isButton() && interaction.customId.startsWith('ticketopen:')) {
+      const [, action, token] = interaction.customId.split(':');
+      const pending = pendingTicketOpens.get(token);
+
+      if (!pending || pending.userId !== interaction.user.id || pending.guildId !== interaction.guildId || pending.expiresAt <= Date.now()) {
+        if (pending) pendingTicketOpens.delete(token);
+        return safeReply(interaction, {
+          content: 'This ticket confirmation expired. Please open the support form again.',
+          embeds: [],
+          components: [],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'no') {
+        pendingTicketOpens.delete(token);
+        return interaction.update({
+          embeds: [embed('Ticket cancelled', 'No ticket was opened. You can review your information and try again whenever you are ready.', COLORS.navy)],
+          components: []
+        });
+      }
+
+      if (action === 'yes') {
+        pendingTicketOpens.delete(token);
+        await interaction.deferUpdate();
+        return createConfirmedTicket(interaction, pending);
+      }
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith('syncticket:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This ticket action only works inside the server.', ephemeral: true });
+
+      const parts = interaction.customId.split(':');
+      const action = parts[1];
+      const requestId = parts[2];
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+
+      let lookup;
+      try {
+        lookup = await api.supportByChannel(interaction.channelId);
+      } catch (err) {
+        return safeReply(interaction, { content: 'I could not load this synced ticket. Please try again.', ephemeral: true });
+      }
+
+      let request = lookup.request;
+      if (!request || request.id !== requestId) return safeReply(interaction, { content: 'This ticket action is no longer valid.', ephemeral: true });
+
+      const isTicketOwner = request.discordUserId === interaction.user.id;
+      const isStaff = hasStaffAccess(interaction, config);
+      const status = String(request.status || 'open').toLowerCase();
+
+      if (action === 'claim') {
+        if (!isStaff) return safeReply(interaction, { content: 'Only support staff can claim tickets.', ephemeral: true });
+        if (status !== 'open' && status !== 'escalated') return safeReply(interaction, { content: 'Resolved tickets cannot be claimed.', ephemeral: true });
+        if (request.claimedByDiscordId) {
+          return safeReply(interaction, { content: 'This ticket is already claimed by <@' + request.claimedByDiscordId + '>.' , ephemeral: true });
+        }
+
+        await interaction.deferReply({ ephemeral: true });
+        try {
+          await api.supportClaim(request.id, interaction.user.id);
+          request = (await api.supportByChannel(interaction.channelId)).request;
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
+          await sendGuildLog(interaction.guild, config, embed(
+            'Support ticket claimed',
+            '**' + request.id + '** was claimed by <@' + interaction.user.id + '>.',
+            COLORS.navy
+          ));
+          return interaction.editReply({ content: 'You claimed **' + request.id + '**.' });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not claim this ticket.' });
+        }
+      }
+
+      if (action === 'resolve') {
+        if (!isTicketOwner && !isStaff) return safeReply(interaction, { content: 'Only the ticket owner or support staff can resolve this ticket.', ephemeral: true });
+        if (status !== 'open' && status !== 'escalated') return safeReply(interaction, { content: 'This ticket is already resolved.', ephemeral: true });
+
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('syncticket:resolveyes:' + request.id).setLabel('Yes, Resolve Ticket').setStyle(ButtonStyle.Success),
+          new ButtonBuilder().setCustomId('syncticket:cancel:' + request.id).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        );
+
+        return interaction.reply({
+          embeds: [embed(
+            'Mark this ticket as resolved?',
+            'Only resolve this ticket if the issue is **genuinely solved**. Do **not** mark it resolved just because a staff member, opponent, or another player tells you to.\n\nOnce resolved, the ticket will be locked. If something seriously wrong happens immediately afterward, the ticket owner has **30 seconds** to use Emergency Escalation.',
+            COLORS.yellow
+          )],
+          components: [row],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'resolveyes') {
+        if (!isTicketOwner && !isStaff) return safeReply(interaction, { content: 'Only the ticket owner or support staff can resolve this ticket.', ephemeral: true });
+        if (status !== 'open' && status !== 'escalated') return safeReply(interaction, { content: 'This ticket is already resolved.', ephemeral: true });
+
+        await interaction.deferUpdate();
+        try {
+          await api.supportStatus(request.id, 'resolved', {
+            actorDiscordId: interaction.user.id,
+            actorRole: isTicketOwner ? 'user' : 'staff'
+          });
+          request = (await api.supportByChannel(interaction.channelId)).request;
+
+          await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, false);
+          const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+          await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket resolved').catch(() => {});
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
+          scheduleEmergencyExpiry(interaction.channel, request);
+
+          await interaction.channel.send({
+            embeds: [embed(
+              'Ticket resolved',
+              'This ticket has been marked as resolved by <@' + interaction.user.id + '>.\n\nThe ticket owner has **30 seconds** to use **Emergency Escalation** if there is a serious unresolved problem. Do not use emergency escalation for ordinary follow-up or because someone tells you to.',
+              COLORS.green
+            )]
+          }).catch(() => {});
+
+          await sendGuildLog(interaction.guild, config, embed(
+            'Support ticket resolved',
+            '**' + request.id + '** was resolved by <@' + interaction.user.id + '>.',
+            COLORS.green
+          ));
+
+          return interaction.editReply({
+            embeds: [embed('Ticket resolved', 'The ticket is now resolved and locked. The 30-second emergency window has started.', COLORS.green)],
+            components: []
+          });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not resolve this ticket.', embeds: [], components: [] });
+        }
+      }
+
+      if (action === 'reopen') {
+        if (!isTicketOwner) return safeReply(interaction, { content: 'Only the ticket owner can request reopening.', ephemeral: true });
+        if (!['resolved', 'closed'].includes(status)) return safeReply(interaction, { content: 'Only resolved tickets can request reopening.', ephemeral: true });
+        if (request.reopenRequest?.status === 'pending') return safeReply(interaction, { content: 'A reopen request is already pending staff review.', ephemeral: true });
+
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('syncticket:reopencontinue:' + request.id).setLabel('Continue').setStyle(ButtonStyle.Primary),
+          new ButtonBuilder().setCustomId('syncticket:cancel:' + request.id).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        );
+
+        return interaction.reply({
+          embeds: [embed(
+            'Request to reopen this ticket?',
+            'Reopening is **not automatic**. Staff will review your explanation first.\n\nOnly continue if the issue is still unresolved, came back after the ticket was resolved, or you have important new information that changes the situation.',
+            COLORS.yellow
+          )],
+          components: [row],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'reopencontinue') {
+        if (!isTicketOwner) return safeReply(interaction, { content: 'Only the ticket owner can request reopening.', ephemeral: true });
+        if (!['resolved', 'closed'].includes(status)) return safeReply(interaction, { content: 'Only resolved tickets can request reopening.', ephemeral: true });
+        if (request.reopenRequest?.status === 'pending') return safeReply(interaction, { content: 'A reopen request is already pending staff review.', ephemeral: true });
+
+        const modal = new ModalBuilder()
+          .setCustomId('syncticket:reopensubmit:' + request.id)
+          .setTitle('Request Ticket Reopen');
+
+        const reason = new TextInputBuilder()
+          .setCustomId('reopen_reason')
+          .setLabel('Why should this ticket be reopened?')
+          .setStyle(TextInputStyle.Paragraph)
+          .setPlaceholder('Explain why the previous resolution no longer solves the issue.')
+          .setRequired(true)
+          .setMinLength(10)
+          .setMaxLength(1500);
+
+        const changed = new TextInputBuilder()
+          .setCustomId('reopen_changed')
+          .setLabel('What changed since it was resolved?')
+          .setStyle(TextInputStyle.Paragraph)
+          .setPlaceholder('Describe new information, a recurring problem, or what staff should review.')
+          .setRequired(true)
+          .setMinLength(5)
+          .setMaxLength(1500);
+
+        const evidence = new TextInputBuilder()
+          .setCustomId('reopen_evidence')
+          .setLabel('New Streamable evidence (optional)')
+          .setStyle(TextInputStyle.Short)
+          .setPlaceholder('https://streamable.com/your-video')
+          .setRequired(false)
+          .setMaxLength(500);
+
+        modal.addComponents(
+          new ActionRowBuilder().addComponents(reason),
+          new ActionRowBuilder().addComponents(changed),
+          new ActionRowBuilder().addComponents(evidence)
+        );
+        return interaction.showModal(modal);
+      }
+
+      if (action === 'emergency') {
+        if (!isTicketOwner) return safeReply(interaction, { content: 'Emergency escalation is reserved for the ticket owner.', ephemeral: true });
+        if (status !== 'resolved' && status !== 'closed') return safeReply(interaction, { content: 'Emergency escalation is only available immediately after a ticket is resolved.', ephemeral: true });
+
+        const resolvedAt = new Date(request.resolvedAt || 0).getTime();
+        const remaining = resolvedAt + 30000 - Date.now();
+        if (!Number.isFinite(resolvedAt) || resolvedAt <= 0 || remaining <= 0) {
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          return safeReply(interaction, { content: 'The 30-second emergency escalation window has expired.', ephemeral: true });
+        }
+
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('syncticket:emergencyyes:' + request.id).setLabel('Escalate to Higher-Ups').setStyle(ButtonStyle.Danger),
+          new ButtonBuilder().setCustomId('syncticket:cancel:' + request.id).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        );
+
+        return interaction.reply({
+          embeds: [embed(
+            'Emergency escalation — read carefully',
+            'Use this **only** when the ticket was resolved but a serious problem is still unresolved and needs higher-level review.\n\nMisusing emergency escalation, spamming it, or using it for something that is not genuinely urgent may result in a **warning or loss of support access**. Higher-ups will review the escalation.\n\nYou have ' + Math.max(1, Math.ceil(remaining / 1000)) + ' seconds left.',
+            COLORS.red
+          )],
+          components: [row],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'emergencyyes') {
+        if (!isTicketOwner) return safeReply(interaction, { content: 'Emergency escalation is reserved for the ticket owner.', ephemeral: true });
+        if (status !== 'resolved' && status !== 'closed') return safeReply(interaction, { content: 'This ticket cannot be emergency escalated in its current state.', ephemeral: true });
+
+        const resolvedAt = new Date(request.resolvedAt || 0).getTime();
+        if (!Number.isFinite(resolvedAt) || resolvedAt <= 0 || Date.now() > resolvedAt + 30000) {
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          return safeReply(interaction, { content: 'The 30-second emergency escalation window has expired.', ephemeral: true });
+        }
+
+        await interaction.deferUpdate();
+        try {
+          await api.supportStatus(request.id, 'escalated', {
+            actorDiscordId: interaction.user.id,
+            actorRole: 'user'
+          });
+          request = (await api.supportByChannel(interaction.channelId)).request;
+
+          await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, true);
+          const higherUpsMention = await grantHigherUpsAccess(interaction.channel, interaction.guild, config);
+          const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+          await interaction.channel.setName(('emergency-' + baseName).slice(0, 100), 'PrivateFrontier emergency escalation').catch(() => {});
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
+
+          await interaction.channel.send({
+            content: higherUpsMention,
+            embeds: [embed(
+              'Emergency ticket escalation',
+              'The ticket owner <@' + interaction.user.id + '> has requested higher-level review.\n\n**Ticket:** ' + request.id + '\nHigher-ups should review the conversation and decide the next action. Misuse can be handled with the normal warning system.',
+              COLORS.red
+            )],
+            allowedMentions: config.higherUpsRoleId
+              ? { roles: [config.higherUpsRoleId], users: [] }
+              : { roles: [], users: [interaction.guild.ownerId] }
+          }).catch(() => {});
+
+          await sendGuildLog(interaction.guild, config, embed(
+            'Emergency support escalation',
+            '**' + request.id + '** was escalated by <@' + interaction.user.id + '> for higher-level review.',
+            COLORS.red
+          ));
+
+          return interaction.editReply({
+            embeds: [embed('Escalated to higher-ups', 'Your emergency escalation was sent for higher-level review. Please use this process only when genuinely necessary.', COLORS.red)],
+            components: []
+          });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not escalate this ticket.', embeds: [], components: [] });
+        }
+      }
+
+      if (action === 'misusewarn') {
+        if (!hasHigherUpsAccess(interaction, config)) {
+          return safeReply(interaction, { content: 'Only the configured higher-ups role or server owner can issue an emergency misuse warning.', ephemeral: true });
+        }
+        if (status !== 'escalated') {
+          return safeReply(interaction, { content: 'This action is only available on an emergency-escalated ticket.', ephemeral: true });
+        }
+        if (request.emergencyMisuseWarningAt) {
+          return safeReply(interaction, { content: 'An emergency misuse warning has already been issued for this ticket.', ephemeral: true });
+        }
+
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('syncticket:misusewarnyes:' + request.id).setLabel('Yes, Issue Warning').setStyle(ButtonStyle.Danger),
+          new ButtonBuilder().setCustomId('syncticket:cancel:' + request.id).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        );
+
+        return interaction.reply({
+          embeds: [embed(
+            'Issue an emergency misuse warning?',
+            'Only issue this warning after reviewing the ticket and confirming that **Emergency Escalation was used without a genuine urgent reason**. This will add a formal warning to the ticket owner\'s moderation history.',
+            COLORS.red
+          )],
+          components: [row],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'misusewarnyes') {
+        if (!hasHigherUpsAccess(interaction, config)) {
+          return safeReply(interaction, { content: 'Only the configured higher-ups role or server owner can issue this warning.', ephemeral: true });
+        }
+        if (status !== 'escalated') {
+          return safeReply(interaction, { content: 'This action is only available on an emergency-escalated ticket.', ephemeral: true });
+        }
+        if (request.emergencyMisuseWarningAt) {
+          return safeReply(interaction, { content: 'An emergency misuse warning has already been issued for this ticket.', ephemeral: true });
+        }
+
+        await interaction.deferUpdate();
+        try {
+          await api.supportEmergencyWarning(request.id, interaction.user.id);
+          const reason = 'Misuse of Emergency Escalation on support ticket ' + request.id;
+          const list = addWarning(state, interaction.guildId, request.discordUserId, {
+            id: Date.now().toString(36),
+            reason,
+            moderatorId: interaction.user.id,
+            createdAt: nowIso()
+          });
+          addModerationAction(state, {
+            id: Date.now().toString(36) + 'emg',
+            guildId: interaction.guildId,
+            targetUserId: request.discordUserId,
+            moderatorId: interaction.user.id,
+            type: 'warn',
+            reason,
+            createdAt: nowIso(),
+            ticketId: request.id
+          });
+          saveState(state);
+
+          request = (await api.supportByChannel(interaction.channelId)).request;
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
+
+          const target = await client.users.fetch(request.discordUserId).catch(() => null);
+          if (target) {
+            await target.send({
+              embeds: [embed(
+                'PrivateFrontier warning',
+                'You received a warning for misuse of **Emergency Escalation** on ticket **' + request.id + '**.\n\nEmergency escalation is reserved for serious unresolved issues that genuinely require higher-level review.\n\nWarning count: **' + list.length + '**',
+                COLORS.yellow
+              )]
+            }).catch(() => {});
+          }
+
+          await interaction.channel.send({
+            embeds: [embed(
+              'Emergency misuse warning issued',
+              '<@' + request.discordUserId + '> received a formal warning after higher-level review of this emergency escalation.',
+              COLORS.yellow
+            )]
+          }).catch(() => {});
+
+          await sendGuildLog(interaction.guild, config, embed(
+            'Emergency misuse warning',
+            '<@' + request.discordUserId + '> was warned by <@' + interaction.user.id + '> for misuse of Emergency Escalation on **' + request.id + '**.',
+            COLORS.yellow
+          ));
+
+          return interaction.editReply({
+            embeds: [embed('Warning issued', 'A formal warning was added to the ticket owner\'s moderation history.', COLORS.yellow)],
+            components: []
+          });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not issue the warning.', embeds: [], components: [] });
+        }
+      }
+
+      if (action === 'cancel') {
+        return interaction.update({
+          embeds: [embed('Action cancelled', 'No changes were made to the ticket.', COLORS.navy)],
+          components: []
+        });
+      }
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith('reopenreview:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const [, action, requestId] = interaction.customId.split(':');
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Support staff access required.', ephemeral: true });
+      if (!['approve', 'deny'].includes(action)) return safeReply(interaction, { content: 'Unknown reopen review action.', ephemeral: true });
+
+      const modal = new ModalBuilder()
+        .setCustomId('reopenreview:submit:' + (action === 'approve' ? 'approved' : 'denied') + ':' + requestId)
+        .setTitle(action === 'approve' ? 'Approve Ticket Reopen' : 'Deny Ticket Reopen');
+
+      const note = new TextInputBuilder()
+        .setCustomId('review_note')
+        .setLabel(action === 'approve' ? 'Review note (optional)' : 'Why are you denying this request?')
+        .setStyle(TextInputStyle.Paragraph)
+        .setPlaceholder(action === 'approve' ? 'Optional note for the player and support record.' : 'Explain why the ticket should stay resolved.')
+        .setRequired(action === 'deny')
+        .setMinLength(action === 'deny' ? 5 : 0)
+        .setMaxLength(1000);
+
+      modal.addComponents(new ActionRowBuilder().addComponents(note));
+      return interaction.showModal(modal);
+    }
+
     if (interaction.isButton() && interaction.customId.startsWith('case:')) {
       const parts = interaction.customId.split(':');
       const action = parts[1];
@@ -962,6 +1889,140 @@ client.on('interactionCreate', async interaction => {
       return interaction.showModal(modal);
     }
 
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('reopenreview:submit:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const parts = interaction.customId.split(':');
+      const decision = parts[2];
+      const requestId = parts[3];
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Support staff access required.', ephemeral: true });
+      if (!['approved', 'denied'].includes(decision)) return safeReply(interaction, { content: 'Invalid review decision.', ephemeral: true });
+
+      const note = getModalValue(interaction, 'review_note');
+      if (decision === 'denied' && note.length < 5) return safeReply(interaction, { content: 'Please include a short reason for denying the reopen request.', ephemeral: true });
+
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        const result = await api.supportReopenDecision(requestId, decision, interaction.user.id, note);
+        const request = result.request;
+        const originalRoom = request.discordChannelId
+          ? await interaction.guild.channels.fetch(request.discordChannelId).catch(() => null)
+          : null;
+
+        if (originalRoom?.isTextBased()) {
+          if (decision === 'approved') {
+            await setTicketOwnerSendPermission(originalRoom, request.discordUserId, true);
+            const baseName = String(originalRoom.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+            await originalRoom.setName(('ticket-' + baseName).slice(0, 100), 'PrivateFrontier reopen request approved').catch(() => {});
+            await refreshSyncedSupportMessage(originalRoom, request);
+            await originalRoom.send({
+              content: request.discordUserId ? '<@' + request.discordUserId + '>' : undefined,
+              embeds: [embed(
+                'Reopen request approved',
+                'Staff approved this reopen request. The ticket is **open again** and the conversation can continue.' + (note ? '\n\n**Review note:** ' + truncate(note, 900) : ''),
+                COLORS.green
+              )]
+            }).catch(() => {});
+          } else {
+            await refreshSyncedSupportMessage(originalRoom, request);
+            await originalRoom.send({
+              content: request.discordUserId ? '<@' + request.discordUserId + '>' : undefined,
+              embeds: [embed(
+                'Reopen request denied',
+                'Staff reviewed the reopen request and the ticket will remain **resolved**.\n\n**Reason:** ' + truncate(note, 900),
+                COLORS.yellow
+              )]
+            }).catch(() => {});
+          }
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
+        }
+
+        const review = request.reopenRequest || {};
+        const reviewRoom = review.discordReviewChannelId
+          ? await interaction.guild.channels.fetch(review.discordReviewChannelId).catch(() => null)
+          : interaction.channel;
+        const reviewMessage = reviewRoom?.isTextBased() && review.discordReviewMessageId
+          ? await reviewRoom.messages.fetch(review.discordReviewMessageId).catch(() => null)
+          : null;
+        if (reviewMessage) {
+          const updated = reopenReviewEmbed(request).addFields({
+            name: 'Decision',
+            value: (decision === 'approved' ? '✅ APPROVED' : '❌ DENIED') + ' by <@' + interaction.user.id + '>' + (note ? '\n' + truncate(note, 900) : ''),
+            inline: false
+          });
+          await reviewMessage.edit({ embeds: [updated], components: [reopenReviewRow(request.id, true)] }).catch(() => {});
+        }
+
+        await sendGuildLog(interaction.guild, config, embed(
+          decision === 'approved' ? 'Reopen request approved' : 'Reopen request denied',
+          '**' + request.id + '** was ' + decision + ' by <@' + interaction.user.id + '>.' + (note ? '\nNote: ' + truncate(note, 900) : ''),
+          decision === 'approved' ? COLORS.green : COLORS.yellow
+        ));
+
+        return interaction.editReply({
+          embeds: [embed(
+            decision === 'approved' ? 'Ticket reopened' : 'Reopen request denied',
+            decision === 'approved'
+              ? 'The original ticket is open again.'
+              : 'The original ticket remains resolved. The player has been informed.',
+            decision === 'approved' ? COLORS.green : COLORS.yellow
+          )]
+        });
+      } catch (err) {
+        return interaction.editReply({ embeds: [errorEmbed(err.message || 'I could not review this reopen request.')] });
+      }
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('syncticket:reopensubmit:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const requestId = interaction.customId.split(':')[2];
+
+      let lookup;
+      try {
+        lookup = await api.supportByChannel(interaction.channelId);
+      } catch {
+        return safeReply(interaction, { content: 'I could not load this ticket. Please try again.', ephemeral: true });
+      }
+
+      const request = lookup.request;
+      if (!request || request.id !== requestId) return safeReply(interaction, { content: 'This reopen request is no longer valid.', ephemeral: true });
+      if (request.discordUserId !== interaction.user.id) return safeReply(interaction, { content: 'Only the ticket owner can request reopening.', ephemeral: true });
+      if (!['resolved', 'closed'].includes(String(request.status || '').toLowerCase())) return safeReply(interaction, { content: 'Only resolved tickets can request reopening.', ephemeral: true });
+      if (request.reopenRequest?.status === 'pending') return safeReply(interaction, { content: 'A reopen request is already pending staff review.', ephemeral: true });
+
+      const reason = getModalValue(interaction, 'reopen_reason');
+      const whatChanged = getModalValue(interaction, 'reopen_changed');
+      const evidenceUrl = getModalValue(interaction, 'reopen_evidence');
+
+      if (evidenceUrl && !validStreamableLink(evidenceUrl)) {
+        return safeReply(interaction, { content: 'New evidence must be a Streamable link, for example https://streamable.com/xxxxx.', ephemeral: true });
+      }
+
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        const result = await api.supportReopenRequest(request.id, {
+          requestedByDiscordId: interaction.user.id,
+          reason,
+          whatChanged,
+          evidenceUrl
+        });
+        await refreshSyncedSupportMessage(interaction.channel, result.request);
+        await api.supportStateDelivered(result.request.id, result.request.discordStateVersion || 0).catch(() => {});
+        await syncSupportOutbox().catch(() => {});
+
+        return interaction.editReply({
+          embeds: [embed(
+            'Reopen request submitted',
+            'Your ticket was **not reopened yet**. Staff will review your explanation in the private **reopen-requests** room and either approve or deny the request.',
+            COLORS.green
+          )]
+        });
+      } catch (err) {
+        return interaction.editReply({ embeds: [errorEmbed(err.message || 'I could not submit the reopen request.')] });
+      }
+    }
+
     if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket:submit:')) {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be submitted inside the PrivateFrontier server.', ephemeral: true });
       if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
@@ -971,9 +2032,6 @@ client.on('interactionCreate', async interaction => {
       const categoryKey = interaction.customId.split(':')[2];
       const category = TICKET_CATEGORIES[categoryKey];
       if (!category) return safeReply(interaction, { content: 'Unknown ticket category.', ephemeral: true });
-
-      const wait = cooldownHit('ticket:' + interaction.guildId + ':' + interaction.user.id, 60000);
-      if (wait > 0) return safeReply(interaction, { content: 'Please wait ' + Math.ceil(wait / 1000) + ' seconds before opening another ticket.', ephemeral: true });
 
       const state = loadState();
       const config = guildConfig(state, interaction.guildId);
@@ -999,66 +2057,42 @@ client.on('interactionCreate', async interaction => {
       }
 
       const details = getModalValue(interaction, 'details');
+      const token = crypto.randomBytes(6).toString('hex');
 
-      if (api.enabled) {
-        try {
-          const synced = await api.supportCreate({
-            discordId: interaction.user.id,
-            discordUsername: interaction.user.username,
-            guildId: interaction.guildId,
-            category: categoryKey,
-            matchLink: matchLink || '',
-            evidenceUrl: evidenceUrl || '',
-            details
-          });
-          await syncSupportOutbox().catch(() => {});
-          const syncedId = synced.request?.id || 'ticket';
-          await sendGuildLog(interaction.guild, config, embed(
-            'Synced support ticket opened',
-            '**' + syncedId + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>',
-            COLORS.navy
-          ));
-          return safeReply(interaction, {
-            embeds: [embed('Ticket submitted', 'Your synced support ticket is **' + syncedId + '**. Staff can reply from Discord or the website.', COLORS.green)],
-            ephemeral: true
-          });
-        } catch (err) {
-          return safeReply(interaction, {
-            embeds: [errorEmbed(err.message || 'The website support sync could not create this ticket.')],
-            ephemeral: true
-          });
-        }
+      for (const [key, value] of pendingTicketOpens) {
+        if (value.userId === interaction.user.id && value.guildId === interaction.guildId) pendingTicketOpens.delete(key);
+        else if (value.expiresAt <= Date.now()) pendingTicketOpens.delete(key);
       }
 
-      const record = createCase(state, {
-        guildId: interaction.guildId,
+      pendingTicketOpens.set(token, {
         userId: interaction.user.id,
-        type: 'support',
-        category: categoryKey,
-        categoryLabel: category.label,
-        subject: category.label,
-        matchLink: matchLink || null,
-        evidenceUrl: evidenceUrl || null,
-        details: truncate(details, 3500)
+        discordUsername: interaction.user.username,
+        guildId: interaction.guildId,
+        categoryKey,
+        matchLink: matchLink || '',
+        evidenceUrl: evidenceUrl || '',
+        details,
+        expiresAt: Date.now() + 120000
       });
 
-      const sent = await sendCaseToStaff(interaction.guild, config, record);
-      if (!sent) {
-        return safeReply(interaction, {
-          embeds: [errorEmbed('I could not send this ticket to the staff support channel. Check the configured channel and bot permissions.')],
-          ephemeral: true
-        });
-      }
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId('ticketopen:yes:' + token)
+          .setLabel('Yes, Open Ticket')
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId('ticketopen:no:' + token)
+          .setLabel('No, Cancel')
+          .setStyle(ButtonStyle.Secondary)
+      );
 
-      saveState(state);
-      await sendGuildLog(interaction.guild, config, embed(
-        'Support ticket opened',
-        '**' + record.id + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>' + (matchLink ? '\nMatch: ' + matchLink : '') + (evidenceUrl ? '\nEvidence: ' + evidenceUrl : ''),
-        COLORS.navy
-      ));
-
-      return safeReply(interaction, {
-        embeds: [embed('Ticket submitted', 'Your ticket is **' + record.id + '**. Staff can now review it.', COLORS.green)],
+      return interaction.reply({
+        embeds: [embed(
+          'Open this support ticket?',
+          '**' + category.label + '**\n\nPlease make sure the category, match link, evidence, and details are correct. If you continue, staff will be notified and a private ticket room will be created.',
+          COLORS.yellow
+        )],
+        components: [row],
         ephemeral: true
       });
     }
@@ -1145,7 +2179,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'botinfo') {
       return interaction.reply({
         embeds: [embed('FrontierBOT',
-          '**Version:** 5.0\n**Servers:** ' + client.guilds.cache.size +
+          '**Version:** 7.0\n**Servers:** ' + client.guilds.cache.size +
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
           '\n**Persistent moderation:** Enabled')],
@@ -1160,8 +2194,8 @@ client.on('interactionCreate', async interaction => {
         ['Send Messages', PermissionFlagsBits.SendMessages],
         ['Embed Links', PermissionFlagsBits.EmbedLinks],
         ['Read Message History', PermissionFlagsBits.ReadMessageHistory],
-        ['Create Public Threads', PermissionFlagsBits.CreatePublicThreads],
-        ['Send Messages in Threads', PermissionFlagsBits.SendMessagesInThreads],
+        ['Manage Channels', PermissionFlagsBits.ManageChannels],
+        ['Manage Roles', PermissionFlagsBits.ManageRoles],
         ['Manage Messages', PermissionFlagsBits.ManageMessages],
         ['Moderate Members', PermissionFlagsBits.ModerateMembers],
         ['Kick Members', PermissionFlagsBits.KickMembers],
@@ -1356,9 +2390,11 @@ client.on('interactionCreate', async interaction => {
         return interaction.reply({
           embeds: [embed('FrontierBOT Setup',
             '**Support channel:** ' + (config.supportChannelId ? '<#' + config.supportChannelId + '>' : 'Not set') +
+            '\n**Reopen review room:** ' + (config.reopenRequestsChannelId ? '<#' + config.reopenRequestsChannelId + '>' : 'Created automatically when first needed') +
             '\n**Logs channel:** ' + (config.logsChannelId ? '<#' + config.logsChannelId + '>' : 'Not set') +
             '\n**Announcements:** ' + (config.announcementsChannelId ? '<#' + config.announcementsChannelId + '>' : 'Not set') +
-            '\n**Staff role:** ' + (config.staffRoleId ? '<@&' + config.staffRoleId + '>' : 'Not set'))],
+            '\n**Staff role:** ' + (config.staffRoleId ? '<@&' + config.staffRoleId + '>' : 'Not set') +
+            '\n**Higher-ups role:** ' + (config.higherUpsRoleId ? '<@&' + config.higherUpsRoleId + '>' : 'Server owner fallback'))],
           ephemeral: true
         });
       }
@@ -1366,10 +2402,12 @@ client.on('interactionCreate', async interaction => {
       const logs = interaction.options.getChannel('logs_channel');
       const announcements = interaction.options.getChannel('announcements_channel');
       const staffRole = interaction.options.getRole('staff_role');
+      const higherUpsRole = interaction.options.getRole('higher_ups_role');
       if (support) config.supportChannelId = support.id;
       if (logs) config.logsChannelId = logs.id;
       if (announcements) config.announcementsChannelId = announcements.id;
       if (staffRole) config.staffRoleId = staffRole.id;
+      if (higherUpsRole) config.higherUpsRoleId = higherUpsRole.id;
       saveState(state);
       return interaction.reply({ embeds: [embed('Setup updated', 'FrontierBOT server configuration has been saved.', COLORS.green)], ephemeral: true });
     }

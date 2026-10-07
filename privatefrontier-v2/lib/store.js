@@ -39,6 +39,19 @@ function normalizeDb(db) {
   for (const request of db.supportRequests) {
     if (!Array.isArray(request.messages)) request.messages = [];
     if (!request.status) request.status = 'open';
+    if (request.status === 'closed') request.status = 'resolved';
+    if (!request.discordChannelId && request.discordThreadId) request.discordChannelId = request.discordThreadId;
+    if (request.claimedByDiscordId === undefined) request.claimedByDiscordId = null;
+    if (request.claimedAt === undefined) request.claimedAt = null;
+    if (request.resolvedAt === undefined) request.resolvedAt = null;
+    if (request.resolvedByDiscordId === undefined) request.resolvedByDiscordId = null;
+    if (request.emergencyEscalatedAt === undefined) request.emergencyEscalatedAt = null;
+    if (request.emergencyEscalatedByDiscordId === undefined) request.emergencyEscalatedByDiscordId = null;
+    if (request.emergencyMisuseWarningAt === undefined) request.emergencyMisuseWarningAt = null;
+    if (request.emergencyMisuseWarningByDiscordId === undefined) request.emergencyMisuseWarningByDiscordId = null;
+    if (request.reopenRequest === undefined) request.reopenRequest = null;
+    if (!Number.isInteger(request.discordStateVersion)) request.discordStateVersion = 0;
+    if (!Number.isInteger(request.discordStateDeliveredVersion)) request.discordStateDeliveredVersion = 0;
   }
   for (const team of db.teams) {
     if (!Array.isArray(team.memberIds)) team.memberIds = team.ownerId ? [team.ownerId] : [];

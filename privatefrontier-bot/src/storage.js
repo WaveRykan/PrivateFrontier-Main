@@ -56,8 +56,10 @@ function saveState(state) {
 function guildConfig(state, guildId) {
   state.guilds[guildId] ||= {
     supportChannelId: null,
+    reopenRequestsChannelId: null,
     logsChannelId: null,
     staffRoleId: null,
+    higherUpsRoleId: null,
     announcementsChannelId: null
   };
   return state.guilds[guildId];

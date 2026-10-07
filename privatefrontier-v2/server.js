@@ -307,6 +307,39 @@ function supportRequestForUser(db, requestId, user) {
   return null;
 }
 
+function supportDiscordChannelId(request) {
+  return String(request?.discordChannelId || request?.discordThreadId || '');
+}
+
+function supportBotView(db, request) {
+  const user = db.users.find((u) => u.id === request.userId);
+  return {
+    id: request.id,
+    guildId: request.guildId,
+    discordUserId: request.discordUserId || user?.discordId || null,
+    username: user?.username || request.discordUsername || 'Unknown',
+    category: request.category,
+    categoryLabel: request.categoryLabel,
+    matchId: request.matchId || null,
+    evidenceUrl: request.evidenceUrl || null,
+    details: request.details || '',
+    status: request.status || 'open',
+    claimedByDiscordId: request.claimedByDiscordId || null,
+    claimedAt: request.claimedAt || null,
+    resolvedAt: request.resolvedAt || null,
+    resolvedByDiscordId: request.resolvedByDiscordId || null,
+    emergencyEscalatedAt: request.emergencyEscalatedAt || null,
+    emergencyEscalatedByDiscordId: request.emergencyEscalatedByDiscordId || null,
+    emergencyMisuseWarningAt: request.emergencyMisuseWarningAt || null,
+    emergencyMisuseWarningByDiscordId: request.emergencyMisuseWarningByDiscordId || null,
+    reopenRequest: request.reopenRequest || null,
+    discordChannelId: supportDiscordChannelId(request) || null,
+    discordStaffMessageId: request.discordStaffMessageId || null,
+    discordStateVersion: Number(request.discordStateVersion || 0),
+    createdAt: request.createdAt
+  };
+}
+
 function createSupportMessage(request, data = {}) {
   request.messages = Array.isArray(request.messages) ? request.messages : [];
   const message = {
@@ -527,6 +560,18 @@ async function handler(req, res) {
         evidenceUrl: evidenceUrl || null,
         details,
         status: 'open',
+        claimedByDiscordId: null,
+        claimedAt: null,
+        resolvedAt: null,
+        resolvedByDiscordId: null,
+        emergencyEscalatedAt: null,
+        emergencyEscalatedByDiscordId: null,
+        emergencyMisuseWarningAt: null,
+        emergencyMisuseWarningByDiscordId: null,
+        reopenRequest: null,
+        discordStateVersion: 0,
+        discordStateDeliveredVersion: 0,
+        discordChannelId: null,
         discordThreadId: null,
         discordStaffMessageId: null,
         messages: [],
@@ -550,32 +595,19 @@ async function handler(req, res) {
 
     if (req.method === 'GET' && pathname === '/api/bot/support/outbox') {
       const tickets = db.supportRequests
-        .filter((r) => r.status === 'open' && !r.discordThreadId && r.guildId)
+        .filter((r) => ['open', 'escalated'].includes(String(r.status || 'open')) && !supportDiscordChannelId(r) && r.guildId)
         .slice(0, 20)
-        .map((r) => {
-          const user = db.users.find((u) => u.id === r.userId);
-          return {
-            id: r.id,
-            guildId: r.guildId,
-            discordUserId: r.discordUserId || user?.discordId || null,
-            username: user?.username || 'Unknown',
-            category: r.category,
-            categoryLabel: r.categoryLabel,
-            matchId: r.matchId,
-            evidenceUrl: r.evidenceUrl,
-            details: r.details,
-            createdAt: r.createdAt
-          };
-        });
+        .map((r) => supportBotView(db, r));
 
       const messages = [];
       for (const request of db.supportRequests) {
-        if (!request.discordThreadId) continue;
+        const channelId = supportDiscordChannelId(request);
+        if (!channelId) continue;
         for (const message of request.messages || []) {
           if (message.source === 'website' && !message.discordDeliveredAt && message.kind !== 'initial') {
             messages.push({
               requestId: request.id,
-              threadId: request.discordThreadId,
+              channelId,
               message: {
                 id: message.id,
                 authorName: message.authorName,
@@ -588,7 +620,25 @@ async function handler(req, res) {
         }
       }
 
-      return sendJson(res, 200, { tickets, messages: messages.slice(0, 50) });
+      const updates = db.supportRequests
+        .filter((request) => {
+          const channelId = supportDiscordChannelId(request);
+          const version = Number(request.discordStateVersion || 0);
+          const delivered = Number(request.discordStateDeliveredVersion || 0);
+          return Boolean(channelId) && version > delivered;
+        })
+        .slice(0, 50)
+        .map((request) => ({
+          version: Number(request.discordStateVersion || 0),
+          request: supportBotView(db, request)
+        }));
+
+      const reopenRequests = db.supportRequests
+        .filter((request) => request.reopenRequest?.status === 'pending' && !request.reopenRequest.discordReviewMessageId)
+        .slice(0, 50)
+        .map((request) => ({ request: supportBotView(db, request) }));
+
+      return sendJson(res, 200, { tickets, messages: messages.slice(0, 50), updates, reopenRequests });
     }
 
     const linkSupport = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/link$/);
@@ -596,8 +646,11 @@ async function handler(req, res) {
       const request = db.supportRequests.find((r) => r.id === linkSupport[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
       const body = await parseJsonBody(req);
-      request.discordThreadId = String(body.threadId || '');
+      const channelId = String(body.channelId || body.threadId || '');
+      if (!/^\d{10,30}$/.test(channelId)) return sendJson(res, 400, { message: 'Valid Discord support channel ID required.' });
+      request.discordChannelId = channelId;
       request.discordStaffMessageId = String(body.staffMessageId || '');
+      request.discordStateDeliveredVersion = Number(request.discordStateVersion || 0);
       request.updatedAt = now();
       for (const message of request.messages || []) {
         if (message.kind === 'initial' && !message.discordDeliveredAt) message.discordDeliveredAt = now();
@@ -606,25 +659,25 @@ async function handler(req, res) {
       return sendJson(res, 200, { ok: true });
     }
 
+    const channelLookup = pathname.match(/^\/api\/bot\/support\/channel\/(\d{10,30})$/);
+    if (req.method === 'GET' && channelLookup) {
+      const request = db.supportRequests.find((r) => supportDiscordChannelId(r) === channelLookup[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+
     const threadLookup = pathname.match(/^\/api\/bot\/support\/thread\/(\d{10,30})$/);
     if (req.method === 'GET' && threadLookup) {
-      const request = db.supportRequests.find((r) => r.discordThreadId === threadLookup[1]);
+      const request = db.supportRequests.find((r) => supportDiscordChannelId(r) === threadLookup[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
-      return sendJson(res, 200, {
-        request: {
-          id: request.id,
-          status: request.status,
-          discordUserId: request.discordUserId,
-          categoryLabel: request.categoryLabel
-        }
-      });
+      return sendJson(res, 200, { request: supportBotView(db, request) });
     }
 
     const addDiscordMessage = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/messages$/);
     if (req.method === 'POST' && addDiscordMessage) {
       const request = db.supportRequests.find((r) => r.id === addDiscordMessage[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
-      if (request.status !== 'open') return sendJson(res, 409, { message: 'Support request is closed.' });
+      if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Support request is resolved.' });
       const body = await parseJsonBody(req);
       const content = String(body.content || '').trim();
       if (!content || content.length > 2000) return sendJson(res, 400, { message: 'Message must be 1–2000 characters.' });
@@ -657,14 +710,177 @@ async function handler(req, res) {
       return sendJson(res, 200, { ok: true });
     }
 
+    const supportClaim = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/claim$/);
+    if (req.method === 'POST' && supportClaim) {
+      const request = db.supportRequests.find((r) => r.id === supportClaim[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Resolved tickets cannot be claimed.' });
+      const body = await parseJsonBody(req);
+      const discordId = String(body.discordId || '').trim();
+      if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
+      if (request.claimedByDiscordId && request.claimedByDiscordId !== discordId) {
+        return sendJson(res, 409, { message: 'This ticket is already claimed.' });
+      }
+      request.claimedByDiscordId = discordId;
+      request.claimedAt = request.claimedAt || now();
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+
     const supportStatus = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/status$/);
     if (req.method === 'POST' && supportStatus) {
       const request = db.supportRequests.find((r) => r.id === supportStatus[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
       const body = await parseJsonBody(req);
-      const status = String(body.status || '');
-      if (!['open', 'closed'].includes(status)) return sendJson(res, 400, { message: 'Invalid status.' });
-      request.status = status;
+      let status = String(body.status || '').toLowerCase();
+      if (status === 'closed') status = 'resolved';
+      if (!['open', 'resolved', 'escalated'].includes(status)) return sendJson(res, 400, { message: 'Invalid status.' });
+
+      const actorDiscordId = String(body.actorDiscordId || '').trim() || null;
+
+      if (status === 'resolved') {
+        request.status = 'resolved';
+        request.resolvedAt = now();
+        request.resolvedByDiscordId = actorDiscordId;
+        request.emergencyEscalatedAt = null;
+        request.emergencyEscalatedByDiscordId = null;
+      } else if (status === 'escalated') {
+        const resolvedAt = new Date(request.resolvedAt || 0).getTime();
+        if (!['resolved', 'closed'].includes(String(request.status || '')) || !Number.isFinite(resolvedAt) || resolvedAt <= 0 || Date.now() > resolvedAt + 30000) {
+          return sendJson(res, 409, { message: 'The 30-second emergency escalation window has expired.' });
+        }
+        request.status = 'escalated';
+        request.emergencyEscalatedAt = now();
+        request.emergencyEscalatedByDiscordId = actorDiscordId;
+      } else {
+        request.status = 'open';
+        request.resolvedAt = null;
+        request.resolvedByDiscordId = null;
+        request.emergencyEscalatedAt = null;
+        request.emergencyEscalatedByDiscordId = null;
+      }
+
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+
+    const emergencyWarning = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/emergency-warning$/);
+    if (req.method === 'POST' && emergencyWarning) {
+      const request = db.supportRequests.find((r) => r.id === emergencyWarning[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      if (request.status !== 'escalated') return sendJson(res, 409, { message: 'Only escalated tickets can receive an emergency misuse warning.' });
+      if (request.emergencyMisuseWarningAt) return sendJson(res, 409, { message: 'An emergency misuse warning has already been issued for this ticket.' });
+      const body = await parseJsonBody(req);
+      const discordId = String(body.discordId || '').trim();
+      if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord moderator ID required.' });
+      request.emergencyMisuseWarningAt = now();
+      request.emergencyMisuseWarningByDiscordId = discordId;
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+
+    const reopenRequestApi = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/reopen-request$/);
+    if (req.method === 'POST' && reopenRequestApi) {
+      const request = db.supportRequests.find((r) => r.id === reopenRequestApi[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      if (!['resolved', 'closed'].includes(String(request.status || ''))) {
+        return sendJson(res, 409, { message: 'Only resolved tickets can request reopening.' });
+      }
+      if (request.reopenRequest?.status === 'pending') {
+        return sendJson(res, 409, { message: 'A reopen request is already pending review.' });
+      }
+
+      const body = await parseJsonBody(req);
+      const requestedByDiscordId = String(body.requestedByDiscordId || '').trim() || request.discordUserId || null;
+      const reason = String(body.reason || '').trim();
+      const whatChanged = String(body.whatChanged || '').trim();
+      const evidenceUrl = String(body.evidenceUrl || '').trim();
+
+      if (reason.length < 10 || reason.length > 1500) return sendJson(res, 400, { message: 'Explain why this ticket should be reopened in 10–1500 characters.' });
+      if (whatChanged.length < 5 || whatChanged.length > 1500) return sendJson(res, 400, { message: 'Explain what changed since resolution in 5–1500 characters.' });
+      if (evidenceUrl && !validStreamableUrl(evidenceUrl)) return sendJson(res, 400, { message: 'New evidence must be a Streamable link.' });
+
+      request.reopenRequest = {
+        id: id('reopen'),
+        status: 'pending',
+        requestedByDiscordId,
+        reason,
+        whatChanged,
+        evidenceUrl: evidenceUrl || null,
+        requestedAt: now(),
+        discordReviewChannelId: null,
+        discordReviewMessageId: null,
+        reviewedByDiscordId: null,
+        reviewedAt: null,
+        decisionNote: null
+      };
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 201, { request: supportBotView(db, request) });
+    }
+
+    const reopenReviewLink = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/reopen-review-link$/);
+    if (req.method === 'POST' && reopenReviewLink) {
+      const request = db.supportRequests.find((r) => r.id === reopenReviewLink[1]);
+      if (!request || request.reopenRequest?.status !== 'pending') return sendJson(res, 404, { message: 'Pending reopen request not found.' });
+      const body = await parseJsonBody(req);
+      request.reopenRequest.discordReviewChannelId = String(body.channelId || '');
+      request.reopenRequest.discordReviewMessageId = String(body.messageId || '');
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const reopenDecision = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/reopen-decision$/);
+    if (req.method === 'POST' && reopenDecision) {
+      const request = db.supportRequests.find((r) => r.id === reopenDecision[1]);
+      if (!request || request.reopenRequest?.status !== 'pending') return sendJson(res, 404, { message: 'Pending reopen request not found.' });
+      const body = await parseJsonBody(req);
+      const decision = String(body.decision || '').toLowerCase();
+      const reviewerDiscordId = String(body.reviewerDiscordId || '').trim();
+      const note = String(body.note || '').trim();
+
+      if (!['approved', 'denied'].includes(decision)) return sendJson(res, 400, { message: 'Invalid reopen decision.' });
+      if (!/^\d{10,30}$/.test(reviewerDiscordId)) return sendJson(res, 400, { message: 'Valid reviewer Discord ID required.' });
+      if (decision === 'denied' && note.length < 5) return sendJson(res, 400, { message: 'Please provide a short reason when denying a reopen request.' });
+      if (note.length > 1000) return sendJson(res, 400, { message: 'Review note is too long.' });
+
+      request.reopenRequest.status = decision;
+      request.reopenRequest.reviewedByDiscordId = reviewerDiscordId;
+      request.reopenRequest.reviewedAt = now();
+      request.reopenRequest.decisionNote = note || null;
+
+      if (decision === 'approved') {
+        request.status = 'open';
+        request.claimedByDiscordId = null;
+        request.claimedAt = null;
+        request.resolvedAt = null;
+        request.resolvedByDiscordId = null;
+        request.emergencyEscalatedAt = null;
+        request.emergencyEscalatedByDiscordId = null;
+      }
+
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+
+    const stateDelivered = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/state-delivered$/);
+    if (req.method === 'POST' && stateDelivered) {
+      const request = db.supportRequests.find((r) => r.id === stateDelivered[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      const body = await parseJsonBody(req);
+      const version = Number(body.version || 0);
+      if (!Number.isInteger(version) || version < 0) return sendJson(res, 400, { message: 'Invalid state version.' });
+      request.discordStateDeliveredVersion = Math.max(Number(request.discordStateDeliveredVersion || 0), version);
       request.updatedAt = now();
       saveDb(db);
       return sendJson(res, 200, { ok: true });
@@ -1089,7 +1305,7 @@ async function handler(req, res) {
     const rawMatchLink = String(body.matchLink || body.matchId || '').trim();
     const matchId = extractMatchId(rawMatchLink);
     const categoryInfo = SUPPORT_CATEGORIES[category];
-    const openCount = db.supportRequests.filter((r) => r.userId === auth.user.id && r.status === 'open').length;
+    const openCount = db.supportRequests.filter((r) => r.userId === auth.user.id && ['open', 'escalated'].includes(String(r.status || 'open'))).length;
 
     let invalid = !categoryInfo ? 'Choose a valid support category.'
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
@@ -1122,6 +1338,18 @@ async function handler(req, res) {
       evidenceUrl: evidenceUrl || null,
       details,
       status: 'open',
+      claimedByDiscordId: null,
+      claimedAt: null,
+      resolvedAt: null,
+      resolvedByDiscordId: null,
+      emergencyEscalatedAt: null,
+      emergencyEscalatedByDiscordId: null,
+      emergencyMisuseWarningAt: null,
+      emergencyMisuseWarningByDiscordId: null,
+      reopenRequest: null,
+      discordStateVersion: 0,
+      discordStateDeliveredVersion: 0,
+      discordChannelId: null,
       discordThreadId: null,
       discordStaffMessageId: null,
       messages: [],
@@ -1139,7 +1367,7 @@ async function handler(req, res) {
     });
     db.supportRequests.push(request);
     saveDb(db);
-    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Support request submitted. Discord staff can reply from the synced ticket thread.'));
+    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Support request submitted. Discord staff can reply from the synced ticket room.'));
   }
 
   const supportView = pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
@@ -1155,7 +1383,7 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const request = supportRequestForUser(db, supportReply[1], auth.user);
     if (!request) return send(res, 404, 'Support request not found.');
-    if (request.status !== 'open') return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('This support request is closed.'));
+    if (!['open', 'escalated'].includes(String(request.status || ''))) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('This support request is resolved.'));
     const body = await parseBody(req);
     const messageText = String(body.message || '').trim();
     if (!messageText || messageText.length > 2000) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Message must be between 1 and 2000 characters.'));
@@ -1171,6 +1399,53 @@ async function handler(req, res) {
     return redirect(res, '/support/' + request.id);
   }
 
+  const supportReopenRequest = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reopen-request$/);
+  if (req.method === 'POST' && supportReopenRequest) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = supportRequestForUser(db, supportReopenRequest[1], auth.user);
+    if (!request) return send(res, 404, 'Support request not found.');
+    if (!['resolved', 'closed'].includes(String(request.status || ''))) {
+      return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Only resolved tickets can request reopening.'));
+    }
+    if (request.reopenRequest?.status === 'pending') {
+      return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('A reopen request is already pending review.'));
+    }
+
+    const body = await parseBody(req);
+    const reason = String(body.reason || '').trim();
+    const whatChanged = String(body.whatChanged || '').trim();
+    const evidenceUrl = String(body.evidenceUrl || '').trim();
+
+    let invalid = reason.length < 10 ? 'Please explain why the ticket should be reopened.'
+      : reason.length > 1500 ? 'Your reopen reason is too long.'
+      : whatChanged.length < 5 ? 'Please explain what changed since the ticket was resolved.'
+      : whatChanged.length > 1500 ? 'The update is too long.'
+      : evidenceUrl && !validStreamableUrl(evidenceUrl) ? 'New evidence must be a Streamable link.'
+      : '';
+
+    if (invalid) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent(invalid));
+
+    request.reopenRequest = {
+      id: id('reopen'),
+      status: 'pending',
+      requestedByDiscordId: auth.user.discordId || null,
+      requestedByUserId: auth.user.id,
+      reason,
+      whatChanged,
+      evidenceUrl: evidenceUrl || null,
+      requestedAt: now(),
+      discordReviewChannelId: null,
+      discordReviewMessageId: null,
+      reviewedByDiscordId: null,
+      reviewedAt: null,
+      decisionNote: null
+    };
+    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+    request.updatedAt = now();
+    saveDb(db);
+    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Reopen request submitted for staff review.'));
+  }
+
   const supportMessages = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
   if (req.method === 'GET' && supportMessages) {
     const auth = requireUser(req, res, db); if (!auth) return;
@@ -1179,7 +1454,7 @@ async function handler(req, res) {
     return sendJson(res, 200, {
       id: request.id,
       status: request.status,
-      discordConnected: Boolean(request.discordThreadId),
+      discordConnected: Boolean(supportDiscordChannelId(request)),
       messages: (request.messages || []).map((message) => ({
         id: message.id,
         authorName: message.authorName,
@@ -1206,17 +1481,22 @@ async function handler(req, res) {
     return send(res, 200, views.supportAdminPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
-  const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(close|reopen)$/);
+  const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(resolve|close)$/);
   if (req.method === 'POST' && supportAction) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
     const request = db.supportRequests.find((r) => r.id === supportAction[1]);
     if (!request) return redirect(res, '/admin/support?msg=Support%20request%20not%20found');
-    request.status = supportAction[2] === 'close' ? 'closed' : 'open';
+    request.status = 'resolved';
+    request.resolvedAt = now();
+    request.resolvedByDiscordId = auth.user.discordId || null;
+    request.emergencyEscalatedAt = null;
+    request.emergencyEscalatedByDiscordId = null;
+    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
     request.updatedAt = now();
     request.updatedByUserId = auth.user.id;
-    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `${supportAction[2]} support request ${request.id}`, createdAt: now() });
+    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'resolve support request ' + request.id, createdAt: now() });
     saveDb(db);
-    return redirect(res, `/admin/support?msg=${encodeURIComponent('Support request updated')}`);
+    return redirect(res, '/admin/support?msg=' + encodeURIComponent('Support request resolved'));
   }
 
   if (req.method === 'GET' && pathname === '/admin') {
