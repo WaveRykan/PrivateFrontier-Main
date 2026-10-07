@@ -279,6 +279,10 @@ function adminPlatformPage(db,user,message=''){
         <button class="primary" type="submit">Publish announcement</button>
       </form>
     </div>
+    <form class="panel economy-controls" method="post" action="/admin/platform/economy">
+      <div class="panel-head"><div><h3>Token & match limits</h3><span>The platform fee is permanently set to 10% in V9.</span></div></div>
+      <div class="identity-fields"><label>Minimum entry · Tokens<input name="minimumEntryTokens" type="number" min="0.5" step="0.01" value="${Number(db.settings.minimumEntryCents||50)/100}" required></label><label>Maximum entry · Tokens<input name="maximumEntryTokens" type="number" min="0.5" step="0.01" value="${Number(db.settings.maximumEntryCents||100000)/100}" required></label><label>Referral reward · Tokens<input name="referralRewardTokens" type="number" min="0" step="0.01" value="${Number(db.settings.referralRewardCents||0)/100}" required></label><label>Platform fee<input value="10%" readonly></label><button class="primary" type="submit">Save economy limits</button></div>
+    </form>
     <section class="panel"><div class="panel-head"><h3>Recent announcements</h3><span>${announcements.length}</span></div><div class="announcement-list">${announcements.map(a=>`<div><span><b>${esc(a.title)}</b><small>${esc(a.message)} · ${fmt(a.createdAt)}</small></span>${a.href?`<a href="${esc(a.href)}">Open →</a>`:''}</div>`).join('')||'<div class="empty">No announcements yet.</div>'}</div></section>
   </main>`});
 }
