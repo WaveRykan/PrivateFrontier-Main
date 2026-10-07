@@ -9,6 +9,7 @@ const querystring = require('querystring');
 const { loadDb, saveDb, id, now, userBalance, appendLedger, userStats } = require('./lib/store');
 const { createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
 const views = require('./lib/html');
+const v9 = require('./lib/v9');
 
 const PORT = Number(process.env.PORT || 3000);
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
@@ -215,6 +216,11 @@ function clearOauthStateCookie() {
   return oauthStateCookie('', 0);
 }
 
+function clearReferralCookie() {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `pf_referral=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
+}
+
 function sanitizeDiscordUsername(identity, db) {
   const source = String(identity.global_name || identity.username || 'player');
   let base = source.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').slice(0, 20);
@@ -328,6 +334,8 @@ function supportBotView(db, request) {
     claimedAt: request.claimedAt || null,
     resolvedAt: request.resolvedAt || null,
     resolvedByDiscordId: request.resolvedByDiscordId || null,
+    resolutionCategory: request.resolutionCategory || null,
+    resolutionReason: request.resolutionReason || null,
     emergencyEscalatedAt: request.emergencyEscalatedAt || null,
     emergencyEscalatedByDiscordId: request.emergencyEscalatedByDiscordId || null,
     emergencyMisuseWarningAt: request.emergencyMisuseWarningAt || null,
@@ -351,6 +359,7 @@ function createSupportMessage(request, data = {}) {
     source: data.source === 'discord' ? 'discord' : 'website',
     kind: data.kind || 'message',
     content: String(data.content || '').trim().slice(0, 2000),
+    attachments: Array.isArray(data.attachments) ? data.attachments.slice(0, 5) : [],
     createdAt: now(),
     discordDeliveredAt: data.discordDeliveredAt || null
   };
@@ -613,6 +622,7 @@ async function handler(req, res) {
                 authorName: message.authorName,
                 authorRole: message.authorRole,
                 content: message.content,
+                attachments: Array.isArray(message.attachments) ? message.attachments : [],
                 createdAt: message.createdAt
               }
             });
@@ -680,13 +690,23 @@ async function handler(req, res) {
       if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Support request is resolved.' });
       const body = await parseJsonBody(req);
       const content = String(body.content || '').trim();
-      if (!content || content.length > 2000) return sendJson(res, 400, { message: 'Message must be 1–2000 characters.' });
+      const attachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5).map((a) => ({
+        id: String(a.id || id('att')).slice(0, 80),
+        name: String(a.name || 'Discord attachment').slice(0, 120),
+        mime: String(a.mime || '').slice(0, 120),
+        size: Number(a.size || 0),
+        kind: String(a.mime || '').startsWith('image/') ? 'image' : 'file',
+        url: String(a.url || '').slice(0, 2000),
+        source: 'discord'
+      })).filter((a) => /^https:\/\//i.test(a.url)) : [];
+      if ((!content && !attachments.length) || content.length > 2000) return sendJson(res, 400, { message: 'Message must contain text or an attachment, with text limited to 2000 characters.' });
       const message = createSupportMessage(request, {
         authorDiscordId: String(body.authorDiscordId || ''),
         authorName: String(body.authorName || 'Staff'),
         authorRole: body.authorRole === 'user' ? 'user' : 'staff',
         source: 'discord',
         content,
+        attachments,
         discordDeliveredAt: now()
       });
       saveDb(db);
@@ -739,13 +759,30 @@ async function handler(req, res) {
       if (!['open', 'resolved', 'escalated'].includes(status)) return sendJson(res, 400, { message: 'Invalid status.' });
 
       const actorDiscordId = String(body.actorDiscordId || '').trim() || null;
+      const actorRole = String(body.actorRole || '').toLowerCase();
+      const resolutionCategory = String(body.resolutionCategory || '').trim().slice(0, 60);
+      const resolutionReason = String(body.resolutionReason || '').trim().slice(0, 1500);
 
       if (status === 'resolved') {
+        if (actorRole === 'staff' && resolutionReason.length < 8) {
+          return sendJson(res, 400, { message: 'Staff must provide a clear resolution reason.' });
+        }
         request.status = 'resolved';
         request.resolvedAt = now();
         request.resolvedByDiscordId = actorDiscordId;
+        request.resolutionCategory = resolutionCategory || (actorRole === 'staff' ? 'Other' : 'Resolved by player');
+        request.resolutionReason = resolutionReason || (actorRole === 'user' ? 'Ticket owner confirmed the issue was resolved.' : null);
         request.emergencyEscalatedAt = null;
         request.emergencyEscalatedByDiscordId = null;
+        createSupportMessage(request, {
+          authorDiscordId: actorDiscordId,
+          authorName: actorRole === 'staff' ? 'Support Staff' : 'Ticket Owner',
+          authorRole: actorRole === 'staff' ? 'staff' : 'user',
+          source: 'discord',
+          kind: 'system',
+          content: 'Ticket resolved — ' + request.resolutionCategory + (request.resolutionReason ? ': ' + request.resolutionReason : ''),
+          discordDeliveredAt: now()
+        });
       } else if (status === 'escalated') {
         const resolvedAt = new Date(request.resolvedAt || 0).getTime();
         if (!['resolved', 'closed'].includes(String(request.status || '')) || !Number.isFinite(resolvedAt) || resolvedAt <= 0 || Date.now() > resolvedAt + 30000) {
@@ -758,6 +795,8 @@ async function handler(req, res) {
         request.status = 'open';
         request.resolvedAt = null;
         request.resolvedByDiscordId = null;
+        request.resolutionCategory = null;
+        request.resolutionReason = null;
         request.emergencyEscalatedAt = null;
         request.emergencyEscalatedByDiscordId = null;
       }
@@ -965,10 +1004,26 @@ async function handler(req, res) {
         return send(res, 403, views.discordAccessDeniedPage('Access from this network is restricted.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
       }
 
-      const session = createSession(db, user.id);
+      const referralCode = String(parseCookies(req).pf_referral || '').trim();
+      if (linked.created && referralCode) {
+        const referrer = db.users.find((u) => String(u.referralCode || '').toUpperCase() === referralCode.toUpperCase());
+        if (referrer && referrer.id !== user.id && !db.referrals.some((r) => r.referredUserId === user.id)) {
+          db.referrals.push({
+            id: id('ref'),
+            referrerUserId: referrer.id,
+            referredUserId: user.id,
+            status: 'pending',
+            rewardCents: 0,
+            createdAt: now(),
+            qualifiedAt: null
+          });
+        }
+      }
+      const session = createSession(db, user.id, { ip: requestIp, userAgent: req.headers['user-agent'] || '' });
       saveDb(db);
-      return redirect(res, linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. PrivateFrontier account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.'), {
-        'Set-Cookie': [sessionCookie(session), clearOauthStateCookie()]
+      const needsOnboarding = !user.onboarding?.completedAt;
+      return redirect(res, needsOnboarding ? '/onboarding' : (linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. PrivateFrontier account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.')), {
+        'Set-Cookie': [sessionCookie(session), clearOauthStateCookie(), clearReferralCookie()]
       });
     } catch (err) {
       console.error('[discord oauth]', err);
@@ -982,6 +1037,10 @@ async function handler(req, res) {
     saveDb(db);
     return redirect(res, '/', { 'Set-Cookie': clearSessionCookie() });
   }
+
+  if (await v9.handle({
+    req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin
+  })) return;
 
   if (req.method === 'GET' && pathname === '/dashboard') {
     const auth = requireUser(req, res, db); if (!auth) return;
