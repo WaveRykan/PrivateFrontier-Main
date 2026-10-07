@@ -1954,7 +1954,7 @@ async function handler(req, res) {
     const firstTo = Number(body.firstTo || 5);
     const maxEntrants = Math.max(2, Math.min(128, Number(body.maxEntrants || body.maxPlayers || 16)));
     const prizeCents = Math.max(0, Math.min(100000000, Math.round(Number(body.prizeTokens || 0) * 100)));
-    const seeding = ['registration','random','ranked'].includes(String(body.seeding)) ? String(body.seeding) : 'registration';
+    const seeding = ['registration','random','ranked','manual'].includes(String(body.seeding)) ? String(body.seeding) : 'registration';
     const checkInRequired = String(body.checkInRequired || '') === '1';
     const spectatorVisible = String(body.spectatorVisible || '') === '1';
     const swissRounds = Math.max(2, Math.min(10, Number(body.swissRounds || 4)));
