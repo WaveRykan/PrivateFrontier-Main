@@ -1249,6 +1249,9 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/teams') {
     const auth = requireUser(req, res, db); if (!auth) return;
+    let changed = false;
+    for (const n of db.notifications || []) if (n.userId === auth.user.id && !n.readAt && String(n.type || '').startsWith('team')) { n.readAt = now(); changed = true; }
+    if (changed) saveDb(db);
     return send(res, 200, views.teamsPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
@@ -1424,7 +1427,8 @@ async function handler(req, res) {
     const matchId = extractMatchId(url.searchParams.get('match') || '');
     const reportPlayer = String(url.searchParams.get('player') || '').trim();
     const maintenanceBlocked = db.settings?.maintenance?.enabled || db.settings?.maintenance?.support;
-    return send(res, maintenanceBlocked ? 503 : 200, views.supportPage(db, auth.user, maintenanceBlocked ? 'Support ticket creation is temporarily unavailable.' : '', matchId, reportPlayer));
+    const message = maintenanceBlocked ? 'Support ticket creation is temporarily unavailable.' : (url.searchParams.get('msg') || '');
+    return send(res, maintenanceBlocked ? 503 : 200, views.supportPage(db, auth.user, message, matchId, reportPlayer));
   }
 
   if (req.method === 'POST' && pathname === '/support') {
