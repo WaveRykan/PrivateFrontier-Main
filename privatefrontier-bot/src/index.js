@@ -1449,7 +1449,14 @@ client.on('messageCreate', async message => {
   if (!isLegacyThread && !isTicketRoom) return;
 
   const content = String(message.content || '').trim();
-  if (!content) return;
+  const attachments = [...message.attachments.values()].slice(0, 5).map((a) => ({
+    id: a.id,
+    name: a.name || 'attachment',
+    contentType: a.contentType || 'application/octet-stream',
+    size: a.size || 0,
+    externalUrl: a.url
+  }));
+  if (!content && attachments.length === 0) return;
 
   try {
     const lookup = await api.supportByChannel(message.channel.id);
@@ -1461,7 +1468,8 @@ client.on('messageCreate', async message => {
       authorDiscordId: message.author.id,
       authorName: message.member?.displayName || message.author.globalName || message.author.username,
       authorRole,
-      content
+      content,
+      attachments
     });
   } catch (err) {
     if (err.status !== 404 && err.code !== 'API_NOT_CONFIGURED') {
