@@ -14,6 +14,7 @@ function defaultDb() {
     matchmakingQueue: [],
     matchOffers: [],
     tournaments: [],
+    tournamentTemplates: [],
     teams: [],
     teamInvites: [],
     supportRequests: [],
@@ -60,7 +61,7 @@ function defaultDb() {
 function normalizeDb(db) {
   const base = defaultDb();
   const oldSchema = Number(db.schemaVersion || 0);
-  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','teams','teamInvites','supportRequests','tokenPurchaseRequests','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
+  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
     if (!Array.isArray(db[key])) db[key] = [];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
@@ -185,8 +186,8 @@ function normalizeDb(db) {
 
   for (const tournament of db.tournaments) {
     if (!tournament.format) tournament.format = 'single_elimination';
-    if (!['single_elimination','double_elimination'].includes(tournament.format)) tournament.format = 'single_elimination';
-    if (!['registration','random','ranked'].includes(tournament.seeding)) tournament.seeding = 'registration';
+    if (!['single_elimination','double_elimination','round_robin','swiss','most_wins','points_race','groups_bracket'].includes(tournament.format)) tournament.format = 'single_elimination';
+    if (!['registration','random','ranked','manual'].includes(tournament.seeding)) tournament.seeding = 'registration';
     if (!Array.isArray(tournament.entrants)) tournament.entrants = [];
     if (!Array.isArray(tournament.bracketStages)) tournament.bracketStages = [];
     if (!Array.isArray(tournament.playerIds)) tournament.playerIds = [];
@@ -200,6 +201,29 @@ function normalizeDb(db) {
     if (tournament.checkInRequired === undefined) tournament.checkInRequired = false;
     if (tournament.spectatorVisible === undefined) tournament.spectatorVisible = true;
     if (tournament.needsAdmin === undefined) tournament.needsAdmin = false;
+    if (!tournament.phase) tournament.phase = ['most_wins','points_race'].includes(tournament.format) ? 'ladder' : tournament.format === 'groups_bracket' ? 'groups' : 'competition';
+    if (!Array.isArray(tournament.ladderQueue)) tournament.ladderQueue = [];
+    if (!Array.isArray(tournament.ladderMatches)) tournament.ladderMatches = [];
+    if (!Array.isArray(tournament.opponentHistory)) tournament.opponentHistory = [];
+    if (!Array.isArray(tournament.roundSchedule)) tournament.roundSchedule = [];
+    if (!Array.isArray(tournament.groups)) tournament.groups = [];
+    if (!Array.isArray(tournament.groupRoundSchedule)) tournament.groupRoundSchedule = [];
+    if (!Number.isInteger(Number(tournament.swissRounds))) tournament.swissRounds = Math.max(3, Math.min(8, Math.ceil(Math.log2(Math.max(2, tournament.maxEntrants))) + 1));
+    if (!Number.isInteger(Number(tournament.openDurationMinutes))) tournament.openDurationMinutes = 60;
+    tournament.openDurationMinutes = Math.max(0, Math.min(1440, Number(tournament.openDurationMinutes || 0)));
+    if (!Number.isInteger(Number(tournament.maxOpponentRepeats))) tournament.maxOpponentRepeats = 2;
+    tournament.maxOpponentRepeats = Math.max(1, Math.min(20, Number(tournament.maxOpponentRepeats || 2)));
+    if (!Number.isInteger(Number(tournament.repeatCooldownMinutes))) tournament.repeatCooldownMinutes = 10;
+    tournament.repeatCooldownMinutes = Math.max(0, Math.min(1440, Number(tournament.repeatCooldownMinutes || 0)));
+    if (!Number.isInteger(Number(tournament.pointsPerWin))) tournament.pointsPerWin = 3;
+    if (!Number.isInteger(Number(tournament.pointsPerLoss))) tournament.pointsPerLoss = 0;
+    if (!Number.isInteger(Number(tournament.groupSize))) tournament.groupSize = 4;
+    tournament.groupSize = Math.max(3, Math.min(8, Number(tournament.groupSize || 4)));
+    if (!Number.isInteger(Number(tournament.advancePerGroup))) tournament.advancePerGroup = 2;
+    tournament.advancePerGroup = Math.max(1, Math.min(tournament.groupSize - 1, Number(tournament.advancePerGroup || 2)));
+    if (tournament.pausedAt === undefined) tournament.pausedAt = null;
+    if (tournament.endsAt === undefined) tournament.endsAt = null;
+    if (tournament.finalizingAt === undefined) tournament.finalizingAt = null;
     if (!tournament.entrants.length && tournament.mode !== '2v2' && tournament.playerIds.length) {
       tournament.entrants = tournament.playerIds.map((userId,index)=>({
         id:userId,type:'user',registeredAt:tournament.createdAt||now(),registrationIndex:index,
@@ -217,6 +241,12 @@ function normalizeDb(db) {
       if (entrant.seed === undefined) entrant.seed = null;
       if (!Number.isInteger(Number(entrant.losses))) entrant.losses = 0;
       if (!Number.isInteger(Number(entrant.wins))) entrant.wins = 0;
+      if (!Number.isInteger(Number(entrant.points))) entrant.points = 0;
+      if (!Number.isInteger(Number(entrant.matchesPlayed))) entrant.matchesPlayed = Number(entrant.wins || 0) + Number(entrant.losses || 0);
+      if (!Number.isInteger(Number(entrant.groupWins))) entrant.groupWins = 0;
+      if (!Number.isInteger(Number(entrant.groupLosses))) entrant.groupLosses = 0;
+      if (!Number.isInteger(Number(entrant.groupPoints))) entrant.groupPoints = 0;
+      if (entrant.groupId === undefined) entrant.groupId = null;
       if (!entrant.status) entrant.status = 'registered';
       if (entrant.eliminatedAt === undefined) entrant.eliminatedAt = null;
       if (entrant.eliminatedStage === undefined) entrant.eliminatedStage = null;
