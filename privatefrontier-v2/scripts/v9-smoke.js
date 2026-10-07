@@ -99,6 +99,27 @@ function seed() {
   assert.equal(db.ledger.filter(e=>e.userId==='usr_2'&&e.matchId===created.match.id&&e.type==='match_refund').length,0);
 })();
 
+(function testOneVsOneFeeMath() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1');
+  const created=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:50,platformPreference:'both',visibility:'public',spectatorVisible:'1'});
+  assert.ok(created.match);
+  const m=created.match;
+  m.joinerId='usr_3';m.joinerPlayerIds=['usr_3'];m.status='active';
+  appendLedger(db,{userId:'usr_3',amountCents:-50,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  assert.equal(_test.settle(db,m,'usr_1','players','1v1 fee test'),true);
+  assert.equal(m.feeCents,10,'10% of a 1.00 Token pool is 0.10 Token');
+  assert.equal(m.prizeCents,90,'winner receives 0.90 Token from two 0.5 entries');
+})();
+
+(function testPersonalEntryLimit() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1'),mate=db.users.find(u=>u.id==='usr_2');
+  mate.maxEntryCents=75;
+  const blocked=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'});
+  assert.match(blocked.error,/personal maximum/i);
+  const allowed=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:50,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'});
+  assert.ok(allowed.match);
+})();
+
 (function testNotificationPreferences() {
   const db=seed(),u=db.users[0];
   u.notificationPreferences.matches=false;
