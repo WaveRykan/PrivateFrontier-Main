@@ -122,6 +122,11 @@ function normalizeDb(db) {
     user.profileCosmetics.avatar = user.ownedAvatars.includes(user.profileCosmetics.avatar) ? user.profileCosmetics.avatar : 'default';
     user.profileCosmetics.title = user.ownedTitles.includes(user.profileCosmetics.title) ? user.profileCosmetics.title : 'competitor';
     user.profileCosmetics.border = user.ownedBorders.includes(user.profileCosmetics.border) ? user.profileCosmetics.border : 'none';
+    if (user.isAdmin) {
+      for (const item of ['default','cyan','scarlet','violet','gold','emerald']) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
+      for (const item of ['competitor','challenger','veteran','champion','elite']) if (!user.ownedTitles.includes(item)) user.ownedTitles.push(item);
+      for (const item of ['none','cyan','scarlet','gold','diamond']) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
+    }
     if (user.tokenPurchaseBlocked === undefined) user.tokenPurchaseBlocked = false;
     if (!user.referralCode) user.referralCode = ('PF' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();
   }
