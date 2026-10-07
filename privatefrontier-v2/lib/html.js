@@ -15,6 +15,7 @@ function layout({ title, body, user=null, active='', flash='' }) {
       <a class="${active==='tournaments'?'active':''}" href="/tournaments">Tournaments</a>
       <a class="${active==='leaderboard'?'active':''}" href="/leaderboard">Leaderboard</a>
       <a class="${active==='players'?'active':''}" href="/players">Players</a>
+      <a class="${active==='teams'?'active':''}" href="/teams">Teams</a>
       <a class="${active==='wallet'?'active':''}" href="/wallet">Wallet</a>
       <a class="${active==='support'?'active':''}" href="/support">Support</a>
       ${user.isAdmin?`<a class="${active==='admin'?'active':''}" href="/admin">Admin</a>`:''}
@@ -28,6 +29,15 @@ function layout({ title, body, user=null, active='', flash='' }) {
 function accessPage(message='') { return layout({title:'Private Access',body:`<main class="access-shell"><section class="access-card"><div class="access-top"><div class="brand-large"><span>PRIVATE</span><b>FRONTIER</b></div><span class="private-badge">PRIVATE ACCESS</span></div><h1>Competitive matches.<br><em>For invited players.</em></h1><p class="muted">Enter an owner-issued code to access the private platform.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/access" class="stack"><label>Invitation code</label><input name="code" autocomplete="one-time-code" placeholder="PF-XXXX-XXXX" required><button class="primary big" type="submit">Continue</button></form><div class="legal-note"><span class="test-dot"></span> TEST MODE · No real-money deposits or withdrawals are enabled.</div></section></main>`}); }
 function registerPage(code,message=''){ return layout({title:'Create Account',body:`<main class="access-shell"><section class="access-card wide"><div class="eyebrow">INVITE ACCEPTED</div><h2>Create your PrivateFrontier account</h2><p class="muted">Your code <strong>${esc(code)}</strong> is one-use and will be consumed after registration.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/register" class="stack"><input type="hidden" name="code" value="${esc(code)}"><label>Username</label><input name="username" minlength="3" maxlength="20" required><label>Email</label><input type="email" name="email" required><label>Password</label><input type="password" name="password" minlength="8" required><button class="primary big" type="submit">Create account</button></form><p class="tiny">Already a member? <a class="link" href="/login">Log in</a></p></section></main>`}); }
 function loginPage(message=''){ return layout({title:'Login',body:`<main class="access-shell"><section class="access-card wide"><div class="eyebrow">MEMBER LOGIN</div><h2>Welcome back</h2><p class="muted">Sign in to access your matches and account.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/login" class="stack"><label>Email</label><input type="email" name="email" required><label>Password</label><input type="password" name="password" required><button class="primary big" type="submit">Log in</button></form><p class="tiny">Registration requires an owner-generated invitation.</p></section></main>`}); }
+
+function discordLoginPage({message='',inviteUrl='',configured=true}={}){
+  return layout({title:'Discord Login',body:`<main class="access-shell"><section class="access-card discord-login-card"><div class="access-top"><div class="brand-large"><span>PRIVATE</span><b>FRONTIER</b></div><span class="private-badge">DISCORD VERIFIED</span></div><h1>Sign in with Discord.</h1><p class="muted">PrivateFrontier access is tied to your Discord identity. You must be inside the official server and hold the verified role.</p>${message?`<div class="error">${esc(message)}</div>`:''}${configured?`<a class="button discord-auth-button big" href="/auth/discord"><span class="discord-dot">●</span> Continue with Discord</a>`:`<div class="neutral-box">Discord login is not configured yet.</div>`}${inviteUrl?`<a class="button secondary big" href="${esc(inviteUrl)}" target="_blank" rel="noopener">Join / verify in Discord</a>`:''}<div class="discord-login-notes"><span>✓ No password stored by PrivateFrontier</span><span>✓ Server membership checked on login</span><span>✓ Verified role required</span></div><div class="legal-note"><span class="test-dot"></span> TEST MODE · No real-money deposits or withdrawals are enabled.</div></section></main>`});
+}
+
+function discordAccessDeniedPage(message='Discord access required.',inviteUrl=''){
+  return layout({title:'Discord Access Required',body:`<main class="access-shell"><section class="access-card banned-card"><div class="private-badge danger-badge">ACCESS RESTRICTED</div><h2>PrivateFrontier access unavailable</h2><p class="muted">${esc(message)}</p>${inviteUrl?`<a class="button secondary big" href="${esc(inviteUrl)}" target="_blank" rel="noopener">Open PrivateFrontier Discord</a>`:''}<a class="button primary big" href="/login">Try Discord login again</a></section></main>`});
+}
+
 function bannedPage(message='Access blocked'){ return layout({title:'Access Blocked',body:`<main class="access-shell"><section class="access-card banned-card"><div class="private-badge danger-badge">ACCESS BLOCKED</div><h2>PrivateFrontier access denied</h2><p class="muted">${esc(message)}</p><p class="tiny">If this was changed by mistake, contact the owner.</p></section></main>`}); }
 function statCard(label,value,sub='',tone=''){ return `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div>${sub?`<div class="stat-sub">${esc(sub)}</div>`:''}</article>`; }
 function userAvatar(u,size=''){ return `<span class="avatar ${size}">${initials(u?.username || '?')}</span>`; }
@@ -36,7 +46,7 @@ function matchCard(db,m,user=null){ const a=player(db,m.creatorId), b=player(db,
 
 function leaderboardRows(db,metric='earned'){ const rows=db.users.filter(u=>!u.isAdmin&&!u.leaderboardHiddenAt&&!u.profileHiddenAt&&!u.bannedAt).map(u=>({u,s:userStats(db,u.id)})); const key=metric==='wins'?'wins':metric==='profit'?'profitCents':'earnedCents'; rows.sort((a,b)=>b.s[key]-a.s[key]); return rows.slice(0,10).map((r,i)=>`<a class="leader-row" href="/players/${encodeURIComponent(r.u.username)}"><span class="rank-num ${i<3?'top':''}">${i+1}</span>${userAvatar(r.u,'sm')}<span class="leader-name"><b>@${esc(r.u.username)}</b><small>${r.s.wins}W · ${r.s.losses}L</small></span><strong>${metric==='wins'?r.s.wins:money(r.s[key])}</strong></a>`).join('') || `<div class="empty">No ranked players yet.</div>`; }
 
-function dashboardPage(db,user,flash=''){ const s=userStats(db,user.id), balance=userBalance(db,user.id); const open=db.matches.filter(m=>m.status==='waiting'&&m.creatorId!==user.id).slice(-6).reverse(); const mine=db.matches.filter(m=>[m.creatorId,m.joinerId].includes(user.id)&&['waiting','active','confirming','disputed'].includes(m.status)).slice(-4).reverse(); const completed=db.matches.filter(m=>m.status==='settled').length; const platformEarned=db.matches.filter(m=>m.status==='settled').reduce((x,m)=>x+(m.feeCents||0),0); return layout({title:'Discover',user,active:'dashboard',flash,body:`<main class="app-shell"><section class="hero-banner"><div><div class="eyebrow">PRIVATE COMPETITIVE HUB</div><h1>Play matches.<br><span>Build your record.</span></h1><p>Invite-only 1v1 and 2v2 competition across EU, NA and ME.</p><div class="hero-actions"><a class="button primary" href="/matches/create">Create a match</a><a class="button secondary" href="/matches">Browse matches</a></div></div><div class="hero-side"><div class="wallet-card"><small>YOUR TEST BALANCE</small><strong>${money(balance)}</strong><a href="/wallet">Open wallet →</a></div><div class="record-mini"><span><small>RECORD</small><b>${s.wins}W ${s.losses}L</b></span><span><small>WIN RATE</small><b>${pct(s.wins,s.matches)}%</b></span><span><small>STREAK</small><b>${s.streak}</b></span></div></div></section>
+function dashboardPage(db,user,flash=''){ const s=userStats(db,user.id), balance=userBalance(db,user.id); const open=db.matches.filter(m=>m.status==='waiting'&&m.creatorId!==user.id).slice(-6).reverse(); const mine=db.matches.filter(m=>[m.creatorId,m.joinerId].includes(user.id)&&['waiting','ready','active','confirming','disputed'].includes(m.status)).slice(-4).reverse(); const completed=db.matches.filter(m=>m.status==='settled').length; const platformEarned=db.matches.filter(m=>m.status==='settled').reduce((x,m)=>x+(m.feeCents||0),0); return layout({title:'Discover',user,active:'dashboard',flash,body:`<main class="app-shell"><section class="hero-banner"><div><div class="eyebrow">PRIVATE COMPETITIVE HUB</div><h1>Play matches.<br><span>Build your record.</span></h1><p>Invite-only 1v1 and 2v2 competition across EU, NA and ME.</p><div class="hero-actions"><a class="button primary" href="/matches/create">Create a match</a><a class="button secondary" href="/matches">Browse matches</a></div></div><div class="hero-side"><div class="wallet-card"><small>YOUR TEST BALANCE</small><strong>${money(balance)}</strong><a href="/wallet">Open wallet →</a></div><div class="record-mini"><span><small>RECORD</small><b>${s.wins}W ${s.losses}L</b></span><span><small>WIN RATE</small><b>${pct(s.wins,s.matches)}%</b></span><span><small>STREAK</small><b>${s.streak}</b></span></div></div></section>
 <section class="platform-strip"><span><b>${db.users.filter(u=>!u.isAdmin&&!u.profileHiddenAt&&!u.bannedAt).length}</b><small>PRIVATE PLAYERS</small></span><span><b>${completed}</b><small>MATCHES SETTLED</small></span><span><b>${money(db.ledger.filter(e=>e.type==='match_prize').reduce((x,e)=>x+e.amountCents,0))}</b><small>TEST PRIZES WON</small></span><span><b>${money(platformEarned)}</b><small>TEST FEES</small></span></section>
 <div class="section-title"><div><div class="eyebrow">DISCOVER</div><h2>Open challenges</h2></div><a href="/matches">View all →</a></div>${open.length?`<section class="cards-grid">${open.map(m=>matchCard(db,m,user)).join('')}</section>`:`<section class="panel empty-state"><b>No open challenges right now.</b><span>Create one and it will appear here.</span><a class="button primary small-btn" href="/matches/create">Create match</a></section>`}
 <div class="dashboard-grid"><section><div class="section-title compact"><div><div class="eyebrow">YOUR ACTIVITY</div><h2>Active matches</h2></div></div><div class="panel">${mine.length?mine.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">Nothing active.</div>`}</div></section><section><div class="section-title compact"><div><div class="eyebrow">TOP PLAYERS</div><h2>Leaderboard</h2></div><a href="/leaderboard">Full board →</a></div><div class="panel">${leaderboardRows(db,'earned')}</div></section></div></main>`}); }
@@ -177,7 +187,7 @@ function profilePage(db,user,target=user){
       <div class="inspect-main">
         <div class="eyebrow">PLAYER PROFILE</div>
         <h1>@${esc(target.username)}</h1>
-        <div class="profile-tags"><span>COMPETITOR</span>${rank?`<span>#${rank} GLOBAL</span>`:''}<span>${visibility}</span></div>
+        <div class="profile-tags"><span>COMPETITOR</span>${target.discordId?'<span>DISCORD VERIFIED</span>':''}${rank?`<span>#${rank} GLOBAL</span>`:''}<span>${visibility}</span></div>
         <p>Joined ${new Date(target.createdAt).toLocaleDateString()}</p>
       </div>
       ${self?`<a class="button secondary profile-wallet" href="/wallet">Wallet <b>${money(bal)}</b></a>`:''}
@@ -224,6 +234,23 @@ function leaderboardPage(db,user,metric='earned'){ const valid=['earned','profit
 
 function walletPage(db,user){ const bal=userBalance(db,user.id), tx=db.ledger.filter(e=>e.userId===user.id).slice().reverse(); return layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell"><section class="wallet-hero"><div><div class="eyebrow">TEST WALLET</div><h1>${money(bal)}</h1><p>Available test balance</p></div><div class="wallet-actions"><button class="button secondary disabled" disabled>Add funds · coming later</button><button class="button secondary disabled" disabled>Withdraw · coming later</button></div></section><div class="notice-bar"><b>TEST MODE</b><span>This wallet is simulated. No funds have real-world value and no payment methods are connected.</span></div><section class="panel"><div class="panel-head"><h3>Transaction history</h3><span>${tx.length} entries</span></div><div class="ledger">${tx.map(t=>`<div><span><b>${esc(t.note||t.type.replaceAll('_',' '))}</b><small>${fmtDate(t.createdAt)} · ${esc(t.type.replaceAll('_',' '))}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${t.amountCents>=0?'+':''}${money(t.amountCents)}</strong></div>`).join('')||`<div class="empty">No transactions.</div>`}</div></section></main>`}); }
 
+
+function createTeamPage(db,user,message=''){
+  return layout({title:'Create Team',user,active:'teams',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">TEAMS</div><h1>Create a team</h1><p class="muted">Create a persistent squad and invite other verified PrivateFrontier players.</p></div><a class="button secondary" href="/teams">← My teams</a></section>${message?`<div class="error">${esc(message)}</div>`:''}<form class="panel form-panel stack" method="post" action="/teams/create"><label>Team name</label><input name="name" minlength="2" maxlength="28" placeholder="Frontier Elite" required><div class="team-create-note"><b>Up to 5 members</b><span>You are the team owner. You can invite, remove, or delete the team later.</span></div><button class="primary big" type="submit">Create team</button></form></main>`});
+}
+
+function teamsPage(db,user,flash=''){
+  const teams=(db.teams||[]).filter(t=>(t.memberIds||[]).includes(user.id));
+  const invites=(db.teamInvites||[]).filter(x=>x.invitedUserId===user.id&&x.status==='pending').map(x=>({invite:x,team:db.teams.find(t=>t.id===x.teamId)})).filter(x=>x.team);
+  const card=(team)=>{
+    const owner=player(db,team.ownerId);
+    const members=(team.memberIds||[]).map(id=>player(db,id)).filter(Boolean);
+    const owned=team.ownerId===user.id;
+    return `<article class="panel team-card"><div class="team-card-head"><div class="team-icon">${initials(team.name)}</div><div><small>${owned?'YOUR TEAM':'TEAM'}</small><h3>${esc(team.name)}</h3><p>${team.wins||0}W · ${team.losses||0}L · ${members.length}/${team.maxMembers||5} members</p></div><span class="team-owner-pill">${owned?'OWNER':`@${esc(owner?.username||'Unknown')}`}</span></div><div class="team-member-list">${members.map(m=>`<div class="team-member">${userAvatar(m,'sm')}<span><b>@${esc(m.username)}</b><small>${m.id===team.ownerId?'Captain':'Member'}</small></span>${owned&&m.id!==team.ownerId?`<form method="post" action="/teams/${esc(team.id)}/remove"><input type="hidden" name="memberId" value="${esc(m.id)}"><button class="ghost small" type="submit">Remove</button></form>`:''}</div>`).join('')}</div>${owned?`<form class="team-invite-form" method="post" action="/teams/${esc(team.id)}/invite"><input name="username" placeholder="Invite @username" required><button class="secondary" type="submit">Send invite</button></form><form method="post" action="/teams/${esc(team.id)}/delete" onsubmit="return confirm('Delete this team permanently?')"><button class="danger-outline small" type="submit">Delete team</button></form>`:`<form method="post" action="/teams/${esc(team.id)}/leave" onsubmit="return confirm('Leave this team?')"><button class="danger-outline small" type="submit">Leave team</button></form>`}</article>`;
+  };
+  return layout({title:'Teams',user,active:'teams',flash,body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">SQUADS</div><h1>Your teams</h1><p class="muted">Create persistent teams, invite verified players, and keep your squads organized.</p></div><a class="button primary" href="/teams/create">+ New team</a></section>${invites.length?`<section class="panel team-invites"><div class="panel-head"><h3>Team invites</h3><span>${invites.length} pending</span></div>${invites.map(({invite,team})=>`<div class="team-invite-row"><div><b>${esc(team.name)}</b><small>Invited ${fmtDate(invite.createdAt)}</small></div><div class="result-actions"><form method="post" action="/teams/invites/${esc(invite.id)}/accept"><button class="primary small" type="submit">Accept</button></form><form method="post" action="/teams/invites/${esc(invite.id)}/decline"><button class="secondary small" type="submit">Decline</button></form></div></div>`).join('')}</section>`:''}<section class="team-grid">${teams.length?teams.map(card).join(''):`<section class="panel empty-state"><b>You are not in a team yet.</b><span>Create one or wait for an invite.</span><a class="button primary small-btn" href="/teams/create">Create team</a></section>`}</section></main>`});
+}
+
 function tournamentsPage(db,user){ const list=db.tournaments.slice().reverse(); return layout({title:'Tournaments',user,active:'tournaments',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">FREE EVENTS</div><h1>Tournaments</h1><p class="muted">Private events can run separately from paid-entry match challenges.</p></div></section>${list.length?`<section class="tournament-grid">${list.map(t=>tournamentCard(db,t,user)).join('')}</section>`:`<section class="panel empty-state"><b>No tournaments scheduled yet.</b><span>The owner can create a free-entry tournament from the admin panel.</span></section>`}</main>`}); }
 function tournamentCard(db,t,user){ const joined=(t.playerIds||[]).includes(user.id); return `<article class="tournament-card"><div class="tournament-glow"></div><div class="tournament-top"><span class="mode-badge">${esc(t.mode)}</span><span class="status ${esc(t.status)}">${esc(t.status.toUpperCase())}</span></div><div class="eyebrow">PRIVATE EVENT</div><h2>${esc(t.title)}</h2><p>${esc(t.region)} · ${t.maxPlayers} players · Free entry</p><div class="tournament-numbers"><span><small>JOINED</small><b>${(t.playerIds||[]).length}/${t.maxPlayers}</b></span><span><small>TEST PRIZE</small><b>${money(t.prizeCents)}</b></span></div>${t.status==='open'&&!joined?`<form method="post" action="/tournaments/${esc(t.id)}/join"><button class="primary wide-button" type="submit">Join tournament</button></form>`:joined?`<div class="joined-badge">✓ You're registered</div>`:`<div class="joined-badge">Registration closed</div>`}</article>`; }
 
@@ -254,8 +281,8 @@ function supportPage(db,user,message='',selectedMatchId=''){
         <div class="support-fields">
           <label>PrivateFrontier match link <span class="field-note" id="matchRequirement">Required for this category</span></label>
           <div class="support-link-row"><input id="supportMatchLink" name="matchLink" value="${selected?`/matches/${esc(selected)}`:''}" placeholder="https://privatefrontier.gg/matches/mat_..."><button type="button" class="secondary" id="useCurrentMatch" ${selected?'':'disabled'}>Use selected match</button></div>
-          <label>Evidence link <span class="field-note">Optional</span></label>
-          <input name="evidenceUrl" placeholder="https://...">
+          <label>Streamable evidence <span class="field-note">Optional</span></label>
+          <input name="evidenceUrl" placeholder="https://streamable.com/your-video">
           <label>Explain the issue</label>
           <textarea name="details" minlength="8" maxlength="3500" rows="7" placeholder="Tell staff what happened, what you expected, and anything they should check." required></textarea>
           <button class="primary big" type="submit">Submit support request</button>
@@ -263,11 +290,11 @@ function supportPage(db,user,message='',selectedMatchId=''){
       </section>
       <aside class="support-sidebar">
         <div class="summary-card"><small>MATCH SUPPORT</small><strong>Use the exact match link</strong><p>Open the match page, press Copy Link, and paste it here. This lets staff inspect the correct match immediately.</p></div>
-        <div class="summary-card"><small>SECURITY</small><strong>Never send passwords</strong><p>Do not include passwords, Discord tokens, payment secrets or account recovery codes.</p></div>
+        <div class="summary-card"><small>EVIDENCE</small><strong>Use Streamable</strong><p>Video evidence must use a Streamable link so staff can open the same clip from Discord or the website.</p></div>
         <div class="summary-card"><small>OPEN REQUESTS</small><strong>${open.length}</strong><p>You can have up to 5 open website support requests at once.</p></div>
       </aside>
     </form>
-    <section class="panel support-history"><div class="panel-head"><h3>Your open requests</h3><span>Latest 5</span></div>${open.length?open.map(r=>`<div class="support-history-row"><div><b>${esc(r.categoryLabel||r.category)}</b><small>${esc(r.id)} · ${fmtDate(r.createdAt)}</small></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span>${r.matchId?`<a href="/matches/${esc(r.matchId)}">Open match →</a>`:'<span></span>'}</div>`).join(''):'<div class="empty">No open support requests.</div>'}</section>
+    <section class="panel support-history"><div class="panel-head"><h3>Your open requests</h3><span>Latest 5</span></div>${open.length?open.map(r=>`<a class="support-history-row" href="/support/${esc(r.id)}"><div><b>${esc(r.categoryLabel||r.category)}</b><small>${esc(r.id)} · ${fmtDate(r.createdAt)}</small></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span><span class="support-chat-link">${r.discordThreadId?'Discord synced':'Waiting for Discord'} · Open chat →</span></a>`).join(''):'<div class="empty">No open support requests.</div>'}</section>
     <script>
       (() => {
         const radios=[...document.querySelectorAll('[data-match-required]')];
@@ -290,33 +317,80 @@ function supportPage(db,user,message='',selectedMatchId=''){
   </main>`});
 }
 
+
+function supportThreadPage(db,user,request,flash=''){
+  const requester=player(db,request.userId);
+  const messages=(request.messages||[]);
+  const canReply=request.status==='open';
+  return layout({title:`Support ${request.id}`,user,active:user.isAdmin?'admin':'support',flash,body:`<main class="app-shell support-chat-shell">
+    <section class="page-head"><div><div class="eyebrow">LIVE SUPPORT</div><h1>${esc(request.categoryLabel||request.category)}</h1><p class="muted">${esc(request.id)} · Created ${fmtDate(request.createdAt)}</p></div><div class="support-thread-actions"><span class="status ${esc(request.status)}">${esc(request.status.toUpperCase())}</span><a class="button secondary" href="${user.isAdmin?'/admin/support':'/support'}">← Back</a></div></section>
+    <section class="support-chat-layout">
+      <article class="panel support-chat-panel">
+        <div class="panel-head"><div><h3>Conversation</h3><span id="syncState">${request.discordThreadId?'Synced with Discord':'Connecting to Discord ticket…'}</span></div></div>
+        <div class="support-messages" id="supportMessages">${messages.length?messages.map(m=>`<div class="support-message ${m.authorRole==='staff'?'staff':'user'}"><div class="support-message-meta"><b>${esc(m.authorName||'Unknown')}</b><span>${m.source==='discord'?'Discord':'Website'} · ${fmtDate(m.createdAt)}</span></div><p>${esc(m.content)}</p></div>`).join(''):`<div class="empty">No messages yet.</div>`}</div>
+        ${canReply?`<form class="support-reply-form" method="post" action="/support/${esc(request.id)}/reply"><textarea name="message" maxlength="2000" rows="3" placeholder="Reply to this ticket…" required></textarea><button class="primary" type="submit">Send reply</button></form>`:`<div class="neutral-box support-closed-note">This support request is closed.</div>`}
+      </article>
+      <aside class="support-thread-sidebar">
+        <div class="summary-card"><small>PLAYER</small><strong>@${esc(requester?.username||'Unknown')}</strong><p>${requester?.discordUsername?`Discord: @${esc(requester.discordUsername)}`:'Discord-linked account'}</p></div>
+        ${request.matchId?`<div class="summary-card"><small>MATCH</small><strong>${esc(request.matchId)}</strong><a href="/matches/${esc(request.matchId)}">Open match →</a></div>`:''}
+        ${request.evidenceUrl?`<div class="summary-card"><small>EVIDENCE</small><strong>Streamable</strong><a href="${esc(request.evidenceUrl)}" target="_blank" rel="noopener">Open evidence →</a></div>`:''}
+        <div class="summary-card"><small>DISCORD SYNC</small><strong>${request.discordThreadId?'Connected':'Pending'}</strong><p>Replies typed here and messages typed by staff in the Discord ticket thread share the same conversation.</p></div>
+      </aside>
+    </section>
+    <script>
+      (() => {
+        const list=document.getElementById('supportMessages');
+        const sync=document.getElementById('syncState');
+        let signature='';
+        const escapeHtml=(value)=>String(value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[ch]));
+        const render=(data)=>{
+          const next=JSON.stringify(data.messages);
+          if(next===signature) return;
+          signature=next;
+          sync.textContent=data.discordConnected?'Synced with Discord':'Connecting to Discord ticket…';
+          list.innerHTML=data.messages.length?data.messages.map(m=>'<div class="support-message '+(m.authorRole==='staff'?'staff':'user')+'"><div class="support-message-meta"><b>'+escapeHtml(m.authorName||'Unknown')+'</b><span>'+escapeHtml(m.source==='discord'?'Discord':'Website')+' · '+new Date(m.createdAt).toLocaleString()+'</span></div><p>'+escapeHtml(m.content)+'</p></div>').join(''):'<div class="empty">No messages yet.</div>';
+          list.scrollTop=list.scrollHeight;
+        };
+        const poll=()=>fetch('/support/${esc(request.id)}/messages',{headers:{accept:'application/json'}}).then(r=>r.ok?r.json():null).then(data=>{if(data)render(data)}).catch(()=>{});
+        poll();
+        setInterval(poll,3000);
+      })();
+    </script>
+  </main>`});
+}
+
 function supportAdminPage(db,user,flash=''){
   const requests=(db.supportRequests||[]).slice().reverse();
   const openCount=requests.filter(r=>r.status==='open').length;
   return layout({title:'Support Queue',user,active:'admin',flash,body:`<main class="app-shell">
     <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Support queue</h1><p class="muted">Website support requests with match and evidence links.</p></div><a class="button secondary" href="/admin">← Admin panel</a></section>
     <section class="stats-grid"><div class="stat"><div class="stat-label">OPEN</div><div class="stat-value">${openCount}</div></div><div class="stat"><div class="stat-label">TOTAL</div><div class="stat-value">${requests.length}</div></div></section>
-    <section class="support-admin-list">${requests.length?requests.map(r=>{const requester=player(db,r.userId);return `<article class="panel support-admin-card"><div class="panel-head"><div><small>${esc(r.id)}</small><h3>${esc(r.categoryLabel||r.category)}</h3></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span></div><div class="support-admin-meta"><span><small>PLAYER</small><b>@${esc(requester?.username||'Unknown')}</b></span><span><small>CREATED</small><b>${esc(fmtDate(r.createdAt))}</b></span>${r.matchId?`<span><small>MATCH</small><a href="/matches/${esc(r.matchId)}">${esc(r.matchId)}</a></span>`:''}</div><p class="support-details">${esc(r.details)}</p><div class="support-admin-actions">${r.evidenceUrl?`<a class="button secondary small" href="${esc(r.evidenceUrl)}" target="_blank" rel="noopener">Open evidence</a>`:''}${r.matchId?`<a class="button secondary small" href="/matches/${esc(r.matchId)}">Open match</a>`:''}<form method="post" action="/admin/support/${esc(r.id)}/${r.status==='open'?'close':'reopen'}"><button class="${r.status==='open'?'danger-outline':'secondary'} small" type="submit">${r.status==='open'?'Close request':'Reopen request'}</button></form></div></article>`}).join(''):'<section class="panel empty-state"><b>No support requests yet.</b></section>'}</section>
+    <section class="support-admin-list">${requests.length?requests.map(r=>{const requester=player(db,r.userId);return `<article class="panel support-admin-card"><div class="panel-head"><div><small>${esc(r.id)}</small><h3>${esc(r.categoryLabel||r.category)}</h3></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span></div><div class="support-admin-meta"><span><small>PLAYER</small><b>@${esc(requester?.username||'Unknown')}</b></span><span><small>CREATED</small><b>${esc(fmtDate(r.createdAt))}</b></span>${r.matchId?`<span><small>MATCH</small><a href="/matches/${esc(r.matchId)}">${esc(r.matchId)}</a></span>`:''}</div><p class="support-details">${esc(r.details)}</p><div class="support-admin-actions"><a class="button primary small" href="/support/${esc(r.id)}">Open chat</a>${r.evidenceUrl?`<a class="button secondary small" href="${esc(r.evidenceUrl)}" target="_blank" rel="noopener">Open evidence</a>`:''}${r.matchId?`<a class="button secondary small" href="/matches/${esc(r.matchId)}">Open match</a>`:''}<form method="post" action="/admin/support/${esc(r.id)}/${r.status==='open'?'close':'reopen'}"><button class="${r.status==='open'?'danger-outline':'secondary'} small" type="submit">${r.status==='open'?'Close request':'Reopen request'}</button></form></div></article>`}).join(''):'<section class="panel empty-state"><b>No support requests yet.</b></section>'}</section>
   </main>`});
 }
 
-function rulesPage(db,user){ return layout({title:'Rules',user,active:'',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PLATFORM RULES</div><h1>Match rules</h1><p class="muted">A simple ruleset for PrivateFrontier testing. Replace with lawyer-reviewed production terms before real-money launch.</p></div></section><section class="rules-list"><article><b>01</b><div><h3>Match confirmation</h3><p>Both captains submit the winner. Matching reports settle automatically. Conflicting reports create a dispute.</p></div></article><article><b>02</b><div><h3>Locked entries</h3><p>Test credits are locked when a challenge is created or joined. They cannot be used in another match until settlement or refund.</p></div></article><article><b>03</b><div><h3>Disputes</h3><p>During a dispute, entries remain locked. The owner can award either side or cancel and refund the match.</p></div></article><article><b>04</b><div><h3>Fair play</h3><p>Cheating, collusion, multi-account abuse, false result reporting and intentionally exploiting the platform can result in removal.</p></div></article><article><b>05</b><div><h3>Private access</h3><p>Accounts require one-use owner invitations. Access can be revoked by the owner.</p></div></article><article><b>06</b><div><h3>Test environment</h3><p>Current balances are simulated credits only. Real payment, withdrawal and KYC logic is intentionally disabled.</p></div></article></section></main>`}); }
+function rulesPage(db,user){ return layout({title:'Rules',user,active:'',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PLATFORM RULES</div><h1>Match rules</h1><p class="muted">A simple ruleset for PrivateFrontier testing. Replace with lawyer-reviewed production terms before real-money launch.</p></div></section><section class="rules-list"><article><b>01</b><div><h3>Match confirmation</h3><p>Both captains submit the winner. Matching reports settle automatically. Conflicting reports create a dispute.</p></div></article><article><b>02</b><div><h3>Locked entries</h3><p>Test credits are locked when a challenge is created or joined. They cannot be used in another match until settlement or refund.</p></div></article><article><b>03</b><div><h3>Disputes</h3><p>During a dispute, entries remain locked. The owner can award either side or cancel and refund the match.</p></div></article><article><b>04</b><div><h3>Fair play</h3><p>Cheating, collusion, multi-account abuse, false result reporting and intentionally exploiting the platform can result in removal.</p></div></article><article><b>05</b><div><h3>Private access</h3><p>Sign-in requires Discord membership and the configured verified role. Platform access can also be restricted by the owner.</p></div></article><article><b>06</b><div><h3>Test environment</h3><p>Current balances are simulated credits only. Real payment, withdrawal and KYC logic is intentionally disabled.</p></div></article></section></main>`}); }
 
 function adminPage(db,user,flash=''){
-  const disputes=db.matches.filter(m=>m.status==='disputed'), openCodes=db.inviteCodes.filter(c=>!c.usedByUserId&&!c.revokedAt);
+  const disputes=db.matches.filter(m=>m.status==='disputed');
   const blocked=db.users.filter(u=>u.bannedAt).length, hidden=db.users.filter(u=>u.profileHiddenAt||u.leaderboardHiddenAt).length;
+  const linked=db.users.filter(u=>u.discordId).length;
   return layout({title:'Admin',user,active:'admin',flash,body:`<main class="app-shell">
     <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Admin panel</h1></div><a class="button secondary" href="/admin/support">Support queue →</a></section>
     <section class="stats-grid admin-stats">
       ${statCard('USERS',String(db.users.length))}
-      ${statCard('OPEN INVITES',String(openCodes.length))}
+      ${statCard('DISCORD LINKED',String(linked))}
       ${statCard('BLOCKED',String(blocked),blocked?'Restricted':'Clear',blocked?'bad':'good')}
       ${statCard('HIDDEN',String(hidden))}
     </section>
     <section class="admin-grid">
-      <div class="panel"><div class="panel-head"><h3>Invite codes</h3></div>
-        <form method="post" action="/admin/invites" class="inline-form"><input name="count" type="number" min="1" max="25" value="1"><button class="primary" type="submit">Generate</button></form>
-        <div class="code-list">${db.inviteCodes.slice().reverse().slice(0,20).map(c=>`<div><code>${esc(c.code)}</code><span>${c.revokedAt?'REVOKED':c.usedByUserId?'USED':'UNUSED'}</span></div>`).join('')||'<div class="empty">No codes yet.</div>'}</div>
+      <div class="panel"><div class="panel-head"><h3>Discord access</h3></div>
+        <div class="panel-body"><div class="summary-list">
+          <span><small>Login method</small><b>Discord OAuth</b></span>
+          <span><small>Linked accounts</small><b>${linked}</b></span>
+          <span><small>Gate</small><b>Verified Discord role</b></span>
+          <span><small>Password login</small><b>Disabled</b></span>
+        </div></div>
       </div>
       <div class="panel"><div class="panel-head"><h3>Disputes</h3></div>${disputes.length?disputes.map(m=>{const a=player(db,m.creatorId),b=player(db,m.joinerId);return `<div class="dispute-card"><div><strong>${esc(m.mode)} ${esc(m.region)} ${money(m.entryCents)}</strong><span>@${esc(a?.username)} vs @${esc(b?.username)}</span></div><div class="result-actions"><form method="post" action="/admin/matches/${esc(m.id)}/settle"><input type="hidden" name="winnerId" value="${esc(a?.id||'')}"><button class="secondary small" type="submit">${esc(a?.username||'A')} wins</button></form><form method="post" action="/admin/matches/${esc(m.id)}/settle"><input type="hidden" name="winnerId" value="${esc(b?.id||'')}"><button class="secondary small" type="submit">${esc(b?.username||'B')} wins</button></form><form method="post" action="/admin/matches/${esc(m.id)}/cancel"><button class="ghost small" type="submit">Refund</button></form></div></div>`}).join(''):`<div class="empty">No disputes.</div>`}</div>
     </section>
@@ -337,4 +411,4 @@ function adminPage(db,user,flash=''){
   </main>`});
 }
 
-module.exports={esc,layout,accessPage,registerPage,loginPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,tournamentsPage,supportPage,supportAdminPage,rulesPage,adminPage};
+module.exports={esc,layout,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,teamsPage,createTeamPage,tournamentsPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};

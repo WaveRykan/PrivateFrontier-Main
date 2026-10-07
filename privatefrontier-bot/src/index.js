@@ -30,6 +30,8 @@ const WEBSITE_URL = (process.env.PRIVATEFRONTIER_URL || 'http://localhost:3000')
 const API_URL = (process.env.PRIVATEFRONTIER_API_URL || WEBSITE_URL).replace(/\/$/, '');
 const BOT_API_KEY = process.env.BOT_API_KEY || '';
 const BOT_OWNER_ID = process.env.BOT_OWNER_ID || '';
+const VERIFIED_ROLE_ID = process.env.DISCORD_VERIFIED_ROLE_ID || '';
+const ENABLE_MESSAGE_CONTENT = /^true$/i.test(process.env.DISCORD_MESSAGE_CONTENT_INTENT || '');
 
 if (!TOKEN || !CLIENT_ID) {
   console.error('Missing DISCORD_TOKEN or DISCORD_CLIENT_ID. Copy .env.example to .env and fill them in.');
@@ -150,6 +152,49 @@ class PlatformApi {
   tournaments() {
     return this.request('/api/bot/tournaments');
   }
+
+  supportCreate(payload) {
+    return this.request('/api/bot/support/create', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  supportOutbox() {
+    return this.request('/api/bot/support/outbox');
+  }
+
+  supportLink(requestId, threadId, staffMessageId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/link', {
+      method: 'POST',
+      body: JSON.stringify({ threadId, staffMessageId })
+    });
+  }
+
+  supportByThread(threadId) {
+    return this.request('/api/bot/support/thread/' + encodeURIComponent(threadId));
+  }
+
+  supportMessage(requestId, payload) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/messages', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  supportDelivered(messageId) {
+    return this.request('/api/bot/support/messages/' + encodeURIComponent(messageId) + '/delivered', {
+      method: 'POST',
+      body: '{}'
+    });
+  }
+
+  supportStatus(requestId, status) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/status', {
+      method: 'POST',
+      body: JSON.stringify({ status })
+    });
+  }
 }
 
 const api = new PlatformApi();
@@ -260,10 +305,21 @@ function validMatchLink(value) {
   }
 }
 
+function validStreamableLink(value) {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    return ['streamable.com', 'www.streamable.com'].includes(host) && /^\/(?:e\/)?[A-Za-z0-9_-]+\/?$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function ticketPanelEmbed() {
   return embed(
     'PrivateFrontier Support',
-    'Choose the category that best describes your issue. FrontierBOT will ask only for the information staff need.\n\nFor match-related issues, have your **PrivateFrontier match link** ready.',
+    'Choose the category that best describes your issue. FrontierBOT will ask only for the information staff need.\n\nMatch-related issues require the **PrivateFrontier match link**. Video evidence must use **Streamable**.',
     COLORS.navy
   );
 }
@@ -304,7 +360,7 @@ function buildTicketModal(categoryKey) {
       .setCustomId('evidence_link')
       .setLabel('Evidence Link')
       .setStyle(TextInputStyle.Short)
-      .setPlaceholder('Optional screenshot or video link')
+      .setPlaceholder('Optional Streamable link')
       .setRequired(category.evidence === 'required')
       .setMaxLength(500);
     modal.addComponents(new ActionRowBuilder().addComponents(evidence));
@@ -418,6 +474,90 @@ async function updateCaseMessage(guild, record) {
   await message.edit({ embeds: [caseEmbed(record)], components: [caseRow(record.id, record.status === 'closed')] }).catch(() => {});
 }
 
+function syncedSupportEmbed(ticket) {
+  const e = embed(
+    ticket.categoryLabel || 'PrivateFrontier Support',
+    truncate(ticket.details || 'No details provided.', 3500),
+    COLORS.navy
+  ).addFields(
+    { name: 'Ticket', value: ticket.id, inline: true },
+    { name: 'Player', value: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : '@' + (ticket.username || 'Unknown'), inline: true },
+    { name: 'Status', value: 'OPEN', inline: true }
+  );
+  if (ticket.matchId) e.addFields({ name: 'Match', value: '[Open match](' + WEBSITE_URL + '/matches/' + ticket.matchId + ')', inline: false });
+  if (ticket.evidenceUrl) e.addFields({ name: 'Streamable evidence', value: '[Open video](' + ticket.evidenceUrl + ')', inline: false });
+  e.addFields({ name: 'Website chat', value: '[Open synced conversation](' + WEBSITE_URL + '/support/' + ticket.id + ')', inline: false });
+  return e;
+}
+
+async function ensureSyncedSupportThread(ticket) {
+  const guild = client.guilds.cache.get(ticket.guildId) || await client.guilds.fetch(ticket.guildId).catch(() => null);
+  if (!guild) return false;
+  const state = loadState();
+  const config = guildConfig(state, guild.id);
+  if (!config.supportChannelId) return false;
+  const channel = await guild.channels.fetch(config.supportChannelId).catch(() => null);
+  if (!channel?.isTextBased() || channel.isThread?.()) return false;
+
+  const me = guild.members.me;
+  const perms = channel.permissionsFor(me);
+  if (!perms?.has(PermissionFlagsBits.SendMessages) || !perms?.has(PermissionFlagsBits.CreatePublicThreads) || !perms?.has(PermissionFlagsBits.SendMessagesInThreads)) {
+    return false;
+  }
+
+  const staffMessage = await channel.send({ embeds: [syncedSupportEmbed(ticket)] }).catch(() => null);
+  if (!staffMessage) return false;
+
+  const threadName = (ticket.id + ' • ' + (ticket.categoryLabel || 'Support')).slice(0, 100);
+  const thread = await staffMessage.startThread({
+    name: threadName,
+    autoArchiveDuration: 1440,
+    reason: 'PrivateFrontier synced support ticket'
+  }).catch(() => null);
+
+  if (!thread) {
+    await staffMessage.delete().catch(() => {});
+    return false;
+  }
+
+  await thread.send({
+    content: 'This thread is synced with the PrivateFrontier website. Staff messages typed here will appear in the website support chat.'
+  }).catch(() => {});
+
+  await api.supportLink(ticket.id, thread.id, staffMessage.id);
+  return true;
+}
+
+let supportSyncBusy = false;
+async function syncSupportOutbox() {
+  if (!api.enabled || supportSyncBusy) return;
+  supportSyncBusy = true;
+  try {
+    const outbox = await api.supportOutbox();
+
+    for (const ticket of outbox.tickets || []) {
+      await ensureSyncedSupportThread(ticket).catch(() => false);
+    }
+
+    for (const item of outbox.messages || []) {
+      const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID).catch(() => null);
+      if (!guild) continue;
+      const thread = await guild.channels.fetch(item.threadId).catch(() => null);
+      if (!thread?.isThread?.()) continue;
+      const msg = item.message || {};
+      const title = (msg.authorRole === 'staff' ? 'Website staff reply' : 'Website player reply') + ' • ' + (msg.authorName || 'Unknown');
+      const sent = await thread.send({
+        embeds: [embed(title, truncate(msg.content || '', 2000), msg.authorRole === 'staff' ? COLORS.navy : COLORS.red)]
+      }).catch(() => null);
+      if (sent) await api.supportDelivered(msg.id).catch(() => {});
+    }
+  } catch (err) {
+    if (err.code !== 'API_NOT_CONFIGURED') console.error('[support sync]', err.message || err);
+  } finally {
+    supportSyncBusy = false;
+  }
+}
+
 const builders = [
   new SlashCommandBuilder()
     .setName('help')
@@ -430,17 +570,6 @@ const builders = [
   new SlashCommandBuilder()
     .setName('website')
     .setDescription('Open PrivateFrontier'),
-
-  new SlashCommandBuilder()
-    .setName('link')
-    .setDescription('Link Discord to your PrivateFrontier account')
-    .addStringOption(o =>
-      o.setName('code').setDescription('One-time website link code').setRequired(true)
-    ),
-
-  new SlashCommandBuilder()
-    .setName('unlink')
-    .setDescription('Unlink Discord from PrivateFrontier'),
 
   new SlashCommandBuilder()
     .setName('profile')
@@ -748,17 +877,47 @@ function matchEmbed(m) {
 }
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds]
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    ...(ENABLE_MESSAGE_CONTENT ? [GatewayIntentBits.MessageContent] : [])
+  ]
 });
 
-client.once('ready', () => {
+client.once('clientReady', () => {
   console.log(`PrivateFrontier bot logged in as ${client.user.tag}`);
+  if (!ENABLE_MESSAGE_CONTENT) console.log('[support sync] Discord -> website live chat is paused until DISCORD_MESSAGE_CONTENT_INTENT=true and the portal intent is enabled.');
   const state = loadState();
   const maintenance = Boolean(state.maintenance?.enabled);
   client.user.setPresence({
     activities: [{ name: maintenance ? 'Maintenance' : 'PrivateFrontier matches', type: maintenance ? ActivityType.Watching : ActivityType.Competing }],
     status: maintenance ? 'idle' : 'online'
   });
+  syncSupportOutbox().catch(() => {});
+  setInterval(() => syncSupportOutbox().catch(() => {}), 3000);
+});
+
+client.on('messageCreate', async message => {
+  if (!api.enabled || message.author.bot || !message.guild || !message.channel?.isThread?.()) return;
+  const content = String(message.content || '').trim();
+  if (!content) return;
+
+  try {
+    const lookup = await api.supportByThread(message.channel.id);
+    const request = lookup.request;
+    if (!request || request.status !== 'open') return;
+
+    await api.supportMessage(request.id, {
+      authorDiscordId: message.author.id,
+      authorName: message.member?.displayName || message.author.globalName || message.author.username,
+      authorRole: 'staff',
+      content
+    });
+  } catch (err) {
+    if (err.status !== 404 && err.code !== 'API_NOT_CONFIGURED') {
+      console.error('[support discord->website]', err.message || err);
+    }
+  }
 });
 
 client.on('interactionCreate', async interaction => {
@@ -794,6 +953,9 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.isStringSelectMenu() && interaction.customId === 'ticket:new') {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be opened inside the PrivateFrontier server.', ephemeral: true });
+      if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
+        return safeReply(interaction, { content: 'You must be verified in the PrivateFrontier Discord server before using platform support.', ephemeral: true });
+      }
       const categoryKey = interaction.values[0];
       const modal = buildTicketModal(categoryKey);
       if (!modal) return safeReply(interaction, { content: 'That ticket category is unavailable.', ephemeral: true });
@@ -802,6 +964,9 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket:submit:')) {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be submitted inside the PrivateFrontier server.', ephemeral: true });
+      if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
+        return safeReply(interaction, { content: 'You must be verified in the PrivateFrontier Discord server before submitting platform support.', ephemeral: true });
+      }
 
       const categoryKey = interaction.customId.split(':')[2];
       const category = TICKET_CATEGORIES[categoryKey];
@@ -829,16 +994,42 @@ client.on('interactionCreate', async interaction => {
       }
 
       const evidenceUrl = getModalValue(interaction, 'evidence_link');
-      if (evidenceUrl) {
-        try {
-          const evidence = new URL(evidenceUrl);
-          if (!['http:', 'https:'].includes(evidence.protocol)) throw new Error('bad');
-        } catch {
-          return safeReply(interaction, { content: 'Evidence must be a valid http(s) link.', ephemeral: true });
-        }
+      if (evidenceUrl && !validStreamableLink(evidenceUrl)) {
+        return safeReply(interaction, { content: 'Evidence must be a Streamable link, for example https://streamable.com/xxxxx.', ephemeral: true });
       }
 
       const details = getModalValue(interaction, 'details');
+
+      if (api.enabled) {
+        try {
+          const synced = await api.supportCreate({
+            discordId: interaction.user.id,
+            discordUsername: interaction.user.username,
+            guildId: interaction.guildId,
+            category: categoryKey,
+            matchLink: matchLink || '',
+            evidenceUrl: evidenceUrl || '',
+            details
+          });
+          await syncSupportOutbox().catch(() => {});
+          const syncedId = synced.request?.id || 'ticket';
+          await sendGuildLog(interaction.guild, config, embed(
+            'Synced support ticket opened',
+            '**' + syncedId + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>',
+            COLORS.navy
+          ));
+          return safeReply(interaction, {
+            embeds: [embed('Ticket submitted', 'Your synced support ticket is **' + syncedId + '**. Staff can reply from Discord or the website.', COLORS.green)],
+            ephemeral: true
+          });
+        } catch (err) {
+          return safeReply(interaction, {
+            embeds: [errorEmbed(err.message || 'The website support sync could not create this ticket.')],
+            ephemeral: true
+          });
+        }
+      }
+
       const record = createCase(state, {
         guildId: interaction.guildId,
         userId: interaction.user.id,
@@ -908,7 +1099,7 @@ client.on('interactionCreate', async interaction => {
         'PrivateFrontier tools inside Discord.'
       ).addFields(
         { name: 'Platform', value: '`/status` `/website` `/rules` `/botinfo` `/permissions` `/userinfo`' },
-        { name: 'Account', value: '`/link` `/unlink` `/profile` `/balance`' },
+        { name: 'Account', value: '`/profile` `/balance` — website accounts are linked automatically by Discord login.' },
         { name: 'Competition', value: '`/matches` `/match` `/leaderboard` `/tournaments`' },
         { name: 'Support', value: '`/support` `/report` `/case`' },
         { name: 'Ticket panel', value: '`/ticketpanel` posts the category selector for players.' },
@@ -969,6 +1160,8 @@ client.on('interactionCreate', async interaction => {
         ['Send Messages', PermissionFlagsBits.SendMessages],
         ['Embed Links', PermissionFlagsBits.EmbedLinks],
         ['Read Message History', PermissionFlagsBits.ReadMessageHistory],
+        ['Create Public Threads', PermissionFlagsBits.CreatePublicThreads],
+        ['Send Messages in Threads', PermissionFlagsBits.SendMessagesInThreads],
         ['Manage Messages', PermissionFlagsBits.ManageMessages],
         ['Moderate Members', PermissionFlagsBits.ModerateMembers],
         ['Kick Members', PermissionFlagsBits.KickMembers],
@@ -1014,11 +1207,14 @@ client.on('interactionCreate', async interaction => {
     }
 
     if (interaction.commandName === 'support') {
-      const modal = new ModalBuilder().setCustomId('support:open').setTitle('PrivateFrontier Support');
-      const subject = new TextInputBuilder().setCustomId('subject').setLabel('What do you need help with?').setStyle(TextInputStyle.Short).setMaxLength(100).setRequired(true);
-      const details = new TextInputBuilder().setCustomId('details').setLabel('Explain the issue').setStyle(TextInputStyle.Paragraph).setMaxLength(3500).setRequired(true);
-      modal.addComponents(new ActionRowBuilder().addComponents(subject), new ActionRowBuilder().addComponents(details));
-      return interaction.showModal(modal);
+      if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
+        return interaction.reply({ content: 'You must be verified in the PrivateFrontier Discord server before using platform support.', ephemeral: true });
+      }
+      return interaction.reply({
+        embeds: [ticketPanelEmbed()],
+        components: [ticketPanelRow()],
+        ephemeral: true
+      });
     }
 
     if (interaction.commandName === 'report') {
@@ -1306,23 +1502,6 @@ client.on('interactionCreate', async interaction => {
     }
 
     await interaction.deferReply({ ephemeral: true });
-
-    if (interaction.commandName === 'link') {
-      const code = interaction.options.getString('code', true).trim();
-      const result = await platformReply(interaction, () => api.link(interaction.user.id, code));
-      if (!result) return;
-      return interaction.editReply({
-        embeds: [embed('Account linked', `Connected to **@${result.username || 'your PrivateFrontier account'}**.`, COLORS.green)]
-      });
-    }
-
-    if (interaction.commandName === 'unlink') {
-      const result = await platformReply(interaction, () => api.unlink(interaction.user.id));
-      if (!result) return;
-      return interaction.editReply({
-        embeds: [embed('Account unlinked', 'Your Discord is no longer connected.', COLORS.green)]
-      });
-    }
 
     if (interaction.commandName === 'profile') {
       const username = interaction.options.getString('username') || '';
