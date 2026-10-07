@@ -107,7 +107,11 @@ function requireUser(req, res, db) {
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
   auth.user.balanceCents = userBalance(db, auth.user.id);
-  auth.user.unreadNotificationsCount = (db.notifications || []).filter((n) => n.userId === auth.user.id && !n.readAt).length;
+  const unread = (db.notifications || []).filter((n) => n.userId === auth.user.id && !n.readAt);
+  auth.user.unreadNotificationsCount = unread.length;
+  auth.user.unreadMatchCount = unread.filter((n) => String(n.type || '').startsWith('match')).length;
+  auth.user.unreadSupportCount = unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length;
+  auth.user.unreadTeamCount = unread.filter((n) => String(n.type || '').startsWith('team')).length;
   auth.user.platformMaintenance = db.settings?.maintenance || null;
   const session = (db.sessions || []).find((s) => s.token === auth.token);
   let sessionChanged = false;
