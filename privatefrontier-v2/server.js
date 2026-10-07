@@ -175,6 +175,149 @@ function validExternalUrl(value = '') {
   }
 }
 
+function validStreamableUrl(value = '') {
+  if (!value) return true;
+  try {
+    const url = new URL(String(value));
+    const host = url.hostname.toLowerCase();
+    return ['streamable.com', 'www.streamable.com'].includes(host) && /^\/(?:e\/)?[A-Za-z0-9_-]+\/?$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function secureEqual(a = '', b = '') {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+function botApiAuthorized(req) {
+  if (!BOT_API_KEY) return false;
+  const auth = String(req.headers.authorization || '');
+  return auth.startsWith('Bearer ') && secureEqual(auth.slice(7), BOT_API_KEY);
+}
+
+function oauthStateCookie(value, maxAge = 600) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `pf_oauth_state=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`;
+}
+
+function clearOauthStateCookie() {
+  return oauthStateCookie('', 0);
+}
+
+function sanitizeDiscordUsername(identity, db) {
+  const source = String(identity.global_name || identity.username || 'player');
+  let base = source.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').slice(0, 20);
+  if (base.length < 3) base = ('user_' + identity.id.slice(-6)).slice(0, 20);
+  let candidate = base;
+  let n = 2;
+  while (db.users.some((u) => u.username.toLowerCase() === candidate.toLowerCase())) {
+    const suffix = '_' + n++;
+    candidate = base.slice(0, Math.max(3, 20 - suffix.length)) + suffix;
+  }
+  return candidate;
+}
+
+async function discordApi(pathname, accessToken) {
+  const response = await fetch('https://discord.com/api/v10' + pathname, {
+    headers: { authorization: `Bearer ${accessToken}` }
+  });
+  if (!response.ok) {
+    const err = new Error('Discord API request failed.');
+    err.status = response.status;
+    throw err;
+  }
+  return response.json();
+}
+
+async function exchangeDiscordCode(code) {
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: DISCORD_REDIRECT_URI,
+    client_id: DISCORD_CLIENT_ID,
+    client_secret: DISCORD_CLIENT_SECRET
+  });
+  const response = await fetch('https://discord.com/api/oauth2/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body
+  });
+  if (!response.ok) throw new Error('Discord authorization could not be completed.');
+  return response.json();
+}
+
+function ensureDiscordUser(db, identity, member, requestIp) {
+  let user = db.users.find((u) => u.discordId === identity.id);
+
+  if (!user && DISCORD_OWNER_ID && identity.id === DISCORD_OWNER_ID) {
+    user = db.users.find((u) => u.isAdmin && !u.discordId) || null;
+  }
+
+  if (!user) {
+    const legacyName = sanitizeDiscordUsername(identity, { users: [] });
+    user = db.users.find((u) => !u.discordId && u.username?.toLowerCase() === legacyName.toLowerCase()) || null;
+  }
+
+  let created = false;
+  if (!user) {
+    user = {
+      id: id('usr'),
+      username: sanitizeDiscordUsername(identity, db),
+      isAdmin: Boolean(DISCORD_OWNER_ID && identity.id === DISCORD_OWNER_ID),
+      discordId: identity.id,
+      createdAt: now()
+    };
+    db.users.push(user);
+    appendLedger(db, {
+      userId: user.id,
+      amountCents: db.settings.startingTestBalanceCents,
+      type: 'test_credit',
+      note: 'Starting test balance'
+    });
+    created = true;
+  }
+
+  user.discordId = identity.id;
+  user.discordUsername = identity.username;
+  user.discordGlobalName = identity.global_name || null;
+  user.discordAvatar = identity.avatar || null;
+  user.discordRoleIds = Array.isArray(member.roles) ? member.roles : [];
+  user.discordVerifiedAt = now();
+  user.lastSeenAt = now();
+  rememberUserIp(user, requestIp);
+
+  return { user, created };
+}
+
+function supportRequestForUser(db, requestId, user) {
+  const request = db.supportRequests.find((r) => r.id === requestId);
+  if (!request) return null;
+  if (user.isAdmin || request.userId === user.id) return request;
+  return null;
+}
+
+function createSupportMessage(request, data = {}) {
+  request.messages = Array.isArray(request.messages) ? request.messages : [];
+  const message = {
+    id: id('smsg'),
+    authorUserId: data.authorUserId || null,
+    authorDiscordId: data.authorDiscordId || null,
+    authorName: String(data.authorName || 'Unknown').slice(0, 80),
+    authorRole: data.authorRole === 'staff' ? 'staff' : 'user',
+    source: data.source === 'discord' ? 'discord' : 'website',
+    kind: data.kind || 'message',
+    content: String(data.content || '').trim().slice(0, 2000),
+    createdAt: now(),
+    discordDeliveredAt: data.discordDeliveredAt || null
+  };
+  request.messages.push(message);
+  request.updatedAt = message.createdAt;
+  return message;
+}
+
 function randomInvite() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const block = () => Array.from({ length: 4 }, () => chars[crypto.randomInt(chars.length)]).join('');
