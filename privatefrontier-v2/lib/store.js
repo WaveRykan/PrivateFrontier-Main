@@ -20,6 +20,8 @@ function defaultDb() {
       startingTestBalanceCents: 10000,
       regions: ['EU', 'NA', 'ME'],
       modes: ['1v1', '2v2'],
+      allowedFirstTo: [3, 5, 7],
+      rulesets: ['Standard', 'Competitive'],
       allowedEntriesCents: [500, 1000, 2500, 5000]
     }
   };
