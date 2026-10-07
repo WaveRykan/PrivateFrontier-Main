@@ -2332,6 +2332,58 @@ async function handler(req, res) {
     return;
   }
 
+  const supportTranscript = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/transcript\.txt$/);
+  if (req.method === 'GET' && supportTranscript) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = supportRequestForUser(db, supportTranscript[1], auth.user);
+    if (!request) return send(res, 404, 'Support request not found.');
+    const requester = db.users.find((u) => u.id === request.userId);
+    const lines = [
+      'PrivateFrontier Support Transcript',
+      'Ticket: ' + request.id,
+      'Category: ' + (request.categoryLabel || request.category || ''),
+      'Player: @' + (requester?.username || 'Unknown'),
+      'Status: ' + String(request.status || 'open').toUpperCase(),
+      'Created: ' + request.createdAt,
+      request.resolvedAt ? 'Resolved: ' + request.resolvedAt : '',
+      request.resolutionCategory ? 'Resolution category: ' + request.resolutionCategory : '',
+      request.resolutionReason ? 'Resolution reason: ' + request.resolutionReason : '',
+      '',
+      'Conversation:',
+      ...(request.messages || []).flatMap((message) => {
+        const head = '[' + message.createdAt + '] ' + (message.authorName || 'Unknown') + ' (' + (message.authorRole || 'user') + ', ' + (message.source || 'website') + ')';
+        const body = String(message.content || '');
+        const attachments = (message.attachments || []).map((a) => 'Attachment: ' + (a.name || a.id) + ' [' + (a.contentType || 'file') + ']');
+        return [head, body, ...attachments, ''];
+      })
+    ].filter((line) => line !== null && line !== undefined);
+    const transcript = lines.join('\n');
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="' + request.id + '-transcript.txt"',
+      'Cache-Control': 'private,no-store'
+    });
+    res.end(transcript);
+    return;
+  }
+
+  const supportFeedback = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/feedback$/);
+  if (req.method === 'POST' && supportFeedback) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = db.supportRequests.find((r) => r.id === supportFeedback[1] && r.userId === auth.user.id);
+    if (!request) return send(res, 404, 'Support request not found.');
+    if (!['resolved','closed'].includes(String(request.status || ''))) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Feedback is available after the ticket is resolved.'));
+    if (request.feedback) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Feedback was already submitted.'));
+    const body = await parseBody(req);
+    const resolved = String(body.resolved || '') === 'yes';
+    const rating = Math.max(1, Math.min(5, Number(body.rating || 5)));
+    const comment = String(body.comment || '').trim().slice(0,1000);
+    request.feedback = { resolved, rating, comment, userId: auth.user.id, createdAt: now() };
+    addAudit(db, { actorUserId: auth.user.id, action: 'submit_support_feedback', entityType: 'support', entityId: request.id, metadata: { resolved, rating } });
+    saveDb(db);
+    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Thanks. Your support feedback was saved.'));
+  }
+
   const supportReopenRequest = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reopen-request$/);
   if (req.method === 'POST' && supportReopenRequest) {
     const auth = requireUser(req, res, db); if (!auth) return;
