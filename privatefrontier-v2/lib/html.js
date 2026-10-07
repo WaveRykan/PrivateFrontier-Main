@@ -53,125 +53,227 @@ function dashboardPage(db,user,flash=''){ const s=userStats(db,user.id), balance
 
 function compactMatchRow(db,m,user=null){ const a=player(db,m.creatorId),b=player(db,m.joinerId), opp=user?(m.creatorId===user.id?b:a):b; return `<a class="compact-match" href="/matches/${esc(m.id)}"><span class="mode-box">${esc(m.mode)}</span><span><b>${opp?`vs @${esc(opp.username)}`:'Waiting for opponent'}</b><small>${esc(m.region)} · ${money(m.entryCents)} entry</small></span><span class="status ${esc(m.status)}">${esc(m.status.toUpperCase())}</span></a>`; }
 
-function matchesPage(db,user,flash='',filters={}){ let available=db.matches.filter(m=>m.status==='waiting'&&m.creatorId!==user.id); if(filters.mode)available=available.filter(m=>m.mode===filters.mode); if(filters.region)available=available.filter(m=>m.region===filters.region); if(filters.entry)available=available.filter(m=>m.entryCents===Number(filters.entry)); available=available.slice().reverse(); const mine=db.matches.filter(m=>[m.creatorId,m.joinerId].includes(user.id)).slice().reverse(); return layout({title:'Matches',user,active:'matches',flash,body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">MATCHMAKING</div><h1>Find your next match</h1><p class="muted">Browse open challenges or create your own.</p></div><a class="button primary" href="/matches/create">+ Create match</a></section><form class="filter-bar" method="get" action="/matches"><select name="mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option ${filters.mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option ${filters.region===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="entry"><option value="">All entries</option>${db.settings.allowedEntriesCents.map(x=>`<option value="${x}" ${String(filters.entry)===String(x)?'selected':''}>${money(x)}</option>`).join('')}</select><button class="secondary" type="submit">Apply filters</button><a class="filter-clear" href="/matches">Reset</a></form><div class="section-title compact"><h2>Open challenges <span class="count-badge">${available.length}</span></h2></div>${available.length?`<section class="cards-grid">${available.map(m=>matchCard(db,m,user)).join('')}</section>`:`<section class="panel empty-state"><b>No matches fit these filters.</b><span>Try another region/entry or create a challenge.</span></section>`}<div class="section-title"><h2>Your matches</h2></div><section class="panel">${mine.length?mine.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">You haven't created or joined a match yet.</div>`}</section></main>`}); }
+function matchesPage(db,user,flash='',filters={}){
+  let available=db.matches.filter(m=>m.status==='waiting'&&m.creatorId!==user.id&&(m.visibility||'public')==='public');
+  if(filters.mode) available=available.filter(m=>m.mode===filters.mode);
+  if(filters.region) available=available.filter(m=>m.region===filters.region);
+  if(filters.platform) available=available.filter(m=>(m.platformPreference||'Both')===filters.platform);
+  if(filters.entry) available=available.filter(m=>m.entryCents===Number(filters.entry));
+  available=available.slice().reverse();
+  const mine=db.matches.filter(m=>[m.creatorId,m.joinerId].includes(user.id)).slice().reverse();
+  const presets=Array.isArray(user.quickMatchPresets)?user.quickMatchPresets:[];
+  return layout({title:'Matches',user,active:'matches',flash,body:`<main class="app-shell">
+    <section class="page-head"><div><div class="eyebrow">MATCHMAKING</div><h1>Find your next match</h1><p class="muted">Public challenges, private codes, Quick Match and saved presets.</p></div><a class="button primary" href="/matches/create">+ Create match</a></section>
 
-function createMatchPage(db,user,message=''){ return layout({title:'Create Match',user,active:'matches',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">CREATE CHALLENGE</div><h1>Set up a match</h1><p class="muted">Choose the format, rules and score target. Your entry is locked when you create the challenge.</p></div></section>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/matches/create" class="create-layout"><section class="panel form-panel stack"><label>Mode</label><div class="radio-grid">${db.settings.modes.map((m,i)=>`<label class="choice"><input type="radio" name="mode" value="${esc(m)}" ${i===0?'checked':''}><span><b>${esc(m)}</b><small>${m==='1v1'?'Solo duel':'Captain vs captain'}</small></span></label>`).join('')}</div><label>Region</label><div class="radio-grid three">${db.settings.regions.map((r,i)=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(r)}" ${i===0?'checked':''}><span>${esc(r)}</span></label>`).join('')}</div><label>Ruleset</label><div class="radio-grid">${db.settings.rulesets.map((r,i)=>`<label class="choice"><input type="radio" name="ruleset" value="${esc(r)}" ${i===0?'checked':''}><span><b>${esc(r)}</b><small>${r==='Competitive'?'Tighter competitive rules':'Default PrivateFrontier rules'}</small></span></label>`).join('')}</div><label>First to</label><div class="radio-grid three">${db.settings.allowedFirstTo.map((v,i)=>`<label class="choice compact-choice"><input type="radio" name="firstTo" value="${v}" ${i===1?'checked':''}><span>First to ${v}</span></label>`).join('')}</div><label>Entry per side</label><div class="radio-grid four">${db.settings.allowedEntriesCents.map((v,i)=>`<label class="choice compact-choice"><input type="radio" name="entryCents" value="${v}" ${i===1?'checked':''}><span>${money(v)}</span></label>`).join('')}</div><button class="primary big" type="submit">Create challenge</button></section><aside class="create-summary"><div class="summary-card"><small>READY CHECK</small><strong>Both players</strong><p>The match does not start until both captains press Ready.</p></div><div class="summary-card"><small>RESULT LOGIC</small><strong>2 confirmations</strong><p>Both captains submit a winner. A disagreement moves the match to admin review.</p></div><div class="summary-card"><small>YOUR BALANCE</small><strong>${money(userBalance(db,user.id))}</strong><p>Test credits only in this build.</p></div></aside></form></main>`}); }
-
-function matchPage(db,user,m,flash=''){
-  const a=player(db,m.creatorId), b=player(db,m.joinerId);
-  const isParticipant=[m.creatorId,m.joinerId].includes(user.id);
-  const isCreator=m.creatorId===user.id;
-  const opp=isCreator?b:a;
-  const pot=m.entryCents*2;
-  const prize=Math.floor(pot*(100-db.settings.platformFeePercent)/100);
-  const report=m.reports?.find(r=>r.reporterId===user.id);
-  const firstTo=Number(m.firstTo||5);
-  const ruleset=m.ruleset||'Standard';
-  const readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];
-  const selfReady=readyUserIds.includes(user.id);
-  const creatorReady=readyUserIds.includes(m.creatorId);
-  const joinerReady=m.joinerId?readyUserIds.includes(m.joinerId):false;
-  const stageIndex=m.status==='waiting'?0:m.status==='ready'?1:['active','confirming','disputed'].includes(m.status)?2:3;
-  const stageLabels=['Waiting for opponent','Ready up','Match started','Match concluded'];
-  const timeline=stageLabels.map((label,i)=>`<div class="match-step ${i<stageIndex?'done':i===stageIndex?'current':''}"><span>${i<stageIndex?'✓':i===stageIndex?'•':i+1}</span><b>${label}</b></div>`).join('');
-  let action='';
-
-  if(m.status==='waiting'){
-    action=isCreator
-      ?`<div class="action-state action-state-split"><div class="waiting-copy"><div class="pulse-dot"></div><div><b>Waiting for an opponent</b><span>Share the invite link. Your ${money(m.entryCents)} entry is locked.</span></div></div><form method="post" action="/matches/${esc(m.id)}/cancel" onsubmit="return confirm('Cancel this match and refund your entry?')"><button class="danger-outline big" type="submit">Cancel match</button></form></div>`
-      :`<form method="post" action="/matches/${esc(m.id)}/join"><button class="primary big wide-button" type="submit">Join match · ${money(m.entryCents)}</button></form>`;
-  } else if(m.status==='ready'){
-    if(isParticipant){
-      const readyButton=selfReady
-        ?`<div class="success"><b>You are ready.</b><br>Waiting for the other captain.</div>`
-        :`<form method="post" action="/matches/${esc(m.id)}/ready"><button class="primary big wide-button" type="submit">Ready up</button></form>`;
-      const exitButton=isCreator
-        ?`<form method="post" action="/matches/${esc(m.id)}/cancel" onsubmit="return confirm('Cancel this match and refund both locked entries?')"><button class="danger-outline" type="submit">Cancel before start</button></form>`
-        :`<form method="post" action="/matches/${esc(m.id)}/leave" onsubmit="return confirm('Leave before the match starts and refund your entry?')"><button class="danger-outline" type="submit">Leave match</button></form>`;
-      action=`<div class="ready-action"><div><p class="result-kicker">READY CHECK</p><p class="result-question">Both captains must confirm before the match starts.</p></div>${readyButton}<div class="prestart-exit">${exitButton}</div></div>`;
-    } else {
-      action=`<div class="neutral-box">Both captains are completing the ready check.</div>`;
-    }
-  } else if(isParticipant&&['active','confirming'].includes(m.status)){
-    action=report
-      ?`<div class="success">Your result is locked in. Waiting for the other captain.</div>`
-      :`<div><div class="result-head"><div><p class="result-kicker">RESULT CONFIRMATION</p><p class="result-question">Who won this match?</p></div></div><div class="result-actions"><form method="post" action="/matches/${esc(m.id)}/report"><input type="hidden" name="winnerId" value="${esc(user.id)}"><button class="primary big" type="submit">I won</button></form><form method="post" action="/matches/${esc(m.id)}/report"><input type="hidden" name="winnerId" value="${esc(opp?.id||'')}"><button class="secondary big" type="submit">Opponent won</button></form></div></div>`;
-  } else if(m.status==='disputed'){
-    action=`<div class="error"><b>Results do not match.</b><br>Funds stay locked while an admin reviews the dispute.</div>`;
-  } else if(m.status==='settled'){
-    const w=player(db,m.winnerId);
-    action=`<div class="success"><b>@${esc(w?.username||'unknown')} won ${money(m.prizeCents||prize)}</b><br>The match has been settled.</div>`;
-  } else if(m.status==='cancelled'){
-    action=`<div class="neutral-box">This match was cancelled and locked entries were refunded.</div>`;
-  }
-
-  const standardRules=`<ul class="match-rule-list"><li>Play the selected first-to score exactly as shown.</li><li>Both captains must confirm the final winner.</li><li>Leaving after both players ready is not supported.</li><li>Conflicting results move the match to staff review.</li></ul>`;
-  const competitiveRules=`<ul class="match-rule-list"><li>Use the agreed competitive settings for the full match.</li><li>No exploits, automation, macros or outside assistance.</li><li>Keep evidence if a rule violation or disconnect occurs.</li><li>Staff may void or settle a disputed match after review.</li></ul>`;
-
-  return layout({title:`${m.mode} ${m.region}`,user,active:'matches',flash,body:`<main class="app-shell match-shell">
-    <div class="match-id-line"><a href="/matches">← Back to matches</a><span>${esc(m.id)}</span></div>
-
-    <section class="match-command">
-      <div class="match-command-title"><div><div class="eyebrow">PRIVATE MATCH</div><h1>${esc(m.mode)} · ${esc(ruleset)}</h1><p>Created ${fmtDate(m.createdAt)}</p></div><span class="status ${esc(m.status)}">${esc(m.status.toUpperCase())}</span></div>
-
-      <div class="match-meta-grid">
-        <div><small>GAME</small><b>Frontier</b></div>
-        <div><small>PLATFORM</small><b>Roblox</b></div>
-        <div><small>REGION</small><b>${esc(m.region)}</b></div>
-        <div><small>RULESET</small><b>${esc(ruleset)}</b></div>
-        <div><small>FIRST TO</small><b>${firstTo}</b></div>
-        <div><small>ENTRY</small><b>${money(m.entryCents)}</b></div>
-        <div><small>PRIZE</small><b>${money(prize)}</b></div>
-        <div class="invite-meta"><small>INVITE</small><button type="button" class="copy-link-btn" data-copy-current>Copy Link</button></div>
-      </div>
-
-      <div class="match-timeline">${timeline}</div>
-
-      <div class="team-duel-grid">
-        <article class="team-side creator-side"><div class="team-side-head"><span>CREATING SIDE</span><span class="ready-pill ${creatorReady?'is-ready':''}">${creatorReady?'READY':'NOT READY'}</span></div><div class="team-player-line">${userAvatar(a,'lg')}<div><strong>@${esc(a?.username||'Unknown')}</strong><small>Captain</small>${a&&!a.profileHiddenAt?`<a class="inspect-link" href="/players/${encodeURIComponent(a.username)}">Inspect profile</a>`:''}</div></div></article>
-        <div class="vs-core"><span>VS</span><b>FT${firstTo}</b></div>
-        <article class="team-side joining-side"><div class="team-side-head"><span>JOINING SIDE</span><span class="ready-pill ${joinerReady?'is-ready':''}">${b?(joinerReady?'READY':'NOT READY'):'OPEN'}</span></div><div class="team-player-line">${b?userAvatar(b,'lg'):'<span class="avatar lg">?</span>'}<div><strong>${b?`@${esc(b.username)}`:'Waiting...'}</strong><small>${b?'Captain':'Open seat'}</small>${b&&!b.profileHiddenAt?`<a class="inspect-link" href="/players/${encodeURIComponent(b.username)}">Inspect profile</a>`:''}</div></div></article>
-      </div>
+    <section class="quick-match-strip panel">
+      <div><small class="eyebrow">QUICK MATCH</small><h3>Reuse your latest settings</h3><p class="muted">One click recreates your most recent match setup, including entry, region and platform preference.</p></div>
+      <form method="post" action="/matches/quick"><button class="primary" type="submit" ${user.lastMatchSettings?'':'disabled'}>Quick Match</button></form>
+      <div class="quick-presets">${[0,1].map(i=>{const p=presets[i];return p?`<form method="post" action="/matches/quick/${i+1}"><button class="secondary small" type="submit">${esc(p.name||('Preset '+(i+1)))}</button></form>`:`<span class="preset-empty">Preset ${i+1} empty</span>`}).join('')}</div>
     </section>
 
-    <section class="panel action-panel"><div class="panel-head"><h3>${m.status==='ready'?'Ready check':m.status==='waiting'?'Match status':'Result confirmation'}</h3><a href="/support?match=${encodeURIComponent(m.id)}">Need support?</a></div><div class="panel-body">${action||`<div class="empty">Spectator view only.</div>`}</div></section>
+    <section class="panel private-code-panel">
+      <div><small class="eyebrow">PRIVATE MATCH</small><h3>Join with a code</h3><p class="muted">Private matches never appear in the public challenge list.</p></div>
+      <form method="post" action="/matches/join-code" class="inline-form"><input name="code" minlength="7" maxlength="7" placeholder="ABC1234" required><button class="secondary" type="submit">Open private match</button></form>
+    </section>
 
-    <section class="panel match-rules-panel">
-      <div class="panel-head"><div><small class="eyebrow">MATCH RULES</small><h3>Rules & match details</h3></div><a href="/rules">Full platform rules →</a></div>
-      <div class="rules-layout">
-        <div>
-          <div class="rule-tabs"><button type="button" class="rule-tab active" data-rule-tab="selected">${esc(ruleset)}</button><button type="button" class="rule-tab" data-rule-tab="general">General</button></div>
-          <div class="rule-panel active" data-rule-panel="selected">${ruleset==='Competitive'?competitiveRules:standardRules}</div>
-          <div class="rule-panel" data-rule-panel="general">${standardRules}</div>
+    <form class="filter-bar" method="get" action="/matches">
+      <select name="mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option ${filters.mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select>
+      <select name="region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option ${filters.region===x?'selected':''}>${esc(x)}</option>`).join('')}</select>
+      <select name="platform"><option value="">All platforms</option>${db.settings.platforms.map(x=>`<option ${filters.platform===x?'selected':''}>${esc(x)}</option>`).join('')}</select>
+      <select name="entry"><option value="">All entries</option>${db.settings.allowedEntriesCents.map(x=>`<option value="${x}" ${String(filters.entry)===String(x)?'selected':''}>${money(x)}</option>`).join('')}</select>
+      <button class="secondary" type="submit">Apply filters</button><a class="filter-clear" href="/matches">Reset</a>
+    </form>
+
+    <div class="section-title compact"><h2>Open challenges <span class="count-badge">${available.length}</span></h2></div>
+    ${available.length?`<section class="cards-grid">${available.map(m=>matchCard(db,m,user)).join('')}</section>`:`<section class="panel empty-state"><b>No public matches fit these filters.</b><span>Try another filter, use a private code, or create a challenge.</span></section>`}
+
+    <div class="section-title"><h2>Your matches</h2></div>
+    <section class="panel">${mine.length?mine.map(m=>compactMatchRow(db,m,user)).join(''):`<div class="empty">You haven't created or joined a match yet.</div>`}</section>
+  </main>`});
+}
+
+function createMatchPage(db,user,message=''){
+  const balance=userBalance(db,user.id);
+  const last=user.lastMatchSettings||null;
+  const presets=Array.isArray(user.quickMatchPresets)?user.quickMatchPresets:[];
+  return layout({title:'Create Match',user,active:'matches',body:`<main class="app-shell narrow">
+    <section class="page-head"><div><div class="eyebrow">CREATE CHALLENGE</div><h1>Set up a match</h1><p class="muted">Choose the format, platform and Token entry. Both players ready up before the match starts.</p></div></section>
+    ${message?`<div class="error">${esc(message)}</div>`:''}
+    <form method="post" action="/matches/create" class="create-layout" id="createMatchForm">
+      <section class="panel form-panel stack">
+        <label>Mode</label>
+        <div class="radio-grid">${db.settings.modes.map((m,i)=>`<label class="choice"><input type="radio" name="mode" value="${esc(m)}" ${i===0?'checked':''}><span><b>${esc(m)}</b><small>${m==='1v1'?'Solo duel':'Team captains'}</small></span></label>`).join('')}</div>
+
+        <label>Region</label>
+        <div class="radio-grid three">${db.settings.regions.map(r=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(r)}" ${(user.primaryRegion||db.settings.regions[0])===r?'checked':''}><span>${esc(r)}</span></label>`).join('')}</div>
+
+        <label>Ruleset</label>
+        <div class="radio-grid">${db.settings.rulesets.map((r,i)=>`<label class="choice"><input type="radio" name="ruleset" value="${esc(r)}" ${i===0?'checked':''}><span><b>${esc(r)}</b><small>${r==='Competitive'?'Tighter competitive rules':'Default PrivateFrontier rules'}</small></span></label>`).join('')}</div>
+
+        <label>First to</label>
+        <div class="radio-grid three">${db.settings.allowedFirstTo.map((v,i)=>`<label class="choice compact-choice"><input type="radio" name="firstTo" value="${v}" ${i===1?'checked':''}><span>First to ${v}</span></label>`).join('')}</div>
+
+        <label>Platform preference</label>
+        <div class="radio-grid three">${db.settings.platforms.map(p=>`<label class="choice compact-choice"><input type="radio" name="platformPreference" value="${esc(p)}" ${(user.preferredPlatform||'Both')===p?'checked':''}><span>${esc(p)}</span></label>`).join('')}</div>
+        <label class="switch-line"><input type="checkbox" name="platformLock"><span><b>Strict platform lock</b><small>When enabled, players on a different platform cannot join. Without it, your platform choice is only a preference and they will see a warning.</small></span></label>
+
+        <label>Match visibility</label>
+        <div class="radio-grid"><label class="choice"><input type="radio" name="visibility" value="public" checked><span><b>Public</b><small>Appears in open challenges.</small></span></label><label class="choice"><input type="radio" name="visibility" value="private"><span><b>Private</b><small>Join code required.</small></span></label></div>
+
+        <label>Select Entry Fee <span class="field-note">Min: ${money(db.settings.minimumEntryCents||50)}</span></label>
+        <input type="hidden" id="entryMode" name="entryMode" value="fixed">
+        <div class="token-preset-row">${[50,100,200,500,1000].map((v,i)=>`<button type="button" class="token-preset ${i===0?'active':''}" data-cents="${v}">◉ ${(v/100).toFixed(v%100?1:0)}</button>`).join('')}</div>
+        <div class="entry-custom-row"><span class="token-prefix">◉</span><input id="entryTokens" name="entryTokens" type="number" min="0.5" step="0.01" value="0.5" required><button type="button" class="secondary" id="allInBtn">All In</button></div>
+
+        <div class="match-summary-box">
+          <h3>Match Summary</h3>
+          <div class="summary-grid"><span><small>Entry Fee (per player)</small><b id="sumEntry">◉ 0.5</b></span><span><small>Total Pool (2 players)</small><b id="sumPool">◉ 1.00</b></span></div>
+          <div class="winner-summary"><span><small>Winner Takes</small><strong id="sumWinner">◉ 0.90</strong></span><span><small>Platform Fee (10%)</small><b id="sumFee">◉ 0.10</b></span></div>
         </div>
-        <aside class="match-detail-box"><small>MATCH ID</small><b>${esc(m.id)}</b><button type="button" class="ghost small" data-copy-text="${esc(m.id)}">Copy ID</button><small>SUPPORT</small><a class="button secondary" href="/support?match=${encodeURIComponent(m.id)}">Open support</a></aside>
-      </div>
-    </section>
 
+        <button class="primary big" type="submit" id="createMatchBtn">Create Match</button>
+      </section>
+
+      <aside class="create-summary">
+        <div class="summary-card"><small>READY CHECK</small><strong>Both players</strong><p>The match begins only after both players press Ready.</p></div>
+        <div class="summary-card"><small>RESULT TIMER</small><strong>2 minutes</strong><p>Result submission unlocks two minutes after the match starts.</p></div>
+        <div class="summary-card"><small>DISPUTED RESULT</small><strong>3-minute proof window</strong><p>Conflicting results require evidence. If only one side submits proof before time expires, that side wins automatically.</p></div>
+        <div class="summary-card"><small>YOUR BALANCE</small><strong>${money(balance)}</strong><p>Tokens are locked while the match is unresolved.</p></div>
+        ${last?`<div class="summary-card"><small>QUICK MATCH PRESETS</small><strong>Save latest setup</strong><form method="post" action="/matches/presets/save" class="preset-save"><select name="slot"><option value="1">Preset 1</option><option value="2">Preset 2</option></select><input name="name" maxlength="24" placeholder="My preset"><button class="secondary small" type="submit">Save</button></form><p>${presets.filter(Boolean).length}/2 saved.</p></div>`:''}
+      </aside>
+    </form>
     <script>
-      (() => {
-        const copy = async (text, button) => {
-          try {
-            await navigator.clipboard.writeText(text);
-            const before = button.textContent;
-            button.textContent = 'Copied!';
-            button.classList.add('copied');
-            setTimeout(() => { button.textContent = before; button.classList.remove('copied'); }, 1600);
-          } catch {
-            button.textContent = 'Copy failed';
-          }
+      (()=>{
+        const balance=${Number(balance||0)};
+        const feePercent=${Number(db.settings.platformFeePercent||10)};
+        const input=document.getElementById('entryTokens');
+        const mode=document.getElementById('entryMode');
+        const presets=[...document.querySelectorAll('.token-preset')];
+        const fmt=v=>Number(v).toFixed(2).replace(/\.00$/,'').replace(/(\.\d)0$/,'$1');
+        const sync=()=>{
+          const cents=Math.max(0,Math.round(Number(input.value||0)*100));
+          const pool=cents*2, fee=Math.floor(pool*feePercent/100), winner=pool-fee;
+          document.getElementById('sumEntry').textContent='◉ '+fmt(cents/100);
+          document.getElementById('sumPool').textContent='◉ '+(pool/100).toFixed(2);
+          document.getElementById('sumFee').textContent='◉ '+(fee/100).toFixed(2);
+          document.getElementById('sumWinner').textContent='◉ '+(winner/100).toFixed(2);
         };
-        document.querySelectorAll('[data-copy-current]').forEach(btn => btn.addEventListener('click', () => copy(location.origin + location.pathname, btn)));
-        document.querySelectorAll('[data-copy-text]').forEach(btn => btn.addEventListener('click', () => copy(btn.dataset.copyText, btn)));
-        document.querySelectorAll('[data-rule-tab]').forEach(btn => btn.addEventListener('click', () => {
-          document.querySelectorAll('[data-rule-tab]').forEach(x => x.classList.toggle('active', x === btn));
-          document.querySelectorAll('[data-rule-panel]').forEach(x => x.classList.toggle('active', x.dataset.rulePanel === btn.dataset.ruleTab));
-        }));
+        presets.forEach(btn=>btn.addEventListener('click',()=>{presets.forEach(x=>x.classList.remove('active'));btn.classList.add('active');mode.value='fixed';input.value=(Number(btn.dataset.cents)/100).toFixed(2);sync()}));
+        input.addEventListener('input',()=>{mode.value='fixed';presets.forEach(x=>x.classList.remove('active'));sync()});
+        document.getElementById('allInBtn').addEventListener('click',()=>{if(!confirm('Use your entire available Token balance as the match entry?'))return;mode.value='allin';input.value=(balance/100).toFixed(2);presets.forEach(x=>x.classList.remove('active'));sync()});
+        document.getElementById('createMatchForm').addEventListener('submit',e=>{if(mode.value==='allin'&&!confirm('You are entering your entire available balance. Continue?'))e.preventDefault()});
+        sync();
       })();
     </script>
   </main>`});
 }
 
+function matchPage(db,user,m,flash='',options={}){
+  const a=player(db,m.creatorId), b=player(db,m.joinerId);
+  const participants=[m.creatorId,m.joinerId].filter(Boolean);
+  const isParticipant=participants.includes(user.id);
+  const isCreator=m.creatorId===user.id;
+  const opp=isCreator?b:a;
+  const pot=Number(m.entryCents||0)*2;
+  const prize=Math.floor(pot*(100-Number(db.settings.platformFeePercent||10))/100);
+  const report=(m.reports||[]).find(r=>r.reporterId===user.id);
+  const readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];
+  const selfReady=readyUserIds.includes(user.id);
+  const playedBefore=opp?db.matches.filter(x=>x.id!==m.id&&[x.creatorId,x.joinerId].includes(user.id)&&[x.creatorId,x.joinerId].includes(opp.id)&&['settled','cancelled','disputed','staff_review'].includes(x.status)).length:0;
+  const marked=opp?db.playerMarkers.some(x=>x.ownerUserId===user.id&&x.targetUserId===opp.id):false;
+  const platformMismatch=!isCreator&&m.status==='waiting'&&m.platformPreference&&m.platformPreference!=='Both'&&(user.preferredPlatform||'Both')!=='Both'&&(user.preferredPlatform||'Both')!==m.platformPreference;
+  const chat=(m.chatMessages||[]);
+  const timeline=(m.timeline||[]);
+  const resultUnlocked=!m.resultAvailableAt||Date.now()>=new Date(m.resultAvailableAt).getTime();
+  const myEvidence=(m.evidenceSubmissions||[]).some(x=>x.userId===user.id);
+  const evidenceRemaining=m.evidenceDeadlineAt?Math.max(0,new Date(m.evidenceDeadlineAt).getTime()-Date.now()):0;
+  const privateCode=options.code||'';
+
+  let action='';
+  if(m.status==='waiting'){
+    if(isCreator){
+      action=`<div class="action-state action-state-split"><div class="waiting-copy"><div class="pulse-dot"></div><div><b>Waiting for an opponent</b><span>Your ${money(m.entryCents)} entry is locked.</span></div></div><div class="action-row">${m.visibility==='private'?`<div class="private-code-box"><small>PRIVATE JOIN CODE</small><strong>${esc(m.joinCode||'')}</strong><button type="button" class="ghost small" onclick="navigator.clipboard.writeText('${esc(m.joinCode||'')}')">Copy</button><form method="post" action="/matches/${esc(m.id)}/regenerate-code" onsubmit="return confirm('Regenerate the private join code? The old code will stop working.')"><button class="ghost small" type="submit">Regenerate</button></form></div>`:''}<form method="post" action="/matches/${esc(m.id)}/cancel" onsubmit="return confirm('Cancel this match and refund your entry?')"><button class="danger-outline" type="submit">Cancel match</button></form></div></div>`;
+    } else {
+      action=`${platformMismatch&&!m.platformLock?`<div class="warning-box">This host prefers <b>${esc(m.platformPreference)}</b> players. Your saved platform is <b>${esc(user.preferredPlatform||'Both')}</b>. You can still join because Strict Platform Lock is off.</div>`:''}<form method="post" action="/matches/${esc(m.id)}/join" onsubmit="${platformMismatch&&!m.platformLock?"return confirm('This host prefers "+esc(m.platformPreference)+" players. Join anyway?')":'return true'}"><input type="hidden" name="code" value="${esc(privateCode)}"><button class="primary big wide-button" type="submit" ${m.platformLock&&platformMismatch?'disabled':''}>Join match · ${money(m.entryCents)}</button></form>`;
+    }
+  } else if(m.status==='ready'&&isParticipant){
+    action=selfReady?`<div class="success">You are ready. Waiting for the other player.</div>`:`<form method="post" action="/matches/${esc(m.id)}/ready"><button class="primary big wide-button" type="submit">Ready up</button></form>`;
+    action+=isCreator?`<form method="post" action="/matches/${esc(m.id)}/cancel" onsubmit="return confirm('Cancel before the match starts and refund both entries?')"><button class="danger-outline small" type="submit">Cancel before start</button></form>`:`<form method="post" action="/matches/${esc(m.id)}/leave" onsubmit="return confirm('Leave before the match starts and refund your entry?')"><button class="danger-outline small" type="submit">Leave before start</button></form>`;
+  } else if(isParticipant&&['active','confirming'].includes(m.status)){
+    if(report) action=`<div class="success">Your result is locked in. Waiting for the other player.</div>`;
+    else {
+      const opponentId=opp?.id||'';
+      action=`<div class="result-box"><small class="eyebrow">MATCH RESULT</small><h3>Who won?</h3><p class="muted" id="resultTimerText">${resultUnlocked?'Result submission is available now.':'Results unlock 2 minutes after match start.'}</p><div class="result-actions"><form method="post" action="/matches/${esc(m.id)}/report"><input type="hidden" name="winnerId" value="${esc(user.id)}"><button class="primary" type="submit" ${resultUnlocked?'':'disabled'} data-result-btn>I won</button></form><form method="post" action="/matches/${esc(m.id)}/report"><input type="hidden" name="winnerId" value="${esc(opponentId)}"><button class="secondary" type="submit" ${resultUnlocked?'':'disabled'} data-result-btn>Opponent won</button></form></div></div>`;
+    }
+    action+=`<form method="post" action="/matches/${esc(m.id)}/vote-cancel" onsubmit="return confirm('Vote to cancel this match? It will cancel only if both players vote yes.')"><button class="ghost" type="submit">Vote to cancel</button></form>`;
+  } else if(isParticipant&&m.status==='disputed'){
+    action=`<div class="warning-box"><b>Conflicting results</b><p>Both players claimed a different winner. Proof is required within 3 minutes. If only one side submits proof, that player wins automatically. If both or neither submit proof, staff reviews the dispute.</p><b id="evidenceTimer">${Math.ceil(evidenceRemaining/1000)}s remaining</b></div>${myEvidence?`<div class="success">Your proof was submitted. The opponent can only see that proof exists, not the proof itself.</div>`:`<form method="post" action="/matches/${esc(m.id)}/evidence" class="stack"><label>Streamable proof</label><input name="evidenceUrl" placeholder="https://streamable.com/..." required><label>Note <span class="field-note">Optional</span></label><textarea name="note" maxlength="1000" rows="3" placeholder="Explain what the proof shows."></textarea><button class="primary" type="submit">Submit proof</button></form>`}<a class="button secondary" href="/support?match=${esc(m.id)}">Having a technical issue? Open support</a>`;
+  } else if(isParticipant&&m.status==='staff_review'){
+    action=`<div class="warning-box"><b>Staff review required</b><p>The automatic evidence stage could not decide the match. Staff will review the dispute.</p></div><a class="button secondary" href="/support?match=${esc(m.id)}">Open support for this match</a>`;
+  } else if(m.status==='settled'){
+    const winner=player(db,m.winnerId);
+    action=`<div class="success"><b>Match settled</b><br>${winner?'@'+esc(winner.username):'Winner'} received ${money(m.prizeCents||prize)}.</div>`;
+  } else if(m.status==='cancelled'){
+    action=`<div class="neutral-box"><b>Match cancelled</b><br>${esc(m.cancelReason||'Locked entries were refunded.')}</div>`;
+  }
+
+  const chatHtml=chat.length?chat.map(msg=>`<div class="match-chat-message ${msg.role==='system'?'system':''}"><div><b>${esc(msg.authorName||'Unknown')}</b><small>${fmtDate(msg.createdAt)}</small></div><p>${esc(msg.content||'')}</p></div>`).join(''):`<div class="empty">No messages yet.</div>`;
+  const timelineHtml=timeline.length?timeline.slice().reverse().map(evt=>`<div class="timeline-row"><span class="timeline-dot"></span><div><b>${esc(evt.text||evt.type)}</b><small>${fmtDate(evt.createdAt)}</small></div></div>`).join(''):`<div class="empty">No activity yet.</div>`;
+
+  return layout({title:'Match '+m.id,user,active:'matches',flash,body:`<main class="app-shell">
+    <section class="page-head"><div><div class="eyebrow">${m.visibility==='private'?'PRIVATE MATCH':'MATCH ROOM'}</div><h1>${esc(m.mode)} · ${esc(m.region)}</h1><p class="muted">${esc(m.id)} · ${esc(m.ruleset||'Standard')} · First to ${esc(m.firstTo||5)}</p></div><div class="match-head-actions"><span class="status ${esc(m.status)}">${esc(String(m.status).replaceAll('_',' ').toUpperCase())}</span><button class="secondary" type="button" onclick="navigator.clipboard.writeText(location.href)">Copy Link</button></div></section>
+
+    <section class="match-room-grid">
+      <article class="panel match-main-card">
+        <div class="versus-stage"><div class="player-side">${userAvatar(a)}<b>@${esc(a?.username||'Unknown')}</b><small>${esc(a?.preferredPlatform||'Both')} · ${esc(a?.primaryRegion||m.region)}</small></div><div class="versus-center"><span>VS</span><strong>First to ${esc(m.firstTo||5)}</strong></div><div class="player-side">${b?userAvatar(b):'<span class="avatar">?</span>'}<b>${b?'@'+esc(b.username):'Open seat'}</b><small>${b?esc(b.preferredPlatform||'Both'):'Waiting'}</small></div></div>
+        <div class="match-meta-grid"><span><small>ENTRY</small><b>${money(m.entryCents)}</b></span><span><small>TOTAL POOL</small><b>${money(pot)}</b></span><span><small>WINNER TAKES</small><b>${money(prize)}</b></span><span><small>FEE</small><b>${Number(db.settings.platformFeePercent||10)}%</b></span><span><small>PLATFORM</small><b>${esc(m.platformPreference||'Both')}${m.platformLock?' · Locked':' · Preferred'}</b></span><span><small>VISIBILITY</small><b>${esc(m.visibility||'public')}</b></span></div>
+        <div class="match-action-panel">${action}</div>
+      </article>
+
+      <aside class="match-side-stack">
+        ${opp&&isParticipant?`<div class="summary-card"><small>OPPONENT MEMORY</small><strong>${marked?'★ Marked player':'Not marked'}</strong><p>${playedBefore?'You have played this player '+playedBefore+' time'+(playedBefore===1?'':'s')+' before.':'No previous completed/cancelled matches found between you.'}</p><form method="post" action="/players/${encodeURIComponent(opp.username)}/mark"><button class="ghost small" type="submit">${marked?'Remove private marker':'Mark player privately'}</button></form><p class="tiny">Only you can see this marker.</p></div>`:''}
+        <div class="summary-card"><small>READY CHECK</small><strong>${readyUserIds.length}/${m.joinerId?2:1}</strong><p>Entries remain locked until settlement or refund.</p></div>
+        <div class="summary-card"><small>SUPPORT</small><strong>Match-linked help</strong><p>Opening support from here automatically links this match.</p><a href="/support?match=${esc(m.id)}">Open ticket →</a></div>
+      </aside>
+    </section>
+
+    ${isParticipant&&m.joinerId?`<section class="match-comms-grid">
+      <article class="panel match-chat-panel"><div class="panel-head"><div><h3>Match chat</h3><span>Only match players can read this conversation.</span></div></div><div class="match-chat-list" id="matchChatList">${chatHtml}</div>${['ready','active','confirming','disputed','staff_review'].includes(m.status)?`<form method="post" action="/matches/${esc(m.id)}/chat" class="match-chat-form"><input name="message" maxlength="1000" placeholder="Message your opponent…" required><button class="primary" type="submit">Send</button></form>`:''}</article>
+      <aside class="panel match-timeline-panel"><div class="panel-head"><h3>Match activity</h3><span>Important actions cannot be edited.</span></div><div class="timeline-list">${timelineHtml}</div></aside>
+    </section>
+    <script>
+      (()=>{
+        const unlock=${m.resultAvailableAt?JSON.stringify(m.resultAvailableAt):'null'};
+        const deadline=${m.evidenceDeadlineAt?JSON.stringify(m.evidenceDeadlineAt):'null'};
+        const tick=()=>{
+          if(unlock){
+            const left=new Date(unlock).getTime()-Date.now();
+            const el=document.getElementById('resultTimerText');
+            if(el){
+              if(left<=0){el.textContent='Result submission is available now.';document.querySelectorAll('[data-result-btn]').forEach(b=>b.disabled=false)}
+              else el.textContent='Results unlock in '+Math.ceil(left/1000)+'s.';
+            }
+          }
+          if(deadline){
+            const left=Math.max(0,new Date(deadline).getTime()-Date.now());
+            const el=document.getElementById('evidenceTimer');
+            if(el) el.textContent=Math.ceil(left/1000)+'s remaining';
+          }
+        };
+        tick();setInterval(tick,1000);
+        const list=document.getElementById('matchChatList');
+        let sig='';
+        const escHtml=v=>String(v).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[ch]));
+        const poll=()=>fetch('/matches/${esc(m.id)}/messages',{headers:{accept:'application/json'}}).then(r=>r.ok?r.json():null).then(data=>{
+          if(!data||!list)return;
+          const next=JSON.stringify(data.chatMessages);
+          if(next!==sig){sig=next;list.innerHTML=data.chatMessages.length?data.chatMessages.map(x=>'<div class="match-chat-message '+(x.role==='system'?'system':'')+'"><div><b>'+escHtml(x.authorName||'Unknown')+'</b><small>'+new Date(x.createdAt).toLocaleString()+'</small></div><p>'+escHtml(x.content||'')+'</p></div>').join(''):'<div class="empty">No messages yet.</div>';list.scrollTop=list.scrollHeight}
+        }).catch(()=>{});
+        poll();setInterval(poll,3000);
+      })();
+    </script>`:''}
+  </main>`});
+}
 
 function profilePage(db,user,target=user){
   const s=userStats(db,target.id), bal=userBalance(db,target.id), self=target.id===user.id;
