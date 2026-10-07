@@ -878,10 +878,14 @@ function matchEmbed(m) {
 }
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds]
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent
+  ]
 });
 
-client.once('ready', () => {
+client.once('clientReady', () => {
   console.log(`PrivateFrontier bot logged in as ${client.user.tag}`);
   const state = loadState();
   const maintenance = Boolean(state.maintenance?.enabled);
@@ -889,6 +893,31 @@ client.once('ready', () => {
     activities: [{ name: maintenance ? 'Maintenance' : 'PrivateFrontier matches', type: maintenance ? ActivityType.Watching : ActivityType.Competing }],
     status: maintenance ? 'idle' : 'online'
   });
+  syncSupportOutbox().catch(() => {});
+  setInterval(() => syncSupportOutbox().catch(() => {}), 3000);
+});
+
+client.on('messageCreate', async message => {
+  if (!api.enabled || message.author.bot || !message.guild || !message.channel?.isThread?.()) return;
+  const content = String(message.content || '').trim();
+  if (!content) return;
+
+  try {
+    const lookup = await api.supportByThread(message.channel.id);
+    const request = lookup.request;
+    if (!request || request.status !== 'open') return;
+
+    await api.supportMessage(request.id, {
+      authorDiscordId: message.author.id,
+      authorName: message.member?.displayName || message.author.globalName || message.author.username,
+      authorRole: 'staff',
+      content
+    });
+  } catch (err) {
+    if (err.status !== 404 && err.code !== 'API_NOT_CONFIGURED') {
+      console.error('[support discord->website]', err.message || err);
+    }
+  }
 });
 
 client.on('interactionCreate', async interaction => {
