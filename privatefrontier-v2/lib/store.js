@@ -227,6 +227,17 @@ function audit(db, { actorUserId = null, actorDiscordId = null, action, targetTy
 }
 function notify(db, userId, type, title, message = '', href = '') {
   if (!userId) return null;
+  const user = db.users.find((u) => u.id === userId);
+  const prefs = user?.notificationPreferences || {};
+  const value = String(type || '');
+  let category = null;
+  if (value.startsWith('match') || value === 'rematch') category = 'matches';
+  else if (value.startsWith('ticket') || value === 'moderation') category = 'support';
+  else if (value.startsWith('team')) category = 'teams';
+  else if (value === 'referral') category = 'referrals';
+  else if (value === 'tournament') category = 'tournaments';
+  else if (value === 'announcement') category = 'announcements';
+  if (category && prefs[category] === false) return null;
   const item = { id: id('ntf'), userId, type, title: String(title || '').slice(0,120), message: String(message || '').slice(0,500), href: String(href || '').slice(0,500), createdAt: now(), readAt: null };
   db.notifications.push(item);
   return item;
