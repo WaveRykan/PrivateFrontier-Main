@@ -12,6 +12,13 @@ const safeSupportTypes=new Map([
   ['application/pdf','pdf'],['text/plain','txt']
 ]);
 
+function markNotificationsRead(db,userId,test){
+  let changed=false;
+  for(const n of db.notifications||[]){
+    if(n.userId===userId&&!n.readAt&&test(n)){n.readAt=now();changed=true}
+  }
+  return changed;
+}
 function formValues(body,key){
   const value=body?.[key];
   if(Array.isArray(value))return value.map(String);
@@ -332,7 +339,7 @@ async function handle(ctx){
 
   const matchView=pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
   if(req.method==='GET'&&matchView){
-    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,'Match not found.'),true;const changed=applyDeadlines(db,match);if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&!auth.user.isAdmin)return send(res,403,'This match is private to its participants.'),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,'Match not found.'),true;let changed=applyDeadlines(db,match);if(markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&!auth.user.isAdmin)return send(res,403,'This match is private to its participants.'),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
   }
   const join=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/join$/);
   if(req.method==='POST'&&join){
@@ -392,7 +399,7 @@ async function handle(ctx){
 
   const supportThread=pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
   if(req.method==='GET'&&supportThread){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id))return send(res,404,'Support request not found.'),true;return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id))return send(res,404,'Support request not found.'),true;if(markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id))saveDb(db);return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
   }
   const supportReply=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reply$/);
   if(req.method==='POST'&&supportReply){
