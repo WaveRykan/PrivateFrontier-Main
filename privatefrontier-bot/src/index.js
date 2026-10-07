@@ -318,7 +318,7 @@ function validStreamableLink(value) {
 function ticketPanelEmbed() {
   return embed(
     'PrivateFrontier Support',
-    'Choose the category that best describes your issue. FrontierBOT will ask only for the information staff need.\n\nFor match-related issues, have your **PrivateFrontier match link** ready.',
+    'Choose the category that best describes your issue. FrontierBOT will ask only for the information staff need.\n\nMatch-related issues require the **PrivateFrontier match link**. Video evidence must use **Streamable**.',
     COLORS.navy
   );
 }
@@ -1160,6 +1160,8 @@ client.on('interactionCreate', async interaction => {
         ['Send Messages', PermissionFlagsBits.SendMessages],
         ['Embed Links', PermissionFlagsBits.EmbedLinks],
         ['Read Message History', PermissionFlagsBits.ReadMessageHistory],
+        ['Create Public Threads', PermissionFlagsBits.CreatePublicThreads],
+        ['Send Messages in Threads', PermissionFlagsBits.SendMessagesInThreads],
         ['Manage Messages', PermissionFlagsBits.ManageMessages],
         ['Moderate Members', PermissionFlagsBits.ModerateMembers],
         ['Kick Members', PermissionFlagsBits.KickMembers],
