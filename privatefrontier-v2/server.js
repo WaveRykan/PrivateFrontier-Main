@@ -107,6 +107,10 @@ function requireUser(req, res, db) {
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
   auth.user.balanceCents = userBalance(db, auth.user.id);
+  auth.user.unreadNotificationsCount = (db.notifications || []).filter((n) => n.userId === auth.user.id && !n.readAt).length;
+  auth.user.platformMaintenance = db.settings?.maintenance || null;
+  const session = (db.sessions || []).find((s) => s.token === auth.token);
+  if (session) session.lastSeenAt = now();
   if (ipChanged) saveDb(db);
   return auth;
 }
@@ -1663,4 +1667,17 @@ const server = http.createServer((req, res) => {
     send(res, 500, views.layout({ title: 'Error', body: '<main class="access-shell"><section class="access-card"><div class="error">Something went wrong.</div></section></main>' }));
   });
 });
-server.listen(PORT, '0.0.0.0', () => console.log(`PrivateFrontier MVP running on http://localhost:${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`PrivateFrontier V9 running on http://localhost:${PORT}`));
+
+setInterval(() => {
+  try {
+    const db = loadDb();
+    let changed = false;
+    for (const match of db.matches || []) {
+      if (v9.applyDeadlines(db, match)) changed = true;
+    }
+    if (changed) saveDb(db);
+  } catch (err) {
+    console.error('[v9 match deadlines]', err);
+  }
+}, 5000).unref();
