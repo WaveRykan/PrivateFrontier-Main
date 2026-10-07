@@ -1,0 +1,222 @@
+const base = require('./html');
+const { money, userBalance, userLockedBalance, userStats } = require('./store');
+
+const esc = base.esc;
+const fmt = (v) => { try { return new Date(v).toLocaleString(); } catch { return ''; } };
+const p = (db,id) => db.users.find(u=>u.id===id);
+const initials = (name='PF') => String(name).slice(0,2).toUpperCase();
+const avatar = (u,size='') => `<span class="avatar ${size}">${initials(u?.displayName||u?.username||'?')}</span>`;
+const tokenNumber = (cents) => {
+  const n=Number(cents||0)/100;
+  return Number.isInteger(n)?String(n):n.toFixed(2).replace(/0$/,'');
+};
+const markerFor=(db,owner,target)=>db.playerMarkers.find(x=>x.ownerUserId===owner&&x.targetUserId===target);
+const activeMatchStatuses=new Set(['waiting','ready','active','confirming','disputed','staff_review']);
+
+function notice(message=''){
+  if(!message)return '';
+  const ok=/saved|created|updated|sent|ready|joined|marked|removed|resolved|submitted|read|cancelled|refunded|connected/i.test(message);
+  return `<div class="${ok?'success':'error'}">${esc(message)}</div>`;
+}
+
+function onboardingPage(db,user,message=''){
+  return base.layout({title:'Finish setup',user,active:'settings',body:`<main class="app-shell narrow">
+    <section class="page-head"><div><div class="eyebrow">WELCOME TO PRIVATEFRONTIER</div><h1>Finish your player setup</h1><p class="muted">Two quick choices help us show the right matches. You can change these later.</p></div></section>
+    ${notice(message)}
+    <section class="onboarding-progress"><span class="done">1 Discord verified</span><span>2 Platform & region</span><span>3 Done</span></section>
+    <form method="post" action="/onboarding" class="panel form-panel stack">
+      <label>Your main platform</label>
+      <div class="radio-grid three">
+        ${['pc','mobile','both'].map(v=>`<label class="choice compact-choice"><input type="radio" name="platform" value="${v}" ${String(user.platformPreference||'both')===v?'checked':''}><span>${v==='pc'?'PC':v==='mobile'?'Mobile':'Both'}</span></label>`).join('')}
+      </div>
+      <label>Main region</label>
+      <div class="radio-grid three">
+        ${db.settings.regions.map(v=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(v)}" ${user.mainRegion===v?'checked':''}><span>${esc(v)}</span></label>`).join('')}
+      </div>
+      <label>Also willing to play <span class="field-note">Optional</span></label>
+      <div class="check-grid">${db.settings.regions.map(v=>`<label><input type="checkbox" name="acceptableRegion" value="${esc(v)}" ${(user.acceptableRegions||[]).includes(v)?'checked':''}> ${esc(v)}</label>`).join('')}</div>
+      <button class="primary big" type="submit">Finish setup</button>
+    </form>
+  </main>`});
+}
+
+function settingsPage(db,user,message=''){
+  const sessions=(db.sessions||[]).filter(s=>s.userId===user.id).slice().reverse();
+  const sm=user.streamerMode||{};
+  return base.layout({title:'Settings',user,active:'settings',flash:'',body:`<main class="app-shell">
+    <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Settings</h1><p class="muted">Match preferences, privacy and session security.</p></div><a class="button secondary" href="/connections">Connections</a></section>
+    ${notice(message)}
+    <div class="settings-grid">
+      <form class="panel stack" method="post" action="/settings/preferences">
+        <div class="panel-head"><h3>Match preferences</h3></div>
+        <label>Platform</label><select name="platform"><option value="both" ${user.platformPreference==='both'?'selected':''}>Both</option><option value="pc" ${user.platformPreference==='pc'?'selected':''}>PC</option><option value="mobile" ${user.platformPreference==='mobile'?'selected':''}>Mobile</option></select>
+        <label>Main region</label><select name="region">${db.settings.regions.map(r=>`<option ${user.mainRegion===r?'selected':''}>${esc(r)}</option>`).join('')}</select>
+        <label>Acceptable regions</label><div class="check-grid">${db.settings.regions.map(r=>`<label><input type="checkbox" name="acceptableRegion" value="${esc(r)}" ${(user.acceptableRegions||[]).includes(r)?'checked':''}> ${esc(r)}</label>`).join('')}</div>
+        <button class="primary" type="submit">Save preferences</button>
+      </form>
+      <form class="panel stack" method="post" action="/settings/streamer">
+        <div class="panel-head"><h3>Streamer mode</h3><a href="/settings/streamer-preview">Preview</a></div>
+        <label class="toggle-row"><span><b>Streamer Mode</b><small>Hide selected information while streaming or sharing your screen.</small></span><input type="checkbox" name="enabled" value="1" ${sm.enabled?'checked':''}></label>
+        <label class="toggle-row"><span><b>Hide Token balance</b></span><input type="checkbox" name="hideBalance" value="1" ${sm.hideBalance?'checked':''}></label>
+        <label class="toggle-row"><span><b>Hide earnings</b></span><input type="checkbox" name="hideEarnings" value="1" ${sm.hideEarnings?'checked':''}></label>
+        <label class="toggle-row"><span><b>Hide username</b></span><input type="checkbox" name="hideUsername" value="1" ${sm.hideUsername?'checked':''}></label>
+        <label class="toggle-row"><span><b>Hide match details</b></span><input type="checkbox" name="hideMatchDetails" value="1" ${sm.hideMatchDetails?'checked':''}></label>
+        <button class="primary" type="submit">Save streamer mode</button>
+      </form>
+    </div>
+    <section class="panel"><div class="panel-head"><h3>Sessions & devices</h3><form method="post" action="/settings/sessions/signout-others" onsubmit="return confirm('Sign out every other PrivateFrontier session?')"><button class="secondary small" type="submit">Sign out other sessions</button></form></div>
+      <div class="session-list">${sessions.map((s,i)=>`<div><span><b>${i===0?'Current/recent session':'Session'}</b><small>${esc(s.userAgent||'Unknown device')} · ${esc(s.ip||'Unknown network')}</small></span><span>${fmt(s.lastSeenAt||s.createdAt)}</span></div>`).join('')||'<div class="empty">No active sessions.</div>'}</div>
+    </section>
+  </main>`});
+}
+
+function streamerPreviewPage(db,user){
+  const sm=user.streamerMode||{};
+  return base.layout({title:'Streamer Preview',user,active:'settings',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">STREAMER MODE</div><h1>Privacy preview</h1><p class="muted">This is how protected values are represented while your current streamer settings are enabled.</p></div><a class="button secondary" href="/settings">← Settings</a></section>
+  <section class="panel streamer-preview"><div><small>USERNAME</small><b>${sm.enabled&&sm.hideUsername?'••••••••':'@'+esc(user.username)}</b></div><div><small>TOKEN BALANCE</small><b>${sm.enabled&&sm.hideBalance?'•••• Tokens':money(userBalance(db,user.id))}</b></div><div><small>EARNINGS</small><b>${sm.enabled&&sm.hideEarnings?'•••• Tokens':money(userStats(db,user.id).earnedCents)}</b></div><div><small>MATCH DETAILS</small><b>${sm.enabled&&sm.hideMatchDetails?'Hidden':'Visible'}</b></div></section></main>`});
+}
+
+function connectionsPage(db,user,message=''){
+  const c=user.connections||{};
+  const card=(key,label,detail,connected,disabled=false)=>`<article class="connection-card"><div class="connection-icon">${label.slice(0,1)}</div><div><h3>${esc(label)}</h3><p>${esc(detail)}</p></div><div class="connection-action"><span class="connection-status ${connected?'connected':''}">${connected?'Connected':'Not connected'}</span>${disabled?`<button class="secondary" disabled>Coming soon</button>`:`<form method="post" action="/connections/${key}/connect"><button class="secondary" type="submit">${connected?'Connected':'Connect'}</button></form>`}</div></article>`;
+  return base.layout({title:'Connections',user,active:'settings',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">ACCOUNT LINKS</div><h1>Connections</h1><p class="muted">Discord is your current sign-in. More verified connections are prepared for later integration.</p></div><a class="button secondary" href="/settings">Settings</a></section>${notice(message)}
+  <section class="connection-list">
+    ${card('discord','Discord',c.discord?.username?'@'+c.discord.username:'Verified Discord account',true,true)}
+    ${card('roblox','Roblox',c.roblox?.connected?(c.roblox.username||'Connected Roblox account'):'Roblox verification will be added later.',Boolean(c.roblox?.connected),true)}
+    ${card('twitch','Twitch',c.twitch?.connected?(c.twitch.username||'Connected Twitch account'):'OAuth connection coming later.',Boolean(c.twitch?.connected),true)}
+    ${card('x','X',c.x?.connected?(c.x.username||'Connected X account'):'OAuth connection coming later.',Boolean(c.x?.connected),true)}
+  </section>
+  ${c.roblox?.connected?`<section class="panel danger-zone"><div><h3>Remove Roblox connection</h3><p>Removing a verified Roblox account costs <b>2 Tokens</b> and starts a cooldown before another unlink can be requested.</p></div><form method="post" action="/connections/roblox/remove" onsubmit="return confirm('Remove this Roblox account for exactly 2 Tokens? This charge will appear in Transactions.')"><button class="danger-outline" type="submit">Remove for 2 Tokens</button></form></section>`:''}
+  </main>`});
+}
+
+function notificationsPage(db,user){
+  const list=(db.notifications||[]).filter(n=>n.userId===user.id).slice().reverse().slice(0,100);
+  return base.layout({title:'Notifications',user,active:'notifications',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">INBOX</div><h1>Notifications</h1><p class="muted">Match, support, team, referral and security updates.</p></div><form method="post" action="/notifications/read-all"><button class="secondary" type="submit">Mark all read</button></form></section>
+  <section class="panel notification-list">${list.map(n=>`<a class="notification-row ${n.readAt?'':'unread'}" href="/notifications/${esc(n.id)}/open"><span class="notification-dot"></span><span><b>${esc(n.title)}</b><small>${esc(n.message||'')} · ${fmt(n.createdAt)}</small></span><em>${esc(n.type||'update')}</em></a>`).join('')||'<div class="empty">You are all caught up.</div>'}</section></main>`});
+}
+
+function referralsPage(db,user,message=''){
+  const referrals=(db.referrals||[]).filter(r=>r.referrerUserId===user.id).slice().reverse();
+  const qualified=referrals.filter(r=>r.status==='qualified').length;
+  return base.layout({title:'Referrals',user,active:'referrals',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">INVITE & EARN</div><h1>Referrals</h1><p class="muted">Referral rewards require a verified account and legitimate completed activity. Account creation alone never qualifies.</p></div></section>${notice(message)}
+  <section class="referral-hero"><div><small>YOUR REFERRAL LINK</small><div class="copy-field"><input id="refLink" readonly value="/r/${esc(user.referralCode)}"><button class="primary" type="button" onclick="navigator.clipboard.writeText(location.origin+document.getElementById('refLink').value);this.textContent='Copied!'">Copy link</button></div></div><div class="referral-stats"><span><b>${referrals.length}</b><small>Invited</small></span><span><b>${qualified}</b><small>Qualified</small></span></div></section>
+  <section class="panel"><div class="panel-head"><h3>Referral history</h3><span>Anti-abuse protected</span></div><div class="ledger">${referrals.map(r=>{const u=p(db,r.referredUserId);return `<div><span><b>@${esc(u?.username||'Pending')}</b><small>${esc(r.status)} · ${fmt(r.createdAt)}</small></span><strong>${r.rewardCents?money(r.rewardCents):'No reward yet'}</strong></div>`}).join('')||'<div class="empty">No referrals yet.</div>'}</div></section></main>`});
+}
+
+function walletPage(db,user,message=''){
+  const available=userBalance(db,user.id), locked=userLockedBalance(db,user.id);
+  const tx=db.ledger.filter(e=>e.userId===user.id).slice().reverse();
+  return base.layout({title:'Transactions',user,active:'wallet',body:`<main class="app-shell"><section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1>${money(available)}</h1><p>Available balance · ${money(locked)} currently locked in active matches</p></div><div class="wallet-actions"><button class="button secondary disabled" disabled>Add Tokens · disabled</button><button class="button secondary disabled" disabled>Withdraw · disabled</button></div></section>${notice(message)}
+  <div class="notice-bar"><b>TEST MODE</b><span>Tokens are platform test credits in this build. Real-money deposits and withdrawals remain disabled.</span></div>
+  <section class="panel"><div class="panel-head"><h3>Transactions</h3><span>${tx.length} records</span></div><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code>${esc(t.id)}</code><span><b>${esc(t.note||String(t.type).replaceAll('_',' '))}</b><small>${fmt(t.createdAt)} · ${esc(t.type)}${t.matchId?' · '+esc(t.matchId):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${t.amountCents>=0?'+':''}${money(t.amountCents)}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy</button></div>`).join('')||'<div class="empty">No Token transactions yet.</div>'}</div></section>
+  <script>document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1200)})</script></main>`});
+}
+
+function profilePage(db,user,target=user,message=''){
+  const self=user.id===target.id,s=userStats(db,target.id),m=markerFor(db,user.id,target.id);
+  const encounters=db.matches.filter(x=>x.status==='settled'&&[x.creatorId,x.joinerId].includes(user.id)&&[x.creatorId,x.joinerId].includes(target.id)).length;
+  const c=target.connections||{};
+  return base.layout({title:`@${target.username}`,user,active:self?'profile':'players',body:`<main class="app-shell">${notice(message)}
+    <section class="inspect-hero"><div class="inspect-avatar-wrap">${avatar(target,'xl')}</div><div class="inspect-main"><div class="eyebrow">PLAYER PROFILE</div><h1>${esc(target.displayName||target.username)}</h1><p class="profile-identity"><b>Username:</b> @${esc(target.username)} · <b>Discord:</b> ${target.discordUsername?'@'+esc(target.discordUsername):'Not shown'}</p><div class="profile-tags"><span>${esc(String(target.accountStanding||'good').toUpperCase())}</span>${target.discordId?'<span>DISCORD VERIFIED</span>':''}${target.mainRegion?`<span>${esc(target.mainRegion)}</span>`:''}${target.platformPreference?`<span>${esc(String(target.platformPreference).toUpperCase())}</span>`:''}</div></div>${self?'<a class="button secondary" href="/settings">Edit settings</a>':''}</section>
+    ${!self?`<section class="panel player-marker-card"><div><small>PRIVATE PLAYER MARKER</small><h3>${m?'Marked player':'Mark this player'}</h3><p>Only you can see this marker. The other player is never notified. You have ${encounters?'played this player '+encounters+' time(s).':'no settled match against this player yet.'}</p></div><form method="post" action="/players/${encodeURIComponent(target.username)}/marker"><input name="note" maxlength="120" value="${esc(m?.note||'')}" placeholder="Private note, e.g. Played before">${m?'<button class="secondary" name="action" value="save" type="submit">Update marker</button><button class="danger-outline" name="action" value="remove" type="submit">Remove</button>':'<button class="primary" name="action" value="save" type="submit">Mark player</button>'}</form></section>`:''}
+    <section class="inspect-stats"><article class="stat"><small>WINS</small><b>${s.wins}</b></article><article class="stat"><small>LOSSES</small><b>${s.losses}</b></article><article class="stat"><small>WIN RATE</small><b>${s.matches?Math.round(s.wins/s.matches*100):0}%</b></article><article class="stat"><small>EARNED</small><b>${money(s.earnedCents)}</b></article><article class="stat"><small>STREAK</small><b>${s.streak}</b></article></section>
+    <div class="profile-grid"><section class="panel"><div class="panel-head"><h3>Connections</h3></div><div class="summary-list"><span><small>Discord</small><b>${c.discord?.connected?'Connected':'Not connected'}</b></span><span><small>Roblox</small><b>${c.roblox?.connected?'Connected':'Coming soon'}</b></span><span><small>Twitch</small><b>${c.twitch?.connected?'Connected':'Coming soon'}</b></span><span><small>X</small><b>${c.x?.connected?'Connected':'Coming soon'}</b></span></div></section><section class="panel"><div class="panel-head"><h3>Player actions</h3></div>${!self?`<a class="button secondary" href="/support?player=${encodeURIComponent(target.username)}">Report / contact support</a>`:'<a class="button secondary" href="/connections">Manage connections</a>'}</section></div>
+  </main>`});
+}
+
+function createMatchPage(db,user,message='',presetIndex=null){
+  const last=user.lastMatchSettings||{};
+  const preset=Number.isInteger(presetIndex)?(user.savedMatchPresets||[])[presetIndex]||{}:{};
+  const values={...last,...preset};
+  const balance=userBalance(db,user.id);
+  return base.layout({title:'Create Match',user,active:'matches',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">CREATE MATCH</div><h1>Set your challenge</h1><p class="muted">Entry Tokens are locked until the match settles or is refunded.</p></div><form method="post" action="/matches/quick"><button class="secondary" type="submit">Quick Match · last settings</button></form></section>${notice(message)}
+  ${(user.savedMatchPresets||[]).length?`<div class="preset-row">${user.savedMatchPresets.slice(0,2).map((x,i)=>`<a class="button secondary" href="/matches/create?preset=${i}">${esc(x.name||'Preset '+(i+1))}</a>`).join('')}</div>`:''}
+  <form method="post" action="/matches/create" class="create-layout" id="createMatchForm"><section class="panel form-panel stack">
+    <label>Mode</label><div class="radio-grid">${db.settings.modes.map((v,i)=>`<label class="choice"><input type="radio" name="mode" value="${esc(v)}" ${String(values.mode||'1v1')===v?'checked':''}><span><b>${esc(v)}</b></span></label>`).join('')}</div>
+    <label>Region</label><div class="radio-grid three">${db.settings.regions.map(v=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(v)}" ${String(values.region||user.mainRegion||'EU')===v?'checked':''}><span>${esc(v)}</span></label>`).join('')}</div>
+    <label>Ruleset</label><select name="ruleset">${db.settings.rulesets.map(v=>`<option ${String(values.ruleset||'Standard')===v?'selected':''}>${esc(v)}</option>`).join('')}</select>
+    <label>First to</label><select name="firstTo">${db.settings.allowedFirstTo.map(v=>`<option value="${v}" ${Number(values.firstTo||5)===v?'selected':''}>First to ${v}</option>`).join('')}</select>
+    <label>Select Entry Fee <small>Min: 0.5 Tokens</small></label><div class="entry-buttons">${[50,100,200,500,1000].map(v=>`<label class="choice compact-choice"><input type="radio" name="entryPreset" value="${v}" ${Number(values.entryCents||100)===v?'checked':''}><span>${tokenNumber(v)}</span></label>`).join('')}</div>
+    <div class="split-fields"><label>Custom Tokens<input type="number" name="customEntryTokens" min="0.5" step="0.01" placeholder="Optional"></label><label class="check-line"><input type="checkbox" name="allIn" value="1"> All In</label></div>
+    <label>Platform preference</label><select name="platformPreference"><option value="both">Both</option><option value="pc" ${values.platformPreference==='pc'?'selected':''}>PC preferred</option><option value="mobile" ${values.platformPreference==='mobile'?'selected':''}>Mobile preferred</option></select>
+    <label class="check-line"><input type="checkbox" name="strictPlatformLock" value="1" ${values.strictPlatformLock?'checked':''}> Strict platform lock</label>
+    <label>Visibility</label><select name="visibility"><option value="public">Public</option><option value="private" ${values.visibility==='private'?'selected':''}>Private · join code</option></select>
+    <label class="check-line"><input type="checkbox" name="spectatorVisible" value="1" ${values.spectatorVisible===false?'':'checked'}> Allow match to be viewed after creation</label>
+    <label>Save as preset <small>Optional · maximum 2</small></label><input name="savePresetName" maxlength="24" placeholder="e.g. 1v1 EU PC">
+    <button class="primary big" type="submit">Create match</button>
+  </section><aside class="create-summary"><div class="summary-card"><small>MATCH SUMMARY</small><strong>10% platform fee</strong><p id="feePreview">Choose an entry to preview the pool.</p></div><div class="summary-card"><small>AVAILABLE</small><strong>${money(balance)}</strong><p>All In uses your currently available Token balance.</p></div><div class="summary-card"><small>PLATFORM RULE</small><strong>Preference vs lock</strong><p>A preference warns the other platform. Strict lock prevents incompatible players from joining.</p></div></aside></form>
+  <script>(()=>{const f=document.getElementById('createMatchForm'),out=document.getElementById('feePreview');function update(){const all=f.allIn.checked;let entry=all?${balance}/100:Number(f.customEntryTokens.value||0);if(!entry){const r=f.querySelector('input[name=entryPreset]:checked');entry=Number(r?.value||100)/100}const pool=entry*2,fee=pool*.10,win=pool-fee;out.textContent='Entry '+entry.toFixed(2)+' · Pool '+pool.toFixed(2)+' · Fee '+fee.toFixed(2)+' · Winner '+win.toFixed(2)+' Tokens'}f.addEventListener('input',update);f.addEventListener('submit',e=>{if(f.allIn.checked&&!confirm('You are entering your entire available Token balance. Continue?'))e.preventDefault()});update()})()</script></main>`});
+}
+
+function matchPage(db,user,m,message=''){
+  const a=p(db,m.creatorId),b=p(db,m.joinerId),participant=[m.creatorId,m.joinerId].includes(user.id),opp=m.creatorId===user.id?b:a;
+  const ready=m.readyUserIds||[],selfReady=ready.includes(user.id),resultAt=m.resultAvailableAt?new Date(m.resultAvailableAt).getTime():0;
+  const resultOpen=resultAt&&Date.now()>=resultAt;
+  const platformMismatch=participant?false:(user.platformPreference!=='both'&&m.platformPreference!=='both'&&user.platformPreference!==m.platformPreference);
+  const strictMismatch=platformMismatch&&m.strictPlatformLock;
+  const report=(m.reports||[]).find(r=>r.reporterId===user.id);
+  const evidence=(m.evidence||[]).find(e=>e.userId===user.id);
+  const pot=Number(m.entryCents||0)*2,fee=Math.round(pot*.10),winnerTake=pot-fee;
+  const feed=[...(m.events||[]).map(x=>({...x,feedType:'event'})),...(m.chat||[]).map(x=>({...x,feedType:'chat'}))].sort((x,y)=>new Date(x.createdAt)-new Date(y.createdAt));
+  const system=(x)=>`<div class="match-system-event"><span>●</span><b>${esc(x.text||x.type)}</b><small>${fmt(x.createdAt)}</small></div>`;
+  const chat=(x)=>{const u=p(db,x.userId);return `<div class="match-chat-message"><b>@${esc(u?.username||'Player')}</b><p>${esc(x.content||'')}</p><small>${fmt(x.createdAt)}</small></div>`};
+  let actions='';
+  if(m.status==='waiting'){
+    if(m.creatorId===user.id) actions=`<div class="neutral-box">Waiting for an opponent.${m.visibility==='private'?' Share the private code below.':''}</div>`;
+    else if(!participant) actions=strictMismatch?'<div class="error">This match is strictly locked to '+esc(m.platformPreference.toUpperCase())+' players.</div>':`<form method="post" action="/matches/${esc(m.id)}/join">${platformMismatch?'<input type="hidden" name="platformOverride" value="1"><div class="neutral-box">This host prefers '+esc(m.platformPreference.toUpperCase())+' players. You can still join because Strict Lock is off.</div>':''}<button class="primary big" type="submit" ${platformMismatch?`onclick="return confirm('This host prefers ${esc(m.platformPreference.toUpperCase())} players. Are you sure you want to join?')"`:''}>Join · ${money(m.entryCents)}</button></form>`;
+  } else if(m.status==='ready'&&participant){
+    actions=selfReady?'<div class="success">You are ready. Waiting for the other player.</div>':`<form method="post" action="/matches/${esc(m.id)}/ready"><button class="primary big" type="submit">Ready</button></form>`;
+  } else if(['active','confirming'].includes(m.status)&&participant){
+    actions=report?'<div class="success">Your result is submitted. Waiting for the other player.</div>':resultOpen?`<form class="stack" method="post" action="/matches/${esc(m.id)}/report"><label>Who won?</label><div class="result-actions"><button class="primary" name="winnerId" value="${esc(user.id)}" type="submit">I won</button><button class="secondary" name="winnerId" value="${esc(opp?.id||'')}" type="submit">Opponent won</button></div><label>If this conflicts with the other report, what is the issue?</label><select name="disputeReason"><option value="different_winner">Different winner reported</option><option value="opponent_left">Opponent left</option><option value="rules">Rule/settings dispute</option><option value="cheating">Cheating</option><option value="technical">Technical issue</option><option value="other">Other</option></select></form>`:`<div class="neutral-box">Results unlock 2 minutes after the match starts. <b data-countdown="${resultAt}">Waiting…</b></div>`;
+  } else if(['disputed','staff_review'].includes(m.status)&&participant){
+    actions=`<div class="error"><b>Match dispute</b><br>Proof deadline: ${m.disputeDeadlineAt?fmt(m.disputeDeadlineAt):'Staff review'}.</div><div class="proof-status"><span>${esc(a?.username||'Player A')}: ${(m.evidence||[]).some(e=>e.userId===m.creatorId)?'Submitted':'Waiting'}</span><span>${esc(b?.username||'Player B')}: ${(m.evidence||[]).some(e=>e.userId===m.joinerId)?'Submitted':'Waiting'}</span></div>${!evidence&&m.status==='disputed'?`<form class="stack" method="post" action="/matches/${esc(m.id)}/evidence"><label>Proof link</label><input name="proofUrl" type="url" placeholder="https://streamable.com/... or image URL" required><label>Notes</label><textarea name="notes" maxlength="1000"></textarea><button class="primary" type="submit">Submit proof</button></form>`:'<div class="success">Your proof submission is recorded.</div>'}<a class="button secondary" href="/support?match=${encodeURIComponent(m.id)}">Had a technical problem? Open ticket</a>`;
+  } else if(m.status==='settled'){
+    const w=p(db,m.winnerId);actions=`<div class="success"><b>@${esc(w?.username||'Player')} won ${money(m.prizeCents||winnerTake)}</b><br>Settlement is final unless staff reopens the dispute.</div><form method="post" action="/matches/${esc(m.id)}/rematch"><button class="secondary" type="submit">Rematch</button></form>`;
+  } else if(m.status==='cancelled'||m.status==='no_contest') actions='<div class="neutral-box">This match ended without a winner and locked entries were refunded.</div>';
+
+  return base.layout({title:`${m.mode} ${m.region}`,user,active:'matches',body:`<main class="app-shell match-shell">${notice(message)}
+  <div class="match-id-line"><a href="/matches">← Matches</a><span>${esc(m.id)} <button class="ghost small" data-copy="${esc(m.id)}">Copy</button></span></div>
+  <section class="match-command"><div class="match-command-title"><div><div class="eyebrow">${m.visibility==='private'?'PRIVATE CODE MATCH':'COMPETITIVE MATCH'}</div><h1>${esc(m.mode)} · ${esc(m.region)}</h1><p>${esc(m.platformPreference||'both').toUpperCase()} ${m.strictPlatformLock?'· STRICT LOCK':'· PREFERENCE'} · ${esc(m.ruleset||'Standard')}</p></div><span class="status ${esc(m.status)}">${esc(m.status.toUpperCase())}</span></div>
+  <div class="match-meta-grid"><div><small>ENTRY / PLAYER</small><b>${money(m.entryCents)}</b></div><div><small>TOTAL POOL</small><b>${money(pot)}</b></div><div><small>PLATFORM FEE</small><b>${money(fee)} · 10%</b></div><div><small>WINNER TAKES</small><b>${money(winnerTake)}</b></div>${m.privateCode?`<div><small>PRIVATE CODE</small><b>${esc(m.privateCode)}</b></div>`:''}</div>
+  <div class="team-duel-grid"><article class="team-side">${avatar(a,'lg')}<div><strong>@${esc(a?.username||'Unknown')}</strong><small>${ready.includes(m.creatorId)?'READY':'NOT READY'}</small></div></article><div class="vs-core"><span>VS</span></div><article class="team-side">${b?avatar(b,'lg'):'<span class="avatar lg">?</span>'}<div><strong>${b?'@'+esc(b.username):'Open seat'}</strong><small>${b?(ready.includes(m.joinerId)?'READY':'NOT READY'):'WAITING'}</small></div></article></div></section>
+  <section class="panel action-panel"><div class="panel-head"><h3>Match controls</h3><a href="/support?match=${encodeURIComponent(m.id)}">Support</a></div><div class="panel-body">${actions||'<div class="empty">Spectator view.</div>'}
+  ${participant&&['active','confirming','disputed'].includes(m.status)?`<form method="post" action="/matches/${esc(m.id)}/cancel-vote"><button class="danger-outline" type="submit">${(m.cancelVotes||[]).includes(user.id)?'Cancel vote submitted':'Vote to cancel'}</button></form>`:''}
+  ${m.visibility==='private'&&m.creatorId===user.id&&m.status==='waiting'?`<form method="post" action="/matches/${esc(m.id)}/regenerate-code"><button class="secondary" type="submit">Regenerate private code</button></form>`:''}</div></section>
+  <section class="match-live-grid"><article class="panel"><div class="panel-head"><h3>Match chat & activity</h3><span>Permanent timeline</span></div><div class="match-feed" id="matchFeed">${feed.map(x=>x.feedType==='event'?system(x):chat(x)).join('')||'<div class="empty">Match activity will appear here.</div>'}</div>${participant&&activeMatchStatuses.has(m.status)?`<form class="match-chat-form" method="post" action="/matches/${esc(m.id)}/chat"><input name="message" maxlength="500" placeholder="Message your opponent…" required><button class="primary" type="submit">Send</button></form>`:''}</article>
+  <aside class="panel"><div class="panel-head"><h3>Match details</h3></div><div class="summary-list"><span><small>First to</small><b>${Number(m.firstTo||5)}</b></span><span><small>Visibility</small><b>${esc(m.visibility||'public')}</b></span><span><small>Spectators</small><b>${m.spectatorVisible?'Allowed':'Hidden'}</b></span><span><small>Created</small><b>${fmt(m.createdAt)}</b></span></div></aside></section>
+  ${user.isAdmin&&['disputed','staff_review'].includes(m.status)?`<section class="panel staff-match-controls"><div class="panel-head"><h3>Staff dispute controls</h3></div><form method="post" action="/admin/matches/${esc(m.id)}/v9-action" class="staff-control-grid"><select name="action"><option value="extend">Extend evidence +3 min</option><option value="pause">Pause evidence timer</option><option value="resume">Resume evidence timer</option><option value="award_creator">Award creator</option><option value="award_joiner">Award joiner</option><option value="no_contest">No contest + refund</option></select><input name="reason" minlength="5" maxlength="500" placeholder="Required staff reason" required><button class="primary" type="submit">Apply action</button></form></section>`:''}
+  <script>document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>navigator.clipboard.writeText(b.dataset.copy));const c=document.querySelector('[data-countdown]');if(c){const tick=()=>{const s=Math.max(0,Math.ceil((Number(c.dataset.countdown)-Date.now())/1000));c.textContent=s?Math.floor(s/60)+':'+String(s%60).padStart(2,'0'):'Available now';if(s)setTimeout(tick,500)};tick()}</script></main>`});
+}
+
+function supportThreadPage(db,user,request,message=''){
+  const requester=p(db,request.userId),staff=user.isAdmin,status=String(request.status||'open'),canReply=['open','escalated'].includes(status);
+  const renderMsg=m=>`<div class="support-message ${m.authorRole==='staff'?'staff':'user'} ${m.kind==='system'?'system':''}"><div class="support-message-meta"><b>${esc(m.authorName||'System')}</b><span>${esc(m.source||'website')} · ${fmt(m.createdAt)}</span></div>${m.content?`<p>${esc(m.content)}</p>`:''}${(m.attachments||[]).length?`<div class="attachment-list">${m.attachments.map(a=>a.kind==='image'?`<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name||'attachment')}"></a>`:`<a class="file-card" href="${esc(a.url)}" target="_blank" rel="noopener">📎 ${esc(a.name||'Attachment')}</a>`).join('')}</div>`:''}</div>`;
+  const reopen=request.reopenRequest||null;
+  return base.layout({title:`Support ${request.id}`,user,active:staff?'admin':'support',body:`<main class="app-shell support-chat-shell">${notice(message)}
+  <section class="page-head"><div><div class="eyebrow">LIVE SUPPORT</div><h1>${esc(request.categoryLabel||request.category)}</h1><p class="muted">${esc(request.id)} · ${fmt(request.createdAt)}</p></div><div class="support-thread-actions"><span class="status ${esc(status)}">${esc(status.toUpperCase())}</span><a class="button secondary" href="${staff?'/admin/support':'/support'}">← Back</a></div></section>
+  <section class="support-inline-controls panel"><div><b>Ticket controls</b><small>These mirror the important controls outside the conversation.</small></div><div class="result-actions">
+    ${staff&&canReply?`<form method="post" action="/support/${esc(request.id)}/claim"><button class="secondary" type="submit" ${request.claimedByDiscordId?'disabled':''}>${request.claimedByDiscordId?'Claimed':'Claim Ticket'}</button></form><button class="primary" type="button" onclick="document.getElementById('resolveBox').hidden=false">Resolve Ticket</button>`:''}
+    ${!staff&&['resolved','closed'].includes(status)&&reopen?.status!=='pending'?`<button class="secondary" type="button" onclick="if(confirm('Request staff review to reopen this resolved ticket?'))document.getElementById('reopenBox').hidden=false">Request Reopen</button>`:''}
+    <a class="button secondary" href="/support/${esc(request.id)}/transcript">Transcript</a>
+  </div></section>
+  ${staff&&canReply?`<form id="resolveBox" hidden class="panel stack resolution-box" method="post" action="/support/${esc(request.id)}/resolve"><div class="panel-head"><h3>Resolve ticket</h3></div><label>Resolution category</label><select name="resolutionCategory"><option>Solved</option><option>Refunded</option><option>Rule Explained</option><option>Player Warned</option><option>No Action Required</option><option>Duplicate</option><option>Other</option></select><label>Why is this resolved?</label><textarea name="resolutionReason" minlength="8" maxlength="1500" required></textarea><button class="primary" type="submit">Confirm resolution</button></form>`:''}
+  <section class="support-chat-layout"><article class="panel support-chat-panel"><div class="panel-head"><div><h3>Conversation</h3><span id="syncState">${request.discordChannelId?'Synced with Discord':'Connecting…'}</span></div></div><div class="support-messages" id="supportMessages">${(request.messages||[]).map(renderMsg).join('')||'<div class="empty">No messages yet.</div>'}</div>
+  ${canReply?`<form class="support-reply-form attachment-form" method="post" action="/support/${esc(request.id)}/reply" enctype="multipart/form-data"><textarea name="message" maxlength="2000" rows="3" placeholder="Reply to this ticket…"></textarea><label class="attachment-picker">Attach images / PDF / text<input type="file" name="attachments" multiple accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain"></label><small>Maximum 15 MB total. Executables, scripts and archives are blocked.</small><button class="primary" type="submit">Send reply</button></form>`:'<div class="neutral-box">This support request is resolved.</div>'}
+  ${!staff&&['resolved','closed'].includes(status)&&reopen?.status!=='pending'?`<form id="reopenBox" hidden method="post" action="/support/${esc(request.id)}/reopen-request" class="panel stack"><label>Why should this ticket be reopened?</label><textarea name="reason" minlength="10" maxlength="1500" required></textarea><label>What changed?</label><textarea name="whatChanged" minlength="5" maxlength="1500" required></textarea><label>New Streamable evidence <small>Optional</small></label><input name="evidenceUrl"><button class="secondary" type="submit">Submit Reopen Request</button></form>`:''}
+  ${reopen?.status==='pending'?'<div class="neutral-box">Reopen request pending staff review.</div>':''}
+  </article><aside class="support-thread-sidebar"><div class="summary-card"><small>PLAYER</small><strong>@${esc(requester?.username||'Unknown')}</strong><p>${requester?.discordUsername?'Discord @'+esc(requester.discordUsername):'Discord-linked account'}</p></div>${request.matchId?`<div class="summary-card"><small>MATCH</small><strong>${esc(request.matchId)}</strong><a href="/matches/${esc(request.matchId)}">Open match →</a></div>`:''}${request.resolutionReason?`<div class="summary-card"><small>RESOLUTION</small><strong>${esc(request.resolutionCategory||'Resolved')}</strong><p>${esc(request.resolutionReason)}</p></div>`:''}</aside></section>
+  ${['resolved','closed'].includes(status)&&!request.feedback&&!staff?`<form class="panel ticket-feedback" method="post" action="/support/${esc(request.id)}/feedback"><h3>Was your issue resolved?</h3><button class="secondary" name="resolved" value="yes">Yes</button><button class="secondary" name="resolved" value="no">No</button><select name="rating"><option value="">Optional rating</option>${[5,4,3,2,1].map(n=>`<option value="${n}">${n}/5</option>`).join('')}</select></form>`:''}
+  <script>(()=>{const list=document.getElementById('supportMessages'),sync=document.getElementById('syncState'),escH=v=>String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));function render(data){sync.textContent=data.discordConnected?'Synced with Discord':'Connecting…';list.innerHTML=data.messages.map(m=>'<div class="support-message '+(m.authorRole==='staff'?'staff':'user')+' '+(m.kind==='system'?'system':'')+'"><div class="support-message-meta"><b>'+escH(m.authorName||'System')+'</b><span>'+escH(m.source||'website')+' · '+new Date(m.createdAt).toLocaleString()+'</span></div><p>'+escH(m.content||'')+'</p>'+(m.attachments||[]).map(a=>a.kind==='image'?'<a href="'+escH(a.url)+'" target="_blank"><img class="chat-thumb" src="'+escH(a.url)+'"></a>':'<a class="file-card" href="'+escH(a.url)+'" target="_blank">📎 '+escH(a.name||'Attachment')+'</a>').join('')+'</div>').join('')}setInterval(()=>fetch('/support/${esc(request.id)}/messages',{headers:{accept:'application/json'}}).then(r=>r.ok?r.json():null).then(x=>x&&render(x)).catch(()=>{}),3000)})()</script></main>`});
+}
+
+function searchPage(db,user,q=''){
+  const query=String(q||'').trim().toLowerCase();
+  const players=query?db.users.filter(u=>!u.bannedAt&&(u.username||'').toLowerCase().includes(query)).slice(0,10):[];
+  const teams=query?db.teams.filter(t=>(t.name||'').toLowerCase().includes(query)).slice(0,10):[];
+  const matches=query?db.matches.filter(m=>String(m.id).toLowerCase().includes(query)).slice(0,10):[];
+  const tournaments=query?db.tournaments.filter(t=>String(t.id).toLowerCase().includes(query)||(t.title||'').toLowerCase().includes(query)).slice(0,10):[];
+  return base.layout({title:'Search',user,active:'search',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">GLOBAL SEARCH</div><h1>Find anything</h1><p class="muted">Players, teams, match IDs and tournaments.</p></div></section><form class="player-search"><input name="q" value="${esc(q)}" placeholder="Search"><button class="primary">Search</button></form>${query?`<section class="search-results">${players.map(x=>`<a class="panel search-result" href="/players/${encodeURIComponent(x.username)}"><b>@${esc(x.username)}</b><span>Player</span></a>`).join('')}${teams.map(x=>`<a class="panel search-result" href="/teams"><b>${esc(x.name)}</b><span>Team · ${esc(x.id)}</span></a>`).join('')}${matches.map(x=>`<a class="panel search-result" href="/matches/${esc(x.id)}"><b>${esc(x.id)}</b><span>Match · ${esc(x.status)}</span></a>`).join('')}${tournaments.map(x=>`<a class="panel search-result" href="/tournaments"><b>${esc(x.title)}</b><span>Tournament · ${esc(x.id)}</span></a>`).join('')}${!players.length&&!teams.length&&!matches.length&&!tournaments.length?'<div class="panel empty-state">No results.</div>':''}</section>`:''}</main>`});
+}
+
+module.exports={onboardingPage,settingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,createMatchPage,matchPage,supportThreadPage,searchPage};
