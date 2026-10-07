@@ -252,6 +252,19 @@ function playerPlayedCount(db, aId, bId) {
   return db.matches.filter((m) => [m.creatorId, m.joinerId].includes(aId) && [m.creatorId, m.joinerId].includes(bId) && ['settled','cancelled','disputed','staff_review'].includes(m.status)).length;
 }
 
+function supportCreateGuard(db, userId, category, matchId = null) {
+  const active = db.supportRequests.filter((r) => r.userId === userId && ['open','escalated'].includes(String(r.status || 'open')));
+  if (active.length >= 5) return 'You already have several open support requests. Please wait for staff to review them.';
+  if (matchId && active.some((r) => r.matchId === matchId && r.category === category)) {
+    return 'You already have an open ticket for this match and category. Continue the existing ticket instead.';
+  }
+  const latest = db.supportRequests.filter((r) => r.userId === userId).sort((a,b) => new Date(b.createdAt||0) - new Date(a.createdAt||0))[0];
+  if (latest && Date.now() - new Date(latest.createdAt || 0).getTime() < 30000) {
+    return 'Please wait 30 seconds before opening another support ticket.';
+  }
+  return '';
+}
+
 function currentUser(req, db) {
   const token = parseCookies(req).pf_session;
   return { token, user: getSessionUser(db, token) };
@@ -776,6 +789,8 @@ async function handler(req, res) {
           return sendJson(res, 403, { message: 'That match is not linked to this PrivateFrontier account.' });
         }
       }
+      const guardMessage = supportCreateGuard(db, user.id, category, match?.id || null);
+      if (guardMessage) return sendJson(res, 409, { message: guardMessage });
 
       const request = {
         id: id('sup'),
@@ -2148,14 +2163,11 @@ async function handler(req, res) {
     const rawMatchLink = String(body.matchLink || body.matchId || '').trim();
     const matchId = extractMatchId(rawMatchLink);
     const categoryInfo = SUPPORT_CATEGORIES[category];
-    const openCount = db.supportRequests.filter((r) => r.userId === auth.user.id && ['open', 'escalated'].includes(String(r.status || 'open'))).length;
-
     let invalid = !categoryInfo ? 'Choose a valid support category.'
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
       : details.length > 3500 ? 'Support details are too long.'
       : !validStreamableUrl(evidenceUrl) ? 'Evidence must be a Streamable link (streamable.com).'
       : rawMatchLink && !matchId ? 'Match link must point to a PrivateFrontier match.'
-      : openCount >= 5 ? 'You already have several open support requests. Please wait for staff to review them.'
       : '';
 
     let match = null;
@@ -2168,6 +2180,7 @@ async function handler(req, res) {
       }
     }
 
+    if (!invalid) invalid = supportCreateGuard(db, auth.user.id, category, match?.id || null);
     if (invalid) return send(res, 400, views.supportPage(db, auth.user, invalid, matchId));
 
     const request = {
