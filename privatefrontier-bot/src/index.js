@@ -776,8 +776,8 @@ async function ensureSyncedSupportRoom(ticket) {
   if (!supportHub || supportHub.type !== ChannelType.GuildText) return false;
 
   const me = guild.members.me;
-  if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
-    console.error('[support sync] FrontierBOT needs Manage Channels to create separate ticket rooms.');
+  if (!me?.permissions.has(PermissionFlagsBits.ManageChannels) || !me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
+    console.error('[support sync] FrontierBOT needs Manage Channels and Manage Roles to create private ticket rooms.');
     return false;
   }
 
@@ -1653,7 +1653,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'botinfo') {
       return interaction.reply({
         embeds: [embed('FrontierBOT',
-          '**Version:** 5.0\n**Servers:** ' + client.guilds.cache.size +
+          '**Version:** 7.0\n**Servers:** ' + client.guilds.cache.size +
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
           '\n**Persistent moderation:** Enabled')],
@@ -1669,6 +1669,7 @@ client.on('interactionCreate', async interaction => {
         ['Embed Links', PermissionFlagsBits.EmbedLinks],
         ['Read Message History', PermissionFlagsBits.ReadMessageHistory],
         ['Manage Channels', PermissionFlagsBits.ManageChannels],
+        ['Manage Roles', PermissionFlagsBits.ManageRoles],
         ['Manage Messages', PermissionFlagsBits.ManageMessages],
         ['Moderate Members', PermissionFlagsBits.ModerateMembers],
         ['Kick Members', PermissionFlagsBits.KickMembers],
