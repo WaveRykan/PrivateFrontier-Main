@@ -364,6 +364,199 @@ async function handler(req, res) {
   const requestIp = clientIp(req);
   const preAuth = currentUser(req, db);
 
+  if (pathname.startsWith('/api/bot/')) {
+    if (!botApiAuthorized(req)) return sendJson(res, BOT_API_KEY ? 401 : 503, { message: BOT_API_KEY ? 'Unauthorized.' : 'Bot API is not configured.' });
+
+    if (req.method === 'POST' && pathname === '/api/bot/support/create') {
+      const body = await parseJsonBody(req);
+      const discordId = String(body.discordId || '').trim();
+      const discordUsername = String(body.discordUsername || 'player').trim().slice(0, 80);
+      const category = String(body.category || '');
+      const details = String(body.details || '').trim();
+      const evidenceUrl = String(body.evidenceUrl || '').trim();
+      const rawMatchLink = String(body.matchLink || '').trim();
+      const matchId = extractMatchId(rawMatchLink);
+      const categoryInfo = SUPPORT_CATEGORIES[category];
+
+      if (!discordId || !/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
+      if (!categoryInfo) return sendJson(res, 400, { message: 'Unknown support category.' });
+      if (details.length < 2 || details.length > 3500) return sendJson(res, 400, { message: 'Support details are invalid.' });
+      if (evidenceUrl && !validStreamableUrl(evidenceUrl)) return sendJson(res, 400, { message: 'Evidence must be a Streamable link.' });
+      if (categoryInfo.matchRequired && !matchId) return sendJson(res, 400, { message: 'This ticket type requires a PrivateFrontier match link.' });
+
+      let user = db.users.find((u) => u.discordId === discordId);
+      if (!user) {
+        const identity = { id: discordId, username: discordUsername, global_name: discordUsername };
+        user = ensureDiscordUser(db, identity, { roles: [] }, '').user;
+      }
+      if (user.bannedAt) return sendJson(res, 403, { message: 'PrivateFrontier access is restricted for this user.' });
+
+      let match = null;
+      if (matchId) {
+        match = db.matches.find((m) => m.id === matchId);
+        if (!match) return sendJson(res, 404, { message: 'Match not found.' });
+        if (![match.creatorId, match.joinerId].includes(user.id) && !user.isAdmin) {
+          return sendJson(res, 403, { message: 'That match is not linked to this PrivateFrontier account.' });
+        }
+      }
+
+      const request = {
+        id: id('sup'),
+        userId: user.id,
+        discordUserId: discordId,
+        guildId: String(body.guildId || DISCORD_GUILD_ID || ''),
+        category,
+        categoryLabel: categoryInfo.label,
+        matchId: match?.id || null,
+        evidenceUrl: evidenceUrl || null,
+        details,
+        status: 'open',
+        discordThreadId: null,
+        discordStaffMessageId: null,
+        messages: [],
+        createdAt: now(),
+        updatedAt: now()
+      };
+      createSupportMessage(request, {
+        authorUserId: user.id,
+        authorDiscordId: discordId,
+        authorName: discordUsername,
+        authorRole: 'user',
+        source: 'discord',
+        kind: 'initial',
+        content: details,
+        discordDeliveredAt: now()
+      });
+      db.supportRequests.push(request);
+      saveDb(db);
+      return sendJson(res, 201, { request: { id: request.id, categoryLabel: request.categoryLabel, status: request.status } });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/bot/support/outbox') {
+      const tickets = db.supportRequests
+        .filter((r) => r.status === 'open' && !r.discordThreadId && r.guildId)
+        .slice(0, 20)
+        .map((r) => {
+          const user = db.users.find((u) => u.id === r.userId);
+          return {
+            id: r.id,
+            guildId: r.guildId,
+            discordUserId: r.discordUserId || user?.discordId || null,
+            username: user?.username || 'Unknown',
+            category: r.category,
+            categoryLabel: r.categoryLabel,
+            matchId: r.matchId,
+            evidenceUrl: r.evidenceUrl,
+            details: r.details,
+            createdAt: r.createdAt
+          };
+        });
+
+      const messages = [];
+      for (const request of db.supportRequests) {
+        if (!request.discordThreadId) continue;
+        for (const message of request.messages || []) {
+          if (message.source === 'website' && !message.discordDeliveredAt && message.kind !== 'initial') {
+            messages.push({
+              requestId: request.id,
+              threadId: request.discordThreadId,
+              message: {
+                id: message.id,
+                authorName: message.authorName,
+                authorRole: message.authorRole,
+                content: message.content,
+                createdAt: message.createdAt
+              }
+            });
+          }
+        }
+      }
+
+      return sendJson(res, 200, { tickets, messages: messages.slice(0, 50) });
+    }
+
+    const linkSupport = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/link$/);
+    if (req.method === 'POST' && linkSupport) {
+      const request = db.supportRequests.find((r) => r.id === linkSupport[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      const body = await parseJsonBody(req);
+      request.discordThreadId = String(body.threadId || '');
+      request.discordStaffMessageId = String(body.staffMessageId || '');
+      request.updatedAt = now();
+      for (const message of request.messages || []) {
+        if (message.kind === 'initial' && !message.discordDeliveredAt) message.discordDeliveredAt = now();
+      }
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const threadLookup = pathname.match(/^\/api\/bot\/support\/thread\/(\d{10,30})$/);
+    if (req.method === 'GET' && threadLookup) {
+      const request = db.supportRequests.find((r) => r.discordThreadId === threadLookup[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      return sendJson(res, 200, {
+        request: {
+          id: request.id,
+          status: request.status,
+          discordUserId: request.discordUserId,
+          categoryLabel: request.categoryLabel
+        }
+      });
+    }
+
+    const addDiscordMessage = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/messages$/);
+    if (req.method === 'POST' && addDiscordMessage) {
+      const request = db.supportRequests.find((r) => r.id === addDiscordMessage[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      if (request.status !== 'open') return sendJson(res, 409, { message: 'Support request is closed.' });
+      const body = await parseJsonBody(req);
+      const content = String(body.content || '').trim();
+      if (!content || content.length > 2000) return sendJson(res, 400, { message: 'Message must be 1–2000 characters.' });
+      const message = createSupportMessage(request, {
+        authorDiscordId: String(body.authorDiscordId || ''),
+        authorName: String(body.authorName || 'Staff'),
+        authorRole: body.authorRole === 'user' ? 'user' : 'staff',
+        source: 'discord',
+        content,
+        discordDeliveredAt: now()
+      });
+      saveDb(db);
+      return sendJson(res, 201, { message: { id: message.id } });
+    }
+
+    const delivered = pathname.match(/^\/api\/bot\/support\/messages\/(smsg_[a-f0-9]+)\/delivered$/);
+    if (req.method === 'POST' && delivered) {
+      let found = false;
+      for (const request of db.supportRequests) {
+        const message = (request.messages || []).find((m) => m.id === delivered[1]);
+        if (message) {
+          message.discordDeliveredAt = now();
+          request.updatedAt = now();
+          found = true;
+          break;
+        }
+      }
+      if (!found) return sendJson(res, 404, { message: 'Support message not found.' });
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const supportStatus = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/status$/);
+    if (req.method === 'POST' && supportStatus) {
+      const request = db.supportRequests.find((r) => r.id === supportStatus[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      const body = await parseJsonBody(req);
+      const status = String(body.status || '');
+      if (!['open', 'closed'].includes(status)) return sendJson(res, 400, { message: 'Invalid status.' });
+      request.status = status;
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    return sendJson(res, 404, { message: 'Bot API endpoint not found.' });
+  }
+
   if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login') {
     return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
   }
