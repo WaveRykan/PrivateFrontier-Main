@@ -1,6 +1,6 @@
 # PrivateFrontier Discord Bot
 
-FrontierBOT V4 adds a category-based support ticket panel with match-link collection while keeping the website untouched. This update does **not** change the website.
+FrontierBOT V5 expands the support workflow to match the PrivateFrontier V5 website and match system.
 
 ## Commands
 
@@ -32,8 +32,9 @@ These stay prepared for the future PrivateFrontier API. Until the API is connect
 - `/cases [status] [user]`
 - `/case_note id note`
 - `/case_reply id message`
-- Ticket categories: Opponent Not Marking, Opponent Cheating, Settings / Rule Issue, Bug Report, Payment / Withdrawal
+- Ticket categories: Opponent Not Marking, Opponent Cheating, Settings / Rule Issue, Bug Report, Payment / Withdrawal, Match Issue, Tournament Issue, Account Issue, General Support
 - Match-related ticket forms collect and validate a PrivateFrontier match link
+- Ticket forms can also collect an optional evidence URL
 - Staff can Claim, Close and Reopen support/report cases with buttons
 - Staff can keep private notes and send case updates to users
 - Support/report spam has a cooldown
@@ -87,7 +88,7 @@ npm install
 npm start
 ```
 
-## Bot permissions for all V4 features
+## Bot permissions for all V5 features
 
 Keep **Administrator OFF**. Give the bot only what you actually use:
 
@@ -103,11 +104,11 @@ Keep **Administrator OFF**. Give the bot only what you actually use:
 
 Support cases are posted into a configured staff channel, so Manage Channels is not required.
 
-No privileged gateway intents are required for the current V2 command set.
+No privileged gateway intents are required for the current V5 command set.
 
-## Website integration later
+## Website API integration
 
-The website stays frozen in this update. When website work resumes, FrontierBOT is ready for:
+FrontierBOT still keeps its website-data commands prepared for the private API contract:
 
 - `POST /api/bot/link`
 - `POST /api/bot/unlink`
