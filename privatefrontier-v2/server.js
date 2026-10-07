@@ -1332,12 +1332,20 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/matches') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.matchesPage(db, auth.user, url.searchParams.get('msg') || '', { mode: url.searchParams.get('mode') || '', region: url.searchParams.get('region') || '', entry: url.searchParams.get('entry') || '' }));
+    let changed = false;
+    for (const match of db.matches) if (advanceMatchState(db, match)) changed = true;
+    if (changed) saveDb(db);
+    return send(res, 200, views.matchesPage(db, auth.user, url.searchParams.get('msg') || '', {
+      mode: url.searchParams.get('mode') || '',
+      region: url.searchParams.get('region') || '',
+      entry: url.searchParams.get('entry') || '',
+      platform: url.searchParams.get('platform') || ''
+    }));
   }
 
   if (req.method === 'GET' && pathname === '/matches/create') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.createMatchPage(db, auth.user));
+    return send(res, 200, views.createMatchPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
   if (req.method === 'POST' && pathname === '/matches/create') {
@@ -1347,25 +1355,128 @@ async function handler(req, res) {
     const region = String(body.region || '');
     const firstTo = Number(body.firstTo || 5);
     const ruleset = String(body.ruleset || 'Standard');
-    const entryCents = Number(body.entryCents || 0);
+    const platformPreference = String(body.platformPreference || 'Both');
+    const platformLock = body.platformLock === 'on';
+    const visibility = body.visibility === 'private' ? 'private' : 'public';
+    const balance = userBalance(db, auth.user.id);
+
+    let entryCents;
+    if (String(body.entryMode || '') === 'allin') entryCents = balance;
+    else entryCents = Math.round(Number(body.entryTokens || 0) * 100);
+
     const invalid = !db.settings.modes.includes(mode) ? 'Invalid mode.'
       : !db.settings.regions.includes(region) ? 'Invalid region.'
       : !db.settings.allowedFirstTo.includes(firstTo) ? 'Invalid first-to target.'
       : !db.settings.rulesets.includes(ruleset) ? 'Invalid ruleset.'
-      : !db.settings.allowedEntriesCents.includes(entryCents) ? 'Invalid entry amount.'
-      : userBalance(db, auth.user.id) < entryCents ? 'Not enough test balance.'
+      : !db.settings.platforms.includes(platformPreference) ? 'Invalid platform.'
+      : !Number.isInteger(entryCents) || entryCents < Number(db.settings.minimumEntryCents || 50) ? 'Entry must be at least ' + money(db.settings.minimumEntryCents || 50) + '.'
+      : entryCents > Number(db.settings.maximumEntryCents || 100000) ? 'Entry is above the platform maximum.'
+      : balance < entryCents ? 'Not enough Tokens.'
       : '';
     if (invalid) return send(res, 400, views.createMatchPage(db, auth.user, invalid));
 
     const match = {
-      id: id('mat'), mode, region, firstTo, ruleset, entryCents,
-      creatorId: auth.user.id, joinerId: null,
-      status: 'waiting', readyUserIds: [], reports: [], createdAt: now()
+      id: id('mat'),
+      mode,
+      region,
+      firstTo,
+      ruleset,
+      entryCents,
+      platformPreference,
+      platformLock,
+      visibility,
+      joinCode: visibility === 'private' ? randomMatchCode(db) : null,
+      creatorId: auth.user.id,
+      joinerId: null,
+      status: 'waiting',
+      readyUserIds: [],
+      reports: [],
+      chatMessages: [],
+      timeline: [],
+      cancelVotes: [],
+      evidenceSubmissions: [],
+      createdAt: now()
     };
+    addMatchTimeline(match, 'created', '@' + auth.user.username + ' created the match.', auth.user.id, { visibility, platformPreference, platformLock });
+    addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Match created. Entry: ' + money(entryCents) + ' per player.' });
     db.matches.push(match);
-    appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
+    appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked for match' });
+    auth.user.lastMatchSettings = { mode, region, firstTo, ruleset, entryCents, platformPreference, platformLock, visibility };
+    addAudit(db, { actorUserId: auth.user.id, action: 'create_match', entityType: 'match', entityId: match.id, after: auth.user.lastMatchSettings });
     saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=Challenge%20created`);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent(visibility === 'private' ? 'Private match created. Share the join code with your opponent.' : 'Match created.'));
+  }
+
+  if (req.method === 'POST' && pathname === '/matches/quick') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const settings = auth.user.lastMatchSettings;
+    if (!settings) return redirect(res, '/matches/create?msg=' + encodeURIComponent('Create one match first so Quick Match knows your preferred settings.'));
+    const balance = userBalance(db, auth.user.id);
+    const entryCents = Math.min(Number(settings.entryCents || db.settings.minimumEntryCents || 50), balance);
+    if (entryCents < Number(db.settings.minimumEntryCents || 50)) return redirect(res, '/matches?msg=' + encodeURIComponent('Not enough Tokens for your last match settings.'));
+
+    const visibility = settings.visibility === 'private' ? 'private' : 'public';
+    const match = {
+      id: id('mat'),
+      mode: settings.mode,
+      region: settings.region,
+      firstTo: settings.firstTo,
+      ruleset: settings.ruleset,
+      entryCents,
+      platformPreference: settings.platformPreference || 'Both',
+      platformLock: Boolean(settings.platformLock),
+      visibility,
+      joinCode: visibility === 'private' ? randomMatchCode(db) : null,
+      creatorId: auth.user.id,
+      joinerId: null,
+      status: 'waiting',
+      readyUserIds: [],
+      reports: [],
+      chatMessages: [],
+      timeline: [],
+      cancelVotes: [],
+      evidenceSubmissions: [],
+      createdAt: now(),
+      quickMatch: true
+    };
+    addMatchTimeline(match, 'created', '@' + auth.user.username + ' created a Quick Match.', auth.user.id);
+    addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Quick Match created using your most recent settings.' });
+    db.matches.push(match);
+    appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Quick Match entry locked' });
+    saveDb(db);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Quick Match created from your last settings.'));
+  }
+
+  const quickPreset = pathname.match(/^\/matches\/quick\/(1|2)$/);
+  if (req.method === 'POST' && quickPreset) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const preset = (auth.user.quickMatchPresets || [])[Number(quickPreset[1]) - 1];
+    if (!preset) return redirect(res, '/matches/create?msg=' + encodeURIComponent('That Quick Match preset is empty.'));
+    auth.user.lastMatchSettings = { ...preset.settings };
+    saveDb(db);
+    return redirect(res, '/matches?msg=' + encodeURIComponent('Preset loaded. Press Quick Match to create it.'));
+  }
+
+  if (req.method === 'POST' && pathname === '/matches/presets/save') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    if (!auth.user.lastMatchSettings) return redirect(res, '/matches/create?msg=' + encodeURIComponent('Create a match before saving a preset.'));
+    const body = await parseBody(req);
+    const slot = Math.max(1, Math.min(2, Number(body.slot || 1)));
+    const name = String(body.name || ('Preset ' + slot)).trim().slice(0, 24) || ('Preset ' + slot);
+    auth.user.quickMatchPresets = Array.isArray(auth.user.quickMatchPresets) ? auth.user.quickMatchPresets : [];
+    auth.user.quickMatchPresets[slot - 1] = { name, settings: { ...auth.user.lastMatchSettings }, savedAt: now() };
+    auth.user.quickMatchPresets = auth.user.quickMatchPresets.slice(0, 2);
+    saveDb(db);
+    return redirect(res, '/matches/create?msg=' + encodeURIComponent('Quick Match preset saved.'));
+  }
+
+  if (req.method === 'POST' && pathname === '/matches/join-code') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const code = String(body.code || '').trim().toUpperCase();
+    const match = db.matches.find((m) => m.visibility === 'private' && m.joinCode === code && m.status === 'waiting');
+    if (!match) return redirect(res, '/matches?msg=' + encodeURIComponent('Private match code not found or no longer available.'));
+    return redirect(res, '/matches/' + match.id + '?code=' + encodeURIComponent(code));
   }
 
   const matchView = pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
@@ -1373,72 +1484,160 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === matchView[1]);
     if (!match) return send(res, 404, views.layout({ title: 'Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Match not found.</div></main>' }));
-    return send(res, 200, views.matchPage(db, auth.user, match, url.searchParams.get('msg') || ''));
+    const code = String(url.searchParams.get('code') || '').toUpperCase();
+    const participant = matchParticipants(match).includes(auth.user.id);
+    if (match.visibility === 'private' && !participant && code !== match.joinCode) return send(res, 403, views.layout({ title: 'Private Match', user: auth.user, body: '<main class="app-shell"><div class="error">This is a private match. Enter its join code from the Matches page.</div></main>' }));
+    if (advanceMatchState(db, match)) saveDb(db);
+    return send(res, 200, views.matchPage(db, auth.user, match, url.searchParams.get('msg') || '', { code }));
   }
 
   const joinMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/join$/);
   if (req.method === 'POST' && joinMatch) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === joinMatch[1]);
-    if (!match || match.status !== 'waiting') return redirect(res, '/matches?msg=Match%20is%20not%20available');
-    if (match.creatorId === auth.user.id) return redirect(res, `/matches/${match.id}?msg=You%20created%20this%20match`);
-    if (userBalance(db, auth.user.id) < match.entryCents) return redirect(res, `/matches/${match.id}?msg=Not%20enough%20test%20balance`);
+    if (!match || match.status !== 'waiting') return redirect(res, '/matches?msg=' + encodeURIComponent('Match is not available.'));
+    if (match.creatorId === auth.user.id) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('You created this match.'));
+    const body = await parseBody(req);
+    if (match.visibility === 'private' && String(body.code || '').toUpperCase() !== match.joinCode) return redirect(res, '/matches?msg=' + encodeURIComponent('Invalid private match code.'));
+    if (userBalance(db, auth.user.id) < Number(match.entryCents || 0)) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Not enough Tokens.'));
+
+    const playerPlatform = auth.user.preferredPlatform || 'Both';
+    if (match.platformLock && match.platformPreference !== 'Both' && playerPlatform !== 'Both' && playerPlatform !== match.platformPreference) {
+      return redirect(res, '/matches/' + match.id + (match.visibility === 'private' ? '?code=' + encodeURIComponent(match.joinCode) + '&' : '?') + 'msg=' + encodeURIComponent('This match is locked to ' + match.platformPreference + ' players.'));
+    }
+
     match.joinerId = auth.user.id;
     match.status = 'ready';
     match.readyUserIds = [];
     match.joinedAt = now();
-    appendLedger(db, { userId: auth.user.id, amountCents: -match.entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
+    match.readyDeadlineAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    appendLedger(db, { userId: auth.user.id, amountCents: -Number(match.entryCents || 0), type: 'match_lock', matchId: match.id, note: 'Entry locked for match' });
+    addMatchTimeline(match, 'joined', '@' + auth.user.username + ' joined the match.', auth.user.id);
+    addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' joined. Both players must press Ready.' });
+    addNotification(db, match.creatorId, { type: 'match', title: 'Opponent joined', message: '@' + auth.user.username + ' joined your match.', href: '/matches/' + match.id });
+    auth.user.lastMatchSettings = {
+      mode: match.mode,
+      region: match.region,
+      firstTo: match.firstTo,
+      ruleset: match.ruleset,
+      entryCents: match.entryCents,
+      platformPreference: match.platformPreference || 'Both',
+      platformLock: Boolean(match.platformLock),
+      visibility: match.visibility || 'public'
+    };
     saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=Opponent%20joined.%20Both%20players%20must%20ready%20up`);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Joined. Both players must ready up.'));
   }
 
   const readyMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/ready$/);
   if (req.method === 'POST' && readyMatch) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === readyMatch[1]);
-    if (!match || match.status !== 'ready' || !match.joinerId) return redirect(res, '/matches?msg=Match%20is%20not%20ready');
-    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    if (!match || match.status !== 'ready' || !match.joinerId) return redirect(res, '/matches?msg=' + encodeURIComponent('Match is not ready.'));
+    if (!matchParticipants(match).includes(auth.user.id)) return send(res, 403, 'Forbidden');
     match.readyUserIds = Array.isArray(match.readyUserIds) ? match.readyUserIds : [];
-    if (!match.readyUserIds.includes(auth.user.id)) match.readyUserIds.push(auth.user.id);
-    if ([match.creatorId, match.joinerId].every((uid) => match.readyUserIds.includes(uid))) {
+    if (!match.readyUserIds.includes(auth.user.id)) {
+      match.readyUserIds.push(auth.user.id);
+      addMatchTimeline(match, 'ready', '@' + auth.user.username + ' is ready.', auth.user.id);
+      addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' is ready.' });
+      const opponentId = otherMatchPlayerId(match, auth.user.id);
+      addNotification(db, opponentId, { type: 'match', title: 'Opponent ready', message: '@' + auth.user.username + ' is ready.', href: '/matches/' + match.id });
+    }
+    if (matchParticipants(match).every((uid) => match.readyUserIds.includes(uid))) {
       match.status = 'active';
       match.startedAt = now();
+      match.resultAvailableAt = new Date(Date.now() + Number(db.settings.resultDelaySeconds || 120) * 1000).toISOString();
+      addMatchTimeline(match, 'started', 'Both players are ready. Match started.');
+      addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Both players are ready. Match started. Results can be submitted after 2 minutes.' });
     }
     saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=${match.status === 'active' ? 'Both%20players%20ready.%20Match%20started' : 'Ready%20confirmed.%20Waiting%20for%20opponent'}`);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent(match.status === 'active' ? 'Both players ready. Match started.' : 'Ready confirmed. Waiting for opponent.'));
   }
 
   const cancelMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel$/);
   if (req.method === 'POST' && cancelMatch) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === cancelMatch[1]);
-    if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
+    if (!match) return redirect(res, '/matches?msg=' + encodeURIComponent('Match not found.'));
     if (match.creatorId !== auth.user.id) return send(res, 403, 'Forbidden');
-    if (!['waiting', 'ready'].includes(match.status) || (match.reports?.length || 0) > 0) return redirect(res, `/matches/${match.id}?msg=This%20match%20can%20no%20longer%20be%20cancelled`);
-    refundMatch(db, match, 'Creator cancelled before match start');
+    if (!['waiting', 'ready'].includes(match.status) || (match.reports?.length || 0) > 0) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('This match can no longer be cancelled directly.'));
+    refundMatch(db, match, 'Creator cancelled before match start.');
     saveDb(db);
-    return redirect(res, '/matches?msg=Match%20cancelled%20and%20entry%20refunded');
+    return redirect(res, '/matches?msg=' + encodeURIComponent('Match cancelled and entry refunded.'));
   }
 
   const leaveMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/leave$/);
   if (req.method === 'POST' && leaveMatch) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === leaveMatch[1]);
-    if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
+    if (!match) return redirect(res, '/matches?msg=' + encodeURIComponent('Match not found.'));
     if (match.joinerId !== auth.user.id) return send(res, 403, 'Forbidden');
-    if (match.status !== 'ready' || (match.reports?.length || 0) > 0) {
-      return redirect(res, `/matches/${match.id}?msg=You%20can%20only%20leave%20before%20both%20players%20ready%20up`);
-    }
-    appendLedger(db, { userId: auth.user.id, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: 'Left match before ready-up completed' });
+    if (match.status !== 'ready' || (match.reports?.length || 0) > 0) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('You can only leave before both players ready up.'));
+    appendLedger(db, { userId: auth.user.id, amountCents: Number(match.entryCents || 0), type: 'match_refund', matchId: match.id, note: 'Left before ready-up completed' });
+    addMatchTimeline(match, 'left', '@' + auth.user.username + ' left before the match started.', auth.user.id);
+    addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' left before the match started.' });
     match.joinerId = null;
     match.status = 'waiting';
     match.readyUserIds = [];
     match.reports = [];
     match.joinedAt = null;
-    match.lastLeftAt = now();
-    match.lastLeftUserId = auth.user.id;
+    match.readyDeadlineAt = null;
     saveDb(db);
-    return redirect(res, '/matches?msg=You%20left%20the%20match%20and%20your%20entry%20was%20refunded');
+    return redirect(res, '/matches?msg=' + encodeURIComponent('You left the match and your entry was refunded.'));
+  }
+
+  const voteCancel = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/vote-cancel$/);
+  if (req.method === 'POST' && voteCancel) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === voteCancel[1]);
+    if (!match || !['active','confirming','disputed'].includes(match.status)) return redirect(res, '/matches');
+    if (!matchParticipants(match).includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    match.cancelVotes = Array.isArray(match.cancelVotes) ? match.cancelVotes : [];
+    if (!match.cancelVotes.includes(auth.user.id)) {
+      match.cancelVotes.push(auth.user.id);
+      addMatchTimeline(match, 'cancel_vote', '@' + auth.user.username + ' voted to cancel.', auth.user.id);
+      addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' voted to cancel the match.' });
+    }
+    if (matchParticipants(match).every((uid) => match.cancelVotes.includes(uid))) {
+      refundMatch(db, match, 'Both players voted to cancel.');
+    }
+    saveDb(db);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent(match.status === 'cancelled' ? 'Both players agreed. Match cancelled.' : 'Cancel vote recorded.'));
+  }
+
+  const matchChat = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/chat$/);
+  if (req.method === 'POST' && matchChat) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === matchChat[1]);
+    if (!match || !matchParticipants(match).includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    if (!['ready','active','confirming','disputed','staff_review'].includes(match.status)) return redirect(res, '/matches/' + match.id);
+    const body = await parseBody(req);
+    const message = String(body.message || '').trim();
+    if (!message || message.length > 1000) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Chat messages must be 1–1000 characters.'));
+    addMatchChat(match, { authorUserId: auth.user.id, authorName: auth.user.username, role: 'player', content: message });
+    const opponentId = otherMatchPlayerId(match, auth.user.id);
+    addNotification(db, opponentId, { type: 'match_chat', title: 'New match message', message: '@' + auth.user.username + ': ' + message.slice(0,120), href: '/matches/' + match.id });
+    saveDb(db);
+    return redirect(res, '/matches/' + match.id);
+  }
+
+  const matchMessages = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/messages$/);
+  if (req.method === 'GET' && matchMessages) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === matchMessages[1]);
+    if (!match || !matchParticipants(match).includes(auth.user.id)) return sendJson(res, 403, { message: 'Forbidden.' });
+    const changed = advanceMatchState(db, match);
+    if (changed) saveDb(db);
+    return sendJson(res, 200, {
+      status: match.status,
+      resultAvailableAt: match.resultAvailableAt,
+      evidenceDeadlineAt: match.evidenceDeadlineAt,
+      chatMessages: match.chatMessages || [],
+      timeline: match.timeline || [],
+      cancelVotes: match.cancelVotes || [],
+      reports: match.reports || [],
+      evidenceSubmissions: (match.evidenceSubmissions || []).map((x) => ({ userId: x.userId, createdAt: x.createdAt }))
+    });
   }
 
   const reportMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/report$/);
@@ -1446,19 +1645,65 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const match = db.matches.find((m) => m.id === reportMatch[1]);
     if (!match || !['active', 'confirming'].includes(match.status)) return redirect(res, '/matches');
-    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, 'Forbidden');
-    if (match.reports.some((r) => r.reporterId === auth.user.id)) return redirect(res, `/matches/${match.id}?msg=Result%20already%20submitted`);
+    if (!matchParticipants(match).includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    if (match.resultAvailableAt && Date.now() < new Date(match.resultAvailableAt).getTime()) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Results unlock 2 minutes after the match starts.'));
+    if ((match.reports || []).some((r) => r.reporterId === auth.user.id)) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Result already submitted.'));
     const body = await parseBody(req);
     const winnerId = String(body.winnerId || '');
-    if (![match.creatorId, match.joinerId].includes(winnerId)) return redirect(res, `/matches/${match.id}?msg=Invalid%20winner`);
+    if (!matchParticipants(match).includes(winnerId)) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Invalid winner.'));
     match.reports.push({ reporterId: auth.user.id, winnerId, createdAt: now() });
     match.status = 'confirming';
+    const winner = db.users.find((u) => u.id === winnerId);
+    addMatchTimeline(match, 'result_report', '@' + auth.user.username + ' reported ' + (winner ? '@' + winner.username : 'a player') + ' as the winner.', auth.user.id, { winnerId });
+    addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' submitted a match result.' });
+
     if (match.reports.length === 2) {
-      if (match.reports[0].winnerId === match.reports[1].winnerId) settleMatch(db, match, winnerId, 'players');
-      else match.status = 'disputed';
+      if (match.reports[0].winnerId === match.reports[1].winnerId) {
+        settleMatch(db, match, match.reports[0].winnerId, 'players');
+      } else {
+        match.status = 'disputed';
+        match.evidenceDeadlineAt = new Date(Date.now() + Number(db.settings.disputeEvidenceSeconds || 180) * 1000).toISOString();
+        addMatchTimeline(match, 'disputed', 'The players submitted conflicting results. Evidence requested from both sides.');
+        addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Results conflict. Both players have 3 minutes to submit proof. If only one player submits proof, that player wins automatically. If both or neither submit proof, staff will review the dispute.' });
+        for (const uid of matchParticipants(match)) addNotification(db, uid, { type: 'dispute', title: 'Proof required', message: 'Your match has conflicting results. Submit proof within 3 minutes.', href: '/matches/' + match.id });
+      }
     }
     saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=Result%20submitted`);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Result submitted.'));
+  }
+
+  const evidenceMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/evidence$/);
+  if (req.method === 'POST' && evidenceMatch) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === evidenceMatch[1]);
+    if (!match || match.status !== 'disputed') return redirect(res, '/matches');
+    if (!matchParticipants(match).includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    if (match.evidenceDeadlineAt && Date.now() > new Date(match.evidenceDeadlineAt).getTime()) {
+      advanceMatchState(db, match);
+      saveDb(db);
+      return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('The evidence deadline has expired.'));
+    }
+    if ((match.evidenceSubmissions || []).some((x) => x.userId === auth.user.id)) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('You already submitted evidence.'));
+    const body = await parseBody(req);
+    const evidenceUrl = String(body.evidenceUrl || '').trim();
+    const note = String(body.note || '').trim();
+    if (!evidenceUrl || !validStreamableUrl(evidenceUrl)) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Evidence must be a valid Streamable link.'));
+    match.evidenceSubmissions.push({ id: id('proof'), userId: auth.user.id, evidenceUrl, note: note.slice(0,1000), createdAt: now() });
+    addMatchTimeline(match, 'evidence', '@' + auth.user.username + ' submitted proof.', auth.user.id);
+    addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' submitted proof. The proof itself is hidden from the opponent while the dispute is active.' });
+    saveDb(db);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Evidence submitted.'));
+  }
+
+  const regeneratePrivateCode = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/regenerate-code$/);
+  if (req.method === 'POST' && regeneratePrivateCode) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === regeneratePrivateCode[1]);
+    if (!match || match.creatorId !== auth.user.id || match.visibility !== 'private' || match.status !== 'waiting') return send(res, 403, 'Forbidden');
+    match.joinCode = randomMatchCode(db);
+    addMatchTimeline(match, 'code_regenerated', 'Private match code regenerated.', auth.user.id);
+    saveDb(db);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Private join code regenerated.'));
   }
 
   if (req.method === 'GET' && pathname === '/profile') {
