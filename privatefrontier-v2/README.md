@@ -1,95 +1,137 @@
-# PrivateFrontier.gg V5
+# PrivateFrontier.gg V6
 
-Private invite-only competitive match platform prototype for **PrivateFrontier.gg**.
+PrivateFrontier is an invite-only / Discord-gated competitive match platform for the Frontier Roblox game.
 
-This version expands the first MVP with a more complete competitive-platform structure inspired by common skill-match platform patterns, while keeping PrivateFrontier's own dark navy/scarlet esports visual identity.
+## V6 highlights
 
-## V5 features
-
-- Owner-generated one-use invite codes
-- Invite-only registration and email/password login
-- Password hashing with `scrypt`
-- HTTP-only session cookies
-- Dark navy/scarlet esports interface
-- Discover dashboard with platform stats and open challenges
-- 1v1 / 2v2 captain match types
-- Match rulesets and First-To score targets
-- Four-stage match lifecycle: waiting → ready-up → started → concluded
-- Both captains must ready before result reporting becomes available
-- Canonical Copy Invite Link button with copied-state feedback
-- Match command-center page with status timeline, teams, prize, entry, region, ruleset and support shortcut
+- Discord OAuth is the only website login method
+- Users must be in the configured Discord server
+- Users must hold the configured verified role
+- Legacy email/password sessions are rejected
+- Optional owner Discord ID links the first owner/admin account to Discord
+- Existing account bans and IP restrictions still apply
+- 1v1 / 2v2 matches
 - EU / NA / ME regions
-- $5 / $10 / $25 / $50 test-credit entries
-- Match filters by mode, region and entry
-- Locked entries when a challenge is created/joined
-- 10% platform fee calculation
-- Both sides confirm the winner
-- Automatic settlement when reports agree
-- Automatic dispute status when reports disagree
-- Owner dispute settlement/refund controls
-- Player profiles
-- Wins, losses, win rate, profit and win-streak statistics
-- Leaderboards: Most Earned / Most Profit / Most Wins
-- Test wallet and transaction ledger
-- Free-entry tournament listings
-- Admin tournament creation and tournament registration
-- Platform rules page
-- Website support center with nine issue categories, match-link/evidence fields and per-user open-request limits
-- Owner support queue with match/evidence links and close/reopen controls
-- Owner admin panel for invites, disputes, players and events
+- First-To 3 / 5 / 7
+- Standard / Competitive rulesets
+- Waiting → Ready Up → Match Started → Match Concluded lifecycle
+- Both captains must ready before result reporting
+- Copy Invite Link button
+- 10% test platform fee
+- Two-sided result confirmation and dispute handling
+- Persistent player teams
+  - create team
+  - invite verified players
+  - accept / decline invites
+  - remove members
+  - leave teams
+  - delete owned teams
+- Discord-verified profile badge
+- Website support center with nine categories
+- Match-related support can require the exact match link
+- Evidence is Streamable-only
+- Support conversations sync between the website and Discord ticket threads
+- Website replies are posted into the Discord thread
+- Human staff replies typed in the Discord thread appear on the website
+- Owner support queue
+- Player moderation, profile visibility and IP/account restrictions
+- Test wallet, ledger, tournaments and leaderboards
 
 ## Important
 
 This build intentionally has **no real-money, cryptocurrency, card, PayPal, deposit, or withdrawal functionality**. All displayed balances are simulated test credits with no real-world value.
 
-Before any production launch, migrate persistence to PostgreSQL and complete legal, platform-policy, KYC, age-verification and approved payment-provider work separately.
+Before any production launch, migrate persistence to a production database and complete legal, platform-policy, KYC, age-verification, security and approved payment-provider work separately.
+
+## Environment setup
+
+Copy `.env.example` to `.env`.
+
+Required for Discord login:
+
+```env
+DISCORD_CLIENT_ID=
+DISCORD_CLIENT_SECRET=
+DISCORD_GUILD_ID=
+DISCORD_VERIFIED_ROLE_ID=
+DISCORD_OWNER_ID=
+DISCORD_REDIRECT_URI=http://localhost:3000/auth/discord/callback
+DISCORD_INVITE_URL=
+```
+
+For website ↔ FrontierBOT support synchronization, use the same private random value in both the website and bot:
+
+```env
+BOT_API_KEY=
+```
+
+Never commit `.env`, Discord client secrets, bot tokens, or API keys.
+
+### Discord Developer Portal
+
+Register this redirect URL for local development:
+
+```text
+http://localhost:3000/auth/discord/callback
+```
+
+The website requests Discord OAuth scopes:
+
+- `identify`
+- `guilds.members.read`
+
+The second scope is used to verify the signing-in user is a member of the required Discord server and has the configured verified role.
 
 ## Run locally
 
 Requires Node.js 20+.
 
 ```bash
+npm install
 npm start
 ```
 
 Then open:
 
-`http://localhost:3000`
+```text
+http://localhost:3000
+```
 
-### Development owner login
+## Owner migration
 
-If no environment variables are provided, the app creates:
+If your old local database already contains the owner/admin account, set `DISCORD_OWNER_ID` to the owner's Discord user ID before the first V6 Discord login. V6 will attach that Discord account to the existing admin record.
 
-- Email: `owner@privatefrontier.gg`
-- Password: `ChangeMe123!`
+Legacy website sessions without a linked Discord ID are invalidated automatically.
 
-Change this before any public deployment.
+## Support sync
 
-## First test
+The website is the source of truth for synced support tickets.
 
-1. Log in at `/login` with the owner account.
-2. Open `/admin` and generate 2 invite codes.
-3. Register two player accounts in separate browser sessions.
-4. Create a $10 1v1 challenge with Player A.
-5. Join with Player B.
-6. Press Ready from both accounts and verify the match moves to started.
-7. Copy the match invite link and verify the button changes to `Copied!`.
-8. Submit the same winner from both accounts.
-9. Verify the winner receives $18 test credits and the test platform fee is $2.
-10. Repeat with conflicting reports to test the dispute queue.
-11. Open `/support`, submit a match-related request, and verify it appears in `/admin/support`.
-12. Create a free-entry tournament from `/admin` and join it from a player account.
+When a website ticket is created:
+
+1. FrontierBOT polls the private bot API.
+2. It posts the ticket into the configured Discord support channel.
+3. It creates a thread for that ticket.
+4. Website replies are relayed into the thread.
+5. Staff messages typed in that thread are written back to the website conversation.
+
+The bot and website must both be running, both must use the same `BOT_API_KEY`, and FrontierBOT must have its support channel configured.
+
+## Current storage
+
+Development data is stored in `data/db.json`.
+
+For production, replace the local JSON file with a real transactional database before scaling or enabling sensitive functionality.
 
 ## Production work still required
 
-- PostgreSQL instead of local `data/db.json`
-- Proper full four-player 2v2 team roster/acceptance flow
+- PostgreSQL or another production database
 - CSRF protection
-- Rate limiting and login abuse controls
-- Email verification/password reset
-- Admin 2FA
-- Evidence uploads for disputes
-- Audit logs and backups
-- Real online-presence tracking if desired
-- Approved payment/custody infrastructure only after legal/platform review
-- KYC/age/country controls before real-money use
+- stronger rate limiting and abuse controls
+- production session hardening
+- admin 2FA / stronger admin controls
+- audit logs and backups
+- full multi-player 2v2 roster enforcement inside matches
+- production hosting for website and bot
+- approved payment/custody infrastructure only after legal/platform review
+- KYC / age / country controls before any real-money use
