@@ -47,6 +47,7 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   const fee=Math.round(pool*Number(db.settings.platformFeePercent||10)/100);
   const prize=pool-fee;
   appendLedger(db,{userId:winnerId,amountCents:prize,type:'match_prize',matchId:match.id,note:'Match prize'});
+  appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% PrivateFrontier platform fee'});
   match.status='settled';match.winnerId=winnerId;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
   addSystem(match,'Match settled. Winner: @'+(db.users.find(u=>u.id===winnerId)?.username||'player')+'. '+money(prize)+' paid.','settled',winnerId,{feeCents:fee,reason});
   audit(db,{actorUserId:by==='players'?winnerId:null,action:'match_settled',targetType:'match',targetId:match.id,after:{winnerId,prizeCents:prize,feeCents:fee,by,reason}});
@@ -72,9 +73,13 @@ function qualifyReferrals(db,userId){
   const completed=db.matches.filter(m=>m.status==='settled'&&participant(m,userId)).length;
   const user=db.users.find(u=>u.id===userId);
   if(!user?.discordId||completed<1)return;
-  referral.status='qualified';referral.qualifiedAt=now();referral.rewardCents=Number(referral.rewardCents||0);
-  notify(db,referral.referrerUserId,'referral','Referral qualified','A referred player completed legitimate verified activity.','/referrals');
-  audit(db,{actorUserId:userId,action:'referral_qualified',targetType:'referral',targetId:referral.id});
+  referral.status='qualified';referral.qualifiedAt=now();
+  referral.rewardCents=Math.max(0,Number(db.settings.referralRewardCents||0));
+  if(referral.rewardCents>0){
+    appendLedger(db,{userId:referral.referrerUserId,amountCents:referral.rewardCents,type:'referral_reward',referralId:referral.id,note:'Qualified referral reward'});
+  }
+  notify(db,referral.referrerUserId,'referral','Referral qualified',referral.rewardCents>0?('You earned '+money(referral.rewardCents)+' for a qualified referral.'):'A referred player completed legitimate verified activity.','/referrals');
+  audit(db,{actorUserId:userId,action:'referral_qualified',targetType:'referral',targetId:referral.id,after:{rewardCents:referral.rewardCents}});
 }
 function applyDeadlines(db,match){
   let changed=false;
