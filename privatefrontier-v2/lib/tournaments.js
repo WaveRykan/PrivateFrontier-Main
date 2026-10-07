@@ -300,6 +300,8 @@ function createTournamentMatch(db, tournament, stage, bracketMatch) {
     tournamentId: tournament.id,
     tournamentBracketMatchId: bracketMatch.id,
     tournamentStageNumber: stage.number,
+    tournamentStageKind: stage.kind || 'elimination',
+    tournamentCompetitionMatchId: bracketMatch.id,
     mode: tournament.mode,
     region: tournament.region,
     ruleset: tournament.ruleset || 'Standard',
