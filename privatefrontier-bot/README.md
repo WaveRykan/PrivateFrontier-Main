@@ -1,6 +1,6 @@
 # PrivateFrontier Discord Bot
 
-FrontierBOT V3 expands the Discord-side foundation for PrivateFrontier. This update does **not** change the website.
+FrontierBOT V4 adds a category-based support ticket panel with match-link collection while keeping the website untouched. This update does **not** change the website.
 
 ## Commands
 
@@ -25,12 +25,15 @@ These stay prepared for the future PrivateFrontier API. Until the API is connect
 - `/tournaments`
 
 ### Support
-- `/support` opens a form
+- `/ticketpanel [channel]` posts the persistent support category selector
+- `/support` opens a generic fallback form
 - `/report user reason`
 - `/case id`
 - `/cases [status] [user]`
 - `/case_note id note`
 - `/case_reply id message`
+- Ticket categories: Opponent Not Marking, Opponent Cheating, Settings / Rule Issue, Bug Report, Payment / Withdrawal
+- Match-related ticket forms collect and validate a PrivateFrontier match link
 - Staff can Claim, Close and Reopen support/report cases with buttons
 - Staff can keep private notes and send case updates to users
 - Support/report spam has a cooldown
@@ -84,7 +87,7 @@ npm install
 npm start
 ```
 
-## Bot permissions for all V3 features
+## Bot permissions for all V4 features
 
 Keep **Administrator OFF**. Give the bot only what you actually use:
 
