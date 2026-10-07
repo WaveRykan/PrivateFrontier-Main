@@ -1292,7 +1292,7 @@ input::placeholder,textarea::placeholder{color:var(--ink-4)}
 .access{display:inline-flex;padding:7px 14px;border:1px solid var(--neon-line);color:var(--neon);font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:.14em;background:var(--neon-soft);border-radius:99px;text-transform:uppercase}
 .sys-pill{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border:1px solid var(--hairline-2);color:var(--ink-2);font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:.14em;background:rgba(20,20,22,.6);border-radius:99px;text-transform:uppercase}
 .sys-dot{width:8px;height:8px;border-radius:50%;background:var(--success);box-shadow:0 0 10px rgba(0,217,160,.6);animation:pulse 2.4s ease-in-out infinite}
-.verify-grid{flex:1;width:100%;max-width:1000px;margin:24px auto 0;display:grid;grid-template-columns:1.4fr 1fr;gap:20px;align-items:center}
+.verify-grid{flex:1;width:100%;max-width:1000px;margin:24px auto 0;display:grid;grid-template-columns:1fr;gap:20px;align-items:center;justify-items:center}
 .verify-main{display:flex;flex-direction:column;align-items:center;min-width:0}
 .hero{width:100%;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;text-align:center;padding:40px;border:1px solid var(--hairline);background:var(--carbon-surface);border-radius:var(--r-lg);box-shadow:var(--carbon-shadow)}
 .hero h1{font-size:36px;line-height:1.1;letter-spacing:.01em;margin:0 0 14px;font-weight:700;color:var(--ink);text-shadow:none}
