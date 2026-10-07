@@ -483,6 +483,70 @@ function supportAdminPage(db,user,flash=''){
 
 function rulesPage(db,user){ return layout({title:'Rules',user,active:'',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PLATFORM RULES</div><h1>Match rules</h1><p class="muted">A simple ruleset for PrivateFrontier testing. Replace with lawyer-reviewed production terms before any real-money launch.</p></div></section><section class="rules-list"><article><b>01</b><div><h3>Ready & result confirmation</h3><p>Every rostered player must personally Ready before play begins. In 2v2, the two captains submit the final winner. Matching reports settle automatically; conflicting reports create a dispute.</p></div></article><article><b>02</b><div><h3>Locked Tokens</h3><p>Captains lock their own entry when creating or joining. A selected 2v2 teammate only locks their own entry when they personally press Ready. Locked Tokens cannot be spent elsewhere until settlement or refund.</p></div></article><article><b>03</b><div><h3>Disputes</h3><p>During a dispute, entries remain locked. Captains submit Streamable proof during the evidence window. Staff can extend or pause review, award a side, or declare no contest with a recorded reason.</p></div></article><article><b>04</b><div><h3>Fair play</h3><p>Cheating, collusion, multi-account abuse, false result reporting and intentionally exploiting the platform can result in warnings, restrictions, suspension or removal.</p></div></article><article><b>05</b><div><h3>Private access</h3><p>Sign-in requires Discord membership and the configured verified role. Platform access can also be restricted by staff.</p></div></article><article><b>06</b><div><h3>Test environment</h3><p>Current Tokens are simulated platform credits only. Real payment, withdrawal and KYC logic is intentionally disabled.</p></div></article></section></main>`}); }
 
+function tournamentAdminSection(db){
+  const formats=[
+    ['single_elimination','Single Elimination'],
+    ['double_elimination','Double Elimination'],
+    ['round_robin','Round Robin'],
+    ['swiss','Swiss'],
+    ['most_wins','Most Wins · unlimited matches'],
+    ['points_race','Points Race · unlimited matches'],
+    ['groups_bracket','Groups → Bracket']
+  ];
+  return `<section class="panel tournament-admin-builder"><div class="panel-head"><div><h3>Tournament creator</h3><span>Piece 5B · brackets, leagues, Swiss, open ladders, groups and staff controls</span></div><a class="button secondary small" href="/tournaments">Open tournaments</a></div>
+    <div class="tournament-format-guide">
+      <button type="button" data-trn-preset="single_elimination">1-loss bracket</button>
+      <button type="button" data-trn-preset="double_elimination">2-loss bracket</button>
+      <button type="button" data-trn-preset="most_wins">Most wins</button>
+      <button type="button" data-trn-preset="groups_bracket">Groups + playoffs</button>
+    </div>
+    <form class="tournament-form tournament-form-v3" method="post" action="/admin/tournaments" id="tournamentBuilder">
+      <label class="span-2"><span>Title</span><input name="title" placeholder="Friday Cup" maxlength="60" required></label>
+      <label><span>Format</span><select name="format" id="tournamentFormat">${formats.map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></label>
+      <label><span>Mode</span><select name="mode">${db.settings.modes.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
+      <label><span>Region</span><select name="region">${db.settings.regions.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
+      <label><span>Ruleset</span><select name="ruleset">${db.settings.rulesets.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
+      <label><span>First to</span><select name="firstTo">${db.settings.allowedFirstTo.map(x=>`<option value="${x}" ${x===5?'selected':''}>FT${x}</option>`).join('')}</select></label>
+      <label><span>Entrants</span><input type="number" min="2" max="128" name="maxEntrants" value="16" required></label>
+      <label><span>Prize Tokens</span><input type="number" min="0" step="0.01" name="prizeTokens" value="100"></label>
+      <label><span>Seeding</span><select name="seeding"><option value="registration">Registration order</option><option value="random">Random</option><option value="ranked">PrivateFrontier ranking</option></select></label>
+
+      <fieldset class="tournament-advanced-fields span-2" data-format-fields="swiss">
+        <legend>Swiss options</legend>
+        <label><span>Swiss rounds</span><input type="number" min="2" max="10" name="swissRounds" value="4"></label>
+        <p>Pairs similar records each round and avoids repeat opponents when possible.</p>
+      </fieldset>
+
+      <fieldset class="tournament-advanced-fields span-2" data-format-fields="most_wins points_race">
+        <legend>Open-match options</legend>
+        <label><span>Match window</span><select name="openDurationMinutes"><option value="0">Manual finish</option><option value="30">30 minutes</option><option value="60" selected>1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option><option value="1440">24 hours</option></select></label>
+        <label><span>Max scored matches / opponent</span><input type="number" min="1" max="20" name="maxOpponentRepeats" value="2"></label>
+        <label><span>Repeat cooldown (minutes)</span><input type="number" min="0" max="1440" name="repeatCooldownMinutes" value="10"></label>
+        <p>Players can keep queueing for tournament matches. Anti-farming limits are enforced automatically.</p>
+      </fieldset>
+
+      <fieldset class="tournament-advanced-fields span-2" data-format-fields="round_robin swiss points_race">
+        <legend>Points</legend>
+        <label><span>Points per win</span><input type="number" min="0" max="100" name="pointsPerWin" value="3"></label>
+        <label><span>Points per loss</span><input type="number" min="0" max="100" name="pointsPerLoss" value="0"></label>
+      </fieldset>
+
+      <fieldset class="tournament-advanced-fields span-2" data-format-fields="groups_bracket">
+        <legend>Group stage</legend>
+        <label><span>Target group size</span><input type="number" min="3" max="8" name="groupSize" value="4"></label>
+        <label><span>Advance per group</span><input type="number" min="1" max="7" name="advancePerGroup" value="2"></label>
+        <p>Each group plays round-robin. The best entrants automatically enter a single-elimination playoff bracket.</p>
+      </fieldset>
+
+      <label class="tournament-form-check"><input type="checkbox" name="checkInRequired" value="1" checked><span>Require check-in</span></label>
+      <label class="tournament-form-check"><input type="checkbox" name="spectatorVisible" value="1" checked><span>Public spectating</span></label>
+      <button class="primary tournament-create-button span-2" type="submit">Create tournament</button>
+    </form>
+    <div class="admin-tournament-list">${db.tournaments.slice().reverse().map(t=>{tournamentEngine.ensureTournament(t);const champion=t.championEntrantId?tournamentEngine.entrantName(db,t,t.championEntrantId):null;return `<div class="admin-tournament-row"><div><b>${esc(t.title)}</b><small>${esc(tournamentEngine.formatLabel(t.format))} · ${esc(t.mode)} · ${esc(t.status)}${t.pausedAt?' · PAUSED':''} · ${money(t.prizeCents||0)} prize · ${t.entrants.length}/${t.maxEntrants}</small></div><div class="result-actions">${champion?`<span class="success compact-success">Champion ${esc(champion)}</span>`:t.needsAdmin?'<span class="error compact-success">Needs staff result</span>':''}<a class="button secondary small" href="/tournaments/${esc(t.id)}">Manage →</a></div></div>`}).join('')||'<div class="empty">No tournaments yet.</div>'}</div>
+    <script>(()=>{const form=document.getElementById('tournamentBuilder'),format=document.getElementById('tournamentFormat');if(!form||!format)return;const groups=[...form.querySelectorAll('[data-format-fields]')];const sync=()=>groups.forEach(el=>el.hidden=!el.dataset.formatFields.split(' ').includes(format.value));format.addEventListener('change',sync);document.querySelectorAll('[data-trn-preset]').forEach(btn=>btn.addEventListener('click',()=>{format.value=btn.dataset.trnPreset;sync();form.scrollIntoView({behavior:'smooth',block:'center'})}));sync()})();</script>
+  </section>`;
+}
+
 function adminPage(db,user,flash=''){
   const disputes=db.matches.filter(m=>['disputed','staff_review'].includes(m.status));
   const activeMatches=db.matches.filter(m=>['waiting','ready','active','confirming','disputed','staff_review'].includes(m.status)).slice().reverse().slice(0,12);
@@ -546,22 +610,7 @@ function adminPage(db,user,flash=''){
       <div class="panel"><div class="panel-head"><h3>Disputes</h3><span>Reason required for every staff decision</span></div>${disputes.length?disputes.map(m=>{const a=player(db,m.creatorId),b=player(db,m.joinerId);return `<div class="dispute-card"><div><strong>${esc(m.mode)} ${esc(m.region)} ${money(m.entryCents)}</strong><span>@${esc(a?.username)} vs @${esc(b?.username)}</span></div><a class="button secondary small" href="/matches/${esc(m.id)}">Open dispute controls →</a></div>`}).join(''):`<div class="empty">No disputes.</div>`}</div>
     </section>
 
-    <section class="panel"><div class="panel-head"><div><h3>Tournament creator</h3><span>Piece 5A · elimination brackets with automatic losses and advancement</span></div><a class="button secondary small" href="/tournaments">Open tournaments</a></div><form class="tournament-form tournament-form-v2" method="post" action="/admin/tournaments">
-        <label><span>Title</span><input name="title" placeholder="Friday Cup" maxlength="60" required></label>
-        <label><span>Format</span><select name="format"><option value="single_elimination">Single Elimination</option><option value="double_elimination">Double Elimination</option></select></label>
-        <label><span>Mode</span><select name="mode">${db.settings.modes.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
-        <label><span>Region</span><select name="region">${db.settings.regions.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
-        <label><span>Ruleset</span><select name="ruleset">${db.settings.rulesets.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
-        <label><span>First to</span><select name="firstTo">${db.settings.allowedFirstTo.map(x=>`<option value="${x}" ${x===5?'selected':''}>FT${x}</option>`).join('')}</select></label>
-        <label><span>Entrants</span><input type="number" min="2" max="128" name="maxEntrants" value="16" required></label>
-        <label><span>Prize Tokens</span><input type="number" min="0" step="0.01" name="prizeTokens" value="100"></label>
-        <label><span>Seeding</span><select name="seeding"><option value="registration">Registration order</option><option value="random">Random</option><option value="ranked">PrivateFrontier ranking</option></select></label>
-        <label class="tournament-form-check"><input type="checkbox" name="checkInRequired" value="1" checked><span>Require check-in</span></label>
-        <label class="tournament-form-check"><input type="checkbox" name="spectatorVisible" value="1" checked><span>Public spectating</span></label>
-        <button class="primary tournament-create-button" type="submit">Create tournament</button>
-      </form>
-      <div class="admin-tournament-list">${db.tournaments.slice().reverse().map(t=>{tournamentEngine.ensureTournament(t);const champion=t.championEntrantId?tournamentEngine.entrantName(db,t,t.championEntrantId):null;return `<div class="admin-tournament-row"><div><b>${esc(t.title)}</b><small>${esc(tournamentEngine.formatLabel(t.format))} · ${esc(t.mode)} · ${esc(t.status)} · ${money(t.prizeCents||0)} prize · ${t.entrants.length}/${t.maxEntrants}</small></div><div class="result-actions">${champion?`<span class="success compact-success">Champion ${esc(champion)}</span>`:t.needsAdmin?'<span class="error compact-success">Needs staff result</span>':''}<a class="button secondary small" href="/tournaments/${esc(t.id)}">Manage bracket →</a></div></div>`}).join('')||'<div class="empty">No tournaments yet.</div>'}</div>
-    </section>
+    ${tournamentAdminSection(db)}
   </main>`});
 }
 
