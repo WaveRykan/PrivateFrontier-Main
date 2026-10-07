@@ -32,7 +32,7 @@ function onboardingPage(db,user,message=''){
   return base.layout({title:'Finish setup',user,active:'settings',body:`<main class="app-shell narrow">
     <section class="page-head"><div><div class="eyebrow">WELCOME TO PRIVATEFRONTIER</div><h1>Finish your player setup</h1><p class="muted">Two quick choices help us show the right matches. You can change these later.</p></div></section>
     ${notice(message)}
-    <section class="onboarding-progress"><span class="done">1 Discord verified</span><span>2 Platform & region</span><span>3 Done</span></section>
+    <section class="onboarding-progress"><span class="done">1 Discord verified</span><span>2 Platform & region</span><span>3 Roblox · optional</span><span>4 Done</span></section>
     <form method="post" action="/onboarding" class="panel form-panel stack">
       <label>Your main platform</label>
       <div class="radio-grid three">
@@ -44,6 +44,7 @@ function onboardingPage(db,user,message=''){
       </div>
       <label>Also willing to play <span class="field-note">Optional</span></label>
       <div class="check-grid">${db.settings.regions.map(v=>`<label><input type="checkbox" name="acceptableRegion" value="${esc(v)}" ${(user.acceptableRegions||[]).includes(v)?'checked':''}> ${esc(v)}</label>`).join('')}</div>
+      <div class="neutral-box onboarding-connection"><b>Roblox connection · Coming Soon</b><span>Roblox linking is optional and is not faked in V9. You can finish setup now and connect it later when verified Roblox OAuth/API support is enabled.</span></div>
       <button class="primary big" type="submit">Finish setup</button>
     </form>
   </main>`});
