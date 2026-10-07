@@ -2389,6 +2389,7 @@ client.on('interactionCreate', async interaction => {
         return interaction.reply({
           embeds: [embed('FrontierBOT Setup',
             '**Support channel:** ' + (config.supportChannelId ? '<#' + config.supportChannelId + '>' : 'Not set') +
+            '\n**Reopen review room:** ' + (config.reopenRequestsChannelId ? '<#' + config.reopenRequestsChannelId + '>' : 'Created automatically when first needed') +
             '\n**Logs channel:** ' + (config.logsChannelId ? '<#' + config.logsChannelId + '>' : 'Not set') +
             '\n**Announcements:** ' + (config.announcementsChannelId ? '<#' + config.announcementsChannelId + '>' : 'Not set') +
             '\n**Staff role:** ' + (config.staffRoleId ? '<@&' + config.staffRoleId + '>' : 'Not set') +
