@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const querystring = require('querystring');
 
-const { loadDb, saveDb, id, now, userBalance, appendLedger } = require('./lib/store');
+const { loadDb, saveDb, id, now, userBalance, appendLedger, userStats } = require('./lib/store');
 const { createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
 const views = require('./lib/html');
 
@@ -374,6 +374,114 @@ async function handler(req, res) {
 
   if (pathname.startsWith('/api/bot/')) {
     if (!botApiAuthorized(req)) return sendJson(res, BOT_API_KEY ? 401 : 503, { message: BOT_API_KEY ? 'Unauthorized.' : 'Bot API is not configured.' });
+
+    if (req.method === 'GET' && pathname === '/api/bot/me') {
+      const discordId = String(url.searchParams.get('discordId') || '');
+      const user = db.users.find((u) => u.discordId === discordId && !u.bannedAt);
+      if (!user) return sendJson(res, 404, { message: 'Discord account is not linked to a PrivateFrontier profile yet.' });
+      const stats = userStats(db, user.id);
+      return sendJson(res, 200, {
+        username: user.username,
+        balanceCents: userBalance(db, user.id),
+        wins: stats.wins,
+        losses: stats.losses
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/bot/profile') {
+      const discordId = String(url.searchParams.get('discordId') || '');
+      const username = String(url.searchParams.get('username') || '').trim();
+      const user = discordId
+        ? db.users.find((u) => u.discordId === discordId)
+        : db.users.find((u) => u.username.toLowerCase() === username.toLowerCase());
+      if (!user || user.bannedAt || user.profileHiddenAt) return sendJson(res, 404, { message: 'Player not found.' });
+      const stats = userStats(db, user.id);
+      const ranked = db.users.filter((u) => !u.isAdmin && !u.leaderboardHiddenAt && !u.profileHiddenAt && !u.bannedAt)
+        .map((u) => ({ u, s: userStats(db, u.id) }))
+        .sort((a,b) => b.s.earnedCents - a.s.earnedCents);
+      const rankIndex = ranked.findIndex((row) => row.u.id === user.id);
+      return sendJson(res, 200, {
+        username: user.username,
+        wins: stats.wins,
+        losses: stats.losses,
+        streak: stats.streak,
+        earnedCents: stats.earnedCents,
+        profitCents: stats.profitCents,
+        rank: rankIndex >= 0 ? rankIndex + 1 : null,
+        profileUrl: '/players/' + encodeURIComponent(user.username)
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/bot/leaderboard') {
+      const metric = ['earned','profit','wins'].includes(String(url.searchParams.get('metric') || '')) ? String(url.searchParams.get('metric')) : 'earned';
+      const rows = db.users.filter((u) => !u.isAdmin && !u.leaderboardHiddenAt && !u.profileHiddenAt && !u.bannedAt)
+        .map((u) => ({ u, s: userStats(db, u.id) }));
+      const key = metric === 'wins' ? 'wins' : metric === 'profit' ? 'profitCents' : 'earnedCents';
+      rows.sort((a,b) => b.s[key] - a.s[key]);
+      return sendJson(res, 200, {
+        players: rows.slice(0, 25).map(({u,s}) => ({
+          username: u.username,
+          wins: s.wins,
+          losses: s.losses,
+          earnedCents: s.earnedCents,
+          profitCents: s.profitCents,
+          streak: s.streak
+        }))
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/bot/matches') {
+      const mode = String(url.searchParams.get('mode') || '');
+      const region = String(url.searchParams.get('region') || '');
+      let matches = db.matches.filter((m) => m.status === 'waiting');
+      if (mode) matches = matches.filter((m) => m.mode === mode);
+      if (region) matches = matches.filter((m) => m.region === region);
+      return sendJson(res, 200, {
+        matches: matches.slice().reverse().slice(0, 25).map((m) => ({
+          id: m.id,
+          mode: m.mode,
+          region: m.region,
+          status: m.status,
+          entryCents: m.entryCents,
+          prizeCents: Math.floor((m.entryCents * 2) * (100 - db.settings.platformFeePercent) / 100),
+          creator: db.users.find((u) => u.id === m.creatorId) ? { username: db.users.find((u) => u.id === m.creatorId).username } : null,
+          joiner: db.users.find((u) => u.id === m.joinerId) ? { username: db.users.find((u) => u.id === m.joinerId).username } : null
+        }))
+      });
+    }
+
+    const botMatch = pathname.match(/^\/api\/bot\/matches\/(mat_[a-f0-9]+)$/);
+    if (req.method === 'GET' && botMatch) {
+      const m = db.matches.find((match) => match.id === botMatch[1]);
+      if (!m) return sendJson(res, 404, { message: 'Match not found.' });
+      const creator = db.users.find((u) => u.id === m.creatorId);
+      const joiner = db.users.find((u) => u.id === m.joinerId);
+      return sendJson(res, 200, {
+        id: m.id,
+        mode: m.mode,
+        region: m.region,
+        status: m.status,
+        entryCents: m.entryCents,
+        prizeCents: m.prizeCents || Math.floor((m.entryCents * 2) * (100 - db.settings.platformFeePercent) / 100),
+        creator: creator ? { username: creator.username } : null,
+        joiner: joiner ? { username: joiner.username } : null
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/bot/tournaments') {
+      return sendJson(res, 200, {
+        tournaments: db.tournaments.slice().reverse().slice(0, 25).map((t) => ({
+          id: t.id,
+          title: t.title,
+          mode: t.mode,
+          region: t.region,
+          maxPlayers: t.maxPlayers,
+          joined: Array.isArray(t.playerIds) ? t.playerIds.length : 0,
+          prizeCents: t.prizeCents,
+          status: t.status
+        }))
+      });
+    }
 
     if (req.method === 'POST' && pathname === '/api/bot/support/create') {
       const body = await parseJsonBody(req);
