@@ -89,6 +89,17 @@ function matchCard(db,m,user=null){
   const roster=(list,openLabel)=>list.length?list.map(x=>`<span>@${esc(x.username)}${marked(x.id)?' <em class="private-marker">★ MARKED</em>':''}</span>`).join('<small> + </small>'):`<span class="open-seat">${openLabel}</span>`;
   return `<a class="match-card" href="/matches/${esc(m.id)}"><div class="match-card-top"><span class="mode-badge">${esc(m.mode)}</span><span class="region-badge">${esc(m.region)}</span><span class="status ${esc(m.status)}">${esc(m.status.toUpperCase())}</span></div><div class="players-inline"><div>${creators.length?userAvatar(creators[0],'sm'):'<span class="avatar sm">?</span>'}<span>${roster(creators,'CREATOR')}</span></div><b>VS</b><div>${joiners.length?userAvatar(joiners[0],'sm'):'<span class="avatar sm">?</span>'}<span>${roster(joiners,m.mode==='2v2'?'OPEN TEAM':'OPEN SEAT')}</span></div></div><div class="match-card-bottom"><span><small>ENTRY / PLAYER</small><b>${money(m.entryCents)}</b></span><span><small>WINNING SIDE</small><b>${money(prize)}</b></span><span class="card-action">${mine?'Open':'View'} →</span></div></a>`;
 }
+function compactMatchRow(db,m,user=null){
+  const creatorIds=Array.isArray(m?.creatorPlayerIds)&&m.creatorPlayerIds.length?m.creatorPlayerIds:(m?.creatorId?[m.creatorId]:[]);
+  const joinerIds=Array.isArray(m?.joinerPlayerIds)&&m.joinerPlayerIds.length?m.joinerPlayerIds:(m?.joinerId?[m.joinerId]:[]);
+  const ownCreator=user?creatorIds.includes(user.id):false;
+  const opponentIds=user?(ownCreator?joinerIds:creatorIds):joinerIds;
+  const opponents=opponentIds.map(id=>player(db,id)).filter(Boolean);
+  const label=opponents.length?opponents.map(x=>'@'+esc(x.username)).join(' + '):'Waiting for opponent';
+  const status=String(m?.status||'waiting');
+  return `<a class="compact-match" href="/matches/${esc(m?.id||'')}"><span class="mode-box">${esc(m?.mode||'Match')}</span><span><b>${label==='Waiting for opponent'?label:'vs '+label}</b><small>${esc(m?.region||'—')} · ${money(m?.entryCents||0)} / player</small></span><span class="status ${esc(status)}">${esc(status.toUpperCase())}</span></a>`;
+}
+
 function leaderboardPlayerRows(db,metric='earned'){
   const rows=db.users.filter(u=>!u.isAdmin&&!u.leaderboardHiddenAt&&!u.profileHiddenAt&&!u.bannedAt).map(u=>({u,s:userStats(db,u.id)}));
   const key=metric==='wins'?'wins':metric==='profit'?'profitCents':'earnedCents';
