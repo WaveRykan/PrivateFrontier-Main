@@ -332,6 +332,7 @@ function supportBotView(db, request) {
     emergencyEscalatedByDiscordId: request.emergencyEscalatedByDiscordId || null,
     discordChannelId: supportDiscordChannelId(request) || null,
     discordStaffMessageId: request.discordStaffMessageId || null,
+    discordStateVersion: Number(request.discordStateVersion || 0),
     createdAt: request.createdAt
   };
 }
@@ -562,6 +563,8 @@ async function handler(req, res) {
         resolvedByDiscordId: null,
         emergencyEscalatedAt: null,
         emergencyEscalatedByDiscordId: null,
+        discordStateVersion: 0,
+        discordStateDeliveredVersion: 0,
         discordChannelId: null,
         discordThreadId: null,
         discordStaffMessageId: null,
@@ -611,7 +614,20 @@ async function handler(req, res) {
         }
       }
 
-      return sendJson(res, 200, { tickets, messages: messages.slice(0, 50) });
+      const updates = db.supportRequests
+        .filter((request) => {
+          const channelId = supportDiscordChannelId(request);
+          const version = Number(request.discordStateVersion || 0);
+          const delivered = Number(request.discordStateDeliveredVersion || 0);
+          return Boolean(channelId) && version > delivered;
+        })
+        .slice(0, 50)
+        .map((request) => ({
+          version: Number(request.discordStateVersion || 0),
+          request: supportBotView(db, request)
+        }));
+
+      return sendJson(res, 200, { tickets, messages: messages.slice(0, 50), updates });
     }
 
     const linkSupport = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/link$/);
@@ -623,6 +639,7 @@ async function handler(req, res) {
       if (!/^\d{10,30}$/.test(channelId)) return sendJson(res, 400, { message: 'Valid Discord support channel ID required.' });
       request.discordChannelId = channelId;
       request.discordStaffMessageId = String(body.staffMessageId || '');
+      request.discordStateDeliveredVersion = Number(request.discordStateVersion || 0);
       request.updatedAt = now();
       for (const message of request.messages || []) {
         if (message.kind === 'initial' && !message.discordDeliveredAt) message.discordDeliveredAt = now();
@@ -695,6 +712,7 @@ async function handler(req, res) {
       }
       request.claimedByDiscordId = discordId;
       request.claimedAt = request.claimedAt || now();
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
@@ -733,9 +751,23 @@ async function handler(req, res) {
         request.emergencyEscalatedByDiscordId = null;
       }
 
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+
+    const stateDelivered = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/state-delivered$/);
+    if (req.method === 'POST' && stateDelivered) {
+      const request = db.supportRequests.find((r) => r.id === stateDelivered[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      const body = await parseJsonBody(req);
+      const version = Number(body.version || 0);
+      if (!Number.isInteger(version) || version < 0) return sendJson(res, 400, { message: 'Invalid state version.' });
+      request.discordStateDeliveredVersion = Math.max(Number(request.discordStateDeliveredVersion || 0), version);
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
     }
 
     return sendJson(res, 404, { message: 'Bot API endpoint not found.' });
@@ -1300,6 +1332,7 @@ async function handler(req, res) {
       request.emergencyEscalatedAt = null;
       request.emergencyEscalatedByDiscordId = null;
     }
+    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
     request.updatedAt = now();
     request.updatedByUserId = auth.user.id;
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: (action === 'reopen' ? 'reopen' : 'resolve') + ' support request ' + request.id, createdAt: now() });
