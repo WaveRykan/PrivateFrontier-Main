@@ -407,6 +407,18 @@ async function handle(ctx){
     const mismatch=auth.user.platformPreference!=='both'&&match.platformPreference!=='both'&&auth.user.platformPreference!==match.platformPreference;if(mismatch&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players.')),true;
     match.joinerId=auth.user.id;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();appendLedger(db,{userId:auth.user.id,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});addSystem(match,'@'+auth.user.username+' joined the match.','joined',auth.user.id);notify(db,match.creatorId,'match_joined','Opponent joined','@'+auth.user.username+' joined your match. Ready up when prepared.','/matches/'+match.id);notify(db,auth.user.id,'match_joined','Match joined','Your entry is locked. Both players must Ready before play begins.','/matches/'+match.id);audit(db,{actorUserId:auth.user.id,action:'match_joined',targetType:'match',targetId:match.id});saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Joined. Both players must Ready.')),true;
   }
+  const cancelBeforeStart=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel-before-start$/);
+  if(req.method==='POST'&&cancelBeforeStart){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const m=db.matches.find(x=>x.id===cancelBeforeStart[1]);
+    if(!m||!participant(m,auth.user.id)||!['waiting','ready'].includes(m.status))return redirect(res,'/matches?msg='+encodeURIComponent('This match can no longer be cancelled before start.')),true;
+    if(m.status==='waiting'&&m.creatorId!==auth.user.id)return redirect(res,'/matches/'+m.id),true;
+    refund(db,m,m.status==='waiting'?'Host cancelled before an opponent joined':'A player cancelled during the ready check');
+    audit(db,{actorUserId:auth.user.id,action:'match_cancelled_before_start',targetType:'match',targetId:m.id});
+    saveDb(db);
+    return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Match cancelled. Locked Tokens were returned.')),true;
+  }
+
   const readyRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/ready$/);
   if(req.method==='POST'&&readyRoute){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===readyRoute[1]);if(!m)return redirect(res,'/matches'),true;if(applyDeadlines(db,m)){saveDb(db)}if(m.status!=='ready'||!participant(m,auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The ready check is no longer active.')),true;m.readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];if(!m.readyUserIds.includes(auth.user.id)){m.readyUserIds.push(auth.user.id);addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);const opp=opponentId(m,auth.user.id);if(opp)notify(db,opp,'match_ready','Opponent ready','@'+auth.user.username+' is ready.','/matches/'+m.id)}
