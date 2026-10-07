@@ -1463,7 +1463,7 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/tournaments') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.tournamentsPage(db, auth.user));
+    return send(res, 200, views.tournamentsPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
   const joinTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/join$/);
