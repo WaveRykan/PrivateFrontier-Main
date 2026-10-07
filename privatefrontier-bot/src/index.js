@@ -1273,9 +1273,6 @@ client.on('interactionCreate', async interaction => {
       const category = TICKET_CATEGORIES[categoryKey];
       if (!category) return safeReply(interaction, { content: 'Unknown ticket category.', ephemeral: true });
 
-      const wait = cooldownHit('ticket:' + interaction.guildId + ':' + interaction.user.id, 60000);
-      if (wait > 0) return safeReply(interaction, { content: 'Please wait ' + Math.ceil(wait / 1000) + ' seconds before opening another ticket.', ephemeral: true });
-
       const state = loadState();
       const config = guildConfig(state, interaction.guildId);
       if (!config.supportChannelId) return safeReply(interaction, {
@@ -1300,66 +1297,42 @@ client.on('interactionCreate', async interaction => {
       }
 
       const details = getModalValue(interaction, 'details');
+      const token = crypto.randomBytes(6).toString('hex');
 
-      if (api.enabled) {
-        try {
-          const synced = await api.supportCreate({
-            discordId: interaction.user.id,
-            discordUsername: interaction.user.username,
-            guildId: interaction.guildId,
-            category: categoryKey,
-            matchLink: matchLink || '',
-            evidenceUrl: evidenceUrl || '',
-            details
-          });
-          await syncSupportOutbox().catch(() => {});
-          const syncedId = synced.request?.id || 'ticket';
-          await sendGuildLog(interaction.guild, config, embed(
-            'Synced support ticket opened',
-            '**' + syncedId + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>',
-            COLORS.navy
-          ));
-          return safeReply(interaction, {
-            embeds: [embed('Ticket submitted', 'Your synced support ticket is **' + syncedId + '**. Staff can reply from Discord or the website.', COLORS.green)],
-            ephemeral: true
-          });
-        } catch (err) {
-          return safeReply(interaction, {
-            embeds: [errorEmbed(err.message || 'The website support sync could not create this ticket.')],
-            ephemeral: true
-          });
-        }
+      for (const [key, value] of pendingTicketOpens) {
+        if (value.userId === interaction.user.id && value.guildId === interaction.guildId) pendingTicketOpens.delete(key);
+        else if (value.expiresAt <= Date.now()) pendingTicketOpens.delete(key);
       }
 
-      const record = createCase(state, {
-        guildId: interaction.guildId,
+      pendingTicketOpens.set(token, {
         userId: interaction.user.id,
-        type: 'support',
-        category: categoryKey,
-        categoryLabel: category.label,
-        subject: category.label,
-        matchLink: matchLink || null,
-        evidenceUrl: evidenceUrl || null,
-        details: truncate(details, 3500)
+        discordUsername: interaction.user.username,
+        guildId: interaction.guildId,
+        categoryKey,
+        matchLink: matchLink || '',
+        evidenceUrl: evidenceUrl || '',
+        details,
+        expiresAt: Date.now() + 120000
       });
 
-      const sent = await sendCaseToStaff(interaction.guild, config, record);
-      if (!sent) {
-        return safeReply(interaction, {
-          embeds: [errorEmbed('I could not send this ticket to the staff support channel. Check the configured channel and bot permissions.')],
-          ephemeral: true
-        });
-      }
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId('ticketopen:yes:' + token)
+          .setLabel('Yes, Open Ticket')
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId('ticketopen:no:' + token)
+          .setLabel('No, Cancel')
+          .setStyle(ButtonStyle.Secondary)
+      );
 
-      saveState(state);
-      await sendGuildLog(interaction.guild, config, embed(
-        'Support ticket opened',
-        '**' + record.id + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>' + (matchLink ? '\nMatch: ' + matchLink : '') + (evidenceUrl ? '\nEvidence: ' + evidenceUrl : ''),
-        COLORS.navy
-      ));
-
-      return safeReply(interaction, {
-        embeds: [embed('Ticket submitted', 'Your ticket is **' + record.id + '**. Staff can now review it.', COLORS.green)],
+      return interaction.reply({
+        embeds: [embed(
+          'Open this support ticket?',
+          '**' + category.label + '**\n\nPlease make sure the category, match link, evidence, and details are correct. If you continue, staff will be notified and a private ticket room will be created.',
+          COLORS.yellow
+        )],
+        components: [row],
         ephemeral: true
       });
     }
