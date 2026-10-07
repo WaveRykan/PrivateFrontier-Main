@@ -101,8 +101,8 @@ function requireUser(req, res, db) {
     redirect(res, '/login?message=' + encodeURIComponent('Discord verification is required. Sign in with your verified Discord account.'));
     return null;
   }
-  if (auth.user.bannedAt) {
-    send(res, 403, views.bannedPage('This account has been blocked by the owner.'));
+  if (auth.user.bannedAt || auth.user.accountStanding === 'suspended') {
+    send(res, 403, views.bannedPage(auth.user.bannedAt ? 'This account has been blocked by the owner.' : 'This account is currently suspended. Contact support if you believe this is a mistake.'));
     return null;
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
