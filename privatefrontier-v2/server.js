@@ -1398,6 +1398,53 @@ async function handler(req, res) {
     return redirect(res, '/support/' + request.id);
   }
 
+  const supportReopenRequest = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reopen-request$/);
+  if (req.method === 'POST' && supportReopenRequest) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = supportRequestForUser(db, supportReopenRequest[1], auth.user);
+    if (!request) return send(res, 404, 'Support request not found.');
+    if (!['resolved', 'closed'].includes(String(request.status || ''))) {
+      return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Only resolved tickets can request reopening.'));
+    }
+    if (request.reopenRequest?.status === 'pending') {
+      return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('A reopen request is already pending review.'));
+    }
+
+    const body = await parseBody(req);
+    const reason = String(body.reason || '').trim();
+    const whatChanged = String(body.whatChanged || '').trim();
+    const evidenceUrl = String(body.evidenceUrl || '').trim();
+
+    let invalid = reason.length < 10 ? 'Please explain why the ticket should be reopened.'
+      : reason.length > 1500 ? 'Your reopen reason is too long.'
+      : whatChanged.length < 5 ? 'Please explain what changed since the ticket was resolved.'
+      : whatChanged.length > 1500 ? 'The update is too long.'
+      : evidenceUrl && !validStreamableUrl(evidenceUrl) ? 'New evidence must be a Streamable link.'
+      : '';
+
+    if (invalid) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent(invalid));
+
+    request.reopenRequest = {
+      id: id('reopen'),
+      status: 'pending',
+      requestedByDiscordId: auth.user.discordId || null,
+      requestedByUserId: auth.user.id,
+      reason,
+      whatChanged,
+      evidenceUrl: evidenceUrl || null,
+      requestedAt: now(),
+      discordReviewChannelId: null,
+      discordReviewMessageId: null,
+      reviewedByDiscordId: null,
+      reviewedAt: null,
+      decisionNote: null
+    };
+    request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+    request.updatedAt = now();
+    saveDb(db);
+    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Reopen request submitted for staff review.'));
+  }
+
   const supportMessages = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
   if (req.method === 'GET' && supportMessages) {
     const auth = requireUser(req, res, db); if (!auth) return;
@@ -1433,31 +1480,22 @@ async function handler(req, res) {
     return send(res, 200, views.supportAdminPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
-  const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(resolve|close|reopen)$/);
+  const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(resolve|close)$/);
   if (req.method === 'POST' && supportAction) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
     const request = db.supportRequests.find((r) => r.id === supportAction[1]);
     if (!request) return redirect(res, '/admin/support?msg=Support%20request%20not%20found');
-    const action = supportAction[2];
-    if (action === 'reopen') {
-      request.status = 'open';
-      request.resolvedAt = null;
-      request.resolvedByDiscordId = null;
-      request.emergencyEscalatedAt = null;
-      request.emergencyEscalatedByDiscordId = null;
-    } else {
-      request.status = 'resolved';
-      request.resolvedAt = now();
-      request.resolvedByDiscordId = auth.user.discordId || null;
-      request.emergencyEscalatedAt = null;
-      request.emergencyEscalatedByDiscordId = null;
-    }
+    request.status = 'resolved';
+    request.resolvedAt = now();
+    request.resolvedByDiscordId = auth.user.discordId || null;
+    request.emergencyEscalatedAt = null;
+    request.emergencyEscalatedByDiscordId = null;
     request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
     request.updatedAt = now();
     request.updatedByUserId = auth.user.id;
-    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: (action === 'reopen' ? 'reopen' : 'resolve') + ' support request ' + request.id, createdAt: now() });
+    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'resolve support request ' + request.id, createdAt: now() });
     saveDb(db);
-    return redirect(res, '/admin/support?msg=' + encodeURIComponent(action === 'reopen' ? 'Support request reopened' : 'Support request resolved'));
+    return redirect(res, '/admin/support?msg=' + encodeURIComponent('Support request resolved'));
   }
 
   if (req.method === 'GET' && pathname === '/admin') {
