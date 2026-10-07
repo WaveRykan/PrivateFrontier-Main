@@ -167,8 +167,22 @@ function advanceMatchState(db, match) {
   if (!match) return false;
   let changed = false;
 
+  if (match.status === 'ready' && match.readyDeadlineAt && Date.now() >= new Date(match.readyDeadlineAt).getTime()) {
+    refundMatch(db, match, 'Ready check expired before both players confirmed.');
+    addMatchTimeline(match, 'ready_timeout', 'Ready check expired. Both entries were refunded.');
+    changed = true;
+  }
+
   if (match.status === 'active' && match.startedAt && !match.resultAvailableAt) {
     match.resultAvailableAt = new Date(new Date(match.startedAt).getTime() + Number(db.settings.resultDelaySeconds || 120) * 1000).toISOString();
+    changed = true;
+  }
+
+  if (match.status === 'confirming' && match.resultResponseDeadlineAt && Date.now() >= new Date(match.resultResponseDeadlineAt).getTime()) {
+    match.status = 'staff_review';
+    addMatchTimeline(match, 'result_timeout', 'One player submitted a result but the other player did not respond before the deadline. Staff review required.');
+    addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'The other player did not submit a result before the response deadline. The match was sent to staff review instead of awarding an automatic win.' });
+    for (const uid of matchParticipants(match)) addNotification(db, uid, { type: 'match', title: 'Match sent to staff review', message: 'A result response deadline expired.', href: '/matches/' + match.id });
     changed = true;
   }
 
@@ -1506,10 +1520,44 @@ async function handler(req, res) {
   if (req.method === 'POST' && quickPreset) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const preset = (auth.user.quickMatchPresets || [])[Number(quickPreset[1]) - 1];
-    if (!preset) return redirect(res, '/matches/create?msg=' + encodeURIComponent('That Quick Match preset is empty.'));
-    auth.user.lastMatchSettings = { ...preset.settings };
+    if (!preset?.settings) return redirect(res, '/matches/create?msg=' + encodeURIComponent('That Quick Match preset is empty.'));
+    const settings = preset.settings;
+    const balance = userBalance(db, auth.user.id);
+    const entryCents = Math.min(Number(settings.entryCents || db.settings.minimumEntryCents || 50), balance);
+    if (entryCents < Number(db.settings.minimumEntryCents || 50)) return redirect(res, '/matches?msg=' + encodeURIComponent('Not enough Tokens for this preset.'));
+    const visibility = settings.visibility === 'private' ? 'private' : 'public';
+    const match = {
+      id: id('mat'),
+      mode: settings.mode,
+      region: settings.region,
+      firstTo: settings.firstTo,
+      ruleset: settings.ruleset,
+      entryCents,
+      platformPreference: settings.platformPreference || 'Both',
+      platformLock: Boolean(settings.platformLock),
+      visibility,
+      joinCode: visibility === 'private' ? randomMatchCode(db) : null,
+      creatorId: auth.user.id,
+      joinerId: null,
+      status: 'waiting',
+      readyUserIds: [],
+      reports: [],
+      chatMessages: [],
+      timeline: [],
+      cancelVotes: [],
+      evidenceSubmissions: [],
+      createdAt: now(),
+      quickMatch: true,
+      quickPresetName: preset.name || ('Preset ' + quickPreset[1])
+    };
+    addMatchTimeline(match, 'created', '@' + auth.user.username + ' created Quick Match preset "' + match.quickPresetName + '".', auth.user.id);
+    addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Quick Match created from preset "' + match.quickPresetName + '".' });
+    db.matches.push(match);
+    appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Quick Match preset entry locked' });
+    auth.user.lastMatchSettings = { ...settings, entryCents };
+    addAudit(db, { actorUserId: auth.user.id, action: 'create_quick_match_preset', entityType: 'match', entityId: match.id, metadata: { presetSlot: Number(quickPreset[1]), presetName: match.quickPresetName } });
     saveDb(db);
-    return redirect(res, '/matches?msg=' + encodeURIComponent('Preset loaded. Press Quick Match to create it.'));
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Quick Match created from ' + match.quickPresetName + '.'));
   }
 
   if (req.method === 'POST' && pathname === '/matches/presets/save') {
@@ -1708,6 +1756,7 @@ async function handler(req, res) {
     if (!matchParticipants(match).includes(winnerId)) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Invalid winner.'));
     match.reports.push({ reporterId: auth.user.id, winnerId, createdAt: now() });
     match.status = 'confirming';
+    if (match.reports.length === 1) match.resultResponseDeadlineAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
     const winner = db.users.find((u) => u.id === winnerId);
     addMatchTimeline(match, 'result_report', '@' + auth.user.username + ' reported ' + (winner ? '@' + winner.username : 'a player') + ' as the winner.', auth.user.id, { winnerId });
     addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' submitted a match result.' });
@@ -1717,6 +1766,7 @@ async function handler(req, res) {
         settleMatch(db, match, match.reports[0].winnerId, 'players');
       } else {
         match.status = 'disputed';
+        match.resultResponseDeadlineAt = null;
         match.evidenceDeadlineAt = new Date(Date.now() + Number(db.settings.disputeEvidenceSeconds || 180) * 1000).toISOString();
         addMatchTimeline(match, 'disputed', 'The players submitted conflicting results. Evidence requested from both sides.');
         addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Results conflict. Both players have 3 minutes to submit proof. If only one player submits proof, that player wins automatically. If both or neither submit proof, staff will review the dispute.' });
@@ -1746,6 +1796,12 @@ async function handler(req, res) {
     match.evidenceSubmissions.push({ id: id('proof'), userId: auth.user.id, evidenceUrl, note: note.slice(0,1000), createdAt: now() });
     addMatchTimeline(match, 'evidence', '@' + auth.user.username + ' submitted proof.', auth.user.id);
     addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' submitted proof. The proof itself is hidden from the opponent while the dispute is active.' });
+    if (matchParticipants(match).every((uid) => match.evidenceSubmissions.some((x) => x.userId === uid))) {
+      match.status = 'staff_review';
+      addMatchTimeline(match, 'staff_review', 'Both players submitted evidence. Staff review started immediately.');
+      addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Both players submitted proof. The evidence stage is complete and staff review has started.' });
+      for (const uid of matchParticipants(match)) addNotification(db, uid, { type: 'dispute', title: 'Evidence submitted by both sides', message: 'Staff review has started.', href: '/matches/' + match.id });
+    }
     saveDb(db);
     return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Evidence submitted.'));
   }
