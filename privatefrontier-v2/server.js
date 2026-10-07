@@ -863,6 +863,7 @@ async function handler(req, res) {
     const username = String(body.username || '').trim().replace(/^@/, '');
     const target = db.users.find((u) => u.username.toLowerCase() === username.toLowerCase());
     if (!target) return redirect(res, '/teams?msg=' + encodeURIComponent('Player not found.'));
+    if (!target.discordId) return redirect(res, '/teams?msg=' + encodeURIComponent('That player must sign in with Discord before joining teams.'));
     if ((team.memberIds || []).includes(target.id)) return redirect(res, '/teams?msg=' + encodeURIComponent('That player is already on the team.'));
     if ((team.memberIds || []).length >= (team.maxMembers || 5)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
     const existing = db.teamInvites.find((x) => x.teamId === team.id && x.invitedUserId === target.id && x.status === 'pending');
