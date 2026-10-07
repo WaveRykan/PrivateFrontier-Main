@@ -953,6 +953,9 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.isStringSelectMenu() && interaction.customId === 'ticket:new') {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be opened inside the PrivateFrontier server.', ephemeral: true });
+      if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
+        return safeReply(interaction, { content: 'You must be verified in the PrivateFrontier Discord server before using platform support.', ephemeral: true });
+      }
       const categoryKey = interaction.values[0];
       const modal = buildTicketModal(categoryKey);
       if (!modal) return safeReply(interaction, { content: 'That ticket category is unavailable.', ephemeral: true });
@@ -961,6 +964,9 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket:submit:')) {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be submitted inside the PrivateFrontier server.', ephemeral: true });
+      if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
+        return safeReply(interaction, { content: 'You must be verified in the PrivateFrontier Discord server before submitting platform support.', ephemeral: true });
+      }
 
       const categoryKey = interaction.customId.split(':')[2];
       const category = TICKET_CATEGORIES[categoryKey];
