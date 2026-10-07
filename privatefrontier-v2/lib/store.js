@@ -11,6 +11,7 @@ function defaultDb() {
     users: [],
     inviteCodes: [],
     matches: [],
+    matchmakingQueue: [],
     tournaments: [],
     teams: [],
     teamInvites: [],
@@ -57,7 +58,7 @@ function defaultDb() {
 function normalizeDb(db) {
   const base = defaultDb();
   const oldSchema = Number(db.schemaVersion || 0);
-  for (const key of ['users','inviteCodes','matches','tournaments','teams','teamInvites','supportRequests','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
+  for (const key of ['users','inviteCodes','matches','matchmakingQueue','tournaments','teams','teamInvites','supportRequests','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
     if (!Array.isArray(db[key])) db[key] = [];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
