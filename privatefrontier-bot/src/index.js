@@ -16,6 +16,7 @@ const {
   REST,
   Routes,
   SlashCommandBuilder,
+  StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle
 } = require('discord.js');
@@ -161,6 +162,114 @@ function truncate(text, max = 1000) {
   return value.length > max ? value.slice(0, max - 1) + '…' : value;
 }
 
+const TICKET_CATEGORIES = {
+  not_marking: {
+    label: 'Opponent Not Marking',
+    description: 'Opponent is not marking the match as a win or loss.',
+    emoji: '📝',
+    matchLink: 'required',
+    detailLabel: 'What happened?',
+    detailPlaceholder: 'Explain what result should be marked and what the opponent is doing.'
+  },
+  cheating: {
+    label: 'Opponent Cheating',
+    description: 'Report suspected cheating or unfair software/hardware.',
+    emoji: '🎯',
+    matchLink: 'required',
+    detailLabel: 'Cheating details',
+    detailPlaceholder: 'Explain what happened and what evidence you have.'
+  },
+  rules: {
+    label: 'Settings / Rule Issue',
+    description: 'Questions or disputes about match settings or rules.',
+    emoji: '⚙️',
+    matchLink: 'optional',
+    detailLabel: 'The issue',
+    detailPlaceholder: 'Explain the settings or rule issue clearly.'
+  },
+  bugs: {
+    label: 'Bug Report',
+    description: 'Report a bug with PrivateFrontier or a match flow.',
+    emoji: '🐞',
+    matchLink: 'optional',
+    detailLabel: 'Bug',
+    detailPlaceholder: 'Explain what happened, what you expected, and how to reproduce it.'
+  },
+  payment: {
+    label: 'Payment / Withdrawal',
+    description: 'Questions about deposits, withdrawals, or payment status.',
+    emoji: '💰',
+    matchLink: 'none',
+    detailLabel: 'Query',
+    detailPlaceholder: 'Explain your payment or withdrawal question.'
+  }
+};
+
+function getModalValue(interaction, id) {
+  try { return interaction.fields.getTextInputValue(id).trim(); }
+  catch { return ''; }
+}
+
+function validMatchLink(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && /\/matches?\//i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function ticketPanelEmbed() {
+  return embed(
+    'PrivateFrontier Support',
+    'Choose the category that best describes your issue. FrontierBOT will ask only for the information staff need.\n\nFor match-related issues, have your **PrivateFrontier match link** ready.',
+    COLORS.navy
+  );
+}
+
+function ticketPanelRow() {
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId('ticket:new')
+    .setPlaceholder('Select your issue')
+    .addOptions(Object.entries(TICKET_CATEGORIES).map(([value, item]) => ({
+      label: item.label,
+      description: item.description,
+      value,
+      emoji: item.emoji
+    })));
+  return new ActionRowBuilder().addComponents(menu);
+}
+
+function buildTicketModal(categoryKey) {
+  const category = TICKET_CATEGORIES[categoryKey];
+  if (!category) return null;
+  const modal = new ModalBuilder()
+    .setCustomId('ticket:submit:' + categoryKey)
+    .setTitle('PrivateFrontier • ' + category.label);
+
+  if (category.matchLink !== 'none') {
+    const matchLink = new TextInputBuilder()
+      .setCustomId('match_link')
+      .setLabel('Match Link')
+      .setStyle(TextInputStyle.Short)
+      .setPlaceholder('Paste the PrivateFrontier match link')
+      .setRequired(category.matchLink === 'required')
+      .setMaxLength(500);
+    modal.addComponents(new ActionRowBuilder().addComponents(matchLink));
+  }
+
+  const details = new TextInputBuilder()
+    .setCustomId('details')
+    .setLabel(category.detailLabel)
+    .setStyle(TextInputStyle.Paragraph)
+    .setPlaceholder(category.detailPlaceholder)
+    .setRequired(true)
+    .setMaxLength(3500);
+  modal.addComponents(new ActionRowBuilder().addComponents(details));
+
+  return modal;
+}
+
 function recordModeration(state, interaction, targetUserId, type, reason = '', extra = {}) {
   return addModerationAction(state, {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -206,11 +315,13 @@ function caseEmbed(record) {
   const e = embed(record.type === 'report' ? `Player Report ${record.id}` : `Support Case ${record.id}`, record.details || 'No details provided.')
     .addFields(
       { name: 'Subject', value: truncate(record.subject || 'No subject', 200), inline: false },
+      ...(record.categoryLabel ? [{ name: 'Category', value: record.categoryLabel, inline: true }] : []),
       { name: 'Submitted by', value: `<@${record.userId}>`, inline: true },
       { name: 'Target', value: record.targetUserId ? `<@${record.targetUserId}>` : 'None', inline: true },
       { name: 'Status', value: String(record.status || 'open').toUpperCase(), inline: true },
       { name: 'Claimed by', value: record.claimedBy ? `<@${record.claimedBy}>` : 'Unclaimed', inline: true }
     );
+  if (record.matchLink) e.addFields({ name: 'Match Link', value: '[Open match](' + record.matchLink + ')', inline: false });
   if (record.closeReason) e.addFields({ name: 'Close reason', value: truncate(record.closeReason, 500), inline: false });
   return e;
 }
@@ -353,6 +464,14 @@ const builders = [
     .setName('userinfo')
     .setDescription('Inspect a Discord member')
     .addUserOption(o => o.setName('user').setDescription('Member to inspect').setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName('ticketpanel')
+    .setDescription('Post the PrivateFrontier support category panel')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption(o =>
+      o.setName('channel').setDescription('Channel for the support panel').addChannelTypes(ChannelType.GuildText).setRequired(false)
+    ),
 
   new SlashCommandBuilder()
     .setName('support')
