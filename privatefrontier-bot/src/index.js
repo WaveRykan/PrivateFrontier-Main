@@ -211,6 +211,13 @@ class PlatformApi {
       body: JSON.stringify({ version })
     });
   }
+
+  supportEmergencyWarning(requestId, discordId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/emergency-warning', {
+      method: 'POST',
+      body: JSON.stringify({ discordId })
+    });
+  }
 }
 
 const api = new PlatformApi();
@@ -420,6 +427,14 @@ function hasStaffAccess(interaction, config) {
   if (isOwner(interaction)) return true;
   if (interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return true;
   if (config?.staffRoleId && interaction.member?.roles?.cache?.has(config.staffRoleId)) return true;
+  if (config?.higherUpsRoleId && interaction.member?.roles?.cache?.has(config.higherUpsRoleId)) return true;
+  return false;
+}
+
+function hasHigherUpsAccess(interaction, config) {
+  if (!interaction.inGuild()) return false;
+  if (isOwner(interaction)) return true;
+  if (interaction.guild?.ownerId === interaction.user.id) return true;
   if (config?.higherUpsRoleId && interaction.member?.roles?.cache?.has(config.higherUpsRoleId)) return true;
   return false;
 }
@@ -647,6 +662,7 @@ function syncedTicketActionRow(ticket) {
 
   if (status === 'escalated') {
     const claimed = Boolean(ticket.claimedByDiscordId);
+    const warned = Boolean(ticket.emergencyMisuseWarningAt);
     return new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId('syncticket:escalated:' + ticket.id)
@@ -661,7 +677,12 @@ function syncedTicketActionRow(ticket) {
       new ButtonBuilder()
         .setCustomId('syncticket:resolve:' + ticket.id)
         .setLabel('Resolve Ticket')
-        .setStyle(ButtonStyle.Success)
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId('syncticket:misusewarn:' + ticket.id)
+        .setLabel(warned ? 'Misuse Warning Issued' : 'Warn Emergency Misuse')
+        .setStyle(ButtonStyle.Danger)
+        .setDisabled(warned)
     );
   }
 
@@ -1487,6 +1508,104 @@ client.on('interactionCreate', async interaction => {
           });
         } catch (err) {
           return interaction.editReply({ content: err.message || 'I could not escalate this ticket.', embeds: [], components: [] });
+        }
+      }
+
+      if (action === 'misusewarn') {
+        if (!hasHigherUpsAccess(interaction, config)) {
+          return safeReply(interaction, { content: 'Only the configured higher-ups role or server owner can issue an emergency misuse warning.', ephemeral: true });
+        }
+        if (status !== 'escalated') {
+          return safeReply(interaction, { content: 'This action is only available on an emergency-escalated ticket.', ephemeral: true });
+        }
+        if (request.emergencyMisuseWarningAt) {
+          return safeReply(interaction, { content: 'An emergency misuse warning has already been issued for this ticket.', ephemeral: true });
+        }
+
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('syncticket:misusewarnyes:' + request.id).setLabel('Yes, Issue Warning').setStyle(ButtonStyle.Danger),
+          new ButtonBuilder().setCustomId('syncticket:cancel:' + request.id).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        );
+
+        return interaction.reply({
+          embeds: [embed(
+            'Issue an emergency misuse warning?',
+            'Only issue this warning after reviewing the ticket and confirming that **Emergency Escalation was used without a genuine urgent reason**. This will add a formal warning to the ticket owner\'s moderation history.',
+            COLORS.red
+          )],
+          components: [row],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'misusewarnyes') {
+        if (!hasHigherUpsAccess(interaction, config)) {
+          return safeReply(interaction, { content: 'Only the configured higher-ups role or server owner can issue this warning.', ephemeral: true });
+        }
+        if (status !== 'escalated') {
+          return safeReply(interaction, { content: 'This action is only available on an emergency-escalated ticket.', ephemeral: true });
+        }
+        if (request.emergencyMisuseWarningAt) {
+          return safeReply(interaction, { content: 'An emergency misuse warning has already been issued for this ticket.', ephemeral: true });
+        }
+
+        await interaction.deferUpdate();
+        try {
+          await api.supportEmergencyWarning(request.id, interaction.user.id);
+          const reason = 'Misuse of Emergency Escalation on support ticket ' + request.id;
+          const list = addWarning(state, interaction.guildId, request.discordUserId, {
+            id: Date.now().toString(36),
+            reason,
+            moderatorId: interaction.user.id,
+            createdAt: nowIso()
+          });
+          addModerationAction(state, {
+            id: Date.now().toString(36) + 'emg',
+            guildId: interaction.guildId,
+            targetUserId: request.discordUserId,
+            moderatorId: interaction.user.id,
+            type: 'warn',
+            reason,
+            createdAt: nowIso(),
+            ticketId: request.id
+          });
+          saveState(state);
+
+          request = (await api.supportByChannel(interaction.channelId)).request;
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
+
+          const target = await client.users.fetch(request.discordUserId).catch(() => null);
+          if (target) {
+            await target.send({
+              embeds: [embed(
+                'PrivateFrontier warning',
+                'You received a warning for misuse of **Emergency Escalation** on ticket **' + request.id + '**.\n\nEmergency escalation is reserved for serious unresolved issues that genuinely require higher-level review.\n\nWarning count: **' + list.length + '**',
+                COLORS.yellow
+              )]
+            }).catch(() => {});
+          }
+
+          await interaction.channel.send({
+            embeds: [embed(
+              'Emergency misuse warning issued',
+              '<@' + request.discordUserId + '> received a formal warning after higher-level review of this emergency escalation.',
+              COLORS.yellow
+            )]
+          }).catch(() => {});
+
+          await sendGuildLog(interaction.guild, config, embed(
+            'Emergency misuse warning',
+            '<@' + request.discordUserId + '> was warned by <@' + interaction.user.id + '> for misuse of Emergency Escalation on **' + request.id + '**.',
+            COLORS.yellow
+          ));
+
+          return interaction.editReply({
+            embeds: [embed('Warning issued', 'A formal warning was added to the ticket owner\'s moderation history.', COLORS.yellow)],
+            components: []
+          });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not issue the warning.', embeds: [], components: [] });
         }
       }
 
