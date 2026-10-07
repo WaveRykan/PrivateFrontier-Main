@@ -535,25 +535,38 @@ function randomInvite() {
 function settleMatch(db, match, winnerId, settledBy = 'players') {
   if (match.status === 'settled' || match.status === 'cancelled') return false;
   if (![match.creatorId, match.joinerId].includes(winnerId)) return false;
-  const totalPot = match.entryCents * 2;
-  const prizeCents = Math.floor(totalPot * (100 - db.settings.platformFeePercent) / 100);
+  const totalPot = Number(match.entryCents || 0) * 2;
+  const prizeCents = Math.floor(totalPot * (100 - Number(db.settings.platformFeePercent || 10)) / 100);
   const feeCents = totalPot - prizeCents;
-  appendLedger(db, { userId: winnerId, amountCents: prizeCents, type: 'match_prize', matchId: match.id, note: `${match.mode} win` });
+  appendLedger(db, { userId: winnerId, amountCents: prizeCents, type: 'match_prize', matchId: match.id, note: match.mode + ' win' });
   match.status = 'settled';
   match.winnerId = winnerId;
   match.prizeCents = prizeCents;
   match.feeCents = feeCents;
   match.settledBy = settledBy;
   match.settledAt = now();
+  match.resultAvailableAt = match.resultAvailableAt || match.settledAt;
+  addMatchTimeline(match, 'settled', 'Match settled. Winner payout: ' + money(prizeCents) + '.', winnerId, { settledBy, feeCents });
+  addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Match settled. Winner receives ' + money(prizeCents) + ' after the ' + Number(db.settings.platformFeePercent || 10) + '% platform fee.' });
+  for (const uid of matchParticipants(match)) {
+    addNotification(db, uid, { type: 'match', title: uid === winnerId ? 'Match won' : 'Match settled', message: uid === winnerId ? 'You won ' + money(prizeCents) + '.' : 'Your match has been settled.', href: '/matches/' + match.id });
+    qualifyReferralIfNeeded(db, uid);
+  }
+  addAudit(db, { action: 'settle_match', entityType: 'match', entityId: match.id, after: { winnerId, prizeCents, feeCents, settledBy } });
   return true;
 }
 
 function refundMatch(db, match, reason = 'Admin refund') {
   if (match.status === 'settled' || match.status === 'cancelled') return false;
-  if (match.creatorId) appendLedger(db, { userId: match.creatorId, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: reason });
-  if (match.joinerId) appendLedger(db, { userId: match.joinerId, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: reason });
+  if (match.creatorId) appendLedger(db, { userId: match.creatorId, amountCents: Number(match.entryCents || 0), type: 'match_refund', matchId: match.id, note: reason });
+  if (match.joinerId) appendLedger(db, { userId: match.joinerId, amountCents: Number(match.entryCents || 0), type: 'match_refund', matchId: match.id, note: reason });
   match.status = 'cancelled';
   match.cancelledAt = now();
+  match.cancelReason = reason;
+  addMatchTimeline(match, 'cancelled', 'Match cancelled. ' + reason);
+  addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Match cancelled. ' + reason + ' Entry Tokens were refunded.' });
+  for (const uid of matchParticipants(match)) addNotification(db, uid, { type: 'match', title: 'Match cancelled', message: reason, href: '/matches/' + match.id });
+  addAudit(db, { action: 'cancel_match', entityType: 'match', entityId: match.id, after: { reason } });
   return true;
 }
 
