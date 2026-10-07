@@ -186,7 +186,7 @@ function normalizeDb(db) {
   for (const tournament of db.tournaments) {
     if (!tournament.format) tournament.format = 'single_elimination';
     if (!['single_elimination','double_elimination','round_robin','swiss','most_wins','points_race','groups_bracket'].includes(tournament.format)) tournament.format = 'single_elimination';
-    if (!['registration','random','ranked'].includes(tournament.seeding)) tournament.seeding = 'registration';
+    if (!['registration','random','ranked','manual'].includes(tournament.seeding)) tournament.seeding = 'registration';
     if (!Array.isArray(tournament.entrants)) tournament.entrants = [];
     if (!Array.isArray(tournament.bracketStages)) tournament.bracketStages = [];
     if (!Array.isArray(tournament.playerIds)) tournament.playerIds = [];
