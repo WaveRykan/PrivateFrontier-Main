@@ -517,7 +517,7 @@ function dashboardPage(db,user,flash=''){
   return layout({title:'Home',user,active:'dashboard',flash,body:`<main class="home-dashboard">
     <section class="home-hero">
       <div class="home-hero-inner">
-        <div class="home-online-pill"><i></i><b>${fmtCount(Math.max(onlinePlayers,1))}</b> Player${Math.max(onlinePlayers,1)===1?'':'s'} Online</div>
+        <div class="home-online-pill"><i></i><b>${fmtCount(onlinePlayers)}</b> Player${onlinePlayers===1?'':'s'} Online</div>
         <div class="home-brand-lockup">${logoMark('home-brand-logo')}<h1>PrivateFrontier</h1></div>
         <h2>Play <span class="home-matches-word">Matches</span>, Win <span class="home-token-word">Tokens</span></h2>
         <p>Compete with <b>${fmtCount(verifiedPlayers)}</b> verified player${verifiedPlayers===1?'':'s'} in matches and free-to-enter tournaments.</p>
