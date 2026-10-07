@@ -135,6 +135,7 @@ function normalizeDb(db) {
       if (!Array.isArray(message.attachments)) message.attachments = [];
     }
     if (!request.feedback) request.feedback = null;
+    if (!Array.isArray(request.transcriptSnapshots)) request.transcriptSnapshots = [];
   }
 
   for (const team of db.teams) {
@@ -265,6 +266,51 @@ function notify(db, userId, type, title, message = '', href = '') {
   db.notifications.push(item);
   return item;
 }
+function snapshotSupportTranscript(db, request) {
+  request.transcriptSnapshots = Array.isArray(request.transcriptSnapshots) ? request.transcriptSnapshots : [];
+  const snapshot = {
+    id: id('transcript'),
+    ticketId: request.id,
+    createdAt: now(),
+    status: request.status || 'resolved',
+    resolvedAt: request.resolvedAt || null,
+    resolvedByDiscordId: request.resolvedByDiscordId || null,
+    resolutionCategory: request.resolutionCategory || null,
+    resolutionReason: request.resolutionReason || null,
+    matchId: request.matchId || null,
+    messages: (request.messages || []).map((m) => ({
+      id: m.id,
+      authorUserId: m.authorUserId || null,
+      authorDiscordId: m.authorDiscordId || null,
+      authorName: m.authorName || null,
+      authorRole: m.authorRole || null,
+      source: m.source || null,
+      kind: m.kind || 'message',
+      content: m.content || '',
+      attachments: (m.attachments || []).map((a) => ({
+        id: a.id || null,
+        name: a.name || 'Attachment',
+        mime: a.mime || '',
+        size: Number(a.size || 0),
+        url: a.url || ''
+      })),
+      createdAt: m.createdAt || null
+    })),
+    actions: (db.auditLog || []).filter((x) => x.targetType === 'support' && x.targetId === request.id).map((x) => ({
+      id: x.id,
+      actorUserId: x.actorUserId || null,
+      actorDiscordId: x.actorDiscordId || null,
+      action: x.action,
+      before: x.before ?? null,
+      after: x.after ?? null,
+      meta: x.meta ?? null,
+      createdAt: x.createdAt
+    }))
+  };
+  request.transcriptSnapshots.push(snapshot);
+  return snapshot;
+}
+
 function addMatchEvent(match, type, text, actorUserId = null, meta = null) {
   match.events = Array.isArray(match.events) ? match.events : [];
   const event = { id: id('mev'), type, text: String(text || '').slice(0,500), actorUserId, meta, createdAt: now() };
@@ -288,4 +334,4 @@ function userStats(db, userId) {
   return { matches: settled.length, wins, losses, earnedCents, profitCents, streak, feesPaidEntryCents };
 }
 
-module.exports = { DB_FILE, DATA_DIR, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, addMatchEvent, matchPlayerIds, userMatches, userStats };
+module.exports = { DB_FILE, DATA_DIR, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats };
