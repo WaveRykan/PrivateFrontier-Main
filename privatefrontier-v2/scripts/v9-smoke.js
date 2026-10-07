@@ -82,6 +82,8 @@ function seed() {
   assert.equal(userBalance(db,'usr_4'),9900);
   assert.equal(userLockedBalance(db,'usr_1'),0);
   assert.equal(userStats(db,'usr_2').wins,1,'2v2 teammate receives win in stats');
+  assert.equal(db.users.find(u=>u.id==='usr_1').lastMatchSettings.rosterChoice,'team_a|usr_2','creator captain can Quick Match the settled 2v2 roster');
+  assert.equal(db.users.find(u=>u.id==='usr_3').lastMatchSettings.rosterChoice,'team_b|usr_4','joining captain can Quick Match the settled 2v2 roster');
 })();
 
 (function testRefundDoesNotMintForUnreadyTeammate() {
