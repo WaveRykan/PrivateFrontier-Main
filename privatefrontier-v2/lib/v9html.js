@@ -12,6 +12,15 @@ const tokenNumber = (cents) => {
 };
 const markerFor=(db,owner,target)=>db.playerMarkers.find(x=>x.ownerUserId===owner&&x.targetUserId===target);
 const activeMatchStatuses=new Set(['waiting','ready','active','confirming','disputed','staff_review']);
+const sideIds=(m,side)=>{
+  const key=side==='creator'?'creatorPlayerIds':'joinerPlayerIds';
+  const captain=side==='creator'?m.creatorId:m.joinerId;
+  const list=Array.isArray(m[key])&&m[key].length?m[key]:(captain?[captain]:[]);
+  return [...new Set(list.filter(Boolean))];
+};
+const matchPlayerIds=(m)=>[...new Set([...sideIds(m,'creator'),...sideIds(m,'joiner')])];
+const sideFor=(m,userId)=>sideIds(m,'creator').includes(userId)?'creator':sideIds(m,'joiner').includes(userId)?'joiner':null;
+const rosterChoices=(db,user)=>(db.teams||[]).filter(t=>(t.memberIds||[]).includes(user.id)).flatMap(team=>(team.memberIds||[]).filter(uid=>uid!==user.id).map(uid=>({team,player:p(db,uid)}))).filter(x=>x.player&&!x.player.bannedAt&&!['restricted','suspended'].includes(String(x.player.accountStanding||'good')));
 
 function notice(message=''){
   if(!message)return '';
@@ -190,7 +199,7 @@ function matchesPage(db,user,message='',filters={}){
   </main>`});
 }
 
-function participantForView(match,userId){return match.creatorId===userId||match.joinerId===userId;}
+function participantForView(match,userId){return matchPlayerIds(match).includes(userId);}
 
 function createMatchPage(db,user,message='',presetIndex=null){
   const last=user.lastMatchSettings||{};
