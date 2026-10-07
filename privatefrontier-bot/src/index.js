@@ -304,6 +304,17 @@ function validMatchLink(value) {
   }
 }
 
+function validStreamableLink(value) {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    return ['streamable.com', 'www.streamable.com'].includes(host) && /^\/(?:e\/)?[A-Za-z0-9_-]+\/?$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function ticketPanelEmbed() {
   return embed(
     'PrivateFrontier Support',
@@ -348,7 +359,7 @@ function buildTicketModal(categoryKey) {
       .setCustomId('evidence_link')
       .setLabel('Evidence Link')
       .setStyle(TextInputStyle.Short)
-      .setPlaceholder('Optional screenshot or video link')
+      .setPlaceholder('Optional Streamable link')
       .setRequired(category.evidence === 'required')
       .setMaxLength(500);
     modal.addComponents(new ActionRowBuilder().addComponents(evidence));
