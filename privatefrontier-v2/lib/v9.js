@@ -659,7 +659,10 @@ async function handle(ctx){
         if(content.length>2000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Message is too long.')),true;
       }
     }catch(e){return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(e.message||'Attachment upload failed.')),true}
-    supportMessage(r,{user:auth.user,role:auth.user.isAdmin?'staff':'user',content,attachments});if(auth.user.isAdmin)notify(db,r.userId,'ticket_reply','Support replied','Staff replied to '+r.id+'.','/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_reply',targetType:'support',targetId:r.id,meta:{attachmentCount:attachments.length}});saveDb(db);return redirect(res,'/support/'+r.id),true;
+    supportMessage(r,{user:auth.user,role:auth.user.isAdmin?'staff':'user',content,attachments});
+    if(auth.user.isAdmin)notify(db,r.userId,'ticket_reply','Support replied','Staff replied to '+r.id+'.','/support/'+r.id);
+    else for(const admin of db.users.filter(u=>u.isAdmin))notify(db,admin.id,'ticket_reply','Player replied to support','@'+auth.user.username+' replied to '+r.id+'.','/support/'+r.id);
+    audit(db,{actorUserId:auth.user.id,action:'support_reply',targetType:'support',targetId:r.id,meta:{attachmentCount:attachments.length}});saveDb(db);return redirect(res,'/support/'+r.id),true;
   }
   const supportClaim=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/claim$/);
   if(req.method==='POST'&&supportClaim){
