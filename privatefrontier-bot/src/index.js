@@ -739,6 +739,75 @@ client.on('interactionCreate', async interaction => {
       return safeReply(interaction, { content: record.id + ' updated.', ephemeral: true });
     }
 
+    if (interaction.isStringSelectMenu() && interaction.customId === 'ticket:new') {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be opened inside the PrivateFrontier server.', ephemeral: true });
+      const categoryKey = interaction.values[0];
+      const modal = buildTicketModal(categoryKey);
+      if (!modal) return safeReply(interaction, { content: 'That ticket category is unavailable.', ephemeral: true });
+      return interaction.showModal(modal);
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket:submit:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be submitted inside the PrivateFrontier server.', ephemeral: true });
+
+      const categoryKey = interaction.customId.split(':')[2];
+      const category = TICKET_CATEGORIES[categoryKey];
+      if (!category) return safeReply(interaction, { content: 'Unknown ticket category.', ephemeral: true });
+
+      const wait = cooldownHit('ticket:' + interaction.guildId + ':' + interaction.user.id, 60000);
+      if (wait > 0) return safeReply(interaction, { content: 'Please wait ' + Math.ceil(wait / 1000) + ' seconds before opening another ticket.', ephemeral: true });
+
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+      if (!config.supportChannelId) return safeReply(interaction, {
+        embeds: [embed('Support is not configured', 'A server manager needs to run /setup set and choose a support channel.', COLORS.yellow)],
+        ephemeral: true
+      });
+
+      const matchLink = getModalValue(interaction, 'match_link');
+      if (category.matchLink === 'required' && !matchLink) {
+        return safeReply(interaction, { content: 'A PrivateFrontier match link is required for this ticket type.', ephemeral: true });
+      }
+      if (matchLink && !validMatchLink(matchLink)) {
+        return safeReply(interaction, {
+          content: 'That does not look like a valid PrivateFrontier match link. Paste the full match URL from the website.',
+          ephemeral: true
+        });
+      }
+
+      const details = getModalValue(interaction, 'details');
+      const record = createCase(state, {
+        guildId: interaction.guildId,
+        userId: interaction.user.id,
+        type: 'support',
+        category: categoryKey,
+        categoryLabel: category.label,
+        subject: category.label,
+        matchLink: matchLink || null,
+        details: truncate(details, 3500)
+      });
+
+      const sent = await sendCaseToStaff(interaction.guild, config, record);
+      if (!sent) {
+        return safeReply(interaction, {
+          embeds: [errorEmbed('I could not send this ticket to the staff support channel. Check the configured channel and bot permissions.')],
+          ephemeral: true
+        });
+      }
+
+      saveState(state);
+      await sendGuildLog(interaction.guild, config, embed(
+        'Support ticket opened',
+        '**' + record.id + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>' + (matchLink ? '\nMatch: ' + matchLink : ''),
+        COLORS.navy
+      ));
+
+      return safeReply(interaction, {
+        embeds: [embed('Ticket submitted', 'Your ticket is **' + record.id + '**. Staff can now review it.', COLORS.green)],
+        ephemeral: true
+      });
+    }
+
     if (interaction.isModalSubmit() && interaction.customId === 'support:open') {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Support cases must be submitted inside the server.', ephemeral: true });
       const wait = cooldownHit('support:' + interaction.guildId + ':' + interaction.user.id, 60000);
@@ -778,6 +847,7 @@ client.on('interactionCreate', async interaction => {
         { name: 'Account', value: '`/link` `/unlink` `/profile` `/balance`' },
         { name: 'Competition', value: '`/matches` `/match` `/leaderboard` `/tournaments`' },
         { name: 'Support', value: '`/support` `/report` `/case`' },
+        { name: 'Ticket panel', value: '`/ticketpanel` posts the category selector for players.' },
         { name: 'Staff cases', value: '`/cases` `/case_note` `/case_reply`' },
         { name: 'Competition staff', value: '`/matchpost` `/tournamentpost`' },
         { name: 'Moderation', value: '`/warn` `/warnings` `/clearwarnings` `/modhistory` `/timeout` `/untimeout` `/kick` `/ban` `/unban` `/purge`' },
@@ -820,7 +890,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'botinfo') {
       return interaction.reply({
         embeds: [embed('FrontierBOT',
-          '**Version:** 3.0\n**Servers:** ' + client.guilds.cache.size +
+          '**Version:** 4.0\n**Servers:** ' + client.guilds.cache.size +
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
           '\n**Persistent moderation:** Enabled')],
@@ -859,6 +929,24 @@ client.on('interactionCreate', async interaction => {
           { name: 'Roles', value: member ? String(Math.max(0, member.roles.cache.size - 1)) : 'Unknown', inline: true }
         );
       return interaction.reply({ embeds: [info], ephemeral: true });
+    }
+
+    if (interaction.commandName === 'ticketpanel') {
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+        return interaction.reply({ content: 'Manage Server permission required.', ephemeral: true });
+      }
+      const target = interaction.options.getChannel('channel') || interaction.channel;
+      if (!target?.isTextBased()) return interaction.reply({ content: 'Choose a text channel for the ticket panel.', ephemeral: true });
+
+      await target.send({
+        embeds: [ticketPanelEmbed()],
+        components: [ticketPanelRow()]
+      });
+
+      return interaction.reply({
+        content: 'Support panel posted in <#' + target.id + '>.',
+        ephemeral: true
+      });
     }
 
     if (interaction.commandName === 'support') {
