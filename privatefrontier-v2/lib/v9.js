@@ -460,7 +460,7 @@ async function handle(ctx){
       };
       saveDb(db);
     }
-    const filters=hasFilter?auth.user.matchFilters:(auth.user.matchFilters||{});
+    const filters={...(hasFilter?auth.user.matchFilters:(auth.user.matchFilters||{})),tab:String(url.searchParams.get('tab')||'available')};
     return send(res,200,v.matchesPage(db,auth.user,url.searchParams.get('msg')||'',filters)),true;
   }
 
