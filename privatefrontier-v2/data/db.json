@@ -1,142 +1,15 @@
 {
-  "users": [
-    {
-      "id": "usr_dec865ea5e5e4766",
-      "username": "owner",
-      "email": "owner@privatefrontier.gg",
-      "passwordHash": "5114ad25e059b48c8dd26d0fe302f7a1:3fccd7c666b3552056a7eb02380d9757621e7c9d608b8f5bb52b7d0ff9a6631b2020d4bb8ff33beb2243ba4656a46dc4b4e8b00ac1bf315d6afcc8c31ef117d4",
-      "isAdmin": true,
-      "createdAt": "2026-10-06T23:17:58.406Z",
-      "balanceCents": 9500
-    },
-    {
-      "id": "usr_f6f6912efdb98975",
-      "username": "asaf",
-      "email": "hhxxasaf@gmail.com",
-      "passwordHash": "398fea2ffb79a44ab6d38ee58cf57df8:6d2576e8481b27f3140c0d1f112ba7afe365803e819d069f9efb876138c7de42105230aaf9917e41f69d6a6e6cd1f6512a015a76726ab734eca6e134d0026ca7",
-      "isAdmin": false,
-      "createdAt": "2026-10-06T23:20:11.591Z",
-      "balanceCents": 9500
-    }
-  ],
-  "inviteCodes": [
-    {
-      "id": "inv_694de16148d9d0e5",
-      "code": "PF-4GER-A4BV",
-      "createdByUserId": "usr_dec865ea5e5e4766",
-      "createdAt": "2026-10-06T23:19:49.345Z",
-      "usedByUserId": "usr_f6f6912efdb98975",
-      "usedAt": "2026-10-06T23:20:11.591Z",
-      "revokedAt": null
-    }
-  ],
-  "matches": [
-    {
-      "id": "mat_924d5ee2247dadc9",
-      "mode": "1v1",
-      "region": "EU",
-      "entryCents": 500,
-      "creatorId": "usr_f6f6912efdb98975",
-      "joinerId": "usr_dec865ea5e5e4766",
-      "status": "settled",
-      "reports": [
-        {
-          "reporterId": "usr_dec865ea5e5e4766",
-          "winnerId": "usr_dec865ea5e5e4766",
-          "createdAt": "2026-10-06T23:21:02.516Z"
-        },
-        {
-          "reporterId": "usr_f6f6912efdb98975",
-          "winnerId": "usr_dec865ea5e5e4766",
-          "createdAt": "2026-10-06T23:21:07.355Z"
-        }
-      ],
-      "createdAt": "2026-10-06T23:20:26.904Z",
-      "joinedAt": "2026-10-06T23:20:43.487Z",
-      "winnerId": "usr_dec865ea5e5e4766",
-      "prizeCents": 900,
-      "feeCents": 100,
-      "settledBy": "players",
-      "settledAt": "2026-10-06T23:21:07.355Z"
-    }
-  ],
+  "users": [],
+  "inviteCodes": [],
+  "matches": [],
   "tournaments": [],
-  "ledger": [
-    {
-      "id": "txn_5e76f9260dd0e21d",
-      "userId": "usr_dec865ea5e5e4766",
-      "amountCents": 10000,
-      "type": "test_credit",
-      "matchId": null,
-      "tournamentId": null,
-      "note": "Owner test balance",
-      "createdAt": "2026-10-06T23:17:58.407Z"
-    },
-    {
-      "id": "txn_7bbf9b3ebd615632",
-      "userId": "usr_f6f6912efdb98975",
-      "amountCents": 10000,
-      "type": "test_credit",
-      "matchId": null,
-      "tournamentId": null,
-      "note": "Starting test balance",
-      "createdAt": "2026-10-06T23:20:11.591Z"
-    },
-    {
-      "id": "txn_e3a6c23662f84e98",
-      "userId": "usr_f6f6912efdb98975",
-      "amountCents": -500,
-      "type": "match_lock",
-      "matchId": "mat_924d5ee2247dadc9",
-      "tournamentId": null,
-      "note": "Entry locked",
-      "createdAt": "2026-10-06T23:20:26.904Z"
-    },
-    {
-      "id": "txn_f6458ec7d32b32bb",
-      "userId": "usr_dec865ea5e5e4766",
-      "amountCents": -500,
-      "type": "match_lock",
-      "matchId": "mat_924d5ee2247dadc9",
-      "tournamentId": null,
-      "note": "Entry locked",
-      "createdAt": "2026-10-06T23:20:43.487Z"
-    },
-    {
-      "id": "txn_adeeafc5584a7e63",
-      "userId": "usr_dec865ea5e5e4766",
-      "amountCents": 900,
-      "type": "match_prize",
-      "matchId": "mat_924d5ee2247dadc9",
-      "tournamentId": null,
-      "note": "1v1 win",
-      "createdAt": "2026-10-06T23:21:07.355Z"
-    }
-  ],
-  "sessions": [
-    {
-      "id": "ses_7874f5faee7db3d4",
-      "token": "805ea662b9947f44b655981d0fd45581da0b123c14785ddd6aac3c75ff7d07d8",
-      "userId": "usr_dec865ea5e5e4766",
-      "createdAt": "2026-10-06T23:18:45.032Z",
-      "expiresAt": "2026-10-13T23:18:45.032Z"
-    },
-    {
-      "id": "ses_4c8ac1ce53cf38ab",
-      "token": "ed6058854f3e61fc69251410ea267eed80bc9cd264a0c16be4f3822c52b20393",
-      "userId": "usr_f6f6912efdb98975",
-      "createdAt": "2026-10-06T23:20:11.591Z",
-      "expiresAt": "2026-10-13T23:20:11.591Z"
-    }
-  ],
-  "adminActions": [
-    {
-      "id": "adm_6dd58d3edbd4514f",
-      "adminId": "usr_dec865ea5e5e4766",
-      "action": "Generated 1 invite code(s)",
-      "createdAt": "2026-10-06T23:19:49.345Z"
-    }
-  ],
+  "teams": [],
+  "teamInvites": [],
+  "supportRequests": [],
+  "ledger": [],
+  "sessions": [],
+  "adminActions": [],
+  "bannedIps": [],
   "settings": {
     "platformFeePercent": 10,
     "startingTestBalanceCents": 10000,
@@ -148,6 +21,15 @@
     "modes": [
       "1v1",
       "2v2"
+    ],
+    "allowedFirstTo": [
+      3,
+      5,
+      7
+    ],
+    "rulesets": [
+      "Standard",
+      "Competitive"
     ],
     "allowedEntriesCents": [
       500,
