@@ -623,6 +623,130 @@ async function handler(req, res) {
     return send(res, 200, views.walletPage(db, auth.user));
   }
 
+  if (req.method === 'GET' && pathname === '/teams') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.teamsPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  if (req.method === 'GET' && pathname === '/teams/create') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    return send(res, 200, views.createTeamPage(db, auth.user, ''));
+  }
+
+  if (req.method === 'POST' && pathname === '/teams/create') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const name = String(body.name || '').trim();
+    const owned = db.teams.filter((t) => t.ownerId === auth.user.id).length;
+    const memberOf = db.teams.filter((t) => (t.memberIds || []).includes(auth.user.id)).length;
+    const invalid = !/^[A-Za-z0-9 _.-]{2,28}$/.test(name) ? 'Team name must be 2–28 characters.'
+      : db.teams.some((t) => t.name.toLowerCase() === name.toLowerCase()) ? 'That team name is already taken.'
+      : owned >= 5 ? 'You can own up to 5 teams.'
+      : memberOf >= 12 ? 'You are already in the maximum number of teams.'
+      : '';
+    if (invalid) return send(res, 400, views.createTeamPage(db, auth.user, invalid));
+
+    const team = {
+      id: id('team'),
+      name,
+      ownerId: auth.user.id,
+      memberIds: [auth.user.id],
+      maxMembers: 5,
+      wins: 0,
+      losses: 0,
+      createdAt: now()
+    };
+    db.teams.push(team);
+    saveDb(db);
+    return redirect(res, '/teams?msg=' + encodeURIComponent('Team created.'));
+  }
+
+  const teamInvite = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/invite$/);
+  if (req.method === 'POST' && teamInvite) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const team = db.teams.find((t) => t.id === teamInvite[1]);
+    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    const body = await parseBody(req);
+    const username = String(body.username || '').trim().replace(/^@/, '');
+    const target = db.users.find((u) => u.username.toLowerCase() === username.toLowerCase());
+    if (!target) return redirect(res, '/teams?msg=' + encodeURIComponent('Player not found.'));
+    if ((team.memberIds || []).includes(target.id)) return redirect(res, '/teams?msg=' + encodeURIComponent('That player is already on the team.'));
+    if ((team.memberIds || []).length >= (team.maxMembers || 5)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
+    const existing = db.teamInvites.find((x) => x.teamId === team.id && x.invitedUserId === target.id && x.status === 'pending');
+    if (!existing) {
+      db.teamInvites.push({
+        id: id('tinv'),
+        teamId: team.id,
+        invitedUserId: target.id,
+        invitedByUserId: auth.user.id,
+        status: 'pending',
+        createdAt: now()
+      });
+      saveDb(db);
+    }
+    return redirect(res, '/teams?msg=' + encodeURIComponent('Team invite sent.'));
+  }
+
+  const teamInviteAction = pathname.match(/^\/teams\/invites\/(tinv_[a-f0-9]+)\/(accept|decline)$/);
+  if (req.method === 'POST' && teamInviteAction) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const invite = db.teamInvites.find((x) => x.id === teamInviteAction[1] && x.invitedUserId === auth.user.id && x.status === 'pending');
+    if (!invite) return redirect(res, '/teams?msg=' + encodeURIComponent('Invite not found.'));
+    const team = db.teams.find((t) => t.id === invite.teamId);
+    if (!team) {
+      invite.status = 'expired';
+      saveDb(db);
+      return redirect(res, '/teams?msg=' + encodeURIComponent('That team no longer exists.'));
+    }
+    if (teamInviteAction[2] === 'accept') {
+      if ((team.memberIds || []).length >= (team.maxMembers || 5)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
+      if (!team.memberIds.includes(auth.user.id)) team.memberIds.push(auth.user.id);
+      invite.status = 'accepted';
+      invite.respondedAt = now();
+    } else {
+      invite.status = 'declined';
+      invite.respondedAt = now();
+    }
+    saveDb(db);
+    return redirect(res, '/teams?msg=' + encodeURIComponent(teamInviteAction[2] === 'accept' ? 'Team joined.' : 'Invite declined.'));
+  }
+
+  const teamLeave = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/leave$/);
+  if (req.method === 'POST' && teamLeave) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const team = db.teams.find((t) => t.id === teamLeave[1]);
+    if (!team || !team.memberIds.includes(auth.user.id)) return redirect(res, '/teams');
+    if (team.ownerId === auth.user.id) return redirect(res, '/teams?msg=' + encodeURIComponent('Team owners must delete the team instead of leaving it.'));
+    team.memberIds = team.memberIds.filter((uid) => uid !== auth.user.id);
+    saveDb(db);
+    return redirect(res, '/teams?msg=' + encodeURIComponent('You left the team.'));
+  }
+
+  const teamRemove = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/remove$/);
+  if (req.method === 'POST' && teamRemove) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const team = db.teams.find((t) => t.id === teamRemove[1]);
+    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    const body = await parseBody(req);
+    const memberId = String(body.memberId || '');
+    if (memberId && memberId !== team.ownerId) {
+      team.memberIds = team.memberIds.filter((uid) => uid !== memberId);
+      saveDb(db);
+    }
+    return redirect(res, '/teams?msg=' + encodeURIComponent('Team member updated.'));
+  }
+
+  const teamDelete = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/delete$/);
+  if (req.method === 'POST' && teamDelete) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const team = db.teams.find((t) => t.id === teamDelete[1]);
+    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    db.teams = db.teams.filter((t) => t.id !== team.id);
+    db.teamInvites = db.teamInvites.filter((x) => x.teamId !== team.id);
+    saveDb(db);
+    return redirect(res, '/teams?msg=' + encodeURIComponent('Team deleted.'));
+  }
+
   if (req.method === 'GET' && pathname === '/tournaments') {
     const auth = requireUser(req, res, db); if (!auth) return;
     return send(res, 200, views.tournamentsPage(db, auth.user));
