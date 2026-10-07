@@ -784,6 +784,94 @@ async function handler(req, res) {
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
 
+    const reopenRequestApi = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/reopen-request$/);
+    if (req.method === 'POST' && reopenRequestApi) {
+      const request = db.supportRequests.find((r) => r.id === reopenRequestApi[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      if (!['resolved', 'closed'].includes(String(request.status || ''))) {
+        return sendJson(res, 409, { message: 'Only resolved tickets can request reopening.' });
+      }
+      if (request.reopenRequest?.status === 'pending') {
+        return sendJson(res, 409, { message: 'A reopen request is already pending review.' });
+      }
+
+      const body = await parseJsonBody(req);
+      const requestedByDiscordId = String(body.requestedByDiscordId || '').trim() || request.discordUserId || null;
+      const reason = String(body.reason || '').trim();
+      const whatChanged = String(body.whatChanged || '').trim();
+      const evidenceUrl = String(body.evidenceUrl || '').trim();
+
+      if (reason.length < 10 || reason.length > 1500) return sendJson(res, 400, { message: 'Explain why this ticket should be reopened in 10–1500 characters.' });
+      if (whatChanged.length < 5 || whatChanged.length > 1500) return sendJson(res, 400, { message: 'Explain what changed since resolution in 5–1500 characters.' });
+      if (evidenceUrl && !validStreamableUrl(evidenceUrl)) return sendJson(res, 400, { message: 'New evidence must be a Streamable link.' });
+
+      request.reopenRequest = {
+        id: id('reopen'),
+        status: 'pending',
+        requestedByDiscordId,
+        reason,
+        whatChanged,
+        evidenceUrl: evidenceUrl || null,
+        requestedAt: now(),
+        discordReviewChannelId: null,
+        discordReviewMessageId: null,
+        reviewedByDiscordId: null,
+        reviewedAt: null,
+        decisionNote: null
+      };
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 201, { request: supportBotView(db, request) });
+    }
+
+    const reopenReviewLink = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/reopen-review-link$/);
+    if (req.method === 'POST' && reopenReviewLink) {
+      const request = db.supportRequests.find((r) => r.id === reopenReviewLink[1]);
+      if (!request || request.reopenRequest?.status !== 'pending') return sendJson(res, 404, { message: 'Pending reopen request not found.' });
+      const body = await parseJsonBody(req);
+      request.reopenRequest.discordReviewChannelId = String(body.channelId || '');
+      request.reopenRequest.discordReviewMessageId = String(body.messageId || '');
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const reopenDecision = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/reopen-decision$/);
+    if (req.method === 'POST' && reopenDecision) {
+      const request = db.supportRequests.find((r) => r.id === reopenDecision[1]);
+      if (!request || request.reopenRequest?.status !== 'pending') return sendJson(res, 404, { message: 'Pending reopen request not found.' });
+      const body = await parseJsonBody(req);
+      const decision = String(body.decision || '').toLowerCase();
+      const reviewerDiscordId = String(body.reviewerDiscordId || '').trim();
+      const note = String(body.note || '').trim();
+
+      if (!['approved', 'denied'].includes(decision)) return sendJson(res, 400, { message: 'Invalid reopen decision.' });
+      if (!/^\d{10,30}$/.test(reviewerDiscordId)) return sendJson(res, 400, { message: 'Valid reviewer Discord ID required.' });
+      if (decision === 'denied' && note.length < 5) return sendJson(res, 400, { message: 'Please provide a short reason when denying a reopen request.' });
+      if (note.length > 1000) return sendJson(res, 400, { message: 'Review note is too long.' });
+
+      request.reopenRequest.status = decision;
+      request.reopenRequest.reviewedByDiscordId = reviewerDiscordId;
+      request.reopenRequest.reviewedAt = now();
+      request.reopenRequest.decisionNote = note || null;
+
+      if (decision === 'approved') {
+        request.status = 'open';
+        request.claimedByDiscordId = null;
+        request.claimedAt = null;
+        request.resolvedAt = null;
+        request.resolvedByDiscordId = null;
+        request.emergencyEscalatedAt = null;
+        request.emergencyEscalatedByDiscordId = null;
+      }
+
+      request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+
     const stateDelivered = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/state-delivered$/);
     if (req.method === 'POST' && stateDelivered) {
       const request = db.supportRequests.find((r) => r.id === stateDelivered[1]);
