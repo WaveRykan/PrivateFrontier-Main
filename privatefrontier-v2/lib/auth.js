@@ -14,14 +14,17 @@ function verifyPassword(password, stored) {
   return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
-function createSession(db, userId) {
+function createSession(db, userId, metadata = {}) {
   const token = crypto.randomBytes(32).toString('hex');
   db.sessions = db.sessions.filter((s) => new Date(s.expiresAt).getTime() > Date.now());
   db.sessions.push({
     id: id('ses'),
     token,
     userId,
+    ip: String(metadata.ip || '').slice(0,120),
+    userAgent: String(metadata.userAgent || '').slice(0,500),
     createdAt: now(),
+    lastSeenAt: now(),
     expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 7).toISOString()
   });
   return token;
@@ -31,7 +34,13 @@ function getSessionUser(db, token) {
   if (!token) return null;
   const session = db.sessions.find((s) => s.token === token && new Date(s.expiresAt).getTime() > Date.now());
   if (!session) return null;
+  session.lastSeenAt = now();
   return db.users.find((u) => u.id === session.userId) || null;
+}
+
+function getSession(db, token) {
+  if (!token) return null;
+  return db.sessions.find((s) => s.token === token && new Date(s.expiresAt).getTime() > Date.now()) || null;
 }
 
 function destroySession(db, token) {
@@ -62,6 +71,7 @@ module.exports = {
   verifyPassword,
   createSession,
   getSessionUser,
+  getSession,
   destroySession,
   parseCookies,
   sessionCookie,
