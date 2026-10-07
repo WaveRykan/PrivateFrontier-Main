@@ -88,6 +88,8 @@ function normalizeUser(user) {
   user.quickMatchPresets = user.quickMatchPresets.slice(0, 2);
   if (user.lastMatchSettings === undefined) user.lastMatchSettings = null;
   if (!user.savedMatchFilters || typeof user.savedMatchFilters !== 'object') user.savedMatchFilters = { mode: '', region: '', platform: '', entry: '' };
+  if (user.accountStanding === undefined) user.accountStanding = 'good';
+  if (!Array.isArray(user.staffNotes)) user.staffNotes = [];
   if (user.referralCode === undefined) user.referralCode = null;
   if (user.referredByUserId === undefined) user.referredByUserId = null;
   if (user.referralQualifiedAt === undefined) user.referralQualifiedAt = null;
