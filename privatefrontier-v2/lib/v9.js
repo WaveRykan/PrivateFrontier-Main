@@ -470,6 +470,37 @@ async function handle(ctx){
   if(req.method==='GET'&&matchView){
     const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,'Match not found.'),true;let changed=applyDeadlines(db,match);if(markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&!auth.user.isAdmin)return send(res,403,'This match is private to its participants.'),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
   }
+  const matchLive=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/live$/);
+  if(req.method==='GET'&&matchLive){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const match=db.matches.find(m=>m.id===matchLive[1]);
+    if(!match)return sendJson(res,404,{message:'Match not found'}),true;
+    if(!match.spectatorVisible&&!participant(match,auth.user.id)&&!auth.user.isAdmin)return sendJson(res,403,{message:'Private match'}),true;
+    let changed=applyDeadlines(db,match);
+    if(participant(match,auth.user.id)&&markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;
+    if(changed)saveDb(db);
+    const round=Number(match.evidenceRound||1);
+    const currentEvidence=(match.evidence||[]).filter(e=>Number(e.round||1)===round);
+    const controls={
+      status:String(match.status||''),
+      ready:[...(match.readyUserIds||[])].sort(),
+      reports:Number((match.reports||[]).length),
+      evidenceRound:round,
+      evidenceCount:currentEvidence.length,
+      cancelVotes:[...(match.cancelVotes||[])].sort(),
+      joinerPlayerIds:[...(match.joinerPlayerIds||[])].sort(),
+      resultAvailableAt:match.resultAvailableAt||null,
+      disputeDeadlineAt:match.disputeDeadlineAt||null,
+      disputePausedAt:match.disputePausedAt||null
+    };
+    return sendJson(res,200,{
+      id:match.id,
+      controls,
+      events:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:e.text,createdAt:e.createdAt})),
+      chat:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:m.userId,username:db.users.find(u=>u.id===m.userId)?.username||'Player',content:m.content,createdAt:m.createdAt}))
+    }),true;
+  }
+
   const join=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/join$/);
   if(req.method==='POST'&&join){
     const auth=requireUser(req,res,db);if(!auth)return true;
