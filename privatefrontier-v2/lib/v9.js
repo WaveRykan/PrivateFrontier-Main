@@ -184,13 +184,16 @@ function createMatch(db,user,raw={}){
   let entryCents=Number(raw.entryCents||raw.entryPreset||100);
   if(raw.customEntryTokens!==undefined&&String(raw.customEntryTokens).trim()!=='')entryCents=Math.round(Number(raw.customEntryTokens)*100);
   if(String(raw.allIn||'')==='1')entryCents=Math.min(...creatorPlayerIds.map(uid=>userBalance(db,uid)));
-  const min=Number(db.settings.minimumEntryCents||50),max=Number(db.settings.maximumEntryCents||100000);
+  const min=Number(db.settings.minimumEntryCents||50),globalMax=Number(db.settings.maximumEntryCents||100000);
+  const rosterMax=Math.min(...creatorPlayerIds.map(uid=>{const u=db.users.find(x=>x.id===uid);return Number(u?.maxEntryCents||globalMax)}),globalMax);
+  const max=Math.min(globalMax,rosterMax);
   const invalid=!db.settings.modes.includes(mode)?'Invalid mode.'
     :!db.settings.regions.includes(region)?'Invalid region.'
     :!db.settings.rulesets.includes(ruleset)?'Invalid ruleset.'
     :!db.settings.allowedFirstTo.includes(firstTo)?'Invalid score target.'
     :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
-    :entryCents>max?'Entry exceeds the platform maximum.'
+    :entryCents>globalMax?'Entry exceeds the platform maximum.'
+    :entryCents>max?'Entry exceeds a roster member’s personal maximum entry setting.'
     :creatorPlayerIds.some(uid=>userBalance(db,uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available.'
     :'';
   if(invalid)return {error:invalid};
@@ -319,9 +322,12 @@ async function handle(ctx){
   if(req.method==='POST'&&pathname==='/settings/preferences'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req),platform=String(body.platform||''),region=String(body.region||'');
     if(!['pc','mobile','both'].includes(platform)||!db.settings.regions.includes(region))return redirect(res,'/settings?msg='+encodeURIComponent('Invalid preferences.')),true;
-    const before={platformPreference:auth.user.platformPreference,mainRegion:auth.user.mainRegion,acceptableRegions:auth.user.acceptableRegions};
-    auth.user.platformPreference=platform;auth.user.mainRegion=region;auth.user.acceptableRegions=formValues(body,'acceptableRegion').filter(x=>db.settings.regions.includes(x));
-    audit(db,{actorUserId:auth.user.id,action:'preferences_updated',targetType:'user',targetId:auth.user.id,before,after:{platformPreference:platform,mainRegion:region,acceptableRegions:auth.user.acceptableRegions}});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Preferences saved.')),true;
+    const rawMax=String(body.maxEntryTokens||'').trim();
+    const maxEntryCents=rawMax===''?null:Math.round(Number(rawMax)*100);
+    if(maxEntryCents!==null&&(!Number.isInteger(maxEntryCents)||maxEntryCents<Number(db.settings.minimumEntryCents||50)||maxEntryCents>Number(db.settings.maximumEntryCents||100000)))return redirect(res,'/settings?msg='+encodeURIComponent('Personal maximum entry must be within the platform entry limits.')),true;
+    const before={platformPreference:auth.user.platformPreference,mainRegion:auth.user.mainRegion,acceptableRegions:auth.user.acceptableRegions,maxEntryCents:auth.user.maxEntryCents};
+    auth.user.platformPreference=platform;auth.user.mainRegion=region;auth.user.acceptableRegions=formValues(body,'acceptableRegion').filter(x=>db.settings.regions.includes(x));auth.user.maxEntryCents=maxEntryCents;
+    audit(db,{actorUserId:auth.user.id,action:'preferences_updated',targetType:'user',targetId:auth.user.id,before,after:{platformPreference:platform,mainRegion:region,acceptableRegions:auth.user.acceptableRegions,maxEntryCents}});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Preferences saved.')),true;
   }
   if(req.method==='POST'&&pathname==='/settings/notifications'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
@@ -478,6 +484,7 @@ async function handle(ctx){
       joinerPlayerIds=[auth.user.id,roster.teammate.id];joinerTeamId=roster.team.id;joinerTeammate=roster.teammate;
       if(joinerPlayerIds.some(uid=>sideIds(match,'creator').includes(uid)))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('A player cannot be rostered on both sides of the same match.')),true;
     }
+    if(joinerPlayerIds.some(uid=>{const u=db.users.find(x=>x.id===uid);return u?.maxEntryCents&&Number(match.entryCents)>Number(u.maxEntryCents)}))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This entry exceeds a roster member’s personal maximum entry setting.')),true;
     if(joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available.')),true;
     const incompatible=joinerPlayerIds.filter(uid=>{const u=db.users.find(x=>x.id===uid);return match.platformPreference!=='both'&&u&&u.platformPreference!=='both'&&u.platformPreference!==match.platformPreference;});
     if(incompatible.length&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players. Everyone on your roster must be compatible.')),true;
@@ -511,6 +518,7 @@ async function handle(ctx){
     m.readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];
     if(!m.readyUserIds.includes(auth.user.id)){
       if(!hasEntryLock(db,m.id,auth.user.id)){
+        if(auth.user.maxEntryCents&&Number(m.entryCents)>Number(auth.user.maxEntryCents))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This entry is above your personal maximum entry setting. Change it in Settings if you still want to play.')),true;
         if(userBalance(db,auth.user.id)<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
         appendLedger(db,{userId:auth.user.id,amountCents:-Number(m.entryCents||0),type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
         addSystem(m,'@'+auth.user.username+' committed '+money(m.entryCents)+' and is ready.','ready',auth.user.id);
