@@ -429,6 +429,102 @@ async function safeReply(interaction, payload) {
   return interaction.reply(payload).catch(() => {});
 }
 
+async function createConfirmedTicket(interaction, pending) {
+  const category = TICKET_CATEGORIES[pending.categoryKey];
+  if (!category) return safeReply(interaction, { content: 'That ticket category is no longer available.', embeds: [], components: [] });
+
+  const wait = cooldownHit('ticket:' + pending.guildId + ':' + pending.userId, 60000);
+  if (wait > 0) {
+    return safeReply(interaction, {
+      content: 'Please wait ' + Math.ceil(wait / 1000) + ' seconds before opening another ticket.',
+      embeds: [],
+      components: []
+    });
+  }
+
+  const state = loadState();
+  const config = guildConfig(state, pending.guildId);
+  if (!config.supportChannelId) {
+    return safeReply(interaction, {
+      embeds: [embed('Support is not configured', 'A server manager needs to run /setup set and choose a support channel.', COLORS.yellow)],
+      components: []
+    });
+  }
+
+  if (api.enabled) {
+    try {
+      const synced = await api.supportCreate({
+        discordId: pending.userId,
+        discordUsername: pending.discordUsername,
+        guildId: pending.guildId,
+        category: pending.categoryKey,
+        matchLink: pending.matchLink || '',
+        evidenceUrl: pending.evidenceUrl || '',
+        details: pending.details
+      });
+
+      await syncSupportOutbox().catch(() => {});
+      const syncedId = synced.request?.id || 'ticket';
+
+      await sendGuildLog(interaction.guild, config, embed(
+        'Synced support ticket opened',
+        '**' + syncedId + '** • ' + category.label + '\nSubmitted by <@' + pending.userId + '>',
+        COLORS.navy
+      ));
+
+      return safeReply(interaction, {
+        content: '',
+        embeds: [embed(
+          'Ticket opened',
+          'Your private support room is being created for **' + syncedId + '**. Staff can reply from Discord or the website.',
+          COLORS.green
+        )],
+        components: []
+      });
+    } catch (err) {
+      return safeReply(interaction, {
+        content: '',
+        embeds: [errorEmbed(err.message || 'The website support sync could not create this ticket.')],
+        components: []
+      });
+    }
+  }
+
+  const record = createCase(state, {
+    guildId: pending.guildId,
+    userId: pending.userId,
+    type: 'support',
+    category: pending.categoryKey,
+    categoryLabel: category.label,
+    subject: category.label,
+    matchLink: pending.matchLink || null,
+    evidenceUrl: pending.evidenceUrl || null,
+    details: truncate(pending.details, 3500)
+  });
+
+  const sent = await sendCaseToStaff(interaction.guild, config, record);
+  if (!sent) {
+    return safeReply(interaction, {
+      content: '',
+      embeds: [errorEmbed('I could not send this ticket to the staff support channel. Check the configured channel and bot permissions.')],
+      components: []
+    });
+  }
+
+  saveState(state);
+  await sendGuildLog(interaction.guild, config, embed(
+    'Support ticket opened',
+    '**' + record.id + '** • ' + category.label + '\nSubmitted by <@' + pending.userId + '>',
+    COLORS.navy
+  ));
+
+  return safeReply(interaction, {
+    content: '',
+    embeds: [embed('Ticket opened', 'Your ticket is **' + record.id + '**. Staff can now review it.', COLORS.green)],
+    components: []
+  });
+}
+
 function caseEmbed(record) {
   const e = embed(record.type === 'report' ? `Player Report ${record.id}` : `Support Case ${record.id}`, record.details || 'No details provided.')
     .addFields(
