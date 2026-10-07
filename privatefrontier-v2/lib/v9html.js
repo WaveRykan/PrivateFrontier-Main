@@ -122,6 +122,8 @@ function referralsPage(db,user,message=''){
 
 function walletPage(db,user,message='',filter='all'){
   const available=userBalance(db,user.id), locked=userLockedBalance(db,user.id), total=available+locked;
+  const streamer=Boolean(user.streamerMode?.enabled),hideBalance=streamer&&user.streamerMode?.hideBalance,hideAmounts=hideBalance||(streamer&&user.streamerMode?.hideEarnings);
+  const shown=(cents)=>hideBalance?'•••• Tokens':money(cents);
   const groups={
     matches:new Set(['match_lock','match_prize']),
     refunds:new Set(['match_refund']),
@@ -132,10 +134,10 @@ function walletPage(db,user,message='',filter='all'){
   const valid=['all','matches','refunds','referrals','account'].includes(filter)?filter:'all';
   if(valid!=='all')tx=tx.filter(e=>groups[valid]?.has(e.type));
   const tab=(key,label)=>`<a class="${valid===key?'active':''}" href="/transactions?type=${key}">${label}</a>`;
-  return base.layout({title:'Transactions',user,active:'wallet',body:`<main class="app-shell"><section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1>${money(available)}</h1><p>Available · ${money(locked)} locked · ${money(total)} total account value</p></div><div class="wallet-actions"><button class="button secondary disabled" disabled>Add Tokens · disabled</button><button class="button secondary disabled" disabled>Withdraw · disabled</button></div></section>${notice(message)}
+  return base.layout({title:'Transactions',user,active:'wallet',body:`<main class="app-shell"><section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1>${shown(available)}</h1><p>Available · ${shown(locked)} locked · ${shown(total)} total account value</p></div><div class="wallet-actions"><button class="button secondary disabled" disabled>Add Tokens · disabled</button><button class="button secondary disabled" disabled>Withdraw · disabled</button></div></section>${notice(message)}
   <div class="notice-bar"><b>TEST MODE</b><span>Tokens are platform test credits in this build. Real-money deposits and withdrawals remain disabled.</span></div>
   <div class="tab-row transaction-tabs">${tab('all','All')}${tab('matches','Matches')}${tab('refunds','Refunds')}${tab('referrals','Referrals')}${tab('account','Account')}</div>
-  <section class="panel"><div class="panel-head"><h3>Transactions</h3><span>${tx.length} records · unique transaction IDs</span></div><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code>${esc(t.id)}</code><span><b>${esc(t.note||String(t.type).replaceAll('_',' '))}</b><small>${fmt(t.createdAt)} · ${esc(t.type)}${t.matchId?' · '+esc(t.matchId):''}${t.referralId?' · '+esc(t.referralId):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${t.amountCents>=0?'+':''}${money(t.amountCents)}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy</button></div>`).join('')||'<div class="empty">No transactions in this category.</div>'}</div></section>
+  <section class="panel"><div class="panel-head"><h3>Transactions</h3><span>${tx.length} records · unique transaction IDs</span></div><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code>${esc(t.id)}</code><span><b>${esc(t.note||String(t.type).replaceAll('_',' '))}</b><small>${fmt(t.createdAt)} · ${esc(t.type)}${t.matchId?' · '+esc(t.matchId):''}${t.referralId?' · '+esc(t.referralId):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${hideAmounts?'••••':((t.amountCents>=0?'+':'')+money(t.amountCents))}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy</button></div>`).join('')||'<div class="empty">No transactions in this category.</div>'}</div></section>
   <script>document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1200)})</script></main>`});
 }
 
