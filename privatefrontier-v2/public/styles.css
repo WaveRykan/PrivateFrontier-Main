@@ -2395,3 +2395,102 @@ body{font-family:"Rubik",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-s
   .queue-command-copy{align-items:flex-start;flex-direction:column}
   .match-offer-received{align-items:flex-start;flex-direction:column}
 }
+
+
+/* ==========================================================================
+   Piece 4 — fixed 2-player teams + no-scroll desktop match room
+   ========================================================================== */
+.team-create-shell{max-width:920px}
+.team-create-panel{padding:20px}
+.team-card-2v2{display:flex;flex-direction:column;gap:14px}
+.team-roster-2v2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.team-slot{min-height:78px;display:flex;align-items:center;gap:11px;padding:12px;border:1px solid var(--hairline);border-radius:10px;background:#0d0d0f}
+.team-slot>span:not(.avatar):not(.team-open-plus){display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.team-slot small{font-size:9px;font-weight:800;letter-spacing:.1em;color:var(--ink-4)}
+.team-slot b{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.team-slot.open{border-style:dashed;color:var(--ink-4)}
+.team-open-plus{width:34px;height:34px;display:grid;place-items:center;flex:none;border:1px dashed var(--hairline-2);border-radius:50%;font-size:19px}
+.team-slot .team-member-controls{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
+.team-slot .team-member-controls form{display:flex}
+.team-ready-strip{display:flex;align-items:center;gap:10px;padding:12px 14px;border:1px solid rgba(0,217,160,.22);border-radius:9px;background:var(--success-soft)}
+.team-ready-strip>span{width:28px;height:28px;display:grid;place-items:center;border-radius:50%;background:rgba(0,217,160,.14);color:var(--success);font-weight:900}
+.team-ready-strip>div{display:flex;flex-direction:column}
+.team-ready-strip small{color:var(--ink-4)}
+.team-capacity-warning{display:flex;flex-direction:column;gap:3px}
+.team-invite-form{grid-template-columns:minmax(0,1fr) auto}
+.team-card-2v2 .team-footer-actions{margin-top:auto}
+
+.match-workspace-grid{display:grid;grid-template-columns:260px minmax(0,1fr) 360px;gap:12px;align-items:stretch}
+.match-workspace-left,.match-workspace-chat,.match-workspace-center{min-width:0}
+.match-workspace-left{display:flex;flex-direction:column;overflow:auto}
+.match-workspace-left .panel-head{flex:none}
+.match-workspace-details{flex:1}
+.match-workspace-details>span{min-height:49px;padding:9px 13px}
+.match-workspace-details>span b{max-width:145px;text-align:right;font-size:11px;overflow-wrap:anywhere}
+.match-workspace-links{display:flex;flex-wrap:wrap;gap:6px;padding:12px;border-top:1px solid var(--hairline)}
+.match-workspace-links>a{font-size:10px}
+.match-workspace-center{display:flex;flex-direction:column;gap:10px;min-height:0}
+.match-workspace-center .match-command{flex:none;padding:15px}
+.match-workspace-center .match-command-title h1{margin:2px 0 4px;font-size:30px}
+.match-workspace-center .match-command-title p{font-size:10px}
+.match-workspace-center .match-meta-grid{grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:6px;margin:11px 0}
+.match-workspace-center .match-meta-grid>div{min-height:50px;padding:8px 10px}
+.match-workspace-center .match-meta-grid small{font-size:9px}
+.match-workspace-center .match-meta-grid b{font-size:12px;margin-top:2px}
+.match-workspace-center .team-duel-grid{grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr);gap:7px}
+.match-workspace-center .team-side{padding:10px}
+.match-workspace-center .team-side-head{margin-bottom:9px;font-size:9px}
+.match-workspace-center .roster-player{padding:5px 0}
+.match-workspace-center .action-panel{flex:1;min-height:0;margin-top:0;overflow:auto}
+.match-workspace-center .action-panel .panel-head{position:sticky;top:0;z-index:3;background:var(--carbon-surface)}
+.match-workspace-center .action-panel .panel-body{padding:13px}
+.match-workspace-chat{display:flex;flex-direction:column;overflow:hidden}
+.match-workspace-chat .panel-head{flex:none}
+.match-workspace-chat .match-feed{flex:1;min-height:0;max-height:none;overflow:auto}
+.match-workspace-chat .match-chat-form{flex:none}
+.match-outcome-card{display:flex;flex-direction:column;gap:4px;padding:14px;border:1px solid var(--hairline);border-radius:10px;background:#0d0d0f}
+.match-outcome-card small{font-size:9px;font-weight:900;letter-spacing:.14em}
+.match-outcome-card b{font-size:20px}
+.match-outcome-card span{color:var(--ink-3);font-size:11px}
+.match-outcome-card.win{border-color:rgba(0,217,160,.25);background:var(--success-soft)}
+.match-outcome-card.win small{color:var(--success)}
+.match-outcome-card.loss{border-color:rgba(255,107,125,.24);background:rgba(255,107,125,.06)}
+.match-outcome-card.loss small{color:#ff8a9a}
+.post-match-actions-prominent{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.post-match-actions-prominent form,.post-match-actions-prominent button{width:100%}
+.post-match-actions-prominent button{min-height:46px}
+
+@media(min-width:1101px){
+  body.match-room-body{overflow:hidden}
+  body.match-room-body .main-wrap{height:100vh;overflow:hidden}
+  body.match-room-body .footer{display:none}
+  body.match-room-body .match-shell{height:calc(100vh - 78px);width:min(1540px,calc(100% - 24px));margin:0 auto;padding:9px 0 10px;display:flex;flex-direction:column;overflow:hidden}
+  body.match-room-body .match-id-line{flex:none;margin-bottom:7px}
+  body.match-room-body .match-workspace-grid{flex:1;min-height:0}
+  body.match-room-body .match-workspace-left,
+  body.match-room-body .match-workspace-center,
+  body.match-room-body .match-workspace-chat{height:100%;min-height:0}
+  body.match-room-body .staff-proof-panel,
+  body.match-room-body .staff-match-controls{flex:none;max-height:180px;overflow:auto;margin-top:0}
+}
+@media(max-width:1250px) and (min-width:1101px){
+  .match-workspace-grid{grid-template-columns:225px minmax(0,1fr) 310px}
+  .match-workspace-center .match-command-title h1{font-size:26px}
+  .match-workspace-center .team-side{padding:8px}
+}
+@media(max-width:1100px){
+  body.match-room-body{overflow:auto}
+  body.match-room-body .main-wrap{height:auto;overflow:visible}
+  body.match-room-body .footer{display:flex}
+  body.match-room-body .match-shell{height:auto;overflow:visible}
+  .match-workspace-grid{grid-template-columns:1fr}
+  .match-workspace-left{order:1}
+  .match-workspace-center{order:2}
+  .match-workspace-chat{order:3;min-height:420px}
+  .match-workspace-center .action-panel{overflow:visible}
+}
+@media(max-width:700px){
+  .team-roster-2v2{grid-template-columns:1fr}
+  .team-invite-form{grid-template-columns:1fr}
+  .post-match-actions-prominent{grid-template-columns:1fr}
+}
