@@ -209,8 +209,7 @@ function caseEmbed(record) {
       { name: 'Submitted by', value: `<@${record.userId}>`, inline: true },
       { name: 'Target', value: record.targetUserId ? `<@${record.targetUserId}>` : 'None', inline: true },
       { name: 'Status', value: String(record.status || 'open').toUpperCase(), inline: true },
-      { name: 'Claimed by', value: record.claimedBy ? `<@${record.claimedBy}>` : 'Unclaimed', inline: true },
-      { name: 'Staff notes', value: String(Array.isArray(record.notes) ? record.notes.length : 0), inline: true }
+      { name: 'Claimed by', value: record.claimedBy ? `<@${record.claimedBy}>` : 'Unclaimed', inline: true }
     );
   if (record.closeReason) e.addFields({ name: 'Close reason', value: truncate(record.closeReason, 500), inline: false });
   return e;
@@ -373,7 +372,6 @@ const builders = [
   new SlashCommandBuilder()
     .setName('cases')
     .setDescription('List support and report cases')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
     .addStringOption(o => o.setName('status').setDescription('Case status').setRequired(false).addChoices(
       { name: 'Open', value: 'open' },
       { name: 'Closed', value: 'closed' },
@@ -384,27 +382,23 @@ const builders = [
   new SlashCommandBuilder()
     .setName('case_note')
     .setDescription('Add a private staff note to a case')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
     .addStringOption(o => o.setName('id').setDescription('Case ID').setRequired(true))
     .addStringOption(o => o.setName('note').setDescription('Private staff note').setRequired(true).setMaxLength(1000)),
 
   new SlashCommandBuilder()
     .setName('case_reply')
     .setDescription('Send a case update to the submitter')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
     .addStringOption(o => o.setName('id').setDescription('Case ID').setRequired(true))
     .addStringOption(o => o.setName('message').setDescription('Message to send').setRequired(true).setMaxLength(1500)),
 
   new SlashCommandBuilder()
     .setName('modhistory')
     .setDescription('View stored moderation history for a member')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
     .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true)),
 
   new SlashCommandBuilder()
     .setName('matchpost')
     .setDescription('Post a formatted PrivateFrontier match announcement')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addStringOption(o => o.setName('mode').setDescription('Match mode').setRequired(true).addChoices(
       { name: '1v1', value: '1v1' },
       { name: '2v2', value: '2v2' }
@@ -421,7 +415,6 @@ const builders = [
   new SlashCommandBuilder()
     .setName('tournamentpost')
     .setDescription('Post a formatted PrivateFrontier tournament announcement')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addStringOption(o => o.setName('title').setDescription('Tournament title').setRequired(true).setMaxLength(120))
     .addStringOption(o => o.setName('mode').setDescription('Mode').setRequired(true).addChoices(
       { name: '1v1', value: '1v1' },
@@ -829,6 +822,7 @@ client.on('interactionCreate', async interaction => {
     }
 
     if (interaction.commandName === 'modhistory') {
+      if (!hasStaffAccess(interaction, config)) return interaction.reply({ content: 'Staff access required.', ephemeral: true });
       const target = interaction.options.getUser('user', true);
       const history = getModerationHistory(state, interaction.guildId, target.id).slice(-15).reverse();
       const body = history.length
@@ -839,6 +833,7 @@ client.on('interactionCreate', async interaction => {
     }
 
     if (interaction.commandName === 'matchpost') {
+      if (!hasStaffAccess(interaction, config)) return interaction.reply({ content: 'Staff access required.', ephemeral: true });
       const configured = config?.announcementsChannelId
         ? await interaction.guild.channels.fetch(config.announcementsChannelId).catch(() => null)
         : null;
@@ -861,6 +856,7 @@ client.on('interactionCreate', async interaction => {
     }
 
     if (interaction.commandName === 'tournamentpost') {
+      if (!hasStaffAccess(interaction, config)) return interaction.reply({ content: 'Staff access required.', ephemeral: true });
       const configured = config?.announcementsChannelId
         ? await interaction.guild.channels.fetch(config.announcementsChannelId).catch(() => null)
         : null;
