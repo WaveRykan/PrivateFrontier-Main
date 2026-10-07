@@ -357,6 +357,7 @@ function matchPage(db,user,m,message=''){
   const evidence=currentEvidence.find(e=>e.userId===user.id);
   const expectedPlayers=m.mode==='2v2'?4:2,pot=Number(m.entryCents||0)*expectedPlayers,fee=Math.round(pot*.10),winnerTake=pot-fee;
   const hideMatch=participant&&Boolean(user.streamerMode?.enabled&&user.streamerMode?.hideMatchDetails);
+  const activeOffer=(db.matchOffers||[]).find(o=>o.sourceMatchId===m.id&&o.status==='pending'&&new Date(o.expiresAt||0).getTime()>Date.now());
   const shownMatchId=hideMatch?'mat_••••••••':m.id,shownPrivateCode=hideMatch?'••••••••':m.privateCode;
   const feed=[...(m.events||[]).map(x=>({...x,feedType:'event'})),...(m.chat||[]).map(x=>({...x,feedType:'chat'}))].sort((x,y)=>new Date(x.createdAt)-new Date(y.createdAt));
   const system=(x)=>`<div class="match-system-event"><span>●</span><b>${esc(x.text||x.type)}</b><small>${fmt(x.createdAt)}</small></div>`;
@@ -396,7 +397,19 @@ function matchPage(db,user,m,message=''){
     const winnerIds=Array.isArray(m.winnerPlayerIds)&&m.winnerPlayerIds.length?m.winnerPlayerIds:(m.winnerId?[m.winnerId]:[]);
     const winnerNames=winnerIds.map(uid=>'@'+(p(db,uid)?.username||'Player')).join(' + ');
     const ownPayout=(m.winnerPayouts||[]).find(x=>x.userId===user.id)?.amountCents;
-    actions=`<div class="success"><b>${esc(winnerNames||'Winning side')} won</b><br>${money(m.prizeCents||winnerTake)} paid across the winning side.${ownPayout?'<br>Your payout: <b>'+money(ownPayout)+'</b>':''}</div>${captain?`<form method="post" action="/matches/${esc(m.id)}/rematch"><button class="secondary" type="submit">Rematch</button></form>`:''}`;
+    const resultSummary=`<div class="success"><b>${esc(winnerNames||'Winning side')} won</b><br>${money(m.prizeCents||winnerTake)} paid across the winning side.${ownPayout?'<br>Your payout: <b>'+money(ownPayout)+'</b>':''}</div>`;
+    let rematchControls='';
+    if(captain&&activeOffer){
+      const from=p(db,activeOffer.fromUserId),double=activeOffer.type==='double';
+      if(activeOffer.fromUserId===user.id){
+        rematchControls=`<div class="match-offer-state"><span class="queue-pulse"></span><div><b>${double?'Double':'Rematch'} offer sent</b><small>Waiting for @${esc(p(db,activeOffer.toUserId)?.username||'opponent')} · expires ${fmt(activeOffer.expiresAt)}</small></div></div>`;
+      }else if(activeOffer.toUserId===user.id){
+        rematchControls=`<div class="match-offer-received"><div><small>OFFER FROM @${esc(from?.username||'opponent')}</small><h3>${double?'Double the stakes?':'Rematch?'}</h3><p>${double?'Same players and settings. Entry becomes '+money(activeOffer.entryCents)+' per player.':'Same players, entry and match settings.'} Both captains must accept.</p></div><div class="match-offer-actions"><form method="post" action="/match-offers/${esc(activeOffer.id)}/decline"><button class="secondary" type="submit">Decline</button></form><form method="post" action="/match-offers/${esc(activeOffer.id)}/accept"><button class="primary" type="submit">Accept</button></form></div></div>`;
+      }
+    }else if(captain){
+      rematchControls=`<div class="post-match-actions"><form method="post" action="/matches/${esc(m.id)}/offer"><input type="hidden" name="type" value="rematch"><button class="secondary" type="submit">Rematch</button></form><button class="double-button" type="button" onclick="document.getElementById('doubleOfferDialog').showModal()">Double</button></div><dialog class="match-offer-dialog" id="doubleOfferDialog"><form method="post" action="/matches/${esc(m.id)}/offer"><input type="hidden" name="type" value="double"><div class="offer-dialog-mark">2×</div><h3>Double the stakes?</h3><p>A rematch will be offered at <b>${money(Number(m.entryCents||0)*2)} per player</b>. Same players and settings. Both captains must accept.</p><div class="dialog-actions"><button class="secondary" type="button" onclick="document.getElementById('doubleOfferDialog').close()">Cancel</button><button class="primary" type="submit">Offer Double</button></div></form></dialog>`;
+    }
+    actions=resultSummary+rematchControls;
   } else if(m.status==='cancelled'||m.status==='no_contest') actions='<div class="neutral-box">This match ended without a winner and every rostered player received their locked entry back.</div>';
 
   const reportLinks=participant?oppIds.map(uid=>p(db,uid)).filter(Boolean).map(x=>`<a href="/support?match=${encodeURIComponent(m.id)}&player=${encodeURIComponent(x.username)}">Report @${esc(x.username)}</a>`).join(''):'';
