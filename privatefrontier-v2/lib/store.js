@@ -74,6 +74,7 @@ function normalizeDb(db) {
     if (user.displayName === undefined) user.displayName = user.discordGlobalName || user.username || 'Player';
     if (!user.accountStanding) user.accountStanding = user.bannedAt ? 'suspended' : 'good';
     if (!user.platformPreference) user.platformPreference = 'both';
+    if (user.maxEntryCents === undefined) user.maxEntryCents = null;
     if (!user.mainRegion) user.mainRegion = null;
     if (!Array.isArray(user.acceptableRegions)) user.acceptableRegions = [];
     if (!Array.isArray(user.savedMatchPresets)) user.savedMatchPresets = [];
