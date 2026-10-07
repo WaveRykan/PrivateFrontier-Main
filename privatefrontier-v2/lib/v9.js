@@ -209,7 +209,11 @@ function createMatch(db,user,raw={}){
   if(presetName){
     user.savedMatchPresets=Array.isArray(user.savedMatchPresets)?user.savedMatchPresets:[];
     const next={name:presetName,...user.lastMatchSettings};
-    if(user.savedMatchPresets.length>=2)user.savedMatchPresets.shift();
+    if(user.savedMatchPresets.length>=2){
+      user.savedMatchPresets.shift();
+      if(user.favoritePresetIndex===0)user.favoritePresetIndex=null;
+      else if(Number.isInteger(user.favoritePresetIndex)&&user.favoritePresetIndex>0)user.favoritePresetIndex-=1;
+    }
     user.savedMatchPresets.push(next);
   }
   audit(db,{actorUserId:user.id,action:'match_created',targetType:'match',targetId:match.id,after:{...user.lastMatchSettings,creatorPlayerIds,creatorTeamId}});
