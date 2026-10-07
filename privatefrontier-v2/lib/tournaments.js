@@ -538,8 +538,8 @@ function makeNextRoundRobinStage(db, tournament) {
   return createCompetitionStage(db, tournament, 'Round ' + (index + 1), 'round_robin', pairs);
 }
 
-function swissPairings(tournament) {
-  const rows = standings(null, tournament);
+function swissPairings(db, tournament) {
+  const rows = standings(db, tournament);
   const pool = rows.map((row) => row.entrant);
   let byeEntrant = null;
   if (pool.length % 2) {
@@ -562,7 +562,7 @@ function swissPairings(tournament) {
 function makeSwissStage(db, tournament) {
   const round = Number(tournament.roundCursor || 0) + 1;
   if (round > Number(tournament.swissRounds || 3)) return null;
-  const { pairs, byeEntrant } = swissPairings(tournament);
+  const { pairs, byeEntrant } = swissPairings(db, tournament);
   if (byeEntrant) {
     byeEntrant.swissByes = Number(byeEntrant.swissByes || 0) + 1;
     byeEntrant.points = Number(byeEntrant.points || 0) + Number(tournament.pointsPerWin || 0);
