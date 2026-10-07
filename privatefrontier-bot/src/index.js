@@ -413,6 +413,7 @@ function hasStaffAccess(interaction, config) {
   if (isOwner(interaction)) return true;
   if (interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return true;
   if (config?.staffRoleId && interaction.member?.roles?.cache?.has(config.staffRoleId)) return true;
+  if (config?.higherUpsRoleId && interaction.member?.roles?.cache?.has(config.higherUpsRoleId)) return true;
   return false;
 }
 
@@ -1223,6 +1224,228 @@ client.on('messageCreate', async message => {
 
 client.on('interactionCreate', async interaction => {
   try {
+    if (interaction.isButton() && interaction.customId.startsWith('ticketopen:')) {
+      const [, action, token] = interaction.customId.split(':');
+      const pending = pendingTicketOpens.get(token);
+
+      if (!pending || pending.userId !== interaction.user.id || pending.guildId !== interaction.guildId || pending.expiresAt <= Date.now()) {
+        if (pending) pendingTicketOpens.delete(token);
+        return safeReply(interaction, {
+          content: 'This ticket confirmation expired. Please open the support form again.',
+          embeds: [],
+          components: [],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'no') {
+        pendingTicketOpens.delete(token);
+        return interaction.update({
+          embeds: [embed('Ticket cancelled', 'No ticket was opened. You can review your information and try again whenever you are ready.', COLORS.navy)],
+          components: []
+        });
+      }
+
+      if (action === 'yes') {
+        pendingTicketOpens.delete(token);
+        await interaction.deferUpdate();
+        return createConfirmedTicket(interaction, pending);
+      }
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith('syncticket:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This ticket action only works inside the server.', ephemeral: true });
+
+      const parts = interaction.customId.split(':');
+      const action = parts[1];
+      const requestId = parts[2];
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+
+      let lookup;
+      try {
+        lookup = await api.supportByChannel(interaction.channelId);
+      } catch (err) {
+        return safeReply(interaction, { content: 'I could not load this synced ticket. Please try again.', ephemeral: true });
+      }
+
+      let request = lookup.request;
+      if (!request || request.id !== requestId) return safeReply(interaction, { content: 'This ticket action is no longer valid.', ephemeral: true });
+
+      const isTicketOwner = request.discordUserId === interaction.user.id;
+      const isStaff = hasStaffAccess(interaction, config);
+      const status = String(request.status || 'open').toLowerCase();
+
+      if (action === 'claim') {
+        if (!isStaff) return safeReply(interaction, { content: 'Only support staff can claim tickets.', ephemeral: true });
+        if (status !== 'open' && status !== 'escalated') return safeReply(interaction, { content: 'Resolved tickets cannot be claimed.', ephemeral: true });
+        if (request.claimedByDiscordId) {
+          return safeReply(interaction, { content: 'This ticket is already claimed by <@' + request.claimedByDiscordId + '>.' , ephemeral: true });
+        }
+
+        await interaction.deferReply({ ephemeral: true });
+        try {
+          await api.supportClaim(request.id, interaction.user.id);
+          request = (await api.supportByChannel(interaction.channelId)).request;
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          await sendGuildLog(interaction.guild, config, embed(
+            'Support ticket claimed',
+            '**' + request.id + '** was claimed by <@' + interaction.user.id + '>.',
+            COLORS.navy
+          ));
+          return interaction.editReply({ content: 'You claimed **' + request.id + '**.' });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not claim this ticket.' });
+        }
+      }
+
+      if (action === 'resolve') {
+        if (!isTicketOwner && !isStaff) return safeReply(interaction, { content: 'Only the ticket owner or support staff can resolve this ticket.', ephemeral: true });
+        if (status !== 'open' && status !== 'escalated') return safeReply(interaction, { content: 'This ticket is already resolved.', ephemeral: true });
+
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('syncticket:resolveyes:' + request.id).setLabel('Yes, Resolve Ticket').setStyle(ButtonStyle.Success),
+          new ButtonBuilder().setCustomId('syncticket:cancel:' + request.id).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        );
+
+        return interaction.reply({
+          embeds: [embed(
+            'Mark this ticket as resolved?',
+            'Only resolve this ticket if the issue is **genuinely solved**. Do **not** mark it resolved just because a staff member, opponent, or another player tells you to.\n\nOnce resolved, the ticket will be locked. If something seriously wrong happens immediately afterward, the ticket owner has **30 seconds** to use Emergency Escalation.',
+            COLORS.yellow
+          )],
+          components: [row],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'resolveyes') {
+        if (!isTicketOwner && !isStaff) return safeReply(interaction, { content: 'Only the ticket owner or support staff can resolve this ticket.', ephemeral: true });
+        if (status !== 'open' && status !== 'escalated') return safeReply(interaction, { content: 'This ticket is already resolved.', ephemeral: true });
+
+        await interaction.deferUpdate();
+        try {
+          await api.supportStatus(request.id, 'resolved', {
+            actorDiscordId: interaction.user.id,
+            actorRole: isTicketOwner ? 'user' : 'staff'
+          });
+          request = (await api.supportByChannel(interaction.channelId)).request;
+
+          await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, false);
+          const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+          await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket resolved').catch(() => {});
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          scheduleEmergencyExpiry(interaction.channel, request);
+
+          await interaction.channel.send({
+            embeds: [embed(
+              'Ticket resolved',
+              'This ticket has been marked as resolved by <@' + interaction.user.id + '>.\n\nThe ticket owner has **30 seconds** to use **Emergency Escalation** if there is a serious unresolved problem. Do not use emergency escalation for ordinary follow-up or because someone tells you to.',
+              COLORS.green
+            )]
+          }).catch(() => {});
+
+          await sendGuildLog(interaction.guild, config, embed(
+            'Support ticket resolved',
+            '**' + request.id + '** was resolved by <@' + interaction.user.id + '>.',
+            COLORS.green
+          ));
+
+          return interaction.editReply({
+            embeds: [embed('Ticket resolved', 'The ticket is now resolved and locked. The 30-second emergency window has started.', COLORS.green)],
+            components: []
+          });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not resolve this ticket.', embeds: [], components: [] });
+        }
+      }
+
+      if (action === 'emergency') {
+        if (!isTicketOwner) return safeReply(interaction, { content: 'Emergency escalation is reserved for the ticket owner.', ephemeral: true });
+        if (status !== 'resolved' && status !== 'closed') return safeReply(interaction, { content: 'Emergency escalation is only available immediately after a ticket is resolved.', ephemeral: true });
+
+        const resolvedAt = new Date(request.resolvedAt || 0).getTime();
+        const remaining = resolvedAt + 30000 - Date.now();
+        if (!Number.isFinite(resolvedAt) || resolvedAt <= 0 || remaining <= 0) {
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          return safeReply(interaction, { content: 'The 30-second emergency escalation window has expired.', ephemeral: true });
+        }
+
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('syncticket:emergencyyes:' + request.id).setLabel('Escalate to Higher-Ups').setStyle(ButtonStyle.Danger),
+          new ButtonBuilder().setCustomId('syncticket:cancel:' + request.id).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        );
+
+        return interaction.reply({
+          embeds: [embed(
+            'Emergency escalation — read carefully',
+            'Use this **only** when the ticket was resolved but a serious problem is still unresolved and needs higher-level review.\n\nMisusing emergency escalation, spamming it, or using it for something that is not genuinely urgent may result in a **warning or loss of support access**. Higher-ups will review the escalation.\n\nYou have ' + Math.max(1, Math.ceil(remaining / 1000)) + ' seconds left.',
+            COLORS.red
+          )],
+          components: [row],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'emergencyyes') {
+        if (!isTicketOwner) return safeReply(interaction, { content: 'Emergency escalation is reserved for the ticket owner.', ephemeral: true });
+        if (status !== 'resolved' && status !== 'closed') return safeReply(interaction, { content: 'This ticket cannot be emergency escalated in its current state.', ephemeral: true });
+
+        const resolvedAt = new Date(request.resolvedAt || 0).getTime();
+        if (!Number.isFinite(resolvedAt) || resolvedAt <= 0 || Date.now() > resolvedAt + 30000) {
+          await refreshSyncedSupportMessage(interaction.channel, request);
+          return safeReply(interaction, { content: 'The 30-second emergency escalation window has expired.', ephemeral: true });
+        }
+
+        await interaction.deferUpdate();
+        try {
+          await api.supportStatus(request.id, 'escalated', {
+            actorDiscordId: interaction.user.id,
+            actorRole: 'user'
+          });
+          request = (await api.supportByChannel(interaction.channelId)).request;
+
+          await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, true);
+          const higherUpsMention = await grantHigherUpsAccess(interaction.channel, interaction.guild, config);
+          const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+          await interaction.channel.setName(('emergency-' + baseName).slice(0, 100), 'PrivateFrontier emergency escalation').catch(() => {});
+          await refreshSyncedSupportMessage(interaction.channel, request);
+
+          await interaction.channel.send({
+            content: higherUpsMention,
+            embeds: [embed(
+              'Emergency ticket escalation',
+              'The ticket owner <@' + interaction.user.id + '> has requested higher-level review.\n\n**Ticket:** ' + request.id + '\nHigher-ups should review the conversation and decide the next action. Misuse can be handled with the normal warning system.',
+              COLORS.red
+            )],
+            allowedMentions: config.higherUpsRoleId
+              ? { roles: [config.higherUpsRoleId], users: [] }
+              : { roles: [], users: [interaction.guild.ownerId] }
+          }).catch(() => {});
+
+          await sendGuildLog(interaction.guild, config, embed(
+            'Emergency support escalation',
+            '**' + request.id + '** was escalated by <@' + interaction.user.id + '> for higher-level review.',
+            COLORS.red
+          ));
+
+          return interaction.editReply({
+            embeds: [embed('Escalated to higher-ups', 'Your emergency escalation was sent for higher-level review. Please use this process only when genuinely necessary.', COLORS.red)],
+            components: []
+          });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not escalate this ticket.', embeds: [], components: [] });
+        }
+      }
+
+      if (action === 'cancel') {
+        return interaction.update({
+          embeds: [embed('Action cancelled', 'No changes were made to the ticket.', COLORS.navy)],
+          components: []
+        });
+      }
+    }
+
     if (interaction.isButton() && interaction.customId.startsWith('case:')) {
       const parts = interaction.customId.split(':');
       const action = parts[1];
