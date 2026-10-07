@@ -285,4 +285,4 @@ function userStats(db, userId) {
   return { matches: settled.length, wins, losses, earnedCents, profitCents, streak, feesPaidEntryCents };
 }
 
-module.exports = { DB_FILE, DATA_DIR, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, addMatchEvent, matchPlayerIds, userMatches, userStats };
+module.exports = { DB_FILE, DATA_DIR, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, addMatchEvent, matchPlayerIds, userMatches, userStats };
