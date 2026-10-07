@@ -498,6 +498,12 @@ async function ensureSyncedSupportThread(ticket) {
   const channel = await guild.channels.fetch(config.supportChannelId).catch(() => null);
   if (!channel?.isTextBased() || channel.isThread?.()) return false;
 
+  const me = guild.members.me;
+  const perms = channel.permissionsFor(me);
+  if (!perms?.has(PermissionFlagsBits.SendMessages) || !perms?.has(PermissionFlagsBits.CreatePublicThreads) || !perms?.has(PermissionFlagsBits.SendMessagesInThreads)) {
+    return false;
+  }
+
   const staffMessage = await channel.send({ embeds: [syncedSupportEmbed(ticket)] }).catch(() => null);
   if (!staffMessage) return false;
 
@@ -508,7 +514,10 @@ async function ensureSyncedSupportThread(ticket) {
     reason: 'PrivateFrontier synced support ticket'
   }).catch(() => null);
 
-  if (!thread) return false;
+  if (!thread) {
+    await staffMessage.delete().catch(() => {});
+    return false;
+  }
 
   await thread.send({
     content: 'This thread is synced with the PrivateFrontier website. Staff messages typed here will appear in the website support chat.'
