@@ -150,7 +150,7 @@ function matchPage(db,user,m,flash=''){
             button.textContent = 'Copy failed';
           }
         };
-        document.querySelectorAll('[data-copy-current]').forEach(btn => btn.addEventListener('click', () => copy(location.href, btn)));
+        document.querySelectorAll('[data-copy-current]').forEach(btn => btn.addEventListener('click', () => copy(location.origin + location.pathname, btn)));
         document.querySelectorAll('[data-copy-text]').forEach(btn => btn.addEventListener('click', () => copy(btn.dataset.copyText, btn)));
         document.querySelectorAll('[data-rule-tab]').forEach(btn => btn.addEventListener('click', () => {
           document.querySelectorAll('[data-rule-tab]').forEach(x => x.classList.toggle('active', x === btn));
