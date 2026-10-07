@@ -168,40 +168,81 @@ const TICKET_CATEGORIES = {
     description: 'Opponent is not marking the match as a win or loss.',
     emoji: '📝',
     matchLink: 'required',
+    evidence: 'optional',
     detailLabel: 'What happened?',
     detailPlaceholder: 'Explain what result should be marked and what the opponent is doing.'
   },
   cheating: {
     label: 'Opponent Cheating',
-    description: 'Report suspected cheating or unfair software/hardware.',
+    description: 'Report suspected cheating, exploits or unfair assistance.',
     emoji: '🎯',
     matchLink: 'required',
+    evidence: 'optional',
     detailLabel: 'Cheating details',
-    detailPlaceholder: 'Explain what happened and what evidence you have.'
+    detailPlaceholder: 'Explain what happened and what staff should review.'
   },
   rules: {
     label: 'Settings / Rule Issue',
     description: 'Questions or disputes about match settings or rules.',
     emoji: '⚙️',
-    matchLink: 'optional',
+    matchLink: 'required',
+    evidence: 'optional',
     detailLabel: 'The issue',
     detailPlaceholder: 'Explain the settings or rule issue clearly.'
   },
   bugs: {
     label: 'Bug Report',
-    description: 'Report a bug with PrivateFrontier or a match flow.',
+    description: 'Report a bug with PrivateFrontier or the match flow.',
     emoji: '🐞',
     matchLink: 'optional',
+    evidence: 'optional',
     detailLabel: 'Bug',
     detailPlaceholder: 'Explain what happened, what you expected, and how to reproduce it.'
   },
   payment: {
     label: 'Payment / Withdrawal',
-    description: 'Questions about deposits, withdrawals, or payment status.',
+    description: 'Questions about future payment or withdrawal features.',
     emoji: '💰',
     matchLink: 'none',
+    evidence: 'optional',
     detailLabel: 'Query',
-    detailPlaceholder: 'Explain your payment or withdrawal question.'
+    detailPlaceholder: 'Explain your payment or withdrawal question. Real-money payments are disabled in this build.'
+  },
+  match_issue: {
+    label: 'Match Issue',
+    description: 'Any other problem tied to a specific match.',
+    emoji: '⚔️',
+    matchLink: 'required',
+    evidence: 'optional',
+    detailLabel: 'Match issue',
+    detailPlaceholder: 'Explain the problem and what staff should check.'
+  },
+  tournament: {
+    label: 'Tournament Issue',
+    description: 'Questions or problems involving a tournament.',
+    emoji: '🏆',
+    matchLink: 'none',
+    evidence: 'optional',
+    detailLabel: 'Tournament issue',
+    detailPlaceholder: 'Explain the tournament problem clearly.'
+  },
+  account: {
+    label: 'Account Issue',
+    description: 'Login, profile, access or account-related problems.',
+    emoji: '👤',
+    matchLink: 'none',
+    evidence: 'optional',
+    detailLabel: 'Account issue',
+    detailPlaceholder: 'Explain the account problem. Never send your password or recovery codes.'
+  },
+  general: {
+    label: 'General Support',
+    description: 'Anything that does not fit another category.',
+    emoji: '💬',
+    matchLink: 'optional',
+    evidence: 'optional',
+    detailLabel: 'How can we help?',
+    detailPlaceholder: 'Explain what you need help with.'
   }
 };
 
@@ -256,6 +297,17 @@ function buildTicketModal(categoryKey) {
       .setRequired(category.matchLink === 'required')
       .setMaxLength(500);
     modal.addComponents(new ActionRowBuilder().addComponents(matchLink));
+  }
+
+  if (category.evidence !== 'none') {
+    const evidence = new TextInputBuilder()
+      .setCustomId('evidence_link')
+      .setLabel('Evidence Link')
+      .setStyle(TextInputStyle.Short)
+      .setPlaceholder('Optional screenshot or video link')
+      .setRequired(category.evidence === 'required')
+      .setMaxLength(500);
+    modal.addComponents(new ActionRowBuilder().addComponents(evidence));
   }
 
   const details = new TextInputBuilder()
@@ -322,6 +374,7 @@ function caseEmbed(record) {
       { name: 'Claimed by', value: record.claimedBy ? `<@${record.claimedBy}>` : 'Unclaimed', inline: true }
     );
   if (record.matchLink) e.addFields({ name: 'Match Link', value: '[Open match](' + record.matchLink + ')', inline: false });
+  if (record.evidenceUrl) e.addFields({ name: 'Evidence', value: '[Open evidence](' + record.evidenceUrl + ')', inline: false });
   if (record.closeReason) e.addFields({ name: 'Close reason', value: truncate(record.closeReason, 500), inline: false });
   return e;
 }
@@ -775,6 +828,16 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
+      const evidenceUrl = getModalValue(interaction, 'evidence_link');
+      if (evidenceUrl) {
+        try {
+          const evidence = new URL(evidenceUrl);
+          if (!['http:', 'https:'].includes(evidence.protocol)) throw new Error('bad');
+        } catch {
+          return safeReply(interaction, { content: 'Evidence must be a valid http(s) link.', ephemeral: true });
+        }
+      }
+
       const details = getModalValue(interaction, 'details');
       const record = createCase(state, {
         guildId: interaction.guildId,
@@ -784,6 +847,7 @@ client.on('interactionCreate', async interaction => {
         categoryLabel: category.label,
         subject: category.label,
         matchLink: matchLink || null,
+        evidenceUrl: evidenceUrl || null,
         details: truncate(details, 3500)
       });
 
@@ -798,7 +862,7 @@ client.on('interactionCreate', async interaction => {
       saveState(state);
       await sendGuildLog(interaction.guild, config, embed(
         'Support ticket opened',
-        '**' + record.id + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>' + (matchLink ? '\nMatch: ' + matchLink : ''),
+        '**' + record.id + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>' + (matchLink ? '\nMatch: ' + matchLink : '') + (evidenceUrl ? '\nEvidence: ' + evidenceUrl : ''),
         COLORS.navy
       ));
 
@@ -890,7 +954,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'botinfo') {
       return interaction.reply({
         embeds: [embed('FrontierBOT',
-          '**Version:** 4.0\n**Servers:** ' + client.guilds.cache.size +
+          '**Version:** 5.0\n**Servers:** ' + client.guilds.cache.size +
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
           '\n**Persistent moderation:** Enabled')],
