@@ -29,7 +29,8 @@ function seedAdmin() {
       username: 'owner',
       isAdmin: true,
       discordId: null,
-      createdAt: now()
+      createdAt: now(),
+      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString()
     };
     db.users.push(admin);
     appendLedger(db, {
@@ -166,6 +167,11 @@ function randomMatchCode(db) {
 function advanceMatchState(db, match) {
   if (!match) return false;
   let changed = false;
+
+  if (match.status === 'waiting' && match.expiresAt && Date.now() >= new Date(match.expiresAt).getTime()) {
+    refundMatch(db, match, 'Open challenge expired before an opponent joined.');
+    changed = true;
+  }
 
   if (match.status === 'ready' && match.readyDeadlineAt && Date.now() >= new Date(match.readyDeadlineAt).getTime()) {
     refundMatch(db, match, 'Ready check expired before both players confirmed.');
@@ -451,7 +457,8 @@ function ensureDiscordUser(db, identity, member, requestIp) {
       onboardingCompletedAt: null,
       preferredPlatform: 'Both',
       primaryRegion: '',
-      createdAt: now()
+      createdAt: now(),
+      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString()
     };
     db.users.push(user);
     appendLedger(db, {
@@ -1474,7 +1481,8 @@ async function handler(req, res) {
       timeline: [],
       cancelVotes: [],
       evidenceSubmissions: [],
-      createdAt: now()
+      createdAt: now(),
+      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString()
     };
     addMatchTimeline(match, 'created', '@' + auth.user.username + ' created the match.', auth.user.id, { visibility, platformPreference, platformLock });
     addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Match created. Entry: ' + money(entryCents) + ' per player.' });
@@ -1623,7 +1631,7 @@ async function handler(req, res) {
     match.status = 'ready';
     match.readyUserIds = [];
     match.joinedAt = now();
-    match.readyDeadlineAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    match.readyDeadlineAt = new Date(Date.now() + Number(db.settings.readyCheckSeconds || 300) * 1000).toISOString();
     appendLedger(db, { userId: auth.user.id, amountCents: -Number(match.entryCents || 0), type: 'match_lock', matchId: match.id, note: 'Entry locked for match' });
     addMatchTimeline(match, 'joined', '@' + auth.user.username + ' joined the match.', auth.user.id);
     addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' joined. Both players must press Ready.' });
@@ -1766,7 +1774,7 @@ async function handler(req, res) {
     if (!matchParticipants(match).includes(winnerId)) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Invalid winner.'));
     match.reports.push({ reporterId: auth.user.id, winnerId, createdAt: now() });
     match.status = 'confirming';
-    if (match.reports.length === 1) match.resultResponseDeadlineAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    if (match.reports.length === 1) match.resultResponseDeadlineAt = new Date(Date.now() + Number(db.settings.readyCheckSeconds || 300) * 1000).toISOString();
     const winner = db.users.find((u) => u.id === winnerId);
     addMatchTimeline(match, 'result_report', '@' + auth.user.username + ' reported ' + (winner ? '@' + winner.username : 'a player') + ' as the winner.', auth.user.id, { winnerId });
     addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' submitted a match result.' });
@@ -1847,7 +1855,8 @@ async function handler(req, res) {
       timeline: [],
       cancelVotes: [],
       evidenceSubmissions: [],
-      createdAt: now()
+      createdAt: now(),
+      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString()
     };
     addMatchTimeline(match, 'rematch_created', '@' + auth.user.username + ' requested a rematch of ' + original.id + '.', auth.user.id);
     addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Private rematch created from the previous match settings.' });
@@ -1952,7 +1961,8 @@ async function handler(req, res) {
       wins: 0,
       losses: 0,
       activity: [{ id: id('tevt'), type: 'created', text: '@' + auth.user.username + ' created the team.', actorUserId: auth.user.id, createdAt: now() }],
-      createdAt: now()
+      createdAt: now(),
+      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString()
     };
     db.teams.push(team);
     addAudit(db, { actorUserId: auth.user.id, action: 'create_team', entityType: 'team', entityId: team.id, after: { name: team.name } });
