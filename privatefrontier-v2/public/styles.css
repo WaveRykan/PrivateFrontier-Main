@@ -516,9 +516,9 @@ body:before{
   .danger-outline{width:100%}
 }
 .ambient-layer{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:-2}
-.ambient-orb{position:absolute;border-radius:50%;filter:blur(90px);opacity:.12;will-change:transform}
-.orb-one{width:460px;height:460px;left:-120px;top:8%;background:#315da8;}
-.orb-two{width:520px;height:520px;right:-160px;top:34%;background:#c72943;}
+.ambient-orb{position:absolute;opacity:.12;will-change:transform}
+.orb-one{width:460px;height:460px;left:-120px;top:8%;background:linear-gradient(135deg,#315da8,transparent 65%);clip-path:polygon(25% 0,100% 0,75% 100%,0 55%)}
+.orb-two{width:520px;height:520px;right:-160px;top:34%;background:linear-gradient(225deg,#c72943,transparent 65%);clip-path:polygon(45% 0,100% 25%,90% 100%,0 75%)}
 .ambient-streak{position:absolute;width:65vw;height:1px;left:-20vw;top:26%;background:linear-gradient(90deg,transparent,rgba(123,155,220,.22),transparent);transform:rotate(-10deg);}
 .match-card:after{content:"";position:absolute;top:-60%;left:-60%;width:45%;height:220%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.045),transparent);transform:rotate(18deg);transition:transform .8s ease;pointer-events:none}
 .match-card:hover:after{transform:translateX(420%) rotate(18deg)}
@@ -1090,7 +1090,8 @@ body{
   font-family:var(--font-body);font-size:15px;line-height:1.55;letter-spacing:0;
   color:var(--text);
   background:
-    radial-gradient(1200px 520px at 50% -180px,rgba(27,53,102,.55),transparent 70%),
+    linear-gradient(165deg,rgba(27,53,102,.28) 0%,transparent 45%),
+    linear-gradient(195deg,rgba(122,23,38,.12) 0%,transparent 40%),
     var(--bg);
   -webkit-font-smoothing:antialiased;
 }
@@ -1126,10 +1127,10 @@ small{font-size:12px}
 
 /* ---------- Ambient background (very subtle) ---------- */
 .ambient-layer{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:-2}
-.ambient-orb{position:absolute;border-radius:50%;filter:blur(120px);opacity:.10;will-change:transform}
-.orb-one{width:620px;height:620px;left:-240px;top:-120px;background:var(--navy-2);animation:pfDrift 60s ease-in-out infinite alternate}
-.orb-two{width:560px;height:560px;right:-260px;top:40%;background:#7a1726;opacity:.07;animation:pfDrift 75s ease-in-out infinite alternate-reverse}
-.ambient-streak{display:none}
+.ambient-orb{position:absolute;opacity:.10;will-change:transform}
+.orb-one{width:520px;height:520px;left:-180px;top:-80px;background:linear-gradient(135deg,var(--navy-2),transparent 65%);clip-path:polygon(25% 0,100% 0,75% 100%,0 55%);animation:pfDrift 60s ease-in-out infinite alternate}
+.orb-two{width:460px;height:460px;right:-180px;top:30%;background:linear-gradient(225deg,#7a1726,transparent 65%);clip-path:polygon(45% 0,100% 25%,90% 100%,0 75%);opacity:.08;animation:pfDrift 75s ease-in-out infinite alternate-reverse}
+.ambient-streak{position:absolute;width:50vw;height:2px;left:-10vw;top:22%;background:linear-gradient(90deg,transparent,rgba(123,155,220,.15),transparent);transform:rotate(-8deg)}
 @keyframes pfDrift{from{transform:translate3d(0,0,0)}to{transform:translate3d(60px,40px,0)}}
 @keyframes pfPulse{0%,100%{opacity:1}50%{opacity:.35}}
 
@@ -1909,7 +1910,8 @@ footer a:hover{color:#fff}
 .discord-access-layout{display:grid;grid-template-columns:1.05fr .95fr;gap:0;width:min(100%,960px);border:1px solid var(--line-2);border-radius:var(--r-lg);overflow:hidden;box-shadow:var(--shadow);background:var(--surface)}
 
 /* Hero panel (left) */
-.discord-access-hero{position:relative;padding:24px 26px;background:linear-gradient(160deg,#0d1730 0%,#0a1124 55%,#0c0e1c 100%);display:flex;flex-direction:column;gap:12px;border-right:1px solid var(--line-2)}
+.discord-access-hero{position:relative;padding:24px 26px;background:linear-gradient(160deg,#0d1730 0%,#0a1124 55%,#0c0e1c 100%);display:flex;flex-direction:column;gap:12px;border-right:1px solid var(--line-2);overflow:hidden}
+.discord-access-hero:after{content:"";position:absolute;right:-30px;bottom:-30px;width:180px;height:180px;opacity:.07;pointer-events:none;background:repeating-linear-gradient(45deg,var(--accent) 0,var(--accent) 2px,transparent 2px,transparent 14px);clip-path:polygon(30% 0,100% 0,70% 100%,0 70%)}
 .discord-access-hero:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:linear-gradient(180deg,var(--accent),var(--navy-2))}
 .dah-brand{display:flex;align-items:center;gap:10px}
 .dah-mark{width:32px;height:32px;border-radius:var(--r-sm);display:grid;place-items:center;background:linear-gradient(135deg,var(--accent),#a01828);color:#fff;font-family:var(--font-display);font-size:15px;font-weight:800}
