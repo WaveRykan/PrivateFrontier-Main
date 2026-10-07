@@ -305,6 +305,16 @@ function adminPlatformPage(db,user,message=''){
       <div class="panel-head"><div><h3>Token & match limits</h3><span>The platform fee is permanently set to 10% in V9.</span></div></div>
       <div class="identity-fields"><label>Minimum entry · Tokens<input name="minimumEntryTokens" type="number" min="0.5" step="0.01" value="${Number(db.settings.minimumEntryCents||50)/100}" required></label><label>Maximum entry · Tokens<input name="maximumEntryTokens" type="number" min="0.5" step="0.01" value="${Number(db.settings.maximumEntryCents||100000)/100}" required></label><label>Referral reward · Tokens<input name="referralRewardTokens" type="number" min="0" step="0.01" value="${Number(db.settings.referralRewardCents||0)/100}" required></label><label>Platform fee<input value="10%" readonly></label><button class="primary" type="submit">Save economy limits</button></div>
     </form>
+    <form class="panel economy-controls" method="post" action="/admin/platform/timers">
+      <div class="panel-head"><div><h3>Match timeout rules</h3><span>Core competitive timers stay fixed: results unlock after 2 minutes and dispute proof lasts 3 minutes.</span></div></div>
+      <div class="identity-fields">
+        <label>Ready no-response · minutes<input name="readyTimeoutMinutes" type="number" min="2" max="30" step="1" value="${Math.round(Number(db.settings.readyTimeoutSeconds||600)/60)}" required></label>
+        <label>Result no-response · minutes<input name="resultTimeoutMinutes" type="number" min="2" max="60" step="1" value="${Math.round(Number(db.settings.resultSubmissionTimeoutSeconds||600)/60)}" required></label>
+        <label>Result unlock<input value="2 minutes" readonly></label>
+        <label>Dispute proof<input value="3 minutes" readonly></label>
+        <button class="primary" type="submit">Save timeout rules</button>
+      </div>
+    </form>
     <section class="panel"><div class="panel-head"><h3>Recent announcements</h3><span>${announcements.length}</span></div><div class="announcement-list">${announcements.map(a=>`<div><span><b>${esc(a.title)}</b><small>${esc(a.message)} · ${fmt(a.createdAt)}</small></span>${a.href?`<a href="${esc(a.href)}">Open →</a>`:''}</div>`).join('')||'<div class="empty">No announcements yet.</div>'}</div></section>
   </main>`});
 }
