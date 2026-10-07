@@ -43,7 +43,6 @@ function layout({ title, body, user=null, active='', flash='' }) {
   const navItem = (key, href, label, count = 0) => `<a class="${active===key?'active':''}" href="${href}"${active===key?' aria-current="page"':''}>${label}${count?`<span class="nav-count">${Math.min(99,count)}</span>`:''}</a>`;
   const navLinks = user ? [
     navItem('matches','/matches','Matches',user.unreadMatchCount),
-    navItem('matchmaking','/matchmaking','Matchmaking'),
     navItem('tournaments','/tournaments','Tournaments'),
     navItem('leaderboard','/leaderboard','Leaderboard'),
     navItem('teams','/teams','Teams',user.unreadTeamCount),
@@ -52,7 +51,7 @@ function layout({ title, body, user=null, active='', flash='' }) {
     user.isAdmin?navItem('admin','/admin','Admin'):''
   ].join('') : '';
   const sideLinks = user ? [
-    { sec:'COMPETE', items:[['matches','/matches','Matches',user.unreadMatchCount],['matchmaking','/matchmaking','Matchmaking'],['tournaments','/tournaments','Tournaments'],['leaderboard','/leaderboard','Leaderboard']] },
+    { sec:'COMPETE', items:[['matches','/matches','Matches',user.unreadMatchCount],['tournaments','/tournaments','Tournaments'],['leaderboard','/leaderboard','Leaderboard']] },
     { sec:'COMMUNITY', items:[['teams','/teams','Teams',user.unreadTeamCount],['referrals','/referrals','Referrals']] },
     { sec:'PROFILE', items:[['support','/support','Support',user.unreadSupportCount],['profile','/profile','Profile'],['wallet','/wallet','Wallet'],user.isAdmin?['admin','/admin','Admin']:null].filter(Boolean) }
   ] : [];
