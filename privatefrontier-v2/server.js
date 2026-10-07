@@ -1965,10 +1965,15 @@ async function handler(req, res) {
     const pointsPerLoss = Math.max(0, Math.min(100, Number(body.pointsPerLoss ?? 0)));
     const groupSize = Math.max(3, Math.min(8, Number(body.groupSize || 4)));
     const advancePerGroup = Math.max(1, Math.min(groupSize - 1, Number(body.advancePerGroup || 2)));
-    if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region) || !db.settings.rulesets.includes(ruleset) || !db.settings.allowedFirstTo.includes(firstTo)) {
+    if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region) || !db.settings.rulesets.includes(ruleset) || !db.settings.allowedFirstTo.includes(firstTo)
+      || !Number.isFinite(maxEntrants) || !Number.isFinite(prizeCents) || !Number.isFinite(swissRounds) || !Number.isFinite(openDurationMinutes)
+      || !Number.isFinite(maxOpponentRepeats) || !Number.isFinite(repeatCooldownMinutes) || !Number.isFinite(pointsPerWin) || !Number.isFinite(pointsPerLoss)
+      || !Number.isFinite(groupSize) || !Number.isFinite(advancePerGroup)) {
       return redirect(res, '/admin?msg=' + encodeURIComponent('Invalid tournament settings.'));
     }
     if (mode === '2v2' && maxEntrants > 64) return redirect(res, '/admin?msg=' + encodeURIComponent('2v2 tournaments support up to 64 teams.'));
+    if (format === 'round_robin' && maxEntrants > 32) return redirect(res, '/admin?msg=' + encodeURIComponent('Round Robin is capped at 32 entrants to avoid excessive scheduled matches.'));
+    if (format === 'groups_bracket' && advancePerGroup >= groupSize) return redirect(res, '/admin?msg=' + encodeURIComponent('Group advancement must be smaller than the group size.'));
     const tournament = {
       id: id('trn'),
       title,
