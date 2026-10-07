@@ -59,7 +59,7 @@ authoritative — add new visual rules there, not earlier.
   browser from faking a bold — synthetic bold is what made headings look blurry before.
   Do not reintroduce a webfont CDN link or request a weight that is not in `public/fonts`.
 - The page shell is built in `lib/html.js` `layout()`: it renders the background layers
-  (`.reef-layer`: reef plate image, `.reef-grid`, `.reef-scan`, three `.bf` butterflies)
+  (`.reef-layer`: stylized CSS aurora, `.reef-grid`, `.reef-scan`, three `.bf` butterflies)
   and the footer. Butterfly images come from the design's asset URLs; do not swap them.
 - `/styles.css` is served with `max-age=300`, so **bump the `?v=` query on the
   stylesheet link in `layout()` when you change the CSS**, otherwise browsers keep the
