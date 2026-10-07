@@ -36,15 +36,15 @@ General:
 - `/permissions`
 - `/userinfo [user]`
 
-Website-ready:
-- `/link code`
-- `/unlink`
+Website-connected:
 - `/profile [username]`
 - `/balance`
 - `/leaderboard [category]`
 - `/matches [mode] [region]`
 - `/match id`
 - `/tournaments`
+
+Website accounts are linked automatically by Discord OAuth; manual `/link` and `/unlink` commands are no longer used.
 
 Staff cases:
 - `/case id`
