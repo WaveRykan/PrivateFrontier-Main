@@ -586,23 +586,9 @@ async function handler(req, res) {
 
     if (req.method === 'GET' && pathname === '/api/bot/support/outbox') {
       const tickets = db.supportRequests
-        .filter((r) => r.status === 'open' && !supportDiscordChannelId(r) && r.guildId)
+        .filter((r) => ['open', 'escalated'].includes(String(r.status || 'open')) && !supportDiscordChannelId(r) && r.guildId)
         .slice(0, 20)
-        .map((r) => {
-          const user = db.users.find((u) => u.id === r.userId);
-          return {
-            id: r.id,
-            guildId: r.guildId,
-            discordUserId: r.discordUserId || user?.discordId || null,
-            username: user?.username || 'Unknown',
-            category: r.category,
-            categoryLabel: r.categoryLabel,
-            matchId: r.matchId,
-            evidenceUrl: r.evidenceUrl,
-            details: r.details,
-            createdAt: r.createdAt
-          };
-        });
+        .map((r) => supportBotView(db, r));
 
       const messages = [];
       for (const request of db.supportRequests) {
@@ -649,35 +635,21 @@ async function handler(req, res) {
     if (req.method === 'GET' && channelLookup) {
       const request = db.supportRequests.find((r) => supportDiscordChannelId(r) === channelLookup[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
-      return sendJson(res, 200, {
-        request: {
-          id: request.id,
-          status: request.status,
-          discordUserId: request.discordUserId,
-          categoryLabel: request.categoryLabel
-        }
-      });
+      return sendJson(res, 200, { request: supportBotView(db, request) });
     }
 
     const threadLookup = pathname.match(/^\/api\/bot\/support\/thread\/(\d{10,30})$/);
     if (req.method === 'GET' && threadLookup) {
       const request = db.supportRequests.find((r) => supportDiscordChannelId(r) === threadLookup[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
-      return sendJson(res, 200, {
-        request: {
-          id: request.id,
-          status: request.status,
-          discordUserId: request.discordUserId,
-          categoryLabel: request.categoryLabel
-        }
-      });
+      return sendJson(res, 200, { request: supportBotView(db, request) });
     }
 
     const addDiscordMessage = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/messages$/);
     if (req.method === 'POST' && addDiscordMessage) {
       const request = db.supportRequests.find((r) => r.id === addDiscordMessage[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
-      if (request.status !== 'open') return sendJson(res, 409, { message: 'Support request is closed.' });
+      if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Support request is resolved.' });
       const body = await parseJsonBody(req);
       const content = String(body.content || '').trim();
       if (!content || content.length > 2000) return sendJson(res, 400, { message: 'Message must be 1–2000 characters.' });
@@ -710,17 +682,60 @@ async function handler(req, res) {
       return sendJson(res, 200, { ok: true });
     }
 
+    const supportClaim = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/claim$/);
+    if (req.method === 'POST' && supportClaim) {
+      const request = db.supportRequests.find((r) => r.id === supportClaim[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Resolved tickets cannot be claimed.' });
+      const body = await parseJsonBody(req);
+      const discordId = String(body.discordId || '').trim();
+      if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
+      if (request.claimedByDiscordId && request.claimedByDiscordId !== discordId) {
+        return sendJson(res, 409, { message: 'This ticket is already claimed.' });
+      }
+      request.claimedByDiscordId = discordId;
+      request.claimedAt = request.claimedAt || now();
+      request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+
     const supportStatus = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/status$/);
     if (req.method === 'POST' && supportStatus) {
       const request = db.supportRequests.find((r) => r.id === supportStatus[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
       const body = await parseJsonBody(req);
-      const status = String(body.status || '');
-      if (!['open', 'closed'].includes(status)) return sendJson(res, 400, { message: 'Invalid status.' });
-      request.status = status;
+      let status = String(body.status || '').toLowerCase();
+      if (status === 'closed') status = 'resolved';
+      if (!['open', 'resolved', 'escalated'].includes(status)) return sendJson(res, 400, { message: 'Invalid status.' });
+
+      const actorDiscordId = String(body.actorDiscordId || '').trim() || null;
+
+      if (status === 'resolved') {
+        request.status = 'resolved';
+        request.resolvedAt = now();
+        request.resolvedByDiscordId = actorDiscordId;
+        request.emergencyEscalatedAt = null;
+        request.emergencyEscalatedByDiscordId = null;
+      } else if (status === 'escalated') {
+        const resolvedAt = new Date(request.resolvedAt || 0).getTime();
+        if (!['resolved', 'closed'].includes(String(request.status || '')) || !Number.isFinite(resolvedAt) || resolvedAt <= 0 || Date.now() > resolvedAt + 30000) {
+          return sendJson(res, 409, { message: 'The 30-second emergency escalation window has expired.' });
+        }
+        request.status = 'escalated';
+        request.emergencyEscalatedAt = now();
+        request.emergencyEscalatedByDiscordId = actorDiscordId;
+      } else {
+        request.status = 'open';
+        request.resolvedAt = null;
+        request.resolvedByDiscordId = null;
+        request.emergencyEscalatedAt = null;
+        request.emergencyEscalatedByDiscordId = null;
+      }
+
       request.updatedAt = now();
       saveDb(db);
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { request: supportBotView(db, request) });
     }
 
     return sendJson(res, 404, { message: 'Bot API endpoint not found.' });
