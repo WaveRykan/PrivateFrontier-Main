@@ -221,7 +221,7 @@ function matchPage(db,user,m,flash='',options={}){
     action=`<div class="warning-box"><b>Staff review required</b><p>The automatic evidence stage could not decide the match. Staff will review the dispute.</p></div><a class="button secondary" href="/support?match=${esc(m.id)}">Open support for this match</a>`;
   } else if(m.status==='settled'){
     const winner=player(db,m.winnerId);
-    action=`<div class="success"><b>Match settled</b><br>${winner?'@'+esc(winner.username):'Winner'} received ${money(m.prizeCents||prize)}.</div>`;
+    action=`<div class="success"><b>Match settled</b><br>${winner?'@'+esc(winner.username):'Winner'} received ${money(m.prizeCents||prize)}.</div>${isParticipant?`<form method="post" action="/matches/${esc(m.id)}/rematch" onsubmit="return confirm('Create a private rematch with the same settings and notify your opponent?')"><button class="secondary" type="submit">Rematch</button></form>`:''}`;
   } else if(m.status==='cancelled'){
     action=`<div class="neutral-box"><b>Match cancelled</b><br>${esc(m.cancelReason||'Locked entries were refunded.')}</div>`;
   }
