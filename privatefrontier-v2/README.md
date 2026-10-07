@@ -1,10 +1,10 @@
-# PrivateFrontier.gg V2
+# PrivateFrontier.gg V5
 
 Private invite-only competitive match platform prototype for **PrivateFrontier.gg**.
 
 This version expands the first MVP with a more complete competitive-platform structure inspired by common skill-match platform patterns, while keeping PrivateFrontier's own dark navy/scarlet esports visual identity.
 
-## V2 features
+## V5 features
 
 - Owner-generated one-use invite codes
 - Invite-only registration and email/password login
@@ -13,6 +13,11 @@ This version expands the first MVP with a more complete competitive-platform str
 - Dark navy/scarlet esports interface
 - Discover dashboard with platform stats and open challenges
 - 1v1 / 2v2 captain match types
+- Match rulesets and First-To score targets
+- Four-stage match lifecycle: waiting → ready-up → started → concluded
+- Both captains must ready before result reporting becomes available
+- Canonical Copy Invite Link button with copied-state feedback
+- Match command-center page with status timeline, teams, prize, entry, region, ruleset and support shortcut
 - EU / NA / ME regions
 - $5 / $10 / $25 / $50 test-credit entries
 - Match filters by mode, region and entry
@@ -29,6 +34,8 @@ This version expands the first MVP with a more complete competitive-platform str
 - Free-entry tournament listings
 - Admin tournament creation and tournament registration
 - Platform rules page
+- Website support center with nine issue categories, match-link/evidence fields and per-user open-request limits
+- Owner support queue with match/evidence links and close/reopen controls
 - Owner admin panel for invites, disputes, players and events
 
 ## Important
@@ -65,10 +72,13 @@ Change this before any public deployment.
 3. Register two player accounts in separate browser sessions.
 4. Create a $10 1v1 challenge with Player A.
 5. Join with Player B.
-6. Submit the same winner from both accounts.
-7. Verify the winner receives $18 test credits and the test platform fee is $2.
-8. Repeat with conflicting reports to test the dispute queue.
-9. Create a free-entry tournament from `/admin` and join it from a player account.
+6. Press Ready from both accounts and verify the match moves to started.
+7. Copy the match invite link and verify the button changes to `Copied!`.
+8. Submit the same winner from both accounts.
+9. Verify the winner receives $18 test credits and the test platform fee is $2.
+10. Repeat with conflicting reports to test the dispute queue.
+11. Open `/support`, submit a match-related request, and verify it appears in `/admin/support`.
+12. Create a free-entry tournament from `/admin` and join it from a player account.
 
 ## Production work still required
 

@@ -127,6 +127,35 @@ function isIpBanned(db, ip) {
   return Boolean(ip && Array.isArray(db.bannedIps) && db.bannedIps.some((entry) => entry.ip === ip));
 }
 
+const SUPPORT_CATEGORIES = {
+  not_marking: { label: 'Opponent Not Marking', matchRequired: true },
+  cheating: { label: 'Opponent Cheating', matchRequired: true },
+  rules: { label: 'Settings / Rule Issue', matchRequired: true },
+  bugs: { label: 'Bug Report', matchRequired: false },
+  payment: { label: 'Payment / Withdrawal', matchRequired: false },
+  match_issue: { label: 'Match Issue', matchRequired: true },
+  tournament: { label: 'Tournament Issue', matchRequired: false },
+  account: { label: 'Account Issue', matchRequired: false },
+  general: { label: 'General Support', matchRequired: false }
+};
+
+function extractMatchId(value = '') {
+  const text = String(value || '').trim();
+  if (/^mat_[a-f0-9]+$/.test(text)) return text;
+  const match = text.match(/\/matches\/(mat_[a-f0-9]+)/i);
+  return match ? match[1] : '';
+}
+
+function validExternalUrl(value = '') {
+  if (!value) return true;
+  try {
+    const url = new URL(String(value));
+    return ['http:', 'https:'].includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
 function randomInvite() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const block = () => Array.from({ length: 4 }, () => chars[crypto.randomInt(chars.length)]).join('');
@@ -269,18 +298,22 @@ async function handler(req, res) {
     const body = await parseBody(req);
     const mode = String(body.mode || '');
     const region = String(body.region || '');
+    const firstTo = Number(body.firstTo || 5);
+    const ruleset = String(body.ruleset || 'Standard');
     const entryCents = Number(body.entryCents || 0);
     const invalid = !db.settings.modes.includes(mode) ? 'Invalid mode.'
       : !db.settings.regions.includes(region) ? 'Invalid region.'
+      : !db.settings.allowedFirstTo.includes(firstTo) ? 'Invalid first-to target.'
+      : !db.settings.rulesets.includes(ruleset) ? 'Invalid ruleset.'
       : !db.settings.allowedEntriesCents.includes(entryCents) ? 'Invalid entry amount.'
       : userBalance(db, auth.user.id) < entryCents ? 'Not enough test balance.'
       : '';
     if (invalid) return send(res, 400, views.createMatchPage(db, auth.user, invalid));
 
     const match = {
-      id: id('mat'), mode, region, entryCents,
+      id: id('mat'), mode, region, firstTo, ruleset, entryCents,
       creatorId: auth.user.id, joinerId: null,
-      status: 'waiting', reports: [], createdAt: now()
+      status: 'waiting', readyUserIds: [], reports: [], createdAt: now()
     };
     db.matches.push(match);
     appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
@@ -304,11 +337,28 @@ async function handler(req, res) {
     if (match.creatorId === auth.user.id) return redirect(res, `/matches/${match.id}?msg=You%20created%20this%20match`);
     if (userBalance(db, auth.user.id) < match.entryCents) return redirect(res, `/matches/${match.id}?msg=Not%20enough%20test%20balance`);
     match.joinerId = auth.user.id;
-    match.status = 'active';
+    match.status = 'ready';
+    match.readyUserIds = [];
     match.joinedAt = now();
     appendLedger(db, { userId: auth.user.id, amountCents: -match.entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
     saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=Match%20started`);
+    return redirect(res, `/matches/${match.id}?msg=Opponent%20joined.%20Both%20players%20must%20ready%20up`);
+  }
+
+  const readyMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/ready$/);
+  if (req.method === 'POST' && readyMatch) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === readyMatch[1]);
+    if (!match || match.status !== 'ready' || !match.joinerId) return redirect(res, '/matches?msg=Match%20is%20not%20ready');
+    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    match.readyUserIds = Array.isArray(match.readyUserIds) ? match.readyUserIds : [];
+    if (!match.readyUserIds.includes(auth.user.id)) match.readyUserIds.push(auth.user.id);
+    if ([match.creatorId, match.joinerId].every((uid) => match.readyUserIds.includes(uid))) {
+      match.status = 'active';
+      match.startedAt = now();
+    }
+    saveDb(db);
+    return redirect(res, `/matches/${match.id}?msg=${match.status === 'active' ? 'Both%20players%20ready.%20Match%20started' : 'Ready%20confirmed.%20Waiting%20for%20opponent'}`);
   }
 
   const cancelMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel$/);
@@ -317,8 +367,8 @@ async function handler(req, res) {
     const match = db.matches.find((m) => m.id === cancelMatch[1]);
     if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
     if (match.creatorId !== auth.user.id) return send(res, 403, 'Forbidden');
-    if (match.status !== 'waiting' || match.joinerId) return redirect(res, `/matches/${match.id}?msg=This%20match%20can%20no%20longer%20be%20cancelled`);
-    refundMatch(db, match, 'Creator cancelled match');
+    if (!['waiting', 'ready'].includes(match.status) || (match.reports?.length || 0) > 0) return redirect(res, `/matches/${match.id}?msg=This%20match%20can%20no%20longer%20be%20cancelled`);
+    refundMatch(db, match, 'Creator cancelled before match start');
     saveDb(db);
     return redirect(res, '/matches?msg=Match%20cancelled%20and%20entry%20refunded');
   }
@@ -329,12 +379,13 @@ async function handler(req, res) {
     const match = db.matches.find((m) => m.id === leaveMatch[1]);
     if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
     if (match.joinerId !== auth.user.id) return send(res, 403, 'Forbidden');
-    if (match.status !== 'active' || (match.reports?.length || 0) > 0) {
-      return redirect(res, `/matches/${match.id}?msg=You%20can%20only%20leave%20before%20results%20are%20submitted`);
+    if (match.status !== 'ready' || (match.reports?.length || 0) > 0) {
+      return redirect(res, `/matches/${match.id}?msg=You%20can%20only%20leave%20before%20both%20players%20ready%20up`);
     }
-    appendLedger(db, { userId: auth.user.id, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: 'Left match before result reporting' });
+    appendLedger(db, { userId: auth.user.id, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: 'Left match before ready-up completed' });
     match.joinerId = null;
     match.status = 'waiting';
+    match.readyUserIds = [];
     match.reports = [];
     match.joinedAt = null;
     match.lastLeftAt = now();
@@ -409,6 +460,60 @@ async function handler(req, res) {
     return redirect(res, '/tournaments?msg=Tournament%20joined');
   }
 
+  if (req.method === 'GET' && pathname === '/support') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const matchId = extractMatchId(url.searchParams.get('match') || '');
+    return send(res, 200, views.supportPage(db, auth.user, '', matchId));
+  }
+
+  if (req.method === 'POST' && pathname === '/support') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const category = String(body.category || '');
+    const details = String(body.details || '').trim();
+    const evidenceUrl = String(body.evidenceUrl || '').trim();
+    const rawMatchLink = String(body.matchLink || body.matchId || '').trim();
+    const matchId = extractMatchId(rawMatchLink);
+    const categoryInfo = SUPPORT_CATEGORIES[category];
+    const openCount = db.supportRequests.filter((r) => r.userId === auth.user.id && r.status === 'open').length;
+
+    let invalid = !categoryInfo ? 'Choose a valid support category.'
+      : details.length < 8 ? 'Please explain the issue in a little more detail.'
+      : details.length > 3500 ? 'Support details are too long.'
+      : !validExternalUrl(evidenceUrl) ? 'Evidence link must be a valid http(s) URL.'
+      : rawMatchLink && !matchId ? 'Match link must point to a PrivateFrontier match.'
+      : openCount >= 5 ? 'You already have several open support requests. Please wait for staff to review them.'
+      : '';
+
+    let match = null;
+    if (!invalid && (matchId || categoryInfo?.matchRequired)) {
+      if (!matchId) invalid = 'This support category requires a PrivateFrontier match link.';
+      else {
+        match = db.matches.find((m) => m.id === matchId);
+        if (!match) invalid = 'That PrivateFrontier match could not be found.';
+        else if (![match.creatorId, match.joinerId].includes(auth.user.id) && !auth.user.isAdmin) invalid = 'You can only submit match support for a match you participated in.';
+      }
+    }
+
+    if (invalid) return send(res, 400, views.supportPage(db, auth.user, invalid, matchId));
+
+    const request = {
+      id: id('sup'),
+      userId: auth.user.id,
+      category,
+      categoryLabel: categoryInfo.label,
+      matchId: match?.id || null,
+      evidenceUrl: evidenceUrl || null,
+      details,
+      status: 'open',
+      createdAt: now(),
+      updatedAt: now()
+    };
+    db.supportRequests.push(request);
+    saveDb(db);
+    return send(res, 200, views.supportPage(db, auth.user, `Support request ${request.id} was submitted.`, match?.id || ''));
+  }
+
   if (req.method === 'GET' && pathname === '/rules') {
     const auth = requireUser(req, res, db); if (!auth) return;
     return send(res, 200, views.rulesPage(db, auth.user));
@@ -417,6 +522,24 @@ async function handler(req, res) {
   if (req.method === 'GET' && pathname === '/history') {
     const auth = requireUser(req, res, db); if (!auth) return;
     return redirect(res, '/wallet');
+  }
+
+  if (req.method === 'GET' && pathname === '/admin/support') {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    return send(res, 200, views.supportAdminPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(close|reopen)$/);
+  if (req.method === 'POST' && supportAction) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const request = db.supportRequests.find((r) => r.id === supportAction[1]);
+    if (!request) return redirect(res, '/admin/support?msg=Support%20request%20not%20found');
+    request.status = supportAction[2] === 'close' ? 'closed' : 'open';
+    request.updatedAt = now();
+    request.updatedByUserId = auth.user.id;
+    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `${supportAction[2]} support request ${request.id}`, createdAt: now() });
+    saveDb(db);
+    return redirect(res, `/admin/support?msg=${encodeURIComponent('Support request updated')}`);
   }
 
   if (req.method === 'GET' && pathname === '/admin') {
