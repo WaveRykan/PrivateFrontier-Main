@@ -1,0 +1,712 @@
+const crypto = require('crypto');
+const {
+  id, now, appendLedger, audit, notify, addMatchEvent, userStats
+} = require('./store');
+
+const FORMAT_LABELS = {
+  single_elimination: 'Single Elimination',
+  double_elimination: 'Double Elimination'
+};
+
+const LOSS_LIMITS = {
+  single_elimination: 1,
+  double_elimination: 2
+};
+
+function formatLabel(format) {
+  return FORMAT_LABELS[format] || FORMAT_LABELS.single_elimination;
+}
+
+function lossLimit(tournament) {
+  return LOSS_LIMITS[tournament?.format] || 1;
+}
+
+function ensureTournament(tournament) {
+  if (!tournament || typeof tournament !== 'object') return tournament;
+  if (!FORMAT_LABELS[tournament.format]) tournament.format = 'single_elimination';
+  if (!['registration','random','ranked'].includes(tournament.seeding)) tournament.seeding = 'registration';
+  if (!Array.isArray(tournament.entrants)) tournament.entrants = [];
+  if (!Array.isArray(tournament.bracketStages)) tournament.bracketStages = [];
+  if (!Array.isArray(tournament.playerIds)) tournament.playerIds = [];
+  if (!Array.isArray(tournament.teamIds)) tournament.teamIds = [];
+  if (!Array.isArray(tournament.matchIds)) tournament.matchIds = [];
+  if (!Array.isArray(tournament.prizeTransactionIds)) tournament.prizeTransactionIds = [];
+  if (!Number.isInteger(Number(tournament.maxEntrants))) tournament.maxEntrants = Number(tournament.maxPlayers || 16);
+  tournament.maxEntrants = Math.max(2, Math.min(128, Number(tournament.maxEntrants || 16)));
+  tournament.maxPlayers = tournament.maxEntrants;
+  if (!tournament.ruleset) tournament.ruleset = 'Standard';
+  if (!Number.isInteger(Number(tournament.firstTo))) tournament.firstTo = 5;
+  if (tournament.checkInRequired === undefined) tournament.checkInRequired = false;
+  if (!tournament.status) tournament.status = 'open';
+
+  if (!tournament.entrants.length && tournament.mode !== '2v2' && tournament.playerIds.length) {
+    tournament.entrants = tournament.playerIds.map((userId, index) => ({
+      id: userId,
+      type: 'user',
+      registeredAt: tournament.createdAt || now(),
+      registrationIndex: index,
+      checkedInUserIds: [],
+      checkedInAt: null,
+      seed: null,
+      losses: 0,
+      wins: 0,
+      status: 'registered',
+      eliminatedAt: null,
+      eliminatedStage: null
+    }));
+  }
+
+  for (let index = 0; index < tournament.entrants.length; index++) {
+    const entrant = tournament.entrants[index];
+    if (!entrant.type) entrant.type = tournament.mode === '2v2' ? 'team' : 'user';
+    if (!entrant.registeredAt) entrant.registeredAt = tournament.createdAt || now();
+    if (!Number.isInteger(entrant.registrationIndex)) entrant.registrationIndex = index;
+    if (!Array.isArray(entrant.checkedInUserIds)) entrant.checkedInUserIds = [];
+    if (entrant.checkedInAt === undefined) entrant.checkedInAt = null;
+    if (entrant.seed === undefined) entrant.seed = null;
+    if (!Number.isInteger(Number(entrant.losses))) entrant.losses = 0;
+    if (!Number.isInteger(Number(entrant.wins))) entrant.wins = 0;
+    if (!entrant.status) entrant.status = 'registered';
+    if (entrant.eliminatedAt === undefined) entrant.eliminatedAt = null;
+    if (entrant.eliminatedStage === undefined) entrant.eliminatedStage = null;
+  }
+  return tournament;
+}
+
+function entrantRecord(tournament, entrantId) {
+  ensureTournament(tournament);
+  return tournament.entrants.find((entrant) => entrant.id === entrantId) || null;
+}
+
+function entrantPlayerIds(db, tournament, entrantId) {
+  const entrant = entrantRecord(tournament, entrantId);
+  if (!entrant) return [];
+  if (entrant.type === 'team') {
+    const team = (db.teams || []).find((item) => item.id === entrant.id);
+    return team ? [...new Set((team.memberIds || []).filter(Boolean))] : [];
+  }
+  return db.users.some((user) => user.id === entrant.id) ? [entrant.id] : [];
+}
+
+function entrantCaptainId(db, tournament, entrantId) {
+  const entrant = entrantRecord(tournament, entrantId);
+  if (!entrant) return null;
+  if (entrant.type === 'team') {
+    const team = (db.teams || []).find((item) => item.id === entrant.id);
+    return team?.ownerId || team?.memberIds?.[0] || null;
+  }
+  return entrant.id;
+}
+
+function entrantName(db, tournament, entrantId) {
+  const entrant = entrantRecord(tournament, entrantId);
+  if (!entrant) return 'Unknown';
+  if (entrant.type === 'team') return (db.teams || []).find((team) => team.id === entrant.id)?.name || 'Unknown team';
+  return (db.users || []).find((user) => user.id === entrant.id)?.username || 'Unknown player';
+}
+
+function activeEntrants(tournament) {
+  ensureTournament(tournament);
+  const limit = lossLimit(tournament);
+  return tournament.entrants.filter((entrant) =>
+    entrant.status !== 'withdrawn' &&
+    entrant.status !== 'no_show' &&
+    entrant.status !== 'disqualified' &&
+    Number(entrant.losses || 0) < limit
+  );
+}
+
+function registeredPlayerIds(db, tournament) {
+  ensureTournament(tournament);
+  return [...new Set(tournament.entrants.flatMap((entrant) => entrantPlayerIds(db, tournament, entrant.id)))];
+}
+
+function eligibleTeamForRegistration(db, tournament, user, teamId) {
+  const team = (db.teams || []).find((item) => item.id === teamId);
+  if (!team) return { error: 'Choose a valid 2v2 team.' };
+  if (team.ownerId !== user.id) return { error: 'Only the team owner can register a 2v2 team.' };
+  const members = [...new Set((team.memberIds || []).filter(Boolean))];
+  if (members.length !== 2) return { error: 'A 2v2 tournament team must contain exactly two players.' };
+  const users = members.map((uid) => db.users.find((candidate) => candidate.id === uid)).filter(Boolean);
+  if (users.length !== 2 || users.some((candidate) => candidate.bannedAt || ['restricted','suspended'].includes(String(candidate.accountStanding || 'good')))) {
+    return { error: 'Every teammate must be eligible for competitive play.' };
+  }
+  const alreadyUsed = tournament.entrants.some((entrant) => entrant.type === 'team' && entrantPlayerIds(db, tournament, entrant.id).some((uid) => members.includes(uid)));
+  if (alreadyUsed) return { error: 'One of these players is already registered in this tournament.' };
+  return { team, members };
+}
+
+function registerEntrant(db, tournament, user, teamId = '') {
+  ensureTournament(tournament);
+  if (!['open','full'].includes(String(tournament.status))) return { error: 'Registration is closed.' };
+  if (tournament.entrants.length >= tournament.maxEntrants) return { error: 'Tournament registration is full.' };
+  if (user.bannedAt || ['restricted','suspended'].includes(String(user.accountStanding || 'good'))) return { error: 'This account cannot register for competitive events.' };
+
+  let entrant;
+  if (tournament.mode === '2v2') {
+    const check = eligibleTeamForRegistration(db, tournament, user, teamId);
+    if (check.error) return check;
+    if (tournament.entrants.some((item) => item.id === check.team.id)) return { error: 'This team is already registered.' };
+    entrant = {
+      id: check.team.id,
+      type: 'team',
+      registeredAt: now(),
+      registrationIndex: tournament.entrants.length,
+      checkedInUserIds: [],
+      checkedInAt: null,
+      seed: null,
+      losses: 0,
+      wins: 0,
+      status: 'registered',
+      eliminatedAt: null,
+      eliminatedStage: null
+    };
+    tournament.teamIds.push(check.team.id);
+    tournament.playerIds = [...new Set([...tournament.playerIds, ...check.members])];
+  } else {
+    if (tournament.entrants.some((item) => item.id === user.id)) return { error: 'You are already registered.' };
+    entrant = {
+      id: user.id,
+      type: 'user',
+      registeredAt: now(),
+      registrationIndex: tournament.entrants.length,
+      checkedInUserIds: [],
+      checkedInAt: null,
+      seed: null,
+      losses: 0,
+      wins: 0,
+      status: 'registered',
+      eliminatedAt: null,
+      eliminatedStage: null
+    };
+    tournament.playerIds.push(user.id);
+  }
+
+  tournament.entrants.push(entrant);
+  if (tournament.entrants.length >= tournament.maxEntrants) tournament.status = 'full';
+  for (const uid of entrantPlayerIds(db, tournament, entrant.id)) {
+    notify(db, uid, 'tournament', 'Tournament registration confirmed', 'You are registered for ' + tournament.title + '.', '/tournaments/' + tournament.id);
+  }
+  audit(db, {
+    actorUserId: user.id,
+    action: 'tournament_registered',
+    targetType: 'tournament',
+    targetId: tournament.id,
+    after: { entrantId: entrant.id, entrantType: entrant.type }
+  });
+  return { entrant };
+}
+
+function checkInEntrant(db, tournament, user) {
+  ensureTournament(tournament);
+  if (tournament.status !== 'checkin') return { error: 'Tournament check-in is not open.' };
+  const entrant = tournament.entrants.find((candidate) => entrantPlayerIds(db, tournament, candidate.id).includes(user.id));
+  if (!entrant || !['registered','checked_in'].includes(String(entrant.status))) return { error: 'You are not registered for this tournament.' };
+  if (!entrant.checkedInUserIds.includes(user.id)) entrant.checkedInUserIds.push(user.id);
+  const required = entrantPlayerIds(db, tournament, entrant.id);
+  if (required.length && required.every((uid) => entrant.checkedInUserIds.includes(uid))) {
+    entrant.checkedInAt = now();
+    entrant.status = 'checked_in';
+  }
+  audit(db, {
+    actorUserId: user.id,
+    action: 'tournament_checkin',
+    targetType: 'tournament',
+    targetId: tournament.id,
+    after: { entrantId: entrant.id, fullyCheckedIn: Boolean(entrant.checkedInAt) }
+  });
+  return { entrant };
+}
+
+function deterministicRankScore(db, tournament, entrant) {
+  const ids = entrantPlayerIds(db, tournament, entrant.id);
+  return ids.reduce((sum, uid) => {
+    const stats = userStats(db, uid);
+    return sum + (Number(stats.wins || 0) * 1000) + Number(stats.earnedCents || 0);
+  }, 0);
+}
+
+function seededEntrants(db, tournament, entrants) {
+  let list = entrants.slice();
+  if (tournament.seeding === 'random') {
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+  } else if (tournament.seeding === 'ranked') {
+    list.sort((a, b) => deterministicRankScore(db, tournament, b) - deterministicRankScore(db, tournament, a) || a.registrationIndex - b.registrationIndex);
+  } else {
+    list.sort((a, b) => a.registrationIndex - b.registrationIndex);
+  }
+  list.forEach((entrant, index) => { entrant.seed = index + 1; });
+  return list;
+}
+
+function createTournamentMatch(db, tournament, stage, bracketMatch) {
+  const aIds = entrantPlayerIds(db, tournament, bracketMatch.entrantAId);
+  const bIds = entrantPlayerIds(db, tournament, bracketMatch.entrantBId);
+  const creatorId = entrantCaptainId(db, tournament, bracketMatch.entrantAId);
+  const joinerId = entrantCaptainId(db, tournament, bracketMatch.entrantBId);
+  if (!creatorId || !joinerId || !aIds.length || !bIds.length) {
+    bracketMatch.status = 'needs_admin';
+    bracketMatch.issue = 'A registered entrant no longer has a valid roster.';
+    tournament.needsAdmin = true;
+    return null;
+  }
+
+  const createdAt = now();
+  const match = {
+    id: id('mat'),
+    source: 'tournament',
+    tournamentId: tournament.id,
+    tournamentBracketMatchId: bracketMatch.id,
+    tournamentStageNumber: stage.number,
+    mode: tournament.mode,
+    region: tournament.region,
+    ruleset: tournament.ruleset || 'Standard',
+    firstTo: Number(tournament.firstTo || 5),
+    entryCents: 0,
+    platformPreference: 'both',
+    strictPlatformLock: false,
+    visibility: 'public',
+    spectatorVisible: tournament.spectatorVisible !== false,
+    creatorId,
+    joinerId,
+    creatorPlayerIds: aIds,
+    joinerPlayerIds: bIds,
+    creatorTeamId: tournament.mode === '2v2' ? bracketMatch.entrantAId : null,
+    joinerTeamId: tournament.mode === '2v2' ? bracketMatch.entrantBId : null,
+    status: 'ready',
+    readyUserIds: [],
+    reports: [],
+    evidence: [],
+    events: [],
+    chat: [],
+    cancelVotes: [],
+    createdAt,
+    joinedAt: createdAt,
+    readyStartedAt: createdAt,
+    readyExpiresAt: new Date(Date.now() + Number(db.settings.readyTimeoutSeconds || 600) * 1000).toISOString()
+  };
+  addMatchEvent(match, 'tournament_match_created', 'Tournament match created for ' + tournament.title + '. Complete the ready check.', null, {
+    tournamentId: tournament.id,
+    bracketMatchId: bracketMatch.id,
+    stageNumber: stage.number
+  });
+  db.matches.push(match);
+  bracketMatch.matchId = match.id;
+  bracketMatch.status = 'active';
+  bracketMatch.startedAt = createdAt;
+  tournament.matchIds.push(match.id);
+
+  for (const uid of [...aIds, ...bIds]) {
+    notify(db, uid, 'tournament', 'Tournament match ready', 'Your next ' + tournament.title + ' match is ready.', '/matches/' + match.id);
+  }
+  return match;
+}
+
+function pairIdsBySeed(tournament, ids, stageNumber) {
+  const records = ids.map((entrantId) => entrantRecord(tournament, entrantId)).filter(Boolean).sort((a, b) => Number(a.seed || 9999) - Number(b.seed || 9999));
+  if (records.length <= 1) return { pairs: [], byes: records.map((item) => item.id) };
+
+  let byes;
+  if (stageNumber === 1) {
+    const targetSize = 2 ** Math.ceil(Math.log2(records.length));
+    byes = Math.max(0, targetSize - records.length);
+  } else {
+    byes = records.length % 2;
+  }
+  const byeIds = records.slice(0, byes).map((item) => item.id);
+  const pool = records.slice(byes);
+  const pairs = [];
+  while (pool.length >= 2) {
+    const first = pool.shift();
+    const second = pool.pop();
+    pairs.push([first.id, second.id]);
+  }
+  return { pairs, byes: byeIds };
+}
+
+function makeStage(db, tournament) {
+  ensureTournament(tournament);
+  const active = activeEntrants(tournament);
+  if (active.length <= 1) return null;
+  const number = tournament.bracketStages.length + 1;
+  const stage = {
+    id: id('tstage'),
+    number,
+    label: tournament.format === 'double_elimination' ? 'Stage ' + number : 'Round ' + number,
+    createdAt: now(),
+    completedAt: null,
+    matches: []
+  };
+
+  let groups;
+  if (tournament.format === 'double_elimination') {
+    const zero = active.filter((entrant) => Number(entrant.losses || 0) === 0);
+    const one = active.filter((entrant) => Number(entrant.losses || 0) === 1);
+    if (active.length === 2 && zero.length === 1 && one.length === 1) groups = [{ lossGroup: 'final', ids: active.map((entrant) => entrant.id) }];
+    else groups = [
+      { lossGroup: 0, ids: zero.map((entrant) => entrant.id) },
+      { lossGroup: 1, ids: one.map((entrant) => entrant.id) }
+    ].filter((group) => group.ids.length);
+  } else {
+    groups = [{ lossGroup: 0, ids: active.map((entrant) => entrant.id) }];
+  }
+
+  for (const group of groups) {
+    const { pairs, byes } = pairIdsBySeed(tournament, group.ids, number);
+    for (const entrantId of byes) {
+      stage.matches.push({
+        id: id('tbm'),
+        lossGroup: group.lossGroup,
+        entrantAId: entrantId,
+        entrantBId: null,
+        matchId: null,
+        status: 'bye',
+        winnerEntrantId: entrantId,
+        loserEntrantId: null,
+        createdAt: now(),
+        settledAt: now(),
+        reason: 'Bye'
+      });
+    }
+    for (const [entrantAId, entrantBId] of pairs) {
+      const bracketMatch = {
+        id: id('tbm'),
+        lossGroup: group.lossGroup,
+        entrantAId,
+        entrantBId,
+        matchId: null,
+        status: 'pending',
+        winnerEntrantId: null,
+        loserEntrantId: null,
+        createdAt: now(),
+        settledAt: null,
+        reason: null
+      };
+      stage.matches.push(bracketMatch);
+      createTournamentMatch(db, tournament, stage, bracketMatch);
+    }
+  }
+
+  tournament.bracketStages.push(stage);
+  return stage;
+}
+
+function markBracketResult(db, tournament, stage, bracketMatch, winnerEntrantId, reason = 'Match result') {
+  if (!bracketMatch || bracketMatch.winnerEntrantId) return false;
+  if (![bracketMatch.entrantAId, bracketMatch.entrantBId].includes(winnerEntrantId)) return false;
+  const loserEntrantId = winnerEntrantId === bracketMatch.entrantAId ? bracketMatch.entrantBId : bracketMatch.entrantAId;
+  const winner = entrantRecord(tournament, winnerEntrantId);
+  const loser = entrantRecord(tournament, loserEntrantId);
+  if (!winner || !loser) return false;
+
+  winner.wins = Number(winner.wins || 0) + 1;
+  loser.losses = Number(loser.losses || 0) + 1;
+  if (loser.losses >= lossLimit(tournament)) {
+    loser.status = 'eliminated';
+    loser.eliminatedAt = now();
+    loser.eliminatedStage = stage.number;
+  }
+
+  bracketMatch.winnerEntrantId = winnerEntrantId;
+  bracketMatch.loserEntrantId = loserEntrantId;
+  bracketMatch.status = 'settled';
+  bracketMatch.settledAt = now();
+  bracketMatch.reason = reason;
+
+  const winnerPlayers = entrantPlayerIds(db, tournament, winnerEntrantId);
+  const loserPlayers = entrantPlayerIds(db, tournament, loserEntrantId);
+  for (const uid of winnerPlayers) notify(db, uid, 'tournament', 'Tournament match won', 'You advanced in ' + tournament.title + '.', '/tournaments/' + tournament.id);
+  for (const uid of loserPlayers) {
+    const out = Number(loser.losses || 0) >= lossLimit(tournament);
+    notify(db, uid, 'tournament', out ? 'Eliminated from tournament' : 'Moved to elimination side', out ? 'Your run in ' + tournament.title + ' has ended.' : 'You still have one life remaining in ' + tournament.title + '.', '/tournaments/' + tournament.id);
+  }
+  return true;
+}
+
+function entrantIdForMatchWinner(db, tournament, bracketMatch, match) {
+  const winnerPlayers = Array.isArray(match.winnerPlayerIds) && match.winnerPlayerIds.length
+    ? match.winnerPlayerIds
+    : (match.winnerId ? [match.winnerId] : []);
+  if (!winnerPlayers.length) return null;
+  const aPlayers = entrantPlayerIds(db, tournament, bracketMatch.entrantAId);
+  const bPlayers = entrantPlayerIds(db, tournament, bracketMatch.entrantBId);
+  if (winnerPlayers.some((uid) => aPlayers.includes(uid))) return bracketMatch.entrantAId;
+  if (winnerPlayers.some((uid) => bPlayers.includes(uid))) return bracketMatch.entrantBId;
+  return null;
+}
+
+function stageComplete(stage) {
+  return stage.matches.every((match) => ['settled','bye'].includes(match.status));
+}
+
+function awardTournamentPrize(db, tournament, championEntrantId) {
+  if (tournament.prizeAwardedAt || !championEntrantId) return;
+  const players = entrantPlayerIds(db, tournament, championEntrantId);
+  if (!players.length) return;
+  const total = Math.max(0, Number(tournament.prizeCents || 0));
+  let remaining = total;
+  for (let index = 0; index < players.length; index++) {
+    const slots = players.length - index;
+    const amount = slots > 0 ? Math.floor(remaining / slots) : 0;
+    remaining -= amount;
+    if (amount > 0) {
+      const tx = appendLedger(db, {
+        userId: players[index],
+        amountCents: amount,
+        type: 'tournament_prize',
+        tournamentId: tournament.id,
+        note: 'Tournament prize: ' + tournament.title
+      });
+      tournament.prizeTransactionIds.push(tx.id);
+    }
+  }
+  tournament.prizeAwardedAt = now();
+}
+
+function completeTournament(db, tournament, championEntrantId, reason = 'Bracket completed') {
+  if (tournament.status === 'completed') return false;
+  const champion = entrantRecord(tournament, championEntrantId);
+  if (!champion) return false;
+  champion.status = 'champion';
+  champion.placement = 1;
+  tournament.status = 'completed';
+  tournament.championEntrantId = championEntrantId;
+  tournament.winnerId = champion.type === 'user' ? champion.id : entrantCaptainId(db, tournament, champion.id);
+  tournament.winnerTeamId = champion.type === 'team' ? champion.id : null;
+  tournament.completedAt = now();
+  tournament.resultReason = reason;
+
+  const lastResolved = tournament.bracketStages.slice().reverse().flatMap((stage) => stage.matches.slice().reverse()).find((match) => match.loserEntrantId);
+  if (lastResolved) {
+    const runner = entrantRecord(tournament, lastResolved.loserEntrantId);
+    if (runner) runner.placement = 2;
+    tournament.runnerUpEntrantId = lastResolved.loserEntrantId;
+  }
+
+  awardTournamentPrize(db, tournament, championEntrantId);
+  const championName = entrantName(db, tournament, championEntrantId);
+  for (const uid of registeredPlayerIds(db, tournament)) {
+    notify(db, uid, 'tournament', 'Tournament completed', championName + ' won ' + tournament.title + '.', '/tournaments/' + tournament.id);
+  }
+  audit(db, {
+    action: 'tournament_completed',
+    targetType: 'tournament',
+    targetId: tournament.id,
+    after: { championEntrantId, winnerId: tournament.winnerId, winnerTeamId: tournament.winnerTeamId, reason }
+  });
+  return true;
+}
+
+function syncTournament(db, tournament) {
+  ensureTournament(tournament);
+  if (tournament.status !== 'running') return false;
+  let changed = false;
+
+  for (const stage of tournament.bracketStages) {
+    for (const bracketMatch of stage.matches) {
+      if (!bracketMatch.matchId || bracketMatch.winnerEntrantId) continue;
+      const match = db.matches.find((candidate) => candidate.id === bracketMatch.matchId);
+      if (!match) {
+        bracketMatch.status = 'needs_admin';
+        bracketMatch.issue = 'Linked match no longer exists.';
+        tournament.needsAdmin = true;
+        changed = true;
+        continue;
+      }
+      if (match.status === 'settled') {
+        const winnerEntrantId = entrantIdForMatchWinner(db, tournament, bracketMatch, match);
+        if (winnerEntrantId && markBracketResult(db, tournament, stage, bracketMatch, winnerEntrantId, 'Settled match ' + match.id)) changed = true;
+      } else if (['cancelled','no_contest'].includes(match.status) && bracketMatch.status !== 'needs_admin') {
+        bracketMatch.status = 'needs_admin';
+        bracketMatch.issue = 'Match ended without a winner.';
+        tournament.needsAdmin = true;
+        changed = true;
+      }
+    }
+    if (!stage.completedAt && stageComplete(stage)) {
+      stage.completedAt = now();
+      changed = true;
+    }
+  }
+
+  let safety = 0;
+  while (safety++ < 10) {
+    const active = activeEntrants(tournament);
+    if (active.length <= 1) {
+      if (active.length === 1 && completeTournament(db, tournament, active[0].id)) changed = true;
+      break;
+    }
+    const latest = tournament.bracketStages[tournament.bracketStages.length - 1];
+    if (!latest || latest.completedAt) {
+      const next = makeStage(db, tournament);
+      if (next) {
+        changed = true;
+        if (!stageComplete(next)) break;
+        next.completedAt = next.completedAt || now();
+        continue;
+      }
+    }
+    break;
+  }
+  return changed;
+}
+
+function syncAllTournaments(db) {
+  let changed = false;
+  for (const tournament of db.tournaments || []) {
+    if (syncTournament(db, tournament)) changed = true;
+  }
+  return changed;
+}
+
+function startTournament(db, tournament, actorUserId = null) {
+  ensureTournament(tournament);
+  if (!['open','full','checkin'].includes(String(tournament.status))) return { error: 'Tournament cannot be started from its current state.' };
+
+  const eligible = tournament.entrants.filter((entrant) => {
+    if (entrant.status === 'withdrawn' || entrant.status === 'disqualified') return false;
+    if (!tournament.checkInRequired) return true;
+    return Boolean(entrant.checkedInAt);
+  });
+
+  if (eligible.length < 2) return { error: 'At least two eligible entrants are required to start.' };
+
+  for (const entrant of tournament.entrants) {
+    if (!eligible.includes(entrant) && entrant.status !== 'withdrawn' && entrant.status !== 'disqualified') {
+      entrant.status = 'no_show';
+      entrant.eliminatedAt = now();
+      entrant.eliminatedStage = 0;
+    }
+  }
+  seededEntrants(db, tournament, eligible);
+  tournament.status = 'running';
+  tournament.startedAt = now();
+  tournament.startedByUserId = actorUserId;
+  tournament.needsAdmin = false;
+  makeStage(db, tournament);
+  syncTournament(db, tournament);
+
+  for (const entrant of eligible) {
+    for (const uid of entrantPlayerIds(db, tournament, entrant.id)) {
+      notify(db, uid, 'tournament', 'Tournament started', tournament.title + ' has started. Your bracket is live.', '/tournaments/' + tournament.id);
+    }
+  }
+  audit(db, {
+    actorUserId,
+    action: 'tournament_started',
+    targetType: 'tournament',
+    targetId: tournament.id,
+    after: { format: tournament.format, entrantCount: eligible.length, seeding: tournament.seeding }
+  });
+  return { tournament };
+}
+
+function openCheckIn(db, tournament, actorUserId = null) {
+  ensureTournament(tournament);
+  if (!['open','full'].includes(String(tournament.status))) return { error: 'Check-in cannot be opened now.' };
+  tournament.status = 'checkin';
+  tournament.checkInOpenedAt = now();
+  tournament.checkInRequired = true;
+  for (const entrant of tournament.entrants) {
+    for (const uid of entrantPlayerIds(db, tournament, entrant.id)) {
+      notify(db, uid, 'tournament', 'Tournament check-in open', 'Check in for ' + tournament.title + ' before staff starts the bracket.', '/tournaments/' + tournament.id);
+    }
+  }
+  audit(db, { actorUserId, action: 'tournament_checkin_opened', targetType: 'tournament', targetId: tournament.id });
+  return { tournament };
+}
+
+function bracketMatchById(tournament, bracketMatchId) {
+  ensureTournament(tournament);
+  for (const stage of tournament.bracketStages) {
+    const match = stage.matches.find((item) => item.id === bracketMatchId);
+    if (match) return { stage, match };
+  }
+  return null;
+}
+
+function forceBracketWinner(db, tournament, bracketMatchId, winnerEntrantId, reason, actorUserId = null) {
+  ensureTournament(tournament);
+  const found = bracketMatchById(tournament, bracketMatchId);
+  if (!found) return { error: 'Bracket match was not found.' };
+  const bracketMatch = found.match;
+  if (bracketMatch.winnerEntrantId) return { error: 'Bracket match already has a winner.' };
+  if (![bracketMatch.entrantAId, bracketMatch.entrantBId].includes(winnerEntrantId)) return { error: 'Choose one of the two entrants in this bracket match.' };
+  const cleanReason = String(reason || '').trim().slice(0, 300);
+  if (cleanReason.length < 5) return { error: 'Provide a staff reason of at least 5 characters.' };
+
+  if (bracketMatch.matchId) {
+    const linked = db.matches.find((candidate) => candidate.id === bracketMatch.matchId);
+    if (linked && linked.status !== 'settled') {
+      const winnerPlayers = entrantPlayerIds(db, tournament, winnerEntrantId);
+      linked.status = 'settled';
+      linked.winnerId = entrantCaptainId(db, tournament, winnerEntrantId);
+      linked.winnerPlayerIds = winnerPlayers;
+      linked.winnerPayouts = [];
+      linked.prizeCents = 0;
+      linked.feeCents = 0;
+      linked.settledBy = 'tournament_admin';
+      linked.settledAt = now();
+      addMatchEvent(linked, 'tournament_forfeit', 'Tournament staff advanced ' + entrantName(db, tournament, winnerEntrantId) + '. Reason: ' + cleanReason, actorUserId, { tournamentId: tournament.id });
+    }
+  }
+
+  markBracketResult(db, tournament, found.stage, bracketMatch, winnerEntrantId, cleanReason);
+  audit(db, {
+    actorUserId,
+    action: 'tournament_bracket_force_result',
+    targetType: 'tournament',
+    targetId: tournament.id,
+    after: { bracketMatchId, winnerEntrantId, reason: cleanReason }
+  });
+  syncTournament(db, tournament);
+  return { tournament, bracketMatch };
+}
+
+function cancelTournament(db, tournament, reason, actorUserId = null) {
+  ensureTournament(tournament);
+  if (tournament.status === 'completed' || tournament.status === 'cancelled') return { error: 'Tournament is already closed.' };
+  const cleanReason = String(reason || '').trim().slice(0, 300);
+  if (cleanReason.length < 5) return { error: 'Provide a cancellation reason of at least 5 characters.' };
+  tournament.status = 'cancelled';
+  tournament.cancelledAt = now();
+  tournament.cancelReason = cleanReason;
+  tournament.cancelledByUserId = actorUserId;
+  for (const matchId of tournament.matchIds || []) {
+    const match = db.matches.find((candidate) => candidate.id === matchId);
+    if (match && !['settled','cancelled','no_contest'].includes(match.status)) {
+      match.status = 'cancelled';
+      match.cancelledAt = now();
+      match.cancelReason = 'Tournament cancelled: ' + cleanReason;
+      addMatchEvent(match, 'tournament_cancelled', 'Tournament cancelled by staff. ' + cleanReason, actorUserId, { tournamentId: tournament.id });
+    }
+  }
+  for (const uid of registeredPlayerIds(db, tournament)) notify(db, uid, 'tournament', 'Tournament cancelled', tournament.title + ' was cancelled. ' + cleanReason, '/tournaments/' + tournament.id);
+  audit(db, { actorUserId, action: 'tournament_cancelled', targetType: 'tournament', targetId: tournament.id, after: { reason: cleanReason } });
+  return { tournament };
+}
+
+module.exports = {
+  FORMAT_LABELS,
+  ensureTournament,
+  formatLabel,
+  lossLimit,
+  entrantRecord,
+  entrantPlayerIds,
+  entrantCaptainId,
+  entrantName,
+  activeEntrants,
+  registeredPlayerIds,
+  registerEntrant,
+  checkInEntrant,
+  openCheckIn,
+  startTournament,
+  syncTournament,
+  syncAllTournaments,
+  bracketMatchById,
+  forceBracketWinner,
+  cancelTournament
+};

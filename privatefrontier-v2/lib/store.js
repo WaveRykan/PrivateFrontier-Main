@@ -183,6 +183,46 @@ function normalizeDb(db) {
     }
   }
 
+  for (const tournament of db.tournaments) {
+    if (!tournament.format) tournament.format = 'single_elimination';
+    if (!['single_elimination','double_elimination'].includes(tournament.format)) tournament.format = 'single_elimination';
+    if (!['registration','random','ranked'].includes(tournament.seeding)) tournament.seeding = 'registration';
+    if (!Array.isArray(tournament.entrants)) tournament.entrants = [];
+    if (!Array.isArray(tournament.bracketStages)) tournament.bracketStages = [];
+    if (!Array.isArray(tournament.playerIds)) tournament.playerIds = [];
+    if (!Array.isArray(tournament.teamIds)) tournament.teamIds = [];
+    if (!Array.isArray(tournament.matchIds)) tournament.matchIds = [];
+    if (!Array.isArray(tournament.prizeTransactionIds)) tournament.prizeTransactionIds = [];
+    tournament.maxEntrants = Math.max(2, Math.min(128, Number(tournament.maxEntrants || tournament.maxPlayers || 16)));
+    tournament.maxPlayers = tournament.maxEntrants;
+    if (!tournament.ruleset) tournament.ruleset = 'Standard';
+    if (!Number.isInteger(Number(tournament.firstTo))) tournament.firstTo = 5;
+    if (tournament.checkInRequired === undefined) tournament.checkInRequired = false;
+    if (tournament.spectatorVisible === undefined) tournament.spectatorVisible = true;
+    if (tournament.needsAdmin === undefined) tournament.needsAdmin = false;
+    if (!tournament.entrants.length && tournament.mode !== '2v2' && tournament.playerIds.length) {
+      tournament.entrants = tournament.playerIds.map((userId,index)=>({
+        id:userId,type:'user',registeredAt:tournament.createdAt||now(),registrationIndex:index,
+        checkedInUserIds:[],checkedInAt:null,seed:null,losses:0,wins:0,status:'registered',
+        eliminatedAt:null,eliminatedStage:null
+      }));
+    }
+    for (let index = 0; index < tournament.entrants.length; index++) {
+      const entrant = tournament.entrants[index];
+      if (!entrant.type) entrant.type = tournament.mode === '2v2' ? 'team' : 'user';
+      if (!entrant.registeredAt) entrant.registeredAt = tournament.createdAt || now();
+      if (!Number.isInteger(entrant.registrationIndex)) entrant.registrationIndex = index;
+      if (!Array.isArray(entrant.checkedInUserIds)) entrant.checkedInUserIds = [];
+      if (entrant.checkedInAt === undefined) entrant.checkedInAt = null;
+      if (entrant.seed === undefined) entrant.seed = null;
+      if (!Number.isInteger(Number(entrant.losses))) entrant.losses = 0;
+      if (!Number.isInteger(Number(entrant.wins))) entrant.wins = 0;
+      if (!entrant.status) entrant.status = 'registered';
+      if (entrant.eliminatedAt === undefined) entrant.eliminatedAt = null;
+      if (entrant.eliminatedStage === undefined) entrant.eliminatedStage = null;
+    }
+  }
+
   for (const match of db.matches) {
     if (!Array.isArray(match.creatorPlayerIds)) match.creatorPlayerIds = match.creatorId ? [match.creatorId] : [];
     if (!Array.isArray(match.joinerPlayerIds)) match.joinerPlayerIds = match.joinerId ? [match.joinerId] : [];

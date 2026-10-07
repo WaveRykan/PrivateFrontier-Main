@@ -1,4 +1,5 @@
 const { money, userBalance, userStats, matchPlayerIds } = require('./store');
+const tournamentEngine = require('./tournaments');
 
 function esc(value = '') { return String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#039;'); }
 function fmtDate(v){ try { return new Date(v).toLocaleString(); } catch { return ''; } }
@@ -58,7 +59,7 @@ function layout({ title, body, user=null, active='', flash='' }) {
   const sidebarNav = sideLinks.map(s=>`<div class="sidebar-section"><small>${s.sec}</small>${s.items.map(([k,h,l,c])=>`<a class="${active===k?'active':''}" href="${h}">${l}${c?`<span class="nav-count">${Math.min(99,c)}</span>`:''}</a>`).join('')}</div>`).join('');
   const nav = user ? `<aside class="sidebar"><a class="sidebar-brand" href="/dashboard" aria-label="PrivateFrontier home">${logoMark('brand-logo')}<span class="brand-word">PRIVATE<b>FRONTIER</b></span></a><nav class="sidebar-nav" aria-label="Main">${sidebarNav}</nav><div class="sidebar-footer"><a class="sidebar-tokens" href="/wallet">${tokenIcon('small')} Purchase Tokens</a></div></aside><div class="main-wrap"><header class="topbar"><form class="topbar-search" action="/search" method="get" autocomplete="off">${icons.search}<input id="globalPlayerSearch" type="search" name="q" placeholder="Search players..." aria-label="Search players" autocomplete="off"><div id="playerSearchPopover" class="player-search-popover" hidden></div></form><div class="topbar-right"><a class="balance-pill" href="/wallet" aria-label="Wallet balance">${tokenIcon('small')}${esc(headerBalance)}</a><a class="nav-icon-link notification-link ${active==='notifications'?'active':''}" href="/notifications" title="Notifications" aria-label="Notifications${unread?` (${unread} unread)`:''}">${icons.bell}${unread?`<span class="notification-badge">${unread>99?'99+':unread}</span>`:''}</a><a class="user-pill" href="/profile" aria-label="Your profile"><span class="mini-avatar">${initials(headerName)}</span><span><b>${esc(headerName)}</b><small>${esc(headerUsername)}</small></span></a><form method="post" action="/logout" onsubmit="return confirm('Sign out of PrivateFrontier? Your Discord account will stay connected, and you can sign back in anytime.')"><button class="icon-btn" title="Sign out" aria-label="Sign out" type="submit">${icons.logout}</button></form><details class="mobile-nav"><summary class="icon-btn" aria-label="Open menu">${icons.menu}</summary><nav class="mobile-nav-panel" aria-label="Mobile">${navLinks}<hr><a href="/wallet">Wallet</a><a href="/settings">Settings</a></nav></details></div></header>` : '';
   const maintenanceBanner = maintenance?.enabled ? `<div class="maintenance-banner"><b>Maintenance</b><span>${esc(maintenance.message || 'Some PrivateFrontier features are temporarily limited.')}</span></div>` : '';
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="icon" href="/brand/logo.png" sizes="any"><link rel="apple-touch-icon" href="/brand/logo.png"><link rel="stylesheet" href="/styles.css?v=32"></head><body class="${user?'app-body':'guest-body'}"><div class="reef-layer" aria-hidden="true">${robloxField()}</div>${nav}${maintenanceBanner}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer class="footer">${logoMark('footer-logo')}<span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><a href="/support">Support</a><span class="dot">•</span><a href="/transactions">Transactions</a><span class="dot">•</span><span>Private access</span></footer>${user?'</div>':''}<script>document.addEventListener('click',async e=>{const b=e.target.closest('[data-copy]');if(!b)return;try{await navigator.clipboard.writeText(b.dataset.copy);const old=b.textContent;b.textContent='Copied';setTimeout(()=>b.textContent=old,1000)}catch{}})</script><script>(()=>{const input=document.getElementById('globalPlayerSearch'),box=document.getElementById('playerSearchPopover');if(!input||!box)return;let timer=0,controller=null;const close=()=>{box.hidden=true;box.replaceChildren()};const render=(players,q)=>{box.replaceChildren();if(!q){close();return}const head=document.createElement('div');head.className='player-search-popover-head';head.textContent='PLAYERS';box.appendChild(head);if(!players.length){const empty=document.createElement('div');empty.className='player-search-empty';empty.textContent='No players found';box.appendChild(empty)}else players.forEach(p=>{const a=document.createElement('a');a.className='player-search-option';a.href='/players/'+encodeURIComponent(p.username);const av=document.createElement('span');av.className='mini-avatar';av.textContent=(p.displayName||p.username||'?').slice(0,2).toUpperCase();const info=document.createElement('span');const name=document.createElement('b');name.textContent=p.displayName||p.username;const meta=document.createElement('small');meta.textContent='@'+p.username+' · '+p.wins+'W '+p.losses+'L';info.append(name,meta);a.append(av,info);box.appendChild(a)});const all=document.createElement('a');all.className='player-search-all';all.href='/search?q='+encodeURIComponent(q);all.textContent='View search results →';box.appendChild(all);box.hidden=false};input.addEventListener('input',()=>{clearTimeout(timer);const q=input.value.trim();if(q.length<1){if(controller)controller.abort();close();return}timer=setTimeout(async()=>{if(controller)controller.abort();controller=new AbortController();try{const res=await fetch('/api/search/players?q='+encodeURIComponent(q),{headers:{Accept:'application/json'},signal:controller.signal});if(!res.ok)return close();const data=await res.json();render(Array.isArray(data.players)?data.players:[],q)}catch(err){if(err.name!=='AbortError')close()}},140)});input.addEventListener('focus',()=>{if(input.value.trim())input.dispatchEvent(new Event('input'))});document.addEventListener('click',e=>{if(!e.target.closest('.topbar-search'))close()});document.addEventListener('keydown',e=>{if(e.key==='Escape')close()})})()</script></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="icon" href="/brand/logo.png" sizes="any"><link rel="apple-touch-icon" href="/brand/logo.png"><link rel="stylesheet" href="/styles.css?v=33"></head><body class="${user?'app-body':'guest-body'}"><div class="reef-layer" aria-hidden="true">${robloxField()}</div>${nav}${maintenanceBanner}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer class="footer">${logoMark('footer-logo')}<span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><a href="/support">Support</a><span class="dot">•</span><a href="/transactions">Transactions</a><span class="dot">•</span><span>Private access</span></footer>${user?'</div>':''}<script>document.addEventListener('click',async e=>{const b=e.target.closest('[data-copy]');if(!b)return;try{await navigator.clipboard.writeText(b.dataset.copy);const old=b.textContent;b.textContent='Copied';setTimeout(()=>b.textContent=old,1000)}catch{}})</script><script>(()=>{const input=document.getElementById('globalPlayerSearch'),box=document.getElementById('playerSearchPopover');if(!input||!box)return;let timer=0,controller=null;const close=()=>{box.hidden=true;box.replaceChildren()};const render=(players,q)=>{box.replaceChildren();if(!q){close();return}const head=document.createElement('div');head.className='player-search-popover-head';head.textContent='PLAYERS';box.appendChild(head);if(!players.length){const empty=document.createElement('div');empty.className='player-search-empty';empty.textContent='No players found';box.appendChild(empty)}else players.forEach(p=>{const a=document.createElement('a');a.className='player-search-option';a.href='/players/'+encodeURIComponent(p.username);const av=document.createElement('span');av.className='mini-avatar';av.textContent=(p.displayName||p.username||'?').slice(0,2).toUpperCase();const info=document.createElement('span');const name=document.createElement('b');name.textContent=p.displayName||p.username;const meta=document.createElement('small');meta.textContent='@'+p.username+' · '+p.wins+'W '+p.losses+'L';info.append(name,meta);a.append(av,info);box.appendChild(a)});const all=document.createElement('a');all.className='player-search-all';all.href='/search?q='+encodeURIComponent(q);all.textContent='View search results →';box.appendChild(all);box.hidden=false};input.addEventListener('input',()=>{clearTimeout(timer);const q=input.value.trim();if(q.length<1){if(controller)controller.abort();close();return}timer=setTimeout(async()=>{if(controller)controller.abort();controller=new AbortController();try{const res=await fetch('/api/search/players?q='+encodeURIComponent(q),{headers:{Accept:'application/json'},signal:controller.signal});if(!res.ok)return close();const data=await res.json();render(Array.isArray(data.players)?data.players:[],q)}catch(err){if(err.name!=='AbortError')close()}},140)});input.addEventListener('focus',()=>{if(input.value.trim())input.dispatchEvent(new Event('input'))});document.addEventListener('click',e=>{if(!e.target.closest('.topbar-search'))close()});document.addEventListener('keydown',e=>{if(e.key==='Escape')close()})})()</script></body></html>`;
 }
 
 function accessPage(message='') { return layout({title:'Private Access',body:`<main class="access-shell"><section class="access-card"><div class="access-top"><div class="brand-large"><span>PRIVATE</span><b>FRONTIER</b></div><span class="private-badge">PRIVATE ACCESS</span></div><h1>Competitive matches.<br><em>For invited players.</em></h1><p class="muted">Enter an owner-issued code to access the private platform.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/access" class="stack"><label>Invitation code</label><input name="code" autocomplete="one-time-code" placeholder="PF-XXXX-XXXX" required><button class="primary big" type="submit">Continue</button></form><div class="legal-note"><span class="test-dot"></span> TEST MODE · No real-money deposits or withdrawals are enabled.</div></section></main>`}); }
@@ -240,47 +241,104 @@ function tournamentsPage(db,user,flash='',filters={}){
   </main>`});
 }
 function tournamentCard(db,t,user){
-  const joined=(t.playerIds||[]).includes(user.id), winner=player(db,t.winnerId);
-  const registered=(t.playerIds||[]).length, max=t.maxPlayers||0;
-  const progress = max ? Math.round((registered/max)*100) : 0;
-  const fmt = (v) => { try { const d=new Date(v); return d.toLocaleDateString(undefined,{month:'short',day:'numeric'})+' · '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}); } catch { return ''; } };
-  const regBadge = t.status==='completed'
-    ? `<span class="trn-reg-badge done">Completed</span>`
-    : t.status==='open'
-      ? `<span class="trn-reg-badge open">Registration Open</span>`
-      : `<span class="trn-reg-badge full">Registration Full</span>`;
-  let action;
-  if (t.status==='completed') {
-    action = `<div class="trn-winner">${winner?'🏆 Winner @'+esc(winner.username):'Tournament completed'}${t.resultReason?`<small>${esc(t.resultReason)}</small>`:''}</div>`;
-  } else if (t.status==='open' && !joined) {
-    action = `<form method="post" action="/tournaments/${esc(t.id)}/join"><button class="trn-cta" type="submit">Join tournament</button></form>`;
-  } else if (joined) {
-    action = `<div class="trn-joined">✓ You're registered</div>`;
-  } else {
-    action = `<div class="trn-joined">Registration closed</div>`;
-  }
+  tournamentEngine.ensureTournament(t);
+  const joined=t.entrants.some(entrant=>tournamentEngine.entrantPlayerIds(db,t,entrant.id).includes(user.id));
+  const championName=t.championEntrantId?tournamentEngine.entrantName(db,t,t.championEntrantId):null;
+  const registered=t.entrants.length, max=t.maxEntrants||t.maxPlayers||0;
+  const progress=max?Math.round((registered/max)*100):0;
+  const fmt=(v)=>{try{const d=new Date(v);return d.toLocaleDateString(undefined,{month:'short',day:'numeric'})+' · '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}catch{return ''}};
+  const statusLabel=t.status==='completed'?'Completed':t.status==='running'?'Bracket Live':t.status==='checkin'?'Check-in':t.status==='cancelled'?'Cancelled':registered>=max?'Registration Full':'Registration Open';
+  const badgeClass=t.status==='completed'?'done':t.status==='running'?'open':t.status==='cancelled'?'full':'open';
   return `<article class="trn-card">
-    <div class="trn-card-head"><h2 class="trn-card-title">${esc(t.title)}</h2>${regBadge}</div>
-    <p class="trn-card-sub">${esc(t.mode)} · ${esc(t.region)}</p>
+    <div class="trn-card-head"><h2 class="trn-card-title">${esc(t.title)}</h2><span class="trn-reg-badge ${badgeClass}">${esc(statusLabel)}</span></div>
+    <p class="trn-card-sub">${esc(tournamentEngine.formatLabel(t.format))} · ${esc(t.mode)} · ${esc(t.region)}</p>
     <div class="trn-card-pills">
       <span class="trn-pill">${esc(t.region)}</span>
       <span class="trn-pill">${esc(t.mode)}</span>
-      <span class="trn-pill">${esc(t.status)}</span>
+      <span class="trn-pill">FT${Number(t.firstTo||5)}</span>
+      <span class="trn-pill">${esc(t.ruleset||'Standard')}</span>
     </div>
     <div class="trn-card-stats">
       <div class="trn-stat"><small>POSTED</small><b>${fmt(t.createdAt)}</b></div>
-      <div class="trn-stat"><small>PRIZE POOL</small><b>${money(t.prizeCents)}</b></div>
+      <div class="trn-stat"><small>PRIZE POOL</small><b>${tokenIcon('tiny')} ${money(t.prizeCents)}</b></div>
     </div>
     <div class="trn-progress">
-      <div class="trn-progress-top"><span>${registered} of ${max} players registered</span><span>${progress}%</span></div>
+      <div class="trn-progress-top"><span>${registered} of ${max} ${t.mode==='2v2'?'teams':'players'} registered</span><span>${progress}%</span></div>
       <div class="trn-progress-bar"><span style="width:${progress}%"></span></div>
     </div>
     <div class="trn-card-foot">
       <div class="trn-fee"><small>ENTRY FEE</small><b class="trn-free">FREE</b></div>
-      <div class="trn-prize"><small>PRIZE POOL</small><b>${money(t.prizeCents)}</b></div>
+      <div class="trn-prize"><small>${t.status==='completed'?'CHAMPION':'SEEDING'}</small><b>${t.status==='completed'?esc(championName||'Complete'):esc(String(t.seeding||'registration').replace('_',' '))}</b></div>
     </div>
-    ${action}
+    <a class="trn-cta" href="/tournaments/${esc(t.id)}">${joined?'Open my tournament':'View tournament'}</a>
   </article>`;
+}
+
+function tournamentDetailPage(db,user,t,flash=''){
+  tournamentEngine.ensureTournament(t);
+  const entrant=t.entrants.find(item=>tournamentEngine.entrantPlayerIds(db,t,item.id).includes(user.id))||null;
+  const ownedTeams=(db.teams||[]).filter(team=>team.ownerId===user.id&&(team.memberIds||[]).length===2);
+  const max=t.maxEntrants||t.maxPlayers||0;
+  const lossLimit=tournamentEngine.lossLimit(t);
+  const active=tournamentEngine.activeEntrants(t);
+  const championName=t.championEntrantId?tournamentEngine.entrantName(db,t,t.championEntrantId):null;
+  const entrantCard=(item)=>{
+    const name=tournamentEngine.entrantName(db,t,item.id);
+    const ids=tournamentEngine.entrantPlayerIds(db,t,item.id);
+    const players=ids.map(uid=>player(db,uid)).filter(Boolean);
+    return `<article class="tournament-entrant ${item.status==='champion'?'champion':''} ${['eliminated','no_show','disqualified'].includes(item.status)?'eliminated':''}">
+      <span class="tournament-seed">${item.seed?'#'+item.seed:'—'}</span>
+      <div class="tournament-entrant-main"><b>${esc(name)}</b><small>${item.type==='team'?players.map(p=>'@'+p.username).join(' + '):'@'+esc(players[0]?.username||name)}</small></div>
+      <div class="tournament-entrant-record"><strong>${Number(item.wins||0)}W</strong><span>${Number(item.losses||0)}/${lossLimit} losses</span></div>
+      <em>${esc(String(item.status||'registered').replaceAll('_',' '))}</em>
+    </article>`;
+  };
+  const matchCard=(stage,node)=>{
+    const a=node.entrantAId?tournamentEngine.entrantName(db,t,node.entrantAId):'TBD';
+    const b=node.entrantBId?tournamentEngine.entrantName(db,t,node.entrantBId):'BYE';
+    const winner=node.winnerEntrantId?tournamentEngine.entrantName(db,t,node.winnerEntrantId):null;
+    const unresolved=!node.winnerEntrantId&&node.entrantAId&&node.entrantBId;
+    const adminForm=user.isAdmin&&unresolved?`<form class="tournament-force-result" method="post" action="/admin/tournaments/${esc(t.id)}/bracket/${esc(node.id)}/winner">
+      <select name="winnerEntrantId" required><option value="">Forfeit / staff winner</option><option value="${esc(node.entrantAId)}">${esc(a)}</option><option value="${esc(node.entrantBId)}">${esc(b)}</option></select>
+      <input name="reason" minlength="5" maxlength="300" placeholder="Required staff reason" required>
+      <button class="danger-outline small" type="submit">Advance</button>
+    </form>`:''; 
+    return `<article class="bracket-match ${esc(node.status)}">
+      <div class="bracket-match-meta"><span>${node.lossGroup==='final'?'CROSS-BRACKET FINAL':node.lossGroup===1?'1-LOSS SIDE':node.lossGroup===0&&t.format==='double_elimination'?'UNBEATEN SIDE':'BRACKET'}</span><em>${esc(String(node.status||'pending').toUpperCase())}</em></div>
+      <div class="bracket-slot ${winner&&winner===a?'winner':''}"><b>${esc(a)}</b><span>${node.winnerEntrantId===node.entrantAId?'WINNER':''}</span></div>
+      <div class="bracket-slot ${winner&&winner===b?'winner':''}"><b>${esc(b)}</b><span>${node.winnerEntrantId===node.entrantBId?'WINNER':''}</span></div>
+      <div class="bracket-match-actions">${node.matchId?`<a href="/matches/${esc(node.matchId)}">Open match →</a>`:node.status==='bye'?'<span>Automatic bye</span>':node.issue?`<span class="danger-text">${esc(node.issue)}</span>`:'<span>Waiting</span>'}</div>
+      ${adminForm}
+    </article>`;
+  };
+  const bracket=t.bracketStages.length?`<div class="tournament-bracket-scroll"><div class="tournament-bracket">${t.bracketStages.map(stage=>`<section class="bracket-stage"><header><span>STAGE ${stage.number}</span><h3>${esc(stage.label)}</h3><small>${stage.completedAt?'Complete':'In progress'}</small></header><div class="bracket-stage-matches">${stage.matches.map(node=>matchCard(stage,node)).join('')}</div></section>`).join('')}</div></div>`:`<section class="panel empty-state"><b>Bracket not generated yet.</b><span>The bracket appears automatically when staff starts the tournament.</span></section>`;
+  let playerAction='';
+  if(['open','full'].includes(t.status)&&!entrant){
+    if(t.mode==='2v2'){
+      playerAction=ownedTeams.length?`<form class="tournament-join-box" method="post" action="/tournaments/${esc(t.id)}/join"><div><small>REGISTER YOUR 2V2 TEAM</small><b>Owner + exactly one teammate</b></div><select name="teamId" required><option value="">Choose team</option>${ownedTeams.map(team=>`<option value="${esc(team.id)}">${esc(team.name)} · 2/2</option>`).join('')}</select><button class="primary" type="submit">Register team</button></form>`:`<div class="tournament-join-box"><div><small>2V2 TEAM REQUIRED</small><b>Create a full 2-player team first.</b></div><a class="button secondary" href="/teams">Manage teams</a></div>`;
+    }else playerAction=`<form class="tournament-join-box" method="post" action="/tournaments/${esc(t.id)}/join"><div><small>FREE REGISTRATION</small><b>Claim one of the remaining slots.</b></div><button class="primary" type="submit">Register now</button></form>`;
+  }else if(entrant&&t.status==='checkin'){
+    const checked=entrant.checkedInUserIds.includes(user.id);
+    playerAction=checked?`<div class="tournament-join-box success"><div><small>CHECK-IN</small><b>You are checked in${entrant.checkedInAt?' · roster complete':' · waiting for teammate'}.</b></div></div>`:`<form class="tournament-join-box" method="post" action="/tournaments/${esc(t.id)}/check-in"><div><small>CHECK-IN OPEN</small><b>Confirm that you are here and ready to play.</b></div><button class="primary" type="submit">Check in</button></form>`;
+  }else if(entrant){
+    playerAction=`<div class="tournament-join-box success"><div><small>YOUR STATUS</small><b>${esc(String(entrant.status||'registered').replaceAll('_',' '))} · ${Number(entrant.wins||0)}W / ${Number(entrant.losses||0)}L</b></div></div>`;
+  }
+
+  const adminControls=user.isAdmin?`<section class="panel tournament-admin-controls"><div class="panel-head"><div><small class="eyebrow">ADMIN</small><h3>Tournament controls</h3></div><span>${t.needsAdmin?'Bracket needs staff attention':''}</span></div><div class="tournament-admin-actions">
+    ${['open','full'].includes(t.status)&&t.checkInRequired?`<form method="post" action="/admin/tournaments/${esc(t.id)}/open-checkin"><button class="secondary" type="submit">Open check-in</button></form>`:''}
+    ${['open','full','checkin'].includes(t.status)?`<form method="post" action="/admin/tournaments/${esc(t.id)}/start" onsubmit="return confirm('Start the bracket now? Registration will close.')"><button class="primary" type="submit">Start bracket</button></form>`:''}
+    ${!['completed','cancelled'].includes(t.status)?`<form class="tournament-cancel-form" method="post" action="/admin/tournaments/${esc(t.id)}/cancel" onsubmit="return confirm('Cancel this tournament?')"><input name="reason" minlength="5" maxlength="300" placeholder="Cancellation reason" required><button class="danger-outline" type="submit">Cancel tournament</button></form>`:''}
+  </div></section>`:''; 
+
+  return layout({title:t.title,user,active:'tournaments',flash,body:`<main class="app-shell tournament-detail-shell">
+    <section class="tournament-detail-hero"><div><div class="eyebrow">${esc(tournamentEngine.formatLabel(t.format))}</div><h1>${esc(t.title)}</h1><p>${esc(t.mode)} · ${esc(t.region)} · FT${Number(t.firstTo||5)} · ${esc(t.ruleset||'Standard')}</p><div class="trn-card-pills"><span class="trn-pill">${esc(String(t.status).toUpperCase())}</span><span class="trn-pill">${esc(String(t.seeding).toUpperCase())} SEEDING</span><span class="trn-pill">${t.checkInRequired?'CHECK-IN REQUIRED':'NO CHECK-IN'}</span></div></div><div class="tournament-detail-prize"><small>PRIZE</small><strong>${tokenIcon('small')} ${money(t.prizeCents||0)}</strong><span>${championName?'Champion: '+esc(championName):active.length+' active entrant'+(active.length===1?'':'s')}</span></div></section>
+    ${playerAction}
+    ${adminControls}
+    <section class="tournament-detail-grid">
+      <div class="tournament-main-column"><div class="section-title compact"><div><div class="eyebrow">LIVE BRACKET</div><h2>${esc(tournamentEngine.formatLabel(t.format))}</h2></div><span class="muted">${t.format==='double_elimination'?'Two losses eliminate an entrant.':'One loss eliminates an entrant.'}</span></div>${bracket}</div>
+      <aside class="tournament-roster-panel panel"><div class="panel-head"><div><small class="eyebrow">ENTRANTS</small><h3>${t.entrants.length}/${max} registered</h3></div></div><div class="tournament-entrant-list">${t.entrants.length?t.entrants.slice().sort((a,b)=>(a.seed||999)-(b.seed||999)||a.registrationIndex-b.registrationIndex).map(entrantCard).join(''):'<div class="empty">No entrants yet.</div>'}</div></aside>
+    </section>
+  </main>`});
 }
 
 function supportPage(db,user,message='',selectedMatchId='',selectedPlayer=''){
@@ -475,8 +533,21 @@ function adminPage(db,user,flash=''){
       <div class="panel"><div class="panel-head"><h3>Disputes</h3><span>Reason required for every staff decision</span></div>${disputes.length?disputes.map(m=>{const a=player(db,m.creatorId),b=player(db,m.joinerId);return `<div class="dispute-card"><div><strong>${esc(m.mode)} ${esc(m.region)} ${money(m.entryCents)}</strong><span>@${esc(a?.username)} vs @${esc(b?.username)}</span></div><a class="button secondary small" href="/matches/${esc(m.id)}">Open dispute controls →</a></div>`}).join(''):`<div class="empty">No disputes.</div>`}</div>
     </section>
 
-    <section class="panel"><div class="panel-head"><h3>Tournaments</h3><span>Test Token prizes are ledgered</span></div><form class="tournament-form" method="post" action="/admin/tournaments"><input name="title" placeholder="Friday Cup" required><select name="mode">${db.settings.modes.map(x=>`<option>${x}</option>`).join('')}</select><select name="region">${db.settings.regions.map(x=>`<option>${x}</option>`).join('')}</select><input type="number" min="2" max="128" name="maxPlayers" value="16"><input type="number" min="0" step="0.01" name="prizeTokens" value="100" title="Prize in Tokens"><button class="primary" type="submit">Create</button></form>
-      <div class="admin-tournament-list">${db.tournaments.slice().reverse().map(t=>{const players=(t.playerIds||[]).map(id=>player(db,id)).filter(Boolean);return `<div class="admin-tournament-row"><div><b>${esc(t.title)}</b><small>${esc(t.id)} · ${esc(t.status)} · ${money(t.prizeCents||0)} prize · ${players.length}/${t.maxPlayers}</small></div>${['open','full'].includes(t.status)&&players.length?`<form method="post" action="/admin/tournaments/${esc(t.id)}/settle"><select name="winnerId" required><option value="">Choose winner</option>${players.map(u=>`<option value="${esc(u.id)}">@${esc(u.username)}</option>`).join('')}</select><input name="reason" minlength="5" maxlength="300" placeholder="Required result reason" required><button class="secondary small" type="submit">Award prize</button></form>`:t.status==='completed'?`<span class="success compact-success">Winner @${esc(player(db,t.winnerId)?.username||'Unknown')}</span>`:'<span class="status '+esc(t.status)+'">'+esc(String(t.status).toUpperCase())+'</span>'}</div>`}).join('')||'<div class="empty">No tournaments yet.</div>'}</div>
+    <section class="panel"><div class="panel-head"><div><h3>Tournament creator</h3><span>Piece 5A · elimination brackets with automatic losses and advancement</span></div><a class="button secondary small" href="/tournaments">Open tournaments</a></div><form class="tournament-form tournament-form-v2" method="post" action="/admin/tournaments">
+        <label><span>Title</span><input name="title" placeholder="Friday Cup" maxlength="60" required></label>
+        <label><span>Format</span><select name="format"><option value="single_elimination">Single Elimination</option><option value="double_elimination">Double Elimination</option></select></label>
+        <label><span>Mode</span><select name="mode">${db.settings.modes.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
+        <label><span>Region</span><select name="region">${db.settings.regions.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
+        <label><span>Ruleset</span><select name="ruleset">${db.settings.rulesets.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label>
+        <label><span>First to</span><select name="firstTo">${db.settings.allowedFirstTo.map(x=>`<option value="${x}" ${x===5?'selected':''}>FT${x}</option>`).join('')}</select></label>
+        <label><span>Entrants</span><input type="number" min="2" max="128" name="maxEntrants" value="16" required></label>
+        <label><span>Prize Tokens</span><input type="number" min="0" step="0.01" name="prizeTokens" value="100"></label>
+        <label><span>Seeding</span><select name="seeding"><option value="registration">Registration order</option><option value="random">Random</option><option value="ranked">PrivateFrontier ranking</option></select></label>
+        <label class="tournament-form-check"><input type="checkbox" name="checkInRequired" value="1" checked><span>Require check-in</span></label>
+        <label class="tournament-form-check"><input type="checkbox" name="spectatorVisible" value="1" checked><span>Public spectating</span></label>
+        <button class="primary tournament-create-button" type="submit">Create tournament</button>
+      </form>
+      <div class="admin-tournament-list">${db.tournaments.slice().reverse().map(t=>{tournamentEngine.ensureTournament(t);const champion=t.championEntrantId?tournamentEngine.entrantName(db,t,t.championEntrantId):null;return `<div class="admin-tournament-row"><div><b>${esc(t.title)}</b><small>${esc(tournamentEngine.formatLabel(t.format))} · ${esc(t.mode)} · ${esc(t.status)} · ${money(t.prizeCents||0)} prize · ${t.entrants.length}/${t.maxEntrants}</small></div><div class="result-actions">${champion?`<span class="success compact-success">Champion ${esc(champion)}</span>`:t.needsAdmin?'<span class="error compact-success">Needs staff result</span>':''}<a class="button secondary small" href="/tournaments/${esc(t.id)}">Manage bracket →</a></div></div>`}).join('')||'<div class="empty">No tournaments yet.</div>'}</div>
     </section>
   </main>`});
 }
@@ -1061,4 +1132,4 @@ function playersPage(db,user,query=''){
   </main>`});
 }
 
-module.exports={esc,layout,tokenIcon,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,liveMatchesPage,matchmakingPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,teamsPage,createTeamPage,tournamentsPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};
+module.exports={esc,layout,tokenIcon,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,liveMatchesPage,matchmakingPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,teamsPage,createTeamPage,tournamentsPage,tournamentDetailPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};
