@@ -270,6 +270,7 @@ function requireUser(req, res, db) {
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
   auth.user.balanceCents = userBalance(db, auth.user.id);
+  auth.user.unreadNotifications = (db.notifications || []).filter((n) => n.userId === auth.user.id && !n.readAt).length;
   const pathname = safePath(req.url || '/');
   if (!auth.user.onboardingCompletedAt && !auth.user.isAdmin && !['/onboarding','/logout'].includes(pathname)) {
     if (ipChanged) saveDb(db);
