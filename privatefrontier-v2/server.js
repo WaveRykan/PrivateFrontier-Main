@@ -592,6 +592,30 @@ async function handler(req, res) {
   if (pathname.startsWith('/api/bot/')) {
     if (!botApiAuthorized(req)) return sendJson(res, BOT_API_KEY ? 401 : 503, { message: BOT_API_KEY ? 'Unauthorized.' : 'Bot API is not configured.' });
 
+    const botAttachment = pathname.match(/^\/api\/bot\/support\/attachments\/(att_[a-f0-9]+)$/);
+    if (req.method === 'GET' && botAttachment) {
+      let attachment = null;
+      for (const request of db.supportRequests) {
+        for (const message of request.messages || []) {
+          attachment = (message.attachments || []).find((a) => a.id === botAttachment[1] && a.storageKey);
+          if (attachment) break;
+        }
+        if (attachment) break;
+      }
+      if (!attachment) return sendJson(res, 404, { message: 'Attachment not found.' });
+      const filePath = path.join(SUPPORT_UPLOAD_DIR, path.basename(attachment.storageKey));
+      if (!fs.existsSync(filePath)) return sendJson(res, 404, { message: 'Attachment file is missing.' });
+      res.writeHead(200, {
+        'Content-Type': attachment.contentType || 'application/octet-stream',
+        'Content-Length': fs.statSync(filePath).size,
+        'Content-Disposition': 'attachment; filename="' + safeAttachmentName(attachment.name) + '"',
+        'Cache-Control': 'private,max-age=60',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/bot/me') {
       const discordId = String(url.searchParams.get('discordId') || '');
       const user = db.users.find((u) => u.discordId === discordId && !u.bannedAt);
