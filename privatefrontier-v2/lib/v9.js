@@ -703,100 +703,16 @@ async function handle(ctx){
     const note=String(body.note||'').trim().slice(0,120);if(existing){existing.note=note;existing.updatedAt=now()}else db.playerMarkers.push({id:id('mark'),ownerUserId:auth.user.id,targetUserId:target.id,note,createdAt:now(),updatedAt:now()});audit(db,{actorUserId:auth.user.id,action:'player_marked',targetType:'user',targetId:target.id});saveDb(db);return redirect(res,'/players/'+encodeURIComponent(target.username)+'?msg='+encodeURIComponent('Player marked privately.')),true;
   }
 
-  if(req.method==='GET'&&pathname==='/matchmaking'){
+  // Automatic matchmaking was retired from the player UI: the open-match list, Quick Match
+  // and Join by code cover the same ground without a hidden queue. Old links and forms land
+  // on /matches, and any leftover queue entry for this player is dropped on the way.
+  if(pathname==='/matchmaking'||pathname.startsWith('/matchmaking/')){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    if(url.searchParams.get('reset')==='1'){
-      auth.user.matchmakingFilters={mode:'',region:'',entry:''};
-      saveDb(db);
-      return redirect(res,'/matchmaking'),true;
-    }
-    const hasFilter=['mode','region','entry'].some(k=>url.searchParams.has(k));
-    if(hasFilter){
-      auth.user.matchmakingFilters={
-        mode:String(url.searchParams.get('mode')||''),
-        region:String(url.searchParams.get('region')||''),
-        entry:String(url.searchParams.get('entry')||'')
-      };
-      saveDb(db);
-    }
-    const filters=hasFilter?auth.user.matchmakingFilters:(auth.user.matchmakingFilters||{});
-    return send(res,200,v.matchmakingPage(db,auth.user,url.searchParams.get('msg')||'',filters)),true;
-  }
-
-  if(req.method==='POST'&&pathname==='/matchmaking/join'){
-    const auth=requireUser(req,res,db);if(!auth)return true;
-    if(auth.user.accountStanding==='restricted')return redirect(res,'/matchmaking?msg='+encodeURIComponent('Your account is restricted from competitive matchmaking.')),true;
-    if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate||db.settings.maintenance?.matchJoin)return redirect(res,'/matchmaking?msg='+encodeURIComponent('Matchmaking is temporarily unavailable.')),true;
-    const body=await parseBody(req);
-    const mode=String(body.mode||'1v1'),region=String(body.region||auth.user.mainRegion||'EU'),firstTo=Number(body.firstTo||5),ruleset=String(body.ruleset||'Standard');
-    const entryCents=Number(body.entryCents||100);
-    const platformPreference=['pc','mobile','both'].includes(String(body.platformPreference))?String(body.platformPreference):String(auth.user.platformPreference||'both');
-    const roster=queueRoster(db,auth.user,body);
-    const invalid=roster.error
-      ||(!db.settings.modes.includes(mode)?'Invalid mode.':'')
-      ||(!db.settings.regions.includes(region)?'Invalid region.':'')
-      ||(!db.settings.allowedFirstTo.includes(firstTo)?'Invalid score target.':'')
-      ||(!db.settings.rulesets.includes(ruleset)?'Invalid ruleset.':'')
-      ||(!db.settings.allowedEntriesCents.includes(entryCents)?'Choose one of the available entry amounts.':'');
-    if(invalid)return redirect(res,'/matchmaking?msg='+encodeURIComponent(invalid)),true;
-    for(const uid of roster.playerIds){
-      const player=db.users.find(u=>u.id===uid);
-      if(!eligibleCompetitiveUser(player,entryCents,db))return redirect(res,'/matchmaking?msg='+encodeURIComponent('Every queued player must be eligible and have '+money(entryCents)+' available.')),true;
-    }
-    db.matchmakingQueue=Array.isArray(db.matchmakingQueue)?db.matchmakingQueue:[];
-    const occupied=db.matchmakingQueue.find(q=>(q.playerIds||[q.userId]).some(uid=>roster.playerIds.includes(uid)));
-    if(occupied)return redirect(res,'/matchmaking?msg='+encodeURIComponent(occupied.userId===auth.user.id?'You are already searching.':'One of your selected players is already in another matchmaking search.')),true;
-    const queued={
-      id:id('mmq'),userId:auth.user.id,mode,region,firstTo,ruleset,entryCents,platformPreference,
-      rosterChoice:roster.rosterChoice,playerIds:[...roster.playerIds],teamId:roster.teamId,
-      createdAt:now()
-    };
-    let matched=null;
-    for(const candidate of db.matchmakingQueue.slice()){
-      const compatible=candidate.userId!==auth.user.id
-        && candidate.mode===mode
-        && candidate.region===region
-        && Number(candidate.entryCents)===entryCents
-        && Number(candidate.firstTo)===firstTo
-        && candidate.ruleset===ruleset
-        && queuePlatformCompatible(candidate.platformPreference,platformPreference)
-        && !(candidate.playerIds||[candidate.userId]).some(uid=>roster.playerIds.includes(uid));
-      if(!compatible)continue;
-      const candidateCheck=validateQueueEntry(db,candidate);
-      if(candidateCheck.error){
-        db.matchmakingQueue=db.matchmakingQueue.filter(q=>q.id!==candidate.id);
-        continue;
-      }
-      const result=createQueuedMatch(db,candidate,queued);
-      if(result.error){
-        db.matchmakingQueue=db.matchmakingQueue.filter(q=>q.id!==candidate.id);
-        continue;
-      }
-      matched=result.match;
-      db.matchmakingQueue=db.matchmakingQueue.filter(q=>q.id!==candidate.id);
-      break;
-    }
-    if(matched){
-      saveDb(db);
-      return redirect(res,'/matches/'+matched.id+'?msg='+encodeURIComponent('Match found. Complete the ready check.')),true;
-    }
-    db.matchmakingQueue.push(queued);
-    audit(db,{actorUserId:auth.user.id,action:'matchmaking_join',targetType:'matchmaking',targetId:queued.id,after:{mode,region,firstTo,ruleset,entryCents,platformPreference,playerIds:queued.playerIds}});
-    for(const uid of roster.playerIds.filter(uid=>uid!==auth.user.id))notify(db,uid,'match_found','Team entered matchmaking','@'+auth.user.username+' queued your 2v2 roster for '+region+' · '+money(entryCents)+' / player.','/matchmaking');
-    saveDb(db);
-    return redirect(res,'/matchmaking?msg='+encodeURIComponent('Searching for a compatible '+mode+' match.')),true;
-  }
-
-  if(req.method==='POST'&&pathname==='/matchmaking/leave'){
-    const auth=requireUser(req,res,db);if(!auth)return true;
-    db.matchmakingQueue=Array.isArray(db.matchmakingQueue)?db.matchmakingQueue:[];
-    const owned=db.matchmakingQueue.find(q=>q.userId===auth.user.id);
-    if(!owned)return redirect(res,'/matchmaking?msg='+encodeURIComponent('You are not currently searching.')),true;
-    db.matchmakingQueue=db.matchmakingQueue.filter(q=>q.id!==owned.id);
-    audit(db,{actorUserId:auth.user.id,action:'matchmaking_leave',targetType:'matchmaking',targetId:owned.id});
-    for(const uid of (owned.playerIds||[]).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_cancelled','Matchmaking cancelled','Your captain cancelled the team matchmaking search.','/matchmaking');
-    saveDb(db);
-    return redirect(res,'/matchmaking?msg='+encodeURIComponent('Matchmaking cancelled.')),true;
+    const before=(db.matchmakingQueue||[]).length;
+    db.matchmakingQueue=(db.matchmakingQueue||[]).filter(q=>!(q.playerIds||[q.userId]).includes(auth.user.id));
+    if(before!==db.matchmakingQueue.length)saveDb(db);
+    const msg=req.method==='POST'?'Matchmaking was replaced by Quick Match and the open match list.':'';
+    return redirect(res,'/matches'+(msg?'?msg='+encodeURIComponent(msg):'')),true;
   }
 
   if(req.method==='GET'&&pathname==='/matches'){
@@ -859,7 +775,7 @@ async function handle(ctx){
     if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings);if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
   }
   if(req.method==='GET'&&pathname==='/matches/code'){
-    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,require('./html').layout({title:'Join by code',user:auth.user,active:'matches',body:'<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PRIVATE MATCH</div><h1>Join by code</h1></div></section><form class="panel stack" method="post" action="/matches/code"><label>Private match code</label><input name="code" maxlength="16" required><button class="primary" type="submit">Find match</button></form></main>'})),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const base=require('./html'),msg=url.searchParams.get('msg')||'';return send(res,200,base.layout({title:'Join by code',user:auth.user,active:'matches',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PRIVATE MATCH</div><h1>Join by code</h1><p class="muted">Ask the match creator for their private code.</p></div><div class="page-head-actions"><a class="button secondary" href="/matches">← Matches</a></div></section>${msg?`<div class="error">${base.esc(msg)}</div>`:''}<form class="panel stack" method="post" action="/matches/code"><label>Private match code</label><input name="code" maxlength="16" autocomplete="off" autocapitalize="characters" placeholder="e.g. 7KD2QX" required><button class="primary" type="submit">Find match</button></form></main>`})),true;
   }
   if(req.method==='POST'&&pathname==='/matches/code'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req),code=String(body.code||'').trim().toUpperCase(),match=db.matches.find(m=>m.visibility==='private'&&m.privateCode===code&&m.status==='waiting');if(!match)return redirect(res,'/matches/code?msg='+encodeURIComponent('Private match code not found or expired.')),true;return redirect(res,'/matches/'+match.id),true;

@@ -308,4 +308,91 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.equal(t.entrants.slice().sort((a,b)=>a.seed-b.seed)[0].id,'usr_4','manual #1 seed should stay first when bracket starts');
 })();
 
-console.log('PrivateFrontier tournament Piece 5A + 5B smoke tests passed');
+(function testStartTimeParsing() {
+  const nowMs=Date.parse('2026-10-08T12:00:00Z');
+  assert.equal(tournaments.parseStartsAt({},nowMs).startsAt,null,'an empty start time means a manual start');
+  assert.equal(tournaments.parseStartsAt({startsAt:'2026-10-08T18:30:00.000Z'},nowMs).startsAt,'2026-10-08T18:30:00.000Z');
+  // Without JavaScript the raw local value plus the browser offset is used (UTC+3 reports -180).
+  assert.equal(tournaments.parseStartsAt({startsAtLocal:'2026-10-08T21:30',startsAtTz:'-180'},nowMs).startsAt,'2026-10-08T18:30:00.000Z');
+  assert.match(tournaments.parseStartsAt({startsAt:'2026-10-08T11:00:00.000Z'},nowMs).error,/future/i);
+  assert.match(tournaments.parseStartsAt({startsAt:'2027-06-01T11:00:00.000Z'},nowMs).error,/days ahead/i);
+  assert.match(tournaments.parseStartsAt({startsAtLocal:'not a date'},nowMs).error,/valid start/i);
+})();
+
+(function testScheduledStartOpensCheckInRemindsAndStarts() {
+  const db=seed();
+  const start=Date.parse('2026-10-08T20:00:00Z');
+  const t=baseTournament('trn_sched',{maxEntrants:4,maxPlayers:4,prizeCents:0,checkInRequired:true,checkInLeadMinutes:30,startsAt:new Date(start).toISOString()});
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,4)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
+
+  assert.equal(tournaments.syncAllTournaments(db,start-60*60000),false,'nothing happens an hour before');
+  assert.equal(t.status,'full');
+
+  tournaments.syncAllTournaments(db,start-30*60000);
+  assert.equal(t.status,'checkin','check-in opens at the configured lead time');
+
+  tournaments.syncAllTournaments(db,start-10*60000);
+  assert.ok(t.startReminderSentAt,'a single starting-soon reminder is sent');
+  const reminders=db.notifications.filter(n=>n.title==='Tournament starting soon').length;
+  assert.equal(reminders,4);
+  tournaments.syncAllTournaments(db,start-5*60000);
+  assert.equal(db.notifications.filter(n=>n.title==='Tournament starting soon').length,4,'the reminder is not repeated');
+
+  for(const u of db.users.slice(0,3)) assert.ok(tournaments.checkInEntrant(db,t,u).entrant.checkedInAt);
+  tournaments.syncAllTournaments(db,start+1000);
+  assert.equal(t.status,'running','the tournament starts itself at the scheduled time');
+  assert.equal(t.startedBySchedule,true);
+  assert.equal(t.entrants.find(e=>e.id==='usr_4').status,'no_show','entrants who skipped check-in lose their slot');
+})();
+
+(function testScheduledStartWaitsForStaffWhenTooFewPlayers() {
+  const db=seed();
+  db.users.push({...user('usr_admin','Admin'),isAdmin:true});
+  const start=Date.parse('2026-10-08T20:00:00Z');
+  const t=baseTournament('trn_short',{maxEntrants:4,maxPlayers:4,prizeCents:0,startsAt:new Date(start).toISOString()});
+  db.tournaments.push(t);
+  assert.ok(tournaments.registerEntrant(db,t,db.users[0]).entrant);
+
+  tournaments.syncAllTournaments(db,start+1000);
+  assert.equal(t.status,'open','a single entrant cannot start');
+  assert.ok(t.scheduleMissedAt,'the missed start is recorded once');
+  assert.ok(t.needsAdmin);
+  assert.ok(db.notifications.some(n=>n.userId==='usr_admin'&&n.title==='Tournament did not start'),'staff are told');
+  const count=db.notifications.length;
+  assert.equal(tournaments.syncAllTournaments(db,start+60000),false,'no retry spam after a missed start');
+  assert.equal(db.notifications.length,count);
+
+  const later=new Date(start+2*3600000).toISOString();
+  assert.ok(tournaments.rescheduleTournament(db,t,later,'usr_admin').tournament);
+  assert.equal(t.scheduleMissedAt,null,'rescheduling re-arms the automatic start');
+  assert.equal(t.startsAt,later);
+  assert.equal(t.needsAdmin,false);
+})();
+
+(function testPlayersCanLeaveBeforeStart() {
+  const db=seed();
+  const solo=baseTournament('trn_leave',{maxEntrants:2,maxPlayers:2,prizeCents:0});
+  db.tournaments.push(solo);
+  tournaments.registerEntrant(db,solo,db.users[0]);
+  tournaments.registerEntrant(db,solo,db.users[1]);
+  assert.equal(solo.status,'full');
+  assert.ok(tournaments.withdrawEntrant(db,solo,db.users[0]).entrant);
+  assert.equal(solo.status,'open','leaving a full event reopens registration');
+  assert.deepEqual(solo.playerIds,['usr_2']);
+  assert.equal(solo.entrants[0].registrationIndex,0);
+  assert.match(tournaments.withdrawEntrant(db,solo,db.users[0]).error,/not registered/i);
+
+  const duo=baseTournament('trn_leave_2v2',{mode:'2v2',maxEntrants:4,maxPlayers:4,prizeCents:0});
+  db.tournaments.push(duo);
+  assert.ok(tournaments.registerEntrant(db,duo,db.users[0],'team_a').entrant);
+  assert.ok(tournaments.withdrawEntrant(db,duo,db.users[1]).entrant,'either teammate can withdraw the team');
+  assert.equal(duo.entrants.length,0);
+  assert.ok(db.notifications.some(n=>n.userId==='usr_1'&&n.title==='Tournament entry withdrawn'),'the other teammate is told');
+
+  tournaments.registerEntrant(db,solo,db.users[2]);
+  tournaments.startTournament(db,solo,'usr_admin');
+  assert.match(tournaments.withdrawEntrant(db,solo,db.users[2]).error,/before it starts/i);
+})();
+
+console.log('PrivateFrontier tournament Piece 5A + 5B + 6A smoke tests passed');

@@ -112,18 +112,17 @@ module.exports = function buildPreviewDb(appDir) {
         { id: hexId('tact', 'b', n * 10 + 1), type: 'created', actorUserId: owner.id, text: 'Team created', createdAt: iso(30 * DAY) },
         { id: hexId('tact', 'b', n * 10 + 2), type: 'joined', actorUserId: member.id, text: '@' + member.username + ' joined the team', createdAt: iso(29 * DAY) }
       ],
-      maxMembers: 5, wins, losses, createdAt: iso(30 * DAY)
+      maxMembers: 2, wins, losses, createdAt: iso(30 * DAY)
     };
     db.teams.push(t);
     return t;
   }
+  // Teams are fixed 2-player rosters; a third member would make every 2v2 seed match fail.
   const T = {
     frontier: team(1, 'Frontier Five', U.Vortex, U.Kaiju, 7, 3),
     night: team(2, 'Night Shift', U.Nyx, U.Riptide, 5, 5),
     bloom: team(3, 'Static Bloom', U.StaticBloom, U.Ember, 6, 2)
   };
-  T.frontier.memberIds.push(U.Halcyon.id);
-  T.frontier.roles[U.Halcyon.id] = 'member';
   db.teamInvites.push({
     id: hexId('tinv', 'b', 1), teamId: T.bloom.id, invitedUserId: U.Vortex.id, invitedByUserId: U.StaticBloom.id,
     status: 'pending', createdAt: iso(5 * HOUR), expiresAt: new Date(Date.now() + 60 * HOUR).toISOString()
@@ -267,7 +266,7 @@ module.exports = function buildPreviewDb(appDir) {
 
   // ---------- Tournaments ----------
   db.tournaments.push(
-    { id: hexId('trn', 'd', 1), title: 'Frontier Friday Cup', mode: '1v1', region: 'EU', maxPlayers: 16, prizeCents: 5000, status: 'open', playerIds: ids(U.Vortex, U.Nyx, U.Halcyon, U.Wraith, U.Jinx, U.Orbit, U.Kaiju), createdAt: iso(2 * DAY), createdByUserId: admin.id },
+    { id: hexId('trn', 'd', 1), title: 'Frontier Friday Cup', mode: '1v1', region: 'EU', maxPlayers: 16, prizeCents: 5000, status: 'open', playerIds: ids(U.Vortex, U.Nyx, U.Halcyon, U.Wraith, U.Jinx, U.Orbit, U.Kaiju), createdAt: iso(2 * DAY), createdByUserId: admin.id, checkInRequired: true, checkInLeadMinutes: 30, startsAt: new Date(Date.now() + 3 * HOUR).toISOString() },
     { id: hexId('trn', 'd', 2), title: 'Duos Showdown — Season 1', mode: '2v2', region: 'EU', maxPlayers: 8, prizeCents: 10000, status: 'full', playerIds: ids(U.Vortex, U.Kaiju, U.Nyx, U.Riptide, U.StaticBloom, U.Ember, U.Halcyon, U.Orbit), createdAt: iso(4 * DAY), createdByUserId: admin.id },
     { id: hexId('trn', 'd', 3), title: 'NA Night Brawl', mode: '1v1', region: 'NA', maxPlayers: 8, prizeCents: 2500, status: 'open', playerIds: ids(U.Talon, U.Riptide, U.Ember), createdAt: iso(1 * DAY), createdByUserId: admin.id },
     { id: hexId('trn', 'd', 4), title: 'Launch Week Invitational', mode: '1v1', region: 'EU', maxPlayers: 8, prizeCents: 7500, status: 'completed', playerIds: ids(U.Vortex, U.Nyx, U.Halcyon, U.Wraith, U.Talon, U.Jinx), createdAt: iso(14 * DAY), createdByUserId: admin.id, winnerId: U.Halcyon.id, completedAt: iso(12 * DAY), completedByUserId: admin.id, resultReason: 'Won the grand final 5-3 on stream.', prizeTransactionId: null }

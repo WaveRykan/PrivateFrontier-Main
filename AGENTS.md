@@ -53,11 +53,13 @@ All styling is one file, `privatefrontier-v2/public/styles.css`, in four layers:
 look: clipped HUD panels, telemetry grid, crystal butterflies). Layer 4 is last and
 authoritative — add new visual rules there, not earlier.
 
-- Fonts are **self-hosted** in `public/fonts/` (`inter-var.woff2` is the variable file
-  for 400–700, plus Rajdhani 600/700) and served by a `/fonts/` route in `server.js`.
-  Only those weights are declared, and `html{font-synthesis-weight:none}` stops the
-  browser from faking a bold — synthetic bold is what made headings look blurry before.
-  Do not reintroduce a webfont CDN link or request a weight that is not in `public/fonts`.
+- The only font is **Rubik**, self-hosted in `public/fonts/` as variable woff2 files
+  (weights 300–900) split by script: `rubik-latin`, `-latin-ext`, `-hebrew`, `-arabic`,
+  `-cyrillic`, `-cyrillic-ext`, from `@fontsource-variable/rubik` 5.2.5 (OFL). They are
+  served by a `/fonts/` route in `server.js`, and `layout()` preloads the Latin file.
+  `html{font-synthesis-weight:none}` stops the browser from faking a bold.
+  Do not reintroduce a webfont CDN link (the old Google Fonts link silently fell back to
+  Segoe UI whenever it was slow or blocked) or add a second font family.
 - The page shell is built in `lib/html.js` `layout()`: it renders the background layers
   (`.reef-layer`: stylized CSS aurora, `.reef-grid`, `.reef-scan`, three `.bf` butterflies)
   and the footer. Butterfly images come from the design's asset URLs; do not swap them.
