@@ -572,17 +572,6 @@ const builders = [
     .setDescription('Open PrivateFrontier'),
 
   new SlashCommandBuilder()
-    .setName('link')
-    .setDescription('Link Discord to your PrivateFrontier account')
-    .addStringOption(o =>
-      o.setName('code').setDescription('One-time website link code').setRequired(true)
-    ),
-
-  new SlashCommandBuilder()
-    .setName('unlink')
-    .setDescription('Unlink Discord from PrivateFrontier'),
-
-  new SlashCommandBuilder()
     .setName('profile')
     .setDescription('Inspect a PrivateFrontier player')
     .addStringOption(o =>
@@ -1110,7 +1099,7 @@ client.on('interactionCreate', async interaction => {
         'PrivateFrontier tools inside Discord.'
       ).addFields(
         { name: 'Platform', value: '`/status` `/website` `/rules` `/botinfo` `/permissions` `/userinfo`' },
-        { name: 'Account', value: '`/link` `/unlink` `/profile` `/balance`' },
+        { name: 'Account', value: '`/profile` `/balance` — website accounts are linked automatically by Discord login.' },
         { name: 'Competition', value: '`/matches` `/match` `/leaderboard` `/tournaments`' },
         { name: 'Support', value: '`/support` `/report` `/case`' },
         { name: 'Ticket panel', value: '`/ticketpanel` posts the category selector for players.' },
@@ -1513,23 +1502,6 @@ client.on('interactionCreate', async interaction => {
     }
 
     await interaction.deferReply({ ephemeral: true });
-
-    if (interaction.commandName === 'link') {
-      const code = interaction.options.getString('code', true).trim();
-      const result = await platformReply(interaction, () => api.link(interaction.user.id, code));
-      if (!result) return;
-      return interaction.editReply({
-        embeds: [embed('Account linked', `Connected to **@${result.username || 'your PrivateFrontier account'}**.`, COLORS.green)]
-      });
-    }
-
-    if (interaction.commandName === 'unlink') {
-      const result = await platformReply(interaction, () => api.unlink(interaction.user.id));
-      if (!result) return;
-      return interaction.editReply({
-        embeds: [embed('Account unlinked', 'Your Discord is no longer connected.', COLORS.green)]
-      });
-    }
 
     if (interaction.commandName === 'profile') {
       const username = interaction.options.getString('username') || '';
