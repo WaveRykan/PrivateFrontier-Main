@@ -2126,8 +2126,12 @@ async function handler(req, res) {
   if (req.method === 'POST' && settleTournament) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
     const tournament = db.tournaments.find((t) => t.id === settleTournament[1]);
-    if (tournament && (tournament.bracketStages || []).length) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Bracket tournaments settle automatically from match results.'));
-    if (!tournament || !['open','full'].includes(String(tournament.status || ''))) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament is not available for settlement.'));
+    if (!tournament) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament was not found.'));
+    tournamentEngine.ensureTournament(tournament);
+    if (tournament.format || (tournament.entrants || []).length || (tournament.bracketStages || []).length) {
+      return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('This tournament is managed by the tournament engine. Start it or use its format-specific finalization controls.'));
+    }
+    if (!['open','full'].includes(String(tournament.status || ''))) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament is not available for settlement.'));
     const body = await parseBody(req);
     const winnerId = String(body.winnerId || '');
     const reason = String(body.reason || '').trim().slice(0, 300);
