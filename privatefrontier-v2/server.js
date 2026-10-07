@@ -2030,6 +2030,41 @@ async function handler(req, res) {
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament created.'));
   }
 
+  const setTournamentSeed = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/entrants\/([^/]+)\/seed$/);
+  if (req.method === 'POST' && setTournamentSeed) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === setTournamentSeed[1]);
+    if (!tournament) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament not found.'));
+    const body = await parseBody(req);
+    const result = tournamentEngine.setManualSeed(db, tournament, decodeURIComponent(setTournamentSeed[2]), Number(body.seed), auth.user.id);
+    if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
+    saveDb(db);
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Manual seed updated.'));
+  }
+
+  const removeTournamentEntrant = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/entrants\/([^/]+)\/remove$/);
+  if (req.method === 'POST' && removeTournamentEntrant) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === removeTournamentEntrant[1]);
+    if (!tournament) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament not found.'));
+    const body = await parseBody(req);
+    const result = tournamentEngine.removeEntrantBeforeStart(db, tournament, decodeURIComponent(removeTournamentEntrant[2]), String(body.reason || ''), auth.user.id);
+    if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
+    saveDb(db);
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Entrant removed. The slot is available again.'));
+  }
+
+  const reopenTournamentRegistration = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/reopen-registration$/);
+  if (req.method === 'POST' && reopenTournamentRegistration) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === reopenTournamentRegistration[1]);
+    if (!tournament) return redirect(res, '/admin?msg=' + encodeURIComponent('Tournament not found.'));
+    const result = tournamentEngine.reopenRegistration(db, tournament, auth.user.id);
+    if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
+    saveDb(db);
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Registration reopened. Existing check-ins were reset.'));
+  }
+
   const openTournamentCheckIn = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/open-checkin$/);
   if (req.method === 'POST' && openTournamentCheckIn) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
