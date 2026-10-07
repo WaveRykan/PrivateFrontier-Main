@@ -40,6 +40,11 @@ the harness never touches it.
   website over the compose network (`http://web:3000`) with the shared `BOT_API_KEY`.
 - **Healthchecks** probe rendered pages (`/login` for the website, `/__preview` for the
   harness), not just open ports.
+- **Startup execs Node directly** (`exec node --watch server.js` for web,
+  `exec node preview/run.js` for ui-preview) instead of going through `npm run`.
+  Whenever a container is stopped or recreated, npm prints an
+  `npm error signal SIGTERM` / `npm error command failed` block — which reads like a
+  crash but is only shutdown noise. Running Node as PID 1 exits quietly.
 
 ## Frontend design system
 

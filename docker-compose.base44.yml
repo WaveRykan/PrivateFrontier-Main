@@ -19,7 +19,7 @@ services:
     command:
       - sh
       - -ec
-      - npm install --no-audit --no-fund --ignore-scripts --no-package-lock && exec npm run dev
+      - npm install --no-audit --no-fund --ignore-scripts --no-package-lock && exec node --watch server.js
     ports:
       - "3000:3000"
     volumes:
@@ -57,7 +57,7 @@ services:
     command:
       - sh
       - -ec
-      - npm install --no-audit --no-fund --ignore-scripts --no-package-lock && exec npm run preview
+      - npm install --no-audit --no-fund --ignore-scripts --no-package-lock && exec node preview/run.js
     ports:
       - "3100:3100"
     volumes:
