@@ -13,30 +13,41 @@ function layout({ title, body, user=null, active='', flash='' }) {
   const headerBalance = streamer && user?.streamerMode?.hideBalance ? '•••• Tokens' : money(user?.balanceCents || 0);
   const headerName = streamer && user?.streamerMode?.hideUsername ? 'Streamer' : (user?.displayName || user?.username || 'Player');
   const headerUsername = streamer && user?.streamerMode?.hideUsername ? '@hidden' : '@' + (user?.username || 'player');
+  const icon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const icons = {
+    search: icon('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
+    bell: icon('<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>'),
+    settings: icon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
+    logout: icon('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>'),
+    menu: icon('<path d="M4 6h16M4 12h16M4 18h16"/>')
+  };
+  const navItem = (key, href, label, count = 0) => `<a class="${active===key?'active':''}" href="${href}"${active===key?' aria-current="page"':''}>${label}${count?`<span class="nav-count">${Math.min(99,count)}</span>`:''}</a>`;
+  const navLinks = user ? [
+    navItem('dashboard','/dashboard','Discover'),
+    navItem('matches','/matches','Matches',user.unreadMatchCount),
+    navItem('tournaments','/tournaments','Tournaments'),
+    navItem('leaderboard','/leaderboard','Leaderboard'),
+    navItem('players','/players','Players'),
+    navItem('teams','/teams','Teams',user.unreadTeamCount),
+    navItem('referrals','/referrals','Referrals'),
+    navItem('support','/support','Support',user.unreadSupportCount),
+    user.isAdmin?navItem('admin','/admin','Admin'):''
+  ].join('') : '';
   const nav = user ? `<header class="topbar">
-    <a class="brand" href="/dashboard"><span class="brand-mark">PF</span><span class="brand-word">PRIVATE<b>FRONTIER</b></span></a>
-    <nav>
-      <a class="${active==='dashboard'?'active':''}" href="/dashboard">Discover</a>
-      <a class="${active==='matches'?'active':''}" href="/matches">Matches${user.unreadMatchCount?`<span class="nav-count">${Math.min(99,user.unreadMatchCount)}</span>`:''}</a>
-      <a class="${active==='tournaments'?'active':''}" href="/tournaments">Tournaments</a>
-      <a class="${active==='leaderboard'?'active':''}" href="/leaderboard">Leaderboard</a>
-      <a class="${active==='players'?'active':''}" href="/players">Players</a>
-      <a class="${active==='teams'?'active':''}" href="/teams">Teams${user.unreadTeamCount?`<span class="nav-count">${Math.min(99,user.unreadTeamCount)}</span>`:''}</a>
-      <a class="${active==='referrals'?'active':''}" href="/referrals">Referrals</a>
-      <a class="${active==='support'?'active':''}" href="/support">Support${user.unreadSupportCount?`<span class="nav-count">${Math.min(99,user.unreadSupportCount)}</span>`:''}</a>
-      ${user.isAdmin?`<a class="${active==='admin'?'active':''}" href="/admin">Admin</a>`:''}
-    </nav>
+    <a class="brand" href="/dashboard" aria-label="PrivateFrontier home"><span class="brand-mark">PF</span><span class="brand-word">PRIVATE<b>FRONTIER</b></span></a>
+    <nav aria-label="Main">${navLinks}</nav>
     <div class="account-mini">
-      <a class="nav-icon-link ${active==='search'?'active':''}" href="/search" title="Search">⌕</a>
-      <a class="nav-icon-link notification-link ${active==='notifications'?'active':''}" href="/notifications" title="Notifications">♢${unread?`<span class="notification-badge">${unread>99?'99+':unread}</span>`:''}</a>
-      <a class="balance-pill" href="/wallet">${esc(headerBalance)}<span>TOKENS</span></a>
-      <a class="user-pill" href="/profile"><span class="mini-avatar">${initials(headerName)}</span><span><b>${esc(headerName)}</b><small>${esc(headerUsername)}</small></span></a>
-      <a class="nav-icon-link" href="/settings" title="Settings">⚙</a>
-      <form method="post" action="/logout" onsubmit="return confirm('Sign out of PrivateFrontier? Your Discord account will stay connected, and you can sign back in anytime.')"><button class="icon-btn" title="Sign out" type="submit">↗</button></form>
+      <a class="nav-icon-link ${active==='search'?'active':''}" href="/search" title="Search" aria-label="Search">${icons.search}</a>
+      <a class="nav-icon-link notification-link ${active==='notifications'?'active':''}" href="/notifications" title="Notifications" aria-label="Notifications${unread?` (${unread} unread)`:''}">${icons.bell}${unread?`<span class="notification-badge">${unread>99?'99+':unread}</span>`:''}</a>
+      <a class="balance-pill" href="/wallet" aria-label="Wallet balance">${esc(headerBalance)}<span>TOKENS</span></a>
+      <a class="user-pill" href="/profile" aria-label="Your profile"><span class="mini-avatar">${initials(headerName)}</span><span><b>${esc(headerName)}</b><small>${esc(headerUsername)}</small></span></a>
+      <a class="nav-icon-link" href="/settings" title="Settings" aria-label="Settings">${icons.settings}</a>
+      <form method="post" action="/logout" onsubmit="return confirm('Sign out of PrivateFrontier? Your Discord account will stay connected, and you can sign back in anytime.')"><button class="icon-btn" title="Sign out" aria-label="Sign out" type="submit">${icons.logout}</button></form>
+      <details class="mobile-nav"><summary class="icon-btn" aria-label="Open menu">${icons.menu}</summary><nav class="mobile-nav-panel" aria-label="Mobile">${navLinks}<hr><a href="/wallet">Wallet</a><a href="/settings">Settings</a></nav></details>
     </div>
   </header>` : '';
   const maintenanceBanner = maintenance?.enabled ? `<div class="maintenance-banner"><b>Maintenance</b><span>${esc(maintenance.message || 'Some PrivateFrontier features are temporarily limited.')}</span></div>` : '';
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800;900&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"></head><body><div class="ambient-layer" aria-hidden="true"><i class="ambient-orb orb-one"></i><i class="ambient-orb orb-two"></i><i class="ambient-streak"></i></div>${nav}${maintenanceBanner}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer><span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><a href="/support">Support</a><span class="dot">•</span><a href="/transactions">Transactions</a><span class="dot">•</span><span>Private access</span></footer><script>document.addEventListener('click',async e=>{const b=e.target.closest('[data-copy]');if(!b)return;try{await navigator.clipboard.writeText(b.dataset.copy);const old=b.textContent;b.textContent='Copied';setTimeout(()=>b.textContent=old,1000)}catch{}})</script></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} · PrivateFrontier</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;0,800;1,700;1,800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"></head><body><div class="ambient-layer" aria-hidden="true"><i class="ambient-orb orb-one"></i><i class="ambient-orb orb-two"></i><i class="ambient-streak"></i></div>${nav}${maintenanceBanner}${flash?`<div class="flash">${esc(flash)}</div>`:''}${body}<footer><span>PrivateFrontier.gg</span><a href="/rules">Rules</a><span class="dot">•</span><a href="/support">Support</a><span class="dot">•</span><a href="/transactions">Transactions</a><span class="dot">•</span><span>Private access</span></footer><script>document.addEventListener('click',async e=>{const b=e.target.closest('[data-copy]');if(!b)return;try{await navigator.clipboard.writeText(b.dataset.copy);const old=b.textContent;b.textContent='Copied';setTimeout(()=>b.textContent=old,1000)}catch{}})</script></body></html>`;
 }
 
 function accessPage(message='') { return layout({title:'Private Access',body:`<main class="access-shell"><section class="access-card"><div class="access-top"><div class="brand-large"><span>PRIVATE</span><b>FRONTIER</b></div><span class="private-badge">PRIVATE ACCESS</span></div><h1>Competitive matches.<br><em>For invited players.</em></h1><p class="muted">Enter an owner-issued code to access the private platform.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/access" class="stack"><label>Invitation code</label><input name="code" autocomplete="one-time-code" placeholder="PF-XXXX-XXXX" required><button class="primary big" type="submit">Continue</button></form><div class="legal-note"><span class="test-dot"></span> TEST MODE · No real-money deposits or withdrawals are enabled.</div></section></main>`}); }
