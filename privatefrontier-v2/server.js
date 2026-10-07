@@ -1429,6 +1429,12 @@ async function handler(req, res) {
     return send(res, 200, views.dashboardPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
+  if (req.method === 'GET' && pathname === '/search') {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const query = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+    return send(res, 200, views.searchPage(db, auth.user, query));
+  }
+
   if (req.method === 'GET' && pathname === '/matches') {
     const auth = requireUser(req, res, db); if (!auth) return;
     let changed = false;
