@@ -1405,6 +1405,28 @@ async function handler(req, res) {
     return redirect(res, '/teams?msg=' + encodeURIComponent('You left the team.'));
   }
 
+  const teamTransfer = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/transfer$/);
+  if (req.method === 'POST' && teamTransfer) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const team = db.teams.find((t) => t.id === teamTransfer[1]);
+    if (!team || team.ownerId !== auth.user.id) return send(res, 403, 'Forbidden');
+    const body = await parseBody(req);
+    const memberId = String(body.memberId || '');
+    const newOwner = db.users.find((u) => u.id === memberId);
+    if (!newOwner || memberId === team.ownerId || !(team.memberIds || []).includes(memberId)) return redirect(res, '/teams?msg=' + encodeURIComponent('Choose a current team member as the new owner.'));
+    const previousOwnerId = team.ownerId;
+    team.ownerId = memberId;
+    team.roles = team.roles || {};
+    team.roles[memberId] = 'owner';
+    team.roles[previousOwnerId] = 'captain';
+    team.activity = Array.isArray(team.activity) ? team.activity : [];
+    team.activity.push({ id: id('tact'), type: 'ownership_transfer', actorUserId: auth.user.id, targetUserId: memberId, text: 'Ownership transferred to @' + newOwner.username, createdAt: now() });
+    notify(db, memberId, 'team_update', 'You are now team owner', 'Ownership of ' + team.name + ' was transferred to you.', '/teams');
+    audit(db, { actorUserId: auth.user.id, action: 'team_ownership_transferred', targetType: 'team', targetId: team.id, before: { ownerId: previousOwnerId }, after: { ownerId: memberId } });
+    saveDb(db);
+    return redirect(res, '/teams?msg=' + encodeURIComponent('Team ownership transferred. You are now a captain.'));
+  }
+
   const teamRemove = pathname.match(/^\/teams\/(team_[a-f0-9]+)\/remove$/);
   if (req.method === 'POST' && teamRemove) {
     const auth = requireUser(req, res, db); if (!auth) return;
