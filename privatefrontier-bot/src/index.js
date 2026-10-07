@@ -1574,6 +1574,70 @@ client.on('interactionCreate', async interaction => {
         }
       }
 
+      if (action === 'reopen') {
+        if (!isTicketOwner) return safeReply(interaction, { content: 'Only the ticket owner can request reopening.', ephemeral: true });
+        if (!['resolved', 'closed'].includes(status)) return safeReply(interaction, { content: 'Only resolved tickets can request reopening.', ephemeral: true });
+        if (request.reopenRequest?.status === 'pending') return safeReply(interaction, { content: 'A reopen request is already pending staff review.', ephemeral: true });
+
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('syncticket:reopencontinue:' + request.id).setLabel('Continue').setStyle(ButtonStyle.Primary),
+          new ButtonBuilder().setCustomId('syncticket:cancel:' + request.id).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
+        );
+
+        return interaction.reply({
+          embeds: [embed(
+            'Request to reopen this ticket?',
+            'Reopening is **not automatic**. Staff will review your explanation first.\n\nOnly continue if the issue is still unresolved, came back after the ticket was resolved, or you have important new information that changes the situation.',
+            COLORS.yellow
+          )],
+          components: [row],
+          ephemeral: true
+        });
+      }
+
+      if (action === 'reopencontinue') {
+        if (!isTicketOwner) return safeReply(interaction, { content: 'Only the ticket owner can request reopening.', ephemeral: true });
+        if (!['resolved', 'closed'].includes(status)) return safeReply(interaction, { content: 'Only resolved tickets can request reopening.', ephemeral: true });
+        if (request.reopenRequest?.status === 'pending') return safeReply(interaction, { content: 'A reopen request is already pending staff review.', ephemeral: true });
+
+        const modal = new ModalBuilder()
+          .setCustomId('syncticket:reopensubmit:' + request.id)
+          .setTitle('Request Ticket Reopen');
+
+        const reason = new TextInputBuilder()
+          .setCustomId('reopen_reason')
+          .setLabel('Why should this ticket be reopened?')
+          .setStyle(TextInputStyle.Paragraph)
+          .setPlaceholder('Explain why the previous resolution no longer solves the issue.')
+          .setRequired(true)
+          .setMinLength(10)
+          .setMaxLength(1500);
+
+        const changed = new TextInputBuilder()
+          .setCustomId('reopen_changed')
+          .setLabel('What changed since it was resolved?')
+          .setStyle(TextInputStyle.Paragraph)
+          .setPlaceholder('Describe new information, a recurring problem, or what staff should review.')
+          .setRequired(true)
+          .setMinLength(5)
+          .setMaxLength(1500);
+
+        const evidence = new TextInputBuilder()
+          .setCustomId('reopen_evidence')
+          .setLabel('New Streamable evidence (optional)')
+          .setStyle(TextInputStyle.Short)
+          .setPlaceholder('https://streamable.com/your-video')
+          .setRequired(false)
+          .setMaxLength(500);
+
+        modal.addComponents(
+          new ActionRowBuilder().addComponents(reason),
+          new ActionRowBuilder().addComponents(changed),
+          new ActionRowBuilder().addComponents(evidence)
+        );
+        return interaction.showModal(modal);
+      }
+
       if (action === 'emergency') {
         if (!isTicketOwner) return safeReply(interaction, { content: 'Emergency escalation is reserved for the ticket owner.', ephemeral: true });
         if (status !== 'resolved' && status !== 'closed') return safeReply(interaction, { content: 'Emergency escalation is only available immediately after a ticket is resolved.', ephemeral: true });
