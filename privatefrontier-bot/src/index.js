@@ -1923,6 +1923,68 @@ client.on('interactionCreate', async interaction => {
       return interaction.showModal(modal);
     }
 
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('syncticket:resolvesubmit:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const requestId = interaction.customId.split(':')[2];
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+
+      let lookup;
+      try { lookup = await api.supportByChannel(interaction.channelId); }
+      catch { return safeReply(interaction, { content: 'I could not load this ticket. Please try again.', ephemeral: true }); }
+
+      let request = lookup.request;
+      if (!request || request.id !== requestId) return safeReply(interaction, { content: 'This ticket action is no longer valid.', ephemeral: true });
+
+      const isTicketOwner = request.discordUserId === interaction.user.id;
+      const isStaff = hasStaffAccess(interaction, config);
+      if (!isTicketOwner && !isStaff) return safeReply(interaction, { content: 'Only the ticket owner or support staff can resolve this ticket.', ephemeral: true });
+      if (!['open','escalated'].includes(String(request.status || '').toLowerCase())) return safeReply(interaction, { content: 'This ticket is already resolved.', ephemeral: true });
+
+      const resolutionCategory = getModalValue(interaction, 'resolution_category') || 'Solved';
+      const resolutionReason = getModalValue(interaction, 'resolution_reason');
+      if (resolutionReason.length < 5) return safeReply(interaction, { content: 'Please explain why the ticket is resolved.', ephemeral: true });
+
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        await api.supportStatus(request.id, 'resolved', {
+          actorDiscordId: interaction.user.id,
+          actorRole: isTicketOwner ? 'user' : 'staff',
+          source: 'discord',
+          resolutionCategory,
+          resolutionReason
+        });
+        request = (await api.supportByChannel(interaction.channelId)).request;
+
+        await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, false);
+        const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+        await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket resolved').catch(() => {});
+        await refreshSyncedSupportMessage(interaction.channel, request);
+        await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
+        scheduleEmergencyExpiry(interaction.channel, request);
+
+        await interaction.channel.send({
+          embeds: [embed(
+            'Ticket resolved',
+            'Resolved by <@' + interaction.user.id + '>\n\n**' + truncate(resolutionCategory, 80) + '**\n' + truncate(resolutionReason, 1400) + '\n\nThe ticket owner has **30 seconds** to use **Emergency Escalation** if a serious unresolved problem remains.',
+            COLORS.green
+          )]
+        }).catch(() => {});
+
+        await sendGuildLog(interaction.guild, config, embed(
+          'Support ticket resolved',
+          '**' + request.id + '** was resolved by <@' + interaction.user.id + '>.\n\n**Reason:** ' + truncate(resolutionReason, 1000),
+          COLORS.green
+        ));
+
+        return interaction.editReply({
+          embeds: [embed('Ticket resolved', 'The reason was recorded and the ticket is now locked. The 30-second emergency window has started.', COLORS.green)]
+        });
+      } catch (err) {
+        return interaction.editReply({ embeds: [errorEmbed(err.message || 'I could not resolve this ticket.')] });
+      }
+    }
+
     if (interaction.isModalSubmit() && interaction.customId.startsWith('reopenreview:submit:')) {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
       const parts = interaction.customId.split(':');
