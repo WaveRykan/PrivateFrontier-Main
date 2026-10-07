@@ -12,6 +12,7 @@ const {
   EmbedBuilder,
   GatewayIntentBits,
   ModalBuilder,
+  OverwriteType,
   PermissionFlagsBits,
   REST,
   Routes,
@@ -164,15 +165,15 @@ class PlatformApi {
     return this.request('/api/bot/support/outbox');
   }
 
-  supportLink(requestId, threadId, staffMessageId) {
+  supportLink(requestId, channelId, staffMessageId) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/link', {
       method: 'POST',
-      body: JSON.stringify({ threadId, staffMessageId })
+      body: JSON.stringify({ channelId, staffMessageId })
     });
   }
 
-  supportByThread(threadId) {
-    return this.request('/api/bot/support/thread/' + encodeURIComponent(threadId));
+  supportByChannel(channelId) {
+    return this.request('/api/bot/support/channel/' + encodeURIComponent(channelId));
   }
 
   supportMessage(requestId, payload) {
@@ -490,41 +491,112 @@ function syncedSupportEmbed(ticket) {
   return e;
 }
 
-async function ensureSyncedSupportThread(ticket) {
+function ticketRoomPermissionOverwrites(guild, supportHub, config, ticket) {
+  const overwrites = new Map();
+
+  for (const overwrite of supportHub.permissionOverwrites.cache.values()) {
+    overwrites.set(overwrite.id, {
+      id: overwrite.id,
+      type: overwrite.type,
+      allow: overwrite.allow.bitfield,
+      deny: overwrite.deny.bitfield
+    });
+  }
+
+  const allowFlags = [
+    PermissionFlagsBits.ViewChannel,
+    PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.ReadMessageHistory,
+    PermissionFlagsBits.EmbedLinks,
+    PermissionFlagsBits.AttachFiles
+  ];
+
+  const allowFor = (id, type) => {
+    if (!id) return;
+    const existing = overwrites.get(id);
+    let allow = existing?.allow ?? 0n;
+    let deny = existing?.deny ?? 0n;
+    for (const flag of allowFlags) {
+      allow |= flag;
+      deny &= ~flag;
+    }
+    overwrites.set(id, { id, type, allow, deny });
+  };
+
+  const everyoneId = guild.roles.everyone.id;
+  const everyone = overwrites.get(everyoneId);
+  let everyoneAllow = everyone?.allow ?? 0n;
+  let everyoneDeny = everyone?.deny ?? 0n;
+  everyoneAllow &= ~PermissionFlagsBits.ViewChannel;
+  everyoneDeny |= PermissionFlagsBits.ViewChannel;
+  overwrites.set(everyoneId, {
+    id: everyoneId,
+    type: OverwriteType.Role,
+    allow: everyoneAllow,
+    deny: everyoneDeny
+  });
+
+  allowFor(guild.members.me?.id, OverwriteType.Member);
+  allowFor(config.staffRoleId, OverwriteType.Role);
+  allowFor(ticket.discordUserId, OverwriteType.Member);
+
+  return [...overwrites.values()];
+}
+
+async function ensureSyncedSupportRoom(ticket) {
   const guild = client.guilds.cache.get(ticket.guildId) || await client.guilds.fetch(ticket.guildId).catch(() => null);
   if (!guild) return false;
+
   const state = loadState();
   const config = guildConfig(state, guild.id);
   if (!config.supportChannelId) return false;
-  const channel = await guild.channels.fetch(config.supportChannelId).catch(() => null);
-  if (!channel?.isTextBased() || channel.isThread?.()) return false;
+
+  const supportHub = await guild.channels.fetch(config.supportChannelId).catch(() => null);
+  if (!supportHub || supportHub.type !== ChannelType.GuildText) return false;
 
   const me = guild.members.me;
-  const perms = channel.permissionsFor(me);
-  if (!perms?.has(PermissionFlagsBits.SendMessages) || !perms?.has(PermissionFlagsBits.CreatePublicThreads) || !perms?.has(PermissionFlagsBits.SendMessagesInThreads)) {
-    return false;
-  }
+  if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) return false;
 
-  const staffMessage = await channel.send({ embeds: [syncedSupportEmbed(ticket)] }).catch(() => null);
-  if (!staffMessage) return false;
+  const roomNamePart = String(ticket.category || 'support')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 18) || 'support';
+  const shortId = String(ticket.id || 'ticket').replace(/^sup_/, '').slice(0, 10).toLowerCase();
+  const roomName = ('ticket-' + roomNamePart + '-' + shortId).slice(0, 100);
 
-  const threadName = (ticket.id + ' • ' + (ticket.categoryLabel || 'Support')).slice(0, 100);
-  const thread = await staffMessage.startThread({
-    name: threadName,
-    autoArchiveDuration: 1440,
+  const room = await guild.channels.create({
+    name: roomName,
+    type: ChannelType.GuildText,
+    parent: supportHub.parentId || undefined,
+    topic: ('PrivateFrontier synced support • ' + ticket.id + ' • ' + (ticket.categoryLabel || 'Support')).slice(0, 1024),
+    permissionOverwrites: ticketRoomPermissionOverwrites(guild, supportHub, config, ticket),
     reason: 'PrivateFrontier synced support ticket'
   }).catch(() => null);
 
-  if (!thread) {
-    await staffMessage.delete().catch(() => {});
+  if (!room) return false;
+
+  const staffMessage = await room.send({
+    content: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : undefined,
+    embeds: [syncedSupportEmbed(ticket)]
+  }).catch(() => null);
+
+  if (!staffMessage) {
+    await room.delete('PrivateFrontier ticket setup failed').catch(() => {});
     return false;
   }
 
-  await thread.send({
-    content: 'This thread is synced with the PrivateFrontier website. Staff messages typed here will appear in the website support chat.'
+  await room.send({
+    content: 'This ticket room is synced with the PrivateFrontier website. Messages typed here and replies sent from the website share the same conversation.'
   }).catch(() => {});
 
-  await api.supportLink(ticket.id, thread.id, staffMessage.id);
+  try {
+    await api.supportLink(ticket.id, room.id, staffMessage.id);
+  } catch (err) {
+    await room.delete('PrivateFrontier ticket could not be linked to the website').catch(() => {});
+    throw err;
+  }
+
   return true;
 }
 
@@ -536,17 +608,18 @@ async function syncSupportOutbox() {
     const outbox = await api.supportOutbox();
 
     for (const ticket of outbox.tickets || []) {
-      await ensureSyncedSupportThread(ticket).catch(() => false);
+      await ensureSyncedSupportRoom(ticket).catch(() => false);
     }
 
     for (const item of outbox.messages || []) {
       const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID).catch(() => null);
       if (!guild) continue;
-      const thread = await guild.channels.fetch(item.threadId).catch(() => null);
-      if (!thread?.isThread?.()) continue;
+      const channelId = item.channelId || item.threadId;
+      const room = await guild.channels.fetch(channelId).catch(() => null);
+      if (!room?.isTextBased()) continue;
       const msg = item.message || {};
       const title = (msg.authorRole === 'staff' ? 'Website staff reply' : 'Website player reply') + ' • ' + (msg.authorName || 'Unknown');
-      const sent = await thread.send({
+      const sent = await room.send({
         embeds: [embed(title, truncate(msg.content || '', 2000), msg.authorRole === 'staff' ? COLORS.navy : COLORS.red)]
       }).catch(() => null);
       if (sent) await api.supportDelivered(msg.id).catch(() => {});
@@ -898,19 +971,25 @@ client.once('clientReady', () => {
 });
 
 client.on('messageCreate', async message => {
-  if (!api.enabled || message.author.bot || !message.guild || !message.channel?.isThread?.()) return;
+  if (!api.enabled || message.author.bot || !message.guild || !message.channel?.isTextBased()) return;
+
+  const isLegacyThread = Boolean(message.channel.isThread?.());
+  const isTicketRoom = message.channel.type === ChannelType.GuildText && String(message.channel.name || '').startsWith('ticket-');
+  if (!isLegacyThread && !isTicketRoom) return;
+
   const content = String(message.content || '').trim();
   if (!content) return;
 
   try {
-    const lookup = await api.supportByThread(message.channel.id);
+    const lookup = await api.supportByChannel(message.channel.id);
     const request = lookup.request;
     if (!request || request.status !== 'open') return;
 
+    const authorRole = request.discordUserId && request.discordUserId === message.author.id ? 'user' : 'staff';
     await api.supportMessage(request.id, {
       authorDiscordId: message.author.id,
       authorName: message.member?.displayName || message.author.globalName || message.author.username,
-      authorRole: 'staff',
+      authorRole,
       content
     });
   } catch (err) {
@@ -1160,8 +1239,7 @@ client.on('interactionCreate', async interaction => {
         ['Send Messages', PermissionFlagsBits.SendMessages],
         ['Embed Links', PermissionFlagsBits.EmbedLinks],
         ['Read Message History', PermissionFlagsBits.ReadMessageHistory],
-        ['Create Public Threads', PermissionFlagsBits.CreatePublicThreads],
-        ['Send Messages in Threads', PermissionFlagsBits.SendMessagesInThreads],
+        ['Manage Channels', PermissionFlagsBits.ManageChannels],
         ['Manage Messages', PermissionFlagsBits.ManageMessages],
         ['Moderate Members', PermissionFlagsBits.ModerateMembers],
         ['Kick Members', PermissionFlagsBits.KickMembers],
