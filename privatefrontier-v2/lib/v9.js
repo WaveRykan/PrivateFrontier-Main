@@ -258,7 +258,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.searchPage(db,auth.user,url.searchParams.get('q')||'')),true;
   }
   if(req.method==='GET'&&(pathname==='/wallet'||pathname==='/transactions')){
-    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.walletPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.walletPage(db,auth.user,url.searchParams.get('msg')||'',url.searchParams.get('type')||'all')),true;
   }
 
   if(req.method==='GET'&&pathname==='/profile'){
