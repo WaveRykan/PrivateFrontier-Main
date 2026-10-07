@@ -11,6 +11,8 @@ function defaultDb() {
     inviteCodes: [],
     matches: [],
     tournaments: [],
+    teams: [],
+    teamInvites: [],
     supportRequests: [],
     ledger: [],
     sessions: [],
@@ -30,10 +32,18 @@ function defaultDb() {
 
 function normalizeDb(db) {
   const base = defaultDb();
-  for (const key of ['users','inviteCodes','matches','tournaments','supportRequests','ledger','sessions','adminActions','bannedIps']) {
+  for (const key of ['users','inviteCodes','matches','tournaments','teams','teamInvites','supportRequests','ledger','sessions','adminActions','bannedIps']) {
     if (!Array.isArray(db[key])) db[key] = base[key];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
+  for (const request of db.supportRequests) {
+    if (!Array.isArray(request.messages)) request.messages = [];
+    if (!request.status) request.status = 'open';
+  }
+  for (const team of db.teams) {
+    if (!Array.isArray(team.memberIds)) team.memberIds = team.ownerId ? [team.ownerId] : [];
+    if (team.ownerId && !team.memberIds.includes(team.ownerId)) team.memberIds.unshift(team.ownerId);
+  }
   return db;
 }
 
