@@ -920,36 +920,150 @@ function completeTournament(db, tournament, championEntrantId, reason = 'Bracket
   return true;
 }
 
-function syncTournament(db, tournament) {
-  ensureTournament(tournament);
-  if (tournament.status !== 'running') return false;
-  let changed = false;
+function resolveStageNodeFromMatch(db, tournament, stage, node, match) {
+  if (!match || node.winnerEntrantId) return false;
+  if (match.status === 'settled') {
+    const winnerEntrantId = entrantIdForMatchWinner(db, tournament, node, match);
+    if (!winnerEntrantId) {
+      node.status = 'needs_admin';
+      node.issue = 'Settled match winner could not be mapped to a tournament entrant.';
+      tournament.needsAdmin = true;
+      return true;
+    }
+    if ((stage?.kind || 'elimination') === 'elimination') {
+      return markBracketResult(db, tournament, stage, node, winnerEntrantId, 'Settled match ' + match.id);
+    }
+    return recordStandingResult(db, tournament, stage, node, winnerEntrantId, 'Settled match ' + match.id);
+  }
+  if (['cancelled','no_contest'].includes(String(match.status)) && node.status !== 'needs_admin') {
+    node.status = 'needs_admin';
+    node.issue = 'Match ended without a winner.';
+    tournament.needsAdmin = true;
+    return true;
+  }
+  return false;
+}
 
+function syncStageMatches(db, tournament) {
+  let changed = false;
   for (const stage of tournament.bracketStages) {
-    for (const bracketMatch of stage.matches) {
-      if (!bracketMatch.matchId || bracketMatch.winnerEntrantId) continue;
-      const match = db.matches.find((candidate) => candidate.id === bracketMatch.matchId);
+    for (const node of stage.matches) {
+      if (!node.matchId || node.winnerEntrantId) continue;
+      const match = db.matches.find((candidate) => candidate.id === node.matchId);
       if (!match) {
-        bracketMatch.status = 'needs_admin';
-        bracketMatch.issue = 'Linked match no longer exists.';
-        tournament.needsAdmin = true;
-        changed = true;
+        if (node.status !== 'needs_admin') {
+          node.status = 'needs_admin';
+          node.issue = 'Linked match no longer exists.';
+          tournament.needsAdmin = true;
+          changed = true;
+        }
         continue;
       }
-      if (match.status === 'settled') {
-        const winnerEntrantId = entrantIdForMatchWinner(db, tournament, bracketMatch, match);
-        if (winnerEntrantId && markBracketResult(db, tournament, stage, bracketMatch, winnerEntrantId, 'Settled match ' + match.id)) changed = true;
-      } else if (['cancelled','no_contest'].includes(match.status) && bracketMatch.status !== 'needs_admin') {
-        bracketMatch.status = 'needs_admin';
-        bracketMatch.issue = 'Match ended without a winner.';
-        tournament.needsAdmin = true;
-        changed = true;
-      }
+      if (resolveStageNodeFromMatch(db, tournament, stage, node, match)) changed = true;
     }
     if (!stage.completedAt && stageComplete(stage)) {
       stage.completedAt = now();
       changed = true;
     }
+  }
+  return changed;
+}
+
+function syncLadderMatches(db, tournament) {
+  let changed = false;
+  for (const node of tournament.ladderMatches || []) {
+    if (!node.matchId || node.winnerEntrantId || node.status === 'void') continue;
+    const match = db.matches.find((candidate) => candidate.id === node.matchId);
+    if (!match) {
+      node.status = 'void';
+      node.issue = 'Linked match no longer exists.';
+      changed = true;
+      continue;
+    }
+    if (match.status === 'settled') {
+      const winnerEntrantId = entrantIdForMatchWinner(db, tournament, node, match);
+      if (winnerEntrantId && recordStandingResult(db, tournament, { kind:'ladder', number:0 }, node, winnerEntrantId, 'Settled match ' + match.id)) changed = true;
+      else if (!winnerEntrantId) {
+        node.status = 'void';
+        node.issue = 'Winner could not be mapped to an entrant.';
+        changed = true;
+      }
+    } else if (['cancelled','no_contest'].includes(String(match.status))) {
+      node.status = 'void';
+      node.settledAt = now();
+      node.reason = 'Match void';
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function syncTournament(db, tournament) {
+  ensureTournament(tournament);
+  if (tournament.status !== 'running') return false;
+  let changed = false;
+
+  if (syncStageMatches(db, tournament)) changed = true;
+  if (isLadderFormat(tournament) && syncLadderMatches(db, tournament)) changed = true;
+
+  if (tournament.pausedAt) return changed;
+
+  if (isLadderFormat(tournament)) {
+    if (tournament.endsAt && new Date(tournament.endsAt).getTime() <= Date.now()) {
+      tournament.finalizingAt = tournament.finalizingAt || now();
+      tournament.ladderQueue = [];
+      const unresolved = (db.matches || []).some((match) => match.tournamentId === tournament.id && !['settled','cancelled','no_contest'].includes(String(match.status)));
+      if (!unresolved) {
+        const result = finalizeByStandings(db, tournament, 'Open match window completed');
+        if (!result.error) changed = true;
+      }
+    }
+    return changed;
+  }
+
+  if (tournament.format === 'round_robin') {
+    const latest = tournament.bracketStages[tournament.bracketStages.length - 1];
+    if (!latest || latest.completedAt) {
+      if (Number(tournament.roundCursor || 0) < tournament.roundSchedule.length) {
+        const stage = makeNextRoundRobinStage(db, tournament);
+        if (stage) changed = true;
+      } else {
+        const result = finalizeByStandings(db, tournament, 'Round-robin schedule completed');
+        if (!result.error) changed = true;
+      }
+    }
+    return changed;
+  }
+
+  if (tournament.format === 'swiss') {
+    const latest = tournament.bracketStages[tournament.bracketStages.length - 1];
+    if (!latest || latest.completedAt) {
+      if (Number(tournament.roundCursor || 0) < Number(tournament.swissRounds || 3)) {
+        const stage = makeSwissStage(db, tournament);
+        if (stage) changed = true;
+      } else {
+        const result = finalizeByStandings(db, tournament, 'Swiss rounds completed');
+        if (!result.error) changed = true;
+      }
+    }
+    return changed;
+  }
+
+  if (tournament.format === 'groups_bracket' && tournament.phase === 'groups') {
+    const latest = tournament.bracketStages[tournament.bracketStages.length - 1];
+    if (!latest || latest.completedAt) {
+      if (Number(tournament.groupRoundCursor || 0) < tournament.groupRoundSchedule.length) {
+        const stage = makeNextGroupStage(db, tournament);
+        if (stage) changed = true;
+      } else {
+        const result = promoteGroupsToBracket(db, tournament);
+        if (result.error) {
+          tournament.needsAdmin = true;
+          tournament.phaseIssue = result.error;
+        } else changed = true;
+      }
+    }
+    return changed;
   }
 
   let safety = 0;
