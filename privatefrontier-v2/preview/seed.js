@@ -352,6 +352,15 @@ module.exports = function buildPreviewDb(appDir) {
   audit(db, { actorUserId: admin.id, action: 'match_dispute_paused', targetType: 'match', targetId: disputed.id });
   db.inviteCodes.push({ id: hexId('inv', 'a', 1), code: 'FRONTIER-PREVIEW', createdByUserId: admin.id, maxUses: 25, uses: 4, createdAt: iso(20 * DAY) });
 
+  // ---------- Gift cards ----------
+  const giftCards = require(path.join(appDir, 'lib', 'giftcards.js'));
+  const promo = giftCards.createGiftCards(db, admin, { amountTokens: 5, maxRedemptions: 50, label: 'Launch week promo', customCode: 'LAUNCH2026' }).cards[0];
+  giftCards.createGiftCards(db, admin, { amountTokens: 25, quantity: 3, label: 'Friday Cup prizes' });
+  giftCards.redeemGiftCard(db, U.Nyx, promo.code);
+  giftCards.redeemGiftCard(db, U.Kaiju, promo.code);
+  const leaked = giftCards.createGiftCards(db, admin, { amountTokens: 50, label: 'Leaked test code' }).cards[0];
+  giftCards.setGiftCardDisabled(db, admin, leaked.id, true, 'Posted publicly');
+
   // ---------- Sessions (preview personas only) ----------
   const meta = { ip: '127.0.0.1', userAgent: 'PrivateFrontier preview' };
   const sessions = {
