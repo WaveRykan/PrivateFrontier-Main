@@ -10,6 +10,7 @@ FrontierBOT V2 is the Discord-side foundation for PrivateFrontier. This update d
 - `/website`
 - `/rules`
 - `/botinfo`
+- `/permissions`
 - `/userinfo [user]`
 
 ### Website-ready
@@ -40,8 +41,10 @@ These stay prepared for the future PrivateFrontier API. Until the API is connect
 - `/warnings`
 - `/clearwarnings`
 - `/timeout`
+- `/untimeout`
 - `/kick`
 - `/ban`
+- `/unban`
 - `/purge`
 - `/announce`
 - `/maintenance`
