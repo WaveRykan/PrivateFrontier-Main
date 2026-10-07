@@ -61,34 +61,40 @@ function onboardingPage(db,user,message=''){
 
 function settingsPage(db,user,message=''){
   const sessions=(db.sessions||[]).filter(s=>s.userId===user.id).slice().reverse();
-  const sm=user.streamerMode||{};
-  return base.layout({title:'Settings',user,active:'settings',flash:'',body:`<main class="app-shell">
-    <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Settings</h1><p class="muted">Match preferences, privacy and session security.</p></div><a class="button secondary" href="/connections">Connections</a></section>
+  const connections=user.connections||{};
+  const hideIdentity=Boolean(user.streamerMode?.enabled&&user.streamerMode?.hideUsername);
+  const connectionCard=(key,label,detail,connected,disabled=false)=>\`<article class="connection-card settings-connection-card"><div class="connection-icon">${label.slice(0,1)}</div><div><h3>${esc(label)}</h3><p>${esc(detail)}</p></div><div class="connection-action"><span class="connection-status ${connected?'connected':''}">${connected?'Connected':'Not connected'}</span>${disabled?\`<button class="secondary" disabled>${connected?'Connected':'Coming soon'}</button>\`:\`<form method="post" action="/connections/${key}/connect"><button class="secondary" type="submit">${connected?'Connected':'Connect'}</button></form>\`}</div></article>\`;
+  return base.layout({title:'Settings',user,active:'settings',flash:'',body:\`<main class="app-shell">
+    <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Settings</h1><p class="muted">Identity, match preferences, connections and session security.</p></div><a class="button secondary" href="/settings/streamer">Streamer Mode</a></section>
     ${notice(message)}
     <form class="panel identity-settings" method="post" action="/settings/identity">
-      <div class="panel-head"><div><h3>Identity</h3><span>These three names are shown separately on your profile.</span></div></div>
+      <div class="panel-head"><div><h3>Identity</h3><span>Your PrivateFrontier, display and Discord names stay separate.</span></div></div>
       <div class="identity-fields"><label>PrivateFrontier username<input value="@${esc(user.username)}" readonly></label><label>Display name<input name="displayName" minlength="2" maxlength="28" value="${esc(user.displayName||user.username)}" required><small>Can be changed once every 24 hours.</small></label><label>Discord username<input value="${user.discordUsername?'@'+esc(user.discordUsername):'Connected Discord account'}" readonly></label><button class="primary" type="submit">Save display name</button></div>
     </form>
-    <div class="settings-grid">
-      <form class="panel stack" method="post" action="/settings/preferences">
-        <div class="panel-head"><h3>Match preferences</h3></div>
+
+    <div class="settings-grid settings-primary-grid">
+      <form class="panel stack settings-preferences-card" method="post" action="/settings/preferences">
+        <div class="panel-head"><div><h3>Match preferences</h3><span>Defaults used when browsing and creating competition.</span></div></div>
         <label>Platform</label><select name="platform"><option value="both" ${user.platformPreference==='both'?'selected':''}>Both</option><option value="pc" ${user.platformPreference==='pc'?'selected':''}>PC</option><option value="mobile" ${user.platformPreference==='mobile'?'selected':''}>Mobile</option></select>
-        <label>Main region</label><select name="region">${db.settings.regions.map(r=>`<option ${user.mainRegion===r?'selected':''}>${esc(r)}</option>`).join('')}</select>
-        <label>Acceptable regions</label><div class="check-grid">${db.settings.regions.map(r=>`<label><input type="checkbox" name="acceptableRegion" value="${esc(r)}" ${(user.acceptableRegions||[]).includes(r)?'checked':''}> ${esc(r)}</label>`).join('')}</div>
+        <label>Main region</label><select name="region">${db.settings.regions.map(r=>\`<option ${user.mainRegion===r?'selected':''}>${esc(r)}</option>\`).join('')}</select>
+        <label>Acceptable regions</label><div class="check-grid">${db.settings.regions.map(r=>\`<label><input type="checkbox" name="acceptableRegion" value="${esc(r)}" ${(user.acceptableRegions||[]).includes(r)?'checked':''}> ${esc(r)}</label>\`).join('')}</div>
         <label>Personal maximum entry <small>Optional safety limit</small></label><input name="maxEntryTokens" type="number" min="0.5" step="0.01" value="${user.maxEntryCents?Number(user.maxEntryCents)/100:''}" placeholder="No personal limit">
-        <small class="field-note">PrivateFrontier will refuse any match entry above this amount, including All In and 2v2 teammate selection.</small>
+        <small class="field-note">PrivateFrontier refuses match entries above your personal limit.</small>
         <button class="primary" type="submit">Save preferences</button>
       </form>
-      <form class="panel stack" method="post" action="/settings/streamer">
-        <div class="panel-head"><h3>Streamer mode</h3><a href="/settings/streamer-preview">Preview</a></div>
-        <label class="toggle-row"><span><b>Streamer Mode</b><small>Hide selected information while streaming or sharing your screen.</small></span><input type="checkbox" name="enabled" value="1" ${sm.enabled?'checked':''}></label>
-        <label class="toggle-row"><span><b>Hide Token balance</b></span><input type="checkbox" name="hideBalance" value="1" ${sm.hideBalance?'checked':''}></label>
-        <label class="toggle-row"><span><b>Hide earnings</b></span><input type="checkbox" name="hideEarnings" value="1" ${sm.hideEarnings?'checked':''}></label>
-        <label class="toggle-row"><span><b>Hide username</b></span><input type="checkbox" name="hideUsername" value="1" ${sm.hideUsername?'checked':''}></label>
-        <label class="toggle-row"><span><b>Hide match details</b></span><input type="checkbox" name="hideMatchDetails" value="1" ${sm.hideMatchDetails?'checked':''}></label>
-        <button class="primary" type="submit">Save streamer mode</button>
-      </form>
+
+      <section class="panel settings-connections-card" id="connections">
+        <div class="panel-head"><div><h3>Connections</h3><span>Your account links are visible here instead of being hidden on another page.</span></div></div>
+        <div class="connection-list embedded-connections">
+          ${connectionCard('discord','Discord',hideIdentity?'Connected Discord account':(connections.discord?.username?'@'+connections.discord.username:'Verified Discord account'),true,true)}
+          ${connectionCard('roblox','Roblox',connections.roblox?.connected?(connections.roblox.username||'Connected Roblox account'):'Roblox verification is coming soon.',Boolean(connections.roblox?.connected),true)}
+          ${connectionCard('twitch','Twitch',connections.twitch?.connected?(connections.twitch.username||'Connected Twitch account'):'OAuth connection coming later.',Boolean(connections.twitch?.connected),true)}
+          ${connectionCard('x','X',connections.x?.connected?(connections.x.username||'Connected X account'):'OAuth connection coming later.',Boolean(connections.x?.connected),true)}
+        </div>
+        ${connections.roblox?.connected?\`<div class="embedded-connection-danger"><span><b>Remove Roblox connection</b><small>Costs 2 Tokens and starts the unlink cooldown.</small></span><form method="post" action="/connections/roblox/remove" onsubmit="return confirm('Remove this Roblox account for exactly 2 Tokens?')"><button class="danger-outline small" type="submit">Remove for 2 Tokens</button></form></div>\`:''}
+      </section>
     </div>
+
     <form class="panel notification-preferences" method="post" action="/settings/notifications">
       <div class="panel-head"><div><h3>Notification preferences</h3><span>Security alerts always stay enabled.</span></div></div>
       <div class="notification-pref-grid">
@@ -101,31 +107,40 @@ function settingsPage(db,user,message=''){
       </div>
       <button class="primary" type="submit">Save notification preferences</button>
     </form>
+
     <section class="panel"><div class="panel-head"><h3>Sessions & devices</h3><form method="post" action="/settings/sessions/signout-others" onsubmit="return confirm('Sign out every other PrivateFrontier session?')"><button class="secondary small" type="submit">Sign out other sessions</button></form></div>
-      <div class="session-list">${sessions.map((s,i)=>`<div><span><b>${i===0?'Current/recent session':'Session'}</b><small>${esc(s.userAgent||'Unknown device')} · ${esc(s.ip||'Unknown network')}</small></span><span>${fmt(s.lastSeenAt||s.createdAt)}</span></div>`).join('')||'<div class="empty">No active sessions.</div>'}</div>
+      <div class="session-list">${sessions.map((s,i)=>\`<div><span><b>${i===0?'Current/recent session':'Session'}</b><small>${esc(s.userAgent||'Unknown device')} · ${esc(s.ip||'Unknown network')}</small></span><span>${fmt(s.lastSeenAt||s.createdAt)}</span></div>\`).join('')||'<div class="empty">No active sessions.</div>'}</div>
     </section>
-  </main>`});
+  </main>\`});
+}
+
+function streamerSettingsPage(db,user,message=''){
+  const sm=user.streamerMode||{};
+  return base.layout({title:'Streamer Mode',user,active:'settings',body:\`<main class="app-shell narrow streamer-settings-page">
+    <section class="page-head"><div><div class="eyebrow">PRIVACY</div><h1>Streamer Mode</h1><p class="muted">Choose what PrivateFrontier hides while you stream or share your screen.</p></div><a class="button secondary" href="/settings">← Settings</a></section>
+    ${notice(message)}
+    <form class="panel streamer-settings-card" method="post" action="/settings/streamer">
+      <div class="panel-head"><div><h3>Streamer Mode controls</h3><span>Changes apply across your own PrivateFrontier view.</span></div><a href="/settings/streamer-preview">Preview</a></div>
+      <div class="streamer-toggle-list">
+        <label class="toggle-row primary-toggle"><span><b>Enable Streamer Mode</b><small>Activates the privacy options below.</small></span><input type="checkbox" name="enabled" value="1" ${sm.enabled?'checked':''}></label>
+        <label class="toggle-row"><span><b>Hide Token balance</b><small>Replaces wallet balances with hidden values.</small></span><input type="checkbox" name="hideBalance" value="1" ${sm.hideBalance?'checked':''}></label>
+        <label class="toggle-row"><span><b>Hide earnings</b><small>Hides earnings on profile and wallet views.</small></span><input type="checkbox" name="hideEarnings" value="1" ${sm.hideEarnings?'checked':''}></label>
+        <label class="toggle-row"><span><b>Hide username</b><small>Shows Streamer/@hidden instead of your identity in your own view.</small></span><input type="checkbox" name="hideUsername" value="1" ${sm.hideUsername?'checked':''}></label>
+        <label class="toggle-row"><span><b>Hide match details</b><small>Conceals sensitive match-history details while enabled.</small></span><input type="checkbox" name="hideMatchDetails" value="1" ${sm.hideMatchDetails?'checked':''}></label>
+      </div>
+      <div class="streamer-form-actions"><a class="button secondary" href="/settings/streamer-preview">Open Preview</a><button class="primary" type="submit">Save Streamer Mode</button></div>
+    </form>
+  </main>\`});
 }
 
 function streamerPreviewPage(db,user){
   const sm=user.streamerMode||{};
-  return base.layout({title:'Streamer Preview',user,active:'settings',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">STREAMER MODE</div><h1>Privacy preview</h1><p class="muted">This is how protected values are represented while your current streamer settings are enabled.</p></div><a class="button secondary" href="/settings">← Settings</a></section>
-  <section class="panel streamer-preview"><div><small>USERNAME</small><b>${sm.enabled&&sm.hideUsername?'••••••••':'@'+esc(user.username)}</b></div><div><small>TOKEN BALANCE</small><b>${sm.enabled&&sm.hideBalance?'•••• Tokens':money(userBalance(db,user.id))}</b></div><div><small>EARNINGS</small><b>${sm.enabled&&sm.hideEarnings?'•••• Tokens':money(userStats(db,user.id).earnedCents)}</b></div><div><small>MATCH DETAILS</small><b>${sm.enabled&&sm.hideMatchDetails?'Hidden':'Visible'}</b></div></section></main>`});
+  return base.layout({title:'Streamer Preview',user,active:'settings',body:\`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">STREAMER MODE</div><h1>Privacy preview</h1><p class="muted">This is how protected values are represented while your current streamer settings are enabled.</p></div><a class="button secondary" href="/settings/streamer">← Streamer Mode</a></section>
+  <section class="panel streamer-preview"><div><small>USERNAME</small><b>${sm.enabled&&sm.hideUsername?'••••••••':'@'+esc(user.username)}</b></div><div><small>TOKEN BALANCE</small><b>${sm.enabled&&sm.hideBalance?'•••• Tokens':base.tokenIcon('inline')+money(userBalance(db,user.id))}</b></div><div><small>EARNINGS</small><b>${sm.enabled&&sm.hideEarnings?'•••• Tokens':base.tokenIcon('inline')+money(userStats(db,user.id).earnedCents)}</b></div><div><small>MATCH DETAILS</small><b>${sm.enabled&&sm.hideMatchDetails?'Hidden':'Visible'}</b></div></section></main>\`});
 }
 
 function connectionsPage(db,user,message=''){
-  const c=user.connections||{};
-  const hideIdentity=Boolean(user.streamerMode?.enabled&&user.streamerMode?.hideUsername);
-  const card=(key,label,detail,connected,disabled=false)=>`<article class="connection-card"><div class="connection-icon">${label.slice(0,1)}</div><div><h3>${esc(label)}</h3><p>${esc(detail)}</p></div><div class="connection-action"><span class="connection-status ${connected?'connected':''}">${connected?'Connected':'Not connected'}</span>${disabled?`<button class="secondary" disabled>${connected?'Connected':'Connect'}</button>`:`<form method="post" action="/connections/${key}/connect"><button class="secondary" type="submit">${connected?'Connected':'Connect'}</button></form>`}</div></article>`;
-  return base.layout({title:'Connections',user,active:'settings',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">ACCOUNT LINKS</div><h1>Connections</h1><p class="muted">Discord is your current sign-in. More verified connections are prepared for later integration.</p></div><a class="button secondary" href="/settings">Settings</a></section>${notice(message)}
-  <section class="connection-list">
-    ${card('discord','Discord',hideIdentity?'Connected Discord account':(c.discord?.username?'@'+c.discord.username:'Verified Discord account'),true,true)}
-    ${card('roblox','Roblox',c.roblox?.connected?(c.roblox.username||'Connected Roblox account'):'Roblox verification will be added later.',Boolean(c.roblox?.connected),true)}
-    ${card('twitch','Twitch',c.twitch?.connected?(c.twitch.username||'Connected Twitch account'):'OAuth connection coming later.',Boolean(c.twitch?.connected),true)}
-    ${card('x','X',c.x?.connected?(c.x.username||'Connected X account'):'OAuth connection coming later.',Boolean(c.x?.connected),true)}
-  </section>
-  ${c.roblox?.connected?`<section class="panel danger-zone"><div><h3>Remove Roblox connection</h3><p>Removing a verified Roblox account costs <b>2 Tokens</b> and starts a cooldown before another unlink can be requested.</p></div><form method="post" action="/connections/roblox/remove" onsubmit="return confirm('Remove this Roblox account for exactly 2 Tokens? This charge will appear in Transactions.')"><button class="danger-outline" type="submit">Remove for 2 Tokens</button></form></section>`:''}
-  </main>`});
+  return base.layout({title:'Connections',user,active:'settings',body:\`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">ACCOUNT LINKS</div><h1>Connections moved</h1><p class="muted">Connections now live directly inside Settings so they are easier to find.</p></div><a class="button primary" href="/settings#connections">Open Settings Connections</a></section>${notice(message)}</main>\`});
 }
 
 function notificationsPage(db,user){
@@ -162,7 +177,7 @@ function walletPage(db,user,message='',filter='all'){
   const pending=requests.find(x=>x.status==='pending');
   const amounts=[5,10,20,50,100];
   return base.layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell">${notice(message)}
-  <section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1><span class="pf-token-mark" aria-hidden="true">PF</span>${shown(available)}</h1><p>Available · ${shown(locked)} locked · ${shown(total)} total account value</p></div><div class="wallet-actions"><button class="button token-buy-open" type="button" onclick="document.getElementById('tokenPurchase').scrollIntoView({behavior:'smooth'})">Purchase Tokens</button><button class="button secondary disabled" disabled>Withdraw · disabled</button></div></section>
+  <section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1>${base.tokenIcon('large')}${shown(available)}</h1><p>Available · ${shown(locked)} locked · ${shown(total)} total account value</p></div><div class="wallet-actions"><button class="button token-buy-open" type="button" onclick="document.getElementById('tokenPurchase').scrollIntoView({behavior:'smooth'})">Purchase Tokens</button><button class="button secondary disabled" disabled>Withdraw · disabled</button></div></section>
   <div class="notice-bar"><b>TEST MODE</b><span>The selector below does not charge real money. Token requests require admin approval while payments remain disabled.</span></div>
 
   <section class="token-purchase-panel panel" id="tokenPurchase">
@@ -170,7 +185,7 @@ function walletPage(db,user,message='',filter='all'){
     <div class="token-purchase-balance"><small>YOUR BALANCE</small><strong>${shown(available)}</strong></div>
     ${user.tokenPurchaseBlocked?'<div class="error">Token requests are disabled for this account. Contact support if you think this is a mistake.</div>':pending?`<div class="token-request-pending"><b>Request pending</b><span>${money(pending.amountCents)} · submitted ${fmt(pending.createdAt)}</span><small>An admin must approve or reject this request before you can submit another.</small></div>`:`<form method="post" action="/wallet/token-request" class="token-purchase-form">
       <label>Referral code <small>Optional</small></label><div class="token-referral-row"><input name="referralCode" maxlength="32" placeholder="Enter code"><span>Apply at review</span></div>
-      <div class="token-package-list">${amounts.map((amount,i)=>`<label class="token-package"><input type="radio" name="amountTokens" value="${amount}" ${i===1?'checked':''}><span class="token-coin">PF</span><b>${amount} Tokens</b>${amount===10?'<em>MOST POPULAR</em>':''}<strong>$${amount.toFixed(2)}</strong></label>`).join('')}</div>
+      <div class="token-package-list">${amounts.map((amount,i)=>`<label class="token-package"><input type="radio" name="amountTokens" value="${amount}" ${i===1?'checked':''}>${base.tokenIcon('package')}<b>${amount} Tokens</b>${amount===10?'<em>MOST POPULAR</em>':''}<strong>$${amount.toFixed(2)}</strong></label>`).join('')}</div>
       <p class="token-purchase-note">Displayed dollar amounts are design/reference values only in Test Mode. Submitting this form does not make a payment.</p>
       <button class="token-purchase-submit" type="submit">REQUEST TOKENS</button>
     </form>`}
@@ -198,7 +213,7 @@ function profilePage(db,user,target=user,message=''){
     return `<a class="compact-match" href="/matches/${esc(match.id)}"><span class="mode-box">${esc(match.mode)}</span><span><b>${won?'WIN':'LOSS'} · ${esc(opponentText)}</b><small>${esc(match.region)} · ${money(match.entryCents)} / player · ${fmt(match.settledAt||match.createdAt)}</small></span><span class="status ${won?'settled':'cancelled'}">${won?'W':'L'}</span></a>`;
   };
   const cosmeticOption=(type,id,selected)=>`<label class="cosmetic-option ${selected===id?'selected':''}"><input type="radio" name="${type}" value="${esc(id)}" ${selected===id?'checked':''}><span class="cosmetic-swatch cosmetic-${type}-${esc(id)}">${type==='avatar'?initials(shownDisplay):type==='title'?esc(cosmeticLabels.title[id]||id):''}</span><b>${esc(cosmeticLabels[type][id]||id)}</b></label>`;
-  return base.layout({title:`@${shownUsername}`,user,active:self?'profile':'players',body:`<main class="app-shell">${notice(message)}
+  return base.layout({title:`@${shownUsername}`,user,active:self?'profile':'',body:`<main class="app-shell">${notice(message)}
     <section class="inspect-hero profile-cosmetic-border profile-border-${esc(cosmetics.border||'none')}"><div class="inspect-avatar-wrap">${hideName?'<span class="avatar xl">ST</span>':avatar(target,'xl')}</div><div class="inspect-main"><div class="eyebrow">PLAYER PROFILE</div><h1>${esc(shownDisplay)}</h1><div class="profile-equipped-title">${esc(profileTitle(target))}</div><p class="profile-identity"><b>Username:</b> @${esc(shownUsername)} · <b>Discord:</b> ${shownDiscord?'@'+esc(shownDiscord):'Not shown'}</p><div class="profile-tags">${(self||user.isAdmin)?`<span>${esc(String(target.accountStanding||'good').toUpperCase())}</span>`:''}${target.discordId?'<span>DISCORD VERIFIED</span>':''}${target.mainRegion?`<span>${esc(target.mainRegion)}</span>`:''}${target.platformPreference?`<span>${esc(String(target.platformPreference).toUpperCase())}</span>`:''}</div></div>${self?'<div class="profile-self-actions"><button class="button primary" type="button" onclick="document.getElementById(\'profileCustomizeDialog\').showModal()">Customize Profile</button><a class="button secondary" href="/settings">Settings</a></div>':''}</section>
 
     ${self?`<dialog class="profile-customize-dialog" id="profileCustomizeDialog"><form method="post" action="/profile/customize" class="profile-customize-form"><header><div><small>PROFILE</small><h2>Customize</h2></div><button type="button" class="dialog-close" onclick="document.getElementById('profileCustomizeDialog').close()">×</button></header><div class="profile-customize-body">
@@ -211,8 +226,8 @@ function profilePage(db,user,target=user,message=''){
     </div><footer><button type="button" class="secondary" onclick="document.getElementById('profileCustomizeDialog').close()">Cancel</button><button class="primary" type="submit">Save Changes</button></footer></form></dialog>`:''}
 
     ${!self?`<section class="panel player-marker-card"><div><small>PRIVATE PLAYER MARKER</small><h3>${m?'Marked player':'Mark this player'}</h3><p>Only you can see this marker. The other player is never notified. You have ${encounters?'played this player '+encounters+' time(s).':'no settled match against this player yet.'}</p></div><form method="post" action="/players/${encodeURIComponent(target.username)}/marker"><input name="note" maxlength="120" value="${esc(m?.note||'')}" placeholder="Private note, e.g. Played before">${m?'<button class="secondary" name="action" value="save" type="submit">Update marker</button><button class="danger-outline" name="action" value="remove" type="submit">Remove</button>':'<button class="primary" name="action" value="save" type="submit">Mark player</button>'}</form></section>`:''}
-    <section class="inspect-stats"><article class="stat"><small>WINS</small><b>${s.wins}</b></article><article class="stat"><small>LOSSES</small><b>${s.losses}</b></article><article class="stat"><small>WIN RATE</small><b>${s.matches?Math.round(s.wins/s.matches*100):0}%</b></article><article class="stat"><small>EARNED</small><b>${hideEarnings?'•••• Tokens':money(s.earnedCents)}</b></article><article class="stat"><small>STREAK</small><b>${s.streak}</b></article></section>
-    <div class="profile-grid"><section class="panel"><div class="panel-head"><h3>Connections</h3></div><div class="summary-list"><span><small>Discord</small><b>${connections.discord?.connected?'Connected':'Not connected'}</b></span><span><small>Roblox</small><b>${connections.roblox?.connected?'Connected':'Coming soon'}</b></span><span><small>Twitch</small><b>${connections.twitch?.connected?'Connected':'Coming soon'}</b></span><span><small>X</small><b>${connections.x?.connected?'Connected':'Coming soon'}</b></span></div></section><section class="panel"><div class="panel-head"><h3>Player actions</h3></div>${!self?`<a class="button secondary" href="/support?player=${encodeURIComponent(target.username)}">Report / contact support</a>`:'<a class="button secondary" href="/connections">Manage connections</a>'}</section></div>
+    <section class="inspect-stats profile-stat-strip"><article class="stat"><small>WINS</small><b>${s.wins}</b></article><article class="stat"><small>LOSSES</small><b>${s.losses}</b></article><article class="stat"><small>WIN RATE</small><b>${s.matches?Math.round(s.wins/s.matches*100):0}%</b></article><article class="stat"><small>EARNED</small><b>${hideEarnings?'•••• Tokens':base.tokenIcon('inline')+money(s.earnedCents)}</b></article><article class="stat"><small>STREAK</small><b>${s.streak}</b></article></section>
+    <div class="profile-grid"><section class="panel"><div class="panel-head"><h3>Connections</h3></div><div class="summary-list"><span><small>Discord</small><b>${connections.discord?.connected?'Connected':'Not connected'}</b></span><span><small>Roblox</small><b>${connections.roblox?.connected?'Connected':'Coming soon'}</b></span><span><small>Twitch</small><b>${connections.twitch?.connected?'Connected':'Coming soon'}</b></span><span><small>X</small><b>${connections.x?.connected?'Connected':'Coming soon'}</b></span></div></section><section class="panel"><div class="panel-head"><h3>Player actions</h3></div>${!self?`<a class="button secondary" href="/support?player=${encodeURIComponent(target.username)}">Report / contact support</a>`:'<a class="button secondary" href="/settings#connections">Manage connections</a>'}</section></div>
     <section class="panel profile-history"><div class="panel-head"><h3>Match history</h3><span>${s.matches} settled</span></div>${streamer&&user.streamerMode?.hideMatchDetails?'<div class="empty">Match details are hidden by Streamer Mode preview.</div>':history.length?history.map(historyRow).join(''):'<div class="empty">No settled matches yet.</div>'}</section>
     ${self?`<script>(()=>{const d=document.getElementById('profileCustomizeDialog');if(!d)return;const tabs=[...d.querySelectorAll('[data-customize-tab]')],panels=[...d.querySelectorAll('[data-customize-panel]')];tabs.forEach(t=>t.onclick=()=>{tabs.forEach(x=>x.classList.toggle('active',x===t));panels.forEach(x=>x.classList.toggle('active',x.dataset.customizePanel===t.dataset.customizeTab))});d.querySelectorAll('input[name="avatar"]').forEach(i=>i.onchange=()=>{const a=document.getElementById('customizeAvatar');a.className='customize-avatar avatar avatar-skin-'+i.value+' avatar-border-'+(d.querySelector('input[name="border"]:checked')?.value||'none')});d.querySelectorAll('input[name="border"]').forEach(i=>i.onchange=()=>{const a=document.getElementById('customizeAvatar');a.className='customize-avatar avatar avatar-skin-'+(d.querySelector('input[name="avatar"]:checked')?.value||'default')+' avatar-border-'+i.value});d.querySelectorAll('input[name="title"]').forEach(i=>i.onchange=()=>{const label=i.closest('.cosmetic-option')?.querySelector('b')?.textContent||i.value;document.getElementById('customizeTitle').textContent=label});})();</script>`:''}
   </main>`});
@@ -287,7 +302,7 @@ function createMatchPage(db,user,message='',presetIndex=null){
     <label>Region</label><div class="radio-grid three">${db.settings.regions.map(v=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(v)}" ${String(values.region||user.mainRegion||'EU')===v?'checked':''}><span>${esc(v)}</span></label>`).join('')}</div>
     <label>Ruleset</label><select name="ruleset">${db.settings.rulesets.map(v=>`<option ${String(values.ruleset||'Standard')===v?'selected':''}>${esc(v)}</option>`).join('')}</select>
     <label>First to</label><select name="firstTo">${db.settings.allowedFirstTo.map(v=>`<option value="${v}" ${Number(values.firstTo||5)===v?'selected':''}>First to ${v}</option>`).join('')}</select>
-    <label><span class="pf-token-mark" aria-hidden="true">PF</span>Select Entry Fee <small>Per player · Min: ${tokenNumber(db.settings.minimumEntryCents||50)} Tokens</small></label><div class="entry-buttons">${[50,100,200,500,1000].filter(v=>v>=Number(db.settings.minimumEntryCents||50)&&v<=Number(db.settings.maximumEntryCents||100000)).map(v=>`<label class="choice compact-choice"><input type="radio" name="entryPreset" value="${v}" ${Number(values.entryCents||100)===v?'checked':''}><span>${tokenNumber(v)}</span></label>`).join('')}</div>
+    <label>${base.tokenIcon('large')}Select Entry Fee <small>Per player · Min: ${tokenNumber(db.settings.minimumEntryCents||50)} Tokens</small></label><div class="entry-buttons">${[50,100,200,500,1000].filter(v=>v>=Number(db.settings.minimumEntryCents||50)&&v<=Number(db.settings.maximumEntryCents||100000)).map(v=>`<label class="choice compact-choice"><input type="radio" name="entryPreset" value="${v}" ${Number(values.entryCents||100)===v?'checked':''}><span>${tokenNumber(v)}</span></label>`).join('')}</div>
     <div class="split-fields"><label>Custom Tokens<input type="number" name="customEntryTokens" min="${Number(db.settings.minimumEntryCents||50)/100}" max="${Number(db.settings.maximumEntryCents||100000)/100}" step="0.01" placeholder="Optional"></label><label class="check-line"><input type="checkbox" name="allIn" value="1"> All In</label></div>
     <label>Platform preference</label><select name="platformPreference"><option value="both">Both</option><option value="pc" ${values.platformPreference==='pc'?'selected':''}>PC preferred</option><option value="mobile" ${values.platformPreference==='mobile'?'selected':''}>Mobile preferred</option></select>
     <label class="check-line"><input type="checkbox" name="strictPlatformLock" value="1" ${values.strictPlatformLock?'checked':''}> Strict platform lock</label>
@@ -453,4 +468,4 @@ function searchPage(db,user,q=''){
   return base.layout({title:'Search',user,active:'search',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">GLOBAL SEARCH</div><h1>Find anything</h1><p class="muted">Players, teams, match IDs and tournaments.</p></div></section><form class="player-search"><input name="q" value="${esc(q)}" placeholder="Search"><button class="primary">Search</button></form>${query?`<section class="search-results">${players.map(x=>`<a class="panel search-result" href="/players/${encodeURIComponent(x.username)}"><b>@${esc(x.username)}</b><span>Player</span></a>`).join('')}${teams.map(x=>`<a class="panel search-result" href="/teams"><b>${esc(x.name)}</b><span>Team · ${esc(x.id)}</span></a>`).join('')}${matches.map(x=>`<a class="panel search-result" href="/matches/${esc(x.id)}"><b>${esc(x.id)}</b><span>Match · ${esc(x.status)}</span></a>`).join('')}${tournaments.map(x=>`<a class="panel search-result" href="/tournaments"><b>${esc(x.title)}</b><span>Tournament · ${esc(x.id)}</span></a>`).join('')}${!players.length&&!teams.length&&!matches.length&&!tournaments.length?'<div class="panel empty-state">No results.</div>':''}</section>`:''}</main>`});
 }
 
-module.exports={onboardingPage,settingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage};
+module.exports={onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage};
