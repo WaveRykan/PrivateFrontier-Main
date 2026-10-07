@@ -106,6 +106,7 @@ function matchPage(db,user,m,flash=''){
 
       <div class="match-meta-grid">
         <div><small>GAME</small><b>Frontier</b></div>
+        <div><small>PLATFORM</small><b>Roblox</b></div>
         <div><small>REGION</small><b>${esc(m.region)}</b></div>
         <div><small>RULESET</small><b>${esc(ruleset)}</b></div>
         <div><small>FIRST TO</small><b>${firstTo}</b></div>
