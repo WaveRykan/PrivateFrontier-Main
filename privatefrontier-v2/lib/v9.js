@@ -758,37 +758,45 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===transcript[1]);
     if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id)){res.writeHead(404);res.end();return true}
-    const auditRows=(db.auditLog||[]).filter(x=>x.targetType==='support'&&x.targetId===r.id).sort((a,b)=>new Date(a.createdAt)-new Date(b.createdAt));
+    const snapshotMode=String(url.searchParams.get('snapshot')||'').toLowerCase();
+    const snapshots=Array.isArray(r.transcriptSnapshots)?r.transcriptSnapshots:[];
+    const snapshot=snapshotMode==='latest'&&snapshots.length?snapshots[snapshots.length-1]:snapshots.find(x=>x.id===snapshotMode);
+    const auditRows=snapshot?(snapshot.actions||[]):(db.auditLog||[]).filter(x=>x.targetType==='support'&&x.targetId===r.id).sort((a,b)=>new Date(a.createdAt)-new Date(b.createdAt));
     const reopen=r.reopenRequest||null;
+    const source=snapshot||r;
+    const messages=snapshot?(snapshot.messages||[]):(r.messages||[]);
     const lines=[
-      'PrivateFrontier Support Transcript',
+      snapshot?'PrivateFrontier Support Resolution Snapshot':'PrivateFrontier Support Transcript',
       'Ticket: '+r.id,
+      snapshot?'Snapshot: '+snapshot.id:'',
+      snapshot?'Snapshot created: '+snapshot.createdAt:'',
       'Category: '+(r.categoryLabel||r.category||'Support'),
-      'Status: '+String(r.status||'open'),
+      'Status: '+String(source.status||r.status||'open'),
       'Created: '+r.createdAt,
-      r.matchId?'Match: '+r.matchId:'',
-      r.claimedAt?'Claimed: '+r.claimedAt+' by '+String(r.claimedByDiscordId||'staff'):'',
-      r.resolvedAt?'Resolved: '+r.resolvedAt+' by '+String(r.resolvedByDiscordId||'staff'):'',
-      r.resolutionCategory?'Resolution category: '+r.resolutionCategory:'',
-      r.resolutionReason?'Resolution reason: '+r.resolutionReason:'',
-      r.emergencyEscalatedAt?'Emergency escalation: '+r.emergencyEscalatedAt:'',
-      r.emergencyMisuseWarningAt?'Emergency misuse warning: '+r.emergencyMisuseWarningAt:'',
-      reopen?'Reopen request: '+String(reopen.status||'pending')+' at '+String(reopen.requestedAt||''):'',
-      reopen?.reason?'Reopen reason: '+reopen.reason:'',
-      reopen?.whatChanged?'Reopen changes: '+reopen.whatChanged:'',
-      reopen?.decisionNote?'Reopen decision note: '+reopen.decisionNote:'',
+      source.matchId||r.matchId?'Match: '+String(source.matchId||r.matchId):'',
+      !snapshot&&r.claimedAt?'Claimed: '+r.claimedAt+' by '+String(r.claimedByDiscordId||'staff'):'',
+      source.resolvedAt?'Resolved: '+source.resolvedAt+' by '+String(source.resolvedByDiscordId||'staff'):'',
+      source.resolutionCategory?'Resolution category: '+source.resolutionCategory:'',
+      source.resolutionReason?'Resolution reason: '+source.resolutionReason:'',
+      !snapshot&&r.emergencyEscalatedAt?'Emergency escalation: '+r.emergencyEscalatedAt:'',
+      !snapshot&&r.emergencyMisuseWarningAt?'Emergency misuse warning: '+r.emergencyMisuseWarningAt:'',
+      !snapshot&&reopen?'Reopen request: '+String(reopen.status||'pending')+' at '+String(reopen.requestedAt||''):'',
+      !snapshot&&reopen?.reason?'Reopen reason: '+reopen.reason:'',
+      !snapshot&&reopen?.whatChanged?'Reopen changes: '+reopen.whatChanged:'',
+      !snapshot&&reopen?.decisionNote?'Reopen decision note: '+reopen.decisionNote:'',
       '',
       'Conversation',
-      ...((r.messages||[]).map(m=>'['+m.createdAt+'] '+String(m.authorName||'System')+' ('+String(m.authorRole||'system')+', '+String(m.source||'website')+'): '+String(m.content||'')+((m.attachments||[]).length?' | Attachments: '+m.attachments.map(a=>String(a.name||'Attachment')+' '+String(a.url||'')).join(', '):''))),
+      ...(messages.map(m=>'['+m.createdAt+'] '+String(m.authorName||'System')+' ('+String(m.authorRole||'system')+', '+String(m.source||'website')+'): '+String(m.content||'')+((m.attachments||[]).length?' | Attachments: '+m.attachments.map(a=>String(a.name||'Attachment')+' '+String(a.url||'')).join(', '):''))),
       '',
       'Ticket action history',
       ...(auditRows.length?auditRows.map(x=>'['+x.createdAt+'] '+x.action+' · actor '+String(x.actorUserId||x.actorDiscordId||'system')+(x.after?' · '+JSON.stringify(x.after):'')):['No separate audit events recorded.']),
       '',
       'Feedback',
-      r.feedback?JSON.stringify(r.feedback):'No feedback submitted.'
+      snapshot?'Feedback is collected after the resolution snapshot and is not retroactively inserted.':(r.feedback?JSON.stringify(r.feedback):'No feedback submitted.')
     ].filter(x=>x!==null&&x!==undefined);
     const text=lines.join('\n');
-    res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Content-Disposition':'attachment; filename="'+r.id+'-transcript.txt"','Cache-Control':'private,no-store','X-Content-Type-Options':'nosniff'});
+    const suffix=snapshot?'-resolution-'+snapshot.id:'-transcript';
+    res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Content-Disposition':'attachment; filename="'+r.id+suffix+'.txt"','Cache-Control':'private,no-store','X-Content-Type-Options':'nosniff'});
     res.end(text);return true;
   }
 
