@@ -125,6 +125,33 @@ function profilePage(db,user,target=user,message=''){
   </main>`});
 }
 
+function matchesPage(db,user,message='',filters={}){
+  const mode=String(filters.mode||''),region=String(filters.region||''),platform=String(filters.platform||''),entry=String(filters.entry||'');
+  let available=db.matches.filter(m=>m.status==='waiting'&&m.creatorId!==user.id&&m.visibility!=='private');
+  if(mode)available=available.filter(m=>m.mode===mode);
+  if(region)available=available.filter(m=>m.region===region);
+  if(platform)available=available.filter(m=>m.platformPreference===platform||m.platformPreference==='both');
+  if(entry)available=available.filter(m=>String(m.entryCents)===entry);
+  available=available.slice().reverse();
+  const mine=db.matches.filter(m=>participantForView(m,user.id)).slice().reverse().slice(0,30);
+  const card=m=>{
+    const host=p(db,m.creatorId),mark=markerFor(db,user.id,m.creatorId);
+    const mismatch=user.platformPreference!=='both'&&m.platformPreference!=='both'&&user.platformPreference!==m.platformPreference;
+    const pool=Number(m.entryCents||0)*2,win=pool-Math.round(pool*.10);
+    return `<a class="match-card v9-match-card" href="/matches/${esc(m.id)}"><div class="match-card-top"><span class="mode-badge">${esc(m.mode)}</span><span class="region-badge">${esc(m.region)}</span><span class="platform-pill">${esc(String(m.platformPreference||'both').toUpperCase())}${m.strictPlatformLock?' · LOCKED':''}</span></div><div class="players-inline"><div>${avatar(host,'sm')}<span>@${esc(host?.username||'Unknown')} ${mark?'<em class="private-marker">★ MARKED</em>':''}</span></div><b>VS</b><div><span class="open-seat">OPEN SEAT</span></div></div><div class="match-card-bottom"><span><small>ENTRY</small><b>${money(m.entryCents)}</b></span><span><small>WINNER GETS</small><b>${money(win)}</b></span><span class="card-action">${mismatch&&!m.strictPlatformLock?'Preference warning →':'View →'}</span></div></a>`;
+  };
+  const compact=m=>{const a=p(db,m.creatorId),b=p(db,m.joinerId),opp=m.creatorId===user.id?b:a;return `<a class="compact-match" href="/matches/${esc(m.id)}"><span class="mode-box">${esc(m.mode)}</span><span><b>${opp?'vs @'+esc(opp.username):'Waiting for opponent'}</b><small>${esc(m.region)} · ${money(m.entryCents)} · ${esc(String(m.platformPreference||'both').toUpperCase())}</small></span><span class="status ${esc(m.status)}">${esc(String(m.status).toUpperCase())}</span></a>`};
+  return base.layout({title:'Matches',user,active:'matches',body:`<main class="app-shell">${notice(message)}
+    <section class="page-head"><div><div class="eyebrow">MATCHMAKING</div><h1>Find your next match</h1><p class="muted">Public challenges, private codes, saved presets and fast requeue.</p></div><div class="page-head-actions"><form method="post" action="/matches/quick"><button class="secondary" type="submit">Quick Match</button></form><a class="button secondary" href="/matches/code">Join by code</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
+    <form class="filter-bar" method="get" action="/matches"><select name="mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option value="${esc(x)}" ${mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option value="${esc(x)}" ${region===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="platform"><option value="">All platforms</option><option value="pc" ${platform==='pc'?'selected':''}>PC</option><option value="mobile" ${platform==='mobile'?'selected':''}>Mobile</option><option value="both" ${platform==='both'?'selected':''}>Both</option></select><select name="entry"><option value="">All entries</option>${[50,100,200,500,1000].map(x=>`<option value="${x}" ${entry===String(x)?'selected':''}>${money(x)}</option>`).join('')}</select><button class="secondary" type="submit">Save & apply</button><a class="filter-clear" href="/matches?reset=1">Reset</a></form>
+    <div class="section-title compact"><h2>Open challenges <span class="count-badge">${available.length}</span></h2><span class="field-note">Your filters are remembered.</span></div>
+    ${available.length?`<section class="cards-grid">${available.map(card).join('')}</section>`:'<section class="panel empty-state"><b>No public matches fit these filters.</b><span>Try another filter, join by code, or create a match.</span></section>'}
+    <div class="section-title"><h2>Your matches</h2></div><section class="panel">${mine.length?mine.map(compact).join(''):'<div class="empty">You have no matches yet.</div>'}</section>
+  </main>`});
+}
+
+function participantForView(match,userId){return match.creatorId===userId||match.joinerId===userId;}
+
 function createMatchPage(db,user,message='',presetIndex=null){
   const last=user.lastMatchSettings||{};
   const preset=Number.isInteger(presetIndex)?(user.savedMatchPresets||[])[presetIndex]||{}:{};
@@ -219,4 +246,4 @@ function searchPage(db,user,q=''){
   return base.layout({title:'Search',user,active:'search',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">GLOBAL SEARCH</div><h1>Find anything</h1><p class="muted">Players, teams, match IDs and tournaments.</p></div></section><form class="player-search"><input name="q" value="${esc(q)}" placeholder="Search"><button class="primary">Search</button></form>${query?`<section class="search-results">${players.map(x=>`<a class="panel search-result" href="/players/${encodeURIComponent(x.username)}"><b>@${esc(x.username)}</b><span>Player</span></a>`).join('')}${teams.map(x=>`<a class="panel search-result" href="/teams"><b>${esc(x.name)}</b><span>Team · ${esc(x.id)}</span></a>`).join('')}${matches.map(x=>`<a class="panel search-result" href="/matches/${esc(x.id)}"><b>${esc(x.id)}</b><span>Match · ${esc(x.status)}</span></a>`).join('')}${tournaments.map(x=>`<a class="panel search-result" href="/tournaments"><b>${esc(x.title)}</b><span>Tournament · ${esc(x.id)}</span></a>`).join('')}${!players.length&&!teams.length&&!matches.length&&!tournaments.length?'<div class="panel empty-state">No results.</div>':''}</section>`:''}</main>`});
 }
 
-module.exports={onboardingPage,settingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,createMatchPage,matchPage,supportThreadPage,searchPage};
+module.exports={onboardingPage,settingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,searchPage};
