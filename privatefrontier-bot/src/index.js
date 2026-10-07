@@ -916,6 +916,7 @@ client.on('interactionCreate', async interaction => {
       const reason = interaction.options.getString('reason', true);
       if (target.bot) return interaction.reply({ content: 'Bots cannot receive staff warnings.', ephemeral: true });
       const list = addWarning(state, interaction.guildId, target.id, { id: Date.now().toString(36), reason: truncate(reason, 1000), moderatorId: interaction.user.id, createdAt: nowIso() });
+      recordModeration(state, interaction, target.id, 'warn', reason);
       saveState(state);
       await target.send({ embeds: [embed('PrivateFrontier warning', 'Server: **' + interaction.guild.name + '**\nReason: ' + truncate(reason, 1000) + '\nWarning count: **' + list.length + '**', COLORS.yellow)] }).catch(() => {});
       await sendGuildLog(interaction.guild, config, embed('Member warned', '<@' + target.id + '> was warned by <@' + interaction.user.id + '>.\nReason: ' + truncate(reason, 1000), COLORS.yellow));
@@ -932,6 +933,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'clearwarnings') {
       const target = interaction.options.getUser('user', true);
       clearWarnings(state, interaction.guildId, target.id);
+      recordModeration(state, interaction, target.id, 'clear_warnings', 'Warnings cleared');
       saveState(state);
       await sendGuildLog(interaction.guild, config, embed('Warnings cleared', '<@' + interaction.user.id + '> cleared warnings for <@' + target.id + '>.', COLORS.navy));
       return interaction.reply({ content: 'Cleared warnings for <@' + target.id + '>.', ephemeral: true });
@@ -945,6 +947,8 @@ client.on('interactionCreate', async interaction => {
       if (!member) return interaction.reply({ content: 'Member not found.', ephemeral: true });
       if (!member.moderatable) return interaction.reply({ content: 'I cannot timeout this member. Check role hierarchy and bot permissions.', ephemeral: true });
       await member.timeout(minutes * 60000, reason);
+      recordModeration(state, interaction, target.id, 'timeout', reason, { minutes });
+      saveState(state);
       await sendGuildLog(interaction.guild, config, embed('Member timed out', '<@' + target.id + '> • ' + minutes + ' minute(s)\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.yellow));
       return interaction.reply({ content: '<@' + target.id + '> timed out for ' + minutes + ' minute(s).', ephemeral: true });
     }
@@ -955,6 +959,8 @@ client.on('interactionCreate', async interaction => {
       if (!member) return interaction.reply({ content: 'Member not found.', ephemeral: true });
       if (!member.moderatable) return interaction.reply({ content: 'I cannot edit this member timeout. Check role hierarchy and bot permissions.', ephemeral: true });
       await member.timeout(null, 'Timeout removed by ' + interaction.user.tag);
+      recordModeration(state, interaction, target.id, 'untimeout', 'Timeout removed');
+      saveState(state);
       await sendGuildLog(interaction.guild, config, embed('Timeout removed', '<@' + target.id + '>\nModerator: <@' + interaction.user.id + '>', COLORS.green));
       return interaction.reply({ content: 'Removed timeout from <@' + target.id + '>.', ephemeral: true });
     }
@@ -965,6 +971,8 @@ client.on('interactionCreate', async interaction => {
       const member = await interaction.guild.members.fetch(target.id).catch(() => null);
       if (!member) return interaction.reply({ content: 'Member not found.', ephemeral: true });
       if (!member.kickable) return interaction.reply({ content: 'I cannot kick this member. Check role hierarchy and bot permissions.', ephemeral: true });
+      recordModeration(state, interaction, target.id, 'kick', reason);
+      saveState(state);
       await member.kick(reason);
       await sendGuildLog(interaction.guild, config, embed('Member kicked', target.tag + ' (' + target.id + ')\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.yellow));
       return interaction.reply({ content: target.tag + ' was kicked.', ephemeral: true });
@@ -977,6 +985,8 @@ client.on('interactionCreate', async interaction => {
       const member = await interaction.guild.members.fetch(target.id).catch(() => null);
       if (member && !member.bannable) return interaction.reply({ content: 'I cannot ban this member. Check role hierarchy and bot permissions.', ephemeral: true });
       await interaction.guild.members.ban(target.id, { reason });
+      recordModeration(state, interaction, target.id, 'ban', reason);
+      saveState(state);
       await sendGuildLog(interaction.guild, config, embed('Member banned', target.tag + ' (' + target.id + ')\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.yellow));
       return interaction.reply({ content: target.tag + ' was banned.', ephemeral: true });
     }
@@ -988,6 +998,8 @@ client.on('interactionCreate', async interaction => {
       const existing = await interaction.guild.bans.fetch(userId).catch(() => null);
       if (!existing) return interaction.reply({ content: 'That user is not currently banned.', ephemeral: true });
       await interaction.guild.members.unban(userId, reason);
+      recordModeration(state, interaction, userId, 'unban', reason);
+      saveState(state);
       await sendGuildLog(interaction.guild, config, embed('User unbanned', existing.user.tag + ' (' + userId + ')\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.green));
       return interaction.reply({ content: existing.user.tag + ' was unbanned.', ephemeral: true });
     }
