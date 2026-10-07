@@ -1113,19 +1113,68 @@ function startTournament(db, tournament, actorUserId = null) {
       entrant.status = 'no_show';
       entrant.eliminatedAt = now();
       entrant.eliminatedStage = 0;
+    } else if (eligible.includes(entrant)) {
+      entrant.status = 'active';
+      entrant.wins = 0;
+      entrant.losses = 0;
+      entrant.points = 0;
+      entrant.matchesPlayed = 0;
+      entrant.groupWins = 0;
+      entrant.groupLosses = 0;
+      entrant.groupPoints = 0;
+      entrant.groupId = null;
     }
   }
+
   seededEntrants(db, tournament, eligible);
   tournament.status = 'running';
   tournament.startedAt = now();
   tournament.startedByUserId = actorUserId;
   tournament.needsAdmin = false;
-  makeStage(db, tournament);
-  syncTournament(db, tournament);
+  tournament.phaseIssue = null;
+  tournament.bracketStages = [];
+  tournament.matchIds = [];
+  tournament.ladderQueue = [];
+  tournament.ladderMatches = [];
+  tournament.opponentHistory = [];
+  tournament.roundSchedule = [];
+  tournament.roundCursor = 0;
+  tournament.groupRoundSchedule = [];
+  tournament.groupRoundCursor = 0;
+  tournament.groups = [];
+  tournament.pausedAt = null;
+  tournament.finalizingAt = null;
+
+  if (tournament.format === 'round_robin') {
+    tournament.phase = 'round_robin';
+    buildRoundRobinSchedule(tournament, eligible);
+    makeNextRoundRobinStage(db, tournament);
+  } else if (tournament.format === 'swiss') {
+    tournament.phase = 'swiss';
+    makeSwissStage(db, tournament);
+  } else if (isLadderFormat(tournament)) {
+    tournament.phase = 'ladder';
+    tournament.endsAt = Number(tournament.openDurationMinutes || 0) > 0
+      ? new Date(Date.now() + Number(tournament.openDurationMinutes) * 60000).toISOString()
+      : null;
+  } else if (tournament.format === 'groups_bracket') {
+    tournament.phase = 'groups';
+    setupGroups(tournament, eligible);
+    makeNextGroupStage(db, tournament);
+  } else {
+    tournament.phase = 'bracket';
+    makeStage(db, tournament);
+    syncTournament(db, tournament);
+  }
 
   for (const entrant of eligible) {
     for (const uid of entrantPlayerIds(db, tournament, entrant.id)) {
-      notify(db, uid, 'tournament', 'Tournament started', tournament.title + ' has started. Your bracket is live.', '/tournaments/' + tournament.id);
+      const detail = isLadderFormat(tournament)
+        ? 'The open match window is live. Queue from the tournament page to play as many eligible matches as you can.'
+        : tournament.format === 'groups_bracket'
+          ? 'The group stage is live. Your scheduled tournament matches will appear automatically.'
+          : tournament.title + ' has started. Your competition is live.';
+      notify(db, uid, 'tournament', 'Tournament started', detail, '/tournaments/' + tournament.id);
     }
   }
   audit(db, {
@@ -1133,7 +1182,15 @@ function startTournament(db, tournament, actorUserId = null) {
     action: 'tournament_started',
     targetType: 'tournament',
     targetId: tournament.id,
-    after: { format: tournament.format, entrantCount: eligible.length, seeding: tournament.seeding }
+    after: {
+      format: tournament.format,
+      entrantCount: eligible.length,
+      seeding: tournament.seeding,
+      swissRounds: tournament.swissRounds,
+      openDurationMinutes: tournament.openDurationMinutes,
+      groupSize: tournament.groupSize,
+      advancePerGroup: tournament.advancePerGroup
+    }
   });
   return { tournament };
 }
