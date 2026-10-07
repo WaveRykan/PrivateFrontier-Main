@@ -29,7 +29,10 @@ const sideIds=(m,side)=>{
 };
 const matchPlayerIds=(m)=>[...new Set([...sideIds(m,'creator'),...sideIds(m,'joiner')])];
 const sideFor=(m,userId)=>sideIds(m,'creator').includes(userId)?'creator':sideIds(m,'joiner').includes(userId)?'joiner':null;
-const rosterChoices=(db,user)=>(db.teams||[]).filter(t=>(t.memberIds||[]).includes(user.id)&&['owner','captain'].includes(t.ownerId===user.id?'owner':String(t.roles?.[user.id]||'member'))).flatMap(team=>(team.memberIds||[]).filter(uid=>uid!==user.id).map(uid=>({team,player:p(db,uid)}))).filter(x=>x.player&&!x.player.bannedAt&&!['restricted','suspended'].includes(String(x.player.accountStanding||'good')));
+const rosterChoices=(db,user)=>(db.teams||[])
+  .filter(t=>(t.memberIds||[]).includes(user.id)&&(t.memberIds||[]).length===2)
+  .flatMap(team=>(team.memberIds||[]).filter(uid=>uid!==user.id).map(uid=>({team,player:p(db,uid)})))
+  .filter(x=>x.player&&!x.player.bannedAt&&!['restricted','suspended'].includes(String(x.player.accountStanding||'good')));
 
 function notice(message=''){
   if(!message)return '';
