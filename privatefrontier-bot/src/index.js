@@ -639,12 +639,22 @@ function syncedTicketActionRow(ticket) {
   }
 
   if (status === 'escalated') {
+    const claimed = Boolean(ticket.claimedByDiscordId);
     return new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId('syncticket:escalated:' + ticket.id)
-        .setLabel('Escalated to Higher-Ups')
+        .setLabel('Emergency Escalated')
         .setStyle(ButtonStyle.Danger)
-        .setDisabled(true)
+        .setDisabled(true),
+      new ButtonBuilder()
+        .setCustomId('syncticket:claim:' + ticket.id)
+        .setLabel(claimed ? 'Claimed' : 'Claim Ticket')
+        .setStyle(ButtonStyle.Primary)
+        .setDisabled(claimed),
+      new ButtonBuilder()
+        .setCustomId('syncticket:resolve:' + ticket.id)
+        .setLabel('Resolve Ticket')
+        .setStyle(ButtonStyle.Success)
     );
   }
 
