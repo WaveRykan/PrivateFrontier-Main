@@ -70,17 +70,12 @@ async function websiteAttachmentFiles(attachments = []) {
   const files = [];
   let total = 0;
   for (const attachment of attachments.slice(0, 5)) {
-    const raw = String(attachment?.url || '');
-    if (!raw) continue;
-    let target;
+    const attachmentId = String(attachment?.id || '');
+    if (!/^att_[a-f0-9]+$/i.test(attachmentId)) continue;
     try {
-      target = new URL(raw, API_URL + '/');
-      if (!['http:', 'https:'].includes(target.protocol)) continue;
-    } catch {
-      continue;
-    }
-    try {
-      const response = await fetch(target);
+      const response = await fetch(API_URL + '/api/bot/support-attachments/' + encodeURIComponent(attachmentId), {
+        headers: { authorization: 'Bearer ' + BOT_API_KEY }
+      });
       if (!response.ok) continue;
       const arrayBuffer = await response.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
@@ -91,7 +86,7 @@ async function websiteAttachmentFiles(attachments = []) {
         name: String(attachment.name || 'attachment').replace(/[\\/]/g, '_').slice(0, 120)
       });
     } catch {
-      // A text link is still included in the embed below when file fetching is unavailable.
+      // The website link remains available if Discord file upload is temporarily unavailable.
     }
   }
   return files;
