@@ -167,7 +167,7 @@ function profilePage(db,user,target=user,message=''){
 
 function matchesPage(db,user,message='',filters={}){
   const mode=String(filters.mode||''),region=String(filters.region||''),platform=String(filters.platform||''),entry=String(filters.entry||'');
-  let available=db.matches.filter(m=>m.status==='waiting'&&m.creatorId!==user.id&&m.visibility!=='private');
+  let available=db.matches.filter(m=>m.status==='waiting'&&!participantForView(m,user.id)&&m.visibility!=='private');
   if(mode)available=available.filter(m=>m.mode===mode);
   if(region)available=available.filter(m=>m.region===region);
   if(platform)available=available.filter(m=>m.platformPreference===platform||m.platformPreference==='both');
@@ -177,18 +177,29 @@ function matchesPage(db,user,message='',filters={}){
   const recentMap=new Map();
   for(const m of db.matches.slice().reverse()){
     if(m.status!=='settled'||!participantForView(m,user.id))continue;
-    const oid=m.creatorId===user.id?m.joinerId:m.creatorId;
-    if(oid&&!recentMap.has(oid))recentMap.set(oid,m);
+    const side=sideFor(m,user.id);
+    const opponents=side==='creator'?sideIds(m,'joiner'):side==='joiner'?sideIds(m,'creator'):[];
+    for(const oid of opponents){
+      if(oid&&!recentMap.has(oid))recentMap.set(oid,m);
+      if(recentMap.size>=6)break;
+    }
     if(recentMap.size>=6)break;
   }
   const recent=[...recentMap.entries()].map(([userId,match])=>({player:p(db,userId),match,marker:markerFor(db,user.id,userId)})).filter(x=>x.player);
-  const card=m=>{
-    const host=p(db,m.creatorId),mark=markerFor(db,user.id,m.creatorId);
-    const mismatch=user.platformPreference!=='both'&&m.platformPreference!=='both'&&user.platformPreference!==m.platformPreference;
-    const pool=Number(m.entryCents||0)*2,win=pool-Math.round(pool*.10);
-    return `<a class="match-card v9-match-card" href="/matches/${esc(m.id)}"><div class="match-card-top"><span class="mode-badge">${esc(m.mode)}</span><span class="region-badge">${esc(m.region)}</span><span class="platform-pill">${esc(String(m.platformPreference||'both').toUpperCase())}${m.strictPlatformLock?' · LOCKED':''}</span></div><div class="players-inline"><div>${avatar(host,'sm')}<span>@${esc(host?.username||'Unknown')} ${mark?'<em class="private-marker">★ MARKED</em>':''}</span></div><b>VS</b><div><span class="open-seat">OPEN SEAT</span></div></div><div class="match-card-bottom"><span><small>ENTRY</small><b>${money(m.entryCents)}</b></span><span><small>WINNER GETS</small><b>${money(win)}</b></span><span class="card-action">${mismatch&&!m.strictPlatformLock?'Preference warning →':'View →'}</span></div></a>`;
+  const rosterLabel=(m,side)=>{
+    const users=sideIds(m,side).map(uid=>p(db,uid)).filter(Boolean);
+    return users.length?users.map(x=>'@'+esc(x.username)).join(' + '):(side==='joiner'?'Open side':'Unknown');
   };
-  const compact=m=>{const a=p(db,m.creatorId),b=p(db,m.joinerId),opp=m.creatorId===user.id?b:a;return `<a class="compact-match" href="/matches/${esc(m.id)}"><span class="mode-box">${esc(m.mode)}</span><span><b>${opp?'vs @'+esc(opp.username):'Waiting for opponent'}</b><small>${esc(m.region)} · ${money(m.entryCents)} · ${esc(String(m.platformPreference||'both').toUpperCase())}</small></span><span class="status ${esc(m.status)}">${esc(String(m.status).toUpperCase())}</span></a>`};
+  const card=m=>{
+    const creator=sideIds(m,'creator').map(uid=>p(db,uid)).filter(Boolean),mark=creator.length===1?markerFor(db,user.id,creator[0].id):null;
+    const mismatch=user.platformPreference!=='both'&&m.platformPreference!=='both'&&user.platformPreference!==m.platformPreference;
+    const expectedPlayers=m.mode==='2v2'?4:2,pool=Number(m.entryCents||0)*expectedPlayers,win=pool-Math.round(pool*.10);
+    return `<a class="match-card v9-match-card" href="/matches/${esc(m.id)}"><div class="match-card-top"><span class="mode-badge">${esc(m.mode)}</span><span class="region-badge">${esc(m.region)}</span><span class="platform-pill">${esc(String(m.platformPreference||'both').toUpperCase())}${m.strictPlatformLock?' · LOCKED':''}</span></div><div class="players-inline"><div><span class="avatar sm">${m.mode==='2v2'?'2V':'1V'}</span><span>${rosterLabel(m,'creator')} ${mark?'<em class="private-marker">★ MARKED</em>':''}</span></div><b>VS</b><div><span class="open-seat">OPEN ${m.mode==='2v2'?'TEAM':'SEAT'}</span></div></div><div class="match-card-bottom"><span><small>ENTRY / PLAYER</small><b>${money(m.entryCents)}</b></span><span><small>WINNING SIDE GETS</small><b>${money(win)}</b></span><span class="card-action">${mismatch&&!m.strictPlatformLock?'Preference warning →':'View →'}</span></div></a>`;
+  };
+  const compact=m=>{
+    const side=sideFor(m,user.id),oppSide=side==='creator'?'joiner':'creator',opp=rosterLabel(m,oppSide);
+    return `<a class="compact-match" href="/matches/${esc(m.id)}"><span class="mode-box">${esc(m.mode)}</span><span><b>${opp==='Open side'?'Waiting for opponent side':'vs '+opp}</b><small>${esc(m.region)} · ${money(m.entryCents)} / player · ${esc(String(m.platformPreference||'both').toUpperCase())}</small></span><span class="status ${esc(m.status)}">${esc(String(m.status).toUpperCase())}</span></a>`;
+  };
   return base.layout({title:'Matches',user,active:'matches',body:`<main class="app-shell">${notice(message)}
     <section class="page-head"><div><div class="eyebrow">MATCHMAKING</div><h1>Find your next match</h1><p class="muted">Public challenges, private codes, saved presets and fast requeue.</p></div><div class="page-head-actions"><form method="post" action="/matches/quick"><button class="secondary" type="submit">Quick Match</button></form><a class="button secondary" href="/matches/code">Join by code</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
     <form class="filter-bar" method="get" action="/matches"><select name="mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option value="${esc(x)}" ${mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option value="${esc(x)}" ${region===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="platform"><option value="">All platforms</option><option value="pc" ${platform==='pc'?'selected':''}>PC</option><option value="mobile" ${platform==='mobile'?'selected':''}>Mobile</option><option value="both" ${platform==='both'?'selected':''}>Both</option></select><select name="entry"><option value="">All entries</option>${[50,100,200,500,1000].map(x=>`<option value="${x}" ${entry===String(x)?'selected':''}>${money(x)}</option>`).join('')}</select><button class="secondary" type="submit">Save & apply</button><a class="filter-clear" href="/matches?reset=1">Reset</a></form>
@@ -198,33 +209,32 @@ function matchesPage(db,user,message='',filters={}){
     <div class="section-title"><h2>Your matches</h2></div><section class="panel">${mine.length?mine.map(compact).join(''):'<div class="empty">You have no matches yet.</div>'}</section>
   </main>`});
 }
-
 function participantForView(match,userId){return matchPlayerIds(match).includes(userId);}
 
 function createMatchPage(db,user,message='',presetIndex=null){
   const last=user.lastMatchSettings||{};
   const preset=Number.isInteger(presetIndex)?(user.savedMatchPresets||[])[presetIndex]||{}:{};
   const values={...last,...preset};
-  const balance=userBalance(db,user.id);
-  return base.layout({title:'Create Match',user,active:'matches',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">CREATE MATCH</div><h1>Set your challenge</h1><p class="muted">Entry Tokens are locked until the match settles or is refunded.</p></div><form method="post" action="/matches/quick"><button class="secondary" type="submit">Quick Match · last settings</button></form></section>${notice(message)}
+  const balance=userBalance(db,user.id),choices=rosterChoices(db,user);
+  return base.layout({title:'Create Match',user,active:'matches',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">CREATE MATCH</div><h1>Set your challenge</h1><p class="muted">Entry Tokens are locked for every rostered player until the match settles or is refunded.</p></div><form method="post" action="/matches/quick"><button class="secondary" type="submit">Quick Match · last settings</button></form></section>${notice(message)}
   ${(user.savedMatchPresets||[]).length?`<div class="preset-row">${user.savedMatchPresets.slice(0,2).map((x,i)=>`<div class="preset-chip"><a class="button secondary" href="/matches/create?preset=${i}">${esc(x.name||'Preset '+(i+1))}</a><form method="post" action="/matches/presets/${i}/delete" onsubmit="return confirm('Delete this saved match preset?')"><button class="ghost small" type="submit">×</button></form></div>`).join('')}</div>`:''}
   <form method="post" action="/matches/create" class="create-layout" id="createMatchForm"><section class="panel form-panel stack">
-    <label>Mode</label><div class="radio-grid">${db.settings.modes.map((v,i)=>`<label class="choice"><input type="radio" name="mode" value="${esc(v)}" ${String(values.mode||'1v1')===v?'checked':''}><span><b>${esc(v)}</b></span></label>`).join('')}</div>
+    <label>Mode</label><div class="radio-grid">${db.settings.modes.map(v=>`<label class="choice"><input type="radio" name="mode" value="${esc(v)}" ${String(values.mode||'1v1')===v?'checked':''}><span><b>${esc(v)}</b><small>${v==='2v2'?'Pick one teammate from your team':'Solo duel'}</small></span></label>`).join('')}</div>
+    <div id="twoVTwoRoster" class="two-v-two-roster"><label>2v2 teammate</label>${choices.length?`<select name="rosterChoice"><option value="">Choose team + teammate</option>${choices.map(x=>{const value=x.team.id+'|'+x.player.id;return `<option value="${esc(value)}" ${values.rosterChoice===value?'selected':''}>${esc(x.team.name)} · @${esc(x.player.username)}</option>`}).join('')}</select><small class="field-note">Both you and your selected teammate must have enough available Tokens. All four players Ready before the match starts.</small>`:'<div class="neutral-box">You need a team with at least one other eligible member before creating a 2v2 match. <a href="/teams">Open Teams</a></div>'}</div>
     <label>Region</label><div class="radio-grid three">${db.settings.regions.map(v=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(v)}" ${String(values.region||user.mainRegion||'EU')===v?'checked':''}><span>${esc(v)}</span></label>`).join('')}</div>
     <label>Ruleset</label><select name="ruleset">${db.settings.rulesets.map(v=>`<option ${String(values.ruleset||'Standard')===v?'selected':''}>${esc(v)}</option>`).join('')}</select>
     <label>First to</label><select name="firstTo">${db.settings.allowedFirstTo.map(v=>`<option value="${v}" ${Number(values.firstTo||5)===v?'selected':''}>First to ${v}</option>`).join('')}</select>
-    <label>Select Entry Fee <small>Min: 0.5 Tokens</small></label><div class="entry-buttons">${[50,100,200,500,1000].map(v=>`<label class="choice compact-choice"><input type="radio" name="entryPreset" value="${v}" ${Number(values.entryCents||100)===v?'checked':''}><span>${tokenNumber(v)}</span></label>`).join('')}</div>
+    <label>Select Entry Fee <small>Per player · Min: 0.5 Tokens</small></label><div class="entry-buttons">${[50,100,200,500,1000].map(v=>`<label class="choice compact-choice"><input type="radio" name="entryPreset" value="${v}" ${Number(values.entryCents||100)===v?'checked':''}><span>${tokenNumber(v)}</span></label>`).join('')}</div>
     <div class="split-fields"><label>Custom Tokens<input type="number" name="customEntryTokens" min="0.5" step="0.01" placeholder="Optional"></label><label class="check-line"><input type="checkbox" name="allIn" value="1"> All In</label></div>
     <label>Platform preference</label><select name="platformPreference"><option value="both">Both</option><option value="pc" ${values.platformPreference==='pc'?'selected':''}>PC preferred</option><option value="mobile" ${values.platformPreference==='mobile'?'selected':''}>Mobile preferred</option></select>
     <label class="check-line"><input type="checkbox" name="strictPlatformLock" value="1" ${values.strictPlatformLock?'checked':''}> Strict platform lock</label>
     <label>Visibility</label><select name="visibility"><option value="public">Public</option><option value="private" ${values.visibility==='private'?'selected':''}>Private · join code</option></select>
     <label class="check-line"><input type="checkbox" name="spectatorVisible" value="1" ${values.spectatorVisible===false?'':'checked'}> Allow match to be viewed after creation</label>
-    <label>Save as preset <small>Optional · maximum 2</small></label><input name="savePresetName" maxlength="24" placeholder="e.g. 1v1 EU PC">
+    <label>Save as preset <small>Optional · maximum 2</small></label><input name="savePresetName" maxlength="24" placeholder="e.g. 2v2 EU PC">
     <button class="primary big" type="submit">Create match</button>
-  </section><aside class="create-summary"><div class="summary-card"><small>MATCH SUMMARY</small><strong>10% platform fee</strong><p id="feePreview">Choose an entry to preview the pool.</p></div><div class="summary-card"><small>AVAILABLE</small><strong>${money(balance)}</strong><p>All In uses your currently available Token balance.</p></div><div class="summary-card"><small>PLATFORM RULE</small><strong>Preference vs lock</strong><p>A preference warns the other platform. Strict lock prevents incompatible players from joining.</p></div></aside></form>
-  <script>(()=>{const f=document.getElementById('createMatchForm'),out=document.getElementById('feePreview');function update(){const all=f.allIn.checked;let entry=all?${balance}/100:Number(f.customEntryTokens.value||0);if(!entry){const r=f.querySelector('input[name=entryPreset]:checked');entry=Number(r?.value||100)/100}const pool=entry*2,fee=pool*.10,win=pool-fee;out.textContent='Entry '+entry.toFixed(2)+' · Pool '+pool.toFixed(2)+' · Fee '+fee.toFixed(2)+' · Winner '+win.toFixed(2)+' Tokens'}f.addEventListener('input',update);f.addEventListener('submit',e=>{if(f.allIn.checked&&!confirm('You are entering your entire available Token balance. Continue?'))e.preventDefault()});update()})()</script></main>`});
+  </section><aside class="create-summary"><div class="summary-card"><small>MATCH SUMMARY</small><strong>10% platform fee</strong><p id="feePreview">Choose an entry to preview the pool.</p></div><div class="summary-card"><small>YOUR AVAILABLE BALANCE</small><strong>${money(balance)}</strong><p>For 2v2, the teammate is charged the same entry. All In uses the lowest available balance on your creating roster.</p></div><div class="summary-card"><small>PLATFORM RULE</small><strong>Preference vs lock</strong><p>A preference warns the other platform. Strict lock requires every rostered player to be compatible.</p></div></aside></form>
+  <script>(()=>{const f=document.getElementById('createMatchForm'),out=document.getElementById('feePreview'),roster=document.getElementById('twoVTwoRoster');function update(){const mode=f.querySelector('input[name=mode]:checked')?.value||'1v1';roster.style.display=mode==='2v2'?'block':'none';const all=f.allIn.checked;let entry=Number(f.customEntryTokens.value||0);if(!entry){const r=f.querySelector('input[name=entryPreset]:checked');entry=Number(r?.value||100)/100}const count=mode==='2v2'?4:2,pool=entry*count,fee=pool*.10,win=pool-fee;if(all&&mode==='2v2'){out.textContent='All In · server uses the lowest available balance on your 2-player roster · 10% fee'}else if(all){entry=${balance}/100;const p=entry*count,fe=p*.10;out.textContent='Entry '+entry.toFixed(2)+' · Pool '+p.toFixed(2)+' · Fee '+fe.toFixed(2)+' · Winning side '+(p-fe).toFixed(2)+' Tokens'}else out.textContent='Entry '+entry.toFixed(2)+' / player · Pool '+pool.toFixed(2)+' · Fee '+fee.toFixed(2)+' · Winning side '+win.toFixed(2)+' Tokens'}f.addEventListener('input',update);f.addEventListener('change',update);f.addEventListener('submit',e=>{const mode=f.querySelector('input[name=mode]:checked')?.value;if(mode==='2v2'&&!f.rosterChoice?.value){e.preventDefault();alert('Choose a 2v2 teammate first.');return}if(f.allIn.checked&&!confirm('You are using All In. For 2v2 the entry is limited by the lowest available roster balance. Continue?'))e.preventDefault()});update()})()</script></main>`});
 }
-
 function matchPage(db,user,m,message=''){
   const a=p(db,m.creatorId),b=p(db,m.joinerId),participant=[m.creatorId,m.joinerId].includes(user.id),opp=m.creatorId===user.id?b:a;
   const opponentMarker=participant&&opp?markerFor(db,user.id,opp.id):null;
