@@ -497,20 +497,36 @@ function supportThreadPage(db,user,request,flash=''){
   const reopen=request.reopenRequest||null;
   const reopenPending=reopen?.status==='pending';
   const canRequestReopen=['resolved','closed'].includes(status)&&!reopenPending;
+  const emergencyAvailable=status==='resolved'&&request.resolvedAt&&Date.now()<=new Date(request.resolvedAt).getTime()+30000&&request.userId===user.id;
+  const canClaim=user.isAdmin&&canReply&&!request.claimedByDiscordId;
+  const canResolve=canReply&&(user.isAdmin||request.userId===user.id);
+  const attachmentHtml=(requestId,a)=>{
+    const src=a.externalUrl||('/support/'+requestId+'/attachments/'+a.id);
+    const type=String(a.contentType||'');
+    if(type.startsWith('image/')) return `<a class="support-attachment image" href="${esc(src)}" target="_blank" rel="noopener"><img src="${esc(src)}" alt="${esc(a.name||'image')}"><span>${esc(a.name||'Image')}</span></a>`;
+    if(type.startsWith('video/')) return `<div class="support-attachment video"><video src="${esc(src)}" controls preload="metadata"></video><a href="${esc(src)}" target="_blank" rel="noopener">${esc(a.name||'Video')}</a></div>`;
+    return `<a class="support-attachment file" href="${esc(src)}" target="_blank" rel="noopener"><span>📎</span><div><b>${esc(a.name||'Attachment')}</b><small>${a.size?Math.ceil(a.size/1024)+' KB':'Open file'}</small></div></a>`;
+  };
+  const messageHtml=(m)=>`<div class="support-message ${m.authorRole==='staff'?'staff':m.authorRole==='system'?'system':'user'}"><div class="support-message-meta"><b>${esc(m.authorName||'Unknown')}</b><span>${m.source==='discord'?'Discord':'Website'} · ${fmtDate(m.createdAt)}</span></div>${m.content?`<p>${esc(m.content)}</p>`:''}${(m.attachments||[]).length?`<div class="support-attachments">${m.attachments.map(a=>attachmentHtml(request.id,a)).join('')}</div>`:''}</div>`;
+  const resolutionForm=()=>canResolve?`<form class="ticket-resolve-form" method="post" action="/support/${esc(request.id)}/resolve" onsubmit="return confirm('Mark this ticket as resolved? Only continue if the issue is genuinely solved. The reason you enter will be saved in the ticket history.')"><select name="resolutionCategory" required><option>Solved</option><option>Refunded</option><option>Rule explained</option><option>Player warned</option><option>No action required</option><option>Duplicate</option><option>Other</option></select><input name="resolutionReason" minlength="5" maxlength="1500" placeholder="Why is this ticket resolved?" required><button class="success-button small" type="submit">Resolve Ticket</button></form>`:'';
+  const claimForm=canClaim?`<form method="post" action="/support/${esc(request.id)}/claim"><button class="secondary small" type="submit">Claim Ticket</button></form>`:request.claimedByDiscordId&&user.isAdmin?`<span class="claimed-pill">Claimed</span>`:'';
   return layout({title:`Support ${request.id}`,user,active:user.isAdmin?'admin':'support',flash,body:`<main class="app-shell support-chat-shell">
     <section class="page-head"><div><div class="eyebrow">LIVE SUPPORT</div><h1>${esc(request.categoryLabel||request.category)}</h1><p class="muted">${esc(request.id)} · Created ${fmtDate(request.createdAt)}</p></div><div class="support-thread-actions"><span class="status ${esc(request.status)}">${esc(request.status.toUpperCase())}</span><a class="button secondary" href="${user.isAdmin?'/admin/support':'/support'}">← Back</a></div></section>
+    <section class="support-action-bar panel"><div><small class="eyebrow">TICKET ACTIONS</small><strong>${request.claimedByDiscordId?'Claimed by staff':'Unclaimed'}</strong></div><div class="ticket-action-controls">${claimForm}${resolutionForm()}${emergencyAvailable?`<form method="post" action="/support/${esc(request.id)}/emergency" onsubmit="return confirm('Emergency Escalation is only for a serious unresolved problem. Misuse may result in a warning. Continue?')"><button class="danger-outline small" type="submit">Emergency Escalation</button></form>`:''}</div></section>
     <section class="support-chat-layout">
       <article class="panel support-chat-panel">
         <div class="panel-head"><div><h3>Conversation</h3><span id="syncState">${(request.discordChannelId||request.discordThreadId)?'Synced with Discord':'Connecting to Discord ticket room…'}</span></div></div>
-        <div class="support-messages" id="supportMessages">${messages.length?messages.map(m=>`<div class="support-message ${m.authorRole==='staff'?'staff':'user'}"><div class="support-message-meta"><b>${esc(m.authorName||'Unknown')}</b><span>${m.source==='discord'?'Discord':'Website'} · ${fmtDate(m.createdAt)}</span></div><p>${esc(m.content)}</p></div>`).join(''):`<div class="empty">No messages yet.</div>`}</div>
-        ${canReply?`<form class="support-reply-form" method="post" action="/support/${esc(request.id)}/reply"><textarea name="message" maxlength="2000" rows="3" placeholder="Reply to this ticket…" required></textarea><button class="primary" type="submit">Send reply</button></form>`:`<div class="neutral-box support-closed-note">This support request is resolved.</div>`}
+        <div class="support-messages" id="supportMessages">${messages.length?messages.map(messageHtml).join(''):`<div class="empty">No messages yet.</div>`}</div>
+        ${canReply?`<div class="support-composer-wrap"><form class="support-reply-form" method="post" action="/support/${esc(request.id)}/reply"><textarea name="message" maxlength="2000" rows="3" placeholder="Reply to this ticket…" required></textarea><button class="primary" type="submit">Send reply</button></form><div class="support-file-row"><input id="supportFileInput" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.mp4,.webm,image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,video/mp4,video/webm"><button id="supportFileButton" class="secondary" type="button">Send picture / file</button><small id="supportFileStatus">Max 10 MB · no executables, scripts or archives</small></div><div class="inline-ticket-actions">${claimForm}${resolutionForm()}</div></div>`:`<div class="neutral-box support-closed-note">This support request is resolved.${request.resolutionReason?` <b>Reason:</b> ${esc(request.resolutionReason)}`:''}</div>`}
         ${reopenPending?`<div class="summary-card reopen-request-card"><small>REOPEN REQUEST</small><strong>Pending staff review</strong><p>Your request does not reopen the ticket automatically. Staff will review your explanation in Discord and either approve or deny it.</p><p><b>Reason:</b> ${esc(reopen.reason||'')}</p><p><b>What changed:</b> ${esc(reopen.whatChanged||'')}</p></div>`:canRequestReopen?`<section class="panel support-reopen-form"><div class="panel-head"><div><small class="eyebrow">REOPEN REQUEST</small><h3>Need this ticket reviewed again?</h3></div></div><div class="panel-body stack"><p class="muted">A reopen request never opens the ticket instantly. Staff must review and approve it first.</p><button class="secondary" type="button" onclick="if(confirm('Are you sure you want to request reopening this ticket? Only continue if the issue is still unresolved, came back after resolution, or you have important new information.')){this.hidden=true;document.getElementById('reopenForm-${esc(request.id)}').hidden=false}">Request Reopen</button><form id="reopenForm-${esc(request.id)}" method="post" action="/support/${esc(request.id)}/reopen-request" class="stack" hidden><div class="neutral-box">Explain exactly why staff should reopen the ticket. Your request will be reviewed in Discord before anything changes.</div><label>Why should this ticket be reopened?</label><textarea name="reason" minlength="10" maxlength="1500" rows="4" placeholder="Explain why the previous resolution no longer solves the issue." required></textarea><label>What changed since it was resolved?</label><textarea name="whatChanged" minlength="5" maxlength="1500" rows="3" placeholder="Describe new information, a recurring problem, or anything staff should review." required></textarea><label>New Streamable evidence <span class="field-note">Optional</span></label><input name="evidenceUrl" placeholder="https://streamable.com/your-video"><button class="secondary" type="submit">Submit Reopen Request</button></form></div></section>`:``}
       </article>
       <aside class="support-thread-sidebar">
         <div class="summary-card"><small>PLAYER</small><strong>@${esc(requester?.username||'Unknown')}</strong><p>${requester?.discordUsername?`Discord: @${esc(requester.discordUsername)}`:'Discord-linked account'}</p></div>
         ${request.matchId?`<div class="summary-card"><small>MATCH</small><strong>${esc(request.matchId)}</strong><a href="/matches/${esc(request.matchId)}">Open match →</a></div>`:''}
         ${request.evidenceUrl?`<div class="summary-card"><small>EVIDENCE</small><strong>Streamable</strong><a href="${esc(request.evidenceUrl)}" target="_blank" rel="noopener">Open evidence →</a></div>`:''}
-        <div class="summary-card"><small>DISCORD SYNC</small><strong>${(request.discordChannelId||request.discordThreadId)?'Connected':'Pending'}</strong><p>Replies typed here and messages typed in the Discord ticket room share the same conversation.</p></div>
+        <div class="summary-card"><small>DISCORD SYNC</small><strong>${(request.discordChannelId||request.discordThreadId)?'Connected':'Pending'}</strong><p>Website messages, Discord messages and safe attachments share the same conversation.</p></div>
+        ${request.resolutionReason?`<div class="summary-card"><small>LAST RESOLUTION</small><strong>${esc(request.resolutionCategory||'Resolved')}</strong><p>${esc(request.resolutionReason)}</p></div>`:''}
+        <div class="summary-card"><small>ACTIONS</small><strong>Ticket controls</strong><div class="sidebar-ticket-actions">${claimForm}${resolutionForm()}</div></div>
       </aside>
     </section>
     <script>
@@ -519,17 +535,36 @@ function supportThreadPage(db,user,request,flash=''){
         const sync=document.getElementById('syncState');
         let signature='';
         const escapeHtml=(value)=>String(value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[ch]));
+        const attachment=(a)=>{
+          const src=a.url||'#', type=String(a.contentType||'');
+          if(type.startsWith('image/'))return '<a class="support-attachment image" href="'+escapeHtml(src)+'" target="_blank"><img src="'+escapeHtml(src)+'"><span>'+escapeHtml(a.name||'Image')+'</span></a>';
+          if(type.startsWith('video/'))return '<div class="support-attachment video"><video src="'+escapeHtml(src)+'" controls preload="metadata"></video><a href="'+escapeHtml(src)+'" target="_blank">'+escapeHtml(a.name||'Video')+'</a></div>';
+          return '<a class="support-attachment file" href="'+escapeHtml(src)+'" target="_blank"><span>📎</span><div><b>'+escapeHtml(a.name||'Attachment')+'</b><small>'+(a.size?Math.ceil(a.size/1024)+' KB':'Open file')+'</small></div></a>';
+        };
         const render=(data)=>{
           const next=JSON.stringify(data.messages);
-          if(next===signature) return;
+          if(next===signature)return;
           signature=next;
           sync.textContent=data.discordConnected?'Synced with Discord':'Connecting to Discord ticket room…';
-          list.innerHTML=data.messages.length?data.messages.map(m=>'<div class="support-message '+(m.authorRole==='staff'?'staff':'user')+'"><div class="support-message-meta"><b>'+escapeHtml(m.authorName||'Unknown')+'</b><span>'+escapeHtml(m.source==='discord'?'Discord':'Website')+' · '+new Date(m.createdAt).toLocaleString()+'</span></div><p>'+escapeHtml(m.content)+'</p></div>').join(''):'<div class="empty">No messages yet.</div>';
+          list.innerHTML=data.messages.length?data.messages.map(m=>'<div class="support-message '+(m.authorRole==='staff'?'staff':m.authorRole==='system'?'system':'user')+'"><div class="support-message-meta"><b>'+escapeHtml(m.authorName||'Unknown')+'</b><span>'+escapeHtml(m.source==='discord'?'Discord':'Website')+' · '+new Date(m.createdAt).toLocaleString()+'</span></div>'+(m.content?'<p>'+escapeHtml(m.content)+'</p>':'')+((m.attachments||[]).length?'<div class="support-attachments">'+m.attachments.map(attachment).join('')+'</div>':'')+'</div>').join(''):'<div class="empty">No messages yet.</div>';
           list.scrollTop=list.scrollHeight;
         };
         const poll=()=>fetch('/support/${esc(request.id)}/messages',{headers:{accept:'application/json'}}).then(r=>r.ok?r.json():null).then(data=>{if(data)render(data)}).catch(()=>{});
-        poll();
-        setInterval(poll,3000);
+        poll();setInterval(poll,3000);
+        const input=document.getElementById('supportFileInput'), button=document.getElementById('supportFileButton'), statusEl=document.getElementById('supportFileStatus');
+        button?.addEventListener('click',async()=>{
+          const file=input?.files?.[0];
+          if(!file){statusEl.textContent='Choose a file first.';return}
+          if(file.size>10*1024*1024){statusEl.textContent='File is over the 10 MB limit.';return}
+          button.disabled=true;statusEl.textContent='Uploading '+file.name+'…';
+          try{
+            const r=await fetch('/support/${esc(request.id)}/attachment',{method:'POST',headers:{'content-type':file.type||'application/octet-stream','x-file-name':encodeURIComponent(file.name)},body:file});
+            const data=await r.json();
+            if(!r.ok)throw new Error(data.message||'Upload failed');
+            input.value='';statusEl.textContent='Sent '+file.name;poll();
+          }catch(err){statusEl.textContent=err.message||'Upload failed'}
+          finally{button.disabled=false}
+        });
       })();
     </script>
   </main>`});
