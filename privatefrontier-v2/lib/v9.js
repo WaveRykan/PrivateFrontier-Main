@@ -2,7 +2,7 @@ const fs=require('fs');
 const path=require('path');
 const crypto=require('crypto');
 const {
-  DATA_DIR,id,now,money,userBalance,appendLedger,audit,notify,addMatchEvent
+  DATA_DIR,id,now,money,userBalance,appendLedger,audit,notify,snapshotSupportTranscript,addMatchEvent
 }=require('./store');
 const v=require('./v9html');
 
@@ -747,7 +747,7 @@ async function handle(ctx){
 
   const supportResolve=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
   if(req.method==='POST'&&supportResolve){
-    const auth=requireAdmin(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),category=String(body.resolutionCategory||'Other').trim().slice(0,60),reason=String(body.resolutionReason||'').trim();if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),category=String(body.resolutionCategory||'Other').trim().slice(0,60),reason=String(body.resolutionReason||'').trim();if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});snapshotSupportTranscript(db,r);saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
   }
   const transcript=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/transcript$/);
   if(req.method==='GET'&&transcript){
