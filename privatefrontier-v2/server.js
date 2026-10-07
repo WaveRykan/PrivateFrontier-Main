@@ -29,8 +29,7 @@ function seedAdmin() {
       username: 'owner',
       isAdmin: true,
       discordId: null,
-      createdAt: now(),
-      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString()
+      createdAt: now()
     };
     db.users.push(admin);
     appendLedger(db, {
@@ -457,8 +456,7 @@ function ensureDiscordUser(db, identity, member, requestIp) {
       onboardingCompletedAt: null,
       preferredPlatform: 'Both',
       primaryRegion: '',
-      createdAt: now(),
-      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString()
+      createdAt: now()
     };
     db.users.push(user);
     appendLedger(db, {
@@ -1524,6 +1522,7 @@ async function handler(req, res) {
       cancelVotes: [],
       evidenceSubmissions: [],
       createdAt: now(),
+      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString(),
       quickMatch: true
     };
     addMatchTimeline(match, 'created', '@' + auth.user.username + ' created a Quick Match.', auth.user.id);
@@ -1565,6 +1564,7 @@ async function handler(req, res) {
       cancelVotes: [],
       evidenceSubmissions: [],
       createdAt: now(),
+      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString(),
       quickMatch: true,
       quickPresetName: preset.name || ('Preset ' + quickPreset[1])
     };
@@ -1774,7 +1774,7 @@ async function handler(req, res) {
     if (!matchParticipants(match).includes(winnerId)) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Invalid winner.'));
     match.reports.push({ reporterId: auth.user.id, winnerId, createdAt: now() });
     match.status = 'confirming';
-    if (match.reports.length === 1) match.resultResponseDeadlineAt = new Date(Date.now() + Number(db.settings.readyCheckSeconds || 300) * 1000).toISOString();
+    if (match.reports.length === 1) match.resultResponseDeadlineAt = new Date(Date.now() + Number(db.settings.resultResponseSeconds || 300) * 1000).toISOString();
     const winner = db.users.find((u) => u.id === winnerId);
     addMatchTimeline(match, 'result_report', '@' + auth.user.username + ' reported ' + (winner ? '@' + winner.username : 'a player') + ' as the winner.', auth.user.id, { winnerId });
     addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: '@' + auth.user.username + ' submitted a match result.' });
@@ -1961,8 +1961,7 @@ async function handler(req, res) {
       wins: 0,
       losses: 0,
       activity: [{ id: id('tevt'), type: 'created', text: '@' + auth.user.username + ' created the team.', actorUserId: auth.user.id, createdAt: now() }],
-      createdAt: now(),
-      expiresAt: new Date(Date.now() + Number(db.settings.waitingMatchExpiryMinutes || 60) * 60000).toISOString()
+      createdAt: now()
     };
     db.teams.push(team);
     addAudit(db, { actorUserId: auth.user.id, action: 'create_team', entityType: 'team', entityId: team.id, after: { name: team.name } });
