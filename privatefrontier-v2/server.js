@@ -269,18 +269,22 @@ async function handler(req, res) {
     const body = await parseBody(req);
     const mode = String(body.mode || '');
     const region = String(body.region || '');
+    const firstTo = Number(body.firstTo || 5);
+    const ruleset = String(body.ruleset || 'Standard');
     const entryCents = Number(body.entryCents || 0);
     const invalid = !db.settings.modes.includes(mode) ? 'Invalid mode.'
       : !db.settings.regions.includes(region) ? 'Invalid region.'
+      : !db.settings.allowedFirstTo.includes(firstTo) ? 'Invalid first-to target.'
+      : !db.settings.rulesets.includes(ruleset) ? 'Invalid ruleset.'
       : !db.settings.allowedEntriesCents.includes(entryCents) ? 'Invalid entry amount.'
       : userBalance(db, auth.user.id) < entryCents ? 'Not enough test balance.'
       : '';
     if (invalid) return send(res, 400, views.createMatchPage(db, auth.user, invalid));
 
     const match = {
-      id: id('mat'), mode, region, entryCents,
+      id: id('mat'), mode, region, firstTo, ruleset, entryCents,
       creatorId: auth.user.id, joinerId: null,
-      status: 'waiting', reports: [], createdAt: now()
+      status: 'waiting', readyUserIds: [], reports: [], createdAt: now()
     };
     db.matches.push(match);
     appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
@@ -304,11 +308,28 @@ async function handler(req, res) {
     if (match.creatorId === auth.user.id) return redirect(res, `/matches/${match.id}?msg=You%20created%20this%20match`);
     if (userBalance(db, auth.user.id) < match.entryCents) return redirect(res, `/matches/${match.id}?msg=Not%20enough%20test%20balance`);
     match.joinerId = auth.user.id;
-    match.status = 'active';
+    match.status = 'ready';
+    match.readyUserIds = [];
     match.joinedAt = now();
     appendLedger(db, { userId: auth.user.id, amountCents: -match.entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
     saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=Match%20started`);
+    return redirect(res, `/matches/${match.id}?msg=Opponent%20joined.%20Both%20players%20must%20ready%20up`);
+  }
+
+  const readyMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/ready$/);
+  if (req.method === 'POST' && readyMatch) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const match = db.matches.find((m) => m.id === readyMatch[1]);
+    if (!match || match.status !== 'ready' || !match.joinerId) return redirect(res, '/matches?msg=Match%20is%20not%20ready');
+    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, 'Forbidden');
+    match.readyUserIds = Array.isArray(match.readyUserIds) ? match.readyUserIds : [];
+    if (!match.readyUserIds.includes(auth.user.id)) match.readyUserIds.push(auth.user.id);
+    if ([match.creatorId, match.joinerId].every((uid) => match.readyUserIds.includes(uid))) {
+      match.status = 'active';
+      match.startedAt = now();
+    }
+    saveDb(db);
+    return redirect(res, `/matches/${match.id}?msg=${match.status === 'active' ? 'Both%20players%20ready.%20Match%20started' : 'Ready%20confirmed.%20Waiting%20for%20opponent'}`);
   }
 
   const cancelMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel$/);
@@ -317,8 +338,8 @@ async function handler(req, res) {
     const match = db.matches.find((m) => m.id === cancelMatch[1]);
     if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
     if (match.creatorId !== auth.user.id) return send(res, 403, 'Forbidden');
-    if (match.status !== 'waiting' || match.joinerId) return redirect(res, `/matches/${match.id}?msg=This%20match%20can%20no%20longer%20be%20cancelled`);
-    refundMatch(db, match, 'Creator cancelled match');
+    if (!['waiting', 'ready'].includes(match.status) || (match.reports?.length || 0) > 0) return redirect(res, `/matches/${match.id}?msg=This%20match%20can%20no%20longer%20be%20cancelled`);
+    refundMatch(db, match, 'Creator cancelled before match start');
     saveDb(db);
     return redirect(res, '/matches?msg=Match%20cancelled%20and%20entry%20refunded');
   }
@@ -329,12 +350,13 @@ async function handler(req, res) {
     const match = db.matches.find((m) => m.id === leaveMatch[1]);
     if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
     if (match.joinerId !== auth.user.id) return send(res, 403, 'Forbidden');
-    if (match.status !== 'active' || (match.reports?.length || 0) > 0) {
-      return redirect(res, `/matches/${match.id}?msg=You%20can%20only%20leave%20before%20results%20are%20submitted`);
+    if (match.status !== 'ready' || (match.reports?.length || 0) > 0) {
+      return redirect(res, `/matches/${match.id}?msg=You%20can%20only%20leave%20before%20both%20players%20ready%20up`);
     }
-    appendLedger(db, { userId: auth.user.id, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: 'Left match before result reporting' });
+    appendLedger(db, { userId: auth.user.id, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: 'Left match before ready-up completed' });
     match.joinerId = null;
     match.status = 'waiting';
+    match.readyUserIds = [];
     match.reports = [];
     match.joinedAt = null;
     match.lastLeftAt = now();
