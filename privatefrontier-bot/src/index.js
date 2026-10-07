@@ -491,9 +491,66 @@ client.once('ready', () => {
 });
 
 client.on('interactionCreate', async interaction => {
-  if (!interaction.isChatInputCommand()) return;
-
   try {
+    if (interaction.isButton() && interaction.customId.startsWith('case:')) {
+      const parts = interaction.customId.split(':');
+      const action = parts[1];
+      const caseId = parts[2];
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works in a server.', ephemeral: true });
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Staff access required.', ephemeral: true });
+      const record = findCase(state, caseId);
+      if (!record || record.guildId !== interaction.guildId) return safeReply(interaction, { content: 'Case not found.', ephemeral: true });
+
+      if (action === 'claim') {
+        if (record.status === 'closed') return safeReply(interaction, { content: 'This case is already closed.', ephemeral: true });
+        record.claimedBy = interaction.user.id;
+        record.claimedAt = nowIso();
+      } else if (action === 'close') {
+        record.status = 'closed';
+        record.closedBy = interaction.user.id;
+        record.closedAt = nowIso();
+      } else if (action === 'reopen') {
+        record.status = 'open';
+        record.closedBy = null;
+        record.closedAt = null;
+      }
+      saveState(state);
+      await updateCaseMessage(interaction.guild, record);
+      return safeReply(interaction, { content: record.id + ' updated.', ephemeral: true });
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId === 'support:open') {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'Support cases must be submitted inside the server.', ephemeral: true });
+      const wait = cooldownHit('support:' + interaction.guildId + ':' + interaction.user.id, 60000);
+      if (wait > 0) return safeReply(interaction, { content: 'Please wait ' + Math.ceil(wait / 1000) + ' seconds before opening another case.', ephemeral: true });
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+      if (!config.supportChannelId) return safeReply(interaction, { embeds: [embed('Support is not configured', 'A server manager needs to run /setup set and choose a support channel.', COLORS.yellow)], ephemeral: true });
+      const record = createCase(state, {
+        guildId: interaction.guildId,
+        userId: interaction.user.id,
+        type: 'support',
+        subject: truncate(interaction.fields.getTextInputValue('subject'), 100),
+        details: truncate(interaction.fields.getTextInputValue('details'), 3500)
+      });
+      await sendCaseToStaff(interaction.guild, config, record);
+      saveState(state);
+      return safeReply(interaction, { embeds: [embed('Support case submitted', 'Your case is **' + record.id + '**. Staff can now review it.', COLORS.green)], ephemeral: true });
+    }
+
+    if (!interaction.isChatInputCommand()) return;
+    if (!interaction.inGuild() && !['help','status','website','botinfo'].includes(interaction.commandName)) {
+      return safeReply(interaction, { content: 'Use this command inside the PrivateFrontier Discord server.', ephemeral: true });
+    }
+
+    const state = loadState();
+    const config = interaction.guildId ? guildConfig(state, interaction.guildId) : null;
+    const maintenanceAllowed = ['status','help','botinfo','maintenance'].includes(interaction.commandName) || (interaction.inGuild() && hasStaffAccess(interaction, config));
+    if (state.maintenance.enabled && !maintenanceAllowed) {
+      return safeReply(interaction, { embeds: [embed('FrontierBOT maintenance', state.maintenance.reason || 'Some commands are temporarily unavailable.', COLORS.yellow)], ephemeral: true });
+    }
     if (interaction.commandName === 'help') {
       const e = embed(
         'PrivateFrontier Bot',
