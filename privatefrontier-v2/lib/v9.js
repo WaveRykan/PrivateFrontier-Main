@@ -1,0 +1,400 @@
+const fs=require('fs');
+const path=require('path');
+const crypto=require('crypto');
+const {
+  DATA_DIR,id,now,money,userBalance,appendLedger,audit,notify,addMatchEvent
+}=require('./store');
+const v=require('./v9html');
+
+const activeStatuses=new Set(['waiting','ready','active','confirming','disputed','staff_review']);
+const safeSupportTypes=new Map([
+  ['image/png','png'],['image/jpeg','jpg'],['image/webp','webp'],['image/gif','gif'],
+  ['application/pdf','pdf'],['text/plain','txt']
+]);
+
+function formValues(body,key){
+  const value=body?.[key];
+  if(Array.isArray(value))return value.map(String);
+  return value===undefined?[]:[String(value)];
+}
+function generatePrivateCode(){
+  return crypto.randomBytes(4).toString('hex').toUpperCase();
+}
+function messageForMatch(match,userId,text){
+  match.chat=Array.isArray(match.chat)?match.chat:[];
+  const msg={id:id('mmsg'),userId,content:String(text||'').trim().slice(0,500),createdAt:now()};
+  match.chat.push(msg);return msg;
+}
+function participant(match,userId){return [match.creatorId,match.joinerId].includes(userId);}
+function opponentId(match,userId){return match.creatorId===userId?match.joinerId:match.creatorId;}
+function addSystem(match,text,type='system',actorUserId=null,meta=null){return addMatchEvent(match,type,text,actorUserId,meta);}
+function supportMessage(request,{user=null,role='user',content='',attachments=[],kind='message',source='website'}={}){
+  request.messages=Array.isArray(request.messages)?request.messages:[];
+  const m={id:id('smsg'),authorUserId:user?.id||null,authorDiscordId:user?.discordId||null,authorName:user?.username||'PrivateFrontier',authorRole:role,source,kind,content:String(content||'').trim().slice(0,2000),attachments:Array.isArray(attachments)?attachments:[],createdAt:now(),discordDeliveredAt:null};
+  request.messages.push(m);request.updatedAt=m.createdAt;return m;
+}
+function settle(db,match,winnerId,by='players',reason='Confirmed result'){
+  if(['settled','cancelled','no_contest'].includes(match.status))return false;
+  if(![match.creatorId,match.joinerId].includes(winnerId))return false;
+  const pool=Number(match.entryCents||0)*2;
+  const fee=Math.round(pool*Number(db.settings.platformFeePercent||10)/100);
+  const prize=pool-fee;
+  appendLedger(db,{userId:winnerId,amountCents:prize,type:'match_prize',matchId:match.id,note:'Match prize'});
+  match.status='settled';match.winnerId=winnerId;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
+  addSystem(match,'Match settled. Winner: @'+(db.users.find(u=>u.id===winnerId)?.username||'player')+'. '+money(prize)+' paid.','settled',winnerId,{feeCents:fee,reason});
+  audit(db,{actorUserId:by==='players'?winnerId:null,action:'match_settled',targetType:'match',targetId:match.id,after:{winnerId,prizeCents:prize,feeCents:fee,by,reason}});
+  notify(db,winnerId,'match_result','Match won',money(prize)+' was added to your available Token balance.','/matches/'+match.id);
+  const loser=opponentId(match,winnerId);if(loser)notify(db,loser,'match_result','Match settled','The result for '+match.id+' has been settled.','/matches/'+match.id);
+  qualifyReferrals(db,winnerId);
+  if(loser)qualifyReferrals(db,loser);
+  return true;
+}
+function refund(db,match,reason='Match cancelled',status='cancelled'){
+  if(['settled','cancelled','no_contest'].includes(match.status))return false;
+  if(match.creatorId)appendLedger(db,{userId:match.creatorId,amountCents:Number(match.entryCents||0),type:'match_refund',matchId:match.id,note:reason});
+  if(match.joinerId)appendLedger(db,{userId:match.joinerId,amountCents:Number(match.entryCents||0),type:'match_refund',matchId:match.id,note:reason});
+  match.status=status;match.cancelledAt=now();match.cancelReason=reason;
+  addSystem(match,reason+'. Locked Tokens refunded.',status,null);
+  audit(db,{action:'match_refund',targetType:'match',targetId:match.id,after:{reason,status}});
+  for(const uid of [match.creatorId,match.joinerId].filter(Boolean))notify(db,uid,'match_cancelled','Match cancelled',reason+' Your locked entry was refunded.','/matches/'+match.id);
+  return true;
+}
+function qualifyReferrals(db,userId){
+  const referral=db.referrals.find(r=>r.referredUserId===userId&&r.status==='pending');
+  if(!referral)return;
+  const completed=db.matches.filter(m=>m.status==='settled'&&participant(m,userId)).length;
+  const user=db.users.find(u=>u.id===userId);
+  if(!user?.discordId||completed<1)return;
+  referral.status='qualified';referral.qualifiedAt=now();referral.rewardCents=Number(referral.rewardCents||0);
+  notify(db,referral.referrerUserId,'referral','Referral qualified','A referred player completed legitimate verified activity.','/referrals');
+  audit(db,{actorUserId:userId,action:'referral_qualified',targetType:'referral',targetId:referral.id});
+}
+function applyDeadlines(db,match){
+  let changed=false;
+  if(match.visibility==='private'&&match.status==='waiting'&&match.privateExpiresAt&&Date.now()>new Date(match.privateExpiresAt).getTime()){
+    changed=refund(db,match,'Private match code expired')||changed;
+  }
+  if(match.status==='ready'&&match.readyExpiresAt&&Date.now()>new Date(match.readyExpiresAt).getTime()){
+    changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
+  }
+  if(['active','confirming'].includes(match.status)&&match.resultSubmissionDeadlineAt&&Date.now()>new Date(match.resultSubmissionDeadlineAt).getTime()){
+    if((match.reports||[]).length<2){
+      match.status='staff_review';addSystem(match,'Result submission window expired. Match moved to staff review.','staff_review');changed=true;
+    }
+  }
+  if(match.status==='disputed'&&!match.disputePausedAt&&match.disputeDeadlineAt&&Date.now()>new Date(match.disputeDeadlineAt).getTime()){
+    const evidence=match.evidence||[];
+    const a=evidence.find(e=>e.userId===match.creatorId),b=evidence.find(e=>e.userId===match.joinerId);
+    if(Boolean(a)!==Boolean(b)){
+      const winner=a?match.creatorId:match.joinerId;
+      changed=settle(db,match,winner,'evidence-timeout','Only one player supplied proof before the three-minute deadline')||changed;
+    }else{
+      match.status='staff_review';addSystem(match,evidence.length?'Both players submitted proof. Staff review required.':'Neither player submitted proof. Staff review required.','staff_review');changed=true;
+    }
+  }
+  return changed;
+}
+function createMatch(db,user,raw={}){
+  const mode=String(raw.mode||'1v1'),region=String(raw.region||user.mainRegion||'EU'),ruleset=String(raw.ruleset||'Standard');
+  const firstTo=Number(raw.firstTo||5);
+  let entryCents=Number(raw.entryCents||raw.entryPreset||100);
+  if(raw.customEntryTokens!==undefined&&String(raw.customEntryTokens).trim()!=='')entryCents=Math.round(Number(raw.customEntryTokens)*100);
+  if(String(raw.allIn||'')==='1')entryCents=userBalance(db,user.id);
+  const platformPreference=['pc','mobile','both'].includes(String(raw.platformPreference))?String(raw.platformPreference):'both';
+  const strictPlatformLock=String(raw.strictPlatformLock||'')==='1'&&platformPreference!=='both';
+  const visibility=String(raw.visibility)==='private'?'private':'public';
+  const spectatorVisible=String(raw.spectatorVisible||'')==='1';
+  const min=Number(db.settings.minimumEntryCents||50),max=Number(db.settings.maximumEntryCents||100000);
+  const invalid=!db.settings.modes.includes(mode)?'Invalid mode.'
+    :!db.settings.regions.includes(region)?'Invalid region.'
+    :!db.settings.rulesets.includes(ruleset)?'Invalid ruleset.'
+    :!db.settings.allowedFirstTo.includes(firstTo)?'Invalid score target.'
+    :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
+    :entryCents>max?'Entry exceeds the platform maximum.'
+    :userBalance(db,user.id)<entryCents?'Not enough available Tokens.'
+    :'';
+  if(invalid)return {error:invalid};
+  const match={id:id('mat'),mode,region,ruleset,firstTo,entryCents,creatorId:user.id,joinerId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
+  db.matches.push(match);appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+  addSystem(match,'Match created by @'+user.username+'.','created',user.id);
+  if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
+  user.lastMatchSettings={mode,region,ruleset,firstTo,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible};
+  const presetName=String(raw.savePresetName||'').trim().slice(0,24);
+  if(presetName){
+    user.savedMatchPresets=Array.isArray(user.savedMatchPresets)?user.savedMatchPresets:[];
+    const next={name:presetName,...user.lastMatchSettings};
+    if(user.savedMatchPresets.length>=2)user.savedMatchPresets.shift();
+    user.savedMatchPresets.push(next);
+  }
+  audit(db,{actorUserId:user.id,action:'match_created',targetType:'match',targetId:match.id,after:user.lastMatchSettings});
+  return {match};
+}
+function parseMultipart(req,maxBytes){
+  return new Promise((resolve,reject)=>{
+    const type=String(req.headers['content-type']||'');
+    const m=type.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+    if(!m)return reject(new Error('Missing multipart boundary'));
+    const boundary=m[1]||m[2];let chunks=[],size=0;
+    req.on('data',c=>{size+=c.length;if(size>maxBytes){reject(new Error('Attachments are too large'));req.destroy();return}chunks.push(c)});
+    req.on('end',()=>{
+      try{
+        const buf=Buffer.concat(chunks),marker=Buffer.from('--'+boundary),parts=[];let pos=0;
+        while(true){
+          const start=buf.indexOf(marker,pos);if(start<0)break;
+          const next=buf.indexOf(marker,start+marker.length);if(next<0)break;
+          let part=buf.subarray(start+marker.length,next);pos=next;
+          if(part.subarray(0,2).toString()==='\r\n')part=part.subarray(2);
+          if(part.length>=2&&part.subarray(part.length-2).toString()==='\r\n')part=part.subarray(0,part.length-2);
+          const sep=part.indexOf(Buffer.from('\r\n\r\n'));if(sep<0)continue;
+          const header=part.subarray(0,sep).toString('utf8'),data=part.subarray(sep+4);
+          const name=(header.match(/name="([^"]+)"/i)||[])[1]||'';
+          const filename=(header.match(/filename="([^"]*)"/i)||[])[1]||'';
+          const mime=(header.match(/content-type:\s*([^\r\n]+)/i)||[])[1]||'';
+          parts.push({name,filename,mime,data});
+        }
+        resolve(parts);
+      }catch(e){reject(e)}
+    });req.on('error',reject);
+  });
+}
+function saveSupportAttachments(parts,requestId){
+  const files=parts.filter(x=>x.name==='attachments'&&x.filename);
+  if(files.length>5)throw new Error('Maximum 5 attachments per message');
+  const out=[],dir=path.join(DATA_DIR,'uploads');fs.mkdirSync(dir,{recursive:true});
+  for(const file of files){
+    const ext=safeSupportTypes.get(String(file.mime).toLowerCase());
+    if(!ext)throw new Error('Unsupported attachment type');
+    const filename=crypto.randomBytes(18).toString('hex')+'.'+ext;
+    fs.writeFileSync(path.join(dir,filename),file.data);
+    out.push({id:id('att'),name:path.basename(file.filename).slice(0,120),mime:file.mime,size:file.data.length,kind:file.mime.startsWith('image/')?'image':'file',url:'/uploads/'+filename,createdAt:now(),requestId});
+  }
+  return out;
+}
+function fieldFromParts(parts,name){const x=parts.find(p=>p.name===name&&!p.filename);return x?x.data.toString('utf8'):'';}
+
+async function handle(ctx){
+  const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin}=ctx;
+
+  if(req.method==='GET'&&pathname.startsWith('/uploads/')){
+    const name=path.basename(pathname.slice('/uploads/'.length));
+    if(!/^[a-f0-9]{36}\.(png|jpg|webp|gif|pdf|txt)$/.test(name))return false;
+    const file=path.join(DATA_DIR,'uploads',name);if(!fs.existsSync(file)){res.writeHead(404);res.end();return true}
+    const ext=path.extname(name).slice(1),types={png:'image/png',jpg:'image/jpeg',webp:'image/webp',gif:'image/gif',pdf:'application/pdf',txt:'text/plain; charset=utf-8'};
+    res.writeHead(200,{'Content-Type':types[ext]||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':'private,max-age=3600'});fs.createReadStream(file).pipe(res);return true;
+  }
+
+  const ref=pathname.match(/^\/r\/([A-Z0-9]{6,32})$/i);
+  if(req.method==='GET'&&ref){
+    const owner=db.users.find(u=>String(u.referralCode||'').toUpperCase()===ref[1].toUpperCase());
+    if(!owner)return redirect(res,'/login?message='+encodeURIComponent('Referral link is invalid.')),true;
+    const secure=process.env.NODE_ENV==='production'?'; Secure':'';
+    res.writeHead(303,{Location:'/login','Set-Cookie':`pf_referral=${encodeURIComponent(owner.referralCode)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`});res.end();return true;
+  }
+
+  if(req.method==='GET'&&pathname==='/onboarding'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    return send(res,200,v.onboardingPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  if(req.method==='POST'&&pathname==='/onboarding'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    const platform=String(body.platform||''),region=String(body.region||'');
+    if(!['pc','mobile','both'].includes(platform)||!db.settings.regions.includes(region))return send(res,400,v.onboardingPage(db,auth.user,'Choose a valid platform and region.')),true;
+    auth.user.platformPreference=platform;auth.user.mainRegion=region;auth.user.acceptableRegions=formValues(body,'acceptableRegion').filter(x=>db.settings.regions.includes(x));auth.user.onboarding={platform,region,completedAt:now()};
+    audit(db,{actorUserId:auth.user.id,action:'onboarding_completed',targetType:'user',targetId:auth.user.id});saveDb(db);return redirect(res,'/dashboard?msg='+encodeURIComponent('Setup completed.')),true;
+  }
+
+  if(req.method==='GET'&&pathname==='/settings'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.settingsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  if(req.method==='POST'&&pathname==='/settings/preferences'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req),platform=String(body.platform||''),region=String(body.region||'');
+    if(!['pc','mobile','both'].includes(platform)||!db.settings.regions.includes(region))return redirect(res,'/settings?msg='+encodeURIComponent('Invalid preferences.')),true;
+    const before={platformPreference:auth.user.platformPreference,mainRegion:auth.user.mainRegion,acceptableRegions:auth.user.acceptableRegions};
+    auth.user.platformPreference=platform;auth.user.mainRegion=region;auth.user.acceptableRegions=formValues(body,'acceptableRegion').filter(x=>db.settings.regions.includes(x));
+    audit(db,{actorUserId:auth.user.id,action:'preferences_updated',targetType:'user',targetId:auth.user.id,before,after:{platformPreference:platform,mainRegion:region,acceptableRegions:auth.user.acceptableRegions}});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Preferences saved.')),true;
+  }
+  if(req.method==='POST'&&pathname==='/settings/streamer'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    auth.user.streamerMode={enabled:body.enabled==='1',hideBalance:body.hideBalance==='1',hideEarnings:body.hideEarnings==='1',hideUsername:body.hideUsername==='1',hideMatchDetails:body.hideMatchDetails==='1'};
+    saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Streamer Mode saved.')),true;
+  }
+  if(req.method==='GET'&&pathname==='/settings/streamer-preview'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.streamerPreviewPage(db,auth.user)),true;
+  }
+  if(req.method==='POST'&&pathname==='/settings/sessions/signout-others'){
+    const auth=requireUser(req,res,db);if(!auth)return true;db.sessions=db.sessions.filter(s=>s.userId!==auth.user.id||s.token===auth.token);notify(db,auth.user.id,'security','Other sessions signed out','All other PrivateFrontier sessions were removed.','/settings');audit(db,{actorUserId:auth.user.id,action:'sessions_revoked',targetType:'user',targetId:auth.user.id});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Other sessions signed out.')),true;
+  }
+
+  if(req.method==='GET'&&pathname==='/connections'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.connectionsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  if(req.method==='POST'&&/^\/connections\/(roblox|twitch|x)\/connect$/.test(pathname)){
+    const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/connections?msg='+encodeURIComponent('This verified connection is prepared but not enabled yet.')),true;
+  }
+  if(req.method==='POST'&&pathname==='/connections/roblox/remove'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const c=auth.user.connections?.roblox;
+    if(!c?.connected)return redirect(res,'/connections?msg='+encodeURIComponent('No Roblox account is connected.')),true;
+    if(c.unlinkCooldownUntil&&Date.now()<new Date(c.unlinkCooldownUntil).getTime())return redirect(res,'/connections?msg='+encodeURIComponent('Roblox unlink is on cooldown.')),true;
+    if(userBalance(db,auth.user.id)<200)return redirect(res,'/connections?msg='+encodeURIComponent('You need 2 Tokens to remove a Roblox account.')),true;
+    const before={...c};appendLedger(db,{userId:auth.user.id,amountCents:-200,type:'roblox_unlink',note:'Roblox account unlink fee',actorUserId:auth.user.id});auth.user.connections.roblox={connected:false,username:null,userId:null,connectedAt:null,placeholder:true,unlinkCooldownUntil:new Date(Date.now()+24*3600000).toISOString()};
+    audit(db,{actorUserId:auth.user.id,action:'roblox_unlinked',targetType:'connection',targetId:auth.user.id,before,after:auth.user.connections.roblox});notify(db,auth.user.id,'security','Roblox connection removed','2 Tokens were charged and recorded in Transactions.','/wallet');saveDb(db);return redirect(res,'/connections?msg='+encodeURIComponent('Roblox account removed for 2 Tokens.')),true;
+  }
+
+  if(req.method==='GET'&&pathname==='/notifications'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.notificationsPage(db,auth.user)),true;
+  }
+  if(req.method==='POST'&&pathname==='/notifications/read-all'){
+    const auth=requireUser(req,res,db);if(!auth)return true;for(const n of db.notifications)if(n.userId===auth.user.id&&!n.readAt)n.readAt=now();saveDb(db);return redirect(res,'/notifications'),true;
+  }
+  const notificationOpen=pathname.match(/^\/notifications\/(ntf_[a-f0-9]+)\/open$/);
+  if(req.method==='GET'&&notificationOpen){
+    const auth=requireUser(req,res,db);if(!auth)return true;const n=db.notifications.find(x=>x.id===notificationOpen[1]&&x.userId===auth.user.id);if(!n)return redirect(res,'/notifications'),true;n.readAt=n.readAt||now();saveDb(db);return redirect(res,n.href&&n.href.startsWith('/')?n.href:'/notifications'),true;
+  }
+
+  if(req.method==='GET'&&pathname==='/referrals'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.referralsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  if(req.method==='GET'&&pathname==='/search'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.searchPage(db,auth.user,url.searchParams.get('q')||'')),true;
+  }
+  if(req.method==='GET'&&(pathname==='/wallet'||pathname==='/transactions')){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.walletPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+
+  if(req.method==='GET'&&pathname==='/profile'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.profilePage(db,auth.user,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  const publicProfile=pathname.match(/^\/players\/([A-Za-z0-9_]{3,20})$/);
+  if(req.method==='GET'&&publicProfile){
+    const auth=requireUser(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.username.toLowerCase()===decodeURIComponent(publicProfile[1]).toLowerCase());
+    if(!target||((target.profileHiddenAt||target.bannedAt)&&!auth.user.isAdmin&&target.id!==auth.user.id))return send(res,404,'Player not found.'),true;
+    return send(res,200,v.profilePage(db,auth.user,target,url.searchParams.get('msg')||'')),true;
+  }
+  const markerRoute=pathname.match(/^\/players\/([A-Za-z0-9_]{3,20})\/marker$/);
+  if(req.method==='POST'&&markerRoute){
+    const auth=requireUser(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.username.toLowerCase()===decodeURIComponent(markerRoute[1]).toLowerCase());if(!target||target.id===auth.user.id)return redirect(res,'/players'),true;const body=await parseBody(req),action=String(body.action||'save'),existing=db.playerMarkers.find(x=>x.ownerUserId===auth.user.id&&x.targetUserId===target.id);
+    if(action==='remove'){db.playerMarkers=db.playerMarkers.filter(x=>!(x.ownerUserId===auth.user.id&&x.targetUserId===target.id));audit(db,{actorUserId:auth.user.id,action:'player_marker_removed',targetType:'user',targetId:target.id});saveDb(db);return redirect(res,'/players/'+encodeURIComponent(target.username)+'?msg='+encodeURIComponent('Private marker removed.')),true}
+    const note=String(body.note||'').trim().slice(0,120);if(existing){existing.note=note;existing.updatedAt=now()}else db.playerMarkers.push({id:id('mark'),ownerUserId:auth.user.id,targetUserId:target.id,note,createdAt:now(),updatedAt:now()});audit(db,{actorUserId:auth.user.id,action:'player_marked',targetType:'user',targetId:target.id});saveDb(db);return redirect(res,'/players/'+encodeURIComponent(target.username)+'?msg='+encodeURIComponent('Player marked privately.')),true;
+  }
+
+  if(req.method==='GET'&&pathname==='/matches/create'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const pi=url.searchParams.has('preset')?Number(url.searchParams.get('preset')):null;return send(res,200,v.createMatchPage(db,auth.user,url.searchParams.get('msg')||'',Number.isInteger(pi)?pi:null)),true;
+  }
+  if(req.method==='POST'&&pathname==='/matches/create'){
+    const auth=requireUser(req,res,db);if(!auth)return true;if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return send(res,503,v.createMatchPage(db,auth.user,'Match creation is temporarily unavailable.')),true;
+    const body=await parseBody(req),result=createMatch(db,auth.user,body);if(result.error)return send(res,400,v.createMatchPage(db,auth.user,result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Match created.')),true;
+  }
+  if(req.method==='POST'&&pathname==='/matches/quick'){
+    const auth=requireUser(req,res,db);if(!auth)return true;if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings);if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
+  }
+  if(req.method==='GET'&&pathname==='/matches/code'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,require('./html').layout({title:'Join by code',user:auth.user,active:'matches',body:'<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PRIVATE MATCH</div><h1>Join by code</h1></div></section><form class="panel stack" method="post" action="/matches/code"><label>Private match code</label><input name="code" maxlength="16" required><button class="primary" type="submit">Find match</button></form></main>'})),true;
+  }
+  if(req.method==='POST'&&pathname==='/matches/code'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req),code=String(body.code||'').trim().toUpperCase(),match=db.matches.find(m=>m.visibility==='private'&&m.privateCode===code&&m.status==='waiting');if(!match)return redirect(res,'/matches/code?msg='+encodeURIComponent('Private match code not found or expired.')),true;return redirect(res,'/matches/'+match.id),true;
+  }
+
+  const matchView=pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
+  if(req.method==='GET'&&matchView){
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,'Match not found.'),true;const changed=applyDeadlines(db,match);if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&!auth.user.isAdmin)return send(res,403,'This match is private to its participants.'),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
+  }
+  const join=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/join$/);
+  if(req.method==='POST'&&join){
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===join[1]);if(!match||match.status!=='waiting')return redirect(res,'/matches?msg='+encodeURIComponent('Match is not available.')),true;applyDeadlines(db,match);if(match.status!=='waiting'){saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Match expired.')),true}if(match.creatorId===auth.user.id)return redirect(res,'/matches/'+match.id),true;if(userBalance(db,auth.user.id)<match.entryCents)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Not enough available Tokens.')),true;
+    const mismatch=auth.user.platformPreference!=='both'&&match.platformPreference!=='both'&&auth.user.platformPreference!==match.platformPreference;if(mismatch&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players.')),true;
+    match.joinerId=auth.user.id;match.status='ready';match.readyExpiresAt=new Date(Date.now()+10*60000).toISOString();appendLedger(db,{userId:auth.user.id,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});addSystem(match,'@'+auth.user.username+' joined the match.','joined',auth.user.id);notify(db,match.creatorId,'match_joined','Opponent joined','@'+auth.user.username+' joined your match. Ready up when prepared.','/matches/'+match.id);notify(db,auth.user.id,'match_joined','Match joined','Your entry is locked. Both players must Ready before play begins.','/matches/'+match.id);audit(db,{actorUserId:auth.user.id,action:'match_joined',targetType:'match',targetId:match.id});saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Joined. Both players must Ready.')),true;
+  }
+  const readyRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/ready$/);
+  if(req.method==='POST'&&readyRoute){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===readyRoute[1]);if(!m||m.status!=='ready'||!participant(m,auth.user.id))return redirect(res,'/matches'),true;m.readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];if(!m.readyUserIds.includes(auth.user.id)){m.readyUserIds.push(auth.user.id);addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);const opp=opponentId(m,auth.user.id);if(opp)notify(db,opp,'match_ready','Opponent ready','@'+auth.user.username+' is ready.','/matches/'+m.id)}
+    if(m.readyUserIds.includes(m.creatorId)&&m.readyUserIds.includes(m.joinerId)){m.status='active';m.startedAt=now();m.resultAvailableAt=new Date(Date.now()+Number(db.settings.resultDelaySeconds||120)*1000).toISOString();m.resultSubmissionDeadlineAt=new Date(Date.now()+30*60000).toISOString();addSystem(m,'Both players are ready. Match started. Results unlock in 2 minutes.','started');for(const uid of [m.creatorId,m.joinerId])notify(db,uid,'match_started','Match started','Result reporting unlocks after 2 minutes.','/matches/'+m.id)}
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='active'?'Both players ready. Match started.':'Ready submitted.')),true;
+  }
+  const chatRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/chat$/);
+  if(req.method==='POST'&&chatRoute){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===chatRoute[1]);if(!m||!participant(m,auth.user.id)||!activeStatuses.has(m.status))return redirect(res,'/matches'),true;const body=await parseBody(req),text=String(body.message||'').trim();if(!text||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;const recent=(m.chat||[]).filter(x=>x.userId===auth.user.id&&Date.now()-new Date(x.createdAt).getTime()<10000);if(recent.length>=6)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Slow down for a moment.')),true;messageForMatch(m,auth.user.id,text);const opp=opponentId(m,auth.user.id);if(opp)notify(db,opp,'match_chat','New match message','@'+auth.user.username+' sent a message.','/matches/'+m.id);saveDb(db);return redirect(res,'/matches/'+m.id),true;
+  }
+  const cancelVote=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel-vote$/);
+  if(req.method==='POST'&&cancelVote){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===cancelVote[1]);if(!m||!participant(m,auth.user.id)||!['active','confirming','disputed'].includes(m.status))return redirect(res,'/matches'),true;m.cancelVotes=Array.isArray(m.cancelVotes)?m.cancelVotes:[];if(!m.cancelVotes.includes(auth.user.id)){m.cancelVotes.push(auth.user.id);addSystem(m,'@'+auth.user.username+' voted to cancel the match.','cancel_vote',auth.user.id)}if(m.cancelVotes.includes(m.creatorId)&&m.cancelVotes.includes(m.joinerId))refund(db,m,'Both players voted to cancel');saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='cancelled'?'Match cancelled by both players.':'Cancel vote submitted.')),true;
+  }
+  const report=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/report$/);
+  if(req.method==='POST'&&report){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===report[1]);if(!m||!participant(m,auth.user.id)||!['active','confirming'].includes(m.status))return redirect(res,'/matches'),true;if(Date.now()<new Date(m.resultAvailableAt||0).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Results unlock 2 minutes after the match starts.')),true;if((m.reports||[]).some(x=>x.reporterId===auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Result already submitted.')),true;const body=await parseBody(req),winnerId=String(body.winnerId||''),reason=String(body.disputeReason||'different_winner');if(![m.creatorId,m.joinerId].includes(winnerId))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Invalid result.')),true;m.reports.push({reporterId:auth.user.id,winnerId,disputeReason:reason,createdAt:now()});addSystem(m,'@'+auth.user.username+' submitted a match result.','result_submitted',auth.user.id);m.status='confirming';
+    if(m.reports.length>=2){if(m.reports[0].winnerId===m.reports[1].winnerId)settle(db,m,winnerId,'players','Both player reports matched');else{m.status='disputed';m.disputeReason=reason;m.disputeDeadlineAt=new Date(Date.now()+Number(db.settings.disputeEvidenceSeconds||180)*1000).toISOString();addSystem(m,'Player reports conflict. Three-minute proof window started.','disputed');for(const uid of [m.creatorId,m.joinerId])notify(db,uid,'match_dispute','Proof required','Results conflict. Submit proof within 3 minutes.','/matches/'+m.id)}}
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='disputed'?'Results conflict. Submit proof within 3 minutes.':'Result submitted.')),true;
+  }
+  const evidence=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/evidence$/);
+  if(req.method==='POST'&&evidence){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===evidence[1]);if(!m||m.status!=='disputed'||!participant(m,auth.user.id))return redirect(res,'/matches'),true;if((m.evidence||[]).some(x=>x.userId===auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof already submitted.')),true;const body=await parseBody(req),proofUrl=String(body.proofUrl||'').trim(),notes=String(body.notes||'').trim().slice(0,1000);try{const u=new URL(proofUrl);if(!['http:','https:'].includes(u.protocol))throw 0}catch{return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Enter a valid proof URL.')),true}m.evidence.push({id:id('ev'),userId:auth.user.id,url:proofUrl,notes,createdAt:now()});addSystem(m,'@'+auth.user.username+' submitted proof.','evidence_submitted',auth.user.id);notify(db,opponentId(m,auth.user.id),'match_dispute','Opponent submitted proof','The proof status changed. Your opponent cannot see your private evidence content.','/matches/'+m.id);saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof submitted.')),true;
+  }
+  const regen=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/regenerate-code$/);
+  if(req.method==='POST'&&regen){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===regen[1]);if(!m||m.creatorId!==auth.user.id||m.visibility!=='private'||m.status!=='waiting')return redirect(res,'/matches'),true;const before=m.privateCode;m.privateCode=generatePrivateCode();m.privateExpiresAt=new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString();addSystem(m,'Private match code regenerated. The old code no longer works.','private_code',auth.user.id);audit(db,{actorUserId:auth.user.id,action:'private_code_regenerated',targetType:'match',targetId:m.id,before:{code:before},after:{code:m.privateCode}});saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Private code regenerated.')),true;
+  }
+  const rematch=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/rematch$/);
+  if(req.method==='POST'&&rematch){
+    const auth=requireUser(req,res,db);if(!auth)return true;const old=db.matches.find(x=>x.id===rematch[1]);if(!old||old.status!=='settled'||!participant(old,auth.user.id))return redirect(res,'/matches'),true;const result=createMatch(db,auth.user,{mode:old.mode,region:old.region,ruleset:old.ruleset,firstTo:old.firstTo,entryCents:old.entryCents,platformPreference:old.platformPreference,strictPlatformLock:old.strictPlatformLock?'1':'',visibility:'private',spectatorVisible:old.spectatorVisible?'1':''});if(result.error)return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent(result.error)),true;result.match.rematchOf=old.id;result.match.invitedUserId=opponentId(old,auth.user.id);notify(db,result.match.invitedUserId,'rematch','Rematch invitation','@'+auth.user.username+' created a rematch with the same settings.','/matches/'+result.match.id);saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Rematch created. Share the private code with your opponent.')),true;
+  }
+
+  const adminMatch=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/v9-action$/);
+  if(req.method==='POST'&&adminMatch){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===adminMatch[1]);if(!m)return redirect(res,'/admin'),true;const body=await parseBody(req),action=String(body.action||''),reason=String(body.reason||'').trim();if(reason.length<5)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff reason is required.')),true;const before={status:m.status,deadline:m.disputeDeadlineAt};
+    if(action==='extend'){m.disputeDeadlineAt=new Date(Math.max(Date.now(),new Date(m.disputeDeadlineAt||0).getTime())+180000).toISOString();addSystem(m,'Staff extended the proof deadline by 3 minutes.','staff_action',auth.user.id)}
+    else if(action==='pause'){if(!m.disputePausedAt)m.disputePausedAt=now();addSystem(m,'Staff paused the proof timer.','staff_action',auth.user.id)}
+    else if(action==='resume'){if(m.disputePausedAt){const paused=Date.now()-new Date(m.disputePausedAt).getTime();m.disputeDeadlineAt=new Date(new Date(m.disputeDeadlineAt||Date.now()).getTime()+paused).toISOString();m.disputePausedAt=null}addSystem(m,'Staff resumed the proof timer.','staff_action',auth.user.id)}
+    else if(action==='award_creator')settle(db,m,m.creatorId,'staff',reason);
+    else if(action==='award_joiner')settle(db,m,m.joinerId,'staff',reason);
+    else if(action==='no_contest')refund(db,m,'No contest: '+reason,'no_contest');
+    else return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Invalid staff action.')),true;
+    audit(db,{actorUserId:auth.user.id,action:'staff_match_'+action,targetType:'match',targetId:m.id,before,after:{status:m.status,deadline:m.disputeDeadlineAt,reason}});saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff action applied.')),true;
+  }
+
+  const supportThread=pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
+  if(req.method==='GET'&&supportThread){
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id))return send(res,404,'Support request not found.'),true;return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
+  }
+  const supportReply=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reply$/);
+  if(req.method==='POST'&&supportReply){
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportReply[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id))return send(res,404,'Support request not found.'),true;if(!['open','escalated'].includes(String(r.status)))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('This ticket is resolved.')),true;
+    let content='',attachments=[];try{if(String(req.headers['content-type']||'').startsWith('multipart/form-data')){const parts=await parseMultipart(req,Number(db.settings.supportUploadMaxBytes||15*1024*1024)+1024*1024);content=fieldFromParts(parts,'message').trim();attachments=saveSupportAttachments(parts,r.id)}else{const body=await parseBody(req);content=String(body.message||'').trim()}}catch(e){return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(e.message||'Attachment upload failed.')),true}
+    if(!content&&!attachments.length)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Write a message or attach a file.')),true;if(content.length>2000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Message is too long.')),true;supportMessage(r,{user:auth.user,role:auth.user.isAdmin?'staff':'user',content,attachments});if(auth.user.isAdmin)notify(db,r.userId,'ticket_reply','Support replied','Staff replied to '+r.id+'.','/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_reply',targetType:'support',targetId:r.id,meta:{attachmentCount:attachments.length}});saveDb(db);return redirect(res,'/support/'+r.id),true;
+  }
+  const supportClaim=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/claim$/);
+  if(req.method==='POST'&&supportClaim){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportClaim[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;if(r.claimedByDiscordId&&r.claimedByDiscordId!==auth.user.discordId)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket is already claimed.')),true;r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);r.claimedAt=r.claimedAt||now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket claimed by @'+auth.user.username+'.'});notify(db,r.userId,'ticket_claimed','Ticket claimed','@'+auth.user.username+' is handling your ticket.','/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_claimed',targetType:'support',targetId:r.id});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket claimed.')),true;
+  }
+  const supportResolve=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
+  if(req.method==='POST'&&supportResolve){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),category=String(body.resolutionCategory||'Other').trim().slice(0,60),reason=String(body.resolutionReason||'').trim();if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
+  }
+  const transcript=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/transcript$/);
+  if(req.method==='GET'&&transcript){
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===transcript[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id)){res.writeHead(404);res.end();return true}const text=['PrivateFrontier Support Transcript',r.id,r.categoryLabel||r.category,'Status: '+r.status,'Created: '+r.createdAt,r.resolutionReason?'Resolution: '+(r.resolutionCategory||'Resolved')+' — '+r.resolutionReason:'',...((r.messages||[]).map(m=>'['+m.createdAt+'] '+m.authorName+' ('+m.authorRole+'): '+(m.content||'')+((m.attachments||[]).length?' | Attachments: '+m.attachments.map(a=>a.url).join(', '):'')))].filter(Boolean).join('\n');res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Content-Disposition':'attachment; filename="'+r.id+'-transcript.txt"','Cache-Control':'no-store'});res.end(text);return true;
+  }
+  const feedback=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/feedback$/);
+  if(req.method==='POST'&&feedback){
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===feedback[1]&&x.userId===auth.user.id);if(!r||!['resolved','closed'].includes(String(r.status))||r.feedback)return redirect(res,'/support'),true;const body=await parseBody(req);r.feedback={resolved:String(body.resolved)==='yes',rating:[1,2,3,4,5].includes(Number(body.rating))?Number(body.rating):null,createdAt:now()};audit(db,{actorUserId:auth.user.id,action:'support_feedback',targetType:'support',targetId:r.id,after:r.feedback});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Thanks for the feedback.')),true;
+  }
+  const supportMessages=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
+  if(req.method==='GET'&&supportMessages){
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportMessages[1]);if(!r||(!auth.user.isAdmin&&r.userId!==auth.user.id))return sendJson(res,404,{message:'Not found'}),true;return sendJson(res,200,{id:r.id,status:r.status,discordConnected:Boolean(r.discordChannelId||r.discordThreadId),messages:(r.messages||[]).map(m=>({id:m.id,authorName:m.authorName,authorRole:m.authorRole,source:m.source,kind:m.kind,content:m.content,attachments:m.attachments||[],createdAt:m.createdAt}))}),true;
+  }
+
+  const teamRole=pathname.match(/^\/teams\/(team_[a-f0-9]+)\/role$/);
+  if(req.method==='POST'&&teamRole){
+    const auth=requireUser(req,res,db);if(!auth)return true;const team=db.teams.find(t=>t.id===teamRole[1]);if(!team||team.ownerId!==auth.user.id)return send(res,403,'Forbidden'),true;const body=await parseBody(req),memberId=String(body.memberId||''),role=String(body.role||'member');if(!team.memberIds.includes(memberId)||memberId===team.ownerId||!['captain','member'].includes(role))return redirect(res,'/teams?msg='+encodeURIComponent('Invalid team role change.')),true;team.roles=team.roles||{};team.roles[memberId]=role;team.activity=team.activity||[];team.activity.push({id:id('tact'),type:'role_change',actorUserId:auth.user.id,targetUserId:memberId,text:'Role changed to '+role,createdAt:now()});audit(db,{actorUserId:auth.user.id,action:'team_role_changed',targetType:'team',targetId:team.id,after:{memberId,role}});saveDb(db);return redirect(res,'/teams?msg='+encodeURIComponent('Team role updated.')),true;
+  }
+
+  const staffNote=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/note$/);
+  if(req.method==='POST'&&staffNote){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===staffNote[1]);if(!target)return redirect(res,'/admin'),true;const body=await parseBody(req),note=String(body.note||'').trim().slice(0,1000);if(!note)return redirect(res,'/admin?msg='+encodeURIComponent('Staff note cannot be empty.')),true;target.staffNotes=Array.isArray(target.staffNotes)?target.staffNotes:[];target.staffNotes.push({id:id('note'),authorUserId:auth.user.id,text:note,createdAt:now()});audit(db,{actorUserId:auth.user.id,action:'staff_note_added',targetType:'user',targetId:target.id});saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent('Staff note added.')),true;
+  }
+  const standing=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/standing$/);
+  if(req.method==='POST'&&standing){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===standing[1]);if(!target)return redirect(res,'/admin'),true;const body=await parseBody(req),value=String(body.standing||'good');if(!['good','warning','restricted','suspended'].includes(value))return redirect(res,'/admin'),true;const before=target.accountStanding;target.accountStanding=value;audit(db,{actorUserId:auth.user.id,action:'account_standing_changed',targetType:'user',targetId:target.id,before,after:value});notify(db,target.id,'security','Account standing updated','Your account standing is now '+value+'.','/profile');saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent('Account standing updated.')),true;
+  }
+
+  return false;
+}
+module.exports={handle,qualifyReferrals};
