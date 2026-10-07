@@ -31,6 +31,7 @@ const API_URL = (process.env.PRIVATEFRONTIER_API_URL || WEBSITE_URL).replace(/\/
 const BOT_API_KEY = process.env.BOT_API_KEY || '';
 const BOT_OWNER_ID = process.env.BOT_OWNER_ID || '';
 const VERIFIED_ROLE_ID = process.env.DISCORD_VERIFIED_ROLE_ID || '';
+const ENABLE_MESSAGE_CONTENT = /^true$/i.test(process.env.DISCORD_MESSAGE_CONTENT_INTENT || '');
 
 if (!TOKEN || !CLIENT_ID) {
   console.error('Missing DISCORD_TOKEN or DISCORD_CLIENT_ID. Copy .env.example to .env and fill them in.');
@@ -890,12 +891,13 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent
+    ...(ENABLE_MESSAGE_CONTENT ? [GatewayIntentBits.MessageContent] : [])
   ]
 });
 
 client.once('clientReady', () => {
   console.log(`PrivateFrontier bot logged in as ${client.user.tag}`);
+  if (!ENABLE_MESSAGE_CONTENT) console.log('[support sync] Discord -> website live chat is paused until DISCORD_MESSAGE_CONTENT_INTENT=true and the portal intent is enabled.');
   const state = loadState();
   const maintenance = Boolean(state.maintenance?.enabled);
   client.user.setPresence({
