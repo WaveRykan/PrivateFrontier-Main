@@ -426,6 +426,25 @@ async function handler(req, res) {
     return;
   }
 
+  // Self-hosted woff2 fonts (see the @font-face block in public/styles.css).
+  if (req.method === 'GET' && pathname.startsWith('/fonts/')) {
+    const name = path.basename(pathname);
+    const file = path.join(__dirname, 'public', 'fonts', name);
+    if (!/^[a-z0-9-]+\.woff2$/.test(name) || !fs.existsSync(file)) return send(res, 404, 'Not found');
+    res.writeHead(200, { 'Content-Type': 'font/woff2', 'Cache-Control': 'public,max-age=31536000,immutable' });
+    res.end(fs.readFileSync(file));
+    return;
+  }
+
+  // Self-hosted brand logo (see public/brand/logo.png), served like the fonts above.
+  if (req.method === 'GET' && pathname === '/brand/logo.png') {
+    const file = path.join(__dirname, 'public', 'brand', 'logo.png');
+    if (!fs.existsSync(file)) return send(res, 404, 'Not found');
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public,max-age=31536000,immutable' });
+    res.end(fs.readFileSync(file));
+    return;
+  }
+
   let db = loadDb();
   const requestIp = clientIp(req);
   const preAuth = currentUser(req, db);
@@ -1469,7 +1488,11 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/tournaments') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.tournamentsPage(db, auth.user, url.searchParams.get('msg') || ''));
+    return send(res, 200, views.tournamentsPage(db, auth.user, url.searchParams.get('msg') || '', {
+      tab: url.searchParams.get('tab'),
+      region: url.searchParams.get('region'),
+      q: url.searchParams.get('q')
+    }));
   }
 
   const joinTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/join$/);

@@ -1,0 +1,80 @@
+# Running this repo in the Base44 sandbox
+
+Two npm packages live side by side: `privatefrontier-v2` (the website, a plain Node
+HTTP server with JSON storage) and `privatefrontier-bot` (the Discord bot).
+
+## Start the environment
+
+```bash
+docker compose -f docker-compose.base44.yml up -d --build
+```
+
+- **web** (host port 3000) runs `privatefrontier-v2/server.js` from the bind mount with
+  `node --watch`, so edits to `server.js` / `lib/**` restart it automatically.
+- **ui-preview** (host port 3100) runs the repo's own review harness
+  (`privatefrontier-v2/preview/run.js`), which seeds dummy data into a gitignored
+  `.preview-sandbox/` copy and offers one-click persona sign-in at `/__preview`.
+  Use it to review the Discord-gated pages without Discord credentials.
+
+Dependencies are installed inside the container on startup into named volumes, so the
+working tree stays clean. Runtime data (`data/db.json`) also lives in a volume —
+the harness never touches it.
+
+## Things that are easy to get wrong
+
+- **Sign-in is Discord-only.** `/` redirects to `/login`; without `DISCORD_CLIENT_ID`,
+  `DISCORD_CLIENT_SECRET`, `DISCORD_GUILD_ID` and `DISCORD_VERIFIED_ROLE_ID` the page
+  says Discord login is not configured. There is no local password login: invite-code
+  routes (`/access`, `/register`) redirect to `/login`, and invite codes require an
+  admin session to create.
+- **OAuth does not complete inside the preview iframe.** Discord refuses to be framed,
+  so sign-in only works in a real browser tab opened at
+  `https://3000-$BASE44_PUBLIC_HOST_SUFFIX/`. That exact callback URL must be listed on
+  the Discord application's redirect list; compose passes it as `DISCORD_REDIRECT_URI`
+  (override with the same variable if the host changes).
+- **User secrets are not in the repo.** They are delivered to `/run/base44/app.env`,
+  which compose mounts after the container's own environment, so a value set in the
+  Base44 dashboard always wins. Nothing is required for the app to boot.
+- **The bot needs a real Discord token** and is profile-gated:
+  `docker compose -f docker-compose.base44.yml --profile bot up -d`. It calls the
+  website over the compose network (`http://web:3000`) with the shared `BOT_API_KEY`.
+- **Healthchecks** probe rendered pages (`/login` for the website, `/__preview` for the
+  harness), not just open ports.
+- **Startup execs Node directly** (`exec node --watch server.js` for web,
+  `exec node preview/run.js` for ui-preview) instead of going through `npm run`.
+  Whenever a container is stopped or recreated, npm prints an
+  `npm error signal SIGTERM` / `npm error command failed` block — which reads like a
+  crash but is only shutdown noise. Running Node as PID 1 exits quietly.
+
+## Frontend design system
+
+All styling is one file, `privatefrontier-v2/public/styles.css`, in four layers:
+1 tokens, 2 legacy layouts, 3 previous design system, **4 Neon Reef HUD** (current
+look: clipped HUD panels, telemetry grid, crystal butterflies). Layer 4 is last and
+authoritative — add new visual rules there, not earlier.
+
+- Fonts are **self-hosted** in `public/fonts/` (`inter-var.woff2` is the variable file
+  for 400–700, plus Rajdhani 600/700) and served by a `/fonts/` route in `server.js`.
+  Only those weights are declared, and `html{font-synthesis-weight:none}` stops the
+  browser from faking a bold — synthetic bold is what made headings look blurry before.
+  Do not reintroduce a webfont CDN link or request a weight that is not in `public/fonts`.
+- The page shell is built in `lib/html.js` `layout()`: it renders the background layers
+  (`.reef-layer`: stylized CSS aurora, `.reef-grid`, `.reef-scan`, three `.bf` butterflies)
+  and the footer. Butterfly images come from the design's asset URLs; do not swap them.
+- `/styles.css` is served with `max-age=300`, so **bump the `?v=` query on the
+  stylesheet link in `layout()` when you change the CSS**, otherwise browsers keep the
+  old sheet for five minutes.
+- Motion honours `prefers-reduced-motion`: entrances and the scan sweep switch off, and
+  the butterflies keep drifting at half speed (they are an explicit product request).
+  Note that the Base44 preview iframe reports *reduce*, so the butterflies there look
+  slower than in a normal browser.
+
+## Verify changes
+
+```bash
+docker compose -f docker-compose.base44.yml exec -T web npm run verify   # node --check + smoke tests
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/login
+```
+
+`npm run verify` covers syntax checks and the V9 store smoke tests, and needs no
+network or database.

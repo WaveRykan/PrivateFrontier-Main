@@ -1,0 +1,47 @@
+{
+  "previewPort": 3000,
+  "healthPath": "/login",
+  "startCommand": "docker compose -f docker-compose.base44.yml up -d",
+  "secrets": [
+    {
+      "name": "DISCORD_CLIENT_ID",
+      "description": "Discord OAuth2 client ID (Discord Developer Portal -> your application -> OAuth2). Needed only for real Discord sign-in; the UI review harness does not need it.",
+      "requiredAtBoot": false
+    },
+    {
+      "name": "DISCORD_CLIENT_SECRET",
+      "description": "Discord OAuth2 client secret (Developer Portal -> OAuth2 -> Reset Secret).",
+      "requiredAtBoot": false
+    },
+    {
+      "name": "DISCORD_GUILD_ID",
+      "description": "ID of the Discord server that gates access to the platform.",
+      "requiredAtBoot": false
+    },
+    {
+      "name": "DISCORD_VERIFIED_ROLE_ID",
+      "description": "ID of the Discord role a member must hold to sign in.",
+      "requiredAtBoot": false
+    },
+    {
+      "name": "DISCORD_OWNER_ID",
+      "description": "Your Discord user ID. The seeded owner account links to it on first sign-in.",
+      "requiredAtBoot": false
+    },
+    {
+      "name": "DISCORD_INVITE_URL",
+      "description": "Invite link to the Discord server, shown on the login page.",
+      "requiredAtBoot": false
+    },
+    {
+      "name": "BOT_API_KEY",
+      "description": "Shared random key for website <-> FrontierBOT API authentication. Use the same value in the bot.",
+      "requiredAtBoot": false
+    },
+    {
+      "name": "DISCORD_TOKEN",
+      "description": "FrontierBOT Discord bot token (Developer Portal -> Bot). Only needed to run the optional `bot` compose profile.",
+      "requiredAtBoot": false
+    }
+  ]
+}

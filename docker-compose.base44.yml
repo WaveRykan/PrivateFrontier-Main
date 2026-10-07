@@ -1,0 +1,112 @@
+# Base44 development environment for the PrivateFrontier repo.
+#
+# Two long-running services, both running the repository source with a live-reload
+# dev command (no prebuilt app images):
+#   web        - the real website (privatefrontier-v2/server.js) on host port 3000.
+#   ui-preview - the repo's own UI review harness (privatefrontier-v2/preview/run.js),
+#                which seeds dummy data and signs you in as a persona so the
+#                Discord-gated pages can be reviewed without Discord credentials.
+# The optional `bot` profile (privatefrontier-bot) needs a real Discord bot token.
+#
+# Start:  docker compose -f docker-compose.base44.yml up -d --build
+# Logs:   docker compose -f docker-compose.base44.yml logs -f web
+services:
+  web:
+    image: node:22
+    working_dir: /app
+    # Dependencies are installed on startup, after the bind mount exists, so edits
+    # to the source are picked up without rebuilding an image.
+    command:
+      - sh
+      - -ec
+      - npm install --no-audit --no-fund --ignore-scripts --no-package-lock && exec node --watch server.js
+    ports:
+      - "3000:3000"
+    volumes:
+      # Source from the cloned repo (server.js, lib/, public/, data/ ...).
+      - ./privatefrontier-v2:/app
+      # Dependencies and runtime data live in volumes, not in the working tree.
+      - web-node-modules:/app/node_modules
+      - web-data:/app/data
+    environment:
+      - PORT=3000
+      - NODE_ENV=development
+      # Sandbox override: the OAuth callback must be the public preview host, not
+      # localhost. Discord also has to allow this exact URL on its redirect list.
+      - DISCORD_REDIRECT_URI=${DISCORD_REDIRECT_URI:-https://3000-${BASE44_PUBLIC_HOST_SUFFIX}/auth/discord/callback}
+    # Platform-managed user secrets (Discord OAuth client id/secret, guild/role ids,
+    # bot API key). Listed last so a dashboard value always wins; optional so the
+    # stack still boots before credentials exist.
+    env_file:
+      - path: /run/base44/app.env
+        required: false
+    restart: on-failure
+    healthcheck:
+      # Renders a real page (/login) rather than only checking that the port is open.
+      test:
+        - CMD-SHELL
+        - node -e "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+
+  ui-preview:
+    image: node:22
+    working_dir: /app
+    command:
+      - sh
+      - -ec
+      - npm install --no-audit --no-fund --ignore-scripts --no-package-lock && exec node preview/run.js
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./privatefrontier-v2:/app
+      - ui-preview-node-modules:/app/node_modules
+    environment:
+      - PREVIEW_PORT=3100
+      - PREVIEW_INTERNAL_PORT=3101
+      - NODE_ENV=development
+    restart: on-failure
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e "fetch('http://127.0.0.1:3100/__preview').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+
+  # Optional. FrontierBOT connects to a real Discord server, so it needs a real
+  # DISCORD_TOKEN/BOT_OWNER_ID and is not started by default:
+  #   docker compose -f docker-compose.base44.yml --profile bot up -d
+  # It talks to the website over the compose network (http://web:3000) and shares
+  # BOT_API_KEY with the web service through the platform secrets file.
+  bot:
+    profiles: ["bot"]
+    image: node:24
+    working_dir: /app
+    command:
+      - sh
+      - -ec
+      - npm install --no-audit --no-fund --ignore-scripts --no-package-lock && exec npm run dev
+    volumes:
+      - ./privatefrontier-bot:/app
+      - bot-node-modules:/app/node_modules
+    environment:
+      - NODE_ENV=development
+      - PRIVATEFRONTIER_URL=http://web:3000
+      - PRIVATEFRONTIER_API_URL=http://web:3000
+    env_file:
+      - path: /run/base44/app.env
+        required: false
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: on-failure
+
+volumes:
+  web-node-modules:
+  ui-preview-node-modules:
+  bot-node-modules:
+  web-data:
