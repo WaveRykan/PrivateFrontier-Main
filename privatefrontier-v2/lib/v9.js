@@ -48,6 +48,10 @@ function sideIds(match,side){
 }
 function matchPlayerIds(match){return [...new Set([...sideIds(match,'creator'),...sideIds(match,'joiner')])];}
 function participant(match,userId){return matchPlayerIds(match).includes(userId);}
+function regionAccepted(user,region){
+  if(!user||!region||!user.mainRegion)return true;
+  return user.mainRegion===region||(Array.isArray(user.acceptableRegions)&&user.acceptableRegions.includes(region));
+}
 function isCaptain(match,userId){return [match.creatorId,match.joinerId].includes(userId);}
 function sideForUser(match,userId){
   if(sideIds(match,'creator').includes(userId))return 'creator';
@@ -899,4 +903,4 @@ async function handle(ctx){
 
   return false;
 }
-module.exports={handle,qualifyReferrals,applyDeadlines,_test:{createMatch,settle,refund,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock}};
+module.exports={handle,qualifyReferrals,applyDeadlines,_test:{createMatch,settle,refund,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted}};
