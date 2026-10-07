@@ -1580,42 +1580,33 @@ client.on('interactionCreate', async interaction => {
         if (!isTicketOwner && !isStaff) return safeReply(interaction, { content: 'Only the ticket owner or support staff can resolve this ticket.', ephemeral: true });
         if (status !== 'open' && status !== 'escalated') return safeReply(interaction, { content: 'This ticket is already resolved.', ephemeral: true });
 
-        await interaction.deferUpdate();
-        try {
-          await api.supportStatus(request.id, 'resolved', {
-            actorDiscordId: interaction.user.id,
-            actorRole: isTicketOwner ? 'user' : 'staff'
-          });
-          request = (await api.supportByChannel(interaction.channelId)).request;
+        const modal = new ModalBuilder()
+          .setCustomId('syncticket:resolvesubmit:' + request.id)
+          .setTitle('Resolve Support Ticket');
 
-          await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, false);
-          const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
-          await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket resolved').catch(() => {});
-          await refreshSyncedSupportMessage(interaction.channel, request);
-          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
-          scheduleEmergencyExpiry(interaction.channel, request);
+        const category = new TextInputBuilder()
+          .setCustomId('resolution_category')
+          .setLabel('Resolution category')
+          .setStyle(TextInputStyle.Short)
+          .setValue('Solved')
+          .setPlaceholder('Solved, Refunded, Rule explained, No action...')
+          .setRequired(true)
+          .setMaxLength(80);
 
-          await interaction.channel.send({
-            embeds: [embed(
-              'Ticket resolved',
-              'This ticket has been marked as resolved by <@' + interaction.user.id + '>.\n\nThe ticket owner has **30 seconds** to use **Emergency Escalation** if there is a serious unresolved problem. Do not use emergency escalation for ordinary follow-up or because someone tells you to.',
-              COLORS.green
-            )]
-          }).catch(() => {});
+        const reason = new TextInputBuilder()
+          .setCustomId('resolution_reason')
+          .setLabel('Why is this ticket resolved?')
+          .setStyle(TextInputStyle.Paragraph)
+          .setPlaceholder('Explain the final resolution clearly for the player and audit record.')
+          .setRequired(true)
+          .setMinLength(5)
+          .setMaxLength(1500);
 
-          await sendGuildLog(interaction.guild, config, embed(
-            'Support ticket resolved',
-            '**' + request.id + '** was resolved by <@' + interaction.user.id + '>.',
-            COLORS.green
-          ));
-
-          return interaction.editReply({
-            embeds: [embed('Ticket resolved', 'The ticket is now resolved and locked. The 30-second emergency window has started.', COLORS.green)],
-            components: []
-          });
-        } catch (err) {
-          return interaction.editReply({ content: err.message || 'I could not resolve this ticket.', embeds: [], components: [] });
-        }
+        modal.addComponents(
+          new ActionRowBuilder().addComponents(category),
+          new ActionRowBuilder().addComponents(reason)
+        );
+        return interaction.showModal(modal);
       }
 
       if (action === 'reopen') {
