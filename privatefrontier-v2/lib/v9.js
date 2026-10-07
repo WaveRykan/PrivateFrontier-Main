@@ -312,11 +312,16 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;const pi=url.searchParams.has('preset')?Number(url.searchParams.get('preset')):null;return send(res,200,v.createMatchPage(db,auth.user,url.searchParams.get('msg')||'',Number.isInteger(pi)?pi:null)),true;
   }
   if(req.method==='POST'&&pathname==='/matches/create'){
-    const auth=requireUser(req,res,db);if(!auth)return true;if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return send(res,503,v.createMatchPage(db,auth.user,'Match creation is temporarily unavailable.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(auth.user.accountStanding==='restricted')return send(res,403,v.createMatchPage(db,auth.user,'Your account is currently restricted from creating competitive matches.')),true;
+    if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return send(res,503,v.createMatchPage(db,auth.user,'Match creation is temporarily unavailable.')),true;
     const body=await parseBody(req),result=createMatch(db,auth.user,body);if(result.error)return send(res,400,v.createMatchPage(db,auth.user,result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Match created.')),true;
   }
   if(req.method==='POST'&&pathname==='/matches/quick'){
-    const auth=requireUser(req,res,db);if(!auth)return true;if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings);if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(auth.user.accountStanding==='restricted')return redirect(res,'/matches?msg='+encodeURIComponent('Your account is restricted from creating competitive matches.')),true;
+    if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return redirect(res,'/matches?msg='+encodeURIComponent('Match creation is temporarily unavailable.')),true;
+    if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings);if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
   }
   if(req.method==='GET'&&pathname==='/matches/code'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,require('./html').layout({title:'Join by code',user:auth.user,active:'matches',body:'<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PRIVATE MATCH</div><h1>Join by code</h1></div></section><form class="panel stack" method="post" action="/matches/code"><label>Private match code</label><input name="code" maxlength="16" required><button class="primary" type="submit">Find match</button></form></main>'})),true;
@@ -332,6 +337,7 @@ async function handle(ctx){
   const join=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/join$/);
   if(req.method==='POST'&&join){
     const auth=requireUser(req,res,db);if(!auth)return true;
+    if(auth.user.accountStanding==='restricted')return redirect(res,'/matches?msg='+encodeURIComponent('Your account is restricted from joining competitive matches.')),true;
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchJoin)return redirect(res,'/matches?msg='+encodeURIComponent('Match joining is temporarily unavailable.')),true;
     const match=db.matches.find(m=>m.id===join[1]);if(!match||match.status!=='waiting')return redirect(res,'/matches?msg='+encodeURIComponent('Match is not available.')),true;applyDeadlines(db,match);if(match.status!=='waiting'){saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Match expired.')),true}if(match.creatorId===auth.user.id)return redirect(res,'/matches/'+match.id),true;if(userBalance(db,auth.user.id)<match.entryCents)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Not enough available Tokens.')),true;
     const mismatch=auth.user.platformPreference!=='both'&&match.platformPreference!=='both'&&auth.user.platformPreference!==match.platformPreference;if(mismatch&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players.')),true;
