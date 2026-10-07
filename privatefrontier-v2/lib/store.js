@@ -34,6 +34,7 @@ function defaultDb() {
       allowedEntriesCents: [50, 100, 200, 500, 1000],
       minimumEntryCents: 50,
       maximumEntryCents: 100000,
+      referralRewardCents: 0,
       supportUploadMaxBytes: 15 * 1024 * 1024,
       resultDelaySeconds: 120,
       disputeEvidenceSeconds: 180,
@@ -154,6 +155,9 @@ function normalizeDb(db) {
     if (match.disputeReason === undefined) match.disputeReason = null;
     if (match.disputePausedAt === undefined) match.disputePausedAt = null;
     if (match.spectatorVisible === undefined) match.spectatorVisible = true;
+    if (match.robloxServerRegion === undefined) match.robloxServerRegion = null;
+    if (match.pingEvidenceMs === undefined) match.pingEvidenceMs = null;
+    if (match.serverNote === undefined) match.serverNote = null;
   }
 
   db.schemaVersion = 9;
