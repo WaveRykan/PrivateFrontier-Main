@@ -16,6 +16,7 @@ const {
   REST,
   Routes,
   SlashCommandBuilder,
+  StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle
 } = require('discord.js');
@@ -161,6 +162,114 @@ function truncate(text, max = 1000) {
   return value.length > max ? value.slice(0, max - 1) + '…' : value;
 }
 
+const TICKET_CATEGORIES = {
+  not_marking: {
+    label: 'Opponent Not Marking',
+    description: 'Opponent is not marking the match as a win or loss.',
+    emoji: '📝',
+    matchLink: 'required',
+    detailLabel: 'What happened?',
+    detailPlaceholder: 'Explain what result should be marked and what the opponent is doing.'
+  },
+  cheating: {
+    label: 'Opponent Cheating',
+    description: 'Report suspected cheating or unfair software/hardware.',
+    emoji: '🎯',
+    matchLink: 'required',
+    detailLabel: 'Cheating details',
+    detailPlaceholder: 'Explain what happened and what evidence you have.'
+  },
+  rules: {
+    label: 'Settings / Rule Issue',
+    description: 'Questions or disputes about match settings or rules.',
+    emoji: '⚙️',
+    matchLink: 'optional',
+    detailLabel: 'The issue',
+    detailPlaceholder: 'Explain the settings or rule issue clearly.'
+  },
+  bugs: {
+    label: 'Bug Report',
+    description: 'Report a bug with PrivateFrontier or a match flow.',
+    emoji: '🐞',
+    matchLink: 'optional',
+    detailLabel: 'Bug',
+    detailPlaceholder: 'Explain what happened, what you expected, and how to reproduce it.'
+  },
+  payment: {
+    label: 'Payment / Withdrawal',
+    description: 'Questions about deposits, withdrawals, or payment status.',
+    emoji: '💰',
+    matchLink: 'none',
+    detailLabel: 'Query',
+    detailPlaceholder: 'Explain your payment or withdrawal question.'
+  }
+};
+
+function getModalValue(interaction, id) {
+  try { return interaction.fields.getTextInputValue(id).trim(); }
+  catch { return ''; }
+}
+
+function validMatchLink(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && /\/matches?\//i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function ticketPanelEmbed() {
+  return embed(
+    'PrivateFrontier Support',
+    'Choose the category that best describes your issue. FrontierBOT will ask only for the information staff need.\n\nFor match-related issues, have your **PrivateFrontier match link** ready.',
+    COLORS.navy
+  );
+}
+
+function ticketPanelRow() {
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId('ticket:new')
+    .setPlaceholder('Select your issue')
+    .addOptions(Object.entries(TICKET_CATEGORIES).map(([value, item]) => ({
+      label: item.label,
+      description: item.description,
+      value,
+      emoji: item.emoji
+    })));
+  return new ActionRowBuilder().addComponents(menu);
+}
+
+function buildTicketModal(categoryKey) {
+  const category = TICKET_CATEGORIES[categoryKey];
+  if (!category) return null;
+  const modal = new ModalBuilder()
+    .setCustomId('ticket:submit:' + categoryKey)
+    .setTitle('PrivateFrontier • ' + category.label);
+
+  if (category.matchLink !== 'none') {
+    const matchLink = new TextInputBuilder()
+      .setCustomId('match_link')
+      .setLabel('Match Link')
+      .setStyle(TextInputStyle.Short)
+      .setPlaceholder('Paste the PrivateFrontier match link')
+      .setRequired(category.matchLink === 'required')
+      .setMaxLength(500);
+    modal.addComponents(new ActionRowBuilder().addComponents(matchLink));
+  }
+
+  const details = new TextInputBuilder()
+    .setCustomId('details')
+    .setLabel(category.detailLabel)
+    .setStyle(TextInputStyle.Paragraph)
+    .setPlaceholder(category.detailPlaceholder)
+    .setRequired(true)
+    .setMaxLength(3500);
+  modal.addComponents(new ActionRowBuilder().addComponents(details));
+
+  return modal;
+}
+
 function recordModeration(state, interaction, targetUserId, type, reason = '', extra = {}) {
   return addModerationAction(state, {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -206,11 +315,13 @@ function caseEmbed(record) {
   const e = embed(record.type === 'report' ? `Player Report ${record.id}` : `Support Case ${record.id}`, record.details || 'No details provided.')
     .addFields(
       { name: 'Subject', value: truncate(record.subject || 'No subject', 200), inline: false },
+      ...(record.categoryLabel ? [{ name: 'Category', value: record.categoryLabel, inline: true }] : []),
       { name: 'Submitted by', value: `<@${record.userId}>`, inline: true },
       { name: 'Target', value: record.targetUserId ? `<@${record.targetUserId}>` : 'None', inline: true },
       { name: 'Status', value: String(record.status || 'open').toUpperCase(), inline: true },
       { name: 'Claimed by', value: record.claimedBy ? `<@${record.claimedBy}>` : 'Unclaimed', inline: true }
     );
+  if (record.matchLink) e.addFields({ name: 'Match Link', value: '[Open match](' + record.matchLink + ')', inline: false });
   if (record.closeReason) e.addFields({ name: 'Close reason', value: truncate(record.closeReason, 500), inline: false });
   return e;
 }
@@ -353,6 +464,14 @@ const builders = [
     .setName('userinfo')
     .setDescription('Inspect a Discord member')
     .addUserOption(o => o.setName('user').setDescription('Member to inspect').setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName('ticketpanel')
+    .setDescription('Post the PrivateFrontier support category panel')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption(o =>
+      o.setName('channel').setDescription('Channel for the support panel').addChannelTypes(ChannelType.GuildText).setRequired(false)
+    ),
 
   new SlashCommandBuilder()
     .setName('support')
@@ -620,6 +739,75 @@ client.on('interactionCreate', async interaction => {
       return safeReply(interaction, { content: record.id + ' updated.', ephemeral: true });
     }
 
+    if (interaction.isStringSelectMenu() && interaction.customId === 'ticket:new') {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be opened inside the PrivateFrontier server.', ephemeral: true });
+      const categoryKey = interaction.values[0];
+      const modal = buildTicketModal(categoryKey);
+      if (!modal) return safeReply(interaction, { content: 'That ticket category is unavailable.', ephemeral: true });
+      return interaction.showModal(modal);
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket:submit:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be submitted inside the PrivateFrontier server.', ephemeral: true });
+
+      const categoryKey = interaction.customId.split(':')[2];
+      const category = TICKET_CATEGORIES[categoryKey];
+      if (!category) return safeReply(interaction, { content: 'Unknown ticket category.', ephemeral: true });
+
+      const wait = cooldownHit('ticket:' + interaction.guildId + ':' + interaction.user.id, 60000);
+      if (wait > 0) return safeReply(interaction, { content: 'Please wait ' + Math.ceil(wait / 1000) + ' seconds before opening another ticket.', ephemeral: true });
+
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+      if (!config.supportChannelId) return safeReply(interaction, {
+        embeds: [embed('Support is not configured', 'A server manager needs to run /setup set and choose a support channel.', COLORS.yellow)],
+        ephemeral: true
+      });
+
+      const matchLink = getModalValue(interaction, 'match_link');
+      if (category.matchLink === 'required' && !matchLink) {
+        return safeReply(interaction, { content: 'A PrivateFrontier match link is required for this ticket type.', ephemeral: true });
+      }
+      if (matchLink && !validMatchLink(matchLink)) {
+        return safeReply(interaction, {
+          content: 'That does not look like a valid PrivateFrontier match link. Paste the full match URL from the website.',
+          ephemeral: true
+        });
+      }
+
+      const details = getModalValue(interaction, 'details');
+      const record = createCase(state, {
+        guildId: interaction.guildId,
+        userId: interaction.user.id,
+        type: 'support',
+        category: categoryKey,
+        categoryLabel: category.label,
+        subject: category.label,
+        matchLink: matchLink || null,
+        details: truncate(details, 3500)
+      });
+
+      const sent = await sendCaseToStaff(interaction.guild, config, record);
+      if (!sent) {
+        return safeReply(interaction, {
+          embeds: [errorEmbed('I could not send this ticket to the staff support channel. Check the configured channel and bot permissions.')],
+          ephemeral: true
+        });
+      }
+
+      saveState(state);
+      await sendGuildLog(interaction.guild, config, embed(
+        'Support ticket opened',
+        '**' + record.id + '** • ' + category.label + '\nSubmitted by <@' + interaction.user.id + '>' + (matchLink ? '\nMatch: ' + matchLink : ''),
+        COLORS.navy
+      ));
+
+      return safeReply(interaction, {
+        embeds: [embed('Ticket submitted', 'Your ticket is **' + record.id + '**. Staff can now review it.', COLORS.green)],
+        ephemeral: true
+      });
+    }
+
     if (interaction.isModalSubmit() && interaction.customId === 'support:open') {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Support cases must be submitted inside the server.', ephemeral: true });
       const wait = cooldownHit('support:' + interaction.guildId + ':' + interaction.user.id, 60000);
@@ -659,6 +847,7 @@ client.on('interactionCreate', async interaction => {
         { name: 'Account', value: '`/link` `/unlink` `/profile` `/balance`' },
         { name: 'Competition', value: '`/matches` `/match` `/leaderboard` `/tournaments`' },
         { name: 'Support', value: '`/support` `/report` `/case`' },
+        { name: 'Ticket panel', value: '`/ticketpanel` posts the category selector for players.' },
         { name: 'Staff cases', value: '`/cases` `/case_note` `/case_reply`' },
         { name: 'Competition staff', value: '`/matchpost` `/tournamentpost`' },
         { name: 'Moderation', value: '`/warn` `/warnings` `/clearwarnings` `/modhistory` `/timeout` `/untimeout` `/kick` `/ban` `/unban` `/purge`' },
@@ -701,7 +890,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'botinfo') {
       return interaction.reply({
         embeds: [embed('FrontierBOT',
-          '**Version:** 3.0\n**Servers:** ' + client.guilds.cache.size +
+          '**Version:** 4.0\n**Servers:** ' + client.guilds.cache.size +
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
           '\n**Persistent moderation:** Enabled')],
@@ -740,6 +929,24 @@ client.on('interactionCreate', async interaction => {
           { name: 'Roles', value: member ? String(Math.max(0, member.roles.cache.size - 1)) : 'Unknown', inline: true }
         );
       return interaction.reply({ embeds: [info], ephemeral: true });
+    }
+
+    if (interaction.commandName === 'ticketpanel') {
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+        return interaction.reply({ content: 'Manage Server permission required.', ephemeral: true });
+      }
+      const target = interaction.options.getChannel('channel') || interaction.channel;
+      if (!target?.isTextBased()) return interaction.reply({ content: 'Choose a text channel for the ticket panel.', ephemeral: true });
+
+      await target.send({
+        embeds: [ticketPanelEmbed()],
+        components: [ticketPanelRow()]
+      });
+
+      return interaction.reply({
+        content: 'Support panel posted in <#' + target.id + '>.',
+        ephemeral: true
+      });
     }
 
     if (interaction.commandName === 'support') {
