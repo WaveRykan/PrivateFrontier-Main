@@ -1025,6 +1025,10 @@ async function handler(req, res) {
     return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
   }
 
+  if (req.method === 'GET' && pathname === '/discord') {
+    return redirect(res, DISCORD_INVITE_URL || '/support');
+  }
+
   if (req.method === 'GET' && pathname === '/') {
     const auth = currentUser(req, db);
     if (auth.user) return redirect(res, '/dashboard');

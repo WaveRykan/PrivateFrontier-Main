@@ -1993,3 +1993,272 @@ body{font-family:"Rubik",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-s
   .profile-stat-strip,.inspect-stats.profile-stat-strip{grid-template-columns:1fr 1fr!important}
   .profile-stat-strip .stat:last-child{grid-column:1/-1}
 }
+
+
+/* ==========================================================================
+   Piece 2 — long-scroll post-login homepage
+   ========================================================================== */
+.home-dashboard{
+  --home-gold:#ffc400;
+  --home-green:#38d87f;
+  width:100%;overflow:hidden;
+  background:
+    linear-gradient(180deg,rgba(7,7,9,.22),rgba(7,7,9,.74) 32%,rgba(7,7,9,.54) 65%,rgba(7,7,9,.86));
+}
+.home-dashboard *{font-family:"Rubik",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+.home-hero{
+  min-height:calc(100vh - 70px);
+  display:flex;align-items:center;justify-content:center;
+  padding:46px 24px 28px;
+  border-bottom:1px solid rgba(255,255,255,.055);
+  background:
+    radial-gradient(circle at 50% 23%,rgba(255,196,0,.065),transparent 22%),
+    radial-gradient(circle at 50% 66%,rgba(52,199,123,.035),transparent 28%),
+    rgba(5,6,8,.32);
+}
+.home-hero-inner{
+  width:min(1050px,100%);display:flex;flex-direction:column;align-items:center;text-align:center;
+}
+.home-online-pill{
+  display:inline-flex;align-items:center;gap:7px;padding:7px 15px;margin-bottom:18px;
+  border:1px solid rgba(56,216,127,.35);border-radius:999px;
+  background:rgba(18,91,53,.18);color:#c7f6dc;
+  box-shadow:0 0 28px rgba(56,216,127,.08);
+  font-size:12px;font-weight:500;
+}
+.home-online-pill i{
+  width:9px;height:9px;border-radius:50%;background:var(--home-green);
+  box-shadow:0 0 12px rgba(56,216,127,.9);
+}
+.home-online-pill b{color:var(--home-green);font-size:13px}
+.home-brand-lockup{display:flex;align-items:center;justify-content:center;gap:14px}
+.home-brand-logo{width:50px;height:50px}
+.home-brand-lockup h1{
+  margin:0;font-size:clamp(48px,5.2vw,76px);line-height:.95;letter-spacing:-.065em;
+  font-weight:800;color:#fff;
+}
+.home-hero h2{
+  margin:18px 0 9px;font-size:clamp(27px,2.7vw,40px);line-height:1.05;
+  letter-spacing:-.045em;font-weight:750;
+}
+.home-matches-word{color:var(--home-green)}
+.home-token-word{color:var(--home-gold)}
+.home-hero>div>p{
+  max-width:710px;margin:0;color:#a3a5ac;font-size:15px;line-height:1.55;
+}
+.home-hero>div>p b{color:#fff}
+.home-hero-stats{
+  display:flex;justify-content:center;align-items:center;gap:26px;flex-wrap:wrap;
+  margin:24px 0 18px;color:#8f9299;font-size:12px;
+}
+.home-hero-stats>span{display:inline-flex;align-items:center;gap:7px}
+.home-hero-stats>span>b:first-child{color:#e8e8eb}
+.home-hero-stats strong{color:#fff;font-size:13px}
+.home-hero-stats .pf-token-icon{width:18px;height:18px}
+.home-hero-actions{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:24px}
+.home-primary-button,.home-secondary-button{
+  min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  padding:0 22px;border-radius:8px;font-size:13px;font-weight:800;transition:.18s;
+}
+.home-primary-button{
+  border:1px solid var(--home-gold);background:linear-gradient(135deg,#ffd132,var(--home-gold));
+  color:#171000;box-shadow:0 10px 30px rgba(255,196,0,.13);
+}
+.home-primary-button:hover{transform:translateY(-1px);filter:brightness(1.04)}
+.home-secondary-button{
+  border:1px solid #34343a;background:rgba(8,8,10,.82);color:#f4f4f5;
+}
+.home-secondary-button:hover{border-color:#505057;background:#111114}
+.home-game-heading{
+  margin:0 0 14px;font-size:clamp(23px,2vw,31px);font-weight:800;letter-spacing:-.04em;
+}
+.home-game-card{
+  width:min(430px,80vw);min-height:205px;position:relative;
+  display:grid;grid-template-columns:120px minmax(0,1fr) 30px;align-items:center;gap:18px;
+  padding:28px 34px;border:1px solid rgba(86,216,255,.32);border-radius:18px;
+  background:
+    linear-gradient(135deg,rgba(24,183,219,.88),rgba(15,96,170,.88)),
+    #0e7fc0;
+  box-shadow:0 20px 60px rgba(0,0,0,.34),inset 0 1px rgba(255,255,255,.08);
+  text-align:left;transition:.2s;
+}
+.home-game-card:before{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(118deg,rgba(255,255,255,.09),transparent 34%,rgba(255,255,255,.035) 56%,transparent);
+}
+.home-game-card:hover{transform:translateY(-3px);box-shadow:0 26px 75px rgba(0,0,0,.4)}
+.home-roblox-mark{
+  width:108px;height:108px;position:relative;display:grid;place-items:center;
+  transform:rotate(15deg);background:#f5f7fa;border-radius:11px;
+  box-shadow:0 10px 30px rgba(0,0,0,.14);
+}
+.home-roblox-mark i{
+  width:40px;height:40px;background:#1599ca;border-radius:5px;
+}
+.home-game-copy{position:relative;z-index:1;display:flex;flex-direction:column}
+.home-game-copy b{font-size:34px;line-height:1;color:#fff;letter-spacing:-.045em}
+.home-game-copy small{margin-top:8px;color:rgba(255,255,255,.78);font-size:13px;font-weight:650}
+.home-game-arrow{position:relative;z-index:1;color:#fff;font-size:25px}
+.home-discover{
+  display:flex;flex-direction:column;align-items:center;gap:0;margin-top:17px;color:#71737a;
+}
+.home-discover span{font-size:9px;font-weight:800;letter-spacing:.28em}
+.home-discover b{font-size:27px;line-height:1;color:var(--home-gold);animation:homeBounce 1.8s infinite}
+@keyframes homeBounce{0%,100%{transform:translateY(0)}50%{transform:translateY(5px)}}
+
+.home-section{
+  min-height:600px;display:flex;align-items:center;padding:74px 24px;
+  border-bottom:1px solid rgba(255,255,255,.045);
+}
+.home-section-inner{width:min(1220px,100%);margin:0 auto}
+.home-split{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:82px;
+}
+.home-section-copy{min-width:0}
+.home-section-pill{
+  display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border:1px solid rgba(255,196,0,.25);
+  border-radius:999px;background:rgba(255,196,0,.045);color:var(--home-gold);
+  font-size:10px;font-weight:800;letter-spacing:.085em;
+}
+.home-section-copy h2{
+  margin:18px 0 14px;font-size:clamp(38px,4vw,56px);line-height:.98;
+  letter-spacing:-.055em;color:#fff;
+}
+.home-section-copy>p{max-width:590px;margin:0;color:#9b9da4;font-size:15px;line-height:1.65}
+.home-section-copy ul{list-style:none;margin:26px 0;padding:0;display:grid;gap:10px}
+.home-section-copy li{display:flex;align-items:center;gap:11px;color:#c0c2c7;font-size:13px}
+.home-section-copy li>span{
+  width:26px;height:26px;display:grid;place-items:center;flex:0 0 auto;
+  border:1px solid rgba(255,196,0,.2);border-radius:7px;background:rgba(255,196,0,.045);
+  color:var(--home-gold);font-size:11px;
+}
+.home-section-copy li .pf-token-icon{width:18px;height:18px;border:0;box-shadow:none}
+.home-section-copy>.home-primary-button{margin-top:2px}
+
+.home-tournaments{background:rgba(4,4,5,.82)}
+.home-tournament-visual{min-height:360px;display:flex;align-items:center;justify-content:center}
+.home-tournament-stack{position:relative;width:100%;min-height:320px}
+.home-tournament-card{
+  position:absolute;left:8%;width:78%;min-height:138px;padding:15px 16px;
+  border:1px solid rgba(255,196,0,.22);border-radius:12px;
+  background:linear-gradient(145deg,#121214,#0d0d0f);box-shadow:0 18px 55px rgba(0,0,0,.38);
+  transition:.2s;
+}
+.home-tournament-card:hover{border-color:rgba(255,196,0,.42)}
+.home-tournament-card-0{top:0;z-index:3;transform:rotate(1.5deg)}
+.home-tournament-card-1{top:72px;left:12%;z-index:2;transform:rotate(-1.2deg);opacity:.9}
+.home-tournament-card-2{top:144px;left:16%;z-index:1;transform:rotate(-2.5deg);opacity:.76}
+.home-tournament-card-top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:9px}
+.home-game-chip{
+  min-width:30px;height:28px;display:grid;place-items:center;padding:0 6px;border-radius:6px;
+  background:#26143a;color:#c997ff;font-size:9px;font-weight:900;
+}
+.home-tournament-card-top>b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.home-tournament-card-top>em{
+  padding:4px 7px;border-radius:999px;background:rgba(56,216,127,.1);color:#61e79c;
+  font-size:8px;font-style:normal;font-weight:850;letter-spacing:.06em;
+}
+.home-tournament-card-meta{display:flex;justify-content:space-between;margin:9px 0;color:#72747b;font-size:10px}
+.home-tournament-progress{height:4px;border-radius:999px;background:#28220d;overflow:hidden}
+.home-tournament-progress>span{display:block;height:100%;border-radius:inherit;background:var(--home-gold)}
+.home-tournament-card-bottom{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:11px}
+.home-tournament-card-bottom>strong{
+  padding:4px 8px;border:1px solid rgba(56,216,127,.25);border-radius:6px;
+  background:rgba(56,216,127,.07);color:#5ee69a;font-size:9px;
+}
+.home-tournament-card-bottom>b{display:flex;align-items:center;gap:6px;color:var(--home-gold);font-size:10px}
+.home-tournament-card-bottom .pf-token-icon{width:16px;height:16px;font-size:5px!important}
+.home-tournament-empty{
+  position:absolute;inset:40px 10%;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:28px;border:1px dashed #323238;border-radius:14px;background:rgba(12,12,14,.72);text-align:center;
+}
+.home-empty-icon{
+  width:48px;height:48px;display:grid;place-items:center;margin-bottom:10px;border-radius:50%;
+  border:1px solid rgba(255,196,0,.25);color:var(--home-gold);font-size:24px;
+}
+.home-tournament-empty>b{font-size:14px}
+.home-tournament-empty>span{max-width:300px;margin-top:5px;color:#777981;font-size:11px}
+
+.home-rankings{
+  background:
+    radial-gradient(circle at 74% 50%,rgba(255,196,0,.035),transparent 30%),
+    rgba(6,6,8,.68);
+}
+.home-leaderboard-card{
+  overflow:hidden;border:1px solid rgba(255,196,0,.18);border-radius:13px;
+  background:rgba(7,7,9,.93);box-shadow:0 20px 60px rgba(0,0,0,.36);
+}
+.home-leaderboard-card>header{
+  min-height:48px;display:flex;align-items:center;justify-content:space-between;gap:15px;
+  padding:0 17px;border-bottom:1px solid #202024;background:#0c0c0e;
+}
+.home-leaderboard-card>header>div{display:flex;align-items:center;gap:8px}
+.home-leaderboard-card>header b{font-size:12px}
+.home-leaderboard-card>header small{color:#666870;font-size:8px;font-weight:800;letter-spacing:.13em}
+.home-leaderboard-list{display:flex;flex-direction:column}
+.home-leader-row{
+  min-height:58px;display:grid;grid-template-columns:30px 33px minmax(0,1fr) auto;align-items:center;gap:10px;
+  padding:8px 16px;border-bottom:1px solid #17171a;transition:.15s;
+}
+.home-leader-row:hover{background:#101012}
+.home-leader-row.is-first{background:rgba(255,196,0,.07)}
+.home-leader-rank{
+  width:27px;height:27px;display:grid;place-items:center;border:1px solid #34343a;border-radius:50%;
+  color:#bfc0c4;font-size:10px;font-weight:800;
+}
+.home-leader-row.is-first .home-leader-rank{
+  border-color:rgba(255,196,0,.35);background:var(--home-gold);color:#191200;
+}
+.home-leader-name{display:flex;flex-direction:column;min-width:0}
+.home-leader-name>b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.home-leader-name>small{color:#666870;font-size:9px}
+.home-leader-row>strong{display:flex;align-items:center;gap:5px;color:var(--home-gold);font-size:10px}
+.home-leader-row>strong .pf-token-icon{width:15px;height:15px;font-size:5px!important}
+.home-leaderboard-more{
+  display:block;padding:12px 16px;color:var(--home-gold);text-align:center;font-size:10px;font-weight:700;
+}
+.home-leader-empty{padding:36px;text-align:center}
+.home-leader-empty>b{display:block;font-size:13px}
+.home-leader-empty>span{display:block;margin-top:5px;color:#70727a;font-size:10px}
+
+.home-final-cta{
+  min-height:320px;display:grid;place-items:center;padding:60px 24px;
+  background:rgba(4,4,5,.91);text-align:center;
+}
+.home-final-cta>div{width:min(700px,100%)}
+.home-final-cta h2{margin:0;font-size:34px;letter-spacing:-.045em}
+.home-final-cta p{margin:8px 0 26px;color:#81838a;font-size:13px}
+.home-final-cta>div>div{display:flex;align-items:center;justify-content:center;gap:10px}
+
+@media(max-width:1050px){
+  .home-split{gap:44px}
+  .home-game-card{width:min(390px,86vw)}
+}
+@media(max-width:820px){
+  .home-hero{min-height:auto;padding-top:58px;padding-bottom:58px}
+  .home-brand-lockup{flex-direction:column;gap:8px}
+  .home-brand-logo{width:44px;height:44px}
+  .home-split,.home-split-rankings{grid-template-columns:1fr;gap:34px}
+  .home-tournament-visual{order:2}
+  .home-split-rankings .home-section-copy{order:1}
+  .home-split-rankings .home-leaderboard-card{order:2}
+  .home-section{padding:58px 22px}
+}
+@media(max-width:560px){
+  .home-hero{padding-left:16px;padding-right:16px}
+  .home-brand-lockup h1{font-size:43px}
+  .home-hero h2{font-size:25px}
+  .home-hero-stats{gap:11px 16px}
+  .home-hero-actions,.home-final-cta>div>div{width:100%;flex-direction:column}
+  .home-primary-button,.home-secondary-button{width:100%}
+  .home-game-card{grid-template-columns:76px minmax(0,1fr) 24px;min-height:150px;padding:20px}
+  .home-roblox-mark{width:72px;height:72px}
+  .home-roblox-mark i{width:27px;height:27px}
+  .home-game-copy b{font-size:25px}
+  .home-tournament-stack{min-height:300px}
+  .home-tournament-card{left:2%;width:90%}
+  .home-tournament-card-1{left:6%}
+  .home-tournament-card-2{left:10%}
+  .home-leader-row{grid-template-columns:28px 30px minmax(0,1fr)}
+  .home-leader-row>strong{grid-column:3;justify-self:start}
+}
