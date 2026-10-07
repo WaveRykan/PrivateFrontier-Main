@@ -1816,6 +1816,51 @@ async function handler(req, res) {
     return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Evidence submitted.'));
   }
 
+  const rematchRoute = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/rematch$/);
+  if (req.method === 'POST' && rematchRoute) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const original = db.matches.find((m) => m.id === rematchRoute[1]);
+    if (!original || !matchParticipants(original).includes(auth.user.id) || !['settled','cancelled'].includes(original.status)) return redirect(res, '/matches?msg=' + encodeURIComponent('That match cannot be rematched.'));
+    const opponentId = otherMatchPlayerId(original, auth.user.id);
+    if (!opponentId) return redirect(res, '/matches?msg=' + encodeURIComponent('No opponent is available for a rematch.'));
+    const entryCents = Number(original.entryCents || 0);
+    if (userBalance(db, auth.user.id) < entryCents) return redirect(res, '/matches?msg=' + encodeURIComponent('Not enough Tokens for this rematch.'));
+    const match = {
+      id: id('mat'),
+      mode: original.mode,
+      region: original.region,
+      firstTo: original.firstTo,
+      ruleset: original.ruleset,
+      entryCents,
+      platformPreference: original.platformPreference || 'Both',
+      platformLock: Boolean(original.platformLock),
+      visibility: 'private',
+      joinCode: randomMatchCode(db),
+      rematchOfId: original.id,
+      invitedOpponentId: opponentId,
+      creatorId: auth.user.id,
+      joinerId: null,
+      status: 'waiting',
+      readyUserIds: [],
+      reports: [],
+      chatMessages: [],
+      timeline: [],
+      cancelVotes: [],
+      evidenceSubmissions: [],
+      createdAt: now()
+    };
+    addMatchTimeline(match, 'rematch_created', '@' + auth.user.username + ' requested a rematch of ' + original.id + '.', auth.user.id);
+    addMatchChat(match, { authorName: 'PrivateFrontier', role: 'system', kind: 'system', content: 'Private rematch created from the previous match settings.' });
+    db.matches.push(match);
+    appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Rematch entry locked' });
+    const opponent = db.users.find((u) => u.id === opponentId);
+    addNotification(db, opponentId, { type: 'match', title: 'Rematch invitation', message: '@' + auth.user.username + ' invited you to a rematch.', href: '/matches/' + match.id + '?code=' + encodeURIComponent(match.joinCode) });
+    addAudit(db, { actorUserId: auth.user.id, action: 'create_rematch', entityType: 'match', entityId: match.id, metadata: { originalMatchId: original.id, opponentId } });
+    auth.user.lastMatchSettings = { mode: match.mode, region: match.region, firstTo: match.firstTo, ruleset: match.ruleset, entryCents, platformPreference: match.platformPreference, platformLock: match.platformLock, visibility: 'private' };
+    saveDb(db);
+    return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Rematch created. Your opponent was notified.'));
+  }
+
   const regeneratePrivateCode = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/regenerate-code$/);
   if (req.method === 'POST' && regeneratePrivateCode) {
     const auth = requireUser(req, res, db); if (!auth) return;
