@@ -713,6 +713,12 @@ async function handler(req, res) {
         attachments,
         discordDeliveredAt: now()
       });
+      if (message.authorRole === 'staff') {
+        notify(db, request.userId, 'ticket_reply', 'New support reply', (message.authorName || 'Staff') + ' replied to ' + request.id + '.', '/support/' + request.id);
+      } else {
+        for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_reply', 'Player replied to support', '@' + (message.authorName || 'Player') + ' replied to ' + request.id + '.', '/support/' + request.id);
+      }
+      audit(db, { actorDiscordId: message.authorDiscordId || null, action: 'support_discord_message', targetType: 'support', targetId: request.id, meta: { authorRole: message.authorRole, attachmentCount: attachments.length } });
       saveDb(db);
       return sendJson(res, 201, { message: { id: message.id } });
     }
@@ -811,6 +817,9 @@ async function handler(req, res) {
 
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      if (status === 'resolved' && actorRole === 'staff') notify(db, request.userId, 'ticket_resolved', 'Support ticket resolved', (request.resolutionCategory || 'Resolved') + ': ' + (request.resolutionReason || ''), '/support/' + request.id);
+      if (status === 'escalated') for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_emergency', 'Emergency support escalation', request.id + ' needs higher-level review.', '/support/' + request.id);
+      audit(db, { actorDiscordId, action: 'support_status_' + status, targetType: 'support', targetId: request.id, after: { status, resolutionCategory: request.resolutionCategory, resolutionReason: request.resolutionReason } });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
@@ -828,6 +837,8 @@ async function handler(req, res) {
       request.emergencyMisuseWarningByDiscordId = discordId;
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      notify(db, request.userId, 'moderation', 'Support warning issued', 'Staff reviewed your Emergency Escalation and recorded a misuse warning.', '/support/' + request.id);
+      audit(db, { actorDiscordId: discordId, action: 'support_emergency_misuse_warning', targetType: 'support', targetId: request.id });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
@@ -869,6 +880,8 @@ async function handler(req, res) {
       };
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_reopen', 'Reopen request pending', request.id + ' needs review.', '/support/' + request.id);
+      audit(db, { actorDiscordId: requestedByDiscordId, action: 'support_reopen_requested', targetType: 'support', targetId: request.id, after: { reason, whatChanged } });
       saveDb(db);
       return sendJson(res, 201, { request: supportBotView(db, request) });
     }
@@ -916,6 +929,8 @@ async function handler(req, res) {
 
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
+      notify(db, request.userId, 'ticket_reopen', decision === 'approved' ? 'Reopen approved' : 'Reopen denied', decision === 'approved' ? 'Your support ticket has been reopened.' : ('Your reopen request was denied' + (note ? ': ' + note : '.')), '/support/' + request.id);
+      audit(db, { actorDiscordId: reviewerDiscordId, action: 'support_reopen_' + decision, targetType: 'support', targetId: request.id, after: { note } });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
