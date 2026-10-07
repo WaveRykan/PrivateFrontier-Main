@@ -233,7 +233,7 @@ function notify(db, userId, type, title, message = '', href = '') {
   const value = String(type || '');
   let category = null;
   if (value.startsWith('match') || value === 'rematch') category = 'matches';
-  else if (value.startsWith('ticket') || value === 'moderation') category = 'support';
+  else if (value.startsWith('ticket')) category = 'support';
   else if (value.startsWith('team')) category = 'teams';
   else if (value === 'referral') category = 'referrals';
   else if (value === 'tournament') category = 'tournaments';
