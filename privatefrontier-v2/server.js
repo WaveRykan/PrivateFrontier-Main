@@ -472,7 +472,8 @@ async function handler(req, res) {
     const category = String(body.category || '');
     const details = String(body.details || '').trim();
     const evidenceUrl = String(body.evidenceUrl || '').trim();
-    const matchId = extractMatchId(body.matchLink || body.matchId || '');
+    const rawMatchLink = String(body.matchLink || body.matchId || '').trim();
+    const matchId = extractMatchId(rawMatchLink);
     const categoryInfo = SUPPORT_CATEGORIES[category];
     const openCount = db.supportRequests.filter((r) => r.userId === auth.user.id && r.status === 'open').length;
 
@@ -480,6 +481,7 @@ async function handler(req, res) {
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
       : details.length > 3500 ? 'Support details are too long.'
       : !validExternalUrl(evidenceUrl) ? 'Evidence link must be a valid http(s) URL.'
+      : rawMatchLink && !matchId ? 'Match link must point to a PrivateFrontier match.'
       : openCount >= 5 ? 'You already have several open support requests. Please wait for staff to review them.'
       : '';
 
