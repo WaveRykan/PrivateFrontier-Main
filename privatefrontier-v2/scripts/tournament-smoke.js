@@ -294,7 +294,17 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.ok(['open','full'].includes(t.status));
   assert.equal(t.entrants.every(e=>!e.checkedInAt),true);
 
-  tournaments.startTournament(db,t,'usr_admin');
+  // Reopening registration intentionally clears check-ins but keeps the
+  // tournament's check-in requirement. Re-open check-in and confirm every
+  // remaining entrant before starting.
+  assert.ok(tournaments.openCheckIn(db,t,'usr_admin').tournament);
+  for (const entrant of t.entrants) {
+    const entrantUser=db.users.find(u=>u.id===entrant.id);
+    assert.ok(entrantUser);
+    assert.ok(tournaments.checkInEntrant(db,t,entrantUser).entrant.checkedInAt);
+  }
+
+  assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
   assert.equal(t.entrants.slice().sort((a,b)=>a.seed-b.seed)[0].id,'usr_4','manual #1 seed should stay first when bracket starts');
 })();
 
