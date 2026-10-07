@@ -41,7 +41,7 @@ function isLadderFormat(tournament) {
 function ensureTournament(tournament) {
   if (!tournament || typeof tournament !== 'object') return tournament;
   if (!FORMAT_LABELS[tournament.format]) tournament.format = 'single_elimination';
-  if (!['registration','random','ranked'].includes(tournament.seeding)) tournament.seeding = 'registration';
+  if (!['registration','random','ranked','manual'].includes(tournament.seeding)) tournament.seeding = 'registration';
   if (!Array.isArray(tournament.entrants)) tournament.entrants = [];
   if (!Array.isArray(tournament.bracketStages)) tournament.bracketStages = [];
   if (!Array.isArray(tournament.playerIds)) tournament.playerIds = [];
@@ -274,6 +274,12 @@ function seededEntrants(db, tournament, entrants) {
     }
   } else if (tournament.seeding === 'ranked') {
     list.sort((a, b) => deterministicRankScore(db, tournament, b) - deterministicRankScore(db, tournament, a) || a.registrationIndex - b.registrationIndex);
+  } else if (tournament.seeding === 'manual') {
+    list.sort((a, b) => {
+      const aSeed = Number.isFinite(Number(a.seed)) && Number(a.seed) > 0 ? Number(a.seed) : Number.MAX_SAFE_INTEGER;
+      const bSeed = Number.isFinite(Number(b.seed)) && Number(b.seed) > 0 ? Number(b.seed) : Number.MAX_SAFE_INTEGER;
+      return aSeed - bSeed || a.registrationIndex - b.registrationIndex;
+    });
   } else {
     list.sort((a, b) => a.registrationIndex - b.registrationIndex);
   }
