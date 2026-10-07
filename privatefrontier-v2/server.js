@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const querystring = require('querystring');
 
-const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify } = require('./lib/store');
+const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify, snapshotSupportTranscript } = require('./lib/store');
 const { createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
 const views = require('./lib/html');
 const v9 = require('./lib/v9');
@@ -865,6 +865,7 @@ async function handler(req, res) {
       if (status === 'resolved' && actorRole === 'staff') notify(db, request.userId, 'ticket_resolved', 'Support ticket resolved', (request.resolutionCategory || 'Resolved') + ': ' + (request.resolutionReason || ''), '/support/' + request.id);
       if (status === 'escalated') for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_emergency', 'Emergency support escalation', request.id + ' needs higher-level review.', '/support/' + request.id);
       audit(db, { actorDiscordId, action: 'support_status_' + status, targetType: 'support', targetId: request.id, after: { status, resolutionCategory: request.resolutionCategory, resolutionReason: request.resolutionReason } });
+      if (status === 'resolved') snapshotSupportTranscript(db, request);
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
