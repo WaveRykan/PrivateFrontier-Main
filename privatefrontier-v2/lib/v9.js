@@ -158,6 +158,7 @@ function expireMatchOffers(db){
 }
 function createMatchOffer(db,old,fromUser,type='rematch'){
   if(!old||old.status!=='settled'||!isCaptain(old,fromUser.id))return {error:'Only a captain from a settled match can send this offer.'};
+  if(old.source==='tournament'||old.tournamentId)return {error:'Tournament matches advance the bracket and cannot create rematch or Double offers.'};
   type=type==='double'?'double':'rematch';
   const toUserId=opponentId(old,fromUser.id);
   if(!toUserId)return {error:'The opposing captain could not be found.'};
@@ -248,37 +249,45 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   const winners=sideIds(match,winningSide);
   const players=matchPlayerIds(match);
   if(!winners.length||players.length<2)return false;
-  const pool=Number(match.entryCents||0)*players.length;
-  const fee=Math.round(pool*Number(db.settings.platformFeePercent||10)/100);
-  const prize=pool-fee;
-  const each=Math.floor(prize/winners.length);
-  let remainder=prize-(each*winners.length);
+  const tournamentMatch=match.source==='tournament'||Boolean(match.tournamentId);
+  const pool=tournamentMatch?0:Number(match.entryCents||0)*players.length;
+  const fee=tournamentMatch?0:Math.round(pool*Number(db.settings.platformFeePercent||10)/100);
+  const prize=tournamentMatch?0:pool-fee;
   const winnerPayouts=[];
-  for(const uid of winners){
-    const payout=each+(remainder>0?1:0);if(remainder>0)remainder--;
-    appendLedger(db,{userId:uid,amountCents:payout,type:'match_prize',matchId:match.id,note:'Match prize'});
-    winnerPayouts.push({userId:uid,amountCents:payout});
+  if(!tournamentMatch){
+    const each=Math.floor(prize/winners.length);
+    let remainder=prize-(each*winners.length);
+    for(const uid of winners){
+      const payout=each+(remainder>0?1:0);if(remainder>0)remainder--;
+      appendLedger(db,{userId:uid,amountCents:payout,type:'match_prize',matchId:match.id,note:'Match prize'});
+      winnerPayouts.push({userId:uid,amountCents:payout});
+    }
+    appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% PrivateFrontier platform fee'});
   }
-  appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% PrivateFrontier platform fee'});
   match.status='settled';match.winnerId=winnerId;match.winnerPlayerIds=[...winners];match.winnerPayouts=winnerPayouts;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
   const label=match.mode==='2v2'?'Winning team':'Winner';
-  addSystem(match,'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+money(prize)+' paid across the winning side.','settled',winnerId,{feeCents:fee,reason});
-  audit(db,{actorUserId:by==='players'?winnerId:null,action:'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason}});
-  for(const uid of winners)notify(db,uid,'match_result','Match won',(winnerPayouts.find(x=>x.userId===uid)?.amountCents?money(winnerPayouts.find(x=>x.userId===uid).amountCents):'Prize')+' was added to your available Token balance.','/matches/'+match.id);
-  for(const uid of players.filter(uid=>!winners.includes(uid)))notify(db,uid,'match_result','Match settled','The result for '+match.id+' has been settled.','/matches/'+match.id);
-  for(const captainId of [match.creatorId,match.joinerId].filter(Boolean)){
-    const captain=db.users.find(u=>u.id===captainId);if(!captain)continue;
-    const side=captainId===match.creatorId?'creator':'joiner';
-    const teammateId=match.mode==='2v2'?sideIds(match,side).find(uid=>uid!==captainId):null;
-    const teamId=side==='creator'?match.creatorTeamId:match.joinerTeamId;
-    captain.lastMatchSettings={
-      mode:match.mode,region:match.region,ruleset:match.ruleset,firstTo:match.firstTo,entryCents:match.entryCents,
-      platformPreference:match.platformPreference,strictPlatformLock:Boolean(match.strictPlatformLock),
-      visibility:match.visibility,spectatorVisible:match.spectatorVisible!==false,
-      rosterChoice:match.mode==='2v2'&&teamId&&teammateId?teamId+'|'+teammateId:null
-    };
+  addSystem(match,tournamentMatch
+    ?'Tournament match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. The bracket will advance automatically.'
+    :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+money(prize)+' paid across the winning side.',
+    'settled',winnerId,{feeCents:fee,reason,tournamentId:match.tournamentId||null});
+  audit(db,{actorUserId:by==='players'?winnerId:null,action:tournamentMatch?'tournament_match_settled':'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason,tournamentId:match.tournamentId||null}});
+  for(const uid of winners)notify(db,uid,tournamentMatch?'tournament':'match_result',tournamentMatch?'Tournament match won':'Match won',tournamentMatch?'Your result was confirmed. The bracket will advance shortly.':((winnerPayouts.find(x=>x.userId===uid)?.amountCents?money(winnerPayouts.find(x=>x.userId===uid).amountCents):'Prize')+' was added to your available Token balance.'),tournamentMatch?'/tournaments/'+match.tournamentId:'/matches/'+match.id);
+  for(const uid of players.filter(uid=>!winners.includes(uid)))notify(db,uid,tournamentMatch?'tournament':'match_result',tournamentMatch?'Tournament match settled':'Match settled',tournamentMatch?'Your tournament result was confirmed.':'The result for '+match.id+' has been settled.',tournamentMatch?'/tournaments/'+match.tournamentId:'/matches/'+match.id);
+  if(!tournamentMatch){
+    for(const captainId of [match.creatorId,match.joinerId].filter(Boolean)){
+      const captain=db.users.find(u=>u.id===captainId);if(!captain)continue;
+      const side=captainId===match.creatorId?'creator':'joiner';
+      const teammateId=match.mode==='2v2'?sideIds(match,side).find(uid=>uid!==captainId):null;
+      const teamId=side==='creator'?match.creatorTeamId:match.joinerTeamId;
+      captain.lastMatchSettings={
+        mode:match.mode,region:match.region,ruleset:match.ruleset,firstTo:match.firstTo,entryCents:match.entryCents,
+        platformPreference:match.platformPreference,strictPlatformLock:Boolean(match.strictPlatformLock),
+        visibility:match.visibility,spectatorVisible:match.spectatorVisible!==false,
+        rosterChoice:match.mode==='2v2'&&teamId&&teammateId?teamId+'|'+teammateId:null
+      };
+    }
+    for(const uid of players)qualifyReferrals(db,uid);
   }
-  for(const uid of players)qualifyReferrals(db,uid);
   return true;
 }
 function refund(db,match,reason='Match cancelled',status='cancelled'){
@@ -928,6 +937,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const m=db.matches.find(x=>x.id===cancelBeforeStart[1]);
     if(!m||!participant(m,auth.user.id)||!['waiting','ready'].includes(m.status))return redirect(res,'/matches?msg='+encodeURIComponent('This match can no longer be cancelled before start.')),true;
+    if(m.source==='tournament'||m.tournamentId)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Tournament matches cannot be cancelled by players. Staff can resolve a no-show or forfeit.')),true;
     if(m.status==='waiting'&&m.creatorId!==auth.user.id)return redirect(res,'/matches/'+m.id),true;
     refund(db,m,m.status==='waiting'?'Host cancelled before an opponent joined':'A player cancelled during the ready check');
     audit(db,{actorUserId:auth.user.id,action:'match_cancelled_before_start',targetType:'match',targetId:m.id});
@@ -943,7 +953,9 @@ async function handle(ctx){
     if(m.status!=='ready'||!participant(m,auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The ready check is no longer active.')),true;
     m.readyUserIds=Array.isArray(m.readyUserIds)?m.readyUserIds:[];
     if(!m.readyUserIds.includes(auth.user.id)){
-      if(!hasEntryLock(db,m.id,auth.user.id)){
+      if(m.source==='tournament'||m.tournamentId){
+        addSystem(m,'@'+auth.user.username+' is ready for the tournament match.','ready',auth.user.id);
+      }else if(!hasEntryLock(db,m.id,auth.user.id)){
         if(auth.user.maxEntryCents&&Number(m.entryCents)>Number(auth.user.maxEntryCents))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This entry is above your personal maximum entry setting. Change it in Settings if you still want to play.')),true;
         if(userBalance(db,auth.user.id)<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
         appendLedger(db,{userId:auth.user.id,amountCents:-Number(m.entryCents||0),type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
@@ -978,6 +990,7 @@ async function handle(ctx){
   if(req.method==='POST'&&cancelVote){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===cancelVote[1]);
     if(!m||!isCaptain(m,auth.user.id)||!['active','confirming','disputed'].includes(m.status))return redirect(res,'/matches'),true;
+    if(m.source==='tournament'||m.tournamentId)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Tournament matches cannot be cancelled by player vote. Contact staff for a forfeit or no-show.')),true;
     m.cancelVotes=Array.isArray(m.cancelVotes)?m.cancelVotes:[];
     if(!m.cancelVotes.includes(auth.user.id)){
       m.cancelVotes.push(auth.user.id);addSystem(m,'@'+auth.user.username+' voted to cancel the match.','cancel_vote',auth.user.id);
