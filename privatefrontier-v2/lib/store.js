@@ -47,6 +47,8 @@ function normalizeDb(db) {
     if (request.resolvedByDiscordId === undefined) request.resolvedByDiscordId = null;
     if (request.emergencyEscalatedAt === undefined) request.emergencyEscalatedAt = null;
     if (request.emergencyEscalatedByDiscordId === undefined) request.emergencyEscalatedByDiscordId = null;
+    if (request.emergencyMisuseWarningAt === undefined) request.emergencyMisuseWarningAt = null;
+    if (request.emergencyMisuseWarningByDiscordId === undefined) request.emergencyMisuseWarningByDiscordId = null;
     if (!Number.isInteger(request.discordStateVersion)) request.discordStateVersion = 0;
     if (!Number.isInteger(request.discordStateDeliveredVersion)) request.discordStateDeliveredVersion = 0;
   }
