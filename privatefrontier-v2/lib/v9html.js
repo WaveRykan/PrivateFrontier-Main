@@ -251,6 +251,39 @@ function supportThreadPage(db,user,request,message=''){
   <script>(()=>{const list=document.getElementById('supportMessages'),sync=document.getElementById('syncState'),escH=v=>String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));function render(data){sync.textContent=data.discordConnected?'Synced with Discord':'Connecting…';list.innerHTML=data.messages.map(m=>'<div class="support-message '+(m.authorRole==='staff'?'staff':'user')+' '+(m.kind==='system'?'system':'')+'"><div class="support-message-meta"><b>'+escH(m.authorName||'System')+'</b><span>'+escH(m.source||'website')+' · '+new Date(m.createdAt).toLocaleString()+'</span></div><p>'+escH(m.content||'')+'</p>'+(m.attachments||[]).map(a=>a.kind==='image'?'<a href="'+escH(a.url)+'" target="_blank"><img class="chat-thumb" src="'+escH(a.url)+'"></a>':'<a class="file-card" href="'+escH(a.url)+'" target="_blank">📎 '+escH(a.name||'Attachment')+'</a>').join('')+'</div>').join('')}setInterval(()=>fetch('/support/${esc(request.id)}/messages',{headers:{accept:'application/json'}}).then(r=>r.ok?r.json():null).then(x=>x&&render(x)).catch(()=>{}),3000)})()</script></main>`});
 }
 
+function adminPlatformPage(db,user,message=''){
+  const m=db.settings.maintenance||{};
+  const announcements=(db.announcements||[]).slice().reverse().slice(0,12);
+  return base.layout({title:'Platform Controls',user,active:'admin',body:`<main class="app-shell">${notice(message)}
+    <section class="page-head"><div><div class="eyebrow">OWNER CONTROL</div><h1>Platform controls</h1><p class="muted">Maintenance switches and announcements are audited. Disabling one feature does not require taking the whole site offline.</p></div><div class="page-head-actions"><a class="button secondary" href="/admin/audit">Audit log</a><a class="button secondary" href="/admin">← Admin</a></div></section>
+    <div class="settings-grid">
+      <form class="panel stack" method="post" action="/admin/platform/maintenance">
+        <div class="panel-head"><h3>Maintenance</h3><span>Feature-specific</span></div>
+        <label class="toggle-row"><span><b>Global maintenance</b><small>Shows a banner and blocks match create/join + support creation.</small></span><input type="checkbox" name="enabled" value="1" ${m.enabled?'checked':''}></label>
+        <label>Banner message</label><input name="message" maxlength="180" value="${esc(m.message||'')}" placeholder="Maintenance in progress">
+        <label class="toggle-row"><span><b>Match creation</b></span><input type="checkbox" name="matchCreate" value="1" ${m.matchCreate?'checked':''}></label>
+        <label class="toggle-row"><span><b>Match joining</b></span><input type="checkbox" name="matchJoin" value="1" ${m.matchJoin?'checked':''}></label>
+        <label class="toggle-row"><span><b>Token transactions</b><small>Protects sensitive non-settlement account changes such as connection fees.</small></span><input type="checkbox" name="transactions" value="1" ${m.transactions?'checked':''}></label>
+        <label class="toggle-row"><span><b>Support creation</b><small>Existing ticket conversations remain readable.</small></span><input type="checkbox" name="support" value="1" ${m.support?'checked':''}></label>
+        <button class="primary" type="submit">Save maintenance controls</button>
+      </form>
+      <form class="panel stack" method="post" action="/admin/announcements">
+        <div class="panel-head"><h3>Publish announcement</h3><span>Appears in user inboxes</span></div>
+        <label>Title</label><input name="title" minlength="3" maxlength="100" required>
+        <label>Message</label><textarea name="message" minlength="5" maxlength="1500" rows="6" required></textarea>
+        <label>Optional link</label><input name="href" maxlength="300" placeholder="/tournaments">
+        <button class="primary" type="submit">Publish announcement</button>
+      </form>
+    </div>
+    <section class="panel"><div class="panel-head"><h3>Recent announcements</h3><span>${announcements.length}</span></div><div class="announcement-list">${announcements.map(a=>`<div><span><b>${esc(a.title)}</b><small>${esc(a.message)} · ${fmt(a.createdAt)}</small></span>${a.href?`<a href="${esc(a.href)}">Open →</a>`:''}</div>`).join('')||'<div class="empty">No announcements yet.</div>'}</div></section>
+  </main>`});
+}
+
+function auditPage(db,user){
+  const rows=(db.auditLog||[]).slice().reverse().slice(0,150);
+  return base.layout({title:'Audit Log',user,active:'admin',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">IMMUTABLE HISTORY</div><h1>Audit log</h1><p class="muted">Important Token, match, support, moderation, team and account actions.</p></div><a class="button secondary" href="/admin/platform">← Platform controls</a></section><section class="panel audit-table">${rows.map(row=>{const actor=p(db,row.actorUserId);return `<div><code>${esc(row.id)}</code><span><b>${esc(row.action)}</b><small>${actor?'@'+esc(actor.username):row.actorDiscordId?'Discord '+esc(row.actorDiscordId):'System'} · ${fmt(row.createdAt)}</small></span><span><small>${esc(row.targetType||'')}</small><b>${esc(row.targetId||'')}</b></span></div>`}).join('')||'<div class="empty">No V9 audit entries yet.</div>'}</section></main>`});
+}
+
 function searchPage(db,user,q=''){
   const query=String(q||'').trim().toLowerCase();
   const players=query?db.users.filter(u=>!u.bannedAt&&(u.username||'').toLowerCase().includes(query)).slice(0,10):[];
@@ -260,4 +293,4 @@ function searchPage(db,user,q=''){
   return base.layout({title:'Search',user,active:'search',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">GLOBAL SEARCH</div><h1>Find anything</h1><p class="muted">Players, teams, match IDs and tournaments.</p></div></section><form class="player-search"><input name="q" value="${esc(q)}" placeholder="Search"><button class="primary">Search</button></form>${query?`<section class="search-results">${players.map(x=>`<a class="panel search-result" href="/players/${encodeURIComponent(x.username)}"><b>@${esc(x.username)}</b><span>Player</span></a>`).join('')}${teams.map(x=>`<a class="panel search-result" href="/teams"><b>${esc(x.name)}</b><span>Team · ${esc(x.id)}</span></a>`).join('')}${matches.map(x=>`<a class="panel search-result" href="/matches/${esc(x.id)}"><b>${esc(x.id)}</b><span>Match · ${esc(x.status)}</span></a>`).join('')}${tournaments.map(x=>`<a class="panel search-result" href="/tournaments"><b>${esc(x.title)}</b><span>Tournament · ${esc(x.id)}</span></a>`).join('')}${!players.length&&!teams.length&&!matches.length&&!tournaments.length?'<div class="panel empty-state">No results.</div>':''}</section>`:''}</main>`});
 }
 
-module.exports={onboardingPage,settingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,searchPage};
+module.exports={onboardingPage,settingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage};
