@@ -430,8 +430,12 @@ function ensureDiscordUser(db, identity, member, requestIp) {
     user = {
       id: id('usr'),
       username: sanitizeDiscordUsername(identity, db),
+      displayName: String(identity.global_name || identity.username || '').slice(0, 32),
       isAdmin: Boolean(DISCORD_OWNER_ID && identity.id === DISCORD_OWNER_ID),
       discordId: identity.id,
+      onboardingCompletedAt: null,
+      preferredPlatform: 'Both',
+      primaryRegion: '',
       createdAt: now()
     };
     db.users.push(user);
@@ -450,6 +454,13 @@ function ensureDiscordUser(db, identity, member, requestIp) {
   user.discordAvatar = identity.avatar || null;
   user.discordRoleIds = Array.isArray(member.roles) ? member.roles : [];
   user.discordVerifiedAt = now();
+  user.displayName = user.displayName || identity.global_name || identity.username || user.username;
+  user.connections = user.connections || {};
+  user.connections.discord = {
+    status: 'connected',
+    username: identity.username,
+    connectedAt: user.discordVerifiedAt
+  };
   user.lastSeenAt = now();
   rememberUserIp(user, requestIp);
 
@@ -1121,10 +1132,38 @@ async function handler(req, res) {
         return send(res, 403, views.discordAccessDeniedPage('Access from this network is restricted.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
       }
 
-      const session = createSession(db, user.id);
+      if (linked.created) {
+        const refCode = String(parseCookies(req).pf_ref || '').toUpperCase();
+        const referrer = refCode ? db.users.find((u) => u.referralCode === refCode && u.id !== user.id) : null;
+        if (referrer) {
+          user.referredByUserId = referrer.id;
+          db.referrals.push({
+            id: id('ref'),
+            referrerUserId: referrer.id,
+            referredUserId: user.id,
+            status: 'pending',
+            createdAt: now(),
+            qualifiedAt: null,
+            rewardedAt: null
+          });
+        }
+      }
+
+      if (!user.referralCode) {
+        let code;
+        do { code = crypto.randomBytes(4).toString('hex').toUpperCase(); }
+        while (db.users.some((u) => u.referralCode === code));
+        user.referralCode = code;
+      }
+
+      const session = createSession(db, user.id, {
+        ip: requestIp,
+        userAgent: req.headers['user-agent'] || ''
+      });
       saveDb(db);
-      return redirect(res, linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. PrivateFrontier account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.'), {
-        'Set-Cookie': [sessionCookie(session), clearOauthStateCookie()]
+      const destination = (!user.onboardingCompletedAt && !user.isAdmin) ? '/onboarding' : '/dashboard';
+      return redirect(res, destination + (destination === '/dashboard' ? '?msg=' + encodeURIComponent(linked.created ? 'Discord verified. PrivateFrontier account created.' : 'Signed in with Discord.') : ''), {
+        'Set-Cookie': [sessionCookie(session), clearOauthStateCookie(), 'pf_ref=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0']
       });
     } catch (err) {
       console.error('[discord oauth]', err);
