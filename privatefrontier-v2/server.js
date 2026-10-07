@@ -912,15 +912,24 @@ async function handler(req, res) {
         externalUrl: String(a.externalUrl || '').slice(0,1000)
       })) : [];
       if ((!content && attachments.length === 0) || content.length > 2000) return sendJson(res, 400, { message: 'Message or attachment required. Text must be at most 2000 characters.' });
+      const discordAuthorRole = body.authorRole === 'user' ? 'user' : 'staff';
       const message = createSupportMessage(request, {
         authorDiscordId: String(body.authorDiscordId || ''),
         authorName: String(body.authorName || 'Staff'),
-        authorRole: body.authorRole === 'user' ? 'user' : 'staff',
+        authorRole: discordAuthorRole,
         source: 'discord',
         content,
         attachments,
         discordDeliveredAt: now()
       });
+      if (discordAuthorRole === 'staff') {
+        addNotification(db, request.userId, {
+          type: 'support',
+          title: 'New support reply',
+          message: content ? String(body.authorName || 'Staff') + ': ' + content.slice(0, 140) : 'Staff sent an attachment.',
+          href: '/support/' + request.id
+        });
+      }
       saveDb(db);
       return sendJson(res, 201, { message: { id: message.id } });
     }
@@ -2165,6 +2174,14 @@ async function handler(req, res) {
       source: 'website',
       content: messageText
     });
+    if (auth.user.isAdmin && auth.user.id !== request.userId) {
+      addNotification(db, request.userId, {
+        type: 'support',
+        title: 'New support reply',
+        message: '@' + auth.user.username + ': ' + messageText.slice(0, 140),
+        href: '/support/' + request.id
+      });
+    }
     saveDb(db);
     return redirect(res, '/support/' + request.id);
   }
