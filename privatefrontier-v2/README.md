@@ -5,21 +5,21 @@ PrivateFrontier is a private, Discord-gated competitive match platform for the F
 ## V9 systems
 
 - Discord OAuth + Verified-role gating and first-login PC/Mobile/Both + EU/NA/ME onboarding.
-- Separate PrivateFrontier username, display name, and Discord username.
+- Separate PrivateFrontier username, display name, and Discord username, with a 24-hour display-name change cooldown and security notification.
 - Private player markers and notes that only the marker owner can see; no player-blocking feature.
 - Recent opponents, sessions/devices, security alerts, notifications and unread indicators.
-- Token ledger with unique transaction IDs, available/locked balances, refunds, prizes, referral rewards, admin adjustments, and future Roblox unlink fees.
+- Token ledger with unique transaction IDs, available/locked balances, refunds, prizes, referral rewards, admin adjustments, future Roblox unlink fees, and an original PrivateFrontier Token mark in the UI.
 - 10% platform fee fixed in V9. Example: two 0.5 Token entries -> 1.00 pool -> 0.10 fee -> 0.90 winner payout.
 - Entry presets 0.5 / 1 / 2 / 5 / 10, custom amount, All In confirmation, and owner-configurable min/max limits.
-- Public/private-code matches, code expiry/regeneration, Quick Match, two saved presets, remembered filters, rematches, and spectator privacy.
+- Public/private-code matches, code expiry/regeneration, Quick Match based on each captain's last settled round, two saved/favorite presets, remembered filters, rematches, and spectator privacy.
 - PC / Mobile / Both preference, with optional strict platform lock.
 - Ready check, server-backed timers, pre-start cancellation/refund, live player chat, permanent activity timeline, and two-sided cancel voting.
 - Result reporting unlocks after 2 minutes. Conflicting reports start a 3-minute Streamable evidence round.
-- One proof vs no proof can settle on timeout; both or neither go to staff review. Staff can pause/extend/request another evidence round, award a side, or no-contest/refund with a required reason.
-- Support controls both outside and inside live chat, required staff resolution category/reason, transcripts, feedback, duplicate/cooldown protection, reopen/emergency flows, and website<->Discord sync.
+- One proof vs no proof can settle on timeout; both or neither go to staff review. Staff can pause, extend evidence by 1–3 minutes, request another evidence round, award a side, or no-contest/refund with a required reason.
+- Support controls both outside and inside live chat, required staff resolution category/reason, immutable resolution transcript snapshots plus live transcripts, feedback, duplicate/cooldown protection, reopen/emergency flows, and website<->Discord sync.
 - Safe website support attachments: PNG/JPEG/WEBP/GIF/PDF/plain text, maximum 5 files and about 15 MB total, signature validation, private authenticated retrieval for FrontierBOT.
 - Teams with Owner / Captain / Member roles, expiring invites, activity log, and ownership transfer.
-- Connections page: Discord is real; Roblox/Twitch/X are honest placeholders until their real integrations are built. Roblox unlink logic is prepared for a future verified connection and costs 2 Tokens.
+- Connections page: Discord is real; Roblox/Twitch/X are honest placeholders until their real integrations are built. First-login onboarding also shows Roblox as optional Coming Soon. Roblox unlink logic is prepared for a future verified connection and costs 2 Tokens.
 - Referrals with qualification rules and configurable rewards; account creation by itself does not qualify.
 - Streamer Mode, privacy preview, notification preferences, global search, announcements, audit log, staff notes, account standing, and feature-specific maintenance controls.
 
