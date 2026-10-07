@@ -773,8 +773,8 @@ function ticketRoomPermissionOverwrites(guild, supportHub, config, ticket) {
   add(guild.roles.everyone.id, OverwriteType.Role, 0n, denyView);
   add(guild.members.me?.id, OverwriteType.Member);
   add(guild.ownerId, OverwriteType.Member);
-  add(config.staffRoleId, OverwriteType.Role);
-  add(config.higherUpsRoleId, OverwriteType.Role);
+  if (config.staffRoleId && guild.roles.cache.has(config.staffRoleId)) add(config.staffRoleId, OverwriteType.Role);
+  if (config.higherUpsRoleId && guild.roles.cache.has(config.higherUpsRoleId)) add(config.higherUpsRoleId, OverwriteType.Role);
   add(ticket.discordUserId, OverwriteType.Member);
 
   return overwrites;
