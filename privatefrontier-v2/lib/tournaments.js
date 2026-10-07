@@ -63,7 +63,7 @@ function ensureTournament(tournament) {
   if (!Array.isArray(tournament.groups)) tournament.groups = [];
   if (!Array.isArray(tournament.groupRoundSchedule)) tournament.groupRoundSchedule = [];
   tournament.swissRounds = Math.max(2, Math.min(10, Number(tournament.swissRounds || Math.max(3, Math.ceil(Math.log2(Math.max(2, tournament.maxEntrants))) + 1))));
-  tournament.openDurationMinutes = Math.max(0, Math.min(1440, Number(tournament.openDurationMinutes || 60)));
+  tournament.openDurationMinutes = Math.max(0, Math.min(1440, Number(tournament.openDurationMinutes ?? 60)));
   tournament.maxOpponentRepeats = Math.max(1, Math.min(20, Number(tournament.maxOpponentRepeats || 2)));
   tournament.repeatCooldownMinutes = Math.max(0, Math.min(1440, Number(tournament.repeatCooldownMinutes || 10)));
   tournament.pointsPerWin = Math.max(0, Math.min(100, Number(tournament.pointsPerWin ?? 3)));
