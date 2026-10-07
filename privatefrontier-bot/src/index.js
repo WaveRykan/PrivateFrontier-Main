@@ -218,6 +218,27 @@ class PlatformApi {
       body: JSON.stringify({ discordId })
     });
   }
+
+  supportReopenRequest(requestId, payload) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/reopen-request', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  supportReopenReviewLink(requestId, channelId, messageId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/reopen-review-link', {
+      method: 'POST',
+      body: JSON.stringify({ channelId, messageId })
+    });
+  }
+
+  supportReopenDecision(requestId, decision, reviewerDiscordId, note = '') {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/reopen-decision', {
+      method: 'POST',
+      body: JSON.stringify({ decision, reviewerDiscordId, note })
+    });
+  }
 }
 
 const api = new PlatformApi();
