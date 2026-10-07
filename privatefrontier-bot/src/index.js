@@ -867,6 +867,7 @@ function reviewRoomOverwrites(guild, config) {
     PermissionFlagsBits.AttachFiles;
 
   if (guild.members.me?.id) overwrites.push({ id: guild.members.me.id, type: OverwriteType.Member, allow, deny: 0n });
+  if (guild.ownerId) overwrites.push({ id: guild.ownerId, type: OverwriteType.Member, allow, deny: 0n });
   if (config.staffRoleId) overwrites.push({ id: config.staffRoleId, type: OverwriteType.Role, allow, deny: 0n });
   if (config.higherUpsRoleId && config.higherUpsRoleId !== config.staffRoleId) {
     overwrites.push({ id: config.higherUpsRoleId, type: OverwriteType.Role, allow, deny: 0n });
