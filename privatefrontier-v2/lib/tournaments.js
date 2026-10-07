@@ -492,6 +492,11 @@ function roundRobinRounds(ids) {
   return rounds;
 }
 
+function scheduledEntrantAvailable(tournament, entrantId) {
+  const entrant = entrantRecord(tournament, entrantId);
+  return Boolean(entrant && !['withdrawn','no_show','disqualified','eliminated'].includes(String(entrant.status)));
+}
+
 function createCompetitionStage(db, tournament, label, kind, pairs, extra = {}) {
   const stage = {
     id: id('tstage'),
@@ -521,8 +526,24 @@ function createCompetitionStage(db, tournament, label, kind, pairs, extra = {}) 
       ...meta
     };
     stage.matches.push(node);
+
+    const aAvailable = scheduledEntrantAvailable(tournament, entrantAId);
+    const bAvailable = scheduledEntrantAvailable(tournament, entrantBId);
+    if (!aAvailable && !bAvailable) {
+      node.status = 'void';
+      node.settledAt = now();
+      node.reason = 'Both scheduled entrants are unavailable.';
+      continue;
+    }
+    if (aAvailable !== bAvailable) {
+      const winnerEntrantId = aAvailable ? entrantAId : entrantBId;
+      recordStandingResult(db, tournament, stage, node, winnerEntrantId, 'Automatic forfeit: opponent unavailable');
+      continue;
+    }
+
     createTournamentMatch(db, tournament, stage, node);
   }
+  if (stage.matches.length && stage.matches.every((node) => ['settled','bye','void'].includes(node.status))) stage.completedAt = now();
   tournament.bracketStages.push(stage);
   return stage;
 }
@@ -863,7 +884,7 @@ function entrantIdForMatchWinner(db, tournament, bracketMatch, match) {
 }
 
 function stageComplete(stage) {
-  return stage.matches.every((match) => ['settled','bye'].includes(match.status));
+  return stage.matches.every((match) => ['settled','bye','void'].includes(match.status));
 }
 
 function awardTournamentPrize(db, tournament, championEntrantId) {
