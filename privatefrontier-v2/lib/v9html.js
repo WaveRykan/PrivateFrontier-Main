@@ -226,6 +226,8 @@ function matchPage(db,user,m,message=''){
   const currentEvidence=(m.evidence||[]).filter(e=>Number(e.round||1)===evidenceRound);
   const evidence=currentEvidence.find(e=>e.userId===user.id);
   const pot=Number(m.entryCents||0)*2,fee=Math.round(pot*.10),winnerTake=pot-fee;
+  const hideMatch=participant&&Boolean(user.streamerMode?.enabled&&user.streamerMode?.hideMatchDetails);
+  const shownMatchId=hideMatch?'mat_••••••••':m.id,shownPrivateCode=hideMatch?'••••••••':m.privateCode;
   const feed=[...(m.events||[]).map(x=>({...x,feedType:'event'})),...(m.chat||[]).map(x=>({...x,feedType:'chat'}))].sort((x,y)=>new Date(x.createdAt)-new Date(y.createdAt));
   const system=(x)=>`<div class="match-system-event"><span>●</span><b>${esc(x.text||x.type)}</b><small>${fmt(x.createdAt)}</small></div>`;
   const chat=(x)=>{const u=p(db,x.userId);return `<div class="match-chat-message"><b>@${esc(u?.username||'Player')}</b><p>${esc(x.content||'')}</p><small>${fmt(x.createdAt)}</small></div>`};
@@ -244,9 +246,9 @@ function matchPage(db,user,m,message=''){
   } else if(m.status==='cancelled'||m.status==='no_contest') actions='<div class="neutral-box">This match ended without a winner and locked entries were refunded.</div>';
 
   return base.layout({title:`${m.mode} ${m.region}`,user,active:'matches',body:`<main class="app-shell match-shell">${notice(message)}
-  <div class="match-id-line"><a href="/matches">← Matches</a><span>${esc(m.id)} <button class="ghost small" data-copy="${esc(m.id)}">Copy</button></span></div>
+  <div class="match-id-line"><a href="/matches">← Matches</a><span>${esc(shownMatchId)} ${hideMatch?'':`<button class="ghost small" data-copy="${esc(m.id)}">Copy</button>`}</span></div>
   <section class="match-command"><div class="match-command-title"><div><div class="eyebrow">${m.visibility==='private'?'PRIVATE CODE MATCH':'COMPETITIVE MATCH'}</div><h1>${esc(m.mode)} · ${esc(m.region)}</h1><p>${esc(m.platformPreference||'both').toUpperCase()} ${m.strictPlatformLock?'· STRICT LOCK':'· PREFERENCE'} · ${esc(m.ruleset||'Standard')}</p></div><span class="status ${esc(m.status)}">${esc(m.status.toUpperCase())}</span></div>
-  <div class="match-meta-grid"><div><small>ENTRY / PLAYER</small><b>${money(m.entryCents)}</b></div><div><small>TOTAL POOL</small><b>${money(pot)}</b></div><div><small>PLATFORM FEE</small><b>${money(fee)} · 10%</b></div><div><small>WINNER TAKES</small><b>${money(winnerTake)}</b></div>${m.privateCode?`<div><small>PRIVATE CODE</small><b>${esc(m.privateCode)} <button class="ghost small" type="button" data-copy="${esc(m.privateCode)}">Copy</button></b></div>`:''}</div>
+  <div class="match-meta-grid"><div><small>ENTRY / PLAYER</small><b>${money(m.entryCents)}</b></div><div><small>TOTAL POOL</small><b>${money(pot)}</b></div><div><small>PLATFORM FEE</small><b>${money(fee)} · 10%</b></div><div><small>WINNER TAKES</small><b>${money(winnerTake)}</b></div>${m.privateCode?`<div><small>PRIVATE CODE</small><b>${esc(shownPrivateCode)} ${hideMatch?'':`<button class="ghost small" type="button" data-copy="${esc(m.privateCode)}">Copy</button>`}</b></div>`:''}</div>
   <div class="team-duel-grid"><article class="team-side">${avatar(a,'lg')}<div><strong>@${esc(a?.username||'Unknown')}</strong><small>${ready.includes(m.creatorId)?'READY':'NOT READY'}</small></div></article><div class="vs-core"><span>VS</span></div><article class="team-side">${b?avatar(b,'lg'):'<span class="avatar lg">?</span>'}<div><strong>${b?'@'+esc(b.username):'Open seat'}</strong><small>${b?(ready.includes(m.joinerId)?'READY':'NOT READY'):'WAITING'}</small></div></article></div></section>
   <section class="panel action-panel"><div class="panel-head"><h3>Match controls</h3><a href="/support?match=${encodeURIComponent(m.id)}">Support</a></div><div class="panel-body">${actions||'<div class="empty">Spectator view.</div>'}
   ${participant&&['active','confirming','disputed'].includes(m.status)?`<form method="post" action="/matches/${esc(m.id)}/cancel-vote"><button class="danger-outline" type="submit">${(m.cancelVotes||[]).includes(user.id)?'Cancel vote submitted':'Vote to cancel'}</button></form>`:''}
