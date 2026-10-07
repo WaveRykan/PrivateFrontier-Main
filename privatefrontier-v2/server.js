@@ -1157,7 +1157,7 @@ async function handler(req, res) {
     const rawMatchLink = String(body.matchLink || body.matchId || '').trim();
     const matchId = extractMatchId(rawMatchLink);
     const categoryInfo = SUPPORT_CATEGORIES[category];
-    const openCount = db.supportRequests.filter((r) => r.userId === auth.user.id && r.status === 'open').length;
+    const openCount = db.supportRequests.filter((r) => r.userId === auth.user.id && ['open', 'escalated'].includes(String(r.status || 'open'))).length;
 
     let invalid = !categoryInfo ? 'Choose a valid support category.'
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
@@ -1190,6 +1190,12 @@ async function handler(req, res) {
       evidenceUrl: evidenceUrl || null,
       details,
       status: 'open',
+      claimedByDiscordId: null,
+      claimedAt: null,
+      resolvedAt: null,
+      resolvedByDiscordId: null,
+      emergencyEscalatedAt: null,
+      emergencyEscalatedByDiscordId: null,
       discordChannelId: null,
       discordThreadId: null,
       discordStaffMessageId: null,
@@ -1224,7 +1230,7 @@ async function handler(req, res) {
     const auth = requireUser(req, res, db); if (!auth) return;
     const request = supportRequestForUser(db, supportReply[1], auth.user);
     if (!request) return send(res, 404, 'Support request not found.');
-    if (request.status !== 'open') return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('This support request is closed.'));
+    if (!['open', 'escalated'].includes(String(request.status || ''))) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('This support request is resolved.'));
     const body = await parseBody(req);
     const messageText = String(body.message || '').trim();
     if (!messageText || messageText.length > 2000) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Message must be between 1 and 2000 characters.'));
@@ -1275,17 +1281,30 @@ async function handler(req, res) {
     return send(res, 200, views.supportAdminPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
-  const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(close|reopen)$/);
+  const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(resolve|close|reopen)$/);
   if (req.method === 'POST' && supportAction) {
     const auth = requireAdmin(req, res, db); if (!auth) return;
     const request = db.supportRequests.find((r) => r.id === supportAction[1]);
     if (!request) return redirect(res, '/admin/support?msg=Support%20request%20not%20found');
-    request.status = supportAction[2] === 'close' ? 'closed' : 'open';
+    const action = supportAction[2];
+    if (action === 'reopen') {
+      request.status = 'open';
+      request.resolvedAt = null;
+      request.resolvedByDiscordId = null;
+      request.emergencyEscalatedAt = null;
+      request.emergencyEscalatedByDiscordId = null;
+    } else {
+      request.status = 'resolved';
+      request.resolvedAt = now();
+      request.resolvedByDiscordId = auth.user.discordId || null;
+      request.emergencyEscalatedAt = null;
+      request.emergencyEscalatedByDiscordId = null;
+    }
     request.updatedAt = now();
     request.updatedByUserId = auth.user.id;
-    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `${supportAction[2]} support request ${request.id}`, createdAt: now() });
+    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: (action === 'reopen' ? 'reopen' : 'resolve') + ' support request ' + request.id, createdAt: now() });
     saveDb(db);
-    return redirect(res, `/admin/support?msg=${encodeURIComponent('Support request updated')}`);
+    return redirect(res, '/admin/support?msg=' + encodeURIComponent(action === 'reopen' ? 'Support request reopened' : 'Support request resolved'));
   }
 
   if (req.method === 'GET' && pathname === '/admin') {
