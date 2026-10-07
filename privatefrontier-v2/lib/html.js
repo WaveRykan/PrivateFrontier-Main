@@ -15,6 +15,7 @@ function layout({ title, body, user=null, active='', flash='' }) {
       <a class="${active==='tournaments'?'active':''}" href="/tournaments">Tournaments</a>
       <a class="${active==='leaderboard'?'active':''}" href="/leaderboard">Leaderboard</a>
       <a class="${active==='players'?'active':''}" href="/players">Players</a>
+      <a class="${active==='teams'?'active':''}" href="/teams">Teams</a>
       <a class="${active==='wallet'?'active':''}" href="/wallet">Wallet</a>
       <a class="${active==='support'?'active':''}" href="/support">Support</a>
       ${user.isAdmin?`<a class="${active==='admin'?'active':''}" href="/admin">Admin</a>`:''}
