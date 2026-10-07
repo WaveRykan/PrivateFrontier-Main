@@ -307,6 +307,10 @@ function supportRequestForUser(db, requestId, user) {
   return null;
 }
 
+function supportDiscordChannelId(request) {
+  return String(request?.discordChannelId || request?.discordThreadId || '');
+}
+
 function createSupportMessage(request, data = {}) {
   request.messages = Array.isArray(request.messages) ? request.messages : [];
   const message = {
@@ -527,6 +531,7 @@ async function handler(req, res) {
         evidenceUrl: evidenceUrl || null,
         details,
         status: 'open',
+        discordChannelId: null,
         discordThreadId: null,
         discordStaffMessageId: null,
         messages: [],
@@ -550,7 +555,7 @@ async function handler(req, res) {
 
     if (req.method === 'GET' && pathname === '/api/bot/support/outbox') {
       const tickets = db.supportRequests
-        .filter((r) => r.status === 'open' && !r.discordThreadId && r.guildId)
+        .filter((r) => r.status === 'open' && !supportDiscordChannelId(r) && r.guildId)
         .slice(0, 20)
         .map((r) => {
           const user = db.users.find((u) => u.id === r.userId);
@@ -570,12 +575,13 @@ async function handler(req, res) {
 
       const messages = [];
       for (const request of db.supportRequests) {
-        if (!request.discordThreadId) continue;
+        const channelId = supportDiscordChannelId(request);
+        if (!channelId) continue;
         for (const message of request.messages || []) {
           if (message.source === 'website' && !message.discordDeliveredAt && message.kind !== 'initial') {
             messages.push({
               requestId: request.id,
-              threadId: request.discordThreadId,
+              channelId,
               message: {
                 id: message.id,
                 authorName: message.authorName,
@@ -596,7 +602,9 @@ async function handler(req, res) {
       const request = db.supportRequests.find((r) => r.id === linkSupport[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
       const body = await parseJsonBody(req);
-      request.discordThreadId = String(body.threadId || '');
+      const channelId = String(body.channelId || body.threadId || '');
+      if (!/^\d{10,30}$/.test(channelId)) return sendJson(res, 400, { message: 'Valid Discord support channel ID required.' });
+      request.discordChannelId = channelId;
       request.discordStaffMessageId = String(body.staffMessageId || '');
       request.updatedAt = now();
       for (const message of request.messages || []) {
@@ -606,9 +614,23 @@ async function handler(req, res) {
       return sendJson(res, 200, { ok: true });
     }
 
+    const channelLookup = pathname.match(/^\/api\/bot\/support\/channel\/(\d{10,30})$/);
+    if (req.method === 'GET' && channelLookup) {
+      const request = db.supportRequests.find((r) => supportDiscordChannelId(r) === channelLookup[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      return sendJson(res, 200, {
+        request: {
+          id: request.id,
+          status: request.status,
+          discordUserId: request.discordUserId,
+          categoryLabel: request.categoryLabel
+        }
+      });
+    }
+
     const threadLookup = pathname.match(/^\/api\/bot\/support\/thread\/(\d{10,30})$/);
     if (req.method === 'GET' && threadLookup) {
-      const request = db.supportRequests.find((r) => r.discordThreadId === threadLookup[1]);
+      const request = db.supportRequests.find((r) => supportDiscordChannelId(r) === threadLookup[1]);
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
       return sendJson(res, 200, {
         request: {
@@ -1139,7 +1161,7 @@ async function handler(req, res) {
     });
     db.supportRequests.push(request);
     saveDb(db);
-    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Support request submitted. Discord staff can reply from the synced ticket thread.'));
+    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Support request submitted. Discord staff can reply from the synced ticket room.'));
   }
 
   const supportView = pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
@@ -1179,7 +1201,7 @@ async function handler(req, res) {
     return sendJson(res, 200, {
       id: request.id,
       status: request.status,
-      discordConnected: Boolean(request.discordThreadId),
+      discordConnected: Boolean(supportDiscordChannelId(request)),
       messages: (request.messages || []).map((message) => ({
         id: message.id,
         authorName: message.authorName,
