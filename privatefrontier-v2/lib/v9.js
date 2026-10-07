@@ -101,9 +101,9 @@ function createMatch(db,user,raw={}){
   if(raw.customEntryTokens!==undefined&&String(raw.customEntryTokens).trim()!=='')entryCents=Math.round(Number(raw.customEntryTokens)*100);
   if(String(raw.allIn||'')==='1')entryCents=userBalance(db,user.id);
   const platformPreference=['pc','mobile','both'].includes(String(raw.platformPreference))?String(raw.platformPreference):'both';
-  const strictPlatformLock=String(raw.strictPlatformLock||'')==='1'&&platformPreference!=='both';
+  const strictPlatformLock=(raw.strictPlatformLock === true || String(raw.strictPlatformLock||'')==='1')&&platformPreference!=='both';
   const visibility=String(raw.visibility)==='private'?'private':'public';
-  const spectatorVisible=String(raw.spectatorVisible||'')==='1';
+  const spectatorVisible=raw.spectatorVisible === false ? false : (raw.spectatorVisible === true || String(raw.spectatorVisible||'')==='1');
   const min=Number(db.settings.minimumEntryCents||50),max=Number(db.settings.maximumEntryCents||100000);
   const invalid=!db.settings.modes.includes(mode)?'Invalid mode.'
     :!db.settings.regions.includes(region)?'Invalid region.'
@@ -277,6 +277,27 @@ async function handle(ctx){
     const note=String(body.note||'').trim().slice(0,120);if(existing){existing.note=note;existing.updatedAt=now()}else db.playerMarkers.push({id:id('mark'),ownerUserId:auth.user.id,targetUserId:target.id,note,createdAt:now(),updatedAt:now()});audit(db,{actorUserId:auth.user.id,action:'player_marked',targetType:'user',targetId:target.id});saveDb(db);return redirect(res,'/players/'+encodeURIComponent(target.username)+'?msg='+encodeURIComponent('Player marked privately.')),true;
   }
 
+  if(req.method==='GET'&&pathname==='/matches'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(url.searchParams.get('reset')==='1'){
+      auth.user.matchFilters={mode:'',region:'',platform:'',entry:''};
+      saveDb(db);
+      return redirect(res,'/matches'),true;
+    }
+    const hasFilter=['mode','region','platform','entry'].some(k=>url.searchParams.has(k));
+    if(hasFilter){
+      auth.user.matchFilters={
+        mode:String(url.searchParams.get('mode')||''),
+        region:String(url.searchParams.get('region')||''),
+        platform:String(url.searchParams.get('platform')||''),
+        entry:String(url.searchParams.get('entry')||'')
+      };
+      saveDb(db);
+    }
+    const filters=hasFilter?auth.user.matchFilters:(auth.user.matchFilters||{});
+    return send(res,200,v.matchesPage(db,auth.user,url.searchParams.get('msg')||'',filters)),true;
+  }
+
   if(req.method==='GET'&&pathname==='/matches/create'){
     const auth=requireUser(req,res,db);if(!auth)return true;const pi=url.searchParams.has('preset')?Number(url.searchParams.get('preset')):null;return send(res,200,v.createMatchPage(db,auth.user,url.searchParams.get('msg')||'',Number.isInteger(pi)?pi:null)),true;
   }
@@ -300,7 +321,9 @@ async function handle(ctx){
   }
   const join=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/join$/);
   if(req.method==='POST'&&join){
-    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===join[1]);if(!match||match.status!=='waiting')return redirect(res,'/matches?msg='+encodeURIComponent('Match is not available.')),true;applyDeadlines(db,match);if(match.status!=='waiting'){saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Match expired.')),true}if(match.creatorId===auth.user.id)return redirect(res,'/matches/'+match.id),true;if(userBalance(db,auth.user.id)<match.entryCents)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Not enough available Tokens.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchJoin)return redirect(res,'/matches?msg='+encodeURIComponent('Match joining is temporarily unavailable.')),true;
+    const match=db.matches.find(m=>m.id===join[1]);if(!match||match.status!=='waiting')return redirect(res,'/matches?msg='+encodeURIComponent('Match is not available.')),true;applyDeadlines(db,match);if(match.status!=='waiting'){saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Match expired.')),true}if(match.creatorId===auth.user.id)return redirect(res,'/matches/'+match.id),true;if(userBalance(db,auth.user.id)<match.entryCents)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Not enough available Tokens.')),true;
     const mismatch=auth.user.platformPreference!=='both'&&match.platformPreference!=='both'&&auth.user.platformPreference!==match.platformPreference;if(mismatch&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players.')),true;
     match.joinerId=auth.user.id;match.status='ready';match.readyExpiresAt=new Date(Date.now()+10*60000).toISOString();appendLedger(db,{userId:auth.user.id,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});addSystem(match,'@'+auth.user.username+' joined the match.','joined',auth.user.id);notify(db,match.creatorId,'match_joined','Opponent joined','@'+auth.user.username+' joined your match. Ready up when prepared.','/matches/'+match.id);notify(db,auth.user.id,'match_joined','Match joined','Your entry is locked. Both players must Ready before play begins.','/matches/'+match.id);audit(db,{actorUserId:auth.user.id,action:'match_joined',targetType:'match',targetId:match.id});saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Joined. Both players must Ready.')),true;
   }
@@ -397,4 +420,4 @@ async function handle(ctx){
 
   return false;
 }
-module.exports={handle,qualifyReferrals};
+module.exports={handle,qualifyReferrals,applyDeadlines};
