@@ -1113,7 +1113,7 @@ async function handler(req, res) {
   }
 
   if (await v9.handle({
-    req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin
+    req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin, botApiAuthorized
   })) return;
 
   if (req.method === 'GET' && pathname === '/dashboard') {
