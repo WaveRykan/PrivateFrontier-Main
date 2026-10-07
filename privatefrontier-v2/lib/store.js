@@ -41,7 +41,8 @@ function defaultDb() {
       readyCheckSeconds: 300,
       waitingMatchExpiryMinutes: 60,
       teamInviteExpiryHours: 72,
-      attachmentMaxBytes: 10 * 1024 * 1024
+      attachmentMaxBytes: 10 * 1024 * 1024,
+      featureMaintenance: { matches: false, support: false, reason: '' }
     }
   };
 }
