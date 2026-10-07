@@ -94,6 +94,15 @@ function normalizeDb(db) {
       hideMatchDetails: false,
       ...(user.streamerMode || {})
     };
+    user.notificationPreferences = {
+      matches: true,
+      support: true,
+      teams: true,
+      referrals: true,
+      tournaments: true,
+      announcements: true,
+      ...(user.notificationPreferences || {})
+    };
     if (!user.onboarding || typeof user.onboarding !== 'object') {
       user.onboarding = { completedAt: null, platform: user.platformPreference || null, region: user.mainRegion || null };
     }
