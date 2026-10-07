@@ -1236,6 +1236,57 @@ function startTournament(db, tournament, actorUserId = null) {
   return { tournament };
 }
 
+function setManualSeed(db, tournament, entrantId, seed, actorUserId = null) {
+  ensureTournament(tournament);
+  if (!['open','full','checkin'].includes(String(tournament.status))) return { error: 'Seeds can only be changed before the tournament starts.' };
+  const entrant = entrantRecord(tournament, entrantId);
+  if (!entrant || ['disqualified','withdrawn','no_show'].includes(String(entrant.status))) return { error: 'Choose an active registered entrant.' };
+  const value = Number(seed);
+  if (!Number.isInteger(value) || value < 1 || value > Math.max(128, tournament.maxEntrants || 128)) return { error: 'Seed must be a positive whole number.' };
+  if (tournament.entrants.some((candidate) => candidate.id !== entrant.id && Number(candidate.seed) === value && !['disqualified','withdrawn','no_show'].includes(String(candidate.status)))) {
+    return { error: 'That seed is already assigned to another entrant.' };
+  }
+  const before = entrant.seed;
+  entrant.seed = value;
+  tournament.seeding = 'manual';
+  audit(db, { actorUserId, action:'tournament_seed_updated', targetType:'tournament', targetId:tournament.id, before:{entrantId,seed:before}, after:{entrantId,seed:value} });
+  return { tournament, entrant };
+}
+
+function removeEntrantBeforeStart(db, tournament, entrantId, reason, actorUserId = null) {
+  ensureTournament(tournament);
+  if (!['open','full','checkin'].includes(String(tournament.status))) return { error: 'Entrants can only be removed before the tournament starts.' };
+  const entrant = entrantRecord(tournament, entrantId);
+  if (!entrant) return { error: 'Tournament entrant was not found.' };
+  const cleanReason = String(reason || '').trim().slice(0,300);
+  if (cleanReason.length < 5) return { error: 'Provide a removal reason of at least 5 characters.' };
+  const affectedPlayers = entrantPlayerIds(db, tournament, entrant.id);
+  tournament.entrants = tournament.entrants.filter((candidate) => candidate.id !== entrant.id);
+  tournament.teamIds = (tournament.teamIds || []).filter((id) => id !== entrant.id);
+  tournament.playerIds = registeredPlayerIds(db, tournament);
+  tournament.entrants.forEach((candidate,index)=>{ candidate.registrationIndex=index; });
+  if (tournament.status === 'full') tournament.status = 'open';
+  for (const uid of affectedPlayers) notify(db,uid,'tournament','Tournament registration removed','Staff removed your entry from '+tournament.title+'. '+cleanReason,'/tournaments/'+tournament.id);
+  audit(db,{actorUserId,action:'tournament_entrant_removed',targetType:'tournament',targetId:tournament.id,after:{entrantId,reason:cleanReason}});
+  return { tournament };
+}
+
+function reopenRegistration(db, tournament, actorUserId = null) {
+  ensureTournament(tournament);
+  if (!['open','full','checkin'].includes(String(tournament.status))) return { error: 'Registration cannot be reopened after the tournament has started.' };
+  tournament.status = tournament.entrants.length >= tournament.maxEntrants ? 'full' : 'open';
+  tournament.checkInOpenedAt = null;
+  for (const entrant of tournament.entrants) {
+    if (['disqualified','withdrawn','no_show'].includes(String(entrant.status))) continue;
+    entrant.status = 'registered';
+    entrant.checkedInUserIds = [];
+    entrant.checkedInAt = null;
+  }
+  for (const uid of registeredPlayerIds(db,tournament)) notify(db,uid,'tournament','Tournament registration reopened',tournament.title+' registration was reopened. Check-in will be required again before start.','/tournaments/'+tournament.id);
+  audit(db,{actorUserId,action:'tournament_registration_reopened',targetType:'tournament',targetId:tournament.id});
+  return { tournament };
+}
+
 function openCheckIn(db, tournament, actorUserId = null) {
   ensureTournament(tournament);
   if (!['open','full'].includes(String(tournament.status))) return { error: 'Check-in cannot be opened now.' };
@@ -1436,6 +1487,9 @@ module.exports = {
   standings,
   registerEntrant,
   checkInEntrant,
+  setManualSeed,
+  removeEntrantBeforeStart,
+  reopenRegistration,
   openCheckIn,
   startTournament,
   syncTournament,
