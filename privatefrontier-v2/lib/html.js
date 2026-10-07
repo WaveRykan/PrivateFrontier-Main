@@ -25,6 +25,7 @@ function layout({ title, body, user=null, active='', flash='' }) {
       ${user.isAdmin?`<a class="${active==='admin'?'active':''}" href="/admin">Admin</a>`:''}
     </nav>
     <div class="account-mini">
+      <form class="top-search" method="get" action="/search"><input name="q" maxlength="80" placeholder="Search…" aria-label="Search players, teams and matches"><button type="submit">⌕</button></form>
       <a class="icon-btn nav-icon-link notification-link" href="/notifications" title="Notifications">●${user.unreadNotifications?`<span class="nav-badge">${Math.min(99,user.unreadNotifications)}</span>`:''}</a>
       <a class="balance-pill" href="/wallet">${shownBalance}<span>TOKENS</span></a>
       <a class="user-pill" href="/profile"><span class="mini-avatar">${initials(streamer&&user.streamerMode.hideUsername?'PF':user.username)}</span>${shownUsername}</a>
@@ -363,6 +364,18 @@ function walletPage(db,user){
   </main>`});
 }
 
+function searchPage(db,user,query=''){
+  const q=String(query||'').trim().toLowerCase();
+  const players=q?db.users.filter(u=>!u.bannedAt&&!u.profileHiddenAt&&(u.username.toLowerCase().includes(q)||String(u.displayName||'').toLowerCase().includes(q)||String(u.discordUsername||'').toLowerCase().includes(q))).slice(0,12):[];
+  const teams=q?(db.teams||[]).filter(t=>t.name.toLowerCase().includes(q)).slice(0,12):[];
+  const matches=q?(db.matches||[]).filter(m=>{
+    const visible=(m.visibility||'public')==='public'||[m.creatorId,m.joinerId].includes(user.id);
+    if(!visible)return false;
+    return String(m.id).toLowerCase().includes(q)||String(m.mode).toLowerCase().includes(q)||String(m.region).toLowerCase().includes(q);
+  }).slice().reverse().slice(0,12):[];
+  return layout({title:'Search',user,active:'',body:`<main class="app-shell"><section class="page-head"><div><div class="eyebrow">GLOBAL SEARCH</div><h1>Search PrivateFrontier</h1><p class="muted">Find players, teams and matches you are allowed to view.</p></div></section><form class="panel global-search-form" method="get" action="/search"><input name="q" maxlength="80" value="${esc(query)}" placeholder="Username, display name, team name or match ID" autofocus><button class="primary" type="submit">Search</button></form>${q?`<section class="search-results-grid"><article class="panel"><div class="panel-head"><h3>Players</h3><span>${players.length}</span></div>${players.length?players.map(p=>`<a class="search-result-row" href="/players/${encodeURIComponent(p.username)}">${userAvatar(p,'sm')}<span><b>@${esc(p.username)}</b><small>${esc(p.displayName||p.discordUsername||'Player')}</small></span></a>`).join(''):'<div class="empty">No players found.</div>'}</article><article class="panel"><div class="panel-head"><h3>Teams</h3><span>${teams.length}</span></div>${teams.length?teams.map(t=>`<a class="search-result-row" href="/teams"><span class="team-icon small-team-icon">${initials(t.name)}</span><span><b>${esc(t.name)}</b><small>${(t.memberIds||[]).length} members</small></span></a>`).join(''):'<div class="empty">No teams found.</div>'}</article><article class="panel"><div class="panel-head"><h3>Matches</h3><span>${matches.length}</span></div>${matches.length?matches.map(m=>`<a class="search-result-row" href="/matches/${esc(m.id)}"><span class="mini-search-icon">⚔</span><span><b>${esc(m.id)}</b><small>${esc(m.mode)} · ${esc(m.region)} · ${money(m.entryCents)}</small></span></a>`).join(''):'<div class="empty">No matches found.</div>'}</article></section>`:`<section class="panel empty-state"><b>Start typing to search.</b><span>Private matches only appear to their participants.</span></section>`}</main>`});
+}
+
 function onboardingPage(db,user,message=''){
   return layout({title:'Finish Setup',user:null,body:`<main class="access-shell"><section class="access-card wide onboarding-card"><div class="private-badge">ONE-TIME SETUP</div><h2>Finish your PrivateFrontier setup</h2><p class="muted">Two quick questions help us default matchmaking correctly. You can change them later.</p>${message?`<div class="error">${esc(message)}</div>`:''}<form method="post" action="/onboarding" class="stack"><label>What platform do you normally play on?</label><div class="radio-grid three">${db.settings.platforms.map(p=>`<label class="choice compact-choice"><input type="radio" name="preferredPlatform" value="${esc(p)}" ${p==='Both'?'checked':''}><span>${esc(p)}</span></label>`).join('')}</div><label>What is your main region?</label><div class="radio-grid three">${db.settings.regions.map((r,i)=>`<label class="choice compact-choice"><input type="radio" name="primaryRegion" value="${esc(r)}" ${i===0?'checked':''}><span>${esc(r)}</span></label>`).join('')}</div><button class="primary big" type="submit">Continue to PrivateFrontier</button></form><div class="legal-note">These are preferences. Match creators can still allow other platforms and regions where appropriate.</div></section></main>`});
 }
@@ -651,4 +664,4 @@ function adminPage(db,user,flash=''){
   </main>`});
 }
 
-module.exports={esc,layout,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,onboardingPage,settingsPage,connectionsPage,transactionsPage,referralsPage,notificationsPage,teamsPage,createTeamPage,tournamentsPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};
+module.exports={esc,layout,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,onboardingPage,settingsPage,connectionsPage,transactionsPage,referralsPage,notificationsPage,searchPage,teamsPage,createTeamPage,tournamentsPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};
