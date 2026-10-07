@@ -1031,18 +1031,46 @@ async function handle(ctx){
   if(req.method==='POST'&&regen){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===regen[1]);if(!m||m.creatorId!==auth.user.id||m.visibility!=='private'||m.status!=='waiting')return redirect(res,'/matches'),true;const before=m.privateCode;m.privateCode=generatePrivateCode();m.privateExpiresAt=new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString();addSystem(m,'Private match code regenerated. The old code no longer works.','private_code',auth.user.id);audit(db,{actorUserId:auth.user.id,action:'private_code_regenerated',targetType:'match',targetId:m.id,before:{code:before},after:{code:m.privateCode}});saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Private code regenerated.')),true;
   }
+  const matchOfferRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/offer$/);
+  if(req.method==='POST'&&matchOfferRoute){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const old=db.matches.find(x=>x.id===matchOfferRoute[1]);
+    const body=await parseBody(req),type=String(body.type||'rematch')==='double'?'double':'rematch';
+    const result=createMatchOffer(db,old,auth.user,type);
+    if(result.error)return redirect(res,'/matches/'+matchOfferRoute[1]+'?msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);
+    return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent(type==='double'?'Double offer sent. The opposing captain has 5 minutes to accept.':'Rematch offer sent. The opposing captain has 5 minutes to accept.')),true;
+  }
+
+  // Backward-compatible endpoint for old cached match pages.
   const rematch=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/rematch$/);
   if(req.method==='POST'&&rematch){
-    const auth=requireUser(req,res,db);if(!auth)return true;const old=db.matches.find(x=>x.id===rematch[1]);
-    if(!old||old.status!=='settled'||!isCaptain(old,auth.user.id))return redirect(res,'/matches?msg='+encodeURIComponent('Only a previous match captain can create a rematch.')),true;
-    const side=sideForUser(old,auth.user.id),ownIds=sideIds(old,side),teammateId=ownIds.find(uid=>uid!==auth.user.id);
-    const teamId=side==='creator'?old.creatorTeamId:old.joinerTeamId;
-    const rosterChoice=old.mode==='2v2'&&teamId&&teammateId?teamId+'|'+teammateId:null;
-    const result=createMatch(db,auth.user,{mode:old.mode,region:old.region,ruleset:old.ruleset,firstTo:old.firstTo,entryCents:old.entryCents,platformPreference:old.platformPreference,strictPlatformLock:old.strictPlatformLock?'1':'',visibility:'private',spectatorVisible:old.spectatorVisible?'1':'',rosterChoice});
-    if(result.error)return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent(result.error)),true;
-    result.match.rematchOf=old.id;result.match.invitedUserId=opponentId(old,auth.user.id);
-    notify(db,result.match.invitedUserId,'rematch','Rematch invitation','@'+auth.user.username+' created a rematch with the same settings.','/matches/'+result.match.id);
-    saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Rematch created. Share the private code with the opposing captain.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const old=db.matches.find(x=>x.id===rematch[1]),result=createMatchOffer(db,old,auth.user,'rematch');
+    if(result.error)return redirect(res,'/matches/'+rematch[1]+'?msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent('Rematch offer sent. The opposing captain has 5 minutes to accept.')),true;
+  }
+
+  const offerDecision=pathname.match(/^\/match-offers\/(mof_[a-f0-9]+)\/(accept|decline)$/);
+  if(req.method==='POST'&&offerDecision){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const offer=(db.matchOffers||[]).find(x=>x.id===offerDecision[1]);
+    if(!offer)return redirect(res,'/matches?msg='+encodeURIComponent('Match offer not found.')),true;
+    if(offer.toUserId!==auth.user.id)return redirect(res,'/matches/'+offer.sourceMatchId+'?msg='+encodeURIComponent('Only the invited captain can respond to this offer.')),true;
+    if(offer.status!=='pending'||Date.now()>new Date(offer.expiresAt||0).getTime()){
+      if(offer.status==='pending'){offer.status='expired';offer.expiredAt=now();saveDb(db)}
+      return redirect(res,'/matches/'+offer.sourceMatchId+'?msg='+encodeURIComponent('This offer is no longer active.')),true;
+    }
+    if(offerDecision[2]==='decline'){
+      offer.status='declined';offer.declinedAt=now();
+      const from=db.users.find(u=>u.id===offer.fromUserId);
+      if(from)notify(db,from.id,'rematch','Match offer declined','@'+auth.user.username+' declined your '+(offer.type==='double'?'Double':'rematch')+' offer.','/matches/'+offer.sourceMatchId);
+      audit(db,{actorUserId:auth.user.id,action:offer.type==='double'?'double_offer_declined':'rematch_offer_declined',targetType:'match_offer',targetId:offer.id});
+      saveDb(db);return redirect(res,'/matches/'+offer.sourceMatchId+'?msg='+encodeURIComponent('Offer declined.')),true;
+    }
+    const result=acceptMatchOffer(db,offer,auth.user);
+    if(result.error){saveDb(db);return redirect(res,'/matches/'+offer.sourceMatchId+'?msg='+encodeURIComponent(result.error)),true}
+    saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent(offer.type==='double'?'Double accepted. Complete the ready check.':'Rematch accepted. Complete the ready check.')),true;
   }
 
   const adminMatch=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/v9-action$/);
