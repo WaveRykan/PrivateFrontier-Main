@@ -289,6 +289,7 @@ function requireUser(req, res, db) {
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
   auth.user.balanceCents = userBalance(db, auth.user.id);
   auth.user.unreadNotifications = (db.notifications || []).filter((n) => n.userId === auth.user.id && !n.readAt).length;
+  auth.user.platformMaintenance = db.settings.featureMaintenance || { matches:false, support:false, reason:'' };
   const pathname = safePath(req.url || '/');
   if (!auth.user.onboardingCompletedAt && !auth.user.isAdmin && !['/onboarding','/logout'].includes(pathname)) {
     if (ipChanged) saveDb(db);
@@ -758,6 +759,7 @@ async function handler(req, res) {
     }
 
     if (req.method === 'POST' && pathname === '/api/bot/support/create') {
+      if (db.settings.featureMaintenance?.support) return sendJson(res, 503, { message: 'Support ticket creation is temporarily paused for maintenance.' });
       const body = await parseJsonBody(req);
       const discordId = String(body.discordId || '').trim();
       const discordUsername = String(body.discordUsername || 'player').trim().slice(0, 80);
@@ -1461,6 +1463,7 @@ async function handler(req, res) {
 
   if (req.method === 'POST' && pathname === '/matches/create') {
     const auth = requireUser(req, res, db); if (!auth) return;
+    if (db.settings.featureMaintenance?.matches && !auth.user.isAdmin) return redirect(res, '/matches?msg=' + encodeURIComponent('Match creation is temporarily paused for maintenance.'));
     const body = await parseBody(req);
     const mode = String(body.mode || '');
     const region = String(body.region || '');
@@ -1521,6 +1524,7 @@ async function handler(req, res) {
 
   if (req.method === 'POST' && pathname === '/matches/quick') {
     const auth = requireUser(req, res, db); if (!auth) return;
+    if (db.settings.featureMaintenance?.matches && !auth.user.isAdmin) return redirect(res, '/matches?msg=' + encodeURIComponent('Quick Match is temporarily paused for maintenance.'));
     const settings = auth.user.lastMatchSettings;
     if (!settings) return redirect(res, '/matches/create?msg=' + encodeURIComponent('Create one match first so Quick Match knows your preferred settings.'));
     const balance = userBalance(db, auth.user.id);
@@ -1563,6 +1567,7 @@ async function handler(req, res) {
   const quickPreset = pathname.match(/^\/matches\/quick\/(1|2)$/);
   if (req.method === 'POST' && quickPreset) {
     const auth = requireUser(req, res, db); if (!auth) return;
+    if (db.settings.featureMaintenance?.matches && !auth.user.isAdmin) return redirect(res, '/matches?msg=' + encodeURIComponent('Quick Match is temporarily paused for maintenance.'));
     const preset = (auth.user.quickMatchPresets || [])[Number(quickPreset[1]) - 1];
     if (!preset?.settings) return redirect(res, '/matches/create?msg=' + encodeURIComponent('That Quick Match preset is empty.'));
     const settings = preset.settings;
@@ -1643,6 +1648,7 @@ async function handler(req, res) {
   const joinMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/join$/);
   if (req.method === 'POST' && joinMatch) {
     const auth = requireUser(req, res, db); if (!auth) return;
+    if (db.settings.featureMaintenance?.matches && !auth.user.isAdmin) return redirect(res, '/matches?msg=' + encodeURIComponent('Joining matches is temporarily paused for maintenance.'));
     const match = db.matches.find((m) => m.id === joinMatch[1]);
     if (match && advanceMatchState(db, match)) saveDb(db);
     if (!match || match.status !== 'waiting') return redirect(res, '/matches?msg=' + encodeURIComponent('Match is not available.'));
@@ -2162,6 +2168,7 @@ async function handler(req, res) {
 
   if (req.method === 'POST' && pathname === '/support') {
     const auth = requireUser(req, res, db); if (!auth) return;
+    if (db.settings.featureMaintenance?.support && !auth.user.isAdmin) return send(res, 503, views.supportPage(db, auth.user, 'Support ticket creation is temporarily paused for maintenance.', extractMatchId(url.searchParams.get('match') || '')));
     const body = await parseBody(req);
     const category = String(body.category || '');
     const details = String(body.details || '').trim();
@@ -2575,6 +2582,19 @@ async function handler(req, res) {
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Generated ${count} invite code(s)`, createdAt: now() });
     saveDb(db);
     return redirect(res, `/admin?msg=${encodeURIComponent(`${count} invite code(s) generated`)}`);
+  }
+
+  if (req.method === 'POST' && pathname === '/admin/maintenance') {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const feature = String(body.feature || '');
+    const enabled = String(body.enabled || '') === 'true';
+    const reason = String(body.reason || '').trim().slice(0, 300);
+    if (!['matches','support'].includes(feature)) return redirect(res, '/admin?msg=' + encodeURIComponent('Invalid maintenance feature.'));
+    db.settings.featureMaintenance = { ...(db.settings.featureMaintenance || { matches:false,support:false,reason:'' }), [feature]: enabled, reason: enabled ? reason : (db.settings.featureMaintenance?.reason || '') };
+    addAudit(db, { actorUserId: auth.user.id, action: 'feature_maintenance', entityType: 'settings', entityId: feature, after: { enabled, reason } });
+    saveDb(db);
+    return redirect(res, '/admin?msg=' + encodeURIComponent((enabled ? 'Enabled' : 'Disabled') + ' maintenance for ' + feature + '.'));
   }
 
   const adminStanding = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/standing$/);
