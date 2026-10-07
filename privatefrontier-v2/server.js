@@ -1618,6 +1618,10 @@ async function handler(req, res) {
     };
     request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
     request.updatedAt = now();
+    for (const admin of db.users.filter((u) => u.isAdmin)) {
+      notify(db, admin.id, 'ticket_reopen', 'Reopen request pending', request.id + ' needs review.', '/support/' + request.id);
+    }
+    audit(db, { actorUserId: auth.user.id, action: 'support_reopen_requested', targetType: 'support', targetId: request.id, after: { reason, whatChanged, evidenceUrl: evidenceUrl || null } });
     saveDb(db);
     return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Reopen request submitted for staff review.'));
   }
