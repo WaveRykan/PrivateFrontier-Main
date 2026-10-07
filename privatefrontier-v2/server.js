@@ -1165,7 +1165,7 @@ async function handler(req, res) {
     const ruleset = String(body.ruleset || 'Standard');
     const entryCents = Number(body.entryCents || 0);
 
-    const invalid = !db.settings.modes.includes(mode) ? 'Invalid mode.'
+    const invalid = mode !== '1v1' ? 'Automatic matchmaking currently supports 1v1 only.'
       : !db.settings.regions.includes(region) ? 'Invalid region.'
       : !db.settings.allowedFirstTo.includes(firstTo) ? 'Invalid first-to target.'
       : !db.settings.rulesets.includes(ruleset) ? 'Invalid ruleset.'
