@@ -1,6 +1,6 @@
 # PrivateFrontier Discord Bot
 
-FrontierBOT V2 is the Discord-side foundation for PrivateFrontier. This update does **not** change the website.
+FrontierBOT V3 expands the Discord-side foundation for PrivateFrontier. This update does **not** change the website.
 
 ## Commands
 
@@ -28,7 +28,11 @@ These stay prepared for the future PrivateFrontier API. Until the API is connect
 - `/support` opens a form
 - `/report user reason`
 - `/case id`
+- `/cases [status] [user]`
+- `/case_note id note`
+- `/case_reply id message`
 - Staff can Claim, Close and Reopen support/report cases with buttons
+- Staff can keep private notes and send case updates to users
 - Support/report spam has a cooldown
 - Cases persist in `data/state.json`
 
@@ -36,10 +40,15 @@ These stay prepared for the future PrivateFrontier API. Until the API is connect
 - `/setup view`
 - `/setup set support_channel logs_channel announcements_channel staff_role`
 
+### Competition staff
+- `/matchpost`
+- `/tournamentpost`
+
 ### Moderation / staff
 - `/warn`
 - `/warnings`
 - `/clearwarnings`
+- `/modhistory`
 - `/timeout`
 - `/untimeout`
 - `/kick`
@@ -49,7 +58,7 @@ These stay prepared for the future PrivateFrontier API. Until the API is connect
 - `/announce`
 - `/maintenance`
 
-Warnings, cases and server bot configuration persist locally.
+Warnings, moderation history, case notes, cases and server bot configuration persist locally.
 
 ## .env
 
@@ -75,7 +84,7 @@ npm install
 npm start
 ```
 
-## Bot permissions for all V2 features
+## Bot permissions for all V3 features
 
 Keep **Administrator OFF**. Give the bot only what you actually use:
 

@@ -20,7 +20,7 @@ const {
   TextInputStyle
 } = require('discord.js');
 
-const { loadState, saveState, guildConfig, getWarnings, addWarning, clearWarnings, createCase, findCase } = require('./storage');
+const { loadState, saveState, guildConfig, getWarnings, addWarning, clearWarnings, createCase, findCase, addCaseNote, addModerationAction, getModerationHistory } = require('./storage');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID;
@@ -161,6 +161,19 @@ function truncate(text, max = 1000) {
   return value.length > max ? value.slice(0, max - 1) + '…' : value;
 }
 
+function recordModeration(state, interaction, targetUserId, type, reason = '', extra = {}) {
+  return addModerationAction(state, {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    guildId: interaction.guildId,
+    targetUserId,
+    moderatorId: interaction.user.id,
+    type,
+    reason: truncate(reason, 1000),
+    createdAt: nowIso(),
+    ...extra
+  });
+}
+
 function isOwner(interaction) {
   return Boolean(
     (BOT_OWNER_ID && interaction.user.id === BOT_OWNER_ID) ||
@@ -190,13 +203,16 @@ async function safeReply(interaction, payload) {
 }
 
 function caseEmbed(record) {
-  return embed(record.type === 'report' ? `Player Report ${record.id}` : `Support Case ${record.id}`, record.details || 'No details provided.')
+  const e = embed(record.type === 'report' ? `Player Report ${record.id}` : `Support Case ${record.id}`, record.details || 'No details provided.')
     .addFields(
+      { name: 'Subject', value: truncate(record.subject || 'No subject', 200), inline: false },
       { name: 'Submitted by', value: `<@${record.userId}>`, inline: true },
       { name: 'Target', value: record.targetUserId ? `<@${record.targetUserId}>` : 'None', inline: true },
       { name: 'Status', value: String(record.status || 'open').toUpperCase(), inline: true },
       { name: 'Claimed by', value: record.claimedBy ? `<@${record.claimedBy}>` : 'Unclaimed', inline: true }
     );
+  if (record.closeReason) e.addFields({ name: 'Close reason', value: truncate(record.closeReason, 500), inline: false });
+  return e;
 }
 
 function caseRow(caseId, closed = false) {
@@ -352,6 +368,67 @@ const builders = [
     .setName('case')
     .setDescription('Look up a support or report case')
     .addStringOption(o => o.setName('id').setDescription('Case ID, for example PF-00001').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('cases')
+    .setDescription('List support and report cases')
+    .addStringOption(o => o.setName('status').setDescription('Case status').setRequired(false).addChoices(
+      { name: 'Open', value: 'open' },
+      { name: 'Closed', value: 'closed' },
+      { name: 'All', value: 'all' }
+    ))
+    .addUserOption(o => o.setName('user').setDescription('Filter by submitter').setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName('case_note')
+    .setDescription('Add a private staff note to a case')
+    .addStringOption(o => o.setName('id').setDescription('Case ID').setRequired(true))
+    .addStringOption(o => o.setName('note').setDescription('Private staff note').setRequired(true).setMaxLength(1000)),
+
+  new SlashCommandBuilder()
+    .setName('case_reply')
+    .setDescription('Send a case update to the submitter')
+    .addStringOption(o => o.setName('id').setDescription('Case ID').setRequired(true))
+    .addStringOption(o => o.setName('message').setDescription('Message to send').setRequired(true).setMaxLength(1500)),
+
+  new SlashCommandBuilder()
+    .setName('modhistory')
+    .setDescription('View stored moderation history for a member')
+    .addUserOption(o => o.setName('user').setDescription('Member').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('matchpost')
+    .setDescription('Post a formatted PrivateFrontier match announcement')
+    .addStringOption(o => o.setName('mode').setDescription('Match mode').setRequired(true).addChoices(
+      { name: '1v1', value: '1v1' },
+      { name: '2v2', value: '2v2' }
+    ))
+    .addStringOption(o => o.setName('region').setDescription('Region').setRequired(true).addChoices(
+      { name: 'EU', value: 'EU' },
+      { name: 'NA', value: 'NA' },
+      { name: 'ME', value: 'ME' }
+    ))
+    .addStringOption(o => o.setName('entry').setDescription('Entry amount or Free').setRequired(true).setMaxLength(50))
+    .addStringOption(o => o.setName('details').setDescription('Optional match details').setRequired(false).setMaxLength(1000))
+    .addChannelOption(o => o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText).setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName('tournamentpost')
+    .setDescription('Post a formatted PrivateFrontier tournament announcement')
+    .addStringOption(o => o.setName('title').setDescription('Tournament title').setRequired(true).setMaxLength(120))
+    .addStringOption(o => o.setName('mode').setDescription('Mode').setRequired(true).addChoices(
+      { name: '1v1', value: '1v1' },
+      { name: '2v2', value: '2v2' }
+    ))
+    .addStringOption(o => o.setName('region').setDescription('Region').setRequired(true).addChoices(
+      { name: 'EU', value: 'EU' },
+      { name: 'NA', value: 'NA' },
+      { name: 'ME', value: 'ME' }
+    ))
+    .addStringOption(o => o.setName('prize').setDescription('Prize description').setRequired(true).setMaxLength(80))
+    .addIntegerOption(o => o.setName('slots').setDescription('Maximum entrants or teams').setRequired(true).setMinValue(2).setMaxValue(512))
+    .addStringOption(o => o.setName('start').setDescription('Start time text').setRequired(false).setMaxLength(100))
+    .addChannelOption(o => o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText).setRequired(false)),
 
   new SlashCommandBuilder()
     .setName('setup')
@@ -582,7 +659,10 @@ client.on('interactionCreate', async interaction => {
         { name: 'Account', value: '`/link` `/unlink` `/profile` `/balance`' },
         { name: 'Competition', value: '`/matches` `/match` `/leaderboard` `/tournaments`' },
         { name: 'Support', value: '`/support` `/report` `/case`' },
-        { name: 'Staff', value: '`/setup` `/warn` `/warnings` `/clearwarnings` `/timeout` `/kick` `/ban` `/purge` `/announce` `/maintenance`' }
+        { name: 'Staff cases', value: '`/cases` `/case_note` `/case_reply`' },
+        { name: 'Competition staff', value: '`/matchpost` `/tournamentpost`' },
+        { name: 'Moderation', value: '`/warn` `/warnings` `/clearwarnings` `/modhistory` `/timeout` `/untimeout` `/kick` `/ban` `/unban` `/purge`' },
+        { name: 'Management', value: '`/setup` `/announce` `/maintenance`' }
       );
       const row = websiteButton();
       return interaction.reply({ embeds: [e], components: row ? [row] : [], ephemeral: true });
@@ -621,7 +701,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'botinfo') {
       return interaction.reply({
         embeds: [embed('FrontierBOT',
-          '**Version:** 2.0\n**Servers:** ' + client.guilds.cache.size +
+          '**Version:** 3.0\n**Servers:** ' + client.guilds.cache.size +
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
           '\n**Persistent moderation:** Enabled')],
@@ -696,6 +776,112 @@ client.on('interactionCreate', async interaction => {
       return interaction.reply({ embeds: [caseEmbed(record)], ephemeral: true });
     }
 
+    if (interaction.commandName === 'cases') {
+      if (!hasStaffAccess(interaction, config)) return interaction.reply({ content: 'Staff access required.', ephemeral: true });
+      const status = interaction.options.getString('status') || 'open';
+      const user = interaction.options.getUser('user');
+      let list = (state.cases || []).filter(x => x.guildId === interaction.guildId);
+      if (status !== 'all') list = list.filter(x => x.status === status);
+      if (user) list = list.filter(x => x.userId === user.id);
+      list = list.slice().reverse().slice(0, 15);
+      const body = list.length
+        ? list.map(x => '**' + x.id + '** • ' + x.type.toUpperCase() + ' • ' + x.status.toUpperCase() + '\n' +
+          truncate(x.subject || x.details || 'No subject', 120) + ' • <@' + x.userId + '>' +
+          (x.claimedBy ? ' • claimed by <@' + x.claimedBy + '>' : '')).join('\n\n')
+        : 'No cases match those filters.';
+      return interaction.reply({ embeds: [embed('PrivateFrontier Cases', body, COLORS.navy)], ephemeral: true });
+    }
+
+    if (interaction.commandName === 'case_note') {
+      if (!hasStaffAccess(interaction, config)) return interaction.reply({ content: 'Staff access required.', ephemeral: true });
+      const id = interaction.options.getString('id', true).toUpperCase();
+      const note = interaction.options.getString('note', true);
+      const record = findCase(state, id);
+      if (!record || record.guildId !== interaction.guildId) return interaction.reply({ content: 'Case not found.', ephemeral: true });
+      addCaseNote(state, id, { staffId: interaction.user.id, text: truncate(note, 1000), createdAt: nowIso(), visibleToUser: false });
+      saveState(state);
+      await updateCaseMessage(interaction.guild, record);
+      return interaction.reply({ content: 'Private note added to **' + id + '**.', ephemeral: true });
+    }
+
+    if (interaction.commandName === 'case_reply') {
+      if (!hasStaffAccess(interaction, config)) return interaction.reply({ content: 'Staff access required.', ephemeral: true });
+      const id = interaction.options.getString('id', true).toUpperCase();
+      const message = interaction.options.getString('message', true);
+      const record = findCase(state, id);
+      if (!record || record.guildId !== interaction.guildId) return interaction.reply({ content: 'Case not found.', ephemeral: true });
+      const user = await client.users.fetch(record.userId).catch(() => null);
+      if (!user) return interaction.reply({ content: 'I could not find the case submitter.', ephemeral: true });
+      const sent = await user.send({
+        embeds: [embed('PrivateFrontier case update • ' + id, truncate(message, 1500), COLORS.navy)]
+      }).then(() => true).catch(() => false);
+      addCaseNote(state, id, { staffId: interaction.user.id, text: truncate(message, 1500), createdAt: nowIso(), visibleToUser: true, delivery: sent ? 'sent' : 'failed' });
+      saveState(state);
+      await updateCaseMessage(interaction.guild, record);
+      return interaction.reply({ content: sent ? 'Update sent to the submitter.' : 'Saved the update, but the user has DMs disabled.', ephemeral: true });
+    }
+
+    if (interaction.commandName === 'modhistory') {
+      if (!hasStaffAccess(interaction, config)) return interaction.reply({ content: 'Staff access required.', ephemeral: true });
+      const target = interaction.options.getUser('user', true);
+      const history = getModerationHistory(state, interaction.guildId, target.id).slice(-15).reverse();
+      const body = history.length
+        ? history.map(a => '**' + String(a.type).toUpperCase() + '** • <t:' + Math.floor(new Date(a.createdAt).getTime() / 1000) + ':R>\n' +
+          truncate(a.reason || 'No reason', 180) + ' • by <@' + a.moderatorId + '>').join('\n\n')
+        : 'No stored moderation actions.';
+      return interaction.reply({ embeds: [embed('Moderation History • ' + target.username, body, COLORS.yellow)], ephemeral: true });
+    }
+
+    if (interaction.commandName === 'matchpost') {
+      if (!hasStaffAccess(interaction, config)) return interaction.reply({ content: 'Staff access required.', ephemeral: true });
+      const configured = config?.announcementsChannelId
+        ? await interaction.guild.channels.fetch(config.announcementsChannelId).catch(() => null)
+        : null;
+      const target = interaction.options.getChannel('channel') || configured || interaction.channel;
+      if (!target?.isTextBased()) return interaction.reply({ content: 'No valid announcement channel is configured.', ephemeral: true });
+      const mode = interaction.options.getString('mode', true);
+      const region = interaction.options.getString('region', true);
+      const entry = interaction.options.getString('entry', true);
+      const details = interaction.options.getString('details') || 'A new PrivateFrontier match is available.';
+      const e = embed('Match Available • ' + mode, truncate(details, 1000), COLORS.red)
+        .addFields(
+          { name: 'Mode', value: mode, inline: true },
+          { name: 'Region', value: region, inline: true },
+          { name: 'Entry', value: entry, inline: true }
+        );
+      const row = websiteButton(WEBSITE_URL + '/matches', 'View matches');
+      await target.send({ embeds: [e], components: row ? [row] : [] });
+      await sendGuildLog(interaction.guild, config, embed('Match announcement posted', '<@' + interaction.user.id + '> posted in <#' + target.id + '>.', COLORS.navy));
+      return interaction.reply({ content: 'Match announcement posted in <#' + target.id + '>.', ephemeral: true });
+    }
+
+    if (interaction.commandName === 'tournamentpost') {
+      if (!hasStaffAccess(interaction, config)) return interaction.reply({ content: 'Staff access required.', ephemeral: true });
+      const configured = config?.announcementsChannelId
+        ? await interaction.guild.channels.fetch(config.announcementsChannelId).catch(() => null)
+        : null;
+      const target = interaction.options.getChannel('channel') || configured || interaction.channel;
+      if (!target?.isTextBased()) return interaction.reply({ content: 'No valid announcement channel is configured.', ephemeral: true });
+      const title = interaction.options.getString('title', true);
+      const mode = interaction.options.getString('mode', true);
+      const region = interaction.options.getString('region', true);
+      const prize = interaction.options.getString('prize', true);
+      const slots = interaction.options.getInteger('slots', true);
+      const start = interaction.options.getString('start') || 'To be announced';
+      const e = embed(title, 'A PrivateFrontier tournament is open.', COLORS.red)
+        .addFields(
+          { name: 'Mode', value: mode, inline: true },
+          { name: 'Region', value: region, inline: true },
+          { name: 'Slots', value: String(slots), inline: true },
+          { name: 'Prize', value: prize, inline: true },
+          { name: 'Starts', value: start, inline: true }
+        );
+      const row = websiteButton(WEBSITE_URL + '/tournaments', 'View tournaments');
+      await target.send({ embeds: [e], components: row ? [row] : [] });
+      await sendGuildLog(interaction.guild, config, embed('Tournament announcement posted', '<@' + interaction.user.id + '> posted **' + truncate(title, 120) + '** in <#' + target.id + '>.', COLORS.navy));
+      return interaction.reply({ content: 'Tournament announcement posted in <#' + target.id + '>.', ephemeral: true });
+    }
+
     if (interaction.commandName === 'setup') {
       if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) return interaction.reply({ content: 'Manage Server permission required.', ephemeral: true });
       const sub = interaction.options.getSubcommand();
@@ -726,6 +912,7 @@ client.on('interactionCreate', async interaction => {
       const reason = interaction.options.getString('reason', true);
       if (target.bot) return interaction.reply({ content: 'Bots cannot receive staff warnings.', ephemeral: true });
       const list = addWarning(state, interaction.guildId, target.id, { id: Date.now().toString(36), reason: truncate(reason, 1000), moderatorId: interaction.user.id, createdAt: nowIso() });
+      recordModeration(state, interaction, target.id, 'warn', reason);
       saveState(state);
       await target.send({ embeds: [embed('PrivateFrontier warning', 'Server: **' + interaction.guild.name + '**\nReason: ' + truncate(reason, 1000) + '\nWarning count: **' + list.length + '**', COLORS.yellow)] }).catch(() => {});
       await sendGuildLog(interaction.guild, config, embed('Member warned', '<@' + target.id + '> was warned by <@' + interaction.user.id + '>.\nReason: ' + truncate(reason, 1000), COLORS.yellow));
@@ -742,6 +929,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'clearwarnings') {
       const target = interaction.options.getUser('user', true);
       clearWarnings(state, interaction.guildId, target.id);
+      recordModeration(state, interaction, target.id, 'clear_warnings', 'Warnings cleared');
       saveState(state);
       await sendGuildLog(interaction.guild, config, embed('Warnings cleared', '<@' + interaction.user.id + '> cleared warnings for <@' + target.id + '>.', COLORS.navy));
       return interaction.reply({ content: 'Cleared warnings for <@' + target.id + '>.', ephemeral: true });
@@ -755,6 +943,8 @@ client.on('interactionCreate', async interaction => {
       if (!member) return interaction.reply({ content: 'Member not found.', ephemeral: true });
       if (!member.moderatable) return interaction.reply({ content: 'I cannot timeout this member. Check role hierarchy and bot permissions.', ephemeral: true });
       await member.timeout(minutes * 60000, reason);
+      recordModeration(state, interaction, target.id, 'timeout', reason, { minutes });
+      saveState(state);
       await sendGuildLog(interaction.guild, config, embed('Member timed out', '<@' + target.id + '> • ' + minutes + ' minute(s)\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.yellow));
       return interaction.reply({ content: '<@' + target.id + '> timed out for ' + minutes + ' minute(s).', ephemeral: true });
     }
@@ -765,6 +955,8 @@ client.on('interactionCreate', async interaction => {
       if (!member) return interaction.reply({ content: 'Member not found.', ephemeral: true });
       if (!member.moderatable) return interaction.reply({ content: 'I cannot edit this member timeout. Check role hierarchy and bot permissions.', ephemeral: true });
       await member.timeout(null, 'Timeout removed by ' + interaction.user.tag);
+      recordModeration(state, interaction, target.id, 'untimeout', 'Timeout removed');
+      saveState(state);
       await sendGuildLog(interaction.guild, config, embed('Timeout removed', '<@' + target.id + '>\nModerator: <@' + interaction.user.id + '>', COLORS.green));
       return interaction.reply({ content: 'Removed timeout from <@' + target.id + '>.', ephemeral: true });
     }
@@ -775,6 +967,8 @@ client.on('interactionCreate', async interaction => {
       const member = await interaction.guild.members.fetch(target.id).catch(() => null);
       if (!member) return interaction.reply({ content: 'Member not found.', ephemeral: true });
       if (!member.kickable) return interaction.reply({ content: 'I cannot kick this member. Check role hierarchy and bot permissions.', ephemeral: true });
+      recordModeration(state, interaction, target.id, 'kick', reason);
+      saveState(state);
       await member.kick(reason);
       await sendGuildLog(interaction.guild, config, embed('Member kicked', target.tag + ' (' + target.id + ')\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.yellow));
       return interaction.reply({ content: target.tag + ' was kicked.', ephemeral: true });
@@ -787,6 +981,8 @@ client.on('interactionCreate', async interaction => {
       const member = await interaction.guild.members.fetch(target.id).catch(() => null);
       if (member && !member.bannable) return interaction.reply({ content: 'I cannot ban this member. Check role hierarchy and bot permissions.', ephemeral: true });
       await interaction.guild.members.ban(target.id, { reason });
+      recordModeration(state, interaction, target.id, 'ban', reason);
+      saveState(state);
       await sendGuildLog(interaction.guild, config, embed('Member banned', target.tag + ' (' + target.id + ')\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.yellow));
       return interaction.reply({ content: target.tag + ' was banned.', ephemeral: true });
     }
@@ -798,6 +994,8 @@ client.on('interactionCreate', async interaction => {
       const existing = await interaction.guild.bans.fetch(userId).catch(() => null);
       if (!existing) return interaction.reply({ content: 'That user is not currently banned.', ephemeral: true });
       await interaction.guild.members.unban(userId, reason);
+      recordModeration(state, interaction, userId, 'unban', reason);
+      saveState(state);
       await sendGuildLog(interaction.guild, config, embed('User unbanned', existing.user.tag + ' (' + userId + ')\nModerator: <@' + interaction.user.id + '>\nReason: ' + truncate(reason, 1000), COLORS.green));
       return interaction.reply({ content: existing.user.tag + ' was unbanned.', ephemeral: true });
     }
