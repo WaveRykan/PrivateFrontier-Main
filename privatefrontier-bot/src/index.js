@@ -1823,6 +1823,31 @@ client.on('interactionCreate', async interaction => {
       }
     }
 
+    if (interaction.isButton() && interaction.customId.startsWith('reopenreview:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const [, action, requestId] = interaction.customId.split(':');
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Support staff access required.', ephemeral: true });
+      if (!['approve', 'deny'].includes(action)) return safeReply(interaction, { content: 'Unknown reopen review action.', ephemeral: true });
+
+      const modal = new ModalBuilder()
+        .setCustomId('reopenreview:submit:' + (action === 'approve' ? 'approved' : 'denied') + ':' + requestId)
+        .setTitle(action === 'approve' ? 'Approve Ticket Reopen' : 'Deny Ticket Reopen');
+
+      const note = new TextInputBuilder()
+        .setCustomId('review_note')
+        .setLabel(action === 'approve' ? 'Review note (optional)' : 'Why are you denying this request?')
+        .setStyle(TextInputStyle.Paragraph)
+        .setPlaceholder(action === 'approve' ? 'Optional note for the player and support record.' : 'Explain why the ticket should stay resolved.')
+        .setRequired(action === 'deny')
+        .setMinLength(action === 'deny' ? 5 : 0)
+        .setMaxLength(1000);
+
+      modal.addComponents(new ActionRowBuilder().addComponents(note));
+      return interaction.showModal(modal);
+    }
+
     if (interaction.isButton() && interaction.customId.startsWith('case:')) {
       const parts = interaction.customId.split(':');
       const action = parts[1];
@@ -1861,6 +1886,91 @@ client.on('interactionCreate', async interaction => {
       const modal = buildTicketModal(categoryKey);
       if (!modal) return safeReply(interaction, { content: 'That ticket category is unavailable.', ephemeral: true });
       return interaction.showModal(modal);
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('reopenreview:submit:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const parts = interaction.customId.split(':');
+      const decision = parts[2];
+      const requestId = parts[3];
+      const state = loadState();
+      const config = guildConfig(state, interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Support staff access required.', ephemeral: true });
+      if (!['approved', 'denied'].includes(decision)) return safeReply(interaction, { content: 'Invalid review decision.', ephemeral: true });
+
+      const note = getModalValue(interaction, 'review_note');
+      if (decision === 'denied' && note.length < 5) return safeReply(interaction, { content: 'Please include a short reason for denying the reopen request.', ephemeral: true });
+
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        const result = await api.supportReopenDecision(requestId, decision, interaction.user.id, note);
+        const request = result.request;
+        const originalRoom = request.discordChannelId
+          ? await interaction.guild.channels.fetch(request.discordChannelId).catch(() => null)
+          : null;
+
+        if (originalRoom?.isTextBased()) {
+          if (decision === 'approved') {
+            await setTicketOwnerSendPermission(originalRoom, request.discordUserId, true);
+            const baseName = String(originalRoom.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+            await originalRoom.setName(('ticket-' + baseName).slice(0, 100), 'PrivateFrontier reopen request approved').catch(() => {});
+            await refreshSyncedSupportMessage(originalRoom, request);
+            await originalRoom.send({
+              content: request.discordUserId ? '<@' + request.discordUserId + '>' : undefined,
+              embeds: [embed(
+                'Reopen request approved',
+                'Staff approved this reopen request. The ticket is **open again** and the conversation can continue.' + (note ? '\n\n**Review note:** ' + truncate(note, 900) : ''),
+                COLORS.green
+              )]
+            }).catch(() => {});
+          } else {
+            await refreshSyncedSupportMessage(originalRoom, request);
+            await originalRoom.send({
+              content: request.discordUserId ? '<@' + request.discordUserId + '>' : undefined,
+              embeds: [embed(
+                'Reopen request denied',
+                'Staff reviewed the reopen request and the ticket will remain **resolved**.\n\n**Reason:** ' + truncate(note, 900),
+                COLORS.yellow
+              )]
+            }).catch(() => {});
+          }
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
+        }
+
+        const review = request.reopenRequest || {};
+        const reviewRoom = review.discordReviewChannelId
+          ? await interaction.guild.channels.fetch(review.discordReviewChannelId).catch(() => null)
+          : interaction.channel;
+        const reviewMessage = reviewRoom?.isTextBased() && review.discordReviewMessageId
+          ? await reviewRoom.messages.fetch(review.discordReviewMessageId).catch(() => null)
+          : null;
+        if (reviewMessage) {
+          const updated = reopenReviewEmbed(request).addFields({
+            name: 'Decision',
+            value: (decision === 'approved' ? '✅ APPROVED' : '❌ DENIED') + ' by <@' + interaction.user.id + '>' + (note ? '\n' + truncate(note, 900) : ''),
+            inline: false
+          });
+          await reviewMessage.edit({ embeds: [updated], components: [reopenReviewRow(request.id, true)] }).catch(() => {});
+        }
+
+        await sendGuildLog(interaction.guild, config, embed(
+          decision === 'approved' ? 'Reopen request approved' : 'Reopen request denied',
+          '**' + request.id + '** was ' + decision + ' by <@' + interaction.user.id + '>.' + (note ? '\nNote: ' + truncate(note, 900) : ''),
+          decision === 'approved' ? COLORS.green : COLORS.yellow
+        ));
+
+        return interaction.editReply({
+          embeds: [embed(
+            decision === 'approved' ? 'Ticket reopened' : 'Reopen request denied',
+            decision === 'approved'
+              ? 'The original ticket is open again.'
+              : 'The original ticket remains resolved. The player has been informed.',
+            decision === 'approved' ? COLORS.green : COLORS.yellow
+          )]
+        });
+      } catch (err) {
+        return interaction.editReply({ embeds: [errorEmbed(err.message || 'I could not review this reopen request.')] });
+      }
     }
 
     if (interaction.isModalSubmit() && interaction.customId.startsWith('syncticket:reopensubmit:')) {
