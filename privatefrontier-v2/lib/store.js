@@ -37,6 +37,8 @@ function defaultDb() {
       referralRewardCents: 0,
       supportUploadMaxBytes: 15 * 1024 * 1024,
       resultDelaySeconds: 120,
+      resultSubmissionTimeoutSeconds: 600,
+      readyTimeoutSeconds: 600,
       disputeEvidenceSeconds: 180,
       teamInviteExpiryHours: 72,
       privateMatchExpiryMinutes: 60,
