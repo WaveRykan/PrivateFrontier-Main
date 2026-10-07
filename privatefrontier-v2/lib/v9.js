@@ -19,6 +19,7 @@ const cosmeticCatalog={
   border:new Set(['none','cyan','scarlet','gold','diamond'])
 };
 const cosmeticField={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders'};
+const matchOfferTtlMs=5*60*1000;
 
 function markNotificationsRead(db,userId,test){
   let changed=false;
@@ -86,6 +87,151 @@ function resolveRosterChoice(db,user,value){
   if(teammate.bannedAt||['restricted','suspended'].includes(String(teammate.accountStanding||'good')))return {error:'That teammate is not eligible for competitive matches.'};
   return {team,teammate,rosterChoice:team.id+'|'+teammate.id};
 }
+
+function eligibleCompetitiveUser(user,entryCents,db){
+  if(!user||user.bannedAt||['restricted','suspended'].includes(String(user.accountStanding||'good')))return false;
+  const globalMax=Number(db.settings.maximumEntryCents||100000);
+  const personalMax=Number(user.maxEntryCents||globalMax);
+  return Number(entryCents)<=Math.min(globalMax,personalMax)&&userBalance(db,user.id)>=Number(entryCents);
+}
+function queueRoster(db,user,raw={}){
+  const mode=String(raw.mode||'1v1');
+  if(mode==='1v1')return {playerIds:[user.id],teamId:null,rosterChoice:null};
+  if(mode!=='2v2')return {error:'Choose 1v1 or 2v2.'};
+  const roster=resolveRosterChoice(db,user,raw.rosterChoice);
+  if(roster.error)return {error:roster.error};
+  return {playerIds:[user.id,roster.teammate.id],teamId:roster.team.id,rosterChoice:roster.rosterChoice};
+}
+function queuePlatformCompatible(a,b){
+  const x=String(a||'both'),y=String(b||'both');
+  return x==='both'||y==='both'||x===y;
+}
+function validateQueueEntry(db,q){
+  const captain=db.users.find(u=>u.id===q.userId);
+  if(!captain)return {error:'Queued captain no longer exists.'};
+  const playerIds=Array.isArray(q.playerIds)&&q.playerIds.length?q.playerIds:[q.userId];
+  if(q.mode==='2v2'){
+    if(playerIds.length!==2||!q.teamId)return {error:'2v2 queue roster is incomplete.'};
+    const team=db.teams.find(t=>t.id===q.teamId);
+    if(!team||!playerIds.every(uid=>(team.memberIds||[]).includes(uid)))return {error:'2v2 queue roster changed.'};
+    const role=team.ownerId===q.userId?'owner':String(team.roles?.[q.userId]||'member');
+    if(!['owner','captain'].includes(role))return {error:'Queued captain no longer has team captain access.'};
+  }
+  for(const uid of playerIds){
+    const player=db.users.find(u=>u.id===uid);
+    if(!eligibleCompetitiveUser(player,q.entryCents,db))return {error:'A queued player is no longer eligible or does not have enough Tokens.'};
+  }
+  return {captain,playerIds,teamId:q.teamId||null};
+}
+function createQueuedMatch(db,left,right){
+  const a=validateQueueEntry(db,left),b=validateQueueEntry(db,right);
+  if(a.error||b.error)return {error:a.error||b.error};
+  if(a.playerIds.some(uid=>b.playerIds.includes(uid)))return {error:'The two queued rosters overlap.'};
+  const match={
+    id:id('mat'),source:'matchmaking',
+    mode:left.mode,region:left.region,ruleset:left.ruleset,firstTo:Number(left.firstTo),entryCents:Number(left.entryCents),
+    creatorId:left.userId,joinerId:right.userId,
+    creatorPlayerIds:[...a.playerIds],joinerPlayerIds:[...b.playerIds],
+    creatorTeamId:a.teamId,joinerTeamId:b.teamId,
+    status:'ready',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,
+    platformPreference:left.platformPreference==='both'?right.platformPreference:left.platformPreference,
+    strictPlatformLock:false,visibility:'public',spectatorVisible:true,
+    privateCode:null,privateExpiresAt:null,
+    readyExpiresAt:new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString(),
+    resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,
+    createdAt:now(),joinedAt:now()
+  };
+  db.matches.push(match);
+  appendLedger(db,{userId:left.userId,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Matchmaking entry locked'});
+  appendLedger(db,{userId:right.userId,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Matchmaking entry locked'});
+  addSystem(match,'Matchmaking paired both sides. Captains accepted automatically; every rostered player must Ready.','matchmaking');
+  for(const uid of matchPlayerIds(match))notify(db,uid,'match_found','Match found','A compatible '+match.mode+' '+match.region+' match was found. Complete the ready check.','/matches/'+match.id);
+  audit(db,{actorUserId:right.userId,action:'matchmaking_matched',targetType:'match',targetId:match.id,after:{mode:match.mode,region:match.region,entryCents:match.entryCents,creatorPlayerIds:match.creatorPlayerIds,joinerPlayerIds:match.joinerPlayerIds}});
+  return {match};
+}
+function expireMatchOffers(db){
+  let changed=false;
+  const ts=Date.now();
+  for(const offer of db.matchOffers||[]){
+    if(offer.status==='pending'&&offer.expiresAt&&ts>new Date(offer.expiresAt).getTime()){
+      offer.status='expired';offer.expiredAt=now();changed=true;
+    }
+  }
+  return changed;
+}
+function createMatchOffer(db,old,fromUser,type='rematch'){
+  if(!old||old.status!=='settled'||!isCaptain(old,fromUser.id))return {error:'Only a captain from a settled match can send this offer.'};
+  type=type==='double'?'double':'rematch';
+  const toUserId=opponentId(old,fromUser.id);
+  if(!toUserId)return {error:'The opposing captain could not be found.'};
+  const pending=(db.matchOffers||[]).find(o=>o.sourceMatchId===old.id&&o.status==='pending'&&new Date(o.expiresAt||0).getTime()>Date.now());
+  if(pending)return {error:'A rematch offer for this match is already pending.'};
+  const entryCents=type==='double'?Number(old.entryCents||0)*2:Number(old.entryCents||0);
+  const globalMax=Number(db.settings.maximumEntryCents||100000);
+  if(entryCents>globalMax)return {error:'Double would exceed the platform maximum entry.'};
+  const fromSide=sideForUser(old,fromUser.id),fromPlayers=sideIds(old,fromSide);
+  for(const uid of fromPlayers){
+    const u=db.users.find(x=>x.id===uid);
+    if(!eligibleCompetitiveUser(u,entryCents,db))return {error:'Your side is not currently eligible for '+money(entryCents)+' per player.'};
+  }
+  const offer={
+    id:id('mof'),sourceMatchId:old.id,type,fromUserId:fromUser.id,toUserId,
+    entryCents,status:'pending',createdAt:now(),expiresAt:new Date(Date.now()+matchOfferTtlMs).toISOString(),
+    acceptedAt:null,declinedAt:null,createdMatchId:null
+  };
+  db.matchOffers.push(offer);
+  const receiver=db.users.find(u=>u.id===toUserId);
+  notify(db,toUserId,'rematch',type==='double'?'Double offer':'Rematch offer',
+    '@'+fromUser.username+' offered '+(type==='double'?'a rematch at double entry ('+money(entryCents)+' / player).':'a rematch with the same settings.'),
+    '/matches/'+old.id);
+  audit(db,{actorUserId:fromUser.id,action:type==='double'?'double_offer_sent':'rematch_offer_sent',targetType:'match_offer',targetId:offer.id,after:{sourceMatchId:old.id,toUserId,entryCents}});
+  return {offer,receiver};
+}
+function acceptMatchOffer(db,offer,user){
+  if(!offer||offer.status!=='pending')return {error:'This offer is no longer pending.'};
+  if(offer.toUserId!==user.id)return {error:'This offer is for the opposing captain.'};
+  if(offer.expiresAt&&Date.now()>new Date(offer.expiresAt).getTime()){offer.status='expired';offer.expiredAt=now();return {error:'This offer expired.'};}
+  const old=db.matches.find(m=>m.id===offer.sourceMatchId);
+  if(!old||old.status!=='settled')return {error:'The original match is not available for a rematch.'};
+  const fromSide=sideForUser(old,offer.fromUserId),toSide=sideForUser(old,offer.toUserId);
+  if(!fromSide||!toSide||fromSide===toSide)return {error:'The original captains could not be verified.'};
+  const creatorPlayers=sideIds(old,fromSide),joinerPlayers=sideIds(old,toSide),entryCents=Number(offer.entryCents||old.entryCents||0);
+  const all=[...creatorPlayers,...joinerPlayers];
+  if(old.mode==='2v2'&&(creatorPlayers.length!==2||joinerPlayers.length!==2))return {error:'The original 2v2 roster is incomplete.'};
+  for(const uid of all){
+    const p=db.users.find(x=>x.id===uid);
+    if(!eligibleCompetitiveUser(p,entryCents,db))return {error:'Every player must still be eligible and have '+money(entryCents)+' available before the offer can be accepted.'};
+  }
+  const creatorTeamId=fromSide==='creator'?old.creatorTeamId:old.joinerTeamId;
+  const joinerTeamId=toSide==='creator'?old.creatorTeamId:old.joinerTeamId;
+  if(old.mode==='2v2'){
+    const creatorTeam=db.teams.find(t=>t.id===creatorTeamId),joinerTeam=db.teams.find(t=>t.id===joinerTeamId);
+    if(!creatorTeam||!joinerTeam||!creatorPlayers.every(uid=>(creatorTeam.memberIds||[]).includes(uid))||!joinerPlayers.every(uid=>(joinerTeam.memberIds||[]).includes(uid)))return {error:'One of the original 2v2 teams changed. Create a new match instead.'};
+  }
+  const match={
+    id:id('mat'),source:offer.type==='double'?'double':'rematch',rematchOf:old.id,offerId:offer.id,doubleStake:offer.type==='double',
+    mode:old.mode,region:old.region,ruleset:old.ruleset,firstTo:Number(old.firstTo||5),entryCents,
+    creatorId:offer.fromUserId,joinerId:offer.toUserId,
+    creatorPlayerIds:[...creatorPlayers],joinerPlayerIds:[...joinerPlayers],
+    creatorTeamId:creatorTeamId||null,joinerTeamId:joinerTeamId||null,
+    status:'ready',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,
+    platformPreference:old.platformPreference||'both',strictPlatformLock:Boolean(old.strictPlatformLock),
+    visibility:'private',spectatorVisible:old.spectatorVisible!==false,
+    privateCode:null,privateExpiresAt:null,
+    readyExpiresAt:new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString(),
+    resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,
+    createdAt:now(),joinedAt:now()
+  };
+  db.matches.push(match);
+  appendLedger(db,{userId:match.creatorId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:offer.type==='double'?'Double rematch entry locked':'Rematch entry locked'});
+  appendLedger(db,{userId:match.joinerId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:offer.type==='double'?'Double rematch entry locked':'Rematch entry locked'});
+  addSystem(match,(offer.type==='double'?'Double':'Rematch')+' offer accepted. Both captains are locked in; every rostered player must Ready.','rematch_offer',user.id,{sourceMatchId:old.id,offerId:offer.id});
+  offer.status='accepted';offer.acceptedAt=now();offer.createdMatchId=match.id;
+  for(const uid of all)notify(db,uid,'match_found',offer.type==='double'?'Double rematch ready':'Rematch ready','Both captains accepted. Complete the ready check.','/matches/'+match.id);
+  audit(db,{actorUserId:user.id,action:offer.type==='double'?'double_offer_accepted':'rematch_offer_accepted',targetType:'match_offer',targetId:offer.id,after:{createdMatchId:match.id,entryCents}});
+  return {match};
+}
+
 function hasEntryLock(db,matchId,userId){
   return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_lock');
 }
