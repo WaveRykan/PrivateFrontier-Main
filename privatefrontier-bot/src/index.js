@@ -330,6 +330,10 @@ const builders = [
     .setDescription('Show FrontierBOT information'),
 
   new SlashCommandBuilder()
+    .setName('permissions')
+    .setDescription('Check which FrontierBOT permissions are missing'),
+
+  new SlashCommandBuilder()
     .setName('userinfo')
     .setDescription('Inspect a Discord member')
     .addUserOption(o => o.setName('user').setDescription('Member to inspect').setRequired(false)),
@@ -574,7 +578,7 @@ client.on('interactionCreate', async interaction => {
         'FrontierBOT',
         'PrivateFrontier tools inside Discord.'
       ).addFields(
-        { name: 'Platform', value: '`/status` `/website` `/rules` `/botinfo` `/userinfo`' },
+        { name: 'Platform', value: '`/status` `/website` `/rules` `/botinfo` `/permissions` `/userinfo`' },
         { name: 'Account', value: '`/link` `/unlink` `/profile` `/balance`' },
         { name: 'Competition', value: '`/matches` `/match` `/leaderboard` `/tournaments`' },
         { name: 'Support', value: '`/support` `/report` `/case`' },
@@ -621,6 +625,25 @@ client.on('interactionCreate', async interaction => {
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
           '\n**Persistent moderation:** Enabled')],
+        ephemeral: true
+      });
+    }
+
+    if (interaction.commandName === 'permissions') {
+      const me = interaction.guild.members.me;
+      const checks = [
+        ['View Channels', PermissionFlagsBits.ViewChannel],
+        ['Send Messages', PermissionFlagsBits.SendMessages],
+        ['Embed Links', PermissionFlagsBits.EmbedLinks],
+        ['Read Message History', PermissionFlagsBits.ReadMessageHistory],
+        ['Manage Messages', PermissionFlagsBits.ManageMessages],
+        ['Moderate Members', PermissionFlagsBits.ModerateMembers],
+        ['Kick Members', PermissionFlagsBits.KickMembers],
+        ['Ban Members', PermissionFlagsBits.BanMembers]
+      ];
+      const lines = checks.map(([name, flag]) => (me.permissions.has(flag) ? '✅ ' : '❌ ') + name);
+      return interaction.reply({
+        embeds: [embed('FrontierBOT Permissions', lines.join('\n') + '\n\nAdministrator is not required.', COLORS.navy)],
         ephemeral: true
       });
     }
