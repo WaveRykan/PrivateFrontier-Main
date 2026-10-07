@@ -58,6 +58,7 @@ function guildConfig(state, guildId) {
     supportChannelId: null,
     logsChannelId: null,
     staffRoleId: null,
+    higherUpsRoleId: null,
     announcementsChannelId: null
   };
   return state.guilds[guildId];
