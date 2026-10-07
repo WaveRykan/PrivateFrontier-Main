@@ -1695,7 +1695,7 @@ async function handler(req, res) {
     const mode = String(body.mode || '');
     const region = String(body.region || '');
     const maxPlayers = Math.max(2, Math.min(128, Number(body.maxPlayers || 16)));
-    const prizeCents = Math.max(0, Math.min(100000000, Number(body.prizeCents || 0)));
+    const prizeCents = Math.max(0, Math.min(100000000, Math.round(Number(body.prizeTokens || 0) * 100)));
     if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region)) return redirect(res, '/admin?msg=Invalid%20tournament');
     const tournament = { id: id('trn'), title, mode, region, maxPlayers, prizeCents, status: 'open', playerIds: [], createdAt: now(), createdByUserId: auth.user.id };
     db.tournaments.push(tournament);
