@@ -281,8 +281,8 @@ function supportPage(db,user,message='',selectedMatchId=''){
         <div class="support-fields">
           <label>PrivateFrontier match link <span class="field-note" id="matchRequirement">Required for this category</span></label>
           <div class="support-link-row"><input id="supportMatchLink" name="matchLink" value="${selected?`/matches/${esc(selected)}`:''}" placeholder="https://privatefrontier.gg/matches/mat_..."><button type="button" class="secondary" id="useCurrentMatch" ${selected?'':'disabled'}>Use selected match</button></div>
-          <label>Evidence link <span class="field-note">Optional</span></label>
-          <input name="evidenceUrl" placeholder="https://...">
+          <label>Streamable evidence <span class="field-note">Optional</span></label>
+          <input name="evidenceUrl" placeholder="https://streamable.com/your-video">
           <label>Explain the issue</label>
           <textarea name="details" minlength="8" maxlength="3500" rows="7" placeholder="Tell staff what happened, what you expected, and anything they should check." required></textarea>
           <button class="primary big" type="submit">Submit support request</button>
@@ -290,11 +290,11 @@ function supportPage(db,user,message='',selectedMatchId=''){
       </section>
       <aside class="support-sidebar">
         <div class="summary-card"><small>MATCH SUPPORT</small><strong>Use the exact match link</strong><p>Open the match page, press Copy Link, and paste it here. This lets staff inspect the correct match immediately.</p></div>
-        <div class="summary-card"><small>SECURITY</small><strong>Never send passwords</strong><p>Do not include passwords, Discord tokens, payment secrets or account recovery codes.</p></div>
+        <div class="summary-card"><small>EVIDENCE</small><strong>Use Streamable</strong><p>Video evidence must use a Streamable link so staff can open the same clip from Discord or the website.</p></div>
         <div class="summary-card"><small>OPEN REQUESTS</small><strong>${open.length}</strong><p>You can have up to 5 open website support requests at once.</p></div>
       </aside>
     </form>
-    <section class="panel support-history"><div class="panel-head"><h3>Your open requests</h3><span>Latest 5</span></div>${open.length?open.map(r=>`<div class="support-history-row"><div><b>${esc(r.categoryLabel||r.category)}</b><small>${esc(r.id)} · ${fmtDate(r.createdAt)}</small></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span>${r.matchId?`<a href="/matches/${esc(r.matchId)}">Open match →</a>`:'<span></span>'}</div>`).join(''):'<div class="empty">No open support requests.</div>'}</section>
+    <section class="panel support-history"><div class="panel-head"><h3>Your open requests</h3><span>Latest 5</span></div>${open.length?open.map(r=>`<a class="support-history-row" href="/support/${esc(r.id)}"><div><b>${esc(r.categoryLabel||r.category)}</b><small>${esc(r.id)} · ${fmtDate(r.createdAt)}</small></div><span class="status ${esc(r.status)}">${esc(r.status.toUpperCase())}</span><span class="support-chat-link">${r.discordThreadId?'Discord synced':'Waiting for Discord'} · Open chat →</span></a>`).join(''):'<div class="empty">No open support requests.</div>'}</section>
     <script>
       (() => {
         const radios=[...document.querySelectorAll('[data-match-required]')];
@@ -312,6 +312,48 @@ function supportPage(db,user,message='',selectedMatchId=''){
         document.getElementById('useCurrentMatch')?.addEventListener('click',()=>{
           if(selected) input.value=location.origin+'/matches/'+selected;
         });
+      })();
+    </script>
+  </main>`});
+}
+
+
+function supportThreadPage(db,user,request,flash=''){
+  const requester=player(db,request.userId);
+  const messages=(request.messages||[]);
+  const canReply=request.status==='open';
+  return layout({title:`Support ${request.id}`,user,active:user.isAdmin?'admin':'support',flash,body:`<main class="app-shell support-chat-shell">
+    <section class="page-head"><div><div class="eyebrow">LIVE SUPPORT</div><h1>${esc(request.categoryLabel||request.category)}</h1><p class="muted">${esc(request.id)} · Created ${fmtDate(request.createdAt)}</p></div><div class="support-thread-actions"><span class="status ${esc(request.status)}">${esc(request.status.toUpperCase())}</span><a class="button secondary" href="${user.isAdmin?'/admin/support':'/support'}">← Back</a></div></section>
+    <section class="support-chat-layout">
+      <article class="panel support-chat-panel">
+        <div class="panel-head"><div><h3>Conversation</h3><span id="syncState">${request.discordThreadId?'Synced with Discord':'Connecting to Discord ticket…'}</span></div></div>
+        <div class="support-messages" id="supportMessages">${messages.length?messages.map(m=>`<div class="support-message ${m.authorRole==='staff'?'staff':'user'}"><div class="support-message-meta"><b>${esc(m.authorName||'Unknown')}</b><span>${m.source==='discord'?'Discord':'Website'} · ${fmtDate(m.createdAt)}</span></div><p>${esc(m.content)}</p></div>`).join(''):`<div class="empty">No messages yet.</div>`}</div>
+        ${canReply?`<form class="support-reply-form" method="post" action="/support/${esc(request.id)}/reply"><textarea name="message" maxlength="2000" rows="3" placeholder="Reply to this ticket…" required></textarea><button class="primary" type="submit">Send reply</button></form>`:`<div class="neutral-box support-closed-note">This support request is closed.</div>`}
+      </article>
+      <aside class="support-thread-sidebar">
+        <div class="summary-card"><small>PLAYER</small><strong>@${esc(requester?.username||'Unknown')}</strong><p>${requester?.discordUsername?`Discord: @${esc(requester.discordUsername)}`:'Discord-linked account'}</p></div>
+        ${request.matchId?`<div class="summary-card"><small>MATCH</small><strong>${esc(request.matchId)}</strong><a href="/matches/${esc(request.matchId)}">Open match →</a></div>`:''}
+        ${request.evidenceUrl?`<div class="summary-card"><small>EVIDENCE</small><strong>Streamable</strong><a href="${esc(request.evidenceUrl)}" target="_blank" rel="noopener">Open evidence →</a></div>`:''}
+        <div class="summary-card"><small>DISCORD SYNC</small><strong>${request.discordThreadId?'Connected':'Pending'}</strong><p>Replies typed here and messages typed by staff in the Discord ticket thread share the same conversation.</p></div>
+      </aside>
+    </section>
+    <script>
+      (() => {
+        const list=document.getElementById('supportMessages');
+        const sync=document.getElementById('syncState');
+        let signature='';
+        const escapeHtml=(value)=>String(value).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[ch]));
+        const render=(data)=>{
+          const next=JSON.stringify(data.messages);
+          if(next===signature) return;
+          signature=next;
+          sync.textContent=data.discordConnected?'Synced with Discord':'Connecting to Discord ticket…';
+          list.innerHTML=data.messages.length?data.messages.map(m=>'<div class="support-message '+(m.authorRole==='staff'?'staff':'user')+'"><div class="support-message-meta"><b>'+escapeHtml(m.authorName||'Unknown')+'</b><span>'+escapeHtml(m.source==='discord'?'Discord':'Website')+' · '+new Date(m.createdAt).toLocaleString()+'</span></div><p>'+escapeHtml(m.content)+'</p></div>').join(''):'<div class="empty">No messages yet.</div>';
+          list.scrollTop=list.scrollHeight;
+        };
+        const poll=()=>fetch('/support/${esc(request.id)}/messages',{headers:{accept:'application/json'}}).then(r=>r.ok?r.json():null).then(data=>{if(data)render(data)}).catch(()=>{});
+        poll();
+        setInterval(poll,3000);
       })();
     </script>
   </main>`});
@@ -364,4 +406,4 @@ function adminPage(db,user,flash=''){
   </main>`});
 }
 
-module.exports={esc,layout,accessPage,registerPage,loginPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,tournamentsPage,supportPage,supportAdminPage,rulesPage,adminPage};
+module.exports={esc,layout,accessPage,registerPage,loginPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,matchesPage,createMatchPage,matchPage,profilePage,playersPage,leaderboardPage,walletPage,teamsPage,createTeamPage,tournamentsPage,supportPage,supportThreadPage,supportAdminPage,rulesPage,adminPage};
