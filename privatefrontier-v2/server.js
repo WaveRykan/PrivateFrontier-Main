@@ -645,6 +645,8 @@ async function handler(req, res) {
         discordDeliveredAt: now()
       });
       db.supportRequests.push(request);
+      for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_new', 'New support ticket', request.categoryLabel + ' · ' + request.id, '/support/' + request.id);
+      audit(db, { actorDiscordId: discordId, action: 'support_created', targetType: 'support', targetId: request.id, after: { category, matchId: request.matchId, source: 'discord' } });
       saveDb(db);
       return sendJson(res, 201, { request: { id: request.id, categoryLabel: request.categoryLabel, status: request.status } });
     }
@@ -1542,6 +1544,8 @@ async function handler(req, res) {
       content: details
     });
     db.supportRequests.push(request);
+    for (const admin of db.users.filter((u) => u.isAdmin)) notify(db, admin.id, 'ticket_new', 'New support ticket', request.categoryLabel + ' · @' + auth.user.username, '/support/' + request.id);
+    audit(db, { actorUserId: auth.user.id, action: 'support_created', targetType: 'support', targetId: request.id, after: { category, matchId: request.matchId, source: 'website' } });
     saveDb(db);
     return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Support request submitted. Discord staff can reply from the synced ticket room.'));
   }
