@@ -784,7 +784,7 @@ async function handler(req, res) {
     let invalid = !categoryInfo ? 'Choose a valid support category.'
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
       : details.length > 3500 ? 'Support details are too long.'
-      : !validExternalUrl(evidenceUrl) ? 'Evidence link must be a valid http(s) URL.'
+      : !validStreamableUrl(evidenceUrl) ? 'Evidence must be a Streamable link (streamable.com).'
       : rawMatchLink && !matchId ? 'Match link must point to a PrivateFrontier match.'
       : openCount >= 5 ? 'You already have several open support requests. Please wait for staff to review them.'
       : '';
@@ -804,18 +804,81 @@ async function handler(req, res) {
     const request = {
       id: id('sup'),
       userId: auth.user.id,
+      discordUserId: auth.user.discordId || null,
+      guildId: DISCORD_GUILD_ID || null,
       category,
       categoryLabel: categoryInfo.label,
       matchId: match?.id || null,
       evidenceUrl: evidenceUrl || null,
       details,
       status: 'open',
+      discordThreadId: null,
+      discordStaffMessageId: null,
+      messages: [],
       createdAt: now(),
       updatedAt: now()
     };
+    createSupportMessage(request, {
+      authorUserId: auth.user.id,
+      authorDiscordId: auth.user.discordId || null,
+      authorName: auth.user.username,
+      authorRole: 'user',
+      source: 'website',
+      kind: 'initial',
+      content: details
+    });
     db.supportRequests.push(request);
     saveDb(db);
-    return send(res, 200, views.supportPage(db, auth.user, `Support request ${request.id} was submitted.`, match?.id || ''));
+    return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Support request submitted. Discord staff can reply from the synced ticket thread.'));
+  }
+
+  const supportView = pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
+  if (req.method === 'GET' && supportView) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = supportRequestForUser(db, supportView[1], auth.user);
+    if (!request) return send(res, 404, views.layout({ title: 'Support Not Found', user: auth.user, body: '<main class="app-shell"><div class="error">Support request not found.</div></main>' }));
+    return send(res, 200, views.supportThreadPage(db, auth.user, request, url.searchParams.get('msg') || ''));
+  }
+
+  const supportReply = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reply$/);
+  if (req.method === 'POST' && supportReply) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = supportRequestForUser(db, supportReply[1], auth.user);
+    if (!request) return send(res, 404, 'Support request not found.');
+    if (request.status !== 'open') return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('This support request is closed.'));
+    const body = await parseBody(req);
+    const messageText = String(body.message || '').trim();
+    if (!messageText || messageText.length > 2000) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Message must be between 1 and 2000 characters.'));
+    createSupportMessage(request, {
+      authorUserId: auth.user.id,
+      authorDiscordId: auth.user.discordId || null,
+      authorName: auth.user.username,
+      authorRole: auth.user.isAdmin ? 'staff' : 'user',
+      source: 'website',
+      content: messageText
+    });
+    saveDb(db);
+    return redirect(res, '/support/' + request.id);
+  }
+
+  const supportMessages = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
+  if (req.method === 'GET' && supportMessages) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const request = supportRequestForUser(db, supportMessages[1], auth.user);
+    if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+    return sendJson(res, 200, {
+      id: request.id,
+      status: request.status,
+      discordConnected: Boolean(request.discordThreadId),
+      messages: (request.messages || []).map((message) => ({
+        id: message.id,
+        authorName: message.authorName,
+        authorRole: message.authorRole,
+        source: message.source,
+        content: message.content,
+        createdAt: message.createdAt
+      }))
+    });
   }
 
   if (req.method === 'GET' && pathname === '/rules') {
