@@ -14,13 +14,16 @@ function verifyPassword(password, stored) {
   return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
-function createSession(db, userId) {
+function createSession(db, userId, meta = {}) {
   const token = crypto.randomBytes(32).toString('hex');
   db.sessions = db.sessions.filter((s) => new Date(s.expiresAt).getTime() > Date.now());
   db.sessions.push({
     id: id('ses'),
     token,
     userId,
+    ip: String(meta.ip || '').slice(0, 120) || null,
+    userAgent: String(meta.userAgent || '').slice(0, 300) || null,
+    lastSeenAt: now(),
     createdAt: now(),
     expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 7).toISOString()
   });
