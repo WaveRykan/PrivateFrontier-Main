@@ -37,6 +37,9 @@ function defaultDb() {
       allowedEntriesCents: [50, 100, 200, 500, 1000],
       resultDelaySeconds: 120,
       disputeEvidenceSeconds: 180,
+      resultResponseSeconds: 300,
+      readyCheckSeconds: 300,
+      waitingMatchExpiryMinutes: 60,
       teamInviteExpiryHours: 72,
       attachmentMaxBytes: 10 * 1024 * 1024
     }
@@ -104,6 +107,7 @@ function normalizeMatch(match) {
   if (match.resultAvailableAt === undefined) match.resultAvailableAt = match.startedAt ? new Date(new Date(match.startedAt).getTime() + 120000).toISOString() : null;
   if (match.evidenceDeadlineAt === undefined) match.evidenceDeadlineAt = null;
   if (match.lastActivityAt === undefined) match.lastActivityAt = match.createdAt || null;
+  if (match.expiresAt === undefined) match.expiresAt = match.status === 'waiting' && match.createdAt ? new Date(new Date(match.createdAt).getTime() + 60 * 60 * 1000).toISOString() : null;
   return match;
 }
 
