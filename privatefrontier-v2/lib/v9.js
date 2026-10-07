@@ -81,9 +81,8 @@ function resolveRosterChoice(db,user,value){
   const [teamId,teammateId]=split;
   const team=db.teams.find(t=>t.id===teamId&&(t.memberIds||[]).includes(user.id)&&(t.memberIds||[]).includes(teammateId));
   const teammate=db.users.find(u=>u.id===teammateId);
-  if(!team||!teammate||teammate.id===user.id)return {error:'Choose a current teammate from one of your teams.'};
-  const role=team.ownerId===user.id?'owner':String(team.roles?.[user.id]||'member');
-  if(!['owner','captain'].includes(role))return {error:'Only a Team Owner or Captain can captain a 2v2 roster.'};
+  if(!team||!teammate||teammate.id===user.id)return {error:'Choose your teammate from one of your 2-player teams.'};
+  if((team.memberIds||[]).length!==2)return {error:'A 2v2 team must contain exactly 2 players before it can enter matches.'};
   if(teammate.bannedAt||['restricted','suspended'].includes(String(teammate.accountStanding||'good')))return {error:'That teammate is not eligible for competitive matches.'};
   return {team,teammate,rosterChoice:team.id+'|'+teammate.id};
 }
@@ -113,9 +112,7 @@ function validateQueueEntry(db,q){
   if(q.mode==='2v2'){
     if(playerIds.length!==2||!q.teamId)return {error:'2v2 queue roster is incomplete.'};
     const team=db.teams.find(t=>t.id===q.teamId);
-    if(!team||!playerIds.every(uid=>(team.memberIds||[]).includes(uid)))return {error:'2v2 queue roster changed.'};
-    const role=team.ownerId===q.userId?'owner':String(team.roles?.[q.userId]||'member');
-    if(!['owner','captain'].includes(role))return {error:'Queued captain no longer has team captain access.'};
+    if(!team||playerIds.length!==2||(team.memberIds||[]).length!==2||!playerIds.every(uid=>(team.memberIds||[]).includes(uid)))return {error:'2v2 queue roster changed.'};
   }
   for(const uid of playerIds){
     const player=db.users.find(u=>u.id===uid);
