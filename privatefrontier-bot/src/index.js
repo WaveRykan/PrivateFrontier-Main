@@ -204,6 +204,13 @@ class PlatformApi {
       body: JSON.stringify({ status, ...metadata })
     });
   }
+
+  supportStateDelivered(requestId, version) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/state-delivered', {
+      method: 'POST',
+      body: JSON.stringify({ version })
+    });
+  }
 }
 
 const api = new PlatformApi();
@@ -857,6 +864,37 @@ async function syncSupportOutbox() {
       }).catch(() => null);
       if (sent) await api.supportDelivered(msg.id).catch(() => {});
     }
+
+    for (const item of outbox.updates || []) {
+      const request = item.request || {};
+      const guild = client.guilds.cache.get(request.guildId || GUILD_ID) || await client.guilds.fetch(request.guildId || GUILD_ID).catch(() => null);
+      if (!guild) continue;
+      const room = await guild.channels.fetch(request.discordChannelId).catch(() => null);
+      if (!room?.isTextBased()) continue;
+
+      const state = loadState();
+      const config = guildConfig(state, guild.id);
+      const status = String(request.status || 'open').toLowerCase();
+      const baseName = String(room.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+
+      if (status === 'resolved' || status === 'closed') {
+        await setTicketOwnerSendPermission(room, request.discordUserId, false);
+        await room.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
+        await refreshSyncedSupportMessage(room, request);
+        scheduleEmergencyExpiry(room, request);
+      } else if (status === 'escalated') {
+        await setTicketOwnerSendPermission(room, request.discordUserId, true);
+        await grantHigherUpsAccess(room, guild, config);
+        await room.setName(('emergency-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
+        await refreshSyncedSupportMessage(room, request);
+      } else {
+        await setTicketOwnerSendPermission(room, request.discordUserId, true);
+        await room.setName(('ticket-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
+        await refreshSyncedSupportMessage(room, request);
+      }
+
+      await api.supportStateDelivered(request.id, item.version).catch(() => {});
+    }
   } catch (err) {
     if (err.code !== 'API_NOT_CONFIGURED') console.error('[support sync]', err.message || err);
   } finally {
@@ -1299,6 +1337,7 @@ client.on('interactionCreate', async interaction => {
           await api.supportClaim(request.id, interaction.user.id);
           request = (await api.supportByChannel(interaction.channelId)).request;
           await refreshSyncedSupportMessage(interaction.channel, request);
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
           await sendGuildLog(interaction.guild, config, embed(
             'Support ticket claimed',
             '**' + request.id + '** was claimed by <@' + interaction.user.id + '>.',
@@ -1346,6 +1385,7 @@ client.on('interactionCreate', async interaction => {
           const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
           await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket resolved').catch(() => {});
           await refreshSyncedSupportMessage(interaction.channel, request);
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
           scheduleEmergencyExpiry(interaction.channel, request);
 
           await interaction.channel.send({
@@ -1421,6 +1461,7 @@ client.on('interactionCreate', async interaction => {
           const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
           await interaction.channel.setName(('emergency-' + baseName).slice(0, 100), 'PrivateFrontier emergency escalation').catch(() => {});
           await refreshSyncedSupportMessage(interaction.channel, request);
+          await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
 
           await interaction.channel.send({
             content: higherUpsMention,
