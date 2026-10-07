@@ -473,6 +473,81 @@ async function updateCaseMessage(guild, record) {
   await message.edit({ embeds: [caseEmbed(record)], components: [caseRow(record.id, record.status === 'closed')] }).catch(() => {});
 }
 
+function syncedSupportEmbed(ticket) {
+  const e = embed(
+    ticket.categoryLabel || 'PrivateFrontier Support',
+    truncate(ticket.details || 'No details provided.', 3500),
+    COLORS.navy
+  ).addFields(
+    { name: 'Ticket', value: ticket.id, inline: true },
+    { name: 'Player', value: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : '@' + (ticket.username || 'Unknown'), inline: true },
+    { name: 'Status', value: 'OPEN', inline: true }
+  );
+  if (ticket.matchId) e.addFields({ name: 'Match', value: '[Open match](' + WEBSITE_URL + '/matches/' + ticket.matchId + ')', inline: false });
+  if (ticket.evidenceUrl) e.addFields({ name: 'Streamable evidence', value: '[Open video](' + ticket.evidenceUrl + ')', inline: false });
+  e.addFields({ name: 'Website chat', value: '[Open synced conversation](' + WEBSITE_URL + '/support/' + ticket.id + ')', inline: false });
+  return e;
+}
+
+async function ensureSyncedSupportThread(ticket) {
+  const guild = client.guilds.cache.get(ticket.guildId) || await client.guilds.fetch(ticket.guildId).catch(() => null);
+  if (!guild) return false;
+  const state = loadState();
+  const config = guildConfig(state, guild.id);
+  if (!config.supportChannelId) return false;
+  const channel = await guild.channels.fetch(config.supportChannelId).catch(() => null);
+  if (!channel?.isTextBased() || channel.isThread?.()) return false;
+
+  const staffMessage = await channel.send({ embeds: [syncedSupportEmbed(ticket)] }).catch(() => null);
+  if (!staffMessage) return false;
+
+  const threadName = (ticket.id + ' • ' + (ticket.categoryLabel || 'Support')).slice(0, 100);
+  const thread = await staffMessage.startThread({
+    name: threadName,
+    autoArchiveDuration: 1440,
+    reason: 'PrivateFrontier synced support ticket'
+  }).catch(() => null);
+
+  if (!thread) return false;
+
+  await thread.send({
+    content: 'This thread is synced with the PrivateFrontier website. Staff messages typed here will appear in the website support chat.'
+  }).catch(() => {});
+
+  await api.supportLink(ticket.id, thread.id, staffMessage.id);
+  return true;
+}
+
+let supportSyncBusy = false;
+async function syncSupportOutbox() {
+  if (!api.enabled || supportSyncBusy) return;
+  supportSyncBusy = true;
+  try {
+    const outbox = await api.supportOutbox();
+
+    for (const ticket of outbox.tickets || []) {
+      await ensureSyncedSupportThread(ticket).catch(() => false);
+    }
+
+    for (const item of outbox.messages || []) {
+      const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID).catch(() => null);
+      if (!guild) continue;
+      const thread = await guild.channels.fetch(item.threadId).catch(() => null);
+      if (!thread?.isThread?.()) continue;
+      const msg = item.message || {};
+      const title = (msg.authorRole === 'staff' ? 'Website staff reply' : 'Website player reply') + ' • ' + (msg.authorName || 'Unknown');
+      const sent = await thread.send({
+        embeds: [embed(title, truncate(msg.content || '', 2000), msg.authorRole === 'staff' ? COLORS.navy : COLORS.red)]
+      }).catch(() => null);
+      if (sent) await api.supportDelivered(msg.id).catch(() => {});
+    }
+  } catch (err) {
+    if (err.code !== 'API_NOT_CONFIGURED') console.error('[support sync]', err.message || err);
+  } finally {
+    supportSyncBusy = false;
+  }
+}
+
 const builders = [
   new SlashCommandBuilder()
     .setName('help')
