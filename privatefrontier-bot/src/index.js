@@ -48,7 +48,9 @@ const COLORS = {
 };
 
 function money(cents = 0) {
-  return `$${(Number(cents || 0) / 100).toFixed(2)}`;
+  const value = Number(cents || 0) / 100;
+  const formatted = Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/,'').replace(/\.$/,'');
+  return formatted + ' Token' + (Math.abs(Number(cents || 0)) === 100 ? '' : 's');
 }
 
 function embed(title, description = '', color = COLORS.red) {
@@ -2275,7 +2277,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'botinfo') {
       return interaction.reply({
         embeds: [embed('FrontierBOT',
-          '**Version:** 7.0\n**Servers:** ' + client.guilds.cache.size +
+          '**Version:** 8.0\n**Servers:** ' + client.guilds.cache.size +
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
           '\n**Persistent moderation:** Enabled')],
