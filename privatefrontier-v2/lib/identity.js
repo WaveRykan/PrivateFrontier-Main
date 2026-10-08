@@ -40,11 +40,15 @@ function isHidden(db, match, viewer, userId) {
   return Boolean(userId) && hiddenIds(db, match, viewer).has(userId);
 }
 
-// "Opponent" (or "Opponent 1" / "Opponent 2" in a 2v2), always the same label per player.
-function alias(match, userId) {
+// Players in the match see "Opponent" (or "Opponent 1" / "Opponent 2" in a 2v2). Spectators
+// see which side someone is on ("Creator" / "Joiner", "Creator 1" ...), so chat and events can
+// still be told apart. Always the same label per player and viewer.
+function alias(match, userId, viewer = null) {
   const creators = sidePlayers(match, 'creator'), joiners = sidePlayers(match, 'joiner');
-  const side = creators.includes(userId) ? creators : joiners;
-  return side.length > 1 ? 'Opponent ' + (side.indexOf(userId) + 1) : 'Opponent';
+  const onCreator = creators.includes(userId), side = onCreator ? creators : joiners;
+  const vid = viewer?.id, playing = Boolean(vid) && (creators.includes(vid) || joiners.includes(vid));
+  const base = playing || !viewer ? 'Opponent' : onCreator ? 'Creator' : 'Joiner';
+  return side.length > 1 ? base + ' ' + (side.indexOf(userId) + 1) : base;
 }
 
 // Replaces every @username of a hidden player in a piece of text (match events, staff-call
@@ -57,14 +61,14 @@ function maskText(db, match, viewer, text) {
   for (const u of users) {
     if (!u.username) continue;
     const name = String(u.username).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp('@' + name + '(?![A-Za-z0-9_])', 'g'), '@' + alias(match, u.id));
+    out = out.replace(new RegExp('@' + name + '(?![A-Za-z0-9_])', 'g'), '@' + alias(match, u.id, viewer));
   }
   return out;
 }
 
 // Stable stand-ins for raw user IDs in live-update payloads.
 function maskId(db, match, viewer, userId) {
-  return isHidden(db, match, viewer, userId) ? 'hidden:' + alias(match, userId).toLowerCase().replace(/\s+/g, '') : userId;
+  return isHidden(db, match, viewer, userId) ? 'hidden:' + alias(match, userId, viewer).toLowerCase().replace(/\s+/g, '') : userId;
 }
 
 // What the match room compares to decide whether to reload. Built in one place so the page

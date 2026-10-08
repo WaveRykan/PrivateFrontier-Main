@@ -178,6 +178,11 @@ async function page(who, pathname, expected = 200, check = null) {
   const grant = await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
   if (grant.status !== 303) problems.push('the owner could not change one person\'s permissions: ' + grant.status);
   await page('helper', '/admin/gift-cards', 200);
+  await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant', ov_support: 'deny' } });
+  await page('helper', '/support/' + ids.supportOpen, 404);
+  await page('helper', '/admin/support', 403);
+  await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
+  await page('helper', '/support/' + ids.supportOpen, 200);
   const walletBefore = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
   const give = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'mod', form: { amountTokens: '7', reason: 'Smoke test bonus', returnTo: '/admin/players' } });
   if (give.status !== 303) problems.push('a Mod could not give Tokens: ' + give.status);

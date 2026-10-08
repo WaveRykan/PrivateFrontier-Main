@@ -447,6 +447,24 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.equal(t.status,'completed');
 })();
 
+(function testLateJoinSkipsUnavailableAndRespectsCapacity() {
+  const db=seed();
+  while(db.users.length<7)db.users.push(user('usr_'+(db.users.length+1),'Extra'+db.users.length));
+  const t=baseTournament('trn_late2',{lateJoinMinutes:60,maxEntrants:6,maxPlayers:8});
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,5)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
+  assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
+  const waiting=tournaments.waitingNodes(t).map(n=>n.winnerEntrantId);
+  const lowest=waiting.slice().sort((x,y)=>t.entrants.find(e=>e.id===y).seed-t.entrants.find(e=>e.id===x).seed)[0];
+  assert.ok(tournaments.disqualifyEntrant(db,t,lowest,'Left the event','usr_admin').entrant||true);
+  assert.ok(!tournaments.waitingNodes(t).some(n=>n.winnerEntrantId===lowest),'a disqualified waiting player is not offered to late joiners');
+  const sixth=tournaments.registerEntrant(db,t,db.users[5]);
+  assert.ok(sixth.match,sixth.error);
+  assert.ok(![sixth.match.creatorId,sixth.match.joinerId].includes(lowest),'the late joiner meets an available player');
+  assert.ok(!tournaments.lateJoinOpen(t),'late joins close once the tournament is full');
+  assert.match(tournaments.registerEntrant(db,t,db.users[6]).error,/closed|full/i);
+})();
+
 (function testFivePlayersNobodyWaitsAlone() {
   // 5 players: an 8-slot bracket. Seeds 1-3 get byes, only 4 v 5 plays round 1. The bye
   // players wait for that one match, never for a new player, and never meet someone who is out.

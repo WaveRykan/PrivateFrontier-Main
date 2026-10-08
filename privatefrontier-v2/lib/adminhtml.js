@@ -132,7 +132,7 @@ function todayNumbers(db, nowMs = Date.now()) {
     ['New players', (db.users || []).filter((u) => !u.isAdmin && recent(u.createdAt)).length],
     ['Matches created', (db.matches || []).filter((m) => recent(m.createdAt)).length],
     ['Matches settled', settled.length],
-    ['Prizes paid', money(ledger.filter((e) => ['match_prize', 'tournament_prize'].includes(e.type)).reduce((s, e) => s + Number(e.amountCents || 0), 0))],
+    ['Prizes paid', money(ledger.filter((e) => ['match_prize', 'tournament_prize', 'decision_reversal'].includes(e.type)).reduce((s, e) => s + Number(e.amountCents || 0), 0))],
     ['Platform fees', money(settled.reduce((s, m) => s + Number(m.feeCents || 0), 0))],
     ['Gift cards redeemed', ledger.filter((e) => e.type === 'gift_card_redeem').length],
     ['Tickets opened', (db.supportRequests || []).filter((r) => recent(r.createdAt)).length],
@@ -306,7 +306,7 @@ function playersPage(db, user, message = '', filters = {}) {
   const filter = ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff'].includes(filters.filter) ? filters.filter : 'all';
   const sort = ['recent', 'newest', 'name', 'balance'].includes(filters.sort) ? filters.sort : 'recent';
   const q = String(filters.q || '').trim();
-  const all = moderation.searchPlayers(db, { q, filter, sort });
+  const all = moderation.searchPlayers(db, { q, filter, sort, actor: user });
   const pages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
   const page = Math.min(pages, Math.max(1, Math.floor(Number(filters.page) || 1)));
   const list = all.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -322,7 +322,7 @@ function playersPage(db, user, message = '', filters = {}) {
     return '/admin/players' + (s ? '?' + s : '');
   };
   const counts = {};
-  for (const key of ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff']) counts[key] = moderation.searchPlayers(db, { q, filter: key }).length;
+  for (const key of ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff']) counts[key] = moderation.searchPlayers(db, { q, filter: key, actor: user }).length;
   const tab = (key, label) => `<a class="${filter === key ? 'active' : ''}" href="${qs({ filter: key, page: 1 })}">${label}<span class="tab-count">${counts[key]}</span></a>`;
   const row = (u) => {
     const s = userStats(db, u.id);
@@ -333,7 +333,7 @@ function playersPage(db, user, message = '', filters = {}) {
       <span class="player-row-seen"><b>${u.lastSeenAt ? t(u.lastSeenAt, 'relative') : '—'}</b><small>last seen</small></span>
       <span class="player-row-flags">${playerFlags(u) || '<span class="flag ok">GOOD STANDING</span>'}</span>
       <span class="player-row-actions"><a class="button ghost small" href="/players/${encodeURIComponent(u.username)}">Profile</a><span class="button secondary small player-manage-toggle">Manage</span></span>
-    </summary>${playerManage(db, u, qs({ open: u.id }), user)}<p class="muted player-ip">IP ${esc(u.lastIp || 'not recorded')} · ID ${esc(u.id)}</p></details>`;
+    </summary>${playerManage(db, u, qs({ open: u.id }), user)}<p class="muted player-ip">${roles.canActOn(user, u) ? 'IP ' + esc(u.lastIp || 'not recorded') + ' · ' : ''}ID ${esc(u.id)}</p></details>`;
   };
   return base.layout({ title: 'Players · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
     ${pageHead(base.staffEyebrow(user), 'Players', 'Search any player, then open Manage for standing, blocks, Tokens, notes and history.')}

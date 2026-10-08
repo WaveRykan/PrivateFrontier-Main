@@ -199,7 +199,8 @@ const TX_LABELS={
   match_lock:'Match entry locked',match_prize:'Match prize',match_refund:'Match refund',referral_reward:'Referral reward',
   tournament_prize:'Tournament prize',roblox_unlink:'Roblox unlink fee',admin_adjustment:'Staff adjustment',admin_credit:'Staff credit',
   test_credit:'Starting test balance',test_purchase_credit:'Approved Token request',gift_card_redeem:'Gift card',
-  shop_purchase:'Shop purchase',vip_purchase:'VIP membership',tip_sent:'Tip sent',tip_received:'Tip received'
+  shop_purchase:'Shop purchase',vip_purchase:'VIP membership',tip_sent:'Tip sent',tip_received:'Tip received',
+  shop_tool:'Profile tool',shop_gift:'Gift sent',giveaway_prize:'Giveaway prize',decision_reversal:'Prize taken back (result changed)'
 };
 // Token requests (test credit approved by staff). Used by Shop -> Tokens.
 function tokenPurchasePanel(db,user){
@@ -313,12 +314,12 @@ function walletPage(db,user,message='',filter='all'){
   const streamer=Boolean(user.streamerMode?.enabled),hideBalance=streamer&&user.streamerMode?.hideBalance,hideAmounts=hideBalance||(streamer&&user.streamerMode?.hideEarnings);
   const shown=(cents)=>hideBalance?'•••• Tokens':money(cents);
   const groups={
-    matches:new Set(['match_lock','match_prize']),
+    matches:new Set(['match_lock','match_prize','decision_reversal']),
     refunds:new Set(['match_refund']),
     referrals:new Set(['referral_reward']),
     tournaments:new Set(['tournament_prize']),
     giftcards:new Set(['gift_card_redeem']),
-    shop:new Set(['shop_purchase','vip_purchase']),
+    shop:new Set(['shop_purchase','vip_purchase','shop_tool','shop_gift']),
     tips:new Set(['tip_sent','tip_received']),
     account:new Set(['roblox_unlink','admin_adjustment','admin_credit','test_credit','test_purchase_credit'])
   };
@@ -510,9 +511,9 @@ function createMatchPage(db,user,message='',presetIndex=null,draft=null){
 }
 
 // A chat line is either text or a sticker (stickers are bought in the Shop, used only here).
-function chatBody(x){
+function chatBody(x,mask=(t)=>t){
   if(x.sticker){const art=require('./stickers').stickerArt(x.sticker);return art?`<div class="chat-sticker" title="${esc(require('./stickers').sticker(x.sticker)?.name||'Sticker')}">${art}</div>`:'<p>(sticker)</p>';}
-  return `<p>${esc(x.content||'')}</p>`;
+  return `<p>${esc(mask(x.content||''))}</p>`;
 }
 // The sticker button next to Send: a small pop-over with the stickers this player owns.
 function stickerPicker(m,user){
@@ -533,7 +534,8 @@ function noShowBlock(m,user,mySide){
   }
   if(!captain)return '';
   if(Date.now()<Date.parse(openAt))return `<div class="noshow-box"><span>Opponent not here? You can claim a no-show in ${base.countdown(openAt,'now')}.</span></div>`;
-  if(c&&c.answeredAt&&c.byUserId===user.id)return '<div class="noshow-box"><span>Your opponent answered your no-show claim. If they still do not play, press Call staff.</span></div>';
+  if(c&&c.answeredAt)return '<div class="noshow-box"><span>The no-show claim was answered. If someone still does not play, press Call staff.</span></div>';
+  if(m.status!=='active'||(m.reports||[]).length)return '';
   return `<form class="noshow-box" method="post" action="/matches/${esc(m.id)}/no-show" data-confirm="Claim that your opponent did not show up? They get 3 minutes to answer. If they do not, you win." data-confirm-tone="danger" data-confirm-title="Opponent did not show up?"><span>Opponent still not here?</span><button class="danger small" type="submit">Opponent didn't show</button></form>`;
 }
 // "1v1 Tournament" for tournament matches, otherwise just the mode.
@@ -588,7 +590,7 @@ function matchPage(db,user,m,message=''){
   // Hidden opponents (lib/identity.js): who this viewer may not see yet.
   const hid=identity.hiddenIds(db,m,user),mask=(t)=>identity.maskText(db,m,user,t);
   const system=(x)=>`<div class="match-system-event ${x.type==='staff_call'?'staff':''}"><span aria-hidden="true">●</span><p>${esc(mask(x.text||x.type))}</p><small>${base.localTime(x.createdAt,'time')}</small></div>`;
-  const chat=(x)=>{const u=p(db,x.userId);const who=hid.has(x.userId)?identity.alias(m,x.userId):'@'+(u?.username||'Player');return `<div class="match-chat-message ${x.userId===user.id?'mine':''} ${x.staff?'staff':''}"><b>${esc(who)}${x.staff&&u?base.roleTag(u,true):x.staff?'<em class="mr-staff-badge">STAFF</em>':''}</b>${chatBody(x)}<small>${base.localTime(x.createdAt,'time')}</small></div>`};
+  const chat=(x)=>{const u=p(db,x.userId),hidden=hid.has(x.userId),staffMsg=x.staff&&!hidden;const who=hidden?identity.alias(m,x.userId,user):'@'+(u?.username||'Player');return `<div class="match-chat-message ${x.userId===user.id?'mine':''} ${staffMsg?'staff':''}"><b>${esc(who)}${staffMsg&&u?base.roleTag(u,true):staffMsg?'<em class="mr-staff-badge">STAFF</em>':''}</b>${chatBody(x,mask)}<small>${base.localTime(x.createdAt,'time')}</small></div>`};
   const teamName=(side)=>{const teamId=side==='creator'?m.creatorTeamId:m.joinerTeamId;if(teamId&&sideIds(m,side).some(uid=>hid.has(uid)))return 'Opposing team';return (db.teams||[]).find(t=>t.id===teamId)?.name||null};
   const platformValue=m.platformPreference==='pc'?(m.strictPlatformLock?'PC only':'PC'):m.platformPreference==='mobile'?(m.strictPlatformLock?'Mobile only':'Mobile'):'Any';
 
@@ -598,7 +600,7 @@ function matchPage(db,user,m,message=''){
     if(hid.has(uid)){
       const isCapH=uid===(side==='creator'?m.creatorId:m.joinerId),isReadyH=ready.includes(uid);
       const stateH=finished?'':`<span class="mr-ready ${isReadyH?'is-ready':''}">${isReadyH?'✓ Ready':status==='waiting'?'Joined':'Not ready'}</span>`;
-      return `<div class="mr-player mr-player-hidden"><span class="avatar md mr-hidden-avatar" aria-hidden="true"><span>?</span></span><div class="mr-player-text"><div class="mr-player-name"><b>${esc(identity.alias(m,uid))}</b></div><div class="mr-tags">${isCapH?tag('Captain','captain'):''}${m.creatorId===uid&&!tournamentMatch?tag('Host','host'):''}</div><div class="mr-playing-as"><span class="mr-no-roblox">Name shown when both sides are ready</span></div></div>${stateH}</div>`;
+      return `<div class="mr-player mr-player-hidden"><span class="avatar md mr-hidden-avatar" aria-hidden="true"><span>?</span></span><div class="mr-player-text"><div class="mr-player-name"><b>${esc(identity.alias(m,uid,user))}</b></div><div class="mr-tags">${isCapH?tag('Captain','captain'):''}${m.creatorId===uid&&!tournamentMatch?tag('Host','host'):''}</div><div class="mr-playing-as"><span class="mr-no-roblox">Name shown when both sides are ready</span></div></div>${stateH}</div>`;
     }
     const pl=p(db,uid),isCap=uid===(side==='creator'?m.creatorId:m.joinerId),isOpp=participant&&oppIds.includes(uid),mark=isOpp?markerFor(db,user.id,uid):null,isReady=ready.includes(uid);
     const rbx=robloxAccount(pl),paid=(m.winnerPayouts||[]).find(x=>x.userId===uid&&Number(x.amountCents)>0);
@@ -654,7 +656,7 @@ function matchPage(db,user,m,message=''){
     explain=(m.autoStarted?'This match started right away (no ready check). Find your opponent and play now. ':'')+`Play <b>${esc(sc.describe(m).replace(/^First/,'first'))}</b> in ${esc(gName)}${m.autoStarted?'':' on the host\'s server'}.${close?' '+esc(close):''} When it is over, both captains report the winner and the final score.`+(resultOpen?'':` Reporting opens in ${base.countdown(new Date(resultAt).toISOString(),'now')}.`)+(m.resultSubmissionDeadlineAt?` Report before ${base.localTime(m.resultSubmissionDeadlineAt,'time')} or staff will review the match.`:'');
     if(participant&&!captain)actions='<div class="notice-info">Your captain reports the result for your side.</div>';
     else if(captain)actions=report?'<div class="success">Your result is in. Waiting for the other captain to report.</div>':resultOpen?`<form class="match-report-form" method="post" action="/matches/${esc(m.id)}/report"><div class="match-report-score" title="${esc(require('./score').describe(m))}"><span>Final score</span><label><small>Us</small><input type="number" name="ourScore" min="0" max="99" inputmode="numeric" required aria-label="Our round wins"></label><b>–</b><label><small>Them</small><input type="number" name="theirScore" min="0" max="99" inputmode="numeric" required aria-label="Their round wins"></label></div><div class="match-report-choices"><button class="primary big" name="winnerId" value="${esc(mySide==='creator'?m.creatorId:m.joinerId)}" type="submit">We won</button><button class="secondary big" name="winnerId" value="${esc(mySide==='creator'?m.joinerId:m.creatorId)}" type="submit">They won</button></div><label class="field"><span>If their result is different, why?</span><select name="disputeReason" data-pf-select><option value="different_winner">They reported the wrong winner</option><option value="opponent_left">The opponent left</option><option value="rules">Rules or settings were broken</option><option value="cheating">Cheating</option><option value="technical">Technical problem</option><option value="other">Something else</option></select></label></form>`:`<div class="notice-info">The report buttons appear here when reporting opens.</div>`;
-    if(m.autoStarted&&participant&&status==='active')actions=noShowBlock(m,user,mySide)+actions;
+    if(m.autoStarted&&participant)actions=noShowBlock(m,user,mySide)+actions;
   }else if(['disputed','staff_review'].includes(status)){
     const creatorSubmitted=currentEvidence.some(e=>e.userId===m.creatorId),joinerSubmitted=currentEvidence.some(e=>e.userId===m.joinerId);
     headline=status==='staff_review'?'Staff are reviewing this match':'The captains reported different winners';
@@ -753,7 +755,7 @@ function matchPage(db,user,m,message=''){
 
 function supportThreadPage(db,user,request,message=''){
   const support=require('./support');
-  const requester=p(db,request.userId),staff=user.isAdmin,status=String(request.status||'open'),canReply=['open','escalated'].includes(status);
+  const requester=p(db,request.userId),staff=require('./roles').can(db,user,'support')&&request.userId!==user.id,status=String(request.status||'open'),canReply=['open','escalated'].includes(status);
   const stage=support.ticketStage(request),claimer=support.staffNameForDiscordId(db,request.claimedByDiscordId);
   const deliveryLabel={delivered:'✓ Sent to Discord',sending:'Sending to Discord…',room_pending:'Waiting for the Discord room'};
   const renderMsg=m=>{const d=support.deliveryState(request,m);return `<div class="support-message ${m.authorRole==='staff'?'staff':'user'} ${m.kind==='system'?'system':''}" data-id="${esc(m.id)}"><div class="support-message-meta"><b>${esc(m.authorName||'System')}</b><span>${m.source==='discord'?'via Discord':'website'} · ${base.localTime(m.createdAt,'short')}</span></div>${m.content?`<p>${esc(m.content)}</p>`:''}${(m.attachments||[]).length?`<div class="attachment-list">${m.attachments.map(a=>a.kind==='image'?`<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name||'attachment')}"></a>`:`<a class="file-card" href="${esc(a.url)}" target="_blank" rel="noopener">📎 ${esc(a.name||'Attachment')}</a>`).join('')}</div>`:''}${d?`<small class="delivery ${d}">${deliveryLabel[d]}</small>`:''}</div>`};

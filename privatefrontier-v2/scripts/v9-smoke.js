@@ -419,4 +419,34 @@ function seed() {
   adm.permissionOverrides={grant:['roles'],deny:[]};
   assert.ok(!roles.can(db,adm,'roles'),'owner-only permissions never reach anyone else');
 })();
+(function testPiece10ReviewFixes() {
+  // A payout never exceeds the entries actually locked (a 2v2 teammate who never readied).
+  const db=seed(),[a,b,c,d]=db.users;
+  const m=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:1000,rosterChoice:'team_a|usr_2'}).match;
+  assert.ok(m,'2v2 created');
+  m.joinerId=c.id;m.joinerPlayerIds=[c.id,d.id];m.status='active';
+  appendLedger(db,{userId:c.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  appendLedger(db,{userId:d.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  const locked=-db.ledger.filter(e=>e.matchId===m.id&&e.type==='match_lock').reduce((s,e)=>s+e.amountCents,0);
+  assert.equal(locked,3000,'only three entries were locked (teammate b never readied)');
+  _test.settle(db,m,c.id,'staff','test');
+  const paid=db.ledger.filter(e=>e.matchId===m.id&&['match_prize','platform_fee'].includes(e.type)).reduce((s,e)=>s+e.amountCents,0);
+  assert.equal(paid,3000,'prize plus fee equals what was locked, nothing is created');
+  // Changing a refunded match that never fully started to a win is refused.
+  const db2=seed(),[a2,b2,c2,d2]=db2.users;
+  const owner={...user('usr_9','Boss'),isAdmin:true,staffRole:'owner'};db2.users.push(owner);
+  const m2=_test.createMatch(db2,a2,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:200,rosterChoice:'team_a|usr_2'}).match;
+  m2.joinerId=c2.id;m2.joinerPlayerIds=[c2.id,d2.id];m2.status='ready';
+  appendLedger(db2,{userId:c2.id,amountCents:-200,type:'match_lock',matchId:m2.id,note:'Entry locked'});
+  _test.refund(db2,m2,'Ready check expired before both players confirmed');
+  assert.match(_test.changeMatchDecision(db2,owner,m2,'award_creator','x').error||'',/only stay refunded/);
+  // Spectators see which side a hidden player is on; players see "Opponent".
+  const identity=require('../lib/identity');
+  const db3=seed(),[p1,p2,p3]=db3.users;
+  const m3=_test.createMatch(db3,p1,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100}).match;m3.joinerId=p2.id;m3.joinerPlayerIds=[p2.id];m3.status='ready';
+  assert.equal(identity.alias(m3,p1.id,p2),'Opponent');
+  assert.equal(identity.alias(m3,p1.id,p3),'Creator');
+  assert.equal(identity.alias(m3,p2.id,p3),'Joiner');
+  assert.equal(identity.maskText(db3,m3,p2,'@Alpha ready up'),'@Opponent ready up','chat text mentioning a hidden player is masked');
+})();
 console.log('TokenBlox V9 smoke tests passed');

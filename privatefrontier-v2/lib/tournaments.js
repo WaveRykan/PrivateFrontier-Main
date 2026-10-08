@@ -987,7 +987,7 @@ function waitingNodes(tournament) {
   if (tournament.format !== 'single_elimination') return [];
   const stages = eliminationStages(tournament);
   if (stages.length !== 1 || Number(stages[0].bracketRound || 1) !== 1) return [];
-  return stages[0].matches.filter((node) => node.status === 'bye' && node.reason === 'Bye' && !node.matchId && node.winnerEntrantId);
+  return stages[0].matches.filter((node) => node.status === 'bye' && node.reason === 'Bye' && !node.matchId && node.winnerEntrantId && scheduledEntrantAvailable(tournament, node.winnerEntrantId));
 }
 function lateJoinEndsAt(tournament) {
   if (!tournament.startedAt || !Number(tournament.lateJoinMinutes)) return null;
@@ -997,6 +997,8 @@ function lateJoinOpen(tournament, nowMs = Date.now()) {
   if (tournament.status !== 'running' || tournament.pausedAt || tournament.lateJoinClosedAt) return false;
   const ends = lateJoinEndsAt(tournament);
   if (!ends || nowMs >= Date.parse(ends)) return false;
+  const counted = tournament.entrants.filter((e) => !['withdrawn', 'no_show'].includes(String(e.status))).length;
+  if (counted >= Number(tournament.maxEntrants || Infinity)) return false;
   return waitingNodes(tournament).length > 0;
 }
 function lateJoinEntrant(db, tournament, user, teamId = '') {

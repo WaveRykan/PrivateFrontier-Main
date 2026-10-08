@@ -183,7 +183,7 @@ function leaderboardPlayerRows(db,metric='earned'){
     const d=new Date(),start=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1);
     const rows=eligible.map(u=>{
       let net=0,wins=0,losses=0;
-      for(const e of db.ledger||[])if(e.userId===u.id&&e.matchId&&['match_lock','match_refund','match_prize'].includes(e.type)&&Date.parse(e.createdAt||0)>=start)net+=Number(e.amountCents||0);
+      for(const e of db.ledger||[])if(e.userId===u.id&&e.matchId&&['match_lock','match_refund','match_prize','decision_reversal'].includes(e.type)&&Date.parse(e.createdAt||0)>=start)net+=Number(e.amountCents||0);
       for(const m of db.matches||[]){if(m.status!=='settled'||Date.parse(m.settledAt||0)<start||!matchPlayerIds(m).includes(u.id))continue;const won=(m.winnerPlayerIds||[m.winnerId]).includes(u.id);if(won)wins++;else losses++}
       return {u,s:{...userStats(db,u.id),monthNetCents:net,monthWins:wins,monthLosses:losses}};
     }).filter(r=>r.s.monthWins+r.s.monthLosses>0).sort((a,b)=>b.s.monthNetCents-a.s.monthNetCents||b.s.monthWins-a.s.monthWins);

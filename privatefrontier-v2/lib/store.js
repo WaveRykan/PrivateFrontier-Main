@@ -507,9 +507,9 @@ function userStats(db, userId) {
   const wins = settled.filter((m) => (Array.isArray(m.winnerPlayerIds) && m.winnerPlayerIds.includes(userId)) || m.winnerId === userId).length;
   const losses = settled.length - wins;
   const ledger = db.ledger.filter((e) => e.userId === userId && Date.parse(e.createdAt || 0) >= earningsSince);
-  const earnedCents = ledger.filter((e) => e.type === 'match_prize').reduce((s,e)=>s+Number(e.amountCents||0),0);
+  const earnedCents = ledger.filter((e) => ['match_prize','decision_reversal'].includes(e.type)).reduce((s,e)=>s+Number(e.amountCents||0),0);
   const feesPaidEntryCents = settled.reduce((sum, m) => sum + Number(m.entryCents || 0), 0);
-  const profitCents = ledger.filter((e) => ['match_lock','match_prize','match_refund'].includes(e.type)).reduce((s,e)=>s+Number(e.amountCents||0),0);
+  const profitCents = ledger.filter((e) => ['match_lock','match_prize','match_refund','decision_reversal'].includes(e.type)).reduce((s,e)=>s+Number(e.amountCents||0),0);
   const { current: streak, best: bestStreak } = streakOf(db, userId);
   return { matches: settled.length, wins, losses, earnedCents, profitCents, streak, bestStreak, feesPaidEntryCents };
 }

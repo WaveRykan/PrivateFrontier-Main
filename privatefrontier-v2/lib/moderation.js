@@ -88,12 +88,14 @@ const PLAYER_FILTERS = {
   new: (u) => Date.now() - Date.parse(u.createdAt || 0) < 7 * 86400000
 };
 
-function searchPlayers(db, { q = '', filter = 'all', sort = 'recent' } = {}) {
+function searchPlayers(db, { q = '', filter = 'all', sort = 'recent', actor = null } = {}) {
   const query = String(q || '').trim().toLowerCase().replace(/^@/, '');
   const test = PLAYER_FILTERS[filter] || PLAYER_FILTERS.all;
   let list = (db.users || []).filter((u) => (filter === 'staff' || !u.isAdmin) && test(u));
   if (query) {
-    list = list.filter((u) => [u.username, u.displayName, u.discordUsername, u.discordId, u.id, u.lastIp, ...(u.knownIps || [])]
+    // IP addresses only match for players the searcher outranks.
+    const ipsOf = (u) => (!actor || require('./roles').canActOn(actor, u) ? [u.lastIp, ...(u.knownIps || [])] : []);
+    list = list.filter((u) => [u.username, u.displayName, u.discordUsername, u.discordId, u.id, ...ipsOf(u)]
       .some((value) => String(value || '').toLowerCase().includes(query)));
   }
   const sorters = {

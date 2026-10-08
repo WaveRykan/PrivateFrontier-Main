@@ -382,7 +382,7 @@ function dmWorthy(n) {
 function supportRequestForUser(db, requestId, user) {
   const request = db.supportRequests.find((r) => r.id === requestId);
   if (!request) return null;
-  if (user.isAdmin || request.userId === user.id) return request;
+  if (roles.can(db, user, 'support') || request.userId === user.id) return request;
   return null;
 }
 
@@ -2064,6 +2064,7 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === disqualifyTournamentEntrant[1]);
     if (!tournament) return redirect(res, '/admin');
     const body = await parseBody(req);
+    if (!roles.isOwner(auth.user) && tournament.playerIds.includes(auth.user.id)) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('You play in this tournament, so another staff member has to disqualify players.'));
     const result = tournamentEngine.disqualifyEntrant(db, tournament, decodeURIComponent(disqualifyTournamentEntrant[2]), String(body.reason || ''), auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2076,6 +2077,7 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === forceTournamentWinner[1]);
     if (!tournament) return redirect(res, '/admin');
     const body = await parseBody(req);
+    if (!roles.isOwner(auth.user) && tournament.playerIds.includes(auth.user.id)) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('You play in this tournament, so another staff member has to decide its matches.'));
     const result = tournamentEngine.forceBracketWinner(db, tournament, forceTournamentWinner[2], String(body.winnerEntrantId || ''), String(body.reason || ''), auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
