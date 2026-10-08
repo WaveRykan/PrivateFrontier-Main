@@ -133,6 +133,12 @@ function requireUser(req, res, db) {
     enumerable: false, configurable: true, writable: true
   });
   auth.user.unreadMatchCount = unread.filter((n) => String(n.type || '').startsWith('match')).length;
+  // Unfinished matches show as "1v1" / "2v2" shortcuts under Matches in the sidebar.
+  Object.defineProperty(auth.user, 'activeMatches', {
+    value: (db.matches || []).filter((m) => ['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review'].includes(m.status) && [m.creatorId, m.joinerId, ...(m.creatorPlayerIds || []), ...(m.joinerPlayerIds || [])].includes(auth.user.id))
+      .slice(-3).map((m) => ({ id: m.id, mode: m.mode, status: m.status })),
+    enumerable: false, configurable: true, writable: true
+  });
   auth.user.unreadSupportCount = unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length;
   auth.user.unreadTeamCount = unread.filter((n) => String(n.type || '').startsWith('team')).length;
   auth.user.platformMaintenance = db.settings?.maintenance || null;
@@ -345,7 +351,7 @@ function teamRosterLock(db, team) {
   return '';
 }
 
-const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket_resolved', 'team_invite']);
+const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket_resolved', 'team_invite', 'staff_call', 'tip_received']);
 function dmWorthy(n) {
   if (DM_TYPES.has(String(n.type || ''))) return true;
   return n.type === 'tournament' && /starting soon|check-in open|Tournament started|did not start|delayed/i.test(String(n.title || ''));
@@ -1590,6 +1596,15 @@ async function handler(req, res) {
     }
 
     if (invalid) return send(res, 400, views.supportPage(db, auth.user, invalid, matchId));
+
+    // Problems with a match are solved inside that match's chat, where staff and both sides
+    // talk together, instead of a separate ticket.
+    if (match && [match.creatorId, match.joinerId, ...(match.creatorPlayerIds || []), ...(match.joinerPlayerIds || [])].includes(auth.user.id)) {
+      const reason = ['not_marking', 'cheating', 'rules', 'match_issue'].includes(category) ? category : 'other';
+      const result = v9.callStaff(db, match, auth.user, { reason, details: details + (evidenceUrl ? ' · Proof: ' + evidenceUrl : '') });
+      saveDb(db);
+      return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent(result.already ? 'Staff are already called for this match. Your message was added to the match chat.' : 'Staff have been called into this match chat. Talk to them there.'));
+    }
 
     const request = {
       id: id('sup'),

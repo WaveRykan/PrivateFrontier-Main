@@ -60,6 +60,12 @@ function auditLine(db, row) {
 function attentionItems(db, nowMs = Date.now()) {
   const items = [];
   const bot = runtime.botStatus(nowMs);
+  // Players called staff into a match chat. These come first: someone is waiting right now.
+  for (const m of (db.matches || []).filter((x) => x.staffCall && x.staffCall.open)) {
+    const by = '@' + (player(db, m.staffCall.byUserId)?.username || 'player');
+    const helper = m.staffCall.staffUserId ? ' · @' + (player(db, m.staffCall.staffUserId)?.username || 'staff') + ' helping' : ' · nobody has joined yet';
+    items.push({ tone: m.staffCall.staffUserId ? 'warn' : 'bad', title: 'Staff called into a match', text: `${m.mode} · ${m.region} · ${by} ${t(m.staffCall.at, 'relative')}${helper}`, href: '/matches/' + m.id, action: 'Join chat' });
+  }
   for (const m of (db.matches || []).filter((x) => ['disputed', 'staff_review'].includes(x.status))) {
     const names = matchPlayerIds(m).map((id) => '@' + (player(db, id)?.username || '?'));
     items.push({ tone: 'bad', title: m.status === 'disputed' ? 'Match dispute' : 'Match needs a staff decision', text: `${m.mode} · ${m.region} · ${money(m.entryCents)} · ${names.join(' vs ')}`, href: '/matches/' + m.id, action: 'Review' });

@@ -265,12 +265,14 @@ function seed() {
   assert.equal(_test.settle(db,m,a.id,'players','Piece 4 settled result'),true);
 
   const output=v9html.matchPage(db,a,m,'');
-  assert.ok(output.includes('match-workspace-grid'),'match page should use the three-column workspace');
-  assert.ok(output.includes('match-workspace-left'),'details should have a dedicated left column');
-  assert.ok(output.includes('match-workspace-chat'),'chat should have a dedicated right column');
-  assert.ok(output.includes('MATCH CONTROLS')&&output.includes('class="match-steps'),'the match room explains the next step and shows progress');
-  assert.ok(output.indexOf('MATCH CONTROLS') < output.indexOf('Match details'),'what to do now comes before the details');
-  assert.ok(output.indexOf('Match details') < output.indexOf('Match chat & activity'),'chat has its own column after the main content');
+  assert.ok(output.includes('class="mr-grid"'),'match page has the match on the left and the chat on the right');
+  assert.ok(output.includes('class="mr-details"'),'match details are a strip of tiles at the top');
+  assert.ok(output.includes('WHAT TO DO NOW')&&output.includes('class="mr-progress'),'the match room explains the next step and shows progress');
+  assert.ok(output.indexOf('class="mr-progress') < output.indexOf('WHAT TO DO NOW'),'progress line comes before what to do now');
+  assert.ok(output.indexOf('class="mr-main"') < output.indexOf('class="panel mr-chat"'),'chat has its own column after the main content');
+  assert.ok(output.includes('Victory')&&output.includes('Defeat'),'team cards show Victory and Defeat');
+  assert.ok(output.includes('Game rules')&&output.includes('data-rule-tab="general"'),'rules panel has a game tab and a General tab');
+  assert.ok(!/Standard rules|>Ruleset</.test(output),'no ruleset in the match room');
   assert.ok(output.includes('VICTORY'),'winner should get an explicit victory result');
   assert.ok(output.includes('>Rematch<'),'settled captain should have Rematch');
   assert.ok(output.includes('>Double<'),'settled captain should have Double');

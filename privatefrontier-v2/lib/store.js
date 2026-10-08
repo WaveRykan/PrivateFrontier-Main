@@ -47,7 +47,7 @@ function defaultDb() {
       disputeEvidenceSeconds: 180,
       teamInviteExpiryHours: 72,
       privateMatchExpiryMinutes: 60,
-      openMatchExpiryMinutes: 60,
+      openMatchExpiryMinutes: 20,
       games: [{ id: 'frontier', name: 'Frontier', platform: 'Roblox', enabled: true }],
       requireRobloxForMatches: false,
       blockSameNetworkMatches: true,
@@ -77,6 +77,12 @@ function normalizeDb(db) {
   db.settings = { ...base.settings, ...(db.settings || {}) };
   db.settings.platformFeePercent = 10;
   db.settings.maintenance = { ...base.settings.maintenance, ...(db.settings.maintenance || {}) };
+  // Piece 8: open matches expire after 20 minutes instead of 60. Moved once; staff can still
+  // pick another value in Admin -> Platform.
+  if (!db.settings.openExpiry20) {
+    if (Number(db.settings.openMatchExpiryMinutes) === 60) db.settings.openMatchExpiryMinutes = 20;
+    db.settings.openExpiry20 = true;
+  }
 
   if (oldSchema < 9) {
     db.settings.allowedEntriesCents = [50, 100, 200, 500, 1000];
