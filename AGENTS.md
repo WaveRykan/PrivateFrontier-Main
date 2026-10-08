@@ -123,6 +123,11 @@ Piece 11 protection (Admin → Security, owner-only `security` permission):
 - Sessions store `tokenHash` only (`findSession`). Settings live in `db.settings.security`.
 - Tests: `npm run test:security`, and the Piece 11 flow in `scripts/site-smoke.js`.
 
+Piece 12 account setup: `lib/onboarding.js`.
+- `needsSetup` / `setupAllowed` gate unfinished players in `requireUser`. Staff are never gated, and neither are players marked `onboarding.grandfatheredAt`.
+- Bloxlink results are stored on `user.onboarding.roblox`. `/onboarding/roblox/confirm` only links the stored, server-side result for that Discord ID. Settings' Roblox Connect opens `/connections/roblox`, which renders the same page.
+- Network calls happen only on GET (POSTs are serialized). Styles live in the `ob-*` classes.
+
 Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,
 `staffWith`; staff routes use `requirePermission(req,res,db,key)`, and `user.isAdmin` still
 means "any staff"), `lib/staffhtml.js` (Roles page, Owner window, staff search),

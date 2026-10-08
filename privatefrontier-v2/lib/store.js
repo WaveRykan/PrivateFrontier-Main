@@ -109,6 +109,19 @@ function normalizeDb(db) {
   if (!Array.isArray(db.securityEvents)) db.securityEvents = [];
   // Piece 11: the starting balance is recorded per player (starterCreditAt), so an account made
   // by TokenBlox Bot gets it only at its first website sign-in. Everyone before this had it.
+  // Mandatory account setup (lib/onboarding.js) holds back new players only: everyone who
+  // already had an account when it arrived keeps using TokenBlox as before.
+  if (!db.settings.setupGateV1) {
+    const at = new Date().toISOString();
+    for (const u of db.users) if (!u.onboarding?.completedAt) u.onboarding = { ...(u.onboarding && typeof u.onboarding === 'object' ? u.onboarding : {}), grandfatheredAt: at };
+    db.settings.setupGateV1 = true;
+  }
+  // The Roblox unlink fee moved from 2 to 3 Tokens. A saved price still on the old default
+  // follows; a price staff chose themselves (Admin → Platform → Shop & VIP) is kept.
+  if (!db.settings.unlinkFee3) {
+    if (db.settings.shop && Number(db.settings.shop.unlinkCents) === 200) db.settings.shop.unlinkCents = 300;
+    db.settings.unlinkFee3 = true;
+  }
   if (!db.settings.starterCreditTracked) {
     for (const u of db.users) if (!u.starterCreditAt) u.starterCreditAt = u.createdAt || new Date().toISOString();
     db.settings.starterCreditTracked = true;

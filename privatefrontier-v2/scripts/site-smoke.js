@@ -45,6 +45,20 @@ db.settings.shop = { ...(db.settings.shop || {}), vipMatchLimit: 6 };
   jinx.connections.x = { connected: true, userId: '7002', username: 'JinxOnX', displayName: 'Jinx', profileUrl: 'https://x.com/JinxOnX', connectedAt: new Date().toISOString(), verifiedVia: 'oauth' };
 }
 
+// New players who have not finished account setup yet (mandatory setup is already live, so
+// they are not grandfathered). Rookie is verified with Bloxlink, Fresh is not, and Bloxlink
+// fails for Stormy.
+db.settings.setupGateV1 = true;
+const NEWBIES = { rookie: ['Rookie', '100000000000009001'], fresh: ['FreshFace', '100000000000009002'], stormy: ['Stormy', '100000000000009003'] };
+for (const [who, [username, discordId]] of Object.entries(NEWBIES)) {
+  const u = { id: 'usr_newbie' + discordId.slice(-4), username, displayName: username, discordId, discordUsername: username.toLowerCase(), isAdmin: false, createdAt: new Date().toISOString(), starterCreditAt: new Date().toISOString(), onboarding: { completedAt: null }, connections: {} };
+  db.users.push(u);
+  const e = store.appendLedger(db, { userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Starting test balance' });
+  delete e.seal; // the server seals the whole dummy ledger on its first load
+  sessions[who] = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'smoke' });
+  ids[who] = u;
+}
+
 // A stand-in for api.blox.link and the Roblox APIs, so Roblox linking can be tested offline.
 const BLOXLINK_KEY = 'site-smoke-bloxlink-key';
 const GUILD_ID = '900000000000000001';
@@ -57,10 +71,12 @@ const fakeApis = http.createServer((req, res) => {
     if (req.headers.authorization !== BLOXLINK_KEY || m[1] !== GUILD_ID) return reply(401, { error: 'Unauthorized' });
     if (m[2] === ids.jinx.discordId) return reply(200, { robloxID: '55501', resolved: {} });
     if (m[2] === ids.admin.discordId) return reply(200, { robloxID: String(ids.vortex.connections?.roblox?.userId || '4412093381'), resolved: {} });
+    if (m[2] === NEWBIES.rookie[1]) return reply(200, { robloxID: '66601', resolved: {} });
+    if (m[2] === NEWBIES.stormy[1]) return reply(500, { error: 'Internal error' });
     return reply(404, { error: 'User not found' });
   }
   const u = req.url.match(/^\/v1\/users\/(\d+)$/);
-  if (u) return reply(200, { id: Number(u[1]), name: u[1] === '55501' ? 'JinxBlox' : 'VortexRBX', displayName: 'Roblox ' + u[1], created: '2019-05-01T00:00:00Z' });
+  if (u) return reply(200, { id: Number(u[1]), name: u[1] === '55501' ? 'JinxBlox' : u[1] === '66601' ? 'RookieRBX' : 'VortexRBX', displayName: 'Roblox ' + u[1], created: '2019-05-01T00:00:00Z' });
   if (req.url.startsWith('/v1/users/avatar-headshot')) return reply(200, { data: [{ imageUrl: 'https://tr.rbxcdn.com/smoke/150/150/AvatarHeadshot/Png' }] });
   reply(404, {});
 });
@@ -322,20 +338,31 @@ async function page(who, pathname, expected = 200, check = null) {
   const msgOf = (r) => decodeURIComponent(String(r.headers.location || '').replace(/^[^?]*\?msg=/, '').replace(/#.*$/, ''));
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
   if (!/already connected/.test(msgOf(link))) problems.push('Vortex is already linked to Roblox: ' + msgOf(link));
-  await page('rival', '/settings', 200, (r) => assert.match(r.body, /href="\/connections\/roblox\/connect\?from=settings"/, 'Roblox Connect button when Bloxlink is on'));
-  const forced = await request('GET', '/connections/roblox/connect?from=settings', { who: 'helper', headers: { 'sec-fetch-site': 'cross-site', referer: 'https://evil.example/' } });
-  if (!/press Connect there/.test(msgOf(forced))) problems.push('a Roblox link started from another website must be refused: ' + msgOf(forced));
-  const unverified = await request('GET', '/connections/roblox/connect?from=settings', { who: 'mod' });
-  if (!/not verified with Bloxlink yet.*\/verify/.test(msgOf(unverified))) problems.push('an unverified player should get Bloxlink instructions: ' + msgOf(unverified));
-  const duplicate = await request('GET', '/connections/roblox/connect?from=settings', { who: 'admin' });
-  if (!/already linked to another TokenBlox player/.test(msgOf(duplicate))) problems.push('a Roblox account already used by someone else must be refused: ' + msgOf(duplicate));
+  const linkPage = await request('GET', '/connections/roblox?from=profile', { who: 'player' });
+  if (!/already connected/.test(msgOf(linkPage))) problems.push('the Roblox page also says Vortex is already linked: ' + msgOf(linkPage));
+  await page('rival', '/settings', 200, (r) => assert.match(r.body, /href="\/connections\/roblox\?from=settings"/, 'Roblox Connect button when Bloxlink is on'));
+  await page('mod', '/connections/roblox?from=settings', 200, (r) => { assert.match(r.body, /Verify your Roblox account with Bloxlink/); assert.match(r.body, /\/verify/); assert.match(r.body, /Check Again/); });
+  await page('admin', '/connections/roblox?from=settings', 200, (r) => assert.match(r.body, /already in use/, 'a Roblox account used by someone else is shown as taken'));
+  const dupConfirm = await request('POST', '/onboarding/roblox/confirm', { who: 'admin', form: { robloxId: String(ids.vortex.connections?.roblox?.userId || '4412093381'), from: 'settings' } });
+  if (!/check your Roblox account again/.test(msgOf(dupConfirm))) problems.push('a taken Roblox account must never be connected: ' + msgOf(dupConfirm));
   const robloxPost = await request('POST', '/connections/roblox/connect?from=settings', { who: 'rival', form: {} });
-  if (robloxPost.status !== 303 || robloxPost.headers.location !== '/connections/roblox/connect?from=settings') problems.push('a POST to Roblox connect should become a GET: ' + robloxPost.headers.location);
-  const verified = await request('GET', '/connections/roblox/connect?from=settings', { who: 'rival' });
-  if (!/@JinxBlox connected through Bloxlink/.test(msgOf(verified))) problems.push('a Bloxlink-verified player should be linked: ' + msgOf(verified));
+  if (robloxPost.status !== 303 || robloxPost.headers.location !== '/connections/roblox?from=settings') problems.push('a POST to Roblox connect should open the confirmation page: ' + robloxPost.headers.location);
+  await page('rival', '/connections/roblox?from=settings', 200, (r) => {
+    assert.match(r.body, /@JinxBlox/); assert.match(r.body, /Is this the Roblox account you want to connect to your TokenBlox profile\?/);
+    assert.match(r.body, />Confirm Account</); assert.match(r.body, />Try Again</); assert.match(r.body, /tr\.rbxcdn\.com/, 'the Roblox avatar is shown');
+    assert.match(r.body, /Are you sure you want to connect this Roblox account\?/); assert.match(r.body, /disconnecting your Roblox account will cost 3 Tokens/); assert.match(r.body, />Go Back</); assert.match(r.body, /Confirm &amp; Connect/);
+  });
+  {
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if (live.users.find((u) => u.id === ids.jinx.id).connections.roblox?.connected) problems.push('Roblox must not be connected before the player confirms');
+  }
+  const forced = await request('POST', '/onboarding/roblox/confirm', { who: 'rival', form: { robloxId: '55501', from: 'settings' }, headers: { origin: 'https://evil.example' } });
+  if (forced.status !== 403) problems.push('a confirmation sent from another website must be refused (got ' + forced.status + ')');
+  const verified = await request('POST', '/onboarding/roblox/confirm', { who: 'rival', form: { robloxId: '55501', from: 'settings' } });
+  if (!/@JinxBlox connected/.test(msgOf(verified))) problems.push('a confirmed Bloxlink account should be connected: ' + msgOf(verified));
   if (!bloxlinkCalls.every((c) => c.key === BLOXLINK_KEY && c.guild === GUILD_ID)) problems.push('Bloxlink must get the key and the server ID');
-  const robloxAgain = await request('GET', '/connections/roblox/connect?from=settings', { who: 'rival' });
-  if (!/already connected/.test(msgOf(robloxAgain))) problems.push('a second Roblox link should say it is already connected: ' + msgOf(robloxAgain));
+  const replace = await request('POST', '/onboarding/roblox/confirm', { who: 'rival', form: { robloxId: '99999', from: 'settings' } });
+  if (!/already have a different Roblox account connected/.test(msgOf(replace))) problems.push('a connected Roblox account must never be replaced silently: ' + msgOf(replace));
   {
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     const r = live.users.find((u) => u.id === ids.jinx.id).connections.roblox;
@@ -363,6 +390,65 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/That%20X%20sign-in%20expired/.test(xBad.headers.location || '')) problems.push('an X callback with the wrong state must be refused: ' + xBad.headers.location);
   const xRemove = await request('POST', '/connections/x/remove', { who: 'player', form: { from: 'settings' } });
   if (!/No%20X%20account%20is%20connected/.test(xRemove.headers.location || '')) problems.push('removing an unlinked X account should explain: ' + xRemove.headers.location);
+
+  flowsRun++; // ---- Flow: mandatory account setup with Roblox through Bloxlink
+  {
+    const gate = 'You need to complete your account setup before continuing.';
+    for (const p of ['/dashboard', '/matches', '/shop', '/wallet', '/settings']) {
+      const r = await request('GET', p, { who: 'rookie' });
+      if (r.status !== 303 || msgOf(r) !== gate || !String(r.headers.location || '').startsWith('/onboarding')) problems.push('setup gate should stop ' + p + ': ' + r.status + ' ' + r.headers.location);
+    }
+    const blockedPost = await request('POST', '/matches/create', { who: 'rookie', form: { mode: '1v1' } });
+    if (!String(blockedPost.headers.location || '').startsWith('/onboarding')) problems.push('actions must wait for setup too: ' + blockedPost.headers.location);
+    const blockedJson = await request('GET', '/api/search/players?q=a', { who: 'rookie', headers: { accept: 'application/json' } });
+    if (blockedJson.status !== 403 || !/complete your account setup/.test(blockedJson.body)) problems.push('JSON calls during setup should get a clear 403: ' + blockedJson.status);
+    await page('rookie', '/support', 200);
+    await page('rookie', '/rules', 200);
+    await page('rookie', '/onboarding', 200, (r) => { assert.match(r.body, /Platform &amp; region|Platform & region/); assert.match(r.body, /Step 2 of 4/); assert.match(r.body, /Contact support/); assert.match(r.body, /Sign out/); });
+    const prefs = await request('POST', '/onboarding', { who: 'rookie', form: { platform: 'pc', region: 'EU' } });
+    if (prefs.headers.location !== '/onboarding') problems.push('saving platform and region should continue setup: ' + prefs.headers.location);
+    await page('rookie', '/onboarding', 200, (r) => { assert.match(r.body, /Step 3 of 4/); assert.match(r.body, /@RookieRBX/); assert.match(r.body, /Is this the Roblox account you want to connect/); });
+    await page('rookie', '/onboarding', 200, (r) => { assert.doesNotMatch(r.body, /Step 2 of 4/, 'a refresh keeps the saved progress'); assert.match(r.body, /@RookieRBX/); });
+    const stillGated = await request('GET', '/dashboard', { who: 'rookie' });
+    if (stillGated.status !== 303) problems.push('setup is not finished before Roblox is confirmed');
+    const wrong = await request('POST', '/onboarding/roblox/confirm', { who: 'rookie', form: { robloxId: '12345', from: 'setup' } });
+    if (!/check your Roblox account again/.test(msgOf(wrong))) problems.push('confirming an account Bloxlink did not return must fail: ' + msgOf(wrong));
+    const noSkip = await request('POST', '/onboarding/roblox/later', { who: 'rookie', form: {} });
+    if (!/Verify your Roblox account with Bloxlink/.test(msgOf(noSkip))) problems.push('a working Bloxlink must not be skippable: ' + msgOf(noSkip));
+    const balance = (d, id) => d.ledger.filter((e) => e.userId === id).reduce((t, e) => t + e.amountCents, 0);
+    const before = balance(JSON.parse(fs.readFileSync(dbFile, 'utf8')), ids.rookie.id);
+    const done = await request('POST', '/onboarding/roblox/confirm', { who: 'rookie', form: { robloxId: '66601', from: 'setup' } });
+    if (!/^\/dashboard\?msg=/.test(done.headers.location || '') || !/Setup complete/.test(msgOf(done))) problems.push('confirming Roblox should finish setup: ' + done.headers.location);
+    await page('rookie', '/dashboard', 200);
+    let live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    let me = live.users.find((u) => u.id === ids.rookie.id);
+    if (!(me.onboarding.completedAt && me.connections.roblox.connected && me.connections.roblox.userId === '66601')) problems.push('setup was not saved: ' + JSON.stringify(me.onboarding));
+    if (balance(live, ids.rookie.id) !== before) problems.push('connecting Roblox must not cost Tokens');
+    // Disconnecting costs 3 Tokens, is shown first, and keeps the 24-hour wait.
+    await page('rookie', '/settings', 200, (r) => { assert.match(r.body, /Disconnect · 3 Tokens/); assert.match(r.body, /This costs 3 Tokens/); });
+    const off = await request('POST', '/connections/roblox/remove', { who: 'rookie', form: { from: 'settings' } });
+    if (!/Roblox account disconnected \(3 Tokens fee\)/.test(msgOf(off))) problems.push('Roblox disconnect should charge 3 Tokens: ' + msgOf(off));
+    live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    me = live.users.find((u) => u.id === ids.rookie.id);
+    if (balance(live, ids.rookie.id) !== before - 300) problems.push('the unlink fee should be exactly 3 Tokens');
+    if (!(Date.parse(me.connections.roblox.relinkAvailableAt) > Date.now())) problems.push('the 24-hour relink wait must stay');
+    if (!me.onboarding.completedAt) problems.push('disconnecting later does not undo finished setup');
+    // Not verified with Bloxlink: instructions and Check Again, no way to skip.
+    await request('POST', '/onboarding', { who: 'fresh', form: { platform: 'both', region: 'EU' } });
+    await page('fresh', '/onboarding', 200, (r) => { assert.match(r.body, /Verify your Roblox account with Bloxlink/); assert.match(r.body, /blox\.link\/verify/); assert.match(r.body, /Check Again/); assert.doesNotMatch(r.body, /Continue for now/); });
+    const freshSkip = await request('POST', '/onboarding/roblox/later', { who: 'fresh', form: {} });
+    if (!/Verify your Roblox account/.test(msgOf(freshSkip))) problems.push('an unverified player cannot skip Roblox: ' + msgOf(freshSkip));
+    const tooFast = await request('GET', '/onboarding?check=1', { who: 'fresh' });
+    if (!/Wait a few seconds/.test(msgOf(tooFast))) problems.push('Check Again is limited to once every few seconds: ' + msgOf(tooFast));
+    // Bloxlink failing: the player is never stuck and can continue for now.
+    await request('POST', '/onboarding', { who: 'stormy', form: { platform: 'mobile', region: 'EU' } });
+    await page('stormy', '/onboarding', 200, (r) => { assert.match(r.body, /couldn&#039;t check Bloxlink|couldn't check Bloxlink/); assert.match(r.body, /Continue for now/); assert.match(r.body, /Check Again/); });
+    const stormyLater = await request('POST', '/onboarding/roblox/later', { who: 'stormy', form: {} });
+    if (!/Setup complete/.test(msgOf(stormyLater))) problems.push('when Bloxlink fails the player can finish setup: ' + msgOf(stormyLater));
+    await page('stormy', '/dashboard', 200);
+    // Players from before mandatory setup and staff are never held back.
+    await page('player', '/dashboard', 200);
+  }
 
   flowsRun++; // ---- Flow: notifications mark-all-read returns to the inbox
   const readAll = await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications?tab=unread' } });

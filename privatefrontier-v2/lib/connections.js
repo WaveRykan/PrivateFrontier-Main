@@ -8,7 +8,7 @@ const PROVIDERS = {
   roblox: {
     label: 'Roblox',
     bloxlink: true,
-    unlinkFeeCents: 200,
+    unlinkFeeCents: 300,
     relinkCooldownHours: 24
   },
   twitch: {
