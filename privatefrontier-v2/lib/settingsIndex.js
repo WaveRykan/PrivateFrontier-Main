@@ -71,6 +71,7 @@ const STAFF = [
   ['Giveaways (staff)', 'Giveaways', '/giveaways', 'create draw', 'giveaways'],
   ['Tournaments (staff)', 'Admin → Tournaments', '/admin/tournaments', 'create templates', 'tournaments'],
   ['Players', 'Admin → Players', '/admin/players', 'ban suspend tokens vip notes', 'admin_panel'],
+  ['Linked accounts (staff)', 'Admin → Players → open a player → Linked accounts', '/admin/players', 'disconnect block timeout roblox twitch x connect unlink', 'connections'],
   ['Support queue', 'Admin → Support', '/admin/support', 'tickets', 'support'],
   ['Audit log', 'Admin → Audit log', '/admin/audit', 'history', 'audit'],
   ['Security', 'Admin → Security', '/admin/security', 'hack attack protection firewall waf ddos rate limit block ip backup restore integrity ledger dupe duplicate alerts monitoring', 'security'],

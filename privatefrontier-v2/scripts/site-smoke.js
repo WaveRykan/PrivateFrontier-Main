@@ -391,6 +391,54 @@ async function page(who, pathname, expected = 200, check = null) {
   const xRemove = await request('POST', '/connections/x/remove', { who: 'player', form: { from: 'settings' } });
   if (!/No%20X%20account%20is%20connected/.test(xRemove.headers.location || '')) problems.push('removing an unlinked X account should explain: ' + xRemove.headers.location);
 
+  flowsRun++; // ---- Flow: staff disconnect linked accounts and block connecting (timeouts)
+  {
+    const balanceOf = (id) => JSON.parse(fs.readFileSync(dbFile, 'utf8')).ledger.filter((e) => e.userId === id).reduce((t, e) => t + e.amountCents, 0);
+    const jinxOf = () => JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.jinx.id);
+    const ret = '/admin/players';
+    await page('admin', '/admin/players?q=' + encodeURIComponent(ids.jinx.username) + '&open=' + ids.jinx.id, 200, (r) => { assert.match(r.body, /<h4>Linked accounts<\/h4>/); assert.match(r.body, /@JinxBlox/); });
+    const noPerm = await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'helper', form: { provider: 'roblox', reason: 'Testing permissions', returnTo: ret } });
+    if (noPerm.status !== 403) problems.push('an Admin without the Linked accounts permission must be refused (got ' + noPerm.status + ')');
+    const upward = await request('POST', '/admin/users/' + ids.admin.id + '/connections/block', { who: 'mod', form: { provider: 'all', blockFor: '1h', reason: 'Trying upward', returnTo: ret } });
+    if (!/ranked below you/.test(msgOf(upward))) problems.push('a Mod cannot block the owner: ' + msgOf(upward));
+    const short = await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'admin', form: { provider: 'roblox', reason: 'no', returnTo: ret } });
+    if (!/reason of at least 5/.test(msgOf(short))) problems.push('a reason is required: ' + msgOf(short));
+    const before = balanceOf(ids.jinx.id);
+    const off = await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'admin', form: { provider: 'roblox', blockFor: '24h', reason: 'Wrong Roblox account', returnTo: ret } });
+    if (!/Disconnected Roblox @JinxBlox; blocked from connecting Roblox \(24 hours\)/.test(msgOf(off))) problems.push('staff disconnect + 24 hour block failed: ' + msgOf(off));
+    let j = jinxOf();
+    if (j.connections.roblox.connected) problems.push('Roblox should be disconnected by staff');
+    if (balanceOf(ids.jinx.id) !== before) problems.push('a staff disconnect must not charge the player');
+    const until = Date.parse(j.connectionBlocks?.roblox?.until || 0);
+    if (!(until > Date.now() + 23 * 3600000 && until < Date.now() + 25 * 3600000)) problems.push('the Roblox block should last 24 hours');
+    if (!j.notifications && !JSON.parse(fs.readFileSync(dbFile, 'utf8')).notifications.some((n) => n.userId === ids.jinx.id && /disconnected by staff/.test(n.title))) problems.push('the player is told about the disconnect');
+    const blockedConnect = await request('GET', '/connections/roblox/connect?from=settings', { who: 'rival' });
+    if (!/blocked you from connecting Roblox until .*Wrong Roblox account/.test(msgOf(blockedConnect))) problems.push('a blocked player cannot start connecting Roblox: ' + msgOf(blockedConnect));
+    await page('rival', '/connections/roblox?from=settings', 200, (r) => assert.match(r.body, /Connecting Roblox is blocked/));
+    const blockedConfirm = await request('POST', '/onboarding/roblox/confirm', { who: 'rival', form: { robloxId: '55501', from: 'settings' } });
+    if (!/blocked you from connecting Roblox/.test(msgOf(blockedConfirm))) problems.push('a blocked player cannot confirm Roblox: ' + msgOf(blockedConfirm));
+    await page('rival', '/settings', 200, (r) => assert.match(r.body, />Blocked until \d{4}-\d{2}-\d{2}</));
+    // Permanent block on X; Twitch stays free.
+    await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'admin', form: { provider: 'x', blockFor: 'permanent', reason: 'Impersonation account', returnTo: ret } });
+    j = jinxOf();
+    if (j.connections.x.connected || j.connectionBlocks?.x?.until !== null) problems.push('X should be disconnected and blocked until removed');
+    const xBlocked = await request('GET', '/connections/x/connect?from=settings', { who: 'rival' });
+    if (!/blocked you from connecting X\. Reason: Impersonation/.test(msgOf(xBlocked))) problems.push('a permanently blocked X connect must be refused: ' + msgOf(xBlocked));
+    const twitchFree = await request('GET', '/connections/twitch/connect?from=settings', { who: 'rival' });
+    if (!/^https:\/\/id\.twitch\.tv\//.test(twitchFree.headers.location || '')) problems.push('other services stay connectable: ' + twitchFree.headers.location);
+    // Block everything, then lift the blocks.
+    await request('POST', '/admin/users/' + ids.jinx.id + '/connections/block', { who: 'admin', form: { provider: 'all', blockFor: '1h', reason: 'Cooling off period', returnTo: ret } });
+    const allBlocked = await request('GET', '/connections/twitch/connect?from=settings', { who: 'rival' });
+    if (!/blocked you from connecting accounts until/.test(msgOf(allBlocked))) problems.push('an all-accounts timeout blocks Twitch too: ' + msgOf(allBlocked));
+    for (const provider of ['all', 'roblox', 'x']) {
+      const r = await request('POST', '/admin/users/' + ids.jinx.id + '/connections/unblock', { who: 'admin', form: { provider, returnTo: ret } });
+      if (!/can connect .* again/.test(msgOf(r))) problems.push('unblocking ' + provider + ' failed: ' + msgOf(r));
+    }
+    await page('rival', '/connections/roblox?from=settings', 200, (r) => assert.doesNotMatch(r.body, /Connecting Roblox is blocked/, 'the block is gone'));
+    const audit = JSON.parse(fs.readFileSync(dbFile, 'utf8')).auditLog.filter((e) => e.targetId === ids.jinx.id && /^connection_/.test(e.action)).map((e) => e.action);
+    for (const act of ['connection_disconnected_by_staff', 'connection_blocked', 'connection_unblocked']) if (!audit.includes(act)) problems.push('missing audit entry ' + act);
+  }
+
   flowsRun++; // ---- Flow: mandatory account setup with Roblox through Bloxlink
   {
     const gate = 'You need to complete your account setup before continuing.';

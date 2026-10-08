@@ -5093,3 +5093,22 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .ob-dialog footer{border:0!important;margin:4px 0 0!important;padding:0!important;background:none!important}
 .ob-shell > .success,.ob-shell > .error{margin-bottom:12px}
 .ob-shell .ob-steps{margin-top:12px}
+
+/* ===== Piece 12: staff controls for linked accounts (Admin → Players) ===== */
+.conn-admin-list{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:6px}
+.conn-admin-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:10px}
+.conn-admin-row .conn-icon{width:30px;height:30px;font-size:13px;border-radius:8px}
+.conn-admin-text{display:flex;flex-direction:column;min-width:0;flex:1}
+.conn-admin-text b{font-size:13px;color:var(--ink)}
+.conn-admin-text small{font-size:12px;color:var(--ink-3);overflow-wrap:anywhere}
+.conn-admin-text a{color:var(--neon)}
+.conn-admin-block{font-size:12px;font-weight:700;color:#ff8a8a;background:rgba(255,77,77,.12);border:1px solid rgba(255,77,77,.3);border-radius:99px;padding:3px 9px;white-space:nowrap}
+.conn-admin-all{margin:0 0 10px;font-size:12px;color:#ff8a8a}
+.mod-inline-stack{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end;margin:10px 0 0;padding-top:10px;border-top:1px solid var(--hairline)}
+.mod-inline-stack .field{margin:0}
+.mod-inline-stack .field span{font-size:12px}
+.mod-inline-stack input[name=reason]{grid-column:1/-1}
+.mod-inline-stack button{grid-column:1/-1;justify-self:start}
+.conn-admin-unblock{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.conn-admin-unblock form{margin:0}
+.conn-admin-text .conn-admin-block{align-self:flex-start;margin-top:4px;white-space:normal}

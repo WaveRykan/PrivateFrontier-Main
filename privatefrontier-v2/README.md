@@ -101,6 +101,15 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
 - The Roblox step asks Bloxlink (server-side, with the signed-in Discord ID) which Roblox account the player verified, and shows its avatar, username and profile link. The player answers "Is this the Roblox account you want to connect to your TokenBlox profile?" with Confirm Account or Try Again. Confirm Account opens a last check that names the unlink fee. Only Confirm & Connect links it, and linking is free. Not verified: step-by-step Bloxlink instructions and Check Again (at most every 10 seconds). Bloxlink failing: Check Again or Continue for now, so nobody is stuck; Roblox can be connected later in Settings, which uses the same confirmation. Accounts already linked to another player are shown as taken and refused. A connected account is never replaced.
 - Disconnecting Roblox costs the Shop's Unlink Game Account price, now 3 Tokens by default (Admin → Platform → Shop & VIP). A saved price still on the old 2-Token default moves to 3 once. The confirmation, 24-hour relink wait and active-match rule are unchanged.
 
+## Staff controls for linked accounts
+
+Admin → Players → open a player → **Linked accounts** (permission "Linked accounts", owner always; on existing sites the owner ticks it for Mods in Admin → Roles):
+- **Disconnect** Roblox, Twitch, X or all of them at any time, with a reason the player sees. There is no unlink fee and no relink wait for the player, and it works even during a match.
+- **Block connecting** one service or all of them for 1 hour, 24 hours, 7 days, 30 days, or until removed (a "timeout"). You can also block as part of Disconnect. A block stops Connect, the Twitch/X sign-in callback, and the Roblox confirmation and setup step. A blocked new player can still finish setup, so nobody is stuck.
+- **Remove a block** at any time.
+
+The player is notified each time, and every action is in the audit log and Owner window. Staff can only act on players ranked below them.
+
 ## Environment setup
 
 Copy .env.example to .env. Required Discord login values:

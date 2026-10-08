@@ -613,7 +613,7 @@ async function handle(ctx){
     let message=url.searchParams.get('msg')||'';
     // Finished every step already (for example Roblox was connected before): complete setup.
     if(from==='setup'&&onboarding.maybeComplete(db,auth.user,now(),audit)){saveDb(db);return redirect(res,'/dashboard?msg='+encodeURIComponent('Setup complete. Welcome to TokenBlox!')),true}
-    const wantsRoblox=from!=='setup'||onboarding.step(auth.user)===3;
+    const wantsRoblox=(from!=='setup'||onboarding.step(auth.user)===3)&&!linkedAccounts.activeBlock(auth.user,'roblox');
     if(wantsRoblox){
       const stored=onboarding.storedResult(auth.user);
       if(url.searchParams.get('check')==='1'){
@@ -650,6 +650,8 @@ async function handle(ctx){
       if(onboarding.maybeComplete(db,auth.user,now(),audit))saveDb(db);
       return redirect(res,from==='setup'?'/dashboard':(from==='profile'?'/profile':'/settings')+'#connections'),true;
     }
+    const blocked=linkedAccounts.activeBlock(auth.user,'roblox');
+    if(blocked)return back(linkedAccounts.blockMessage(blocked,'Roblox'));
     const stored=onboarding.storedResult(auth.user);
     if(!stored||!stored.fresh||stored.state!=='found'||!stored.account||String(stored.account.userId)!==String(body.robloxId||''))return back('Please check your Roblox account again before connecting.');
     const result=linkedAccounts.applyLink(db,auth.user,'roblox',{...stored.account,verifiedVia:'bloxlink'});
@@ -758,6 +760,8 @@ async function handle(ctx){
     if(!linkedAccounts.configured(key))return back(linkedAccounts.provider(key).label+' linking is not switched on yet. Staff need to add the '+linkedAccounts.provider(key).label+(key==='roblox'?' (Bloxlink) key.':' app keys.'));
     const current=auth.user.connections?.[key];
     if(current?.connected)return back('Your '+linkedAccounts.provider(key).label+' account is already connected.');
+    const blocked=linkedAccounts.activeBlock(auth.user,key);
+    if(blocked)return back(linkedAccounts.blockMessage(blocked,linkedAccounts.provider(key).label));
     // Roblox is never linked straight from here: the player sees the account Bloxlink found and
     // confirms it first (/connections/roblox, shared with account setup).
     if(key==='roblox'){res.writeHead(303,{Location:'/connections/roblox?from='+from});res.end();return true}
@@ -775,6 +779,8 @@ async function handle(ctx){
     if(cookieKey!==key||!cookieState||cookieState!==url.searchParams.get('state'))return finish('That '+label+' sign-in expired. Try Connect again.');
     try{
       const account=await linkedAccounts.finishLink(key,req,String(url.searchParams.get('code')||''),verifier);
+      const blocked=linkedAccounts.activeBlock(auth.user,key);
+      if(blocked)return finish(linkedAccounts.blockMessage(blocked,label));
       const result=linkedAccounts.applyLink(db,auth.user,key,account);
       if(result.error){audit(db,{actorUserId:auth.user.id,action:key+'_link_refused',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,reason:result.error}});saveDb(db);return finish(result.error)}
       audit(db,{actorUserId:auth.user.id,action:key+'_linked',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,username:account.username}});
@@ -1888,6 +1894,52 @@ async function handle(ctx){
   if(req.method==='POST'&&staffNote){
     const auth=requirePermission(req,res,db,'chat_restrict');if(!auth)return true;const target=db.users.find(u=>u.id===staffNote[1]);if(!target)return redirect(res,'/admin'),true;const body=await parseBody(req),back=moderation.adminReturn(body),note=String(body.note||'').trim().slice(0,1000);if(!require('./roles').canActOn(auth.user,target)&&target.id!==auth.user.id)return redirect(res,moderation.withMsg(back,'You can only do this to players ranked below you.')),true;if(!note)return redirect(res,moderation.withMsg(back,'Staff note cannot be empty.')),true;target.staffNotes=Array.isArray(target.staffNotes)?target.staffNotes:[];target.staffNotes.push({id:id('note'),authorUserId:auth.user.id,text:note,createdAt:now()});audit(db,{actorUserId:auth.user.id,action:'staff_note_added',targetType:'user',targetId:target.id});saveDb(db);return redirect(res,moderation.withMsg(back,'Staff note added for @'+target.username+'.')),true;
   }
+  // ---------- Staff: linked accounts (disconnect, block from connecting, timeout) ----------
+  const connAdmin=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/connections\/(disconnect|block|unblock)$/);
+  if(req.method==='POST'&&connAdmin){
+    const auth=requirePermission(req,res,db,'connections');if(!auth)return true;
+    const target=db.users.find(u=>u.id===connAdmin[1]);if(!target)return redirect(res,'/admin/players?msg='+encodeURIComponent('Player not found.')),true;
+    const body=await parseBody(req),back=moderation.adminReturn(body),action=connAdmin[2];
+    if(!require('./roles').canActOn(auth.user,target))return redirect(res,moderation.withMsg(back,'You can only manage players ranked below you.')),true;
+    const scope=String(body.provider||''),keys=scope==='all'?linkedAccounts.LINK_KEYS:linkedAccounts.LINK_KEYS.includes(scope)?[scope]:null;
+    if(!keys)return redirect(res,moderation.withMsg(back,'Choose Roblox, Twitch, X or all accounts.')),true;
+    const label=scope==='all'?'all linked accounts':linkedAccounts.provider(scope).label;
+    const reason=String(body.reason||'').trim().slice(0,300);
+    if(action==='unblock'){
+      const had=target.connectionBlocks?.[scope];
+      if(!had)return redirect(res,moderation.withMsg(back,'@'+target.username+' has no block on '+label+'.')),true;
+      delete target.connectionBlocks[scope];
+      audit(db,{actorUserId:auth.user.id,action:'connection_unblocked',targetType:'user',targetId:target.id,before:had,after:{scope}});
+      notify(db,target.id,'security','You can connect '+(scope==='all'?'accounts':label)+' again','Staff removed the block on connecting '+(scope==='all'?'accounts':label)+'.','/settings#connections');
+      saveDb(db);return redirect(res,moderation.withMsg(back,'@'+target.username+' can connect '+label+' again.')),true;
+    }
+    if(reason.length<5)return redirect(res,moderation.withMsg(back,'Give a reason of at least 5 characters.')),true;
+    const blockFor=String(body.blockFor||'');
+    if(blockFor&&!linkedAccounts.BLOCK_DURATIONS[blockFor])return redirect(res,moderation.withMsg(back,'Choose how long the block lasts.')),true;
+    const done=[];
+    if(action==='disconnect'){
+      for(const key of keys){
+        const before=linkedAccounts.staffDisconnect(target,key,auth.user,reason,now());
+        if(!before)continue;
+        done.push(linkedAccounts.provider(key).label+' @'+(before.username||'account'));
+        audit(db,{actorUserId:auth.user.id,action:'connection_disconnected_by_staff',targetType:'user',targetId:target.id,before:{provider:key,userId:before.userId,username:before.username},reason});
+        notify(db,target.id,'security',linkedAccounts.provider(key).label+' account disconnected by staff','@'+(before.username||'account')+' was disconnected from your TokenBlox account. Reason: '+reason,'/settings#connections');
+      }
+      if(!done.length&&!blockFor)return redirect(res,moderation.withMsg(back,'@'+target.username+' has no '+label+' connected.')),true;
+    }
+    if(action==='block'&&!blockFor)return redirect(res,moderation.withMsg(back,'Choose how long the block lasts.')),true;
+    if(blockFor){
+      const [durationLabel,ms]=linkedAccounts.BLOCK_DURATIONS[blockFor];
+      const block={until:ms?new Date(Date.now()+ms).toISOString():null,reason,byUserId:auth.user.id,at:now()};
+      target.connectionBlocks={...(target.connectionBlocks||{}),[scope]:block};
+      audit(db,{actorUserId:auth.user.id,action:'connection_blocked',targetType:'user',targetId:target.id,after:{scope,until:block.until,duration:durationLabel},reason});
+      notify(db,target.id,'security','Connecting '+(scope==='all'?'accounts':label)+' is blocked',linkedAccounts.blockMessage({...block,scope},label),'/settings#connections');
+    }
+    saveDb(db);
+    const parts=[];if(done.length)parts.push('Disconnected '+done.join(', '));if(blockFor)parts.push('blocked from connecting '+label+' ('+linkedAccounts.BLOCK_DURATIONS[blockFor][0].toLowerCase()+')');
+    return redirect(res,moderation.withMsg(back,'@'+target.username+': '+parts.join('; ')+'.')),true;
+  }
+
   const tokenAdjustment=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/tokens$/);
   if(req.method==='POST'&&tokenAdjustment){
     const auth=requirePermission(req,res,db,'tokens');if(!auth)return true;const target=db.users.find(u=>u.id===tokenAdjustment[1]);if(!target)return redirect(res,'/admin?msg='+encodeURIComponent('Player not found.')),true;if(!require('./roles').canActOn(auth.user,target))return redirect(res,'/admin/players?msg='+encodeURIComponent(target.id===auth.user.id?'Only the owner can change their own Tokens.':'You can only do this to players ranked below you.')),true;

@@ -213,9 +213,35 @@ function applyLink(db, user, key, account, nowIso = new Date().toISOString()) {
   return { connection: user.connections[key] };
 }
 
+// ---------- Staff controls (Admin → Players → Linked accounts) ----------
+// Staff can disconnect any linked account and block a player from connecting one service or
+// all of them, for a while ("timeout") or until removed. Blocks live on user.connectionBlocks.
+const LINK_KEYS = ['roblox', 'twitch', 'x'];
+const BLOCK_DURATIONS = { '1h': ['1 hour', 3600000], '24h': ['24 hours', 86400000], '7d': ['7 days', 7 * 86400000], '30d': ['30 days', 30 * 86400000], permanent: ['Until removed', null] };
+function activeBlock(user, key, nowMs = Date.now()) {
+  const blocks = user?.connectionBlocks || {};
+  for (const scope of [key, 'all']) {
+    const b = blocks[scope];
+    if (b && (!b.until || Date.parse(b.until) > nowMs)) return { ...b, scope };
+  }
+  return null;
+}
+function blockMessage(block, label) {
+  const until = block.until ? ' until ' + new Date(block.until).toUTCString().replace(' GMT', ' UTC') : '';
+  return 'Staff have blocked you from connecting ' + (block.scope === 'all' ? 'accounts' : label) + until + '.' + (block.reason ? ' Reason: ' + block.reason : '') + ' Contact support if you think this is a mistake.';
+}
+// Staff disconnect: no unlink fee and no relink wait for the player (staff can add a block).
+function staffDisconnect(user, key, staff, reason, nowIso = new Date().toISOString()) {
+  const c = user.connections?.[key];
+  if (!c?.connected) return null;
+  const before = { ...c };
+  user.connections[key] = { connected: false, username: null, userId: null, connectedAt: null, previousUserId: c.userId || null, relinkAvailableAt: null, disconnectedByStaffAt: nowIso, disconnectedByUserId: staff.id, disconnectReason: String(reason || '').slice(0, 300) };
+  return before;
+}
+
 function activeMatchFor(db, userId) {
   return (db.matches || []).find((m) => ['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review'].includes(String(m.status))
     && [...(m.creatorPlayerIds || [m.creatorId]), ...(m.joinerPlayerIds || [m.joinerId])].includes(userId));
 }
 
-module.exports = { PROVIDERS, provider, configured, startLink, finishLink, applyLink, linkCookie, redirectUri, activeMatchFor, lookupBloxlink, robloxAccount, LinkError, BLOXLINK_VERIFY_HELP };
+module.exports = { LINK_KEYS, BLOCK_DURATIONS, activeBlock, blockMessage, staffDisconnect, PROVIDERS, provider, configured, startLink, finishLink, applyLink, linkCookie, redirectUri, activeMatchFor, lookupBloxlink, robloxAccount, LinkError, BLOXLINK_VERIFY_HELP };
