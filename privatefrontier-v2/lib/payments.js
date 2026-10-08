@@ -142,6 +142,13 @@ function receiveWebhook(db, providerName, raw, headers, nowMs = Date.now()) {
 
 function applyEvent(db, ev, nowMs = Date.now()) {
   const f = fin(db);
+  // Payout confirmations (withdrawals): only a verified provider event completes or fails one.
+  if (ev.type === 'payout.paid' || ev.type === 'payout.failed') {
+    const w = (f.withdrawals || []).find((x) => x.id === ev.orderId);
+    if (!w) return { error: 'unknown withdrawal' };
+    if (Number(ev.amountCents) !== w.amountCents) return { error: 'payout amount does not match' };
+    return require('./cash').applyPayoutResult(db, w, ev.type === 'payout.paid' ? 'paid' : 'failed', 'webhook ' + ev.eventId);
+  }
   const order = f.orders.find((o) => o.id === ev.orderId);
   if (!order) return { error: 'unknown order' };
   if (order.provider !== ev.provider) return { error: 'order belongs to another provider' };

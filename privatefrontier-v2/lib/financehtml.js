@@ -31,7 +31,7 @@ function financePage(db, user, session, message = '') {
   const staff = (db.users || []).filter((u) => roles.isStaff(u) && !roles.isOwner(u));
 
   const mfaPanel = !mfaOn
-    ? `<p>Every financial change needs a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password…). ${owner ? 'Set it up once:' : 'Only the owner makes financial changes.'}</p>${owner ? `<form method="post" action="/admin/finance/mfa/start"><button class="primary" type="submit">Set up two-step codes</button></form>` : ''}`
+    ? `<p>Every financial change needs a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password…). Set it up once:</p><form method="post" action="/admin/finance/mfa/start"><button class="primary" type="submit">Set up two-step codes</button></form>`
     : mfaFresh
       ? `<p class="fin-ok">Code confirmed. Financial changes are open for ${esc(s.mfaWindowMinutes)} minutes after your last code.</p>`
       : `<form class="fin-mfa-form" method="post" action="/admin/finance/mfa/verify" autocomplete="off"><label class="field"><span>6-digit code (or a recovery code)</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required autofocus></label><button class="primary" type="submit">Confirm</button></form>`;
@@ -79,12 +79,36 @@ function financePage(db, user, session, message = '') {
     <section class="panel" id="grants"><div class="panel-head"><div><h3>Grants</h3><span>Tokens you grant are promotional: they can't be withdrawn or staked for cash. Paid Tokens and Real Money can only come from verified business money.</span></div></div><div class="panel-body">
       ${owner ? `<form method="post" action="/admin/finance/grants" class="fin-grant" data-confirm="Make this grant? It is recorded permanently."><label class="field"><span>Player (@username)</span><input name="username" required maxlength="40"${lock}></label><label class="field"><span>What</span><select name="kind"${lock}><option value="promo_tokens">Promotional Tokens</option><option value="funded_tokens">Paid (funded) Tokens</option><option value="cash">Real Money (USD)</option></select></label><label class="field"><span>Amount</span><input type="number" name="amount" min="0.01" step="0.01" required${lock}></label><label class="field"><span>Funding source</span><select name="fundingSourceId"${lock}>${sources.length ? sources.map((f) => `<option value="${esc(f.id)}">${esc(f.label || f.id)} · ${usd(fa.fundingLeft(db, f))} left</option>`).join('') : '<option value="">None verified yet</option>'}</select></label><label class="field fin-wide"><span>Reason</span><input name="reason" minlength="5" maxlength="500" required${lock}></label><label class="field"><span>Internal reference (optional)</span><input name="reference" maxlength="120"${lock}></label><button class="primary" type="submit"${lock}>Grant</button></form>` : ''}
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>What</th><th>Amount</th><th>Reason</th><th>By</th><th>Status</th></tr></thead><tbody>${grantRows}</tbody></table></div></div></section>
+    ${cashPanels(db, user, owner, mfaFresh)}
     ${paymentsPanels(db, user, owner, lock)}
     <div class="sec-grid">
       <section class="panel" id="pending"><div class="panel-head"><div><h3>Waiting grants</h3><span>Big paid or Real Money grants wait ${esc(s.delayHours)} hours.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Grant</th><th>Amount</th><th>Runs at</th><th></th></tr></thead><tbody>${pendingRows}</tbody></table></div></section>
       <section class="panel" id="budgets"><div class="panel-head"><div><h3>Staff promotional budgets</h3><span>On top of the daily staff limit (Admin → Security). Staff can only ever give promotional Tokens.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Staff</th><th>Per day</th><th>Per 30 days</th><th></th></tr></thead><tbody>${budgetRows}</tbody></table></div></section>
     </div>
   </main>` });
+}
+
+function cashPanels(db, user, owner, mfaFresh) {
+  const cash = require('./cash');
+  const r = cash.reserves(db);
+  const canReview = owner || roles.can(db, user, 'finance_withdrawal_review');
+  const canRisk = owner || roles.can(db, user, 'finance_risk');
+  const off = mfaFresh ? '' : ' disabled';
+  const ws = (db.finance?.withdrawals || []).slice().reverse().slice(0, 50);
+  const holds = (db.finance?.cashHolds || []).filter((h) => !h.releasedAt && h.review);
+  const stat = (label, value, sub, tone = '') => `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></article>`;
+  const wRows = ws.map((w) => `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}</td><td><span class="fin-status fin-status-${['completed'].includes(w.status) ? 'done' : ['rejected', 'failed', 'canceled'].includes(w.status) ? 'failed' : 'waiting'}">${esc(w.status.replace(/_/g, ' '))}</span>${w.payoutRef ? `<small>${esc(w.payoutRef)}</small>` : ''}</td><td>${canReview && ['requested', 'pending_review', 'on_hold'].includes(w.status) ? ['approve', 'hold', 'reject'].map((d) => `<form class="fin-inline" method="post" action="/admin/finance/withdrawals/${esc(w.id)}/${d}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required aria-label="Reason"${off}><button class="${d === 'reject' ? 'danger' : d === 'approve' ? 'primary' : 'secondary'} small" type="submit"${off}>${d[0].toUpperCase() + d.slice(1)}</button></form>`).join('') : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="sec-empty">No withdrawals yet.</td></tr>';
+  const hRows = holds.map((h) => `<tr><td>@${esc(player(db, h.userId)?.username || '?')}</td><td>${usd(h.amountCents)}</td><td>${esc(h.reason)}</td><td>${canRisk ? `<form class="fin-inline" method="post" action="/admin/finance/holds/${esc(h.id)}/clear"><input name="reason" placeholder="What you checked" minlength="5" required aria-label="Reason"${off}><button class="secondary small" type="submit"${off}>Clear review</button></form>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="sec-empty">No winnings under review.</td></tr>';
+  return `<section class="admin-command-stats sec-stats" id="reserves">
+      ${stat('VERIFIED MONEY', usd(r.assets), 'held at providers (from verified events)')}
+      ${stat('OWED TO PLAYERS', usd(r.liabilities), 'Real Money, purchased Tokens, escrow, payouts', r.liabilities ? 'warn' : '')}
+      ${stat('RESERVES NEEDED', usd(r.needed), 'owed + chargeback reserve + promo funding')}
+      ${stat('COVERAGE', r.coverage === null ? '—' : Math.floor(r.coverage * 100) + '%', r.healthy ? 'healthy' : 'SHORT by ' + usd(r.shortfall), r.healthy ? 'good' : 'bad')}
+    </section>
+    <section class="panel" id="withdrawals"><div class="panel-head"><div><h3>Withdrawals</h3><span>Review can approve, hold or reject. Only the payout provider's confirmation marks a payout as paid.</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
+      <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
 }
 
 function paymentsPanels(db, user, owner, lock) {

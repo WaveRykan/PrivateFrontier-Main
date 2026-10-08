@@ -5383,3 +5383,12 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .buy-package span{font-size:13px;color:var(--ink-3)}
 .buy-rules{margin:0;padding-left:18px;font-size:13px;color:var(--ink-3)}
 @media(max-width:700px){.fin-pkg-head,.fin-pkg-row,.buy-packages{grid-template-columns:repeat(2,minmax(0,1fr))}.fin-pkg-head{display:none}}
+/* Finance F5: Real Money on the wallet. 6 tiles → 3 + 3 → 2 × 3. */
+.cash-panel{margin:0 0 18px}
+.cash-panel .panel-body{display:flex;flex-direction:column;gap:12px}
+.cash-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.cash-tiles>div{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--hairline-2);border-radius:12px;min-width:0}
+.cash-tiles small{font-size:12px;font-weight:700;color:var(--ink-3);letter-spacing:.04em}
+.cash-tiles b{font-size:18px;color:#2ee6a6}
+.cash-panel p{margin:0;font-size:13px}
+@media(max-width:600px){.cash-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}

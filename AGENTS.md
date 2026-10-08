@@ -171,6 +171,14 @@ Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
   - Order states: captured gives funded_pending; settled plus `clearingDays` gives funded (`clearDue`, on the tick). Refunds and chargebacks take the order's Tokens back as far as the player still has them. The rest becomes `db.finance.exposures`, plus holds and risk flags.
   - Paid gift cards store `codeHash` and `codeEnc` (no plain code) and are single use. Extra value beyond the payment is owner only, with the exact sentence, a reason and a two-step code, and is always promo (`giftcards.addExtraValue`).
   - No real provider exists. `testpay` is for tests only (never in production, needs `TESTPAY_WEBHOOK_SECRET`), and purchase pages stay closed while real money is off.
+- F5 Real Money (`lib/cash.js`):
+  - Real Money is USD in the journal, in the accounts `player:<id>:cash:available|hold|withdrawal`, `match:<id>:escrow` and `payout:in_flight`. Each dollar is in exactly one of them.
+  - Cash matches are `match.prizeCurrency = 'USD'`, 1v1 only. They are created through `createMatch(..., {prizeType:'cash'})`; `opts.testCash` is code-only and never comes from a request. Stakes come from Real Money first, then funded Tokens at `tokensPerUsd`, never promo or clearing (`lockStake`). `settleCash` and `refundCash` run once each (idempotency keys).
+  - New winnings go to hold for `winnerHoldDays`. Two or more risk signals (`riskScore`: a repeated pair, one-way results, a shared connection, a new account) put the prize under review, which needs `finance_risk` to clear. A shared connection alone never does.
+  - The owner's decision-change tool refuses finished cash matches.
+  - Withdrawals: `requestWithdrawal` reserves the money at once (one-time `requestKey`), with min/max, velocity, pending-count, new-account and destination-cooldown checks, KYC, and a verified payout method.
+  - Withdrawal states: `W_TRANSITIONS`. Review (`finance_withdrawal_review`, two-step code) can approve, hold or reject, but never mark a payout paid. Payouts are marked processing and saved before the network call (`processPayouts`, a 60 s job). A payout with no answer becomes `unknown` and is only settled by `reconcileUnknown*` or a verified `payout.*` webhook, never re-sent.
+  - `reserves(db)`: verified provider money vs. everything owed, plus the chargeback and promo reserves. `open()` closes cash features when real money is off, paused, short on reserves, or a critical integrity issue exists.
 
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 

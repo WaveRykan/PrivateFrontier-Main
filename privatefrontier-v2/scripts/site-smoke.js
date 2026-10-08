@@ -1090,6 +1090,18 @@ async function page(who, pathname, expected = 200, check = null) {
     if ((live.ledger || []).some((e) => e.type === 'payment_credit')) problems.push('no purchase credit may exist');
   }
 
+  flowsRun++; // ---- Flow: Finance F5 (Real Money shown separately, closed while real money is off)
+  {
+    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Not available yet'), 'the wallet shows Real Money separately'); assert.ok(/Tokens \(purchased or promotional\) are never withdrawable/.test(r.body)); });
+    const w = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '25', requestKey: 'abc' } });
+    if (!/not available/.test(decodeURIComponent(w.headers.location || ''))) problems.push('withdrawals must be refused while real money is off: ' + w.headers.location);
+    const forced = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '-500' } });
+    if (!/not available/.test(decodeURIComponent(forced.headers.location || ''))) problems.push('a forced negative withdrawal must be refused');
+    await page('admin', '/admin/finance', 200, (r) => assert.ok(r.body.includes('COVERAGE') && r.body.includes('Withdrawals'), 'the owner sees reserves and withdrawals'));
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if ((live.finance?.withdrawals || []).length) problems.push('no withdrawal may exist');
+  }
+
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
 
   if (problems.length) {

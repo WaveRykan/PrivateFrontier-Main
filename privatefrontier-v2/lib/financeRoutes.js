@@ -18,7 +18,6 @@ async function handle(ctx) {
   const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
   const body = await parseBody(req);
   const owner = roles.isOwner(auth.user);
-  if (!owner) return back('Only the owner can change finance.');
 
   // ---- two-step codes ----
   if (pathname === '/admin/finance/mfa/start') {
@@ -49,10 +48,27 @@ async function handle(ctx) {
     return back(r.error || (r.how === 'recovery' ? 'Recovery code used (' + r.recoveryLeft + ' left). Set up a new phone soon.' : 'Code confirmed.'), '#mfa');
   }
 
-  // Everything below changes money settings: a fresh code is required.
+  // Everything below changes money: a fresh code is required (owner and finance reviewers).
   const s = fa.settings(db);
   if (!mfa.enabled(auth.user)) return back('Set up two-step codes first.', '#mfa');
   if (!mfa.fresh(auth.session, s.mfaWindowMinutes)) return back('Enter your two-step code first.', '#mfa');
+
+  // Withdrawal review (finance_withdrawal_review) and review holds (finance_risk).
+  const wReview = pathname.match(/^\/admin\/finance\/withdrawals\/(wdr_[a-f0-9]{16})\/(approve|reject|hold)$/);
+  if (wReview) {
+    if (!owner && !roles.can(db, auth.user, 'finance_withdrawal_review')) return back('You cannot review withdrawals.', '#withdrawals');
+    const r = require('./cash').review(db, auth.user, wReview[1], wReview[2], body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Withdrawal ' + r.withdrawal.status.replace(/_/g, ' ') + '.', '#withdrawals');
+  }
+  const hReview = pathname.match(/^\/admin\/finance\/holds\/(chold_[a-f0-9]{16})\/clear$/);
+  if (hReview) {
+    if (!owner && !roles.can(db, auth.user, 'finance_risk')) return back('You cannot clear review holds.', '#withdrawals');
+    const r = require('./cash').clearReview(db, auth.user, hReview[1], body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Review cleared; the winnings release on schedule.', '#withdrawals');
+  }
+  if (!owner) return back('Only the owner can change finance.');
 
   if (pathname === '/admin/finance/settings') {
     const r = fa.saveSettings(db, auth.user, body);

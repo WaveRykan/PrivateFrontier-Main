@@ -2666,6 +2666,12 @@ setInterval(() => {
   try { runProtectionJobs(nowMs); } catch (err) { console.error('[protection jobs]', err); }
 }, 5000).unref();
 setTimeout(() => { try { runProtectionJobs(); } catch (err) { console.error('[protection jobs]', err); } }, 3000).unref();
+// Payouts: approved withdrawals go to the payout provider, unknown ones are reconciled (lib/cash.js).
+setInterval(() => {
+  const cash = require('./lib/cash');
+  cash.processPayouts(loadDb, saveDb).catch((err) => console.error('[payouts]', err));
+  cash.reconcileUnknownQueued(loadDb, saveDb).catch((err) => console.error('[payout reconcile]', err));
+}, 60000).unref();
 
 setInterval(() => {
   try {
@@ -2683,6 +2689,8 @@ setInterval(() => {
     if (v9.expireUnclaimedTickets(db)) changed = true;
     if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
     if (require('./lib/payments').clearDue(db)) changed = true;
+    if (require('./lib/cash').releaseHolds(db)) changed = true;
+    if (require('./lib/cash').markStale(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {
     console.error('[v9 match deadlines]', err);

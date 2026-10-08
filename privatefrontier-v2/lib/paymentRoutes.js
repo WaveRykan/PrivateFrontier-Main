@@ -38,6 +38,22 @@ async function handle(ctx) {
     return redirect(res, r.url), true;
   }
 
+  if (req.method === 'POST' && pathname === '/wallet/withdraw') {
+    const auth = requireUser(req, res, db); if (!auth) return true;
+    const body = await parseBody(req);
+    const cents = Math.round(Number(body.amount) * 100);
+    const r = require('./cash').requestWithdrawal(db, auth.user, cents, { requestKey: String(body.requestKey || '').slice(0, 80) || null, req });
+    if (!r.error) saveDb(db);
+    return redirect(res, '/wallet?msg=' + encodeURIComponent(r.error || (r.duplicate ? 'That withdrawal was already requested.' : 'Withdrawal requested. The money is reserved while it is processed.')) + '#real-money'), true;
+  }
+  const wCancel = pathname.match(/^\/wallet\/withdrawals\/(wdr_[a-f0-9]{16})\/cancel$/);
+  if (req.method === 'POST' && wCancel) {
+    const auth = requireUser(req, res, db); if (!auth) return true;
+    const r = require('./cash').cancelWithdrawal(db, auth.user, wCancel[1]);
+    if (!r.error) saveDb(db);
+    return redirect(res, '/wallet?msg=' + encodeURIComponent(r.error || 'Withdrawal cancelled. The money is available again.') + '#real-money'), true;
+  }
+
   const orderView = pathname.match(/^\/wallet\/orders\/(ord_[a-f0-9]{16})$/);
   if (orderView && req.method === 'GET') {
     const auth = requireUser(req, res, db); if (!auth) return true;

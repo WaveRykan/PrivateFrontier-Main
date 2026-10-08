@@ -470,4 +470,202 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
   assert.throws(() => journalLib.post(db2, { kind: 'x', lines: [{ account: 'a', currency: 'USD', amount: 100 }, { account: 'b', currency: 'USD', amount: -99 }] }), /unbalanced/, 'money cannot appear from nowhere');
 })();
 
+
+// ---------------- F5: cash matches, Real Money, withdrawals, payouts, reserves ----------------
+const cash = require('../lib/cash');
+const { createMatch } = _test;
+function cashDb() {
+  const db = shopDb();
+  for (const u of db.users) u.createdAt = new Date(Date.now() - 30 * 86400000).toISOString();
+  return db;
+}
+// Real verified money arriving for a player (stands in for a cleared purchase through a provider).
+function buyFunded(db, uid, dollars) {
+  const o = order(db, uid, dollars === 10 ? 'pkg_10' : 'pkg_5');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_' + uid + '_' + o.id, amountCents: o.priceCents });
+  webhook(db, { type: 'settled', orderId: o.id, amountCents: o.priceCents });
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  return o;
+}
+function cashMatch(db, creatorId, joinerId, dollars = 5) {
+  const creator = db.users.find((u) => u.id === creatorId), joiner = db.users.find((u) => u.id === joinerId);
+  const r = createMatch(db, creator, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: String(dollars) }, { testCash: true });
+  assert.ok(r.match, JSON.stringify(r.error));
+  const m = r.match;
+  m.joinerId = joinerId; m.joinerPlayerIds = [joinerId]; m.status = 'active';
+  const j = cash.lockStake(db, m, joiner, m.entryCents, { testOverride: true });
+  assert.ok(j.ok, JSON.stringify(j));
+  return m;
+}
+const cashIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain'));
+
+(function exampleAFreeTokensCannotStakeCash() {
+  const db = cashDb();
+  appendLedger(db, { userId: 'usr_01', amountCents: 100000, type: 'test_credit' });
+  const r = createMatch(db, db.users[0], { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: '5' }, { testCash: true });
+  assert.ok(/Promotional Tokens can’t be used/.test(r.error || ''), 'test A: 1,000 free Tokens cannot enter a cash match');
+  const fromRequest = createMatch(db, db.users[0], { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: '5', _testCash: '1', testCash: '1' });
+  assert.ok(/not available/.test(fromRequest.error || ''), 'the test switch can never come from a request');
+  assert.equal(db.matches.length, 0);
+})();
+
+(function clearingTokensCannotStakeCash() {
+  const db = cashDb();
+  const o = order(db, 'usr_01');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_pend', amountCents: 500 });
+  assert.ok(/Promotional Tokens/.test(cash.stakeProblem(db, db.users[0], 500, { testOverride: true })), 'Tokens still clearing cannot back a cash stake');
+})();
+
+(function testDOneFundedSettlement() {
+  const db = cashDb();
+  buyFunded(db, 'usr_01', 5); buyFunded(db, 'usr_02', 5);
+  const m = cashMatch(db, 'usr_01', 'usr_02', 5);
+  assert.equal(journalLib.balance(db, 'match:' + m.id + ':escrow'), -1000, '$10 in escrow');
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 0, 'the purchased Tokens are in the stake');
+  assert.ok(_test.settle(db, m, 'usr_01', 'players', 'test'));
+  assert.equal(_test.settle(db, m, 'usr_01', 'players', 'again'), false);
+  assert.ok(cash.settleCash(db, m, ['usr_01']).noop, 'settles exactly once');
+  assert.equal(journalLib.balance(db, 'match:' + m.id + ':escrow'), 0);
+  assert.equal(journalLib.balance(db, 'revenue:match_fees'), -100, '$1 fee');
+  const c = cash.cashBalances(db, 'usr_01');
+  assert.equal(c.hold, 900, '$9 prize, on hold first');
+  assert.equal(c.available, 0);
+  cash.releaseHolds(db, Date.now() + 4 * 86400000);
+  assert.equal(cash.cashBalances(db, 'usr_01').available, 900, 'then available');
+  assert.equal(cash.cashBalances(db, 'usr_02').available, 0);
+  assert.ok(/more to go/.test(cash.withdrawalProblem(db, db.users[0], 900, { testOverride: true })), '$9 is under the $20 minimum');
+  assert.ok(/cannot be changed here/.test(_test.changeMatchDecision(db, owner(db), m, 'award_joiner', 'x').error), 'a finished cash match is not changed by the owner tool');
+  assert.deepEqual(cashIssues(db), []);
+  const r = cash.reserves(db);
+  assert.ok(r.assets >= r.liabilities, 'TokenBlox holds at least what it owes');
+})();
+
+(function refundKeepsTheSameForm() {
+  const db = cashDb();
+  buyFunded(db, 'usr_01', 5); buyFunded(db, 'usr_02', 5);
+  const m = cashMatch(db, 'usr_01', 'usr_02', 5);
+  _test.refund(db, m, 'Cancelled');
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 5000, 'purchased Tokens come back as purchased Tokens');
+  assert.equal(cash.cashBalances(db, 'usr_01').available, 0, 'and never as Real Money');
+  cash.refundCash(db, m);
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 5000, 'refunds once');
+  assert.deepEqual(cashIssues(db), []);
+})();
+
+function giveCash(db, uid, cents) {
+  // Verified money paid in and owed to the player (as if they won it), balanced in the journal.
+  journalLib.post(db, { kind: 'test_cash', lines: [{ account: 'provider:testpay:settled', currency: 'USD', amount: cents }, { account: 'player:' + uid + ':cash:available', currency: 'USD', amount: -cents }] });
+}
+
+(function reusingWinningsCannotDoubleCount() {
+  const db = cashDb();
+  giveCash(db, 'usr_01', 900); buyFunded(db, 'usr_02', 5);
+  const m = cashMatch(db, 'usr_01', 'usr_02', 5);
+  const c = cash.cashBalances(db, 'usr_01');
+  assert.equal(c.available, 400, 'the staked $5 left the withdrawable balance');
+  assert.equal(c.locked, 500);
+  assert.ok(m.cashStakes.usr_01.cashCents === 500 && m.cashStakes.usr_01.tokenCents === 0, 'Real Money is used first');
+})();
+
+(function testEWithdrawalsReserveOnce() {
+  const db = cashDb();
+  giveCash(db, 'usr_01', 6000);
+  const u = db.users[0];
+  assert.ok(/maximum/.test(cash.withdrawalProblem(db, u, 10100, { testOverride: true })), 'over $100 is refused');
+  assert.ok(/minimum/.test(cash.withdrawalProblem(db, u, 1999, { testOverride: true })), 'under $20 is refused');
+  const a = cash.requestWithdrawal(db, u, 2500, { requestKey: 'form_1', testOverride: true });
+  const b = cash.requestWithdrawal(db, u, 2500, { requestKey: 'form_1', testOverride: true });
+  const c = cash.requestWithdrawal(db, u, 2500, { requestKey: 'form_2', testOverride: true });
+  assert.ok(a.ok && b.duplicate, 'the same request twice is one withdrawal');
+  assert.ok(c.error, 'a second withdrawal cannot spend reserved money');
+  assert.equal(db.finance.withdrawals.length, 1);
+  assert.deepEqual([cash.cashBalances(db, 'usr_01').available, cash.cashBalances(db, 'usr_01').withdrawal], [3500, 2500]);
+  assert.ok(cash.stakeProblem(db, u, 4000, { testOverride: true }), 'reserved money cannot be staked');
+  assert.equal(cash.stakeProblem(db, u, 3500, { testOverride: true }), '', 'only the unreserved part can');
+  assert.ok(/cannot review/.test(cash.review(db, db.users.find((x) => x.id === 'usr_08'), a.withdrawal.id, 'approve', 'looks ok').error || ''), 'staff without the permission cannot review');
+  assert.ok(cash.cancelWithdrawal(db, u, a.withdrawal.id).ok);
+  assert.ok(cash.cancelWithdrawal(db, u, a.withdrawal.id).error, 'cancel releases once');
+  assert.equal(cash.cashBalances(db, 'usr_01').available, 6000);
+  db.settings.finance.withdrawPerDayCount = 1;
+  assert.ok(cash.requestWithdrawal(db, u, 2000, { testOverride: true }).ok);
+  assert.ok(/24 hours|in progress/.test(cash.requestWithdrawal(db, u, 2000, { testOverride: true }).error), 'velocity limits apply');
+  assert.deepEqual(cashIssues(db), []);
+})();
+
+(function testJCrashDuringPayoutNeverPaysTwice() {
+  const db = cashDb();
+  giveCash(db, 'usr_01', 5000);
+  const w = cash.requestWithdrawal(db, db.users[0], 5000, { testOverride: true }).withdrawal;
+  assert.equal(w.status, 'approved');
+  cash.markProcessing(db, w);
+  // "Crash": the provider got it but we never heard back.
+  assert.ok(cash.markStale(db, Date.now() + 31 * 60000));
+  assert.equal(w.status, 'unknown');
+  assert.ok(cash.applyPayoutResult(db, w, 'paid', 'test').ok);
+  assert.ok(cash.applyPayoutResult(db, w, 'paid', 'test').noop, 'a second confirmation does nothing');
+  assert.ok(cash.applyPayoutResult(db, w, 'failed', 'late').noop, 'a late "failed" cannot give the money back after it was paid');
+  assert.equal(w.status, 'completed');
+  assert.equal(journalLib.journal(db).filter((e) => e.kind === 'payout_completed').length, 1);
+  const c = cash.cashBalances(db, 'usr_01');
+  assert.deepEqual([c.available, c.withdrawal, c.withdrawn], [0, 0, 5000]);
+  assert.equal(journalLib.balance(db, 'payout:in_flight'), 0);
+  assert.deepEqual(cashIssues(db), []);
+})();
+
+(function failedPayoutReturnsMoneyOnce() {
+  const db = cashDb();
+  giveCash(db, 'usr_01', 2500);
+  const w = cash.requestWithdrawal(db, db.users[0], 2500, { testOverride: true }).withdrawal;
+  cash.markProcessing(db, w);
+  const raw = JSON.stringify({ id: 'evt_po_1', type: 'payout.failed', orderId: w.id, amountCents: 2500, currency: 'USD' });
+  const t = Math.floor(Date.now() / 1000), sig = crypto.createHmac('sha256', process.env.TESTPAY_WEBHOOK_SECRET).update(t + '.' + raw).digest('hex');
+  ok200(payments.receiveWebhook(db, 'testpay', raw, { 'x-testpay-signature': 't=' + t + ',v1=' + sig }));
+  assert.equal(w.status, 'failed');
+  assert.equal(cash.cashBalances(db, 'usr_01').available, 2500, 'the money is back, once');
+  assert.deepEqual(cashIssues(db), []);
+})();
+
+(function testBMillionFreeTokensThroughAlts() {
+  const db = cashDb();
+  for (const uid of ['usr_01', 'usr_02', 'usr_03']) appendLedger(db, { userId: uid, amountCents: 100000000, type: 'admin_adjustment', note: 'free' });
+  for (const u of db.users) u.knownIps = ['203.0.113.7'];
+  for (const u of db.users.slice(0, 3)) assert.ok(cash.stakeProblem(db, u, 500, { testOverride: true }), 'promo cannot stake cash');
+  const m = { id: 'mat_alts', mode: '1v1', status: 'active', entryCents: 100000, creatorId: 'usr_01', joinerId: 'usr_02', creatorPlayerIds: ['usr_01'], joinerPlayerIds: ['usr_02'], reports: [], events: [], chat: [], createdAt: new Date().toISOString() };
+  db.matches.push(m);
+  finance.debit(db, { userId: 'usr_01', amountCents: 100000, type: 'match_lock', matchId: m.id });
+  finance.debit(db, { userId: 'usr_02', amountCents: 100000, type: 'match_lock', matchId: m.id });
+  _test.settle(db, m, 'usr_02', 'players', 'alt farming');
+  assert.equal(finance.poolBalances(db, 'usr_02').funded, 0, 'Token-match winnings stay promotional');
+  assert.equal(journalLib.balancePrefix(db, 'player:'), 0, 'no Real Money and no backing liability was created');
+  // Funded alts sharing a connection: the prize is held for review.
+  const db2 = cashDb();
+  buyFunded(db2, 'usr_01', 5); buyFunded(db2, 'usr_02', 5);
+  for (const u of db2.users) u.knownIps = ['203.0.113.7'];
+  db2.users[1].createdAt = new Date().toISOString();
+  db2.settings.finance.winnerHoldDays = 0;
+  const m2 = cashMatch(db2, 'usr_01', 'usr_02', 5);
+  _test.settle(db2, m2, 'usr_02', 'players', 'x');
+  assert.equal(cash.cashBalances(db2, 'usr_02').available, 0, 'suspicious winnings are not withdrawable');
+  assert.equal(cash.cashBalances(db2, 'usr_02').hold, 900);
+  assert.ok(db2.finance.cashHolds.some((h) => h.review), 'and wait for a review');
+  cash.releaseHolds(db2, Date.now() + 365 * 86400000);
+  assert.equal(cash.cashBalances(db2, 'usr_02').available, 0, 'a review hold never releases by itself');
+  assert.ok(db2.finance.riskFlags.some((f) => f.type === 'cash_match_review'));
+  // A shared connection alone (family, school, a café) is never treated as proof.
+  const db3 = cashDb();
+  buyFunded(db3, 'usr_01', 5); buyFunded(db3, 'usr_02', 5);
+  for (const u of db3.users) u.knownIps = ['203.0.113.7'];
+  db3.settings.finance.winnerHoldDays = 0;
+  const m3 = cashMatch(db3, 'usr_01', 'usr_02', 5);
+  _test.settle(db3, m3, 'usr_02', 'players', 'x');
+  assert.equal(cash.cashBalances(db3, 'usr_02').available, 900, 'a shared connection alone does not hold winnings');
+})();
+
+(function cashIsClosedWhileRealMoneyIsOff() {
+  const db = cashDb();
+  buyFunded(db, 'usr_01', 5);
+  assert.ok(/not available/.test(cash.stakeProblem(db, db.users[0], 500)), 'no cash match without real money on');
+  assert.ok(/not available/.test(cash.withdrawalProblem(db, db.users[0], 2000)));
+})();
+
 console.log('TokenBlox finance core tests passed');

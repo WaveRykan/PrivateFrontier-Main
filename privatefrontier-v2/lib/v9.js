@@ -367,13 +367,15 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   const players=matchPlayerIds(match);
   if(!winners.length||players.length<2)return false;
   const tournamentMatch=match.source==='tournament'||Boolean(match.tournamentId);
+  const cashMatch=match.prizeCurrency==='USD';
+  if(cashMatch){const r=require('./cash').settleCash(db,match,winners);if(r.error)return false;}
   // The pool is what the players actually have locked in this match, so a payout can never
   // be bigger than the entries that were paid.
-  const pool=tournamentMatch?0:players.reduce((sum,uid)=>sum+Math.max(0,entryHeld(db,match.id,uid)),0);
-  const fee=tournamentMatch?0:Math.round(pool*Number(db.settings.platformFeePercent||10)/100);
-  const prize=tournamentMatch?0:pool-fee;
+  const pool=tournamentMatch||cashMatch?0:players.reduce((sum,uid)=>sum+Math.max(0,entryHeld(db,match.id,uid)),0);
+  const fee=tournamentMatch||cashMatch?0:Math.round(pool*Number(db.settings.platformFeePercent||10)/100);
+  const prize=tournamentMatch||cashMatch?0:pool-fee;
   const winnerPayouts=[];
-  if(!tournamentMatch){
+  if(!tournamentMatch&&!cashMatch){
     // Each winner gets the prize in proportion to the entry they put in (a captain who covered
     // a teammate gets that teammate's share); equal entries split equally as before.
     const shares=winners.map(uid=>Math.max(0,entryHeld(db,match.id,uid))),shareTotal=shares.reduce((a,b)=>a+b,0);
@@ -442,6 +444,7 @@ function openMatchExpiryMs(db,match){
 function refund(db,match,reason='Match cancelled',status='cancelled'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
   const players=matchPlayerIds(match),refunded=[];
+  if(match.prizeCurrency==='USD'){require('./cash').refundCash(db,match);refunded.push(...Object.keys(match.cashStakes||{}));}
   for(const uid of players){
     // Returns exactly what is still held for this player (an entry locked again by an owner
     // decision change included), never more than was taken.
@@ -562,7 +565,9 @@ function applyDeadlines(db,match){
   }
   return changed;
 }
-function createMatch(db,user,raw={}){
+function createMatch(db,user,raw={},opts={}){
+  // opts.testCash (code only, never from a request): lets the unit tests open cash matches while real money is off.
+  const testCash=Boolean(opts.testCash)&&process.env.NODE_ENV!=='production';
   const mode=String(raw.mode||'1v1'),region=String(raw.region||user.mainRegion||'EU'),ruleset=String(raw.ruleset||'Standard');
   const ftFormat=require('./score').parseLabel(raw.firstToLabel||raw.firstTo||5);
   const firstTo=ftFormat?ftFormat.firstTo:NaN,firstToLabel=ftFormat?ftFormat.label:'';
@@ -594,6 +599,14 @@ function createMatch(db,user,raw={}){
   const coverMate=mode==='2v2'&&String(raw.teammateEntry||'')==='cover'&&teammate;
   if(entryChoice==='allin'||String(raw.allIn||'')==='1')entryCents=coverMate?Math.floor(userBalance(db,user.id)/2):Math.min(...creatorPlayerIds.map(uid=>userBalance(db,uid)));
   if(entryChoice==='custom'&&!Number.isFinite(entryCents))return {error:'Type how many Tokens you want to put in.'};
+  // Cash-prize matches (lib/cash.js): 1v1 only, entry in US cents, funded stakes only.
+  const cashMatch=String(raw.prizeType||'')==='cash';
+  if(cashMatch){
+    if(mode!=='1v1')return {error:'Cash-prize matches are 1v1 only.'};
+    entryCents=Math.round(Number(raw.cashEntryDollars)*100);
+    const problem=require('./cash').stakeProblem(db,user,entryCents,{testOverride:testCash});
+    if(problem)return {error:problem};
+  }
   const min=Number(db.settings.minimumEntryCents||50),globalMax=Number(db.settings.maximumEntryCents||100000);
   const rosterMax=Math.min(...creatorPlayerIds.map(uid=>{const u=db.users.find(x=>x.id===uid);return Number(u?.maxEntryCents||globalMax)}),globalMax);
   const max=Math.min(globalMax,rosterMax);
@@ -601,6 +614,7 @@ function createMatch(db,user,raw={}){
     :!db.settings.regions.includes(region)?'Invalid region.'
     :!db.settings.rulesets.includes(ruleset)?'Invalid ruleset.'
     :!ftFormat||!(db.settings.firstToOptions||[]).includes(firstToLabel)?'Pick one of the First to options.'
+    :cashMatch?''
     :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
     :entryCents>globalMax?'Entry exceeds the platform maximum.'
     :entryCents>max?'Entry exceeds a roster member’s personal maximum entry setting.'
@@ -614,8 +628,10 @@ function createMatch(db,user,raw={}){
   if(robloxLinkMissing(db,creatorPlayerIds))return {error:'Link your Roblox account first (Settings → Connections). Every player on your side needs one.'};
   if(invited&&creatorPlayerIds.includes(invited.id))return {error:'You cannot challenge your own teammate.'};
   const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,firstToLabel,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||20)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
+  if(cashMatch){match.prizeCurrency='USD';match.cashTest=testCash||undefined;}
   db.matches.push(match);
-  require('./finance').debit(db,{userId:user.id,amountCents:entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+  if(cashMatch){const r=require('./cash').lockStake(db,match,user,entryCents,{testOverride:testCash});if(r.error){db.matches=db.matches.filter(m=>m!==match);return {error:r.error};}}
+  else require('./finance').debit(db,{userId:user.id,amountCents:entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
   addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'created',user.id);
   if(coverMate){const c=coverTeammate(db,match,user,teammate.id);if(c.error){refund(db,match,'Cover failed: '+c.error);return {error:c.error};}}
   if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','A player challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
@@ -1524,8 +1540,9 @@ async function handle(ctx){
     if(joinLimit)return redirect(res,'/matches/'+match.id+'?'+matchLimitQuery(joinLimit,auth.user.id)),true;
     if(joinerPlayerIds.some(uid=>{const u=db.users.find(x=>x.id===uid);return u?.maxEntryCents&&Number(match.entryCents)>Number(u.maxEntryCents)}))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This entry exceeds a roster member’s personal maximum entry setting.')),true;
     const coverMate=match.mode==='2v2'&&String(body.teammateEntry||'')==='cover'&&joinerTeammate;
-    if(coverMate&&userBalance(db,auth.user.id)<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
-    if(!coverMate&&joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.')),true;
+    if(match.prizeCurrency==='USD'){const problem=require('./cash').stakeProblem(db,auth.user,Number(match.entryCents),{req});if(problem)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(problem)),true;}
+    else if(coverMate&&userBalance(db,auth.user.id)<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
+    if(match.prizeCurrency!=='USD'&&!coverMate&&joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.')),true;
     const incompatible=joinerPlayerIds.filter(uid=>{const u=db.users.find(x=>x.id===uid);return match.platformPreference!=='both'&&u&&u.platformPreference!=='both'&&u.platformPreference!==match.platformPreference;});
     if(incompatible.length&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players. Everyone on your roster must be compatible.')),true;
     if(robloxLinkMissing(db,joinerPlayerIds))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Link your Roblox account first (Settings → Connections). Every player on your side needs one.')),true;
@@ -1535,7 +1552,8 @@ async function handle(ctx){
     }
     if(match.status!=='waiting'||match.joinerId)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Someone else joined this match first.')),true;
     match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
-    require('./finance').debit(db,{userId:auth.user.id,amountCents:match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+    if(match.prizeCurrency==='USD'){const r=require('./cash').lockStake(db,match,auth.user,Number(match.entryCents),{req});if(r.error){match.joinerId=null;match.joinerPlayerIds=[];match.status='waiting';return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(r.error)),true;}}
+    else require('./finance').debit(db,{userId:auth.user.id,amountCents:match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
     addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'joined',auth.user.id);
     if(coverMate)coverTeammate(db,match,auth.user,joinerTeammate.id);
     for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined','Opponent side joined','The opposing roster joined your match. Ready up when prepared.','/matches/'+match.id);
@@ -1577,7 +1595,7 @@ async function handle(ctx){
     if(!m.readyUserIds.includes(auth.user.id)){
       if(m.source==='tournament'||m.tournamentId){
         addSystem(m,'@'+auth.user.username+' is ready for the tournament match.','ready',auth.user.id);
-      }else if(!hasEntryLock(db,m.id,auth.user.id)&&!coveredBy(m,auth.user.id)){
+      }else if(m.prizeCurrency!=='USD'&&!hasEntryLock(db,m.id,auth.user.id)&&!coveredBy(m,auth.user.id)){
         if(auth.user.maxEntryCents&&Number(m.entryCents)>Number(auth.user.maxEntryCents))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This entry is above your personal maximum entry setting. Change it in Settings if you still want to play.')),true;
         if(userBalance(db,auth.user.id)<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
         require('./finance').debit(db,{userId:auth.user.id,amountCents:Number(m.entryCents||0),type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
@@ -2348,6 +2366,7 @@ function staffDecideMatch(db,staff,m,outcome,reason){
 }
 
 function changeMatchDecision(db,owner,match,outcome,reason){
+  if(match.prizeCurrency==='USD'&&['settled','cancelled','no_contest'].includes(match.status))return {error:'A finished cash-prize match cannot be changed here. Use the payment dispute process.'};
   if(match.source==='tournament'||match.tournamentId)return {error:'Change tournament results on the tournament page (Staff tab).'};
   if(!['award_creator','award_joiner','no_contest'].includes(outcome))return {error:'Choose a new decision.'};
   if(!match.joinerId)return {error:'Nobody joined this match, so there is no decision to change.'};
