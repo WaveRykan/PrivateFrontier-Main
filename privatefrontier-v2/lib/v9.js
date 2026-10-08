@@ -74,6 +74,8 @@ function nameFor(db,match,recipientId,actor){
 }
 function callStaff(db,match,user,{reason='other',details=''}={}){
   if(match.staffCall&&match.staffCall.open){if(String(details||'').trim())messageForMatch(match,user.id,String(details).trim());return {already:true};}
+  // Players can call staff once per match.
+  if(match.staffCall&&!user.isAdmin)return {used:true};
   const key=STAFF_CALL_LABELS[reason]?reason:'other',label=STAFF_CALL_LABELS[key];
   match.staffCall={open:true,reason:key,byUserId:user.id,at:now(),staffUserId:null};
   addSystem(match,'@'+user.username+' called staff: '+label+'. Staff will join this chat.','staff_call',user.id);
@@ -1587,6 +1589,7 @@ async function handle(ctx){
     if(details.length<5)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Explain the problem in a few words so staff can help.')),true;
     const result=callStaff(db,m,auth.user,{reason:String(body.reason||'other'),details});
     if(result.already)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff are already called. Keep talking in the match chat.')),true;
+    if(result.used)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff were already called once in this match. You can call staff only once per match.')),true;
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff have been called. They will reply in the match chat.')),true;
   }
 
@@ -1773,8 +1776,6 @@ async function handle(ctx){
   const supportReply=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reply$/);
   if(req.method==='POST'&&supportReply){
     const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportReply[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;if(!['open','escalated'].includes(String(r.status)))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('This ticket is resolved.')),true;
-    const recentReplies=(r.messages||[]).filter(m=>m.authorUserId===auth.user.id&&m.source==='website'&&Date.now()-new Date(m.createdAt).getTime()<10000);
-    if(recentReplies.length>=6)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Please slow down before sending more support messages.')),true;
     let content='',attachments=[],parts=null;
     try{
       if(String(req.headers['content-type']||'').startsWith('multipart/form-data')){

@@ -185,7 +185,8 @@ async function actionCooldowns() {
       const ticket = (n) => send(port, 'POST', '/support', { cookie: 'pf_session=' + sessions.rival, host: '127.0.0.1:' + port, origin: 'http://127.0.0.1:' + port }, 'category=general&details=' + encodeURIComponent('Cooldown test ticket number ' + n));
       await ticket(1);
       const again = await ticket(2);
-      assert.match(decodeURIComponent(again.headers.location || ''), /Slow down: you can open another ticket/, 'a second ticket right away is refused');
+      assert.equal(again.status, 400);
+      assert.match(again.body, /You already have an open ticket/, 'only one open ticket at a time');
     } finally { stop(child); }
   }
 }
