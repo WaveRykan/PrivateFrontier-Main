@@ -1,0 +1,149 @@
+// TokenBlox shared browser script: the player card pop-up (click any username), Compare,
+// and Tips. Plain JavaScript, no libraries. Every value from the server is escaped.
+(() => {
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+  const tokens = (cents) => { const v = Number(cents || 0) / 100; return (Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0$/, '')); };
+  const signed = (cents) => (Number(cents) > 0 ? '+' : Number(cents) < 0 ? '−' : '') + tokens(Math.abs(Number(cents || 0)));
+  const coin = '<span class="pf-token-icon tiny" aria-hidden="true">TB</span>';
+  const icons = {
+    discord: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.3 5.3A16.6 16.6 0 0 0 15.2 4l-.5 1a15 15 0 0 0-5.4 0l-.5-1a16.5 16.5 0 0 0-4.1 1.3C2.1 9.2 1.4 13 1.7 16.8a16.7 16.7 0 0 0 5 2.6l1.1-1.7a10.8 10.8 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11 0l.4.3c-.5.3-1.1.6-1.7.8l1.1 1.7a16.6 16.6 0 0 0 5-2.6c.4-4.4-.6-8.2-3-11.5zM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z"/></svg>',
+    roblox: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5.2 2 2 18.8 18.8 22 22 5.2zm8.6 12.8-4.6-.9.9-4.6 4.6.9z"/></svg>',
+    heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.4-9.3C1.2 8.2 3.4 4.5 7 4.5c2 0 3.3 1 5 2.8 1.7-1.8 3-2.8 5-2.8 3.6 0 5.8 3.7 4.4 7.2C19.5 16.4 12 21 12 21z"/></svg>',
+    chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+    trophy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM17 5h3a3 3 0 0 1-3 4M7 5H4a3 3 0 0 0 3 4"/></svg>',
+    target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>',
+    flame: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22c4 0 7-2.7 7-7 0-4-3-6-4-9-1.5 2-2 3-3 3s-1-2-1-4c-3 2-6 6-6 10 0 4.3 3 7 7 7z"/></svg>',
+    history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></svg>'
+  };
+
+  let dialog = null;
+  function ensureDialog() {
+    if (dialog) return dialog;
+    dialog = document.createElement('dialog');
+    dialog.className = 'tb-modal';
+    dialog.setAttribute('aria-label', 'Player statistics');
+    dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+    document.body.appendChild(dialog);
+    return dialog;
+  }
+  function toast(text) {
+    const t = document.createElement('div');
+    t.className = 'tb-toast';
+    t.textContent = text;
+    document.body.appendChild(t);
+    setTimeout(() => t.classList.add('show'), 10);
+    setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, 1800);
+  }
+  async function getJson(url) {
+    const res = await fetch(url, { headers: { accept: 'application/json' } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || 'Could not load this player.');
+    return data;
+  }
+  const avatar = (d, size) => `<span class="avatar ${size} avatar-skin-${esc(d.cosmetics?.avatar || 'default')} avatar-border-${esc(d.cosmetics?.border || 'none')}">${d.avatarArt || ''}<span>${esc(String(d.displayName || d.username || '?').slice(0, 2).toUpperCase())}</span></span>`;
+  const nameClass = (d) => d.vip ? 'vip-name' : '';
+
+  let current = null;
+  async function openCard(username, period = 'all') {
+    const dlg = ensureDialog();
+    if (!dlg.open) { dlg.innerHTML = '<div class="tb-card tb-loading">Loading…</div>'; dlg.showModal(); }
+    try {
+      const d = await getJson('/api/players/' + encodeURIComponent(username) + '/card?period=' + period);
+      current = d;
+      renderCard(d);
+    } catch (err) {
+      dlg.innerHTML = `<div class="tb-card"><header class="tb-head"><div><h2>Player not found</h2><p>${esc(err.message)}</p></div><button class="tb-x" type="button" data-close aria-label="Close">×</button></header></div>`;
+    }
+  }
+
+  function renderCard(d) {
+    const s = d.stats, lossPct = s.matches ? Math.round((s.losses / s.matches) * 100) : 0;
+    const rankChip = d.rank ? `<span class="tb-chip gold">${icons.chart} Rank #${d.rank}</span>` : `<span class="tb-chip">${esc(d.tier.name)}${d.tier.key === 'unranked' ? ' · ' + (d.tier.placement || 0) + '/' + (d.tier.needed || 5) + ' placement' : ''}</span>`;
+    const tierChip = d.rank ? `<span class="tb-chip">${esc(d.tier.name)} · ${esc(d.tier.rating)}</span>` : '';
+    const profitChip = `<span class="tb-chip ${s.profitCents > 0 ? 'up' : s.profitCents < 0 ? 'down' : ''}">${signed(s.profitCents)}</span>`;
+    const links = `${d.discord ? `<button class="tb-icon discord" type="button" data-copy-discord="${esc(d.discord.id)}" title="Copy Discord ID${d.discord.username ? ' (@' + esc(d.discord.username) + ')' : ''}">${icons.discord}</button>` : ''}${d.roblox ? `<a class="tb-icon roblox" href="${esc(d.roblox.profileUrl)}" target="_blank" rel="noopener" title="Roblox: ${esc(d.roblox.username)}">${icons.roblox}</a>` : ''}`;
+    const actions = d.self ? `<a class="button secondary small no-card" href="/profile">Open your profile</a>`
+      : `<button class="button secondary small" type="button" data-compare="${esc(d.username)}">${icons.chart} Compare</button>${window.TokenBloxTips ? `<button class="button tip small" type="button" data-tip="${esc(d.username)}">${coin} Tip</button>` : ''}`;
+    const joined = d.joinedAt ? new Date(d.joinedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+    ensureDialog().innerHTML = `<div class="tb-card">
+      <header class="tb-head"><div><h2>Player Statistics</h2><p>View ${esc(d.username)}'s statistics.</p></div><div class="tb-head-actions">${d.self ? '' : `<button class="tb-heart ${d.marked ? 'on' : ''}" type="button" data-mark="${esc(d.username)}" title="${d.marked ? 'Remove your private marker' : 'Mark this player privately (only you see it)'}" aria-pressed="${d.marked}">${icons.heart}</button>`}<select class="tb-period" data-period aria-label="Time period"><option value="all" ${d.period === 'all' ? 'selected' : ''}>All time</option><option value="month" ${d.period === 'month' ? 'selected' : ''}>This month</option></select><button class="tb-x" type="button" data-close aria-label="Close">×</button></div></header>
+      <section class="tb-top">${avatar(d, 'xl')}<div class="tb-id"><b class="${nameClass(d)}">${esc(d.displayName)}</b><small>@${esc(d.username)}${d.vip ? ' · <em class="vip-badge">VIP</em>' : ''}</small><div class="tb-chips">${rankChip}${tierChip}${profitChip}</div><div class="tb-links">${links}</div></div><div class="tb-top-right"><div class="tb-streak">${icons.flame} Best: <b>${s.bestStreak}</b><span>|</span>Current: <b>${s.currentStreak}</b></div><div class="tb-actions">${actions}</div></div></section>
+      <div class="tb-grid">
+        <section class="tb-box"><header>${icons.chart}<b>Performance</b>${joined ? `<small>Joined ${esc(joined)}</small>` : ''}</header><div class="tb-two"><div><small>Win rate</small><strong class="gold">${s.winRate}%</strong></div><div><small>Total matches</small><strong>${s.matches}</strong></div></div><div class="tb-wl"><span class="w">${s.wins}W</span><small>W / L</small><span class="l">${s.losses}L</span></div><div class="tb-bar" role="img" aria-label="${s.wins} wins, ${s.losses} losses"><i style="width:${s.matches ? 100 - lossPct : 0}%"></i></div></section>
+        <section class="tb-box"><header>${coin}<b>Token stats</b></header><div class="tb-two"><div><small>Total profit</small><strong class="${s.profitCents > 0 ? 'up' : s.profitCents < 0 ? 'down' : ''}">${signed(s.profitCents)}</strong></div><div><small>Total earned</small><strong>${tokens(s.earnedCents)}</strong></div></div><div class="tb-three"><div><small>Played</small><b>${coin}${tokens(s.playedCents)}</b></div><div><small>Avg / match</small><b>${coin}${tokens(s.avgEntryCents)}</b></div><div><small>Avg profit</small><b class="${s.avgProfitCents > 0 ? 'up' : s.avgProfitCents < 0 ? 'down' : ''}">${coin}${signed(s.avgProfitCents)}</b></div></div></section>
+        <section class="tb-box"><header>${icons.trophy}<b>Tournament</b></header><div class="tb-rows"><div><span>Earnings</span><b>${coin}${tokens(s.tournamentEarnedCents)}</b></div><div><span>Round wins</span><b>${s.tournamentRoundWins}</b></div></div></section>
+        <section class="tb-box"><header>${icons.target}<b>${d.versus ? 'You vs ' + esc(d.username) : 'Your record'}</b>${d.versus ? `<small>${d.versus.matches} match${d.versus.matches === 1 ? '' : 'es'}</small>` : ''}</header>${d.versus ? `<div class="tb-rows"><div><span>Record</span><b><em class="up">${d.versus.wins}W</em> - <em class="down">${d.versus.losses}L</em></b></div><div><span>Profit</span><b class="${d.versus.profitCents > 0 ? 'up' : d.versus.profitCents < 0 ? 'down' : ''}">${coin}${signed(d.versus.profitCents)}</b></div></div>` : `<div class="tb-rows"><div><span>Wins</span><b>${s.wins}</b></div><div><span>Losses</span><b>${s.losses}</b></div></div>`}</section>
+      </div>
+      <a class="tb-view no-card" href="/players/${encodeURIComponent(d.username)}#history">${icons.history} View matches <span>›</span></a>
+    </div>`;
+  }
+
+  async function openCompare(username) {
+    try {
+      const c = await getJson('/api/players/' + encodeURIComponent(username) + '/compare');
+      const rows = [
+        ['Win rate', c.you.winRate, c.them.winRate, (v) => v + '%', 'higher'],
+        ['Total profit', c.you.profitCents, c.them.profitCents, (v) => signed(v), 'higher', true],
+        ['Total wins', c.you.wins, c.them.wins, (v) => v, 'higher'],
+        ['Best streak', c.you.bestStreak, c.them.bestStreak, (v) => v, 'higher'],
+        ['Current streak', c.you.currentStreak, c.them.currentStreak, (v) => v, 'higher'],
+        ['Total matches', c.you.matches, c.them.matches, (v) => v, 'higher'],
+        ['Rank', c.you.rank, c.them.rank, (v) => v ? '#' + v : 'Unranked', 'lower']
+      ];
+      const cell = (a, b, kind) => (a == null || b == null || a === b) ? '' : ((kind === 'higher' ? a > b : a < b) ? 'better' : 'worse');
+      const diff = (a, b, kind, money, label) => {
+        if (a == null || b == null) return '<td class="muted">—</td>';
+        if (label === 'Rank') { const places = b - a; return `<td class="${places > 0 ? 'up' : places < 0 ? 'down' : ''}">${places === 0 ? '0' : (places > 0 ? '+' : '−') + Math.abs(places) + ' places'}</td>`; }
+        const d = a - b;
+        const shown = money ? signed(d) : (d > 0 ? '+' : d < 0 ? '−' : '') + (label === 'Win rate' ? Math.abs(Math.round(d * 10) / 10) + '%' : Math.abs(d));
+        return `<td class="${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${shown}</td>`;
+      };
+      const head = (p, label) => `<div class="tb-cmp-player">${avatar(p, 'xl')}<b class="${nameClass(p)}">${esc(p.username)}</b><small>${label} · ${p.rank ? 'Rank #' + p.rank : esc(p.tier)}</small></div>`;
+      ensureDialog().innerHTML = `<div class="tb-card">
+        <header class="tb-head"><div><h2>Player Comparison</h2><p>You and ${esc(c.them.username)}, all time.</p></div><div class="tb-head-actions"><button class="button ghost small" type="button" data-back="${esc(c.them.username)}">← Back</button><button class="tb-x" type="button" data-close aria-label="Close">×</button></div></header>
+        <div class="tb-cmp-heads">${head(c.you, 'You')}${head(c.them, 'Them')}</div>
+        <table class="tb-cmp"><thead><tr><th>Metric</th><th>You</th><th>${esc(c.them.username)}</th><th>Difference</th></tr></thead><tbody>${rows.map(([label, a, b, fmt, kind, money]) => `<tr><td>${label}</td><td class="${cell(a, b, kind)}">${fmt(a)}</td><td class="${cell(b, a, kind)}">${fmt(b)}</td>${diff(a, b, kind, money, label)}</tr>`).join('')}</tbody></table>
+      </div>`;
+    } catch (err) { toast(err.message); }
+  }
+
+  async function toggleMark(username, button) {
+    const on = button.classList.contains('on');
+    const body = new URLSearchParams({ action: on ? 'remove' : 'save', note: '' });
+    const res = await fetch('/players/' + encodeURIComponent(username) + '/marker', { method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } }).catch(() => null);
+    if (!res || !res.ok) return toast('Could not update the marker.');
+    button.classList.toggle('on', !on);
+    button.setAttribute('aria-pressed', String(!on));
+    toast(on ? 'Marker removed' : 'Player marked. Only you can see this.');
+  }
+
+  // Clicking a username anywhere opens the card. Ctrl/Cmd-click still opens the full page.
+  document.addEventListener('click', (e) => {
+    const close = e.target.closest('[data-close]');
+    if (close) { dialog?.close(); return; }
+    const copyDiscord = e.target.closest('[data-copy-discord]');
+    if (copyDiscord) { navigator.clipboard?.writeText(copyDiscord.dataset.copyDiscord).then(() => toast('Discord ID copied'), () => toast(copyDiscord.dataset.copyDiscord)); return; }
+    const cmp = e.target.closest('[data-compare]');
+    if (cmp) { openCompare(cmp.dataset.compare); return; }
+    const back = e.target.closest('[data-back]');
+    if (back) { openCard(back.dataset.back, current?.period || 'all'); return; }
+    const mark = e.target.closest('[data-mark]');
+    if (mark) { toggleMark(mark.dataset.mark, mark); return; }
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const link = e.target.closest('a[href],[data-player-card]');
+    if (!link || link.closest('.no-card') || link.classList.contains('no-card')) return;
+    let name = link.dataset.playerCard || '';
+    if (!name && link.tagName === 'A') {
+      const m = (link.getAttribute('href') || '').match(/^\/players\/([A-Za-z0-9_]{3,20})$/);
+      name = m ? decodeURIComponent(m[1]) : '';
+    }
+    if (!name) return;
+    e.preventDefault();
+    openCard(name);
+  });
+  document.addEventListener('change', (e) => {
+    if (e.target.matches('[data-period]') && current) openCard(current.username, e.target.value);
+  });
+
+  window.TokenBlox = Object.assign(window.TokenBlox || {}, { openCard, toast, esc, tokens, signed, coin, getJson, ensureDialog });
+})();
