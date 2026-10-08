@@ -1006,7 +1006,7 @@ function connectionsPanel(db,user,from='settings'){
       return row(key,p.label,'on',name+(conn.connectedAt?' · linked '+base.localTime(conn.connectedAt,'date'):''),`<form method="post" action="/connections/${key}/remove" data-confirm="${esc(confirm)}" data-confirm-tone="danger"><input type="hidden" name="from" value="${esc(from)}"><button class="danger-outline small" type="submit" aria-label="Disconnect ${p.label}">✕ Disconnect${p.unlinkFeeCents?' · '+money(p.unlinkFeeCents):''}</button></form>`);
     }
     const waiting=conn.relinkAvailableAt&&Date.parse(conn.relinkAvailableAt)>Date.now();
-    const detail=key==='roblox'?'Proves which Roblox account you play on.':key==='x'?'Shows your X account on your profile.':'Shows your stream on your profile.';
+    const detail=key==='roblox'?'Your Roblox account verified with Bloxlink in our Discord server. Not verified yet? Run /verify there first.':key==='x'?'Shows your X account on your profile.':'Shows your stream on your profile.';
     const action=!linked.configured(key)?`<button class="secondary small" type="button" disabled title="Staff have not switched ${p.label} linking on yet">Coming soon</button>`
       :`<a class="button primary small" href="/connections/${key}/connect?from=${esc(from)}">Connect</a>`;
     return row(key,p.label,'off',detail+(waiting?' You can link a different account in '+base.countdown(conn.relinkAvailableAt,'a moment')+'.':''),action);

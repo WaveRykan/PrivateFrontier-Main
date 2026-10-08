@@ -109,9 +109,9 @@ DISCORD_INVITE_URL=
 
 For website <-> TokenBlox Bot support synchronization, use the same private random BOT_API_KEY in both website and bot .env files.
 
-Optional account linking. Set PUBLIC_URL to the address players use (for example https://privatefrontier.gg), then:
+Optional account linking. Set PUBLIC_URL to the address players use (for example https://tokenblox.site); Twitch and X build their callback addresses from it. Then:
 
-- Roblox: create an OAuth 2.0 app at create.roblox.com → Credentials with scopes openid and profile, register the redirect PUBLIC_URL/connections/roblox/callback, and set ROBLOX_CLIENT_ID and ROBLOX_CLIENT_SECRET.
+- Roblox (through Bloxlink): set BLOXLINK_API_KEY (a Bloxlink server API key for the TokenBlox Discord server) and DISCORD_GUILD_ID. Connect looks up the Roblox account the player verified with Bloxlink (`/verify` in Discord) and reads its public username and avatar from Roblox; players who are not verified get instructions. Unlinking keeps the Unlink Game Account fee and the 24-hour wait.
 - Twitch: create an app at dev.twitch.tv/console, register PUBLIC_URL/connections/twitch/callback, and set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.
 - X (Twitter): in developer.x.com open your app → User authentication settings, turn on OAuth 2.0 with type "Web App" and Read permission, register PUBLIC_URL/connections/x/callback, and set X_CLIENT_ID and X_CLIENT_SECRET (the OAuth 2.0 Client ID and Client Secret, not the API key).
 

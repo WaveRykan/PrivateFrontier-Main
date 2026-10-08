@@ -552,6 +552,39 @@ function saveSupportAttachments(parts,requestId){
 }
 function fieldFromParts(parts,name){const x=parts.find(p=>p.name===name&&!p.filename);return x?x.data.toString('utf8'):'';}
 
+// Roblox comes from Bloxlink: the account the player verified in our Discord server. Linking
+// only starts from a click on TokenBlox itself (another site cannot force a link, which would
+// cost a fee to undo), at most once every 15 seconds per player, and the database is read
+// again after the Bloxlink and Roblox calls before anything is changed.
+const bloxlinkTries=new Map();
+async function linkRobloxFromBloxlink(ctx,auth,back){
+  const {req}=ctx,security=require('./security'),store=require('./store');
+  const site=String(req.headers['sec-fetch-site']||'');
+  if((site&&site!=='same-origin'&&site!=='none')||!security.sameOriginRequest(req))return back('Open Settings on TokenBlox and press Connect there.');
+  const nowMs=Date.now(),last=bloxlinkTries.get(auth.user.id)||0;
+  if(nowMs-last<15000)return back('Wait a few seconds before checking Bloxlink again.');
+  bloxlinkTries.set(auth.user.id,nowMs);
+  if(bloxlinkTries.size>5000)for(const [k,t] of bloxlinkTries)if(nowMs-t>15000)bloxlinkTries.delete(k);
+  let found;
+  try{found=await linkedAccounts.lookupBloxlink(auth.user.discordId)}
+  catch(err){
+    if(err instanceof linkedAccounts.LinkError&&err.kind==='auth'){const live=store.loadDb();security.logEvent(live,{type:'bloxlink_key_refused',severity:'high',userId:auth.user.id,detail:'Bloxlink refused the BLOXLINK_API_KEY (check the key and that it belongs to the TokenBlox server).'});store.saveDb(live)}
+    else if(!(err instanceof linkedAccounts.LinkError))console.error('[bloxlink]',err?.message||err);
+    return back(err instanceof linkedAccounts.LinkError?err.message:'Could not reach Bloxlink. Try again in a minute.');
+  }
+  if(found.notVerified)return back(linkedAccounts.BLOXLINK_VERIFY_HELP);
+  // The awaits are over: work on the current database from here, in one go.
+  const db=store.loadDb(),me=db.users.find(u=>u.id===auth.user.id);
+  if(!me||me.bannedAt)return back('Your account cannot link accounts right now.');
+  if(me.connections?.roblox?.connected)return back('Your Roblox account is already connected.');
+  const account=found.account,result=linkedAccounts.applyLink(db,me,'roblox',account);
+  if(result.error){audit(db,{actorUserId:me.id,action:'roblox_link_refused',targetType:'connection',targetId:me.id,after:{accountId:account.userId,reason:result.error,via:'bloxlink'}});store.saveDb(db);return back(result.error)}
+  audit(db,{actorUserId:me.id,action:'roblox_linked',targetType:'connection',targetId:me.id,after:{accountId:account.userId,username:account.username,via:'bloxlink'}});
+  notify(db,me.id,'security','Roblox account connected','@'+account.username+' (verified with Bloxlink) is now linked to your TokenBlox account.','/settings#connections');
+  store.saveDb(db);
+  return back('Roblox account @'+account.username+' connected through Bloxlink.');
+}
+
 async function handle(ctx){
   const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin,requirePermission,botApiAuthorized}=ctx;
 
@@ -668,20 +701,25 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/connections'){
     const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/settings#connections'),true;
   }
-  // ---------- Linked accounts (Roblox, Twitch, X) ----------
+  // ---------- Linked accounts (Roblox through Bloxlink, Twitch, X) ----------
   const linkStart=pathname.match(/^\/connections\/(roblox|twitch|x)\/connect$/);
   if(linkStart&&(req.method==='GET'||req.method==='POST')){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const key=linkStart[1],from=url.searchParams.get('from')==='profile'?'profile':'settings';
     const back=(msg)=>(redirect(res,(from==='profile'?'/profile':'/settings')+'?msg='+encodeURIComponent(msg)+'#connections'),true);
     if(featurePaused(db,'profileEdits'))return back('Account linking is paused for maintenance.');
-    if(!linkedAccounts.configured(key))return back(linkedAccounts.provider(key).label+' linking is not switched on yet. Staff need to add the '+linkedAccounts.provider(key).label+' app keys.');
+    if(!linkedAccounts.configured(key))return back(linkedAccounts.provider(key).label+' linking is not switched on yet. Staff need to add the '+linkedAccounts.provider(key).label+(key==='roblox'?' (Bloxlink) key.':' app keys.'));
     const current=auth.user.connections?.[key];
     if(current?.connected)return back('Your '+linkedAccounts.provider(key).label+' account is already connected.');
+    if(key==='roblox'){
+      // POSTs run one at a time and must never wait on another service: look Bloxlink up on GET.
+      if(req.method==='POST'){res.writeHead(303,{Location:'/connections/roblox/connect?from='+from});res.end();return true}
+      await linkRobloxFromBloxlink(ctx,auth,back);return true;
+    }
     const started=linkedAccounts.startLink(key,req);
     res.writeHead(303,{Location:started.url,'Set-Cookie':linkedAccounts.linkCookie(started.cookieValue+'.'+from)});res.end();return true;
   }
-  const linkDone=pathname.match(/^\/connections\/(roblox|twitch|x)\/callback$/);
+  const linkDone=pathname.match(/^\/connections\/(twitch|x)\/callback$/);
   if(req.method==='GET'&&linkDone){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const key=linkDone[1],label=linkedAccounts.provider(key).label;
