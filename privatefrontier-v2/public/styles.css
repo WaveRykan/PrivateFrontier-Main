@@ -3508,3 +3508,63 @@ button.big,.button.big{min-height:52px;padding:0 26px;font-size:16px}
 .home-tournament-card,.home-tournament-card-0,.home-tournament-card-1,.home-tournament-card-2{position:static!important;left:auto!important;top:auto!important;width:100%!important;min-height:0!important;transform:none!important;opacity:1!important}
 .home-tournament-visual{min-height:0!important}
 .pf-token-icon{min-height:0!important;max-height:var(--coin)!important;min-width:var(--coin)!important;max-width:var(--coin)!important;align-self:center!important}
+
+/* --------------------------------------------------------------------------
+   Piece 7C: ranks, reliability, achievements, challenges, games
+   -------------------------------------------------------------------------- */
+.rank-badge{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:99px;font-size:12.5px;font-weight:700;border:1px solid var(--hairline-2);color:var(--ink-2);background:var(--surface-solid-2);white-space:nowrap}
+.rank-badge.small{padding:2px 8px;font-size:11.5px}
+.rank-badge.tier-bronze{color:#e0a27a;border-color:rgba(224,162,122,.4)}
+.rank-badge.tier-silver{color:#d6dde6;border-color:rgba(214,221,230,.4)}
+.rank-badge.tier-gold{color:#ffd34d;border-color:rgba(255,211,77,.45)}
+.rank-badge.tier-platinum{color:#7fe3d4;border-color:rgba(127,227,212,.45)}
+.rank-badge.tier-diamond{color:#8fb8ff;border-color:rgba(143,184,255,.5)}
+.rank-badge.tier-champion{color:#ff8ad8;border-color:rgba(255,138,216,.5);background:rgba(255,138,216,.08)}
+.rank-badge.tier-unranked{color:var(--ink-3)}
+.reliability-chip{padding:4px 10px;border-radius:99px;font-size:12.5px;font-weight:700;border:1px solid var(--hairline-2)}
+.reliability-chip.good{color:#2ee6a6;border-color:rgba(46,230,166,.4)}
+.reliability-chip.ok{color:#ffd34d;border-color:rgba(255,211,77,.4)}
+.reliability-chip.bad{color:#ff8a9a;border-color:rgba(255,107,125,.4)}
+/* 8 stat cards: 4 + 4 on wide screens, 2 per row on phones, so rows are always full */
+.profile-stat-strip,.inspect-stats.profile-stat-strip{grid-template-columns:repeat(4,minmax(0,1fr))!important}
+.profile-stat-strip .stat:last-child{grid-column:auto!important}
+@media(max-width:620px){.profile-stat-strip,.inspect-stats.profile-stat-strip{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+.profile-stat-strip .stat-sub{display:block;margin-top:4px;font-size:12.5px}
+.achievements-panel{margin-top:14px}
+.achievement-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;padding:16px}
+.achievement{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--hairline);border-radius:var(--r-lg);background:var(--surface-solid-2);opacity:.7}
+.achievement.done{opacity:1;border-color:rgba(46,230,166,.35)}
+.achievement-mark{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--surface-solid-3);font-size:15px}
+.achievement.done .achievement-mark{background:rgba(46,230,166,.15);color:#2ee6a6}
+.achievement div{display:flex;flex-direction:column;gap:2px}
+.achievement b{font-size:15px}
+.achievement small{color:var(--ink-3);font-size:13px}
+.achievement em{font-style:normal;color:#ffd34d;font-size:12.5px}
+.challenge-banner{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px;padding:14px 16px;border:1px solid rgba(255,211,77,.4);border-radius:var(--r-lg);background:rgba(255,211,77,.07)}
+.challenge-banner div{display:flex;flex-direction:column;gap:2px;flex:1;min-width:200px}
+.challenge-banner b{font-size:16px}
+.challenge-banner span{color:var(--ink-3);font-size:14px}
+.mcard-chip.game{color:var(--neon);border-color:var(--neon-line)}
+.games-panel{margin-top:14px}
+.games-list{display:flex;flex-direction:column}
+.game-row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto auto auto;gap:12px;align-items:end;padding:12px 18px;border-top:1px solid var(--hairline);margin:0}
+.game-row.add{border-top:1px solid var(--hairline-2);grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto}
+.game-row small{align-self:center}
+.home-game-list{display:flex;flex-direction:column;gap:12px;width:100%;align-items:center}
+@media(max-width:760px){.game-row,.game-row.add{grid-template-columns:1fr}}
+/* Leaderboard has 6 tabs: 6 in a row when wide, 3 + 3 on medium screens, 2 per row on phones */
+.leaderboard-tabs{grid-template-columns:repeat(6,minmax(0,1fr))!important}
+@media(max-width:1180px){.leaderboard-tabs{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media(max-width:620px){.leaderboard-tabs{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+/* Empty podium places keep #1 in the middle */
+.leader-podium-card.open-spot{opacity:.42;pointer-events:none}
+.leader-podium-card.open-spot .avatar{background:#1d1d22;color:#9d9da8}
+@media(max-width:760px){.leader-podium-card.open-spot{display:none}}
+/* Admin: recent announcements list */
+.announcement-list{display:grid;gap:0;padding:4px 18px 10px}
+.announcement-list>div{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--hairline)}
+.announcement-list>div:first-child{border-top:0}
+.announcement-list span{display:grid;gap:3px;min-width:0}
+.announcement-list b{font-weight:700;color:#fff}
+.announcement-list small{font-size:13px;color:#9d9da8;overflow-wrap:anywhere}
+.announcement-list a{flex:none;font-weight:700;color:var(--cyan,#25d8ff)}

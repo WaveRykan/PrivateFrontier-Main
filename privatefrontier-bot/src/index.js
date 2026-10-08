@@ -224,6 +224,17 @@ class PlatformApi {
     });
   }
 
+  notificationOutbox() {
+    return this.request('/api/bot/notifications/outbox');
+  }
+
+  notificationDm(notificationId, ok, reason = '') {
+    return this.request('/api/bot/notifications/' + encodeURIComponent(notificationId) + '/dm', {
+      method: 'POST',
+      body: JSON.stringify({ ok, reason })
+    });
+  }
+
   supportChannelMissing(requestId, channelId) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/channel-missing', {
       method: 'POST',
@@ -1080,6 +1091,34 @@ async function fetchTicketRoom(guild, requestId, channelId) {
   return room;
 }
 
+// Important website notifications are also sent as Discord DMs. Players who closed their
+// DMs are reported back once, so the website stops offering that notification.
+let dmSyncBusy = false;
+async function syncNotificationDms() {
+  if (!api.enabled || dmSyncBusy) return;
+  dmSyncBusy = true;
+  try {
+    const outbox = await api.notificationOutbox();
+    for (const item of outbox.notifications || []) {
+      try {
+        const user = await client.users.fetch(item.discordUserId);
+        const link = /^https?:\/\//i.test(WEBSITE_URL) ? WEBSITE_URL + (item.href || '/notifications') : '';
+        await user.send({
+          embeds: [embed(truncate(item.title || 'PrivateFrontier', 240), truncate(item.message || '', 1800) || 'Open PrivateFrontier for details.', COLORS.navy)],
+          components: link ? [websiteButton(link, 'Open on PrivateFrontier')].filter(Boolean) : []
+        });
+        await api.notificationDm(item.id, true).catch(() => {});
+      } catch (err) {
+        await api.notificationDm(item.id, false, err?.code === 50007 ? 'dms_closed' : String(err?.message || 'send failed').slice(0, 100)).catch(() => {});
+      }
+    }
+  } catch (err) {
+    // Website unreachable: try again on the next tick.
+  } finally {
+    dmSyncBusy = false;
+  }
+}
+
 let supportSyncBusy = false;
 async function syncSupportOutbox() {
   if (!api.enabled || supportSyncBusy) return;
@@ -1527,6 +1566,7 @@ client.once('clientReady', () => {
   });
   syncSupportOutbox().catch(() => {});
   setInterval(() => syncSupportOutbox().catch(() => {}), 3000);
+  setInterval(() => syncNotificationDms().catch(() => {}), 5000);
 });
 
 client.on('messageCreate', async message => {

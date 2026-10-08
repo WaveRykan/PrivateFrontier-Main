@@ -163,6 +163,18 @@ async function page(who, pathname, expected = 200, check = null) {
   else await page('player', created.headers.location.split('?')[0], 200, (r) => assert.match(visibleText(r.body), /2\.25 Tokens/, 'the match shows the custom entry'));
   const badCustom = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: 'custom', customEntryTokens: '', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public' } });
   if (badCustom.status !== 400 || !/Type how many Tokens/.test(badCustom.body) || !/value="custom" checked/.test(badCustom.body)) problems.push('an empty custom entry should come back with the form still filled in');
+  // ---- Flow: challenge a player; only they can accept or decline, and declining refunds
+  const challenge = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: '100', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public', challenge: ids.jinx.username } });
+  const challengePath = (challenge.headers.location || '').split('?')[0];
+  if (challenge.status !== 303 || !/^\/matches\/mat_/.test(challengePath)) problems.push('challenge match was not created: ' + challenge.status + ' ' + (challenge.headers.location || ''));
+  else {
+    await page('rival', challengePath, 200, (r) => { assert.match(r.body, /Accept challenge/); assert.match(r.body, /decline-challenge/); });
+    const wrongDecline = await request('POST', challengePath + '/decline-challenge', { who: 'player', form: {} });
+    if (!/no%20longer%20open/.test(wrongDecline.headers.location || '')) problems.push('only the challenged player may decline');
+    const decline = await request('POST', challengePath + '/decline-challenge', { who: 'rival', form: {} });
+    if (!/Challenge%20declined/.test(decline.headers.location || '')) problems.push('challenged player could not decline: ' + decline.headers.location);
+    await page('player', challengePath, 200, (r) => assert.match(visibleText(r.body), /declined the challenge/, 'the match explains it was declined'));
+  }
   // ---- Flow: Roblox linking explains itself when it is not switched on
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
   if (link.status !== 303 || !/^\/profile\?msg=.*not%20switched%20on/.test(link.headers.location || '')) problems.push('Roblox connect without keys should explain it is not switched on: ' + link.headers.location);
@@ -187,13 +199,25 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!relink.tickets.some((t) => t.id === ids.supportOpen)) problems.push('ticket with a deleted room should be queued for a new room');
   await page('admin', '/admin', 200, (r) => assert.match(visibleText(r.body), /Online/, 'bot shows online after polling'));
 
+  // ---- Flow: FrontierBOT Discord DMs (the challenge above is DM-worthy for the rival)
+  const dms = JSON.parse((await request('GET', '/api/bot/notifications/outbox', { headers: auth })).body).notifications || [];
+  const challengeDm = dms.find((n) => n.title === 'You were challenged');
+  if (!challengeDm || challengeDm.discordUserId !== ids.jinx.discordId || !/^\/matches\//.test(challengeDm.href)) problems.push('challenge should be queued as a Discord DM to the challenged player');
+  if (dms.some((n) => /Gift card|Achievement/.test(n.title))) problems.push('only important notifications should become DMs');
+  if (challengeDm) {
+    const sent = await request('POST', '/api/bot/notifications/' + challengeDm.id + '/dm', { headers: auth, json: { ok: true } });
+    if (sent.status !== 200) problems.push('bot could not report a delivered DM: ' + sent.status);
+    const afterSend = JSON.parse((await request('GET', '/api/bot/notifications/outbox', { headers: auth })).body).notifications || [];
+    if (afterSend.some((n) => n.id === challengeDm.id)) problems.push('a delivered DM must not be sent twice');
+  }
+
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
 
   if (problems.length) {
     console.error('Site smoke test found ' + problems.length + ' problem(s):\n- ' + problems.join('\n- '));
     process.exitCode = 1;
   } else {
-    console.log('PrivateFrontier site smoke test passed (' + (playerPages.length + adminPages.length + 13) + ' pages and 7 flows)');
+    console.log('PrivateFrontier site smoke test passed (' + (playerPages.length + adminPages.length + 14) + ' pages and 9 flows)');
   }
   cleanup();
 })().catch((err) => {
