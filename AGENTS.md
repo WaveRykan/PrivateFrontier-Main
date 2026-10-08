@@ -23,8 +23,9 @@ the harness never touches it.
 ## Things that are easy to get wrong
 
 - **Sign-in is Discord-only.** `/` redirects to `/login`; without `DISCORD_CLIENT_ID`,
-  `DISCORD_CLIENT_SECRET`, `DISCORD_GUILD_ID` and `DISCORD_VERIFIED_ROLE_ID` the page
-  says Discord login is not configured. There is no local password login: invite-code
+  `DISCORD_CLIENT_SECRET` and `DISCORD_GUILD_ID` the page says Discord login is not
+  configured. Being in the Discord server is enough; `DISCORD_VERIFIED_ROLE_ID` is only
+  needed when Admin → Platform → Sign-in & matches requires the verified role. There is no local password login: invite-code
   routes (`/access`, `/register`) redirect to `/login`, and invite codes require an
   admin session to create.
 - **OAuth does not complete inside the preview iframe.** Discord refuses to be framed,
@@ -57,7 +58,10 @@ layers** (8A footer/legal/switches, 8B `mr-*` match room and `cm-*` create match
 player card, 8D shop/VIP/tips), then **Piece 9** (9A `mr-fit` one-screen match room, `mr-dock`
 tabs, Call staff `mr-reason` cards, `pf-select` drop-downs, `rules-tabs`; 9B `trn-hero`, `td-*`
 tournament page and bracket, `tf-*` tournament settings form; 9C sidebar `nav-icon` /
-`nav-tone-*` and the top-bar gears). Later layers win — add new
+`nav-tone-*` and the top-bar gears), then **Piece 10** (10A every select styled through
+`app.js`, number/file/date inputs, red `danger` buttons, yellow → site blue; 10B hidden
+opponents, stickers, score row; 10D `role-tag`, staff nav and pages; 10C no-show box; 10E VIP
+names, shop tools, giveaways; 10F footer settings search). Later layers win — add new
 visual rules at the end of the file, not earlier. Keep grids symmetrical: pick column
 counts that divide the number of cards (e.g. 8 profile stats → 4 + 4, 6 leaderboard
 tabs → 6 / 3 + 3 / 2 + 2 + 2).
@@ -109,6 +113,16 @@ tiers, reliability and achievements are in `lib/progression.js` (`onMatchSettled
 from `settle()` in `lib/v9.js`). Games live in `settings.games`; use `enabledGames(db)`
 and `gameName(db, id)` from `lib/store.js`.
 
+Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,
+`staffWith`; staff routes use `requirePermission(req,res,db,key)`, and `user.isAdmin` still
+means "any staff"), `lib/staffhtml.js` (Roles page, Owner window, staff search),
+`lib/identity.js` (hidden opponents until both are ready), `lib/score.js` (first to N and
+"3+2" win by 2), `lib/stickers.js`, `lib/giveaways.js`, `lib/settingsIndex.js` (footer settings
+search). Owner decision changes are `reverseStaffAction` / `changeMatchDecision` in `lib/v9.js`.
+Shop and VIP prices live in `db.settings.shop` (read with `shop.shopSettings(db)`). Pop-ups after
+a redirect use `?popup=<key>` with the keys listed in `public/app.js`. Preview personas: Vortex
+(player), Jinx (rival), PF_Admin (owner), Sentinel (mod), Warden (admin).
+
 Piece 9 modules: `lib/tournamenthtml.js` (tournament page tabs, bracket drawing, the shared
 create/edit settings form) and `lib/tournamentSettings.js` (one parser for create, edit and
 templates). Single elimination and Groups → Bracket playoffs use a fixed bracket tree
@@ -118,7 +132,7 @@ Piece 8 modules: `lib/legal.js` (Terms/Privacy), `lib/rules.js` (general + per-g
 rules, editable in Admin â†’ Platform â†’ Games), `lib/playercard.js` (card/compare stats and
 player search ranking), `lib/shop.js` (catalog, blocky avatar SVGs, featured row, VIP, tips).
 `public/app.js` is the one shared browser script (player card, compare, tips, generic
-`[data-tabset]` tabs, the `select[data-pf-select]` styled drop-down and the tournament settings
+`[data-tabset]` tabs, the styled drop-down used for every `select` (add `data-native` to opt out), pop-ups, the settings search and the tournament settings
 form), served at `/app.js?v=N` â€” bump N in `layout()` when you change it. The site name is TokenBlox in all
 visible text; env names (`PRIVATEFRONTIER_URL`), folders and the `pf_session` cookie keep
 their old names on purpose.
