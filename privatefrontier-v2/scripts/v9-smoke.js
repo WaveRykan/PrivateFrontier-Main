@@ -153,6 +153,56 @@ function seed() {
   assert.ok(userLockedBalance(db,b.id)>=200);
 })();
 
+// Rematch / Double: every player picks within 2 minutes; no offer is sent. Double doubles the
+// entry of the match it follows, so it keeps doubling.
+(function testRematchDoubleVotes() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1'),b=db.users.find(u=>u.id==='usr_3');
+  const play=(entry)=>{
+    const created=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:entry,platformPreference:'both',visibility:'public',spectatorVisible:'1'});
+    assert.ok(created.match,created.error);
+    const m=created.match;m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';
+    appendLedger(db,{userId:b.id,amountCents:-entry,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    assert.equal(_test.settle(db,m,a.id,'players','Vote smoke result'),true);
+    return m;
+  };
+  const old=play(100);
+  const offersBefore=(db.matchOffers||[]).length,notesBefore=(db.notifications||[]).length;
+  const first=_test.voteNextMatch(db,old,a,'double');
+  assert.ok(!first.error&&!first.match,'one vote does not start anything');
+  assert.deepEqual(old.nextVotes.double,[a.id]);
+  assert.equal((db.matchOffers||[]).length,offersBefore,'no offer is created');
+  assert.equal((db.notifications||[]).length,notesBefore,'nobody is sent an offer');
+  // Switching: a player has one pick at a time.
+  _test.voteNextMatch(db,old,a,'rematch');
+  assert.deepEqual(old.nextVotes.double,[]);assert.deepEqual(old.nextVotes.rematch,[a.id]);
+  _test.voteNextMatch(db,old,a,'double');
+  // Someone outside the match cannot vote.
+  const outsider=db.users.find(u=>u.id==='usr_2');
+  assert.ok(_test.voteNextMatch(db,old,outsider,'double').error);
+  const second=_test.voteNextMatch(db,old,b,'double');
+  assert.ok(second.match&&second.created,'the last vote starts the Double');
+  assert.equal(second.match.entryCents,200);assert.equal(second.match.doubleStake,true);assert.equal(second.match.status,'ready');
+  assert.equal(old.nextMatchId,second.match.id);
+  assert.ok(_test.voteNextMatch(db,old,a,'rematch').already,'only one follow-up match per match');
+  // Double of a Double: 200 -> 400.
+  const nm=second.match;nm.status='active';
+  assert.equal(_test.settle(db,nm,b.id,'players','Double result'),true);
+  _test.voteNextMatch(db,nm,a,'double');
+  const third=_test.voteNextMatch(db,nm,b,'double');
+  assert.ok(third.match);assert.equal(third.match.entryCents,400,'Double keeps doubling');
+  _test.refund(db,third.match,'Smoke: clear the open match');
+  // Closed after 2 minutes.
+  const late=play(100);
+  late.settledAt=new Date(Date.now()-_test.NEXT_MATCH_WINDOW_MS-1).toISOString();
+  assert.match(_test.voteNextMatch(db,late,a,'rematch').error||'',/2 minutes/);
+  // Not enough Tokens for the Double: refused, nothing changes.
+  const poor=play(100);
+  const bal=require('../lib/store').userBalance(db,b.id);
+  appendLedger(db,{userId:b.id,amountCents:-(bal-150),type:'test_debit',note:'Smoke: leave 1.5 Tokens'});
+  assert.match(_test.voteNextMatch(db,poor,b,'double').error||'',/available/);
+  assert.ok(!poor.nextVotes||!(poor.nextVotes.double||[]).includes(b.id));
+})();
+
 (function testSupportTranscriptSnapshot() {
   const db=seed();
   const request={
@@ -279,14 +329,17 @@ function seed() {
   assert.equal((output.match(/class="mr-reason"/g)||[]).length,7,'all seven Call staff reasons are shown');
   assert.ok(!/Standard rules|>Ruleset</.test(output),'no ruleset in the match room');
   assert.ok(output.includes('VICTORY'),'winner should get an explicit victory result');
-  assert.ok(output.includes('>Rematch<'),'settled captain should have Rematch');
-  assert.ok(output.includes('>Double<'),'settled captain should have Double');
-  assert.ok(output.includes('Double the stakes?'),'Double should include the short explanation dialog');
+  assert.ok(/Rematch <span class="next-count">0\/2<\/span>/.test(output),'settled player has Rematch with a 0/2 counter');
+  assert.ok(/Double · [^<]*<span class="next-count">0\/2<\/span>/.test(output),'settled player has Double with a 0/2 counter');
+  assert.ok(!output.includes('Double the stakes?')&&!output.includes('/offer"'),'no offer is sent any more');
+  assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('WHAT TO DO NOW'),'what to do now sits under the team cards');
 
   const loserOutput=v9html.matchPage(db,b,m,'');
   assert.ok(loserOutput.includes('DEFEAT'),'loser should get an explicit defeat result');
-  assert.ok(loserOutput.includes('>Rematch<'),'losing captain should also have Rematch');
-  assert.ok(loserOutput.includes('>Double<'),'losing captain should also have Double');
+  assert.ok(loserOutput.includes('next-count">0/2<'),'losing player also has Rematch and Double');
+  // After 2 minutes the buttons are gone.
+  m.settledAt=new Date(Date.now()-_test.NEXT_MATCH_WINDOW_MS-1000).toISOString();
+  assert.ok(!v9html.matchPage(db,a,m,'').includes('next-count'),'Rematch and Double close after 2 minutes');
 })();
 
 (function testPiece4TeamPagesExplainTwoPlayerLimit() {

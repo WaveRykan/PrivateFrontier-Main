@@ -5110,3 +5110,27 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .conn-admin-unblock{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
 .conn-admin-unblock form{margin:0}
 .conn-admin-text .conn-admin-block{align-self:flex-start;margin-top:4px;white-space:normal}
+
+/* ===== Piece 12A: avatars stay round and unstretched everywhere ===== */
+.avatar{aspect-ratio:1/1;flex:0 0 auto!important;align-self:center;border-radius:50%!important;overflow:hidden;box-sizing:border-box;position:relative}
+.avatar.has-art>svg{position:absolute;inset:0;width:100%!important;height:100%!important;border-radius:50%}
+.opponent-card>span:not(.avatar){display:flex;flex-direction:column;min-width:0;flex:1}
+.opponent-card span.avatar{display:grid;flex:0 0 auto;min-width:0}
+.conn-icon svg{width:55%;height:55%;display:block}
+.conn-icon.conn-discord{background:#5865f2;color:#fff}
+.conn-icon.conn-roblox{background:#e2231a;color:#fff}
+.conn-icon.conn-twitch{background:#9146ff;color:#fff}
+.conn-icon.conn-x{background:#000;color:#fff;border:1px solid rgba(255,255,255,.18)}
+.match-row{grid-template-columns:88px minmax(0,1fr) auto 130px}
+.match-row-mode{height:auto;min-height:36px;padding:4px 6px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;text-align:center}
+.match-row-mode small{font-size:12px;font-weight:600;color:var(--neon)}
+@media(max-width:760px){.match-row{grid-template-columns:80px minmax(0,1fr) auto}}
+
+/* ===== Piece 12B: Rematch / Double votes ===== */
+.next-match-box{display:grid;gap:8px}
+.next-match-box form{margin:0}
+.next-match-box .post-match-actions{display:flex;gap:10px;flex-wrap:wrap}
+.next-match-box button{display:inline-flex;align-items:center;gap:8px}
+.next-match-box .next-count{display:inline-grid;place-items:center;min-width:34px;padding:2px 8px;border-radius:99px;background:rgba(255,255,255,.1);font-size:12px;font-weight:800}
+.next-match-box button.is-picked{outline:2px solid var(--neon);outline-offset:2px}
+.next-match-note{font-size:12px;color:var(--ink-3)}

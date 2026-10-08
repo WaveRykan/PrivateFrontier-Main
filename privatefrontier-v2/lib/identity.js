@@ -89,6 +89,8 @@ function liveControls(db, match, viewer) {
     disputeDeadlineAt: match.disputeDeadlineAt || null,
     disputePausedAt: match.disputePausedAt || null,
     hostServerUrl: match.hostServerUrl || null,
+    nextVotes: match.nextVotes ? { rematch: ids(match.nextVotes.rematch), double: ids(match.nextVotes.double) } : null,
+    nextMatchId: match.nextMatchId || null,
     staffCallOpen: Boolean(call),
     staffUserId: call?.staffUserId || null,
     noShowClaim: match.noShowClaim ? { by: maskId(db, match, viewer, match.noShowClaim.byUserId), at: match.noShowClaim.at, answeredAt: match.noShowClaim.answeredAt || null } : null

@@ -59,6 +59,13 @@ for (const [who, [username, discordId]] of Object.entries(NEWBIES)) {
   ids[who] = u;
 }
 
+// Players go by their Roblox username once Roblox is linked (the server does the same on start).
+{
+  const { useRobloxName } = require(path.join(SANDBOX, 'lib', 'connections.js'));
+  for (const u of db.users) useRobloxName(db, u);
+  for (const v of Object.values(ids)) if (v && v.id) { const u = db.users.find((x) => x.id === v.id); if (u) v.username = u.username; }
+}
+
 // A stand-in for api.blox.link and the Roblox APIs, so Roblox linking can be tested offline.
 const BLOXLINK_KEY = 'site-smoke-bloxlink-key';
 const GUILD_ID = '900000000000000001';
@@ -361,6 +368,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (forced.status !== 403) problems.push('a confirmation sent from another website must be refused (got ' + forced.status + ')');
   const verified = await request('POST', '/onboarding/roblox/confirm', { who: 'rival', form: { robloxId: '55501', from: 'settings' } });
   if (!/@JinxBlox connected/.test(msgOf(verified))) problems.push('a confirmed Bloxlink account should be connected: ' + msgOf(verified));
+  ids.jinx.username = 'JinxBlox'; // the Roblox username is now Jinx's name
   if (!bloxlinkCalls.every((c) => c.key === BLOXLINK_KEY && c.guild === GUILD_ID)) problems.push('Bloxlink must get the key and the server ID');
   const replace = await request('POST', '/onboarding/roblox/confirm', { who: 'rival', form: { robloxId: '99999', from: 'settings' } });
   if (!/already have a different Roblox account connected/.test(msgOf(replace))) problems.push('a connected Roblox account must never be replaced silently: ' + msgOf(replace));
@@ -625,7 +633,7 @@ async function page(who, pathname, expected = 200, check = null) {
   await request('POST', '/admin/users/' + ids.jinx.id + '/shared-network/allow', { who: 'admin', form: { reason: 'Family', returnTo: '/admin/players' } });
   const tipOk = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipOk.status !== 200 || !JSON.parse(tipOk.body).ok) problems.push('a VIP tip should go through: ' + tipOk.body.slice(0, 160));
-  await page('rival', '/transactions?type=tips', 200, (r) => assert.match(visibleText(r.body), /Tip from @Vortex/, 'the receiver sees the tip'));
+  await page('rival', '/transactions?type=tips', 200, (r) => assert.ok(visibleText(r.body).includes('Tip from @' + ids.vortex.username), 'the receiver sees the tip'));
   const vipGrant = await request('POST', '/admin/users/' + ids.jinx.id + '/vip', { who: 'admin', form: { days: '7', reason: 'Giveaway winner', returnTo: '/admin/players' } });
   if (!/has%20VIP%20until/.test(vipGrant.headers.location || '')) problems.push('staff could not give VIP: ' + vipGrant.headers.location);
 
@@ -684,7 +692,9 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/once%20every%207%20days/.test(secondName.headers.location || '') || !/popup=vip_only/.test(secondName.headers.location || '')) problems.push('a second display name change within 7 days must be refused (with the VIP pop-up): ' + secondName.headers.location);
   const vipName1 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime', vipNameStyle: 'aurora' } });
   const vipName2 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again', vipNameStyle: 'aurora' } });
-  if (!/Display%20name%20saved/.test(vipName1.headers.location || '') || !/Display%20name%20saved/.test(vipName2.headers.location || '')) problems.push('VIP players can change their display name any time: ' + vipName2.headers.location);
+  // With Roblox linked, the name is always the Roblox username: only the VIP style changes.
+  if (!/Name%20style%20saved/.test(vipName1.headers.location || '') || !/Your%20name%20is%20your%20Roblox%20username/.test(vipName2.headers.location || '')) problems.push('a Roblox-linked VIP keeps the Roblox username and can still pick a style: ' + vipName1.headers.location + ' / ' + vipName2.headers.location);
+  if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id).displayName !== ids.vortex.username) problems.push('the display name stays the Roblox username');
   await page('player', '/settings', 200, (r) => assert.match(r.body, /vip-style-aurora/, 'the chosen VIP name style is used'));
   const selfRename = await request('POST', '/admin/users/' + ids.jinx.id + '/username', { who: 'rival', form: { username: 'JinxNew', reason: 'Trying it myself' } });
   if (selfRename.status !== 403) problems.push('a player must not be able to change usernames (got ' + selfRename.status + ')');

@@ -219,17 +219,27 @@ function acceptMatchOffer(db,offer,user){
   if(offer.toUserId!==user.id)return {error:'This offer is for the opposing captain.'};
   if(offer.expiresAt&&Date.now()>new Date(offer.expiresAt).getTime()){offer.status='expired';offer.expiredAt=now();return {error:'This offer expired.'};}
   const old=db.matches.find(m=>m.id===offer.sourceMatchId);
+  const result=buildFollowUpMatch(db,old,{type:offer.type,creatorCaptainId:offer.fromUserId,joinerCaptainId:offer.toUserId,entryCents:Number(offer.entryCents||old?.entryCents||0),offerId:offer.id,actor:user,
+    lockedText:(offer.type==='double'?'Double':'Rematch')+' offer accepted. Both captains are locked in; every rostered player must Ready.',notifyText:'Both captains accepted. Complete the ready check.'});
+  if(result.error)return result;
+  offer.status='accepted';offer.acceptedAt=now();offer.createdMatchId=result.match.id;
+  audit(db,{actorUserId:user.id,action:offer.type==='double'?'double_offer_accepted':'rematch_offer_accepted',targetType:'match_offer',targetId:offer.id,after:{createdMatchId:result.match.id,entryCents:result.match.entryCents}});
+  return result;
+}
+// The new match after a Rematch or Double: same players, sides and settings. Captains' entries
+// are locked now; teammates' entries lock when they press Ready (as in every 2v2).
+function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryCents,offerId=null,actor,lockedText,notifyText}){
   if(!old||old.status!=='settled')return {error:'The original match is not available for a rematch.'};
-  const fromSide=sideForUser(old,offer.fromUserId),toSide=sideForUser(old,offer.toUserId);
+  const fromSide=sideForUser(old,creatorCaptainId),toSide=sideForUser(old,joinerCaptainId);
   if(!fromSide||!toSide||fromSide===toSide)return {error:'The original captains could not be verified.'};
-  const creatorPlayers=sideIds(old,fromSide),joinerPlayers=sideIds(old,toSide),entryCents=Number(offer.entryCents||old.entryCents||0);
+  const creatorPlayers=sideIds(old,fromSide),joinerPlayers=sideIds(old,toSide);
   const all=[...creatorPlayers,...joinerPlayers];
   if(old.mode==='2v2'&&(creatorPlayers.length!==2||joinerPlayers.length!==2))return {error:'The original 2v2 roster is incomplete.'};
   const offerLimit=matchLimitBlock(db,all);
-  if(offerLimit)return {error:matchLimitMessage(offerLimit,user.id),limit:offerLimit};
+  if(offerLimit)return {error:matchLimitMessage(offerLimit,actor.id),limit:offerLimit};
   for(const uid of all){
     const p=db.users.find(x=>x.id===uid);
-    if(!eligibleCompetitiveUser(p,entryCents,db))return {error:'Every player must still be eligible and have '+money(entryCents)+' available before the offer can be accepted.'};
+    if(!eligibleCompetitiveUser(p,entryCents,db))return {error:'Every player must still be eligible and have '+money(entryCents)+' available.'};
   }
   const creatorTeamId=fromSide==='creator'?old.creatorTeamId:old.joinerTeamId;
   const joinerTeamId=toSide==='creator'?old.creatorTeamId:old.joinerTeamId;
@@ -237,10 +247,11 @@ function acceptMatchOffer(db,offer,user){
     const creatorTeam=db.teams.find(t=>t.id===creatorTeamId),joinerTeam=db.teams.find(t=>t.id===joinerTeamId);
     if(!creatorTeam||!joinerTeam||!creatorPlayers.every(uid=>(creatorTeam.memberIds||[]).includes(uid))||!joinerPlayers.every(uid=>(joinerTeam.memberIds||[]).includes(uid)))return {error:'One of the original 2v2 teams changed. Create a new match instead.'};
   }
+  const double=type==='double';
   const match={
-    id:id('mat'),gameId:old.gameId||null,source:offer.type==='double'?'double':'rematch',rematchOf:old.id,offerId:offer.id,doubleStake:offer.type==='double',
+    id:id('mat'),gameId:old.gameId||null,source:double?'double':'rematch',rematchOf:old.id,offerId,doubleStake:double,
     mode:old.mode,region:old.region,ruleset:old.ruleset,firstTo:Number(old.firstTo||5),firstToLabel:old.firstToLabel||String(Number(old.firstTo||5)),entryCents,
-    creatorId:offer.fromUserId,joinerId:offer.toUserId,
+    creatorId:creatorCaptainId,joinerId:joinerCaptainId,
     creatorPlayerIds:[...creatorPlayers],joinerPlayerIds:[...joinerPlayers],
     creatorTeamId:creatorTeamId||null,joinerTeamId:joinerTeamId||null,
     status:'ready',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,
@@ -252,13 +263,46 @@ function acceptMatchOffer(db,offer,user){
     createdAt:now(),joinedAt:now()
   };
   db.matches.push(match);
-  appendLedger(db,{userId:match.creatorId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:offer.type==='double'?'Double rematch entry locked':'Rematch entry locked'});
-  appendLedger(db,{userId:match.joinerId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:offer.type==='double'?'Double rematch entry locked':'Rematch entry locked'});
-  addSystem(match,(offer.type==='double'?'Double':'Rematch')+' offer accepted. Both captains are locked in; every rostered player must Ready.','rematch_offer',user.id,{sourceMatchId:old.id,offerId:offer.id});
-  offer.status='accepted';offer.acceptedAt=now();offer.createdMatchId=match.id;
-  for(const uid of all)notify(db,uid,'match_found',offer.type==='double'?'Double rematch ready':'Rematch ready','Both captains accepted. Complete the ready check.','/matches/'+match.id);
-  audit(db,{actorUserId:user.id,action:offer.type==='double'?'double_offer_accepted':'rematch_offer_accepted',targetType:'match_offer',targetId:offer.id,after:{createdMatchId:match.id,entryCents}});
+  const note=double?'Double rematch entry locked':'Rematch entry locked';
+  appendLedger(db,{userId:match.creatorId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note});
+  appendLedger(db,{userId:match.joinerId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note});
+  addSystem(match,lockedText,'rematch_offer',actor.id,{sourceMatchId:old.id,offerId});
+  for(const uid of all)notify(db,uid,'match_found',double?'Double rematch ready':'Rematch ready',notifyText,'/matches/'+match.id);
   return {match};
+}
+
+// Rematch / Double after a settled match: open for 2 minutes. Every player in the match clicks
+// one of them (shown as 1/2 or 3/4); when all players picked the same one, the new match starts
+// right away. Nothing is sent as an offer. Double is twice this match's entry, so a Double of a
+// Double keeps doubling.
+const NEXT_MATCH_WINDOW_MS=2*60*1000;
+function nextMatchClosesAt(m){const at=Date.parse(m?.settledAt||0);return at?at+NEXT_MATCH_WINDOW_MS:0;}
+function nextMatchOpen(m,nowMs=Date.now()){
+  return Boolean(m)&&m.status==='settled'&&!m.tournamentId&&m.source!=='tournament'&&!m.nextMatchId&&nowMs<nextMatchClosesAt(m);
+}
+function nextMatchEntry(m,type){return type==='double'?Number(m.entryCents||0)*2:Number(m.entryCents||0);}
+function voteNextMatch(db,old,user,type){
+  type=type==='double'?'double':'rematch';
+  if(!old||!matchPlayerIds(old).includes(user.id))return {error:'Only players from this match can pick Rematch or Double.'};
+  if(old.source==='tournament'||old.tournamentId)return {error:'Tournament matches advance the bracket and cannot be replayed.'};
+  if(old.nextMatchId)return {match:db.matches.find(x=>x.id===old.nextMatchId)||null,already:true};
+  if(!nextMatchOpen(old))return {error:'Rematch and Double are open for 2 minutes after a match. Create a new match instead.'};
+  const entryCents=nextMatchEntry(old,type);
+  if(entryCents>Number(db.settings.maximumEntryCents||100000))return {error:'Double would go over the highest allowed entry ('+money(Number(db.settings.maximumEntryCents||100000))+').'};
+  if(!eligibleCompetitiveUser(user,entryCents,db))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
+  const votes=old.nextVotes=old.nextVotes&&typeof old.nextVotes==='object'?old.nextVotes:{rematch:[],double:[]};
+  for(const k of ['rematch','double'])votes[k]=(Array.isArray(votes[k])?votes[k]:[]).filter(uid=>uid!==user.id);
+  votes[type].push(user.id);
+  const all=matchPlayerIds(old);
+  addSystem(old,'@'+user.username+' picked '+(type==='double'?'Double':'Rematch')+' ('+votes[type].length+'/'+all.length+').','next_vote',user.id,{type});
+  if(!all.every(uid=>votes[type].includes(uid)))return {votes};
+  const result=buildFollowUpMatch(db,old,{type,creatorCaptainId:old.creatorId,joinerCaptainId:old.joinerId,entryCents,actor:user,
+    lockedText:(type==='double'?'Double':'Rematch')+': every player picked it. Captains\' entries are locked; every player presses Ready.',notifyText:'Every player picked '+(type==='double'?'Double':'Rematch')+'. Complete the ready check.'});
+  if(result.error)return result;
+  old.nextMatchId=result.match.id;old.nextMatchType=type;old.nextMatchAt=now();
+  addSystem(old,(type==='double'?'Double':'Rematch')+' started. Everyone picked it.','next_match',user.id,{matchId:result.match.id});
+  audit(db,{actorUserId:user.id,action:type==='double'?'double_started':'rematch_started',targetType:'match',targetId:old.id,after:{createdMatchId:result.match.id,entryCents}});
+  return {match:result.match,created:true};
 }
 
 function hasEntryLock(db,matchId,userId){
@@ -693,6 +737,8 @@ async function handle(ctx){
     // VIP perk: a name style for the gold username.
     let styleChanged=false;
     if(vipNow&&body.vipNameStyle!==undefined){const style=shop.VIP_NAME_STYLES.some(([k])=>k===String(body.vipNameStyle))?String(body.vipNameStyle):'gold';styleChanged=style!==shop.vipNameStyle(auth.user);auth.user.vipNameStyle=style;}
+    // With Roblox linked, the Roblox username is the name everywhere (only the VIP style changes).
+    if(auth.user.connections?.roblox?.connected&&displayName!==(auth.user.displayName||auth.user.username)){if(styleChanged)saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent(styleChanged?'Name style saved.':'Your name is your Roblox username.')),true;}
     if(displayName.length<2||displayName.length>28)return redirect(res,'/settings?msg='+encodeURIComponent('Display name must be 2–28 characters.')),true;
     // No hidden or text-direction characters, no markup, and nothing that poses as staff.
     if(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f<>]/.test(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('Display names cannot contain hidden characters or < >.')),true;
@@ -1587,24 +1633,18 @@ async function handle(ctx){
   if(req.method==='POST'&&regen){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===regen[1]);if(!m||m.creatorId!==auth.user.id||m.visibility!=='private'||m.status!=='waiting')return redirect(res,'/matches'),true;const before=m.privateCode;m.privateCode=generatePrivateCode();m.privateExpiresAt=new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString();addSystem(m,'Private match code regenerated. The old code no longer works.','private_code',auth.user.id);audit(db,{actorUserId:auth.user.id,action:'private_code_regenerated',targetType:'match',targetId:m.id,before:{code:before},after:{code:m.privateCode}});saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Private code regenerated.')),true;
   }
-  const matchOfferRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/offer$/);
+  // Rematch / Double (older pages posted to /offer or /rematch; they use the same vote).
+  const matchOfferRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/(offer|rematch|next)$/);
   if(req.method==='POST'&&matchOfferRoute){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const old=db.matches.find(x=>x.id===matchOfferRoute[1]);
-    const body=await parseBody(req),type=String(body.type||'rematch')==='double'?'double':'rematch';
-    const result=createMatchOffer(db,old,auth.user,type);
-    if(result.error)return redirect(res,'/matches/'+matchOfferRoute[1]+'?msg='+encodeURIComponent(result.error)),true;
+    const body=await parseBody(req),type=matchOfferRoute[2]!=='rematch'&&String(body.type||'rematch')==='double'?'double':'rematch';
+    const result=voteNextMatch(db,old,auth.user,type);
+    if(result.limit){saveDb(db);return redirect(res,'/matches/'+matchOfferRoute[1]+'?'+matchLimitQuery(result.limit,auth.user.id)),true}
+    if(result.error){saveDb(db);return redirect(res,'/matches/'+matchOfferRoute[1]+'?msg='+encodeURIComponent(result.error)),true}
     saveDb(db);
-    return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent(type==='double'?'Double offer sent. The opposing captain has 5 minutes to accept.':'Rematch offer sent. The opposing captain has 5 minutes to accept.')),true;
-  }
-
-  // Backward-compatible endpoint for old cached match pages.
-  const rematch=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/rematch$/);
-  if(req.method==='POST'&&rematch){
-    const auth=requireUser(req,res,db);if(!auth)return true;
-    const old=db.matches.find(x=>x.id===rematch[1]),result=createMatchOffer(db,old,auth.user,'rematch');
-    if(result.error)return redirect(res,'/matches/'+rematch[1]+'?msg='+encodeURIComponent(result.error)),true;
-    saveDb(db);return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent('Rematch offer sent. The opposing captain has 5 minutes to accept.')),true;
+    if(result.match)return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent((result.match.doubleStake?'Double':'Rematch')+' started. Complete the ready check.')),true;
+    return redirect(res,'/matches/'+old.id),true;
   }
 
   const offerDecision=pathname.match(/^\/match-offers\/(mof_[a-f0-9]+)\/(accept|decline)$/);
@@ -2186,4 +2226,4 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
 }
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

@@ -199,6 +199,29 @@ async function finishLink(key, req, code, verifier, env = process.env, fetchImpl
 }
 
 // Applies a finished link to the player, refusing accounts already used by someone else.
+// Players are shown by their Roblox username (never the Roblox display name or Discord name).
+// Once Roblox is linked, the TokenBlox username and display name both become the Roblox
+// username. The username only changes when no other player uses that name; the display name
+// always follows Roblox. Ledger, matches and everything else refer to players by id.
+const ROBLOX_NAME = /^[A-Za-z0-9_]{3,20}$/;
+function useRobloxName(db, user, nowIso = new Date().toISOString()) {
+  const c = user?.connections?.roblox;
+  const name = c && c.connected ? String(c.username || '') : '';
+  if (!ROBLOX_NAME.test(name)) return false;
+  let changed = false;
+  if (user.username !== name) {
+    const lower = name.toLowerCase();
+    const taken = (db.users || []).some((u) => u.id !== user.id && String(u.username || '').toLowerCase() === lower);
+    if (!taken) {
+      user.previousUsernames = [...(Array.isArray(user.previousUsernames) ? user.previousUsernames : []), { username: user.username, changedAt: nowIso, reason: 'roblox' }].slice(-10);
+      user.username = name;
+      changed = true;
+    }
+  }
+  if (user.displayName !== name) { user.displayName = name; changed = true; }
+  return changed;
+}
+
 function applyLink(db, user, key, account, nowIso = new Date().toISOString()) {
   const p = provider(key);
   const owner = (db.users || []).find((u) => u.id !== user.id && u.connections?.[key]?.connected && String(u.connections[key].userId) === account.userId);
@@ -210,6 +233,7 @@ function applyLink(db, user, key, account, nowIso = new Date().toISOString()) {
   }
   user.connections = user.connections || {};
   user.connections[key] = { connected: true, ...account, connectedAt: nowIso, verifiedVia: account.verifiedVia || 'oauth' };
+  if (key === 'roblox') useRobloxName(db, user, nowIso);
   return { connection: user.connections[key] };
 }
 
@@ -244,4 +268,4 @@ function activeMatchFor(db, userId) {
     && [...(m.creatorPlayerIds || [m.creatorId]), ...(m.joinerPlayerIds || [m.joinerId])].includes(userId));
 }
 
-module.exports = { LINK_KEYS, BLOCK_DURATIONS, activeBlock, blockMessage, staffDisconnect, PROVIDERS, provider, configured, startLink, finishLink, applyLink, linkCookie, redirectUri, activeMatchFor, lookupBloxlink, robloxAccount, LinkError, BLOXLINK_VERIFY_HELP };
+module.exports = { useRobloxName, LINK_KEYS, BLOCK_DURATIONS, activeBlock, blockMessage, staffDisconnect, PROVIDERS, provider, configured, startLink, finishLink, applyLink, linkCookie, redirectUri, activeMatchFor, lookupBloxlink, robloxAccount, LinkError, BLOXLINK_VERIFY_HELP };

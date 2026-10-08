@@ -153,6 +153,7 @@ function normalizeDb(db) {
 
   for (const user of db.users) {
     if (user.displayName === undefined) user.displayName = user.discordGlobalName || user.username || 'Player';
+    require('./connections').useRobloxName(db, user); // shown by Roblox username once linked
     if (!user.accountStanding) user.accountStanding = user.bannedAt ? 'suspended' : 'good';
     if (!user.platformPreference) user.platformPreference = 'both';
     if (user.maxEntryCents === undefined) user.maxEntryCents = null;
