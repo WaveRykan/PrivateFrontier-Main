@@ -19,7 +19,7 @@ PrivateFrontier is a private, Discord-gated competitive match platform for the F
 - Support controls both outside and inside live chat, required staff resolution category/reason, immutable resolution transcript snapshots plus live transcripts, feedback, duplicate/cooldown protection, reopen/emergency flows, and website<->Discord sync.
 - Safe website support attachments: PNG/JPEG/WEBP/GIF/PDF/plain text, maximum 5 files and about 15 MB total, signature validation, private authenticated retrieval for FrontierBOT.
 - Teams with Owner / Captain / Member roles, expiring invites, activity log, and ownership transfer.
-- Connections page: Discord is real; Roblox/Twitch/X are honest placeholders until their real integrations are built. First-login onboarding also shows Roblox as optional Coming Soon. Roblox unlink logic is prepared for a future verified connection and costs 2 Tokens.
+- Connections: Discord is required; Roblox and Twitch link through their official sign-in (see Piece 7). Unlinking Roblox costs 2 Tokens and waits 24 hours before a new Roblox account can be linked.
 - Referrals with qualification rules and configurable rewards; account creation by itself does not qualify.
 - Streamer Mode, privacy preview, notification preferences, global search, announcements, audit log, staff notes, account standing, and feature-specific maintenance controls.
 
@@ -31,6 +31,18 @@ PrivateFrontier is a private, Discord-gated competitive match platform for the F
 - Feature-specific maintenance switches for matches, tournaments, teams, support, Token requests, gift cards and profile edits.
 - Notifications center with tabs and a bell drop-down, one styled confirmation dialog, consistent empty/error states, and a phone menu that matches the sidebar.
 - Rubik is self-hosted; Matchmaking is retired in favour of Quick Match and the open match list.
+
+## Piece 7 additions
+
+- Reliability: every request works on one shared copy of the data, so a slow request can no longer erase a Token change made meanwhile. Basic rate limits and security headers on every response.
+- Open public matches expire after 60 minutes (Admin → Platform) and refund the creator. Two accounts on the same internet connection cannot play each other unless staff allow it per player.
+- New match room (steps, team cards, "What to do now"), step-by-step Create match with custom entry, Your matches shows the last 5, and a monthly Match history page.
+- New PF coin, sharper and easier-to-read design across the site.
+- Connect and disconnect Roblox/Twitch from Profile or Settings → Connections (needs the keys below). Admin can require a linked Roblox account to play.
+- Skill rating with ranks (Bronze → Champion after 5 placement matches), reliability score, achievements that unlock profile items, monthly leaderboard (default) and a Rating leaderboard.
+- Challenge a player from their profile: a private match only they can join or decline.
+- Several games: Admin → Platform → Games. Players only see a game picker when more than one game is switched on.
+- FrontierBOT sends important notifications (match joined, challenges, support replies, tournament start) as Discord DMs; players can turn this off in Settings.
 
 ## Environment setup
 
@@ -45,6 +57,13 @@ DISCORD_REDIRECT_URI=http://localhost:3000/auth/discord/callback
 DISCORD_INVITE_URL=
 
 For website <-> FrontierBOT support synchronization, use the same private random BOT_API_KEY in both website and bot .env files.
+
+Optional account linking. Set PUBLIC_URL to the address players use (for example https://privatefrontier.gg), then:
+
+- Roblox: create an OAuth 2.0 app at create.roblox.com → Credentials with scopes openid and profile, register the redirect PUBLIC_URL/connections/roblox/callback, and set ROBLOX_CLIENT_ID and ROBLOX_CLIENT_SECRET.
+- Twitch: create an app at dev.twitch.tv/console, register PUBLIC_URL/connections/twitch/callback, and set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.
+
+Without these keys the Connect buttons explain that linking is not switched on yet.
 
 Never commit or share .env, Discord client secrets, bot tokens, or API keys.
 

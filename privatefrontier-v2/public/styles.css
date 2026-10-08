@@ -3568,3 +3568,6 @@ button.big,.button.big{min-height:52px;padding:0 26px;font-size:16px}
 .announcement-list b{font-weight:700;color:#fff}
 .announcement-list small{font-size:13px;color:#9d9da8;overflow-wrap:anywhere}
 .announcement-list a{flex:none;font-weight:700;color:var(--cyan,#25d8ff)}
+/* Token packages have no price column (test credit only) */
+.token-package{grid-template-columns:34px minmax(0,1fr) auto!important}
+.token-package b{white-space:nowrap}

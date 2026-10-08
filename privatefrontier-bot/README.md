@@ -17,6 +17,10 @@ FrontierBOT V9 provides PrivateFrontier moderation, competition utilities, and t
 - A website reply that was posted but whose delivery acknowledgement failed is only re-acknowledged on the next sync, never posted twice.
 - Every outbox poll counts as a heartbeat: Admin → Overview and the Support queue show whether FrontierBOT is online.
 
+## Discord DMs
+
+Every 5 seconds FrontierBOT asks the website for important new notifications (match joined, you were challenged, support replies, tournament check-in and start) and sends each one as a DM with an "Open on PrivateFrontier" button. Each notification is sent at most once. If a player has DMs from server members turned off, the website records that and does not retry. Players can switch DMs off in Settings → Notification preferences. Nothing to configure beyond BOT_API_KEY; restart FrontierBOT after updating.
+
 ## Commands
 
 General: /help, /status, /website, /rules, /botinfo, /permissions, /userinfo
