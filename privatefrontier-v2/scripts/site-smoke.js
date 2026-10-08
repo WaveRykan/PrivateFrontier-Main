@@ -176,7 +176,8 @@ async function page(who, pathname, expected = 200, check = null) {
   await waitForServer();
 
   // ---- Guest
-  await page(null, '/login');
+  // The sign-in page no longer shows the decorative "System online" pill.
+  await page(null, '/login', 200, (r) => assert.doesNotMatch(r.body, /system online|sys-pill/i));
   await page(null, '/dashboard', 303);
   await page(null, '/admin', 303);
   await page(null, '/this-page-does-not-exist', 404, (r) => assert.match(r.body, /Page not found/));
