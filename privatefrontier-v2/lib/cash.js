@@ -88,7 +88,7 @@ function blockers(db, user, feature, req = null) {
 function stakeProblem(db, user, cents, { req = null, testOverride = false } = {}) {
   const o = open(db, { testOverride }); if (o.error) return o.error;
   if (!Number.isSafeInteger(cents) || cents < CASH_MIN_STAKE || cents > CASH_MAX_STAKE) return 'Cash entries are ' + usd(CASH_MIN_STAKE) + ' to ' + usd(CASH_MAX_STAKE) + '.';
-  if (!testOverride) { const b = blockers(db, user, 'cash_match', req); if (b) return b; if (!require('./terms').accepted(db, user, 'payments')) return 'Accept the payment terms first.'; }
+  if (!testOverride) { const b = blockers(db, user, 'cash_match', req); if (b) return b; if (!require('./terms').accepted(db, user, 'cash')) return 'Accept the cash-prize match terms first (/terms/money/cash).'; }
   const have = cashBalances(db, user.id).available + tokenStakeCents(db, user.id);
   if (have < cents) return 'You need ' + usd(cents) + ' of Real Money or purchased, cleared Tokens. Promotional Tokens can’t be used in cash-prize matches.';
   return '';
@@ -240,6 +240,7 @@ function withdrawalProblem(db, user, cents, { req = null, testOverride = false, 
   if (bal.available < cents) return bal.available < s.withdrawMinCents ? 'You have ' + usd(bal.available) + ' available; the minimum withdrawal is ' + usd(s.withdrawMinCents) + ' (' + usd(s.withdrawMinCents - bal.available) + ' more to go).' : 'You have only ' + usd(bal.available) + ' available to withdraw.';
   if (!testOverride) {
     const b = blockers(db, user, 'withdrawal', req); if (b) return b;
+    if (!require('./terms').accepted(db, user, 'withdrawals')) return 'Accept the withdrawal terms first (/terms/money/withdrawals).';
     if (!require('./payments').kycProviderConfigured() || user.kyc?.status !== 'verified') return 'Verify your identity before your first withdrawal.';
   }
   if (nowMs - Date.parse(user.createdAt || 0) < s.newAccountWaitDays * 86400000) return 'New accounts can withdraw after ' + s.newAccountWaitDays + ' days.';

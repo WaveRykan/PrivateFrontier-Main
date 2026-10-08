@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const querystring = require('querystring');
 
+const countries = require('./lib/countries');
 const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify, snapshotSupportTranscript, featurePaused, enabledGames } = require('./lib/store');
 const { createSession, findSession, destroySession, parseCookies, sessionCookie, clearSessionCookie, secureFlag } = require('./lib/auth');
 const security = require('./lib/security');
@@ -639,6 +640,13 @@ async function handler(req, res) {
   let db = loadDb();
   const requestIp = clientIp(req);
   const preAuth = currentUser(req, db);
+
+  // Country restrictions (lib/countries.js): a country where the website is blocked still
+  // reaches sign-in, legal pages, support and the wallet (withdrawals and refunds owed).
+  if (!countries.siteAllowedPath(pathname) && !(preAuth.user && preAuth.user.isAdmin)) {
+    const siteBlock = countries.blockMessage(db, req, preAuth.user, 'site');
+    if (siteBlock) return send(res, 451, views.errorPage({ status: 451, user: preAuth.user, title: 'Not available in your country', message: siteBlock + ' Your account, balances and any withdrawals you are owed are kept; support can help.', actions: '<a class="button primary" href="/support">Support</a>' }));
+  }
 
   if (pathname.startsWith('/api/bot/')) {
     if (!botApiAuthorized(req)) {
@@ -1506,6 +1514,8 @@ async function handler(req, res) {
       const minAgeDays = Math.max(0, Number(sec.minDiscordAgeDays || 0));
       const oldEnough = !discordCreated || Date.now() - discordCreated.getTime() >= minAgeDays * 86400000;
       if (!existing && !ownerLink) {
+        const regBlock = countries.blockMessage(db, req, null, 'registration');
+        if (regBlock) return refuse(regBlock + ' New accounts cannot be created from here.', 'signup_country_blocked', 'info');
         if (!oldEnough) return refuse('Your Discord account is too new. Discord accounts must be at least ' + minAgeDays + ' day' + (minAgeDays === 1 ? '' : 's') + ' old to join TokenBlox.', 'signup_young_discord', 'info');
         const perIp = Math.max(0, Number(sec.maxNewAccountsPerIpPerDay || 0));
         // Internal addresses (Railway's proxies) are shared by everyone, so they are never counted.
@@ -1631,6 +1641,10 @@ async function handler(req, res) {
     }
     return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
   }
+
+  if (await require('./lib/countryRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, currentUser
+  })) return;
 
   if (await require('./lib/paymentRoutes').handle({
     req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser, views
@@ -1880,6 +1894,8 @@ async function handler(req, res) {
     if (featurePaused(db, 'tournaments')) return redirect(res, '/tournaments/' + joinTournament[1] + '?msg=' + encodeURIComponent('Tournament registration and check-in are temporarily unavailable.'));
     const tournament = db.tournaments.find((item) => item.id === joinTournament[1]);
     if (!tournament) return redirect(res, '/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments');
+    if (trnBlock) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(trnBlock));
     const body = await parseBody(req);
     const result = tournamentEngine.registerEntrant(db, tournament, auth.user, String(body.teamId || ''));
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));

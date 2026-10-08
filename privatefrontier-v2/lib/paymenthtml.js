@@ -22,7 +22,7 @@ function buyPage(db, user, open, message = '') {
         <fieldset><legend>For</legend><label class="check-inline"><input type="radio" name="kind" value="tokens" checked> My wallet</label><label class="check-inline"><input type="radio" name="kind" value="giftcard"> A gift card code (single use)</label></fieldset>
         <fieldset><legend>Pay with</legend>${providers.map(([k, p], i) => `<label class="check-inline"><input type="radio" name="provider" value="${esc(k)}"${i === 0 ? ' checked' : ''}> ${esc(p.label)}</label>`).join('')}</fieldset>
         <ul class="buy-rules"><li>Purchased Tokens can be used on TokenBlox only. They <b>can't be withdrawn</b> or exchanged for money.</li><li>They arrive as "Purchased (clearing)" and become fully usable once the payment clears.</li><li>The price shown is the total. Your payment provider may add its own fees.</li></ul>
-        <label class="check-inline"><input type="checkbox" name="acceptTerms" value="1" required> I accept the <a href="/terms">payment and wallet terms</a>.</label>
+        <label class="check-inline"><input type="checkbox" name="acceptTerms" value="1" required> I accept the <a href="/terms/money/payments">payment and wallet terms</a>.</label>
         <button class="primary" type="submit">Continue to payment</button></div></form>`;
   return base.layout({ title: 'Buy Tokens', user, active: 'wallet', body: `<main class="app-shell wallet-shell">${notice(message)}<section class="page-head"><div><div class="eyebrow">WALLET</div><h1>Buy Tokens</h1></div></section>${body}</main>` });
 }

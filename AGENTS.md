@@ -179,6 +179,12 @@ Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
   - Withdrawals: `requestWithdrawal` reserves the money at once (one-time `requestKey`), with min/max, velocity, pending-count, new-account and destination-cooldown checks, KYC, and a verified payout method.
   - Withdrawal states: `W_TRANSITIONS`. Review (`finance_withdrawal_review`, two-step code) can approve, hold or reject, but never mark a payout paid. Payouts are marked processing and saved before the network call (`processPayouts`, a 60 s job). A payout with no answer becomes `unknown` and is only settled by `reconcileUnknown*` or a verified `payout.*` webhook, never re-sent.
   - `reserves(db)`: verified provider money vs. everything owed, plus the chargeback and promo reserves. `open()` closes cash features when real money is off, paused, short on reserves, or a critical integrity issue exists.
+- F7 countries and terms (`lib/countries.js`, `lib/countryRoutes.js`, `lib/countryhtml.js`, `lib/terms.js`):
+  - Countries are all 250 ISO codes. Features are site, registration, token_purchase, giftcard_purchase, giftcard_redeem, cash_match, withdrawal, tournaments and tips. Money features are blocked by default everywhere.
+  - The country comes only from `CF-IPCountry` through a verified edge (`security.edgeVerified`) plus `user.residency`. Money features need both, and they must match. Unknown, Tor or `XX` blocks money features (fail closed); the site stays open unless the owner closes it.
+  - Use `countries.blockMessage(db, req, user, feature)`. A site block leaves `siteAllowedPath` reachable (wallet, withdrawals, support, legal, sign-in).
+  - Admin → Countries: search, ticked or all shown, owner plus two-step code, audited.
+  - Money terms: `/terms/money/(payments|cash|withdrawals)`, versioned and hashed. Acceptance is kept in `db.finance.termsAcceptances` and required before purchase, cash stake and withdrawal. Texts are drafts with `[LAWYER]` markers (`terms.lawyerItems()`).
 
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 

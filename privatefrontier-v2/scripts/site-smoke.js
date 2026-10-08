@@ -90,7 +90,9 @@ const fakeApis = http.createServer((req, res) => {
   if (req.url.startsWith('/v1/users/avatar-headshot')) return reply(200, { data: [{ imageUrl: 'https://tr.rbxcdn.com/smoke/150/150/AvatarHeadshot/Png' }] });
   reply(404, {});
 });
-const FAKE_PORT = PORT + 1000;
+// The fake Bloxlink/Roblox API gets a free port from the system (a fixed offset could collide
+// with another test server and look like a network failure).
+let FAKE_PORT = 0;
 fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 
 function request(method, pathname, { who = null, form = null, json = null, headers = {}, delayBodyMs = 0 } = {}) {
@@ -168,7 +170,8 @@ async function page(who, pathname, expected = 200, check = null) {
 }
 
 (async () => {
-  await new Promise((resolve) => fakeApis.listen(FAKE_PORT, '127.0.0.1', resolve));
+  await new Promise((resolve, reject) => { fakeApis.once('error', reject); fakeApis.listen(0, '127.0.0.1', resolve); });
+  FAKE_PORT = fakeApis.address().port;
   child = spawn(process.execPath, ['server.js'], {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -1100,6 +1103,27 @@ async function page(who, pathname, expected = 200, check = null) {
     await page('admin', '/admin/finance', 200, (r) => assert.ok(r.body.includes('COVERAGE') && r.body.includes('Withdrawals'), 'the owner sees reserves and withdrawals'));
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     if ((live.finance?.withdrawals || []).length) problems.push('no withdrawal may exist');
+  }
+
+  flowsRun++; // ---- Flow: Finance F7 (countries, residence, money terms)
+  {
+    await page('mod', '/admin/countries', 403);
+    await page('admin', '/admin/countries?q=isra', 200, (r) => assert.ok(r.body.includes('Israel') && !r.body.includes('>Germany<'), 'country search works'));
+    await page('player', '/terms/money/cash', 200, (r) => assert.ok(r.body.includes('Cash-prize matches') && r.body.includes('draft'), 'the cash terms are shown as a draft'));
+    const acc = await request('POST', '/terms/money/cash/accept', { who: 'player', form: { agree: '1' } });
+    if (!/accepted/.test(decodeURIComponent(acc.headers.location || ''))) problems.push('accepting terms failed: ' + acc.headers.location);
+    const res1 = await request('POST', '/settings/residency', { who: 'player', form: { country: 'IL' } });
+    if (!/saved/.test(decodeURIComponent(res1.headers.location || ''))) problems.push('setting residence failed: ' + res1.headers.location);
+    const block = await request('POST', '/admin/countries/rules', { who: 'admin', form: { code: 'IL', feature: 'site', allow: '0' } });
+    if (!/Saved for 1 country/.test(decodeURIComponent(block.headers.location || ''))) problems.push('blocking a country failed: ' + block.headers.location);
+    if ((await request('GET', '/matches', { who: 'player' })).status !== 451) problems.push('a blocked country must not reach the matches page');
+    if ((await request('GET', '/wallet', { who: 'player' })).status !== 200) problems.push('the wallet must stay reachable in a blocked country (withdrawals and refunds owed)');
+    if ((await request('GET', '/support', { who: 'player' })).status !== 200) problems.push('support must stay reachable in a blocked country');
+    await request('POST', '/admin/countries/rules', { who: 'admin', form: { code: 'IL', feature: 'site', allow: '1' } });
+    if ((await request('GET', '/matches', { who: 'player' })).status !== 200) problems.push('unblocking must restore access');
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if (!(live.finance?.termsAcceptances || []).some((a) => a.doc === 'cash')) problems.push('the acceptance must be recorded');
+    if (!(live.auditLog || []).some((e) => e.action === 'country_rules_changed')) problems.push('country changes must be audited');
   }
 
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));

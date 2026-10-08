@@ -668,4 +668,48 @@ function giveCash(db, uid, cents) {
   assert.ok(/not available/.test(cash.withdrawalProblem(db, db.users[0], 2000)));
 })();
 
+
+// ---------------- F7: countries and money terms ----------------
+const countries = require('../lib/countries');
+const termsLib = require('../lib/terms');
+(function countryRules() {
+  const db = ownerSeed();
+  process.env.CF_EDGE_SECRET = 'edge-secret-for-finance-smoke-0001';
+  const viaEdge = (cc) => ({ headers: { 'x-tokenblox-edge': 'edge-secret-for-finance-smoke-0001', 'cf-ipcountry': cc } });
+  const spoofed = (cc) => ({ headers: { 'cf-ipcountry': cc } });
+  assert.equal(countries.networkCountry(spoofed('IL')), null, 'a country header without the Cloudflare edge secret is ignored');
+  assert.equal(countries.networkCountry(viaEdge('IL')), 'IL');
+  assert.equal(countries.networkCountry(viaEdge('T1')), null, 'Tor is unknown');
+  assert.equal(countries.networkCountry(viaEdge('XX')), null);
+  const u = db.users[0];
+  assert.equal(countries.blockMessage(db, viaEdge('IL'), u, 'site'), '', 'the website is open by default');
+  assert.ok(/confirm your country/.test(countries.blockMessage(db, spoofed('IL'), u, 'cash_match')), 'money features fail closed when the country is unknown');
+  assert.ok(/residence/.test(countries.blockMessage(db, viaEdge('IL'), u, 'cash_match')), 'money features need a declared residence');
+  assert.ok(countries.setResidence(db, u, 'IL').ok);
+  assert.ok(/30 days/.test(countries.setResidence(db, u, 'US').error), 'residence changes are limited');
+  assert.ok(/not available in Israel/.test(countries.blockMessage(db, viaEdge('IL'), u, 'cash_match')), 'cash play is blocked everywhere by default');
+  assert.ok(countries.setRules(db, owner(db), ['IL'], 'cash_match', true).ok);
+  assert.equal(countries.blockMessage(db, viaEdge('IL'), u, 'cash_match'), '', 'allowed after the owner allows it');
+  assert.ok(/country of residence/.test(countries.blockMessage(db, viaEdge('DE'), u, 'cash_match')), 'a VPN or trip to another country is refused');
+  assert.ok(countries.anyCashCountry(db));
+  assert.ok(/Choose at least one/.test(countries.setRules(db, owner(db), ['ZZ', '<script>'], 'site', false).error), 'unknown codes are ignored');
+  assert.ok(countries.setRules(db, owner(db), ['IL'], 'site', false).ok);
+  assert.ok(/Website access is not available/.test(countries.blockMessage(db, viaEdge('IL'), u, 'site')));
+  for (const path of ['/wallet', '/wallet/withdraw', '/support', '/terms', '/login']) assert.ok(countries.siteAllowedPath(path), path + ' stays reachable in a blocked country');
+  assert.ok(!countries.siteAllowedPath('/matches'));
+  assert.equal(countries.COUNTRIES.length, 250);
+  delete process.env.CF_EDGE_SECRET;
+})();
+
+(function moneyTermsAreVersioned() {
+  const db = ownerSeed();
+  const u = db.users[0];
+  assert.equal(termsLib.accepted(db, u, 'cash'), false);
+  termsLib.accept(db, u, 'cash');
+  assert.ok(termsLib.accepted(db, u, 'cash'));
+  const rec = db.finance.termsAcceptances[0];
+  assert.ok(rec.version && rec.hash && rec.at, 'the version, content hash and time are kept');
+  assert.ok(termsLib.lawyerItems().length >= 6, 'sections needing a lawyer are listed');
+})();
+
 console.log('TokenBlox finance core tests passed');

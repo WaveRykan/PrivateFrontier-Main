@@ -1041,6 +1041,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const m=db.settings.maintenance||{};
     if(m.enabled||m.transactions||m.giftCards)return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redemption is temporarily unavailable.')+'#redeem'),true;
+    {const cb=require('./countries').blockMessage(db,req,auth.user,'giftcard_redeem');if(cb)return redirect(res,'/wallet?msg='+encodeURIComponent(cb)+'#redeem'),true;}
     const body=await parseBody(req),result=giftCards.redeemGiftCard(db,auth.user,body.code);
     if(result.error){if(result.counted)saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent(result.error)+'#redeem'),true}
     saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redeemed: '+money(result.card.amountCents)+' added to your wallet.')),true;
@@ -1353,6 +1354,7 @@ async function handle(ctx){
   if(req.method==='POST'&&pathname==='/wallet/tip'){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const wantsJson=String(req.headers.accept||'').includes('application/json');
+    {const cb=require('./countries').blockMessage(db,req,auth.user,'tips');if(cb){if(wantsJson)return sendJson(res,403,{error:cb}),true;return redirect(res,'/wallet?msg='+encodeURIComponent(cb)+'#tip'),true;}}
     const body=await parseBody(req);
     const reply=(ok,message,status=200)=>wantsJson?sendJson(res,ok?200:status,{ok,message}):redirect(res,'/wallet?msg='+encodeURIComponent(message)+'#tip');
     if(featurePaused(db,'tips')||featurePaused(db,'transactions'))return reply(false,'Tips are paused for maintenance right now.',503),true;

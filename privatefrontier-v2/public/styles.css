@@ -5392,3 +5392,11 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .cash-tiles b{font-size:18px;color:#2ee6a6}
 .cash-panel p{margin:0;font-size:13px}
 @media(max-width:600px){.cash-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Finance F7: countries and money terms. */
+.ctry-table th{white-space:nowrap;font-size:12px}
+.ctry-cell{text-align:center;font-weight:800}
+.ctry-cell.on{color:#2ee6a6}
+.ctry-cell.off{color:#ff8a8a}
+.residency-settings{margin:14px 0}
+.residency-settings select{flex:1 1 240px;min-width:0}
+.legal-body h3{margin:18px 0 6px}
