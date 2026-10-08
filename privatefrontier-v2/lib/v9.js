@@ -586,14 +586,19 @@ async function handle(ctx){
     if(featurePaused(db,'profileEdits'))return redirect(res,'/settings?msg='+encodeURIComponent('Profile edits are temporarily unavailable.')),true;
     const body=await parseBody(req);
     const displayName=String(body.displayName||'').trim();
+    const vipNow=shop.isVip(auth.user);
+    // VIP perk: a name style for the gold username.
+    let styleChanged=false;
+    if(vipNow&&body.vipNameStyle!==undefined){const style=shop.VIP_NAME_STYLES.some(([k])=>k===String(body.vipNameStyle))?String(body.vipNameStyle):'gold';styleChanged=style!==shop.vipNameStyle(auth.user);auth.user.vipNameStyle=style;}
     if(displayName.length<2||displayName.length>28)return redirect(res,'/settings?msg='+encodeURIComponent('Display name must be 2–28 characters.')),true;
     const before=auth.user.displayName||auth.user.username;
-    if(displayName===before)return redirect(res,'/settings?msg='+encodeURIComponent('Display name is already set to that value.')),true;
+    if(displayName===before){if(styleChanged){saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Name style saved.')),true;}return redirect(res,'/settings?msg='+encodeURIComponent('Display name is already set to that value.')),true;}
     const lastChange=new Date(auth.user.displayNameChangedAt||0).getTime();
     const cooldownMs=DISPLAY_NAME_COOLDOWN_MS;
-    if(Number.isFinite(lastChange)&&lastChange>0&&Date.now()-lastChange<cooldownMs){
+    // VIP perk: no waiting between display name changes.
+    if(!vipNow&&Number.isFinite(lastChange)&&lastChange>0&&Date.now()-lastChange<cooldownMs){
       const left=cooldownMs-(Date.now()-lastChange),days=Math.floor(left/86400000),hours=Math.max(1,Math.ceil((left%86400000)/3600000));
-      return redirect(res,'/settings?msg='+encodeURIComponent('You can change your display name once every 7 days. Try again in '+(days?days+' day(s) and ':'')+hours+' hour(s).')),true;
+      return redirect(res,'/settings?msg='+encodeURIComponent('You can change your display name once every 7 days (VIP: any time). Try again in '+(days?days+' day(s) and ':'')+hours+' hour(s).')+'&popup=vip_only'),true;
     }
     auth.user.displayName=displayName;auth.user.displayNameChangedAt=now();
     audit(db,{actorUserId:auth.user.id,action:'display_name_updated',targetType:'user',targetId:auth.user.id,before,after:displayName});
@@ -674,11 +679,12 @@ async function handle(ctx){
   const linkRemove=pathname.match(/^\/connections\/(roblox|twitch|x)\/remove$/);
   if(req.method==='POST'&&linkRemove){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    const body=await parseBody(req),key=linkRemove[1],from=body.from==='profile'?'/profile':'/settings';
-    const back=(msg)=>(redirect(res,from+'?msg='+encodeURIComponent(msg)+'#connections'),true);
+    const body=await parseBody(req),key=linkRemove[1],from=body.from==='profile'?'/profile':body.from==='shop'?'/shop':'/settings';
+    const back=(msg)=>(redirect(res,from+'?'+(from==='/shop'?'tab=tools&':'')+'msg='+encodeURIComponent(msg)+(from==='/shop'?'':'#connections')),true);
     const c=auth.user.connections?.[key];
     if(key==='x'){if(auth.user.connections)delete auth.user.connections.x;saveDb(db);return back('X connection removed.')}
-    const p=linkedAccounts.provider(key);
+    // The Roblox unlink fee is the Shop's "Unlink Game Account" price (Admin → Platform → Shop & VIP).
+    const p={...linkedAccounts.provider(key)};if(key==='roblox')p.unlinkFeeCents=shop.shopSettings(db).unlinkCents;
     if(!c?.connected)return back('No '+p.label+' account is connected.');
     if(key==='roblox'&&linkedAccounts.activeMatchFor(db,auth.user.id))return back('Finish or cancel your current match before disconnecting Roblox.');
     if(p.unlinkFeeCents){
@@ -935,6 +941,54 @@ async function handle(ctx){
     const result=shop.buyItem(db,auth.user,type,String(body.itemId||''));
     if(result.error)return redirect(res,back+'&msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,back+'&msg='+encodeURIComponent(result.item.name+' is yours. Equip it with Customize Profile.')),true;
+  }
+  if(req.method==='GET'&&pathname==='/vip'){
+    const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.vipPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  // Stickers, Profile tools and gifts (VIP) in the Shop.
+  if(req.method==='POST'&&['/shop/sticker','/shop/tool','/shop/gift'].includes(pathname)){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    const back=pathname==='/shop/sticker'?'/shop?tab=stickers':pathname==='/shop/tool'?'/shop?tab=tools':'/shop?tab='+({avatar:'avatars',title:'titles',border:'borders',sticker:'stickers'}[String(body.kind)]||'avatars');
+    const go=(msg,extra='')=>redirect(res,back+'&msg='+encodeURIComponent(msg)+extra);
+    if(featurePaused(db,'shop'))return go('The shop is paused for maintenance.'),true;
+    if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return go('Your account cannot buy items right now.'),true;
+    let result;
+    if(pathname==='/shop/sticker'){result=shop.buySticker(db,auth.user,String(body.stickerId||''));if(!result.error){saveDb(db);return go('The '+result.item.name+' sticker is yours. Send it from the sticker button next to Send in match chat.'),true;}}
+    else if(pathname==='/shop/tool'){result=shop.useTool(db,auth.user,String(body.tool||''));if(!result.error){saveDb(db);return go(result.tool.name+' done.',result.tool.id==='streak_shield'?'&popup=streak_shield':''),true;}}
+    else{
+      const name=String(body.username||'').trim().replace(/^@/,'');const recipient=db.users.find(u=>String(u.username).toLowerCase()===name.toLowerCase());
+      if(!recipient)return go('No player is called @'+name+'.'),true;
+      result=shop.giftItem(db,auth.user,recipient,String(body.kind||''),String(body.itemId||''),{sharedNetwork:sharedNetworkConflict(db,[auth.user.id],[recipient.id])});
+      if(result.code==='vip')return go(result.error,'&popup=vip_only'),true;
+      if(!result.error){saveDb(db);return go('Gift sent: @'+recipient.username+' got '+result.name+'.'),true;}
+    }
+    return go(result.error),true;
+  }
+  // Giveaways (a VIP perk when a giveaway is VIP only).
+  if(req.method==='GET'&&pathname==='/giveaways'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(require('./giveaways').syncGiveaways(db))saveDb(db);
+    return send(res,200,v.giveawaysPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  const giveawayEnter=pathname.match(/^\/giveaways\/(gvw_[a-f0-9]+)\/enter$/);
+  if(req.method==='POST'&&giveawayEnter){
+    const auth=requireUser(req,res,db);if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayEnter[1]);
+    const result=g?require('./giveaways').enter(db,auth.user,g):{error:'Giveaway not found.'};
+    if(!result.error)saveDb(db);
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'You are entered. Good luck!')+(result.vip?'&popup=vip_only':'')),true;
+  }
+  if(req.method==='POST'&&pathname==='/admin/giveaways'){
+    const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);
+    const result=require('./giveaways').create(db,auth.user,{title:body.title,prizeTokens:body.prizeTokens,winners:body.winners,vipOnly:String(body.vipOnly||'1')==='1',minutes:body.minutes});
+    if(!result.error)saveDb(db);
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Giveaway started.')),true;
+  }
+  const giveawayStaff=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/(draw|cancel)$/);
+  if(req.method==='POST'&&giveawayStaff){
+    const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayStaff[1]);
+    const G=require('./giveaways');const result=!g?{error:'Giveaway not found.'}:giveawayStaff[2]==='draw'?G.draw(db,g,auth.user):G.cancel(db,g,auth.user);
+    if(!result.error)saveDb(db);
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||(giveawayStaff[2]==='draw'?(result.winnerIds.length?'Winners drawn and paid.':'Nobody entered, so there is no winner.'):'Giveaway cancelled.'))),true;
   }
   if(req.method==='POST'&&pathname==='/shop/vip'){
     const auth=requireUser(req,res,db);if(!auth)return true;
@@ -1329,7 +1383,9 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===report[1]);if(!m)return redirect(res,'/matches'),true;
     if(applyDeadlines(db,m)){saveDb(db)}
     if(!isCaptain(m,auth.user.id)||!['active','confirming'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Only team captains can submit the match result.')),true;
-    if(Date.now()<new Date(m.resultAvailableAt||0).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Results unlock 2 minutes after the match starts.')),true;
+    // VIP perk: VIP captains can report sooner (Admin → Platform → Shop & VIP).
+    const opensAt=shop.reportOpensAt(db,m,auth.user);
+    if(Date.now()<opensAt)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Reporting opens in '+Math.ceil((opensAt-Date.now())/1000)+' seconds.')),true;
     if(m.resultSubmissionDeadlineAt&&Date.now()>new Date(m.resultSubmissionDeadlineAt).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The result response window expired and staff review is required.')),true;
     if((m.reports||[]).some(x=>x.reporterId===auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Result already submitted.')),true;
     const body=await parseBody(req),winnerId=String(body.winnerId||''),reason=String(body.disputeReason||'different_winner');
@@ -1591,6 +1647,35 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Token economy limits updated. Platform fee remains 10%.')),true;
   }
 
+  if(req.method==='POST'&&pathname==='/admin/platform/shop'){
+    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
+    const back=(msg)=>(redirect(res,'/admin/platform?msg='+encodeURIComponent(msg)+'#shop-settings'),true);
+    const cents=(k,min,max)=>{const n=Math.round(Number(body[k])*100);return Number.isFinite(n)&&n>=min&&n<=max?n:null;};
+    const int=(k,min,max)=>{const n=Number(body[k]);return Number.isInteger(n)&&n>=min&&n<=max?n:null;};
+    const next={vipCents:cents('vipTokens',50,1000000),vipDays:int('vipDays',1,365),vipMatchLimit:int('vipMatchLimit',1,10),normalMatchLimit:int('normalMatchLimit',1,10),vipReportDelaySeconds:int('vipReportDelaySeconds',0,600),
+      resetStatsCents:cents('resetStatsTokens',0,1000000),resetEarningsCents:cents('resetEarningsTokens',0,1000000),resetAllCents:cents('resetAllTokens',0,1000000),unlinkCents:cents('unlinkTokens',0,1000000),resetCooldownDays:int('resetCooldownDays',0,365),
+      streakShieldCents:cents('streakShieldTokens',0,1000000),streakShieldMax:int('streakShieldMax',1,20),stickerSendSeconds:int('stickerSendSeconds',0,120)};
+    const bad=Object.entries(next).find(([,v])=>v===null);
+    if(bad)return back('Check the value for '+bad[0].replace(/([A-Z])/g,' $1').toLowerCase()+'.');
+    if(next.vipMatchLimit<next.normalMatchLimit)return back('VIP players should be allowed at least as many matches as everyone else.');
+    const before={...shop.shopSettings(db)};db.settings.shop={...(db.settings.shop||{}),...next};
+    audit(db,{actorUserId:auth.user.id,action:'shop_settings_updated',targetType:'platform',targetId:'shop',before,after:next});
+    saveDb(db);return back('Shop & VIP settings saved.');
+  }
+  if(req.method==='POST'&&pathname==='/admin/platform/play'){
+    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
+    const back=(msg)=>(redirect(res,'/admin/platform?msg='+encodeURIComponent(msg)+'#play-settings'),true);
+    const score=require('./score'),seen=new Set();
+    const options=String(body.firstToOptions||'').split(/[,\s]+/).filter(Boolean).map(x=>score.parseLabel(x)?.label).filter(x=>x&&!seen.has(x)&&seen.add(x));
+    if(!options.length)return back('Give at least one First to choice, for example 3, 5, 3+2.');
+    if(options.length>8)return back('Use at most 8 First to choices.');
+    const before={requireVerifiedRole:Boolean(db.settings.requireVerifiedRole),hideOpponentNames:db.settings.hideOpponentNames!==false,firstToOptions:db.settings.firstToOptions};
+    db.settings.requireVerifiedRole=String(body.requireVerifiedRole||'')==='1';
+    db.settings.hideOpponentNames=String(body.hideOpponentNames||'')==='1';
+    db.settings.firstToOptions=options;
+    audit(db,{actorUserId:auth.user.id,action:'play_settings_updated',targetType:'platform',targetId:'play',before,after:{requireVerifiedRole:db.settings.requireVerifiedRole,hideOpponentNames:db.settings.hideOpponentNames,firstToOptions:options}});
+    saveDb(db);return back('Sign-in & match settings saved.');
+  }
   if(req.method==='POST'&&pathname==='/admin/platform/timers'){
     const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
     const ready=Math.round(Number(body.readyTimeoutMinutes)*60),result=Math.round(Number(body.resultTimeoutMinutes)*60),openMinutes=Math.round(Number(body.openMatchExpiryMinutes||db.settings.openMatchExpiryMinutes||20));

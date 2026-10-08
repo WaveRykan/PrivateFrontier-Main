@@ -401,6 +401,7 @@ function supportBotView(db, request) {
     evidenceUrl: request.evidenceUrl || null,
     details: request.details || '',
     status: request.status || 'open',
+    vip: require('./lib/shop').isVip(user),
     claimedByDiscordId: request.claimedByDiscordId || null,
     claimedAt: request.claimedAt || null,
     resolvedAt: request.resolvedAt || null,
@@ -738,8 +739,9 @@ async function handler(req, res) {
       runtime.markBotPoll();
       const tickets = db.supportRequests
         .filter((r) => ['open', 'escalated'].includes(String(r.status || 'open')) && !supportDiscordChannelId(r))
-        .slice(0, 20)
-        .map((r) => supportBotView(db, r));
+        .map((r) => supportBotView(db, r))
+        .sort((a, b) => Number(b.vip) - Number(a.vip)) // VIP priority support: their rooms are made first
+        .slice(0, 20);
 
       const messages = [];
       for (const request of db.supportRequests) {
@@ -2117,6 +2119,7 @@ setInterval(() => {
     if (moderation.expireStandings(db)) changed = true;
     if (tournamentEngine.syncAllTournaments(db)) changed = true;
     if (shop.vipReminders(db)) changed = true;
+    if (require('./lib/giveaways').syncGiveaways(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {
     console.error('[v9 match deadlines]', err);

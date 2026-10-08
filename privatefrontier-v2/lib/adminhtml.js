@@ -376,9 +376,11 @@ function supportQueuePage(db, user, message = '', filters = {}) {
   const counts = {};
   for (const key of stages) counts[key] = all.filter((r) => inStage(r, key) && matchesQuery(r) && (!mine || myClaim(r))).length;
   let list = all.filter((r) => inStage(r, stage) && matchesQuery(r) && (!mine || myClaim(r)));
+  // VIP perk: open tickets from VIP players come first, then the oldest wait.
+  const vipTicket = (r) => (require('./shop').isVip(player(db, r.userId)) ? 0 : 1);
   list.sort(stage === 'resolved'
     ? (a, b) => Date.parse(b.resolvedAt || b.updatedAt || 0) - Date.parse(a.resolvedAt || a.updatedAt || 0)
-    : (a, b) => Date.parse(support.waitingSince(a) || 0) - Date.parse(support.waitingSince(b) || 0));
+    : (a, b) => vipTicket(a) - vipTicket(b) || Date.parse(support.waitingSince(a) || 0) - Date.parse(support.waitingSince(b) || 0));
   list = list.slice(0, 150);
   const bot = runtime.botStatus(nowMs);
   const stuck = all.reduce((n, r) => n + support.pendingDiscordMessages(r, nowMs, support.DISCORD_STUCK_MS).length, 0);
@@ -396,15 +398,16 @@ function supportQueuePage(db, user, message = '', filters = {}) {
     const s = support.ticketStage(r), requester = player(db, r.userId), overdue = support.isOverdue(r, nowMs);
     const claimer = support.staffNameForDiscordId(db, r.claimedByDiscordId);
     const pending = support.pendingDiscordMessages(r, nowMs).length;
-    return `<article class="ticket-row ${overdue ? 'overdue' : ''}">
+    const vipRow = require('./shop').isVip(requester);
+    return `<article class="ticket-row ${overdue ? 'overdue' : ''}${vipRow ? ' vip-ticket' : ''}">
       <span class="ticket-stage ${s}">${esc(support.STAGE_LABELS[s])}</span>
-      <div class="ticket-row-main"><b>${esc(r.categoryLabel || r.category || 'Support')} · @${esc(requester?.username || 'unknown')}</b><small>${esc(String(r.details || '').slice(0, 140))}</small></div>
+      <div class="ticket-row-main"><b>${vipRow ? '<em class="vip-badge" title="VIP · priority support">VIP</em> ' : ''}${esc(r.categoryLabel || r.category || 'Support')} · @${esc(requester?.username || 'unknown')}</b><small>${esc(String(r.details || '').slice(0, 140))}</small></div>
       <div class="ticket-row-meta"><b>${{ new: 'Opened', waiting_staff: 'Player wrote', waiting_player: 'Staff replied', escalated: 'Escalated', resolved: 'Resolved' }[s]} ${t(support.waitingSince(r), 'relative')}</b><small>${claimer ? 'Handled by ' + esc(claimer) : 'Unclaimed'}${r.matchId ? ` · <a href="/matches/${esc(r.matchId)}">match</a>` : ''}${overdue ? ' · <em class="danger-text">overdue</em>' : ''}${pending ? ` · ${pending} not in Discord yet` : ''}${!(r.discordChannelId || r.discordThreadId) && support.isOpenTicket(r) ? ' · no Discord room yet' : ''}</small></div>
       <div class="ticket-row-actions">${s === 'new' ? `<form method="post" action="/support/${esc(r.id)}/claim"><button class="secondary small" type="submit">Claim</button></form>` : ''}<a class="button primary small" href="/support/${esc(r.id)}">Open</a></div>
     </article>`;
   };
   return base.layout({ title: 'Support queue · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
-    ${pageHead(base.staffEyebrow(user), 'Support queue', 'Oldest waiting tickets come first. Claim one, reply, then resolve it with a reason.')}
+    ${pageHead(base.staffEyebrow(user), 'Support queue', 'VIP tickets come first, then the oldest wait. Claim one, reply, then resolve it with a reason.')}
     ${base.adminNav('support',db,user)}
     <div class="sync-health ${bot.online ? 'ok' : 'bad'}"><span class="bot-dot ${bot.online ? 'on' : 'off'}"></span><b>TokenBlox Bot ${esc(bot.label.toLowerCase())}</b><span>${bot.lastSeenAt ? 'Last Discord sync ' + t(bot.lastSeenAt, 'relative') + '.' : 'No Discord sync since the website restarted.'} ${stuck ? stuck + ' website repl' + (stuck === 1 ? 'y is' : 'ies are') + ' waiting to reach Discord.' : 'Every website reply has reached Discord.'}</span></div>
     <form class="admin-filter-bar" method="get" action="/admin/support">

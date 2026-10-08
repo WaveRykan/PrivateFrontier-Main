@@ -29,6 +29,7 @@ function defaultDb() {
     playerMarkers: [],
     announcements: [],
     bannedIps: [],
+    giveaways: [],
     settings: {
       platformFeePercent: 10,
       startingTestBalanceCents: 10000,
@@ -75,7 +76,7 @@ function defaultDb() {
 function normalizeDb(db) {
   const base = defaultDb();
   const oldSchema = Number(db.schemaVersion || 0);
-  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','giftCards','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps']) {
+  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','giftCards','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps','giveaways']) {
     if (!Array.isArray(db[key])) db[key] = [];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
@@ -394,10 +395,10 @@ function userLockedBalance(db, userId) {
   }
   return locked;
 }
-function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null }) {
+function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null, tipId = null, giveawayId = null }) {
   const balanceBeforeCents = userBalance(db, userId);
   const entry = {
-    id: id('txn'), userId, amountCents: Number(amountCents || 0), type, matchId, tournamentId, referralId, supportId,
+    id: id('txn'), userId, amountCents: Number(amountCents || 0), type, matchId, tournamentId, referralId, supportId, ...(tipId ? { tipId } : {}), ...(giveawayId ? { giveawayId } : {}),
     note, actorUserId, currency: 'TOKEN', balanceBeforeCents,
     balanceAfterCents: balanceBeforeCents + Number(amountCents || 0), createdAt: now()
   };

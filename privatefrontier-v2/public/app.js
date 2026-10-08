@@ -41,7 +41,7 @@
     return data;
   }
   const avatar = (d, size) => `<span class="avatar ${size} avatar-skin-${esc(d.cosmetics?.avatar || 'default')} avatar-border-${esc(d.cosmetics?.border || 'none')}">${d.avatarArt || ''}<span>${esc(String(d.displayName || d.username || '?').slice(0, 2).toUpperCase())}</span></span>`;
-  const nameClass = (d) => d.vip ? 'vip-name' : '';
+  const nameClass = (d) => d.vip ? 'vip-name vip-style-' + (d.vipStyle || 'gold') : '';
 
   let current = null;
   async function openCard(username, period = 'all') {

@@ -169,6 +169,32 @@ function shopSettings(db) {
   return out;
 }
 
+// VIP perk: a style for the gold username, chosen in Settings.
+const VIP_NAME_STYLES = [['gold', 'Gold shine'], ['ice', 'Ice'], ['flame', 'Flame'], ['aurora', 'Aurora']];
+function vipNameStyle(user) {
+  const key = String(user?.vipNameStyle || 'gold');
+  return VIP_NAME_STYLES.some(([k]) => k === key) ? key : 'gold';
+}
+// VIP perk: VIP captains can report a result sooner after the start.
+function reportOpensAt(db, match, user, nowMs = Date.now()) {
+  const normal = Date.parse(match.resultAvailableAt || 0) || 0;
+  if (!normal || !isVip(user, nowMs) || !match.startedAt) return normal;
+  return Math.min(normal, Date.parse(match.startedAt) + shopSettings(db).vipReportDelaySeconds * 1000);
+}
+// Everything VIP gives, in the order the perks page shows it.
+function vipPerks(db) {
+  const s = shopSettings(db);
+  return [
+    ['tips', 'Tip and Gift', 'Send Tokens to other players (up to ' + money(TIP_DAILY_LIMIT_CENTS) + ' a day) and buy Shop items or stickers as gifts for them.'],
+    ['name', 'Shiny golden username', 'Your username shines in gold everywhere on TokenBlox: matches, chat, leaderboards and your profile.'],
+    ['display', 'Customise Display Name', 'Change your display name whenever you like (no 7-day wait) and pick a name style: Gold shine, Ice, Flame or Aurora.'],
+    ['report', 'Quicker Submission Time', 'Report your match result after ' + Math.round(s.vipReportDelaySeconds) + ' seconds instead of ' + Math.round(Number(db?.settings?.resultDelaySeconds || 120)) + '.'],
+    ['giveaways', 'Giveaways', 'Enter VIP giveaways for free Tokens. Winners are drawn automatically when a giveaway ends.'],
+    ['support', 'Priority Support', 'Your support tickets go to the top of the staff queue and are marked VIP, on the website and in Discord.'],
+    ['matches', 'Multiple Matches at the Same Time', 'Have up to ' + s.vipMatchLimit + ' unfinished matches at once. Without VIP it is ' + s.normalMatchLimit + '.']
+  ];
+}
+
 // How many unfinished (non-tournament) matches a player may have at once.
 function matchLimitFor(db, user, nowMs = Date.now()) {
   const s = shopSettings(db);
@@ -298,5 +324,5 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
 module.exports = {
   RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
   findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip,
-  SHOP_DEFAULTS, shopSettings, matchLimitFor, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool
+  SHOP_DEFAULTS, shopSettings, matchLimitFor, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool
 };

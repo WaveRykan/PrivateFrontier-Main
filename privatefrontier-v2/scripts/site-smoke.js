@@ -387,11 +387,59 @@ async function page(who, pathname, expected = 200, check = null) {
   const vipGrant = await request('POST', '/admin/users/' + ids.jinx.id + '/vip', { who: 'admin', form: { days: '7', reason: 'Giveaway winner', returnTo: '/admin/players' } });
   if (!/has%20VIP%20until/.test(vipGrant.headers.location || '')) problems.push('staff could not give VIP: ' + vipGrant.headers.location);
 
-  flowsRun++; // ---- Flow: names. Display name once every 7 days; only staff change usernames.
-  const firstName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime' } });
-  const secondName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again' } });
+  flowsRun++; // ---- Flow: VIP perks, stickers, Profile tools, gifts, giveaways and their prices
+  await page('player', '/vip', 200, (r) => { const text = visibleText(r.body); for (const perk of ['Tip and Gift', 'Shiny golden username', 'Customise Display Name', 'Quicker Submission Time', 'Giveaways', 'Priority Support', 'Multiple Matches at the Same Time']) assert.ok(text.includes(perk), 'perk listed: ' + perk); });
+  await page('player', '/shop?tab=vip', 200, (r) => assert.match(r.body, /href="\/vip"/, 'the VIP tab has View perks'));
+  await page('player', '/shop?tab=stickers', 200, (r) => assert.match(visibleText(r.body), /only be used in\s+match chat/));
+  const stickerBuy = await request('POST', '/shop/sticker', { who: 'player', form: { stickerId: 'gg' } });
+  if (!/sticker%20is%20yours/.test(stickerBuy.headers.location || '')) problems.push('buying a sticker failed: ' + stickerBuy.headers.location);
+  await page('player', '/matches/' + ids.live1v1, 200, (r) => assert.match(r.body, /class="sticker-choice"/, 'owned stickers appear next to Send'));
+  const stickerSend = await request('POST', '/matches/' + ids.live1v1 + '/sticker', { who: 'player', form: { sticker: 'gg' } });
+  if (stickerSend.status !== 303 || /msg=/.test(stickerSend.headers.location || '')) problems.push('sending an owned sticker failed: ' + stickerSend.headers.location);
+  const stickerLocked = await request('POST', '/matches/' + ids.live1v1 + '/sticker', { who: 'player', form: { sticker: 'cope' } });
+  if (!/popup=sticker_locked/.test(stickerLocked.headers.location || '')) problems.push('a sticker the player does not own must be refused with the pop-up');
+  const live = JSON.parse((await request('GET', '/matches/' + ids.live1v1 + '/live', { who: 'player' })).body);
+  if (!live.chat.some((x) => x.sticker === 'gg' && x.stickerArt)) problems.push('the sticker should show in the live chat feed');
+  const shield = await request('POST', '/shop/tool', { who: 'player', form: { tool: 'streak_shield' } });
+  if (!/popup=streak_shield/.test(shield.headers.location || '')) problems.push('buying a Streak Shield failed: ' + shield.headers.location);
+  const reset = await request('POST', '/shop/tool', { who: 'player', form: { tool: 'reset_stats' } });
+  const resetAgain = await request('POST', '/shop/tool', { who: 'player', form: { tool: 'reset_all' } });
+  if (!/Reset%20Stats%20done/.test(reset.headers.location || '') || !/reset%20again%20in/.test(resetAgain.headers.location || '')) problems.push('resets work once per cooldown: ' + reset.headers.location + ' / ' + resetAgain.headers.location);
+  const giftNoVip = await request('POST', '/shop/gift', { who: 'helper', form: { kind: 'sticker', itemId: 'ez', username: ids.vortex.username } });
+  if (!/popup=vip_only/.test(giftNoVip.headers.location || '')) problems.push('gifts need VIP: ' + giftNoVip.headers.location);
+  const gift = await request('POST', '/shop/gift', { who: 'player', form: { kind: 'sticker', itemId: 'ez', username: ids.jinx.username } });
+  if (!/Gift%20sent/.test(gift.headers.location || '')) problems.push('a VIP gift should go through: ' + gift.headers.location);
+  await page('player', '/giveaways', 200);
+  const gwMake = await request('POST', '/admin/giveaways', { who: 'admin', form: { title: 'Smoke drop', prizeTokens: '3', winners: '1', minutes: '60', vipOnly: '1' } });
+  if (!/Giveaway%20started/.test(gwMake.headers.location || '')) problems.push('staff could not start a giveaway: ' + gwMake.headers.location);
+  const gwPage = (await request('GET', '/giveaways', { who: 'player' })).body;
+  const gwId = (gwPage.match(/\/giveaways\/(gvw_[a-f0-9]+)\/enter/) || [])[1];
+  if (!gwId) problems.push('a VIP player should see Enter giveaway');
+  else {
+    await request('POST', '/giveaways/' + gwId + '/enter', { who: 'player', form: {} });
+    const twice = await request('POST', '/giveaways/' + gwId + '/enter', { who: 'player', form: {} });
+    if (!/already%20entered/.test(twice.headers.location || '')) problems.push('entering twice must be refused');
+    const staffEnter = await request('POST', '/giveaways/' + gwId + '/enter', { who: 'helper', form: {} });
+    if (!/Staff%20cannot/.test(staffEnter.headers.location || '')) problems.push('staff cannot enter giveaways');
+    const drawn = await request('POST', '/admin/giveaways/' + gwId + '/draw', { who: 'admin', form: {} });
+    if (!/Winners%20drawn/.test(drawn.headers.location || '')) problems.push('drawing the giveaway failed: ' + drawn.headers.location);
+    await page('player', '/transactions', 200, (r) => assert.match(visibleText(r.body), /Giveaway: Smoke drop/, 'the prize is in the winner\'s transactions'));
+  }
+  const shopSettings = await request('POST', '/admin/platform/shop', { who: 'admin', form: { vipTokens: '4', vipDays: '30', vipMatchLimit: '6', normalMatchLimit: '1', vipReportDelaySeconds: '60', resetStatsTokens: '2', resetEarningsTokens: '3', resetAllTokens: '4', unlinkTokens: '2', resetCooldownDays: '30', streakShieldTokens: '1.5', streakShieldMax: '3', stickerSendSeconds: '8' } });
+  if (!/Shop%20%26%20VIP%20settings%20saved/.test(shopSettings.headers.location || '')) problems.push('staff could not save Shop & VIP prices: ' + shopSettings.headers.location);
+  await page('player', '/vip', 200, (r) => assert.match(visibleText(r.body), /4 Tokens for 30 days|Extend/, 'the VIP page uses the saved price'));
+  const modShop = await request('POST', '/admin/platform/shop', { who: 'mod', form: { vipTokens: '1' } });
+  if (modShop.status !== 403) problems.push('a Mod without Platform settings must not change prices: ' + modShop.status);
+
+  flowsRun++; // ---- Flow: names. Display name once every 7 days (VIP: any time); only staff change usernames.
+  const firstName = await request('POST', '/settings/identity', { who: 'helper', form: { displayName: 'Warden Prime' } });
+  const secondName = await request('POST', '/settings/identity', { who: 'helper', form: { displayName: 'Warden Again' } });
   if (!/Display%20name%20saved/.test(firstName.headers.location || '')) problems.push('first display name change should save: ' + firstName.headers.location);
-  if (!/once%20every%207%20days/.test(secondName.headers.location || '')) problems.push('a second display name change within 7 days must be refused: ' + secondName.headers.location);
+  if (!/once%20every%207%20days/.test(secondName.headers.location || '') || !/popup=vip_only/.test(secondName.headers.location || '')) problems.push('a second display name change within 7 days must be refused (with the VIP pop-up): ' + secondName.headers.location);
+  const vipName1 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime', vipNameStyle: 'aurora' } });
+  const vipName2 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again', vipNameStyle: 'aurora' } });
+  if (!/Display%20name%20saved/.test(vipName1.headers.location || '') || !/Display%20name%20saved/.test(vipName2.headers.location || '')) problems.push('VIP players can change their display name any time: ' + vipName2.headers.location);
+  await page('player', '/settings', 200, (r) => assert.match(r.body, /vip-style-aurora/, 'the chosen VIP name style is used'));
   const selfRename = await request('POST', '/admin/users/' + ids.jinx.id + '/username', { who: 'rival', form: { username: 'JinxNew', reason: 'Trying it myself' } });
   if (selfRename.status !== 403) problems.push('a player must not be able to change usernames (got ' + selfRename.status + ')');
   const staffRename = await request('POST', '/admin/users/' + ids.jinx.id + '/username', { who: 'admin', form: { username: 'JinxRenamed', reason: 'Asked in a ticket', returnTo: '/admin/players' } });

@@ -123,6 +123,7 @@ function cardData(db, viewer, target, period = 'all') {
     self: viewer.id === target.id,
     vip: isVip(target),
     role: require('./roles').roleOf(target),
+    vipStyle: shop.vipNameStyle(target),
     joinedAt: target.createdAt || null,
     cosmetics: cosmeticsOf(target),
     avatarArt: artOf(target),
