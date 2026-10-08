@@ -6,6 +6,7 @@
 const OPEN_STATUSES = ['open', 'escalated'];
 const STAGE_LABELS = {
   new: 'New · unclaimed',
+  on_hold: 'On hold · unclaimed',
   waiting_staff: 'Waiting on staff',
   waiting_player: 'Waiting on player',
   escalated: 'Escalated',
@@ -19,9 +20,25 @@ const DISCORD_STUCK_MS = 2 * 60 * 1000;
 // opened, and starts again when it is reopened or a staff member lets go of it.
 const UNCLAIMED_CLOSE_MS = 30 * 60 * 1000;
 function unclaimedClosesAt(request) {
-  if (String(request?.status || '') !== 'open' || request.claimedByDiscordId) return 0;
+  if (String(request?.status || '') !== 'open' || request.claimedByDiscordId || request.onHoldAt) return 0;
   const start = Math.max(Date.parse(request.createdAt || 0) || 0, Date.parse(request.claimClockAt || 0) || 0);
   return start ? start + UNCLAIMED_CLOSE_MS : 0;
+}
+
+// Discord queue rooms. A new ticket waits as a card in its group's room until a staff member
+// claims it; claiming opens a private room with only the player and that staff member.
+const QUEUE_GROUPS = {
+  matchmaking: { label: 'Matchmaking', categories: ['not_marking', 'cheating', 'match_issue', 'rules'] },
+  tournament: { label: 'Tournament', categories: ['tournament'] },
+  system: { label: 'System', categories: ['bugs', 'payment', 'general', 'account'] }
+};
+function ticketGroup(category) {
+  for (const [key, g] of Object.entries(QUEUE_GROUPS)) if (g.categories.includes(String(category || ''))) return key;
+  return 'system';
+}
+// Waiting in the queue: open and nobody has claimed it.
+function inQueue(request) {
+  return String(request?.status || '') === 'open' && !request.claimedByDiscordId;
 }
 
 function isOpenTicket(request) {
@@ -40,7 +57,7 @@ function ticketStage(request) {
   const status = String(request?.status || 'open');
   if (status === 'escalated') return 'escalated';
   if (!OPEN_STATUSES.includes(status)) return 'resolved';
-  if (!request.claimedByDiscordId) return 'new';
+  if (!request.claimedByDiscordId) return request.onHoldAt ? 'on_hold' : 'new';
   const last = lastConversationMessage(request);
   return last && last.authorRole === 'staff' ? 'waiting_player' : 'waiting_staff';
 }
@@ -49,6 +66,7 @@ function ticketStage(request) {
 function waitingSince(request) {
   const stage = ticketStage(request);
   if (stage === 'new') return request.createdAt;
+  if (stage === 'on_hold') return request.onHoldAt || request.createdAt;
   if (stage === 'escalated') return request.emergencyEscalatedAt || request.updatedAt || request.createdAt;
   if (stage === 'resolved') return request.resolvedAt || request.updatedAt || request.createdAt;
   return lastConversationMessage(request)?.createdAt || request.claimedAt || request.createdAt;
@@ -89,6 +107,9 @@ function staffNameForDiscordId(db, discordId) {
 }
 
 module.exports = {
+  QUEUE_GROUPS,
+  ticketGroup,
+  inQueue,
   UNCLAIMED_CLOSE_MS,
   unclaimedClosesAt,
   OPEN_STATUSES,

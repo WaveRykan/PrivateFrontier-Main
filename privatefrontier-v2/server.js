@@ -451,6 +451,12 @@ function supportBotView(db, request) {
     reopenRequest: request.reopenRequest || null,
     discordChannelId: supportDiscordChannelId(request) || null,
     discordStaffMessageId: request.discordStaffMessageId || null,
+    group: require('./lib/support').ticketGroup(request.category),
+    onHoldAt: request.onHoldAt || null,
+    discordQueueChannelId: request.discordQueueChannelId || null,
+    discordQueueMessageId: request.discordQueueMessageId || null,
+    discordQueueVersion: Number(request.discordQueueVersion || 0),
+    closesAt: require('./lib/support').unclaimedClosesAt(request) ? new Date(require('./lib/support').unclaimedClosesAt(request)).toISOString() : null,
     discordStateVersion: Number(request.discordStateVersion || 0),
     createdAt: request.createdAt
   };
@@ -492,6 +498,45 @@ function rateLimitWait(key, limit, windowMs) {
   while (rateBuckets.size > 50000) rateBuckets.delete(rateBuckets.keys().next().value);
   return bucket.count > limit ? Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000)) : 0;
 }
+// Minimum wait between repeats of one action by the same player: [path, ms, what they can do].
+const ACTION_COOLDOWNS = [
+  [/^\/support$/, 120000, 'open another ticket'],
+  [/^\/support\/[^/]+\/reply$/, 3000, 'send another reply'],
+  [/^\/support\/[^/]+\/(reopen-request|emergency)$/, 60000, 'do that again'],
+  [/^\/support\/[^/]+\/(feedback|cancel)$/, 5000],
+  [/^\/matches\/create$/, 15000, 'create another match'],
+  [/^\/matches\/quick$/, 5000, 'use Quick Match again'],
+  [/^\/matches\/code$/, 3000, 'try another code'],
+  [/^\/matches\/[^/]+\/join$/, 3000, 'join again'],
+  [/^\/matches\/[^/]+\/chat$/, 1200, 'send another message'],
+  [/^\/matches\/[^/]+\/sticker$/, 4000, 'send another sticker'],
+  [/^\/matches\/[^/]+\/(cancel-before-start|cancel-vote|decline-challenge)$/, 4000],
+  [/^\/matches\/[^/]+\/call-staff$/, 120000, 'call staff again'],
+  [/^\/matches\/[^/]+\/(report|evidence)$/, 5000, 'send that again'],
+  [/^\/matches\/[^/]+\/(host-server|regenerate-code)$/, 5000],
+  [/^\/matches\/[^/]+\/(no-show|here|ready|next|offer|rematch)$/, 2000],
+  [/^\/matches\/presets\//, 2000],
+  [/^\/players\/[^/]+\/marker$/, 3000],
+  [/^\/wallet\/tip$/, 10000, 'send another tip'],
+  [/^\/wallet\/token-request$/, 60000, 'request Tokens again'],
+  [/^\/wallet\/redeem$/, 5000, 'redeem another code'],
+  [/^\/shop\/(buy|vip|gift|sticker|tool)$/, 4000],
+  [/^\/giveaways\/[^/]+\/enter$/, 3000],
+  [/^\/teams\/create$/, 30000, 'create another team'],
+  [/^\/teams\/[^/]+\/invite$/, 10000, 'send another invite'],
+  [/^\/teams\/[^/]+\/(leave|remove|role|transfer|delete)$/, 3000],
+  [/^\/teams\/invites\/[^/]+\/(accept|decline)$/, 2000],
+  [/^\/tournaments\/[^/]+\/(join|withdraw|check-in|queue|leave-queue)$/, 4000],
+  [/^\/settings\//, 3000, 'save again'],
+  [/^\/profile\/customize$/, 3000, 'save again'],
+  [/^\/connections\//, 3000],
+  [/^\/onboarding/, 1000],
+  [/^\/history\/clear$/, 30000],
+  [/^\/notifications\//, 1000]
+];
+const actionCooldowns = new Map();
+// The page tests click faster than any person; they may switch cooldowns off, never in production.
+const COOLDOWNS_OFF_FOR_TESTS = process.env.NODE_ENV !== 'production' && process.env.PF_TEST_NO_COOLDOWNS === '1';
 function sweepRateBuckets(nowMs = Date.now()) {
   for (const [k, b] of rateBuckets) if (nowMs > b.resetAt) rateBuckets.delete(k);
 }
@@ -764,6 +809,11 @@ async function handler(req, res) {
         user = ensureDiscordUser(db, identity, { roles: [] }, '', { grantStarter: false }).user;
       }
       if (user.bannedAt) return sendJson(res, 403, { message: 'TokenBlox access is restricted for this user.' });
+      {
+        const latest = db.supportRequests.filter((r) => r.userId === user.id).reduce((m, r) => Math.max(m, Date.parse(r.createdAt || 0) || 0), 0);
+        if (Date.now() - latest < 120000) return sendJson(res, 429, { message: 'Please wait ' + Math.ceil((120000 - (Date.now() - latest)) / 1000) + ' seconds before opening another ticket.' });
+        if (db.supportRequests.filter((r) => r.userId === user.id && ['open', 'escalated'].includes(String(r.status || ''))).length >= 3) return sendJson(res, 429, { message: 'You already have 3 open tickets. Finish one before opening another.' });
+      }
 
       let match = null;
       if (matchId) {
@@ -822,8 +872,11 @@ async function handler(req, res) {
 
     if (req.method === 'GET' && pathname === '/api/bot/support/outbox') {
       runtime.markBotPoll();
+      // Private rooms are made only once a staff member claimed the ticket (or it was escalated).
+      // Unclaimed tickets wait as a card in their group's queue room instead.
+      const supportLib = require('./lib/support');
       const tickets = db.supportRequests
-        .filter((r) => ['open', 'escalated'].includes(String(r.status || 'open')) && !supportDiscordChannelId(r))
+        .filter((r) => ['open', 'escalated'].includes(String(r.status || 'open')) && !supportDiscordChannelId(r) && (r.claimedByDiscordId || String(r.status) === 'escalated'))
         .map((r) => supportBotView(db, r))
         .sort((a, b) => Number(b.vip) - Number(a.vip)) // VIP priority support: their rooms are made first
         .slice(0, 20);
@@ -868,7 +921,58 @@ async function handler(req, res) {
         .slice(0, 50)
         .map((request) => ({ request: supportBotView(db, request) }));
 
-      return sendJson(res, 200, { tickets, messages: messages.slice(0, 50), updates, reopenRequests });
+      const queue = db.supportRequests
+        .filter((r) => supportLib.inQueue(r) && !r.discordQueueMessageId)
+        .map((r) => supportBotView(db, r))
+        .sort((a, b) => Number(b.vip) - Number(a.vip))
+        .slice(0, 20);
+      // Queue cards to change: removed once the ticket is claimed or closed, edited on hold changes.
+      const queueUpdates = db.supportRequests
+        .filter((r) => r.discordQueueMessageId && (!supportLib.inQueue(r) || Number(r.discordQueueVersion || 0) > Number(r.discordQueueDelivered || 0)))
+        .slice(0, 50)
+        .map((r) => ({ version: Number(r.discordQueueVersion || 0), remove: !supportLib.inQueue(r), request: supportBotView(db, r) }));
+
+      return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests });
+    }
+
+    // Queue cards: where the bot posted a ticket's card, and when it changed or removed it.
+    const queueLink = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/queue-(link|done)$/);
+    if (req.method === 'POST' && queueLink) {
+      const request = db.supportRequests.find((r) => r.id === queueLink[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      const body = await parseJsonBody(req);
+      if (queueLink[2] === 'link') {
+        const channelId = String(body.channelId || ''), messageId = String(body.messageId || '');
+        if (!/^\d{10,30}$/.test(channelId) || !/^\d{10,30}$/.test(messageId)) return sendJson(res, 400, { message: 'Valid channel and message IDs required.' });
+        request.discordQueueChannelId = channelId; request.discordQueueMessageId = messageId;
+        request.discordQueueDelivered = Number(request.discordQueueVersion || 0);
+      } else {
+        if (body.removed) { request.discordQueueChannelId = null; request.discordQueueMessageId = null; }
+        request.discordQueueDelivered = Math.max(Number(request.discordQueueDelivered || 0), Number(body.version || 0));
+      }
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+    const byId = pathname.match(/^\/api\/bot\/support\/by-id\/(sup_[a-f0-9]+)$/);
+    if (req.method === 'GET' && byId) {
+      const request = db.supportRequests.find((r) => r.id === byId[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      return sendJson(res, 200, { request: supportBotView(db, request) });
+    }
+    // Staff in Discord: put a queued ticket on hold (or remove the hold), or close it without claiming.
+    const queueAction = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/(hold|close-unclaimed)$/);
+    if (req.method === 'POST' && queueAction) {
+      const request = db.supportRequests.find((r) => r.id === queueAction[1]);
+      if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
+      const body = await parseJsonBody(req);
+      const discordId = String(body.discordId || '').trim();
+      if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
+      const staffUser = db.users.find((u) => u.discordId === discordId);
+      const who = { actorUserId: staffUser?.id || null, actorDiscordId: discordId, actorName: staffUser ? '@' + staffUser.username : 'Discord staff' };
+      const result = queueAction[2] === 'hold' ? v9.holdTicket(db, request, { ...who, hold: body.hold !== false }) : v9.closeUnclaimedTicket(db, request, { ...who, reason: body.reason });
+      if (result.error) return sendJson(res, 409, { message: result.error });
+      saveDb(db);
+      return sendJson(res, 200, { request: supportBotView(db, request) });
     }
 
     const linkSupport = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/link$/);
@@ -1047,6 +1151,8 @@ async function handler(req, res) {
       }
       request.claimedByDiscordId = discordId;
       request.claimedAt = now();
+      request.onHoldAt = null;
+      request.onHoldBy = null;
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
       notify(db, request.userId, 'ticket_claimed', takeover && previousClaim !== discordId ? 'Ticket taken over' : 'Ticket claimed', 'Support staff is handling ' + request.id + '.', '/support/' + request.id);
@@ -1261,6 +1367,26 @@ async function handler(req, res) {
     const money = /^\/(wallet|shop|vip|gift|giveaways)/.test(pathname);
     const wait = rateLimitWait('u:' + preAuth.user.id + ':' + routeKey, money ? 15 : 40, 60000);
     if (wait) return tooManyRequests(req, res, requestIp, wait, preAuth.user);
+  }
+
+  // Anti-spam: a minimum wait between repeats of the same action by one player (on top of the
+  // per-minute budgets above). Refused repeats go back to the page with a short message.
+  if (req.method === 'POST' && preAuth.user && !COOLDOWNS_OFF_FOR_TESTS) {
+    const cd = ACTION_COOLDOWNS.find(([re]) => re.test(pathname));
+    if (cd) {
+      const key = 'cd:' + preAuth.user.id + ':' + cd[0].source;
+      const last = actionCooldowns.get(key) || 0, nowMs = Date.now();
+      if (nowMs - last < cd[1]) {
+        const secs = Math.max(1, Math.ceil((cd[1] - (nowMs - last)) / 1000));
+        const text = 'Slow down: you can ' + (cd[2] || 'do that again') + ' in ' + secs + ' second' + (secs === 1 ? '' : 's') + '.';
+        if (/json/i.test(String(req.headers.accept || '')) || pathname.startsWith('/api/')) return sendJson(res, 429, { message: text }, { 'Retry-After': String(secs) });
+        let back = '/dashboard';
+        try { const ref = new URL(String(req.headers.referer || ''), 'http://x'); if (ref.host === String(req.headers.host || '') && ref.pathname.startsWith('/')) back = ref.pathname; } catch {}
+        return redirect(res, back + '?msg=' + encodeURIComponent(text));
+      }
+      actionCooldowns.set(key, nowMs);
+      if (actionCooldowns.size > 100000) for (const [k, t] of actionCooldowns) if (nowMs - t > 300000) actionCooldowns.delete(k);
+    }
   }
 
   if (req.method === 'GET' && pathname === '/discord') {

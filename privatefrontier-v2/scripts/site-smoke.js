@@ -170,7 +170,7 @@ async function page(who, pathname, expected = 200, check = null) {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
     env: {
-      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1',
+      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1',
       PUBLIC_URL: 'http://127.0.0.1:' + PORT,
       X_CLIENT_ID: 'site-smoke-x', X_CLIENT_SECRET: 'site-smoke-x-secret',
       TWITCH_CLIENT_ID: 'site-smoke-twitch', TWITCH_CLIENT_SECRET: 'site-smoke-twitch-secret',
@@ -557,6 +557,67 @@ async function page(who, pathname, expected = 200, check = null) {
   const relink = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
   if (!relink.tickets.some((t) => t.id === ids.supportOpen)) problems.push('ticket with a deleted room should be queued for a new room');
   await page('admin', '/admin', 200, (r) => assert.match(visibleText(r.body), /Online/, 'bot shows online after polling'));
+
+  flowsRun++; // ---- Flow: ticket queue rooms (card until claimed, hold, close without claiming, private room after a claim)
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const staffDiscord = readLive().users.find((u) => u.id === ids.admin.id)?.discordId || '200000000000000002';
+    const owners = { rival: ids.jinx.id, mod: ids.mod.id, helper: ids.helper.id };
+    const openTicket = async (who, category, details) => {
+      const made = await request('POST', '/support', { who, form: { category, details, matchLink: category === 'rules' ? ids.settled : '' } });
+      const t = readLive().supportRequests.filter((r) => r.userId === owners[who] && r.status === 'open' && !r.claimedByDiscordId && r.details === details).pop();
+      if (!t) throw new Error('could not open a ' + category + ' ticket as ' + who + ': ' + decodeURIComponent(made.headers.location || ''));
+      return t;
+    };
+    try {
+    const t1 = await openTicket('rival', 'general', 'Queue flow test: please ignore this one.');
+    let box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    const card = (box.queue || []).find((t) => t.id === t1?.id);
+    if (!card || card.group !== 'system' || !card.closesAt) problems.push('a new ticket should wait as a card in the System queue room with a closing time');
+    if ((box.tickets || []).some((t) => t.id === t1?.id)) problems.push('no private room may be made before a staff member claims the ticket');
+    await request('POST', '/api/bot/support/' + t1.id + '/queue-link', { headers: auth, json: { channelId: '1557734705636442173', messageId: '300000000000000001' } });
+    box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    if ((box.queue || []).some((t) => t.id === t1.id)) problems.push('a posted card must not be posted twice');
+    // On hold from Discord: the timer stops and the card is updated.
+    const held = await request('POST', '/api/bot/support/' + t1.id + '/hold', { headers: auth, json: { discordId: staffDiscord, hold: true } });
+    const heldView = JSON.parse(held.body).request || {};
+    if (!heldView.onHoldAt || heldView.closesAt) problems.push('on hold must stop the 30-minute timer');
+    box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    const upd = (box.queueUpdates || []).find((x) => x.request.id === t1.id);
+    if (!upd || upd.remove) problems.push('the card should be updated (not removed) when put on hold');
+    await request('POST', '/api/bot/support/' + t1.id + '/queue-done', { headers: auth, json: { version: upd?.version || 0, removed: false } });
+    // Close without claiming needs a reason the player sees.
+    const noReason = await request('POST', '/api/bot/support/' + t1.id + '/close-unclaimed', { headers: auth, json: { discordId: staffDiscord, reason: 'no' } });
+    if (noReason.status !== 409) problems.push('closing without a reason must be refused');
+    await request('POST', '/api/bot/support/' + t1.id + '/close-unclaimed', { headers: auth, json: { discordId: staffDiscord, reason: 'Duplicate of the ticket you opened earlier.' } });
+    const closed = readLive().supportRequests.find((r) => r.id === t1.id);
+    if (closed.status !== 'resolved' || closed.resolutionCategory !== 'Closed without claim' || !/Duplicate/.test(closed.resolutionReason || '')) problems.push('close without claiming failed');
+    box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    if (!(box.queueUpdates || []).some((x) => x.request.id === t1.id && x.remove)) problems.push('a closed ticket\'s card must be removed');
+    // Claiming moves the ticket out of the queue into a private room (player + the claimer).
+    const t2 = await openTicket('mod', 'tournament', 'Queue flow test: claim this one.');
+    await request('POST', '/api/bot/support/' + t2.id + '/queue-link', { headers: auth, json: { channelId: '1557704728857546873', messageId: '300000000000000002' } });
+    const t2card = JSON.parse((await request('GET', '/api/bot/support/by-id/' + t2.id, { headers: auth })).body).request;
+    if (t2card.group !== 'tournament') problems.push('Tournament Issue belongs to the Tournament queue room');
+    await request('POST', '/api/bot/support/' + t2.id + '/claim', { headers: auth, json: { discordId: staffDiscord } });
+    box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    const roomTicket = (box.tickets || []).find((t) => t.id === t2.id);
+    if (!roomTicket || roomTicket.claimedByDiscordId !== staffDiscord) problems.push('a claimed ticket should get a private room for the claimer');
+    if (!(box.queueUpdates || []).some((x) => x.request.id === t2.id && x.remove)) problems.push('a claimed ticket\'s card must disappear');
+    // The same tools on the website.
+    const t3 = await openTicket('helper', 'account', 'Queue flow test: website tools.');
+    await page('admin', '/support/' + t3.id, 200, (r) => { assert.match(r.body, /Put on hold/); assert.match(r.body, /Close without claiming/); });
+    await request('POST', '/support/' + t3.id + '/hold', { who: 'admin', form: {} });
+    if (!readLive().supportRequests.find((r) => r.id === t3.id).onHoldAt) problems.push('staff could not put a ticket on hold on the website');
+    await page('admin', '/admin/support?stage=on_hold', 200, (r) => assert.ok(r.body.includes(t3.id), 'held tickets have their own tab'));
+    await request('POST', '/support/' + t3.id + '/unhold', { who: 'admin', form: {} });
+    const short = await request('POST', '/support/' + t3.id + '/close-unclaimed', { who: 'admin', form: { reason: 'x' } });
+    if (!/Explain/.test(decodeURIComponent(short.headers.location || ''))) problems.push('closing on the website needs a reason');
+    await request('POST', '/support/' + t3.id + '/close-unclaimed', { who: 'admin', form: { reason: 'Please ask this in the tournament channel instead.' } });
+    if (readLive().supportRequests.find((r) => r.id === t3.id).status !== 'resolved') problems.push('staff could not close an unclaimed ticket on the website');
+    if (readLive().supportRequests.find((r) => r.id === t3.id).discordChannelId) problems.push('a ticket closed before a claim never gets a room');
+    } catch (err) { problems.push('ticket queue flow: ' + err.message); }
+  }
 
   flowsRun++; // ---- Flow: TokenBlox Bot Discord DMs (the challenge above is DM-worthy for the rival)
   const dms = JSON.parse((await request('GET', '/api/bot/notifications/outbox', { headers: auth })).body).notifications || [];

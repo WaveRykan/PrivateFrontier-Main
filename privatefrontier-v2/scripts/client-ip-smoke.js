@@ -170,10 +170,31 @@ async function sharedProxyAddress() {
   } finally { stop(child); }
 }
 
+// Anti-spam cooldowns: repeating the same action too fast is refused with a short message, other
+// players are not affected, and the test-only switch never works in production.
+async function actionCooldowns() {
+  for (const env of [{}, { NODE_ENV: 'production', PF_TEST_NO_COOLDOWNS: '1', LEDGER_SECRET: 'cooldown-test-ledger-secret-0123456789' }]) {
+    const { box, sessions, ids } = makeBox();
+    const { port, child } = await boot(box, env);
+    try {
+      const chat = (who, text) => send(port, 'POST', '/matches/' + ids.live1v1 + '/chat', { cookie: 'pf_session=' + sessions[who], referer: 'http://127.0.0.1:' + port + '/matches/' + ids.live1v1, host: '127.0.0.1:' + port, origin: 'http://127.0.0.1:' + port }, 'message=' + encodeURIComponent(text));
+      const first = await chat('player', 'gl hf');
+      assert.ok(!/Slow%20down/.test(first.headers.location || ''), 'the first message goes through: ' + first.headers.location);
+      const second = await chat('player', 'spam');
+      assert.match(second.headers.location || '', /^\/matches\/mat_[a-f0-9]+\?msg=Slow%20down/, 'a second message right away is refused (' + (env.NODE_ENV || 'development') + ')');
+      const ticket = (n) => send(port, 'POST', '/support', { cookie: 'pf_session=' + sessions.rival, host: '127.0.0.1:' + port, origin: 'http://127.0.0.1:' + port }, 'category=general&details=' + encodeURIComponent('Cooldown test ticket number ' + n));
+      await ticket(1);
+      const again = await ticket(2);
+      assert.match(decodeURIComponent(again.headers.location || ''), /Slow down: you can open another ticket/, 'a second ticket right away is refused');
+    } finally { stop(child); }
+  }
+}
+
 (async () => {
   await cloudflareOnly();
   await cloudflareWithoutLock();
   await sharedProxyAddress();
+  await actionCooldowns();
   console.log('TokenBlox client IP tests passed');
 })().catch((err) => {
   console.error(err);

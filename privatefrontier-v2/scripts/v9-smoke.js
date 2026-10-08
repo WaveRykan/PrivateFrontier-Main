@@ -245,6 +245,21 @@ function seed() {
   assert.equal(expireUnclaimedTickets(db),false,'nothing else to close');
 })();
 
+// Ticket queue rooms by category, and on hold stops the 30-minute timer.
+(function testTicketQueueGroups() {
+  const support=require('../lib/support');
+  for(const c of ['not_marking','cheating','match_issue','rules'])assert.equal(support.ticketGroup(c),'matchmaking',c);
+  assert.equal(support.ticketGroup('tournament'),'tournament');
+  for(const c of ['bugs','payment','general','account'])assert.equal(support.ticketGroup(c),'system',c);
+  const r={status:'open',createdAt:new Date(Date.now()-40*60000).toISOString()};
+  assert.ok(support.unclaimedClosesAt(r)>0);
+  r.onHoldAt=new Date().toISOString();
+  assert.equal(support.unclaimedClosesAt(r),0,'a ticket on hold does not close by itself');
+  const { expireUnclaimedTickets }=require('../lib/v9');
+  const db=seed();r.id='sup_hold1';r.userId='usr_1';r.messages=[];db.supportRequests.push(r);
+  assert.equal(expireUnclaimedTickets(db),false);assert.equal(r.status,'open');
+})();
+
 // Opponents stay hidden until the match starts in every kind of match.
 (function testHiddenInEveryMatchType() {
   const identity=require('../lib/identity');

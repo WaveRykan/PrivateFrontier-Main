@@ -4,7 +4,15 @@ TokenBlox Bot V9 provides TokenBlox moderation, competition utilities, and the D
 
 ## V9 support behavior
 
-- Website-created requests create separate private Discord ticket rooms.
+- New tickets first wait as a card in a queue room, with **Claim Ticket**, **On Hold** and **Close Without Claiming** buttons:
+  - **Matchmaking** room (`TICKET_ROOM_MATCHMAKING`, default `1557704728857546873`): Opponent Not Marking, Opponent Cheating, Match Issue and Settings / Rule Issue.
+  - **Tournament** room (`TICKET_ROOM_TOURNAMENT`, default `1557732263108812910`): Tournament Issue.
+  - **System** room (`TICKET_ROOM_SYSTEM`, default `1557734705636442173`): Bug Report, Payment / Withdrawal, General Support and Account Issue.
+- **Claim Ticket** removes the card and opens a private room with only the player and the staff member who claimed it. No staff roles are added. A takeover or unclaim swaps that staff member.
+- **On Hold** keeps the ticket open. Otherwise a ticket nobody claims closes after 30 minutes.
+- **Close Without Claiming** asks for a reason, and the player sees it.
+- When a ticket is resolved, its room is closed: the player can no longer write, and the room is renamed `closed-…`. Resolving always needs a category and a written reason.
+- If a queue room cannot be found, cards go to the configured support channel.
 - Website <-> Discord replies stay synchronized.
 - Discord attachments can appear on the website; safe website attachments are retrieved through the authenticated bot API and posted to Discord.
 - Staff can Claim Ticket; configured higher-ups can Take Over a claimed ticket.
@@ -41,6 +49,9 @@ DISCORD_CLIENT_ID=
 DISCORD_GUILD_ID=
 DISCORD_VERIFIED_ROLE_ID=
 DISCORD_MESSAGE_CONTENT_INTENT=false
+TICKET_ROOM_MATCHMAKING=1557704728857546873
+TICKET_ROOM_TOURNAMENT=1557732263108812910
+TICKET_ROOM_SYSTEM=1557734705636442173
 BOT_OWNER_ID=
 
 PRIVATEFRONTIER_URL=http://localhost:3000

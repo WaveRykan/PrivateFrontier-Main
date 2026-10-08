@@ -425,6 +425,32 @@ function qualifyReferrals(db,userId){
 }
 // Tickets nobody claimed within 30 minutes close by themselves (TokenBlox Bot closes the
 // Discord room as for any resolved ticket). Returns true when something changed.
+// Staff tools for a ticket waiting in the queue (website and TokenBlox Bot share them).
+// On hold: the ticket stays in the queue, but the 30-minute timer stops until the hold is removed.
+// Close without claiming: closes it with a reason the player sees (staff and mods must explain).
+function holdTicket(db,r,{hold,actorUserId=null,actorDiscordId=null,actorName='Staff'}){
+  if(!r||String(r.status)!=='open'||r.claimedByDiscordId)return {error:'Only open tickets nobody has claimed can be put on hold.'};
+  if(Boolean(hold)===Boolean(r.onHoldAt))return {ok:true,unchanged:true};
+  if(hold){r.onHoldAt=now();r.onHoldBy=actorDiscordId||(actorUserId?'web:'+actorUserId:null);}
+  else{r.onHoldAt=null;r.onHoldBy=null;r.claimClockAt=now();}
+  r.discordQueueVersion=Number(r.discordQueueVersion||0)+1;r.updatedAt=now();
+  supportMessage(r,{role:'staff',kind:'system',content:hold?'Ticket put on hold by '+actorName+'. It stays open until staff pick it up.':'Hold removed by '+actorName+'. The 30-minute timer starts again.'});
+  audit(db,{actorUserId,actorDiscordId,action:hold?'support_on_hold':'support_hold_removed',targetType:'support',targetId:r.id});
+  return {ok:true};
+}
+function closeUnclaimedTicket(db,r,{reason,actorUserId=null,actorDiscordId=null,actorName='Staff'}){
+  reason=String(reason||'').trim();
+  if(!r||String(r.status)!=='open'||r.claimedByDiscordId)return {error:'Only open tickets nobody has claimed can be closed this way.'};
+  if(reason.length<8||reason.length>1500)return {error:'Explain why you are closing this ticket (at least 8 characters). The player sees it.'};
+  r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=actorDiscordId||null;r.resolutionCategory='Closed without claim';r.resolutionReason=reason;
+  r.closedUnclaimedAt=now();r.onHoldAt=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;r.discordQueueVersion=Number(r.discordQueueVersion||0)+1;r.updatedAt=now();
+  supportMessage(r,{role:'staff',kind:'system',content:'Ticket closed by '+actorName+' without claiming it: '+reason});
+  notify(db,r.userId,'ticket_resolved','Support ticket closed',reason,'/support/'+r.id);
+  audit(db,{actorUserId,actorDiscordId,action:'support_closed_unclaimed',targetType:'support',targetId:r.id,after:{reason}});
+  snapshotSupportTranscript(db,r);
+  return {ok:true};
+}
+
 function expireUnclaimedTickets(db,nowMs=Date.now()){
   const support=require('./support');let changed=false;
   for(const r of db.supportRequests||[]){
@@ -1777,6 +1803,7 @@ async function handle(ctx){
     const previousClaim=r.claimedByDiscordId||null;
     r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);
     r.claimedAt=now();
+    r.onHoldAt=null;r.onHoldBy=null;
     r.discordStateVersion=Number(r.discordStateVersion||0)+1;
     supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:(previousClaim&&previousClaim!==r.claimedByDiscordId?'Ticket taken over by ':'Ticket claimed by ')+'@'+auth.user.username+'.'});
     notify(db,r.userId,'ticket_claimed',previousClaim&&previousClaim!==r.claimedByDiscordId?'Ticket taken over':'Ticket claimed','@'+auth.user.username+' is handling your ticket.','/support/'+r.id);
@@ -1784,6 +1811,18 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(previousClaim&&previousClaim!==r.claimedByDiscordId?'Ticket taken over.':'Ticket claimed.')),true;
   }
 
+  const supportQueueAction=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/(hold|unhold|close-unclaimed)$/);
+  if(req.method==='POST'&&supportQueueAction){
+    const auth=requirePermission(req,res,db,'support');if(!auth)return true;
+    const r=db.supportRequests.find(x=>x.id===supportQueueAction[1]);if(!r)return redirect(res,'/admin/support'),true;
+    const body=await parseBody(req),who={actorUserId:auth.user.id,actorDiscordId:auth.user.discordId||null,actorName:'@'+auth.user.username};
+    const action=supportQueueAction[2];
+    const result=action==='close-unclaimed'?closeUnclaimedTicket(db,r,{...who,reason:body.reason}):holdTicket(db,r,{...who,hold:action==='hold'});
+    if(result.error)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);
+    const back=String(body.returnTo||'')==='queue'?'/admin/support?msg=':'/support/'+r.id+'?msg=';
+    return redirect(res,back+encodeURIComponent(action==='hold'?'Ticket put on hold.':action==='unhold'?'Hold removed.':'Ticket closed without claiming.')),true;
+  }
   const supportUnclaim=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/unclaim$/);
   if(req.method==='POST'&&supportUnclaim){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;
@@ -2317,4 +2356,4 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
 }
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
