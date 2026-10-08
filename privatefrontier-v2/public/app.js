@@ -372,3 +372,64 @@
     syncTotal();
   });
 })();
+
+// ---------- Pop-ups after an action ----------
+// The server adds ?popup=<key> (and optionally popupRef=/same-site/path) to a redirect when
+// something needs the player's attention, for example the one-match limit. Only the keys
+// below exist, so a link cannot show made-up text.
+(() => {
+  const POPUPS = {
+    match_limit: {
+      tone: 'warn', title: 'You already have a match',
+      text: 'Without VIP you can have one unfinished match at a time. Finish your current match (or cancel it before it starts) and then start the next one. VIP players can play several matches at the same time.',
+      actions: [['Open my match', 'ref', 'primary'], ['View VIP perks', '/vip', 'secondary']]
+    },
+    vip_only: {
+      tone: 'info', title: 'This is a VIP perk',
+      text: 'Get VIP in the Shop to unlock it, along with the other VIP perks.',
+      actions: [['View VIP perks', '/vip', 'primary']]
+    },
+    sticker_locked: {
+      tone: 'info', title: 'You do not own this sticker',
+      text: 'Stickers are bought in the Shop and can only be sent in match chat.',
+      actions: [['Open the Shop', '/shop?tab=stickers', 'primary']]
+    },
+    streak_shield: {
+      tone: 'ok', title: 'Streak Shield ready',
+      text: 'Your next loss will not break your win streak. The shield is used up automatically when you lose a match while on a streak.',
+      actions: []
+    }
+  };
+  const params = new URLSearchParams(location.search);
+  const key = params.get('popup');
+  if (!key) return;
+  params.delete('popup');
+  const ref = params.get('popupRef');
+  params.delete('popupRef');
+  const rest = params.toString();
+  history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+  const def = POPUPS[key];
+  if (!def) return;
+  const safeRef = ref && /^\/[A-Za-z0-9/_?=&.-]*$/.test(ref) && !ref.startsWith('//') ? ref : null;
+  const dlg = document.createElement('dialog');
+  dlg.className = 'pf-confirm pf-popup tone-' + def.tone;
+  dlg.setAttribute('aria-labelledby', 'pfPopupTitle');
+  const form = document.createElement('form');
+  form.method = 'dialog';
+  const h = document.createElement('h3'); h.id = 'pfPopupTitle'; h.textContent = def.title;
+  const p = document.createElement('p'); p.textContent = def.text;
+  const row = document.createElement('div'); row.className = 'pf-confirm-actions';
+  for (const [label, href, cls] of def.actions) {
+    const target = href === 'ref' ? safeRef : href;
+    if (!target) continue;
+    const a = document.createElement('a'); a.className = 'button ' + cls; a.href = target; a.textContent = label;
+    row.appendChild(a);
+  }
+  const close = document.createElement('button'); close.type = 'submit'; close.className = 'secondary'; close.textContent = row.children.length ? 'Close' : 'OK';
+  row.appendChild(close);
+  form.append(h, p, row);
+  dlg.appendChild(form);
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  document.body.appendChild(dlg);
+  dlg.showModal();
+})();

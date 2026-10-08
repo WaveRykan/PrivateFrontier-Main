@@ -10,6 +10,8 @@ function seed() {
   const db = defaultDb();
   db.users = [user('usr_1', 'Alpha'), user('usr_2', 'Bravo'), user('usr_3', 'Charlie')];
   for (const u of db.users) appendLedger(db, { userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Seed' });
+  // These tests play many matches back to back; the one-match limit has its own test in v9-smoke.
+  db.settings.shop = { normalMatchLimit: 50 };
   return normalizeDb(db);
 }
 function playOneVsOne(db, a, b, winner) {

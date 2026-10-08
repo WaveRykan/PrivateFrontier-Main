@@ -129,6 +129,10 @@ module.exports = function buildPreviewDb(appDir) {
   });
 
   // ---------- Matches ----------
+  // The demo puts some players in several matches at once, which the one-match limit would
+  // refuse; the limit is lifted while seeding and restored afterwards.
+  const shopBeforeSeed = db.settings.shop;
+  db.settings.shop = { ...(shopBeforeSeed || {}), normalMatchLimit: 99, vipMatchLimit: 99 };
   let matchSeq = 0;
   function create(captain, opts) {
     const result = _test.createMatch(db, captain, {
@@ -403,6 +407,9 @@ module.exports = function buildPreviewDb(appDir) {
   giftCards.redeemGiftCard(db, U.Kaiju, promo.code);
   const leaked = giftCards.createGiftCards(db, admin, { amountTokens: 50, label: 'Leaked test code' }).cards[0];
   giftCards.setGiftCardDisabled(db, admin, leaked.id, true, 'Posted publicly');
+
+  db.settings.shop = shopBeforeSeed;
+  if (db.settings.shop === undefined) delete db.settings.shop;
 
   // ---------- Sessions (preview personas only) ----------
   const meta = { ip: '127.0.0.1', userAgent: 'TokenBlox preview' };

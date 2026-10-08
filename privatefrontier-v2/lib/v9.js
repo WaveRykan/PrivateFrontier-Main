@@ -90,6 +90,29 @@ function sideIds(match,side){
   return [...new Set(list.filter(Boolean))];
 }
 function matchPlayerIds(match){return [...new Set([...sideIds(match,'creator'),...sideIds(match,'joiner')])];}
+// Players without VIP may have one unfinished match at a time; VIP players a few more
+// (Admin → Platform → Shop & VIP). Tournament matches never count.
+const LIVE_MATCH_STATUSES=['waiting','ready','active','confirming','disputed'];
+function liveMatchesFor(db,userId,exceptId=null){
+  return db.matches.filter(m=>m.id!==exceptId&&!m.tournamentId&&m.source!=='tournament'&&LIVE_MATCH_STATUSES.includes(m.status)&&matchPlayerIds(m).includes(userId)&&(applyDeadlines(db,m),LIVE_MATCH_STATUSES.includes(m.status)));
+}
+function matchLimitBlock(db,userIds,exceptId=null){
+  const shop=require('./shop');
+  for(const uid of userIds){
+    const u=db.users.find(x=>x.id===uid);if(!u)continue;
+    const live=liveMatchesFor(db,uid,exceptId),limit=shop.matchLimitFor(db,u);
+    if(live.length>=limit)return {user:u,match:live[0],limit};
+  }
+  return null;
+}
+function matchLimitMessage(block,selfId){
+  const own=block.user.id===selfId;
+  return own?(block.limit>1?'You already have '+block.limit+' unfinished matches. Finish one first.':'You already have an unfinished match. Finish or cancel it first, or get VIP to play several matches at once.')
+    :'@'+block.user.username+' already has an unfinished match. They need to finish it first.';
+}
+function matchLimitQuery(block,selfId){
+  return 'msg='+encodeURIComponent(matchLimitMessage(block,selfId))+(block.user.id===selfId?'&popup=match_limit&popupRef='+encodeURIComponent('/matches/'+block.match.id):'');
+}
 function participant(match,userId){return matchPlayerIds(match).includes(userId);}
 function regionAccepted(user,region){
   if(!user||!region||!user.mainRegion)return true;
@@ -197,6 +220,8 @@ function acceptMatchOffer(db,offer,user){
   const creatorPlayers=sideIds(old,fromSide),joinerPlayers=sideIds(old,toSide),entryCents=Number(offer.entryCents||old.entryCents||0);
   const all=[...creatorPlayers,...joinerPlayers];
   if(old.mode==='2v2'&&(creatorPlayers.length!==2||joinerPlayers.length!==2))return {error:'The original 2v2 roster is incomplete.'};
+  const offerLimit=matchLimitBlock(db,all);
+  if(offerLimit)return {error:matchLimitMessage(offerLimit,user.id),limit:offerLimit};
   for(const uid of all){
     const p=db.users.find(x=>x.id===uid);
     if(!eligibleCompetitiveUser(p,entryCents,db))return {error:'Every player must still be eligible and have '+money(entryCents)+' available before the offer can be accepted.'};
@@ -209,7 +234,7 @@ function acceptMatchOffer(db,offer,user){
   }
   const match={
     id:id('mat'),gameId:old.gameId||null,source:offer.type==='double'?'double':'rematch',rematchOf:old.id,offerId:offer.id,doubleStake:offer.type==='double',
-    mode:old.mode,region:old.region,ruleset:old.ruleset,firstTo:Number(old.firstTo||5),entryCents,
+    mode:old.mode,region:old.region,ruleset:old.ruleset,firstTo:Number(old.firstTo||5),firstToLabel:old.firstToLabel||String(Number(old.firstTo||5)),entryCents,
     creatorId:offer.fromUserId,joinerId:offer.toUserId,
     creatorPlayerIds:[...creatorPlayers],joinerPlayerIds:[...joinerPlayers],
     creatorTeamId:creatorTeamId||null,joinerTeamId:joinerTeamId||null,
@@ -282,7 +307,7 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
       const teammateId=match.mode==='2v2'?sideIds(match,side).find(uid=>uid!==captainId):null;
       const teamId=side==='creator'?match.creatorTeamId:match.joinerTeamId;
       captain.lastMatchSettings={
-        mode:match.mode,region:match.region,ruleset:match.ruleset,firstTo:match.firstTo,entryCents:match.entryCents,
+        mode:match.mode,region:match.region,ruleset:match.ruleset,firstTo:match.firstToLabel||match.firstTo,entryCents:match.entryCents,
         platformPreference:match.platformPreference,strictPlatformLock:Boolean(match.strictPlatformLock),
         visibility:match.visibility,spectatorVisible:match.spectatorVisible!==false,
         rosterChoice:match.mode==='2v2'&&teamId&&teammateId?teamId+'|'+teammateId:null
@@ -375,7 +400,8 @@ function applyDeadlines(db,match){
 }
 function createMatch(db,user,raw={}){
   const mode=String(raw.mode||'1v1'),region=String(raw.region||user.mainRegion||'EU'),ruleset=String(raw.ruleset||'Standard');
-  const firstTo=Number(raw.firstTo||5);
+  const ftFormat=require('./score').parseLabel(raw.firstToLabel||raw.firstTo||5);
+  const firstTo=ftFormat?ftFormat.firstTo:NaN,firstToLabel=ftFormat?ftFormat.label:'';
   const platformPreference=['pc','mobile','both'].includes(String(raw.platformPreference))?String(raw.platformPreference):'both';
   const strictPlatformLock=(raw.strictPlatformLock===true||String(raw.strictPlatformLock||'')==='1')&&platformPreference!=='both';
   // A challenge is a private match only the challenged player can join.
@@ -407,23 +433,25 @@ function createMatch(db,user,raw={}){
   const invalid=!db.settings.modes.includes(mode)?'Invalid mode.'
     :!db.settings.regions.includes(region)?'Invalid region.'
     :!db.settings.rulesets.includes(ruleset)?'Invalid ruleset.'
-    :!db.settings.allowedFirstTo.includes(firstTo)?'Invalid score target.'
+    :!ftFormat||!(db.settings.firstToOptions||[]).includes(firstToLabel)?'Pick one of the First to options.'
     :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
     :entryCents>globalMax?'Entry exceeds the platform maximum.'
     :entryCents>max?'Entry exceeds a roster member’s personal maximum entry setting.'
     :creatorPlayerIds.some(uid=>userBalance(db,uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available.'
     :'';
   if(invalid)return {error:invalid};
+  const limitBlock=matchLimitBlock(db,creatorPlayerIds);
+  if(limitBlock)return {error:matchLimitMessage(limitBlock,user.id),limit:limitBlock};
   const games=enabledGames(db),gameId=games.some(g=>g.id===String(raw.gameId||''))?String(raw.gameId):games[0].id;
   if(robloxLinkMissing(db,creatorPlayerIds))return {error:'Link your Roblox account first (Settings → Connections). Every player on your side needs one.'};
   if(invited&&creatorPlayerIds.includes(invited.id))return {error:'You cannot challenge your own teammate.'};
-  const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||20)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
+  const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,firstToLabel,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||20)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
   db.matches.push(match);
   appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
   addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked; teammates commit their own entry when they Ready.','created',user.id);
   if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','@'+user.username+' challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
   else if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
-  user.lastMatchSettings={mode,region,ruleset,firstTo,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
+  user.lastMatchSettings={mode,region,ruleset,firstTo:firstToLabel,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
   const presetName=String(raw.savePresetName||'').trim().slice(0,24);
   if(presetName){
     user.savedMatchPresets=Array.isArray(user.savedMatchPresets)?user.savedMatchPresets:[];
@@ -1012,13 +1040,13 @@ async function handle(ctx){
     if(auth.user.accountStanding==='restricted')return send(res,403,v.createMatchPage(db,auth.user,'Your account is currently restricted from creating competitive matches.')),true;
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return send(res,503,v.createMatchPage(db,auth.user,'Match creation is temporarily unavailable.')),true;
     // On a mistake the form comes back with everything the player had picked.
-    const body=await parseBody(req),result=createMatch(db,auth.user,body);if(result.error)return send(res,400,v.createMatchPage(db,auth.user,result.error,null,{...body,spectatorVisible:body.spectatorVisible==='1',strictPlatformLock:body.strictPlatformLock==='1'})),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Match created.')),true;
+    const body=await parseBody(req),result=createMatch(db,auth.user,body);if(result.limit)return redirect(res,'/matches/create?'+matchLimitQuery(result.limit,auth.user.id)),true;if(result.error)return send(res,400,v.createMatchPage(db,auth.user,result.error,null,{...body,spectatorVisible:body.spectatorVisible==='1',strictPlatformLock:body.strictPlatformLock==='1'})),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Match created.')),true;
   }
   if(req.method==='POST'&&pathname==='/matches/quick'){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(auth.user.accountStanding==='restricted')return redirect(res,'/matches?msg='+encodeURIComponent('Your account is restricted from creating competitive matches.')),true;
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return redirect(res,'/matches?msg='+encodeURIComponent('Match creation is temporarily unavailable.')),true;
-    if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings);if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
+    if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings);if(result.limit)return redirect(res,'/matches?'+matchLimitQuery(result.limit,auth.user.id)),true;if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
   }
   if(req.method==='GET'&&pathname==='/matches/code'){
     const auth=requireUser(req,res,db);if(!auth)return true;const base=require('./html'),msg=url.searchParams.get('msg')||'';return send(res,200,base.layout({title:'Join by code',user:auth.user,active:'matches',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PRIVATE MATCH</div><h1>Join by code</h1><p class="muted">Ask the match creator for their private code.</p></div><div class="page-head-actions"><a class="button secondary" href="/matches">← Matches</a></div></section>${msg?`<div class="error">${base.esc(msg)}</div>`:''}<form class="panel stack" method="post" action="/matches/code"><label>Private match code</label><input name="code" maxlength="16" autocomplete="off" autocapitalize="characters" placeholder="e.g. 7KD2QX" required><button class="primary" type="submit">Find match</button></form></main>`})),true;
@@ -1068,6 +1096,8 @@ async function handle(ctx){
       joinerPlayerIds=[auth.user.id,roster.teammate.id];joinerTeamId=roster.team.id;joinerTeammate=roster.teammate;
       if(joinerPlayerIds.some(uid=>sideIds(match,'creator').includes(uid)))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('A player cannot be rostered on both sides of the same match.')),true;
     }
+    const joinLimit=matchLimitBlock(db,joinerPlayerIds,match.id);
+    if(joinLimit)return redirect(res,'/matches/'+match.id+'?'+matchLimitQuery(joinLimit,auth.user.id)),true;
     if(joinerPlayerIds.some(uid=>{const u=db.users.find(x=>x.id===uid);return u?.maxEntryCents&&Number(match.entryCents)>Number(u.maxEntryCents)}))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This entry exceeds a roster member’s personal maximum entry setting.')),true;
     if(joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available.')),true;
     const incompatible=joinerPlayerIds.filter(uid=>{const u=db.users.find(x=>x.id===uid);return match.platformPreference!=='both'&&u&&u.platformPreference!=='both'&&u.platformPreference!==match.platformPreference;});
@@ -1156,6 +1186,26 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/matches/'+m.id),true;
   }
 
+  // Stickers: only in match chat, only ones the player owns, and not too often.
+  const stickerRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/sticker$/);
+  if(req.method==='POST'&&stickerRoute){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===stickerRoute[1]);
+    if(!m)return redirect(res,'/matches'),true;
+    const shop=require('./shop'),stickers=require('./stickers');
+    const isPlayer=participant(m,auth.user.id),staffOpen=Boolean(m.staffCall&&m.staffCall.open);
+    if(!auth.user.isAdmin&&!(isPlayer&&(activeStatuses.has(m.status)||staffOpen)))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Chat is closed for this match.')),true;
+    if(!auth.user.isAdmin&&auth.user.chatRestrictedUntil&&Date.parse(auth.user.chatRestrictedUntil)>Date.now())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Your chat is restricted right now.')),true;
+    const body=await parseBody(req),item=stickers.sticker(body.sticker);
+    if(!item)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('That sticker does not exist.')),true;
+    if(!shop.ownsSticker(auth.user,item.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You do not own the '+item.name+' sticker.')+'&popup=sticker_locked'),true;
+    const wait=Number(shop.shopSettings(db).stickerSendSeconds||0)*1000;
+    const last=(m.chat||[]).filter(x=>x.userId===auth.user.id&&x.sticker).map(x=>Date.parse(x.createdAt)).sort((a,b)=>b-a)[0]||0;
+    if(wait&&Date.now()-last<wait)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Wait '+Math.ceil((wait-(Date.now()-last))/1000)+' seconds before sending another sticker.')),true;
+    const msg=messageForMatch(m,auth.user.id,'['+item.name+' sticker]',auth.user.isAdmin);msg.sticker=item.id;
+    for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_chat','New match message',nameFor(db,m,uid,auth.user)+' sent a sticker.','/matches/'+m.id);
+    saveDb(db);return redirect(res,'/matches/'+m.id),true;
+  }
+
   const hostServer=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/host-server$/);
   if(req.method==='POST'&&hostServer){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===hostServer[1]);
@@ -1215,10 +1265,24 @@ async function handle(ctx){
     if((m.reports||[]).some(x=>x.reporterId===auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Result already submitted.')),true;
     const body=await parseBody(req),winnerId=String(body.winnerId||''),reason=String(body.disputeReason||'different_winner');
     if(![m.creatorId,m.joinerId].includes(winnerId))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Invalid result.')),true;
-    m.reports.push({reporterId:auth.user.id,winnerId,disputeReason:reason,createdAt:now()});addSystem(m,'Captain @'+auth.user.username+' submitted a match result.','result_submitted',auth.user.id);
+    // The final score is checked against the First to rules (3+2 = first to 3, win by 2).
+    let score=null;
+    if(String(body.ourScore??'').trim()!==''||String(body.theirScore??'').trim()!==''){
+      const ours=Number(body.ourScore),theirs=Number(body.theirScore),mySide=auth.user.id===m.creatorId?'creator':'joiner';
+      const weWon=winnerId===(mySide==='creator'?m.creatorId:m.joinerId);
+      const problem=require('./score').checkScore(m,weWon?ours:theirs,weWon?theirs:ours);
+      if(problem)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent((weWon&&ours<theirs)||(!weWon&&theirs<ours)?'You picked "'+(weWon?'We won':'They won')+'" but the score says the other side won. Check the score.':problem)),true;
+      score=mySide==='creator'?{creator:ours,joiner:theirs}:{creator:theirs,joiner:ours};
+    }
+    m.reports.push({reporterId:auth.user.id,winnerId,score,disputeReason:reason,createdAt:now()});addSystem(m,'Captain @'+auth.user.username+' submitted a match result.','result_submitted',auth.user.id);
     const other=opponentId(m,auth.user.id);if(other)notify(db,other,'match_result','Opponent submitted a result','Captain @'+auth.user.username+' submitted their result.','/matches/'+m.id);m.status='confirming';
     if(m.reports.length>=2){
-      if(m.reports[0].winnerId===m.reports[1].winnerId)settle(db,m,winnerId,'players','Both captain reports matched');
+      if(m.reports[0].winnerId===m.reports[1].winnerId){
+        const [s1,s2]=[m.reports[0].score,m.reports[1].score];
+        m.finalScore=s1&&s2&&(s1.creator!==s2.creator||s1.joiner!==s2.joiner)?null:(s1||s2||null);
+        if(s1&&s2&&!m.finalScore)addSystem(m,'Both captains picked the same winner but typed different scores ('+s1.creator+'-'+s1.joiner+' and '+s2.creator+'-'+s2.joiner+'). The winner counts; no score is recorded.','score_mismatch');
+        settle(db,m,winnerId,'players','Both captain reports matched');
+      }
       else{
         m.status='disputed';m.disputeReason=reason;m.evidenceRound=1;m.disputeDeadlineAt=new Date(Date.now()+Number(db.settings.disputeEvidenceSeconds||180)*1000).toISOString();addSystem(m,'Captain reports conflict. Three-minute proof window started.','disputed');
         for(const uid of [m.creatorId,m.joinerId])notify(db,uid,'match_dispute','Proof required','Results conflict. Captains must submit proof within 3 minutes.','/matches/'+m.id);
@@ -1284,6 +1348,7 @@ async function handle(ctx){
       saveDb(db);return redirect(res,'/matches/'+offer.sourceMatchId+'?msg='+encodeURIComponent('Offer declined.')),true;
     }
     const result=acceptMatchOffer(db,offer,auth.user);
+    if(result.limit){saveDb(db);return redirect(res,'/matches/'+offer.sourceMatchId+'?'+matchLimitQuery(result.limit,auth.user.id)),true}
     if(result.error){saveDb(db);return redirect(res,'/matches/'+offer.sourceMatchId+'?msg='+encodeURIComponent(result.error)),true}
     saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent(offer.type==='double'?'Double accepted. Complete the ready check.':'Rematch accepted. Complete the ready check.')),true;
   }
@@ -1539,4 +1604,4 @@ async function handle(ctx){
 
   return false;
 }
-module.exports={handle,qualifyReferrals,applyDeadlines,callStaff,_test:{validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,_test:{validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

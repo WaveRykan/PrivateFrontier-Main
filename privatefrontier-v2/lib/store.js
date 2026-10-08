@@ -35,6 +35,8 @@ function defaultDb() {
       regions: ['EU', 'NA', 'ME'],
       modes: ['1v1', '2v2'],
       allowedFirstTo: [3, 5, 7],
+      // First-to choices for new matches. "3+2" is first to 3, win by 2.
+      firstToOptions: ['3', '5', '7', '3+2', '5+2'],
       rulesets: ['Standard', 'Competitive'],
       allowedEntriesCents: [50, 100, 200, 500, 1000],
       minimumEntryCents: 50,
@@ -84,6 +86,14 @@ function normalizeDb(db) {
   if (!db.settings.openExpiry20) {
     if (Number(db.settings.openMatchExpiryMinutes) === 60) db.settings.openMatchExpiryMinutes = 20;
     db.settings.openExpiry20 = true;
+  }
+
+  {
+    const { parseLabel } = require('./score');
+    const seen = new Set();
+    db.settings.firstToOptions = (Array.isArray(db.settings.firstToOptions) ? db.settings.firstToOptions : [])
+      .map((x) => parseLabel(x)?.label).filter((x) => x && !seen.has(x) && seen.add(x)).slice(0, 8);
+    if (!db.settings.firstToOptions.length) db.settings.firstToOptions = base.settings.firstToOptions.slice();
   }
 
   if (oldSchema < 9) {

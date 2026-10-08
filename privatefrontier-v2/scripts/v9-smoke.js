@@ -345,4 +345,45 @@ function seed() {
   for(const item of shopItems){const field={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders'}[item.type];assert.ok(boss[field].includes(item.id),'the owner owns every Shop item: '+item.id);}
   assert.ok(['challenger','veteran','champion','elite'].every(t=>boss.ownedTitles.includes(t))&&['cyan','scarlet','gold','diamond'].every(b=>boss.ownedBorders.includes(b)),'the owner owns every title and border');
 })();
+(function testPiece10OneMatchLimitAndVip() {
+  const db=seed(),[a,b]=db.users;
+  const first=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100});
+  assert.ok(first.match,first.error);
+  const second=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100});
+  assert.ok(second.limit&&/unfinished match/i.test(second.error),'a player without VIP can only have one unfinished match');
+  assert.equal(second.limit.match.id,first.match.id,'the pop-up links to the match they already have');
+  a.vipUntil=new Date(Date.now()+86400000).toISOString();
+  assert.ok(_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100}).match,'VIP players can have more matches at once');
+  first.match.status='settled';
+  assert.ok(_test.createMatch(db,b,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:'3+2',entryCents:100}).match.firstToLabel==='3+2','3+2 is a First to choice');
+  assert.match(_test.createMatch(db,b,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:'9+3',entryCents:100}).error||'',/First to|unfinished/,'only listed First to choices are allowed');
+})();
+
+(function testPiece10WinByScores() {
+  const score=require('../lib/score'),m={firstTo:3,firstToLabel:'3+2'};
+  for(const [a,b] of [[3,0],[3,1],[4,2],[5,3],[9,7]])assert.equal(score.checkScore(m,a,b),'',a+'-'+b+' ends a first to 3, win by 2');
+  for(const [a,b] of [[3,2],[4,1],[4,3],[6,3],[2,0]])assert.ok(score.checkScore(m,a,b),a+'-'+b+' is not a finished 3+2 match');
+  assert.equal(score.checkScore({firstTo:5},5,4),'');
+  assert.ok(score.checkScore({firstTo:5},6,4),'a normal first to 5 never goes past 5');
+  assert.equal(score.describe(m),'First to 3, win by 2');
+})();
+
+(function testPiece10HiddenOpponentAndStickers() {
+  const db=seed(),[a,b,c]=db.users,identity=require('../lib/identity'),shop=require('../lib/shop');
+  const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100}).match;
+  m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='ready';
+  assert.ok(identity.isHidden(db,m,a,b.id)&&identity.isHidden(db,m,b,a.id),'both players are hidden from each other before the start');
+  assert.ok(identity.isHidden(db,m,c,a.id),'spectators cannot see names either');
+  assert.equal(identity.maskText(db,m,a,'@Bravo is ready.'),'@Opponent is ready.');
+  const page=v9html.matchPage(db,a,m,'');
+  assert.ok(!page.includes('Bravo'),'the match room never prints the hidden name');
+  m.startedAt=new Date().toISOString();m.status='active';
+  assert.ok(!identity.isHidden(db,m,a,b.id),'names show once both sides are ready');
+  db.settings.hideOpponentNames=false;m.startedAt=null;
+  assert.ok(!identity.isHidden(db,m,a,b.id),'staff can switch hiding off');
+  assert.equal(shop.ownedStickers(a).length,0,'players start without stickers');
+  assert.ok(shop.buySticker(db,a,'gg').ok);
+  assert.deepEqual(shop.ownedStickers(a).map(x=>x.id),['gg']);
+  assert.ok(shop.buySticker(db,a,'gg').error,'a sticker is bought once');
+})();
 console.log('TokenBlox V9 smoke tests passed');

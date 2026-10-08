@@ -34,6 +34,8 @@ const store = require(path.join(SANDBOX, 'lib', 'store.js'));
 const dbFile = path.resolve(store.DB_FILE);
 assert.ok(dbFile.startsWith(SANDBOX + path.sep), 'the smoke test must only ever write inside its sandbox');
 const { db, sessions, ids } = require(path.join(APP, 'preview', 'seed.js'))(SANDBOX);
+// VIP players may have up to 6 unfinished matches here, so the flows below can create several.
+db.settings.shop = { ...(db.settings.shop || {}), vipMatchLimit: 6 };
 fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 
 function request(method, pathname, { who = null, form = null, json = null, headers = {}, delayBodyMs = 0 } = {}) {
@@ -171,6 +173,12 @@ async function page(who, pathname, expected = 200, check = null) {
   const after = (await request('GET', '/transactions?type=giftcards', { who: 'player' })).body;
   if (before === after || !after.includes('+5 Tokens')) problems.push('gift card transaction missing from the wallet (a slower overlapping request may have overwritten it)');
 
+  flowsRun++; // ---- Flow: without VIP a player with an unfinished match cannot start another
+  const limited = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: '100', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public' } });
+  if (limited.status !== 303 || !/popup=match_limit/.test(limited.headers.location || '') || !/popupRef=%2Fmatches%2Fmat_/.test(limited.headers.location || '')) problems.push('the one-match limit should send the player back with the pop-up: ' + limited.status + ' ' + (limited.headers.location || ''));
+  const vortexVip = await request('POST', '/admin/users/' + ids.vortex.id + '/vip', { who: 'admin', form: { days: '30', reason: 'Smoke test', returnTo: '/admin/users' } });
+  if (vortexVip.status !== 303) problems.push('staff could not give VIP: ' + vortexVip.status);
+
   flowsRun++; // ---- Flow: create a match with a custom entry amount
   const created = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: 'custom', customEntryTokens: '2.25', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public', spectatorVisible: '1' } });
   if (created.status !== 303 || !/^\/matches\/mat_/.test(created.headers.location || '')) problems.push('custom entry match was not created: ' + created.status + ' ' + (created.headers.location || created.body.slice(0, 120)));
@@ -189,6 +197,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/Challenge%20declined/.test(decline.headers.location || '')) problems.push('challenged player could not decline: ' + decline.headers.location);
     await page('player', challengePath, 200, (r) => assert.match(visibleText(r.body), /declined the challenge/, 'the match explains it was declined'));
   }
+  await request('POST', '/admin/users/' + ids.vortex.id + '/vip', { who: 'admin', form: { days: '0', reason: 'Smoke test over', returnTo: '/admin/users' } });
   flowsRun++; // ---- Flow: Roblox linking explains itself when it is not switched on
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
   if (link.status !== 303 || !/^\/profile\?msg=.*not%20switched%20on/.test(link.headers.location || '')) problems.push('Roblox connect without keys should explain it is not switched on: ' + link.headers.location);
