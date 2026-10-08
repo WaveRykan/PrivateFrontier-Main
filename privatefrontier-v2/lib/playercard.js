@@ -2,6 +2,7 @@
 // Everything is computed from settled matches and the Token ledger, so it is always current.
 const { matchPlayerIds } = require('./store');
 const progression = require('./progression');
+const shop = require('./shop');
 
 const DAY_MS = 86400000;
 
@@ -103,6 +104,7 @@ function cosmeticsOf(user) {
   const c = user?.profileCosmetics || {};
   return { avatar: c.avatar || 'default', border: c.border || 'none', title: c.title || 'competitor' };
 }
+const artOf = (user) => shop.avatarArt(cosmeticsOf(user).avatar);
 
 function cardData(db, viewer, target, period = 'all') {
   const tier = progression.tierFor(target);
@@ -114,6 +116,7 @@ function cardData(db, viewer, target, period = 'all') {
     vip: isVip(target),
     joinedAt: target.createdAt || null,
     cosmetics: cosmeticsOf(target),
+    avatarArt: artOf(target),
     tier: { key: tier.key, name: tier.name, rating: tier.key === 'unranked' ? null : tier.rating, placement: tier.placement ?? null, needed: tier.needed ?? null },
     rank: rankPosition(db, target),
     discord: target.discordId ? { id: target.discordId, username: target.discordUsername || null } : null,
@@ -129,7 +132,7 @@ function cardData(db, viewer, target, period = 'all') {
 function compareData(db, viewer, target) {
   const pack = (u) => {
     const s = playerStats(db, u.id, 'all');
-    return { username: u.username, displayName: u.displayName || u.username, cosmetics: cosmeticsOf(u), vip: isVip(u), rank: rankPosition(db, u), tier: progression.tierFor(u).name, winRate: s.winRate, profitCents: s.profitCents, wins: s.wins, bestStreak: s.bestStreak, currentStreak: s.currentStreak, matches: s.matches };
+    return { username: u.username, displayName: u.displayName || u.username, cosmetics: cosmeticsOf(u), avatarArt: artOf(u), vip: isVip(u), rank: rankPosition(db, u), tier: progression.tierFor(u).name, winRate: s.winRate, profitCents: s.profitCents, wins: s.wins, bestStreak: s.bestStreak, currentStreak: s.currentStreak, matches: s.matches };
   };
   return { you: pack(viewer), them: pack(target) };
 }

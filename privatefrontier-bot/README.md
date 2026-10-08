@@ -17,6 +17,10 @@ TokenBlox Bot V9 provides TokenBlox moderation, competition utilities, and the D
 - A website reply that was posted but whose delivery acknowledgement failed is only re-acknowledged on the next sync, never posted twice.
 - Every outbox poll counts as a heartbeat: Admin → Overview and the Support queue show whether TokenBlox Bot is online.
 
+## Discord usernames
+
+Every 10 minutes TokenBlox Bot asks the website which accounts have not been checked for 6 hours, looks them up on Discord and reports their current usernames, so players never edit their Discord name on the website.
+
 ## Discord DMs
 
 Every 5 seconds TokenBlox Bot asks the website for important new notifications (match joined, you were challenged, support replies, tournament check-in and start) and sends each one as a DM with an "Open on TokenBlox" button. Each notification is sent at most once. If a player has DMs from server members turned off, the website records that and does not retry. Players can switch DMs off in Settings → Notification preferences. Nothing to configure beyond BOT_API_KEY; restart TokenBlox Bot after updating.

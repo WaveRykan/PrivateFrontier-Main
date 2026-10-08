@@ -12,6 +12,7 @@ const moderation=require('./moderation');
 const linkedAccounts=require('./connections');
 const progression=require('./progression');
 const playerCard=require('./playercard');
+const shop=require('./shop');
 
 const activeStatuses=new Set(['waiting','ready','active','confirming','disputed','staff_review']);
 const DISPLAY_NAME_COOLDOWN_MS=7*24*60*60*1000;
@@ -26,6 +27,7 @@ const cosmeticCatalog={
   title:new Set(['competitor','challenger','veteran','champion','elite']),
   border:new Set(['none','cyan','scarlet','gold','diamond'])
 };
+for(const item of require('./shop').ITEMS)cosmeticCatalog[item.type].add(item.id);
 const cosmeticField={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders'};
 const matchOfferTtlMs=5*60*1000;
 
@@ -820,6 +822,38 @@ async function handle(ctx){
     saveDb(db);return redirect(res,moderation.withMsg(back,'@'+before+' is now @'+next+'.')),true;
   }
 
+  // Chat restriction: the player can still play, but cannot write in match chats for a while.
+  const chatRestrict=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/chat-restrict$/);
+  if(req.method==='POST'&&chatRestrict){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===chatRestrict[1]);
+    const body=await parseBody(req),back=moderation.adminReturn(body);
+    if(!target||target.isAdmin)return redirect(res,moderation.withMsg(back,'Player not found.')),true;
+    const hours=[0,24,168,720].includes(Number(body.hours))?Number(body.hours):24,reason=String(body.reason||'').trim().slice(0,300);
+    if(reason.length<3)return redirect(res,moderation.withMsg(back,'Add a short reason.')),true;
+    target.chatRestrictedUntil=hours?new Date(Date.now()+hours*3600000).toISOString():null;
+    moderation.addHistory(target,{action:hours?'chat_restricted':'chat_restriction_lifted',reason:(hours?hours+' hours · ':'')+reason,byUserId:auth.user.id});
+    audit(db,{actorUserId:auth.user.id,action:hours?'chat_restricted':'chat_restriction_lifted',targetType:'user',targetId:target.id,after:target.chatRestrictedUntil,reason});
+    notify(db,target.id,'moderation',hours?'Match chat restricted':'Match chat restored',hours?'You cannot write in match chats until '+new Date(target.chatRestrictedUntil).toUTCString().slice(5,22)+' UTC. Reason: '+reason:'You can write in match chats again.','/rules');
+    saveDb(db);return redirect(res,moderation.withMsg(back,hours?'@'+target.username+' cannot use match chat for '+(hours>=168?hours/24+' days':hours+' hours')+'.':'@'+target.username+' can chat again.')),true;
+  }
+
+  const vipAdmin=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/vip$/);
+  if(req.method==='POST'&&vipAdmin){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===vipAdmin[1]);
+    const body=await parseBody(req),back=moderation.adminReturn(body);
+    if(!target)return redirect(res,moderation.withMsg(back,'Player not found.')),true;
+    const days=[0,7,30].includes(Number(body.days))?Number(body.days):30,reason=String(body.reason||'').trim().slice(0,300);
+    if(reason.length<3)return redirect(res,moderation.withMsg(back,'Add a short reason.')),true;
+    const before=target.vipUntil||null;
+    if(days===0)target.vipUntil=null;
+    else target.vipUntil=new Date(Math.max(Date.now(),Date.parse(target.vipUntil||0)||0)+days*86400000).toISOString();
+    target.vipReminderFor=null;
+    moderation.addHistory(target,{action:days?'vip_granted':'vip_removed',reason:(days?days+' days · ':'')+reason,byUserId:auth.user.id});
+    audit(db,{actorUserId:auth.user.id,action:days?'vip_granted':'vip_removed',targetType:'user',targetId:target.id,before,after:target.vipUntil,reason});
+    if(days)notify(db,target.id,'shop','You got VIP','Staff gave you '+days+' days of VIP. Your username is gold now.','/shop?tab=vip');
+    saveDb(db);return redirect(res,moderation.withMsg(back,days?'@'+target.username+' has VIP until '+new Date(target.vipUntil).toUTCString().slice(5,22)+' UTC.':'VIP removed from @'+target.username+'.')),true;
+  }
+
   const cosmeticAdmin=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/cosmetics$/);
   if(req.method==='POST'&&cosmeticAdmin){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===cosmeticAdmin[1]);
@@ -838,6 +872,45 @@ async function handle(ctx){
     saveDb(db);return redirect(res,moderation.withMsg(back,'Profile locker updated for @'+target.username+'.')),true;
   }
 
+
+  // ---------- Shop, VIP and tips ----------
+  if(req.method==='GET'&&pathname==='/shop'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    return send(res,200,v.shopPage(db,auth.user,String(url.searchParams.get('tab')||'avatars'),url.searchParams.get('msg')||'')),true;
+  }
+  if(req.method==='POST'&&pathname==='/shop/buy'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    const type=['avatar','title','border'].includes(String(body.type))?String(body.type):'avatar',back='/shop?tab='+type+'s';
+    if(featurePaused(db,'shop'))return redirect(res,back+'&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
+    if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,back+'&msg='+encodeURIComponent('Your account cannot buy items right now.')),true;
+    const result=shop.buyItem(db,auth.user,type,String(body.itemId||''));
+    if(result.error)return redirect(res,back+'&msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);return redirect(res,back+'&msg='+encodeURIComponent(result.item.name+' is yours. Equip it with Customize Profile.')),true;
+  }
+  if(req.method==='POST'&&pathname==='/shop/vip'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(featurePaused(db,'shop'))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
+    if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('Your account cannot buy VIP right now.')),true;
+    const result=shop.buyVip(db,auth.user);
+    if(result.error)return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('VIP is active. Your username is gold now.')),true;
+  }
+  // Tips: VIP only, daily limit, never between accounts on the same internet connection.
+  // Answers JSON for the player-card pop-up and redirects for the Wallet form.
+  if(req.method==='POST'&&pathname==='/wallet/tip'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const wantsJson=String(req.headers.accept||'').includes('application/json');
+    const body=await parseBody(req);
+    const reply=(ok,message,status=200)=>wantsJson?sendJson(res,ok?200:status,{ok,message}):redirect(res,'/wallet?msg='+encodeURIComponent(message)+'#tip');
+    if(featurePaused(db,'tips')||featurePaused(db,'transactions'))return reply(false,'Tips are paused for maintenance right now.',503),true;
+    const recipient=db.users.find(u=>u.username.toLowerCase()===String(body.username||'').trim().replace(/^@/,'').toLowerCase());
+    const preset=String(body.amountPreset||'');
+    const cents=preset&&preset!=='custom'?Number(preset):Math.round(Number(body.amountTokens||0)*100);
+    const sameNet=Boolean(recipient&&!auth.user.allowSharedNetwork&&!recipient.allowSharedNetwork&&auth.user.lastIp&&auth.user.lastIp===recipient.lastIp);
+    const result=shop.sendTip(db,auth.user,recipient,cents,{sharedNetwork:sameNet});
+    if(result.error)return reply(false,result.error,result.code==='vip'?403:400),true;
+    saveDb(db);return reply(true,'You tipped @'+recipient.username+' '+money(result.amountCents)+'.'),true;
+  }
 
   if(req.method==='GET'&&(pathname==='/wallet'||pathname==='/transactions')){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.walletPage(db,auth.user,url.searchParams.get('msg')||'',url.searchParams.get('type')||'all')),true;

@@ -14,6 +14,7 @@ const tournamentEngine = require('./lib/tournaments');
 const runtime = require('./lib/runtime');
 const moderation = require('./lib/moderation');
 const progression = require('./lib/progression');
+const shop = require('./lib/shop');
 const adminViews = require('./lib/adminhtml');
 const legal = require('./lib/legal');
 
@@ -2119,6 +2120,7 @@ setInterval(() => {
     if ((db.matchmakingQueue || []).length) { db.matchmakingQueue = []; changed = true; }
     if (moderation.expireStandings(db)) changed = true;
     if (tournamentEngine.syncAllTournaments(db)) changed = true;
+    if (shop.vipReminders(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {
     console.error('[v9 match deadlines]', err);

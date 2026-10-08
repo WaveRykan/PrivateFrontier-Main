@@ -139,4 +139,53 @@ function playOneVsOne(db, a, b, winner) {
   assert.equal(card.searchPlayers(db, 'bravo.disc')[0].matchedOn, 'Discord', 'search by Discord username');
 })();
 
+(function testShopVipAndTips() {
+  const shop = require('../lib/shop');
+  const db = seed(), [a, b] = db.users;
+  const old = new Date(Date.now() - 30 * 86400000).toISOString();
+  a.createdAt = old; b.createdAt = old;
+  assert.equal(shop.ITEMS.filter((x) => x.type === 'title').length, 10, '10 titles');
+  assert.equal(shop.ITEMS.filter((x) => x.type === 'border').length, 10, '10 borders');
+  assert.ok(shop.ITEMS.every((x) => x.priceCents >= 50 && x.priceCents <= 500), 'prices stay between 0.5 and 5 Tokens');
+  assert.ok(shop.ITEMS.filter((x) => x.type === 'avatar').every((x) => shop.avatarArt(x.id).startsWith('<svg')), 'every avatar has artwork');
+  // Featured items are cheaper today; everything else is full price.
+  const featured = shop.featuredItems();
+  assert.equal(featured.length, 3);
+  assert.ok(shop.priceFor(featured[0]).priceCents < featured[0].priceCents);
+  const plain = shop.ITEMS.find((x) => !featured.some((f) => f.type === x.type && f.id === x.id));
+  assert.equal(shop.priceFor(plain).priceCents, plain.priceCents);
+  // Buying puts the item in the locker once and records the spend.
+  const before = userBalance(db, a.id);
+  const bought = shop.buyItem(db, a, plain.type, plain.id);
+  assert.ok(bought.ok, bought.error);
+  assert.ok(a[shop.LOCKER_FIELD[plain.type]].includes(plain.id));
+  assert.equal(userBalance(db, a.id), before - plain.priceCents);
+  assert.match(shop.buyItem(db, a, plain.type, plain.id).error, /already own/);
+  assert.match(shop.buyItem(db, a, 'title', 'not_real').error, /not in the shop/);
+  // Tips need VIP.
+  assert.equal(shop.sendTip(db, a, b, 100).code, 'vip');
+  assert.ok(shop.buyVip(db, a).ok);
+  const firstUntil = Date.parse(a.vipUntil);
+  assert.ok(shop.isVip(a));
+  shop.buyVip(db, a);
+  assert.ok(Date.parse(a.vipUntil) - firstUntil >= 29 * 86400000, 'buying VIP again adds another 30 days');
+  assert.match(shop.sendTip(db, a, a, 100).error, /yourself/);
+  assert.match(shop.sendTip(db, a, b, 10).error, /smallest tip/);
+  assert.match(shop.sendTip(db, a, b, 100, { sharedNetwork: true }).error, /same internet connection/);
+  a.createdAt = new Date().toISOString();
+  assert.match(shop.sendTip(db, a, b, 100).error, /New accounts/);
+  a.createdAt = old;
+  const bBefore = userBalance(db, b.id);
+  assert.ok(shop.sendTip(db, a, b, 150).ok);
+  assert.equal(userBalance(db, b.id), bBefore + 150, 'the tip arrives');
+  assert.ok(db.notifications.some((n) => n.userId === b.id && n.type === 'tip_received'));
+  appendLedger(db, { userId: a.id, amountCents: 10000, type: 'test_credit', note: 'More' });
+  assert.ok(shop.sendTip(db, a, b, 4850).ok, 'up to the daily limit');
+  assert.match(shop.sendTip(db, a, b, 50).error, /tip limit/, '50 Tokens a day at most');
+  // VIP reminder fires once, 3 days before the end.
+  a.vipUntil = new Date(Date.now() + 2 * 86400000).toISOString();
+  assert.equal(shop.vipReminders(db), true);
+  assert.equal(shop.vipReminders(db), false, 'only one reminder per VIP period');
+})();
+
 console.log('TokenBlox progression + challenge smoke tests passed');

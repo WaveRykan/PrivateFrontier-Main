@@ -17,7 +17,7 @@ function normalizeCode(value = '') {
 
 function generateCode() {
   const block = () => Array.from({ length: 4 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('');
-  return `PF-${block()}-${block()}-${block()}`;
+  return `TB-${block()}-${block()}-${block()}`;
 }
 
 function maskCode(code = '') {

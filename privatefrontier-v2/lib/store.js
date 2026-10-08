@@ -62,7 +62,9 @@ function defaultDb() {
         tokenRequests: false,
         tournaments: false,
         teams: false,
-        profileEdits: false
+        profileEdits: false,
+        shop: false,
+        tips: false
       }
     }
   };
@@ -482,7 +484,9 @@ const MAINTENANCE_FEATURES = {
   transactions: { label: 'Token transactions', help: 'Sensitive account changes such as connection fees, Token requests and gift cards.' },
   tokenRequests: { label: 'Token requests', help: 'The Purchase Tokens request form only.' },
   giftCards: { label: 'Gift card redemption', help: 'Players keep their codes and can redeem later.' },
-  profileEdits: { label: 'Profile edits', help: 'Display name, bio and identity changes.' }
+  profileEdits: { label: 'Profile edits', help: 'Display name, bio and identity changes.' },
+  shop: { label: 'Shop & VIP', help: 'Buying profile items and VIP. Owned items keep working.' },
+  tips: { label: 'Tips', help: 'Sending Tokens to other players.' }
 };
 function enabledGames(db) {
   const games = (db?.settings?.games || []).filter((g) => g.enabled !== false);

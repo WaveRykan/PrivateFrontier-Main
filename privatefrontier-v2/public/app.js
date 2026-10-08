@@ -145,5 +145,61 @@
     if (e.target.matches('[data-period]') && current) openCard(current.username, e.target.value);
   });
 
+  // ---------- Tips (VIP only): amount -> "Are you sure?" -> Cancel / Tip ----------
+  function tipShell(username, inner) {
+    ensureDialog().innerHTML = `<div class="tb-card tb-tip"><header class="tb-head"><div><h2>${coin} Send Tip</h2><p>Send Tokens to <b>${esc(username)}</b></p></div><div class="tb-head-actions"><button class="button ghost small" type="button" data-back="${esc(username)}">← Back</button><button class="tb-x" type="button" data-close aria-label="Close">×</button></div></header>${inner}</div>`;
+  }
+  function openTip(username) {
+    if (!current || !current.viewerVip) {
+      tipShell(username, `<div class="vip-required"><span class="vip-crown" aria-hidden="true">♛</span><div><b>VIP membership is required to send tips.</b><small>VIP also gives you a gold username and a VIP badge.</small></div><a class="button vip small no-card" href="/shop?tab=vip">Get VIP</a></div>`);
+      return;
+    }
+    const presets = [50, 100, 200, 500];
+    tipShell(username, `<form class="tb-tip-form" data-tip-form="${esc(username)}"><div class="seg">${presets.map((c, i) => `<label class="seg-opt"><input type="radio" name="amountPreset" value="${c}" ${i === 1 ? 'checked' : ''}><span>${coin}${tokens(c)}</span></label>`).join('')}<label class="seg-opt"><input type="radio" name="amountPreset" value="custom"><span>Custom</span></label></div><label class="field" data-tip-custom hidden><span>Custom amount</span><input type="number" name="amountTokens" min="0.5" step="0.01" placeholder="e.g. 3.5"></label><p class="tb-tip-error" hidden></p><div class="tb-tip-actions"><button class="button secondary" type="button" data-close>Cancel</button><button class="button tip" type="submit">${coin} Tip</button></div></form>`);
+  }
+  function tipAmountCents(form) {
+    const preset = form.querySelector('input[name=amountPreset]:checked')?.value;
+    return preset === 'custom' ? Math.round(Number(form.amountTokens.value || 0) * 100) : Number(preset || 0);
+  }
+  async function confirmTip(username, cents) {
+    tipShell(username, `<div class="tb-confirm"><h3>Are you sure?</h3><p>Send <b>${tokens(cents)} Token${cents === 100 ? '' : 's'}</b> to <b>@${esc(username)}</b>? Tips cannot be undone.</p><p class="tb-tip-error" hidden></p><div class="tb-tip-actions"><button class="button secondary" type="button" data-close>Cancel</button><button class="button tip" type="button" data-send-tip="${esc(username)}" data-cents="${cents}">${coin} Tip</button></div></div>`);
+  }
+  async function sendTip(username, cents, button) {
+    button.disabled = true;
+    const body = new URLSearchParams({ username, amountPreset: 'custom', amountTokens: String(cents / 100) });
+    try {
+      const res = await fetch('/wallet/tip', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.message || 'The tip could not be sent.');
+      dialog.close();
+      toast(data.message || 'Tip sent');
+    } catch (err) {
+      button.disabled = false;
+      const box = dialog.querySelector('.tb-tip-error');
+      if (box) { box.textContent = err.message; box.hidden = false; }
+    }
+  }
+  document.addEventListener('click', (e) => {
+    const tip = e.target.closest('[data-tip]');
+    if (tip) { openTip(tip.dataset.tip); return; }
+    const send = e.target.closest('[data-send-tip]');
+    if (send) sendTip(send.dataset.sendTip, Number(send.dataset.cents), send);
+  });
+  document.addEventListener('change', (e) => {
+    const form = e.target.closest('[data-tip-form]');
+    if (form) form.querySelector('[data-tip-custom]').hidden = form.querySelector('input[name=amountPreset]:checked')?.value !== 'custom';
+  });
+  document.addEventListener('submit', (e) => {
+    const form = e.target.closest('[data-tip-form]');
+    if (!form) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const cents = tipAmountCents(form);
+    const box = form.querySelector('.tb-tip-error');
+    if (!Number.isFinite(cents) || cents < 50) { box.textContent = 'The smallest tip is 0.5 Tokens.'; box.hidden = false; return; }
+    confirmTip(form.dataset.tipForm, cents);
+  }, true);
+  window.TokenBloxTips = true;
+
   window.TokenBlox = Object.assign(window.TokenBlox || {}, { openCard, toast, esc, tokens, signed, coin, getJson, ensureDialog });
 })();

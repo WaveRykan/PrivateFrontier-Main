@@ -95,6 +95,19 @@ function attentionItems(db, nowMs = Date.now()) {
     const [a, b] = key.split('|').map((id) => player(db, id));
     items.push({ tone: 'warn', title: 'Same two players keep matching', text: `@${esc(a?.username || '?')} and @${esc(b?.username || '?')} settled ${count} matches in 24 hours. Check for win trading.`, href: '/admin/players?q=' + encodeURIComponent(a?.username || ''), action: 'Inspect' });
   }
+  // Tips are another way to move Tokens between accounts: flag big totals between one pair.
+  const tipPairs = new Map();
+  for (const e of (db.ledger || []).filter((x) => x.type === 'tip_sent' && nowMs - Date.parse(x.createdAt || 0) < DAY_MS)) {
+    const to = (db.ledger || []).find((x) => x.type === 'tip_received' && x.tipId && x.tipId === e.tipId);
+    if (!to) continue;
+    const key = e.userId + '|' + to.userId;
+    tipPairs.set(key, (tipPairs.get(key) || 0) + Math.abs(Number(e.amountCents || 0)));
+  }
+  for (const [key, cents] of tipPairs) {
+    if (cents < 2000) continue;
+    const [a, b] = key.split('|').map((id) => player(db, id));
+    items.push({ tone: 'warn', title: 'Large tips between two players', text: `@${esc(a?.username || '?')} tipped @${esc(b?.username || '?')} ${money(cents)} in 24 hours.`, href: '/admin/players?q=' + encodeURIComponent(a?.username || ''), action: 'Inspect' });
+  }
   const stuck = (db.supportRequests || []).reduce((n, r) => n + support.pendingDiscordMessages(r, nowMs, support.DISCORD_STUCK_MS).length, 0);
   if (stuck) items.push({ tone: 'bad', title: stuck + ' support repl' + (stuck === 1 ? 'y has' : 'ies have') + ' not reached Discord', text: bot.online ? 'TokenBlox Bot is online but has not delivered them. Check its permissions in the ticket rooms.' : 'TokenBlox Bot is offline. Replies will be delivered when it reconnects.', href: '/admin/support', action: 'Open queue' });
   const m = db.settings.maintenance || {};
@@ -241,6 +254,20 @@ function playerManage(db, u, returnTo) {
       <label><span>Amount</span><input type="number" name="amountTokens" step="0.01" placeholder="+5 or -2.5" required></label>
       <label><span>Reason · the player sees this</span><input name="reason" minlength="5" maxlength="500" required></label>
       <button class="secondary small" type="submit">Record adjustment</button>
+    </form>
+    <form class="mod-card" method="post" action="/admin/users/${u.id}/chat-restrict">${ret}
+      <h4>Match chat</h4>
+      <p class="muted">${Date.parse(u.chatRestrictedUntil || 0) > Date.now() ? 'Chat restricted until ' + t(u.chatRestrictedUntil, 'short') + '.' : 'Can chat normally.'}</p>
+      <label><span>Change</span><select name="hours"><option value="24">Restrict for 24 hours</option><option value="168">Restrict for 7 days</option><option value="720">Restrict for 30 days</option><option value="0">Lift restriction</option></select></label>
+      <label><span>Reason · the player sees this</span><input name="reason" minlength="3" maxlength="300" placeholder="e.g. Insulting opponents in chat" required></label>
+      <button class="secondary small" type="submit">Save chat setting</button>
+    </form>
+    <form class="mod-card" method="post" action="/admin/users/${u.id}/vip">${ret}
+      <h4>VIP</h4>
+      <p class="muted">${Date.parse(u.vipUntil || 0) > Date.now() ? 'VIP until ' + t(u.vipUntil, 'short') + '.' : 'Not VIP.'} Gives a gold username and tips.</p>
+      <label><span>Change</span><select name="days"><option value="30">Give 30 days</option><option value="7">Give 7 days</option><option value="0">Remove VIP</option></select></label>
+      <label><span>Reason</span><input name="reason" minlength="3" maxlength="300" placeholder="e.g. Giveaway winner" required></label>
+      <button class="secondary small" type="submit">Save VIP</button>
     </form>
     <form class="mod-card" method="post" action="/admin/users/${u.id}/username" data-confirm="Change @${esc(u.username)}'s username? Their old profile link will redirect to the new one.">${ret}
       <h4>Username</h4>
