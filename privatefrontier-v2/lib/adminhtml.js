@@ -306,6 +306,40 @@ function playerManage(db, u, returnTo, viewer) {
       ${roles.isOwner(viewer) ? `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Give @${esc(u.username)} every avatar, title, border and sticker?">${ret}<input type="hidden" name="item" value="all:all"><input type="hidden" name="action" value="grant"><button class="secondary small" type="submit">Give everything</button></form>` : ''}
     </div>`);
   }
+  if (can('connections')) {
+    // Linked accounts: disconnect any of them at any time (no fee for the player) and block
+    // connecting for a while or until removed.
+    const linked = require('./connections');
+    const label = (k) => (k === 'all' ? 'All accounts' : linked.provider(k).label);
+    const c = u.connections || {};
+    const rows = linked.LINK_KEYS.map((k) => {
+      const on = c[k]?.connected;
+      const blk = linked.activeBlock({ connectionBlocks: { [k]: (u.connectionBlocks || {})[k] } }, k);
+      return `<li class="conn-admin-row"><span class="conn-icon conn-${k}" aria-hidden="true">${k === 'x' ? 'X' : k[0].toUpperCase()}</span><span class="conn-admin-text"><b>${esc(label(k))}</b><small>${on ? (c[k].profileUrl ? `<a href="${esc(c[k].profileUrl)}" target="_blank" rel="noopener noreferrer">@${esc(c[k].username || 'account')}</a>` : '@' + esc(c[k].username || 'account')) + (c[k].verifiedVia === 'bloxlink' ? ' · Bloxlink' : '') : 'Not connected'}</small>${blk ? `<span class="conn-admin-block" title="${esc(blk.reason || '')}">Blocked ${blk.until ? 'until ' + t(blk.until, 'short') : 'until removed'}</span>` : ''}</span></li>`;
+    }).join('');
+    const allBlk = linked.activeBlock({ connectionBlocks: { all: (u.connectionBlocks || {}).all } }, 'all');
+    const activeBlocks = ['all', ...linked.LINK_KEYS].filter((k) => linked.activeBlock({ connectionBlocks: { [k]: (u.connectionBlocks || {})[k] } }, k));
+    const scopeOptions = (withAll) => (withAll ? '<option value="all">All accounts</option>' : '') + linked.LINK_KEYS.map((k) => `<option value="${k}">${esc(label(k))}</option>`).join('');
+    const durations = (withNone) => (withNone ? '<option value="">Don\'t block</option>' : '') + Object.entries(linked.BLOCK_DURATIONS).map(([k, [l]]) => `<option value="${k}">${esc(l)}</option>`).join('');
+    cards.push(`<div class="mod-card conn-admin-card">
+      <h4>Linked accounts</h4>
+      <ul class="conn-admin-list">${rows}</ul>
+      ${allBlk ? `<p class="conn-admin-all">Blocked from connecting any account ${allBlk.until ? 'until ' + t(allBlk.until, 'short') : 'until removed'}${allBlk.reason ? ' · ' + esc(allBlk.reason) : ''}</p>` : ''}
+      <form class="mod-inline-stack" method="post" action="/admin/users/${u.id}/connections/disconnect" data-confirm="Disconnect this account from @${esc(u.username)}? They are not charged, and they are told with your reason." data-confirm-tone="danger">${ret}
+        <label class="field"><span>Disconnect</span><select name="provider" aria-label="Account to disconnect">${scopeOptions(true)}</select></label>
+        <label class="field"><span>And block reconnecting</span><select name="blockFor" aria-label="Block reconnecting">${durations(true)}</select></label>
+        <input name="reason" placeholder="Reason (the player sees it)" minlength="5" maxlength="300" required>
+        <button class="danger small" type="submit">Disconnect</button>
+      </form>
+      <form class="mod-inline-stack" method="post" action="/admin/users/${u.id}/connections/block" data-confirm="Block @${esc(u.username)} from connecting this account?" data-confirm-tone="danger">${ret}
+        <label class="field"><span>Block connecting</span><select name="provider" aria-label="Account to block">${scopeOptions(true)}</select></label>
+        <label class="field"><span>For</span><select name="blockFor" aria-label="Block length">${durations(false)}</select></label>
+        <input name="reason" placeholder="Reason (the player sees it)" minlength="5" maxlength="300" required>
+        <button class="danger-outline small" type="submit">Block</button>
+      </form>
+      ${activeBlocks.length ? `<div class="conn-admin-unblock">${activeBlocks.map((k) => `<form method="post" action="/admin/users/${u.id}/connections/unblock">${ret}<input type="hidden" name="provider" value="${k}"><button class="secondary small" type="submit">Remove ${esc(label(k))} block</button></form>`).join('')}</div>` : ''}
+    </div>`);
+  }
   if (!cards.length) cards.push('<div class="mod-card mod-locked"><h4>View only</h4><p class="muted">Your staff role cannot change player accounts. The owner can add permissions on Admin → Roles.</p></div>');
   return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }

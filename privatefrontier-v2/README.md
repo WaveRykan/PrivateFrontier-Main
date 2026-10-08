@@ -105,6 +105,15 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
 
 Railway reaches the app from internal addresses (100.64.0.0/10). These are never treated as a visitor, never blocked or banned, never stored as a player's address and never compared in the same-connection checks. With Cloudflare in front, set `TRUST_PROXY=cloudflare` and `CF_EDGE_SECRET`, and add a Cloudflare Transform Rule that sets the request header `X-TokenBlox-Edge` to that secret. Cloudflare's `CF-Connecting-IP` is believed only on requests carrying the secret. A request without it gets no visitor address from any header (not even Railway's `X-Real-IP`), so nothing forged by someone calling the Railway address directly can matter. `CF_EDGE_REQUIRED=1` then refuses all traffic that bypasses Cloudflare, except TokenBlox Bot's API (key-protected) and `/healthz`. Tests: `npm run test:clientip`.
 
+## Staff controls for linked accounts
+
+Admin → Players → open a player → **Linked accounts** (permission "Linked accounts", owner always; on existing sites the owner ticks it for Mods in Admin → Roles):
+- **Disconnect** Roblox, Twitch, X or all of them at any time, with a reason the player sees. There is no unlink fee and no relink wait for the player, and it works even during a match.
+- **Block connecting** one service or all of them for 1 hour, 24 hours, 7 days, 30 days, or until removed (a "timeout"). You can also block as part of Disconnect. A block stops Connect, the Twitch/X sign-in callback, and the Roblox confirmation and setup step. A blocked new player can still finish setup, so nobody is stuck.
+- **Remove a block** at any time.
+
+The player is notified each time, and every action is in the audit log and Owner window. Staff can only act on players ranked below them.
+
 ## Environment setup
 
 Copy .env.example to .env. Required Discord login values:

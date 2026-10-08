@@ -80,7 +80,13 @@ function onboardingPage(db,user,opts={}){
   const stepBadge=setup?'<span class="ob-badge">Step 3 of 4</span>':'<span class="ob-badge">Roblox</span>';
   const later=setup&&ob.canDefer(user)?`<form method="post" action="/onboarding/roblox/later" class="ob-inline-form"><button class="secondary" type="submit">Continue for now</button></form>`:'';
   let roblox='';
-  if(!r||r.state==='unchecked'){
+  const blockedNow=require('./connections').activeBlock(user,'roblox');
+  if(blockedNow){
+    roblox=`<section class="panel ob-card ob-warn">${stepBadge}<h2>Connecting Roblox is blocked</h2>
+      <p class="muted">${esc(require('./connections').blockMessage(blockedNow,'Roblox'))}</p>
+      <div class="ob-actions">${later||'<a class="button secondary" href="/settings#connections">Back to Settings</a>'}<a class="button secondary" href="/support">Contact support</a></div>
+    </section>`;
+  }else if(!r||r.state==='unchecked'){
     roblox=`<section class="panel ob-card">${stepBadge}<h2>Connect your Roblox account</h2><p class="muted">We look up the Roblox account you verified with Bloxlink in our Discord server.</p><div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Bloxlink</a></div></section>`;
   }else if(r.state==='found'&&acct){
     roblox=`<section class="panel ob-card ob-found">${stepBadge}<h2>We found your Roblox account</h2>
@@ -1066,7 +1072,9 @@ function connectionsPanel(db,user,from='settings'){
     }
     const waiting=conn.relinkAvailableAt&&Date.parse(conn.relinkAvailableAt)>Date.now();
     const detail=key==='roblox'?'Your Roblox account verified with Bloxlink in our Discord server. Not verified yet? Run /verify there first.':key==='x'?'Shows your X account on your profile.':'Shows your stream on your profile.';
-    const action=!linked.configured(key)?`<button class="secondary small" type="button" disabled title="Staff have not switched ${p.label} linking on yet">Coming soon</button>`
+    const blocked=linked.activeBlock(user,key);
+    const action=blocked?`<button class="secondary small" type="button" disabled title="${esc(linked.blockMessage(blocked,p.label))}">Blocked${blocked.until?' until '+esc(new Date(blocked.until).toISOString().slice(0,10)):''}</button>`
+      :!linked.configured(key)?`<button class="secondary small" type="button" disabled title="Staff have not switched ${p.label} linking on yet">Coming soon</button>`
       :`<a class="button primary small" href="${key==='roblox'?'/connections/roblox?from='+esc(from):'/connections/'+key+'/connect?from='+esc(from)}">Connect</a>`;
     return row(key,p.label,'off',detail+(waiting?' You can link a different account in '+base.countdown(conn.relinkAvailableAt,'a moment')+'.':''),action);
   };

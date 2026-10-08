@@ -17,7 +17,7 @@ const head = (user, title, text, actions = '') => `<section class="page-head"><d
 // Permissions grouped the way the owner thinks about them.
 const GROUPS = [
   ['Money', ['tokens', 'token_requests', 'gift_cards', 'vip']],
-  ['Players', ['admin_panel', 'chat_restrict', 'suspend_ban', 'usernames', 'cosmetics', 'shared_network']],
+  ['Players', ['admin_panel', 'chat_restrict', 'suspend_ban', 'usernames', 'cosmetics', 'connections', 'shared_network']],
   ['Matches & support', ['support', 'disputes']],
   ['Events & news', ['tournaments', 'giveaways', 'announcements']],
   ['Platform', ['platform', 'audit']]

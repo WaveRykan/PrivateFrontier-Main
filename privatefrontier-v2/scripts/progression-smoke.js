@@ -250,6 +250,34 @@ function playOneVsOne(db, a, b, winner) {
   assert.equal((await ob.lookup(old, other, {}, fakeFor('2'))).state, 'unavailable', 'without the Bloxlink key Roblox is reported unavailable');
 })().catch((err) => { console.error(err); process.exitCode = 1; });
 
+(function testStaffConnectionControls() {
+  const linked = require('../lib/connections');
+  const ob = require('../lib/onboarding');
+  const soon = new Date(Date.now() + 3600000).toISOString(), past = new Date(Date.now() - 1000).toISOString();
+  const u = { id: 'usr_c1', username: 'Blocked', discordId: '100000000000000081', connections: { roblox: { connected: true, userId: '42', username: 'R42' } }, connectionBlocks: {} };
+  assert.equal(linked.activeBlock(u, 'roblox'), null);
+  u.connectionBlocks.roblox = { until: past, reason: 'old' };
+  assert.equal(linked.activeBlock(u, 'roblox'), null, 'an expired timeout no longer blocks');
+  u.connectionBlocks.roblox = { until: soon, reason: 'Wrong account' };
+  assert.equal(linked.activeBlock(u, 'roblox').scope, 'roblox');
+  assert.equal(linked.activeBlock(u, 'twitch'), null, 'other services stay open');
+  u.connectionBlocks.all = { until: null, reason: 'Abuse' };
+  assert.equal(linked.activeBlock(u, 'twitch').scope, 'all', 'an all-accounts block covers every service');
+  assert.match(linked.blockMessage(linked.activeBlock(u, 'x'), 'X'), /connecting accounts\. Reason: Abuse/);
+  assert.match(linked.blockMessage({ scope: 'roblox', until: soon, reason: 'Wrong account' }, 'Roblox'), /connecting Roblox until .* UTC\. Reason: Wrong account/);
+  // Staff disconnect: no relink wait for the player, the old ID is kept for staff.
+  const before = linked.staffDisconnect(u, 'roblox', { id: 'usr_staff' }, 'Wrong account');
+  assert.equal(before.username, 'R42');
+  assert.deepEqual([u.connections.roblox.connected, u.connections.roblox.previousUserId, u.connections.roblox.relinkAvailableAt, u.connections.roblox.disconnectedByUserId], [false, '42', null, 'usr_staff']);
+  assert.equal(linked.staffDisconnect(u, 'roblox', { id: 'usr_staff' }, 'again'), null, 'nothing to disconnect twice');
+  // A new player blocked from Roblox can still finish setup.
+  const newbie = { id: 'usr_c2', discordId: '100000000000000082', onboarding: {}, connections: {}, connectionBlocks: { roblox: { until: null, reason: 'x' } } };
+  const saved = { k: process.env.BLOXLINK_API_KEY, g: process.env.DISCORD_GUILD_ID };
+  process.env.BLOXLINK_API_KEY = 'k'; process.env.DISCORD_GUILD_ID = '900000000000000001';
+  try { assert.equal(ob.canDefer(newbie), true, 'staff blocks never trap a player in setup'); }
+  finally { if (saved.k === undefined) delete process.env.BLOXLINK_API_KEY; else process.env.BLOXLINK_API_KEY = saved.k; if (saved.g === undefined) delete process.env.DISCORD_GUILD_ID; else process.env.DISCORD_GUILD_ID = saved.g; }
+})();
+
 (function testPlayerCardAndSearch() {
   const card = require('../lib/playercard');
   const db = seed(), [a, b, c] = db.users;

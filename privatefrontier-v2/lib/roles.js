@@ -18,6 +18,7 @@ const PERMISSIONS = [
   ['gift_cards', 'Gift cards', 'Create, disable and enable gift card codes.'],
   ['vip', 'VIP', 'Give or remove VIP.'],
   ['cosmetics', 'Profile items', 'Give or remove avatars, titles, borders and stickers.'],
+  ['connections', 'Linked accounts', 'Disconnect players\' Roblox, Twitch and X accounts and block them from connecting.'],
   ['tournaments', 'Tournaments', 'Create, edit, start, decide and cancel tournaments.'],
   ['giveaways', 'Giveaways', 'Create, end and redraw giveaways.'],
   ['announcements', 'Announcements', 'Post announcements to every player.'],
@@ -34,7 +35,7 @@ const PERMISSION_KEYS = PERMISSIONS.map(([key]) => key);
 
 const DEFAULT_ROLE_PERMISSIONS = {
   admin: ['admin_panel', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements'],
-  mod: ['admin_panel', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements', 'suspend_ban', 'tokens', 'token_requests', 'gift_cards', 'vip', 'cosmetics', 'giveaways', 'usernames', 'shared_network', 'audit']
+  mod: ['admin_panel', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements', 'suspend_ban', 'tokens', 'token_requests', 'gift_cards', 'vip', 'cosmetics', 'connections', 'giveaways', 'usernames', 'shared_network', 'audit']
 };
 
 // A staff account made outside the roles flow (isAdmin set, no role yet) counts as Admin until

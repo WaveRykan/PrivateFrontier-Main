@@ -91,6 +91,7 @@ async function lookup(db, user, env = process.env, fetchImpl = fetch) {
 // last check failed with an error). Players who simply are not verified must verify.
 function canDefer(user, env = process.env) {
   if (!linked.configured('roblox', env)) return true;
+  if (linked.activeBlock(user, 'roblox')) return true; // staff blocked Roblox: never stuck in setup
   const r = storedResult(user);
   return Boolean(r && r.fresh && r.state === 'error');
 }

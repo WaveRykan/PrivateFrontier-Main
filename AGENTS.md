@@ -128,6 +128,8 @@ Piece 12 account setup: `lib/onboarding.js`.
 - Bloxlink results are stored on `user.onboarding.roblox`. `/onboarding/roblox/confirm` only links the stored, server-side result for that Discord ID. Settings' Roblox Connect opens `/connections/roblox`, which renders the same page.
 - Network calls happen only on GET (POSTs are serialized). Styles live in the `ob-*` classes.
 
+Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
+
 Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,
 `staffWith`; staff routes use `requirePermission(req,res,db,key)`, and `user.isAdmin` still
 means "any staff"), `lib/staffhtml.js` (Roles page, Owner window, staff search),
