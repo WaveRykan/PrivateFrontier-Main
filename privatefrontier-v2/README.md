@@ -4,8 +4,8 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
 
 ## V9 systems
 
-- Discord OAuth + Verified-role gating and first-login PC/Mobile/Both + EU/NA/ME onboarding.
-- Separate TokenBlox username (staff-only changes), display name (once every 7 days) and Discord username (synced from Discord automatically).
+- Discord OAuth sign-in for members of the TokenBlox Discord server (the verified role can be required again in Admin → Platform → Sign-in & matches) and first-login PC/Mobile/Both + EU/NA/ME onboarding.
+- Separate TokenBlox username (staff-only changes), display name (once every 7 days; VIP any time) and Discord username (synced from Discord automatically).
 - Private player markers and notes that only the marker owner can see; no player-blocking feature.
 - Recent opponents, sessions/devices, security alerts, notifications and unread indicators.
 - Token ledger with unique transaction IDs, available/locked balances, refunds, prizes, referral rewards, admin adjustments, future Roblox unlink fees, and an original TokenBlox Token mark in the UI.
@@ -19,7 +19,7 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
 - Support controls both outside and inside live chat, required staff resolution category/reason, immutable resolution transcript snapshots plus live transcripts, feedback, duplicate/cooldown protection, reopen/emergency flows, and website<->Discord sync.
 - Safe website support attachments: PNG/JPEG/WEBP/GIF/PDF/plain text, maximum 5 files and about 15 MB total, signature validation, private authenticated retrieval for TokenBlox Bot.
 - Teams with Owner / Captain / Member roles, expiring invites, activity log, and ownership transfer.
-- Connections: Discord is required; Roblox and Twitch link through their official sign-in (see Piece 7). Unlinking Roblox costs 2 Tokens and waits 24 hours before a new Roblox account can be linked.
+- Connections: Discord is required; Roblox and Twitch link through their official sign-in (see Piece 7). Unlinking Roblox costs the Shop's Unlink Game Account price (2 Tokens by default) and waits 24 hours before a new Roblox account can be linked.
 - Referrals with qualification rules and configurable rewards; account creation by itself does not qualify.
 - Streamer Mode, privacy preview, notification preferences, global search, announcements, audit log, staff notes, account standing, and feature-specific maintenance controls.
 
@@ -56,6 +56,30 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
 - Shop: 10 avatars (blocky artwork), 10 titles, 10 borders in Common → Legendary rarities, 0.5–5 Tokens, a daily featured row at 20% off, and the Tokens tab (requests + gift card codes).
 - VIP: 3 Tokens for 30 days, no auto-renew, gold username, VIP badge, and tips. Tips: VIP only, up to 50 Tokens a day, never between accounts on the same connection, accounts must be 7 days old. Staff can give/remove VIP and restrict match chat from Admin → Players.
 
+## Piece 9 additions
+
+- Match room fits one screen on desktop (no page scroll from 1280×720 up): one header row, detail tiles, progress, What to do now, both teams side by side and one tabbed panel for Host server / Rules / Staff tools; the chat stays on the right at the same height. Phones keep the stacked layout.
+- Call staff lists the reasons as cards. Drop-downs marked `data-pf-select` use the site's own styled list. The Token coins on the Create match Entry buttons are round again.
+- Sidebar: Home, Notifications and Settings moved to the top bar (logo, bell, gear next to Sign out); every item has an icon and each category has its own colour. The bell drop-down has a gear that opens the notifications inbox.
+- Tournaments page: compact hero with the "No live tournaments right now" box when nothing is live; the whole card opens the tournament.
+- Tournament page tabs: Overview (registration progress, format explanation, settings, top prizes, rules, participants 4 per row), Prizes, Groups & Bracket (group tables and a drawn bracket with search) and a Staff tab for admins with an Edit settings form.
+- Brackets follow a fixed tree with standard seeding and byes for the top seeds, so odd player counts never leave anyone waiting; disqualified winners give walkovers and every bracket runs to its Final. Group winners are seeded first and group-mates are kept apart in the playoffs; group ties are broken head-to-head.
+- Prizes: a pool split by place ranges (1st, 2nd, 3rd-4th, 5th-8th ...) with quick presets. Shared finishes split the prizes of the places they share; unreached places are not paid; disqualified players get nothing.
+- Admin tournament settings: game mode, specification, description, extra rules, first to for groups / bracket / final (labels like 3+2), ready check time, no-show forfeit, prize pool and split. Templates keep the whole form.
+- Customize profile: everyone starts with the Newbie title and no borders (more from the Shop, achievements or staff), plus a Randomize button. The legal pages no longer show a "Last updated" line.
+
+## Piece 10 additions
+
+- Staff roles, lowest to highest: Admin < Mod < Owner. The owner has every permission and decides what Admins and Mods may do (Admin → Roles), per role or per person, including who can give money. Staff only act on players ranked below them. Role tags shine on profiles, the player card and match chat (Owner white, Mod navy blue, Admin orange). The Owner window (Admin → Owner window) lists everything everyone does and can undo staff decisions or change a match result; payouts, refunds and rating changes are reversed through the ledger. Staff search covers players, matches (ID or private code), tickets, tournaments and gift cards. Important staff actions use red buttons with a confirm pop-up.
+- Hidden opponents: in normal matches the other side shows as "Opponent" until both sides are ready (match room, live updates, chat, lists, notifications, bot API). Staff always see names; challenges, rematches and tournaments are never hidden. Switch: Admin → Platform → Sign-in & matches.
+- First to 3+2 means first to 3, win by 2: at 3-2 play continues until one side leads by 2. Captains type the final score and impossible scores are refused. The First to choices are set in Admin → Platform.
+- Without VIP a player can have one unfinished match at a time (a pop-up links to it); VIP players can have more (tournament matches never count).
+- One win streak across every match type; any loss ends it unless a Streak Shield (Shop → Profile tools) protects it.
+- Stickers: ten meme stickers in the Shop, sent only in match chat from the button next to Send.
+- Tournaments: in a Single Elimination with an odd number of players, a new player can join after the start and take a waiting player's slot; that match starts right away as "1v1 Tournament" and round 2 waits until nobody is waiting or the late-join window ends (staff setting; staff can close it early). Matches that start right away have a no-show claim: after 7 minutes a captain can claim it and the other side has 3 minutes to press "I'm here". Tournament rules can add to or replace the normal rules.
+- VIP perks page (/vip): tip and gift, shiny golden username with a style choice, display name any time, quicker result reporting, giveaways (/giveaways, drawn automatically), priority support (first in the staff queue, marked VIP on the website and in Discord) and several matches at once. Shop → Profile tools: Reset Stats, Reset Earnings, Reset All, Unlink Game Account and Streak Shield. Every price is set in Admin → Platform → Shop & VIP.
+- Every drop-down and control uses the site style; yellow buttons and selected states use the site blue (gold stays for Tokens, prizes, medals and VIP). Pop-ups explain blocked actions. Support text is larger. Join by code explains where the code comes from and the creator can copy an invite link. The footer has a settings search: typing "a" lists every setting or option containing "a".
+
 ## Environment setup
 
 Copy .env.example to .env. Required Discord login values:
@@ -63,8 +87,8 @@ Copy .env.example to .env. Required Discord login values:
 DISCORD_CLIENT_ID=
 DISCORD_CLIENT_SECRET=
 DISCORD_GUILD_ID=
-DISCORD_VERIFIED_ROLE_ID=
-DISCORD_OWNER_ID=
+DISCORD_VERIFIED_ROLE_ID=        # only needed when Admin → Platform requires the verified role
+DISCORD_OWNER_ID=                # the owner's Discord ID (the owner role); otherwise the first staff account
 DISCORD_REDIRECT_URI=http://localhost:3000/auth/discord/callback
 DISCORD_INVITE_URL=
 

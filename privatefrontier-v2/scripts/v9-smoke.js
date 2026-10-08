@@ -271,7 +271,12 @@ function seed() {
   assert.ok(output.indexOf('class="mr-progress') < output.indexOf('WHAT TO DO NOW'),'progress line comes before what to do now');
   assert.ok(output.indexOf('class="mr-main"') < output.indexOf('class="panel mr-chat"'),'chat has its own column after the main content');
   assert.ok(output.includes('Victory')&&output.includes('Defeat'),'team cards show Victory and Defeat');
-  assert.ok(output.includes('Game rules')&&output.includes('data-rule-tab="general"'),'rules panel has a game tab and a General tab');
+  assert.ok(output.includes('class="rules-tabs"')&&output.includes('data-tab="game"')&&output.includes('data-tab="general"'),'rules panel has a game tab and a General tab');
+  assert.ok(output.includes('mr-fit')&&output.includes('class="panel mr-dock"'),'the match room fits one screen with host server, rules and staff tools in one tabbed panel');
+  assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('class="panel mr-dock"'),'teams come before the tabbed panel');
+  // Call staff: reasons are cards, not a native drop-down
+  assert.ok(output.includes('id="callStaffDialog"')&&output.includes('class="mr-reasons"')&&!/<select name="reason"/.test(output),'Call staff lists the reasons as cards');
+  assert.equal((output.match(/class="mr-reason"/g)||[]).length,7,'all seven Call staff reasons are shown');
   assert.ok(!/Standard rules|>Ruleset</.test(output),'no ruleset in the match room');
   assert.ok(output.includes('VICTORY'),'winner should get an explicit victory result');
   assert.ok(output.includes('>Rematch<'),'settled captain should have Rematch');
@@ -323,4 +328,125 @@ function seed() {
   assert.equal(_test.sharedNetworkConflict(db,['usr_1'],['usr_3']),null,'the platform switch turns the check off');
 })();
 
+
+(function testPiece9LockerStartsWithNewbieOnly() {
+  const db=defaultDb();
+  db.users=[{id:'usr_fresh',username:'Fresh',discordId:'1'},{id:'usr_old',username:'Old',discordId:'2',ownedTitles:['competitor','rookie'],ownedBorders:['none','steel'],profileCosmetics:{title:'competitor',border:'steel'}},{id:'usr_boss',username:'Boss',discordId:'3',isAdmin:true,ownedTitles:['competitor','challenger','veteran'],ownedBorders:['none','cyan','gold'],achievements:[{id:'ten_wins'}]}];
+  normalizeDb(db);
+  const [fresh,old,boss]=db.users;
+  assert.deepEqual(fresh.ownedTitles,['newbie'],'new players only have the Newbie title');
+  assert.deepEqual(fresh.ownedBorders,[],'new players have no borders');
+  assert.equal(fresh.profileCosmetics.title,'newbie');
+  assert.deepEqual(old.ownedTitles,['newbie','rookie'],'bought titles stay, the old free title goes');
+  assert.equal(old.profileCosmetics.title,'newbie','wearing the removed free title falls back to Newbie');
+  assert.deepEqual(old.ownedBorders,['steel'],'bought borders stay');
+  assert.equal(old.profileCosmetics.border,'steel');
+  const shopItems=require('../lib/shop').ITEMS;
+  for(const item of shopItems){const field={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders'}[item.type];assert.ok(boss[field].includes(item.id),'the owner owns every Shop item: '+item.id);}
+  assert.ok(['challenger','veteran','champion','elite'].every(t=>boss.ownedTitles.includes(t))&&['cyan','scarlet','gold','diamond'].every(b=>boss.ownedBorders.includes(b)),'the owner owns every title and border');
+})();
+(function testPiece10OneMatchLimitAndVip() {
+  const db=seed(),[a,b]=db.users;
+  const first=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100});
+  assert.ok(first.match,first.error);
+  const second=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100});
+  assert.ok(second.limit&&/unfinished match/i.test(second.error),'a player without VIP can only have one unfinished match');
+  assert.equal(second.limit.match.id,first.match.id,'the pop-up links to the match they already have');
+  a.vipUntil=new Date(Date.now()+86400000).toISOString();
+  assert.ok(_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100}).match,'VIP players can have more matches at once');
+  first.match.status='settled';
+  assert.ok(_test.createMatch(db,b,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:'3+2',entryCents:100}).match.firstToLabel==='3+2','3+2 is a First to choice');
+  assert.match(_test.createMatch(db,b,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:'9+3',entryCents:100}).error||'',/First to|unfinished/,'only listed First to choices are allowed');
+})();
+
+(function testPiece10WinByScores() {
+  const score=require('../lib/score'),m={firstTo:3,firstToLabel:'3+2'};
+  for(const [a,b] of [[3,0],[3,1],[4,2],[5,3],[9,7]])assert.equal(score.checkScore(m,a,b),'',a+'-'+b+' ends a first to 3, win by 2');
+  for(const [a,b] of [[3,2],[4,1],[4,3],[6,3],[2,0]])assert.ok(score.checkScore(m,a,b),a+'-'+b+' is not a finished 3+2 match');
+  assert.equal(score.checkScore({firstTo:5},5,4),'');
+  assert.ok(score.checkScore({firstTo:5},6,4),'a normal first to 5 never goes past 5');
+  assert.equal(score.describe(m),'First to 3, win by 2');
+})();
+
+(function testPiece10HiddenOpponentAndStickers() {
+  const db=seed(),[a,b,c]=db.users,identity=require('../lib/identity'),shop=require('../lib/shop');
+  const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100}).match;
+  m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='ready';
+  assert.ok(identity.isHidden(db,m,a,b.id)&&identity.isHidden(db,m,b,a.id),'both players are hidden from each other before the start');
+  assert.ok(identity.isHidden(db,m,c,a.id),'spectators cannot see names either');
+  assert.equal(identity.maskText(db,m,a,'@Bravo is ready.'),'@Opponent is ready.');
+  const page=v9html.matchPage(db,a,m,'');
+  assert.ok(!page.includes('Bravo'),'the match room never prints the hidden name');
+  m.startedAt=new Date().toISOString();m.status='active';
+  assert.ok(!identity.isHidden(db,m,a,b.id),'names show once both sides are ready');
+  db.settings.hideOpponentNames=false;m.startedAt=null;
+  assert.ok(!identity.isHidden(db,m,a,b.id),'staff can switch hiding off');
+  assert.equal(shop.ownedStickers(a).length,0,'players start without stickers');
+  assert.ok(shop.buySticker(db,a,'gg').ok);
+  assert.deepEqual(shop.ownedStickers(a).map(x=>x.id),['gg']);
+  assert.ok(shop.buySticker(db,a,'gg').error,'a sticker is bought once');
+})();
+(function testPiece10OwnerChangesMatchDecision() {
+  const db=seed(),[a,b]=db.users;
+  db.users.push({...user('usr_9','Boss'),isAdmin:true,staffRole:'owner'});const owner=db.users[db.users.length-1];
+  const start={a:userBalance(db,a.id),b:userBalance(db,b.id)};
+  const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:1000}).match;
+  m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';
+  appendLedger(db,{userId:b.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  assert.equal(_test.settle(db,m,a.id,'staff','test'),true);
+  assert.equal(userBalance(db,a.id),start.a+800,'winner got the 18 Token prize for a 10 Token entry');
+  const flip=_test.changeMatchDecision(db,owner,m,'award_joiner','Wrong side was awarded');
+  assert.ok(flip.ok,flip.error);
+  assert.equal(m.winnerId,b.id);
+  assert.equal(userBalance(db,a.id),start.a-1000,'the old winner loses the prize and their entry');
+  assert.equal(userBalance(db,b.id),start.b+800,'the new winner gets the prize');
+  assert.ok(!(a.ratingHistory||[]).some(h=>h.matchId===m.id&&h.delta>0),'the old rating gain is undone');
+  const refund=_test.changeMatchDecision(db,owner,m,'no_contest','Nobody should win this');
+  assert.ok(refund.ok,refund.error);
+  assert.equal(userBalance(db,a.id),start.a,'no contest gives everyone their entry back');
+  assert.equal(userBalance(db,b.id),start.b);
+  const again=_test.changeMatchDecision(db,owner,m,'award_creator','Creator was right after all');
+  assert.ok(again.ok,again.error);
+  assert.equal(userBalance(db,a.id),start.a+800,'entries are locked again and the prize paid');
+  assert.equal(userBalance(db,b.id),start.b-1000);
+  const roles=require('../lib/roles');
+  assert.ok(roles.canActOn(owner,a)&&!roles.canActOn(a,owner),'nobody acts on the owner');
+  const mod={id:'m1',staffRole:'mod'},adm={id:'a1',staffRole:'admin'};
+  assert.ok(roles.canActOn(mod,adm)&&!roles.canActOn(adm,mod)&&!roles.canActOn(adm,{id:'a2',staffRole:'admin'}),'Admin < Mod, equals cannot act on each other');
+  assert.ok(roles.can(db,mod,'tokens')&&!roles.can(db,adm,'tokens'),'Mods can give money by default, Admins cannot');
+  adm.permissionOverrides={grant:['tokens'],deny:[]};
+  assert.ok(roles.can(db,adm,'tokens'),'the owner can let one Admin give money');
+  adm.permissionOverrides={grant:['roles'],deny:[]};
+  assert.ok(!roles.can(db,adm,'roles'),'owner-only permissions never reach anyone else');
+})();
+(function testPiece10ReviewFixes() {
+  // A payout never exceeds the entries actually locked (a 2v2 teammate who never readied).
+  const db=seed(),[a,b,c,d]=db.users;
+  const m=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:1000,rosterChoice:'team_a|usr_2'}).match;
+  assert.ok(m,'2v2 created');
+  m.joinerId=c.id;m.joinerPlayerIds=[c.id,d.id];m.status='active';
+  appendLedger(db,{userId:c.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  appendLedger(db,{userId:d.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  const locked=-db.ledger.filter(e=>e.matchId===m.id&&e.type==='match_lock').reduce((s,e)=>s+e.amountCents,0);
+  assert.equal(locked,3000,'only three entries were locked (teammate b never readied)');
+  _test.settle(db,m,c.id,'staff','test');
+  const paid=db.ledger.filter(e=>e.matchId===m.id&&['match_prize','platform_fee'].includes(e.type)).reduce((s,e)=>s+e.amountCents,0);
+  assert.equal(paid,3000,'prize plus fee equals what was locked, nothing is created');
+  // Changing a refunded match that never fully started to a win is refused.
+  const db2=seed(),[a2,b2,c2,d2]=db2.users;
+  const owner={...user('usr_9','Boss'),isAdmin:true,staffRole:'owner'};db2.users.push(owner);
+  const m2=_test.createMatch(db2,a2,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:200,rosterChoice:'team_a|usr_2'}).match;
+  m2.joinerId=c2.id;m2.joinerPlayerIds=[c2.id,d2.id];m2.status='ready';
+  appendLedger(db2,{userId:c2.id,amountCents:-200,type:'match_lock',matchId:m2.id,note:'Entry locked'});
+  _test.refund(db2,m2,'Ready check expired before both players confirmed');
+  assert.match(_test.changeMatchDecision(db2,owner,m2,'award_creator','x').error||'',/only stay refunded/);
+  // Spectators see which side a hidden player is on; players see "Opponent".
+  const identity=require('../lib/identity');
+  const db3=seed(),[p1,p2,p3]=db3.users;
+  const m3=_test.createMatch(db3,p1,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100}).match;m3.joinerId=p2.id;m3.joinerPlayerIds=[p2.id];m3.status='ready';
+  assert.equal(identity.alias(m3,p1.id,p2),'Opponent');
+  assert.equal(identity.alias(m3,p1.id,p3),'Creator');
+  assert.equal(identity.alias(m3,p2.id,p3),'Joiner');
+  assert.equal(identity.maskText(db3,m3,p2,'@Alpha ready up'),'@Opponent ready up','chat text mentioning a hidden player is masked');
+})();
 console.log('TokenBlox V9 smoke tests passed');

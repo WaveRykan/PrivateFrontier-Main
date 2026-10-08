@@ -95,7 +95,12 @@ module.exports = function buildPreviewDb(appDir) {
     onboarding: { completedAt: iso(60 * DAY), platform: 'pc', region: 'EU' },
     createdAt: iso(60 * DAY)
   };
+  admin.staffRole = 'owner';
   db.users.push(admin);
+  // Two more staff for reviewing roles: a Mod and an Admin (ranked below the Mod).
+  const staffMember = (n, username, role) => ({ ...admin, id: hexId('usr', 'f', n), username, displayName: username, staffRole: role, discordId: '90000000000000099' + n, discordUsername: username.toLowerCase(), discordGlobalName: username, createdAt: iso((60 - n) * DAY), onboarding: { ...admin.onboarding } });
+  const mod = staffMember(2, 'Sentinel', 'mod'), helper = staffMember(3, 'Warden', 'admin');
+  db.users.push(mod, helper);
 
   for (const user of db.users) {
     const entry = appendLedger(db, { userId: user.id, amountCents: db.settings.startingTestBalanceCents, type: 'test_credit', note: 'Starting test balance' });
@@ -129,6 +134,10 @@ module.exports = function buildPreviewDb(appDir) {
   });
 
   // ---------- Matches ----------
+  // The demo puts some players in several matches at once, which the one-match limit would
+  // refuse; the limit is lifted while seeding and restored afterwards.
+  const shopBeforeSeed = db.settings.shop;
+  db.settings.shop = { ...(shopBeforeSeed || {}), normalMatchLimit: 99, vipMatchLimit: 99 };
   let matchSeq = 0;
   function create(captain, opts) {
     const result = _test.createMatch(db, captain, {
@@ -275,6 +284,49 @@ module.exports = function buildPreviewDb(appDir) {
   trnPrize.createdAt = iso(12 * DAY);
   db.tournaments[3].prizeTransactionId = trnPrize.id;
 
+  // A live Groups → Bracket event (12 players, 3 groups, top 2 advance) with the playoffs
+  // under way, and a finished 8-player bracket with a prize split, for the tournament tabs.
+  const engine = require(path.join(appDir, 'lib', 'tournaments.js'));
+  const settleTournamentMatches = (t, limit = Infinity, pick = (m) => m.creatorId) => {
+    let done = 0;
+    for (const matchId of t.matchIds) {
+      const m = db.matches.find((x) => x.id === matchId);
+      if (!m || m.status === 'settled' || done >= limit) continue;
+      const winner = pick(m);
+      m.status = 'settled'; m.winnerId = winner; m.winnerPlayerIds = winner === m.creatorId ? [...m.creatorPlayerIds] : [...m.joinerPlayerIds];
+      m.readyUserIds = [...m.creatorPlayerIds, ...m.joinerPlayerIds]; m.startedAt = m.startedAt || m.createdAt; m.settledAt = new Date().toISOString(); m.winnerPayouts = []; m.prizeCents = 0;
+      done++;
+    }
+    return done;
+  };
+  const allPlayers = Object.values(U);
+  const groupsCup = {
+    id: hexId('trn', 'd', 5), title: '1v1 Realistic Group Knockout', format: 'groups_bracket', mode: '1v1', region: 'EU', maxEntrants: 16, maxPlayers: 16,
+    prizeCents: 3000, prizeSplit: engine.presetSplit('top8', 3000), gameMode: 'Realistic', specification: 'Pump (Tactical Pistol)',
+    description: 'Weekly EU knockout. Groups play first to 3+2, the bracket first to 5+2.', extraRules: ['Only the Pump (Tactical Pistol) is allowed.', 'Realistic mode, no ability perks.'],
+    firstTo: 5, firstToLabel: '5+2', firstToGroups: 3, firstToGroupsLabel: '3+2', groupSize: 4, advancePerGroup: 2, seeding: 'registration', checkInRequired: false,
+    status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: iso(3 * HOUR), createdByUserId: admin.id
+  };
+  db.tournaments.push(groupsCup);
+  for (const u of allPlayers) engine.registerEntrant(db, groupsCup, u);
+  engine.startTournament(db, groupsCup, admin.id);
+  for (let guard = 0; guard < 20 && groupsCup.phase !== 'bracket'; guard++) {
+    settleTournamentMatches(groupsCup, Infinity, (m) => (m.id.charCodeAt(m.id.length - 1) % 3 ? m.creatorId : m.joinerId));
+    engine.syncTournament(db, groupsCup);
+  }
+  settleTournamentMatches(groupsCup, 1);
+  engine.syncTournament(db, groupsCup);
+
+  const showdown = {
+    id: hexId('trn', 'd', 6), title: 'Frontier Showdown', format: 'single_elimination', mode: '1v1', region: 'EU', maxEntrants: 8, maxPlayers: 8,
+    prizeCents: 2000, prizeSplit: engine.presetSplit('top4', 2000), gameMode: 'Classic', seeding: 'ranked', firstTo: 5, firstToLabel: '5',
+    status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: iso(5 * DAY), createdByUserId: admin.id
+  };
+  db.tournaments.push(showdown);
+  for (const u of allPlayers.slice(0, 7)) engine.registerEntrant(db, showdown, u);
+  engine.startTournament(db, showdown, admin.id);
+  for (let guard = 0; guard < 10 && showdown.status !== 'completed'; guard++) { settleTournamentMatches(showdown); engine.syncTournament(db, showdown); }
+
   // ---------- Support ----------
   function msg(n, author, role, content, msAgo, kind = 'message') {
     return { id: hexId('smsg', 'e', n), authorUserId: author?.id || null, authorDiscordId: author?.discordId || null, authorName: author?.username || 'TokenBlox', authorRole: role, source: role === 'staff' ? 'discord' : 'website', kind, content, attachments: [], createdAt: iso(msAgo), discordDeliveredAt: iso(msAgo) };
@@ -361,21 +413,26 @@ module.exports = function buildPreviewDb(appDir) {
   const leaked = giftCards.createGiftCards(db, admin, { amountTokens: 50, label: 'Leaked test code' }).cards[0];
   giftCards.setGiftCardDisabled(db, admin, leaked.id, true, 'Posted publicly');
 
+  db.settings.shop = shopBeforeSeed;
+  if (db.settings.shop === undefined) delete db.settings.shop;
+
   // ---------- Sessions (preview personas only) ----------
   const meta = { ip: '127.0.0.1', userAgent: 'TokenBlox preview' };
   const sessions = {
     player: createSession(db, U.Vortex.id, meta),
     rival: createSession(db, U.Jinx.id, meta),
-    admin: createSession(db, admin.id, meta)
+    admin: createSession(db, admin.id, meta),
+    mod: createSession(db, mod.id, meta),
+    helper: createSession(db, helper.id, meta)
   };
 
   return {
     db,
     sessions,
     ids: {
-      vortex: U.Vortex, admin, jinx: U.Jinx,
+      vortex: U.Vortex, admin, mod, helper, jinx: U.Jinx,
       live1v1: live1v1.id, ready2v2: ready2v2.id, disputed: disputed.id, settled: history[3].id,
-      team: T.frontier.id, tournament: hexId('trn', 'd', 1), supportOpen: supOpen.id, supportResolved: supResolved.id
+      team: T.frontier.id, tournament: hexId('trn', 'd', 1), tournamentGroups: hexId('trn', 'd', 5), tournamentDone: hexId('trn', 'd', 6), supportOpen: supOpen.id, supportResolved: supResolved.id
     }
   };
 };

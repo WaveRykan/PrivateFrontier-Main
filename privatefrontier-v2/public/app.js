@@ -41,7 +41,7 @@
     return data;
   }
   const avatar = (d, size) => `<span class="avatar ${size} avatar-skin-${esc(d.cosmetics?.avatar || 'default')} avatar-border-${esc(d.cosmetics?.border || 'none')}">${d.avatarArt || ''}<span>${esc(String(d.displayName || d.username || '?').slice(0, 2).toUpperCase())}</span></span>`;
-  const nameClass = (d) => d.vip ? 'vip-name' : '';
+  const nameClass = (d) => d.vip ? 'vip-name vip-style-' + (d.vipStyle || 'gold') : '';
 
   let current = null;
   async function openCard(username, period = 'all') {
@@ -67,7 +67,7 @@
     const joined = d.joinedAt ? new Date(d.joinedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
     ensureDialog().innerHTML = `<div class="tb-card">
       <header class="tb-head"><div><h2>Player Statistics</h2><p>View ${esc(d.username)}'s statistics.</p></div><div class="tb-head-actions">${d.self ? '' : `<button class="tb-heart ${d.marked ? 'on' : ''}" type="button" data-mark="${esc(d.username)}" title="${d.marked ? 'Remove your private marker' : 'Mark this player privately (only you see it)'}" aria-pressed="${d.marked}">${icons.heart}</button>`}<select class="tb-period" data-period aria-label="Time period"><option value="all" ${d.period === 'all' ? 'selected' : ''}>All time</option><option value="month" ${d.period === 'month' ? 'selected' : ''}>This month</option></select><button class="tb-x" type="button" data-close aria-label="Close">×</button></div></header>
-      <section class="tb-top">${avatar(d, 'xl')}<div class="tb-id"><b class="${nameClass(d)}">${esc(d.displayName)}</b><small>@${esc(d.username)}${d.vip ? ' · <em class="vip-badge">VIP</em>' : ''}</small><div class="tb-chips">${rankChip}${tierChip}${profitChip}</div><div class="tb-links">${links}</div></div><div class="tb-top-right"><div class="tb-streak">${icons.flame} Best: <b>${s.bestStreak}</b><span>|</span>Current: <b>${s.currentStreak}</b></div><div class="tb-actions">${actions}</div></div></section>
+      <section class="tb-top">${avatar(d, 'xl')}<div class="tb-id"><b class="${nameClass(d)}">${esc(d.displayName)}${d.role ? `<span class="role-tag role-${esc(d.role)} small">${esc({ owner: 'Owner', mod: 'Mod', admin: 'Admin' }[d.role] || '')}</span>` : ''}</b><small>@${esc(d.username)}${d.vip ? ' · <em class="vip-badge">VIP</em>' : ''}</small><div class="tb-chips">${rankChip}${tierChip}${profitChip}</div><div class="tb-links">${links}</div></div><div class="tb-top-right"><div class="tb-streak">${icons.flame} Best: <b>${s.bestStreak}</b><span>|</span>Current: <b>${s.currentStreak}</b></div><div class="tb-actions">${actions}</div></div></section>
       <div class="tb-grid">
         <section class="tb-box"><header>${icons.chart}<b>Performance</b>${joined ? `<small>Joined ${esc(joined)}</small>` : ''}</header><div class="tb-two"><div><small>Win rate</small><strong class="gold">${s.winRate}%</strong></div><div><small>Total matches</small><strong>${s.matches}</strong></div></div><div class="tb-wl"><span class="w">${s.wins}W</span><small>W / L</small><span class="l">${s.losses}L</span></div><div class="tb-bar" role="img" aria-label="${s.wins} wins, ${s.losses} losses"><i style="width:${s.matches ? 100 - lossPct : 0}%"></i></div></section>
         <section class="tb-box"><header>${coin}<b>Token stats</b></header><div class="tb-two"><div><small>Total profit</small><strong class="${s.profitCents > 0 ? 'up' : s.profitCents < 0 ? 'down' : ''}">${signed(s.profitCents)}</strong></div><div><small>Total earned</small><strong>${tokens(s.earnedCents)}</strong></div></div><div class="tb-three"><div><small>Played</small><b>${coin}${tokens(s.playedCents)}</b></div><div><small>Avg / match</small><b>${coin}${tokens(s.avgEntryCents)}</b></div><div><small>Avg profit</small><b class="${s.avgProfitCents > 0 ? 'up' : s.avgProfitCents < 0 ? 'down' : ''}">${coin}${signed(s.avgProfitCents)}</b></div></div></section>
@@ -202,4 +202,302 @@
   window.TokenBloxTips = true;
 
   window.TokenBlox = Object.assign(window.TokenBlox || {}, { openCard, toast, esc, tokens, signed, coin, getJson, ensureDialog });
+})();
+
+// Tabs: a [data-tabset] holds [data-tab] buttons and [data-tab-panel] panels. Tab sets can be
+// nested (the rules tabs sit inside the match room tabs); each button only switches its own set.
+(() => {
+  const select = (tab) => {
+    const set = tab.closest('[data-tabset]');
+    if (!set) return;
+    const own = (el) => el.closest('[data-tabset]') === set;
+    set.querySelectorAll('[data-tab]').forEach((b) => { if (!own(b)) return; const on = b === tab; b.classList.toggle('active', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+    set.querySelectorAll('[data-tab-panel]').forEach((p) => { if (own(p)) p.hidden = p.dataset.tabPanel !== tab.dataset.tab; });
+    if (set.dataset.tabset === 'hash' && history.replaceState) history.replaceState(null, '', '#' + tab.dataset.tab);
+  };
+  document.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-tab]');
+    if (tab) { e.preventDefault(); select(tab); return; }
+    const jump = e.target.closest('[data-tab-jump]');
+    if (jump) { const t = document.querySelector('[data-tab="' + jump.dataset.tabJump + '"]'); if (t) { e.preventDefault(); select(t); t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } }
+  });
+  // Tab sets marked data-tabset="hash" open the tab named in the address (#prizes).
+  document.querySelectorAll('[data-tabset="hash"]').forEach((set) => {
+    const want = location.hash.slice(1);
+    const tab = want && [...set.querySelectorAll('[data-tab]')].find((b) => b.dataset.tab === want && b.closest('[data-tabset]') === set);
+    if (tab) select(tab);
+  });
+})();
+
+// Styled drop-down for every <select> on the site (add data-native to keep one native). The real
+// select stays in the form (hidden from sight, not from the form), so values, validation and
+// change listeners keep working. Selects added later (the player card) are styled too.
+(() => {
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+  const chevron = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  let openOne = null;
+  function enhance(sel) {
+    if (sel.dataset.pfReady) return;
+    sel.dataset.pfReady = '1';
+    const wrap = document.createElement('div');
+    wrap.className = 'pf-select';
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+    // In a row of controls (filter bars, inline forms) the drop-down sizes like its neighbours.
+    const parentStyle = getComputedStyle(wrap.parentElement);
+    if (parentStyle.display.includes('flex') && !parentStyle.flexDirection.startsWith('column')) wrap.classList.add('pf-inline');
+    if (sel.classList.contains('tb-period')) wrap.classList.add('pf-compact');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pf-select-button';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', 'false');
+    const name = sel.getAttribute('aria-label') || sel.closest('label')?.querySelector('span')?.textContent || '';
+    if (name) btn.setAttribute('aria-label', name.trim());
+    const list = document.createElement('div');
+    list.className = 'pf-select-list';
+    list.setAttribute('role', 'listbox');
+    list.hidden = true;
+    wrap.append(btn, list);
+    const label = () => { const o = sel.options[sel.selectedIndex]; btn.innerHTML = '<span>' + esc(o ? o.textContent : '') + '</span>' + chevron; btn.disabled = sel.disabled; };
+    const close = () => { if (list.hidden) return; list.hidden = true; btn.setAttribute('aria-expanded', 'false'); wrap.classList.remove('open'); if (openOne === close) openOne = null; };
+    const place = () => {
+      const r = btn.getBoundingClientRect();
+      const below = innerHeight - r.bottom - 12, above = r.top - 12;
+      const up = below < 220 && above > below;
+      list.style.left = Math.round(r.left) + 'px';
+      list.style.width = Math.round(r.width) + 'px';
+      list.style.maxHeight = Math.max(140, Math.min(320, up ? above : below)) + 'px';
+      list.style.top = up ? '' : Math.round(r.bottom + 6) + 'px';
+      list.style.bottom = up ? Math.round(innerHeight - r.top + 6) + 'px' : '';
+    };
+    const open = () => {
+      if (openOne) openOne();
+      list.innerHTML = [...sel.options].filter((o) => !o.hidden).map((o) => `<button type="button" role="option" class="pf-select-option${o.selected ? ' selected' : ''}" data-index="${o.index}" aria-selected="${o.selected}"${o.disabled ? ' disabled' : ''}>${esc(o.textContent)}</button>`).join('');
+      list.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      wrap.classList.add('open');
+      place();
+      openOne = close;
+      (list.querySelector('.selected') || list.querySelector('button:not([disabled])'))?.focus({ preventScroll: true });
+    };
+    const choose = (index) => {
+      if (sel.selectedIndex !== index) {
+        sel.selectedIndex = index;
+        sel.dispatchEvent(new Event('input', { bubbles: true }));
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      label();
+      close();
+      btn.focus();
+    };
+    btn.addEventListener('click', () => (list.hidden ? open() : close()));
+    btn.addEventListener('keydown', (e) => { if (['ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); open(); } });
+    list.addEventListener('click', (e) => { const o = e.target.closest('[data-index]'); if (o && !o.disabled) choose(Number(o.dataset.index)); });
+    list.addEventListener('keydown', (e) => {
+      const items = [...list.querySelectorAll('button:not([disabled])')];
+      const at = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') { e.preventDefault(); items[Math.min(items.length - 1, at + 1)]?.focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); items[Math.max(0, at - 1)]?.focus(); }
+      else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); close(); btn.focus(); }
+    });
+    document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) close(); });
+    addEventListener('resize', close);
+    document.addEventListener('scroll', (e) => { if (!list.contains(e.target)) close(); }, true);
+    sel.addEventListener('change', label);
+    sel.addEventListener('invalid', () => wrap.classList.add('invalid'));
+    new MutationObserver(label).observe(sel, { childList: true, subtree: true, attributes: true });
+    label();
+  }
+  const run = (root = document) => root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])').forEach(enhance);
+  run();
+  new MutationObserver((records) => {
+    for (const r of records) for (const node of r.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches?.('select')) { if (!node.multiple && !node.hasAttribute('data-native')) enhance(node); }
+      else if (node.querySelector?.('select')) run(node);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+  window.TokenBlox = Object.assign(window.TokenBlox || {}, { enhanceSelects: run });
+})();
+
+// Tournament settings form (staff): shows the fields for the chosen format, manages the
+// prize rows, fills quick splits and keeps a running total against the prize pool.
+(() => {
+  document.querySelectorAll('form[data-tf]').forEach((form) => {
+    const format = form.querySelector('[data-tf-format]');
+    const pool = form.querySelector('[data-tf-pool]');
+    const rowsBox = form.querySelector('[data-tf-rows]');
+    const total = form.querySelector('[data-tf-total]');
+    const template = form.querySelector('[data-tf-row-template]');
+    const presets = (() => { try { return JSON.parse(form.dataset.tfPresets || '{}'); } catch { return {}; } })();
+    const ftLabel = form.querySelector('[data-tf-ftlabel]');
+    const syncFormat = () => {
+      const value = format ? format.value : '';
+      form.querySelectorAll('[data-format-fields]').forEach((el) => { el.hidden = !el.dataset.formatFields.split(' ').includes(value); });
+      if (ftLabel) ftLabel.textContent = ['single_elimination', 'groups_bracket'].includes(value) ? 'First to (bracket)' : 'First to';
+    };
+    const cents = (v) => Math.round(Number(String(v || '').replace(',', '.')) * 100) || 0;
+    const fmt = (c) => { const v = c / 100; return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0$/, ''); };
+    const syncTotal = () => {
+      if (!total || !rowsBox) return;
+      let sum = 0;
+      rowsBox.querySelectorAll('.tf-prize-row').forEach((row) => {
+        const from = Number(row.querySelector('[name=prizeFrom]').value), to = Number(row.querySelector('[name=prizeTo]').value || from);
+        if (from >= 1 && to >= from) sum += (to - from + 1) * cents(row.querySelector('[name=prizeAmount]').value);
+      });
+      const want = cents(pool?.value);
+      total.textContent = 'Split: ' + fmt(sum) + ' of ' + fmt(want) + ' Tokens' + (sum === want ? ' ✓' : sum < want ? ' · ' + fmt(want - sum) + ' left' : ' · ' + fmt(sum - want) + ' too much');
+      total.className = 'tf-total ' + (sum === want ? 'ok' : 'bad');
+    };
+    const addRow = (row) => {
+      const node = template.content.firstElementChild.cloneNode(true);
+      if (row) {
+        node.querySelector('[name=prizeFrom]').value = row.from;
+        node.querySelector('[name=prizeTo]').value = row.to;
+        node.querySelector('[name=prizeAmount]').value = fmt(row.amountCents);
+      } else {
+        const last = [...rowsBox.querySelectorAll('[name=prizeTo]')].map((i) => Number(i.value)).filter(Boolean).pop() || 0;
+        node.querySelector('[name=prizeFrom]').value = last + 1;
+        node.querySelector('[name=prizeTo]').value = last + 1;
+      }
+      rowsBox.appendChild(node);
+    };
+    form.addEventListener('click', (e) => {
+      if (e.target.closest('[data-tf-add]')) { addRow(); syncTotal(); }
+      const remove = e.target.closest('[data-tf-remove]');
+      if (remove) { remove.closest('.tf-prize-row').remove(); syncTotal(); }
+      const preset = e.target.closest('[data-tf-preset]');
+      if (preset && presets[preset.dataset.tfPreset]) {
+        const poolCents = cents(pool?.value);
+        const rows = presets[preset.dataset.tfPreset].map(([from, to, pct]) => ({ from, to, amountCents: Math.floor(poolCents * pct / 100) }));
+        const used = rows.reduce((s, r) => s + (r.to - r.from + 1) * r.amountCents, 0);
+        rows[0].amountCents += poolCents - used;
+        rowsBox.innerHTML = '';
+        rows.forEach(addRow);
+        syncTotal();
+      }
+    });
+    form.addEventListener('input', (e) => { if (e.target.closest('[data-tf-rows]') || e.target === pool) syncTotal(); });
+    if (format) format.addEventListener('change', syncFormat);
+    syncFormat();
+    syncTotal();
+  });
+})();
+
+// ---------- Pop-ups after an action ----------
+// The server adds ?popup=<key> (and optionally popupRef=/same-site/path) to a redirect when
+// something needs the player's attention, for example the one-match limit. Only the keys
+// below exist, so a link cannot show made-up text.
+(() => {
+  const POPUPS = {
+    match_limit: {
+      tone: 'warn', title: 'You already have a match',
+      text: 'Without VIP you can have one unfinished match at a time. Finish your current match (or cancel it before it starts) and then start the next one. VIP players can play several matches at the same time.',
+      actions: [['Open my match', 'ref', 'primary'], ['View VIP perks', '/vip', 'secondary']]
+    },
+    vip_only: {
+      tone: 'info', title: 'This is a VIP perk',
+      text: 'Get VIP in the Shop to unlock it, along with the other VIP perks.',
+      actions: [['View VIP perks', '/vip', 'primary']]
+    },
+    sticker_locked: {
+      tone: 'info', title: 'You do not own this sticker',
+      text: 'Stickers are bought in the Shop and can only be sent in match chat.',
+      actions: [['Open the Shop', '/shop?tab=stickers', 'primary']]
+    },
+    streak_shield: {
+      tone: 'ok', title: 'Streak Shield ready',
+      text: 'Your next loss will not break your win streak. The shield is used up automatically when you lose a match while on a streak.',
+      actions: []
+    }
+  };
+  const params = new URLSearchParams(location.search);
+  const key = params.get('popup');
+  if (!key) return;
+  params.delete('popup');
+  const ref = params.get('popupRef');
+  params.delete('popupRef');
+  const rest = params.toString();
+  history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+  const def = POPUPS[key];
+  if (!def) return;
+  const safeRef = ref && /^\/[A-Za-z0-9/_?=&.-]*$/.test(ref) && !ref.startsWith('//') ? ref : null;
+  const dlg = document.createElement('dialog');
+  dlg.className = 'pf-confirm pf-popup tone-' + def.tone;
+  dlg.setAttribute('aria-labelledby', 'pfPopupTitle');
+  const form = document.createElement('form');
+  form.method = 'dialog';
+  const h = document.createElement('h3'); h.id = 'pfPopupTitle'; h.textContent = def.title;
+  const p = document.createElement('p'); p.textContent = def.text;
+  const row = document.createElement('div'); row.className = 'pf-confirm-actions';
+  const close = document.createElement('button'); close.type = 'submit'; close.className = 'secondary';
+  row.appendChild(close);
+  for (const [label, href, cls] of def.actions) {
+    const target = href === 'ref' ? safeRef : href;
+    if (!target) continue;
+    const a = document.createElement('a'); a.className = 'button ' + cls; a.href = target; a.textContent = label;
+    row.appendChild(a);
+  }
+  close.textContent = row.children.length > 1 ? 'Close' : 'OK';
+  form.append(h, p, row);
+  dlg.appendChild(form);
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  document.body.appendChild(dlg);
+  dlg.showModal();
+})();
+
+// ---------- Settings search (footer) ----------
+// Type anything ("a", "vip", "region") to see every setting or option whose name or place
+// contains it, and jump straight there.
+(() => {
+  const input = document.getElementById('settingsSearch'), list = document.getElementById('settingsSearchList'), data = document.getElementById('settingsIndex');
+  if (!input || !list || !data) return;
+  let index = [];
+  try { index = JSON.parse(data.textContent || '[]'); } catch { index = []; }
+  let active = -1;
+  const close = () => { list.hidden = true; list.replaceChildren(); input.setAttribute('aria-expanded', 'false'); active = -1; };
+  const mark = (text, q) => {
+    const frag = document.createDocumentFragment(), lower = text.toLowerCase();
+    let i = 0, at;
+    while (q && (at = lower.indexOf(q, i)) !== -1) {
+      frag.append(text.slice(i, at));
+      const b = document.createElement('mark'); b.textContent = text.slice(at, at + q.length); frag.append(b);
+      i = at + q.length;
+    }
+    frag.append(text.slice(i));
+    return frag;
+  };
+  const render = () => {
+    const q = input.value.trim().toLowerCase();
+    if (!q) return close();
+    const hits = index.filter((x) => (x.label + ' ' + x.where + ' ' + (x.words || '')).toLowerCase().includes(q))
+      .sort((a, b) => (a.label.toLowerCase().indexOf(q) === -1) - (b.label.toLowerCase().indexOf(q) === -1) || a.label.localeCompare(b.label));
+    list.replaceChildren();
+    const head = document.createElement('div'); head.className = 'footer-search-head';
+    head.textContent = hits.length ? hits.length + ' setting' + (hits.length === 1 ? '' : 's') + ' and options' : 'Nothing matches "' + input.value.trim() + '"';
+    list.appendChild(head);
+    hits.forEach((x, i) => {
+      const a = document.createElement('a'); a.href = x.href; a.className = 'footer-search-hit' + (x.staff ? ' staff' : ''); a.setAttribute('role', 'option'); a.id = 'ssh' + i;
+      const b = document.createElement('b'); b.append(mark(x.label, q));
+      const small = document.createElement('small'); small.textContent = x.where;
+      a.append(b, small); list.appendChild(a);
+    });
+    list.hidden = false; input.setAttribute('aria-expanded', 'true'); active = -1;
+  };
+  input.addEventListener('input', render);
+  input.addEventListener('focus', () => { if (input.value.trim()) render(); });
+  input.addEventListener('keydown', (e) => {
+    const hits = [...list.querySelectorAll('.footer-search-hit')];
+    if (e.key === 'Escape') { close(); return; }
+    if (!hits.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = e.key === 'ArrowDown' ? Math.min(hits.length - 1, active + 1) : Math.max(0, active - 1);
+      hits.forEach((h, i) => h.classList.toggle('active', i === active));
+      hits[active].scrollIntoView({ block: 'nearest' });
+      input.setAttribute('aria-activedescendant', hits[active].id);
+    } else if (e.key === 'Enter') { e.preventDefault(); location.href = (hits[Math.max(0, active)]).href; }
+  });
+  document.addEventListener('click', (e) => { if (!e.target.closest('.footer-search')) close(); });
 })();

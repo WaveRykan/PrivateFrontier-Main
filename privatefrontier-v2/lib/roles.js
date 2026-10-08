@@ -1,0 +1,141 @@
+// Staff roles and permissions. Three roles, lowest to highest: Admin < Mod < Owner.
+// The owner has every permission. What Admins and Mods may do is set by the owner per role
+// (settings.rolePermissions) and can be changed per person (user.permissionOverrides).
+
+const ROLES = ['admin', 'mod', 'owner'];
+const RANK = { admin: 1, mod: 2, owner: 3 };
+const ROLE_LABELS = { admin: 'Admin', mod: 'Mod', owner: 'Owner' };
+
+// [key, label, what it allows]
+const PERMISSIONS = [
+  ['admin_panel', 'Staff panel', 'Open the staff overview, the players list and staff search.'],
+  ['support', 'Support tickets', 'Reply to, claim and resolve support tickets, and answer Call staff in matches.'],
+  ['disputes', 'Match decisions', 'Pause or extend evidence, award a side, or refund a disputed match.'],
+  ['chat_restrict', 'Warnings and chat', 'Restrict match chat, write staff notes and warn players.'],
+  ['suspend_ban', 'Suspend and ban', 'Restrict, suspend, block and unblock accounts, and hide profiles.'],
+  ['tokens', 'Give or remove Tokens', 'Add or remove Tokens from a player\'s balance.'],
+  ['token_requests', 'Token requests', 'Approve or reject Token requests and block players from requesting.'],
+  ['gift_cards', 'Gift cards', 'Create, disable and enable gift card codes.'],
+  ['vip', 'VIP', 'Give or remove VIP.'],
+  ['cosmetics', 'Profile items', 'Give or remove avatars, titles, borders and stickers.'],
+  ['tournaments', 'Tournaments', 'Create, edit, start, decide and cancel tournaments.'],
+  ['giveaways', 'Giveaways', 'Create, end and redraw giveaways.'],
+  ['announcements', 'Announcements', 'Post announcements to every player.'],
+  ['usernames', 'Usernames', 'Change a player\'s TokenBlox username.'],
+  ['shared_network', 'Shared connection', 'Allow or block two accounts on one internet connection.'],
+  ['platform', 'Platform settings', 'Fees, limits, timers, games, rules, prices and maintenance.'],
+  ['audit', 'Audit log', 'Read the audit log of every staff action.'],
+  ['roles', 'Roles and permissions', 'Give roles and choose what each role may do. Owner only.'],
+  ['owner_activity', 'Owner window', 'See everything everyone does and reverse staff decisions. Owner only.']
+];
+const OWNER_ONLY = new Set(['roles', 'owner_activity']);
+const PERMISSION_KEYS = PERMISSIONS.map(([key]) => key);
+
+const DEFAULT_ROLE_PERMISSIONS = {
+  admin: ['admin_panel', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements'],
+  mod: ['admin_panel', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements', 'suspend_ban', 'tokens', 'token_requests', 'gift_cards', 'vip', 'cosmetics', 'giveaways', 'usernames', 'shared_network', 'audit']
+};
+
+// A staff account made outside the roles flow (isAdmin set, no role yet) counts as Admin until
+// the database is next normalised.
+function roleOf(user) {
+  if (!user) return null;
+  if (RANK[user.staffRole]) return user.staffRole;
+  return user.isAdmin && !user.staffRoleRemovedAt ? 'admin' : null;
+}
+function rankOf(user) {
+  return RANK[roleOf(user)] || 0;
+}
+function isStaff(user) {
+  return Boolean(roleOf(user));
+}
+function isOwner(user) {
+  return roleOf(user) === 'owner';
+}
+
+function rolePermissions(db, role) {
+  if (role === 'owner') return PERMISSION_KEYS.slice();
+  const saved = db?.settings?.rolePermissions?.[role];
+  const list = Array.isArray(saved) ? saved : DEFAULT_ROLE_PERMISSIONS[role] || [];
+  return list.filter((key) => PERMISSION_KEYS.includes(key) && !OWNER_ONLY.has(key));
+}
+
+// Everything this person may do: the role's permissions, plus what the owner granted them,
+// minus what the owner took away. Owner-only permissions never reach anyone else.
+function permissionsOf(db, user) {
+  const role = roleOf(user);
+  if (!role) return new Set();
+  if (role === 'owner') return new Set(PERMISSION_KEYS);
+  const set = new Set(rolePermissions(db, role));
+  const o = user.permissionOverrides || {};
+  for (const key of o.grant || []) if (PERMISSION_KEYS.includes(key) && !OWNER_ONLY.has(key)) set.add(key);
+  for (const key of o.deny || []) set.delete(key);
+  return set;
+}
+
+function can(db, user, permission) {
+  if (!user || user.bannedAt) return false;
+  if (isOwner(user)) return true;
+  return permissionsOf(db, user).has(permission);
+}
+
+// Staff may only act on players below their own rank: an Admin cannot touch a Mod, a Mod
+// cannot touch the Owner, nobody can act on the Owner. Acting on yourself is limited to
+// things that are not a conflict of interest (callers decide; see canActOnSelf).
+function canActOn(actor, target) {
+  if (!actor || !target) return false;
+  if (actor.id === target.id) return isOwner(actor);
+  if (isOwner(target)) return false;
+  return rankOf(actor) > rankOf(target);
+}
+
+function normalizeRoles(db) {
+  const ownerDiscordId = String(process.env.DISCORD_OWNER_ID || '');
+  db.settings.rolePermissions = db.settings.rolePermissions && typeof db.settings.rolePermissions === 'object' ? db.settings.rolePermissions : {};
+  for (const role of ['admin', 'mod']) {
+    const saved = db.settings.rolePermissions[role];
+    db.settings.rolePermissions[role] = Array.isArray(saved) ? saved.filter((key) => PERMISSION_KEYS.includes(key) && !OWNER_ONLY.has(key)) : DEFAULT_ROLE_PERMISSIONS[role].slice();
+  }
+  const users = db.users || [];
+  // Older data (and the seeded owner) only had isAdmin: such an account gets a role, unless
+  // the owner removed that person's role (staffRoleRemovedAt). The account linked to
+  // DISCORD_OWNER_ID, or else the first staff account, is the owner.
+  for (const user of users) if (user.isAdmin && !RANK[user.staffRole] && !user.staffRoleRemovedAt) user.staffRole = 'admin';
+  let owner = users.find((u) => u.staffRole === 'owner');
+  if (!owner) {
+    owner = (ownerDiscordId && users.find((u) => u.discordId === ownerDiscordId))
+      || users.filter((u) => RANK[u.staffRole]).sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0))[0]
+      || null;
+    if (owner) owner.staffRole = 'owner';
+  }
+  for (const user of users) {
+    if (user.staffRole && !RANK[user.staffRole]) user.staffRole = null;
+    // Only one owner. Anyone else marked owner by mistake becomes a Mod.
+    if (user.staffRole === 'owner' && owner && user.id !== owner.id) user.staffRole = 'mod';
+    user.isAdmin = Boolean(user.staffRole);
+    if (!user.permissionOverrides || typeof user.permissionOverrides !== 'object') user.permissionOverrides = { grant: [], deny: [] };
+    user.permissionOverrides.grant = (user.permissionOverrides.grant || []).filter((key) => PERMISSION_KEYS.includes(key) && !OWNER_ONLY.has(key));
+    user.permissionOverrides.deny = (user.permissionOverrides.deny || []).filter((key) => PERMISSION_KEYS.includes(key));
+  }
+}
+
+// Everyone who should hear about something: staff whose permissions cover it.
+function staffWith(db, permission) {
+  return (db.users || []).filter((u) => isStaff(u) && can(db, u, permission));
+}
+
+// Give, change or remove a role. Callers check that the actor is the owner.
+function setRole(user, role) {
+  if (role && RANK[role] && role !== 'owner') {
+    user.staffRole = role;
+    user.staffRoleRemovedAt = null;
+  } else if (!role) {
+    user.staffRole = null;
+    user.staffRoleRemovedAt = new Date().toISOString();
+    user.permissionOverrides = { grant: [], deny: [] };
+  }
+  user.isAdmin = Boolean(user.staffRole);
+  return user;
+}
+
+module.exports = { staffWith, setRole, ROLES, RANK, ROLE_LABELS, PERMISSIONS, PERMISSION_KEYS, OWNER_ONLY, DEFAULT_ROLE_PERMISSIONS, roleOf, rankOf, isStaff, isOwner, rolePermissions, permissionsOf, can, canActOn, normalizeRoles };

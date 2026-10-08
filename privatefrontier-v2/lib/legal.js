@@ -5,7 +5,6 @@ const base = require('./html');
 const { esc } = base;
 
 const CONTACT = 'tokenbloxcontact@gmail.com';
-const UPDATED = '8 October 2026';
 
 function legalLayout({ user, title, eyebrow, intro, sections, active }) {
   const toc = sections.map((s, i) => `<a href="#s${i + 1}">${i + 1}. ${esc(s.title)}</a>`).join('');
@@ -13,7 +12,7 @@ function legalLayout({ user, title, eyebrow, intro, sections, active }) {
   const tabs = [['terms', '/terms', 'Terms of Service'], ['privacy', '/privacy', 'Privacy Policy'], ['rules', '/rules', 'Rules']]
     .map(([key, href, label]) => `<a class="${active === key ? 'active' : ''}" href="${href}"${active === key ? ' aria-current="page"' : ''}>${label}</a>`).join('');
   return base.layout({ title, user, body: `<main class="${user ? 'app-shell' : 'access-shell legal-guest'} legal-shell">
-    <header class="legal-head"><div class="eyebrow">${esc(eyebrow)}</div><h1>${esc(title)}</h1><p class="muted">Last updated: ${UPDATED}</p><nav class="legal-tabs" aria-label="Legal pages">${tabs}</nav>${intro ? `<p class="legal-intro">${intro}</p>` : ''}</header>
+    <header class="legal-head"><div class="eyebrow">${esc(eyebrow)}</div><h1>${esc(title)}</h1><nav class="legal-tabs" aria-label="Legal pages">${tabs}</nav>${intro ? `<p class="legal-intro">${intro}</p>` : ''}</header>
     <div class="legal-grid"><aside class="legal-toc" aria-label="On this page"><small>ON THIS PAGE</small>${toc}</aside><article class="legal-body">${body}<p class="legal-contact">Questions? Email <a href="mailto:${CONTACT}">${CONTACT}</a>.</p></article></div>
   </main>` });
 }

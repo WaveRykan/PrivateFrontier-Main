@@ -34,7 +34,8 @@ function addHistory(target, entry) {
 }
 
 function setStanding(db, admin, target, { standing, reason = '', durationHours = 0 } = {}, nowMs = Date.now()) {
-  if (!target || target.isAdmin) return { error: 'Player not found.' };
+  if (!target) return { error: 'Player not found.' };
+  if (!require('./roles').canActOn(admin, target) || target.id === admin.id) return { error: 'You can only do this to players ranked below you.' };
   const value = standingKey(standing);
   if (!STANDINGS.includes(String(standing || ''))) return { error: 'Choose a valid account standing.' };
   const cleanReason = String(reason || '').trim().slice(0, 500);
@@ -83,15 +84,18 @@ const PLAYER_FILTERS = {
   restricted: (u) => ['restricted', 'suspended'].includes(standingKey(u.accountStanding)),
   warning: (u) => standingKey(u.accountStanding) === 'warning',
   notes: (u) => (u.staffNotes || []).length > 0,
+  staff: (u) => Boolean(u.isAdmin),
   new: (u) => Date.now() - Date.parse(u.createdAt || 0) < 7 * 86400000
 };
 
-function searchPlayers(db, { q = '', filter = 'all', sort = 'recent' } = {}) {
+function searchPlayers(db, { q = '', filter = 'all', sort = 'recent', actor = null } = {}) {
   const query = String(q || '').trim().toLowerCase().replace(/^@/, '');
   const test = PLAYER_FILTERS[filter] || PLAYER_FILTERS.all;
-  let list = (db.users || []).filter((u) => !u.isAdmin && test(u));
+  let list = (db.users || []).filter((u) => (filter === 'staff' || !u.isAdmin) && test(u));
   if (query) {
-    list = list.filter((u) => [u.username, u.displayName, u.discordUsername, u.discordId, u.id, u.lastIp, ...(u.knownIps || [])]
+    // IP addresses only match for players the searcher outranks.
+    const ipsOf = (u) => (!actor || require('./roles').canActOn(actor, u) ? [u.lastIp, ...(u.knownIps || [])] : []);
+    list = list.filter((u) => [u.username, u.displayName, u.discordUsername, u.discordId, u.id, ...ipsOf(u)]
       .some((value) => String(value || '').toLowerCase().includes(query)));
   }
   const sorters = {

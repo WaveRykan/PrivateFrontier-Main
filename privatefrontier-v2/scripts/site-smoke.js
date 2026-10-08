@@ -34,6 +34,8 @@ const store = require(path.join(SANDBOX, 'lib', 'store.js'));
 const dbFile = path.resolve(store.DB_FILE);
 assert.ok(dbFile.startsWith(SANDBOX + path.sep), 'the smoke test must only ever write inside its sandbox');
 const { db, sessions, ids } = require(path.join(APP, 'preview', 'seed.js'))(SANDBOX);
+// VIP players may have up to 6 unfinished matches here, so the flows below can create several.
+db.settings.shop = { ...(db.settings.shop || {}), vipMatchLimit: 6 };
 fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 
 function request(method, pathname, { who = null, form = null, json = null, headers = {}, delayBodyMs = 0 } = {}) {
@@ -135,7 +137,15 @@ async function page(who, pathname, expected = 200, check = null) {
     }
     assert.ok(!r.body.includes('href="/matchmaking"'), 'no Matchmaking links anywhere in the shell');
     assert.ok(r.body.includes('class="notif-menu"'), 'bell drop-down is present');
+    const sidebar = r.body.slice(r.body.indexOf('<nav class="sidebar-nav"'), r.body.indexOf('</nav>', r.body.indexOf('<nav class="sidebar-nav"')));
+    for (const gone of ['/dashboard', '/notifications', '/settings']) assert.ok(!sidebar.includes(`href="${gone}"`), 'sidebar no longer lists ' + gone);
+    assert.equal((sidebar.match(/class="nav-item/g) || []).length, (sidebar.match(/class="nav-icon"><svg/g) || []).length, 'every sidebar item has an icon');
+    assert.ok(/class="nav-category"/.test(sidebar) && sidebar.includes('nav-tone-play'), 'coloured category names');
+    assert.ok(/class="notif-settings" href="\/notifications"/.test(r.body), 'gear inside the notifications drop-down opens the inbox');
+    assert.ok(/class="icon-btn topbar-settings" href="\/settings"/.test(r.body), 'Settings gear next to Sign out');
   });
+  await page(null, '/terms', 200, (r) => assert.ok(!/Last updated/.test(r.body), 'no "Last updated" line'));
+  await page('player', '/profile', 200, (r) => { assert.ok(r.body.includes('data-customize-random'), 'Randomize button in Customize'); assert.ok(!/value="competitor"/.test(r.body), 'the old free Competitor title is gone'); });
   await page('player', '/matches', 200, (r) => assert.ok(!/>Matchmaking</.test(r.body), 'no Matchmaking button on the Matches page'));
   await page('player', '/matchmaking', 303, (r) => assert.equal(r.headers.location, '/matches'));
   await page('player', '/admin', 403, (r) => assert.match(r.body, /staff only/));
@@ -150,6 +160,48 @@ async function page(who, pathname, expected = 200, check = null) {
   for (const p of adminPages) await page('admin', p, 200, p.startsWith('/admin') ? (r) => assert.ok(r.body.includes('class="admin-nav"'), 'admin tab bar') : null);
   await page('admin', '/admin/live', 200, (r) => assert.ok(r.body.includes('Needs attention') && !r.body.includes('<html'), 'live fragment only'));
 
+  flowsRun++; // ---- Flow: staff roles. Owner > Mod > Admin; each role only reaches what it is allowed
+  await page('admin', '/admin/roles', 200, (r) => { assert.match(visibleText(r.body), /Roles and permissions/); assert.match(r.body, /role-tag role-owner/); assert.match(r.body, /Sentinel/); });
+  await page('admin', '/admin/activity', 200, (r) => assert.match(visibleText(r.body), /Owner window/));
+  await page('admin', '/admin/search?q=' + ids.vortex.username, 200, (r) => assert.ok(r.body.includes('@' + ids.vortex.username), 'staff search finds the player'));
+  await page('mod', '/admin/players', 200, (r) => { assert.ok(!r.body.includes('href="/admin/roles"'), 'a Mod does not see the Roles tab'); assert.match(r.body, /Adjust Tokens/, 'Mods can give money by default'); });
+  await page('mod', '/admin/roles', 403);
+  await page('mod', '/admin/activity', 403);
+  await page('helper', '/admin/gift-cards', 403, (r) => assert.match(visibleText(r.body), /Not part of your role/));
+  await page('helper', '/admin/players', 200, (r) => assert.ok(!/Adjust Tokens/.test(r.body), 'Admins cannot give money by default'));
+  const helperMoney = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'helper', form: { amountTokens: '50', reason: 'Trying to give money' } });
+  if (helperMoney.status !== 403) problems.push('an Admin without the Tokens permission must not give Tokens: ' + helperMoney.status);
+  const modOnOwner = await request('POST', '/admin/users/' + ids.admin.id + '/chat-restrict', { who: 'mod', form: { hours: '24', reason: 'Testing rank', returnTo: '/admin/players' } });
+  if (!/ranked%20below%20you/.test(modOnOwner.headers.location || '')) problems.push('a Mod must not act on the owner: ' + (modOnOwner.headers.location || modOnOwner.status));
+  const helperOnMod = await request('POST', '/admin/users/' + ids.mod.id + '/chat-restrict', { who: 'helper', form: { hours: '24', reason: 'Testing rank', returnTo: '/admin/players' } });
+  if (!/ranked%20below%20you/.test(helperOnMod.headers.location || '')) problems.push('an Admin must not act on a Mod: ' + (helperOnMod.headers.location || helperOnMod.status));
+  const grant = await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
+  if (grant.status !== 303) problems.push('the owner could not change one person\'s permissions: ' + grant.status);
+  await page('helper', '/admin/gift-cards', 200);
+  await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant', ov_support: 'deny' } });
+  await page('helper', '/support/' + ids.supportOpen, 404);
+  await page('helper', '/admin/support', 403);
+  await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
+  await page('helper', '/support/' + ids.supportOpen, 200);
+  const walletBefore = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
+  const give = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'mod', form: { amountTokens: '7', reason: 'Smoke test bonus', returnTo: '/admin/players' } });
+  if (give.status !== 303) problems.push('a Mod could not give Tokens: ' + give.status);
+  const activity = (await request('GET', '/admin/activity?kind=decisions', { who: 'admin' })).body;
+  const audId = (activity.match(/\/admin\/activity\/(aud_[a-f0-9]+)\/reverse/) || [])[1];
+  if (!audId || !/changed Tokens/.test(visibleText(activity))) problems.push('the owner window should list the Token change with Change decision');
+  else {
+    const undo = await request('POST', '/admin/activity/' + audId + '/reverse', { who: 'admin', form: { reason: 'Not deserved' } });
+    if (!/Tokens%20reversed/.test(undo.headers.location || '')) problems.push('the owner could not reverse the Token change: ' + (undo.headers.location || undo.status));
+    const after = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
+    if (walletBefore !== after) problems.push('reversing should put the balance back: ' + walletBefore + ' → ' + after);
+    await page('mod', '/notifications', 200, (r) => assert.match(visibleText(r.body), /The owner changed one of your decisions/));
+  }
+  const assign = await request('POST', '/admin/roles/assign', { who: 'admin', form: { username: ids.jinx.username, role: 'mod' } });
+  if (!/is%20now%20Mod/.test(assign.headers.location || '')) problems.push('the owner could not give a role: ' + (assign.headers.location || assign.status));
+  await page('rival', '/admin/players', 200);
+  await request('POST', '/admin/roles/' + ids.jinx.id + '/role', { who: 'admin', form: { role: 'none' } });
+  await page('rival', '/admin', 403);
+
   flowsRun++; // ---- Flow: redeem the demo promo code as the player, while a slower request from the same
   // player is still uploading. The slow request must not save an old copy over the redemption.
   const before = (await request('GET', '/wallet', { who: 'player' })).body;
@@ -162,6 +214,12 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/already%20redeemed/.test(again.headers.location || '')) problems.push('second redeem of the same code was not refused');
   const after = (await request('GET', '/transactions?type=giftcards', { who: 'player' })).body;
   if (before === after || !after.includes('+5 Tokens')) problems.push('gift card transaction missing from the wallet (a slower overlapping request may have overwritten it)');
+
+  flowsRun++; // ---- Flow: without VIP a player with an unfinished match cannot start another
+  const limited = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: '100', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public' } });
+  if (limited.status !== 303 || !/popup=match_limit/.test(limited.headers.location || '') || !/popupRef=%2Fmatches%2Fmat_/.test(limited.headers.location || '')) problems.push('the one-match limit should send the player back with the pop-up: ' + limited.status + ' ' + (limited.headers.location || ''));
+  const vortexVip = await request('POST', '/admin/users/' + ids.vortex.id + '/vip', { who: 'admin', form: { days: '30', reason: 'Smoke test', returnTo: '/admin/users' } });
+  if (vortexVip.status !== 303) problems.push('staff could not give VIP: ' + vortexVip.status);
 
   flowsRun++; // ---- Flow: create a match with a custom entry amount
   const created = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: 'custom', customEntryTokens: '2.25', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public', spectatorVisible: '1' } });
@@ -181,6 +239,28 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/Challenge%20declined/.test(decline.headers.location || '')) problems.push('challenged player could not decline: ' + decline.headers.location);
     await page('player', challengePath, 200, (r) => assert.match(visibleText(r.body), /declined the challenge/, 'the match explains it was declined'));
   }
+  flowsRun++; // ---- Flow: join by code opens the private match, with clear errors for bad codes
+  const priv = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: '100', firstTo: '3+2', ruleset: 'Standard', platformPreference: 'both', visibility: 'private' } });
+  const privPath = (priv.headers.location || '').split('?')[0];
+  if (priv.status !== 303 || !/^\/matches\/mat_/.test(privPath)) problems.push('private match was not created: ' + priv.status + ' ' + (priv.headers.location || ''));
+  else {
+    const privPage = (await request('GET', privPath, { who: 'player' })).body;
+    const code = (privPage.match(/data-copy="([0-9A-F]{8})"/) || [])[1];
+    if (!code) problems.push('the private code is not shown to the creator');
+    else {
+      if (!privPage.includes('/matches/code?code=' + code)) problems.push('the creator should get an invite link with the code');
+      const bad = await request('POST', '/matches/code', { who: 'rival', form: { code: 'ABC' } });
+      if (bad.status !== 400 || !/8 characters/.test(visibleText(bad.body))) problems.push('a short code should explain that codes have 8 characters');
+      const wrong = await request('POST', '/matches/code', { who: 'rival', form: { code: '00000000' } });
+      if (wrong.status !== 400 || !/No private match has this code/.test(visibleText(wrong.body))) problems.push('an unknown code should say so');
+      const blocked = await request('POST', privPath + '/join', { who: 'rival', form: {} });
+      if (!/code/.test(decodeURIComponent(blocked.headers.location || ''))) problems.push('joining a private match without its code should ask for the code');
+      await page('rival', '/matches/code?code=' + code.slice(0, 4) + '-' + code.slice(4), 303);
+      await page('rival', privPath, 200, (r) => assert.match(visibleText(r.body), /first to 3, win by 2/i, 'the match room explains 3+2'));
+    }
+    await request('POST', privPath + '/cancel-before-start', { who: 'player', form: {} });
+  }
+  await request('POST', '/admin/users/' + ids.vortex.id + '/vip', { who: 'admin', form: { days: '0', reason: 'Smoke test over', returnTo: '/admin/users' } });
   flowsRun++; // ---- Flow: Roblox linking explains itself when it is not switched on
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
   if (link.status !== 303 || !/^\/profile\?msg=.*not%20switched%20on/.test(link.headers.location || '')) problems.push('Roblox connect without keys should explain it is not switched on: ' + link.headers.location);
@@ -188,6 +268,37 @@ async function page(who, pathname, expected = 200, check = null) {
   flowsRun++; // ---- Flow: notifications mark-all-read returns to the inbox
   const readAll = await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications?tab=unread' } });
   if (readAll.headers.location !== '/notifications?tab=unread') problems.push('mark all read did not return to the inbox tab');
+
+  // ---- Tournament pages: tabs, groups, bracket, prizes
+  await page('player', '/tournaments/' + ids.tournamentGroups, 200, (r) => {
+    for (const text of ['Registration Progress', 'Groups → Bracket Information', 'Tournament Settings', 'Top Prizing', 'Participants (12)', 'Prize Distribution', 'Tournament Bracket', 'PUMP (TACTICAL PISTOL)', 'Free to Enter']) assert.ok(visibleText(r.body).includes(text), 'tournament page shows ' + text);
+    assert.ok(r.body.includes('data-tab="bracket"') && r.body.includes('>Groups &amp; Bracket<'), 'Groups & Bracket tab');
+    assert.ok(/First To \(Groups\)[\s\S]*?3\+2/.test(visibleText(r.body)), 'group first-to label');
+    assert.ok(r.body.includes('class="td-group"') && r.body.includes('class="td-bracket"'), 'group tables and the bracket drawing');
+    assert.ok(!r.body.includes('data-tab="staff"'), 'players do not see the Staff tab');
+  });
+  await page('player', '/tournaments/' + ids.tournamentDone, 200, (r) => { assert.ok(visibleText(r.body).includes('3rd-4th Place')); assert.ok(r.body.includes('>Final<')); });
+  await page('admin', '/tournaments/' + ids.tournamentGroups, 200, (r) => assert.ok(r.body.includes('data-tab="staff"') && r.body.includes('Edit settings'), 'staff tab for admins'));
+  await page('player', '/tournaments', 200, (r) => assert.ok(r.body.includes('trn-card-link') && r.body.includes('trn-hero'), 'clickable cards and the compact hero'));
+
+  flowsRun++; // ---- Flow: staff create a tournament with a prize split, players register, staff edit it
+  const pairs = (obj, extra = []) => [...Object.entries(obj), ...extra];
+  const base = { title: 'Smoke Knockout', format: 'groups_bracket', mode: '1v1', region: 'EU', maxEntrants: '16', seeding: 'random', firstTo: '5+2', firstToGroups: '3+2', gameMode: 'Realistic', specification: 'Pump (Tactical Pistol)', readyMinutes: '7', noShowForfeit: '1', groupSize: '4', advancePerGroup: '2', pointsPerWin: '3', pointsPerLoss: '0', prizeTokens: '30', checkInLeadMinutes: '15', spectatorVisible: '1' };
+  const split = [['prizeFrom', '1'], ['prizeTo', '1'], ['prizeAmount', '12'], ['prizeFrom', '2'], ['prizeTo', '2'], ['prizeAmount', '6'], ['prizeFrom', '3'], ['prizeTo', '4'], ['prizeAmount', '4'], ['prizeFrom', '5'], ['prizeTo', '8'], ['prizeAmount', '1']];
+  const bad = await request('POST', '/admin/tournaments', { who: 'admin', form: pairs(base, split.slice(0, 9)) });
+  if (!/adds%20up%20to%2026%20Tokens/.test(bad.headers.location || '')) problems.push('a prize split that does not add up should be refused: ' + bad.headers.location);
+  const made = await request('POST', '/admin/tournaments', { who: 'admin', form: pairs(base, split) });
+  const madePath = (made.headers.location || '').split('?')[0];
+  if (made.status !== 303 || !/^\/tournaments\/trn_/.test(madePath)) problems.push('tournament with a prize split was not created: ' + made.headers.location);
+  else {
+    await page('player', madePath, 200, (r) => { const text = visibleText(r.body); assert.ok(/5th-8th Place/.test(text) && /4 places/.test(text), 'all prize rows are listed'); assert.ok(/Register now/.test(text)); });
+    const join = await request('POST', madePath + '/join', { who: 'player', form: {} });
+    if (join.status !== 303) problems.push('player could not register: ' + join.status);
+    await page('player', madePath, 200, (r) => assert.ok(/YOU ARE REGISTERED/.test(visibleText(r.body)), 'registered state'));
+    const edit = await request('POST', '/admin' + madePath + '/settings', { who: 'admin', form: pairs({ ...base, title: 'Smoke Knockout Finals', prizeTokens: '40' }, [['prizeFrom', '1'], ['prizeTo', '1'], ['prizeAmount', '40']]) });
+    if (!/Tournament%20settings%20saved/.test(edit.headers.location || '')) problems.push('staff could not edit the tournament: ' + edit.headers.location);
+    await page('player', madePath, 200, (r) => assert.ok(visibleText(r.body).includes('Smoke Knockout Finals'), 'edited title shows'));
+  }
 
   flowsRun++; // ---- Flow: TokenBlox Bot endpoints and missing-room recovery
   const auth = { authorization: 'Bearer ' + BOT_KEY };
@@ -281,11 +392,63 @@ async function page(who, pathname, expected = 200, check = null) {
   const vipGrant = await request('POST', '/admin/users/' + ids.jinx.id + '/vip', { who: 'admin', form: { days: '7', reason: 'Giveaway winner', returnTo: '/admin/players' } });
   if (!/has%20VIP%20until/.test(vipGrant.headers.location || '')) problems.push('staff could not give VIP: ' + vipGrant.headers.location);
 
-  flowsRun++; // ---- Flow: names. Display name once every 7 days; only staff change usernames.
-  const firstName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime' } });
-  const secondName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again' } });
+  await page('player', '/leaderboard', 200, (r) => { assert.match(r.body, /id="settingsSearch"/, 'the footer has the settings search'); const idx = JSON.parse(r.body.match(/<script type="application\/json" id="settingsIndex">([\s\S]*?)<\/script>/)[1]); assert.ok(idx.some((x) => x.label === 'Display name') && !idx.some((x) => x.staff), 'players get the player settings only'); });
+  await page('admin', '/leaderboard', 200, (r) => assert.match(r.body, /Roles and permissions/, 'the owner can search staff settings'));
+  await page('helper', '/leaderboard', 200, (r) => assert.ok(!/Roles and permissions/.test(r.body), 'an Admin cannot find owner-only settings'));
+
+  flowsRun++; // ---- Flow: VIP perks, stickers, Profile tools, gifts, giveaways and their prices
+  await page('player', '/vip', 200, (r) => { const text = visibleText(r.body); for (const perk of ['Tip and Gift', 'Shiny golden username', 'Customise Display Name', 'Quicker Submission Time', 'Giveaways', 'Priority Support', 'Multiple Matches at the Same Time']) assert.ok(text.includes(perk), 'perk listed: ' + perk); });
+  await page('player', '/shop?tab=vip', 200, (r) => assert.match(r.body, /href="\/vip"/, 'the VIP tab has View perks'));
+  await page('player', '/shop?tab=stickers', 200, (r) => assert.match(visibleText(r.body), /only be used in\s+match chat/));
+  const stickerBuy = await request('POST', '/shop/sticker', { who: 'player', form: { stickerId: 'gg' } });
+  if (!/sticker%20is%20yours/.test(stickerBuy.headers.location || '')) problems.push('buying a sticker failed: ' + stickerBuy.headers.location);
+  await page('player', '/matches/' + ids.live1v1, 200, (r) => assert.match(r.body, /class="sticker-choice"/, 'owned stickers appear next to Send'));
+  const stickerSend = await request('POST', '/matches/' + ids.live1v1 + '/sticker', { who: 'player', form: { sticker: 'gg' } });
+  if (stickerSend.status !== 303 || /msg=/.test(stickerSend.headers.location || '')) problems.push('sending an owned sticker failed: ' + stickerSend.headers.location);
+  const stickerLocked = await request('POST', '/matches/' + ids.live1v1 + '/sticker', { who: 'player', form: { sticker: 'cope' } });
+  if (!/popup=sticker_locked/.test(stickerLocked.headers.location || '')) problems.push('a sticker the player does not own must be refused with the pop-up');
+  const live = JSON.parse((await request('GET', '/matches/' + ids.live1v1 + '/live', { who: 'player' })).body);
+  if (!live.chat.some((x) => x.sticker === 'gg' && x.stickerArt)) problems.push('the sticker should show in the live chat feed');
+  const shield = await request('POST', '/shop/tool', { who: 'player', form: { tool: 'streak_shield' } });
+  if (!/popup=streak_shield/.test(shield.headers.location || '')) problems.push('buying a Streak Shield failed: ' + shield.headers.location);
+  const reset = await request('POST', '/shop/tool', { who: 'player', form: { tool: 'reset_stats' } });
+  const resetAgain = await request('POST', '/shop/tool', { who: 'player', form: { tool: 'reset_all' } });
+  if (!/Reset%20Stats%20done/.test(reset.headers.location || '') || !/reset%20again%20in/.test(resetAgain.headers.location || '')) problems.push('resets work once per cooldown: ' + reset.headers.location + ' / ' + resetAgain.headers.location);
+  const giftNoVip = await request('POST', '/shop/gift', { who: 'helper', form: { kind: 'sticker', itemId: 'ez', username: ids.vortex.username } });
+  if (!/popup=vip_only/.test(giftNoVip.headers.location || '')) problems.push('gifts need VIP: ' + giftNoVip.headers.location);
+  const gift = await request('POST', '/shop/gift', { who: 'player', form: { kind: 'sticker', itemId: 'ez', username: ids.jinx.username } });
+  if (!/Gift%20sent/.test(gift.headers.location || '')) problems.push('a VIP gift should go through: ' + gift.headers.location);
+  await page('player', '/giveaways', 200);
+  const gwMake = await request('POST', '/admin/giveaways', { who: 'admin', form: { title: 'Smoke drop', prizeTokens: '3', winners: '1', minutes: '60', vipOnly: '1' } });
+  if (!/Giveaway%20started/.test(gwMake.headers.location || '')) problems.push('staff could not start a giveaway: ' + gwMake.headers.location);
+  const gwPage = (await request('GET', '/giveaways', { who: 'player' })).body;
+  const gwId = (gwPage.match(/\/giveaways\/(gvw_[a-f0-9]+)\/enter/) || [])[1];
+  if (!gwId) problems.push('a VIP player should see Enter giveaway');
+  else {
+    await request('POST', '/giveaways/' + gwId + '/enter', { who: 'player', form: {} });
+    const twice = await request('POST', '/giveaways/' + gwId + '/enter', { who: 'player', form: {} });
+    if (!/already%20entered/.test(twice.headers.location || '')) problems.push('entering twice must be refused');
+    const staffEnter = await request('POST', '/giveaways/' + gwId + '/enter', { who: 'helper', form: {} });
+    if (!/Staff%20cannot/.test(staffEnter.headers.location || '')) problems.push('staff cannot enter giveaways');
+    const drawn = await request('POST', '/admin/giveaways/' + gwId + '/draw', { who: 'admin', form: {} });
+    if (!/Winners%20drawn/.test(drawn.headers.location || '')) problems.push('drawing the giveaway failed: ' + drawn.headers.location);
+    await page('player', '/transactions', 200, (r) => assert.match(visibleText(r.body), /Giveaway: Smoke drop/, 'the prize is in the winner\'s transactions'));
+  }
+  const shopSettings = await request('POST', '/admin/platform/shop', { who: 'admin', form: { vipTokens: '4', vipDays: '30', vipMatchLimit: '6', normalMatchLimit: '1', vipReportDelaySeconds: '60', resetStatsTokens: '2', resetEarningsTokens: '3', resetAllTokens: '4', unlinkTokens: '2', resetCooldownDays: '30', streakShieldTokens: '1.5', streakShieldMax: '3', stickerSendSeconds: '8' } });
+  if (!/Shop%20%26%20VIP%20settings%20saved/.test(shopSettings.headers.location || '')) problems.push('staff could not save Shop & VIP prices: ' + shopSettings.headers.location);
+  await page('player', '/vip', 200, (r) => assert.match(visibleText(r.body), /4 Tokens for 30 days|Extend/, 'the VIP page uses the saved price'));
+  const modShop = await request('POST', '/admin/platform/shop', { who: 'mod', form: { vipTokens: '1' } });
+  if (modShop.status !== 403) problems.push('a Mod without Platform settings must not change prices: ' + modShop.status);
+
+  flowsRun++; // ---- Flow: names. Display name once every 7 days (VIP: any time); only staff change usernames.
+  const firstName = await request('POST', '/settings/identity', { who: 'helper', form: { displayName: 'Warden Prime' } });
+  const secondName = await request('POST', '/settings/identity', { who: 'helper', form: { displayName: 'Warden Again' } });
   if (!/Display%20name%20saved/.test(firstName.headers.location || '')) problems.push('first display name change should save: ' + firstName.headers.location);
-  if (!/once%20every%207%20days/.test(secondName.headers.location || '')) problems.push('a second display name change within 7 days must be refused: ' + secondName.headers.location);
+  if (!/once%20every%207%20days/.test(secondName.headers.location || '') || !/popup=vip_only/.test(secondName.headers.location || '')) problems.push('a second display name change within 7 days must be refused (with the VIP pop-up): ' + secondName.headers.location);
+  const vipName1 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime', vipNameStyle: 'aurora' } });
+  const vipName2 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again', vipNameStyle: 'aurora' } });
+  if (!/Display%20name%20saved/.test(vipName1.headers.location || '') || !/Display%20name%20saved/.test(vipName2.headers.location || '')) problems.push('VIP players can change their display name any time: ' + vipName2.headers.location);
+  await page('player', '/settings', 200, (r) => assert.match(r.body, /vip-style-aurora/, 'the chosen VIP name style is used'));
   const selfRename = await request('POST', '/admin/users/' + ids.jinx.id + '/username', { who: 'rival', form: { username: 'JinxNew', reason: 'Trying it myself' } });
   if (selfRename.status !== 403) problems.push('a player must not be able to change usernames (got ' + selfRename.status + ')');
   const staffRename = await request('POST', '/admin/users/' + ids.jinx.id + '/username', { who: 'admin', form: { username: 'JinxRenamed', reason: 'Asked in a ticket', returnTo: '/admin/players' } });

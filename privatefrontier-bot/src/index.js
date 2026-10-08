@@ -44,7 +44,8 @@ const COLORS = {
   red: 0xed334b,
   navy: 0x102445,
   green: 0x46d98b,
-  yellow: 0xf2c75c
+  yellow: 0xf2c75c,
+  gold: 0xffc400
 };
 
 function money(cents = 0) {
@@ -698,8 +699,9 @@ function syncedSupportEmbed(ticket) {
   const e = embed(
     ticket.categoryLabel || 'TokenBlox Support',
     truncate(ticket.details || 'No details provided.', 3500),
-    ticket.status === 'escalated' ? COLORS.red : COLORS.navy
+    ticket.status === 'escalated' ? COLORS.red : ticket.vip ? COLORS.gold : COLORS.navy
   ).addFields(
+    ...(ticket.vip ? [{ name: 'Priority', value: '♛ VIP · handle this ticket first', inline: false }] : []),
     { name: 'Ticket', value: ticket.id, inline: true },
     { name: 'Player', value: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : '@' + (ticket.username || 'Unknown'), inline: true },
     { name: 'Status', value: supportStatusLabel(ticket), inline: true },
@@ -1015,7 +1017,8 @@ async function ensureSyncedSupportRoom(ticket) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 16) || 'player';
   const shortId = String(ticket.id || 'ticket').replace(/^sup_/, '').slice(0, 8).toLowerCase();
-  const roomName = ('ticket-' + playerName + '-' + shortId).slice(0, 100);
+  // VIP priority support: the room name says so, and the website lists VIP tickets first.
+  const roomName = ('ticket-' + (ticket.vip ? 'vip-' : '') + playerName + '-' + shortId).slice(0, 100);
 
   let creationError = '';
   const room = await guild.channels.create({

@@ -117,8 +117,43 @@ function checkAchievements(db, user, { silent = false } = {}) {
   return unlocked;
 }
 
+// A Streak Shield is used up automatically when a player with a streak loses: the loss does
+// not reset their streak. Shields are bought in the Shop (user.streakShields).
+function useStreakShields(db, match) {
+  const winners = new Set(Array.isArray(match.winnerPlayerIds) && match.winnerPlayerIds.length ? match.winnerPlayerIds : [match.winnerId]);
+  for (const uid of matchPlayerIds(match)) {
+    if (winners.has(uid)) continue;
+    const user = (db.users || []).find((u) => u.id === uid);
+    if (!user || Number(user.streakShields || 0) <= 0) continue;
+    user.streakProtectedMatchIds = Array.isArray(user.streakProtectedMatchIds) ? user.streakProtectedMatchIds : [];
+    if (user.streakProtectedMatchIds.includes(match.id)) continue;
+    const before = streakOf(db, uid, match.id);
+    if (before < 1) continue;
+    user.streakShields = Number(user.streakShields) - 1;
+    user.streakProtectedMatchIds.push(match.id);
+    user.streakProtectedMatchIds = user.streakProtectedMatchIds.slice(-200);
+    notify(db, uid, 'achievement', 'Streak Shield used', 'You lost, but your ' + before + '-win streak is safe. ' + (user.streakShields ? user.streakShields + ' shield' + (user.streakShields === 1 ? '' : 's') + ' left.' : 'That was your last shield.'), '/shop?tab=tools');
+  }
+}
+
+// Streak right before the given match (that match left out).
+function streakOf(db, uid, excludeMatchId) {
+  const user = (db.users || []).find((u) => u.id === uid);
+  const protectedIds = new Set(user?.streakProtectedMatchIds || []);
+  const since = Date.parse(user?.statsResetAt || 0) || 0;
+  const list = (db.matches || []).filter((m) => m.status === 'settled' && m.id !== excludeMatchId && matchPlayerIds(m).includes(uid) && Date.parse(m.settledAt || m.createdAt || 0) >= since)
+    .sort((a, b) => Date.parse(a.settledAt || a.createdAt || 0) - Date.parse(b.settledAt || b.createdAt || 0));
+  let run = 0;
+  for (const m of list) {
+    const won = (Array.isArray(m.winnerPlayerIds) && m.winnerPlayerIds.includes(uid)) || m.winnerId === uid;
+    if (won) run++; else if (!protectedIds.has(m.id)) run = 0;
+  }
+  return run;
+}
+
 function onMatchSettled(db, match) {
   applyRating(db, match);
+  useStreakShields(db, match);
   for (const uid of matchPlayerIds(match)) checkAchievements(db, (db.users || []).find((u) => u.id === uid));
 }
 
