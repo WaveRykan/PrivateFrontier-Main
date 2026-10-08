@@ -42,6 +42,102 @@ function isLadderFormat(tournament) {
   return LADDER_FORMATS.has(tournament?.format);
 }
 
+// ---------- Prizes ----------
+// A prize split is a list of place ranges, each paying the same amount to every place in it:
+// [{ from: 1, to: 1, amountCents: 1200 }, { from: 3, to: 4, amountCents: 400 }, ...].
+function normalizePrizeSplit(rows) {
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((row) => ({ from: Math.floor(Number(row?.from)), to: Math.floor(Number(row?.to ?? row?.from)), amountCents: Math.round(Number(row?.amountCents)) }))
+    .filter((row) => Number.isInteger(row.from) && row.from >= 1 && row.to >= row.from && row.to <= 128 && Number.isFinite(row.amountCents) && row.amountCents >= 0)
+    .sort((a, b) => a.from - b.from)
+    .slice(0, 20);
+}
+
+function ordinal(n) {
+  const v = Number(n), mod100 = v % 100;
+  if (mod100 >= 11 && mod100 <= 13) return v + 'th';
+  return v + (({ 1: 'st', 2: 'nd', 3: 'rd' })[v % 10] || 'th');
+}
+
+function placeLabel(from, to) {
+  return from === to ? ordinal(from) : ordinal(from) + '-' + ordinal(to);
+}
+
+// The rows shown on the Prizes tab. Without a split the champion takes the whole pool.
+function prizeRows(tournament) {
+  const split = normalizePrizeSplit(tournament?.prizeSplit);
+  if (split.length) return split.map((row) => ({ ...row, label: placeLabel(row.from, row.to), places: row.to - row.from + 1 }));
+  return Number(tournament?.prizeCents || 0) > 0 ? [{ from: 1, to: 1, amountCents: Number(tournament.prizeCents), label: '1st', places: 1 }] : [];
+}
+
+function prizeSplitTotal(rows) {
+  return normalizePrizeSplit(rows).reduce((sum, row) => sum + (row.to - row.from + 1) * row.amountCents, 0);
+}
+
+// Amount for each single place: index 0 is 1st place.
+function placePrizeAmounts(tournament) {
+  const amounts = [];
+  for (const row of prizeRows(tournament)) for (let place = row.from; place <= row.to; place++) amounts[place - 1] = row.amountCents;
+  return amounts;
+}
+
+// Ready-made splits for the admin form, as percentages of the pool per place.
+const PRIZE_PRESETS = {
+  winner: { label: 'Winner takes all', rows: [[1, 1, 100]] },
+  top2: { label: 'Top 2', rows: [[1, 1, 65], [2, 2, 35]] },
+  top4: { label: 'Top 4', rows: [[1, 1, 50], [2, 2, 25], [3, 4, 12.5]] },
+  top8: { label: 'Top 8', rows: [[1, 1, 40], [2, 2, 20], [3, 4, 40 / 3], [5, 8, 10 / 3]] },
+  top16: { label: 'Top 16', rows: [[1, 1, 30], [2, 2, 15], [3, 4, 8], [5, 8, 4], [9, 16, 2.875]] }
+};
+
+// Turns a preset into Token amounts for a pool. Rounding leftovers go to 1st place, so the
+// split always adds up to the pool exactly.
+function presetSplit(presetKey, poolCents) {
+  const preset = PRIZE_PRESETS[presetKey] || PRIZE_PRESETS.winner;
+  const pool = Math.max(0, Math.round(Number(poolCents || 0)));
+  const rows = preset.rows.map(([from, to, pct]) => ({ from, to, amountCents: Math.floor(pool * pct / 100) }));
+  const used = rows.reduce((sum, row) => sum + (row.to - row.from + 1) * row.amountCents, 0);
+  rows[0].amountCents += pool - used;
+  return rows;
+}
+
+// ---------- First to ----------
+// "5" or "5+2". The number is what the match room plays to; the whole label is shown.
+function parseFirstTo(value, fallback = 5) {
+  const text = String(value ?? '').trim();
+  if (!text) return { value: fallback, label: String(fallback) };
+  const match = text.match(/^(\d{1,2})\s*(?:\+\s*(\d{1,2}))?$/);
+  if (!match) return { error: 'First to must look like 5 or 3+2.' };
+  const base = Number(match[1]), extra = match[2] ? Number(match[2]) : 0;
+  if (base < 1 || base > 25 || extra > 10) return { error: 'First to must be between 1 and 25 (extra up to +10).' };
+  return { value: base, label: extra ? base + '+' + extra : String(base) };
+}
+
+function firstToFor(tournament, stage) {
+  const final = stage && stage.bracketRound && stage.bracketRound === stage.bracketRounds;
+  if (final && tournament.firstToFinal) return { value: Number(tournament.firstToFinal), label: tournament.firstToFinalLabel || String(tournament.firstToFinal) };
+  if (stage?.kind === 'group' && tournament.firstToGroups) return { value: Number(tournament.firstToGroups), label: tournament.firstToGroupsLabel || String(tournament.firstToGroups) };
+  return { value: Number(tournament.firstTo || 5), label: tournament.firstToLabel || String(tournament.firstTo || 5) };
+}
+
+// ---------- Bracket tree ----------
+// Standard seeding order for a bracket of `size` slots: 1 v 8, 4 v 5, 2 v 7, 3 v 6 ... so the
+// top seeds can only meet late and the byes go to the top seeds.
+function bracketOrder(size) {
+  let order = [1];
+  while (order.length < size) {
+    const n = order.length * 2;
+    order = order.flatMap((seed) => [seed, n + 1 - seed]);
+  }
+  return order;
+}
+
+function roundLabel(round, rounds) {
+  const left = rounds - round;
+  return left === 0 ? 'Final' : left === 1 ? 'Semi-Finals' : left === 2 ? 'Quarter-Finals' : 'Round ' + round;
+}
+
 function ensureTournament(tournament) {
   if (!tournament || typeof tournament !== 'object') return tournament;
   if (!FORMAT_LABELS[tournament.format]) tournament.format = 'single_elimination';
@@ -82,6 +178,19 @@ function ensureTournament(tournament) {
   if (tournament.scheduleMissedAt === undefined) tournament.scheduleMissedAt = null;
   if (tournament.scheduleIssue === undefined) tournament.scheduleIssue = null;
   if (tournament.startReminderSentAt === undefined) tournament.startReminderSentAt = null;
+  // Piece 9: display texts, first-to per stage, prize split, no-show forfeits.
+  tournament.gameMode = String(tournament.gameMode || '').slice(0, 40);
+  tournament.specification = String(tournament.specification || '').slice(0, 60);
+  tournament.description = String(tournament.description || '').slice(0, 500);
+  if (!Array.isArray(tournament.extraRules)) tournament.extraRules = [];
+  tournament.firstTo = Math.max(1, Math.min(25, Number(tournament.firstTo || 5)));
+  if (!tournament.firstToLabel) tournament.firstToLabel = String(tournament.firstTo);
+  if (tournament.firstToGroups !== undefined && tournament.firstToGroups !== null) tournament.firstToGroups = Math.max(1, Math.min(25, Number(tournament.firstToGroups) || tournament.firstTo));
+  if (tournament.firstToFinal !== undefined && tournament.firstToFinal !== null) tournament.firstToFinal = Math.max(1, Math.min(25, Number(tournament.firstToFinal) || tournament.firstTo));
+  tournament.readyMinutes = Math.max(2, Math.min(30, Number(tournament.readyMinutes || 10)));
+  if (tournament.noShowForfeit === undefined) tournament.noShowForfeit = true;
+  tournament.prizeCents = Math.max(0, Number(tournament.prizeCents || 0));
+  tournament.prizeSplit = normalizePrizeSplit(tournament.prizeSplit);
 
   if (!tournament.entrants.length && tournament.mode !== '2v2' && tournament.playerIds.length) {
     tournament.entrants = tournament.playerIds.map((userId, index) => ({
@@ -321,7 +430,8 @@ function createTournamentMatch(db, tournament, stage, bracketMatch) {
     mode: tournament.mode,
     region: tournament.region,
     ruleset: tournament.ruleset || 'Standard',
-    firstTo: Number(tournament.firstTo || 5),
+    firstTo: firstToFor(tournament, stage).value,
+    firstToLabel: firstToFor(tournament, stage).label,
     entryCents: 0,
     platformPreference: 'both',
     strictPlatformLock: false,
@@ -343,7 +453,7 @@ function createTournamentMatch(db, tournament, stage, bracketMatch) {
     createdAt,
     joinedAt: createdAt,
     readyStartedAt: createdAt,
-    readyExpiresAt: new Date(Date.now() + Number(db.settings.readyTimeoutSeconds || 600) * 1000).toISOString()
+    readyExpiresAt: new Date(Date.now() + Number(tournament.readyMinutes || Math.round(Number(db.settings.readyTimeoutSeconds || 600) / 60)) * 60000).toISOString()
   };
   addMatchEvent(match, 'tournament_match_created', 'Tournament match created for ' + tournament.title + '. Complete the ready check.', null, {
     tournamentId: tournament.id,
@@ -406,6 +516,18 @@ function addOpponentHistory(tournament, entrantAId, entrantBId, matchId = null) 
   if (tournament.opponentHistory.length > 2000) tournament.opponentHistory = tournament.opponentHistory.slice(-2000);
 }
 
+// Group tables break a tie on points and wins with the match the two players played.
+function headToHead(tournament, aId, bId) {
+  for (const stage of tournament.bracketStages || []) {
+    if (stage.kind !== 'group') continue;
+    for (const node of stage.matches || []) {
+      if (!node.winnerEntrantId) continue;
+      if ((node.entrantAId === aId && node.entrantBId === bId) || (node.entrantAId === bId && node.entrantBId === aId)) return node.winnerEntrantId === aId ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
 function standings(db, tournament, options = {}) {
   ensureTournament(tournament);
   const groupId = options.groupId || null;
@@ -437,7 +559,7 @@ function standings(db, tournament, options = {}) {
     if (tournament.format === 'most_wins' && !groupId) {
       return bv.wins - av.wins || av.losses - bv.losses || av.played - bv.played || Number(a.seed || 9999) - Number(b.seed || 9999) || a.registrationIndex - b.registrationIndex;
     }
-    return bv.points - av.points || bv.wins - av.wins || av.losses - bv.losses || av.played - bv.played || Number(a.seed || 9999) - Number(b.seed || 9999) || a.registrationIndex - b.registrationIndex;
+    return bv.points - av.points || bv.wins - av.wins || (groupId ? headToHead(tournament, a.id, b.id) : 0) || av.losses - bv.losses || av.played - bv.played || Number(a.seed || 9999) - Number(b.seed || 9999) || a.registrationIndex - b.registrationIndex;
   });
 
   return rows.map((entrant, index) => ({
@@ -655,6 +777,7 @@ function promoteGroupsToBracket(db, tournament) {
   const qualifiers = [];
   for (const group of tournament.groups || []) {
     const rows = standings(db, tournament, { groupId: group.id });
+    rows.forEach((row) => { row.entrant.groupRank = row.rank; });
     const advancing = rows.slice(0, Math.min(Number(tournament.advancePerGroup || 2), rows.length));
     qualifiers.push(...advancing.map((row) => row.entrant));
     for (const row of rows.slice(advancing.length)) {
@@ -665,7 +788,10 @@ function promoteGroupsToBracket(db, tournament) {
   }
   if (qualifiers.length < 2) return { error: 'Not enough group-stage qualifiers to create the bracket.' };
 
-  qualifiers.sort((a, b) => Number(b.groupPoints || 0) - Number(a.groupPoints || 0) || Number(b.groupWins || 0) - Number(a.groupWins || 0) || a.registrationIndex - b.registrationIndex);
+  // Group winners are seeded first, then the runners-up, and so on; within each finishing
+  // position the better group record seeds higher.
+  qualifiers.sort((a, b) => Number(a.groupRank || 99) - Number(b.groupRank || 99) || Number(b.groupPoints || 0) - Number(a.groupPoints || 0) || Number(b.groupWins || 0) - Number(a.groupWins || 0) || a.registrationIndex - b.registrationIndex);
+  placeQualifiersApart(qualifiers);
   qualifiers.forEach((entrant, index) => {
     entrant.seed = index + 1;
     entrant.wins = 0;
@@ -678,6 +804,43 @@ function promoteGroupsToBracket(db, tournament) {
   tournament.roundCursor = 0;
   makeStage(db, tournament);
   return { qualifiers };
+}
+
+// Puts the playoff qualifiers into bracket positions by seed, then swaps players with the
+// same group finish so two players from one group never meet in the first playoff round
+// and, where possible, sit in opposite halves (so they could only meet again in the final).
+function placeQualifiersApart(qualifiers) {
+  const size = 2 ** Math.ceil(Math.log2(Math.max(2, qualifiers.length)));
+  const order = bracketOrder(size);
+  const pos = Array(size).fill(null);
+  order.forEach((seed, position) => { if (qualifiers[seed - 1]) pos[position] = qualifiers[seed - 1]; });
+  const half = (p) => (p < size / 2 ? 0 : 1);
+  const partner = (p) => p ^ 1;
+  const sameGroup = (a, b) => a && b && a.groupId && a.groupId === b.groupId;
+  const conflicts = () => {
+    let count = 0;
+    for (let p = 0; p < size; p += 2) if (sameGroup(pos[p], pos[p + 1])) count += 10;
+    const byGroup = new Map();
+    pos.forEach((entrant, p) => { if (!entrant?.groupId) return; if (!byGroup.has(entrant.groupId)) byGroup.set(entrant.groupId, []); byGroup.get(entrant.groupId).push(half(p)); });
+    for (const halves of byGroup.values()) if (halves.length === 2 && halves[0] === halves[1]) count += 1;
+    return count;
+  };
+  let score = conflicts();
+  for (let pass = 0; pass < 4 && score > 0; pass++) {
+    for (let p = 0; p < size && score > 0; p++) {
+      const a = pos[p];
+      if (!a || !(sameGroup(a, pos[partner(p)]) || pos.some((other, q) => other !== a && sameGroup(a, other) && half(q) === half(p)))) continue;
+      for (let q = 0; q < size; q++) {
+        const b = pos[q];
+        if (q === p || !b || Number(b.groupRank || 0) !== Number(a.groupRank || 0)) continue;
+        [pos[p], pos[q]] = [pos[q], pos[p]];
+        const next = conflicts();
+        if (next < score) { score = next; break; }
+        [pos[p], pos[q]] = [pos[q], pos[p]];
+      }
+    }
+  }
+  pos.forEach((entrant, p) => { if (entrant) entrant.bracketPosition = p; });
 }
 
 function entrantHasActiveTournamentMatch(db, tournament, entrantId) {
@@ -772,7 +935,7 @@ function finalizeByStandings(db, tournament, reason = 'Tournament standings fina
   if (unresolved) return { error: 'Finish or resolve active tournament matches before finalizing.' };
   const rows = standings(db, tournament);
   if (!rows.length) return { error: 'No eligible entrants are available to rank.' };
-  rows.forEach((row, index) => { row.entrant.placement = index + 1; });
+  rows.forEach((row, index) => { row.entrant.placement = index + 1; row.entrant.placementTo = index + 1; });
   tournament.runnerUpEntrantId = rows[1]?.entrant.id || null;
   completeTournament(db, tournament, rows[0].entrant.id, reason);
   tournament.completedByUserId = actorUserId;
@@ -786,8 +949,78 @@ function finalizeByStandings(db, tournament, reason = 'Tournament standings fina
   return { tournament, rows };
 }
 
+function eliminationStages(tournament) {
+  return (tournament.bracketStages || []).filter((stage) => (stage.kind || 'elimination') === 'elimination');
+}
+
+// Single elimination (and the Groups → Bracket playoffs) use a fixed bracket tree: round 1
+// places everyone by seed with byes for the top seeds, and every later match is "winner of
+// match 2j" against "winner of match 2j+1". Nobody ever waits for a late joiner or meets a
+// player who is already out; if a winner is disqualified before the next round, their
+// next opponent goes through on a walkover.
+function makeTreeStage(db, tournament) {
+  const previous = eliminationStages(tournament);
+  const last = previous[previous.length - 1];
+  let slots, size, round;
+  if (!last) {
+    const entrants = activeEntrants(tournament).slice().sort((a, b) => Number(a.seed || 9999) - Number(b.seed || 9999) || a.registrationIndex - b.registrationIndex);
+    if (entrants.length < 2) return null;
+    size = 2 ** Math.ceil(Math.log2(entrants.length));
+    let positions;
+    if (entrants.every((entrant) => Number.isInteger(entrant.bracketPosition) && entrant.bracketPosition >= 0 && entrant.bracketPosition < size)
+      && new Set(entrants.map((entrant) => entrant.bracketPosition)).size === entrants.length) {
+      positions = Array(size).fill(null);
+      for (const entrant of entrants) positions[entrant.bracketPosition] = entrant.id;
+    } else {
+      positions = bracketOrder(size).map((seed) => entrants[seed - 1]?.id || null);
+    }
+    slots = [];
+    for (let j = 0; j < size / 2; j++) slots.push([positions[2 * j], positions[2 * j + 1]]);
+    round = 1;
+  } else {
+    if (!stageComplete(last) || last.matches.length <= 1) return null;
+    size = Number(last.bracketSize || last.matches.length * 2);
+    round = Number(last.bracketRound || previous.length) + 1;
+    const ordered = last.matches.slice().sort((a, b) => Number(a.slot || 0) - Number(b.slot || 0));
+    const winners = ordered.map((node) => (node.winnerEntrantId && scheduledEntrantAvailable(tournament, node.winnerEntrantId) ? node.winnerEntrantId : null));
+    slots = [];
+    for (let j = 0; j < winners.length / 2; j++) slots.push([winners[2 * j], winners[2 * j + 1]]);
+  }
+  const rounds = Math.max(1, Math.round(Math.log2(size)));
+  const stage = {
+    id: id('tstage'),
+    number: tournament.bracketStages.length + 1,
+    label: roundLabel(round, rounds),
+    kind: 'elimination',
+    bracketRound: round,
+    bracketRounds: rounds,
+    bracketSize: size,
+    createdAt: now(),
+    completedAt: null,
+    matches: []
+  };
+  tournament.bracketSize = size;
+  tournament.bracketRounds = rounds;
+  slots.forEach(([a, b], slot) => {
+    const node = { id: id('tbm'), slot, lossGroup: 0, entrantAId: a || null, entrantBId: b || null, matchId: null, status: 'pending', winnerEntrantId: null, loserEntrantId: null, createdAt: now(), settledAt: null, reason: null };
+    if (a && b) {
+      stage.matches.push(node);
+      createTournamentMatch(db, tournament, stage, node);
+    } else if (a || b) {
+      Object.assign(node, { status: 'bye', winnerEntrantId: a || b, settledAt: now(), reason: round === 1 ? 'Bye' : 'Walkover: opponent unavailable', byeSide: a ? 'B' : 'A' });
+      stage.matches.push(node);
+    } else {
+      Object.assign(node, { status: 'void', settledAt: now(), reason: 'Empty slot' });
+      stage.matches.push(node);
+    }
+  });
+  tournament.bracketStages.push(stage);
+  return stage;
+}
+
 function makeStage(db, tournament) {
   ensureTournament(tournament);
+  if (tournament.format !== 'double_elimination') return makeTreeStage(db, tournament);
   const active = activeEntrants(tournament);
   if (active.length <= 1) return null;
   const number = tournament.bracketStages.length + 1;
@@ -868,6 +1101,13 @@ function markBracketResult(db, tournament, stage, bracketMatch, winnerEntrantId,
     loser.status = 'eliminated';
     loser.eliminatedAt = now();
     loser.eliminatedStage = stage.number;
+    // Tree brackets: losing in round r of R shares the places 2^(R-r)+1 .. 2^(R-r+1)
+    // (final 2nd, semi-finals 3rd-4th, quarter-finals 5th-8th, ...).
+    if (stage.bracketRound && stage.bracketRounds) {
+      const left = Number(stage.bracketRounds) - Number(stage.bracketRound);
+      loser.placement = 2 ** left + 1;
+      loser.placementTo = 2 ** (left + 1);
+    }
   }
 
   bracketMatch.winnerEntrantId = winnerEntrantId;
@@ -903,15 +1143,12 @@ function stageComplete(stage) {
   return stage.matches.every((match) => ['settled','bye','void'].includes(match.status));
 }
 
-function awardTournamentPrize(db, tournament, championEntrantId) {
-  if (tournament.prizeAwardedAt || !championEntrantId) return;
-  const players = entrantPlayerIds(db, tournament, championEntrantId);
-  if (!players.length) return;
-  const total = Math.max(0, Number(tournament.prizeCents || 0));
-  let remaining = total;
+function payEntrant(db, tournament, entrant, amountCents, label) {
+  const players = entrantPlayerIds(db, tournament, entrant.id);
+  if (!players.length || amountCents <= 0) return 0;
+  let remaining = amountCents;
   for (let index = 0; index < players.length; index++) {
-    const slots = players.length - index;
-    const amount = slots > 0 ? Math.floor(remaining / slots) : 0;
+    const amount = Math.floor(remaining / (players.length - index));
     remaining -= amount;
     if (amount > 0) {
       const tx = appendLedger(db, {
@@ -919,10 +1156,39 @@ function awardTournamentPrize(db, tournament, championEntrantId) {
         amountCents: amount,
         type: 'tournament_prize',
         tournamentId: tournament.id,
-        note: 'Tournament prize: ' + tournament.title
+        note: 'Tournament prize (' + label + '): ' + tournament.title
       });
       tournament.prizeTransactionIds.push(tx.id);
     }
+  }
+  return amountCents;
+}
+
+// Pays every finishing place from the prize split. Entrants who share a finish (both
+// semi-final losers, say) split the prizes for the places they share; a place nobody
+// reached (an 8-place split with only 6 players) is not paid. Disqualified, withdrawn and
+// no-show entrants never receive a prize.
+function awardTournamentPrize(db, tournament) {
+  if (tournament.prizeAwardedAt) return;
+  const amounts = placePrizeAmounts(tournament);
+  const eligible = tournament.entrants.filter((entrant) => Number.isInteger(entrant.placement) && entrant.placement > 0 && !['disqualified','withdrawn','no_show'].includes(String(entrant.status)));
+  const groups = new Map();
+  for (const entrant of eligible) {
+    if (!groups.has(entrant.placement)) groups.set(entrant.placement, []);
+    groups.get(entrant.placement).push(entrant);
+  }
+  for (const [start, members] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+    members.sort((a, b) => Number(a.seed || 9999) - Number(b.seed || 9999) || a.registrationIndex - b.registrationIndex);
+    let total = 0;
+    for (let place = start; place < start + members.length; place++) total += Number(amounts[place - 1] || 0);
+    const label = placeLabel(start, start + members.length - 1);
+    let remaining = total;
+    members.forEach((entrant, index) => {
+      const share = Math.floor(remaining / (members.length - index));
+      remaining -= share;
+      entrant.prizeCents = share;
+      payEntrant(db, tournament, entrant, share, label);
+    });
   }
   tournament.prizeAwardedAt = now();
 }
@@ -940,7 +1206,19 @@ function completeTournament(db, tournament, championEntrantId, reason = 'Bracket
   tournament.completedAt = now();
   tournament.resultReason = reason;
 
-  if (isEliminationFormat(tournament)) {
+  const treeBracket = tournament.format !== 'double_elimination' && eliminationStages(tournament).some((stage) => stage.bracketRound);
+  if (treeBracket) {
+    // Bracket places come from the round each entrant lost in (set in markBracketResult).
+    // Group-stage players who did not reach the playoffs follow, best group finish first.
+    const inBracket = new Set(eliminationStages(tournament).flatMap((stage) => stage.matches.flatMap((node) => [node.entrantAId, node.entrantBId])).filter(Boolean));
+    const finalStage = eliminationStages(tournament).slice(-1)[0];
+    const finalNode = finalStage?.matches?.find((node) => node.loserEntrantId);
+    if (finalNode) tournament.runnerUpEntrantId = finalNode.loserEntrantId;
+    champion.placementTo = 1;
+    const out = tournament.entrants.filter((entrant) => !inBracket.has(entrant.id) && entrant.eliminatedStage === 'groups');
+    out.sort((a, b) => Number(a.groupRank || 99) - Number(b.groupRank || 99) || Number(b.groupPoints || 0) - Number(a.groupPoints || 0) || Number(b.groupWins || 0) - Number(a.groupWins || 0) || Number(a.groupLosses || 0) - Number(b.groupLosses || 0) || Number(a.seed || 9999) - Number(b.seed || 9999));
+    out.forEach((entrant, index) => { entrant.placement = inBracket.size + index + 1; entrant.placementTo = entrant.placement; });
+  } else if (isEliminationFormat(tournament)) {
     const lastResolved = tournament.bracketStages.slice().reverse().flatMap((stage) => stage.matches.slice().reverse()).find((match) => match.loserEntrantId);
     if (lastResolved) {
       const runner = entrantRecord(tournament, lastResolved.loserEntrantId);
@@ -957,7 +1235,7 @@ function completeTournament(db, tournament, championEntrantId, reason = 'Bracket
     remaining.forEach((entrant,index)=>{ entrant.placement = index + 3; });
   }
 
-  awardTournamentPrize(db, tournament, championEntrantId);
+  awardTournamentPrize(db, tournament);
   const championName = entrantName(db, tournament, championEntrantId);
   for (const uid of registeredPlayerIds(db, tournament)) {
     notify(db, uid, 'tournament', 'Tournament completed', championName + ' won ' + tournament.title + '.', '/tournaments/' + tournament.id);
@@ -969,6 +1247,20 @@ function completeTournament(db, tournament, championEntrantId, reason = 'Bracket
     after: { championEntrantId, winnerId: tournament.winnerId, winnerTeamId: tournament.winnerTeamId, reason }
   });
   return true;
+}
+
+// A tournament ready check that runs out: when one side was fully ready and the other was
+// not, the ready side goes through (if the tournament allows no-show forfeits). Otherwise
+// staff decide.
+function noShowWinner(db, tournament, node, match) {
+  if (tournament.noShowForfeit === false || match.status !== 'cancelled' || match.startedAt) return null;
+  if (!/^Ready check expired/i.test(String(match.cancelReason || ''))) return null;
+  const ready = new Set(match.readyUserIds || []);
+  const sideReady = (entrantId) => { const ids = entrantPlayerIds(db, tournament, entrantId); return ids.length > 0 && ids.every((uid) => ready.has(uid)); };
+  const a = sideReady(node.entrantAId), b = sideReady(node.entrantBId);
+  if (a && !b) return node.entrantAId;
+  if (b && !a) return node.entrantBId;
+  return null;
 }
 
 function resolveStageNodeFromMatch(db, tournament, stage, node, match) {
@@ -987,6 +1279,13 @@ function resolveStageNodeFromMatch(db, tournament, stage, node, match) {
     return recordStandingResult(db, tournament, stage, node, winnerEntrantId, 'Settled match ' + match.id);
   }
   if (['cancelled','no_contest'].includes(String(match.status)) && node.status !== 'needs_admin') {
+    const forfeitWinner = noShowWinner(db, tournament, node, match);
+    if (forfeitWinner) {
+      const reason = 'No-show forfeit: ' + entrantName(db, tournament, forfeitWinner === node.entrantAId ? node.entrantBId : node.entrantAId) + ' did not ready up in time';
+      addMatchEvent(match, 'tournament_forfeit', reason + '. ' + entrantName(db, tournament, forfeitWinner) + ' goes through.', null, { tournamentId: tournament.id });
+      if ((stage?.kind || 'elimination') === 'elimination') return markBracketResult(db, tournament, stage, node, forfeitWinner, reason);
+      return recordStandingResult(db, tournament, stage, node, forfeitWinner, reason);
+    }
     node.status = 'needs_admin';
     node.issue = 'Match ended without a winner.';
     tournament.needsAdmin = true;
@@ -1126,6 +1425,37 @@ function syncTournament(db, tournament) {
   }
 
   let safety = 0;
+  // Tree brackets always run to their Final, so the bracket on the page is complete even
+  // when a round is decided by walkovers.
+  if (tournament.format !== 'double_elimination') {
+    while (safety++ < 10) {
+      const last = eliminationStages(tournament).slice(-1)[0];
+      if (last && stageComplete(last) && last.matches.length === 1) {
+        last.completedAt = last.completedAt || now();
+        const championId = last.matches[0].winnerEntrantId;
+        if (championId && scheduledEntrantAvailable(tournament, championId)) {
+          if (completeTournament(db, tournament, championId)) changed = true;
+        } else if (!tournament.phaseIssue) {
+          tournament.phaseIssue = 'The final has no eligible winner. Staff must decide the result.';
+          tournament.needsAdmin = true;
+          changed = true;
+        }
+        break;
+      }
+      if (last && !stageComplete(last)) break;
+      if (last) last.completedAt = last.completedAt || now();
+      const next = makeStage(db, tournament);
+      if (!next) {
+        const active = activeEntrants(tournament);
+        if (active.length === 1 && completeTournament(db, tournament, active[0].id)) changed = true;
+        break;
+      }
+      changed = true;
+      if (!stageComplete(next)) break;
+      next.completedAt = next.completedAt || now();
+    }
+    return changed;
+  }
   while (safety++ < 10) {
     const active = activeEntrants(tournament);
     if (active.length <= 1) {
@@ -1284,6 +1614,11 @@ function startTournament(db, tournament, actorUserId = null) {
       entrant.groupLosses = 0;
       entrant.groupPoints = 0;
       entrant.groupId = null;
+      entrant.groupRank = null;
+      entrant.bracketPosition = null;
+      entrant.placement = null;
+      entrant.placementTo = null;
+      entrant.prizeCents = null;
     }
   }
 
@@ -1593,6 +1928,20 @@ function cancelTournament(db, tournament, reason, actorUserId = null) {
 
 module.exports = {
   FORMAT_LABELS,
+  PRIZE_PRESETS,
+  normalizePrizeSplit,
+  prizeRows,
+  prizeSplitTotal,
+  placePrizeAmounts,
+  presetSplit,
+  placeLabel,
+  ordinal,
+  parseFirstTo,
+  firstToFor,
+  bracketOrder,
+  roundLabel,
+  eliminationStages,
+  placeQualifiersApart,
   ensureTournament,
   formatLabel,
   lossLimit,

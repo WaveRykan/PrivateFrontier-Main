@@ -308,3 +308,67 @@
   run();
   window.TokenBlox = Object.assign(window.TokenBlox || {}, { enhanceSelects: run });
 })();
+
+// Tournament settings form (staff): shows the fields for the chosen format, manages the
+// prize rows, fills quick splits and keeps a running total against the prize pool.
+(() => {
+  document.querySelectorAll('form[data-tf]').forEach((form) => {
+    const format = form.querySelector('[data-tf-format]');
+    const pool = form.querySelector('[data-tf-pool]');
+    const rowsBox = form.querySelector('[data-tf-rows]');
+    const total = form.querySelector('[data-tf-total]');
+    const template = form.querySelector('[data-tf-row-template]');
+    const presets = (() => { try { return JSON.parse(form.dataset.tfPresets || '{}'); } catch { return {}; } })();
+    const ftLabel = form.querySelector('[data-tf-ftlabel]');
+    const syncFormat = () => {
+      const value = format ? format.value : '';
+      form.querySelectorAll('[data-format-fields]').forEach((el) => { el.hidden = !el.dataset.formatFields.split(' ').includes(value); });
+      if (ftLabel) ftLabel.textContent = ['single_elimination', 'groups_bracket'].includes(value) ? 'First to (bracket)' : 'First to';
+    };
+    const cents = (v) => Math.round(Number(String(v || '').replace(',', '.')) * 100) || 0;
+    const fmt = (c) => { const v = c / 100; return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0$/, ''); };
+    const syncTotal = () => {
+      if (!total || !rowsBox) return;
+      let sum = 0;
+      rowsBox.querySelectorAll('.tf-prize-row').forEach((row) => {
+        const from = Number(row.querySelector('[name=prizeFrom]').value), to = Number(row.querySelector('[name=prizeTo]').value || from);
+        if (from >= 1 && to >= from) sum += (to - from + 1) * cents(row.querySelector('[name=prizeAmount]').value);
+      });
+      const want = cents(pool?.value);
+      total.textContent = 'Split: ' + fmt(sum) + ' of ' + fmt(want) + ' Tokens' + (sum === want ? ' ✓' : sum < want ? ' · ' + fmt(want - sum) + ' left' : ' · ' + fmt(sum - want) + ' too much');
+      total.className = 'tf-total ' + (sum === want ? 'ok' : 'bad');
+    };
+    const addRow = (row) => {
+      const node = template.content.firstElementChild.cloneNode(true);
+      if (row) {
+        node.querySelector('[name=prizeFrom]').value = row.from;
+        node.querySelector('[name=prizeTo]').value = row.to;
+        node.querySelector('[name=prizeAmount]').value = fmt(row.amountCents);
+      } else {
+        const last = [...rowsBox.querySelectorAll('[name=prizeTo]')].map((i) => Number(i.value)).filter(Boolean).pop() || 0;
+        node.querySelector('[name=prizeFrom]').value = last + 1;
+        node.querySelector('[name=prizeTo]').value = last + 1;
+      }
+      rowsBox.appendChild(node);
+    };
+    form.addEventListener('click', (e) => {
+      if (e.target.closest('[data-tf-add]')) { addRow(); syncTotal(); }
+      const remove = e.target.closest('[data-tf-remove]');
+      if (remove) { remove.closest('.tf-prize-row').remove(); syncTotal(); }
+      const preset = e.target.closest('[data-tf-preset]');
+      if (preset && presets[preset.dataset.tfPreset]) {
+        const poolCents = cents(pool?.value);
+        const rows = presets[preset.dataset.tfPreset].map(([from, to, pct]) => ({ from, to, amountCents: Math.floor(poolCents * pct / 100) }));
+        const used = rows.reduce((s, r) => s + (r.to - r.from + 1) * r.amountCents, 0);
+        rows[0].amountCents += poolCents - used;
+        rowsBox.innerHTML = '';
+        rows.forEach(addRow);
+        syncTotal();
+      }
+    });
+    form.addEventListener('input', (e) => { if (e.target.closest('[data-tf-rows]') || e.target === pool) syncTotal(); });
+    if (format) format.addEventListener('change', syncFormat);
+    syncFormat();
+    syncTotal();
+  });
+})();

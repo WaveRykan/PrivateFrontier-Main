@@ -189,6 +189,37 @@ async function page(who, pathname, expected = 200, check = null) {
   const readAll = await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications?tab=unread' } });
   if (readAll.headers.location !== '/notifications?tab=unread') problems.push('mark all read did not return to the inbox tab');
 
+  // ---- Tournament pages: tabs, groups, bracket, prizes
+  await page('player', '/tournaments/' + ids.tournamentGroups, 200, (r) => {
+    for (const text of ['Registration Progress', 'Groups → Bracket Information', 'Tournament Settings', 'Top Prizing', 'Participants (12)', 'Prize Distribution', 'Tournament Bracket', 'PUMP (TACTICAL PISTOL)', 'Free to Enter']) assert.ok(visibleText(r.body).includes(text), 'tournament page shows ' + text);
+    assert.ok(r.body.includes('data-tab="bracket"') && r.body.includes('>Groups &amp; Bracket<'), 'Groups & Bracket tab');
+    assert.ok(/First To \(Groups\)[\s\S]*?3\+2/.test(visibleText(r.body)), 'group first-to label');
+    assert.ok(r.body.includes('class="td-group"') && r.body.includes('class="td-bracket"'), 'group tables and the bracket drawing');
+    assert.ok(!r.body.includes('data-tab="staff"'), 'players do not see the Staff tab');
+  });
+  await page('player', '/tournaments/' + ids.tournamentDone, 200, (r) => { assert.ok(visibleText(r.body).includes('3rd-4th Place')); assert.ok(r.body.includes('>Final<')); });
+  await page('admin', '/tournaments/' + ids.tournamentGroups, 200, (r) => assert.ok(r.body.includes('data-tab="staff"') && r.body.includes('Edit settings'), 'staff tab for admins'));
+  await page('player', '/tournaments', 200, (r) => assert.ok(r.body.includes('trn-card-link') && r.body.includes('trn-hero'), 'clickable cards and the compact hero'));
+
+  flowsRun++; // ---- Flow: staff create a tournament with a prize split, players register, staff edit it
+  const pairs = (obj, extra = []) => [...Object.entries(obj), ...extra];
+  const base = { title: 'Smoke Knockout', format: 'groups_bracket', mode: '1v1', region: 'EU', maxEntrants: '16', seeding: 'random', firstTo: '5+2', firstToGroups: '3+2', gameMode: 'Realistic', specification: 'Pump (Tactical Pistol)', readyMinutes: '7', noShowForfeit: '1', groupSize: '4', advancePerGroup: '2', pointsPerWin: '3', pointsPerLoss: '0', prizeTokens: '30', checkInLeadMinutes: '15', spectatorVisible: '1' };
+  const split = [['prizeFrom', '1'], ['prizeTo', '1'], ['prizeAmount', '12'], ['prizeFrom', '2'], ['prizeTo', '2'], ['prizeAmount', '6'], ['prizeFrom', '3'], ['prizeTo', '4'], ['prizeAmount', '4'], ['prizeFrom', '5'], ['prizeTo', '8'], ['prizeAmount', '1']];
+  const bad = await request('POST', '/admin/tournaments', { who: 'admin', form: pairs(base, split.slice(0, 9)) });
+  if (!/adds%20up%20to%2026%20Tokens/.test(bad.headers.location || '')) problems.push('a prize split that does not add up should be refused: ' + bad.headers.location);
+  const made = await request('POST', '/admin/tournaments', { who: 'admin', form: pairs(base, split) });
+  const madePath = (made.headers.location || '').split('?')[0];
+  if (made.status !== 303 || !/^\/tournaments\/trn_/.test(madePath)) problems.push('tournament with a prize split was not created: ' + made.headers.location);
+  else {
+    await page('player', madePath, 200, (r) => { const text = visibleText(r.body); assert.ok(/5th-8th Place/.test(text) && /4 places/.test(text), 'all prize rows are listed'); assert.ok(/Register now/.test(text)); });
+    const join = await request('POST', madePath + '/join', { who: 'player', form: {} });
+    if (join.status !== 303) problems.push('player could not register: ' + join.status);
+    await page('player', madePath, 200, (r) => assert.ok(/YOU ARE REGISTERED/.test(visibleText(r.body)), 'registered state'));
+    const edit = await request('POST', '/admin' + madePath + '/settings', { who: 'admin', form: pairs({ ...base, title: 'Smoke Knockout Finals', prizeTokens: '40' }, [['prizeFrom', '1'], ['prizeTo', '1'], ['prizeAmount', '40']]) });
+    if (!/Tournament%20settings%20saved/.test(edit.headers.location || '')) problems.push('staff could not edit the tournament: ' + edit.headers.location);
+    await page('player', madePath, 200, (r) => assert.ok(visibleText(r.body).includes('Smoke Knockout Finals'), 'edited title shows'));
+  }
+
   flowsRun++; // ---- Flow: TokenBlox Bot endpoints and missing-room recovery
   const auth = { authorization: 'Bearer ' + BOT_KEY };
   const denied = await request('GET', '/api/bot/support/outbox');

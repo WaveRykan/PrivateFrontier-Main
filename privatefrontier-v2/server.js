@@ -17,6 +17,7 @@ const progression = require('./lib/progression');
 const shop = require('./lib/shop');
 const adminViews = require('./lib/adminhtml');
 const legal = require('./lib/legal');
+const tournamentSettings = require('./lib/tournamentSettings');
 
 const PORT = Number(process.env.PORT || 3000);
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
@@ -1812,54 +1813,14 @@ async function handler(req, res) {
   if (req.method === 'POST' && pathname === '/admin/tournaments') {
     const auth = requireAdmin(req, res, db); if (!auth) return;
     const body = await parseBody(req);
-    const title = String(body.title || '').trim().slice(0, 60);
-    const format = ['single_elimination','double_elimination','round_robin','swiss','most_wins','points_race','groups_bracket'].includes(String(body.format)) ? String(body.format) : 'single_elimination';
-    const mode = String(body.mode || '');
-    const region = String(body.region || '');
-    const ruleset = String(body.ruleset || 'Standard');
-    const firstTo = Number(body.firstTo || 5);
-    const maxEntrants = Math.max(2, Math.min(128, Number(body.maxEntrants || body.maxPlayers || 16)));
-    const prizeCents = Math.max(0, Math.min(100000000, Math.round(Number(body.prizeTokens || 0) * 100)));
-    const seeding = ['registration','random','ranked','manual'].includes(String(body.seeding)) ? String(body.seeding) : 'registration';
-    const checkInRequired = String(body.checkInRequired || '') === '1';
-    const spectatorVisible = String(body.spectatorVisible || '') === '1';
-    const swissRounds = Math.max(2, Math.min(10, Number(body.swissRounds || 4)));
-    const openDurationMinutes = Math.max(0, Math.min(1440, Number(body.openDurationMinutes || 60)));
-    const maxOpponentRepeats = Math.max(1, Math.min(20, Number(body.maxOpponentRepeats || 2)));
-    const repeatCooldownMinutes = Math.max(0, Math.min(1440, Number(body.repeatCooldownMinutes || 10)));
-    const pointsPerWin = Math.max(0, Math.min(100, Number(body.pointsPerWin ?? 3)));
-    const pointsPerLoss = Math.max(0, Math.min(100, Number(body.pointsPerLoss ?? 0)));
-    const groupSize = Math.max(3, Math.min(8, Number(body.groupSize || 4)));
-    const advancePerGroup = Math.max(1, Math.min(groupSize - 1, Number(body.advancePerGroup || 2)));
-    const saveTemplate = String(body.saveTemplate || '') === '1';
-    const templateName = String(body.templateName || title || '').trim().slice(0,60);
-    const schedule = tournamentEngine.parseStartsAt(body);
-    if (schedule.error) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(schedule.error) + '#tournamentBuilder');
-    const checkInLeadMinutes = Math.max(5, Math.min(240, Number(body.checkInLeadMinutes || 15) || 15));
-    const games = enabledGames(db), gameId = games.some((g) => g.id === String(body.gameId || '')) ? String(body.gameId) : games[0].id;
-    if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region) || !db.settings.rulesets.includes(ruleset) || !db.settings.allowedFirstTo.includes(firstTo)
-      || !Number.isFinite(maxEntrants) || !Number.isFinite(prizeCents) || !Number.isFinite(swissRounds) || !Number.isFinite(openDurationMinutes)
-      || !Number.isFinite(maxOpponentRepeats) || !Number.isFinite(repeatCooldownMinutes) || !Number.isFinite(pointsPerWin) || !Number.isFinite(pointsPerLoss)
-      || !Number.isFinite(groupSize) || !Number.isFinite(advancePerGroup)) {
-      return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Invalid tournament settings.'));
-    }
-    if (mode === '2v2' && maxEntrants > 64) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('2v2 tournaments support up to 64 teams.'));
-    if (format === 'round_robin' && maxEntrants > 32) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Round Robin is capped at 32 entrants to avoid excessive scheduled matches.'));
-    if (format === 'groups_bracket' && advancePerGroup >= groupSize) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Group advancement must be smaller than the group size.'));
+    const parsed = tournamentSettings.parseTournamentSettings(db, body, null);
+    if (parsed.error) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(parsed.error) + '#tournamentBuilder');
+    const v = parsed.values;
     const tournament = {
       id: id('trn'),
-      title,
-      format,
-      mode,
-      region,
-      ruleset,
-      firstTo,
-      maxEntrants,
-      maxPlayers: maxEntrants,
-      prizeCents,
-      seeding,
-      checkInRequired,
-      spectatorVisible,
+      ...v,
+      ruleset: 'Standard',
+      maxPlayers: v.maxEntrants,
       status: 'open',
       playerIds: [],
       teamIds: [],
@@ -1870,15 +1831,7 @@ async function handler(req, res) {
       createdAt: now(),
       createdByUserId: auth.user.id,
       needsAdmin: false,
-      phase: ['most_wins','points_race'].includes(format) ? 'ladder' : format === 'groups_bracket' ? 'groups' : 'competition',
-      swissRounds,
-      openDurationMinutes,
-      maxOpponentRepeats,
-      repeatCooldownMinutes,
-      pointsPerWin,
-      pointsPerLoss,
-      groupSize,
-      advancePerGroup,
+      phase: ['most_wins','points_race'].includes(v.format) ? 'ladder' : v.format === 'groups_bracket' ? 'groups' : 'competition',
       ladderQueue: [],
       ladderMatches: [],
       opponentHistory: [],
@@ -1886,56 +1839,66 @@ async function handler(req, res) {
       groups: [],
       groupRoundSchedule: [],
       pausedAt: null,
-      endsAt: null,
-      startsAt: schedule.startsAt,
-      checkInLeadMinutes,
-      gameId
+      endsAt: null
     };
+    tournamentEngine.ensureTournament(tournament);
     db.tournaments.push(tournament);
-    if (saveTemplate && templateName) {
+    const templateName = String(body.templateName || v.title || '').trim().slice(0, 60);
+    if (String(body.saveTemplate || '') === '1' && templateName) {
       db.tournamentTemplates = Array.isArray(db.tournamentTemplates) ? db.tournamentTemplates : [];
-      const templateData = {
-        name: templateName,
-        title,
-        format,
-        mode,
-        region,
-        ruleset,
-        firstTo,
-        maxEntrants,
-        prizeTokens: prizeCents / 100,
-        seeding,
-        checkInRequired,
-        checkInLeadMinutes,
-        spectatorVisible,
-        swissRounds,
-        openDurationMinutes,
-        maxOpponentRepeats,
-        repeatCooldownMinutes,
-        pointsPerWin,
-        pointsPerLoss,
-        groupSize,
-        advancePerGroup
-      };
+      const templateData = { name: templateName, title: v.title, format: v.format, mode: v.mode, region: v.region, maxEntrants: v.maxEntrants, prizeTokens: v.prizeCents / 100, form: tournamentSettings.templateForm(body) };
       const existing = db.tournamentTemplates.find((item) => String(item.name || '').toLowerCase() === templateName.toLowerCase());
-      if (existing) {
-        Object.assign(existing, templateData, { updatedAt: now(), updatedByUserId: auth.user.id });
-      } else {
-        db.tournamentTemplates.push({ id: id('ttpl'), ...templateData, createdAt: now(), createdByUserId: auth.user.id, updatedAt: now(), updatedByUserId: auth.user.id });
-      }
-      audit(db, { actorUserId: auth.user.id, action:'tournament_template_saved', targetType:'tournament_template', after:{name:templateName,format,mode} });
+      if (existing) Object.assign(existing, templateData, { updatedAt: now(), updatedByUserId: auth.user.id });
+      else db.tournamentTemplates.push({ id: id('ttpl'), ...templateData, createdAt: now(), createdByUserId: auth.user.id, updatedAt: now(), updatedByUserId: auth.user.id });
+      audit(db, { actorUserId: auth.user.id, action: 'tournament_template_saved', targetType: 'tournament_template', after: { name: templateName, format: v.format, mode: v.mode } });
     }
-    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'Created tournament ' + title, createdAt: now() });
-    for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', title + ' is now open in ' + region + '.' + (schedule.startsAt ? ' It has a scheduled start time.' : ''), '/tournaments/' + tournament.id);
-    audit(db, {
-      actorUserId: auth.user.id,
-      action: 'tournament_created',
-      targetType: 'tournament',
-      targetId: tournament.id,
-      after: { title, format, mode, region, ruleset, firstTo, maxEntrants, prizeCents, seeding, checkInRequired, checkInLeadMinutes, startsAt: schedule.startsAt, swissRounds, openDurationMinutes, maxOpponentRepeats, repeatCooldownMinutes, pointsPerWin, pointsPerLoss, groupSize, advancePerGroup }
-    });
+    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: 'Created tournament ' + v.title, createdAt: now() });
+    for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', v.title + ' is now open in ' + v.region + '.' + (v.startsAt ? ' It has a scheduled start time.' : ''), '/tournaments/' + tournament.id);
+    audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { ...v, extraRules: v.extraRules.length } });
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament created.'));
+  }
+
+  // Edit an existing tournament's settings. Before it starts everything can change; once it
+  // is running only texts, the ready-check and no-show rules and the prizes can.
+  const editTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/settings$/);
+  if (req.method === 'POST' && editTournament) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const tournament = db.tournaments.find((t) => t.id === editTournament[1]);
+    if (!tournament) return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
+    tournamentEngine.ensureTournament(tournament);
+    const body = await parseBody(req);
+    const parsed = tournamentSettings.parseTournamentSettings(db, body, tournament);
+    const back = '/tournaments/' + tournament.id;
+    if (parsed.error) return redirect(res, back + '?msg=' + encodeURIComponent(parsed.error) + '#staff');
+    const before = { title: tournament.title, prizeCents: tournament.prizeCents, prizeSplit: tournament.prizeSplit, maxEntrants: tournament.maxEntrants, format: tournament.format };
+    const { startsAt, ...changes } = parsed.values;
+    Object.assign(tournament, changes, { maxPlayers: changes.maxEntrants, updatedAt: now(), updatedByUserId: auth.user.id });
+    if (!parsed.started) tournament.phase = ['most_wins','points_race'].includes(tournament.format) ? 'ladder' : tournament.format === 'groups_bracket' ? 'groups' : 'competition';
+    if (['open','full'].includes(tournament.status)) tournament.status = tournament.entrants.length >= tournament.maxEntrants ? 'full' : 'open';
+    tournamentEngine.ensureTournament(tournament);
+    audit(db, { actorUserId: auth.user.id, action: 'tournament_settings_updated', targetType: 'tournament', targetId: tournament.id, before, after: { title: tournament.title, prizeCents: tournament.prizeCents, prizeSplit: tournament.prizeSplit, maxEntrants: tournament.maxEntrants, format: tournament.format } });
+    saveDb(db);
+    return redirect(res, back + '?msg=' + encodeURIComponent('Tournament settings saved.') + '#staff');
+  }
+
+  // Turn a saved template into a new tournament (same form values, fresh start time).
+  const useTournamentTemplate = pathname.match(/^\/admin\/tournament-templates\/(ttpl_[a-f0-9]+)\/create$/);
+  if (req.method === 'POST' && useTournamentTemplate) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const template = (db.tournamentTemplates || []).find((item) => item.id === useTournamentTemplate[1]);
+    if (!template) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament template not found.'));
+    const form = template.form || tournamentSettings.legacyTemplateForm(template);
+    const parsed = tournamentSettings.parseTournamentSettings(db, form, null);
+    if (parsed.error) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Template could not be used: ' + parsed.error));
+    const v = parsed.values;
+    const tournament = { id: id('trn'), ...v, ruleset: 'Standard', maxPlayers: v.maxEntrants, status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: now(), createdByUserId: auth.user.id, needsAdmin: false, ladderQueue: [], ladderMatches: [], opponentHistory: [], roundSchedule: [], groups: [], groupRoundSchedule: [], pausedAt: null, endsAt: null };
+    tournamentEngine.ensureTournament(tournament);
+    db.tournaments.push(tournament);
+    for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', v.title + ' is now open in ' + v.region + '.', '/tournaments/' + tournament.id);
+    audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { title: v.title, fromTemplate: template.id } });
+    saveDb(db);
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament created from the template.'));
   }
 
   const deleteTournamentTemplate = pathname.match(/^\/admin\/tournament-templates\/(ttpl_[a-f0-9]+)\/delete$/);

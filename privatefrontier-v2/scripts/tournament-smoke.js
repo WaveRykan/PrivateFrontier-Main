@@ -395,4 +395,172 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.match(tournaments.withdrawEntrant(db,solo,db.users[2]).error,/before it starts/i);
 })();
 
-console.log('TokenBlox tournament Piece 5A + 5B + 6A smoke tests passed');
+
+// ---------- Piece 9: bracket tree, odd player counts, prizes by place, no-shows ----------
+(function testBracketOrderAndFirstTo() {
+  assert.deepEqual(tournaments.bracketOrder(8),[1,8,4,5,2,7,3,6],'standard seeding: 1v8, 4v5, 2v7, 3v6');
+  assert.deepEqual(tournaments.bracketOrder(4),[1,4,2,3]);
+  assert.deepEqual(tournaments.parseFirstTo('3+2'),{value:3,label:'3+2'});
+  assert.deepEqual(tournaments.parseFirstTo(' 5 '),{value:5,label:'5'});
+  assert.match(tournaments.parseFirstTo('abc').error,/5 or 3\+2/);
+  assert.equal(tournaments.roundLabel(1,5),'Round 1');
+  assert.equal(tournaments.roundLabel(3,5),'Quarter-Finals');
+  assert.equal(tournaments.roundLabel(4,5),'Semi-Finals');
+  assert.equal(tournaments.roundLabel(5,5),'Final');
+})();
+
+(function testFivePlayersNobodyWaitsAlone() {
+  // 5 players: an 8-slot bracket. Seeds 1-3 get byes, only 4 v 5 plays round 1. The bye
+  // players wait for that one match, never for a new player, and never meet someone who is out.
+  const db=seed();
+  const t=baseTournament('trn_five',{prizeCents:3000,prizeSplit:tournaments.presetSplit('top8',3000)});
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,5)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
+  assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
+  const r1=t.bracketStages[0];
+  assert.equal(r1.bracketRound,1);assert.equal(r1.bracketRounds,3);assert.equal(r1.label,'Quarter-Finals');
+  assert.equal(r1.matches.length,4,'an 8-slot bracket has 4 first-round slots');
+  assert.equal(r1.matches.filter(m=>m.status==='bye').length,3,'the top three seeds get byes');
+  const played=r1.matches.filter(m=>m.matchId);
+  assert.equal(played.length,1,'only seeds 4 and 5 play round one');
+  assert.deepEqual([played[0].entrantAId,played[0].entrantBId].sort(),['usr_4','usr_5']);
+  assert.ok(r1.matches.every((m,i)=>m.slot===i),'slots are in bracket order');
+  settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);
+  const r2=t.bracketStages[1];
+  assert.equal(r2.label,'Semi-Finals');
+  assert.equal(r2.matches.length,2);
+  // Each semi-final is "winner of slot 0 v winner of slot 1" and "winner of slot 2 v winner of slot 3".
+  const winners=r1.matches.map(m=>m.winnerEntrantId);
+  assert.deepEqual([r2.matches[0].entrantAId,r2.matches[0].entrantBId],[winners[0],winners[1]]);
+  assert.deepEqual([r2.matches[1].entrantAId,r2.matches[1].entrantBId],[winners[2],winners[3]]);
+  const out=t.entrants.find(e=>e.status==='eliminated');
+  assert.ok(!r2.matches.some(m=>[m.entrantAId,m.entrantBId].includes(out.id)),'an eliminated player never comes back');
+  for(let guard=0;guard<10&&t.status!=='completed';guard++){settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);}
+  assert.equal(t.status,'completed');
+  assert.equal(t.bracketStages.slice(-1)[0].label,'Final');
+  const places=t.entrants.map(e=>e.placement).sort((a,b)=>a-b);
+  assert.deepEqual(places,[1,2,3,3,5],'final 1st/2nd, semi-final losers share 3rd-4th, round-one loser 5th-8th');
+  // Prizes: 30 Tokens split 12 / 6 / 4+4 / 1 per place for 5th-8th (only one player got there).
+  const paid=(uid)=>db.ledger.filter(e=>e.type==='tournament_prize'&&e.tournamentId===t.id&&e.userId===uid).reduce((s,e)=>s+e.amountCents,0);
+  const by=(place)=>t.entrants.filter(e=>e.placement===place);
+  assert.equal(paid(by(1)[0].id),1200);
+  assert.equal(paid(by(2)[0].id),600);
+  assert.deepEqual(by(3).map(e=>paid(e.id)),[400,400]);
+  assert.equal(paid(by(5)[0].id),100);
+  assert.equal(db.ledger.filter(e=>e.type==='tournament_prize'&&e.tournamentId===t.id).reduce((s,e)=>s+e.amountCents,0),2700,'places nobody reached are not paid');
+})();
+
+(function testPrizePresetsAddUp() {
+  for(const key of Object.keys(tournaments.PRIZE_PRESETS)){
+    for(const pool of [0,100,3000,9999,123456]){
+      assert.equal(tournaments.prizeSplitTotal(tournaments.presetSplit(key,pool)),pool,key+' must add up to the pool exactly');
+    }
+  }
+  assert.deepEqual(tournaments.presetSplit('top8',3000).map(r=>r.amountCents),[1200,600,400,100]);
+  const rows=tournaments.prizeRows({prizeCents:500,prizeSplit:[]});
+  assert.deepEqual(rows.map(r=>[r.label,r.amountCents]),[['1st',500]],'no split means winner takes all');
+  assert.equal(tournaments.placeLabel(3,4),'3rd-4th');
+  assert.equal(tournaments.ordinal(12),'12th');
+})();
+
+(function testSharedPlacesSplitPrizes() {
+  // 4 players with separate 3rd and 4th prizes: the two semi-final losers share 3rd-4th.
+  const db=seed();
+  const t=baseTournament('trn_split',{prizeCents:1000,prizeSplit:[{from:1,to:1,amountCents:500},{from:2,to:2,amountCents:300},{from:3,to:3,amountCents:150},{from:4,to:4,amountCents:50}]});
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  for(let guard=0;guard<10&&t.status!=='completed';guard++){settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);}
+  const thirds=t.entrants.filter(e=>e.placement===3);
+  assert.equal(thirds.length,2);
+  assert.deepEqual(thirds.map(e=>e.prizeCents),[100,100],'(150 + 50) / 2 each');
+  assert.equal(db.ledger.filter(e=>e.type==='tournament_prize'&&e.tournamentId===t.id).reduce((s,e)=>s+e.amountCents,0),1000);
+})();
+
+(function testGroupMatesNeverMeetInFirstPlayoffRound() {
+  const db=seed();
+  const t=baseTournament('trn_apart',{format:'groups_bracket',maxEntrants:8,maxPlayers:8,prizeCents:0,groupSize:4,advancePerGroup:2,firstToGroups:3,firstToGroupsLabel:'3+2',firstTo:5,firstToLabel:'5'});
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,8)) tournaments.registerEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  const groupMatch=db.matches.find(m=>m.tournamentId===t.id);
+  assert.equal(groupMatch.firstTo,3);assert.equal(groupMatch.firstToLabel,'3+2','group matches use the group first-to');
+  for(let guard=0;guard<50&&t.phase!=='bracket';guard++){settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);}
+  const r1=t.bracketStages.find(s=>s.kind==='elimination');
+  assert.ok(r1);
+  for(const node of r1.matches){
+    const a=t.entrants.find(e=>e.id===node.entrantAId),b=t.entrants.find(e=>e.id===node.entrantBId);
+    assert.ok(a&&b);
+    assert.notEqual(a.groupId,b.groupId,'two players from one group do not meet in the first playoff round');
+  }
+  const bracketMatch=db.matches.find(m=>m.id===r1.matches[0].matchId);
+  assert.equal(bracketMatch.firstToLabel,'5','playoff matches use the bracket first-to');
+  for(let guard=0;guard<20&&t.status!=='completed';guard++){settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);}
+  assert.equal(t.status,'completed');
+  const places=t.entrants.map(e=>e.placement).sort((a,b)=>a-b);
+  assert.deepEqual(places,[1,2,3,3,5,6,7,8],'playoff places first, then the group-stage players in order');
+})();
+
+(function testGroupTieBrokenByHeadToHead() {
+  const db=seed();
+  const t=baseTournament('trn_h2h',{format:'groups_bracket',maxEntrants:3,maxPlayers:3,groupSize:3,advancePerGroup:1});
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,3)) tournaments.registerEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  // Round robin of three: everyone wins once. The tie is broken by who beat whom.
+  t.entrants.forEach(e=>{e.groupWins=1;e.groupLosses=1;e.groupPoints=3});
+  t.bracketStages=[{kind:'group',matches:[{entrantAId:'usr_2',entrantBId:'usr_1',winnerEntrantId:'usr_2'}]}];
+  const rows=tournaments.standings(db,t,{groupId:t.groups[0].id});
+  assert.ok(rows.findIndex(r=>r.entrant.id==='usr_2')<rows.findIndex(r=>r.entrant.id==='usr_1'),'head-to-head winner ranks higher');
+})();
+
+(function testNoShowForfeitAndStaffFallback() {
+  const v9=require('../lib/v9');
+  const db=seed();
+  const t=baseTournament('trn_noshow',{readyMinutes:5});
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,2)) tournaments.registerEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  const match=db.matches.find(m=>m.tournamentId===t.id);
+  assert.ok(Date.parse(match.readyExpiresAt)-Date.now()>4*60000&&Date.parse(match.readyExpiresAt)-Date.now()<=5*60000,'tournament ready check uses its own time');
+  match.readyUserIds=[match.joinerId];
+  match.readyExpiresAt=new Date(Date.now()-1000).toISOString();
+  assert.equal(v9.applyDeadlines(db,match),true);
+  assert.equal(match.status,'cancelled');
+  tournaments.syncTournament(db,t);
+  assert.equal(t.status,'completed','the ready player goes through on a no-show forfeit');
+  assert.equal(t.championEntrantId,match.joinerId);
+
+  const db2=seed();
+  const t2=baseTournament('trn_noshow2',{noShowForfeit:false});
+  db2.tournaments.push(t2);
+  for(const u of db2.users.slice(0,2)) tournaments.registerEntrant(db2,t2,u);
+  tournaments.startTournament(db2,t2,'usr_admin');
+  const m2=db2.matches.find(m=>m.tournamentId===t2.id);
+  m2.readyUserIds=[m2.creatorId];m2.readyExpiresAt=new Date(Date.now()-1000).toISOString();
+  v9.applyDeadlines(db2,m2);tournaments.syncTournament(db2,t2);
+  assert.equal(t2.status,'running');
+  assert.equal(t2.needsAdmin,true,'with forfeits switched off, staff decide');
+})();
+
+(function testDisqualifiedWinnerGivesWalkover() {
+  const db=seed();
+  const t=baseTournament('trn_walkover');
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  // usr_1 (seed 1) plays usr_4; usr_2 v usr_3. usr_1 wins, then is disqualified before the final.
+  const r1=t.bracketStages[0];
+  const first=db.matches.find(m=>m.id===r1.matches[0].matchId);
+  first.status='settled';first.winnerId=first.creatorId;first.winnerPlayerIds=[...first.creatorPlayerIds];
+  tournaments.syncTournament(db,t);
+  tournaments.disqualifyEntrant(db,t,first.creatorId,'Smurf account confirmed','usr_admin');
+  const second=db.matches.find(m=>m.id===r1.matches[1].matchId);
+  second.status='settled';second.winnerId=second.creatorId;second.winnerPlayerIds=[...second.creatorPlayerIds];
+  tournaments.syncTournament(db,t);
+  assert.equal(t.status,'completed','the final is a walkover');
+  assert.equal(t.championEntrantId,second.creatorId);
+  assert.equal(t.bracketStages.slice(-1)[0].matches[0].status,'bye');
+})();
+
+console.log('TokenBlox tournament Piece 5A + 5B + 6A + 9 smoke tests passed');
