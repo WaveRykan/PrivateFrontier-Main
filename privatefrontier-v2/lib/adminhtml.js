@@ -315,7 +315,7 @@ function playerManage(db, u, returnTo, viewer) {
     const rows = linked.LINK_KEYS.map((k) => {
       const on = c[k]?.connected;
       const blk = linked.activeBlock({ connectionBlocks: { [k]: (u.connectionBlocks || {})[k] } }, k);
-      return `<li class="conn-admin-row"><span class="conn-icon conn-${k}" aria-hidden="true">${k === 'x' ? 'X' : k[0].toUpperCase()}</span><span class="conn-admin-text"><b>${esc(label(k))}</b><small>${on ? (c[k].profileUrl ? `<a href="${esc(c[k].profileUrl)}" target="_blank" rel="noopener noreferrer">@${esc(c[k].username || 'account')}</a>` : '@' + esc(c[k].username || 'account')) + (c[k].verifiedVia === 'bloxlink' ? ' · Bloxlink' : '') : 'Not connected'}</small>${blk ? `<span class="conn-admin-block" title="${esc(blk.reason || '')}">Blocked ${blk.until ? 'until ' + t(blk.until, 'short') : 'until removed'}</span>` : ''}</span></li>`;
+      return `<li class="conn-admin-row"><span class="conn-icon conn-${k}" aria-hidden="true">${base.brandIcon(k)}</span><span class="conn-admin-text"><b>${esc(label(k))}</b><small>${on ? (c[k].profileUrl ? `<a href="${esc(c[k].profileUrl)}" target="_blank" rel="noopener noreferrer">@${esc(c[k].username || 'account')}</a>` : '@' + esc(c[k].username || 'account')) + (c[k].verifiedVia === 'bloxlink' ? ' · Bloxlink' : '') : 'Not connected'}</small>${blk ? `<span class="conn-admin-block" title="${esc(blk.reason || '')}">Blocked ${blk.until ? 'until ' + t(blk.until, 'short') : 'until removed'}</span>` : ''}</span></li>`;
     }).join('');
     const allBlk = linked.activeBlock({ connectionBlocks: { all: (u.connectionBlocks || {}).all } }, 'all');
     const activeBlocks = ['all', ...linked.LINK_KEYS].filter((k) => linked.activeBlock({ connectionBlocks: { [k]: (u.connectionBlocks || {})[k] } }, k));
@@ -403,11 +403,49 @@ function tournamentsAdminPage(db, user, message = '') {
   </main>` });
 }
 
+// ---------------------------------------------------------------- Matches
+// Every match in one list. Staff with the Disputes permission can cancel any match (every
+// locked entry comes back) or give the win to either side; a reason is always required and
+// the players see it. Finished matches can only be changed by the owner.
+const MATCH_TABS = [['live', 'Live', ['ready', 'active', 'confirming', 'disputed', 'staff_review']], ['waiting', 'Waiting', ['waiting']], ['finished', 'Finished', ['settled', 'cancelled', 'no_contest']], ['all', 'All', null]];
+const MATCH_STATE = { waiting: 'Waiting', ready: 'Ready check', active: 'Live', confirming: 'Confirming', disputed: 'Dispute', staff_review: 'Staff review', settled: 'Settled', cancelled: 'Cancelled', no_contest: 'No contest' };
+function matchesAdminPage(db, user, message = '', filters = {}) {
+  const tab = MATCH_TABS.some(([k]) => k === filters.tab) ? filters.tab : 'live';
+  const q = String(filters.q || '').trim().toLowerCase();
+  const sideIds = (m, side) => side === 'creator' ? (m.creatorPlayerIds?.length ? m.creatorPlayerIds : [m.creatorId].filter(Boolean)) : (m.joinerPlayerIds?.length ? m.joinerPlayerIds : [m.joinerId].filter(Boolean));
+  const names = (m, side) => sideIds(m, side).map((uid) => '@' + (player(db, uid)?.username || 'player')).join(' + ');
+  const matchesQ = (m) => !q || m.id.toLowerCase().includes(q) || matchPlayerIds(m).some((uid) => String(player(db, uid)?.username || '').toLowerCase().includes(q));
+  const inTab = (key, m) => { const st = MATCH_TABS.find(([k]) => k === key)[2]; return !st || st.includes(String(m.status)); };
+  const all = (db.matches || []).filter(matchesQ).slice().sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0));
+  const list = all.filter((m) => inTab(tab, m)).slice(0, 100);
+  const owner = roles.isOwner(user);
+  const qs = (k) => '/admin/matches?tab=' + k + (q ? '&q=' + encodeURIComponent(q) : '');
+  const tabs = MATCH_TABS.map(([k, label]) => `<a class="${tab === k ? 'active' : ''}" href="${qs(k)}">${label}<span class="tab-count">${all.filter((m) => inTab(k, m)).length}</span></a>`).join('');
+  const row = (m) => {
+    const st = String(m.status), finished = ['settled', 'cancelled', 'no_contest'].includes(st), tournament = Boolean(m.tournamentId || m.source === 'tournament');
+    const winner = st === 'settled' ? (m.winnerId === m.creatorId ? 'creator' : 'joiner') : '';
+    const canDecide = !tournament && (!finished || owner);
+    const opts = [['cancel', finished ? 'Change to no contest + refund all' : 'Cancel + refund everyone']];
+    if (m.joinerId) { opts.push(['award_creator', 'Give the win to ' + names(m, 'creator')]); opts.push(['award_joiner', 'Give the win to ' + names(m, 'joiner')]); }
+    const form = canDecide ? `<form class="am-decide" method="post" action="/admin/matches/${esc(m.id)}/decide" data-confirm="Apply this decision? The players see your reason." data-confirm-tone="danger"><select name="outcome" aria-label="Decision">${opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select><input name="reason" minlength="5" maxlength="500" required placeholder="Reason (players see it)" aria-label="Reason"><button class="danger" type="submit">Apply</button></form>`
+      : `<small class="muted">${tournament ? 'Tournament match: decide it on the tournament page.' : 'Finished: only the owner can change it.'}</small>`;
+    return `<article class="am-row"><div class="am-main"><a class="am-id" href="/matches/${esc(m.id)}">${esc(m.mode || '1v1')}${tournament ? ' Tournament' : ''} · ${esc(m.region || '')} <code>${esc(m.id)}</code></a><span class="am-players"><b class="${winner === 'creator' ? 'up' : ''}">${esc(names(m, 'creator') || 'creator')}</b> vs <b class="${winner === 'joiner' ? 'up' : ''}">${esc(names(m, 'joiner') || 'open seat')}</b></span><small class="muted">${money(m.entryCents || 0)} entry · created ${t(m.createdAt, 'short')}${m.cancelReason ? ' · ' + esc(m.cancelReason) : ''}</small></div><span class="am-state state-${esc(st)}">${esc(MATCH_STATE[st] || st)}</span><div class="am-actions"><a class="button secondary small" href="/matches/${esc(m.id)}">Open</a>${form}</div></article>`;
+  };
+  return base.layout({ title: 'Matches · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
+    ${pageHead(base.staffEyebrow(user), 'Matches', 'Every match on TokenBlox. Open any match, cancel it, or give the win to a side. A reason is always required and the players see it.')}
+    ${base.adminNav('matches', db, user)}
+    <form class="admin-filter-bar" method="get" action="/admin/matches"><input type="hidden" name="tab" value="${esc(tab)}"><input name="q" value="${esc(filters.q || '')}" placeholder="Search match ID or player" aria-label="Search matches"><button class="primary" type="submit">Search</button>${q ? `<a class="button ghost" href="/admin/matches?tab=${esc(tab)}">Clear</a>` : ''}</form>
+    <nav class="tab-row" aria-label="Match status">${tabs}</nav>
+    <section class="panel am-list">${list.length ? list.map(row).join('') : emptyState('No matches here.', q ? 'Try another search.' : 'Matches show up here as soon as they are created.')}</section>
+    ${all.filter((m) => inTab(tab, m)).length > 100 ? '<p class="muted pager-note">Showing the newest 100. Search to find older matches.</p>' : ''}
+  </main>` });
+}
+
 // ---------------------------------------------------------------- Support queue
 
 function supportQueuePage(db, user, message = '', filters = {}) {
   const nowMs = Date.now();
-  const stages = ['active', 'new', 'waiting_staff', 'waiting_player', 'escalated', 'resolved'];
+  const stages = ['active', 'new', 'on_hold', 'waiting_staff', 'waiting_player', 'escalated', 'resolved'];
   const stage = stages.includes(filters.stage) ? filters.stage : 'active';
   const q = String(filters.q || '').trim().toLowerCase();
   const mine = Boolean(filters.mine);
@@ -444,8 +482,8 @@ function supportQueuePage(db, user, message = '', filters = {}) {
     return `<article class="ticket-row ${overdue ? 'overdue' : ''}${vipRow ? ' vip-ticket' : ''}">
       <span class="ticket-stage ${s}">${esc(support.STAGE_LABELS[s])}</span>
       <div class="ticket-row-main"><b>${vipRow ? '<em class="vip-badge" title="VIP · priority support">VIP</em> ' : ''}${esc(r.categoryLabel || r.category || 'Support')} · @${esc(requester?.username || 'unknown')}</b><small>${esc(String(r.details || '').slice(0, 140))}</small></div>
-      <div class="ticket-row-meta"><b>${{ new: 'Opened', waiting_staff: 'Player wrote', waiting_player: 'Staff replied', escalated: 'Escalated', resolved: 'Resolved' }[s]} ${t(support.waitingSince(r), 'relative')}</b><small>${claimer ? 'Handled by ' + esc(claimer) : 'Unclaimed'}${r.matchId ? ` · <a href="/matches/${esc(r.matchId)}">match</a>` : ''}${overdue ? ' · <em class="danger-text">overdue</em>' : ''}${pending ? ` · ${pending} not in Discord yet` : ''}${!(r.discordChannelId || r.discordThreadId) && support.isOpenTicket(r) ? ' · no Discord room yet' : ''}</small></div>
-      <div class="ticket-row-actions">${s === 'new' ? `<form method="post" action="/support/${esc(r.id)}/claim"><button class="secondary small" type="submit">Claim</button></form>` : ''}<a class="button primary small" href="/support/${esc(r.id)}">Open</a></div>
+      <div class="ticket-row-meta"><b>${{ new: 'Opened', on_hold: 'On hold', waiting_staff: 'Player wrote', waiting_player: 'Staff replied', escalated: 'Escalated', resolved: 'Resolved' }[s]} ${t(support.waitingSince(r), 'relative')}</b><small>${claimer ? 'Handled by ' + esc(claimer) : 'Unclaimed'}${support.unclaimedClosesAt(r) ? ' · closes in ' + base.countdown(new Date(support.unclaimedClosesAt(r)).toISOString(), 'a moment') : ''}${r.matchId ? ` · <a href="/matches/${esc(r.matchId)}">match</a>` : ''}${overdue ? ' · <em class="danger-text">overdue</em>' : ''}${pending ? ` · ${pending} not in Discord yet` : ''}${!(r.discordChannelId || r.discordThreadId) && support.isOpenTicket(r) ? ' · no Discord room yet' : ''}</small></div>
+      <div class="ticket-row-actions">${s === 'new' || s === 'on_hold' ? `<form method="post" action="/support/${esc(r.id)}/claim"><button class="secondary small" type="submit">Claim</button></form><form method="post" action="/support/${esc(r.id)}/${s === 'on_hold' ? 'unhold' : 'hold'}"><input type="hidden" name="returnTo" value="queue"><button class="ghost small" type="submit">${s === 'on_hold' ? 'Remove hold' : 'On hold'}</button></form>` : ''}<a class="button primary small" href="/support/${esc(r.id)}">Open</a></div>
     </article>`;
   };
   return base.layout({ title: 'Support queue · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
@@ -458,9 +496,9 @@ function supportQueuePage(db, user, message = '', filters = {}) {
       <label class="check-inline"><input type="checkbox" name="mine" value="1" ${mine ? 'checked' : ''} data-autosubmit> Only my tickets</label>
       <button class="primary" type="submit">Search</button>${filters.q || mine ? `<a class="button ghost" href="${qs({ q: '', mine: false })}">Clear</a>` : ''}
     </form>
-    <nav class="tab-row" aria-label="Ticket stage">${tab('active', 'All open')}${tab('new', 'New')}${tab('waiting_staff', 'Waiting on staff')}${tab('waiting_player', 'Waiting on player')}${tab('escalated', 'Escalated')}${tab('resolved', 'Resolved')}</nav>
+    <nav class="tab-row" aria-label="Ticket stage">${tab('active', 'All open')}${tab('new', 'New')}${tab('on_hold', 'On hold')}${tab('waiting_staff', 'Waiting on staff')}${tab('waiting_player', 'Waiting on player')}${tab('escalated', 'Escalated')}${tab('resolved', 'Resolved')}</nav>
     <section class="panel ticket-list">${list.length ? list.map(row).join('') : emptyState(stage === 'resolved' ? 'No resolved tickets match.' : 'No tickets here.', stage === 'active' ? 'The queue is empty. New tickets from the website and Discord appear here.' : 'Try another tab.')}</section>
   </main>` });
 }
 
-module.exports = { overviewPage, overviewLive, playersPage, tournamentsAdminPage, supportQueuePage, attentionItems, maintenancePausedList };
+module.exports = { matchesAdminPage, overviewPage, overviewLive, playersPage, tournamentsAdminPage, supportQueuePage, attentionItems, maintenancePausedList };

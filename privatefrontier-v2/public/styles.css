@@ -1296,8 +1296,6 @@ input::placeholder,textarea::placeholder{color:var(--ink-4)}
 .brandbar .brand{display:flex;align-items:center;gap:10px;font-family:var(--font-display);font-size:20px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--ink)}
 .brandbar .brand b{color:var(--neon)}
 .access{display:inline-flex;padding:7px 14px;border:1px solid var(--neon-line);color:var(--neon);font-family:var(--font-mono);font-size:12px;font-weight:700;letter-spacing:.06em;background:var(--neon-soft);border-radius:99px;text-transform:uppercase}
-.sys-pill{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border:1px solid var(--hairline-2);color:var(--ink-2);font-family:var(--font-mono);font-size:12px;font-weight:700;letter-spacing:.06em;background:rgba(20,20,22,.6);border-radius:99px;text-transform:uppercase}
-.sys-dot{width:8px;height:8px;border-radius:50%;background:var(--success);box-shadow:0 0 10px rgba(0,217,160,.6);animation:pulse 2.4s ease-in-out infinite}
 .verify-grid{flex:1;width:100%;max-width:1000px;margin:24px auto 0;display:grid;grid-template-columns:1fr;gap:20px;align-items:center;justify-items:center}
 .verify-main{display:flex;flex-direction:column;align-items:center;min-width:0}
 .hero{width:100%;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;text-align:center;padding:40px;border:1px solid var(--hairline);background:var(--carbon-surface);border-radius:var(--r-lg);box-shadow:var(--carbon-shadow)}
@@ -4595,7 +4593,7 @@ a.td-node:hover{border-color:var(--neon)}
 .customize-empty-note{margin:12px 0 0;color:var(--ink-3);font-size:13px}
 .customize-empty-note a{color:var(--neon)}
 /* Sign-in page on phones: the header pills wrap instead of running off the screen */
-@media(max-width:480px){.login-app .brandbar{flex-wrap:wrap!important;row-gap:8px!important}.login-app .brandbar .sys-pill{margin-left:0!important}}
+@media(max-width:480px){.login-app .brandbar{flex-wrap:wrap!important;row-gap:8px!important}}
 
 /* ==========================================================================
    Piece 10A: the site's blue for active and selected states (no yellow UI);
@@ -5112,3 +5110,74 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .conn-admin-unblock{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
 .conn-admin-unblock form{margin:0}
 .conn-admin-text .conn-admin-block{align-self:flex-start;margin-top:4px;white-space:normal}
+
+/* ===== Piece 12A: avatars stay round and unstretched everywhere ===== */
+.avatar{aspect-ratio:1/1;flex:0 0 auto!important;align-self:center;border-radius:50%!important;overflow:hidden;box-sizing:border-box;position:relative}
+.avatar.has-art>svg{position:absolute;inset:0;width:100%!important;height:100%!important;border-radius:50%}
+.opponent-card>span:not(.avatar){display:flex;flex-direction:column;min-width:0;flex:1}
+.opponent-card span.avatar{display:grid;flex:0 0 auto;min-width:0}
+.conn-icon svg{width:55%;height:55%;display:block}
+.conn-icon.conn-discord{background:#5865f2;color:#fff}
+.conn-icon.conn-roblox{background:#e2231a;color:#fff}
+.conn-icon.conn-twitch{background:#9146ff;color:#fff}
+.conn-icon.conn-x{background:#000;color:#fff;border:1px solid rgba(255,255,255,.18)}
+.match-row{grid-template-columns:88px minmax(0,1fr) auto 130px}
+.match-row-mode{height:auto;min-height:36px;padding:4px 6px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;text-align:center}
+.match-row-mode small{font-size:12px;font-weight:600;color:var(--neon)}
+@media(max-width:760px){.match-row{grid-template-columns:80px minmax(0,1fr) auto}}
+
+/* ===== Piece 12B: Rematch / Double votes ===== */
+.next-match-box{display:grid;gap:8px}
+.next-match-box form{margin:0}
+.next-match-box .post-match-actions{display:flex;gap:10px;flex-wrap:wrap}
+.next-match-box button{display:inline-flex;align-items:center;gap:8px}
+.next-match-box .next-count{display:inline-grid;place-items:center;min-width:34px;padding:2px 8px;border-radius:99px;background:rgba(255,255,255,.1);font-size:12px;font-weight:800}
+.next-match-box button.is-picked{outline:2px solid var(--neon);outline-offset:2px}
+.next-match-note{font-size:12px;color:var(--ink-3)}
+.next-match-box .post-match-actions>form{flex:1 1 0;min-width:0}
+.next-match-box .post-match-actions button{width:100%;justify-content:center;white-space:nowrap}
+
+/* ===== Piece 12E: simple match cards ===== */
+.mcard-grid{grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.mcard.mc-simple{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:14px;min-height:0}
+.mc-head{display:flex;align-items:center;gap:8px;min-width:0}
+.mc-title{font-size:16px;font-weight:800;text-transform:uppercase;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-warn{margin-left:auto;padding:2px 8px;border:1px solid rgba(255,138,76,.5);border-radius:6px;color:#ff9a5c;font-size:12px;font-weight:700;white-space:nowrap}
+.mc-tags{display:flex;gap:6px;flex-wrap:wrap}
+.mc-tags span{padding:3px 10px;border:1px solid var(--hairline-2);border-radius:99px;font-size:12px;font-weight:700;color:var(--ink-2)}
+.mc-tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mc-tile{display:grid;gap:4px;padding:9px 10px;border-radius:10px;background:var(--surface-solid-3,rgba(255,255,255,.04));min-width:0}
+.mc-tile small,.mc-money small{font-size:12px;font-weight:700;letter-spacing:.06em;color:var(--ink-3)}
+.mc-tile b{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:800}
+.mc-tile b svg{width:15px;height:15px;color:var(--neon);flex:0 0 auto}
+.mc-bar{display:block;height:3px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden}
+.mc-bar>i{display:block;height:100%;background:var(--neon);border-radius:3px}
+.mc-money{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;padding:9px 10px;border-radius:10px;background:var(--surface-solid-3,rgba(255,255,255,.04))}
+.mc-money span{display:grid;gap:3px;min-width:0}
+.mc-money b{display:flex;align-items:center;gap:6px;font-size:17px;font-weight:800}
+.mc-money .mc-prize{text-align:right;justify-items:end}
+.mc-money .mc-prize b{color:#3ddc97}
+.mc-money .mc-prize svg{width:15px;height:15px}
+.mc-arrow{color:var(--ink-3);font-size:16px}
+.mc-join{display:grid;place-items:center;min-height:40px;border-radius:10px;background:var(--neon);color:#001a20;font-weight:800;font-size:14px;text-transform:uppercase;letter-spacing:.04em}
+.mcard.mc-simple:hover .mc-join{background:var(--neon-hover,var(--neon))}
+
+/* ===== Piece 12F: Admin → Matches ===== */
+.am-list{padding:0;overflow:hidden}
+.am-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 14px;align-items:center;padding:14px 16px;border-top:1px solid var(--hairline)}
+.am-row:first-child{border-top:0}
+.am-main{display:grid;gap:3px;min-width:0}
+.am-id{font-weight:800;color:inherit}
+.am-id code{font-size:12px;color:var(--ink-3);margin-left:6px}
+.am-players{font-size:14px;overflow-wrap:anywhere}
+.am-players b.up{color:#3ddc97}
+.am-state{justify-self:end;padding:4px 10px;border-radius:99px;border:1px solid var(--hairline-2);font-size:12px;font-weight:800;white-space:nowrap}
+.am-state.state-active,.am-state.state-ready{border-color:var(--neon-line);color:var(--neon)}
+.am-state.state-disputed,.am-state.state-staff_review{border-color:rgba(255,138,76,.5);color:#ff9a5c}
+.am-actions{grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.am-decide{display:flex;gap:8px;flex:1;flex-wrap:wrap;margin:0}
+.am-decide select{flex:0 1 300px;min-width:200px}
+.am-decide input{flex:1 1 220px;min-width:160px}
+.button.discord-open{display:inline-flex;align-items:center;gap:8px;background:#5865f2;border-color:#5865f2;color:#fff}
+.button.discord-open:hover{background:#4752c4;border-color:#4752c4}
+.button.discord-open svg{width:18px;height:18px}

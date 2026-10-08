@@ -135,7 +135,13 @@ function strike(ip, weight = 1, nowMs = Date.now()) {
   if (!s || nowMs > s.resetAt) { s = { count: 0, resetAt: nowMs + 10 * 60000 }; strikes.set(ip, s); }
   s.count += weight;
   if (strikes.size > 50000) for (const [k, v] of strikes) if (nowMs > v.resetAt) strikes.delete(k);
-  if (s.count >= 25) { blockIp(ip, 15, 'Too many blocked or failed requests'); s.count = 0; return true; }
+  if (s.count >= 25) {
+    s.count = 0;
+    // Internal proxy addresses are shared by every visitor and are never blocked (blockIp).
+    if (isPrivateAddress(ip) && !process.env.SECURITY_BLOCK_PRIVATE) return false;
+    blockIp(ip, 15, 'Too many blocked or failed requests');
+    return true;
+  }
   return false;
 }
 function strikesFor(ip, nowMs = Date.now()) { const s = strikes.get(ip); return s && nowMs <= s.resetAt ? s.count : 0; }

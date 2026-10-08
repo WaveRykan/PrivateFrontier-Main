@@ -153,6 +153,125 @@ function seed() {
   assert.ok(userLockedBalance(db,b.id)>=200);
 })();
 
+// Rematch / Double: every player picks within 2 minutes; no offer is sent. Double doubles the
+// entry of the match it follows, so it keeps doubling.
+(function testRematchDoubleVotes() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1'),b=db.users.find(u=>u.id==='usr_3');
+  const play=(entry)=>{
+    const created=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:entry,platformPreference:'both',visibility:'public',spectatorVisible:'1'});
+    assert.ok(created.match,created.error);
+    const m=created.match;m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';
+    appendLedger(db,{userId:b.id,amountCents:-entry,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    assert.equal(_test.settle(db,m,a.id,'players','Vote smoke result'),true);
+    return m;
+  };
+  const old=play(100);
+  const offersBefore=(db.matchOffers||[]).length,notesBefore=(db.notifications||[]).length;
+  const first=_test.voteNextMatch(db,old,a,'double');
+  assert.ok(!first.error&&!first.match,'one vote does not start anything');
+  assert.deepEqual(old.nextVotes.double,[a.id]);
+  assert.equal((db.matchOffers||[]).length,offersBefore,'no offer is created');
+  assert.equal((db.notifications||[]).length,notesBefore,'nobody is sent an offer');
+  // Switching: a player has one pick at a time.
+  _test.voteNextMatch(db,old,a,'rematch');
+  assert.deepEqual(old.nextVotes.double,[]);assert.deepEqual(old.nextVotes.rematch,[a.id]);
+  _test.voteNextMatch(db,old,a,'double');
+  // Someone outside the match cannot vote.
+  const outsider=db.users.find(u=>u.id==='usr_2');
+  assert.ok(_test.voteNextMatch(db,old,outsider,'double').error);
+  const second=_test.voteNextMatch(db,old,b,'double');
+  assert.ok(second.match&&second.created,'the last vote starts the Double');
+  assert.equal(second.match.entryCents,200);assert.equal(second.match.doubleStake,true);assert.equal(second.match.status,'ready');
+  assert.equal(old.nextMatchId,second.match.id);
+  assert.ok(_test.voteNextMatch(db,old,a,'rematch').already,'only one follow-up match per match');
+  // Double of a Double: 200 -> 400.
+  const nm=second.match;nm.status='active';
+  assert.equal(_test.settle(db,nm,b.id,'players','Double result'),true);
+  _test.voteNextMatch(db,nm,a,'double');
+  const third=_test.voteNextMatch(db,nm,b,'double');
+  assert.ok(third.match);assert.equal(third.match.entryCents,400,'Double keeps doubling');
+  _test.refund(db,third.match,'Smoke: clear the open match');
+  // Closed after 2 minutes.
+  const late=play(100);
+  late.settledAt=new Date(Date.now()-_test.NEXT_MATCH_WINDOW_MS-1).toISOString();
+  assert.match(_test.voteNextMatch(db,late,a,'rematch').error||'',/2 minutes/);
+  // Not enough Tokens for the Double: refused, nothing changes.
+  const poor=play(100);
+  const bal=require('../lib/store').userBalance(db,b.id);
+  appendLedger(db,{userId:b.id,amountCents:-(bal-150),type:'test_debit',note:'Smoke: leave 1.5 Tokens'});
+  assert.match(_test.voteNextMatch(db,poor,b,'double').error||'',/available/);
+  assert.ok(!poor.nextVotes||!(poor.nextVotes.double||[]).includes(b.id));
+})();
+
+// Tickets link to their own Discord room, and an unclaimed ticket can be cancelled by its player.
+(function testTicketDiscordLinkAndCancel() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1');a.discordId='100000000000000001';
+  const prev=process.env.DISCORD_GUILD_ID;process.env.DISCORD_GUILD_ID='900000000000000001';
+  const r={id:'sup_aa11',userId:a.id,category:'other',categoryLabel:'Other',status:'open',messages:[],createdAt:new Date().toISOString(),discordChannelId:'800000000000000123'};
+  db.supportRequests.push(r);
+  let out=v9html.supportThreadPage(db,a,r,'');
+  assert.ok(out.includes('href="https://discord.com/channels/900000000000000001/800000000000000123"'),'the ticket opens its Discord room');
+  assert.ok(out.includes('/support/sup_aa11/cancel'),'an unclaimed ticket can be cancelled');
+  r.claimedByDiscordId='200000000000000002';
+  out=v9html.supportThreadPage(db,a,r,'');
+  assert.ok(!out.includes('/support/sup_aa11/cancel'),'a claimed ticket cannot be cancelled');
+  r.discordChannelId=null;
+  assert.ok(!v9html.supportThreadPage(db,a,r,'').includes('discord.com/channels/'),'no link before the room exists');
+  if(prev===undefined)delete process.env.DISCORD_GUILD_ID;else process.env.DISCORD_GUILD_ID=prev;
+})();
+
+// Hidden opponents stay hidden after a rename to the Roblox username: events written with the
+// old name are masked too.
+(function testHiddenOpponentOldNames() {
+  const identity=require('../lib/identity');
+  const db={settings:{},users:[{id:'u1',username:'VortexRBX',previousUsernames:[{username:'Vortex'}]},{id:'u2',username:'Nyx'}]};
+  const m={creatorId:'u1',creatorPlayerIds:['u1'],joinerId:'u2',joinerPlayerIds:['u2'],status:'ready'};
+  const out=identity.maskText(db,m,{id:'u2'},'@Vortex is ready. @VortexRBX joined.');
+  assert.ok(!/Vortex/.test(out),'old and new names of a hidden opponent are masked: '+out);
+  m.startedAt=new Date().toISOString();
+  assert.match(identity.maskText(db,m,{id:'u2'},'@Vortex is ready.'),/@Vortex/,'names show once the match started');
+})();
+
+// Tickets nobody claims close by themselves after 30 minutes.
+(function testUnclaimedTicketsClose() {
+  const { expireUnclaimedTickets }=require('../lib/v9');
+  const db=seed(),ago=(min)=>new Date(Date.now()-min*60000).toISOString();
+  const mk=(id,extra)=>{const r={id,userId:'usr_1',category:'other',status:'open',messages:[],createdAt:ago(31),claimedByDiscordId:null,discordStateVersion:0,...extra};db.supportRequests.push(r);return r;};
+  const old=mk('sup_e1',{}),fresh=mk('sup_e2',{createdAt:ago(10)}),claimed=mk('sup_e3',{claimedByDiscordId:'200000000000000002'}),reopened=mk('sup_e4',{claimClockAt:ago(5)}),escalated=mk('sup_e5',{status:'escalated'});
+  assert.equal(expireUnclaimedTickets(db),true);
+  assert.equal(old.status,'resolved');assert.equal(old.resolutionCategory,'Not claimed in time');assert.equal(old.discordStateVersion,1,'the bot is told to close the room');
+  assert.ok(db.notifications.some(n=>n.userId==='usr_1'&&/30 minutes/.test(n.body||n.message||n.text||JSON.stringify(n))),'the player is told why');
+  for(const r of [fresh,claimed,reopened,escalated])assert.notEqual(r.status,'resolved',r.id+' must stay open');
+  assert.equal(expireUnclaimedTickets(db),false,'nothing else to close');
+})();
+
+// Ticket queue rooms by category, and on hold stops the 30-minute timer.
+(function testTicketQueueGroups() {
+  const support=require('../lib/support');
+  for(const c of ['not_marking','cheating','match_issue','rules'])assert.equal(support.ticketGroup(c),'matchmaking',c);
+  assert.equal(support.ticketGroup('tournament'),'tournament');
+  for(const c of ['bugs','payment','general','account'])assert.equal(support.ticketGroup(c),'system',c);
+  const r={status:'open',createdAt:new Date(Date.now()-40*60000).toISOString()};
+  assert.ok(support.unclaimedClosesAt(r)>0);
+  r.onHoldAt=new Date().toISOString();
+  assert.equal(support.unclaimedClosesAt(r),0,'a ticket on hold does not close by itself');
+  const { expireUnclaimedTickets }=require('../lib/v9');
+  const db=seed();r.id='sup_hold1';r.userId='usr_1';r.messages=[];db.supportRequests.push(r);
+  assert.equal(expireUnclaimedTickets(db),false);assert.equal(r.status,'open');
+})();
+
+// Opponents stay hidden until the match starts in every kind of match.
+(function testHiddenInEveryMatchType() {
+  const identity=require('../lib/identity');
+  const db={settings:{}};
+  for(const extra of [{},{challenge:true,invitedUserId:'u2'},{rematchOf:'mat_x',source:'double'},{tournamentId:'trn_x',source:'tournament'}]){
+    const m={creatorId:'u1',creatorPlayerIds:['u1'],joinerId:'u2',joinerPlayerIds:['u2'],status:'ready',...extra};
+    assert.equal(identity.hiddenMatch(db,m),true,'hidden before the start: '+JSON.stringify(extra));
+    m.startedAt=new Date().toISOString();
+    assert.equal(identity.hiddenMatch(db,m),false,'shown once started');
+  }
+})();
+
 (function testSupportTranscriptSnapshot() {
   const db=seed();
   const request={
@@ -279,14 +398,17 @@ function seed() {
   assert.equal((output.match(/class="mr-reason"/g)||[]).length,7,'all seven Call staff reasons are shown');
   assert.ok(!/Standard rules|>Ruleset</.test(output),'no ruleset in the match room');
   assert.ok(output.includes('VICTORY'),'winner should get an explicit victory result');
-  assert.ok(output.includes('>Rematch<'),'settled captain should have Rematch');
-  assert.ok(output.includes('>Double<'),'settled captain should have Double');
-  assert.ok(output.includes('Double the stakes?'),'Double should include the short explanation dialog');
+  assert.ok(/Rematch <span class="next-count">0\/2<\/span>/.test(output),'settled player has Rematch with a 0/2 counter');
+  assert.ok(/Double · [^<]*<span class="next-count">0\/2<\/span>/.test(output),'settled player has Double with a 0/2 counter');
+  assert.ok(!output.includes('Double the stakes?')&&!output.includes('/offer"'),'no offer is sent any more');
+  assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('WHAT TO DO NOW'),'what to do now sits under the team cards');
 
   const loserOutput=v9html.matchPage(db,b,m,'');
   assert.ok(loserOutput.includes('DEFEAT'),'loser should get an explicit defeat result');
-  assert.ok(loserOutput.includes('>Rematch<'),'losing captain should also have Rematch');
-  assert.ok(loserOutput.includes('>Double<'),'losing captain should also have Double');
+  assert.ok(loserOutput.includes('next-count">0/2<'),'losing player also has Rematch and Double');
+  // After 2 minutes the buttons are gone.
+  m.settledAt=new Date(Date.now()-_test.NEXT_MATCH_WINDOW_MS-1000).toISOString();
+  assert.ok(!v9html.matchPage(db,a,m,'').includes('next-count'),'Rematch and Double close after 2 minutes');
 })();
 
 (function testPiece4TeamPagesExplainTwoPlayerLimit() {

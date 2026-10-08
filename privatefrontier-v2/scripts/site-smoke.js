@@ -59,6 +59,13 @@ for (const [who, [username, discordId]] of Object.entries(NEWBIES)) {
   ids[who] = u;
 }
 
+// Players go by their Roblox username once Roblox is linked (the server does the same on start).
+{
+  const { useRobloxName } = require(path.join(SANDBOX, 'lib', 'connections.js'));
+  for (const u of db.users) useRobloxName(db, u);
+  for (const v of Object.values(ids)) if (v && v.id) { const u = db.users.find((x) => x.id === v.id); if (u) v.username = u.username; }
+}
+
 // A stand-in for api.blox.link and the Roblox APIs, so Roblox linking can be tested offline.
 const BLOXLINK_KEY = 'site-smoke-bloxlink-key';
 const GUILD_ID = '900000000000000001';
@@ -163,7 +170,7 @@ async function page(who, pathname, expected = 200, check = null) {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
     env: {
-      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1',
+      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1',
       PUBLIC_URL: 'http://127.0.0.1:' + PORT,
       X_CLIENT_ID: 'site-smoke-x', X_CLIENT_SECRET: 'site-smoke-x-secret',
       TWITCH_CLIENT_ID: 'site-smoke-twitch', TWITCH_CLIENT_SECRET: 'site-smoke-twitch-secret',
@@ -176,7 +183,8 @@ async function page(who, pathname, expected = 200, check = null) {
   await waitForServer();
 
   // ---- Guest
-  await page(null, '/login');
+  // The sign-in page no longer shows the decorative "System online" pill.
+  await page(null, '/login', 200, (r) => assert.doesNotMatch(r.body, /system online|sys-pill/i));
   await page(null, '/dashboard', 303);
   await page(null, '/admin', 303);
   await page(null, '/this-page-does-not-exist', 404, (r) => assert.match(r.body, /Page not found/));
@@ -360,6 +368,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (forced.status !== 403) problems.push('a confirmation sent from another website must be refused (got ' + forced.status + ')');
   const verified = await request('POST', '/onboarding/roblox/confirm', { who: 'rival', form: { robloxId: '55501', from: 'settings' } });
   if (!/@JinxBlox connected/.test(msgOf(verified))) problems.push('a confirmed Bloxlink account should be connected: ' + msgOf(verified));
+  ids.jinx.username = 'JinxBlox'; // the Roblox username is now Jinx's name
   if (!bloxlinkCalls.every((c) => c.key === BLOXLINK_KEY && c.guild === GUILD_ID)) problems.push('Bloxlink must get the key and the server ID');
   const replace = await request('POST', '/onboarding/roblox/confirm', { who: 'rival', form: { robloxId: '99999', from: 'settings' } });
   if (!/already have a different Roblox account connected/.test(msgOf(replace))) problems.push('a connected Roblox account must never be replaced silently: ' + msgOf(replace));
@@ -549,6 +558,67 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!relink.tickets.some((t) => t.id === ids.supportOpen)) problems.push('ticket with a deleted room should be queued for a new room');
   await page('admin', '/admin', 200, (r) => assert.match(visibleText(r.body), /Online/, 'bot shows online after polling'));
 
+  flowsRun++; // ---- Flow: ticket queue rooms (card until claimed, hold, close without claiming, private room after a claim)
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const staffDiscord = readLive().users.find((u) => u.id === ids.admin.id)?.discordId || '200000000000000002';
+    const owners = { rival: ids.jinx.id, mod: ids.mod.id, helper: ids.helper.id };
+    const openTicket = async (who, category, details) => {
+      const made = await request('POST', '/support', { who, form: { category, details, matchLink: category === 'rules' ? ids.settled : '' } });
+      const t = readLive().supportRequests.filter((r) => r.userId === owners[who] && r.status === 'open' && !r.claimedByDiscordId && r.details === details).pop();
+      if (!t) throw new Error('could not open a ' + category + ' ticket as ' + who + ': ' + decodeURIComponent(made.headers.location || ''));
+      return t;
+    };
+    try {
+    const t1 = await openTicket('rival', 'general', 'Queue flow test: please ignore this one.');
+    let box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    const card = (box.queue || []).find((t) => t.id === t1?.id);
+    if (!card || card.group !== 'system' || !card.closesAt) problems.push('a new ticket should wait as a card in the System queue room with a closing time');
+    if ((box.tickets || []).some((t) => t.id === t1?.id)) problems.push('no private room may be made before a staff member claims the ticket');
+    await request('POST', '/api/bot/support/' + t1.id + '/queue-link', { headers: auth, json: { channelId: '1557734705636442173', messageId: '300000000000000001' } });
+    box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    if ((box.queue || []).some((t) => t.id === t1.id)) problems.push('a posted card must not be posted twice');
+    // On hold from Discord: the timer stops and the card is updated.
+    const held = await request('POST', '/api/bot/support/' + t1.id + '/hold', { headers: auth, json: { discordId: staffDiscord, hold: true } });
+    const heldView = JSON.parse(held.body).request || {};
+    if (!heldView.onHoldAt || heldView.closesAt) problems.push('on hold must stop the 30-minute timer');
+    box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    const upd = (box.queueUpdates || []).find((x) => x.request.id === t1.id);
+    if (!upd || upd.remove) problems.push('the card should be updated (not removed) when put on hold');
+    await request('POST', '/api/bot/support/' + t1.id + '/queue-done', { headers: auth, json: { version: upd?.version || 0, removed: false } });
+    // Close without claiming needs a reason the player sees.
+    const noReason = await request('POST', '/api/bot/support/' + t1.id + '/close-unclaimed', { headers: auth, json: { discordId: staffDiscord, reason: 'no' } });
+    if (noReason.status !== 409) problems.push('closing without a reason must be refused');
+    await request('POST', '/api/bot/support/' + t1.id + '/close-unclaimed', { headers: auth, json: { discordId: staffDiscord, reason: 'Duplicate of the ticket you opened earlier.' } });
+    const closed = readLive().supportRequests.find((r) => r.id === t1.id);
+    if (closed.status !== 'resolved' || closed.resolutionCategory !== 'Closed without claim' || !/Duplicate/.test(closed.resolutionReason || '')) problems.push('close without claiming failed');
+    box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    if (!(box.queueUpdates || []).some((x) => x.request.id === t1.id && x.remove)) problems.push('a closed ticket\'s card must be removed');
+    // Claiming moves the ticket out of the queue into a private room (player + the claimer).
+    const t2 = await openTicket('mod', 'tournament', 'Queue flow test: claim this one.');
+    await request('POST', '/api/bot/support/' + t2.id + '/queue-link', { headers: auth, json: { channelId: '1557704728857546873', messageId: '300000000000000002' } });
+    const t2card = JSON.parse((await request('GET', '/api/bot/support/by-id/' + t2.id, { headers: auth })).body).request;
+    if (t2card.group !== 'tournament') problems.push('Tournament Issue belongs to the Tournament queue room');
+    await request('POST', '/api/bot/support/' + t2.id + '/claim', { headers: auth, json: { discordId: staffDiscord } });
+    box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
+    const roomTicket = (box.tickets || []).find((t) => t.id === t2.id);
+    if (!roomTicket || roomTicket.claimedByDiscordId !== staffDiscord) problems.push('a claimed ticket should get a private room for the claimer');
+    if (!(box.queueUpdates || []).some((x) => x.request.id === t2.id && x.remove)) problems.push('a claimed ticket\'s card must disappear');
+    // The same tools on the website.
+    const t3 = await openTicket('helper', 'account', 'Queue flow test: website tools.');
+    await page('admin', '/support/' + t3.id, 200, (r) => { assert.match(r.body, /Put on hold/); assert.match(r.body, /Close without claiming/); });
+    await request('POST', '/support/' + t3.id + '/hold', { who: 'admin', form: {} });
+    if (!readLive().supportRequests.find((r) => r.id === t3.id).onHoldAt) problems.push('staff could not put a ticket on hold on the website');
+    await page('admin', '/admin/support?stage=on_hold', 200, (r) => assert.ok(r.body.includes(t3.id), 'held tickets have their own tab'));
+    await request('POST', '/support/' + t3.id + '/unhold', { who: 'admin', form: {} });
+    const short = await request('POST', '/support/' + t3.id + '/close-unclaimed', { who: 'admin', form: { reason: 'x' } });
+    if (!/Explain/.test(decodeURIComponent(short.headers.location || ''))) problems.push('closing on the website needs a reason');
+    await request('POST', '/support/' + t3.id + '/close-unclaimed', { who: 'admin', form: { reason: 'Please ask this in the tournament channel instead.' } });
+    if (readLive().supportRequests.find((r) => r.id === t3.id).status !== 'resolved') problems.push('staff could not close an unclaimed ticket on the website');
+    if (readLive().supportRequests.find((r) => r.id === t3.id).discordChannelId) problems.push('a ticket closed before a claim never gets a room');
+    } catch (err) { problems.push('ticket queue flow: ' + err.message); }
+  }
+
   flowsRun++; // ---- Flow: TokenBlox Bot Discord DMs (the challenge above is DM-worthy for the rival)
   const dms = JSON.parse((await request('GET', '/api/bot/notifications/outbox', { headers: auth })).body).notifications || [];
   const challengeDm = dms.find((n) => n.title === 'You were challenged');
@@ -624,7 +694,7 @@ async function page(who, pathname, expected = 200, check = null) {
   await request('POST', '/admin/users/' + ids.jinx.id + '/shared-network/allow', { who: 'admin', form: { reason: 'Family', returnTo: '/admin/players' } });
   const tipOk = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipOk.status !== 200 || !JSON.parse(tipOk.body).ok) problems.push('a VIP tip should go through: ' + tipOk.body.slice(0, 160));
-  await page('rival', '/transactions?type=tips', 200, (r) => assert.match(visibleText(r.body), /Tip from @Vortex/, 'the receiver sees the tip'));
+  await page('rival', '/transactions?type=tips', 200, (r) => assert.ok(visibleText(r.body).includes('Tip from @' + ids.vortex.username), 'the receiver sees the tip'));
   const vipGrant = await request('POST', '/admin/users/' + ids.jinx.id + '/vip', { who: 'admin', form: { days: '7', reason: 'Giveaway winner', returnTo: '/admin/players' } });
   if (!/has%20VIP%20until/.test(vipGrant.headers.location || '')) problems.push('staff could not give VIP: ' + vipGrant.headers.location);
 
@@ -684,6 +754,11 @@ async function page(who, pathname, expected = 200, check = null) {
   const vipName1 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime', vipNameStyle: 'aurora' } });
   const vipName2 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again', vipNameStyle: 'aurora' } });
   if (!/Display%20name%20saved/.test(vipName1.headers.location || '') || !/Display%20name%20saved/.test(vipName2.headers.location || '')) problems.push('VIP players can change their display name any time: ' + vipName2.headers.location);
+  {
+    // A custom display name stays; the username is still the Roblox username.
+    const me = JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id);
+    if (me.displayName !== 'Vortex Again' || me.username !== ids.vortex.username) problems.push('a custom display name must stay next to the Roblox username: ' + me.displayName + ' / ' + me.username);
+  }
   await page('player', '/settings', 200, (r) => assert.match(r.body, /vip-style-aurora/, 'the chosen VIP name style is used'));
   const selfRename = await request('POST', '/admin/users/' + ids.jinx.id + '/username', { who: 'rival', form: { username: 'JinxNew', reason: 'Trying it myself' } });
   if (selfRename.status !== 403) problems.push('a player must not be able to change usernames (got ' + selfRename.status + ')');
@@ -764,6 +839,79 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!sealed.ok) problems.push('ledger seal check failed: ' + sealed.reason);
     const money = sandboxSecurity.integrityCheck(final).filter((i) => i.severity === 'high' || i.severity === 'critical');
     if (money.length) problems.push('integrity check found: ' + money.map((i) => i.text).join(' | '));
+  }
+
+  flowsRun++; // ---- Flow: Piece 12 staff tools (Admin → Matches, deletes) and clearing old match history
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    await page('admin', '/admin/matches', 200, (r) => { assert.match(r.body, /Every match on TokenBlox/); assert.match(r.body, /action="\/admin\/matches\/mat_[a-f0-9]+\/decide"/); });
+    await page('admin', '/admin/matches?tab=finished', 200);
+    await page('player', '/admin/matches', 403);
+    const noReason = await request('POST', '/admin/matches/' + ids.disputed + '/decide', { who: 'admin', form: { outcome: 'award_joiner', reason: '' } });
+    if (!/reason/i.test(decodeURIComponent(noReason.headers.location || ''))) problems.push('a match decision needs a reason: ' + noReason.headers.location);
+    if (readLive().matches.find((m) => m.id === ids.disputed).status === 'settled') problems.push('a decision without a reason must change nothing');
+    const byPlayer = await request('POST', '/admin/matches/' + ids.disputed + '/decide', { who: 'player', form: { outcome: 'award_creator', reason: 'I want to win this' } });
+    if (byPlayer.status !== 403) problems.push('players must not decide matches (got ' + byPlayer.status + ')');
+    const award = await request('POST', '/admin/matches/' + ids.disputed + '/decide', { who: 'admin', form: { outcome: 'award_joiner', reason: 'Joining side sent clear proof' } });
+    const decided = readLive().matches.find((m) => m.id === ids.disputed);
+    if (decided.status !== 'settled' || decided.winnerId !== decided.joinerId) problems.push('staff could not give the win to the joining side: ' + decodeURIComponent(award.headers.location || ''));
+    if (!(decided.events || []).some((e) => /Reason: Joining side sent clear proof/.test(e.text || ''))) problems.push('the players must see the staff reason');
+    // Cancel a waiting match from the list: the creator gets the entry back.
+    const waiting = readLive().matches.find((m) => m.status === 'waiting' && !m.tournamentId);
+    if (waiting) {
+      await request('POST', '/admin/matches/' + waiting.id + '/decide', { who: 'admin', form: { outcome: 'cancel', reason: 'Testing staff cancel' } });
+      const after = readLive();
+      if (after.matches.find((m) => m.id === waiting.id).status !== 'cancelled') problems.push('staff could not cancel a waiting match');
+      if (!after.ledger.some((e) => e.matchId === waiting.id && e.type === 'match_refund')) problems.push('a staff cancel must refund the locked entry');
+    }
+    // Deleting a finished tournament hides it everywhere; its prizes stay in the ledger.
+    const ledgerBefore = readLive().ledger.length;
+    const delOpen = await request('POST', '/admin/tournaments/' + ids.tournament + '/delete', { who: 'admin', form: {} });
+    if (!/Only%20finished/.test(delOpen.headers.location || '')) problems.push('an open tournament must not be deletable: ' + delOpen.headers.location);
+    const pastTrn = readLive().tournaments.find((t) => t.status === 'completed' && !t.deletedAt);
+    await request('POST', '/admin/tournaments/' + pastTrn.id + '/delete', { who: 'admin', form: {} });
+    if (!readLive().tournaments.find((t) => t.id === pastTrn.id).deletedAt) problems.push('a finished tournament could not be deleted');
+    await page('player', '/tournaments/' + pastTrn.id, 303);
+    await page('player', '/tournaments', 200, (r) => assert.ok(!r.body.includes(pastTrn.id), 'a deleted tournament is not listed'));
+    if (readLive().ledger.length < ledgerBefore) problems.push('deleting must never remove ledger entries');
+    // Deleting an ended giveaway hides it; an open one must be ended first.
+    const gw = readLive().giveaways || [];
+    const ended = gw.find((g) => g.status !== 'open' && !g.deletedAt), open = gw.find((g) => g.status === 'open');
+    if (open) { const r = await request('POST', '/admin/giveaways/' + open.id + '/delete', { who: 'admin', form: {} }); if (!/End%20or%20cancel/.test(r.headers.location || '')) problems.push('an open giveaway must not be deletable'); }
+    if (ended) {
+      await request('POST', '/admin/giveaways/' + ended.id + '/delete', { who: 'admin', form: {} });
+      await page('player', '/giveaways', 200, (r) => assert.ok(!r.body.includes(ended.id), 'a deleted giveaway is not listed'));
+    }
+    // Tickets: a player can cancel their own ticket until staff claim it; tickets link to their Discord room.
+    const opened = await request('POST', '/support', { who: 'rival', form: { category: 'other', details: 'Please ignore, testing the cancel button.' } });
+    const ticket = readLive().supportRequests.filter((r) => r.userId === ids.jinx.id && r.status === 'open').pop();
+    if (!ticket) problems.push('could not open a ticket to cancel: ' + opened.headers.location);
+    else {
+      await page('rival', '/support/' + ticket.id, 200, (r) => assert.match(r.body, /action="\/support\/sup_[a-f0-9]+\/cancel"/, 'an unclaimed ticket has Cancel ticket'));
+      const notMine = await request('POST', '/support/' + ticket.id + '/cancel', { who: 'player', form: {} });
+      if (readLive().supportRequests.find((r) => r.id === ticket.id).status !== 'open') problems.push('someone else must not cancel a ticket: ' + notMine.headers.location);
+      await request('POST', '/support/' + ticket.id + '/cancel', { who: 'rival', form: {} });
+      const done = readLive().supportRequests.find((r) => r.id === ticket.id);
+      if (done.status !== 'resolved' || done.resolutionCategory !== 'Cancelled by player') problems.push('the player could not cancel an unclaimed ticket');
+    }
+    const claimed = readLive().supportRequests.find((r) => r.status === 'open' && r.claimedByDiscordId && r.userId);
+    if (claimed) {
+      const owner = Object.keys(sessions).find((k) => ids[k] && ids[k].id === claimed.userId);
+      if (owner) { await request('POST', '/support/' + claimed.id + '/cancel', { who: owner, form: {} }); if (readLive().supportRequests.find((r) => r.id === claimed.id).status !== 'open') problems.push('a claimed ticket must not be cancelled by the player'); }
+    }
+    const withRoom = readLive().supportRequests.find((r) => r.discordChannelId && r.userId === ids.vortex.id);
+    if (withRoom) await page('player', '/support/' + withRoom.id, 200, (r) => assert.ok(r.body.includes('https://discord.com/channels/' + GUILD_ID + '/' + withRoom.discordChannelId), 'a ticket links to its Discord room'));
+    const discordRoute = await request('GET', '/discord', { who: 'player' });
+    if (!/^https:\/\/discord\.com\/channels\//.test(discordRoute.headers.location || '')) problems.push('/discord should open the Discord server: ' + discordRoute.headers.location);
+    // Match history: only finished matches older than 3 days can be deleted from your list.
+    const rowsBefore = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
+    const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });
+    if (!/older%20than%203%20days/.test(cleared.headers.location || '')) problems.push('clearing match history failed: ' + cleared.headers.location);
+    const me = readLive().users.find((u) => u.id === ids.vortex.id);
+    if (!me.matchHistoryClearedBefore || Date.now() - Date.parse(me.matchHistoryClearedBefore) < 3 * 86400000 - 60000) problems.push('only matches older than 3 days may be cleared');
+    const rowsAfter = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
+    if (rowsAfter > rowsBefore) problems.push('clearing history must not add rows');
+    if (readLive().ledger.length < ledgerBefore) problems.push('clearing history must never remove ledger entries');
   }
 
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));

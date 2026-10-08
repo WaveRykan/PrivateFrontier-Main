@@ -129,7 +129,7 @@ function cardData(db, viewer, target, period = 'all') {
     avatarArt: artOf(target),
     tier: { key: tier.key, name: tier.name, rating: tier.key === 'unranked' ? null : tier.rating, placement: tier.placement ?? null, needed: tier.needed ?? null },
     rank: rankPosition(db, target),
-    discord: target.discordId ? { id: target.discordId, username: target.discordUsername || null } : null,
+    discord: target.discordId ? { id: target.discordId } : null,
     roblox: robloxOf(target),
     period: period === 'month' ? 'month' : 'all',
     stats: playerStats(db, target.id, period),

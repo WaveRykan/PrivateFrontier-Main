@@ -219,17 +219,27 @@ function acceptMatchOffer(db,offer,user){
   if(offer.toUserId!==user.id)return {error:'This offer is for the opposing captain.'};
   if(offer.expiresAt&&Date.now()>new Date(offer.expiresAt).getTime()){offer.status='expired';offer.expiredAt=now();return {error:'This offer expired.'};}
   const old=db.matches.find(m=>m.id===offer.sourceMatchId);
+  const result=buildFollowUpMatch(db,old,{type:offer.type,creatorCaptainId:offer.fromUserId,joinerCaptainId:offer.toUserId,entryCents:Number(offer.entryCents||old?.entryCents||0),offerId:offer.id,actor:user,
+    lockedText:(offer.type==='double'?'Double':'Rematch')+' offer accepted. Both captains are locked in; every rostered player must Ready.',notifyText:'Both captains accepted. Complete the ready check.'});
+  if(result.error)return result;
+  offer.status='accepted';offer.acceptedAt=now();offer.createdMatchId=result.match.id;
+  audit(db,{actorUserId:user.id,action:offer.type==='double'?'double_offer_accepted':'rematch_offer_accepted',targetType:'match_offer',targetId:offer.id,after:{createdMatchId:result.match.id,entryCents:result.match.entryCents}});
+  return result;
+}
+// The new match after a Rematch or Double: same players, sides and settings. Captains' entries
+// are locked now; teammates' entries lock when they press Ready (as in every 2v2).
+function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryCents,offerId=null,actor,lockedText,notifyText}){
   if(!old||old.status!=='settled')return {error:'The original match is not available for a rematch.'};
-  const fromSide=sideForUser(old,offer.fromUserId),toSide=sideForUser(old,offer.toUserId);
+  const fromSide=sideForUser(old,creatorCaptainId),toSide=sideForUser(old,joinerCaptainId);
   if(!fromSide||!toSide||fromSide===toSide)return {error:'The original captains could not be verified.'};
-  const creatorPlayers=sideIds(old,fromSide),joinerPlayers=sideIds(old,toSide),entryCents=Number(offer.entryCents||old.entryCents||0);
+  const creatorPlayers=sideIds(old,fromSide),joinerPlayers=sideIds(old,toSide);
   const all=[...creatorPlayers,...joinerPlayers];
   if(old.mode==='2v2'&&(creatorPlayers.length!==2||joinerPlayers.length!==2))return {error:'The original 2v2 roster is incomplete.'};
   const offerLimit=matchLimitBlock(db,all);
-  if(offerLimit)return {error:matchLimitMessage(offerLimit,user.id),limit:offerLimit};
+  if(offerLimit)return {error:matchLimitMessage(offerLimit,actor.id),limit:offerLimit};
   for(const uid of all){
     const p=db.users.find(x=>x.id===uid);
-    if(!eligibleCompetitiveUser(p,entryCents,db))return {error:'Every player must still be eligible and have '+money(entryCents)+' available before the offer can be accepted.'};
+    if(!eligibleCompetitiveUser(p,entryCents,db))return {error:'Every player must still be eligible and have '+money(entryCents)+' available.'};
   }
   const creatorTeamId=fromSide==='creator'?old.creatorTeamId:old.joinerTeamId;
   const joinerTeamId=toSide==='creator'?old.creatorTeamId:old.joinerTeamId;
@@ -237,10 +247,11 @@ function acceptMatchOffer(db,offer,user){
     const creatorTeam=db.teams.find(t=>t.id===creatorTeamId),joinerTeam=db.teams.find(t=>t.id===joinerTeamId);
     if(!creatorTeam||!joinerTeam||!creatorPlayers.every(uid=>(creatorTeam.memberIds||[]).includes(uid))||!joinerPlayers.every(uid=>(joinerTeam.memberIds||[]).includes(uid)))return {error:'One of the original 2v2 teams changed. Create a new match instead.'};
   }
+  const double=type==='double';
   const match={
-    id:id('mat'),gameId:old.gameId||null,source:offer.type==='double'?'double':'rematch',rematchOf:old.id,offerId:offer.id,doubleStake:offer.type==='double',
+    id:id('mat'),gameId:old.gameId||null,source:double?'double':'rematch',rematchOf:old.id,offerId,doubleStake:double,
     mode:old.mode,region:old.region,ruleset:old.ruleset,firstTo:Number(old.firstTo||5),firstToLabel:old.firstToLabel||String(Number(old.firstTo||5)),entryCents,
-    creatorId:offer.fromUserId,joinerId:offer.toUserId,
+    creatorId:creatorCaptainId,joinerId:joinerCaptainId,
     creatorPlayerIds:[...creatorPlayers],joinerPlayerIds:[...joinerPlayers],
     creatorTeamId:creatorTeamId||null,joinerTeamId:joinerTeamId||null,
     status:'ready',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,
@@ -252,13 +263,46 @@ function acceptMatchOffer(db,offer,user){
     createdAt:now(),joinedAt:now()
   };
   db.matches.push(match);
-  appendLedger(db,{userId:match.creatorId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:offer.type==='double'?'Double rematch entry locked':'Rematch entry locked'});
-  appendLedger(db,{userId:match.joinerId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:offer.type==='double'?'Double rematch entry locked':'Rematch entry locked'});
-  addSystem(match,(offer.type==='double'?'Double':'Rematch')+' offer accepted. Both captains are locked in; every rostered player must Ready.','rematch_offer',user.id,{sourceMatchId:old.id,offerId:offer.id});
-  offer.status='accepted';offer.acceptedAt=now();offer.createdMatchId=match.id;
-  for(const uid of all)notify(db,uid,'match_found',offer.type==='double'?'Double rematch ready':'Rematch ready','Both captains accepted. Complete the ready check.','/matches/'+match.id);
-  audit(db,{actorUserId:user.id,action:offer.type==='double'?'double_offer_accepted':'rematch_offer_accepted',targetType:'match_offer',targetId:offer.id,after:{createdMatchId:match.id,entryCents}});
+  const note=double?'Double rematch entry locked':'Rematch entry locked';
+  appendLedger(db,{userId:match.creatorId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note});
+  appendLedger(db,{userId:match.joinerId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note});
+  addSystem(match,lockedText,'rematch_offer',actor.id,{sourceMatchId:old.id,offerId});
+  for(const uid of all)notify(db,uid,'match_found',double?'Double rematch ready':'Rematch ready',notifyText,'/matches/'+match.id);
   return {match};
+}
+
+// Rematch / Double after a settled match: open for 2 minutes. Every player in the match clicks
+// one of them (shown as 1/2 or 3/4); when all players picked the same one, the new match starts
+// right away. Nothing is sent as an offer. Double is twice this match's entry, so a Double of a
+// Double keeps doubling.
+const NEXT_MATCH_WINDOW_MS=2*60*1000;
+function nextMatchClosesAt(m){const at=Date.parse(m?.settledAt||0);return at?at+NEXT_MATCH_WINDOW_MS:0;}
+function nextMatchOpen(m,nowMs=Date.now()){
+  return Boolean(m)&&m.status==='settled'&&!m.tournamentId&&m.source!=='tournament'&&!m.nextMatchId&&nowMs<nextMatchClosesAt(m);
+}
+function nextMatchEntry(m,type){return type==='double'?Number(m.entryCents||0)*2:Number(m.entryCents||0);}
+function voteNextMatch(db,old,user,type){
+  type=type==='double'?'double':'rematch';
+  if(!old||!matchPlayerIds(old).includes(user.id))return {error:'Only players from this match can pick Rematch or Double.'};
+  if(old.source==='tournament'||old.tournamentId)return {error:'Tournament matches advance the bracket and cannot be replayed.'};
+  if(old.nextMatchId)return {match:db.matches.find(x=>x.id===old.nextMatchId)||null,already:true};
+  if(!nextMatchOpen(old))return {error:'Rematch and Double are open for 2 minutes after a match. Create a new match instead.'};
+  const entryCents=nextMatchEntry(old,type);
+  if(entryCents>Number(db.settings.maximumEntryCents||100000))return {error:'Double would go over the highest allowed entry ('+money(Number(db.settings.maximumEntryCents||100000))+').'};
+  if(!eligibleCompetitiveUser(user,entryCents,db))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
+  const votes=old.nextVotes=old.nextVotes&&typeof old.nextVotes==='object'?old.nextVotes:{rematch:[],double:[]};
+  for(const k of ['rematch','double'])votes[k]=(Array.isArray(votes[k])?votes[k]:[]).filter(uid=>uid!==user.id);
+  votes[type].push(user.id);
+  const all=matchPlayerIds(old);
+  addSystem(old,'@'+user.username+' picked '+(type==='double'?'Double':'Rematch')+' ('+votes[type].length+'/'+all.length+').','next_vote',user.id,{type});
+  if(!all.every(uid=>votes[type].includes(uid)))return {votes};
+  const result=buildFollowUpMatch(db,old,{type,creatorCaptainId:old.creatorId,joinerCaptainId:old.joinerId,entryCents,actor:user,
+    lockedText:(type==='double'?'Double':'Rematch')+': every player picked it. Captains\' entries are locked; every player presses Ready.',notifyText:'Every player picked '+(type==='double'?'Double':'Rematch')+'. Complete the ready check.'});
+  if(result.error)return result;
+  old.nextMatchId=result.match.id;old.nextMatchType=type;old.nextMatchAt=now();
+  addSystem(old,(type==='double'?'Double':'Rematch')+' started. Everyone picked it.','next_match',user.id,{matchId:result.match.id});
+  audit(db,{actorUserId:user.id,action:type==='double'?'double_started':'rematch_started',targetType:'match',targetId:old.id,after:{createdMatchId:result.match.id,entryCents}});
+  return {match:result.match,created:true};
 }
 
 function hasEntryLock(db,matchId,userId){
@@ -379,6 +423,50 @@ function qualifyReferrals(db,userId){
   notify(db,referral.referrerUserId,'referral','Referral qualified',referral.rewardCents>0?('You earned '+money(referral.rewardCents)+' for a qualified referral.'):'A referred player completed legitimate verified activity.','/referrals');
   audit(db,{actorUserId:userId,action:'referral_qualified',targetType:'referral',targetId:referral.id,after:{rewardCents:referral.rewardCents}});
 }
+// Tickets nobody claimed within 30 minutes close by themselves (TokenBlox Bot closes the
+// Discord room as for any resolved ticket). Returns true when something changed.
+// Staff tools for a ticket waiting in the queue (website and TokenBlox Bot share them).
+// On hold: the ticket stays in the queue, but the 30-minute timer stops until the hold is removed.
+// Close without claiming: closes it with a reason the player sees (staff and mods must explain).
+function holdTicket(db,r,{hold,actorUserId=null,actorDiscordId=null,actorName='Staff'}){
+  if(!r||String(r.status)!=='open'||r.claimedByDiscordId)return {error:'Only open tickets nobody has claimed can be put on hold.'};
+  if(Boolean(hold)===Boolean(r.onHoldAt))return {ok:true,unchanged:true};
+  if(hold){r.onHoldAt=now();r.onHoldBy=actorDiscordId||(actorUserId?'web:'+actorUserId:null);}
+  else{r.onHoldAt=null;r.onHoldBy=null;r.claimClockAt=now();}
+  r.discordQueueVersion=Number(r.discordQueueVersion||0)+1;r.updatedAt=now();
+  supportMessage(r,{role:'staff',kind:'system',content:hold?'Ticket put on hold by '+actorName+'. It stays open until staff pick it up.':'Hold removed by '+actorName+'. The 30-minute timer starts again.'});
+  audit(db,{actorUserId,actorDiscordId,action:hold?'support_on_hold':'support_hold_removed',targetType:'support',targetId:r.id});
+  return {ok:true};
+}
+function closeUnclaimedTicket(db,r,{reason,actorUserId=null,actorDiscordId=null,actorName='Staff'}){
+  reason=String(reason||'').trim();
+  if(!r||String(r.status)!=='open'||r.claimedByDiscordId)return {error:'Only open tickets nobody has claimed can be closed this way.'};
+  if(reason.length<8||reason.length>1500)return {error:'Explain why you are closing this ticket (at least 8 characters). The player sees it.'};
+  r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=actorDiscordId||null;r.resolutionCategory='Closed without claim';r.resolutionReason=reason;
+  r.closedUnclaimedAt=now();r.onHoldAt=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;r.discordQueueVersion=Number(r.discordQueueVersion||0)+1;r.updatedAt=now();
+  supportMessage(r,{role:'staff',kind:'system',content:'Ticket closed by '+actorName+' without claiming it: '+reason});
+  notify(db,r.userId,'ticket_resolved','Support ticket closed',reason,'/support/'+r.id);
+  audit(db,{actorUserId,actorDiscordId,action:'support_closed_unclaimed',targetType:'support',targetId:r.id,after:{reason}});
+  snapshotSupportTranscript(db,r);
+  return {ok:true};
+}
+
+function expireUnclaimedTickets(db,nowMs=Date.now()){
+  const support=require('./support');let changed=false;
+  for(const r of db.supportRequests||[]){
+    const at=support.unclaimedClosesAt(r);
+    if(!at||nowMs<at)continue;
+    r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=null;r.resolutionCategory='Not claimed in time';
+    r.resolutionReason='Nobody claimed this ticket within 30 minutes, so it closed. Open a new ticket if you still need help.';
+    r.expiredUnclaimedAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+    supportMessage(r,{role:'staff',kind:'system',content:'Ticket closed: nobody claimed it within 30 minutes.'});
+    notify(db,r.userId,'ticket_resolved','Support ticket closed','Nobody claimed your ticket within 30 minutes, so it closed. Open a new ticket if you still need help.','/support/'+r.id);
+    audit(db,{actorUserId:null,action:'support_expired_unclaimed',targetType:'support',targetId:r.id});
+    snapshotSupportTranscript(db,r);changed=true;
+  }
+  return changed;
+}
+
 function applyDeadlines(db,match){
   let changed=false;
   if(match.visibility==='private'&&match.status==='waiting'&&match.privateExpiresAt&&Date.now()>new Date(match.privateExpiresAt).getTime()){
@@ -476,7 +564,7 @@ function createMatch(db,user,raw={}){
   db.matches.push(match);
   appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
   addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked; teammates commit their own entry when they Ready.','created',user.id);
-  if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','@'+user.username+' challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
+  if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','A player challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
   else if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
   user.lastMatchSettings={mode,region,ruleset,firstTo:firstToLabel,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
   const presetName=String(raw.savePresetName||'').trim().slice(0,24);
@@ -1112,6 +1200,17 @@ async function handle(ctx){
     if(!result.error)saveDb(db);
     return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Giveaway started.')),true;
   }
+  // Delete a finished or cancelled giveaway from the list. It is only hidden: prizes already
+  // paid and their ledger entries stay exactly as they are.
+  const giveawayDelete=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/delete$/);
+  if(req.method==='POST'&&giveawayDelete){
+    const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayDelete[1]&&!x.deletedAt);
+    if(!g)return redirect(res,'/giveaways?msg='+encodeURIComponent('Giveaway not found.')),true;
+    if(g.status==='open')return redirect(res,'/giveaways?msg='+encodeURIComponent('End or cancel the giveaway before you delete it.')),true;
+    g.deletedAt=now();g.deletedByUserId=auth.user.id;
+    audit(db,{actorUserId:auth.user.id,action:'giveaway_deleted',targetType:'giveaway',targetId:g.id,before:{title:g.title,status:g.status}});
+    saveDb(db);return redirect(res,'/giveaways?msg='+encodeURIComponent('Giveaway deleted.')),true;
+  }
   const giveawayStaff=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/(draw|cancel)$/);
   if(req.method==='POST'&&giveawayStaff){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayStaff[1]);
@@ -1203,7 +1302,7 @@ async function handle(ctx){
 
   if(req.method==='GET'&&pathname==='/history'){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    return send(res,200,v.matchHistoryPage(db,auth.user,{tab:url.searchParams.get('tab')||'all'})),true;
+    return send(res,200,v.matchHistoryPage(db,auth.user,{tab:url.searchParams.get('tab')||'all',message:url.searchParams.get('msg')||''})),true;
   }
 
   const deletePreset=pathname.match(/^\/matches\/presets\/(0|1)\/delete$/);
@@ -1587,24 +1686,18 @@ async function handle(ctx){
   if(req.method==='POST'&&regen){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===regen[1]);if(!m||m.creatorId!==auth.user.id||m.visibility!=='private'||m.status!=='waiting')return redirect(res,'/matches'),true;const before=m.privateCode;m.privateCode=generatePrivateCode();m.privateExpiresAt=new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString();addSystem(m,'Private match code regenerated. The old code no longer works.','private_code',auth.user.id);audit(db,{actorUserId:auth.user.id,action:'private_code_regenerated',targetType:'match',targetId:m.id,before:{code:before},after:{code:m.privateCode}});saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Private code regenerated.')),true;
   }
-  const matchOfferRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/offer$/);
+  // Rematch / Double (older pages posted to /offer or /rematch; they use the same vote).
+  const matchOfferRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/(offer|rematch|next)$/);
   if(req.method==='POST'&&matchOfferRoute){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const old=db.matches.find(x=>x.id===matchOfferRoute[1]);
-    const body=await parseBody(req),type=String(body.type||'rematch')==='double'?'double':'rematch';
-    const result=createMatchOffer(db,old,auth.user,type);
-    if(result.error)return redirect(res,'/matches/'+matchOfferRoute[1]+'?msg='+encodeURIComponent(result.error)),true;
+    const body=await parseBody(req),type=matchOfferRoute[2]!=='rematch'&&String(body.type||'rematch')==='double'?'double':'rematch';
+    const result=voteNextMatch(db,old,auth.user,type);
+    if(result.limit){saveDb(db);return redirect(res,'/matches/'+matchOfferRoute[1]+'?'+matchLimitQuery(result.limit,auth.user.id)),true}
+    if(result.error){saveDb(db);return redirect(res,'/matches/'+matchOfferRoute[1]+'?msg='+encodeURIComponent(result.error)),true}
     saveDb(db);
-    return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent(type==='double'?'Double offer sent. The opposing captain has 5 minutes to accept.':'Rematch offer sent. The opposing captain has 5 minutes to accept.')),true;
-  }
-
-  // Backward-compatible endpoint for old cached match pages.
-  const rematch=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/rematch$/);
-  if(req.method==='POST'&&rematch){
-    const auth=requireUser(req,res,db);if(!auth)return true;
-    const old=db.matches.find(x=>x.id===rematch[1]),result=createMatchOffer(db,old,auth.user,'rematch');
-    if(result.error)return redirect(res,'/matches/'+rematch[1]+'?msg='+encodeURIComponent(result.error)),true;
-    saveDb(db);return redirect(res,'/matches/'+old.id+'?msg='+encodeURIComponent('Rematch offer sent. The opposing captain has 5 minutes to accept.')),true;
+    if(result.match)return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent((result.match.doubleStake?'Double':'Rematch')+' started. Complete the ready check.')),true;
+    return redirect(res,'/matches/'+old.id),true;
   }
 
   const offerDecision=pathname.match(/^\/match-offers\/(mof_[a-f0-9]+)\/(accept|decline)$/);
@@ -1630,6 +1723,28 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent(offer.type==='double'?'Double accepted. Complete the ready check.':'Rematch accepted. Complete the ready check.')),true;
   }
 
+  // Match history → Delete old matches: hides every finished match older than 3 days from the
+  // player's own history. Nothing else changes (ledger, stats and the matches stay).
+  if(req.method==='POST'&&pathname==='/history/clear'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const cut=new Date(Date.now()-v.HISTORY_KEEP_MS).toISOString();
+    if(!auth.user.matchHistoryClearedBefore||auth.user.matchHistoryClearedBefore<cut)auth.user.matchHistoryClearedBefore=cut;
+    saveDb(db);return redirect(res,'/history?msg='+encodeURIComponent('Finished matches older than 3 days were deleted from your match history.')),true;
+  }
+  // Admin → Matches: every match, with cancel / give the win (reason required).
+  if(req.method==='GET'&&pathname==='/admin/matches'){
+    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    return send(res,200,require('./adminhtml').matchesAdminPage(db,auth.user,url.searchParams.get('msg')||'',{tab:url.searchParams.get('tab')||'',q:url.searchParams.get('q')||''})),true;
+  }
+  const adminDecide=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/decide$/);
+  if(req.method==='POST'&&adminDecide){
+    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    const body=await parseBody(req),m=db.matches.find(x=>x.id===adminDecide[1]);
+    const back=(msg)=>(redirect(res,'/admin/matches?tab='+(m&&['settled','cancelled','no_contest'].includes(m.status)?'finished':m&&m.status==='waiting'?'waiting':'live')+'&msg='+encodeURIComponent(msg)),true);
+    const result=staffDecideMatch(db,auth.user,m,String(body.outcome||''),String(body.reason||'').trim());
+    if(result.error)return back(result.error);
+    saveDb(db);return back(result.message);
+  }
   const adminMatch=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/v9-action$/);
   if(req.method==='POST'&&adminMatch){
     const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;const m=db.matches.find(x=>x.id===adminMatch[1]);if(!m)return redirect(res,'/admin'),true;const body=await parseBody(req),action=String(body.action||''),reason=String(body.reason||'').trim();if(reason.length<5)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff reason is required.')),true;const before={status:m.status,deadline:m.disputeDeadlineAt};
@@ -1688,6 +1803,7 @@ async function handle(ctx){
     const previousClaim=r.claimedByDiscordId||null;
     r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);
     r.claimedAt=now();
+    r.onHoldAt=null;r.onHoldBy=null;
     r.discordStateVersion=Number(r.discordStateVersion||0)+1;
     supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:(previousClaim&&previousClaim!==r.claimedByDiscordId?'Ticket taken over by ':'Ticket claimed by ')+'@'+auth.user.username+'.'});
     notify(db,r.userId,'ticket_claimed',previousClaim&&previousClaim!==r.claimedByDiscordId?'Ticket taken over':'Ticket claimed','@'+auth.user.username+' is handling your ticket.','/support/'+r.id);
@@ -1695,13 +1811,25 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(previousClaim&&previousClaim!==r.claimedByDiscordId?'Ticket taken over.':'Ticket claimed.')),true;
   }
 
+  const supportQueueAction=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/(hold|unhold|close-unclaimed)$/);
+  if(req.method==='POST'&&supportQueueAction){
+    const auth=requirePermission(req,res,db,'support');if(!auth)return true;
+    const r=db.supportRequests.find(x=>x.id===supportQueueAction[1]);if(!r)return redirect(res,'/admin/support'),true;
+    const body=await parseBody(req),who={actorUserId:auth.user.id,actorDiscordId:auth.user.discordId||null,actorName:'@'+auth.user.username};
+    const action=supportQueueAction[2];
+    const result=action==='close-unclaimed'?closeUnclaimedTicket(db,r,{...who,reason:body.reason}):holdTicket(db,r,{...who,hold:action==='hold'});
+    if(result.error)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);
+    const back=String(body.returnTo||'')==='queue'?'/admin/support?msg=':'/support/'+r.id+'?msg=';
+    return redirect(res,back+encodeURIComponent(action==='hold'?'Ticket put on hold.':action==='unhold'?'Hold removed.':'Ticket closed without claiming.')),true;
+  }
   const supportUnclaim=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/unclaim$/);
   if(req.method==='POST'&&supportUnclaim){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===supportUnclaim[1]);
     if(!r||!['open','escalated'].includes(String(r.status))||!r.claimedByDiscordId)return redirect(res,'/admin/support'),true;
     const before=r.claimedByDiscordId;
-    r.claimedByDiscordId=null;r.claimedAt=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+    r.claimedByDiscordId=null;r.claimedAt=null;r.claimClockAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
     supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'@'+auth.user.username+' released this ticket back to the queue.'});
     audit(db,{actorUserId:auth.user.id,action:'support_unclaimed',targetType:'support',targetId:r.id,before:{claimedByDiscordId:before}});
     saveDb(db);return redirect(res,'/admin/support?msg='+encodeURIComponent('Ticket released back to the queue.')),true;
@@ -1720,6 +1848,19 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Emergency Escalation sent to higher-ups.')),true;
   }
 
+  // A player can cancel their own ticket while nobody has claimed it yet. It closes like a
+  // resolved ticket (TokenBlox Bot closes the Discord room), marked "Cancelled by player".
+  const supportCancel=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/cancel$/);
+  if(req.method==='POST'&&supportCancel){
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportCancel[1]);
+    if(!r||r.userId!==auth.user.id)return redirect(res,'/support'),true;
+    if(String(r.status)!=='open'||r.claimedByDiscordId)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A staff member already took this ticket, so it cannot be cancelled. Reply to them instead.')),true;
+    r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory='Cancelled by player';r.resolutionReason='The player cancelled this ticket before staff claimed it.';r.cancelledByPlayerAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+    supportMessage(r,{user:auth.user,role:'user',kind:'system',content:'Ticket cancelled by the player before it was claimed.'});
+    audit(db,{actorUserId:auth.user.id,action:'support_cancelled_by_player',targetType:'support',targetId:r.id});
+    snapshotSupportTranscript(db,r);saveDb(db);
+    return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket cancelled.')),true;
+  }
   const supportResolve=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
   if(req.method==='POST'&&supportResolve){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),rawCategory=String(body.resolutionCategory||'').trim(),category=supportResolutionCategories.find(x=>x.toLowerCase()===rawCategory.toLowerCase()),reason=String(body.resolutionReason||'').trim();if(!category)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Choose a valid resolution category.')),true;if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});snapshotSupportTranscript(db,r);saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
@@ -2052,6 +2193,35 @@ function entryHeld(db,matchId,userId){
 // The owner can change any match decision afterwards (a player-confirmed result, a staff award
 // or a refund). Everything the old decision paid or refunded is taken back through the ledger,
 // rating changes and a used Streak Shield are undone, then the new decision runs as usual.
+// Staff decision on any match from Admin → Matches. outcome: cancel | award_creator | award_joiner.
+// Unfinished matches: staff with Disputes (never their own match or a higher-ranked player's).
+// Finished matches: owner only, through changeMatchDecision (keeps the ledger history).
+function staffDecideMatch(db,staff,m,outcome,reason){
+  const roles=require('./roles');
+  if(!m)return {error:'Match not found.'};
+  if(!['cancel','award_creator','award_joiner'].includes(outcome))return {error:'Choose a decision.'};
+  if(reason.length<5)return {error:'Write a reason (at least 5 characters). The players see it.'};
+  if(m.source==='tournament'||m.tournamentId)return {error:'Tournament matches are decided on the tournament page.'};
+  if(matchPlayerIds(m).includes(staff.id)&&!roles.isOwner(staff))return {error:'You cannot decide a match you play in.'};
+  if(matchPlayerIds(m).some(uid=>uid!==staff.id&&!roles.canActOn(staff,db.users.find(u=>u.id===uid))))return {error:'A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.'};
+  const before={status:m.status,winnerId:m.winnerId||null};
+  const finished=['settled','cancelled','no_contest'].includes(m.status);
+  if(finished){
+    if(!roles.isOwner(staff))return {error:'This match is finished. Only the owner can change it.'};
+    const r=changeMatchDecision(db,staff,m,outcome==='cancel'?'no_contest':outcome,reason);
+    if(r.error)return r;
+  }else if(outcome==='cancel'){
+    refund(db,m,'Cancelled by staff: '+reason,['waiting','ready'].includes(m.status)?'cancelled':'no_contest');
+  }else{
+    if(!m.joinerId)return {error:'Nobody joined this match yet. You can only cancel it.'};
+    if(matchPlayerIds(m).some(uid=>!hasEntryLock(db,m.id,uid)))return {error:'Not every player has paid an entry yet (the ready check is not done). You can only cancel it.'};
+    if(!settle(db,m,outcome==='award_creator'?m.creatorId:m.joinerId,'staff',reason))return {error:'This match could not be settled.'};
+  }
+  addSystem(m,'Staff decision: '+(outcome==='cancel'?'cancelled and refunded':'win given to the '+(outcome==='award_creator'?'creating':'joining')+' side')+'. Reason: '+reason,'staff_action',staff.id);
+  audit(db,{actorUserId:staff.id,action:'staff_match_decision',targetType:'match',targetId:m.id,before,after:{status:m.status,winnerId:m.winnerId||null,outcome,reason}});
+  return {ok:true,message:outcome==='cancel'?'Match cancelled. Every locked entry was refunded.':'Win given. Winnings were paid.'};
+}
+
 function changeMatchDecision(db,owner,match,outcome,reason){
   if(match.source==='tournament'||match.tournamentId)return {error:'Change tournament results on the tournament page (Staff tab).'};
   if(!['award_creator','award_joiner','no_contest'].includes(outcome))return {error:'Choose a new decision.'};
@@ -2172,7 +2342,7 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     case 'support_resolved':{
       const r=db.supportRequests.find(x=>x.id===event.targetId);if(!r)return {error:'Ticket not found.'};
       if(!['resolved','closed'].includes(String(r.status)))return {error:'The ticket is already open.'};
-      r.status='open';r.resolvedAt=null;r.resolutionCategory=null;r.resolutionReason=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+      r.status='open';r.claimClockAt=now();r.resolvedAt=null;r.resolutionCategory=null;r.resolutionReason=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;
       supportMessage(r,{user:owner,role:'staff',kind:'system',content:'The owner reopened this ticket: '+reason});
       notify(db,r.userId,'ticket_reply','Support ticket reopened','The owner reopened your ticket: '+reason,'/support/'+r.id);
       return {ok:true,message:'Ticket reopened.'};
@@ -2186,4 +2356,4 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
 }
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

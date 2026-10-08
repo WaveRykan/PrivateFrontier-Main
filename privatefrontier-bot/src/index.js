@@ -34,6 +34,14 @@ const BOT_API_KEY = process.env.BOT_API_KEY || '';
 const BOT_OWNER_ID = process.env.BOT_OWNER_ID || '';
 const VERIFIED_ROLE_ID = process.env.DISCORD_VERIFIED_ROLE_ID || '';
 const ENABLE_MESSAGE_CONTENT = /^true$/i.test(process.env.DISCORD_MESSAGE_CONTENT_INTENT || '');
+// Queue rooms: a new ticket waits here as a card (Claim / On hold / Close) until staff claim it.
+// Matchmaking: Opponent Not Marking, Opponent Cheating, Match Issue, Settings / Rule Issue.
+// Tournament: Tournament Issue. System: Bug Report, Payment / Withdrawal, General Support, Account Issue.
+const TICKET_QUEUE_ROOMS = {
+  matchmaking: process.env.TICKET_ROOM_MATCHMAKING || '1557704728857546873',
+  tournament: process.env.TICKET_ROOM_TOURNAMENT || '1557732263108812910',
+  system: process.env.TICKET_ROOM_SYSTEM || '1557734705636442173'
+};
 
 if (!TOKEN || !CLIENT_ID) {
   console.error('Missing DISCORD_TOKEN or DISCORD_CLIENT_ID. Copy .env.example to .env and fill them in.');
@@ -258,6 +266,38 @@ class PlatformApi {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/claim', {
       method: 'POST',
       body: JSON.stringify({ discordId, takeover })
+    });
+  }
+
+  supportById(requestId) {
+    return this.request('/api/bot/support/by-id/' + encodeURIComponent(requestId));
+  }
+
+  supportQueueLink(requestId, channelId, messageId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/queue-link', {
+      method: 'POST',
+      body: JSON.stringify({ channelId, messageId })
+    });
+  }
+
+  supportQueueDone(requestId, version, removed) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/queue-done', {
+      method: 'POST',
+      body: JSON.stringify({ version, removed: Boolean(removed) })
+    });
+  }
+
+  supportHold(requestId, discordId, hold) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/hold', {
+      method: 'POST',
+      body: JSON.stringify({ discordId, hold: Boolean(hold) })
+    });
+  }
+
+  supportCloseUnclaimed(requestId, discordId, reason) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/close-unclaimed', {
+      method: 'POST',
+      body: JSON.stringify({ discordId, reason })
     });
   }
 
@@ -584,7 +624,7 @@ async function createConfirmedTicket(interaction, pending) {
         content: '',
         embeds: [embed(
           'Ticket opened',
-          'Your private support room is being created for **' + syncedId + '**. Staff can reply from Discord or the website.',
+          '**' + syncedId + '** is in the staff queue. When a staff member claims it, a private room opens with only you and them. Nobody claimed it in 30 minutes? It closes and you can open a new one.',
           COLORS.green
         )],
         components: []
@@ -801,14 +841,115 @@ function ticketRoomPermissionOverwrites(guild, supportHub, config, ticket) {
   // Keep every synced ticket private by default. Do not clone arbitrary
   // overwrites from the support hub because managed/integration roles can make
   // channel creation fail on some Discord configurations.
+  // Only the player and the staff member who claimed the ticket (no staff roles). Higher-ups are
+  // added only when the player uses Emergency Escalation.
   add(guild.roles.everyone.id, OverwriteType.Role, 0n, denyView);
   add(guild.members.me?.id, OverwriteType.Member);
   add(guild.ownerId, OverwriteType.Member);
-  if (config.staffRoleId && guild.roles.cache.has(config.staffRoleId)) add(config.staffRoleId, OverwriteType.Role);
-  if (config.higherUpsRoleId && guild.roles.cache.has(config.higherUpsRoleId)) add(config.higherUpsRoleId, OverwriteType.Role);
+  if (/^\d{10,30}$/.test(String(ticket.claimedByDiscordId || ''))) add(String(ticket.claimedByDiscordId), OverwriteType.Member);
+  if (String(ticket.status || '') === 'escalated' && config.higherUpsRoleId && guild.roles.cache.has(config.higherUpsRoleId)) add(config.higherUpsRoleId, OverwriteType.Role);
   add(ticket.discordUserId, OverwriteType.Member);
 
   return overwrites;
+}
+
+// Keeps a ticket room's members to the player and the current claimer (plus higher-ups while
+// escalated): a takeover or unclaim removes the previous staff member, and staff roles are never
+// given access.
+async function syncTicketRoomMembers(room, guild, config, ticket) {
+  if (!room?.permissionOverwrites?.cache) return;
+  const keep = new Set([guild.roles.everyone.id, guild.members.me?.id, guild.ownerId, String(ticket.discordUserId || '')].filter(Boolean));
+  const claimer = String(ticket.claimedByDiscordId || '');
+  if (/^\d{10,30}$/.test(claimer)) keep.add(claimer);
+  const escalated = String(ticket.status || '') === 'escalated';
+  if (escalated && config.higherUpsRoleId) keep.add(config.higherUpsRoleId);
+  for (const ow of [...room.permissionOverwrites.cache.values()]) {
+    if (!keep.has(ow.id)) await room.permissionOverwrites.delete(ow.id, 'TokenBlox ticket: only the player and the claiming staff member').catch(() => {});
+  }
+  if (/^\d{10,30}$/.test(claimer)) {
+    await room.permissionOverwrites.edit(claimer, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, EmbedLinks: true, AttachFiles: true }).catch(() => {});
+  }
+}
+
+async function ticketQueueRoom(guild, config, group) {
+  const id = TICKET_QUEUE_ROOMS[group] || TICKET_QUEUE_ROOMS.system;
+  const room = id ? await guild.channels.fetch(id).catch(() => null) : null;
+  if (room?.isTextBased?.()) return room;
+  // Fall back to the configured support channel so tickets are never lost.
+  const hub = config.supportChannelId ? await guild.channels.fetch(config.supportChannelId).catch(() => null) : null;
+  return hub?.isTextBased?.() ? hub : null;
+}
+
+function queueCardEmbed(ticket) {
+  const e = embed(
+    (ticket.vip ? '♛ VIP · ' : '') + (ticket.categoryLabel || 'Support ticket'),
+    truncate(ticket.details || 'No details provided.', 3000),
+    ticket.onHoldAt ? COLORS.yellow : ticket.vip ? COLORS.gold : COLORS.navy
+  ).addFields(
+    { name: 'Ticket', value: ticket.id, inline: true },
+    { name: 'Player', value: ticket.discordUserId ? '<@' + ticket.discordUserId + '>' : '@' + (ticket.username || 'Unknown'), inline: true },
+    { name: 'Status', value: ticket.onHoldAt ? 'ON HOLD · stays open until claimed' : 'WAITING FOR A CLAIM', inline: true }
+  );
+  if (ticket.closesAt && !ticket.onHoldAt) e.addFields({ name: 'Closes', value: '<t:' + Math.floor(Date.parse(ticket.closesAt) / 1000) + ':R> if nobody claims it', inline: false });
+  if (ticket.matchId) e.addFields({ name: 'Match', value: '[Open match](' + WEBSITE_URL + '/matches/' + ticket.matchId + ')', inline: true });
+  if (ticket.evidenceUrl) e.addFields({ name: 'Streamable evidence', value: '[Open video](' + ticket.evidenceUrl + ')', inline: true });
+  e.addFields({ name: 'Website', value: '[Open ticket](' + WEBSITE_URL + '/support/' + ticket.id + ')', inline: false });
+  return e;
+}
+
+function queueCardRow(ticket) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('ticketq:claim:' + ticket.id).setLabel('Claim Ticket').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('ticketq:hold:' + ticket.id).setLabel(ticket.onHoldAt ? 'Remove Hold' : 'On Hold').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('ticketq:close:' + ticket.id).setLabel('Close Without Claiming').setStyle(ButtonStyle.Danger)
+  );
+}
+
+async function postQueueCard(ticket) {
+  const guildId = ticket.guildId || GUILD_ID;
+  const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
+  if (!guild) return false;
+  const config = guildConfig(loadState(), guild.id);
+  const room = await ticketQueueRoom(guild, config, ticket.group);
+  if (!room) { console.error('[support queue] no queue room for group', ticket.group); return false; }
+  const card = await room.send({ embeds: [queueCardEmbed(ticket)], components: [queueCardRow(ticket)], allowedMentions: { parse: [] } }).catch((err) => {
+    console.error('[support queue] could not post the card for', ticket.id, err?.message || err);
+    return null;
+  });
+  if (!card) return false;
+  await api.supportQueueLink(ticket.id, room.id, card.id).catch(async () => { await card.delete().catch(() => {}); });
+  return true;
+}
+
+async function updateQueueCard(item) {
+  const ticket = item.request || {};
+  const guild = client.guilds.cache.get(ticket.guildId || GUILD_ID) || await client.guilds.fetch(ticket.guildId || GUILD_ID).catch(() => null);
+  if (!guild) return;
+  const room = ticket.discordQueueChannelId ? await guild.channels.fetch(ticket.discordQueueChannelId).catch(() => null) : null;
+  const card = room?.isTextBased?.() ? await room.messages.fetch(ticket.discordQueueMessageId).catch(() => null) : null;
+  if (item.remove) {
+    if (card) await card.delete().catch(() => {});
+  } else if (card) {
+    await card.edit({ embeds: [queueCardEmbed(ticket)], components: [queueCardRow(ticket)] }).catch(() => {});
+  }
+  // A card that no longer exists is forgotten so a fresh one can be posted while still queued.
+  await api.supportQueueDone(ticket.id, item.version || 0, item.remove || !card).catch(() => {});
+}
+
+// Claiming from a queue card: the card disappears and a private room opens with only the player
+// and the staff member who claimed it.
+async function claimFromQueue(interaction, ticketId) {
+  await api.supportClaim(ticketId, interaction.user.id, false);
+  let { request } = await api.supportById(ticketId);
+  if (!request.discordChannelId) await ensureSyncedSupportRoom(request);
+  request = (await api.supportById(ticketId)).request;
+  if (request.discordChannelId) {
+    const room = await interaction.guild.channels.fetch(request.discordChannelId).catch(() => null);
+    if (room) await syncTicketRoomMembers(room, interaction.guild, guildConfig(loadState(), interaction.guildId), request);
+  }
+  await interaction.message?.delete().catch(() => {});
+  await api.supportQueueDone(ticketId, request.discordQueueVersion || 0, true).catch(() => {});
+  return request;
 }
 
 async function sendSupportSyncFailureNotice(supportHub, ticket, reason) {
@@ -974,7 +1115,15 @@ async function ensureReopenRequestsRoom(guild, config) {
   return room;
 }
 
+// One room per ticket: a claim from a queue card and the background sync never both create one.
+const roomsInProgress = new Set();
 async function ensureSyncedSupportRoom(ticket) {
+  if (!ticket?.id || roomsInProgress.has(ticket.id)) return false;
+  roomsInProgress.add(ticket.id);
+  try { return await createSyncedSupportRoom(ticket); } finally { roomsInProgress.delete(ticket.id); }
+}
+
+async function createSyncedSupportRoom(ticket) {
   const guildId = ticket.guildId || GUILD_ID;
   const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
   if (!guild) {
@@ -984,14 +1133,10 @@ async function ensureSyncedSupportRoom(ticket) {
 
   const state = loadState();
   const config = guildConfig(state, guild.id);
-  if (!config.supportChannelId) {
-    console.error('[support sync] support channel is not configured for guild', guild.id);
-    return false;
-  }
-
-  const supportHub = await guild.channels.fetch(config.supportChannelId).catch(() => null);
-  if (!supportHub?.isTextBased?.()) {
-    console.error('[support sync] configured support channel is missing or is not text-based:', config.supportChannelId);
+  // The private room is made next to the ticket's queue room (or the support channel).
+  const supportHub = await ticketQueueRoom(guild, config, ticket.group);
+  if (!supportHub) {
+    console.error('[support sync] no queue room or support channel for guild', guild.id);
     return false;
   }
 
@@ -1069,7 +1214,7 @@ async function ensureSyncedSupportRoom(ticket) {
   await room.send({
     embeds: [embed(
       'Private support room',
-      'This room is synced with the TokenBlox website. The ticket owner and support staff can talk here. Use **Resolve Ticket** only when the issue is genuinely solved.',
+      'This room is synced with the TokenBlox website. Only the ticket owner' + (/^\d{10,30}$/.test(String(ticket.claimedByDiscordId || '')) ? ' and <@' + ticket.claimedByDiscordId + '>' : '') + ' can see it. Use **Resolve Ticket** only when the issue is genuinely solved, and write why.',
       COLORS.navy
     )]
   }).catch(() => {});
@@ -1165,6 +1310,13 @@ async function syncSupportOutbox() {
   try {
     const outbox = await api.supportOutbox();
 
+    for (const ticket of outbox.queue || []) {
+      await postQueueCard(ticket).catch((err) => console.error('[support queue] card failed for', ticket.id, err?.message || err));
+    }
+    for (const item of outbox.queueUpdates || []) {
+      await updateQueueCard(item).catch((err) => console.error('[support queue] card update failed for', item.request?.id, err?.message || err));
+    }
+
     for (const ticket of outbox.tickets || []) {
       await ensureSyncedSupportRoom(ticket).catch((err) => {
         console.error('[support sync] ticket sync failed for', ticket.id, err?.message || err);
@@ -1213,11 +1365,13 @@ async function syncSupportOutbox() {
       const state = loadState();
       const config = guildConfig(state, guild.id);
       const status = String(request.status || 'open').toLowerCase();
-      const baseName = String(room.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+      const baseName = String(room.name || 'ticket').replace(/^(ticket|resolved|closed|emergency)-/, '');
+      await syncTicketRoomMembers(room, guild, config, request);
 
       if (status === 'resolved' || status === 'closed') {
+        // Resolved: the room is closed (read-only for the player) and renamed closed-…
         await setTicketOwnerSendPermission(room, request.discordUserId, false);
-        await room.setName(('resolved-' + baseName).slice(0, 100), 'TokenBlox ticket state sync').catch(() => {});
+        await room.setName(('closed-' + baseName).slice(0, 100), 'TokenBlox ticket state sync').catch(() => {});
         await refreshSyncedSupportMessage(room, request);
         scheduleEmergencyExpiry(room, request);
       } else if (status === 'escalated') {
@@ -1678,6 +1832,70 @@ client.on('interactionCreate', async interaction => {
       }
     }
 
+    // Queue cards: Claim (opens a private room with the player and you), On Hold (keeps the
+    // ticket open past the 30-minute timer), Close Without Claiming (reason required).
+    if (interaction.isButton() && interaction.customId.startsWith('ticketq:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This ticket action only works inside the server.', ephemeral: true });
+      const [, action, ticketId] = interaction.customId.split(':');
+      const config = guildConfig(loadState(), interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Only support staff can handle queued tickets.', ephemeral: true });
+      const wait = cooldownHit('ticketq:' + interaction.user.id, 2000);
+      if (wait > 0) return safeReply(interaction, { content: 'One moment, please try again in ' + Math.ceil(wait / 1000) + 's.', ephemeral: true });
+      let request;
+      try { request = (await api.supportById(ticketId)).request; } catch { return safeReply(interaction, { content: 'I could not load this ticket. Please try again.', ephemeral: true }); }
+      if (String(request.status || '') !== 'open' || request.claimedByDiscordId) {
+        await interaction.message?.delete().catch(() => {});
+        return safeReply(interaction, { content: 'This ticket was already claimed or closed.', ephemeral: true });
+      }
+      if (action === 'claim') {
+        await interaction.deferReply({ ephemeral: true });
+        try {
+          const claimed = await claimFromQueue(interaction, ticketId);
+          await sendGuildLog(interaction.guild, config, embed('Support ticket claimed', '**' + ticketId + '** was claimed by <@' + interaction.user.id + '>.', COLORS.navy));
+          return interaction.editReply({ content: 'You claimed **' + ticketId + '**.' + (claimed.discordChannelId ? ' Private room: <#' + claimed.discordChannelId + '>' : ' The private room is being created.') });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not claim this ticket.' });
+        }
+      }
+      if (action === 'hold') {
+        await interaction.deferReply({ ephemeral: true });
+        try {
+          const updated = (await api.supportHold(ticketId, interaction.user.id, !request.onHoldAt)).request;
+          await interaction.message?.edit({ embeds: [queueCardEmbed(updated)], components: [queueCardRow(updated)] }).catch(() => {});
+          await api.supportQueueDone(ticketId, updated.discordQueueVersion || 0, false).catch(() => {});
+          return interaction.editReply({ content: updated.onHoldAt ? 'Ticket put on hold. It stays open until someone claims it.' : 'Hold removed. The 30-minute timer starts again.' });
+        } catch (err) {
+          return interaction.editReply({ content: err.message || 'I could not change the hold.' });
+        }
+      }
+      if (action === 'close') {
+        const modal = new ModalBuilder().setCustomId('ticketq:closeform:' + ticketId).setTitle('Close without claiming');
+        const reason = new TextInputBuilder().setCustomId('close_reason').setLabel('Why are you closing it? The player sees this.').setStyle(TextInputStyle.Paragraph).setRequired(true).setMinLength(8).setMaxLength(1500);
+        modal.addComponents(new ActionRowBuilder().addComponents(reason));
+        return interaction.showModal(modal);
+      }
+      return safeReply(interaction, { content: 'Unknown ticket action.', ephemeral: true });
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('ticketq:closeform:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const ticketId = interaction.customId.split(':')[2];
+      const config = guildConfig(loadState(), interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Support staff access required.', ephemeral: true });
+      const reason = getModalValue(interaction, 'close_reason').trim();
+      if (reason.length < 8) return safeReply(interaction, { content: 'Write a clear reason (at least 8 characters).', ephemeral: true });
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        const closed = (await api.supportCloseUnclaimed(ticketId, interaction.user.id, reason)).request;
+        await interaction.message?.delete().catch(() => {});
+        await api.supportQueueDone(ticketId, closed.discordQueueVersion || 0, true).catch(() => {});
+        await sendGuildLog(interaction.guild, config, embed('Support ticket closed without claim', '**' + ticketId + '** was closed by <@' + interaction.user.id + '>.\n**Reason:** ' + truncate(reason, 900), COLORS.yellow));
+        return interaction.editReply({ content: 'Closed **' + ticketId + '**. The player was told why.' });
+      } catch (err) {
+        return interaction.editReply({ content: err.message || 'I could not close this ticket.' });
+      }
+    }
+
     if (interaction.isButton() && interaction.customId.startsWith('syncticket:')) {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'This ticket action only works inside the server.', ephemeral: true });
 
@@ -1717,6 +1935,7 @@ client.on('interactionCreate', async interaction => {
         try {
           await api.supportClaim(request.id, interaction.user.id, takeover);
           request = (await api.supportByChannel(interaction.channelId)).request;
+          await syncTicketRoomMembers(interaction.channel, interaction.guild, config, request);
           await refreshSyncedSupportMessage(interaction.channel, request);
           await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
           await sendGuildLog(interaction.guild, config, embed(
@@ -1790,7 +2009,7 @@ client.on('interactionCreate', async interaction => {
           request = (await api.supportByChannel(interaction.channelId)).request;
 
           await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, false);
-          const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+          const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|closed|emergency)-/, '');
           await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'TokenBlox ticket resolved').catch(() => {});
           await refreshSyncedSupportMessage(interaction.channel, request);
           await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
@@ -1930,7 +2149,7 @@ client.on('interactionCreate', async interaction => {
 
           await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, true);
           const higherUpsMention = await grantHigherUpsAccess(interaction.channel, interaction.guild, config);
-          const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+          const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|closed|emergency)-/, '');
           await interaction.channel.setName(('emergency-' + baseName).slice(0, 100), 'TokenBlox emergency escalation').catch(() => {});
           await refreshSyncedSupportMessage(interaction.channel, request);
           await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
@@ -2168,8 +2387,8 @@ client.on('interactionCreate', async interaction => {
         request = (await api.supportByChannel(interaction.channelId)).request;
 
         await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, false);
-        const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
-        await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'TokenBlox ticket resolved').catch(() => {});
+        const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|closed|emergency)-/, '');
+        await interaction.channel.setName(('closed-' + baseName).slice(0, 100), 'TokenBlox ticket resolved').catch(() => {});
         await refreshSyncedSupportMessage(interaction.channel, request);
         await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
         scheduleEmergencyExpiry(interaction.channel, request);
@@ -2218,7 +2437,7 @@ client.on('interactionCreate', async interaction => {
         if (originalRoom?.isTextBased()) {
           if (decision === 'approved') {
             await setTicketOwnerSendPermission(originalRoom, request.discordUserId, true);
-            const baseName = String(originalRoom.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
+            const baseName = String(originalRoom.name || 'ticket').replace(/^(ticket|resolved|closed|emergency)-/, '');
             await originalRoom.setName(('ticket-' + baseName).slice(0, 100), 'TokenBlox reopen request approved').catch(() => {});
             await refreshSyncedSupportMessage(originalRoom, request);
             await originalRoom.send({

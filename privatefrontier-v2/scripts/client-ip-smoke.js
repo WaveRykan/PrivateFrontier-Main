@@ -132,8 +132,10 @@ async function cloudflareWithoutLock() {
     db = readDb(dbFile);
     assert.ok(!db.securityEvents.some((e) => e.ip === '203.0.113.200'), 'nothing is recorded against the victim');
     // Rate limits follow the real visitor: forged headers do not give a fresh budget...
+    // (Direct requests all arrive from the internal hop, so guests there share one pool that
+    // is 50 times larger than a single visitor's.)
     let last;
-    for (let i = 0; i < 21; i++) last = await send(port, 'GET', '/auth/discord', { 'cf-connecting-ip': '9.9.9.' + i, 'x-real-ip': '198.51.100.' + (30 + i) });
+    for (let i = 0; i < 20 * 50 + 1; i++) last = await send(port, 'GET', '/auth/discord', { 'cf-connecting-ip': '9.9.9.' + (i % 250), 'x-real-ip': '198.51.100.' + (30 + (i % 200)) });
     assert.equal(last.status, 429, 'changing a forged header does not reset the limit');
     // ...while two real visitors behind Cloudflare each have their own.
     for (let i = 0; i < 21; i++) last = await send(port, 'GET', '/auth/discord', edge('203.0.113.50'));
@@ -148,9 +150,51 @@ async function cloudflareWithoutLock() {
   } finally { stop(child); }
 }
 
+// Behind a proxy whose visitor addresses are not visible (TRUST_PROXY not set up yet, or the
+// Cloudflare header missing), every request comes from one internal address. That address
+// must never become one budget for the whole site: signed-in players each get their own, and
+// one busy player or guest never locks the others out. Internal addresses are never blocked.
+async function sharedProxyAddress() {
+  const { box, sessions, dbFile } = makeBox();
+  const { port, child } = await boot(box, {});
+  try {
+    let last;
+    for (let i = 0; i < 601; i++) last = await send(port, 'GET', '/no-such-page', { cookie: 'pf_session=' + sessions.player });
+    assert.equal(last.status, 429, 'one player still has a page budget');
+    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.rival })).status, 200, 'another player on the same proxy address is not limited');
+    assert.equal((await send(port, 'GET', '/login')).status, 200, 'guests on the same proxy address are not limited');
+    for (let i = 0; i < 30; i++) await send(port, 'GET', '/no-such-page', { cookie: 'pf_session=' + sessions.player });
+    assert.equal((await send(port, 'GET', '/login')).status, 200, 'repeated limits never block the shared address');
+    const db = readDb(dbFile);
+    assert.ok(!(db.securityEvents || []).some((e) => e.type === 'ip_blocked'), 'no block is reported for an internal address');
+  } finally { stop(child); }
+}
+
+// Anti-spam cooldowns: repeating the same action too fast is refused with a short message, other
+// players are not affected, and the test-only switch never works in production.
+async function actionCooldowns() {
+  for (const env of [{}, { NODE_ENV: 'production', PF_TEST_NO_COOLDOWNS: '1', LEDGER_SECRET: 'cooldown-test-ledger-secret-0123456789' }]) {
+    const { box, sessions, ids } = makeBox();
+    const { port, child } = await boot(box, env);
+    try {
+      const chat = (who, text) => send(port, 'POST', '/matches/' + ids.live1v1 + '/chat', { cookie: 'pf_session=' + sessions[who], referer: 'http://127.0.0.1:' + port + '/matches/' + ids.live1v1, host: '127.0.0.1:' + port, origin: 'http://127.0.0.1:' + port }, 'message=' + encodeURIComponent(text));
+      const first = await chat('player', 'gl hf');
+      assert.ok(!/Slow%20down/.test(first.headers.location || ''), 'the first message goes through: ' + first.headers.location);
+      const second = await chat('player', 'spam');
+      assert.match(second.headers.location || '', /^\/matches\/mat_[a-f0-9]+\?msg=Slow%20down/, 'a second message right away is refused (' + (env.NODE_ENV || 'development') + ')');
+      const ticket = (n) => send(port, 'POST', '/support', { cookie: 'pf_session=' + sessions.rival, host: '127.0.0.1:' + port, origin: 'http://127.0.0.1:' + port }, 'category=general&details=' + encodeURIComponent('Cooldown test ticket number ' + n));
+      await ticket(1);
+      const again = await ticket(2);
+      assert.match(decodeURIComponent(again.headers.location || ''), /Slow down: you can open another ticket/, 'a second ticket right away is refused');
+    } finally { stop(child); }
+  }
+}
+
 (async () => {
   await cloudflareOnly();
   await cloudflareWithoutLock();
+  await sharedProxyAddress();
+  await actionCooldowns();
   console.log('TokenBlox client IP tests passed');
 })().catch((err) => {
   console.error(err);
