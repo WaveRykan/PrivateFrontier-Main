@@ -1,0 +1,132 @@
+'use strict';
+// Real visitor addresses behind Cloudflare and Railway, end to end: boots server.js (in a
+// throw-away folder, on the preview dummy data) in Cloudflare mode and sends requests the way
+// Cloudflare + Railway would, and the way someone calling the Railway address directly with
+// forged headers would. data/ is never touched.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const assert = require('node:assert/strict');
+const { spawn } = require('child_process');
+
+const APP = path.join(__dirname, '..');
+const SECRET = 'edge-' + require('crypto').randomBytes(18).toString('hex');
+const BOT_KEY = 'client-ip-smoke-bot-key-0123456789abcdef';
+const boxes = [], children = new Set();
+process.on('exit', () => {
+  for (const c of children) try { c.kill(); } catch {}
+  for (const b of boxes) { try { fs.unlinkSync(path.join(b, 'node_modules')); } catch {} fs.rmSync(b, { recursive: true, force: true }); }
+});
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function makeBox(mutate) {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-client-ip-'));
+  boxes.push(box);
+  for (const item of ['server.js', 'package.json', 'lib', 'public']) fs.cpSync(path.join(APP, item), path.join(box, item), { recursive: true });
+  fs.mkdirSync(path.join(box, 'data'));
+  fs.symlinkSync(path.join(APP, 'node_modules'), path.join(box, 'node_modules'), 'junction');
+  const seeded = require(path.join(APP, 'preview', 'seed.js'))(box);
+  if (mutate) mutate(seeded.db, seeded.ids);
+  fs.writeFileSync(path.join(box, 'data', 'db.json'), JSON.stringify(seeded.db));
+  return { box, ...seeded, dbFile: path.join(box, 'data', 'db.json') };
+}
+
+async function boot(box, env) {
+  const port = 4700 + Math.floor(Math.random() * 800);
+  const child = spawn(process.execPath, ['server.js'], { cwd: box, stdio: 'ignore', env: { PATH: process.env.PATH, PORT: String(port), NODE_ENV: 'development', PF_QUIET_SECURITY_LOG: '1', BOT_API_KEY: BOT_KEY, ...env } });
+  children.add(child);
+  for (let i = 0; i < 80; i++) {
+    await wait(200);
+    try { if ((await send(port, 'GET', '/healthz')).status === 200) return { port, child }; } catch {}
+  }
+  throw new Error('server did not start');
+}
+function stop(child) { children.delete(child); child.kill(); }
+
+function send(port, method, pathname, headers = {}, body = null) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: pathname, agent: false, headers: { ...(body ? { 'content-type': 'application/x-www-form-urlencoded', 'content-length': Buffer.byteLength(body) } : {}), ...headers } }, (res) => {
+      let data = ''; res.setEncoding('utf8'); res.on('data', (c) => { data += c; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+const readDb = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const edge = (ip, extra = {}) => ({ 'x-tokenblox-edge': SECRET, 'cf-connecting-ip': ip, 'x-real-ip': '172.68.10.10', ...extra });
+
+async function cloudflareOnly() {
+  const { box, sessions, ids, dbFile } = makeBox();
+  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET, CF_EDGE_REQUIRED: '1', PUBLIC_URL: 'https://tokenblox.example' });
+  try {
+    // Straight to the Railway address: sent to the normal address, or refused.
+    const direct = await send(port, 'GET', '/login', { host: 'tokenblox-production.up.railway.app' });
+    assert.equal(direct.status, 308); assert.equal(direct.headers.location, 'https://tokenblox.example/login');
+    const sameHost = await send(port, 'GET', '/login', { host: 'tokenblox.example' });
+    assert.equal(sameHost.status, 403, 'no redirect loop when the Cloudflare rule is missing');
+    const forgedPost = await send(port, 'POST', '/logout', { 'cf-connecting-ip': '9.9.9.9' }, 'a=1');
+    assert.equal(forgedPost.status, 403, 'a POST around Cloudflare is refused');
+    const wrongSecret = await send(port, 'GET', '/login', { host: 'tokenblox.example', 'x-tokenblox-edge': SECRET + 'x', 'cf-connecting-ip': '9.9.9.9' });
+    assert.equal(wrongSecret.status, 403, 'a wrong edge secret is refused');
+    // TokenBlox Bot and Railway's health check still work without Cloudflare.
+    assert.equal((await send(port, 'GET', '/healthz')).status, 200);
+    const bot = await send(port, 'GET', '/api/bot/me?discordId=' + ids.vortex.discordId, { authorization: 'Bearer ' + BOT_KEY });
+    assert.equal(bot.status, 200, 'the bot API works over the private network');
+    const badBot = await send(port, 'GET', '/api/bot/me?discordId=1', { authorization: 'Bearer wrong' });
+    assert.equal(badBot.status, 401, 'the bot API still needs its key');
+    // Through our Cloudflare: the visitor's own address is used.
+    assert.equal((await send(port, 'GET', '/login', edge('203.0.113.10', { host: 'tokenblox.example' }))).status, 200);
+    const csrf = await send(port, 'POST', '/logout', edge('203.0.113.10', { host: 'tokenblox.example', origin: 'https://evil.example' }), 'a=1');
+    assert.equal(csrf.status, 403);
+    let db = readDb(dbFile);
+    assert.ok(db.securityEvents.some((e) => e.type === 'csrf_blocked' && e.ip === '203.0.113.10'), 'events record the real visitor address');
+    const page = await send(port, 'GET', '/dashboard', edge('203.0.113.11', { host: 'tokenblox.example', cookie: 'pf_session=' + sessions.player }));
+    assert.equal(page.status, 200);
+    db = readDb(dbFile);
+    const vortex = db.users.find((u) => u.id === ids.vortex.id);
+    assert.equal(vortex.lastIp, '203.0.113.11', 'a player\'s address is their own, not Railway\'s');
+    assert.ok(!(vortex.knownIps || []).some((ip) => ip.startsWith('100.64.') || ip === '127.0.0.1'), 'internal addresses are never stored');
+  } finally { stop(child); }
+}
+
+async function cloudflareWithoutLock() {
+  const { box, sessions, ids, dbFile } = makeBox((db) => {
+    db.bannedIps = [
+      { id: 'ban_internal', ip: '100.64.0.8', userId: 'usr_old', createdAt: new Date().toISOString() },
+      { id: 'ban_real', ip: '198.51.100.40', userId: 'usr_old', createdAt: new Date().toISOString() }
+    ];
+  });
+  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET });
+  try {
+    // Forged Cloudflare headers straight at Railway: ignored, Railway's address is used.
+    await send(port, 'POST', '/logout', { 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.20', origin: 'https://evil.example' }, 'a=1');
+    const db = readDb(dbFile);
+    assert.ok(db.securityEvents.some((e) => e.type === 'csrf_blocked' && e.ip === '198.51.100.20'), 'the forged CF-Connecting-IP is ignored');
+    assert.ok(!db.securityEvents.some((e) => e.ip === '9.9.9.9'));
+    // Rate limits follow the real visitor: forged headers do not give a fresh budget...
+    let last;
+    for (let i = 0; i < 21; i++) last = await send(port, 'GET', '/auth/discord', { 'cf-connecting-ip': '9.9.9.' + i, 'x-real-ip': '198.51.100.30' });
+    assert.equal(last.status, 429, 'changing a forged header does not reset the limit');
+    // ...while two real visitors behind Cloudflare each have their own.
+    for (let i = 0; i < 21; i++) last = await send(port, 'GET', '/auth/discord', edge('203.0.113.50'));
+    assert.equal(last.status, 429);
+    assert.notEqual((await send(port, 'GET', '/auth/discord', edge('203.0.113.51'))).status, 429, 'another visitor is not limited by the first one');
+    // Bans: an old ban on Railway's internal address blocks nobody; a real address ban works.
+    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.player, 'x-real-ip': '198.51.100.41' })).status, 200);
+    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.player, 'x-real-ip': '198.51.100.40' })).status, 403, 'a banned real address stays banned');
+    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.rival })).status, 200, 'internal traffic is never caught by an internal-address ban');
+    void ids;
+  } finally { stop(child); }
+}
+
+(async () => {
+  await cloudflareOnly();
+  await cloudflareWithoutLock();
+  console.log('TokenBlox client IP tests passed');
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+  for (const c of children) try { c.kill(); } catch {}
+});

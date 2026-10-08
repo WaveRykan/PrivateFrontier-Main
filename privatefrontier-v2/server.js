@@ -211,7 +211,8 @@ function clientIp(req) {
 }
 
 function rememberUserIp(user, ip) {
-  if (!user || !ip) return false;
+  // Internal addresses (Railway's 100.64.x.x proxies, private networks) never name a player.
+  if (!user || !ip || security.isPrivateAddress(ip)) return false;
   user.knownIps = Array.isArray(user.knownIps) ? user.knownIps : [];
   if (!user.knownIps.includes(ip)) {
     user.knownIps.push(ip);
@@ -226,7 +227,7 @@ function rememberUserIp(user, ip) {
 }
 
 function isIpBanned(db, ip) {
-  if (!ip || !Array.isArray(db.bannedIps)) return false;
+  if (!ip || !Array.isArray(db.bannedIps) || security.isPrivateAddress(ip)) return false;
   const net = security.networkKey(ip);
   return db.bannedIps.some((entry) => entry.ip === ip || (net.endsWith('/64') && security.networkKey(entry.ip) === net));
 }
@@ -355,7 +356,7 @@ function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = tru
       isAdmin: Boolean(DISCORD_OWNER_ID && identity.id === DISCORD_OWNER_ID),
       discordId: identity.id,
       createdAt: now(),
-      signupIp: requestIp || null
+      signupIp: requestIp && !security.isPrivateAddress(requestIp) ? requestIp : null
     };
     db.users.push(user);
     created = true;
@@ -1338,7 +1339,8 @@ async function handler(req, res) {
       if (!existing && !ownerLink) {
         if (!oldEnough) return refuse('Your Discord account is too new. Discord accounts must be at least ' + minAgeDays + ' day' + (minAgeDays === 1 ? '' : 's') + ' old to join TokenBlox.', 'signup_young_discord', 'info');
         const perIp = Math.max(0, Number(sec.maxNewAccountsPerIpPerDay || 0));
-        const recent = perIp ? db.users.filter((u) => u.signupIp && u.signupIp === requestIp && Date.now() - Date.parse(u.createdAt || 0) < 86400000).length : 0;
+        // Internal addresses (Railway's proxies) are shared by everyone, so they are never counted.
+        const recent = perIp && !security.isPrivateAddress(requestIp) ? db.users.filter((u) => u.signupIp && u.signupIp === requestIp && Date.now() - Date.parse(u.createdAt || 0) < 86400000).length : 0;
         if (perIp && recent >= perIp) return refuse('Too many new TokenBlox accounts were made from this connection today. Try again tomorrow or ask staff in Discord.', 'signup_network_limit', 'high');
       }
 
@@ -1995,7 +1997,7 @@ async function handler(req, res) {
     if (action === 'ban') {
       target.bannedAt = now();
       target.bannedByUserId = auth.user.id;
-      const ips = Array.from(new Set([...(target.knownIps || []), target.lastIp].filter(Boolean)));
+      const ips = Array.from(new Set([...(target.knownIps || []), target.lastIp].filter((ip) => ip && !security.isPrivateAddress(ip))));
       for (const ip of ips) {
         if (!db.bannedIps.some((x) => x.ip === ip && x.userId === target.id)) {
           db.bannedIps.push({ id: id('ban'), ip, userId: target.id, createdByUserId: auth.user.id, createdAt: now() });
@@ -2321,6 +2323,21 @@ function withIdempotency(req, res, run) {
 }
 
 async function frontDoor(req, res) {
+  // Cloudflare-only mode: requests that did not come through our Cloudflare (for example
+  // straight to the Railway address) are refused. TokenBlox Bot's API (key-protected) and the
+  // health check stay open so the bot and Railway keep working.
+  if (security.edgeRequired() && !security.edgeVerified(req)) {
+    const p = String(req.url || '').split('?')[0];
+    if (!p.startsWith('/api/bot/') && p !== '/healthz') {
+      const home = String(process.env.PUBLIC_URL || '').replace(/\/+$/, '');
+      let homeHost = '';
+      try { homeHost = new URL(home).host.toLowerCase(); } catch {}
+      // Only send people to the normal address when they came in on another one (the Railway
+      // address); on the normal address itself that would loop if the Cloudflare rule is off.
+      if (homeHost && homeHost !== String(req.headers.host || '').toLowerCase() && (req.method === 'GET' || req.method === 'HEAD')) { res.writeHead(308, { Location: home + (req.url || '/'), 'Cache-Control': 'no-store' }); return res.end(); }
+      return plain(res, 403, 'Please open TokenBlox through its normal address.', { Connection: 'close' });
+    }
+  }
   const ip = security.clientIp(req) || 'unknown';
   if (security.isBlocked(ip)) return plain(res, 429, 'Too many blocked requests came from your network. Try again in a few minutes.', { 'Retry-After': '900' });
 
@@ -2377,6 +2394,7 @@ seedAdmin();
   // Start-up notices about the protection keys.
   const db = loadDb();
   if (security.ledgerKeySource() === 'file') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET outside the data folder.' });
+  if (String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && !security.edgeSecret()) noteEvent({ type: 'cf_edge_secret_missing', severity: 'medium', detail: 'TRUST_PROXY=cloudflare is set but CF_EDGE_SECRET is missing or shorter than 24 characters, so Cloudflare visitor addresses are not trusted. Railway\'s X-Real-IP is used instead.' });
   if (BOT_API_KEY && BOT_API_KEY.length < 32) noteEvent({ type: 'bot_key_weak', severity: 'medium', detail: 'BOT_API_KEY is shorter than 32 characters. Use a long random key.' });
   void db;
 }

@@ -95,6 +95,10 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
   - Backups: hourly and daily gzip backups go to BACKUP_DIR; a missing or broken db.json is restored from the newest good backup automatically. To restore by hand, run `node scripts/restore-backup.js <file>`.
   - The page also lists the edge setup (Cloudflare) that a real DDoS needs.
 
+## Real visitor addresses (Cloudflare + Railway)
+
+Railway reaches the app from internal addresses (100.64.0.0/10). These are never treated as a visitor, never blocked or banned, never stored as a player's address and never compared in the same-connection checks. With Cloudflare in front, set `TRUST_PROXY=cloudflare` and `CF_EDGE_SECRET`, and add a Cloudflare Transform Rule that sets the request header `X-TokenBlox-Edge` to that secret. Cloudflare's `CF-Connecting-IP` is believed only on requests carrying the secret, so headers forged by someone calling the Railway address directly are ignored. `CF_EDGE_REQUIRED=1` then refuses all traffic that bypasses Cloudflare, except TokenBlox Bot's API (key-protected) and `/healthz`. Tests: `npm run test:clientip`.
+
 ## Environment setup
 
 Copy .env.example to .env. Required Discord login values:

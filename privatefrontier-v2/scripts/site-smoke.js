@@ -481,7 +481,10 @@ async function page(who, pathname, expected = 200, check = null) {
   const vipBuy = await request('POST', '/shop/vip', { who: 'player', form: {} });
   if (!/VIP%20is%20active/.test(vipBuy.headers.location || '')) problems.push('buying VIP failed: ' + vipBuy.headers.location);
   await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="vip-name vip-style-/, 'VIP username is gold in the top bar'));
-  // Every test session shares 127.0.0.1, so the same-connection rule blocks the tip first.
+  // Both players arrive from one public address (the proxy in front names it), so the
+  // same-connection rule blocks the tip first. (127.0.0.1 itself never counts as a connection.)
+  await request('GET', '/dashboard', { who: 'player', headers: { 'x-forwarded-for': '203.0.113.77' } });
+  await request('GET', '/dashboard', { who: 'rival', headers: { 'x-forwarded-for': '203.0.113.77' } });
   const tipSameNet = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipSameNet.status !== 400 || !/same internet connection/.test(tipSameNet.body)) problems.push('tips between accounts on one connection must be refused: ' + tipSameNet.body.slice(0, 120));
   await request('POST', '/admin/users/' + ids.jinx.id + '/shared-network/allow', { who: 'admin', form: { reason: 'Family', returnTo: '/admin/players' } });

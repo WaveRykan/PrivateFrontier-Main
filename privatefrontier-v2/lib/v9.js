@@ -328,7 +328,8 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
 // player (for example family members sharing Wi-Fi) or switch the check off in Platform.
 function sharedNetworkConflict(db,sideA,sideB){
   if(db.settings?.blockSameNetworkMatches===false)return null;
-  const ipOf=(uid)=>{const u=db.users.find(x=>x.id===uid);return u&&!u.allowSharedNetwork&&u.lastIp?String(u.lastIp):null};
+  // Only real public addresses count: Railway's internal 100.64.x.x hops are shared by everyone.
+  const ipOf=(uid)=>{const u=db.users.find(x=>x.id===uid);return u&&!u.allowSharedNetwork&&u.lastIp&&!require('./security').isPrivateAddress(String(u.lastIp))?String(u.lastIp):null};
   for(const a of sideA){const ip=ipOf(a);if(!ip)continue;for(const b of sideB){if(ipOf(b)===ip)return {a,b,ip}}}
   return null;
 }
@@ -1086,7 +1087,7 @@ async function handle(ctx){
     const recipient=db.users.find(u=>u.username.toLowerCase()===String(body.username||'').trim().replace(/^@/,'').toLowerCase());
     const preset=String(body.amountPreset||'');
     const cents=preset&&preset!=='custom'?Number(preset):Math.round(Number(body.amountTokens||0)*100);
-    const sameNet=Boolean(recipient&&!auth.user.allowSharedNetwork&&!recipient.allowSharedNetwork&&auth.user.lastIp&&auth.user.lastIp===recipient.lastIp);
+    const sameNet=Boolean(recipient&&!auth.user.allowSharedNetwork&&!recipient.allowSharedNetwork&&auth.user.lastIp&&!require('./security').isPrivateAddress(String(auth.user.lastIp))&&auth.user.lastIp===recipient.lastIp);
     const result=shop.sendTip(db,auth.user,recipient,cents,{sharedNetwork:sameNet});
     if(result.error)return reply(false,result.error,result.code==='vip'?403:400),true;
     saveDb(db);return reply(true,'You tipped @'+recipient.username+' '+money(result.amountCents)+'.'),true;

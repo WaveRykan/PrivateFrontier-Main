@@ -117,7 +117,7 @@ and `gameName(db, id)` from `lib/store.js`.
 Piece 11 protection (Admin → Security, owner-only `security` permission):
 - `lib/security.js` holds the client IP logic, the request filter, strikes and blocks, the CSRF origin check, `serialize`, the ledger seal and integrity checker, backups, security events and the staff mint limit.
 - `server.js` `frontDoor()` handles every request first. It turns away blocked IPs, runs the filter, refuses cross-site POSTs, and accepts only form, multipart or JSON bodies. It reads POST bodies up front into `req.preReadBody`, which `readRawBody` and `parseMultipart` use, then runs POSTs one at a time. Never await network calls inside a POST handler.
-- Client IP comes only from `security.clientIp` (`TRUST_PROXY`).
+- Client IP comes only from `security.clientIp` (`TRUST_PROXY`). With `cloudflare`, `CF-Connecting-IP` counts only when the `X-TokenBlox-Edge` header matches `CF_EDGE_SECRET`. `isPrivateAddress` includes Railway's 100.64.0.0/10, and such addresses are never stored, banned or compared. Tests: `npm run test:clientip`.
 - `appendLedger` refuses non-integer amounts and unknown players, and seals each entry. Never edit ledger entries after writing them. The preview seed strips seals because it shifts dates.
 - **Inline scripts:** write them as `<script nonce="${CSP_MARK}">` (from `lib/csp.js`). `send()` swaps in the per-response CSP nonce. No inline `on*=` attributes: use the `data-open-dialog`, `data-close-dialog`, `data-autosubmit` and `data-copy-ref` hooks in `public/app.js`. Put JSON inside scripts through `jsonForScript`.
 - Sessions store `tokenHash` only (`findSession`). Settings live in `db.settings.security`.
