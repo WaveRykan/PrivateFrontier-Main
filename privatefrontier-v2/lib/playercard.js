@@ -1,6 +1,6 @@
 // Player card (the pop-up you get when clicking a username), Compare, and player search.
 // Everything is computed from settled matches and the Token ledger, so it is always current.
-const { matchPlayerIds } = require('./store');
+const { matchPlayerIds, streakOf } = require('./store');
 const progression = require('./progression');
 const shop = require('./shop');
 
@@ -42,20 +42,28 @@ function settledMatchesFor(db, userId, sinceMs = 0) {
 
 // Win/loss, Token and streak numbers for one player over a period ("all" or "month").
 function playerStats(db, userId, period = 'all') {
-  const since = period === 'month' ? monthStartMs() : 0;
-  const list = settledMatchesFor(db, userId, since);
+  const user = (db.users || []).find((u) => u.id === userId);
+  const statsSince = Date.parse(user?.statsResetAt || 0) || 0, earningsSince = Date.parse(user?.earningsResetAt || 0) || 0;
+  const since = Math.max(period === 'month' ? monthStartMs() : 0, statsSince);
+  const list = settledMatchesFor(db, userId, Math.min(since, Math.max(period === 'month' ? monthStartMs() : 0, earningsSince)));
+  const protectedIds = new Set(user?.streakProtectedMatchIds || []);
   let wins = 0, losses = 0, playedCents = 0, earnedCents = 0, tournamentRoundWins = 0, run = 0, best = 0;
   for (const m of list) {
+    const at = Date.parse(m.settledAt || m.createdAt || 0);
     const won = winnersOf(m).includes(userId);
     const tournament = Boolean(m.tournamentId || m.source === 'tournament');
-    if (won) { wins++; run++; best = Math.max(best, run); } else { losses++; run = 0; }
-    if (tournament) { if (won) tournamentRoundWins++; continue; }
+    if (at >= since) {
+      if (won) { wins++; run++; best = Math.max(best, run); } else { losses++; if (!protectedIds.has(m.id)) run = 0; }
+      if (tournament && won) tournamentRoundWins++;
+    }
+    if (tournament || at < Math.max(period === 'month' ? monthStartMs() : 0, earningsSince)) continue;
     playedCents += Number(m.entryCents || 0);
     earnedCents += payoutOf(m, userId);
   }
+  if (period !== 'month') { const s = streakOf(db, userId); run = s.current; best = s.best; }
   const matches = wins + losses;
   const tournamentEarnedCents = (db.ledger || [])
-    .filter((e) => e.userId === userId && e.type === 'tournament_prize' && Date.parse(e.createdAt || 0) >= since)
+    .filter((e) => e.userId === userId && e.type === 'tournament_prize' && Date.parse(e.createdAt || 0) >= Math.max(period === 'month' ? monthStartMs() : 0, earningsSince))
     .reduce((sum, e) => sum + Math.max(0, Number(e.amountCents || 0)), 0);
   const profitCents = earnedCents - playedCents;
   return {

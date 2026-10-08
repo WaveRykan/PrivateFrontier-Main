@@ -18,6 +18,7 @@ const shop = require('./lib/shop');
 const adminViews = require('./lib/adminhtml');
 const legal = require('./lib/legal');
 const tournamentSettings = require('./lib/tournamentSettings');
+const identity = require('./lib/identity');
 
 const PORT = Number(process.env.PORT || 3000);
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
@@ -98,6 +99,10 @@ async function parseJsonBody(req) {
   const raw = await readRawBody(req);
   if (!raw) return {};
   return JSON.parse(raw);
+}
+
+function verifiedRoleRequired(db) {
+  return Boolean(db?.settings?.requireVerifiedRole);
 }
 
 function currentUser(req, db) {
@@ -586,7 +591,8 @@ async function handler(req, res) {
     if (req.method === 'GET' && pathname === '/api/bot/matches') {
       const mode = String(url.searchParams.get('mode') || '');
       const region = String(url.searchParams.get('region') || '');
-      let matches = db.matches.filter((m) => m.status === 'waiting');
+      // Only public open matches; names stay hidden until a match starts (lib/identity.js).
+      let matches = db.matches.filter((m) => m.status === 'waiting' && m.visibility !== 'private' && !m.invitedUserId);
       if (mode) matches = matches.filter((m) => m.mode === mode);
       if (region) matches = matches.filter((m) => m.region === region);
       return sendJson(res, 200, {
@@ -597,8 +603,8 @@ async function handler(req, res) {
           status: m.status,
           entryCents: m.entryCents,
           prizeCents: Math.floor((m.entryCents * 2) * (100 - db.settings.platformFeePercent) / 100),
-          creator: db.users.find((u) => u.id === m.creatorId) ? { username: db.users.find((u) => u.id === m.creatorId).username } : null,
-          joiner: db.users.find((u) => u.id === m.joinerId) ? { username: db.users.find((u) => u.id === m.joinerId).username } : null
+          creator: db.users.find((u) => u.id === m.creatorId) ? { username: identity.hiddenMatch(db, m) ? 'Hidden player' : db.users.find((u) => u.id === m.creatorId).username } : null,
+          joiner: db.users.find((u) => u.id === m.joinerId) ? { username: identity.hiddenMatch(db, m) ? 'Hidden player' : db.users.find((u) => u.id === m.joinerId).username } : null
         }))
       });
     }
@@ -616,8 +622,8 @@ async function handler(req, res) {
         status: m.status,
         entryCents: m.entryCents,
         prizeCents: m.prizeCents || Math.floor((m.entryCents * 2) * (100 - db.settings.platformFeePercent) / 100),
-        creator: creator ? { username: creator.username } : null,
-        joiner: joiner ? { username: joiner.username } : null
+        creator: creator ? { username: identity.hiddenMatch(db, m) ? 'Hidden player' : creator.username } : null,
+        joiner: joiner ? { username: identity.hiddenMatch(db, m) ? 'Hidden player' : joiner.username } : null
       });
     }
 
@@ -1165,12 +1171,12 @@ async function handler(req, res) {
     return send(res, 200, views.discordLoginPage({
       message: url.searchParams.get('message') || '',
       inviteUrl: DISCORD_INVITE_URL,
-      configured: Boolean(DISCORD_CLIENT_ID && DISCORD_CLIENT_SECRET && DISCORD_GUILD_ID && DISCORD_VERIFIED_ROLE_ID)
+      configured: Boolean(DISCORD_CLIENT_ID && DISCORD_CLIENT_SECRET && DISCORD_GUILD_ID && (!verifiedRoleRequired(db) || DISCORD_VERIFIED_ROLE_ID))
     }));
   }
 
   if (req.method === 'GET' && pathname === '/auth/discord') {
-    if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_GUILD_ID || !DISCORD_VERIFIED_ROLE_ID) {
+    if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_GUILD_ID || (verifiedRoleRequired(db) && !DISCORD_VERIFIED_ROLE_ID)) {
       return redirect(res, '/login?message=' + encodeURIComponent('Discord login is not configured yet.'));
     }
     const state = crypto.randomBytes(24).toString('hex');
@@ -1201,12 +1207,14 @@ async function handler(req, res) {
         member = await discordApi('/users/@me/guilds/' + encodeURIComponent(DISCORD_GUILD_ID) + '/member', token.access_token);
       } catch (err) {
         if (err.status === 404 || err.status === 403) {
-          return redirect(res, '/login?message=' + encodeURIComponent('You are not in the TokenBlox Discord server yet. Join the server in Step 1, complete verification there, then click Verify & Continue again.'), { 'Set-Cookie': clearOauthStateCookie() });
+          return redirect(res, '/login?message=' + encodeURIComponent('You are not in the TokenBlox Discord server yet. Join the server in Step 1, then sign in again.'), { 'Set-Cookie': clearOauthStateCookie() });
         }
         throw err;
       }
 
-      if (!Array.isArray(member.roles) || !member.roles.includes(DISCORD_VERIFIED_ROLE_ID)) {
+      // Being in the Discord server is enough to sign in. Staff can still require the
+      // Verified role (Admin → Platform → Sign-in).
+      if (verifiedRoleRequired(db) && (!Array.isArray(member.roles) || !member.roles.includes(DISCORD_VERIFIED_ROLE_ID))) {
         return redirect(res, '/login?message=' + encodeURIComponent('You are in the Discord server, but you do not have the Verified role yet. Complete the server verification, then click Verify & Continue again.'), { 'Set-Cookie': clearOauthStateCookie() });
       }
 

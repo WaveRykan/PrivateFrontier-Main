@@ -465,20 +465,38 @@ function addMatchEvent(match, type, text, actorUserId = null, meta = null) {
   return event;
 }
 function userMatches(db, userId) { return db.matches.filter((m) => matchPlayerIds(m).includes(userId)); }
+// One win streak across every kind of match (1v1, 2v2 and tournament matches): each win adds
+// one, a loss resets it, refunds and no contests do not count. A loss covered by a Streak
+// Shield (user.streakProtectedMatchIds) neither adds nor resets. "Reset stats" in the Shop
+// starts the count again from user.statsResetAt.
+function streakOf(db, userId) {
+  const user = (db.users || []).find((u) => u.id === userId);
+  const protectedIds = new Set(user?.streakProtectedMatchIds || []);
+  const since = Date.parse(user?.statsResetAt || 0) || 0;
+  const settled = userMatches(db, userId)
+    .filter((m) => m.status === 'settled' && Date.parse(m.settledAt || m.createdAt || 0) >= since)
+    .sort((a, b) => Date.parse(a.settledAt || a.createdAt || 0) - Date.parse(b.settledAt || b.createdAt || 0));
+  let current = 0, best = 0;
+  for (const m of settled) {
+    const won = (Array.isArray(m.winnerPlayerIds) && m.winnerPlayerIds.includes(userId)) || m.winnerId === userId;
+    if (won) { current++; best = Math.max(best, current); }
+    else if (!protectedIds.has(m.id)) current = 0;
+  }
+  return { current, best };
+}
 function userStats(db, userId) {
-  const settled = userMatches(db, userId).filter((m) => m.status === 'settled');
+  const user = (db.users || []).find((u) => u.id === userId);
+  const statsSince = Date.parse(user?.statsResetAt || 0) || 0;
+  const earningsSince = Date.parse(user?.earningsResetAt || 0) || 0;
+  const settled = userMatches(db, userId).filter((m) => m.status === 'settled' && Date.parse(m.settledAt || m.createdAt || 0) >= statsSince);
   const wins = settled.filter((m) => (Array.isArray(m.winnerPlayerIds) && m.winnerPlayerIds.includes(userId)) || m.winnerId === userId).length;
   const losses = settled.length - wins;
-  const earnedCents = db.ledger.filter((e) => e.userId === userId && e.type === 'match_prize').reduce((s,e)=>s+Number(e.amountCents||0),0);
+  const ledger = db.ledger.filter((e) => e.userId === userId && Date.parse(e.createdAt || 0) >= earningsSince);
+  const earnedCents = ledger.filter((e) => e.type === 'match_prize').reduce((s,e)=>s+Number(e.amountCents||0),0);
   const feesPaidEntryCents = settled.reduce((sum, m) => sum + Number(m.entryCents || 0), 0);
-  const profitCents = db.ledger.filter((e) => e.userId === userId && ['match_lock','match_prize','match_refund'].includes(e.type)).reduce((s,e)=>s+Number(e.amountCents||0),0);
-  let streak = 0;
-  const ordered = settled.slice().sort((a,b) => new Date(b.settledAt || b.createdAt) - new Date(a.settledAt || a.createdAt));
-  for (const m of ordered) {
-    const won = (Array.isArray(m.winnerPlayerIds) && m.winnerPlayerIds.includes(userId)) || m.winnerId === userId;
-    if (won) streak++; else break;
-  }
-  return { matches: settled.length, wins, losses, earnedCents, profitCents, streak, feesPaidEntryCents };
+  const profitCents = ledger.filter((e) => ['match_lock','match_prize','match_refund'].includes(e.type)).reduce((s,e)=>s+Number(e.amountCents||0),0);
+  const { current: streak, best: bestStreak } = streakOf(db, userId);
+  return { matches: settled.length, wins, losses, earnedCents, profitCents, streak, bestStreak, feesPaidEntryCents };
 }
 
 // Feature switches on Admin → Platform. Global maintenance pauses every one of them.
@@ -508,4 +526,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats };
+module.exports = { DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

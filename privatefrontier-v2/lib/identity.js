@@ -1,0 +1,94 @@
+// Hidden opponents. In a normal match nobody sees who they are playing until both sides
+// pressed Ready and the match started (match.startedAt). Until then the other side shows
+// as "Opponent" everywhere: the match room, chat, match events, lists, history, live
+// updates, notifications and the bot API. A match that is cancelled before it starts stays
+// hidden for good, so cancelling a ready check cannot be used to peek.
+// Staff always see names. Challenges, rematches, Doubles and tournament matches are not
+// hidden (the players chose each other, or the bracket is public).
+// Admin → Platform → "Hide opponents until both are ready" switches it off.
+
+function hidingEnabled(db) {
+  return db?.settings?.hideOpponentNames !== false;
+}
+
+function hiddenMatch(db, match) {
+  if (!hidingEnabled(db) || !match) return false;
+  if (match.startedAt) return false;
+  if (match.tournamentId || match.source === 'tournament') return false;
+  if (match.challenge || match.invitedUserId) return false;
+  if (match.sourceMatchId || match.offerId || match.rematchOf) return false;
+  return true;
+}
+
+function sidePlayers(match, side) {
+  if (side === 'creator') return Array.isArray(match.creatorPlayerIds) && match.creatorPlayerIds.length ? match.creatorPlayerIds : [match.creatorId].filter(Boolean);
+  return Array.isArray(match.joinerPlayerIds) && match.joinerPlayerIds.length ? match.joinerPlayerIds : [match.joinerId].filter(Boolean);
+}
+
+// The players this viewer may not see: the other side when the viewer plays in the match,
+// everybody when they are only looking at it.
+function hiddenIds(db, match, viewer) {
+  if (!hiddenMatch(db, match) || viewer?.isAdmin) return new Set();
+  const creators = sidePlayers(match, 'creator'), joiners = sidePlayers(match, 'joiner');
+  const vid = viewer?.id;
+  if (vid && creators.includes(vid)) return new Set(joiners);
+  if (vid && joiners.includes(vid)) return new Set(creators);
+  return new Set([...creators, ...joiners]);
+}
+
+function isHidden(db, match, viewer, userId) {
+  return Boolean(userId) && hiddenIds(db, match, viewer).has(userId);
+}
+
+// "Opponent" (or "Opponent 1" / "Opponent 2" in a 2v2), always the same label per player.
+function alias(match, userId) {
+  const creators = sidePlayers(match, 'creator'), joiners = sidePlayers(match, 'joiner');
+  const side = creators.includes(userId) ? creators : joiners;
+  return side.length > 1 ? 'Opponent ' + (side.indexOf(userId) + 1) : 'Opponent';
+}
+
+// Replaces every @username of a hidden player in a piece of text (match events, staff-call
+// banners, notification text) with @Opponent.
+function maskText(db, match, viewer, text) {
+  const hidden = hiddenIds(db, match, viewer);
+  let out = String(text ?? '');
+  if (!hidden.size) return out;
+  const users = (db.users || []).filter((u) => hidden.has(u.id)).sort((a, b) => String(b.username || '').length - String(a.username || '').length);
+  for (const u of users) {
+    if (!u.username) continue;
+    const name = String(u.username).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp('@' + name + '(?![A-Za-z0-9_])', 'g'), '@' + alias(match, u.id));
+  }
+  return out;
+}
+
+// Stable stand-ins for raw user IDs in live-update payloads.
+function maskId(db, match, viewer, userId) {
+  return isHidden(db, match, viewer, userId) ? 'hidden:' + alias(match, userId).toLowerCase().replace(/\s+/g, '') : userId;
+}
+
+// What the match room compares to decide whether to reload. Built in one place so the page
+// and the /live endpoint always produce the same key, with hidden players' IDs masked.
+function liveControls(db, match, viewer) {
+  const round = Number(match.evidenceRound || 1);
+  const ids = (list) => [...(list || [])].map((uid) => maskId(db, match, viewer, uid)).sort();
+  const call = match.staffCall && match.staffCall.open ? match.staffCall : null;
+  return {
+    status: String(match.status || ''),
+    ready: ids(match.readyUserIds),
+    reports: Number((match.reports || []).length),
+    evidenceRound: round,
+    evidenceCount: (match.evidence || []).filter((e) => Number(e.round || 1) === round).length,
+    cancelVotes: ids(match.cancelVotes),
+    joinerPlayerIds: ids(match.joinerPlayerIds),
+    resultAvailableAt: match.resultAvailableAt || null,
+    disputeDeadlineAt: match.disputeDeadlineAt || null,
+    disputePausedAt: match.disputePausedAt || null,
+    hostServerUrl: match.hostServerUrl || null,
+    staffCallOpen: Boolean(call),
+    staffUserId: call?.staffUserId || null,
+    noShowClaim: match.noShowClaim ? { by: maskId(db, match, viewer, match.noShowClaim.byUserId), at: match.noShowClaim.at, answeredAt: match.noShowClaim.answeredAt || null } : null
+  };
+}
+
+module.exports = { liveControls, hidingEnabled, hiddenMatch, hiddenIds, isHidden, alias, maskText, maskId, sidePlayers };

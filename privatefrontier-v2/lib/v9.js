@@ -61,6 +61,12 @@ function messageForMatch(match,userId,text,staff=false){
 // Match problems are handled inside the match chat: calling staff marks the match, posts the
 // player's explanation into the chat, and alerts every staff member (website + Discord DM).
 const STAFF_CALL_LABELS={not_marking:'Opponent is not reporting the right result',cheating:'Opponent is cheating',rules:'Rules or settings were broken',host_server:'Problem with the host server',left:'A player left or is AFK',technical:'Technical problem',match_issue:'Match issue',other:'Something else'};
+// "@name", or "Your opponent" while that player is still hidden from the recipient.
+function nameFor(db,match,recipientId,actor){
+  const identity=require('./identity');
+  const recipient=db.users.find(u=>u.id===recipientId);
+  return identity.isHidden(db,match,recipient,actor.id)?'Your opponent':'@'+actor.username;
+}
 function callStaff(db,match,user,{reason='other',details=''}={}){
   if(match.staffCall&&match.staffCall.open){if(String(details||'').trim())messageForMatch(match,user.id,String(details).trim());return {already:true};}
   const key=STAFF_CALL_LABELS[reason]?reason:'other',label=STAFF_CALL_LABELS[key];
@@ -69,7 +75,7 @@ function callStaff(db,match,user,{reason='other',details=''}={}){
   const text=String(details||'').trim().slice(0,500);
   if(text)messageForMatch(match,user.id,text);
   for(const admin of db.users.filter(u=>u.isAdmin))notify(db,admin.id,'staff_call','Staff needed in a match','@'+user.username+' called staff in '+match.mode+' '+match.region+': '+label+'.','/matches/'+match.id);
-  for(const uid of matchPlayerIds(match).filter(uid=>uid!==user.id))notify(db,uid,'match_chat','Staff were called','@'+user.username+' called staff into your match chat.','/matches/'+match.id);
+  for(const uid of matchPlayerIds(match).filter(uid=>uid!==user.id))notify(db,uid,'match_chat','Staff were called',nameFor(db,match,uid,user)+' called staff into your match chat.','/matches/'+match.id);
   audit(db,{actorUserId:user.id,action:'match_staff_called',targetType:'match',targetId:match.id,after:{reason:key}});
   return {ok:true};
 }
@@ -1034,28 +1040,12 @@ async function handle(ctx){
     let changed=applyDeadlines(db,match);
     if(participant(match,auth.user.id)&&markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;
     if(changed)saveDb(db);
-    const round=Number(match.evidenceRound||1);
-    const currentEvidence=(match.evidence||[]).filter(e=>Number(e.round||1)===round);
-    const controls={
-      status:String(match.status||''),
-      ready:[...(match.readyUserIds||[])].sort(),
-      reports:Number((match.reports||[]).length),
-      evidenceRound:round,
-      evidenceCount:currentEvidence.length,
-      cancelVotes:[...(match.cancelVotes||[])].sort(),
-      joinerPlayerIds:[...(match.joinerPlayerIds||[])].sort(),
-      resultAvailableAt:match.resultAvailableAt||null,
-      disputeDeadlineAt:match.disputeDeadlineAt||null,
-      disputePausedAt:match.disputePausedAt||null,
-      hostServerUrl:match.hostServerUrl||null,
-      staffCallOpen:Boolean(match.staffCall&&match.staffCall.open),
-      staffUserId:(match.staffCall&&match.staffCall.open&&match.staffCall.staffUserId)||null
-    };
+    const identity=require('./identity'),viewer=auth.user,hid=identity.hiddenIds(db,match,viewer);
     return sendJson(res,200,{
       id:match.id,
-      controls,
-      events:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:e.text,createdAt:e.createdAt})),
-      chat:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:m.userId,username:db.users.find(u=>u.id===m.userId)?.username||'Player',content:m.content,createdAt:m.createdAt,staff:Boolean(m.staff)}))
+      controls:identity.liveControls(db,match,viewer),
+      events:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:identity.maskText(db,match,viewer,e.text),createdAt:e.createdAt})),
+      chat:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId):(db.users.find(u=>u.id===m.userId)?.username||'Player'),hidden:hid.has(m.userId),content:m.content,sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)}))
     }),true;
   }
 
@@ -1136,7 +1126,7 @@ async function handle(ctx){
         addSystem(m,'@'+auth.user.username+' committed '+money(m.entryCents)+' and is ready.','ready',auth.user.id);
       }else addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);
       m.readyUserIds.push(auth.user.id);
-      for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_ready','Player ready','@'+auth.user.username+' is ready.','/matches/'+m.id);
+      for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_ready','Player ready',nameFor(db,m,uid,auth.user)+' is ready.','/matches/'+m.id);
     }
     const required=matchPlayerIds(m);
     if(required.length>=2&&required.every(uid=>m.readyUserIds.includes(uid))){
@@ -1161,7 +1151,7 @@ async function handle(ctx){
     const asStaff=auth.user.isAdmin&&!isPlayer;
     messageForMatch(m,auth.user.id,text,auth.user.isAdmin);
     if(asStaff&&staffOpen&&!m.staffCall.staffUserId){m.staffCall.staffUserId=auth.user.id;addSystem(m,'Staff member @'+auth.user.username+' joined the chat.','staff_join',auth.user.id);}
-    for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_chat',asStaff?'Staff replied in your match':'New match message','@'+auth.user.username+(asStaff?' (staff)':'')+' sent a message.','/matches/'+m.id);
+    for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_chat',asStaff?'Staff replied in your match':'New match message',(asStaff?'@'+auth.user.username+' (staff)':nameFor(db,m,uid,auth.user))+' sent a message.','/matches/'+m.id);
     if(!auth.user.isAdmin&&staffOpen){const helper=m.staffCall.staffUserId;for(const admin of db.users.filter(u=>u.isAdmin&&(!helper||u.id===helper)))notify(db,admin.id,'match_chat','Player replied in a staff call','@'+auth.user.username+' replied in the match chat.','/matches/'+m.id);}
     saveDb(db);return redirect(res,'/matches/'+m.id),true;
   }
@@ -1175,7 +1165,7 @@ async function handle(ctx){
     if(!link)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Paste a Roblox private server link (it starts with https://www.roblox.com/).')),true;
     const first=!m.hostServerUrl;m.hostServerUrl=link;m.hostServerSetAt=now();
     addSystem(m,first?'The host posted the private server link.':'The host updated the private server link.','host_server',auth.user.id);
-    for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_found','Host server is ready','@'+auth.user.username+' posted the private server link. Join within 7 minutes of the start.','/matches/'+m.id);
+    for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_found','Host server is ready',(nameFor(db,m,uid,auth.user)==='Your opponent'?'The host':'@'+auth.user.username)+' posted the private server link. Join within 7 minutes of the start.','/matches/'+m.id);
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Server link saved. Everyone in the match can now join.')),true;
   }
 

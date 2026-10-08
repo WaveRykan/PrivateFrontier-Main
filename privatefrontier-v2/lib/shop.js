@@ -128,11 +128,12 @@ function buyItem(db, user, type, itemId, nowMs = Date.now()) {
 }
 
 function buyVip(db, user, nowMs = Date.now()) {
-  if (userBalance(db, user.id) < VIP_PRICE_CENTS) return { error: 'VIP costs ' + money(VIP_PRICE_CENTS) + '.' };
+  const { vipCents, vipDays } = shopSettings(db);
+  if (userBalance(db, user.id) < vipCents) return { error: 'VIP costs ' + money(vipCents) + '.' };
   const startMs = Math.max(nowMs, Date.parse(user.vipUntil || 0) || 0);
-  user.vipUntil = new Date(startMs + VIP_DAYS * 86400000).toISOString();
+  user.vipUntil = new Date(startMs + vipDays * 86400000).toISOString();
   user.vipReminderFor = null;
-  appendLedger(db, { userId: user.id, amountCents: -VIP_PRICE_CENTS, type: 'vip_purchase', note: 'VIP for ' + VIP_DAYS + ' days' });
+  appendLedger(db, { userId: user.id, amountCents: -vipCents, type: 'vip_purchase', note: 'VIP for ' + vipDays + ' days' });
   audit(db, { actorUserId: user.id, action: 'vip_bought', targetType: 'user', targetId: user.id, after: { vipUntil: user.vipUntil } });
   notify(db, user.id, 'shop', 'You are VIP', 'VIP is active until ' + new Date(user.vipUntil).toUTCString().slice(5, 22) + ' UTC. It does not renew by itself.', '/shop?tab=vip');
   return { ok: true, vipUntil: user.vipUntil };
@@ -149,6 +150,122 @@ function vipReminders(db, nowMs = Date.now()) {
     changed = true;
   }
   return changed;
+}
+
+// ---------- Prices and VIP limits (Admin → Platform → Shop & VIP) ----------
+const SHOP_DEFAULTS = {
+  vipCents: 300, vipDays: 30, vipMatchLimit: 3, normalMatchLimit: 1, vipReportDelaySeconds: 60,
+  streakShieldCents: 150, streakShieldMax: 3,
+  resetStatsCents: 200, resetEarningsCents: 300, resetAllCents: 400, unlinkCents: 200, resetCooldownDays: 30,
+  stickerSendSeconds: 8
+};
+function shopSettings(db) {
+  const saved = db?.settings?.shop || {};
+  const out = {};
+  for (const [key, value] of Object.entries(SHOP_DEFAULTS)) {
+    const n = Number(saved[key]);
+    out[key] = Number.isFinite(n) && n >= 0 ? n : value;
+  }
+  return out;
+}
+
+// How many unfinished (non-tournament) matches a player may have at once.
+function matchLimitFor(db, user, nowMs = Date.now()) {
+  const s = shopSettings(db);
+  if (user?.isAdmin) return Math.max(1, s.vipMatchLimit);
+  return Math.max(1, isVip(user, nowMs) ? s.vipMatchLimit : s.normalMatchLimit);
+}
+
+// ---------- Stickers (match chat only) ----------
+const { STICKERS, sticker } = require('./stickers');
+function ownsSticker(user, stickerId) {
+  return Boolean(user?.isAdmin) || (user?.ownedStickers || []).includes(stickerId);
+}
+function ownedStickers(user) {
+  return STICKERS.filter((x) => ownsSticker(user, x.id));
+}
+function buySticker(db, user, stickerId) {
+  const item = sticker(stickerId);
+  if (!item) return { error: 'That sticker is not in the shop.' };
+  if (ownsSticker(user, item.id)) return { error: 'You already own the ' + item.name + ' sticker.' };
+  if (userBalance(db, user.id) < item.priceCents) return { error: 'You need ' + money(item.priceCents) + ' for the ' + item.name + ' sticker.' };
+  appendLedger(db, { userId: user.id, amountCents: -item.priceCents, type: 'shop_purchase', note: 'Shop: ' + item.name + ' sticker' });
+  user.ownedStickers = Array.isArray(user.ownedStickers) ? user.ownedStickers : [];
+  user.ownedStickers.push(item.id);
+  audit(db, { actorUserId: user.id, action: 'shop_sticker_bought', targetType: 'user', targetId: user.id, after: { stickerId: item.id, priceCents: item.priceCents } });
+  notify(db, user.id, 'shop', 'New sticker: ' + item.name, 'Use it in match chat with the sticker button next to Send.', '/shop?tab=stickers');
+  return { ok: true, item, priceCents: item.priceCents };
+}
+
+// ---------- Gifts (VIP only) ----------
+// A VIP buys a profile item or a sticker for another player. Same price as buying it.
+function giftItem(db, sender, recipient, kind, itemId, { sharedNetwork = false, nowMs = Date.now() } = {}) {
+  if (!isVip(sender, nowMs)) return { error: 'VIP membership is required to send gifts.', code: 'vip' };
+  if (!recipient || recipient.bannedAt) return { error: 'That player cannot receive gifts.' };
+  if (recipient.id === sender.id) return { error: 'Buy it for yourself from the Shop instead.' };
+  if (sharedNetwork) return { error: 'Gifts between accounts on the same internet connection are not allowed.' };
+  let name, priceCents, give;
+  if (kind === 'sticker') {
+    const item = sticker(itemId);
+    if (!item) return { error: 'That sticker is not in the shop.' };
+    if (ownsSticker(recipient, item.id)) return { error: '@' + recipient.username + ' already has the ' + item.name + ' sticker.' };
+    name = item.name + ' sticker'; priceCents = item.priceCents;
+    give = () => { recipient.ownedStickers = Array.isArray(recipient.ownedStickers) ? recipient.ownedStickers : []; recipient.ownedStickers.push(item.id); };
+  } else {
+    const item = findItem(kind, itemId);
+    if (!item) return { error: 'That item is not in the shop.' };
+    if (owns(recipient, item)) return { error: '@' + recipient.username + ' already owns ' + item.name + '.' };
+    name = item.name; priceCents = priceFor(item, nowMs).priceCents;
+    give = () => { const field = LOCKER_FIELD[item.type]; recipient[field] = Array.isArray(recipient[field]) ? recipient[field] : []; recipient[field].push(item.id); };
+  }
+  if (userBalance(db, sender.id) < priceCents) return { error: 'You need ' + money(priceCents) + ' to gift ' + name + '.' };
+  appendLedger(db, { userId: sender.id, amountCents: -priceCents, type: 'shop_gift', note: 'Gift for @' + recipient.username + ': ' + name });
+  give();
+  audit(db, { actorUserId: sender.id, action: 'shop_gift_sent', targetType: 'user', targetId: recipient.id, after: { kind, itemId, priceCents } });
+  notify(db, recipient.id, 'shop', 'You got a gift', '@' + sender.username + ' gave you ' + name + '.', kind === 'sticker' ? '/shop?tab=stickers' : '/profile?customize=1');
+  return { ok: true, name, priceCents };
+}
+
+// ---------- Profile Tools ----------
+// Paid resets and the game-account unlink. Resets do not delete anything: match history and
+// the ledger stay for staff; stats or earnings simply count again from now. Rank rating is
+// never reset, so nobody can drop back to an easier rank.
+const TOOLS = [
+  { id: 'reset_stats', name: 'Reset Stats', priceKey: 'resetStatsCents', text: 'Reset your match stats, including wins, losses, matches played and your streak.' },
+  { id: 'reset_earnings', name: 'Reset Earnings', priceKey: 'resetEarningsCents', text: 'Reset your profits and platform earnings for a fresh start.' },
+  { id: 'reset_all', name: 'Reset All', priceKey: 'resetAllCents', text: 'Reset both your stats and your earnings for a complete new start.' },
+  { id: 'unlink_game', name: 'Unlink Game Account', priceKey: 'unlinkCents', text: 'Unlink your Roblox account so you can link a different one (24-hour wait before the new link).' },
+  { id: 'streak_shield', name: 'Streak Shield', priceKey: 'streakShieldCents', text: 'Keeps your win streak the next time you lose. Used up automatically.' }
+];
+function toolPrice(db, toolId) {
+  const tool = TOOLS.find((t) => t.id === toolId);
+  return tool ? shopSettings(db)[tool.priceKey] : null;
+}
+function resetWaitMs(db, user, nowMs = Date.now()) {
+  const last = Date.parse(user.lastResetAt || 0) || 0;
+  return Math.max(0, last + shopSettings(db).resetCooldownDays * 86400000 - nowMs);
+}
+function useTool(db, user, toolId, nowMs = Date.now()) {
+  const tool = TOOLS.find((t) => t.id === toolId);
+  if (!tool || tool.id === 'unlink_game') return { error: 'That tool is not available here.' };
+  const settings = shopSettings(db), priceCents = settings[tool.priceKey];
+  if (tool.id === 'streak_shield') {
+    if (Number(user.streakShields || 0) >= settings.streakShieldMax) return { error: 'You can hold up to ' + settings.streakShieldMax + ' Streak Shields.' };
+  } else {
+    const wait = resetWaitMs(db, user, nowMs);
+    if (wait > 0) return { error: 'You can reset again in ' + Math.ceil(wait / 86400000) + ' day' + (Math.ceil(wait / 86400000) === 1 ? '' : 's') + '.' };
+  }
+  if (userBalance(db, user.id) < priceCents) return { error: tool.name + ' costs ' + money(priceCents) + '.' };
+  appendLedger(db, { userId: user.id, amountCents: -priceCents, type: 'shop_tool', note: 'Shop: ' + tool.name });
+  const before = { statsResetAt: user.statsResetAt || null, earningsResetAt: user.earningsResetAt || null, streakShields: Number(user.streakShields || 0) };
+  const at = new Date(nowMs).toISOString();
+  if (tool.id === 'streak_shield') user.streakShields = Number(user.streakShields || 0) + 1;
+  if (tool.id === 'reset_stats' || tool.id === 'reset_all') user.statsResetAt = at;
+  if (tool.id === 'reset_earnings' || tool.id === 'reset_all') user.earningsResetAt = at;
+  if (tool.id !== 'streak_shield') user.lastResetAt = at;
+  audit(db, { actorUserId: user.id, action: 'shop_tool_used', targetType: 'user', targetId: user.id, before, after: { tool: tool.id, priceCents, statsResetAt: user.statsResetAt || null, earningsResetAt: user.earningsResetAt || null, streakShields: Number(user.streakShields || 0) } });
+  notify(db, user.id, 'shop', tool.name + ' done', tool.id === 'streak_shield' ? 'You now hold ' + user.streakShields + ' Streak Shield' + (user.streakShields === 1 ? '' : 's') + '.' : 'Your ' + (tool.id === 'reset_all' ? 'stats and earnings count' : tool.id === 'reset_stats' ? 'stats count' : 'earnings count') + ' again from now.', '/profile');
+  return { ok: true, tool, priceCents };
 }
 
 // ---------- Tips ----------
@@ -180,5 +297,6 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
 
 module.exports = {
   RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
-  findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip
+  findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip,
+  SHOP_DEFAULTS, shopSettings, matchLimitFor, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool
 };
