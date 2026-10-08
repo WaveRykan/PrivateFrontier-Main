@@ -72,10 +72,15 @@ function nameFor(db,match,recipientId,actor){
   const recipient=db.users.find(u=>u.id===recipientId);
   return identity.isHidden(db,match,recipient,actor.id)?'Your opponent':'@'+actor.username;
 }
+const STAFF_CALL_STATUSES=new Set(['active','confirming','disputed','staff_review']);
 function callStaff(db,match,user,{reason='other',details=''}={}){
   if(match.staffCall&&match.staffCall.open){if(String(details||'').trim())messageForMatch(match,user.id,String(details).trim());return {already:true};}
-  // Players can call staff once per match.
-  if(match.staffCall&&!user.isAdmin)return {used:true};
+  // Call staff is for a match being played right now: not before it starts, not after it ends
+  // (then players open a ticket). Each player can call staff once per match.
+  if(!user.isAdmin&&!STAFF_CALL_STATUSES.has(String(match.status)))return {notLive:true};
+  const usedBy=Array.isArray(match.staffCallUsedBy)?match.staffCallUsedBy:(match.staffCall?.byUserId?[match.staffCall.byUserId]:[]);
+  if(!user.isAdmin&&usedBy.includes(user.id))return {used:true};
+  match.staffCallUsedBy=[...new Set([...usedBy,user.id])];
   const key=STAFF_CALL_LABELS[reason]?reason:'other',label=STAFF_CALL_LABELS[key];
   match.staffCall={open:true,reason:key,byUserId:user.id,at:now(),staffUserId:null};
   addSystem(match,'@'+user.username+' called staff: '+label+'. Staff will join this chat.','staff_call',user.id);
@@ -1589,7 +1594,8 @@ async function handle(ctx){
     if(details.length<5)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Explain the problem in a few words so staff can help.')),true;
     const result=callStaff(db,m,auth.user,{reason:String(body.reason||'other'),details});
     if(result.already)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff are already called. Keep talking in the match chat.')),true;
-    if(result.used)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff were already called once in this match. You can call staff only once per match.')),true;
+    if(result.used)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You already called staff once in this match. You can call staff only once per match.')),true;
+    if(result.notLive)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Call staff works only while the match is being played. For anything else, open a ticket on the Support page.')),true;
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff have been called. They will reply in the match chat.')),true;
   }
 
@@ -2357,4 +2363,4 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
 }
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

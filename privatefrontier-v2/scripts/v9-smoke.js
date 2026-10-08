@@ -394,8 +394,11 @@ function seed() {
   assert.ok(output.includes('mr-fit')&&output.includes('class="panel mr-dock"'),'the match room fits one screen with host server, rules and staff tools in one tabbed panel');
   assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('class="panel mr-dock"'),'teams come before the tabbed panel');
   // Call staff: reasons are cards, not a native drop-down
-  assert.ok(output.includes('id="callStaffDialog"')&&output.includes('class="mr-reasons"')&&!/<select name="reason"/.test(output),'Call staff lists the reasons as cards');
-  assert.equal((output.match(/class="mr-reason"/g)||[]).length,7,'all seven Call staff reasons are shown');
+  // Call staff is only there while the match is being played.
+  assert.ok(!output.includes('id="callStaffDialog"'),'no Call staff after the match ended');
+  const liveOutput=v9html.matchPage(db,a,{...m,status:'active',startedAt:new Date().toISOString(),staffCall:null,staffCallUsedBy:[]},'');
+  assert.ok(liveOutput.includes('id="callStaffDialog"')&&liveOutput.includes('class="mr-reasons"')&&!/<select name="reason"/.test(liveOutput),'Call staff lists the reasons as cards');
+  assert.equal((liveOutput.match(/class="mr-reason"/g)||[]).length,7,'all seven Call staff reasons are shown');
   assert.ok(!/Standard rules|>Ruleset</.test(output),'no ruleset in the match room');
   assert.ok(output.includes('VICTORY'),'winner should get an explicit victory result');
   assert.ok(/Rematch <span class="next-count">0\/2<\/span>/.test(output),'settled player has Rematch with a 0/2 counter');

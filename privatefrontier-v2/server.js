@@ -506,6 +506,8 @@ const ACTION_COOLDOWNS = [
   [/^\/matches\/quick$/, 5000, 'use Quick Match again'],
   [/^\/matches\/code$/, 3000, 'try another code'],
   [/^\/matches\/[^/]+\/chat$/, 500, 'send another message'],
+  [/^\/matches\/[^/]+\/join$/, 300, 'join again'],
+  [/^\/support\/[^/]+\/reply$/, 300, 'send another reply'],
   [/^\/matches\/[^/]+\/sticker$/, 4000, 'send another sticker'],
   [/^\/matches\/[^/]+\/(cancel-before-start|cancel-vote|decline-challenge)$/, 4000],
   [/^\/matches\/[^/]+\/(report|evidence)$/, 5000, 'send that again'],
@@ -1966,21 +1968,13 @@ async function handler(req, res) {
       }
     }
 
-    // One open ticket at a time. (A problem in your own match goes to that match's chat instead.)
-    const ownMatch = match && [match.creatorId, match.joinerId, ...(match.creatorPlayerIds || []), ...(match.joinerPlayerIds || [])].includes(auth.user.id);
-    if (!invalid && openCount && !ownMatch) invalid = 'You already have an open ticket. Use that conversation, or wait until it is closed before opening a new one.';
-    if (!invalid && cooldownActive && !ownMatch) invalid = 'Please wait ' + Math.ceil((15000 - (Date.now() - lastClosedMs)) / 1000) + ' seconds after your last ticket closed before opening a new one.';
+    // One open ticket at a time.
+    if (!invalid && openCount) invalid = 'You already have an open ticket. Use that conversation, or wait until it is closed before opening a new one.';
+    if (!invalid && cooldownActive) invalid = 'Please wait ' + Math.ceil((15000 - (Date.now() - lastClosedMs)) / 1000) + ' seconds after your last ticket closed before opening a new one.';
     if (invalid) return send(res, 400, views.supportPage(db, auth.user, invalid, matchId));
 
-    // Problems with a match are solved inside that match's chat, where staff and both sides
-    // talk together, instead of a separate ticket.
-    if (match && [match.creatorId, match.joinerId, ...(match.creatorPlayerIds || []), ...(match.joinerPlayerIds || [])].includes(auth.user.id)) {
-      const reason = ['not_marking', 'cheating', 'rules', 'match_issue'].includes(category) ? category : 'other';
-      const result = v9.callStaff(db, match, auth.user, { reason, details: details + (evidenceUrl ? ' · Proof: ' + evidenceUrl : '') });
-      saveDb(db);
-      if (result.used) return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent('Staff were already called once in this match. You can call staff only once per match.'));
-      return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent(result.already ? 'Staff are already called for this match. Your message was added to the match chat.' : 'Staff have been called into this match chat. Talk to them there.'));
-    }
+    // A ticket is always a ticket. Call staff in the match room is the fast way for a match
+    // being played; the two are never mixed.
 
     const request = {
       id: id('sup'),

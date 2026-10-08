@@ -655,12 +655,19 @@ async function page(who, pathname, expected = 200, check = null) {
   const secondCall = await request('POST', liveMatch + '/call-staff', { who: 'player', form: { reason: 'other', details: 'Calling staff a second time.' } });
   if (!/only%20once%20per%20match/.test(secondCall.headers.location || '')) problems.push('staff can only be called once per match: ' + secondCall.headers.location);
   await page('player', liveMatch, 200, (r) => assert.ok(!r.body.includes('data-open-dialog="callStaffDialog"'), 'no Call staff button after the one call'));
-  // A match ticket from the Support page goes into the match chat instead of a new ticket.
-  const ticketsBefore = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body).tickets.length;
+  // A ticket is always a ticket: it never turns into a staff call in the match.
   const viaSupport = await request('POST', '/support', { who: 'player', form: { category: 'not_marking', matchLink: ids.ready2v2, details: 'They will not report the real result.' } });
-  if (!new RegExp('^/matches/' + ids.ready2v2).test(viaSupport.headers.location || '') || !/Staff%20have%20been%20called/.test(viaSupport.headers.location || '')) problems.push('match tickets should open the match chat: ' + viaSupport.headers.location);
-  const ticketsAfter = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body).tickets.length;
-  if (ticketsAfter !== ticketsBefore) problems.push('a match ticket must not create a separate Discord ticket room');
+  if (/^\/matches\//.test(viaSupport.headers.location || '')) problems.push('a ticket must not become a staff call: ' + viaSupport.headers.location);
+  if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).matches.find((m) => m.id === ids.ready2v2).staffCall) problems.push('a ticket must not call staff into the match');
+  // Call staff before the match starts does nothing.
+  const early = await request('POST', '/matches/' + ids.ready2v2 + '/call-staff', { who: 'player', form: { reason: 'other', details: 'Calling before the start.' } });
+  if (!/only%20while%20the%20match%20is%20being%20played/.test(early.headers.location || '')) problems.push('call staff before the start must do nothing: ' + early.headers.location);
+  await page('player', '/matches/' + ids.ready2v2, 200, (r) => assert.ok(!r.body.includes('data-open-dialog="callStaffDialog"'), 'no Call staff button before the match starts'));
+  // Spectators read the match chat but cannot write in it.
+  const spectatorChat = await request('POST', liveMatch + '/chat', { who: 'rival', form: { message: 'Spectator trying to talk' } });
+  if (!/Chat%20is%20closed/.test(spectatorChat.headers.location || '')) problems.push('a spectator must not be able to chat: ' + spectatorChat.headers.location);
+  if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).matches.find((m) => m.id === ids.live1v1).chat.some((c) => /Spectator trying/.test(c.content || ''))) problems.push('a spectator message was saved');
+  await page('rival', liveMatch, 200, (r) => { assert.ok(!r.body.includes('class="match-chat-form"'), 'spectators get no chat box'); assert.match(r.body, /id="matchFeed"/, 'spectators can still read the chat'); });
   await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="nav-live-match/, 'unfinished matches show in the sidebar'));
 
   flowsRun++; // ---- Flow: player card, compare and search (JSON used by the click-a-username pop-up).
