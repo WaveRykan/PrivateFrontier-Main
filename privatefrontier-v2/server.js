@@ -728,7 +728,7 @@ async function handler(req, res) {
 
     if (req.method === 'GET' && pathname === '/api/bot/tournaments') {
       return sendJson(res, 200, {
-        tournaments: db.tournaments.slice().reverse().slice(0, 25).map((t) => ({
+        tournaments: db.tournaments.filter((t) => !t.deletedAt).slice().reverse().slice(0, 25).map((t) => ({
           id: t.id,
           title: t.title,
           mode: t.mode,
@@ -1710,7 +1710,7 @@ async function handler(req, res) {
   const tournamentDetail = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)$/);
   if (req.method === 'GET' && tournamentDetail) {
     const auth = requireUser(req, res, db); if (!auth) return;
-    const tournament = db.tournaments.find((item) => item.id === tournamentDetail[1]);
+    const tournament = db.tournaments.find((item) => item.id === tournamentDetail[1] && !item.deletedAt);
     if (!tournament) return redirect(res, '/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     tournamentEngine.ensureTournament(tournament);
     return send(res, 200, views.tournamentDetailPage(db, auth.user, tournament, url.searchParams.get('msg') || ''));
@@ -2291,6 +2291,20 @@ async function handler(req, res) {
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament cancelled.'));
+  }
+
+  // Delete a past (completed or cancelled) tournament from every list. It is only hidden:
+  // prizes already paid, their ledger entries and player stats stay exactly as they are.
+  const deleteTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/delete$/);
+  if (req.method === 'POST' && deleteTournament) {
+    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === deleteTournament[1] && !item.deletedAt);
+    if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    if (!['completed', 'cancelled'].includes(String(tournament.status))) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Only finished or cancelled tournaments can be deleted. Cancel it first.'));
+    tournament.deletedAt = now(); tournament.deletedByUserId = auth.user.id;
+    audit(db, { actorUserId: auth.user.id, action: 'tournament_deleted', targetType: 'tournament', targetId: tournament.id, before: { title: tournament.title, status: tournament.status } });
+    saveDb(db);
+    return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament deleted.'));
   }
 
   // Unknown address: show the 404 inside the app shell when the visitor is signed in.

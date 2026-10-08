@@ -5161,3 +5161,20 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .mc-arrow{color:var(--ink-3);font-size:16px}
 .mc-join{display:grid;place-items:center;min-height:40px;border-radius:10px;background:var(--neon);color:#001a20;font-weight:800;font-size:14px;text-transform:uppercase;letter-spacing:.04em}
 .mcard.mc-simple:hover .mc-join{background:var(--neon-hover,var(--neon))}
+
+/* ===== Piece 12F: Admin → Matches ===== */
+.am-list{padding:0;overflow:hidden}
+.am-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 14px;align-items:center;padding:14px 16px;border-top:1px solid var(--hairline)}
+.am-row:first-child{border-top:0}
+.am-main{display:grid;gap:3px;min-width:0}
+.am-id{font-weight:800;color:inherit}
+.am-id code{font-size:12px;color:var(--ink-3);margin-left:6px}
+.am-players{font-size:14px;overflow-wrap:anywhere}
+.am-players b.up{color:#3ddc97}
+.am-state{justify-self:end;padding:4px 10px;border-radius:99px;border:1px solid var(--hairline-2);font-size:12px;font-weight:800;white-space:nowrap}
+.am-state.state-active,.am-state.state-ready{border-color:var(--neon-line);color:var(--neon)}
+.am-state.state-disputed,.am-state.state-staff_review{border-color:rgba(255,138,76,.5);color:#ff9a5c}
+.am-actions{grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.am-decide{display:flex;gap:8px;flex:1;flex-wrap:wrap;margin:0}
+.am-decide select{flex:0 1 300px;min-width:200px}
+.am-decide input{flex:1 1 220px;min-width:160px}

@@ -777,6 +777,58 @@ async function page(who, pathname, expected = 200, check = null) {
     if (money.length) problems.push('integrity check found: ' + money.map((i) => i.text).join(' | '));
   }
 
+  flowsRun++; // ---- Flow: Piece 12 staff tools (Admin → Matches, deletes) and clearing old match history
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    await page('admin', '/admin/matches', 200, (r) => { assert.match(r.body, /Every match on TokenBlox/); assert.match(r.body, /action="\/admin\/matches\/mat_[a-f0-9]+\/decide"/); });
+    await page('admin', '/admin/matches?tab=finished', 200);
+    await page('player', '/admin/matches', 403);
+    const noReason = await request('POST', '/admin/matches/' + ids.disputed + '/decide', { who: 'admin', form: { outcome: 'award_joiner', reason: '' } });
+    if (!/reason/i.test(decodeURIComponent(noReason.headers.location || ''))) problems.push('a match decision needs a reason: ' + noReason.headers.location);
+    if (readLive().matches.find((m) => m.id === ids.disputed).status === 'settled') problems.push('a decision without a reason must change nothing');
+    const byPlayer = await request('POST', '/admin/matches/' + ids.disputed + '/decide', { who: 'player', form: { outcome: 'award_creator', reason: 'I want to win this' } });
+    if (byPlayer.status !== 403) problems.push('players must not decide matches (got ' + byPlayer.status + ')');
+    const award = await request('POST', '/admin/matches/' + ids.disputed + '/decide', { who: 'admin', form: { outcome: 'award_joiner', reason: 'Joining side sent clear proof' } });
+    const decided = readLive().matches.find((m) => m.id === ids.disputed);
+    if (decided.status !== 'settled' || decided.winnerId !== decided.joinerId) problems.push('staff could not give the win to the joining side: ' + decodeURIComponent(award.headers.location || ''));
+    if (!(decided.events || []).some((e) => /Reason: Joining side sent clear proof/.test(e.text || ''))) problems.push('the players must see the staff reason');
+    // Cancel a waiting match from the list: the creator gets the entry back.
+    const waiting = readLive().matches.find((m) => m.status === 'waiting' && !m.tournamentId);
+    if (waiting) {
+      await request('POST', '/admin/matches/' + waiting.id + '/decide', { who: 'admin', form: { outcome: 'cancel', reason: 'Testing staff cancel' } });
+      const after = readLive();
+      if (after.matches.find((m) => m.id === waiting.id).status !== 'cancelled') problems.push('staff could not cancel a waiting match');
+      if (!after.ledger.some((e) => e.matchId === waiting.id && e.type === 'match_refund')) problems.push('a staff cancel must refund the locked entry');
+    }
+    // Deleting a finished tournament hides it everywhere; its prizes stay in the ledger.
+    const ledgerBefore = readLive().ledger.length;
+    const delOpen = await request('POST', '/admin/tournaments/' + ids.tournament + '/delete', { who: 'admin', form: {} });
+    if (!/Only%20finished/.test(delOpen.headers.location || '')) problems.push('an open tournament must not be deletable: ' + delOpen.headers.location);
+    const pastTrn = readLive().tournaments.find((t) => t.status === 'completed' && !t.deletedAt);
+    await request('POST', '/admin/tournaments/' + pastTrn.id + '/delete', { who: 'admin', form: {} });
+    if (!readLive().tournaments.find((t) => t.id === pastTrn.id).deletedAt) problems.push('a finished tournament could not be deleted');
+    await page('player', '/tournaments/' + pastTrn.id, 303);
+    await page('player', '/tournaments', 200, (r) => assert.ok(!r.body.includes(pastTrn.id), 'a deleted tournament is not listed'));
+    if (readLive().ledger.length < ledgerBefore) problems.push('deleting must never remove ledger entries');
+    // Deleting an ended giveaway hides it; an open one must be ended first.
+    const gw = readLive().giveaways || [];
+    const ended = gw.find((g) => g.status !== 'open' && !g.deletedAt), open = gw.find((g) => g.status === 'open');
+    if (open) { const r = await request('POST', '/admin/giveaways/' + open.id + '/delete', { who: 'admin', form: {} }); if (!/End%20or%20cancel/.test(r.headers.location || '')) problems.push('an open giveaway must not be deletable'); }
+    if (ended) {
+      await request('POST', '/admin/giveaways/' + ended.id + '/delete', { who: 'admin', form: {} });
+      await page('player', '/giveaways', 200, (r) => assert.ok(!r.body.includes(ended.id), 'a deleted giveaway is not listed'));
+    }
+    // Match history: only finished matches older than 3 days can be deleted from your list.
+    const rowsBefore = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
+    const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });
+    if (!/older%20than%203%20days/.test(cleared.headers.location || '')) problems.push('clearing match history failed: ' + cleared.headers.location);
+    const me = readLive().users.find((u) => u.id === ids.vortex.id);
+    if (!me.matchHistoryClearedBefore || Date.now() - Date.parse(me.matchHistoryClearedBefore) < 3 * 86400000 - 60000) problems.push('only matches older than 3 days may be cleared');
+    const rowsAfter = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
+    if (rowsAfter > rowsBefore) problems.push('clearing history must not add rows');
+    if (readLive().ledger.length < ledgerBefore) problems.push('clearing history must never remove ledger entries');
+  }
+
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
 
   if (problems.length) {

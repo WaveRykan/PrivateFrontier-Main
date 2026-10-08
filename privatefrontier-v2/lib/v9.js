@@ -1158,6 +1158,17 @@ async function handle(ctx){
     if(!result.error)saveDb(db);
     return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Giveaway started.')),true;
   }
+  // Delete a finished or cancelled giveaway from the list. It is only hidden: prizes already
+  // paid and their ledger entries stay exactly as they are.
+  const giveawayDelete=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/delete$/);
+  if(req.method==='POST'&&giveawayDelete){
+    const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayDelete[1]&&!x.deletedAt);
+    if(!g)return redirect(res,'/giveaways?msg='+encodeURIComponent('Giveaway not found.')),true;
+    if(g.status==='open')return redirect(res,'/giveaways?msg='+encodeURIComponent('End or cancel the giveaway before you delete it.')),true;
+    g.deletedAt=now();g.deletedByUserId=auth.user.id;
+    audit(db,{actorUserId:auth.user.id,action:'giveaway_deleted',targetType:'giveaway',targetId:g.id,before:{title:g.title,status:g.status}});
+    saveDb(db);return redirect(res,'/giveaways?msg='+encodeURIComponent('Giveaway deleted.')),true;
+  }
   const giveawayStaff=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/(draw|cancel)$/);
   if(req.method==='POST'&&giveawayStaff){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayStaff[1]);
@@ -1249,7 +1260,7 @@ async function handle(ctx){
 
   if(req.method==='GET'&&pathname==='/history'){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    return send(res,200,v.matchHistoryPage(db,auth.user,{tab:url.searchParams.get('tab')||'all'})),true;
+    return send(res,200,v.matchHistoryPage(db,auth.user,{tab:url.searchParams.get('tab')||'all',message:url.searchParams.get('msg')||''})),true;
   }
 
   const deletePreset=pathname.match(/^\/matches\/presets\/(0|1)\/delete$/);
@@ -1670,6 +1681,28 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent(offer.type==='double'?'Double accepted. Complete the ready check.':'Rematch accepted. Complete the ready check.')),true;
   }
 
+  // Match history → Delete old matches: hides every finished match older than 3 days from the
+  // player's own history. Nothing else changes (ledger, stats and the matches stay).
+  if(req.method==='POST'&&pathname==='/history/clear'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const cut=new Date(Date.now()-v.HISTORY_KEEP_MS).toISOString();
+    if(!auth.user.matchHistoryClearedBefore||auth.user.matchHistoryClearedBefore<cut)auth.user.matchHistoryClearedBefore=cut;
+    saveDb(db);return redirect(res,'/history?msg='+encodeURIComponent('Finished matches older than 3 days were deleted from your match history.')),true;
+  }
+  // Admin → Matches: every match, with cancel / give the win (reason required).
+  if(req.method==='GET'&&pathname==='/admin/matches'){
+    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    return send(res,200,require('./adminhtml').matchesAdminPage(db,auth.user,url.searchParams.get('msg')||'',{tab:url.searchParams.get('tab')||'',q:url.searchParams.get('q')||''})),true;
+  }
+  const adminDecide=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/decide$/);
+  if(req.method==='POST'&&adminDecide){
+    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    const body=await parseBody(req),m=db.matches.find(x=>x.id===adminDecide[1]);
+    const back=(msg)=>(redirect(res,'/admin/matches?tab='+(m&&['settled','cancelled','no_contest'].includes(m.status)?'finished':m&&m.status==='waiting'?'waiting':'live')+'&msg='+encodeURIComponent(msg)),true);
+    const result=staffDecideMatch(db,auth.user,m,String(body.outcome||''),String(body.reason||'').trim());
+    if(result.error)return back(result.error);
+    saveDb(db);return back(result.message);
+  }
   const adminMatch=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/v9-action$/);
   if(req.method==='POST'&&adminMatch){
     const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;const m=db.matches.find(x=>x.id===adminMatch[1]);if(!m)return redirect(res,'/admin'),true;const body=await parseBody(req),action=String(body.action||''),reason=String(body.reason||'').trim();if(reason.length<5)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff reason is required.')),true;const before={status:m.status,deadline:m.disputeDeadlineAt};
@@ -2092,6 +2125,35 @@ function entryHeld(db,matchId,userId){
 // The owner can change any match decision afterwards (a player-confirmed result, a staff award
 // or a refund). Everything the old decision paid or refunded is taken back through the ledger,
 // rating changes and a used Streak Shield are undone, then the new decision runs as usual.
+// Staff decision on any match from Admin → Matches. outcome: cancel | award_creator | award_joiner.
+// Unfinished matches: staff with Disputes (never their own match or a higher-ranked player's).
+// Finished matches: owner only, through changeMatchDecision (keeps the ledger history).
+function staffDecideMatch(db,staff,m,outcome,reason){
+  const roles=require('./roles');
+  if(!m)return {error:'Match not found.'};
+  if(!['cancel','award_creator','award_joiner'].includes(outcome))return {error:'Choose a decision.'};
+  if(reason.length<5)return {error:'Write a reason (at least 5 characters). The players see it.'};
+  if(m.source==='tournament'||m.tournamentId)return {error:'Tournament matches are decided on the tournament page.'};
+  if(matchPlayerIds(m).includes(staff.id)&&!roles.isOwner(staff))return {error:'You cannot decide a match you play in.'};
+  if(matchPlayerIds(m).some(uid=>uid!==staff.id&&!roles.canActOn(staff,db.users.find(u=>u.id===uid))))return {error:'A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.'};
+  const before={status:m.status,winnerId:m.winnerId||null};
+  const finished=['settled','cancelled','no_contest'].includes(m.status);
+  if(finished){
+    if(!roles.isOwner(staff))return {error:'This match is finished. Only the owner can change it.'};
+    const r=changeMatchDecision(db,staff,m,outcome==='cancel'?'no_contest':outcome,reason);
+    if(r.error)return r;
+  }else if(outcome==='cancel'){
+    refund(db,m,'Cancelled by staff: '+reason,['waiting','ready'].includes(m.status)?'cancelled':'no_contest');
+  }else{
+    if(!m.joinerId)return {error:'Nobody joined this match yet. You can only cancel it.'};
+    if(matchPlayerIds(m).some(uid=>!hasEntryLock(db,m.id,uid)))return {error:'Not every player has paid an entry yet (the ready check is not done). You can only cancel it.'};
+    if(!settle(db,m,outcome==='award_creator'?m.creatorId:m.joinerId,'staff',reason))return {error:'This match could not be settled.'};
+  }
+  addSystem(m,'Staff decision: '+(outcome==='cancel'?'cancelled and refunded':'win given to the '+(outcome==='award_creator'?'creating':'joining')+' side')+'. Reason: '+reason,'staff_action',staff.id);
+  audit(db,{actorUserId:staff.id,action:'staff_match_decision',targetType:'match',targetId:m.id,before,after:{status:m.status,winnerId:m.winnerId||null,outcome,reason}});
+  return {ok:true,message:outcome==='cancel'?'Match cancelled. Every locked entry was refunded.':'Win given. Winnings were paid.'};
+}
+
 function changeMatchDecision(db,owner,match,outcome,reason){
   if(match.source==='tournament'||match.tournamentId)return {error:'Change tournament results on the tournament page (Staff tab).'};
   if(!['award_creator','award_joiner','no_contest'].includes(outcome))return {error:'Choose a new decision.'};
@@ -2226,4 +2288,4 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
 }
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

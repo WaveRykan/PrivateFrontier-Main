@@ -323,13 +323,13 @@ function vipPage(db,user,message=''){
 }
 function giveawaysPage(db,user,message=''){
   const G=require('./giveaways'),roles=require('./roles'),staff=roles.can(db,user,'giveaways'),vip=shop.isVip(user);
-  const list=(db.giveaways||[]).slice().sort((a,b)=>(a.status==='open'?0:1)-(b.status==='open'?0:1)||Date.parse(b.createdAt||0)-Date.parse(a.createdAt||0));
+  const list=(db.giveaways||[]).filter(g=>!g.deletedAt).slice().sort((a,b)=>(a.status==='open'?0:1)-(b.status==='open'?0:1)||Date.parse(b.createdAt||0)-Date.parse(a.createdAt||0));
   const open=list.filter(g=>g.status==='open'),past=list.filter(g=>g.status!=='open').slice(0,12);
   const name=(uid)=>'@'+(db.users.find(u=>u.id===uid)?.username||'player');
   const card=(g)=>{
     const entered=g.entrantIds.includes(user.id),problem=G.canEnter(user,g);
     const enter=g.status!=='open'?'':entered?'<span class="gw-entered">✓ You are entered</span>':problem?(problem.includes('VIP')?`<a class="button vip small" href="/vip">VIP only · View perks</a>`:`<span class="muted">${esc(problem)}</span>`):`<form method="post" action="/giveaways/${esc(g.id)}/enter"><button class="primary" type="submit">Enter giveaway</button></form>`;
-    const staffTools=staff&&g.status==='open'?`<div class="gw-staff"><form method="post" action="/admin/giveaways/${esc(g.id)}/draw" data-confirm="Draw the winners now and pay the prize?" data-confirm-tone="danger"><button class="secondary small" type="submit">Draw now</button></form><form method="post" action="/admin/giveaways/${esc(g.id)}/cancel" data-confirm="Cancel this giveaway? Nobody wins." data-confirm-tone="danger" data-confirm-title="Cancel the giveaway?"><button class="danger small" type="submit">Cancel</button></form></div>`:'';
+    const staffTools=staff&&g.status==='open'?`<div class="gw-staff"><form method="post" action="/admin/giveaways/${esc(g.id)}/draw" data-confirm="Draw the winners now and pay the prize?" data-confirm-tone="danger"><button class="secondary small" type="submit">Draw now</button></form><form method="post" action="/admin/giveaways/${esc(g.id)}/cancel" data-confirm="Cancel this giveaway? Nobody wins." data-confirm-tone="danger" data-confirm-title="Cancel the giveaway?"><button class="danger small" type="submit">Cancel</button></form></div>`:staff?`<div class="gw-staff"><form method="post" action="/admin/giveaways/${esc(g.id)}/delete" data-confirm="Delete this giveaway from the list? Prizes already paid stay paid." data-confirm-tone="danger" data-confirm-title="Delete the giveaway?"><button class="danger-outline small" type="submit">Delete</button></form></div>`:'';
     return `<article class="gw-card ${esc(g.status)}${g.vipOnly?' vip-only':''}"><div class="gw-top">${g.vipOnly?'<em class="vip-badge">VIP</em>':'<em class="gw-all">Everyone</em>'}<span class="gw-state">${g.status==='open'?'Ends in '+base.countdown(g.endsAt,'now'):g.status==='ended'?'Ended '+base.localTime(g.endedAt,'short'):'Cancelled'}</span></div><h3>${esc(g.title)}</h3><div class="gw-prize">${base.tokenIcon('small')}<b>${tokenNumber(g.prizeCents)}</b><small>${g.winnerCount>1?'each, '+g.winnerCount+' winners':'1 winner'}</small></div><p class="gw-meta">${g.entrantIds.length} entr${g.entrantIds.length===1?'y':'ies'}${g.status==='ended'?' · Winner'+(g.winnerIds.length===1?'':'s')+': '+(g.winnerIds.map(name).join(', ')||'nobody entered'):''}</p>${enter}${staffTools}</article>`;
   };
   const createForm=staff?`<form class="panel gw-create" method="post" action="/admin/giveaways"><div class="panel-head"><div><h3>Start a giveaway</h3><span>Winners are drawn fairly at random when it ends and paid straight away.</span></div></div><div class="gw-create-grid"><label><span>Title</span><input name="title" maxlength="60" required placeholder="Weekend VIP drop"></label><label><span>Prize per winner (Tokens)</span><input type="number" name="prizeTokens" min="0.5" step="0.5" value="5" required></label><label><span>Winners</span><select name="winners">${[1,2,3,5,10].map(n=>`<option value="${n}">${n}</option>`).join('')}</select></label><label><span>Runs for</span><select name="minutes">${[[30,'30 minutes'],[60,'1 hour'],[180,'3 hours'],[720,'12 hours'],[1440,'1 day'],[4320,'3 days'],[10080,'7 days']].map(([v,l])=>`<option value="${v}"${v===1440?' selected':''}>${l}</option>`).join('')}</select></label><label><span>Who can enter</span><select name="vipOnly"><option value="1">VIP members only</option><option value="0">Everyone</option></select></label></div><button class="primary" type="submit">Start giveaway</button></form>`:'';
@@ -431,8 +431,8 @@ function profilePage(db,user,target=user,message=''){
   const shownDisplay=hideName?'Streamer':(target.displayName||target.username),shownUsername=hideName?'hidden':target.username,shownDiscord=hideName?'hidden':target.discordUsername;
   const encounters=db.matches.filter(x=>x.status==='settled'&&participantForView(x,user.id)&&participantForView(x,target.id)&&sideFor(x,user.id)&&sideFor(x,target.id)&&sideFor(x,user.id)!==sideFor(x,target.id)).length;
   const connections=target.connections||{};
-  const history=db.matches.filter(x=>x.status==='settled'&&participantForView(x,target.id)).slice().sort((x,y)=>new Date(y.settledAt||y.createdAt)-new Date(x.settledAt||x.createdAt)).slice(0,12);
-  const tournamentHistory=(db.tournaments||[]).map(t=>{
+  const history=db.matches.filter(x=>x.status==='settled'&&participantForView(x,target.id)&&!historyHidden(target,x)).slice().sort((x,y)=>new Date(y.settledAt||y.createdAt)-new Date(x.settledAt||x.createdAt)).slice(0,12);
+  const tournamentHistory=(db.tournaments||[]).filter(t=>!t.deletedAt).map(t=>{
     tournamentEngine.ensureTournament(t);
     const entrant=(t.entrants||[]).find(item=>tournamentEngine.entrantPlayerIds(db,t,item.id).includes(target.id));
     return entrant?{t,entrant}:null;
@@ -482,7 +482,7 @@ function matchesPage(db,user,message='',filters={}){
   const availableAll=db.matches.filter(m=>m.status==='waiting'&&!participantForView(m,user.id)&&m.visibility!=='private');
   const ongoingAll=db.matches.filter(m=>['ready','active','confirming','disputed','staff_review'].includes(m.status)&&m.visibility!=='private'&&m.spectatorVisible!==false);
   const available=applyFilters(availableAll),ongoing=applyFilters(ongoingAll),shown=tab==='ongoing'?ongoing:available;
-  const mine=db.matches.filter(m=>participantForView(m,user.id)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0)).slice(0,5);
+  const mine=db.matches.filter(m=>participantForView(m,user.id)&&!historyHidden(user,m)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0)).slice(0,5);
   const recentMap=new Map();
   for(const m of db.matches.slice().reverse()){
     if(m.status!=='settled'||!participantForView(m,user.id))continue;
@@ -959,7 +959,7 @@ function searchPage(db,user,q=''){
   const found=query?require('./playercard').searchPlayers(db,q,{limit:20,includeHidden:user.isAdmin}):[];
   const teams=query?db.teams.filter(t=>(t.name||'').toLowerCase().includes(query)).slice(0,10):[];
   const matches=query?db.matches.filter(m=>String(m.id).toLowerCase().includes(query)).slice(0,10):[];
-  const tournaments=query?db.tournaments.filter(t=>String(t.id).toLowerCase().includes(query)||(t.title||'').toLowerCase().includes(query)).slice(0,10):[];
+  const tournaments=query?db.tournaments.filter(t=>!t.deletedAt).filter(t=>String(t.id).toLowerCase().includes(query)||(t.title||'').toLowerCase().includes(query)).slice(0,10):[];
   const playerRow=(r)=>{const u=r.user;return `<a class="panel search-result search-player" href="/players/${encodeURIComponent(u.username)}" data-player-card="${esc(u.username)}">${avatar(u,'md')}<span class="search-player-text"><b class="${require('./playercard').isVip(u)?'vip-name':''}">${esc(u.displayName||u.username)}</b><small>@${esc(u.username)} · ${r.stats.wins}W ${r.stats.losses}L${r.matchedOn&&!['username','display name'].includes(r.matchedOn)?' · matched on '+esc(r.matchedOn):''}</small></span>${rankBadge(u,true)}</a>`};
   return base.layout({title:'Search',user,active:'search',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">SEARCH</div><h1>Find players</h1><p class="muted">Search by TokenBlox username, display name, Discord username or ID, or Roblox username. Also finds teams, match IDs and tournaments.</p></div></section><form class="player-search"><input name="q" value="${esc(q)}" placeholder="Name, @username, Discord or Roblox" autofocus><button class="primary">Search</button></form>${query?`<section class="search-results">${found.length?`<h3 class="search-group">Players</h3>${found.map(playerRow).join('')}`:''}${teams.length?'<h3 class="search-group">Teams</h3>':''}${teams.map(x=>`<a class="panel search-result" href="/teams"><b>${esc(x.name)}</b><span>Team</span></a>`).join('')}${matches.length?'<h3 class="search-group">Matches</h3>':''}${matches.map(x=>`<a class="panel search-result" href="/matches/${esc(x.id)}"><b>${esc(x.id)}</b><span>Match · ${esc(x.status)}</span></a>`).join('')}${tournaments.length?'<h3 class="search-group">Tournaments</h3>':''}${tournaments.map(x=>`<a class="panel search-result" href="/tournaments/${esc(x.id)}"><b>${esc(x.title)}</b><span>Tournament</span></a>`).join('')}${!found.length&&!teams.length&&!matches.length&&!tournaments.length?'<div class="panel empty-state">No results. Try part of a name, a Discord username or a Roblox username.</div>':''}</section>`:''}</main>`});
 }
@@ -1025,6 +1025,15 @@ function adminGiftCardsPage(db,user,message='',filters={}){
 }
 
 // What a match meant for one player, worked out from their own ledger entries for it.
+// Match history a player cleared: finished matches older than 3 days can be removed from their
+// own history (Match history → Delete old matches). Only the list changes: wallet transactions,
+// stats, ranks and the matches themselves stay.
+const HISTORY_KEEP_MS=3*86400000;
+function matchEndMs(m){return Date.parse(m.settledAt||m.cancelledAt||m.createdAt||0)||0;}
+function historyHidden(u,m){
+  const cut=Date.parse(u?.matchHistoryClearedBefore||0);
+  return Boolean(cut)&&['settled','cancelled','no_contest'].includes(String(m.status))&&matchEndMs(m)<cut;
+}
 function matchOutcomeFor(db,m,userId){
   const net=(db.ledger||[]).filter(e=>e.matchId===m.id&&e.userId===userId).reduce((s,e)=>s+Number(e.amountCents||0),0);
   const side=sideFor(m,userId),opp=side==='creator'?sideIds(m,'joiner'):side==='joiner'?sideIds(m,'creator'):[];
@@ -1048,15 +1057,16 @@ function monthStartMs(nowMs=Date.now()){const d=new Date(nowMs);return Date.UTC(
 function nextMonthStartMs(nowMs=Date.now()){const d=new Date(nowMs);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)}
 function matchHistoryPage(db,user,filters={}){
   const start=monthStartMs(),tab=['all','won','lost','refunded','live'].includes(filters.tab)?filters.tab:'all';
-  const mine=db.matches.filter(m=>matchPlayerIds(m).includes(user.id)&&Date.parse(m.createdAt||0)>=start).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0));
+  const mine=db.matches.filter(m=>matchPlayerIds(m).includes(user.id)&&Date.parse(m.createdAt||0)>=start&&!historyHidden(user,m)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0));
   const rows=mine.map(m=>({m,o:matchOutcomeFor(db,m,user.id)}));
+  const oldCount=db.matches.filter(m=>matchPlayerIds(m).includes(user.id)&&['settled','cancelled','no_contest'].includes(String(m.status))&&!historyHidden(user,m)&&Date.now()-matchEndMs(m)>HISTORY_KEEP_MS).length;
   const counts={all:rows.length};for(const r of rows)counts[r.o.key]=(counts[r.o.key]||0)+1;
   const shown=tab==='all'?rows:rows.filter(r=>r.o.key===tab);
   const won=counts.won||0,lost=counts.lost||0,net=rows.filter(r=>r.o.finished).reduce((s,r)=>s+r.o.net,0);
   const monthName=new Date(start).toLocaleString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'});
   const tabLink=(key,label)=>`<a class="${tab===key?'active':''}" href="/history${key==='all'?'':'?tab='+key}">${label}<span class="tab-count">${counts[key]||0}</span></a>`;
-  return base.layout({title:'Match history',user,active:'history',body:`<main class="app-shell narrow-wide">
-    <section class="page-head"><div><div class="eyebrow"><a href="/matches">MATCHES</a> / HISTORY</div><h1>Match history</h1><p class="muted">${esc(monthName)} · starts fresh on the 1st of every month (UTC). Next reset in ${base.countdown(new Date(nextMonthStartMs()).toISOString(),'a moment')}.</p></div><div class="page-head-actions"><a class="button secondary" href="/transactions">All transactions</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
+  return base.layout({title:'Match history',user,active:'history',body:`<main class="app-shell narrow-wide">${notice(filters.message||'')}
+    <section class="page-head"><div><div class="eyebrow"><a href="/matches">MATCHES</a> / HISTORY</div><h1>Match history</h1><p class="muted">${esc(monthName)} · starts fresh on the 1st of every month (UTC). Next reset in ${base.countdown(new Date(nextMonthStartMs()).toISOString(),'a moment')}.</p></div><div class="page-head-actions"><form method="post" action="/history/clear" data-confirm="Delete every finished match older than 3 days from your match history? Your wallet transactions, stats and rank stay the same." data-confirm-tone="danger" data-confirm-title="Delete old match history?"><button class="danger-outline" type="submit"${oldCount?'':' disabled title="Only finished matches older than 3 days can be deleted"'}>Delete old matches${oldCount?' ('+oldCount+')':''}</button></form><a class="button secondary" href="/transactions">All transactions</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
     <section class="history-summary"><article class="stat"><div class="stat-label">PLAYED</div><div class="stat-value">${won+lost}</div><div class="stat-sub">finished this month</div></article><article class="stat good"><div class="stat-label">WON</div><div class="stat-value">${won}</div><div class="stat-sub">${won+lost?Math.round(won/(won+lost)*100)+'% win rate':'no results yet'}</div></article><article class="stat bad"><div class="stat-label">LOST</div><div class="stat-value">${lost}</div><div class="stat-sub">${counts.refunded||0} refunded</div></article><article class="stat ${net>0?'good':net<0?'bad':''}"><div class="stat-label">NET TOKENS</div><div class="stat-value">${net>0?'+':net<0?'−':''}${money(Math.abs(net))}</div><div class="stat-sub">after entries and prizes</div></article></section>
     <nav class="tab-row" aria-label="Match result">${tabLink('all','All')}${tabLink('won','Won')}${tabLink('lost','Lost')}${tabLink('refunded','Refunded')}${tabLink('live','In progress')}</nav>
     <section class="panel match-rows">${shown.length?shown.map(r=>matchRow(db,r.m,user)).join(''):`<div class="empty-state"><b>${rows.length?'Nothing in this tab.':'No matches yet this month.'}</b><span>${rows.length?'Try the All tab.':'Your matches from '+esc(monthName)+' will show up here.'}</span><a class="button primary small" href="/matches">Find a match</a></div>`}</section>
@@ -1121,4 +1131,4 @@ function joinCodePage(db,user,{message='',code=''}={}){
     <script nonce="${CSP_MARK}">(()=>{const i=document.getElementById('jcCode');if(!i)return;const fmt=()=>{const raw=i.value.toUpperCase().replace(/[^0-9A-Z]/g,'').slice(0,8);i.value=raw.length>4?raw.slice(0,4)+' '+raw.slice(4):raw};i.addEventListener('input',fmt);fmt();if(!i.value)i.focus()})()</script>
   </main>`});
 }
-module.exports={vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};
+module.exports={HISTORY_KEEP_MS,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};
