@@ -62,6 +62,7 @@ function messageForMatch(match,userId,text,staff=false){
 // player's explanation into the chat, and alerts every staff member (website + Discord DM).
 const STAFF_CALL_LABELS={not_marking:'Opponent is not reporting the right result',cheating:'Opponent is cheating',rules:'Rules or settings were broken',host_server:'Problem with the host server',left:'A player left or is AFK',technical:'Technical problem',match_issue:'Match issue',other:'Something else'};
 // "@name", or "Your opponent" while that player is still hidden from the recipient.
+const codeAttempts=new Map();
 function nameFor(db,match,recipientId,actor){
   const identity=require('./identity');
   const recipient=db.users.find(u=>u.id===recipientId);
@@ -1048,16 +1049,37 @@ async function handle(ctx){
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return redirect(res,'/matches?msg='+encodeURIComponent('Match creation is temporarily unavailable.')),true;
     if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings);if(result.limit)return redirect(res,'/matches?'+matchLimitQuery(result.limit,auth.user.id)),true;if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
   }
-  if(req.method==='GET'&&pathname==='/matches/code'){
-    const auth=requireUser(req,res,db);if(!auth)return true;const base=require('./html'),msg=url.searchParams.get('msg')||'';return send(res,200,base.layout({title:'Join by code',user:auth.user,active:'matches',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">PRIVATE MATCH</div><h1>Join by code</h1><p class="muted">Ask the match creator for their private code.</p></div><div class="page-head-actions"><a class="button secondary" href="/matches">← Matches</a></div></section>${msg?`<div class="error">${base.esc(msg)}</div>`:''}<form class="panel stack" method="post" action="/matches/code"><label>Private match code</label><input name="code" maxlength="16" autocomplete="off" autocapitalize="characters" placeholder="e.g. 7KD2QX" required><button class="primary" type="submit">Find match</button></form></main>`})),true;
-  }
-  if(req.method==='POST'&&pathname==='/matches/code'){
-    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req),code=String(body.code||'').trim().toUpperCase(),match=db.matches.find(m=>m.visibility==='private'&&m.privateCode===code&&m.status==='waiting');if(!match)return redirect(res,'/matches/code?msg='+encodeURIComponent('Private match code not found or expired.')),true;return redirect(res,'/matches/'+match.id),true;
+  // Join by code. The code only opens the match (so the player can check it); joining is the
+  // normal Join button. Entering a valid code is remembered on the match, which lets that
+  // player open and join it even with spectators switched off.
+  if((req.method==='GET'||req.method==='POST')&&pathname==='/matches/code'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const body=req.method==='POST'?await parseBody(req):{};
+    const raw=String(req.method==='POST'?body.code||'':url.searchParams.get('code')||'');
+    const code=raw.toUpperCase().replace(/[\s-]/g,'');
+    const page=(message,status=400)=>(send(res,status,v.joinCodePage(db,auth.user,{message,code:raw.slice(0,12)})),true);
+    if(req.method==='GET'&&!raw)return page(String(url.searchParams.get('msg')||'').slice(0,200),200);
+    if(!/^[0-9A-F]{8}$/.test(code))return page(code.length!==8?'A private code has 8 characters. Check that you copied all of it.':'Private codes only use the letters A–F and the numbers 0–9. Check for a mistyped letter (for example O instead of 0).');
+    const tries=(codeAttempts.get(auth.user.id)||[]).filter(t=>Date.now()-t<60000);
+    if(tries.length>=10)return page('Too many tries. Wait a minute and try again.');
+    const match=db.matches.find(m=>m.visibility==='private'&&m.privateCode===code&&!m.invitedUserId);
+    if(match)applyDeadlines(db,match);
+    if(!match||match.status!=='waiting'){
+      tries.push(Date.now());codeAttempts.set(auth.user.id,tries);
+      const why=!match?'No private match has this code. Ask your friend to check it, or to send you the invite link.'
+        :['cancelled','no_contest'].includes(match.status)&&!match.joinerId?'This code no longer works: it expired or the match was cancelled. Ask your friend for a new code.'
+        :'Somebody already joined this match, so the code no longer works.';
+      if(match)saveDb(db);
+      return page(why);
+    }
+    if(match.creatorId===auth.user.id||participant(match,auth.user.id))return redirect(res,'/matches/'+match.id),true;
+    match.codeAccessUserIds=[...new Set([...(match.codeAccessUserIds||[]),auth.user.id])].slice(-50);
+    saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Code accepted. Check the match, then press Join.')),true;
   }
 
   const matchView=pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
   if(req.method==='GET'&&matchView){
-    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;let changed=applyDeadlines(db,match);if(markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!auth.user.isAdmin)return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;let changed=applyDeadlines(db,match);if(markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!auth.user.isAdmin)return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
   }
   const matchLive=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/live$/);
   if(req.method==='GET'&&matchLive){
@@ -1088,6 +1110,7 @@ async function handle(ctx){
     applyDeadlines(db,match);
     if(match.status!=='waiting'){saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Match expired.')),true}
     if(participant(match,auth.user.id))return redirect(res,'/matches/'+match.id),true;
+    if(match.visibility==='private'&&!match.invitedUserId&&!(match.codeAccessUserIds||[]).includes(auth.user.id))return redirect(res,'/matches/code?msg='+encodeURIComponent('Enter the private code first.')),true;
     const body=await parseBody(req);
     let joinerPlayerIds=[auth.user.id],joinerTeamId=null,joinerTeammate=null;
     if(match.mode==='2v2'){

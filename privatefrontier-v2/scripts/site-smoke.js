@@ -197,6 +197,27 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/Challenge%20declined/.test(decline.headers.location || '')) problems.push('challenged player could not decline: ' + decline.headers.location);
     await page('player', challengePath, 200, (r) => assert.match(visibleText(r.body), /declined the challenge/, 'the match explains it was declined'));
   }
+  flowsRun++; // ---- Flow: join by code opens the private match, with clear errors for bad codes
+  const priv = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: '100', firstTo: '3+2', ruleset: 'Standard', platformPreference: 'both', visibility: 'private' } });
+  const privPath = (priv.headers.location || '').split('?')[0];
+  if (priv.status !== 303 || !/^\/matches\/mat_/.test(privPath)) problems.push('private match was not created: ' + priv.status + ' ' + (priv.headers.location || ''));
+  else {
+    const privPage = (await request('GET', privPath, { who: 'player' })).body;
+    const code = (privPage.match(/data-copy="([0-9A-F]{8})"/) || [])[1];
+    if (!code) problems.push('the private code is not shown to the creator');
+    else {
+      if (!privPage.includes('/matches/code?code=' + code)) problems.push('the creator should get an invite link with the code');
+      const bad = await request('POST', '/matches/code', { who: 'rival', form: { code: 'ABC' } });
+      if (bad.status !== 400 || !/8 characters/.test(visibleText(bad.body))) problems.push('a short code should explain that codes have 8 characters');
+      const wrong = await request('POST', '/matches/code', { who: 'rival', form: { code: '00000000' } });
+      if (wrong.status !== 400 || !/No private match has this code/.test(visibleText(wrong.body))) problems.push('an unknown code should say so');
+      const blocked = await request('POST', privPath + '/join', { who: 'rival', form: {} });
+      if (!/code/.test(decodeURIComponent(blocked.headers.location || ''))) problems.push('joining a private match without its code should ask for the code');
+      await page('rival', '/matches/code?code=' + code.slice(0, 4) + '-' + code.slice(4), 303);
+      await page('rival', privPath, 200, (r) => assert.match(visibleText(r.body), /first to 3, win by 2/i, 'the match room explains 3+2'));
+    }
+    await request('POST', privPath + '/cancel-before-start', { who: 'player', form: {} });
+  }
   await request('POST', '/admin/users/' + ids.vortex.id + '/vip', { who: 'admin', form: { days: '0', reason: 'Smoke test over', returnTo: '/admin/users' } });
   flowsRun++; // ---- Flow: Roblox linking explains itself when it is not switched on
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });

@@ -4642,3 +4642,132 @@ dialog.pf-popup.tone-warn{border-top-color:#ff9f43}
 dialog.pf-popup.tone-ok{border-top-color:#2ee6a6}
 dialog.pf-popup .pf-confirm-actions{flex-wrap:wrap}
 dialog.pf-popup .pf-confirm-actions .button{min-height:42px;display:inline-flex;align-items:center;justify-content:center}
+
+/* ==========================================================================
+   Piece 10A: every control in the site style.
+   Styled drop-downs everywhere, number/file/date inputs, disclosure rows,
+   disabled buttons, red staff buttons, and the remaining yellow buttons and
+   selected states moved to the site's blue. Gold stays for Tokens, prizes,
+   medals and VIP.
+   ========================================================================== */
+/* Drop-downs: in a row of controls they size like their neighbours */
+.pf-select.pf-inline{width:auto;flex:1 1 160px;min-width:130px}
+.filter-bar .pf-select.pf-inline{flex:1 1 150px}
+.pf-select.pf-compact{width:auto;min-width:120px;flex:none}
+.pf-select.pf-compact .pf-select-button{min-height:34px!important;padding:0 10px!important;font-size:13px!important}
+.pf-select-button{border-radius:var(--r)!important;background:rgba(8,8,10,.8)!important}
+.pf-select-button:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
+.pf-select-button:disabled{opacity:.55;cursor:not-allowed}
+.pf-select-button:disabled:hover{border-color:var(--hairline-2)!important}
+select:not([data-native]){cursor:pointer}
+/* Number inputs: no browser spinners */
+input[type=number]{-moz-appearance:textfield;appearance:textfield}
+input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+/* Date and time: the picker icon in the site blue */
+input[type=datetime-local]{color-scheme:dark}
+input[type=datetime-local]::-webkit-calendar-picker-indicator{filter:invert(72%) sepia(84%) saturate(2000%) hue-rotate(150deg) brightness(102%);cursor:pointer;opacity:.9}
+/* File inputs: the button looks like our secondary button */
+input[type=file]{font-size:13px!important;color:var(--ink-2)!important}
+input[type=file]::file-selector-button{margin-right:10px;min-height:34px;padding:0 14px;border:1px solid var(--hairline-2);border-radius:var(--r);background:rgba(255,255,255,.05);color:var(--ink);font:600 13px Rubik,system-ui,sans-serif;cursor:pointer;transition:border-color .15s,background .15s}
+input[type=file]::file-selector-button:hover{border-color:var(--neon-line);background:var(--neon-soft);color:var(--neon)}
+/* Disclosure rows: our chevron instead of the browser triangle */
+details.team-activity>summary,details.td-group-matches>summary,details.token-request-history>summary,details.gift-card-redemptions>summary{list-style:none;display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:var(--ink-2);font-size:14px}
+details.team-activity>summary::-webkit-details-marker,details.td-group-matches>summary::-webkit-details-marker,details.token-request-history>summary::-webkit-details-marker,details.gift-card-redemptions>summary::-webkit-details-marker,details.td-dq>summary::-webkit-details-marker{display:none}
+details.team-activity>summary::before,details.td-group-matches>summary::before,details.token-request-history>summary::before,details.gift-card-redemptions>summary::before{content:"";width:7px;height:7px;flex:none;border-right:2px solid var(--neon);border-bottom:2px solid var(--neon);transform:rotate(-45deg);transition:transform .15s}
+details[open].team-activity>summary::before,details[open].td-group-matches>summary::before,details[open].token-request-history>summary::before,details[open].gift-card-redemptions>summary::before{transform:rotate(45deg)}
+details.team-activity>summary:hover,details.td-group-matches>summary:hover,details.token-request-history>summary:hover,details.gift-card-redemptions>summary:hover{color:var(--neon)}
+/* Disabled buttons look disabled */
+button:disabled,.button[aria-disabled=true],button[disabled]{opacity:.5;cursor:not-allowed;box-shadow:none!important;transform:none!important}
+button:disabled:hover{filter:none}
+button.primary:disabled:hover,button:not([class]):disabled:hover{background:var(--neon)!important;border-color:var(--neon)!important}
+/* Red buttons for important staff actions (links too); no blue glow on red */
+.button.danger,button.danger{display:inline-flex;align-items:center;justify-content:center;border:1px solid #ff4d5e!important;background:#ff4d5e!important;color:#fff!important}
+.button.danger:hover,button.danger:hover{background:#ff6574!important;border-color:#ff6574!important;box-shadow:0 0 20px rgba(255,77,94,.25)!important}
+.danger-outline{padding:0 16px}
+.danger-outline:hover{box-shadow:0 0 18px rgba(255,92,122,.18)!important}
+@media(max-width:760px){.danger-outline.small,.mod-inline .danger-outline,td .danger-outline{width:auto}}
+/* Any dialog without its own style still gets the site look */
+dialog{background:#121214;color:var(--ink);border:1px solid var(--hairline-2);border-radius:var(--r-lg)}
+dialog::backdrop{background:rgba(0,0,0,.62)}
+/* Yellow buttons and selected states -> the site blue */
+.tournament-cta,.token-buy-open,.token-purchase-submit,.double-button{background:var(--neon)!important;color:#001a20!important;border:1px solid var(--neon)!important}
+.tournament-cta:hover,.token-buy-open:hover,.token-purchase-submit:hover,.double-button:hover{background:var(--neon-hover)!important;border-color:var(--neon-hover)!important}
+.home-primary-button{border:1px solid var(--neon)!important;background:var(--neon)!important;color:#001a20!important;box-shadow:0 10px 30px rgba(0,229,255,.12)!important;font-size:14px!important}
+.home-primary-button:hover{background:var(--neon-hover)!important;filter:none}
+.home-secondary-button{font-size:14px!important}
+.live-match-tabs a.active{background:var(--neon)!important;color:#001a20!important}
+.live-match-tabs a.active span{background:rgba(0,0,0,.16)!important;color:#001a20!important}
+.customize-tabs button.active{border-bottom-color:var(--neon)!important}
+.cosmetic-option:hover,.cosmetic-option:has(input:checked){border-color:var(--neon-line)!important;background:var(--neon-soft)!important}
+.profile-customize-form>header small{color:var(--neon)!important}
+.token-package:has(input:checked){background:var(--neon-soft)!important;box-shadow:inset 3px 0 var(--neon)!important}
+.segmented-options input:checked+span,.entry-compact input:checked+span{border-color:var(--neon-line)!important;background:var(--neon-soft)!important;color:var(--neon)!important}
+.entry-chip input:checked+span{border-color:var(--neon)!important;background:var(--neon-soft)!important;box-shadow:inset 0 0 0 1px var(--neon)!important}
+.shop-token:has(input:checked){border-color:var(--neon)!important;box-shadow:0 0 0 1px var(--neon)!important}
+.match-offer-dialog{border-color:var(--neon-line)!important}
+.offer-dialog-mark{background:var(--neon-soft)!important;border-color:var(--neon-line)!important;color:var(--neon)!important}
+.match-offer-state,.match-offer-received{border-color:var(--neon-line)!important;background:var(--neon-soft)!important}
+.mr-invite b{color:var(--neon)!important}
+.mr-invite:hover{border-color:var(--neon-line)!important;background:#15151b!important;color:inherit!important}
+.mr-copy{font-size:12px!important}
+.mr-copy:hover{border-color:var(--neon-line)!important;color:var(--neon)!important;background:#1a1a20!important;box-shadow:none!important}
+.nav-live-match{border-color:var(--neon-line)!important;background:var(--neon-soft)!important;color:var(--neon)!important}
+.nav-live-match:hover{background:rgba(0,229,255,.14)!important}
+.nav-live-match.waiting i{border-color:var(--neon)!important}
+.tb-view:hover{border-color:var(--neon-line)!important}
+.support-category em{color:var(--neon)!important;letter-spacing:.04em!important}
+.home-tournament-card:hover,.tournament-mini-card:hover{border-color:var(--neon-line)!important}
+.tournament-format-guide button:hover{border-color:var(--neon-line)!important;color:var(--neon)!important}
+.icon-btn:hover{background:rgba(255,255,255,.06)!important;border-color:var(--neon-line)!important;color:var(--neon)!important;box-shadow:none!important}
+.trn-search button{background:rgba(255,255,255,.05);border:1px solid var(--hairline-2);color:var(--ink)}
+.trn-search button:hover{background:var(--neon-soft);border-color:var(--neon-line);color:var(--neon)}
+/* Disqualify: our red outline button */
+details.td-dq>summary{border-color:rgba(255,107,125,.4)!important;color:#ff8a9a!important;border-radius:var(--r)!important;min-height:34px;font-size:13px}
+details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-color:#ff5c7a!important;color:#fff!important}
+/* Support pages: larger, sharper text with stronger contrast. Layout unchanged. */
+.support-message p{font-size:15px!important;font-weight:400;line-height:1.55;color:var(--ink)!important}
+.support-message-meta b{font-size:13.5px!important;color:var(--ink)!important}
+.support-message-meta span{font-size:13px!important;color:var(--ink-3)!important}
+.support-message .delivery{font-size:12.5px!important;color:var(--ink-3)!important}
+.file-card{font-size:13px!important;color:var(--ink-2)!important}
+.support-chat-panel .panel-head span{font-size:13px!important;color:var(--ink-3)!important}
+.support-inline-controls small,.attachment-form small,.attachment-picker{font-size:13px!important;color:var(--ink-3)!important}
+.support-thread-sidebar .stack label,.resolution-box label,.reopen-form-inline label,.support-chat-shell .stack label{text-transform:none!important;letter-spacing:0!important;font-size:13.5px!important;font-weight:600!important;color:var(--ink-2)!important}
+.support-chat-shell .summary-card small,.support-layout .summary-card small{font-size:12.5px!important;color:var(--ink-3)!important}
+.support-chat-shell .summary-card p,.support-layout .summary-card p{font-size:13.5px!important;color:var(--ink-2)!important;line-height:1.5}
+.support-chat-shell .ticket-stage{font-size:13px!important}
+.support-reply-form textarea,.support-fields textarea,.support-fields input{font-size:15px!important}
+.support-category b{font-size:15px!important;color:var(--ink)!important}
+.support-category small{font-size:13px!important;color:var(--ink-3)!important;line-height:1.45}
+.support-layout .field-note{font-size:13px!important;color:var(--ink-3)!important}
+.support-history-row b{font-size:14.5px}
+.support-history-row small{font-size:13px!important;color:var(--ink-3)!important}
+.support-chat-link{font-size:13px!important;color:var(--neon)!important}
+.support-layout .panel-head>span{font-size:13px!important;color:var(--ink-3)}
+.support-layout,.support-chat-shell{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
+/* Join by code */
+.jc-page .jc-form{display:flex;flex-direction:column;gap:10px;padding:20px}
+.jc-form label{display:flex;flex-direction:column;gap:4px;margin:0;text-transform:none;letter-spacing:0}
+.jc-form label b{font-size:16px;color:var(--ink)}
+.jc-form label small{font-size:13px;color:var(--ink-3)}
+.jc-row{display:flex;gap:10px}
+.jc-row input{flex:1;min-width:0;min-height:56px!important;font-size:26px!important;font-weight:800;letter-spacing:.18em;text-align:center;font-variant-numeric:tabular-nums;text-transform:uppercase}
+.jc-row button{min-height:56px;padding:0 24px;font-size:15px}
+.jc-help{margin:0;font-size:13.5px;color:var(--ink-2)}
+.jc-how{padding:20px}
+.jc-how h3{margin:0 0 12px;font-size:16px;text-transform:none;letter-spacing:0}
+.jc-steps{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.jc-steps li{display:flex;gap:12px;align-items:flex-start}
+.jc-step-n{flex:none;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--neon-soft);border:1px solid var(--neon-line);color:var(--neon);font-weight:800;font-size:13px}
+.jc-steps li>div>b{display:block;font-size:14.5px;color:var(--ink)}
+.jc-steps small b{display:inline;color:var(--ink)}
+.jc-steps small{display:block;font-size:13.5px;color:var(--ink-2);line-height:1.5}
+.jc-note{margin:14px 0 0;font-size:13px;color:var(--ink-3)}
+@media(max-width:560px){.jc-row{flex-direction:column}.jc-row input{font-size:22px!important}}
+.private-code-box{border-color:var(--neon-line)!important;background:var(--neon-soft)!important}
+.private-code-box small{color:var(--neon)!important}
+.private-code-hint{flex-basis:100%;font-size:13px;color:var(--ink-2)}
+/* Match cards: "Open" and "Open seat" in the site blue (no yellow UI) */
+.mcard-state{color:var(--neon);border-color:var(--neon-line)}
+.mcard-state.state-waiting{color:#001a20;background:var(--neon);border-color:var(--neon)}
+.mcard-side.open{color:var(--neon)}

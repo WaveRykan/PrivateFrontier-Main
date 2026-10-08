@@ -229,8 +229,9 @@
   });
 })();
 
-// Styled drop-down for <select data-pf-select>. The real select stays in the form (hidden from
-// sight, not from the form), so values, validation and change listeners keep working.
+// Styled drop-down for every <select> on the site (add data-native to keep one native). The real
+// select stays in the form (hidden from sight, not from the form), so values, validation and
+// change listeners keep working. Selects added later (the player card) are styled too.
 (() => {
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
   const chevron = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
@@ -242,6 +243,10 @@
     wrap.className = 'pf-select';
     sel.parentNode.insertBefore(wrap, sel);
     wrap.appendChild(sel);
+    // In a row of controls (filter bars, inline forms) the drop-down sizes like its neighbours.
+    const parentStyle = getComputedStyle(wrap.parentElement);
+    if (parentStyle.display.includes('flex') && !parentStyle.flexDirection.startsWith('column')) wrap.classList.add('pf-inline');
+    if (sel.classList.contains('tb-period')) wrap.classList.add('pf-compact');
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'pf-select-button';
@@ -304,8 +309,15 @@
     new MutationObserver(label).observe(sel, { childList: true, subtree: true, attributes: true });
     label();
   }
-  const run = (root = document) => root.querySelectorAll('select[data-pf-select]').forEach(enhance);
+  const run = (root = document) => root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])').forEach(enhance);
   run();
+  new MutationObserver((records) => {
+    for (const r of records) for (const node of r.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches?.('select')) { if (!node.multiple && !node.hasAttribute('data-native')) enhance(node); }
+      else if (node.querySelector?.('select')) run(node);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
   window.TokenBlox = Object.assign(window.TokenBlox || {}, { enhanceSelects: run });
 })();
 
@@ -419,14 +431,15 @@
   const h = document.createElement('h3'); h.id = 'pfPopupTitle'; h.textContent = def.title;
   const p = document.createElement('p'); p.textContent = def.text;
   const row = document.createElement('div'); row.className = 'pf-confirm-actions';
+  const close = document.createElement('button'); close.type = 'submit'; close.className = 'secondary';
+  row.appendChild(close);
   for (const [label, href, cls] of def.actions) {
     const target = href === 'ref' ? safeRef : href;
     if (!target) continue;
     const a = document.createElement('a'); a.className = 'button ' + cls; a.href = target; a.textContent = label;
     row.appendChild(a);
   }
-  const close = document.createElement('button'); close.type = 'submit'; close.className = 'secondary'; close.textContent = row.children.length ? 'Close' : 'OK';
-  row.appendChild(close);
+  close.textContent = row.children.length > 1 ? 'Close' : 'OK';
   form.append(h, p, row);
   dlg.appendChild(form);
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });

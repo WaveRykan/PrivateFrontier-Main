@@ -564,14 +564,14 @@ function matchPage(db,user,m,message=''){
     if(m.creatorId===user.id){
       headline='Waiting for an opponent';
       explain=(m.invitedUserId?'Your challenge was sent. ':m.visibility==='private'?'Send your private code to the player you want to play. ':'Your match is listed on the Matches page. ')+'Your entry is locked. If nobody joins'+(expires?' in '+base.countdown(expires,'a moment')+',':' in time,')+' the match closes and your Tokens come back automatically.';
-      actions=`${m.visibility==='private'&&m.privateCode&&!m.invitedUserId?`<div class="private-code-box"><small>PRIVATE CODE</small><b>${esc(shownPrivateCode)}</b>${hideMatch?'':`<button class="secondary small" type="button" data-copy="${esc(m.privateCode)}">Copy code</button>`}</div>`:''}<div class="match-action-row"><form method="post" action="/matches/${esc(m.id)}/cancel-before-start" data-confirm="Cancel this match? Your locked entry comes back right away." data-confirm-tone="danger"><button class="danger-outline" type="submit">Cancel match</button></form>${m.visibility==='private'&&!m.invitedUserId?`<form method="post" action="/matches/${esc(m.id)}/regenerate-code"><button class="secondary" type="submit">New private code</button></form>`:''}</div>`;
+      actions=`${m.visibility==='private'&&m.privateCode&&!m.invitedUserId?`<div class="private-code-box"><small>PRIVATE CODE</small><b>${esc(shownPrivateCode)}</b>${hideMatch?'':`<button class="secondary small" type="button" data-copy="${esc(m.privateCode)}">Copy code</button><button class="secondary small" type="button" data-copy-path="/matches/code?code=${esc(m.privateCode)}">Copy invite link</button>`}<span class="private-code-hint">Your friend opens the invite link, or goes to Matches → Join by code and types the code.</span></div>`:''}<div class="match-action-row"><form method="post" action="/matches/${esc(m.id)}/cancel-before-start" data-confirm="Cancel this match? Your locked entry comes back right away." data-confirm-tone="danger"><button class="danger-outline" type="submit">Cancel match</button></form>${m.visibility==='private'&&!m.invitedUserId?`<form method="post" action="/matches/${esc(m.id)}/regenerate-code"><button class="secondary" type="submit">New private code</button></form>`:''}</div>`;
     }else if(participant){
       headline='Waiting for the other side';explain='Your captain created this match. You will get a notification when an opponent joins.';
     }else if(m.invitedUserId&&m.invitedUserId!==user.id){
       headline='Private challenge';explain='This match is a challenge for @'+esc(p(db,m.invitedUserId)?.username||'another player')+'. Only they can join.';
     }else{
       headline=m.invitedUserId===user.id?'@'+esc(a?.username||'A player')+' challenged you':`Join this ${esc(m.mode)} match`;
-      explain=`You put in <b>${money(m.entryCents)}</b>${m.mode==='2v2'?' (and so does your teammate)':''}. The winning side gets <b>${money(winnerTake)}</b>. Your entry is locked until the match ends.`;
+      explain=`You put in <b>${money(m.entryCents)}</b>${m.mode==='2v2'?' (and so does your teammate)':''}. The winning side gets <b>${money(winnerTake)}</b>. ${esc(require('./score').describe(m))}. Your entry is locked until the match ends.`;
       const joinRoster=m.mode==='2v2'?(joinChoices.length?`<label class="field"><span>Your teammate</span><select name="rosterChoice" required><option value="">Choose team + teammate</option>${joinChoices.map(x=>`<option value="${esc(x.team.id+'|'+x.player.id)}">${esc(x.team.name)} · @${esc(x.player.username)}</option>`).join('')}</select><small>Both of you need ${money(m.entryCents)} available, and both of you press Ready.</small></label>`:'<div class="error">You need a full 2-player team to join a 2v2. <a href="/teams">Open Teams</a></div>'):'';
       actions=strictMismatch?`<div class="error">Only ${esc(m.platformPreference==='pc'?'PC':'mobile')} players can join this match.</div>`:`<form method="post" action="/matches/${esc(m.id)}/join" class="match-join-form"${platformMismatch?` data-confirm="The creator prefers ${esc(m.platformPreference==='pc'?'PC':'mobile')} players. Join anyway?"`:''}>${joinRoster}${platformMismatch?'<input type="hidden" name="platformOverride" value="1"><div class="notice-info">The creator prefers '+esc(m.platformPreference==='pc'?'PC':'mobile')+' players, but you can still join.</div>':''}<button class="primary big" type="submit">${m.invitedUserId===user.id?'Accept challenge':'Join match'} · ${base.tokenIcon('small')} ${money(m.entryCents)}</button></form>${m.invitedUserId===user.id?`<form method="post" action="/matches/${esc(m.id)}/decline-challenge" data-confirm="Decline this challenge? The creator gets their entry back."><button class="ghost" type="submit">Decline</button></form>`:''}`;
     }
@@ -633,7 +633,7 @@ function matchPage(db,user,m,message=''){
     ${tile(MR_ICONS.flag,'FIRST TO',esc(m.firstToLabel||String(Number(m.firstTo||5))))}
     ${tile(base.tokenIcon('small'),'ENTRY',tournamentMatch?'Free':tokenNumber(m.entryCents))}
     ${tile(base.tokenIcon('small'),'PRIZE',tournamentMatch?'Advance':'+'+tokenNumber(winnerTake),'prize')}
-    <button class="mr-tile mr-invite" type="button" data-copy-path="/matches/${esc(m.id)}"><span class="mr-tile-icon">${MR_ICONS.link}</span><span><small>INVITE</small><b>Copy link</b></span></button>
+    <button class="mr-tile mr-invite" type="button" data-copy-path="${m.visibility==='private'&&m.privateCode&&!m.invitedUserId&&m.creatorId===user.id&&m.status==='waiting'&&!hideMatch?'/matches/code?code='+esc(m.privateCode):'/matches/'+esc(m.id)}"><span class="mr-tile-icon">${MR_ICONS.link}</span><span><small>INVITE</small><b>Copy link</b></span></button>
   </div>`;
 
   // ---------- Host server (the match creator always hosts) ----------
@@ -920,4 +920,25 @@ function rankBadge(u,small=false){
   const t=require('./progression').tierFor(u);
   return `<span class="rank-badge tier-${t.key}${small?' small':''}" title="${t.key==='unranked'?'Plays '+t.needed+' rated matches to get a rank':esc(t.name+' · '+t.rating+' rating')}">${t.key==='unranked'?'Unranked':esc(t.name)+(small?'':' · '+t.rating)}</span>`;
 }
-module.exports={shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};
+// Join by code: one box, a plain explanation of where the code comes from, and the invite
+// link (/matches/code?code=...) fills the box in for you.
+function joinCodePage(db,user,{message='',code=''}={}){
+  const minutes=Math.max(5,Number(db.settings.privateMatchExpiryMinutes||60));
+  const step=(n,title,text)=>`<li><span class="jc-step-n">${n}</span><div><b>${title}</b><small>${text}</small></div></li>`;
+  return base.layout({title:'Join by code',user,active:'matches',body:`<main class="app-shell narrow jc-page">
+    <section class="page-head"><div><div class="eyebrow"><a href="/matches">MATCHES</a> / PRIVATE MATCH</div><h1>Join a private match</h1><p class="muted">A friend made a private match and sent you its code. Type it here to open their match.</p></div><div class="page-head-actions"><a class="button secondary" href="/matches">← Matches</a></div></section>
+    ${message?`<div class="error" role="alert">${esc(message)}</div>`:''}
+    <form class="panel jc-form" method="post" action="/matches/code" autocomplete="off">
+      <label for="jcCode"><b>Private code</b><small>8 characters, letters A–F and numbers 0–9. Spaces and dashes are fine.</small></label>
+      <div class="jc-row"><input id="jcCode" name="code" maxlength="12" autocapitalize="characters" spellcheck="false" inputmode="text" placeholder="3F9A 12C4" value="${esc(code)}" required aria-describedby="jcHelp"><button class="primary" type="submit">Find match</button></div>
+      <p class="jc-help" id="jcHelp">You will see the match first (entry, mode, region) and only join when you press <b>Join</b> there.</p>
+    </form>
+    <section class="panel jc-how"><h3>How private matches work</h3><ol class="jc-steps">
+      ${step(1,'Your friend creates a private match','In Create match they pick <b>Who can join → Private</b>. Their match page shows an 8-character code.')}
+      ${step(2,'They send you the code or the invite link','The invite link opens this page with the code already filled in.')}
+      ${step(3,'You open the match and press Join','Check the entry and settings first. Nothing is locked until you press Join.')}
+    </ol><p class="jc-note">Codes stop working after ${minutes} minutes, when somebody joins, or when the creator makes a new code. Public matches do not need a code: find them on the <a href="/matches">Matches</a> page.</p></section>
+    <script>(()=>{const i=document.getElementById('jcCode');if(!i)return;const fmt=()=>{const raw=i.value.toUpperCase().replace(/[^0-9A-Z]/g,'').slice(0,8);i.value=raw.length>4?raw.slice(0,4)+' '+raw.slice(4):raw};i.addEventListener('input',fmt);fmt();if(!i.value)i.focus()})()</script>
+  </main>`});
+}
+module.exports={joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};
