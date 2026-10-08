@@ -56,6 +56,18 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
 - Shop: 10 avatars (blocky artwork), 10 titles, 10 borders in Common → Legendary rarities, 0.5–5 Tokens, a daily featured row at 20% off, and the Tokens tab (requests + gift card codes).
 - VIP: 3 Tokens for 30 days, no auto-renew, gold username, VIP badge, and tips. Tips: VIP only, up to 50 Tokens a day, never between accounts on the same connection, accounts must be 7 days old. Staff can give/remove VIP and restrict match chat from Admin → Players.
 
+## Piece 9 additions
+
+- Match room fits one screen on desktop (no page scroll from 1280×720 up): one header row, detail tiles, progress, What to do now, both teams side by side and one tabbed panel for Host server / Rules / Staff tools; the chat stays on the right at the same height. Phones keep the stacked layout.
+- Call staff lists the reasons as cards. Drop-downs marked `data-pf-select` use the site's own styled list. The Token coins on the Create match Entry buttons are round again.
+- Sidebar: Home, Notifications and Settings moved to the top bar (logo, bell, gear next to Sign out); every item has an icon and each category has its own colour. The bell drop-down has a gear that opens the notifications inbox.
+- Tournaments page: compact hero with the "No live tournaments right now" box when nothing is live; the whole card opens the tournament.
+- Tournament page tabs: Overview (registration progress, format explanation, settings, top prizes, rules, participants 4 per row), Prizes, Groups & Bracket (group tables and a drawn bracket with search) and a Staff tab for admins with an Edit settings form.
+- Brackets follow a fixed tree with standard seeding and byes for the top seeds, so odd player counts never leave anyone waiting; disqualified winners give walkovers and every bracket runs to its Final. Group winners are seeded first and group-mates are kept apart in the playoffs; group ties are broken head-to-head.
+- Prizes: a pool split by place ranges (1st, 2nd, 3rd-4th, 5th-8th ...) with quick presets. Shared finishes split the prizes of the places they share; unreached places are not paid; disqualified players get nothing.
+- Admin tournament settings: game mode, specification, description, extra rules, first to for groups / bracket / final (labels like 3+2), ready check time, no-show forfeit, prize pool and split. Templates keep the whole form.
+- Customize profile: everyone starts with the Newbie title and no borders (more from the Shop, achievements or staff), plus a Randomize button. The legal pages no longer show a "Last updated" line.
+
 ## Environment setup
 
 Copy .env.example to .env. Required Discord login values:

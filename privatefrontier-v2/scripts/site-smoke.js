@@ -135,7 +135,15 @@ async function page(who, pathname, expected = 200, check = null) {
     }
     assert.ok(!r.body.includes('href="/matchmaking"'), 'no Matchmaking links anywhere in the shell');
     assert.ok(r.body.includes('class="notif-menu"'), 'bell drop-down is present');
+    const sidebar = r.body.slice(r.body.indexOf('<nav class="sidebar-nav"'), r.body.indexOf('</nav>', r.body.indexOf('<nav class="sidebar-nav"')));
+    for (const gone of ['/dashboard', '/notifications', '/settings']) assert.ok(!sidebar.includes(`href="${gone}"`), 'sidebar no longer lists ' + gone);
+    assert.equal((sidebar.match(/class="nav-item/g) || []).length, (sidebar.match(/class="nav-icon"><svg/g) || []).length, 'every sidebar item has an icon');
+    assert.ok(/class="nav-category"/.test(sidebar) && sidebar.includes('nav-tone-play'), 'coloured category names');
+    assert.ok(/class="notif-settings" href="\/notifications"/.test(r.body), 'gear inside the notifications drop-down opens the inbox');
+    assert.ok(/class="icon-btn topbar-settings" href="\/settings"/.test(r.body), 'Settings gear next to Sign out');
   });
+  await page(null, '/terms', 200, (r) => assert.ok(!/Last updated/.test(r.body), 'no "Last updated" line'));
+  await page('player', '/profile', 200, (r) => { assert.ok(r.body.includes('data-customize-random'), 'Randomize button in Customize'); assert.ok(!/value="competitor"/.test(r.body), 'the old free Competitor title is gone'); });
   await page('player', '/matches', 200, (r) => assert.ok(!/>Matchmaking</.test(r.body), 'no Matchmaking button on the Matches page'));
   await page('player', '/matchmaking', 303, (r) => assert.equal(r.headers.location, '/matches'));
   await page('player', '/admin', 403, (r) => assert.match(r.body, /staff only/));

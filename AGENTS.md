@@ -54,7 +54,10 @@ panels, telemetry grid, crystal butterflies), then the **Piece 7 readability lay
 (solid panels, 12px minimum text, normal-case buttons, the Token coin `.pf-token-icon`,
 match room, create match, history, linked accounts, ranks), then the **Piece 8 TokenBlox
 layers** (8A footer/legal/switches, 8B `mr-*` match room and `cm-*` create match, 8C `tb-*`
-player card, 8D shop/VIP/tips). Later layers win — add new
+player card, 8D shop/VIP/tips), then **Piece 9** (9A `mr-fit` one-screen match room, `mr-dock`
+tabs, Call staff `mr-reason` cards, `pf-select` drop-downs, `rules-tabs`; 9B `trn-hero`, `td-*`
+tournament page and bracket, `tf-*` tournament settings form; 9C sidebar `nav-icon` /
+`nav-tone-*` and the top-bar gears). Later layers win — add new
 visual rules at the end of the file, not earlier. Keep grids symmetrical: pick column
 counts that divide the number of cards (e.g. 8 profile stats → 4 + 4, 6 leaderboard
 tabs → 6 / 3 + 3 / 2 + 2 + 2).
@@ -106,10 +109,16 @@ tiers, reliability and achievements are in `lib/progression.js` (`onMatchSettled
 from `settle()` in `lib/v9.js`). Games live in `settings.games`; use `enabledGames(db)`
 and `gameName(db, id)` from `lib/store.js`.
 
+Piece 9 modules: `lib/tournamenthtml.js` (tournament page tabs, bracket drawing, the shared
+create/edit settings form) and `lib/tournamentSettings.js` (one parser for create, edit and
+templates). Single elimination and Groups → Bracket playoffs use a fixed bracket tree
+(`makeTreeStage` in `lib/tournaments.js`); prizes are `prizeCents` plus `prizeSplit` place ranges.
+
 Piece 8 modules: `lib/legal.js` (Terms/Privacy), `lib/rules.js` (general + per-game match
 rules, editable in Admin â†’ Platform â†’ Games), `lib/playercard.js` (card/compare stats and
 player search ranking), `lib/shop.js` (catalog, blocky avatar SVGs, featured row, VIP, tips).
-`public/app.js` is the one shared browser script (player card, compare, tips), served at
-`/app.js?v=N` â€” bump N in `layout()` when you change it. The site name is TokenBlox in all
+`public/app.js` is the one shared browser script (player card, compare, tips, generic
+`[data-tabset]` tabs, the `select[data-pf-select]` styled drop-down and the tournament settings
+form), served at `/app.js?v=N` â€” bump N in `layout()` when you change it. The site name is TokenBlox in all
 visible text; env names (`PRIVATEFRONTIER_URL`), folders and the `pf_session` cookie keep
 their old names on purpose.

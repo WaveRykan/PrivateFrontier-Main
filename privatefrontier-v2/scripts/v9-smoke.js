@@ -328,4 +328,22 @@ function seed() {
   assert.equal(_test.sharedNetworkConflict(db,['usr_1'],['usr_3']),null,'the platform switch turns the check off');
 })();
 
+
+(function testPiece9LockerStartsWithNewbieOnly() {
+  const db=defaultDb();
+  db.users=[{id:'usr_fresh',username:'Fresh',discordId:'1'},{id:'usr_old',username:'Old',discordId:'2',ownedTitles:['competitor','rookie'],ownedBorders:['none','steel'],profileCosmetics:{title:'competitor',border:'steel'}},{id:'usr_boss',username:'Boss',discordId:'3',isAdmin:true,ownedTitles:['competitor','challenger','veteran'],ownedBorders:['none','cyan','gold'],achievements:[{id:'ten_wins'}]}];
+  normalizeDb(db);
+  const [fresh,old,boss]=db.users;
+  assert.deepEqual(fresh.ownedTitles,['newbie'],'new players only have the Newbie title');
+  assert.deepEqual(fresh.ownedBorders,[],'new players have no borders');
+  assert.equal(fresh.profileCosmetics.title,'newbie');
+  assert.deepEqual(old.ownedTitles,['newbie','rookie'],'bought titles stay, the old free title goes');
+  assert.equal(old.profileCosmetics.title,'newbie','wearing the removed free title falls back to Newbie');
+  assert.deepEqual(old.ownedBorders,['steel'],'bought borders stay');
+  assert.equal(old.profileCosmetics.border,'steel');
+  assert.deepEqual(boss.ownedTitles,['newbie','veteran'],'staff keep titles they earned, not the free copies');
+  assert.deepEqual(boss.ownedBorders,['cyan'],'staff keep borders they earned');
+  normalizeDb(db);
+  assert.deepEqual(boss.ownedTitles,['newbie','veteran'],'the staff reset runs once');
+})();
 console.log('TokenBlox V9 smoke tests passed');

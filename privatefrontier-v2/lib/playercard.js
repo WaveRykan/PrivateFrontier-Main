@@ -102,7 +102,7 @@ function robloxOf(user) {
 
 function cosmeticsOf(user) {
   const c = user?.profileCosmetics || {};
-  return { avatar: c.avatar || 'default', border: c.border || 'none', title: c.title || 'competitor' };
+  return { avatar: c.avatar || 'default', border: c.border || 'none', title: c.title || 'newbie' };
 }
 const artOf = (user) => shop.avatarArt(cosmeticsOf(user).avatar);
 

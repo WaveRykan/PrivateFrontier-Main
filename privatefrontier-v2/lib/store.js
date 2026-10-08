@@ -134,20 +134,32 @@ function normalizeDb(db) {
     if (!user.onboarding || typeof user.onboarding !== 'object') {
       user.onboarding = { completedAt: null, platform: user.platformPreference || null, region: user.mainRegion || null };
     }
+    // Profile locker. Everyone starts with the "Newbie" title and no borders; more titles and
+    // borders come from the Shop, from achievements, or from staff. ("No border" is simply not
+    // wearing one, so it is never stored as an item.)
     if (!Array.isArray(user.ownedAvatars)) user.ownedAvatars = ['default','cyan'];
-    if (!Array.isArray(user.ownedTitles)) user.ownedTitles = ['competitor'];
-    if (!Array.isArray(user.ownedBorders)) user.ownedBorders = ['none'];
+    if (!Array.isArray(user.ownedTitles)) user.ownedTitles = ['newbie'];
+    if (!Array.isArray(user.ownedBorders)) user.ownedBorders = [];
     if (!user.ownedAvatars.includes('default')) user.ownedAvatars.unshift('default');
-    if (!user.ownedTitles.includes('competitor')) user.ownedTitles.unshift('competitor');
-    if (!user.ownedBorders.includes('none')) user.ownedBorders.unshift('none');
+    user.ownedTitles = user.ownedTitles.filter((item) => item !== 'competitor');
+    if (!user.ownedTitles.includes('newbie')) user.ownedTitles.unshift('newbie');
+    user.ownedBorders = user.ownedBorders.filter((item) => item && item !== 'none');
+    // Staff accounts used to get every title and border for free. Those free copies are taken
+    // back once; anything the account earned through achievements stays.
+    if (user.isAdmin && !user.lockerResetAt) {
+      const earned = { title: new Set(), border: new Set() };
+      const unlocks = { first_win: { title: ['challenger'] }, ten_wins: { title: ['veteran'], border: ['cyan'] }, fifty_wins: { title: ['elite'], border: ['gold'] }, diamond_rank: { border: ['diamond'] }, champion: { title: ['champion'], border: ['scarlet'] } };
+      for (const a of user.achievements || []) for (const [type, list] of Object.entries(unlocks[a.id] || {})) for (const item of list) earned[type]?.add(item);
+      user.ownedTitles = user.ownedTitles.filter((item) => !['challenger','veteran','champion','elite'].includes(item) || earned.title.has(item));
+      user.ownedBorders = user.ownedBorders.filter((item) => !['cyan','scarlet','gold','diamond'].includes(item) || earned.border.has(item));
+      user.lockerResetAt = new Date().toISOString();
+    }
     if (!user.profileCosmetics || typeof user.profileCosmetics !== 'object') user.profileCosmetics = {};
     user.profileCosmetics.avatar = user.ownedAvatars.includes(user.profileCosmetics.avatar) ? user.profileCosmetics.avatar : 'default';
-    user.profileCosmetics.title = user.ownedTitles.includes(user.profileCosmetics.title) ? user.profileCosmetics.title : 'competitor';
+    user.profileCosmetics.title = user.ownedTitles.includes(user.profileCosmetics.title) ? user.profileCosmetics.title : 'newbie';
     user.profileCosmetics.border = user.ownedBorders.includes(user.profileCosmetics.border) ? user.profileCosmetics.border : 'none';
     if (user.isAdmin) {
       for (const item of ['default','cyan','scarlet','violet','gold','emerald']) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
-      for (const item of ['competitor','challenger','veteran','champion','elite']) if (!user.ownedTitles.includes(item)) user.ownedTitles.push(item);
-      for (const item of ['none','cyan','scarlet','gold','diamond']) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
     }
     if (user.tokenPurchaseBlocked === undefined) user.tokenPurchaseBlocked = false;
     if (!user.referralCode) user.referralCode = ('TB' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();

@@ -24,7 +24,7 @@ const supportResolutionCategories=['Solved','Refunded','Rule Explained','Player 
 const tokenPurchaseOptions=new Set([500,1000,2000,5000,10000]);
 const cosmeticCatalog={
   avatar:new Set(['default','cyan','scarlet','violet','gold','emerald']),
-  title:new Set(['competitor','challenger','veteran','champion','elite']),
+  title:new Set(['newbie','competitor','challenger','veteran','champion','elite']),
   border:new Set(['none','cyan','scarlet','gold','diamond'])
 };
 for(const item of require('./shop').ITEMS)cosmeticCatalog[item.type].add(item.id);
@@ -743,10 +743,11 @@ async function handle(ctx){
 
   if(req.method==='POST'&&pathname==='/profile/customize'){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    const body=await parseBody(req),avatarId=String(body.avatar||'default'),titleId=String(body.title||'competitor'),borderId=String(body.border||'none');
+    const body=await parseBody(req),avatarId=String(body.avatar||'default'),titleId=String(body.title||'newbie'),borderId=String(body.border||'none');
     const ownedAvatars=Array.isArray(auth.user.ownedAvatars)?auth.user.ownedAvatars:['default'];
-    const ownedTitles=Array.isArray(auth.user.ownedTitles)?auth.user.ownedTitles:['competitor'];
-    const ownedBorders=Array.isArray(auth.user.ownedBorders)?auth.user.ownedBorders:['none'];
+    const ownedTitles=Array.isArray(auth.user.ownedTitles)?auth.user.ownedTitles:['newbie'];
+    // "none" means no border and is always allowed.
+    const ownedBorders=['none',...(Array.isArray(auth.user.ownedBorders)?auth.user.ownedBorders:[])];
     if(!cosmeticCatalog.avatar.has(avatarId)||!ownedAvatars.includes(avatarId)||!cosmeticCatalog.title.has(titleId)||!ownedTitles.includes(titleId)||!cosmeticCatalog.border.has(borderId)||!ownedBorders.includes(borderId)){
       return redirect(res,'/profile?msg='+encodeURIComponent('One or more selected profile items are not unlocked.')),true;
     }
@@ -862,10 +863,10 @@ async function handle(ctx){
     const field=cosmeticField[type];
     if(!field||!cosmeticCatalog[type]?.has(item))return redirect(res,moderation.withMsg(back,'Invalid cosmetic item.')),true;
     target[field]=Array.isArray(target[field])?target[field]:[];
-    const protectedItem=(type==='avatar'&&item==='default')||(type==='title'&&item==='competitor')||(type==='border'&&item==='none');
+    const protectedItem=(type==='avatar'&&item==='default')||(type==='title'&&item==='newbie')||(type==='border'&&item==='none');
     if(action==='revoke'&&!protectedItem){
       target[field]=target[field].filter(x=>x!==item);
-      if(target.profileCosmetics?.[type]===item)target.profileCosmetics[type]=type==='avatar'?'default':type==='title'?'competitor':'none';
+      if(target.profileCosmetics?.[type]===item)target.profileCosmetics[type]=type==='avatar'?'default':type==='title'?'newbie':'none';
     }else if(!target[field].includes(item))target[field].push(item);
     audit(db,{actorUserId:auth.user.id,action:'profile_cosmetic_'+(action==='revoke'?'revoked':'granted'),targetType:'user',targetId:target.id,after:{type,item}});
     notify(db,target.id,'security','Profile locker updated',(action==='revoke'?'Removed ':'Unlocked ')+type+' '+item+'.','/profile');
