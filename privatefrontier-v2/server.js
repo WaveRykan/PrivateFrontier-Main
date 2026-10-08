@@ -460,6 +460,14 @@ async function handler(req, res) {
     return;
   }
 
+  // Shared browser script (player cards, compare, tips). Versioned with ?v= like styles.css.
+  if (req.method === 'GET' && pathname === '/app.js') {
+    const js = fs.readFileSync(path.join(__dirname, 'public', 'app.js'));
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public,max-age=300' });
+    res.end(js);
+    return;
+  }
+
   // Self-hosted woff2 fonts (see the @font-face block in public/styles.css).
   if (req.method === 'GET' && pathname.startsWith('/fonts/')) {
     const name = path.basename(pathname);

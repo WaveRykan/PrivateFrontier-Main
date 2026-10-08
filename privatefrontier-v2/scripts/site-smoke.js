@@ -245,6 +245,20 @@ async function page(who, pathname, expected = 200, check = null) {
   if (ticketsAfter !== ticketsBefore) problems.push('a match ticket must not create a separate Discord ticket room');
   await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="nav-live-match/, 'unfinished matches show in the sidebar'));
 
+  flowsRun++; // ---- Flow: player card, compare and search (JSON used by the click-a-username pop-up).
+  const cardRes = await request('GET', '/api/players/' + ids.jinx.username + '/card?period=month', { who: 'player' });
+  const cardJson = cardRes.status === 200 ? JSON.parse(cardRes.body) : null;
+  if (!cardJson || cardJson.username !== ids.jinx.username || !cardJson.stats || cardJson.period !== 'month' || cardJson.discord?.id !== ids.jinx.discordId) problems.push('player card JSON is missing data: ' + cardRes.status);
+  const cmp = await request('GET', '/api/players/' + ids.jinx.username + '/compare', { who: 'player' });
+  if (cmp.status !== 200 || !JSON.parse(cmp.body).you || !JSON.parse(cmp.body).them) problems.push('compare JSON failed: ' + cmp.status);
+  const noCard = await request('GET', '/api/players/nobody_here_x/card', { who: 'player' });
+  if (noCard.status !== 404) problems.push('unknown players should 404 on the card endpoint');
+  const byDiscordId = JSON.parse((await request('GET', '/api/search/players?q=' + ids.jinx.discordId, { who: 'player' })).body).players || [];
+  if (byDiscordId[0]?.username !== ids.jinx.username || byDiscordId[0]?.matchedOn !== 'Discord ID') problems.push('search by Discord ID should find the player');
+  await page('player', '/search?q=' + ids.jinx.discordId, 200, (r) => assert.match(r.body, /matched on Discord ID/));
+  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /<script src="\/app\.js\?v=\d+" defer>/, 'the shared script loads on signed-in pages'));
+  await page('player', '/app.js', 200, (r) => assert.equal(r.headers['content-type'], 'text/javascript; charset=utf-8'));
+
   flowsRun++; // ---- Flow: names. Display name once every 7 days; only staff change usernames.
   const firstName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime' } });
   const secondName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again' } });

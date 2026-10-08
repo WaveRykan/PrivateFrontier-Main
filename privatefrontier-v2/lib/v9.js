@@ -11,6 +11,7 @@ const supportHelpers=require('./support');
 const moderation=require('./moderation');
 const linkedAccounts=require('./connections');
 const progression=require('./progression');
+const playerCard=require('./playercard');
 
 const activeStatuses=new Set(['waiting','ready','active','confirming','disputed','staff_review']);
 const DISPLAY_NAME_COOLDOWN_MS=7*24*60*60*1000;
@@ -675,12 +676,18 @@ async function handle(ctx){
   }
   if(req.method==='GET'&&pathname==='/api/search/players'){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    const q=String(url.searchParams.get('q')||'').trim().toLowerCase().slice(0,40);
-    const players=q?db.users.filter(u=>!u.bannedAt&&!u.profileHiddenAt&&((u.username||'').toLowerCase().includes(q)||(u.displayName||'').toLowerCase().includes(q))).slice(0,8).map(u=>{
-      const stats=userStats(db,u.id);
-      return {username:u.username,displayName:u.displayName||u.username,wins:stats.wins,losses:stats.losses};
-    }):[];
+    const players=playerCard.searchPlayers(db,url.searchParams.get('q')||'',{limit:8,includeHidden:auth.user.isAdmin}).map(r=>({username:r.user.username,displayName:r.user.displayName||r.user.username,wins:r.stats.wins,losses:r.stats.losses,matchedOn:r.matchedOn,vip:playerCard.isVip(r.user)}));
     return sendJson(res,200,{players}),true;
+  }
+
+  // Player card pop-up and Compare (JSON for the shared /app.js script).
+  const cardRoute=pathname.match(/^\/api\/players\/([A-Za-z0-9_]{3,20})\/(card|compare)$/);
+  if(req.method==='GET'&&cardRoute){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const target=db.users.find(u=>u.username.toLowerCase()===decodeURIComponent(cardRoute[1]).toLowerCase());
+    if(!target||((target.profileHiddenAt||target.bannedAt)&&!auth.user.isAdmin&&target.id!==auth.user.id))return sendJson(res,404,{message:'This player does not exist or their profile is hidden.'}),true;
+    if(cardRoute[2]==='compare')return sendJson(res,200,playerCard.compareData(db,auth.user,target)),true;
+    return sendJson(res,200,playerCard.cardData(db,auth.user,target,url.searchParams.get('period')==='month'?'month':'all')),true;
   }
 
   if(req.method==='GET'&&pathname==='/search'){

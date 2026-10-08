@@ -113,4 +113,30 @@ function playOneVsOne(db, a, b, winner) {
   assert.match(linked.applyLink(db, b, 'roblox', account).error, /already linked to another/i, 'one Roblox account cannot back two players');
 })();
 
+(function testPlayerCardAndSearch() {
+  const card = require('../lib/playercard');
+  const db = seed(), [a, b, c] = db.users;
+  playOneVsOne(db, a, b, a); playOneVsOne(db, a, b, a); playOneVsOne(db, b, a, b);
+  const s = card.playerStats(db, a.id);
+  assert.equal(s.matches, 3); assert.equal(s.wins, 2); assert.equal(s.losses, 1);
+  assert.equal(s.playedCents, 300, 'played counts every entry');
+  assert.equal(s.earnedCents, 360, 'earned counts the two 1.8-Token payouts');
+  assert.equal(s.profitCents, 60);
+  assert.equal(s.bestStreak, 2); assert.equal(s.currentStreak, 0);
+  const h = card.headToHead(db, a.id, b.id);
+  assert.deepEqual([h.wins, h.losses, h.profitCents], [2, 1, 60], 'you-vs-them record and profit');
+  const data = card.cardData(db, b, a, 'all');
+  assert.equal(data.versus.wins, 1, 'card head-to-head is from the viewer side');
+  assert.equal(data.discord.id, a.discordId);
+  // Same display name: the stronger player is listed first. Discord ID and Roblox name match too.
+  a.displayName = 'Shadow'; c.displayName = 'Shadow';
+  assert.deepEqual(card.searchPlayers(db, 'shadow').map((r) => r.user.id), [a.id, c.id], 'best player first for a shared display name');
+  assert.equal(card.searchPlayers(db, b.discordId)[0].user.id, b.id, 'search by Discord ID');
+  assert.equal(card.searchPlayers(db, b.discordId.slice(3, 9)).length, 0, 'Discord IDs never match in the middle');
+  b.connections.roblox = { connected: true, userId: '42', username: 'BravoBlocks' };
+  assert.equal(card.searchPlayers(db, 'bravoblocks')[0].matchedOn, 'Roblox', 'search by Roblox username');
+  b.discordUsername = 'bravo.discord';
+  assert.equal(card.searchPlayers(db, 'bravo.disc')[0].matchedOn, 'Discord', 'search by Discord username');
+})();
+
 console.log('TokenBlox progression + challenge smoke tests passed');
