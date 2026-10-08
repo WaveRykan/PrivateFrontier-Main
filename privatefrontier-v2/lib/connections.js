@@ -200,9 +200,9 @@ async function finishLink(key, req, code, verifier, env = process.env, fetchImpl
 
 // Applies a finished link to the player, refusing accounts already used by someone else.
 // Players are shown by their Roblox username (never the Roblox display name or Discord name).
-// Once Roblox is linked, the TokenBlox username and display name both become the Roblox
-// username. The username only changes when no other player uses that name; the display name
-// always follows Roblox. Ledger, matches and everything else refer to players by id.
+// Once Roblox is linked, the TokenBlox username becomes the Roblox username (only when no other
+// player uses that name). The display name follows it too, unless the player picked their own
+// custom display name in Settings. Ledger, matches and everything else refer to players by id.
 const ROBLOX_NAME = /^[A-Za-z0-9_]{3,20}$/;
 function useRobloxName(db, user, nowIso = new Date().toISOString()) {
   const c = user?.connections?.roblox;
@@ -218,7 +218,8 @@ function useRobloxName(db, user, nowIso = new Date().toISOString()) {
       changed = true;
     }
   }
-  if (user.displayName !== name) { user.displayName = name; changed = true; }
+  // A display name the player chose themselves stays; otherwise it follows Roblox too.
+  if (!user.displayNameChangedAt && user.displayName !== name) { user.displayName = name; changed = true; }
   return changed;
 }
 

@@ -232,6 +232,31 @@ function seed() {
   assert.match(identity.maskText(db,m,{id:'u2'},'@Vortex is ready.'),/@Vortex/,'names show once the match started');
 })();
 
+// Tickets nobody claims close by themselves after 30 minutes.
+(function testUnclaimedTicketsClose() {
+  const { expireUnclaimedTickets }=require('../lib/v9');
+  const db=seed(),ago=(min)=>new Date(Date.now()-min*60000).toISOString();
+  const mk=(id,extra)=>{const r={id,userId:'usr_1',category:'other',status:'open',messages:[],createdAt:ago(31),claimedByDiscordId:null,discordStateVersion:0,...extra};db.supportRequests.push(r);return r;};
+  const old=mk('sup_e1',{}),fresh=mk('sup_e2',{createdAt:ago(10)}),claimed=mk('sup_e3',{claimedByDiscordId:'200000000000000002'}),reopened=mk('sup_e4',{claimClockAt:ago(5)}),escalated=mk('sup_e5',{status:'escalated'});
+  assert.equal(expireUnclaimedTickets(db),true);
+  assert.equal(old.status,'resolved');assert.equal(old.resolutionCategory,'Not claimed in time');assert.equal(old.discordStateVersion,1,'the bot is told to close the room');
+  assert.ok(db.notifications.some(n=>n.userId==='usr_1'&&/30 minutes/.test(n.body||n.message||n.text||JSON.stringify(n))),'the player is told why');
+  for(const r of [fresh,claimed,reopened,escalated])assert.notEqual(r.status,'resolved',r.id+' must stay open');
+  assert.equal(expireUnclaimedTickets(db),false,'nothing else to close');
+})();
+
+// Opponents stay hidden until the match starts in every kind of match.
+(function testHiddenInEveryMatchType() {
+  const identity=require('../lib/identity');
+  const db={settings:{}};
+  for(const extra of [{},{challenge:true,invitedUserId:'u2'},{rematchOf:'mat_x',source:'double'},{tournamentId:'trn_x',source:'tournament'}]){
+    const m={creatorId:'u1',creatorPlayerIds:['u1'],joinerId:'u2',joinerPlayerIds:['u2'],status:'ready',...extra};
+    assert.equal(identity.hiddenMatch(db,m),true,'hidden before the start: '+JSON.stringify(extra));
+    m.startedAt=new Date().toISOString();
+    assert.equal(identity.hiddenMatch(db,m),false,'shown once started');
+  }
+})();
+
 (function testSupportTranscriptSnapshot() {
   const db=seed();
   const request={

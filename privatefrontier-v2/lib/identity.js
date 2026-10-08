@@ -3,8 +3,8 @@
 // as "Opponent" everywhere: the match room, chat, match events, lists, history, live
 // updates, notifications and the bot API. A match that is cancelled before it starts stays
 // hidden for good, so cancelling a ready check cannot be used to peek.
-// Staff always see names. Challenges, rematches, Doubles and tournament matches are not
-// hidden (the players chose each other, or the bracket is public).
+// Staff always see names. This holds for every match: challenges, rematches, Doubles and
+// tournament matches too.
 // Admin → Platform → "Hide opponents until both are ready" switches it off.
 
 function hidingEnabled(db) {
@@ -13,11 +13,9 @@ function hidingEnabled(db) {
 
 function hiddenMatch(db, match) {
   if (!hidingEnabled(db) || !match) return false;
-  if (match.startedAt) return false;
-  if (match.tournamentId || match.source === 'tournament') return false;
-  if (match.challenge || match.invitedUserId) return false;
-  if (match.sourceMatchId || match.offerId || match.rematchOf) return false;
-  return true;
+  // No exceptions: challenges, Rematch / Double and tournament matches are hidden too, until the
+  // match has started.
+  return !match.startedAt;
 }
 
 function sidePlayers(match, side) {

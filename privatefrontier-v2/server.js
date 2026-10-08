@@ -1103,6 +1103,7 @@ async function handler(req, res) {
         request.emergencyEscalatedByDiscordId = actorDiscordId;
       } else {
         request.status = 'open';
+        request.claimClockAt = now();
         request.resolvedAt = null;
         request.resolvedByDiscordId = null;
         request.resolutionCategory = null;
@@ -1216,6 +1217,7 @@ async function handler(req, res) {
 
       if (decision === 'approved') {
         request.status = 'open';
+        request.claimClockAt = now();
         request.claimedByDiscordId = null;
         request.claimedAt = null;
         request.resolvedAt = null;
@@ -2523,6 +2525,7 @@ setInterval(() => {
     if (tournamentEngine.syncAllTournaments(db)) changed = true;
     if (shop.vipReminders(db)) changed = true;
     if (require('./lib/giveaways').syncGiveaways(db)) changed = true;
+    if (v9.expireUnclaimedTickets(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {
     console.error('[v9 match deadlines]', err);

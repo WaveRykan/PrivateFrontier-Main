@@ -692,9 +692,12 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/once%20every%207%20days/.test(secondName.headers.location || '') || !/popup=vip_only/.test(secondName.headers.location || '')) problems.push('a second display name change within 7 days must be refused (with the VIP pop-up): ' + secondName.headers.location);
   const vipName1 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime', vipNameStyle: 'aurora' } });
   const vipName2 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again', vipNameStyle: 'aurora' } });
-  // With Roblox linked, the name is always the Roblox username: only the VIP style changes.
-  if (!/Name%20style%20saved/.test(vipName1.headers.location || '') || !/Your%20name%20is%20your%20Roblox%20username/.test(vipName2.headers.location || '')) problems.push('a Roblox-linked VIP keeps the Roblox username and can still pick a style: ' + vipName1.headers.location + ' / ' + vipName2.headers.location);
-  if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id).displayName !== ids.vortex.username) problems.push('the display name stays the Roblox username');
+  if (!/Display%20name%20saved/.test(vipName1.headers.location || '') || !/Display%20name%20saved/.test(vipName2.headers.location || '')) problems.push('VIP players can change their display name any time: ' + vipName2.headers.location);
+  {
+    // A custom display name stays; the username is still the Roblox username.
+    const me = JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id);
+    if (me.displayName !== 'Vortex Again' || me.username !== ids.vortex.username) problems.push('a custom display name must stay next to the Roblox username: ' + me.displayName + ' / ' + me.username);
+  }
   await page('player', '/settings', 200, (r) => assert.match(r.body, /vip-style-aurora/, 'the chosen VIP name style is used'));
   const selfRename = await request('POST', '/admin/users/' + ids.jinx.id + '/username', { who: 'rival', form: { username: 'JinxNew', reason: 'Trying it myself' } });
   if (selfRename.status !== 403) problems.push('a player must not be able to change usernames (got ' + selfRename.status + ')');

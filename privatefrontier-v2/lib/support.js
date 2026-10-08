@@ -15,6 +15,15 @@ const UNCLAIMED_OVERDUE_MS = 15 * 60 * 1000;
 const STAFF_REPLY_OVERDUE_MS = 60 * 60 * 1000;
 const DISCORD_STUCK_MS = 2 * 60 * 1000;
 
+// A ticket nobody claims closes by itself after 30 minutes. The clock starts when the ticket is
+// opened, and starts again when it is reopened or a staff member lets go of it.
+const UNCLAIMED_CLOSE_MS = 30 * 60 * 1000;
+function unclaimedClosesAt(request) {
+  if (String(request?.status || '') !== 'open' || request.claimedByDiscordId) return 0;
+  const start = Math.max(Date.parse(request.createdAt || 0) || 0, Date.parse(request.claimClockAt || 0) || 0);
+  return start ? start + UNCLAIMED_CLOSE_MS : 0;
+}
+
 function isOpenTicket(request) {
   return OPEN_STATUSES.includes(String(request?.status || 'open'));
 }
@@ -80,6 +89,8 @@ function staffNameForDiscordId(db, discordId) {
 }
 
 module.exports = {
+  UNCLAIMED_CLOSE_MS,
+  unclaimedClosesAt,
   OPEN_STATUSES,
   STAGE_LABELS,
   DISCORD_STUCK_MS,

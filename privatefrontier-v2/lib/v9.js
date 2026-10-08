@@ -423,6 +423,24 @@ function qualifyReferrals(db,userId){
   notify(db,referral.referrerUserId,'referral','Referral qualified',referral.rewardCents>0?('You earned '+money(referral.rewardCents)+' for a qualified referral.'):'A referred player completed legitimate verified activity.','/referrals');
   audit(db,{actorUserId:userId,action:'referral_qualified',targetType:'referral',targetId:referral.id,after:{rewardCents:referral.rewardCents}});
 }
+// Tickets nobody claimed within 30 minutes close by themselves (TokenBlox Bot closes the
+// Discord room as for any resolved ticket). Returns true when something changed.
+function expireUnclaimedTickets(db,nowMs=Date.now()){
+  const support=require('./support');let changed=false;
+  for(const r of db.supportRequests||[]){
+    const at=support.unclaimedClosesAt(r);
+    if(!at||nowMs<at)continue;
+    r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=null;r.resolutionCategory='Not claimed in time';
+    r.resolutionReason='Nobody claimed this ticket within 30 minutes, so it closed. Open a new ticket if you still need help.';
+    r.expiredUnclaimedAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+    supportMessage(r,{role:'staff',kind:'system',content:'Ticket closed: nobody claimed it within 30 minutes.'});
+    notify(db,r.userId,'ticket_resolved','Support ticket closed','Nobody claimed your ticket within 30 minutes, so it closed. Open a new ticket if you still need help.','/support/'+r.id);
+    audit(db,{actorUserId:null,action:'support_expired_unclaimed',targetType:'support',targetId:r.id});
+    snapshotSupportTranscript(db,r);changed=true;
+  }
+  return changed;
+}
+
 function applyDeadlines(db,match){
   let changed=false;
   if(match.visibility==='private'&&match.status==='waiting'&&match.privateExpiresAt&&Date.now()>new Date(match.privateExpiresAt).getTime()){
@@ -520,7 +538,7 @@ function createMatch(db,user,raw={}){
   db.matches.push(match);
   appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
   addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked; teammates commit their own entry when they Ready.','created',user.id);
-  if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','@'+user.username+' challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
+  if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','A player challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
   else if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
   user.lastMatchSettings={mode,region,ruleset,firstTo:firstToLabel,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
   const presetName=String(raw.savePresetName||'').trim().slice(0,24);
@@ -737,8 +755,6 @@ async function handle(ctx){
     // VIP perk: a name style for the gold username.
     let styleChanged=false;
     if(vipNow&&body.vipNameStyle!==undefined){const style=shop.VIP_NAME_STYLES.some(([k])=>k===String(body.vipNameStyle))?String(body.vipNameStyle):'gold';styleChanged=style!==shop.vipNameStyle(auth.user);auth.user.vipNameStyle=style;}
-    // With Roblox linked, the Roblox username is the name everywhere (only the VIP style changes).
-    if(auth.user.connections?.roblox?.connected&&displayName!==(auth.user.displayName||auth.user.username)){if(styleChanged)saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent(styleChanged?'Name style saved.':'Your name is your Roblox username.')),true;}
     if(displayName.length<2||displayName.length>28)return redirect(res,'/settings?msg='+encodeURIComponent('Display name must be 2–28 characters.')),true;
     // No hidden or text-direction characters, no markup, and nothing that poses as staff.
     if(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f<>]/.test(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('Display names cannot contain hidden characters or < >.')),true;
@@ -1774,7 +1790,7 @@ async function handle(ctx){
     const r=db.supportRequests.find(x=>x.id===supportUnclaim[1]);
     if(!r||!['open','escalated'].includes(String(r.status))||!r.claimedByDiscordId)return redirect(res,'/admin/support'),true;
     const before=r.claimedByDiscordId;
-    r.claimedByDiscordId=null;r.claimedAt=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+    r.claimedByDiscordId=null;r.claimedAt=null;r.claimClockAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
     supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'@'+auth.user.username+' released this ticket back to the queue.'});
     audit(db,{actorUserId:auth.user.id,action:'support_unclaimed',targetType:'support',targetId:r.id,before:{claimedByDiscordId:before}});
     saveDb(db);return redirect(res,'/admin/support?msg='+encodeURIComponent('Ticket released back to the queue.')),true;
@@ -2287,7 +2303,7 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     case 'support_resolved':{
       const r=db.supportRequests.find(x=>x.id===event.targetId);if(!r)return {error:'Ticket not found.'};
       if(!['resolved','closed'].includes(String(r.status)))return {error:'The ticket is already open.'};
-      r.status='open';r.resolvedAt=null;r.resolutionCategory=null;r.resolutionReason=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+      r.status='open';r.claimClockAt=now();r.resolvedAt=null;r.resolutionCategory=null;r.resolutionReason=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;
       supportMessage(r,{user:owner,role:'staff',kind:'system',content:'The owner reopened this ticket: '+reason});
       notify(db,r.userId,'ticket_reply','Support ticket reopened','The owner reopened your ticket: '+reason,'/support/'+r.id);
       return {ok:true,message:'Ticket reopened.'};
@@ -2301,4 +2317,4 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
 }
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
