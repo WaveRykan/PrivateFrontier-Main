@@ -319,7 +319,7 @@ function seed() {
 
 (function testSameNetworkGuard() {
   const db=seed();
-  db.users[0].lastIp='10.0.0.5';db.users[2].lastIp='10.0.0.5';db.users[1].lastIp='10.0.0.9';
+  db.users[0].lastIp='203.0.113.5';db.users[2].lastIp='203.0.113.5';db.users[1].lastIp='203.0.113.9';
   assert.ok(_test.sharedNetworkConflict(db,['usr_1'],['usr_3']),'same current connection on both sides is blocked');
   assert.equal(_test.sharedNetworkConflict(db,['usr_1'],['usr_2']),null,'different connections are fine');
   db.users[2].allowSharedNetwork=true;

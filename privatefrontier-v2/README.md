@@ -101,6 +101,10 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
 - The Roblox step asks Bloxlink (server-side, with the signed-in Discord ID) which Roblox account the player verified, and shows its avatar, username and profile link. The player answers "Is this the Roblox account you want to connect to your TokenBlox profile?" with Confirm Account or Try Again. Confirm Account opens a last check that names the unlink fee. Only Confirm & Connect links it, and linking is free. Not verified: step-by-step Bloxlink instructions and Check Again (at most every 10 seconds). Bloxlink failing: Check Again or Continue for now, so nobody is stuck; Roblox can be connected later in Settings, which uses the same confirmation. Accounts already linked to another player are shown as taken and refused. A connected account is never replaced.
 - Disconnecting Roblox costs the Shop's Unlink Game Account price, now 3 Tokens by default (Admin → Platform → Shop & VIP). A saved price still on the old 2-Token default moves to 3 once. The confirmation, 24-hour relink wait and active-match rule are unchanged.
 
+## Real visitor addresses (Cloudflare + Railway)
+
+Railway reaches the app from internal addresses (100.64.0.0/10). These are never treated as a visitor, never blocked or banned, never stored as a player's address and never compared in the same-connection checks. With Cloudflare in front, set `TRUST_PROXY=cloudflare` and `CF_EDGE_SECRET`, and add a Cloudflare Transform Rule that sets the request header `X-TokenBlox-Edge` to that secret. Cloudflare's `CF-Connecting-IP` is believed only on requests carrying the secret. A request without it gets no visitor address from any header (not even Railway's `X-Real-IP`), so nothing forged by someone calling the Railway address directly can matter. `CF_EDGE_REQUIRED=1` then refuses all traffic that bypasses Cloudflare, except TokenBlox Bot's API (key-protected) and `/healthz`. Tests: `npm run test:clientip`.
+
 ## Environment setup
 
 Copy .env.example to .env. Required Discord login values:

@@ -20,36 +20,83 @@ const path = require('path');
 const zlib = require('zlib');
 
 // ---------- Client IP ----------
-// TRUST_PROXY decides whether the X-Forwarded-For header may name the visitor:
-//   unset / "auto"  trust it only when the connection comes from this machine or a private
-//                   network (a reverse proxy or ingress in front of the app),
+// Who the visitor really is. Headers that name a visitor are only believed from traffic we
+// can trust, so nobody can fake an address to dodge limits, bans or the same-connection check.
+//
+// TRUST_PROXY:
+//   unset / "auto"  a proxy on this machine, a private network or Railway's internal network
+//                   (100.64.0.0/10) may name the visitor: Railway's X-Real-IP when the
+//                   connection comes from Railway's network, otherwise the right-most
+//                   X-Forwarded-For address (the one our own proxy added),
+//   "railway"       the same, for Railway explicitly,
+//   "cloudflare"    Cloudflare in front of Railway: CF-Connecting-IP is believed ONLY on
+//                   requests that carry our Cloudflare edge secret (CF_EDGE_SECRET, added by a
+//                   Cloudflare Transform Rule). Once the secret is set, a request without it
+//                   (someone calling the Railway address directly, or the bot over Railway's
+//                   private network) gets NO visitor address from headers at all: it counts
+//                   as the internal hop that delivered it, which is never blocked, banned or
+//                   compared. So no header a direct caller sends can matter, whatever Railway
+//                   does with X-Real-IP. (Without the secret, Railway's X-Real-IP is used.)
 //   "0" / "false"   never (the app is directly on the internet),
-//   "1".."5"        always, counting that many proxies from the right,
-//   "cloudflare"    always, and prefer the CF-Connecting-IP header.
-// The right-most address is used (the one our own proxy added), never the left-most one a
-// visitor can type in themselves.
+//   "1".."5"        always, counting that many proxies from the right of X-Forwarded-For.
 const net = require('net');
 function normalizeIp(value) {
   const ip = String(value || '').trim().slice(0, 64);
   return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
 }
+// Railway (and most carrier-grade NAT) uses 100.64.0.0/10 for its internal hops.
+function isSharedAddress(ip) {
+  return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(String(ip || ''));
+}
+// Addresses that never name a visitor: loopback, private, link-local and Railway's internal
+// network. They are never blocked, never stored as a player's address and never compared.
 function isPrivateAddress(ip) {
-  return ip === '127.0.0.1' || ip === '::1' || /^10\./.test(ip) || /^192\.168\./.test(ip) || /^172\.(1[6-9]|2\d|3[01])\./.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip);
+  return ip === '127.0.0.1' || ip === '::1' || /^10\./.test(ip) || /^192\.168\./.test(ip) || /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+    || /^169\.254\./.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip) || /^fe80:/i.test(ip) || isSharedAddress(ip);
 }
 function proxySetting() { return String(process.env.TRUST_PROXY || 'auto').toLowerCase(); }
 function trustProxy(remote) {
   const setting = proxySetting();
   if (setting === '0' || setting === 'false' || setting === 'no') return false;
-  if (setting === 'auto' || setting === '') return isPrivateAddress(remote);
+  if (setting === 'auto' || setting === '' || setting === 'railway' || setting === 'cloudflare') return isPrivateAddress(remote);
   return true;
+}
+// The Cloudflare edge secret: a Transform Rule in Cloudflare adds the header
+// X-TokenBlox-Edge: <CF_EDGE_SECRET> to every request it forwards. Only Cloudflare (our zone)
+// knows it, so a request carrying it really came through our Cloudflare.
+const EDGE_HEADER = 'x-tokenblox-edge';
+function edgeSecret() {
+  const s = String(process.env.CF_EDGE_SECRET || '');
+  return s.length >= 24 ? s : '';
+}
+function edgeVerified(req) {
+  const secret = edgeSecret();
+  const sent = req.headers?.[EDGE_HEADER];
+  if (!secret || typeof sent !== 'string' || !sent) return false;
+  const a = crypto.createHash('sha256').update(sent).digest(), b = crypto.createHash('sha256').update(secret).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+// Cloudflare-only mode (CF_EDGE_REQUIRED=1): refuse requests that did not come through our
+// Cloudflare, so the Railway address cannot be used to go around Cloudflare at all.
+function edgeRequired() {
+  return proxySetting() === 'cloudflare' && Boolean(edgeSecret()) && /^(1|true|yes)$/i.test(String(process.env.CF_EDGE_REQUIRED || ''));
+}
+function validPublic(ip) {
+  const v = normalizeIp(ip);
+  return net.isIP(v) && !isPrivateAddress(v) ? v : '';
 }
 function clientIp(req) {
   const remote = normalizeIp(req.socket?.remoteAddress || '');
-  if (!trustProxy(remote)) return remote;
   const setting = proxySetting();
-  if (setting === 'cloudflare') {
-    const cf = normalizeIp(req.headers['cf-connecting-ip'] || '');
-    if (net.isIP(cf)) return cf;
+  if (setting === 'cloudflare' && edgeSecret()) {
+    if (!isPrivateAddress(remote) || !edgeVerified(req)) return remote;
+    return validPublic(req.headers['cf-connecting-ip']) || remote;
+  }
+  if (!trustProxy(remote)) return remote;
+  // Railway's edge sets X-Real-IP to the address that connected to it.
+  if (isSharedAddress(remote) || setting === 'railway' || setting === 'cloudflare') {
+    const real = validPublic(req.headers['x-real-ip']);
+    if (real) return real;
   }
   const hops = Math.min(5, Math.max(1, Number(setting) || 1));
   const chain = String(req.headers['x-forwarded-for'] || '').split(',').map(normalizeIp).filter(Boolean);
@@ -492,7 +539,7 @@ function discordAccountCreatedAt(discordId) {
 }
 
 module.exports = {
-  normalizeIp, isPrivateAddress, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
+  normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
   filterRequest, sameOriginRequest, readBody, serialize, queueLength, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
   networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger,
