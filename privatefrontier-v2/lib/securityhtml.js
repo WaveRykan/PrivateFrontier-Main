@@ -27,6 +27,7 @@ const EVENT_WORDS = {
   large_token_adjustment: 'Large Token adjustment', ledger_key_local: 'Ledger key on the data disk', bot_key_weak: 'Weak bot key', backup_failed: 'Backup failed',
   error_burst: 'Many server errors', server_slow: 'Server slow', memory_high: 'High memory use', server_error: 'Server error', db_restored: 'Database restored from backup',
   ledger_resealed: 'Ledger accepted by the owner', manual_block: 'Address blocked by the owner',
+  cf_edge_secret_missing: 'Cloudflare edge secret missing',
   bloxlink_key_refused: 'Bloxlink refused the API key'
 };
 const eventWord = (type) => EVENT_WORDS[type] || String(type || '').replace(/_/g, ' ');
@@ -123,7 +124,7 @@ function securityPage(db, user, message = '') {
     <section class="panel sec-edge"><div class="panel-head"><div><h3>Edge setup (outside TokenBlox)</h3><span>A website cannot absorb a large DDoS by itself. Put a protective network in front of it, for example Cloudflare (free plan is enough to start).</span></div></div>
       <ol>
         <li><b>Proxy the domain</b> through Cloudflare (orange cloud) and turn on <i>Always Use HTTPS</i> and HSTS.</li>
-        <li><b>Hide the server</b>: use a Cloudflare Tunnel, or firewall port 3000 so only Cloudflare can reach it. Then set <code>TRUST_PROXY=cloudflare</code>.</li>
+        <li><b>Real visitor addresses</b>: set <code>TRUST_PROXY=cloudflare</code> and a long random <code>CF_EDGE_SECRET</code>, and add a Cloudflare Transform Rule that sets the request header <code>X-TokenBlox-Edge</code> to that secret. Then set <code>CF_EDGE_REQUIRED=1</code> so the Railway address cannot be used to go around Cloudflare (TokenBlox Bot keeps working).</li>
         <li><b>WAF</b>: turn on the Cloudflare Managed Ruleset and OWASP Core Ruleset; block methods other than GET, HEAD and POST.</li>
         <li><b>Rate rules</b>: /auth/discord 10 a minute, /wallet and /shop 15 a minute, everything else 300 a minute with a challenge.</li>
         <li><b>Bots</b>: Bot Fight Mode, and a Managed Challenge on /login.</li>

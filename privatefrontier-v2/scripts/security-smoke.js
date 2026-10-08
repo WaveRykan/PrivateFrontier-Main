@@ -134,17 +134,58 @@ function makeDb() {
 
 (function clientIpTrustsOnlyProxies() {
   const req = (remote, headers = {}) => ({ socket: { remoteAddress: remote }, headers });
-  const prev = process.env.TRUST_PROXY;
-  delete process.env.TRUST_PROXY;
-  assert.equal(security.clientIp(req('203.0.113.50', { 'x-forwarded-for': '1.2.3.4' })), '203.0.113.50', 'a visitor cannot pick their own address');
-  assert.equal(security.clientIp(req('10.0.0.2', { 'x-forwarded-for': '1.2.3.4, 198.51.100.7' })), '198.51.100.7', 'behind a proxy the right-most address is used');
-  assert.equal(security.clientIp(req('10.0.0.2', { 'x-forwarded-for': 'not-an-ip' })), '10.0.0.2');
-  process.env.TRUST_PROXY = '0';
-  assert.equal(security.clientIp(req('10.0.0.2', { 'x-forwarded-for': '198.51.100.7' })), '10.0.0.2');
-  process.env.TRUST_PROXY = 'cloudflare';
-  assert.equal(security.clientIp(req('127.0.0.1', { 'cf-connecting-ip': '198.51.100.9', 'x-forwarded-for': '1.1.1.1' })), '198.51.100.9');
-  if (prev === undefined) delete process.env.TRUST_PROXY; else process.env.TRUST_PROXY = prev;
+  const saved = { TRUST_PROXY: process.env.TRUST_PROXY, CF_EDGE_SECRET: process.env.CF_EDGE_SECRET, CF_EDGE_REQUIRED: process.env.CF_EDGE_REQUIRED };
+  const restore = () => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; };
+  try {
+    delete process.env.TRUST_PROXY; delete process.env.CF_EDGE_SECRET; delete process.env.CF_EDGE_REQUIRED;
+    const spoof = { 'x-forwarded-for': '1.2.3.4', 'x-real-ip': '5.6.7.8', 'cf-connecting-ip': '9.9.9.9' };
+    // Straight from the internet: every header naming a visitor is ignored.
+    assert.equal(security.clientIp(req('203.0.113.50', spoof)), '203.0.113.50', 'a visitor cannot pick their own address');
+    // Railway: its internal hops (100.64.0.0/10) are never a visitor; Railway's X-Real-IP is.
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '1.2.3.4, 198.51.100.7' })), '198.51.100.7');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-real-ip': '100.64.0.9', 'x-forwarded-for': '198.51.100.7' })), '198.51.100.7', 'an internal X-Real-IP is not a visitor');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.7' })), '198.51.100.7', 'CF headers are ignored without Cloudflare mode');
+    assert.equal(security.clientIp(req('10.0.0.2', { 'x-forwarded-for': '1.2.3.4, 198.51.100.7' })), '198.51.100.7', 'behind a local proxy the right-most address is used');
+    assert.equal(security.clientIp(req('10.0.0.2', { 'x-forwarded-for': 'not-an-ip' })), '10.0.0.2');
+    for (const [ip, internal] of [['100.64.0.8', true], ['100.127.255.254', true], ['100.63.255.255', false], ['100.128.0.1', false], ['169.254.1.1', true], ['fe80::1', true], ['fd12:3456::1', true], ['8.8.8.8', false]]) assert.equal(security.isPrivateAddress(ip), internal, ip);
+    process.env.TRUST_PROXY = '0';
+    assert.equal(security.clientIp(req('100.64.0.8', spoof)), '100.64.0.8');
+    // Cloudflare in front of Railway.
+    process.env.TRUST_PROXY = 'cloudflare';
+    const SECRET = 'edge-secret-' + 'x'.repeat(24);
+    assert.equal(security.clientIp(req('100.64.0.8', { 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.7' })), '198.51.100.7', 'without CF_EDGE_SECRET, CF-Connecting-IP is never trusted');
+    process.env.CF_EDGE_SECRET = SECRET;
+    const viaEdge = { 'x-tokenblox-edge': SECRET, 'cf-connecting-ip': '203.0.113.99', 'x-real-ip': '172.68.1.1' };
+    assert.equal(security.clientIp(req('100.64.0.8', viaEdge)), '203.0.113.99', 'through our Cloudflare the visitor address is used');
+    assert.ok(security.edgeVerified(req('100.64.0.8', viaEdge)));
+    // Spoofing attempts straight at the Railway address.
+    // Spoofing attempts straight at the Railway address: no header counts, not even X-Real-IP.
+    assert.equal(security.clientIp(req('100.64.0.8', { 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.66', 'x-forwarded-for': '198.51.100.67' })), '100.64.0.8', 'no edge secret: every visitor header is ignored');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': 'guess', 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.66' })), '100.64.0.8', 'a wrong edge secret is ignored');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': SECRET.slice(0, -1), 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.66' })), '100.64.0.8', 'an almost-right secret is ignored');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': SECRET + SECRET, 'cf-connecting-ip': '9.9.9.9' })), '100.64.0.8', 'a longer value containing the secret is ignored');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': [SECRET, SECRET], 'cf-connecting-ip': '9.9.9.9' })), '100.64.0.8', 'a repeated header is ignored');
+    assert.ok(security.isPrivateAddress(security.clientIp(req('100.64.0.8', { 'x-real-ip': '198.51.100.66' }))), 'direct callers count as the internal hop, which is never blocked or banned');
+    assert.equal(security.clientIp(req('203.0.113.50', viaEdge)), '203.0.113.50', 'the secret only counts on traffic from Railway\'s network');
+    assert.equal(security.clientIp(req('100.64.0.8', { ...viaEdge, 'cf-connecting-ip': '10.1.2.3' })), '100.64.0.8', 'a private CF-Connecting-IP is not a visitor');
+    assert.equal(security.clientIp(req('100.64.0.8', { ...viaEdge, 'cf-connecting-ip': 'not-an-ip' })), '100.64.0.8', 'garbage CF-Connecting-IP is not a visitor');
+    assert.equal(security.edgeRequired(), false, 'Cloudflare-only mode needs CF_EDGE_REQUIRED=1');
+    process.env.CF_EDGE_REQUIRED = '1';
+    assert.equal(security.edgeRequired(), true);
+    process.env.CF_EDGE_SECRET = 'too-short';
+    assert.equal(security.edgeRequired(), false, 'a short secret never switches Cloudflare-only mode on');
+    assert.equal(security.edgeVerified(req('100.64.0.8', { 'x-tokenblox-edge': 'too-short' })), false);
+  } finally { restore(); }
   assert.equal(security.networkKey('2001:db8:1:2:3:4:5:6'), security.networkKey('2001:db8:1:2:ffff::1'), 'IPv6 compares by /64');
+})();
+
+(function sameConnectionIgnoresInternalAddresses() {
+  const db = makeDb();
+  const [p1, p2] = db.users.filter((u) => !u.isAdmin);
+  p1.lastIp = '100.64.0.8'; p2.lastIp = '100.64.0.8';
+  assert.equal(_test.sharedNetworkConflict(db, [p1.id], [p2.id]), null, "Railway's internal address is not a shared connection");
+  p1.lastIp = '203.0.113.5'; p2.lastIp = '203.0.113.5';
+  assert.ok(_test.sharedNetworkConflict(db, [p1.id], [p2.id]), 'a real shared public address still counts');
 })();
 
 (function requestFilter() {
