@@ -4957,3 +4957,7 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .footer-search-hit:hover,.footer-search-hit.active{background:var(--neon-soft)}
 .footer-search-hit.staff b::after{content:"STAFF";margin-left:6px;padding:1px 6px;border-radius:999px;border:1px solid var(--hairline-2);font-size:12px;color:var(--ink-3)}
 @media(max-width:760px){.footer-search{margin-left:0;flex-basis:100%}}
+/* Match room stays on one screen with the score row */
+.mr-fit .match-report-score{margin:0 0 8px;gap:8px}
+.mr-fit .match-report-score input{width:56px;min-height:34px!important;height:34px;font-size:16px;padding:4px}
+.mr-fit .match-report-form .field{margin-top:8px}
