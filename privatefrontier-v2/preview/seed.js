@@ -95,7 +95,12 @@ module.exports = function buildPreviewDb(appDir) {
     onboarding: { completedAt: iso(60 * DAY), platform: 'pc', region: 'EU' },
     createdAt: iso(60 * DAY)
   };
+  admin.staffRole = 'owner';
   db.users.push(admin);
+  // Two more staff for reviewing roles: a Mod and an Admin (ranked below the Mod).
+  const staffMember = (n, username, role) => ({ ...admin, id: hexId('usr', 'f', n), username, displayName: username, staffRole: role, discordId: '90000000000000099' + n, discordUsername: username.toLowerCase(), discordGlobalName: username, createdAt: iso((60 - n) * DAY), onboarding: { ...admin.onboarding } });
+  const mod = staffMember(2, 'Sentinel', 'mod'), helper = staffMember(3, 'Warden', 'admin');
+  db.users.push(mod, helper);
 
   for (const user of db.users) {
     const entry = appendLedger(db, { userId: user.id, amountCents: db.settings.startingTestBalanceCents, type: 'test_credit', note: 'Starting test balance' });
@@ -416,14 +421,16 @@ module.exports = function buildPreviewDb(appDir) {
   const sessions = {
     player: createSession(db, U.Vortex.id, meta),
     rival: createSession(db, U.Jinx.id, meta),
-    admin: createSession(db, admin.id, meta)
+    admin: createSession(db, admin.id, meta),
+    mod: createSession(db, mod.id, meta),
+    helper: createSession(db, helper.id, meta)
   };
 
   return {
     db,
     sessions,
     ids: {
-      vortex: U.Vortex, admin, jinx: U.Jinx,
+      vortex: U.Vortex, admin, mod, helper, jinx: U.Jinx,
       live1v1: live1v1.id, ready2v2: ready2v2.id, disputed: disputed.id, settled: history[3].id,
       team: T.frontier.id, tournament: hexId('trn', 'd', 1), tournamentGroups: hexId('trn', 'd', 5), tournamentDone: hexId('trn', 'd', 6), supportOpen: supOpen.id, supportResolved: supResolved.id
     }

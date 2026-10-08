@@ -4771,3 +4771,90 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .mcard-state{color:var(--neon);border-color:var(--neon-line)}
 .mcard-state.state-waiting{color:#001a20;background:var(--neon);border-color:var(--neon)}
 .mcard-side.open{color:var(--neon)}
+
+/* ==========================================================================
+   Piece 10D: staff roles. Role tags with effects (Owner white, Mod navy blue,
+   Admin orange), staff nav with search, Roles page, Owner window, search.
+   ========================================================================== */
+.role-tag{position:relative;display:inline-flex;align-items:center;gap:4px;margin-left:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:800;letter-spacing:.04em;line-height:1.1;text-transform:uppercase;vertical-align:middle;overflow:hidden;isolation:isolate;white-space:nowrap}
+.role-tag.small{padding:2px 7px;font-size:12px}
+.role-tag::after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.55) 48%,transparent 66%);background-size:250% 100%;animation:roleShine 3.2s ease-in-out infinite}
+.role-tag.role-owner{background:linear-gradient(135deg,#ffffff,#dfe7f2);color:#0a0d14;border:1px solid #fff;box-shadow:0 0 0 1px rgba(255,255,255,.25),0 0 14px rgba(255,255,255,.45);animation:roleGlowWhite 2.6s ease-in-out infinite}
+.role-tag.role-owner::after{background:linear-gradient(110deg,transparent 30%,rgba(140,220,255,.75) 48%,transparent 66%);background-size:250% 100%}
+.role-tag.role-owner::before{content:"♛";font-size:11px;line-height:1}
+.role-tag.role-mod{background:linear-gradient(135deg,#0f2a6b,#173a8f);color:#cfe0ff;border:1px solid #2f5fd0;box-shadow:0 0 12px rgba(47,95,208,.45);animation:roleGlowNavy 2.6s ease-in-out infinite}
+.role-tag.role-mod::after{background:linear-gradient(110deg,transparent 30%,rgba(160,200,255,.45) 48%,transparent 66%);background-size:250% 100%}
+.role-tag.role-admin{background:linear-gradient(135deg,#ff8a1f,#ff6a00);color:#1f0d00;border:1px solid #ffa24d;box-shadow:0 0 12px rgba(255,138,31,.45);animation:roleGlowOrange 2.6s ease-in-out infinite}
+.role-tag.role-admin::after{background:linear-gradient(110deg,transparent 30%,rgba(255,240,200,.6) 48%,transparent 66%);background-size:250% 100%}
+@keyframes roleShine{0%{background-position:120% 0}60%,100%{background-position:-120% 0}}
+@keyframes roleGlowWhite{0%,100%{box-shadow:0 0 0 1px rgba(255,255,255,.25),0 0 10px rgba(255,255,255,.35)}50%{box-shadow:0 0 0 1px rgba(255,255,255,.4),0 0 20px rgba(255,255,255,.65)}}
+@keyframes roleGlowNavy{0%,100%{box-shadow:0 0 8px rgba(47,95,208,.35)}50%{box-shadow:0 0 18px rgba(47,95,208,.7)}}
+@keyframes roleGlowOrange{0%,100%{box-shadow:0 0 8px rgba(255,138,31,.35)}50%{box-shadow:0 0 18px rgba(255,138,31,.7)}}
+@media(prefers-reduced-motion:reduce){.role-tag,.role-tag::after{animation:none}}
+.admin-nav-wrap{display:flex;gap:10px;align-items:stretch;margin:0 0 18px;flex-wrap:wrap}
+.admin-nav-wrap .admin-nav{margin:0;flex:1 1 560px;min-width:0}
+.admin-nav a.owner-tab{color:#fff}
+.admin-nav a.owner-tab:not(.active)::before{content:"♛";margin-right:5px;font-size:11px;opacity:.8}
+.admin-search{display:flex;gap:6px;flex:0 1 380px;min-width:240px}
+.admin-search input{flex:1;min-width:0;min-height:42px}
+.admin-search button{min-height:42px}
+@media(max-width:760px){.admin-search{flex-basis:100%}}
+.mod-locked{border-style:dashed!important}
+.staff-list{display:grid;gap:8px;padding:12px}
+.staff-row{border:1px solid var(--hairline-2);border-radius:12px;background:#111116}
+.staff-row>summary,.staff-row:not(details){display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;list-style:none;cursor:pointer}
+.staff-row>summary::-webkit-details-marker{display:none}
+.staff-row-id{display:flex;align-items:center;gap:10px;min-width:0}
+.staff-row-id b{display:flex;align-items:center;flex-wrap:wrap;font-size:15px}
+.staff-row-id small{display:block;font-size:13px;color:var(--ink-3)}
+.staff-row-body{display:grid;gap:14px;padding:4px 14px 16px;border-top:1px solid var(--hairline)}
+.staff-role-form,.roles-add-form{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;margin-top:12px}
+.staff-role-form label,.roles-add-form label{display:flex;flex-direction:column;gap:6px;margin:0;min-width:200px;text-transform:none;letter-spacing:0;font-size:13.5px;color:var(--ink-2)}
+.roles-add-form{padding:0 16px 16px}
+.override-form h4{margin:4px 0 2px;font-size:15px;text-transform:none;letter-spacing:0}
+.override-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 12px}
+.override-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;padding:8px 10px;border:1px solid var(--hairline);border-radius:10px;text-transform:none;letter-spacing:0}
+.override-row span b{display:block;font-size:13.5px;color:var(--ink)}
+.override-row span small{font-size:12px;color:var(--ink-3)}
+.override-row .pf-select{width:190px;flex:none}
+@media(max-width:900px){.override-grid{grid-template-columns:1fr}.override-row{flex-direction:column;align-items:stretch}.override-row .pf-select{width:100%}}
+.perm-table{width:100%;border-collapse:collapse}
+.perm-table th,.perm-table td{padding:10px 14px;border-bottom:1px solid var(--hairline);text-align:left;vertical-align:middle}
+.perm-table th:not(:first-child),.perm-table td:not(:first-child){width:110px;text-align:center}
+.perm-table td b{display:block;font-size:14px}
+.perm-table td small{display:block;font-size:12.5px;color:var(--ink-3)}
+.perm-table tr.perm-group th{padding-top:16px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--neon)}
+.perm-switch{display:inline-flex;justify-content:center;margin:0}
+.staff-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;margin:0 0 14px}
+.staff-card{display:flex;align-items:center;gap:10px;padding:12px 14px;border:1px solid var(--hairline-2);border-radius:12px;background:#111116;color:inherit;text-decoration:none}
+.staff-card:hover{border-color:var(--neon-line)}
+.staff-card b{display:flex;align-items:center;flex-wrap:wrap;font-size:14.5px}
+.staff-card small{display:block;font-size:12.5px;color:var(--ink-3)}
+.act-list{padding:4px 0}
+.act-row{display:grid;grid-template-columns:150px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px 16px;border-bottom:1px solid var(--hairline)}
+.act-row:last-child{border-bottom:0}
+.act-row.by-staff{background:rgba(0,229,255,.025)}
+.act-row.reversed{opacity:.72}
+.act-time{font-size:13px;color:var(--ink-3);padding-top:2px}
+.act-main{font-size:14px;color:var(--ink-2);min-width:0}
+.act-main b{color:var(--ink)}
+.act-main small{display:block;margin-top:3px;font-size:12.5px;color:var(--ink-3);overflow-wrap:anywhere}
+.act-main small em{font-style:normal;color:var(--ink-2);font-weight:700}
+.act-reversed{color:#ff9f43!important}
+.change-decision{position:relative}
+.change-decision>summary{list-style:none;cursor:pointer;min-height:34px}
+.change-decision>summary::-webkit-details-marker{display:none}
+.change-decision form{position:absolute;right:0;top:calc(100% + 6px);z-index:20;display:grid;gap:10px;width:320px;padding:14px;border:1px solid rgba(255,107,125,.4);border-radius:12px;background:#141418;box-shadow:0 18px 40px rgba(0,0,0,.6)}
+.change-decision label{display:flex;flex-direction:column;gap:6px;margin:0;text-transform:none;letter-spacing:0;font-size:13px;color:var(--ink-2)}
+@media(max-width:760px){.act-row{grid-template-columns:1fr}.change-decision form{position:static;width:auto;margin-top:8px}}
+.search-group{margin-bottom:12px}
+.search-hits{display:grid;gap:2px;padding:6px}
+.search-hit{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:10px;color:inherit;text-decoration:none}
+.search-hit:hover{background:var(--neon-soft)}
+.search-hit b{display:flex;align-items:center;flex-wrap:wrap;font-size:14.5px}
+.search-hit small{font-size:13px;color:var(--ink-3)}
+/* Staff nav: tabs on their own row, staff search under them on the right */
+.admin-nav-wrap .admin-nav{flex:1 1 100%}
+.admin-search{flex:0 1 440px;margin-left:auto}
+.activity-page .filter-bar .pf-select.pf-inline{flex:0 0 240px}
+@media(max-width:760px){.activity-page .filter-bar .pf-select.pf-inline{flex:1 1 100%}}

@@ -59,6 +59,8 @@ function personaLink(persona, href, label) {
 function hub() {
   const p = (href, label) => personaLink('player', href, label);
   const a = (href, label) => personaLink('admin', href, label);
+  const m = (href, label) => personaLink('mod', href, label);
+  const h = (href, label) => personaLink('helper', href, label);
   const section = (title, links) => `<section><h2>${title}</h2>${links.join('')}</section>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Preview sandbox · TokenBlox</title>
 <style>
@@ -72,7 +74,7 @@ a{display:flex;justify-content:space-between;gap:12px;padding:8px 10px;border-ra
 a:hover,a:focus-visible{background:#1b2230;outline:none}a span{color:#6b7588;font:12px ui-monospace,monospace}
 </style></head><body><main>
 <h1>Preview sandbox</h1>
-<p>Dummy data only, regenerated each time preview starts. Each link signs you in as that persona first. Player: <b>Vortex</b> · Admin: <b>PF_Admin</b>.</p>
+<p>Dummy data only, regenerated each time preview starts. Each link signs you in as that persona first. Player: <b>Vortex</b> · Owner: <b>PF_Admin</b> · Mod: <b>Sentinel</b> · Admin: <b>Warden</b>.</p>
 <div class="grid">
 ${section('Player — core', [p('/dashboard', 'Dashboard'), p('/matches', 'Matches list'), p('/matches/' + ids.live1v1, '1v1 match room (live)'), p('/matches/' + ids.ready2v2, '2v2 match room (ready check)'), p('/matches/' + ids.settled, '2v2 match (settled)'), p('/matches/create', 'Create match')])}
 ${section('Player — economy & ranking', [p('/wallet', 'Tokens / wallet'), p('/transactions', 'Transactions'), p('/leaderboard', 'Leaderboard'), p('/referrals', 'Referrals')])}
@@ -80,6 +82,8 @@ ${section('Player — identity', [p('/profile', 'Profile'), p('/players/' + ids.
 ${section('Player — events & help', [p('/tournaments', 'Tournaments'), p('/tournaments/' + ids.tournament, 'Tournament (scheduled start)'), p('/support', 'Support'), p('/support/' + ids.supportOpen, 'Support thread (open)'), p('/support/' + ids.supportResolved, 'Support thread (resolved)'), p('/notifications', 'Notifications')])}
 ${section('Player — account', [p('/settings', 'Settings'), p('/connections', 'Connections'), p('/search?q=vortex', 'Search'), p('/rules', 'Rules')])}
 ${section('Admin', [a('/admin', 'Admin overview'), a('/admin/players', 'Players'), a('/admin/support', 'Support queue'), a('/admin/tournaments', 'Tournaments'), a('/admin/gift-cards', 'Gift cards'), a('/admin/platform', 'Platform settings'), a('/admin/audit', 'Audit log'), a('/matches/' + ids.disputed, 'Disputed match (admin view)')])}
+${section('Owner', [a('/admin/roles', 'Roles and permissions'), a('/admin/activity', 'Owner window'), a('/admin/search?q=vortex', 'Staff search')])}
+${section('Other staff ranks', [m('/admin/players', 'Players as a Mod'), m('/admin/roles', 'Roles as a Mod (no access)'), h('/admin/players', 'Players as an Admin'), h('/admin/gift-cards', 'Gift cards as an Admin (no access)')])}
 </div></main></body></html>`;
 }
 

@@ -102,6 +102,9 @@ function normalizeDb(db) {
     db.settings.maximumEntryCents = 100000;
   }
 
+  // Staff roles (Admin < Mod < Owner). Keeps user.isAdmin as "is any kind of staff".
+  require('./roles').normalizeRoles(db);
+
   for (const user of db.users) {
     if (user.displayName === undefined) user.displayName = user.discordGlobalName || user.username || 'Player';
     if (!user.accountStanding) user.accountStanding = user.bannedAt ? 'suspended' : 'good';
@@ -155,7 +158,7 @@ function normalizeDb(db) {
     if (!user.ownedTitles.includes('newbie')) user.ownedTitles.unshift('newbie');
     user.ownedBorders = user.ownedBorders.filter((item) => item && item !== 'none');
     // The owner account owns every avatar, title and border, including everything in the Shop.
-    if (user.isAdmin) {
+    if (user.staffRole === 'owner') {
       const all = { avatar: ['default','cyan','scarlet','violet','gold','emerald'], title: ['newbie','challenger','veteran','champion','elite'], border: ['cyan','scarlet','gold','diamond'] };
       for (const item of require('./shop').ITEMS) all[item.type]?.push(item.id);
       for (const item of all.avatar) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
@@ -401,8 +404,9 @@ function appendLedger(db, { userId, amountCents, type, matchId = null, tournamen
   db.ledger.push(entry);
   return entry;
 }
-function audit(db, { actorUserId = null, actorDiscordId = null, action, targetType = null, targetId = null, before = null, after = null, meta = null }) {
-  const event = { id: id('aud'), actorUserId, actorDiscordId, action: String(action || ''), targetType, targetId, before, after, meta, createdAt: now() };
+function audit(db, { actorUserId = null, actorDiscordId = null, action, targetType = null, targetId = null, before = null, after = null, meta = null, reason = null }) {
+  const actor = actorUserId ? (db.users || []).find((u) => u.id === actorUserId) : null;
+  const event = { id: id('aud'), actorUserId, actorDiscordId, actorRole: actor?.staffRole || null, action: String(action || ''), targetType, targetId, before, after, meta, ...(reason ? { reason: String(reason).slice(0, 500) } : {}), createdAt: now() };
   db.auditLog.push(event);
   return event;
 }

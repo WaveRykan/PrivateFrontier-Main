@@ -36,8 +36,12 @@ const DEFAULT_ROLE_PERMISSIONS = {
   mod: ['admin_panel', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements', 'suspend_ban', 'tokens', 'token_requests', 'gift_cards', 'vip', 'cosmetics', 'giveaways', 'usernames', 'shared_network', 'audit']
 };
 
+// A staff account made outside the roles flow (isAdmin set, no role yet) counts as Admin until
+// the database is next normalised.
 function roleOf(user) {
-  return user && RANK[user.staffRole] ? user.staffRole : null;
+  if (!user) return null;
+  if (RANK[user.staffRole]) return user.staffRole;
+  return user.isAdmin && !user.staffRoleRemovedAt ? 'admin' : null;
 }
 function rankOf(user) {
   return RANK[roleOf(user)] || 0;
@@ -115,6 +119,11 @@ function normalizeRoles(db) {
   }
 }
 
+// Everyone who should hear about something: staff whose permissions cover it.
+function staffWith(db, permission) {
+  return (db.users || []).filter((u) => isStaff(u) && can(db, u, permission));
+}
+
 // Give, change or remove a role. Callers check that the actor is the owner.
 function setRole(user, role) {
   if (role && RANK[role] && role !== 'owner') {
@@ -129,4 +138,4 @@ function setRole(user, role) {
   return user;
 }
 
-module.exports = { setRole, ROLES, RANK, ROLE_LABELS, PERMISSIONS, PERMISSION_KEYS, OWNER_ONLY, DEFAULT_ROLE_PERMISSIONS, roleOf, rankOf, isStaff, isOwner, rolePermissions, permissionsOf, can, canActOn, normalizeRoles };
+module.exports = { staffWith, setRole, ROLES, RANK, ROLE_LABELS, PERMISSIONS, PERMISSION_KEYS, OWNER_ONLY, DEFAULT_ROLE_PERMISSIONS, roleOf, rankOf, isStaff, isOwner, rolePermissions, permissionsOf, can, canActOn, normalizeRoles };

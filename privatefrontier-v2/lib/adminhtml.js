@@ -6,6 +6,7 @@ const tournamentEngine = require('./tournaments');
 const support = require('./support');
 const moderation = require('./moderation');
 const runtime = require('./runtime');
+const roles = require('./roles');
 
 const esc = base.esc;
 const t = base.localTime;
@@ -171,25 +172,25 @@ function overviewLive(db, user, nowMs = Date.now()) {
       <article class="panel"><div class="panel-head"><div><small class="eyebrow">LIVE</small><h3>Active matches</h3></div><span>${live.length} active</span></div>
         <div class="admin-live-matches">${live.length ? live.slice().reverse().slice(0, 8).map((m) => { const names = matchPlayerIds(m).map((id) => '@' + esc(player(db, id)?.username || '?')); return `<a href="/matches/${esc(m.id)}"><span class="status ${esc(m.status)}">${esc(String(m.status).replace('_', ' ').toUpperCase())}</span><div><b>${esc(m.mode)} · ${esc(m.region)} · ${money(m.entryCents)}</b><small>${names.length ? names.join(' vs ') : 'Waiting for players'}</small></div><em>Manage →</em></a>`; }).join('') : emptyState('No active matches', 'Matches show up here while they are open or in progress.')}</div>
       </article>
-      <article class="panel" id="token-requests"><div class="panel-head"><div><small class="eyebrow">REVIEW QUEUE</small><h3>Token requests</h3></div><span>${pendingTokens.length} pending</span></div>
+      ${!roles.can(db, user, 'token_requests') ? '' : `<article class="panel" id="token-requests"><div class="panel-head"><div><small class="eyebrow">REVIEW QUEUE</small><h3>Token requests</h3></div><span>${pendingTokens.length} pending</span></div>
         <div class="admin-token-requests">${pendingTokens.length ? pendingTokens.map((r) => { const target = player(db, r.userId); return `<div class="admin-token-request"><div>${base.userAvatar(target, 'sm')}<span><b>@${esc(target?.username || 'Unknown')}</b><small>${money(r.amountCents)} · ${t(r.createdAt, 'relative')}</small></span></div><div class="admin-token-request-actions"><form method="post" action="/admin/token-requests/${esc(r.id)}/approve" data-confirm="Add ${money(r.amountCents)} to @${esc(target?.username || 'this player')}'s wallet?"><button class="primary small" type="submit">Approve</button></form><form method="post" action="/admin/token-requests/${esc(r.id)}/reject"><input name="reason" minlength="5" maxlength="500" placeholder="Reason for rejecting" required><button class="danger-outline small" type="submit">Reject</button></form></div></div>`; }).join('') : emptyState('No Token requests waiting')}</div>
-      </article>
+      </article>`}
     </section>
     <section class="admin-two-col">
       <article class="panel"><div class="panel-head"><div><small class="eyebrow">EVENTS</small><h3>Tournaments</h3></div><a class="button secondary small" href="/admin/tournaments">Manage</a></div>
         <div class="admin-tournament-mini">${upcoming.length ? upcoming.map((tr) => { tournamentEngine.ensureTournament(tr); return `<a href="/tournaments/${esc(tr.id)}"><span><b>${esc(tr.title)}</b><small>${esc(tournamentEngine.formatLabel(tr.format))} · ${tr.entrants.length}/${tr.maxEntrants} · ${esc(tr.status)}</small></span><em>${tr.status === 'running' ? 'Live' : tr.startsAt && !tr.scheduleMissedAt ? 'Starts ' + t(tr.startsAt, 'short') : tr.scheduleMissedAt ? 'Missed start' : 'Manual start'}</em></a>`; }).join('') : emptyState('No upcoming tournaments', 'Create one from the Tournaments tab.')}</div>
       </article>
-      <article class="panel"><div class="panel-head"><div><small class="eyebrow">AUDIT</small><h3>Recent activity</h3></div><a class="button secondary small" href="/admin/audit">Full log</a></div>
+      ${!roles.can(db, user, 'audit') ? '' : `<article class="panel"><div class="panel-head"><div><small class="eyebrow">AUDIT</small><h3>Recent activity</h3></div><a class="button secondary small" href="${roles.can(db, user, 'owner_activity') ? '/admin/activity' : '/admin/audit'}">Full log</a></div>
         <div class="activity-list">${recentAudit.length ? recentAudit.map((row) => auditLine(db, row)).join('') : emptyState('No activity yet')}</div>
-      </article>
+      </article>`}
     </section>
     <p class="admin-live-stamp muted">Updated ${t(new Date(nowMs).toISOString(), 'time')} · refreshes every 15 seconds while this tab is open</p>`;
 }
 
 function overviewPage(db, user, message = '') {
   return base.layout({ title: 'Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
-    ${pageHead('OWNER CONTROL', 'Admin overview', 'What needs staff right now, live activity and today\'s numbers.', `<a class="button secondary" href="/admin/players">Find a player</a><a class="button primary" href="/admin/support">Support queue</a>`)}
-    ${base.adminNav('overview')}
+    ${pageHead(base.staffEyebrow(user), 'Admin overview', 'What needs staff right now, live activity and today\'s numbers.', `<a class="button secondary" href="/admin/players">Find a player</a><a class="button primary" href="/admin/support">Support queue</a>`)}
+    ${base.adminNav('overview',db,user)}
     <div id="adminLive" data-live-url="/admin/live">${overviewLive(db, user)}</div>
     <script>(()=>{const box=document.getElementById('adminLive');if(!box)return;let busy=false;const busyUi=()=>box.contains(document.activeElement)&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)||box.querySelector('details[open]')||document.querySelector('dialog[open]');const tick=async()=>{if(busy||document.hidden||busyUi())return;busy=true;try{const r=await fetch(box.dataset.liveUrl,{headers:{accept:'text/html'}});if(r.ok&&r.headers.get('content-type')?.includes('text/html')){const html=await r.text();if(!busyUi()){box.innerHTML=html;if(window.pfLocalize)window.pfLocalize(box)}}}catch{}busy=false};setInterval(tick,15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})})()</script>
   </main>` });
@@ -201,7 +202,8 @@ const PAGE_SIZE = 25;
 const COSMETIC_OPTIONS = {
   avatar: ['cyan', 'scarlet', 'violet', 'gold', 'emerald'],
   title: ['challenger', 'veteran', 'champion', 'elite'],
-  border: ['cyan', 'scarlet', 'gold', 'diamond']
+  border: ['cyan', 'scarlet', 'gold', 'diamond'],
+  sticker: require('./stickers').STICKERS.map((x) => x.id)
 };
 
 function playerFlags(u) {
@@ -225,74 +227,83 @@ function playerHistory(db, u) {
   return `<div class="mod-history">${rows.map((r) => `<span><b>${r.text}</b>${r.reason ? `<em>${esc(r.reason)}</em>` : ''}<small>${t(r.at, 'short')} · ${r.by ? '@' + esc(player(db, r.by)?.username || 'staff') : 'system'}</small></span>`).join('')}</div>`;
 }
 
-function playerManage(db, u, returnTo) {
+function playerManage(db, u, returnTo, viewer) {
   const ret = `<input type="hidden" name="returnTo" value="${esc(returnTo)}">`;
   const standing = moderation.standingKey(u.accountStanding);
-  return `<div class="player-manage">
-    <form class="mod-card" method="post" action="/admin/users/${u.id}/standing">${ret}
+  const can = (perm) => roles.can(db, viewer, perm);
+  const history = `<div class="mod-card"><h4>History</h4>${playerHistory(db, u)}</div>`;
+  // Staff can only manage players ranked below them; the owner can also manage themselves.
+  if (!roles.canActOn(viewer, u)) {
+    return `<div class="player-manage"><div class="mod-card mod-locked"><h4>${u.id === viewer.id ? 'This is you' : 'Ranked staff account'}</h4><p class="muted">${u.id === viewer.id ? 'Staff cannot change their own account. Ask the owner.' : '@' + esc(u.username) + ' is ' + esc(roles.ROLE_LABELS[roles.roleOf(u)] || 'staff') + '. Only staff ranked above them can manage this account.'}</p></div>${history}</div>`;
+  }
+  const heavy = can('suspend_ban');
+  const cards = [];
+  if (can('chat_restrict') || heavy) cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/standing" data-confirm="Change @${esc(u.username)}'s account standing? They are notified with your reason." data-confirm-tone="danger">${ret}
       <h4>Account standing</h4>
-      <label><span>Standing</span><select name="standing">${moderation.STANDINGS.map((s) => `<option value="${s}" ${standing === s ? 'selected' : ''}>${moderation.STANDING_LABELS[s]} — ${esc(moderation.STANDING_EFFECTS[s])}</option>`).join('')}</select></label>
-      <label><span>For how long</span><select name="durationHours">${moderation.DURATIONS_HOURS.map((h) => `<option value="${h}">${moderation.durationLabel(h)}</option>`).join('')}</select><small>Only applies to Restricted and Suspended.</small></label>
+      <label><span>Standing</span><select name="standing">${moderation.STANDINGS.filter((s) => heavy || ['good', 'warning'].includes(s)).map((s) => `<option value="${s}" ${standing === s ? 'selected' : ''}>${moderation.STANDING_LABELS[s]} — ${esc(moderation.STANDING_EFFECTS[s])}</option>`).join('')}</select></label>
+      ${heavy ? `<label><span>For how long</span><select name="durationHours">${moderation.DURATIONS_HOURS.map((h) => `<option value="${h}">${moderation.durationLabel(h)}</option>`).join('')}</select><small>Only applies to Restricted and Suspended.</small></label>` : '<input type="hidden" name="durationHours" value="0">'}
       <label><span>Reason · the player sees this</span><input name="reason" maxlength="500" placeholder="e.g. Repeated false result reports" value="${esc(u.standingReason || '')}"></label>
-      <button class="primary small" type="submit">Save standing</button>
-    </form>
-    <div class="mod-card">
+      <button class="danger small" type="submit">Save standing</button>
+    </form>`);
+  const access = [];
+  if (heavy) {
+    access.push(`<form method="post" action="/admin/users/${u.id}/${u.leaderboardHiddenAt ? 'show-leaderboard' : 'hide-leaderboard'}">${ret}<button class="ghost small" type="submit">${u.leaderboardHiddenAt ? 'Show on leaderboard' : 'Remove from leaderboard'}</button></form>`);
+    access.push(`<form method="post" action="/admin/users/${u.id}/${u.profileHiddenAt ? 'show-profile' : 'hide-profile'}">${ret}<button class="ghost small" type="submit">${u.profileHiddenAt ? 'Show profile' : 'Hide profile'}</button></form>`);
+  }
+  if (can('token_requests')) access.push(`<form method="post" action="/admin/users/${u.id}/token-requests/${u.tokenPurchaseBlocked ? 'unblock' : 'block'}">${ret}<button class="ghost small" type="submit">${u.tokenPurchaseBlocked ? 'Allow Token requests' : 'Block Token requests'}</button></form>`);
+  if (can('shared_network')) access.push(`<form method="post" action="/admin/users/${u.id}/shared-network/${u.allowSharedNetwork ? 'block' : 'allow'}"${u.allowSharedNetwork ? '' : ` data-confirm="Let @${esc(u.username)} play against people on the same internet connection? Only do this for real cases like family members."`}>${ret}<button class="ghost small" type="submit">${u.allowSharedNetwork ? 'Protect shared connection' : 'Allow shared connection'}</button></form>`);
+  if (access.length || heavy) cards.push(`<div class="mod-card">
       <h4>Visibility & access</h4>
-      <div class="mod-actions">
-        <form method="post" action="/admin/users/${u.id}/${u.leaderboardHiddenAt ? 'show-leaderboard' : 'hide-leaderboard'}">${ret}<button class="ghost small" type="submit">${u.leaderboardHiddenAt ? 'Show on leaderboard' : 'Remove from leaderboard'}</button></form>
-        <form method="post" action="/admin/users/${u.id}/${u.profileHiddenAt ? 'show-profile' : 'hide-profile'}">${ret}<button class="ghost small" type="submit">${u.profileHiddenAt ? 'Show profile' : 'Hide profile'}</button></form>
-        <form method="post" action="/admin/users/${u.id}/token-requests/${u.tokenPurchaseBlocked ? 'unblock' : 'block'}">${ret}<button class="ghost small" type="submit">${u.tokenPurchaseBlocked ? 'Allow Token requests' : 'Block Token requests'}</button></form>
-        <form method="post" action="/admin/users/${u.id}/shared-network/${u.allowSharedNetwork ? 'block' : 'allow'}"${u.allowSharedNetwork ? '' : ` data-confirm="Let @${esc(u.username)} play against people on the same internet connection? Only do this for real cases like family members."`}>${ret}<button class="ghost small" type="submit">${u.allowSharedNetwork ? 'Protect shared connection' : 'Allow shared connection'}</button></form>
-      </div>
-      ${u.bannedAt
+      ${access.length ? `<div class="mod-actions">${access.join('')}</div>` : ''}
+      ${!heavy ? '' : u.bannedAt
         ? `<form method="post" action="/admin/users/${u.id}/unban" data-confirm="Unblock @${esc(u.username)} and lift their IP bans?">${ret}<p class="muted">Blocked ${t(u.bannedAt, 'short')}${u.banReason ? ' · ' + esc(u.banReason) : ''}</p><button class="secondary small" type="submit">Unblock account</button></form>`
-        : `<form class="mod-inline" method="post" action="/admin/users/${u.id}/ban" data-confirm="Block @${esc(u.username)}? They are signed out everywhere and their known IP addresses are banned." data-confirm-tone="danger">${ret}<input name="reason" minlength="5" maxlength="500" placeholder="Reason for blocking" required><button class="danger-outline small" type="submit">Block account</button></form>`}
-    </div>
-    <form class="mod-card" method="post" action="/admin/users/${u.id}/tokens" data-confirm="Record this Token adjustment for @${esc(u.username)}? It appears in their transaction history.">${ret}
+        : `<form class="mod-inline" method="post" action="/admin/users/${u.id}/ban" data-confirm="Block @${esc(u.username)}? They are signed out everywhere and their known IP addresses are banned." data-confirm-tone="danger" data-confirm-title="Block this account?">${ret}<input name="reason" minlength="5" maxlength="500" placeholder="Reason for blocking" required><button class="danger small" type="submit">Block account</button></form>`}
+    </div>`);
+  if (can('tokens')) cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/tokens" data-confirm="Record this Token adjustment for @${esc(u.username)}? It appears in their transaction history and in the owner's activity log." data-confirm-tone="danger" data-confirm-title="Change this player's Tokens?">${ret}
       <h4>Adjust Tokens</h4>
       <p class="muted">Balance ${money(userBalance(db, u.id))}. Use a minus sign to remove Tokens.</p>
       <label><span>Amount</span><input type="number" name="amountTokens" step="0.01" placeholder="+5 or -2.5" required></label>
       <label><span>Reason · the player sees this</span><input name="reason" minlength="5" maxlength="500" required></label>
-      <button class="secondary small" type="submit">Record adjustment</button>
-    </form>
-    <form class="mod-card" method="post" action="/admin/users/${u.id}/chat-restrict">${ret}
+      <button class="danger small" type="submit">Record adjustment</button>
+    </form>`);
+  if (can('chat_restrict')) cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/chat-restrict">${ret}
       <h4>Match chat</h4>
       <p class="muted">${Date.parse(u.chatRestrictedUntil || 0) > Date.now() ? 'Chat restricted until ' + t(u.chatRestrictedUntil, 'short') + '.' : 'Can chat normally.'}</p>
       <label><span>Change</span><select name="hours"><option value="24">Restrict for 24 hours</option><option value="168">Restrict for 7 days</option><option value="720">Restrict for 30 days</option><option value="0">Lift restriction</option></select></label>
       <label><span>Reason · the player sees this</span><input name="reason" minlength="3" maxlength="300" placeholder="e.g. Insulting opponents in chat" required></label>
       <button class="secondary small" type="submit">Save chat setting</button>
-    </form>
-    <form class="mod-card" method="post" action="/admin/users/${u.id}/vip">${ret}
+    </form>`);
+  if (can('vip')) cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/vip">${ret}
       <h4>VIP</h4>
-      <p class="muted">${Date.parse(u.vipUntil || 0) > Date.now() ? 'VIP until ' + t(u.vipUntil, 'short') + '.' : 'Not VIP.'} Gives a gold username and tips.</p>
+      <p class="muted">${Date.parse(u.vipUntil || 0) > Date.now() ? 'VIP until ' + t(u.vipUntil, 'short') + '.' : 'Not VIP.'} Gives every VIP perk (see the VIP page).</p>
       <label><span>Change</span><select name="days"><option value="30">Give 30 days</option><option value="7">Give 7 days</option><option value="0">Remove VIP</option></select></label>
       <label><span>Reason</span><input name="reason" minlength="3" maxlength="300" placeholder="e.g. Giveaway winner" required></label>
       <button class="secondary small" type="submit">Save VIP</button>
-    </form>
-    <form class="mod-card" method="post" action="/admin/users/${u.id}/username" data-confirm="Change @${esc(u.username)}'s username? Their old profile link will redirect to the new one.">${ret}
+    </form>`);
+  if (can('usernames')) cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/username" data-confirm="Change @${esc(u.username)}'s username? Their old profile link will redirect to the new one." data-confirm-tone="danger">${ret}
       <h4>Username</h4>
       <p class="muted">Only staff can change usernames.${(u.previousUsernames || []).length ? ' Before: ' + u.previousUsernames.slice(-3).map((x) => '@' + esc(x.username)).join(', ') + '.' : ''}</p>
       <label><span>New username</span><input name="username" minlength="3" maxlength="20" pattern="[A-Za-z0-9_]{3,20}" placeholder="${esc(u.username)}" required></label>
       <label><span>Reason</span><input name="reason" minlength="3" maxlength="300" placeholder="e.g. Player asked in ticket sup_…" required></label>
-      <button class="secondary small" type="submit">Change username</button>
-    </form>
-    <form class="mod-card" method="post" action="/admin/users/${u.id}/note">${ret}
+      <button class="danger small" type="submit">Change username</button>
+    </form>`);
+  if (can('chat_restrict')) cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/note">${ret}
       <h4>Private staff note</h4>
       <p class="muted">Only staff can see notes.</p>
       <label><span>Note</span><textarea name="note" maxlength="1000" rows="3" required></textarea></label>
       <button class="secondary small" type="submit">Add note</button>
-    </form>
-    <div class="mod-card">
+    </form>`);
+  if (can('cosmetics')) cards.push(`<div class="mod-card">
       <h4>Profile locker</h4>
-      <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders unlocked</p>
-      ${['avatar', 'title', 'border'].map((type) => `<form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<input type="hidden" name="type" value="${type}"><select name="item" aria-label="${type}">${COSMETIC_OPTIONS[type].map((x) => `<option value="${x}">${x} ${type}</option>`).join('')}</select><select name="action" aria-label="Grant or revoke"><option value="grant">Grant</option><option value="revoke">Revoke</option></select><button class="secondary small" type="submit">Apply</button></form>`).join('')}
-    </div>
-    <div class="mod-card"><h4>History</h4>${playerHistory(db, u)}</div>
-  </div>`;
+      <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders · ${(u.ownedStickers || []).length} stickers</p>
+      ${['avatar', 'title', 'border', 'sticker'].map((type) => `<form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<input type="hidden" name="type" value="${type}"><select name="item" aria-label="${type}">${COSMETIC_OPTIONS[type].map((x) => `<option value="${x}">${esc(type === 'sticker' ? (require('./stickers').sticker(x)?.name || x) : x)} ${type}</option>`).join('')}</select><select name="action" aria-label="Grant or revoke"><option value="grant">Grant</option><option value="revoke">Revoke</option></select><button class="secondary small" type="submit">Apply</button></form>`).join('')}
+    </div>`);
+  if (!cards.length) cards.push('<div class="mod-card mod-locked"><h4>View only</h4><p class="muted">Your staff role cannot change player accounts. The owner can add permissions on Admin → Roles.</p></div>');
+  return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }
 
 function playersPage(db, user, message = '', filters = {}) {
-  const filter = ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new'].includes(filters.filter) ? filters.filter : 'all';
+  const filter = ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff'].includes(filters.filter) ? filters.filter : 'all';
   const sort = ['recent', 'newest', 'name', 'balance'].includes(filters.sort) ? filters.sort : 'recent';
   const q = String(filters.q || '').trim();
   const all = moderation.searchPlayers(db, { q, filter, sort });
@@ -311,29 +322,29 @@ function playersPage(db, user, message = '', filters = {}) {
     return '/admin/players' + (s ? '?' + s : '');
   };
   const counts = {};
-  for (const key of ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new']) counts[key] = moderation.searchPlayers(db, { q, filter: key }).length;
+  for (const key of ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff']) counts[key] = moderation.searchPlayers(db, { q, filter: key }).length;
   const tab = (key, label) => `<a class="${filter === key ? 'active' : ''}" href="${qs({ filter: key, page: 1 })}">${label}<span class="tab-count">${counts[key]}</span></a>`;
   const row = (u) => {
     const s = userStats(db, u.id);
     const open = filters.open === u.id || (all.length === 1 && q);
     return `<details class="player-row" ${open ? 'open' : ''} id="p-${esc(u.id)}"><summary>
-      <span class="player-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)}</b><small>${u.discordUsername ? 'Discord @' + esc(u.discordUsername) : 'No Discord'} · joined ${t(u.createdAt, 'date')}</small></span></span>
+      <span class="player-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)}${base.roleTag(u, true)}</b><small>${u.discordUsername ? 'Discord @' + esc(u.discordUsername) : 'No Discord'} · joined ${t(u.createdAt, 'date')}</small></span></span>
       <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${money(userBalance(db, u.id))}</small></span>
       <span class="player-row-seen"><b>${u.lastSeenAt ? t(u.lastSeenAt, 'relative') : '—'}</b><small>last seen</small></span>
       <span class="player-row-flags">${playerFlags(u) || '<span class="flag ok">GOOD STANDING</span>'}</span>
       <span class="player-row-actions"><a class="button ghost small" href="/players/${encodeURIComponent(u.username)}">Profile</a><span class="button secondary small player-manage-toggle">Manage</span></span>
-    </summary>${playerManage(db, u, qs({ open: u.id }))}<p class="muted player-ip">IP ${esc(u.lastIp || 'not recorded')} · ID ${esc(u.id)}</p></details>`;
+    </summary>${playerManage(db, u, qs({ open: u.id }), user)}<p class="muted player-ip">IP ${esc(u.lastIp || 'not recorded')} · ID ${esc(u.id)}</p></details>`;
   };
   return base.layout({ title: 'Players · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
-    ${pageHead('OWNER CONTROL', 'Players', 'Search any player, then open Manage for standing, blocks, Tokens, notes and history.')}
-    ${base.adminNav('players')}
+    ${pageHead(base.staffEyebrow(user), 'Players', 'Search any player, then open Manage for standing, blocks, Tokens, notes and history.')}
+    ${base.adminNav('players',db,user)}
     <form class="admin-filter-bar" method="get" action="/admin/players">
       <input name="q" value="${esc(q)}" placeholder="Search username, Discord, ID or IP" aria-label="Search players" autofocus>
       ${filter !== 'all' ? `<input type="hidden" name="filter" value="${esc(filter)}">` : ''}
       <select name="sort" aria-label="Sort players"><option value="recent" ${sort === 'recent' ? 'selected' : ''}>Recently active</option><option value="newest" ${sort === 'newest' ? 'selected' : ''}>Newest accounts</option><option value="name" ${sort === 'name' ? 'selected' : ''}>Name A–Z</option><option value="balance" ${sort === 'balance' ? 'selected' : ''}>Highest balance</option></select>
       <button class="primary" type="submit">Search</button>${q || filter !== 'all' || sort !== 'recent' ? '<a class="button ghost" href="/admin/players">Clear</a>' : ''}
     </form>
-    <nav class="tab-row" aria-label="Player filter">${tab('all', 'All')}${tab('flagged', 'Flagged')}${tab('blocked', 'Blocked')}${tab('restricted', 'Restricted / suspended')}${tab('warning', 'Warnings')}${tab('notes', 'Has notes')}${tab('new', 'New this week')}</nav>
+    <nav class="tab-row" aria-label="Player filter">${tab('all', 'All')}${tab('flagged', 'Flagged')}${tab('blocked', 'Blocked')}${tab('restricted', 'Restricted / suspended')}${tab('warning', 'Warnings')}${tab('notes', 'Has notes')}${tab('new', 'New this week')}${tab('staff', 'Staff')}</nav>
     <section class="panel player-list">${list.length ? list.map(row).join('') : emptyState(q ? 'No players match "' + q + '".' : 'No players in this group.', 'Try another filter or clear the search.')}</section>
     ${pages > 1 ? `<nav class="pager" aria-label="Pages">${page > 1 ? `<a class="button secondary small" href="${qs({ page: page - 1 })}">← Previous</a>` : '<span></span>'}<span class="muted">Page ${page} of ${pages} · ${all.length} players</span>${page < pages ? `<a class="button secondary small" href="${qs({ page: page + 1 })}">Next →</a>` : '<span></span>'}</nav>` : `<p class="muted pager-note">${all.length} player${all.length === 1 ? '' : 's'}</p>`}
     ${filters.open ? `<script>document.getElementById(${JSON.stringify('p-' + filters.open)})?.scrollIntoView({block:'start'})</script>` : ''}
@@ -344,8 +355,8 @@ function playersPage(db, user, message = '', filters = {}) {
 
 function tournamentsAdminPage(db, user, message = '') {
   return base.layout({ title: 'Tournaments · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
-    ${pageHead('OWNER CONTROL', 'Tournaments', 'Create events, reuse templates and jump into any tournament to run it.', '<a class="button secondary" href="/tournaments">Player view</a>')}
-    ${base.adminNav('tournaments')}
+    ${pageHead(base.staffEyebrow(user), 'Tournaments', 'Create events, reuse templates and jump into any tournament to run it.', '<a class="button secondary" href="/tournaments">Player view</a>')}
+    ${base.adminNav('tournaments',db,user)}
     ${base.tournamentAdminSection(db)}
   </main>` });
 }
@@ -393,8 +404,8 @@ function supportQueuePage(db, user, message = '', filters = {}) {
     </article>`;
   };
   return base.layout({ title: 'Support queue · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
-    ${pageHead('OWNER CONTROL', 'Support queue', 'Oldest waiting tickets come first. Claim one, reply, then resolve it with a reason.')}
-    ${base.adminNav('support')}
+    ${pageHead(base.staffEyebrow(user), 'Support queue', 'Oldest waiting tickets come first. Claim one, reply, then resolve it with a reason.')}
+    ${base.adminNav('support',db,user)}
     <div class="sync-health ${bot.online ? 'ok' : 'bad'}"><span class="bot-dot ${bot.online ? 'on' : 'off'}"></span><b>TokenBlox Bot ${esc(bot.label.toLowerCase())}</b><span>${bot.lastSeenAt ? 'Last Discord sync ' + t(bot.lastSeenAt, 'relative') + '.' : 'No Discord sync since the website restarted.'} ${stuck ? stuck + ' website repl' + (stuck === 1 ? 'y is' : 'ies are') + ' waiting to reach Discord.' : 'Every website reply has reached Discord.'}</span></div>
     <form class="admin-filter-bar" method="get" action="/admin/support">
       ${stage !== 'active' ? `<input type="hidden" name="stage" value="${esc(stage)}">` : ''}

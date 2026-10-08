@@ -1526,7 +1526,7 @@ function applySchedule(db, tournament, nowMs = Date.now()) {
       tournament.scheduleMissedAt = now();
       tournament.scheduleIssue = result.error;
       tournament.needsAdmin = true;
-      for (const admin of (db.users || []).filter((u) => u.isAdmin)) {
+      for (const admin of require('./roles').staffWith(db, 'tournaments')) {
         notify(db, admin.id, 'admin', 'Tournament did not start', tournament.title + ': ' + result.error + ' Start it, pick a new time or cancel it.', '/tournaments/' + tournament.id);
       }
       for (const uid of registeredPlayerIds(db, tournament)) {

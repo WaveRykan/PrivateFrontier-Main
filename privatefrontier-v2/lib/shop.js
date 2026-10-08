@@ -179,7 +179,7 @@ function matchLimitFor(db, user, nowMs = Date.now()) {
 // ---------- Stickers (match chat only) ----------
 const { STICKERS, sticker } = require('./stickers');
 function ownsSticker(user, stickerId) {
-  return Boolean(user?.isAdmin) || (user?.ownedStickers || []).includes(stickerId);
+  return user?.staffRole === 'owner' || (user?.ownedStickers || []).includes(stickerId);
 }
 function ownedStickers(user) {
   return STICKERS.filter((x) => ownsSticker(user, x.id));
