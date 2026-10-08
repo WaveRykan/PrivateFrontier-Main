@@ -272,6 +272,43 @@ function seed() {
   }
 })();
 
+// Teammate cover: the captain pays the teammate's entry; the teammate Readies for free; the
+// prize follows what each player put in, and a cancel gives the captain both entries back.
+(function testTeammateCover() {
+  const mk=()=>{const db=seed(),a=db.users.find(u=>u.id==='usr_1');
+    const m=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'}).match;
+    return {db,a,m};};
+  {
+    const {db,a,m}=mk();
+    const b=db.users.find(u=>u.id==='usr_2'),c=db.users.find(u=>u.id==='usr_3');
+    assert.ok(_test.coverTeammate(db,m,b,'usr_1').error,'only the captain can cover');
+    assert.ok(_test.coverTeammate(db,m,c,'usr_2').error,'nobody outside the team can cover');
+    const before=userBalance(db,'usr_1'),mateBefore=userBalance(db,'usr_2');
+    assert.ok(_test.coverTeammate(db,m,a,'usr_2').ok);
+    assert.equal(userBalance(db,'usr_1'),before-100,'captain pays the second entry');
+    assert.equal(userBalance(db,'usr_2'),mateBefore,'teammate pays nothing');
+    assert.ok(_test.coverTeammate(db,m,a,'usr_2').error,'cannot cover twice');
+    assert.equal(_test.expectedEntry(m,'usr_1'),200);assert.equal(_test.expectedEntry(m,'usr_2'),0);
+    // Opponents join and pay normally; the covered teammate's Ready is free.
+    m.joinerId='usr_3';m.joinerPlayerIds=['usr_3','usr_4'];m.joinerTeamId='team_b';m.status='active';
+    appendLedger(db,{userId:'usr_3',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    appendLedger(db,{userId:'usr_4',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
+    assert.equal(_test.settle(db,m,'usr_1','players','Cover smoke'),true);
+    assert.equal(m.prizeCents,360);
+    assert.equal(m.winnerPayouts.find(x=>x.userId==='usr_1').amountCents,360,'the captain who covered gets the whole team prize');
+    assert.equal(m.winnerPayouts.find(x=>x.userId==='usr_2').amountCents,0);
+    assert.equal(userBalance(db,'usr_1'),before-100+360-100+100,'captain: paid 2 entries, got 3.6 Tokens');
+    assert.equal(userBalance(db,'usr_2'),mateBefore,'covered teammate neither pays nor gets paid');
+  }
+  {
+    const {db,a,m}=mk();
+    const before=userBalance(db,'usr_1');
+    _test.coverTeammate(db,m,a,'usr_2');
+    _test.refund(db,m,'Smoke: cancelled');
+    assert.equal(userBalance(db,'usr_1'),before+100,'a cancel returns both entries to the captain (own entry was already locked at create)');
+  }
+})();
+
 (function testSupportTranscriptSnapshot() {
   const db=seed();
   const request={

@@ -5181,3 +5181,15 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .button.discord-open{display:inline-flex;align-items:center;gap:8px;background:#5865f2;border-color:#5865f2;color:#fff}
 .button.discord-open:hover{background:#4752c4;border-color:#4752c4}
 .button.discord-open svg{width:18px;height:18px}
+
+/* ===== Piece 12H: Playing as (bigger, Roblox name in blue) and teammate cover ===== */
+.mr-playing-as{font-size:13px!important;gap:6px;align-items:center}
+.mr-playing-as>span{font-size:13px!important;color:var(--ink-3)}
+.mr-playing-as>a{font-size:14px!important;font-weight:700;color:var(--neon)!important}
+.mr-playing-as>a:hover{text-decoration:underline}
+.mr-playing-as .mr-copy{font-size:12px!important}
+.mr-tag.cover{display:inline-flex;align-items:center;gap:4px;border-color:rgba(255,196,0,.45)!important;color:#ffd44d!important}
+.mr-tag.cover .pf-token-icon{width:13px;height:13px}
+.mr-cover-form{margin:6px 0 0}
+.mr-cover-btn{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 12px;border:1px solid rgba(255,196,0,.55);border-radius:8px;background:rgba(255,196,0,.12);color:#ffd44d;font-size:13px;font-weight:700}
+.mr-cover-btn:hover{background:rgba(255,196,0,.22)}

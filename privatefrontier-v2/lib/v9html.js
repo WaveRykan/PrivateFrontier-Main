@@ -674,6 +674,7 @@ function matchPage(db,user,m,message=''){
   const teamName=(side)=>{const teamId=side==='creator'?m.creatorTeamId:m.joinerTeamId;if(teamId&&sideIds(m,side).some(uid=>hid.has(uid)))return 'Opposing team';return (db.teams||[]).find(t=>t.id===teamId)?.name||null};
   const platformValue=m.platformPreference==='pc'?(m.strictPlatformLock?'PC only':'PC'):m.platformPreference==='mobile'?(m.strictPlatformLock?'Mobile only':'Mobile'):'Any';
 
+  const entryLockedFor=(uid)=>(db.ledger||[]).some(e=>e.matchId===m.id&&e.userId===uid&&e.type==='match_lock');
   // ---------- Teams ----------
   const tag=(text,cls='')=>`<em class="mr-tag ${cls}">${text}</em>`;
   const renderPlayer=(uid,side)=>{
@@ -687,7 +688,12 @@ function matchPage(db,user,m,message=''){
     const state=status==='settled'?(paid?`<span class="mr-paid" title="Received ${esc(money(paid.amountCents))}">${base.tokenIcon('small')}<b>+${tokenNumber(paid.amountCents)}</b></span>`:'')
       :finished?'':`<span class="mr-ready ${isReady?'is-ready':''}">${isReady?'✓ Ready':status==='waiting'?'Joined':'Not ready'}</span>`;
     const tags=[pl?rankBadge(pl,true):'',uid===user.id?tag('You','you'):'',isCap?tag('Captain','captain'):'',m.creatorId===uid&&!tournamentMatch?tag('Host','host'):'',mark?tag('★ Marked','marked'):''].join('');
-    return `<div class="mr-player">${avatar(pl,'md')}<div class="mr-player-text"><div class="mr-player-name"><a class="${vipClass(pl)}" href="/players/${encodeURIComponent(pl?.username||'')}" data-player-card="${esc(pl?.username||'')}">@${esc(pl?.username||'Unknown')}</a></div><div class="mr-tags">${tags}</div><div class="mr-playing-as">${rbx?`<span>Playing as</span><a href="${esc(robloxProfileUrl(rbx))}" target="_blank" rel="noopener" title="Open Roblox profile">${esc(rbx.username)}</a><button class="mr-copy" type="button" data-copy="${esc(rbx.username)}" title="Copy Roblox username">Copy</button>`:'<span class="mr-no-roblox">Roblox not linked</span>'}</div>${mark?.note?`<small class="mr-marker-note">${esc(mark.note)}</small>`:''}</div>${state}</div>`;
+    // Teammate cover (2v2): who paid whose entry, and the Cover button for the captain.
+    const coverer=m.coveredBy&&m.coveredBy[uid],covering=Object.entries(m.coveredBy||{}).filter(([,c])=>c===uid).map(([mid])=>p(db,mid)?.username||'teammate');
+    const coverTags=(coverer?`<em class="mr-tag cover" title="Entry paid by @${esc(p(db,coverer)?.username||'captain')}">${base.tokenIcon('small')} Covered</em>`:'')+(covering.length?`<em class="mr-tag cover" title="Paid the entry for @${esc(covering.join(', @'))}">${base.tokenIcon('small')} Covers @${esc(covering.join(', @'))}</em>`:'');
+    const canCover=m.mode==='2v2'&&!tournamentMatch&&['waiting','ready'].includes(status)&&uid!==user.id&&[m.creatorId,m.joinerId].includes(user.id)&&sideIds(m,side).includes(user.id)&&!coverer&&!(m.readyUserIds||[]).includes(uid)&&!entryLockedFor(uid);
+    const coverBtn=canCover?`<form class="mr-cover-form" method="post" action="/matches/${esc(m.id)}/cover" data-confirm="Pay @${esc(pl?.username||'your teammate')}'s ${esc(money(m.entryCents))} entry? You get their share of the prize if you win, and it comes back to you if the match is cancelled."><input type="hidden" name="mateId" value="${esc(uid)}"><button class="mr-cover-btn" type="submit" title="Cover your teammate's entry">${base.tokenIcon('small')} Cover entry</button></form>`:'';
+    return `<div class="mr-player">${avatar(pl,'md')}<div class="mr-player-text"><div class="mr-player-name"><a class="${vipClass(pl)}" href="/players/${encodeURIComponent(pl?.username||'')}" data-player-card="${esc(pl?.username||'')}">@${esc(pl?.username||'Unknown')}</a></div><div class="mr-tags">${tags}${coverTags}</div><div class="mr-playing-as">${rbx?`<span>Playing as</span><a href="${esc(robloxProfileUrl(rbx))}" target="_blank" rel="noopener" title="Open Roblox profile">${esc(rbx.username)}</a><button class="mr-copy" type="button" data-copy="${esc(rbx.username)}" title="Copy Roblox username">Copy</button>`:'<span class="mr-no-roblox">Roblox not linked</span>'}</div>${mark?.note?`<small class="mr-marker-note">${esc(mark.note)}</small>`:''}${coverBtn}</div>${state}</div>`;
   };
   const renderSide=(side)=>{
     const ids=side==='creator'?creatorIds:joinerIds,name=teamName(side),mine=mySide===side,capId=side==='creator'?m.creatorId:m.joinerId;
