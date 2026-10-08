@@ -94,7 +94,7 @@ needs no network or database and never touches `data/db.json`.
 not clone the db object inside a request and save the clone.
 
 Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js`; ticket
-stages are derived in `lib/support.js` (FrontierBOT only knows open / escalated /
+stages are derived in `lib/support.js` (TokenBlox Bot only knows open / escalated /
 resolved); moderation and timed standings are in `lib/moderation.js`; gift cards in
 `lib/giftcards.js`. Feature maintenance switches are listed once in
 `MAINTENANCE_FEATURES` (`lib/store.js`) and checked with `featurePaused(db, key)`.

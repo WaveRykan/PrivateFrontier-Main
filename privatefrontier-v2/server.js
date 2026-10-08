@@ -15,6 +15,7 @@ const runtime = require('./lib/runtime');
 const moderation = require('./lib/moderation');
 const progression = require('./lib/progression');
 const adminViews = require('./lib/adminhtml');
+const legal = require('./lib/legal');
 
 const PORT = Number(process.env.PORT || 3000);
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
@@ -254,7 +255,8 @@ function sanitizeDiscordUsername(identity, db) {
   if (base.length < 3) base = ('user_' + identity.id.slice(-6)).slice(0, 20);
   let candidate = base;
   let n = 2;
-  while (db.users.some((u) => u.username.toLowerCase() === candidate.toLowerCase())) {
+  const used = (name) => db.users.some((u) => u.username.toLowerCase() === name.toLowerCase() || (u.previousUsernames || []).some((x) => String(x.username || '').toLowerCase() === name.toLowerCase()));
+  while (used(candidate)) {
     const suffix = '_' + n++;
     candidate = base.slice(0, Math.max(3, 20 - suffix.length)) + suffix;
   }
@@ -412,7 +414,7 @@ function createSupportMessage(request, data = {}) {
 }
 
 // Simple in-memory limits per network address. Enough to stop scripted spam and guessing
-// without getting in the way of normal play; FrontierBOT's authenticated API is exempt.
+// without getting in the way of normal play; TokenBlox Bot's authenticated API is exempt.
 const rateBuckets = new Map();
 function rateLimitWait(key, limit, windowMs) {
   const nowMs = Date.now();
@@ -513,7 +515,7 @@ async function handler(req, res) {
     if (req.method === 'GET' && pathname === '/api/bot/me') {
       const discordId = String(url.searchParams.get('discordId') || '');
       const user = db.users.find((u) => u.discordId === discordId && !u.bannedAt);
-      if (!user) return sendJson(res, 404, { message: 'Discord account is not linked to a PrivateFrontier profile yet.' });
+      if (!user) return sendJson(res, 404, { message: 'Discord account is not linked to a TokenBlox profile yet.' });
       const stats = userStats(db, user.id);
       return sendJson(res, 200, {
         username: user.username,
@@ -633,21 +635,21 @@ async function handler(req, res) {
       if (!categoryInfo) return sendJson(res, 400, { message: 'Unknown support category.' });
       if (details.length < 2 || details.length > 3500) return sendJson(res, 400, { message: 'Support details are invalid.' });
       if (evidenceUrl && !validStreamableUrl(evidenceUrl)) return sendJson(res, 400, { message: 'Evidence must be a Streamable link.' });
-      if (categoryInfo.matchRequired && !matchId) return sendJson(res, 400, { message: 'This ticket type requires a PrivateFrontier match link.' });
+      if (categoryInfo.matchRequired && !matchId) return sendJson(res, 400, { message: 'This ticket type requires a TokenBlox match link.' });
 
       let user = db.users.find((u) => u.discordId === discordId);
       if (!user) {
         const identity = { id: discordId, username: discordUsername, global_name: discordUsername };
         user = ensureDiscordUser(db, identity, { roles: [] }, '').user;
       }
-      if (user.bannedAt) return sendJson(res, 403, { message: 'PrivateFrontier access is restricted for this user.' });
+      if (user.bannedAt) return sendJson(res, 403, { message: 'TokenBlox access is restricted for this user.' });
 
       let match = null;
       if (matchId) {
         match = db.matches.find((m) => m.id === matchId);
         if (!match) return sendJson(res, 404, { message: 'Match not found.' });
         if (![match.creatorId, match.joinerId].includes(user.id) && !user.isAdmin) {
-          return sendJson(res, 403, { message: 'That match is not linked to this PrivateFrontier account.' });
+          return sendJson(res, 403, { message: 'That match is not linked to this TokenBlox account.' });
         }
       }
 
@@ -815,7 +817,7 @@ async function handler(req, res) {
       return sendJson(res, 201, { message: { id: message.id } });
     }
 
-    // Important notifications FrontierBOT should also send as a Discord DM. Only recent ones
+    // Important notifications TokenBlox Bot should also send as a Discord DM. Only recent ones
     // are offered, so a bot that was offline does not flood players with old news.
     if (req.method === 'GET' && pathname === '/api/bot/notifications/outbox') {
       const since = Date.now() - 30 * 60000;
@@ -830,6 +832,31 @@ async function handler(req, res) {
       return sendJson(res, 200, { notifications: items });
     }
 
+    // Discord usernames update by themselves: the bot asks which accounts have not been
+    // checked for a while, looks them up on Discord and reports the current names.
+    if (req.method === 'GET' && pathname === '/api/bot/users/discord-sync') {
+      const staleBefore = Date.now() - 6 * 3600000;
+      const users = (db.users || []).filter((u) => u.discordId && !u.bannedAt && Date.parse(u.discordSyncedAt || 0) < staleBefore)
+        .sort((a, b) => Date.parse(a.discordSyncedAt || 0) - Date.parse(b.discordSyncedAt || 0)).slice(0, 40)
+        .map((u) => ({ discordId: u.discordId, username: u.discordUsername || null }));
+      return sendJson(res, 200, { users });
+    }
+    if (req.method === 'POST' && pathname === '/api/bot/users/discord-sync') {
+      const body = await parseJsonBody(req);
+      let changed = 0;
+      for (const item of Array.isArray(body.users) ? body.users.slice(0, 100) : []) {
+        const u = db.users.find((x) => x.discordId && x.discordId === String(item.discordId || ''));
+        if (!u) continue;
+        u.discordSyncedAt = now();
+        const name = String(item.username || '').trim().slice(0, 40);
+        if (name && name !== u.discordUsername) { u.discordUsername = name; changed++; }
+        if (item.globalName !== undefined) u.discordGlobalName = item.globalName ? String(item.globalName).slice(0, 40) : null;
+        if (item.avatar !== undefined) u.discordAvatar = item.avatar ? String(item.avatar).slice(0, 80) : null;
+      }
+      saveDb(db);
+      return sendJson(res, 200, { ok: true, changed });
+    }
+
     const dmResult = pathname.match(/^\/api\/bot\/notifications\/(ntf_[a-f0-9]+)\/dm$/);
     if (req.method === 'POST' && dmResult) {
       const n = (db.notifications || []).find((x) => x.id === dmResult[1]);
@@ -840,7 +867,7 @@ async function handler(req, res) {
       return sendJson(res, 200, { ok: true });
     }
 
-    // FrontierBOT reports a linked ticket room that Discord says no longer exists (deleted by
+    // TokenBlox Bot reports a linked ticket room that Discord says no longer exists (deleted by
     // hand, or a link that was saved after the bot had already cleaned the room up). Clearing
     // the link puts an open ticket back in the outbox so a fresh room is created, and the
     // website replies that never arrived are delivered into it.
@@ -858,7 +885,7 @@ async function handler(req, res) {
       request.discordRoomMissingAt = now();
       runtime.botHealth.lastMissingRoomAt = now();
       if (['open', 'escalated'].includes(String(request.status || ''))) {
-        createSupportMessage(request, { authorName: 'PrivateFrontier', authorRole: 'staff', kind: 'system', content: 'The Discord room for this ticket was missing. A new private room is being created; replies continue to sync.', discordDeliveredAt: now() });
+        createSupportMessage(request, { authorName: 'TokenBlox', authorRole: 'staff', kind: 'system', content: 'The Discord room for this ticket was missing. A new private room is being created; replies continue to sync.', discordDeliveredAt: now() });
       }
       audit(db, { action: 'support_discord_room_missing', targetType: 'support', targetId: request.id, before: { channelId } });
       saveDb(db);
@@ -1158,7 +1185,7 @@ async function handler(req, res) {
         member = await discordApi('/users/@me/guilds/' + encodeURIComponent(DISCORD_GUILD_ID) + '/member', token.access_token);
       } catch (err) {
         if (err.status === 404 || err.status === 403) {
-          return redirect(res, '/login?message=' + encodeURIComponent('You are not in the PrivateFrontier Discord server yet. Join the server in Step 1, complete verification there, then click Verify & Continue again.'), { 'Set-Cookie': clearOauthStateCookie() });
+          return redirect(res, '/login?message=' + encodeURIComponent('You are not in the TokenBlox Discord server yet. Join the server in Step 1, complete verification there, then click Verify & Continue again.'), { 'Set-Cookie': clearOauthStateCookie() });
         }
         throw err;
       }
@@ -1171,7 +1198,7 @@ async function handler(req, res) {
       const user = linked.user;
 
       if (user.bannedAt) {
-        return send(res, 403, views.discordAccessDeniedPage('Your PrivateFrontier access is restricted. Contact staff through the Discord server if you believe this is a mistake.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
+        return send(res, 403, views.discordAccessDeniedPage('Your TokenBlox access is restricted. Contact staff through the Discord server if you believe this is a mistake.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
       }
 
       if (isIpBanned(db, requestIp) && !user.isAdmin) {
@@ -1197,12 +1224,12 @@ async function handler(req, res) {
       const knownDevice = (db.sessions || []).some((s) => s.userId === user.id && s.ip === requestIp && s.userAgent === userAgent);
       const session = createSession(db, user.id, { ip: requestIp, userAgent });
       if (!linked.created && !knownDevice) {
-        notify(db, user.id, 'security', 'New sign-in', 'A new PrivateFrontier session signed in through Discord.', '/settings');
+        notify(db, user.id, 'security', 'New sign-in', 'A new TokenBlox session signed in through Discord.', '/settings');
         audit(db, { actorUserId: user.id, action: 'new_device_signin', targetType: 'session', targetId: session.id, meta: { ip: requestIp, userAgent: userAgent.slice(0, 120) } });
       }
       saveDb(db);
       const needsOnboarding = !user.onboarding?.completedAt;
-      return redirect(res, needsOnboarding ? '/onboarding' : (linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. PrivateFrontier account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.')), {
+      return redirect(res, needsOnboarding ? '/onboarding' : (linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. TokenBlox account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.')), {
         'Set-Cookie': [sessionCookie(session), clearOauthStateCookie(), clearReferralCookie()]
       });
     } catch (err) {
@@ -1517,7 +1544,8 @@ async function handler(req, res) {
     const reportPlayer = String(url.searchParams.get('player') || '').trim();
     const maintenanceBlocked = db.settings?.maintenance?.enabled || db.settings?.maintenance?.support;
     const message = maintenanceBlocked ? 'Support ticket creation is temporarily unavailable.' : (url.searchParams.get('msg') || '');
-    return send(res, maintenanceBlocked ? 503 : 200, views.supportPage(db, auth.user, message, matchId, reportPlayer));
+    const topic = url.searchParams.get('topic') === 'username' ? 'username' : '';
+    return send(res, maintenanceBlocked ? 503 : 200, views.supportPage(db, auth.user, message, matchId, reportPlayer, topic));
   }
 
   if (req.method === 'POST' && pathname === '/support') {
@@ -1544,16 +1572,16 @@ async function handler(req, res) {
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
       : details.length > 3500 ? 'Support details are too long.'
       : !validStreamableUrl(evidenceUrl) ? 'Evidence must be a Streamable link (streamable.com).'
-      : rawMatchLink && !matchId ? 'Match link must point to a PrivateFrontier match.'
+      : rawMatchLink && !matchId ? 'Match link must point to a TokenBlox match.'
       : openCount >= 5 ? 'You already have several open support requests. Please wait for staff to review them.'
       : '';
 
     let match = null;
     if (!invalid && (matchId || categoryInfo?.matchRequired)) {
-      if (!matchId) invalid = 'This support category requires a PrivateFrontier match link.';
+      if (!matchId) invalid = 'This support category requires a TokenBlox match link.';
       else {
         match = db.matches.find((m) => m.id === matchId);
-        if (!match) invalid = 'That PrivateFrontier match could not be found.';
+        if (!match) invalid = 'That TokenBlox match could not be found.';
         else {
           const participantIds = [...new Set([...(Array.isArray(match.creatorPlayerIds) && match.creatorPlayerIds.length ? match.creatorPlayerIds : [match.creatorId]), ...(Array.isArray(match.joinerPlayerIds) && match.joinerPlayerIds.length ? match.joinerPlayerIds : (match.joinerId ? [match.joinerId] : []))].filter(Boolean))];
           if (!participantIds.includes(auth.user.id) && !auth.user.isAdmin) invalid = 'You can only submit match support for a match you participated in.';
@@ -1659,9 +1687,17 @@ async function handler(req, res) {
     return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Reopen request submitted for staff review.'));
   }
 
-  if (req.method === 'GET' && pathname === '/rules') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.rulesPage(db, auth.user));
+  // Rules, Terms and Privacy are linked from every footer, so anyone can read them. A
+  // signed-in player in good standing still gets the normal sidebar around them.
+  if (req.method === 'GET' && ['/rules', '/terms', '/privacy'].includes(pathname)) {
+    const viewer = currentUser(req, db).user;
+    let user = null;
+    if (viewer && viewer.discordId && !viewer.bannedAt && viewer.accountStanding !== 'suspended') {
+      const auth = requireUser(req, res, db); if (!auth) return;
+      user = auth.user;
+    }
+    const page = pathname === '/terms' ? legal.termsPage(user) : pathname === '/privacy' ? legal.privacyPage(user) : views.rulesPage(db, user);
+    return send(res, 200, page);
   }
 
   if (req.method === 'GET' && pathname === '/admin/support') {
@@ -1743,7 +1779,7 @@ async function handler(req, res) {
     db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `${action} @${target.username}`, createdAt: now() });
     moderation.addHistory(target, { action: action.replaceAll('-', '_'), reason: reason || null, byUserId: auth.user.id });
     audit(db, { actorUserId: auth.user.id, action: 'admin_user_' + action.replaceAll('-', '_'), targetType: 'user', targetId: target.id, before: beforeState, after: { bannedAt: target.bannedAt || null, profileHiddenAt: target.profileHiddenAt || null, leaderboardHiddenAt: target.leaderboardHiddenAt || null, reason: reason || null } });
-    notify(db, target.id, action === 'ban' ? 'security' : 'moderation', 'Account status updated', 'Staff changed your PrivateFrontier account status.' + (reason ? ' Reason: ' + reason : ''), '/profile');
+    notify(db, target.id, action === 'ban' ? 'security' : 'moderation', 'Account status updated', 'Staff changed your TokenBlox account status.' + (reason ? ' Reason: ' + reason : ''), '/profile');
     saveDb(db);
     const labels = { 'hide-leaderboard': 'removed from the leaderboard', 'show-leaderboard': 'restored to the leaderboard', 'hide-profile': 'profile hidden', 'show-profile': 'profile visible again', ban: 'blocked', unban: 'unblocked' };
     return redirect(res, moderation.withMsg(back, '@' + target.username + ' ' + labels[action] + '.'));
@@ -2047,7 +2083,7 @@ const server = http.createServer((req, res) => {
     send(res, 500, views.errorPage({ status: 500 }));
   });
 });
-server.listen(PORT, '0.0.0.0', () => console.log(`PrivateFrontier V9 running on http://localhost:${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`TokenBlox V9 running on http://localhost:${PORT}`));
 
 setInterval(() => {
   try {

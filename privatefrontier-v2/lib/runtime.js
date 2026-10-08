@@ -1,5 +1,5 @@
 // In-memory process state that should not be written to db.json on every bot poll.
-// FrontierBOT polls the support outbox every few seconds; remembering when it last did
+// TokenBlox Bot polls the support outbox every few seconds; remembering when it last did
 // lets the admin dashboard say whether the Discord side is actually connected.
 const BOT_ONLINE_WINDOW_MS = 30 * 1000;
 

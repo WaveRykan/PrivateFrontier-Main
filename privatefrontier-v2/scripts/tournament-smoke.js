@@ -395,4 +395,4 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.match(tournaments.withdrawEntrant(db,solo,db.users[2]).error,/before it starts/i);
 })();
 
-console.log('PrivateFrontier tournament Piece 5A + 5B + 6A smoke tests passed');
+console.log('TokenBlox tournament Piece 5A + 5B + 6A smoke tests passed');

@@ -90,7 +90,7 @@ function attentionItems(db, nowMs = Date.now()) {
     items.push({ tone: 'warn', title: 'Same two players keep matching', text: `@${esc(a?.username || '?')} and @${esc(b?.username || '?')} settled ${count} matches in 24 hours. Check for win trading.`, href: '/admin/players?q=' + encodeURIComponent(a?.username || ''), action: 'Inspect' });
   }
   const stuck = (db.supportRequests || []).reduce((n, r) => n + support.pendingDiscordMessages(r, nowMs, support.DISCORD_STUCK_MS).length, 0);
-  if (stuck) items.push({ tone: 'bad', title: stuck + ' support repl' + (stuck === 1 ? 'y has' : 'ies have') + ' not reached Discord', text: bot.online ? 'FrontierBOT is online but has not delivered them. Check its permissions in the ticket rooms.' : 'FrontierBOT is offline. Replies will be delivered when it reconnects.', href: '/admin/support', action: 'Open queue' });
+  if (stuck) items.push({ tone: 'bad', title: stuck + ' support repl' + (stuck === 1 ? 'y has' : 'ies have') + ' not reached Discord', text: bot.online ? 'TokenBlox Bot is online but has not delivered them. Check its permissions in the ticket rooms.' : 'TokenBlox Bot is offline. Replies will be delivered when it reconnects.', href: '/admin/support', action: 'Open queue' });
   const m = db.settings.maintenance || {};
   const paused = maintenancePausedList(m);
   if (m.enabled) items.push({ tone: 'warn', title: 'Global maintenance is ON', text: m.message || 'Players see a maintenance banner.', href: '/admin/platform', action: 'Manage' });
@@ -236,6 +236,13 @@ function playerManage(db, u, returnTo) {
       <label><span>Reason · the player sees this</span><input name="reason" minlength="5" maxlength="500" required></label>
       <button class="secondary small" type="submit">Record adjustment</button>
     </form>
+    <form class="mod-card" method="post" action="/admin/users/${u.id}/username" data-confirm="Change @${esc(u.username)}'s username? Their old profile link will redirect to the new one.">${ret}
+      <h4>Username</h4>
+      <p class="muted">Only staff can change usernames.${(u.previousUsernames || []).length ? ' Before: ' + u.previousUsernames.slice(-3).map((x) => '@' + esc(x.username)).join(', ') + '.' : ''}</p>
+      <label><span>New username</span><input name="username" minlength="3" maxlength="20" pattern="[A-Za-z0-9_]{3,20}" placeholder="${esc(u.username)}" required></label>
+      <label><span>Reason</span><input name="reason" minlength="3" maxlength="300" placeholder="e.g. Player asked in ticket sup_…" required></label>
+      <button class="secondary small" type="submit">Change username</button>
+    </form>
     <form class="mod-card" method="post" action="/admin/users/${u.id}/note">${ret}
       <h4>Private staff note</h4>
       <p class="muted">Only staff can see notes.</p>
@@ -355,7 +362,7 @@ function supportQueuePage(db, user, message = '', filters = {}) {
   return base.layout({ title: 'Support queue · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
     ${pageHead('OWNER CONTROL', 'Support queue', 'Oldest waiting tickets come first. Claim one, reply, then resolve it with a reason.')}
     ${base.adminNav('support')}
-    <div class="sync-health ${bot.online ? 'ok' : 'bad'}"><span class="bot-dot ${bot.online ? 'on' : 'off'}"></span><b>FrontierBOT ${esc(bot.label.toLowerCase())}</b><span>${bot.lastSeenAt ? 'Last Discord sync ' + t(bot.lastSeenAt, 'relative') + '.' : 'No Discord sync since the website restarted.'} ${stuck ? stuck + ' website repl' + (stuck === 1 ? 'y is' : 'ies are') + ' waiting to reach Discord.' : 'Every website reply has reached Discord.'}</span></div>
+    <div class="sync-health ${bot.online ? 'ok' : 'bad'}"><span class="bot-dot ${bot.online ? 'on' : 'off'}"></span><b>TokenBlox Bot ${esc(bot.label.toLowerCase())}</b><span>${bot.lastSeenAt ? 'Last Discord sync ' + t(bot.lastSeenAt, 'relative') + '.' : 'No Discord sync since the website restarted.'} ${stuck ? stuck + ' website repl' + (stuck === 1 ? 'y is' : 'ies are') + ' waiting to reach Discord.' : 'Every website reply has reached Discord.'}</span></div>
     <form class="admin-filter-bar" method="get" action="/admin/support">
       ${stage !== 'active' ? `<input type="hidden" name="stage" value="${esc(stage)}">` : ''}
       <input name="q" value="${esc(filters.q || '')}" placeholder="Search ticket ID, player, category or text" aria-label="Search tickets">

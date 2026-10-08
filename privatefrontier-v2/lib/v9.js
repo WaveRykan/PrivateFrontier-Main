@@ -13,6 +13,7 @@ const linkedAccounts=require('./connections');
 const progression=require('./progression');
 
 const activeStatuses=new Set(['waiting','ready','active','confirming','disputed','staff_review']);
+const DISPLAY_NAME_COOLDOWN_MS=7*24*60*60*1000;
 const safeSupportTypes=new Map([
   ['image/png','png'],['image/jpeg','jpg'],['image/webp','webp'],['image/gif','gif'],
   ['application/pdf','pdf'],['text/plain','txt']
@@ -211,7 +212,7 @@ function hasEntryRefund(db,matchId,userId){
 function addSystem(match,text,type='system',actorUserId=null,meta=null){return addMatchEvent(match,type,text,actorUserId,meta);}
 function supportMessage(request,{user=null,role='user',content='',attachments=[],kind='message',source='website'}={}){
   request.messages=Array.isArray(request.messages)?request.messages:[];
-  const m={id:id('smsg'),authorUserId:user?.id||null,authorDiscordId:user?.discordId||null,authorName:user?.username||'PrivateFrontier',authorRole:role,source,kind,content:String(content||'').trim().slice(0,2000),attachments:Array.isArray(attachments)?attachments:[],createdAt:now(),discordDeliveredAt:null};
+  const m={id:id('smsg'),authorUserId:user?.id||null,authorDiscordId:user?.discordId||null,authorName:user?.username||'TokenBlox',authorRole:role,source,kind,content:String(content||'').trim().slice(0,2000),attachments:Array.isArray(attachments)?attachments:[],createdAt:now(),discordDeliveredAt:null};
   request.messages.push(m);request.updatedAt=m.createdAt;return m;
 }
 function settle(db,match,winnerId,by='players',reason='Confirmed result'){
@@ -234,7 +235,7 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
       appendLedger(db,{userId:uid,amountCents:payout,type:'match_prize',matchId:match.id,note:'Match prize'});
       winnerPayouts.push({userId:uid,amountCents:payout});
     }
-    appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% PrivateFrontier platform fee'});
+    appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% TokenBlox platform fee'});
   }
   match.status='settled';match.winnerId=winnerId;match.winnerPlayerIds=[...winners];match.winnerPayouts=winnerPayouts;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
   const label=match.mode==='2v2'?'Winning team':'Winner';
@@ -522,14 +523,14 @@ async function handle(ctx){
     const before=auth.user.displayName||auth.user.username;
     if(displayName===before)return redirect(res,'/settings?msg='+encodeURIComponent('Display name is already set to that value.')),true;
     const lastChange=new Date(auth.user.displayNameChangedAt||0).getTime();
-    const cooldownMs=24*60*60*1000;
+    const cooldownMs=DISPLAY_NAME_COOLDOWN_MS;
     if(Number.isFinite(lastChange)&&lastChange>0&&Date.now()-lastChange<cooldownMs){
-      const hours=Math.max(1,Math.ceil((cooldownMs-(Date.now()-lastChange))/3600000));
-      return redirect(res,'/settings?msg='+encodeURIComponent('Display name changes are limited to once every 24 hours. Try again in about '+hours+' hour(s).')),true;
+      const left=cooldownMs-(Date.now()-lastChange),days=Math.floor(left/86400000),hours=Math.max(1,Math.ceil((left%86400000)/3600000));
+      return redirect(res,'/settings?msg='+encodeURIComponent('You can change your display name once every 7 days. Try again in '+(days?days+' day(s) and ':'')+hours+' hour(s).')),true;
     }
     auth.user.displayName=displayName;auth.user.displayNameChangedAt=now();
     audit(db,{actorUserId:auth.user.id,action:'display_name_updated',targetType:'user',targetId:auth.user.id,before,after:displayName});
-    notify(db,auth.user.id,'security','Display name changed','Your PrivateFrontier display name changed from '+before+' to '+displayName+'.','/settings');
+    notify(db,auth.user.id,'security','Display name changed','Your TokenBlox display name changed from '+before+' to '+displayName+'.','/settings');
     saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Display name saved.')),true;
   }
   if(req.method==='POST'&&pathname==='/settings/preferences'){
@@ -565,7 +566,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.streamerPreviewPage(db,auth.user)),true;
   }
   if(req.method==='POST'&&pathname==='/settings/sessions/signout-others'){
-    const auth=requireUser(req,res,db);if(!auth)return true;db.sessions=db.sessions.filter(s=>s.userId!==auth.user.id||s.token===auth.token);notify(db,auth.user.id,'security','Other sessions signed out','All other PrivateFrontier sessions were removed.','/settings');audit(db,{actorUserId:auth.user.id,action:'sessions_revoked',targetType:'user',targetId:auth.user.id});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Other sessions signed out.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;db.sessions=db.sessions.filter(s=>s.userId!==auth.user.id||s.token===auth.token);notify(db,auth.user.id,'security','Other sessions signed out','All other TokenBlox sessions were removed.','/settings');audit(db,{actorUserId:auth.user.id,action:'sessions_revoked',targetType:'user',targetId:auth.user.id});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Other sessions signed out.')),true;
   }
 
   if(req.method==='GET'&&pathname==='/connections'){
@@ -599,7 +600,7 @@ async function handle(ctx){
       const result=linkedAccounts.applyLink(db,auth.user,key,account);
       if(result.error){audit(db,{actorUserId:auth.user.id,action:key+'_link_refused',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,reason:result.error}});saveDb(db);return finish(result.error)}
       audit(db,{actorUserId:auth.user.id,action:key+'_linked',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,username:account.username}});
-      notify(db,auth.user.id,'security',label+' account connected','@'+account.username+' is now linked to your PrivateFrontier account.',from);
+      notify(db,auth.user.id,'security',label+' account connected','@'+account.username+' is now linked to your TokenBlox account.',from);
       saveDb(db);return finish(label+' account @'+account.username+' connected.');
     }catch(err){return finish(err.message||('Could not link your '+label+' account.'))}
   }
@@ -770,6 +771,29 @@ async function handle(ctx){
     saveDb(db);return redirect(res,moderation.withMsg(back,target.allowSharedNetwork?'@'+target.username+' may now play against players on the same connection.':'Same-connection protection is back on for @'+target.username+'.')),true;
   }
 
+  // Only staff can change a TokenBlox username. Old names are remembered so nobody else can
+  // take one to impersonate the player, and old profile links redirect.
+  const usernameAdmin=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/username$/);
+  if(req.method==='POST'&&usernameAdmin){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===usernameAdmin[1]);
+    const body=await parseBody(req),back=moderation.adminReturn(body);
+    if(!target)return redirect(res,moderation.withMsg(back,'Player not found.')),true;
+    const next=String(body.username||'').trim().replace(/^@/,''),reason=String(body.reason||'').trim().slice(0,300);
+    const taken=(name)=>db.users.some(u=>u.id!==target.id&&(u.username.toLowerCase()===name.toLowerCase()||(u.previousUsernames||[]).some(x=>String(x.username||'').toLowerCase()===name.toLowerCase())));
+    const invalid=!/^[A-Za-z0-9_]{3,20}$/.test(next)?'Usernames are 3–20 letters, numbers or underscores.'
+      :next===target.username?'That is already their username.'
+      :taken(next)?'That username is used (or was used) by another player.'
+      :reason.length<3?'Add a short reason.':'';
+    if(invalid)return redirect(res,moderation.withMsg(back,invalid)),true;
+    const before=target.username;
+    target.previousUsernames=[...(Array.isArray(target.previousUsernames)?target.previousUsernames:[]),{username:before,changedAt:now(),byUserId:auth.user.id}].slice(-10);
+    target.username=next;
+    moderation.addHistory(target,{action:'username_changed',reason:'@'+before+' → @'+next+(reason?' · '+reason:''),byUserId:auth.user.id});
+    audit(db,{actorUserId:auth.user.id,action:'username_changed',targetType:'user',targetId:target.id,before,after:next,reason});
+    notify(db,target.id,'security','Username changed','Staff changed your TokenBlox username from @'+before+' to @'+next+'.','/settings');
+    saveDb(db);return redirect(res,moderation.withMsg(back,'@'+before+' is now @'+next+'.')),true;
+  }
+
   const cosmeticAdmin=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/cosmetics$/);
   if(req.method==='POST'&&cosmeticAdmin){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===cosmeticAdmin[1]);
@@ -798,7 +822,10 @@ async function handle(ctx){
   }
   const publicProfile=pathname.match(/^\/players\/([A-Za-z0-9_]{3,20})$/);
   if(req.method==='GET'&&publicProfile){
-    const auth=requireUser(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.username.toLowerCase()===decodeURIComponent(publicProfile[1]).toLowerCase());
+    const auth=requireUser(req,res,db);if(!auth)return true;const wanted=decodeURIComponent(publicProfile[1]).toLowerCase();const target=db.users.find(u=>u.username.toLowerCase()===wanted);
+    // Old links keep working after staff rename someone.
+    const renamed=!target&&db.users.find(u=>(u.previousUsernames||[]).some(x=>String(x.username||'').toLowerCase()===wanted));
+    if(renamed&&!renamed.profileHiddenAt&&!renamed.bannedAt)return redirect(res,'/players/'+encodeURIComponent(renamed.username)),true;
     if(!target||((target.profileHiddenAt||target.bannedAt)&&!auth.user.isAdmin&&target.id!==auth.user.id))return send(res,404,errorView({status:404,title:'Player not found',message:'This player does not exist or their profile is hidden.',user:auth.user})),true;
     return send(res,200,v.profilePage(db,auth.user,target,url.searchParams.get('msg')||'')),true;
   }
@@ -1227,7 +1254,7 @@ async function handle(ctx){
     const source=snapshot||r;
     const messages=snapshot?(snapshot.messages||[]):(r.messages||[]);
     const lines=[
-      snapshot?'PrivateFrontier Support Resolution Snapshot':'PrivateFrontier Support Transcript',
+      snapshot?'TokenBlox Support Resolution Snapshot':'TokenBlox Support Transcript',
       'Ticket: '+r.id,
       snapshot?'Snapshot: '+snapshot.id:'',
       snapshot?'Snapshot created: '+snapshot.createdAt:'',

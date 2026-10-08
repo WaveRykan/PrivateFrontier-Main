@@ -1,14 +1,14 @@
-# PrivateFrontier.gg V9
+# TokenBlox V9
 
-PrivateFrontier is a private, Discord-gated competitive match platform for the Frontier Roblox game. V9 builds on the V8 Discord support system and adds the competitive-platform foundation.
+TokenBlox is a private, Discord-gated competitive match platform for the Frontier Roblox game. V9 builds on the V8 Discord support system and adds the competitive-platform foundation.
 
 ## V9 systems
 
 - Discord OAuth + Verified-role gating and first-login PC/Mobile/Both + EU/NA/ME onboarding.
-- Separate PrivateFrontier username, display name, and Discord username, with a 24-hour display-name change cooldown and security notification.
+- Separate TokenBlox username, display name, and Discord username, with a 24-hour display-name change cooldown and security notification.
 - Private player markers and notes that only the marker owner can see; no player-blocking feature.
 - Recent opponents, sessions/devices, security alerts, notifications and unread indicators.
-- Token ledger with unique transaction IDs, available/locked balances, refunds, prizes, referral rewards, admin adjustments, future Roblox unlink fees, and an original PrivateFrontier Token mark in the UI.
+- Token ledger with unique transaction IDs, available/locked balances, refunds, prizes, referral rewards, admin adjustments, future Roblox unlink fees, and an original TokenBlox Token mark in the UI.
 - 10% platform fee fixed in V9. Example: two 0.5 Token entries -> 1.00 pool -> 0.10 fee -> 0.90 winner payout.
 - Entry presets 0.5 / 1 / 2 / 5 / 10, custom amount, All In confirmation, and owner-configurable min/max limits.
 - Public/private-code matches, code expiry/regeneration, Quick Match based on each captain's last settled round, two saved/favorite presets, remembered filters, rematches, and spectator privacy.
@@ -17,7 +17,7 @@ PrivateFrontier is a private, Discord-gated competitive match platform for the F
 - Result reporting unlocks after 2 minutes. Conflicting reports start a 3-minute Streamable evidence round.
 - One proof vs no proof can settle on timeout; both or neither go to staff review. Staff can pause, extend evidence by 1–3 minutes, request another evidence round, award a side, or no-contest/refund with a required reason.
 - Support controls both outside and inside live chat, required staff resolution category/reason, immutable resolution transcript snapshots plus live transcripts, feedback, duplicate/cooldown protection, reopen/emergency flows, and website<->Discord sync.
-- Safe website support attachments: PNG/JPEG/WEBP/GIF/PDF/plain text, maximum 5 files and about 15 MB total, signature validation, private authenticated retrieval for FrontierBOT.
+- Safe website support attachments: PNG/JPEG/WEBP/GIF/PDF/plain text, maximum 5 files and about 15 MB total, signature validation, private authenticated retrieval for TokenBlox Bot.
 - Teams with Owner / Captain / Member roles, expiring invites, activity log, and ownership transfer.
 - Connections: Discord is required; Roblox and Twitch link through their official sign-in (see Piece 7). Unlinking Roblox costs 2 Tokens and waits 24 hours before a new Roblox account can be linked.
 - Referrals with qualification rules and configurable rewards; account creation by itself does not qualify.
@@ -42,7 +42,7 @@ PrivateFrontier is a private, Discord-gated competitive match platform for the F
 - Skill rating with ranks (Bronze → Champion after 5 placement matches), reliability score, achievements that unlock profile items, monthly leaderboard (default) and a Rating leaderboard.
 - Challenge a player from their profile: a private match only they can join or decline.
 - Several games: Admin → Platform → Games. Players only see a game picker when more than one game is switched on.
-- FrontierBOT sends important notifications (match joined, challenges, support replies, tournament start) as Discord DMs; players can turn this off in Settings.
+- TokenBlox Bot sends important notifications (match joined, challenges, support replies, tournament start) as Discord DMs; players can turn this off in Settings.
 
 ## Environment setup
 
@@ -56,7 +56,7 @@ DISCORD_OWNER_ID=
 DISCORD_REDIRECT_URI=http://localhost:3000/auth/discord/callback
 DISCORD_INVITE_URL=
 
-For website <-> FrontierBOT support synchronization, use the same private random BOT_API_KEY in both website and bot .env files.
+For website <-> TokenBlox Bot support synchronization, use the same private random BOT_API_KEY in both website and bot .env files.
 
 Optional account linking. Set PUBLIC_URL to the address players use (for example https://privatefrontier.gg), then:
 

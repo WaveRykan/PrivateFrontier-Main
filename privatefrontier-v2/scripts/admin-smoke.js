@@ -132,4 +132,4 @@ function seed() {
   }
 })();
 
-console.log('PrivateFrontier admin + support smoke tests passed');
+console.log('TokenBlox admin + support smoke tests passed');

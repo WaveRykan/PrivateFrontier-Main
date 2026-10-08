@@ -321,4 +321,4 @@ function seed() {
   assert.equal(_test.sharedNetworkConflict(db,['usr_1'],['usr_3']),null,'the platform switch turns the check off');
 })();
 
-console.log('PrivateFrontier V9 smoke tests passed');
+console.log('TokenBlox V9 smoke tests passed');

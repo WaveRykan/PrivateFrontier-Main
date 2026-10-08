@@ -1,6 +1,6 @@
-# FrontierBOT V9
+# TokenBlox Bot V9
 
-FrontierBOT V9 provides PrivateFrontier moderation, competition utilities, and the Discord side of the live support system.
+TokenBlox Bot V9 provides TokenBlox moderation, competition utilities, and the Discord side of the live support system.
 
 ## V9 support behavior
 
@@ -13,13 +13,13 @@ FrontierBOT V9 provides PrivateFrontier moderation, competition utilities, and t
 - Existing 30-second Emergency Escalation, higher-up review, emergency misuse warning, and reviewed reopen-request workflows remain.
 - Reopen requests go to the private #reopen-requests room and must be approved/denied by staff.
 - Legacy V8 thread-linked tickets remain sync-compatible.
-- If a linked ticket room is deleted (Discord error 10003), FrontierBOT tells the website, which clears the link; the next sync creates a fresh room and delivers any website replies that never arrived.
+- If a linked ticket room is deleted (Discord error 10003), TokenBlox Bot tells the website, which clears the link; the next sync creates a fresh room and delivers any website replies that never arrived.
 - A website reply that was posted but whose delivery acknowledgement failed is only re-acknowledged on the next sync, never posted twice.
-- Every outbox poll counts as a heartbeat: Admin → Overview and the Support queue show whether FrontierBOT is online.
+- Every outbox poll counts as a heartbeat: Admin → Overview and the Support queue show whether TokenBlox Bot is online.
 
 ## Discord DMs
 
-Every 5 seconds FrontierBOT asks the website for important new notifications (match joined, you were challenged, support replies, tournament check-in and start) and sends each one as a DM with an "Open on PrivateFrontier" button. Each notification is sent at most once. If a player has DMs from server members turned off, the website records that and does not retry. Players can switch DMs off in Settings → Notification preferences. Nothing to configure beyond BOT_API_KEY; restart FrontierBOT after updating.
+Every 5 seconds TokenBlox Bot asks the website for important new notifications (match joined, you were challenged, support replies, tournament check-in and start) and sends each one as a DM with an "Open on TokenBlox" button. Each notification is sent at most once. If a player has DMs from server members turned off, the website records that and does not retry. Players can switch DMs off in Settings → Notification preferences. Nothing to configure beyond BOT_API_KEY; restart TokenBlox Bot after updating.
 
 ## Commands
 
@@ -45,11 +45,11 @@ BOT_API_KEY=
 
 Use the same private BOT_API_KEY as the website. Never commit or share the bot token or API key.
 
-For normal Discord ticket-room messages to sync to the website, enable Message Content Intent in the Discord Developer Portal, set DISCORD_MESSAGE_CONTENT_INTENT=true, then restart FrontierBOT.
+For normal Discord ticket-room messages to sync to the website, enable Message Content Intent in the Discord Developer Portal, set DISCORD_MESSAGE_CONTENT_INTENT=true, then restart TokenBlox Bot.
 
 ## Required bot permissions
 
-Administrator is not required. Give FrontierBOT View Channels, Send Messages, Embed Links, Read Message History, Manage Channels, Manage Roles, Use Application Commands, Manage Messages, Moderate Members, Kick Members, and Ban Members.
+Administrator is not required. Give TokenBlox Bot View Channels, Send Messages, Embed Links, Read Message History, Manage Channels, Manage Roles, Use Application Commands, Manage Messages, Moderate Members, Kick Members, and Ban Members.
 
 Manage Channels and Manage Roles are required for private ticket rooms and permission overwrite changes.
 

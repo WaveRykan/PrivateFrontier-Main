@@ -113,4 +113,4 @@ function playOneVsOne(db, a, b, winner) {
   assert.match(linked.applyLink(db, b, 'roblox', account).error, /already linked to another/i, 'one Roblox account cannot back two players');
 })();
 
-console.log('PrivateFrontier progression + challenge smoke tests passed');
+console.log('TokenBlox progression + challenge smoke tests passed');

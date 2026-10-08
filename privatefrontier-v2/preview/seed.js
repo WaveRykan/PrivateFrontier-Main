@@ -277,7 +277,7 @@ module.exports = function buildPreviewDb(appDir) {
 
   // ---------- Support ----------
   function msg(n, author, role, content, msAgo, kind = 'message') {
-    return { id: hexId('smsg', 'e', n), authorUserId: author?.id || null, authorDiscordId: author?.discordId || null, authorName: author?.username || 'PrivateFrontier', authorRole: role, source: role === 'staff' ? 'discord' : 'website', kind, content, attachments: [], createdAt: iso(msAgo), discordDeliveredAt: iso(msAgo) };
+    return { id: hexId('smsg', 'e', n), authorUserId: author?.id || null, authorDiscordId: author?.discordId || null, authorName: author?.username || 'TokenBlox', authorRole: role, source: role === 'staff' ? 'discord' : 'website', kind, content, attachments: [], createdAt: iso(msAgo), discordDeliveredAt: iso(msAgo) };
   }
   function ticket(n, user, category, label, status, matchId, details, messages, extra = {}) {
     const request = {
@@ -362,7 +362,7 @@ module.exports = function buildPreviewDb(appDir) {
   giftCards.setGiftCardDisabled(db, admin, leaked.id, true, 'Posted publicly');
 
   // ---------- Sessions (preview personas only) ----------
-  const meta = { ip: '127.0.0.1', userAgent: 'PrivateFrontier preview' };
+  const meta = { ip: '127.0.0.1', userAgent: 'TokenBlox preview' };
   const sessions = {
     player: createSession(db, U.Vortex.id, meta),
     rival: createSession(db, U.Jinx.id, meta),
