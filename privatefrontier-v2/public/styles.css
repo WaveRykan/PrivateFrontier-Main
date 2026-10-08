@@ -4594,3 +4594,5 @@ a.td-node:hover{border-color:var(--neon)}
 .customize-empty .button{margin-top:6px}
 .customize-empty-note{margin:12px 0 0;color:var(--ink-3);font-size:13px}
 .customize-empty-note a{color:var(--gold)}
+/* Sign-in page on phones: the header pills wrap instead of running off the screen */
+@media(max-width:480px){.login-app .brandbar{flex-wrap:wrap!important;row-gap:8px!important}.login-app .brandbar .sys-pill{margin-left:0!important}}
