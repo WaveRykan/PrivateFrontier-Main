@@ -191,6 +191,14 @@ Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
   - CSV export (`/admin/analytics/export.csv?type=ledger|journal|audit|players`) is owner only and audited, with formula-injection cells neutralised.
   - Estimated profit is verified money minus everything owed and reserved; customer money is never profit.
 
+Owner decisions (October 2026, see section 18a of the design):
+- 1 Token = $1.
+- New accounts start at 0 Tokens and $0. There is no starting credit anywhere: `normalizeDb` forces `startingTestBalanceCents = 0`, and a test checks that `ensureDiscordUser` and `seedAdmin` never credit Tokens. The preview seed's balances are dummy data only.
+- The settings have floors (`financeAdmin.settings`), and the withdrawal fee is fixed at 0.
+- Optional independent approvers: `settings.finance.secondApproverIds`, `decidePending`.
+- Analytics has the Tokens given and Gift cards tabs. Country Restrictions has a change history.
+- `scripts/finance-legacy-review.js <db.json>` lists credits that might have been sold off-site (read-only).
+
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 
 Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,

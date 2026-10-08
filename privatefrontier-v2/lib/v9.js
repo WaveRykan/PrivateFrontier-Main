@@ -2072,6 +2072,9 @@ async function handle(ctx){
     const min=Math.round(Number(body.minimumEntryTokens)*100),max=Math.round(Number(body.maximumEntryTokens)*100),referral=Math.round(Number(body.referralRewardTokens)*100);
     if(!Number.isInteger(min)||!Number.isInteger(max)||!Number.isInteger(referral)||min<50||max<min||max>10000000||referral<0||referral>1000000)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Invalid Token economy limits.')),true;
     const before={minimumEntryCents:db.settings.minimumEntryCents,maximumEntryCents:db.settings.maximumEntryCents,referralRewardCents:db.settings.referralRewardCents,platformFeePercent:db.settings.platformFeePercent};
+    // The referral reward creates free Tokens, so only the owner can change it (default 0).
+    const referralChange=referral!==Number(db.settings.referralRewardCents||0);
+    if(referralChange&&!require('./roles').isOwner(auth.user))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Only the owner can change the referral reward (it gives free Tokens).')),true;
     db.settings.minimumEntryCents=min;db.settings.maximumEntryCents=max;db.settings.referralRewardCents=referral;db.settings.platformFeePercent=10;
     audit(db,{actorUserId:auth.user.id,action:'economy_limits_updated',targetType:'platform',targetId:'token_economy',before,after:{minimumEntryCents:min,maximumEntryCents:max,referralRewardCents:referral,platformFeePercent:10}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Token economy limits updated. Platform fee remains 10%.')),true;

@@ -61,6 +61,12 @@ async function handle(ctx) {
     if (!r.error) saveDb(db);
     return back(r.error || 'Withdrawal ' + r.withdrawal.status.replace(/_/g, ' ') + '.', '#withdrawals');
   }
+  const pDecide = pathname.match(/^\/admin\/finance\/pending\/(pact_[a-f0-9]+)\/(approve|reject)$/);
+  if (pDecide) {
+    const r = fa.decidePending(db, auth.user, pDecide[1], pDecide[2] === 'approve', body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || (pDecide[2] === 'approve' ? 'Approved. It runs when its waiting time ends.' : 'Rejected; it will not run.'), '#pending');
+  }
   const hReview = pathname.match(/^\/admin\/finance\/holds\/(chold_[a-f0-9]{16})\/clear$/);
   if (hReview) {
     if (!owner && !roles.can(db, auth.user, 'finance_risk')) return back('You cannot clear review holds.', '#withdrawals');
@@ -122,6 +128,14 @@ async function handle(ctx) {
     const r = require('./giftcards').addExtraValue(db, auth.user, card, body.totalTokens, { acknowledged: body.acknowledge === '1', reason: body.reason, mfaFresh: true });
     if (!r.error) saveDb(db);
     return back(r.error || 'Extra promotional value added to the card.', '#orders');
+  }
+  if (pathname === '/admin/finance/approvers') {
+    const names = String(body.usernames || '').split(/[\s,]+/).map((x) => x.replace(/^@/, '').toLowerCase()).filter(Boolean);
+    const ids = [];
+    for (const n of names) { const u = (db.users || []).find((x) => String(x.username || '').toLowerCase() === n); if (!u) return back('No staff member is called @' + n + '.', '#pending'); ids.push(u.id); }
+    const r = fa.setSecondApprovers(db, auth.user, ids);
+    if (!r.error) saveDb(db);
+    return back(r.error || (ids.length ? 'Independent approvers saved.' : 'Independent approval switched off.'), '#pending');
   }
   const cancel = pathname.match(/^\/admin\/finance\/pending\/(pact_[a-f0-9]+)\/cancel$/);
   if (cancel) {

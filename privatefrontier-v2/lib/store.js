@@ -32,7 +32,8 @@ function defaultDb() {
     giveaways: [],
     settings: {
       platformFeePercent: 10,
-      startingTestBalanceCents: 10000,
+      // No free Tokens at sign-up (owner decision): every new account starts at 0.
+      startingTestBalanceCents: 0,
       regions: ['EU', 'NA', 'ME'],
       modes: ['1v1', '2v2'],
       allowedFirstTo: [3, 5, 7],
@@ -122,6 +123,9 @@ function normalizeDb(db) {
     if (db.settings.shop && Number(db.settings.shop.unlinkCents) === 200) db.settings.shop.unlinkCents = 300;
     db.settings.unlinkFee3 = true;
   }
+  // Owner decision: new accounts start with 0 Tokens and $0. The old 100-Token starting credit
+  // is switched off for good; balances players already have are not touched.
+  db.settings.startingTestBalanceCents = 0;
   if (!db.settings.starterCreditTracked) {
     for (const u of db.users) if (!u.starterCreditAt) u.starterCreditAt = u.createdAt || new Date().toISOString();
     db.settings.starterCreditTracked = true;

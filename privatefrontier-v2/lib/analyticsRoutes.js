@@ -11,7 +11,9 @@ async function handle(ctx) {
   const params = Object.fromEntries(url.searchParams.entries());
   const r = A.range(params);
   if (pathname === '/admin/analytics') return send(res, 200, views.overviewPage(db, auth.user, r)), true;
-  if (pathname === '/admin/analytics/players') return send(res, 200, views.playersPage(db, auth.user, params.q || '')), true;
+  if (pathname === '/admin/analytics/players') return send(res, 200, views.playersPage(db, auth.user, params.q || '', params.page)), true;
+  if (pathname === '/admin/analytics/issued') return send(res, 200, views.issuedPage(db, auth.user, r)), true;
+  if (pathname === '/admin/analytics/giftcards') return send(res, 200, views.giftcardsPage(db, auth.user, r)), true;
   const one = pathname.match(/^\/admin\/analytics\/players\/(usr_[a-f0-9]+)$/);
   if (one) {
     const u = (db.users || []).find((x) => x.id === one[1]);

@@ -66,7 +66,7 @@ function adminNav(active='',db=null,user=null){
     ['activity','/admin/activity','Owner window','owner_activity'],
     ['finance','/admin/finance','Finance','finance_view'],
     ['analytics','/admin/analytics','Analytics','finance_view'],
-    ['countries','/admin/countries','Countries','finance_view'],
+    ['countries','/admin/countries','Country Restrictions','finance_view'],
     ['security','/admin/security','Security','security']
   ].filter(([,,,perm])=>!db||!user||[].concat(perm).some(p=>roles.can(db,user,p)));
   return `<div class="admin-nav-wrap"><nav class="admin-nav" aria-label="Staff sections">${items.map(([key,href,label])=>`<a class="${active===key?'active':''}${key==='activity'||key==='roles'||key==='security'||key==='finance'||key==='countries'||key==='analytics'?' owner-tab':''}" href="${href}"${active===key?' aria-current="page"':''}>${label}</a>`).join('')}</nav><form class="admin-search" method="get" action="/admin/search" role="search"><input name="q" placeholder="Search players, matches, tickets, codes…" aria-label="Staff search" autocomplete="off"><button class="secondary small" type="submit">Search</button></form></div>`;

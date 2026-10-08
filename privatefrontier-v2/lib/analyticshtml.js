@@ -40,7 +40,7 @@ function barChart(id, title, keys, values, fmt) {
 }
 
 function shell(db, user, title, active, body) {
-  const tabs = [['overview', '/admin/analytics', 'Overview'], ['players', '/admin/analytics/players', 'Players'], ['audit', '/admin/analytics/audit', 'Staff and owner audit']];
+  const tabs = [['overview', '/admin/analytics', 'Overview'], ['players', '/admin/analytics/players', 'Players'], ['issued', '/admin/analytics/issued', 'Tokens given'], ['giftcards', '/admin/analytics/giftcards', 'Gift cards'], ['audit', '/admin/analytics/audit', 'Staff and owner audit']];
   return base.layout({ title: title + ' · Analytics', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page analytics-page">
     <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Analytics</h1><p class="muted">From the sealed ledger, the finance journal and provider-verified records. Times are stored in UTC and shown in your local time.</p></div></section>
     ${base.adminNav('analytics', db, user)}
@@ -72,13 +72,16 @@ function overviewPage(db, user, r) {
     ${owner ? `<section class="panel"><div class="panel-body fin-inline"><b>Export this range:</b>${['ledger', 'journal', 'audit', 'players'].map(exp).join('')}</div></section>` : ''}`);
 }
 
-function playersPage(db, user, q = '') {
+function playersPage(db, user, q = '', pageNo = 1) {
   const query = String(q || '').trim().toLowerCase();
-  const list = (db.users || []).filter((u) => !query || String(u.username || '').toLowerCase().includes(query) || u.id === query || String(u.discordUsername || '').toLowerCase().includes(query)).slice(0, 100);
+  // Every player, 100 per page.
+  const all = (db.users || []).filter((u) => !query || String(u.username || '').toLowerCase().includes(query) || u.id === query || String(u.discordUsername || '').toLowerCase().includes(query));
+  const pages = Math.max(1, Math.ceil(all.length / 100)), pg = Math.min(pages, Math.max(1, Math.floor(Number(pageNo)) || 1));
+  const list = all.slice((pg - 1) * 100, pg * 100);
   const showBal = roles.isOwner(user) || roles.can(db, user, 'view_balances');
   const rows = list.map((u) => { const p = A.playerFinance(db, u); return `<tr><td><a href="/admin/analytics/players/${esc(u.id)}">@${esc(u.username)}</a><small>${esc(u.id)}</small></td><td>${showBal ? esc(tok(p.pools.promo)) : '••••'}</td><td>${showBal ? esc(tok(p.pools.funded + p.pools.funded_pending)) : '••••'}</td><td>${showBal ? usd(p.cash.available) : '••••'}</td><td>${usd(p.purchasesCents)}</td><td>${usd(p.winningsCents)}</td><td>${usd(p.withdrawnCents)}</td><td>${p.holds.length ? '<span class="fin-status fin-status-failed">hold</span>' : ''}${p.flags.length ? ` <span class="fin-status fin-status-waiting">${p.flags.length} flag${p.flags.length === 1 ? '' : 's'}</span>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="8" class="sec-empty">No player matches.</td></tr>';
   return shell(db, user, 'Players', 'players', `<form method="get" action="/admin/analytics/players" class="fin-inline an-search" role="search"><input name="q" value="${esc(q)}" placeholder="Username, Discord name or account ID" aria-label="Search players"><button class="secondary small" type="submit">Search</button></form>
-    <section class="panel"><div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Promotional</th><th>Purchased</th><th>Real Money</th><th>Purchases</th><th>Winnings</th><th>Withdrawn</th><th>Flags</th></tr></thead><tbody>${rows}</tbody></table></div></section>`);
+    <section class="panel"><div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Promotional</th><th>Purchased</th><th>Real Money</th><th>Purchases</th><th>Winnings</th><th>Withdrawn</th><th>Flags</th></tr></thead><tbody>${rows}</tbody></table></div>${pages > 1 ? `<div class="panel-body fin-inline">${pg > 1 ? `<a class="button secondary small" href="/admin/analytics/players?q=${encodeURIComponent(q)}&page=${pg - 1}">Previous</a>` : ''}<span>Page ${pg} of ${pages} · ${all.length} players</span>${pg < pages ? `<a class="button secondary small" href="/admin/analytics/players?q=${encodeURIComponent(q)}&page=${pg + 1}">Next</a>` : ''}</div>` : `<div class="panel-body muted">${all.length} players</div>`}</section>`);
 }
 
 function playerPage(db, user, u) {
@@ -95,6 +98,31 @@ function playerPage(db, user, u) {
     <section class="panel"><div class="panel-head"><div><h3>Real Money movements</h3><span>From the finance journal.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>What</th><th>Lines</th><th>ID</th></tr></thead><tbody>${jrows.map((e) => `<tr><td>${t(e.createdAt)}</td><td>${esc(e.kind)}</td><td>${e.lines.filter((l) => l.account.startsWith('player:' + u.id + ':')).map((l) => esc(l.account.split(':').slice(2).join(':')) + ' ' + esc((l.amount > 0 ? '−' : '+') + usd(Math.abs(l.amount)))).join('<br>')}</td><td><code>${esc(e.id)}</code></td></tr>`).join('') || '<tr><td colspan="4" class="sec-empty">No Real Money yet.</td></tr>'}</tbody></table></div></section>`);
 }
 
+// Every Token created by a person (owner, staff, Token requests, gift cards they made, giveaways):
+// who gave it, to whom, how much, which funding class, why and exactly when.
+function issuedPage(db, user, r) {
+  const ISSUE = new Set(['admin_adjustment', 'admin_credit', 'promo_grant', 'funded_grant', 'test_purchase_credit', 'giveaway_prize', 'tournament_prize', 'referral_reward', 'test_credit']);
+  const rows = (db.ledger || []).filter((e) => ISSUE.has(e.type) && Number(e.amountCents) > 0 && A.inRange(e.createdAt, r)).slice().reverse();
+  const total = rows.reduce((s2, e) => s2 + Number(e.amountCents), 0);
+  const byActor = new Map();
+  for (const e of rows) { const k = e.actorUserId || 'system'; byActor.set(k, (byActor.get(k) || 0) + Number(e.amountCents)); }
+  return shell(db, user, 'Tokens given', 'issued', `${rangeBar(r, '/admin/analytics/issued')}
+    <section class="panel"><div class="panel-head"><div><h3>${esc(tok(total))} given in this range</h3><span>${[...byActor.entries()].map(([k, v]) => (k === 'system' ? 'System (prizes, old starting credits)' : '@' + (player(db, k)?.username || k)) + ': ' + tok(v)).join(' · ') || 'Nothing given.'}</span></div></div>
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Given by</th><th>To</th><th>Amount</th><th>Funding class</th><th>Type</th><th>Why</th><th>Transaction</th></tr></thead><tbody>${rows.slice(0, 1000).map((e) => `<tr><td>${t(e.createdAt, 'datetime')}</td><td>${e.actorUserId ? '@' + esc(player(db, e.actorUserId)?.username || e.actorUserId) : 'System'}</td><td>@${esc(player(db, e.userId)?.username || e.userId)}</td><td>${esc(tok(e.amountCents))}</td><td>${esc(finance.POOL_LABELS[finance.poolOf(e)])}</td><td>${esc(e.type)}</td><td>${esc(e.note || '')}</td><td><code>${esc(e.id)}</code></td></tr>`).join('') || '<tr><td colspan="8" class="sec-empty">No Tokens were given in this range.</td></tr>'}</tbody></table></div></section>`);
+}
+
+// Gift cards: who made or bought each card, its value and backing, and every redemption.
+function giftcardsPage(db, user, r) {
+  const cards = (db.giftCards || []).filter((c) => A.inRange(c.createdAt, r)).slice().reverse();
+  const redemptions = (db.giftCards || []).flatMap((c) => (c.redemptions || []).map((x) => ({ card: c, ...x }))).filter((x) => A.inRange(x.redeemedAt, r)).sort((a, b) => Date.parse(b.redeemedAt) - Date.parse(a.redeemedAt));
+  const label = (c) => c.code ? '••••' + esc(String(c.code).slice(-4)) : '••••' + esc(c.last4 || '');
+  return shell(db, user, 'Gift cards', 'giftcards', `${rangeBar(r, '/admin/analytics/giftcards')}
+    <section class="panel"><div class="panel-head"><div><h3>Issued or bought (${cards.length})</h3><span>Staff-made cards are promotional; paid cards carry the Tokens their payment bought.</span></div></div>
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Card</th><th>Value</th><th>Backing</th><th>Made or bought by</th><th>Uses</th><th>Status</th></tr></thead><tbody>${cards.map((c) => `<tr><td>${t(c.createdAt, 'datetime')}</td><td>${label(c)}</td><td>${esc(tok(c.amountCents))}${c.promoExtraCents ? `<small>+ ${esc(tok(c.promoExtraCents))} promotional (owner override)</small>` : ''}</td><td>${c.paid ? 'Paid order ' + esc(c.orderId) : 'Promotional'}</td><td>${c.createdByUserId ? '@' + esc(player(db, c.createdByUserId)?.username || c.createdByUserId) : c.buyerUserId ? 'Bought by @' + esc(player(db, c.buyerUserId)?.username || '?') : '—'}</td><td>${(c.redemptions || []).length} / ${esc(c.maxRedemptions || 1)}</td><td>${c.disabledAt ? 'Disabled' : 'Active'}</td></tr>`).join('') || '<tr><td colspan="7" class="sec-empty">No gift cards in this range.</td></tr>'}</tbody></table></div></section>
+    <section class="panel"><div class="panel-head"><div><h3>Redemptions (${redemptions.length})</h3></div></div>
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Card</th><th>Redeemed by</th><th>Value</th><th>Transaction</th></tr></thead><tbody>${redemptions.map((x) => `<tr><td>${t(x.redeemedAt, 'datetime')}</td><td>${label(x.card)}</td><td>@${esc(player(db, x.userId)?.username || x.userId)}</td><td>${esc(tok(x.card.amountCents))}</td><td><code>${esc(x.transactionId || '')}</code></td></tr>`).join('') || '<tr><td colspan="5" class="sec-empty">No redemptions in this range.</td></tr>'}</tbody></table></div></section>`);
+}
+
 function auditPage(db, user, r, filters) {
   const rows = A.auditRows(db, r, filters).slice(0, 500);
   const name = (id) => player(db, id)?.username || '';
@@ -103,4 +131,4 @@ function auditPage(db, user, r, filters) {
     <section class="panel"><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Who</th><th>Role</th><th>Action</th><th>Target</th><th>Amount / details</th><th>Reason</th></tr></thead><tbody>${rows.map((e) => { const a = e.after || {}; const amt = a.amountCents !== undefined ? (a.kind === 'cash' ? usd(a.amountCents) : tok(a.amountCents)) : ''; return `<tr><td>${t(e.createdAt, 'datetime')}</td><td>${e.actorUserId ? '@' + esc(name(e.actorUserId)) : 'System'}</td><td>${esc(e.actorRole || '')}</td><td>${esc(e.action)}</td><td>${esc(e.targetType || '')}${e.targetType === 'user' ? ' @' + esc(name(e.targetId)) : e.targetId ? ' ' + esc(e.targetId) : ''}</td><td>${esc(amt)}${a.fundingSourceId ? `<small>funding ${esc(a.fundingSourceId)}</small>` : ''}${a.transactionId ? `<small>${esc(a.transactionId)}</small>` : ''}</td><td>${esc(e.reason || '')}</td></tr>`; }).join('') || '<tr><td colspan="7" class="sec-empty">No financial actions in this range.</td></tr>'}</tbody></table></div></section>`);
 }
 
-module.exports = { overviewPage, playersPage, playerPage, auditPage, barChart };
+module.exports = { issuedPage, giftcardsPage, overviewPage, playersPage, playerPage, auditPage, barChart };

@@ -49,12 +49,7 @@ function seedAdmin() {
       starterCreditAt: now()
     };
     db.users.push(admin);
-    appendLedger(db, {
-      userId: admin.id,
-      amountCents: db.settings.startingTestBalanceCents,
-      type: 'test_credit',
-      note: 'Owner test balance'
-    });
+    // No starting Tokens, not even for the owner account (owner decision).
     saveDb(db);
     console.log('[seed] Owner account created. Link it with DISCORD_OWNER_ID on first Discord sign-in.');
   }
@@ -351,8 +346,8 @@ async function exchangeDiscordCode(code) {
 // Finds or creates the TokenBlox account for a Discord identity. An account is only ever
 // matched by its Discord ID: the seeded owner account is linked only to DISCORD_OWNER_ID.
 // (Matching older accounts by user name let anyone named "Owner" on Discord take the owner
-// account, so that path is gone.) The starting balance is paid once, at a website sign-in
-// (grantStarter), never to accounts made by TokenBlox Bot for a ticket.
+// account, so that path is gone.) New accounts start with 0 Tokens and $0; grantStarter only
+// marks a website sign-in (accounts made by TokenBlox Bot for a ticket are not marked).
 function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = true } = {}) {
   let user = db.users.find((u) => u.discordId === identity.id);
 
@@ -373,17 +368,10 @@ function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = tru
     db.users.push(user);
     created = true;
   }
-  if (grantStarter && !user.starterCreditAt) {
-    if (Number(db.settings.startingTestBalanceCents || 0) > 0) {
-      appendLedger(db, {
-        userId: user.id,
-        amountCents: Math.round(Number(db.settings.startingTestBalanceCents || 0)),
-        type: 'test_credit',
-        note: 'Starting test balance'
-      });
-    }
-    user.starterCreditAt = now();
-  }
+  // Owner decision: no free Tokens at sign-up, through Discord, Bloxlink, referrals or any other
+  // path. New accounts start with 0 Tokens and $0. (starterCreditAt still marks the account so
+  // nothing can ever pay an old-style starting credit later.)
+  if (grantStarter && !user.starterCreditAt) user.starterCreditAt = now();
 
   user.discordId = identity.id;
   user.discordUsername = identity.username;

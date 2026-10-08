@@ -1140,6 +1140,17 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!(live.auditLog || []).some((e) => e.action === 'finance_export')) problems.push('exports must be audited');
   }
 
+  flowsRun++; // ---- Flow: owner decisions (no free Tokens, Tokens given, gift cards, country history)
+  {
+    await page('admin', '/admin/analytics/issued?range=all', 200, (r) => assert.ok(r.body.includes('Finance smoke grant') && r.body.includes('@PF_Admin'), 'Tokens given shows who gave what and why'));
+    await page('admin', '/admin/analytics/giftcards?range=all', 200, (r) => assert.ok(r.body.includes('Issued or bought') && r.body.includes('Redemptions')));
+    await page('admin', '/admin/analytics/players?page=1', 200, (r) => assert.ok(/\d+ players/.test(r.body), 'all players are listed'));
+    await page('admin', '/admin/countries', 200, (r) => assert.ok(r.body.includes('Country Restrictions') && r.body.includes('Change history') && r.body.includes('Website access: blocked'), 'country rule changes have a history'));
+    await page('player', '/wallet', 200, (r) => assert.ok(r.body.includes('TokenBlox charges no withdrawal fee'), 'the 0% withdrawal fee is disclosed'));
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if (Number(live.settings.startingTestBalanceCents) !== 0) problems.push('new accounts must start with 0 Tokens');
+  }
+
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
 
   if (problems.length) {

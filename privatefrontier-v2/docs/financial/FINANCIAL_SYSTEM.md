@@ -540,6 +540,23 @@ Each phase is its own pull request. Each one keeps every existing feature and ba
 - **Property checks after every test:** the sum of postings is zero per currency; no pool is negative; balances can be rebuilt from the books; seals verify.
 - **Deployment:** each phase is merged only with owner approval. Real money is switched on only in phase G, country by country, with low limits first, daily reconciliation, and a rollback plan (the pause switch, no data changes).
 
+## 18a. Owner decisions (recorded October 2026)
+
+| Topic | Decision | Where it is enforced |
+|---|---|---|
+| Token price | **1 Token = $1** (`tokensPerUsd = 1`) | `financeAdmin.DEFAULTS`; locks once paid Tokens exist |
+| Existing Tokens | Promotional, non-withdrawable, until a review of payment records says otherwise | entries without a pool are promo; review with `scripts/finance-legacy-review.js <backup>` (read-only) |
+| Starting balance | **0 Tokens and $0** for every new account; no registration, Discord, Bloxlink or referral bonus | `server.js` (no credit at sign-up or owner seed), `normalizeDb` forces `startingTestBalanceCents = 0`; the referral reward (default 0) is owner-only |
+| Clearing and holds | Purchases clear after **at least 7 days**; new winnings hold **at least 3 days**; suspicious winnings until a review | floors in `financeAdmin.settings` |
+| Fees | Cash-match fee 10%; Token-match fees unchanged; **TokenBlox withdrawal fee 0%**; provider fees shown before confirming | `cashFeePercent`, `withdrawFeeCents` fixed at 0 |
+| Withdrawals | $20 minimum and $100 maximum per request; 1 request per 24 h; $100 a day, $300 a week, $1,000 a month; 1 pending; 7-day new-account wait; 72-hour cooldown after a payout method change | `financeAdmin.DEFAULTS`, floors, `cash.withdrawalProblem` |
+| Reserves | **120%** minimum coverage plus a 10% chargeback reserve | `reserveMinPercent` (floor 120), `chargebackReservePercent` |
+| Manual payouts | **Disabled**: there is no code path that marks a payout paid without a verified provider confirmation | `cash.applyPayoutResult` (provider sources only) |
+| Database | PostgreSQL before any real money | `lib/financeStore.js` (phase G1) |
+| Countries | **Zero** countries for real money | `countries.js` defaults |
+| Grants | $100 or more waits **at least 24 hours**; MFA; verified funding; optional independent approver (none chosen yet) | `financeAdmin.grant`, `setSecondApprovers`, `decidePending` |
+| Lawyer | Not appointed; every `[LAWYER]` item is pending | `terms.lawyerItems()`; the launch checklist needs a recorded legal approval |
+
 ## 18. Decisions the owner needs to make
 
 1. **The Token price:** how many Tokens equal $1? Once the first funded Token exists, it can't change without a reviewed migration.

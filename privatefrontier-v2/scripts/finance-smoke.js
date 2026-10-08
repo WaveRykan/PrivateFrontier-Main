@@ -235,7 +235,8 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
   assert.ok(/Only the owner/.test(fa.grant(db, mod, { kind: 'cash', recipientId: 'usr_01', amount: 100000, reason: 'Pay me' }).error), 'staff cannot grant Real Money');
   assert.ok(/Only the owner/.test(fa.grant(db, mod, { kind: 'funded_tokens', recipientId: 'usr_01', amount: 100000, reason: 'Pay me' }).error));
   assert.ok(/switched off/.test(fa.grant(db, owner(db), { kind: 'cash', recipientId: 'usr_01', amount: 100000, reason: 'Big prize' }).error), 'not even the owner while real money is off');
-  assert.ok(/Token price/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 1000, reason: 'Promo' }).error));
+  assert.equal(fa.settings(db).tokensPerUsd, 1, 'owner decision: 1 Token = $1 by default');
+  assert.ok(/No verified funding source/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 1000, reason: 'Promo' }).error), 'even with the price set, paid Tokens need verified money');
   db.settings.finance = { tokensPerUsd: 10 };
   assert.ok(/No verified funding source/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 1000, reason: 'Promo' }).error), 'paid Tokens need verified business money');
   assert.ok(/No verified funding source/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 1000, reason: 'Promo', fundingSourceId: 'made_up' }).error), 'a made-up funding source is refused');
@@ -658,7 +659,10 @@ function giveCash(db, uid, cents) {
   db3.settings.finance.winnerHoldDays = 0;
   const m3 = cashMatch(db3, 'usr_01', 'usr_02', 5);
   _test.settle(db3, m3, 'usr_02', 'players', 'x');
-  assert.equal(cash.cashBalances(db3, 'usr_02').available, 900, 'a shared connection alone does not hold winnings');
+  assert.equal(fa.settings(db3).winnerHoldDays, 3, 'the owner minimum of 3 days applies even if 0 was saved');
+  assert.ok(!db3.finance.cashHolds.some((h) => h.review), 'a shared connection alone does not put winnings under review');
+  cash.releaseHolds(db3, Date.now() + 4 * 86400000);
+  assert.equal(cash.cashBalances(db3, 'usr_02').available, 900, 'only the normal 3-day hold, then available');
 })();
 
 (function cashIsClosedWhileRealMoneyIsOff() {
@@ -760,4 +764,76 @@ const A = require('../lib/analytics');
   assert.equal(A.range({ range: 'nonsense' }).preset, '30d');
 })();
 
+
+// ---------------- Owner decisions: no free Tokens at sign-up ----------------
+(function newAccountsStartAtZero() {
+  const old = defaultDb();
+  old.settings.startingTestBalanceCents = 10000;
+  assert.equal(normalizeDb(old).settings.startingTestBalanceCents, 0, 'an old 100-Token starting credit setting is switched off on load');
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server.js'), 'utf8');
+  const body = (name) => { const i = src.indexOf('function ' + name + '('); let depth = 0, j = src.indexOf('{', i); for (let k = j; k < src.length; k++) { if (src[k] === '{') depth++; else if (src[k] === '}' && --depth === 0) return src.slice(i, k); } return ''; };
+  for (const fn of ['ensureDiscordUser', 'seedAdmin']) {
+    const b = body(fn);
+    assert.ok(b.length > 50, fn + ' found');
+    assert.ok(!/appendLedger|finance\.credit|test_credit/.test(b), fn + ' must never credit Tokens (new accounts start with 0)');
+  }
+})();
+
+// ---------------- Owner decisions: 1 Token = $1 and the agreed settings ----------------
+(function ownerExampleAtOneTokenPerDollar() {
+  const db = ownerSeed();
+  for (const u of db.users) u.createdAt = new Date(Date.now() - 30 * 86400000).toISOString();
+  db.settings.finance = { packages: [{ id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true }] };
+  const s = fa.settings(db);
+  assert.deepEqual([s.tokensPerUsd, s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.newAccountWaitDays, s.destinationCooldownHours, s.clearingDays, s.winnerHoldDays, s.cashFeePercent, s.withdrawFeeCents, s.reserveMinPercent, s.chargebackReservePercent, s.delayThresholdCents, s.delayHours],
+    [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 7, 72, 7, 3, 10, 0, 120, 10, 10000, 24], 'every setting matches the owner decisions');
+  assert.ok(/exactly 1 Tokens per \$1/.test(payments.setPackages(db, owner(db), [{ price: '5', tokens: '6' }]).error), '$5 buys exactly 5 Tokens');
+  // Player A and B each buy 5 Tokens for $5.
+  for (const uid of ['usr_01', 'usr_02']) {
+    const o = payments.createOrder(db, db.users.find((u) => u.id === uid), { packageId: 'pkg_5', providerName: 'testpay', termsVersion: 't' }).order;
+    webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_one_' + uid, amountCents: 500 });
+    webhook(db, { type: 'settled', orderId: o.id, amountCents: 500 });
+  }
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 500, '5 purchased Tokens');
+  assert.equal(cash.tokenStakeCents(db, 'usr_01'), 500, '5 Tokens back a $5 stake');
+  const m = cashMatch(db, 'usr_01', 'usr_02', 5);
+  assert.equal(journalLib.balance(db, 'match:' + m.id + ':escrow'), -1000, '$10 funded prize pool');
+  _test.settle(db, m, 'usr_01', 'players', 'x');
+  assert.equal(cash.cashBalances(db, 'usr_01').hold, 900, 'winner: $9 Real Money, on hold first');
+  assert.equal(journalLib.balance(db, 'revenue:match_fees'), -100, 'TokenBlox: $1 fee');
+  const r = cash.reserves(db);
+  assert.equal(r.assets, 1000, 'exactly the $10 that was paid in');
+  assert.equal(r.liabilities, 900, 'and $9 owed: no money was made up');
+  assert.deepEqual(issueKeys(db).filter((k) => !k.startsWith('fast_gain')), []);
+})();
+
+(function optionalIndependentApproval() {
+  const db = ownerSeed();
+  const mod = db.users.find((u) => u.id === 'usr_08');
+  fa.ensure(db).fundingSources.push({ id: 'fsrc_two', amountCents: 100000, verifiedAt: new Date().toISOString() });
+  // Off by default: a big grant only waits 24 hours.
+  const g0 = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 150, reason: 'Season prize', fundingSourceId: 'fsrc_two' });
+  assert.equal(fa.ensure(db).pendingActions.find((a) => a.grantId === g0.grant.id).needsApproval, false);
+  assert.ok(/Finance \(view\)/.test(fa.setSecondApprovers(db, owner(db), ['usr_08']).error), 'an approver needs the finance permission');
+  mod.permissionOverrides = { grant: ['finance_view'] };
+  assert.ok(/two-step/.test(fa.setSecondApprovers(db, owner(db), ['usr_08']).error), 'and two-step codes');
+  mod.mfa = { enabledAt: new Date().toISOString(), secret: 'x' };
+  assert.ok(fa.setSecondApprovers(db, owner(db), ['usr_08']).ok);
+  const g = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_02', amount: 150, reason: 'Season prize 2', fundingSourceId: 'fsrc_two' });
+  const act = fa.ensure(db).pendingActions.find((a) => a.grantId === g.grant.id);
+  assert.ok(act.needsApproval);
+  fa.runDueActions(db, Date.now() + 25 * 3600000);
+  assert.equal(finance.poolBalances(db, 'usr_02').funded, 0, 'not paid without the independent approval, even after 24 hours');
+  assert.ok(/own action/.test(fa.decidePending(db, owner(db), act.id, true, 'self approve').error || '') || /not an independent approver/.test(fa.decidePending(db, owner(db), act.id, true, 'self approve').error), 'the owner cannot approve their own grant');
+  assert.ok(/not an independent approver/.test(fa.decidePending(db, db.users[0], act.id, true, 'random player').error));
+  assert.ok(fa.decidePending(db, mod, act.id, true, 'Checked the prize list').ok);
+  fa.runDueActions(db, Date.now() + 25 * 3600000);
+  assert.equal(finance.poolBalances(db, 'usr_02').funded, 15000, 'paid once approved and the waiting time is over');
+  const g2 = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_03', amount: 150, reason: 'Another prize', fundingSourceId: 'fsrc_two' });
+  const act2 = fa.ensure(db).pendingActions.find((a) => a.grantId === g2.grant.id);
+  assert.ok(fa.decidePending(db, mod, act2.id, false, 'Not on the list').ok);
+  fa.runDueActions(db, Date.now() + 25 * 3600000);
+  assert.equal(finance.poolBalances(db, 'usr_03').funded, 0, 'a rejected grant never runs');
+})();
 console.log('TokenBlox finance core tests passed');

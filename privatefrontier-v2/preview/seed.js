@@ -103,7 +103,7 @@ module.exports = function buildPreviewDb(appDir) {
   db.users.push(mod, helper);
 
   for (const user of db.users) {
-    const entry = appendLedger(db, { userId: user.id, amountCents: db.settings.startingTestBalanceCents, type: 'test_credit', note: 'Starting test balance' });
+    const entry = appendLedger(db, { userId: user.id, amountCents: 10000, type: 'test_credit', note: 'Preview dummy balance' }); // preview data only; real accounts start at 0
     entry.createdAt = user.createdAt;
   }
   appendLedger(db, { userId: U.Vortex.id, amountCents: 2500, type: 'admin_credit', note: 'Tournament host bonus', actorUserId: admin.id }).createdAt = iso(12 * DAY);

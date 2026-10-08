@@ -13,24 +13,26 @@ const { id, now, money, audit, notify, appendLedger } = require('./store');
 const DEFAULTS = {
   realMoneyEnabled: false,
   emergencyPause: false,
-  tokensPerUsd: null,          // owner decision; locked once the first paid Token exists
+  tokensPerUsd: 1,             // owner decision: 1 Token = $1; locked once the first paid Token exists
   rateLockedAt: null,
   withdrawMinCents: 2000,
   withdrawMaxCents: 10000,
-  withdrawPerDayCount: 3,
-  withdrawPerDayCents: 30000,
-  withdrawPerWeekCents: 100000,
-  withdrawPerMonthCents: 250000,
+  withdrawPerDayCount: 1,
+  withdrawPerDayCents: 10000,
+  withdrawPerWeekCents: 30000,
+  withdrawPerMonthCents: 100000,
   withdrawMaxPending: 1,
   newAccountWaitDays: 7,
   destinationCooldownHours: 72,
   clearingDays: 7,
   winnerHoldDays: 3,
-  reserveMinPercent: 110,
+  reserveMinPercent: 120,
   chargebackReservePercent: 10,
   cashFeePercent: 10,
   delayThresholdCents: 10000,  // $100 of paid or Real Money value
   delayHours: 24,
+  withdrawFeeCents: 0,          // TokenBlox's own withdrawal fee (owner decision: 0%)
+  secondApproverIds: [],        // optional independent approvers (none chosen yet)
   mfaWindowMinutes: 10,
   promoGrantMaxCents: 1000000, // 10,000 Tokens per owner promo grant
   staffBudgets: {},
@@ -49,15 +51,15 @@ const NUMERIC = [
   ['withdrawPerWeekCents', 'Withdrawal total per week', 100, 10000000, 'usd'],
   ['withdrawPerMonthCents', 'Withdrawal total per month', 100, 10000000, 'usd'],
   ['withdrawMaxPending', 'Pending withdrawals per player', 1, 10, 'count'],
-  ['newAccountWaitDays', 'Days before a new account can withdraw', 0, 90, 'days'],
-  ['destinationCooldownHours', 'Hours after a payout method change', 0, 720, 'hours'],
-  ['clearingDays', 'Days before paid Tokens clear', 0, 60, 'days'],
-  ['winnerHoldDays', 'Days new winnings stay on hold', 0, 30, 'days'],
-  ['reserveMinPercent', 'Minimum reserve coverage', 100, 300, 'percent'],
+  ['newAccountWaitDays', 'Days before a new account can withdraw', 7, 90, 'days'],
+  ['destinationCooldownHours', 'Hours after a payout method change', 72, 720, 'hours'],
+  ['clearingDays', 'Days before paid Tokens clear', 7, 60, 'days'],
+  ['winnerHoldDays', 'Days new winnings stay on hold', 3, 30, 'days'],
+  ['reserveMinPercent', 'Minimum reserve coverage', 120, 300, 'percent'],
   ['chargebackReservePercent', 'Chargeback reserve', 0, 100, 'percent'],
   ['cashFeePercent', 'Cash-match platform fee', 0, 30, 'percent'],
   ['delayThresholdCents', 'Delay grants from', 100, 10000000, 'usd'],
-  ['delayHours', 'Delay length', 1, 168, 'hours'],
+  ['delayHours', 'Delay length', 24, 168, 'hours'],
   ['mfaWindowMinutes', 'Minutes a two-step code stays valid', 1, 30, 'minutes'],
   ['promoGrantMaxCents', 'Largest owner promo grant', 100, 100000000, 'tokens']
 ];
@@ -67,7 +69,17 @@ function ensure(db) {
   for (const k of ['grants', 'pendingActions', 'fundingSources', 'journal']) if (!Array.isArray(db.finance[k])) db.finance[k] = [];
   return db.finance;
 }
-function settings(db) { return { ...DEFAULTS, ...(db.settings?.finance || {}), staffBudgets: { ...(db.settings?.finance?.staffBudgets || {}) } }; }
+// Settings with the defaults filled in. The owner's minimums (and the fixed Token price) are
+// enforced here too, so a lower value can never take effect even if one were saved.
+const FLOORS = { clearingDays: 7, winnerHoldDays: 3, newAccountWaitDays: 7, destinationCooldownHours: 72, reserveMinPercent: 120, delayHours: 24 };
+function settings(db) {
+  const s = { ...DEFAULTS, ...(db.settings?.finance || {}), staffBudgets: { ...(db.settings?.finance?.staffBudgets || {}) } };
+  for (const [k, min] of Object.entries(FLOORS)) s[k] = Math.max(min, Number(s[k]) || 0);
+  if (!Number(s.tokensPerUsd)) s.tokensPerUsd = DEFAULTS.tokensPerUsd;
+  s.withdrawFeeCents = 0; // a TokenBlox withdrawal fee needs a separate owner decision
+  s.secondApproverIds = Array.isArray(s.secondApproverIds) ? s.secondApproverIds : [];
+  return s;
+}
 function paidTokensExist(db) { return (db.ledger || []).some((e) => e.pool && e.pool !== 'promo'); }
 
 // What must be true before real money can be switched on. All false today on purpose.
@@ -212,7 +224,9 @@ function grant(db, owner, input, nowMs = Date.now()) {
     record.status = 'waiting';
     record.executeAfter = new Date(nowMs + s.delayHours * 3600000).toISOString();
     fin.grants.push(record);
-    fin.pendingActions.push({ id: id('pact'), kind: 'grant', grantId: record.id, createdAt: record.createdAt, executeAfter: record.executeAfter, status: 'waiting', byUserId: owner.id });
+    // With independent approvers chosen (optional), the grant also needs one of them to approve.
+    const needsApproval = s.secondApproverIds.length > 0;
+    fin.pendingActions.push({ id: id('pact'), kind: 'grant', grantId: record.id, createdAt: record.createdAt, executeAfter: record.executeAfter, status: 'waiting', byUserId: owner.id, needsApproval, approvedBy: null, approvedAt: null });
     audit(db, { actorUserId: owner.id, action: 'finance_grant_queued', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind, amountCents: amount, valueCents, executeAfter: record.executeAfter }, reason });
     notify(db, owner.id, 'security', 'Big grant waiting', KINDS[kind] + ' for @' + recipient.username + ' runs at ' + record.executeAfter + ' unless you cancel it.', '/admin/finance#pending');
     return { ok: true, grant: record, message: 'Grant waiting ' + s.delayHours + ' hours (it can be cancelled until then).' };
@@ -249,6 +263,37 @@ function cancelPending(db, owner, actionId, reason) {
   return { ok: true };
 }
 
+// ---- optional independent approval (second person) ----
+// The owner names approvers (staff with finance_view who use two-step codes). While the list is
+// empty, nothing changes. An approver can approve or reject a waiting grant, never their own.
+function setSecondApprovers(db, owner, userIds) {
+  const roles = require('./roles'), mfa = require('./mfa');
+  const ids = [...new Set((Array.isArray(userIds) ? userIds : [userIds]).filter(Boolean).map(String))];
+  for (const uid of ids) {
+    const u = (db.users || []).find((x) => x.id === uid);
+    if (!u || roles.isOwner(u)) return { error: 'An approver must be a staff member other than the owner.' };
+    if (!roles.can(db, u, 'finance_view')) return { error: '@' + u.username + ' needs the Finance (view) permission first.' };
+    if (!mfa.enabled(u)) return { error: '@' + u.username + ' must set up two-step codes first.' };
+  }
+  const before = settings(db).secondApproverIds;
+  db.settings.finance = { ...(db.settings.finance || {}), secondApproverIds: ids };
+  audit(db, { actorUserId: owner.id, action: 'finance_second_approvers', targetType: 'settings', targetId: 'finance', before, after: ids });
+  return { ok: true };
+}
+function decidePending(db, approver, actionId, approve, reason) {
+  const fin = ensure(db);
+  const a = fin.pendingActions.find((x) => x.id === actionId);
+  if (!a || a.status !== 'waiting' || !a.needsApproval) return { error: 'This action does not need an approval.' };
+  if (!settings(db).secondApproverIds.includes(approver.id)) return { error: 'You are not an independent approver.' };
+  if (a.byUserId === approver.id) return { error: 'Nobody can approve their own action.' };
+  const r = String(reason || '').trim();
+  if (r.length < 5) return { error: 'Write a reason.' };
+  if (approve) { a.approvedBy = approver.id; a.approvedAt = now(); }
+  else { a.status = 'cancelled'; a.cancelledAt = now(); a.cancelledBy = approver.id; const g = fin.grants.find((x) => x.id === a.grantId); if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; } }
+  audit(db, { actorUserId: approver.id, action: approve ? 'finance_pending_approved' : 'finance_pending_rejected', targetType: 'finance_action', targetId: a.id, reason: r });
+  return { ok: true };
+}
+
 // Server tick: runs waiting actions whose time has come. Returns true when something changed.
 function runDueActions(db, nowMs = Date.now()) {
   const fin = db.finance;
@@ -256,6 +301,7 @@ function runDueActions(db, nowMs = Date.now()) {
   let changed = false;
   for (const a of fin.pendingActions) {
     if (a.status !== 'waiting' || Date.parse(a.executeAfter) > nowMs) continue;
+    if (a.needsApproval && !a.approvedBy) continue; // waits for the independent approver
     const g = fin.grants.find((x) => x.id === a.grantId);
     const r = g && g.status === 'waiting' ? executeGrant(db, g) : { error: 'Grant not found.' };
     a.status = r.ok ? 'done' : 'failed'; a.ranAt = new Date(nowMs).toISOString(); if (r.error) a.error = r.error;
@@ -264,4 +310,4 @@ function runDueActions(db, nowMs = Date.now()) {
   return changed;
 }
 
-module.exports = { DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, paidTokensExist, saveSettings, setEmergencyPause, recordLegalApproval, fundingSources, fundingLeft, setStaffBudget, staffBudget, grant, executeGrant, cancelPending, runDueActions };
+module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, paidTokensExist, saveSettings, setEmergencyPause, recordLegalApproval, fundingSources, fundingLeft, setStaffBudget, staffBudget, grant, executeGrant, cancelPending, runDueActions };
