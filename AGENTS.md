@@ -48,10 +48,14 @@ the harness never touches it.
 
 ## Frontend design system
 
-All styling is one file, `privatefrontier-v2/public/styles.css`, in four layers:
-1 tokens, 2 legacy layouts, 3 previous design system, **4 Neon Reef HUD** (current
-look: clipped HUD panels, telemetry grid, crystal butterflies). Layer 4 is last and
-authoritative — add new visual rules there, not earlier.
+All styling is one file, `privatefrontier-v2/public/styles.css`, in layers:
+1 tokens, 2 legacy layouts, 3 previous design system, 4 Neon Reef HUD (clipped HUD
+panels, telemetry grid, crystal butterflies), then the **Piece 7 readability layer**
+(solid panels, 12px minimum text, normal-case buttons, the PF coin `.pf-token-icon`,
+match room, create match, history, linked accounts, ranks). Later layers win — add new
+visual rules at the end of the file, not earlier. Keep grids symmetrical: pick column
+counts that divide the number of cards (e.g. 8 profile stats → 4 + 4, 6 leaderboard
+tabs → 6 / 3 + 3 / 2 + 2 + 2).
 
 - The only font is **Rubik**, self-hosted in `public/fonts/` as variable woff2 files
   (weights 300–900) split by script: `rubik-latin`, `-latin-ext`, `-hebrew`, `-arabic`,
@@ -78,13 +82,24 @@ docker compose -f docker-compose.base44.yml exec -T web npm run verify   # node 
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/login
 ```
 
-`npm run verify` covers syntax checks, the V9 store, tournament, gift card and admin
-smoke tests, and `scripts/site-smoke.js`, which boots the real server on the preview
-dummy data in a temporary folder and opens every major page as a guest, a player and an
-admin. It needs no network or database and never touches `data/db.json`.
+`npm run verify` covers syntax checks, the V9 store, tournament, gift card, admin and
+progression smoke tests, and `scripts/site-smoke.js`, which boots the real server on the
+preview dummy data in a temporary folder and opens every major page as a guest, a
+player (Vortex), a second player (`rival`, Jinx) and an admin, then runs end-to-end
+flows (gift card race, custom entry, challenge decline, bot outbox and DM queue). It
+needs no network or database and never touches `data/db.json`.
+
+`loadDb()` returns one shared in-memory copy (reloaded only when the file changes) and
+`saveDb()` updates it, so concurrent requests never overwrite each other's changes. Do
+not clone the db object inside a request and save the clone.
 
 Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js`; ticket
 stages are derived in `lib/support.js` (FrontierBOT only knows open / escalated /
 resolved); moderation and timed standings are in `lib/moderation.js`; gift cards in
 `lib/giftcards.js`. Feature maintenance switches are listed once in
 `MAINTENANCE_FEATURES` (`lib/store.js`) and checked with `featurePaused(db, key)`.
+Roblox/Twitch OAuth linking is in `lib/connections.js` (switched off until
+`ROBLOX_CLIENT_ID`/`ROBLOX_CLIENT_SECRET` or the Twitch pair are set); rating, rank
+tiers, reliability and achievements are in `lib/progression.js` (`onMatchSettled` runs
+from `settle()` in `lib/v9.js`). Games live in `settings.games`; use `enabledGames(db)`
+and `gameName(db, id)` from `lib/store.js`.
