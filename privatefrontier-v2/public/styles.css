@@ -4961,3 +4961,79 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .mr-fit .match-report-score{margin:0 0 8px;gap:8px}
 .mr-fit .match-report-score input{width:56px;min-height:34px!important;height:34px;font-size:16px;padding:4px}
 .mr-fit .match-report-form .field{margin-top:8px}
+
+/* ==========================================================================
+   Piece 11: match room without the game badge, profile borders, top-bar
+   avatar, owner gifting, security pages
+   ========================================================================== */
+.mr-game{display:none!important}
+.mr-details{grid-template-columns:repeat(6,minmax(0,1fr))!important}
+@media(max-width:1350px){.mr-details{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media(min-width:1100px) and (min-height:600px){.mr-fit .mr-details{grid-template-columns:repeat(6,minmax(0,1fr))!important}}
+@media(max-width:620px){.mr-details,.mr-fit .mr-details{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+/* Borders always show, also where an older rule sets its own shadow (profile hero, cards) */
+.avatar.avatar-border-cyan{box-shadow:0 0 0 3px #10cee6,0 0 24px rgba(16,206,230,.28)!important}
+.avatar.avatar-border-scarlet{box-shadow:0 0 0 3px #ef3150,0 0 24px rgba(239,49,80,.28)!important}
+.avatar.avatar-border-gold{box-shadow:0 0 0 3px #ffc400,0 0 26px rgba(255,196,0,.3)!important}
+.avatar.avatar-border-diamond{box-shadow:0 0 0 3px #d7f8ff,0 0 9px #76ddff,0 0 28px rgba(118,221,255,.38)!important}
+.avatar.avatar-border-steel{box-shadow:0 0 0 3px #9aa4b2!important}
+.avatar.avatar-border-mint{box-shadow:0 0 0 3px #5eead4,0 0 12px rgba(94,234,212,.3)!important}
+.avatar.avatar-border-ocean{box-shadow:0 0 0 3px #1e88e5,0 0 16px rgba(30,136,229,.45)!important}
+.avatar.avatar-border-ember{box-shadow:0 0 0 3px #ff7a1a,0 0 16px rgba(255,122,26,.45)!important}
+.avatar.avatar-border-amethyst{box-shadow:0 0 0 3px #a259ff,0 0 18px rgba(162,89,255,.5)!important}
+.avatar.avatar-border-neon_pulse{box-shadow:0 0 0 3px #00e5ff,0 0 18px rgba(0,229,255,.55)!important;animation:tbNeonPulse 2.2s ease-in-out infinite}
+.avatar.avatar-border-inferno{box-shadow:0 0 0 2px #ffd34d,0 0 0 5px #ff3d00,0 0 22px rgba(255,61,0,.55)!important}
+.avatar.avatar-border-aurora{box-shadow:0 0 0 3px #2ee6a6,0 0 0 6px #7b61ff,0 0 24px rgba(123,97,255,.5)!important}
+.avatar.avatar-border-galaxy{box-shadow:0 0 0 3px #8f7bff,0 0 0 6px #1b1240,0 0 0 8px #6a5cff,0 0 28px rgba(170,120,255,.6)!important}
+.avatar.avatar-border-royal_gold{box-shadow:0 0 0 3px #ffe08a,0 0 0 6px #c99400,0 0 28px rgba(255,211,77,.6)!important}
+.user-pill .avatar.pill-avatar{width:30px;height:30px;min-width:30px;font-size:11px}
+.user-pill .avatar.pill-avatar:not(.avatar-border-none){margin:3px}
+
+/* ===== Piece 11C: Admin → Security ===== */
+.security-page .sec-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+.security-page .sec-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;margin:16px 0}
+.security-page .sec-grid>.panel{margin:0}
+.sec-table{width:100%;border-collapse:collapse;font-size:13px}
+.sec-table th{text-align:left;font-size:12px;font-weight:600;color:var(--muted);padding:8px 10px;border-bottom:1px solid var(--line)}
+.sec-table td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+.sec-table td small{display:block;color:var(--muted);font-size:12px;margin-top:2px;line-height:1.45}
+.sec-table tr:last-child td{border-bottom:0}
+.sec-protections td:first-child{min-width:190px}
+.sec-how{color:var(--text-2);line-height:1.5;font-size:13px}
+.sec-ip{font-family:var(--font-mono,monospace);font-size:12px}
+.sec-empty{color:var(--muted);text-align:center;padding:18px!important;list-style:none}
+.sec-count{font-size:12px;color:var(--muted);font-weight:500}
+.sec-prio,.sec-status,.sec-sev{display:inline-flex;align-items:center;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap;border:1px solid transparent}
+.sec-prio-critical{color:#ff8a8a;background:rgba(255,77,77,.12);border-color:rgba(255,77,77,.3)}
+.sec-prio-high{color:var(--warning);background:var(--warning-soft);border-color:rgba(255,176,32,.3)}
+.sec-status-on{color:var(--success);background:var(--success-soft);border-color:rgba(46,204,113,.3)}
+.sec-status-partial{color:var(--info);background:var(--info-soft);border-color:rgba(64,156,255,.3)}
+.sec-status-alert{color:#ff8a8a;background:rgba(255,77,77,.12);border-color:rgba(255,77,77,.3)}
+.sec-sev-critical{color:#fff;background:#d93636}
+.sec-sev-high{color:#ff8a8a;background:rgba(255,77,77,.12);border-color:rgba(255,77,77,.3)}
+.sec-sev-medium{color:var(--warning);background:var(--warning-soft);border-color:rgba(255,176,32,.3)}
+.sec-sev-info{color:var(--muted);background:var(--surface-2);border-color:var(--line)}
+.sec-issues{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.sec-issues li{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-sm,8px);background:var(--surface-2)}
+.sec-issues li span small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.sec-alert{display:grid;gap:8px;padding:16px 18px;margin:0 0 16px;border:1px solid rgba(255,77,77,.45);border-radius:var(--r,12px);background:rgba(255,77,77,.1)}
+.sec-alert b{color:#ff8a8a;font-size:15px}
+.sec-alert form{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
+.sec-inline-form{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:12px}
+.sec-inline-form .field{margin:0}
+.sec-note{font-size:12px;margin:10px 0 0}
+.sec-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:12px}
+.sec-fields .field small{color:var(--muted);font-size:12px}
+.sec-edge ol{margin:0;padding-left:20px;display:grid;gap:8px;color:var(--text-2);font-size:13px;line-height:1.5}
+.sec-edge code,.security-page code{font-family:var(--font-mono,monospace);font-size:12px;background:var(--surface-2);padding:1px 6px;border-radius:6px}
+@media (max-width:1100px){.security-page .sec-grid{grid-template-columns:1fr}}
+@media (max-width:760px){
+  .security-page .sec-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sec-fields{grid-template-columns:1fr}
+  .sec-protections thead{display:none}
+  .sec-protections tr{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:start;padding:12px 10px;border-bottom:1px solid var(--line)}
+  .sec-protections tr:last-child{border-bottom:0}
+  .sec-protections td{padding:0;border:0;min-width:0!important}
+  .sec-protections td.sec-how{grid-column:1/-1}
+  .sec-events td:nth-child(3){display:none}
+}

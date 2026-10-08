@@ -26,9 +26,10 @@ const PERMISSIONS = [
   ['platform', 'Platform settings', 'Fees, limits, timers, games, rules, prices and maintenance.'],
   ['audit', 'Audit log', 'Read the audit log of every staff action.'],
   ['roles', 'Roles and permissions', 'Give roles and choose what each role may do. Owner only.'],
-  ['owner_activity', 'Owner window', 'See everything everyone does and reverse staff decisions. Owner only.']
+  ['owner_activity', 'Owner window', 'See everything everyone does and reverse staff decisions. Owner only.'],
+  ['security', 'Security', 'Security events, blocked addresses, the Token integrity check and backups. Owner only.']
 ];
-const OWNER_ONLY = new Set(['roles', 'owner_activity']);
+const OWNER_ONLY = new Set(['roles', 'owner_activity', 'security']);
 const PERMISSION_KEYS = PERMISSIONS.map(([key]) => key);
 
 const DEFAULT_ROLE_PERMISSIONS = {
@@ -102,6 +103,10 @@ function normalizeRoles(db) {
   // DISCORD_OWNER_ID, or else the first staff account, is the owner.
   for (const user of users) if (user.isAdmin && !RANK[user.staffRole] && !user.staffRoleRemovedAt) user.staffRole = 'admin';
   let owner = users.find((u) => u.staffRole === 'owner');
+  // DISCORD_OWNER_ID always wins: if another account somehow holds the owner role, the account
+  // linked to that Discord ID takes it back (the other account drops to Mod below).
+  const envOwner = ownerDiscordId ? users.find((u) => u.discordId === ownerDiscordId) : null;
+  if (envOwner && owner && envOwner.id !== owner.id) { owner = envOwner; owner.staffRole = 'owner'; }
   if (!owner) {
     owner = (ownerDiscordId && users.find((u) => u.discordId === ownerDiscordId))
       || users.filter((u) => RANK[u.staffRole]).sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0))[0]

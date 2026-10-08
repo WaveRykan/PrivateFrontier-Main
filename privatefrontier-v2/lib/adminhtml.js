@@ -1,5 +1,6 @@
 // Admin area views: live overview, Players (moderation), Tournaments and the Support queue.
 // Every page shares base.adminNav so staff can move between areas without the back button.
+const { CSP_MARK, jsonForScript } = require('./csp');
 const base = require('./html');
 const { money, userBalance, userStats, matchPlayerIds } = require('./store');
 const tournamentEngine = require('./tournaments');
@@ -94,7 +95,7 @@ function attentionItems(db, nowMs = Date.now()) {
   for (const [key, count] of pairs) {
     if (count < 5) continue;
     const [a, b] = key.split('|').map((id) => player(db, id));
-    items.push({ tone: 'warn', title: 'Same two players keep matching', text: `@${esc(a?.username || '?')} and @${esc(b?.username || '?')} settled ${count} matches in 24 hours. Check for win trading.`, href: '/admin/players?q=' + encodeURIComponent(a?.username || ''), action: 'Inspect' });
+    items.push({ tone: 'warn', title: 'Same two players keep matching', text: `@${a?.username || '?'} and @${b?.username || '?'} settled ${count} matches in 24 hours. Check for win trading.`, href: '/admin/players?q=' + encodeURIComponent(a?.username || ''), action: 'Inspect' });
   }
   // Tips are another way to move Tokens between accounts: flag big totals between one pair.
   const tipPairs = new Map();
@@ -107,7 +108,7 @@ function attentionItems(db, nowMs = Date.now()) {
   for (const [key, cents] of tipPairs) {
     if (cents < 2000) continue;
     const [a, b] = key.split('|').map((id) => player(db, id));
-    items.push({ tone: 'warn', title: 'Large tips between two players', text: `@${esc(a?.username || '?')} tipped @${esc(b?.username || '?')} ${money(cents)} in 24 hours.`, href: '/admin/players?q=' + encodeURIComponent(a?.username || ''), action: 'Inspect' });
+    items.push({ tone: 'warn', title: 'Large tips between two players', text: `@${a?.username || '?'} tipped @${b?.username || '?'} ${money(cents)} in 24 hours.`, href: '/admin/players?q=' + encodeURIComponent(a?.username || ''), action: 'Inspect' });
   }
   const stuck = (db.supportRequests || []).reduce((n, r) => n + support.pendingDiscordMessages(r, nowMs, support.DISCORD_STUCK_MS).length, 0);
   if (stuck) items.push({ tone: 'bad', title: stuck + ' support repl' + (stuck === 1 ? 'y has' : 'ies have') + ' not reached Discord', text: bot.online ? 'TokenBlox Bot is online but has not delivered them. Check its permissions in the ticket rooms.' : 'TokenBlox Bot is offline. Replies will be delivered when it reconnects.', href: '/admin/support', action: 'Open queue' });
@@ -162,7 +163,7 @@ function overviewLive(db, user, nowMs = Date.now()) {
     </section>
     <section class="admin-two-col admin-wide-left">
       <article class="panel"><div class="panel-head"><div><small class="eyebrow">ACTION LIST</small><h3>Needs attention</h3></div><span>${attention.length || 'Nothing'} item${attention.length === 1 ? '' : 's'}</span></div>
-        <div class="attention-list">${attention.length ? attention.map((i) => `<a class="attention-item ${i.tone}" href="${i.href}"><span class="attention-dot"></span><span><b>${esc(i.title)}</b><small>${i.text}</small></span><em>${esc(i.action)} →</em></a>`).join('') : emptyState('All clear', 'Nothing needs staff right now. This list refreshes on its own.')}</div>
+        <div class="attention-list">${attention.length ? attention.map((i) => `<a class="attention-item ${esc(i.tone)}" href="${esc(i.href)}"><span class="attention-dot"></span><span><b>${esc(i.title)}</b><small>${esc(i.text)}</small></span><em>${esc(i.action)} →</em></a>`).join('') : emptyState('All clear', 'Nothing needs staff right now. This list refreshes on its own.')}</div>
       </article>
       <article class="panel"><div class="panel-head"><div><small class="eyebrow">LAST 24 HOURS</small><h3>Today</h3></div></div>
         <div class="today-grid">${todayNumbers(db, nowMs).map(([label, value]) => `<span><small>${esc(label)}</small><b>${typeof value === 'number' ? value : esc(value)}</b></span>`).join('')}</div>
@@ -192,7 +193,7 @@ function overviewPage(db, user, message = '') {
     ${pageHead(base.staffEyebrow(user), 'Admin overview', 'What needs staff right now, live activity and today\'s numbers.', `<a class="button secondary" href="/admin/players">Find a player</a><a class="button primary" href="/admin/support">Support queue</a>`)}
     ${base.adminNav('overview',db,user)}
     <div id="adminLive" data-live-url="/admin/live">${overviewLive(db, user)}</div>
-    <script>(()=>{const box=document.getElementById('adminLive');if(!box)return;let busy=false;const busyUi=()=>box.contains(document.activeElement)&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)||box.querySelector('details[open]')||document.querySelector('dialog[open]');const tick=async()=>{if(busy||document.hidden||busyUi())return;busy=true;try{const r=await fetch(box.dataset.liveUrl,{headers:{accept:'text/html'}});if(r.ok&&r.headers.get('content-type')?.includes('text/html')){const html=await r.text();if(!busyUi()){box.innerHTML=html;if(window.pfLocalize)window.pfLocalize(box)}}}catch{}busy=false};setInterval(tick,15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})})()</script>
+    <script nonce="${CSP_MARK}">(()=>{const box=document.getElementById('adminLive');if(!box)return;let busy=false;const busyUi=()=>box.contains(document.activeElement)&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)||box.querySelector('details[open]')||document.querySelector('dialog[open]');const tick=async()=>{if(busy||document.hidden||busyUi())return;busy=true;try{const r=await fetch(box.dataset.liveUrl,{headers:{accept:'text/html'}});if(r.ok&&r.headers.get('content-type')?.includes('text/html')){const html=await r.text();if(!busyUi()){box.innerHTML=html;if(window.pfLocalize)window.pfLocalize(box)}}}catch{}busy=false};setInterval(tick,15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})})()</script>
   </main>` });
 }
 
@@ -293,11 +294,18 @@ function playerManage(db, u, returnTo, viewer) {
       <label><span>Note</span><textarea name="note" maxlength="1000" rows="3" required></textarea></label>
       <button class="secondary small" type="submit">Add note</button>
     </form>`);
-  if (can('cosmetics')) cards.push(`<div class="mod-card">
-      <h4>Profile locker</h4>
+  if (can('cosmetics')) {
+    // Give or take any item that exists: avatars (starter, Shop), titles, borders, stickers.
+    const all = require('./shop').allCosmetics(), labels = { avatar: 'Avatars', title: 'Titles', border: 'Borders', sticker: 'Stickers' };
+    const field = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders', sticker: 'ownedStickers' };
+    const options = Object.entries(all).map(([type, list]) => `<optgroup label="${labels[type]}">${list.map(([id, name]) => `<option value="${type}:${esc(id)}">${esc(name)}${(u[field[type]] || []).includes(id) ? ' · owned' : ''}</option>`).join('')}</optgroup>`).join('');
+    cards.push(`<div class="mod-card locker-card">
+      <h4>Give items</h4>
       <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders · ${(u.ownedStickers || []).length} stickers</p>
-      ${['avatar', 'title', 'border', 'sticker'].map((type) => `<form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<input type="hidden" name="type" value="${type}"><select name="item" aria-label="${type}">${COSMETIC_OPTIONS[type].map((x) => `<option value="${x}">${esc(type === 'sticker' ? (require('./stickers').sticker(x)?.name || x) : x)} ${type}</option>`).join('')}</select><select name="action" aria-label="Grant or revoke"><option value="grant">Grant</option><option value="revoke">Revoke</option></select><button class="secondary small" type="submit">Apply</button></form>`).join('')}
+      <form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<select name="item" aria-label="Item">${options}</select><select name="action" aria-label="Give or take"><option value="grant">Give</option><option value="revoke">Take away</option></select><button class="primary small" type="submit">Apply</button></form>
+      ${roles.isOwner(viewer) ? `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Give @${esc(u.username)} every avatar, title, border and sticker?">${ret}<input type="hidden" name="item" value="all:all"><input type="hidden" name="action" value="grant"><button class="secondary small" type="submit">Give everything</button></form>` : ''}
     </div>`);
+  }
   if (!cards.length) cards.push('<div class="mod-card mod-locked"><h4>View only</h4><p class="muted">Your staff role cannot change player accounts. The owner can add permissions on Admin → Roles.</p></div>');
   return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }
@@ -347,7 +355,7 @@ function playersPage(db, user, message = '', filters = {}) {
     <nav class="tab-row" aria-label="Player filter">${tab('all', 'All')}${tab('flagged', 'Flagged')}${tab('blocked', 'Blocked')}${tab('restricted', 'Restricted / suspended')}${tab('warning', 'Warnings')}${tab('notes', 'Has notes')}${tab('new', 'New this week')}${tab('staff', 'Staff')}</nav>
     <section class="panel player-list">${list.length ? list.map(row).join('') : emptyState(q ? 'No players match "' + q + '".' : 'No players in this group.', 'Try another filter or clear the search.')}</section>
     ${pages > 1 ? `<nav class="pager" aria-label="Pages">${page > 1 ? `<a class="button secondary small" href="${qs({ page: page - 1 })}">← Previous</a>` : '<span></span>'}<span class="muted">Page ${page} of ${pages} · ${all.length} players</span>${page < pages ? `<a class="button secondary small" href="${qs({ page: page + 1 })}">Next →</a>` : '<span></span>'}</nav>` : `<p class="muted pager-note">${all.length} player${all.length === 1 ? '' : 's'}</p>`}
-    ${filters.open ? `<script>document.getElementById(${JSON.stringify('p-' + filters.open)})?.scrollIntoView({block:'start'})</script>` : ''}
+    ${filters.open ? `<script nonce="${CSP_MARK}">document.getElementById(${jsonForScript('p-' + filters.open)})?.scrollIntoView({block:'start'})</script>` : ''}
   </main>` });
 }
 
@@ -413,7 +421,7 @@ function supportQueuePage(db, user, message = '', filters = {}) {
     <form class="admin-filter-bar" method="get" action="/admin/support">
       ${stage !== 'active' ? `<input type="hidden" name="stage" value="${esc(stage)}">` : ''}
       <input name="q" value="${esc(filters.q || '')}" placeholder="Search ticket ID, player, category or text" aria-label="Search tickets">
-      <label class="check-inline"><input type="checkbox" name="mine" value="1" ${mine ? 'checked' : ''} onchange="this.form.submit()"> Only my tickets</label>
+      <label class="check-inline"><input type="checkbox" name="mine" value="1" ${mine ? 'checked' : ''} data-autosubmit> Only my tickets</label>
       <button class="primary" type="submit">Search</button>${filters.q || mine ? `<a class="button ghost" href="${qs({ q: '', mine: false })}">Clear</a>` : ''}
     </form>
     <nav class="tab-row" aria-label="Ticket stage">${tab('active', 'All open')}${tab('new', 'New')}${tab('waiting_staff', 'Waiting on staff')}${tab('waiting_player', 'Waiting on player')}${tab('escalated', 'Escalated')}${tab('resolved', 'Resolved')}</nav>

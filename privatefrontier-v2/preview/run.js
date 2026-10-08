@@ -96,14 +96,20 @@ const proxy = http.createServer((req, res) => {
   if (url.pathname === '/__preview/login') {
     const token = sessions[url.searchParams.get('as')];
     const next = url.searchParams.get('next') || '/dashboard';
-    if (!token || !next.startsWith('/') || next.startsWith('//')) { res.writeHead(400); return res.end('Unknown persona'); }
+    if (!token || !/^\/(?![\/\\])[^\s\\]*$/.test(next)) { res.writeHead(400); return res.end('Unknown persona'); }
     res.writeHead(302, { Location: next, 'Set-Cookie': crossSiteCookie(`pf_session=${token}; HttpOnly; Path=/; Max-Age=86400`) });
     return res.end();
   }
-  const upstream = http.request({ host: '127.0.0.1', port: INTERNAL_PORT, method: req.method, path: req.url, headers: req.headers }, (up) => {
+  // The app trusts the right-most X-Forwarded-For entry from a local proxy, so add the real
+  // visitor address here (anything the visitor sent sits to its left and is ignored).
+  const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  const forwarded = req.headers['x-forwarded-for'] ? req.headers['x-forwarded-for'] + ', ' + remote : remote;
+  const upstream = http.request({ host: '127.0.0.1', port: INTERNAL_PORT, method: req.method, path: req.url, headers: { ...req.headers, 'x-forwarded-for': forwarded } }, (up) => {
     const headers = { ...up.headers };
     // The review harness is opened inside the Base44/v0 preview iframe, so allow framing here only.
     delete headers['x-frame-options'];
+    if (headers['content-security-policy']) headers['content-security-policy'] = String(headers['content-security-policy']).replace(/frame-ancestors[^;]*/, 'frame-ancestors *');
+    delete headers['cross-origin-opener-policy'];
     if (headers['set-cookie']) headers['set-cookie'] = [].concat(headers['set-cookie']).map(crossSiteCookie);
     res.writeHead(up.statusCode, headers);
     up.pipe(res);

@@ -16,6 +16,8 @@ const APP = path.join(__dirname, '..');
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-site-smoke-'));
 const PORT = 3900 + Math.floor(Math.random() * 900);
 const BOT_KEY = 'site-smoke-bot-key';
+const LEDGER_SECRET = 'site-smoke-ledger-secret-' + Date.now();
+process.env.LEDGER_SECRET = LEDGER_SECRET; // same seal key as the server, for the ledger check
 let child = null;
 
 function cleanup() {
@@ -92,6 +94,19 @@ async function page(who, pathname, expected = 200, check = null) {
     const broken = text.match(/\bundefined\b|\bNaN\b|\[object Object\]|Invalid Date/);
     if (broken) problems.push(`${label}: visible "${broken[0]}" near "${text.slice(Math.max(0, broken.index - 60), broken.index + 40).replace(/\s+/g, ' ').trim()}"`);
     if (who && pathname !== '/admin/live' && !res.body.includes('class="sidebar"')) problems.push(`${label}: missing the signed-in app shell`);
+    // Content-Security-Policy: every inline script carries this response's nonce, and the
+    // template marker never leaks into the page.
+    const policy = String(res.headers['content-security-policy'] || '');
+    const nonce = (policy.match(/'nonce-([^']+)'/) || [])[1];
+    if (pathname !== '/admin/live') {
+      if (!nonce) problems.push(`${label}: no Content-Security-Policy nonce`);
+      for (const tag of res.body.match(/<script\b[^>]*>/gi) || []) {
+        if (/\bsrc=|application\/json/i.test(tag)) continue;
+        if (!tag.includes('nonce="' + nonce + '"')) { problems.push(`${label}: inline script without the page nonce: ${tag.slice(0, 80)}`); break; }
+      }
+      if (/pfcsp[0-9a-f]{8}/.test(res.body)) problems.push(`${label}: CSP template marker leaked into the page`);
+      if (/ on(click|change|submit|load|error)=/i.test(res.body)) problems.push(`${label}: inline event handler attribute (blocked by the CSP)`);
+    }
   }
   if (check) {
     try { check(res); } catch (err) { problems.push(`${label}: ${err.message}`); }
@@ -103,7 +118,7 @@ async function page(who, pathname, expected = 200, check = null) {
   child = spawn(process.execPath, ['server.js'], {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
-    env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY }
+    env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1' }
   });
   let serverErrors = '';
   child.stderr.on('data', (d) => { serverErrors += d; });
@@ -196,6 +211,13 @@ async function page(who, pathname, expected = 200, check = null) {
     if (walletBefore !== after) problems.push('reversing should put the balance back: ' + walletBefore + ' → ' + after);
     await page('mod', '/notifications', 200, (r) => assert.match(visibleText(r.body), /The owner changed one of your decisions/));
   }
+  const giveAll = await request('POST', '/admin/users/' + ids.helper.id + '/cosmetics', { who: 'admin', form: { item: 'all:all', action: 'grant', returnTo: '/admin/players' } });
+  if (!/now%20owns%20everything/.test(giveAll.headers.location || '')) problems.push('the owner could not give everything: ' + giveAll.headers.location);
+  const giveOne = await request('POST', '/admin/users/' + ids.jinx.id + '/cosmetics', { who: 'mod', form: { item: 'title:legend', action: 'grant', returnTo: '/admin/players' } });
+  if (!/Profile%20locker%20updated/.test(giveOne.headers.location || '')) problems.push('a Mod could not give a single item: ' + giveOne.headers.location);
+  const modAll = await request('POST', '/admin/users/' + ids.jinx.id + '/cosmetics', { who: 'mod', form: { item: 'all:all', action: 'grant', returnTo: '/admin/players' } });
+  if (!/Only%20the%20owner/.test(modAll.headers.location || '')) problems.push('only the owner can give everything at once');
+  await page('admin', '/players/' + ids.jinx.username, 200, (r) => assert.match(r.body, /Give items/, 'staff see Give items on a profile'));
   const assign = await request('POST', '/admin/roles/assign', { who: 'admin', form: { username: ids.jinx.username, role: 'mod' } });
   if (!/is%20now%20Mod/.test(assign.headers.location || '')) problems.push('the owner could not give a role: ' + (assign.headers.location || assign.status));
   await page('rival', '/admin/players', 200);
@@ -381,7 +403,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (tipNoVip.status !== 403 || !/VIP membership is required/.test(tipNoVip.body)) problems.push('tips without VIP must be refused: ' + tipNoVip.status);
   const vipBuy = await request('POST', '/shop/vip', { who: 'player', form: {} });
   if (!/VIP%20is%20active/.test(vipBuy.headers.location || '')) problems.push('buying VIP failed: ' + vipBuy.headers.location);
-  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="vip-name"/, 'VIP username is gold in the top bar'));
+  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="vip-name vip-style-/, 'VIP username is gold in the top bar'));
   // Every test session shares 127.0.0.1, so the same-connection rule blocks the tip first.
   const tipSameNet = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipSameNet.status !== 400 || !/same internet connection/.test(tipSameNet.body)) problems.push('tips between accounts on one connection must be refused: ' + tipSameNet.body.slice(0, 120));
@@ -461,6 +483,74 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!stale.some((u) => u.discordId === ids.vortex.discordId)) problems.push('accounts never synced should be offered to the bot');
   await request('POST', '/api/bot/users/discord-sync', { headers: auth, json: { users: [{ discordId: ids.vortex.discordId, username: 'vortex_new_discord' }] } });
   await page('player', '/settings', 200, (r) => assert.match(r.body, /@vortex_new_discord/, 'Discord username updated from the bot'));
+
+  flowsRun++; // ---- Flow: Piece 11 protections (filter, CSRF, page, double submit, races, sealed ledger)
+  {
+    const origin = 'http://127.0.0.1:' + PORT;
+    const scan = await request('GET', '/wp-login.php');
+    if (scan.status !== 404) problems.push('scanner paths must be dropped (got ' + scan.status + ')');
+    const env = await request('GET', '/.env');
+    if (env.status !== 404) problems.push('/.env must never be served (got ' + env.status + ')');
+    const dbLeak = await request('GET', '/data/db.json', { who: 'admin' });
+    if (dbLeak.status !== 404 || /"ledger"/.test(dbLeak.body)) problems.push('db.json must never be served');
+    const xss = await request('GET', '/admin/players?open=' + encodeURIComponent('</script><script>alert(1)</script>'), { who: 'admin' });
+    if (xss.body.includes('<script>alert(1)')) problems.push('the Players page must not echo a script from the address');
+    const traversal = await request('GET', '/fonts/..%2f..%2fserver.js');
+    if (traversal.status < 400 || /require\(/.test(traversal.body)) problems.push('path traversal must be refused (got ' + traversal.status + ')');
+    // A form posted from another website is refused; the same form from TokenBlox works.
+    const forged = await request('POST', '/settings/sessions/signout-others', { who: 'player', form: {}, headers: { origin: 'https://evil.example' } });
+    if (forged.status !== 403) problems.push('a cross-site form must be refused (got ' + forged.status + ')');
+    const sameSite = await request('POST', '/notifications/read-all', { who: 'player', form: {}, headers: { origin } });
+    if (sameSite.status !== 303) problems.push('a same-site form must still work (got ' + sameSite.status + ')');
+    const plainText = await request('POST', '/wallet/tip', { who: 'player', form: { username: 'x' }, headers: { 'content-type': 'text/plain' } });
+    if (plainText.status !== 415) problems.push('text/plain posts must be refused (got ' + plainText.status + ')');
+    // A wrong bot key is refused and recorded.
+    const badBot = await request('GET', '/api/bot/me?discordId=1', { headers: { authorization: 'Bearer wrong-key' } });
+    if (badBot.status !== 401) problems.push('a wrong bot key must be refused (got ' + badBot.status + ')');
+    // Owner-only Security page.
+    await page('admin', '/admin/security', 200, (r) => { assert.match(r.body, /Token and wallet security/); assert.match(r.body, /Cross-site form blocked/, 'the CSRF refusal shows as an event'); assert.match(r.body, /Bot API wrong key/); });
+    await page('mod', '/admin/security', 403);
+    const saved = await request('POST', '/admin/security/settings', { who: 'admin', form: { minDiscordAgeDays: '5', maxNewAccountsPerIpPerDay: '2', staffIdleHours: '8', playerIdleDays: '7', staffDailyMintTokens: '3000', gainAlertTokens: '400', autoPauseOnTamper: '1' } });
+    if (!/Security%20settings%20saved/.test(saved.headers.location || '')) problems.push('security settings did not save: ' + saved.headers.location);
+    const backup = await request('POST', '/admin/security/backup', { who: 'admin', form: {} });
+    const backupName = decodeURIComponent((backup.headers.location || '').match(/Backup%20saved%3A%20([^.%]+\.json\.gz)/)?.[1] || '');
+    if (!backupName) problems.push('manual backup failed: ' + backup.headers.location);
+    else {
+      const dl = await request('GET', '/admin/security/backups/' + backupName, { who: 'admin' });
+      if (dl.status !== 200 || !/gzip/.test(dl.headers['content-type'] || '')) problems.push('backup download failed (' + dl.status + ')');
+      const modDl = await request('GET', '/admin/security/backups/' + backupName, { who: 'mod' });
+      if (modDl.status !== 403) problems.push('only the owner may download backups (got ' + modDl.status + ')');
+    }
+    // A Mod cannot create more than the daily staff limit (3,000 Tokens after the save above).
+    const bigCard = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1000', quantity: '4', maxRedemptions: '1', label: 'Too much' } });
+    if (!/daily%20limit/.test(bigCard.headers.location || '')) problems.push('the staff Token limit must stop a 4,000 Token gift card batch: ' + bigCard.headers.location);
+    // Double submit: the same one-time form key runs once.
+    const key = 'smoke-' + Date.now().toString(16);
+    const adjust = { amountTokens: '3', reason: 'Double submit check ' + key, returnTo: '/admin/players', _idem: key };
+    const first = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
+    const second = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
+    if (first.headers.location !== second.headers.location) problems.push('a resent form should get the first answer back');
+    // Races: two approvals of one Token request sent at the same moment pay once.
+    await request('POST', '/wallet/token-request', { who: 'player', form: { amountTokens: '10' } });
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const tpr = (live.tokenPurchaseRequests || []).find((r) => r.userId === ids.vortex.id && r.status === 'pending');
+    if (!tpr) problems.push('could not create a Token request for the race check');
+    else await Promise.all([1, 2, 3].map(() => request('POST', '/admin/token-requests/' + tpr.id + '/approve', { who: 'admin', form: {}, delayBodyMs: 30 })));
+    // Final state: one adjustment, one credit, a sealed ledger that checks out, hashed sessions.
+    const final = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const adjustments = final.ledger.filter((e) => e.note === adjust.reason).length;
+    if (adjustments !== 1) problems.push('double submit made ' + adjustments + ' Token adjustments (expected 1)');
+    if (tpr) {
+      const credits = final.ledger.filter((e) => e.type === 'test_purchase_credit' && e.userId === ids.vortex.id && e.createdAt >= tpr.createdAt).length;
+      if (credits !== 1) problems.push('parallel approvals paid ' + credits + ' times (expected 1)');
+    }
+    if (final.sessions.some((x) => x.token)) problems.push('sessions must be stored as hashes only');
+    const sandboxSecurity = require(path.join(SANDBOX, 'lib', 'security.js'));
+    const sealed = sandboxSecurity.verifyLedger(final);
+    if (!sealed.ok) problems.push('ledger seal check failed: ' + sealed.reason);
+    const money = sandboxSecurity.integrityCheck(final).filter((i) => i.severity === 'high' || i.severity === 'critical');
+    if (money.length) problems.push('integrity check found: ' + money.map((i) => i.text).join(' | '));
+  }
 
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
 

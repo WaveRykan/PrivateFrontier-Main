@@ -54,6 +54,16 @@ function defaultDb() {
       games: [{ id: 'frontier', name: 'Frontier', platform: 'Roblox', enabled: true }],
       requireRobloxForMatches: false,
       blockSameNetworkMatches: true,
+      // Piece 11 protections, editable on Admin -> Security.
+      security: {
+        minDiscordAgeDays: 3,
+        maxNewAccountsPerIpPerDay: 3,
+        staffIdleHours: 12,
+        playerIdleDays: 7,
+        gainAlertCents: 50000,
+        staffDailyMintCents: 500000,
+        autoPauseOnTamper: true
+      },
       maintenance: {
         enabled: false,
         message: '',
@@ -81,6 +91,26 @@ function normalizeDb(db) {
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
   db.settings.platformFeePercent = 10;
+  db.settings.security = { ...base.settings.security, ...(db.settings.security || {}) };
+  // Piece 11: sessions keep only a hash of the cookie value.
+  for (const s of db.sessions) {
+    if (s && s.token) { s.tokenHash = crypto.createHash('sha256').update(String(s.token)).digest('hex'); delete s.token; }
+  }
+  // Piece 11: seal the Token ledger once; from then on every new entry is sealed as it is written.
+  // If TokenBlox has saved a sealed ledger before (data/ledger.head) the marker cannot just be
+  // deleted to get hand edits sealed: they stay unsealed and the integrity check flags them.
+  if (!db.ledgerSeal) {
+    const security = require('./security');
+    if (!security.ledgerHeadExists()) security.sealLedger(db);
+    db.ledgerSeal = { version: 1, sealedAt: new Date().toISOString(), entriesAtStart: db.ledger.length };
+  }
+  if (!Array.isArray(db.securityEvents)) db.securityEvents = [];
+  // Piece 11: the starting balance is recorded per player (starterCreditAt), so an account made
+  // by TokenBlox Bot gets it only at its first website sign-in. Everyone before this had it.
+  if (!db.settings.starterCreditTracked) {
+    for (const u of db.users) if (!u.starterCreditAt) u.starterCreditAt = u.createdAt || new Date().toISOString();
+    db.settings.starterCreditTracked = true;
+  }
   db.settings.maintenance = { ...base.settings.maintenance, ...(db.settings.maintenance || {}) };
   // Piece 8: open matches expire after 20 minutes instead of 60. Moved once; staff can still
   // pick another value in Admin -> Platform.
@@ -159,12 +189,19 @@ function normalizeDb(db) {
     if (!user.ownedTitles.includes('newbie')) user.ownedTitles.unshift('newbie');
     user.ownedBorders = user.ownedBorders.filter((item) => item && item !== 'none');
     // The owner account owns every avatar, title and border, including everything in the Shop.
+    // Everyone gets one free starter avatar at random (common), worn straight away if they
+    // still wear the plain default.
+    if (!user.starterAvatar) {
+      const shop = require('./shop');
+      user.starterAvatar = shop.randomStarterAvatar();
+      if (!user.ownedAvatars.includes(user.starterAvatar)) user.ownedAvatars.push(user.starterAvatar);
+      if (!user.profileCosmetics || !user.profileCosmetics.avatar || user.profileCosmetics.avatar === 'default') user.profileCosmetics = { ...(user.profileCosmetics || {}), avatar: user.starterAvatar };
+    }
     if (user.staffRole === 'owner') {
-      const all = { avatar: ['default','cyan','scarlet','violet','gold','emerald'], title: ['newbie','challenger','veteran','champion','elite'], border: ['cyan','scarlet','gold','diamond'] };
-      for (const item of require('./shop').ITEMS) all[item.type]?.push(item.id);
-      for (const item of all.avatar) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
-      for (const item of all.title) if (!user.ownedTitles.includes(item)) user.ownedTitles.push(item);
-      for (const item of all.border) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
+      const all = require('./shop').allCosmetics();
+      for (const [item] of all.avatar) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
+      for (const [item] of all.title) if (!user.ownedTitles.includes(item)) user.ownedTitles.push(item);
+      for (const [item] of all.border) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
     }
     if (!user.profileCosmetics || typeof user.profileCosmetics !== 'object') user.profileCosmetics = {};
     user.profileCosmetics.avatar = user.ownedAvatars.includes(user.profileCosmetics.avatar) ? user.profileCosmetics.avatar : 'default';
@@ -341,9 +378,43 @@ function normalizeDb(db) {
   return db;
 }
 
+// A missing or unreadable db.json is never silently replaced with an empty one while
+// backups exist: the newest backup that parses is restored instead, and the owner is told
+// (Admin -> Security). PF_ALLOW_FRESH_DB=1 skips this for a deliberate fresh start.
+function restoreFromBackup(reason) {
+  if (process.env.PF_ALLOW_FRESH_DB === '1') return null;
+  const security = require('./security');
+  for (const b of security.listBackups()) {
+    try {
+      const raw = require('zlib').gunzipSync(fs.readFileSync(path.join(security.backupDir(), b.name)));
+      const parsed = JSON.parse(raw.toString('utf8'));
+      if (!parsed || !Array.isArray(parsed.users)) continue;
+      parsed.securityState = { ...(parsed.securityState || {}), restoredFrom: { backup: b.name, reason, at: now() } };
+      if (fs.existsSync(DB_FILE)) fs.copyFileSync(DB_FILE, DB_FILE + '.broken-' + Date.now());
+      writeDbFile(JSON.stringify(parsed, null, 2));
+      console.error('[store] db.json was ' + reason + '; restored from backup ' + b.name);
+      return parsed;
+    } catch (err) {
+      console.error('[store] backup ' + b.name + ' could not be read:', err.message);
+    }
+  }
+  return null;
+}
+
 function ensureDb() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(DB_FILE)) fs.writeFileSync(DB_FILE, JSON.stringify(defaultDb(), null, 2));
+  if (fs.existsSync(DB_FILE)) return;
+  if (restoreFromBackup('missing')) return;
+  fs.writeFileSync(DB_FILE, JSON.stringify(defaultDb(), null, 2));
+}
+
+// Written with fsync before the rename, so a power cut cannot leave a half-written file.
+function writeDbFile(json) {
+  const temp = `${DB_FILE}.tmp`;
+  const fd = fs.openSync(temp, 'w', 0o600);
+  try { fs.writeSync(fd, json); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(temp, DB_FILE);
+  try { const dir = fs.openSync(DATA_DIR, 'r'); try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); } } catch {}
 }
 
 // One live copy of the data per process. Every request and the background tick share it, so
@@ -358,18 +429,32 @@ function loadDb() {
   ensureDb();
   const mtimeMs = fs.statSync(DB_FILE).mtimeMs;
   if (liveDb && mtimeMs === liveDbMtimeMs) return liveDb;
-  liveDb = normalizeDb(JSON.parse(fs.readFileSync(DB_FILE, 'utf8')));
-  liveDbMtimeMs = mtimeMs;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  } catch (err) {
+    parsed = restoreFromBackup('unreadable (' + err.message.slice(0, 80) + ')');
+    if (!parsed) throw err;
+  }
+  liveDb = normalizeDb(parsed);
+  liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
   return liveDb;
 }
 
 function saveDb(db) {
   ensureDb();
-  const temp = `${DB_FILE}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify(normalizeDb(db), null, 2));
-  fs.renameSync(temp, DB_FILE);
+  writeDbFile(JSON.stringify(normalizeDb(db), null, 2));
   liveDb = db;
   liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
+  try { require('./security').writeLedgerHead(db); } catch {}
+}
+
+// A request that failed half way must not leave its half-made changes in memory for the next
+// save to write out: the next loadDb() reads the last saved file again. Safe because every
+// state-changing request runs on its own (lib/security.js serialize).
+function discardUncommitted() {
+  liveDb = null;
+  liveDbMtimeMs = 0;
 }
 
 function id(prefix = 'id') { return `${prefix}_${crypto.randomBytes(8).toString('hex')}`; }
@@ -395,13 +480,23 @@ function userLockedBalance(db, userId) {
   }
   return locked;
 }
+// Every Token movement goes through here. Amounts must be whole cents within a sane range
+// (no NaN, Infinity or fractions that could create Tokens out of rounding), and each entry is
+// sealed into an HMAC chain so a hand edit of db.json is detected (lib/security.js).
+const LEDGER_LIMIT_CENTS = 1e10;
 function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null, tipId = null, giveawayId = null }) {
+  const amount = amountCents === undefined || amountCents === null ? 0 : Number(amountCents);
+  if (!Number.isSafeInteger(amount) || Math.abs(amount) > LEDGER_LIMIT_CENTS) throw new Error('Ledger refused an invalid amount: ' + String(amountCents));
+  if (!type || typeof type !== 'string') throw new Error('Ledger refused an entry without a type.');
+  if (userId && !(db.users || []).some((u) => u.id === userId)) throw new Error('Ledger refused an entry for an unknown player.');
   const balanceBeforeCents = userBalance(db, userId);
   const entry = {
-    id: id('txn'), userId, amountCents: Number(amountCents || 0), type, matchId, tournamentId, referralId, supportId, ...(tipId ? { tipId } : {}), ...(giveawayId ? { giveawayId } : {}),
+    id: id('txn'), userId, amountCents: amount, type, matchId, tournamentId, referralId, supportId, ...(tipId ? { tipId } : {}), ...(giveawayId ? { giveawayId } : {}),
     note, actorUserId, currency: 'TOKEN', balanceBeforeCents,
-    balanceAfterCents: balanceBeforeCents + Number(amountCents || 0), createdAt: now()
+    balanceAfterCents: balanceBeforeCents + amount, createdAt: now()
   };
+  const prev = db.ledger[db.ledger.length - 1];
+  entry.seal = require('./security').entrySeal(prev?.seal || '', entry);
   db.ledger.push(entry);
   return entry;
 }
@@ -541,4 +636,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

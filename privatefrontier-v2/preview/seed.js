@@ -416,6 +416,11 @@ module.exports = function buildPreviewDb(appDir) {
   db.settings.shop = shopBeforeSeed;
   if (db.settings.shop === undefined) delete db.settings.shop;
 
+  // The seed moves dates and match ids after writing ledger entries, so their seals no longer
+  // match. Drop them: the server seals the whole dummy ledger on its first load.
+  for (const e of db.ledger) delete e.seal;
+  delete db.ledgerSeal;
+
   // ---------- Sessions (preview personas only) ----------
   const meta = { ip: '127.0.0.1', userAgent: 'TokenBlox preview' };
   const sessions = {

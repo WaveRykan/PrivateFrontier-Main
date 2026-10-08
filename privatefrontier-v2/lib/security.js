@@ -1,0 +1,488 @@
+// Security layer (Piece 11). Everything here runs inside the website process; the edge
+// protection that has to live in front of it (DDoS absorption, managed WAF rules) is described
+// on Admin -> Security and in README.md.
+//
+// - Client IP: proxy headers are only trusted from a trusted proxy (loopback/private network
+//   or TRUST_PROXY=1), so nobody can fake their IP to dodge limits or bans.
+// - Request filter ("WAF"): drops exploit probes and scanner traffic before any route runs.
+// - Budgets: per-IP request and connection limits; repeat offenders are blocked for a while.
+// - CSRF: state-changing requests from another site are refused (Origin/Referer check), on
+//   top of SameSite=Lax cookies.
+// - One at a time: every state-changing request reads its whole body first (size and time
+//   limited) and then runs alone, so two requests can never interleave a balance check and a
+//   ledger write (no double spends, double joins or duplicated payouts).
+// - Ledger seal: every Token transaction is chained with an HMAC whose key lives outside
+//   db.json, so editing balances by hand is detected.
+// - Integrity checker, security events with owner alerts, and automatic backups.
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+
+// ---------- Client IP ----------
+// TRUST_PROXY decides whether the X-Forwarded-For header may name the visitor:
+//   unset / "auto"  trust it only when the connection comes from this machine or a private
+//                   network (a reverse proxy or ingress in front of the app),
+//   "0" / "false"   never (the app is directly on the internet),
+//   "1".."5"        always, counting that many proxies from the right,
+//   "cloudflare"    always, and prefer the CF-Connecting-IP header.
+// The right-most address is used (the one our own proxy added), never the left-most one a
+// visitor can type in themselves.
+const net = require('net');
+function normalizeIp(value) {
+  const ip = String(value || '').trim().slice(0, 64);
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+}
+function isPrivateAddress(ip) {
+  return ip === '127.0.0.1' || ip === '::1' || /^10\./.test(ip) || /^192\.168\./.test(ip) || /^172\.(1[6-9]|2\d|3[01])\./.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip);
+}
+function proxySetting() { return String(process.env.TRUST_PROXY || 'auto').toLowerCase(); }
+function trustProxy(remote) {
+  const setting = proxySetting();
+  if (setting === '0' || setting === 'false' || setting === 'no') return false;
+  if (setting === 'auto' || setting === '') return isPrivateAddress(remote);
+  return true;
+}
+function clientIp(req) {
+  const remote = normalizeIp(req.socket?.remoteAddress || '');
+  if (!trustProxy(remote)) return remote;
+  const setting = proxySetting();
+  if (setting === 'cloudflare') {
+    const cf = normalizeIp(req.headers['cf-connecting-ip'] || '');
+    if (net.isIP(cf)) return cf;
+  }
+  const hops = Math.min(5, Math.max(1, Number(setting) || 1));
+  const chain = String(req.headers['x-forwarded-for'] || '').split(',').map(normalizeIp).filter(Boolean);
+  const picked = chain.length ? chain[Math.max(0, chain.length - hops)] : normalizeIp(req.headers['x-real-ip'] || '');
+  return net.isIP(picked) ? picked : remote;
+}
+// Bans and "same connection" checks compare IPv6 by its /64 network (one home or phone).
+function networkKey(ip) {
+  const v = normalizeIp(ip);
+  if (net.isIPv6(v)) return v.split(':').slice(0, 4).join(':') + '::/64';
+  return v;
+}
+
+// ---------- Blocks and budgets ----------
+const blocked = new Map(); // ip -> { until, reason }
+const strikes = new Map(); // ip -> { count, resetAt }
+function isBlocked(ip, nowMs = Date.now()) {
+  const b = blocked.get(ip);
+  if (!b) return null;
+  if (nowMs > b.until) { blocked.delete(ip); return null; }
+  return b;
+}
+function blockIp(ip, minutes, reason) {
+  if (!ip || isPrivateAddress(ip) && !process.env.SECURITY_BLOCK_PRIVATE) return;
+  blocked.set(ip, { until: Date.now() + minutes * 60000, reason, at: new Date().toISOString() });
+}
+function unblockIp(ip) { blocked.delete(ip); }
+function blockedList(nowMs = Date.now()) {
+  return [...blocked.entries()].filter(([, b]) => b.until > nowMs).map(([ip, b]) => ({ ip, ...b, until: new Date(b.until).toISOString() }));
+}
+// Strikes: rate-limit hits, filter hits and failed sign-ins. Too many in 10 minutes and the
+// IP is blocked for 15 minutes.
+function strike(ip, weight = 1, nowMs = Date.now()) {
+  if (!ip) return false;
+  let s = strikes.get(ip);
+  if (!s || nowMs > s.resetAt) { s = { count: 0, resetAt: nowMs + 10 * 60000 }; strikes.set(ip, s); }
+  s.count += weight;
+  if (strikes.size > 50000) for (const [k, v] of strikes) if (nowMs > v.resetAt) strikes.delete(k);
+  if (s.count >= 25) { blockIp(ip, 15, 'Too many blocked or failed requests'); s.count = 0; return true; }
+  return false;
+}
+function strikesFor(ip, nowMs = Date.now()) { const s = strikes.get(ip); return s && nowMs <= s.resetAt ? s.count : 0; }
+// Open connections per IP (slow-connection floods).
+const sockets = new Map();
+function trackConnection(socket, maxPerIp = 60) {
+  const ip = normalizeIp(socket.remoteAddress || '');
+  const n = (sockets.get(ip) || 0) + 1;
+  sockets.set(ip, n);
+  socket.on('close', () => { const left = (sockets.get(ip) || 1) - 1; if (left <= 0) sockets.delete(ip); else sockets.set(ip, left); });
+  if (n > maxPerIp && !isPrivateAddress(ip)) { socket.destroy(); return false; }
+  return true;
+}
+
+// ---------- Request filter ----------
+const SCANNER = /(^|\/)(wp-admin|wp-login|wp-content|xmlrpc\.php|phpmyadmin|pma|\.env|\.git|\.svn|\.htaccess|cgi-bin|vendor\/phpunit|actuator|server-status|boaform|HNAP1|\.aws|\.ssh|config\.json|backup\.sql|db\.json)(\/|$)|\.(php|asp|aspx|jsp|cgi)$/i;
+const BAD_QUERY = /<\s*script|javascript:|\bunion\b[\s\S]{0,20}\bselect\b|\/etc\/passwd|\$\{jndi:|\.\.\/|\.\.%2f|%00|\bsleep\s*\(\s*\d|\bor\s+1\s*=\s*1\b/i;
+function filterRequest(req, rawUrl) {
+  const method = String(req.method || '').toUpperCase();
+  if (!['GET', 'HEAD', 'POST'].includes(method)) return { status: 405, reason: 'Method not allowed' };
+  if (String(rawUrl || '').length > 4096) return { status: 414, reason: 'Address too long' };
+  let decoded = '';
+  try { decoded = decodeURIComponent(String(rawUrl || '').split('?')[0]); } catch { return { status: 400, reason: 'Bad address' }; }
+  if (/\0|\\|(^|\/)\.\.(\/|$)/.test(decoded)) return { status: 400, reason: 'Path traversal' };
+  if (SCANNER.test(decoded)) return { status: 404, reason: 'Scanner path', quiet: true };
+  const query = String(rawUrl || '').split('?').slice(1).join('?');
+  let q = query;
+  try { q = decodeURIComponent(query.replace(/\+/g, ' ')); } catch {}
+  if (query && BAD_QUERY.test(q)) return { status: 400, reason: 'Exploit pattern in the address' };
+  return null;
+}
+
+// ---------- CSRF ----------
+// Browsers always send Origin (or at least Referer) with cross-site form posts, so a post
+// whose Origin/Referer names another site is refused. Requests without either header come
+// from non-browser clients, which cannot ride a visitor's cookies.
+function sameOriginRequest(req) {
+  const origin = String(req.headers.origin || '') || String(req.headers.referer || '');
+  if (!origin || origin === 'null') return !req.headers.origin; // "Origin: null" (sandboxed frames, file://) is refused
+  let host = '';
+  try { host = new URL(origin).host.toLowerCase(); } catch { return false; }
+  const own = new Set([String(req.headers.host || '').toLowerCase()]);
+  const remote = normalizeIp(req.socket?.remoteAddress || '');
+  if (trustProxy(remote) && req.headers['x-forwarded-host']) own.add(String(req.headers['x-forwarded-host']).split(',')[0].trim().toLowerCase());
+  for (const extra of String(process.env.ALLOWED_ORIGINS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)) {
+    try { own.add(new URL(extra).host); } catch { own.add(extra); }
+  }
+  return own.has(host);
+}
+
+// ---------- Bodies read up front, then one request at a time ----------
+function readBody(req, maxBytes = 1_000_000, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0, done = false;
+    const finish = (err, value) => { if (done) return; done = true; clearTimeout(timer); err ? reject(err) : resolve(value); };
+    const timer = setTimeout(() => { finish(Object.assign(new Error('Request body took too long'), { status: 408 })); req.destroy(); }, timeoutMs);
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > maxBytes) { finish(Object.assign(new Error('Request too large'), { status: 413 })); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => finish(null, Buffer.concat(chunks)));
+    req.on('error', (e) => finish(e));
+  });
+}
+let queue = Promise.resolve();
+let queued = 0;
+function serialize(fn, timeoutMs = 20000) {
+  queued++;
+  const run = queue.then(() => new Promise((resolve, reject) => {
+    // A stuck handler never holds everyone else up for more than timeoutMs.
+    const timer = setTimeout(() => { console.error('[security] a request held the one-at-a-time lock for over ' + timeoutMs + ' ms; letting the next one run'); resolve(); }, timeoutMs);
+    Promise.resolve().then(fn).then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+  })).finally(() => { queued--; });
+  queue = run.catch(() => {});
+  return run;
+}
+function queueLength() { return queued; }
+
+// ---------- Security events and alerts ----------
+const EVENT_LIMIT = 3000;
+const alerted = new Map();
+function logEvent(db, { type, severity = 'info', ip = null, userId = null, detail = '' }) {
+  if (!db) return null;
+  db.securityEvents = Array.isArray(db.securityEvents) ? db.securityEvents : [];
+  const nowIso = new Date().toISOString(), key = type + '|' + (ip || '') + '|' + (userId || '');
+  const last = db.securityEvents[db.securityEvents.length - 1];
+  // Repeats of the same thing within a minute are counted on one row.
+  const recent = db.securityEvents.slice(-50).reverse().find((e) => e.key === key && Date.now() - Date.parse(e.lastAt || e.at) < 60000);
+  if (recent) { recent.count = (recent.count || 1) + 1; recent.lastAt = nowIso; if (detail) recent.detail = String(detail).slice(0, 300); return recent; }
+  const event = { id: 'sec_' + crypto.randomBytes(6).toString('hex'), key, type, severity, ip, userId, detail: String(detail || '').slice(0, 300), count: 1, at: nowIso, lastAt: nowIso };
+  db.securityEvents.push(event);
+  if (db.securityEvents.length > EVENT_LIMIT) db.securityEvents = db.securityEvents.slice(-EVENT_LIMIT);
+  if (!process.env.PF_QUIET_SECURITY_LOG) console.log(JSON.stringify({ security: type, severity, ip, userId, detail: event.detail, at: nowIso }));
+  if (severity === 'high' || severity === 'critical') alertOwners(db, event);
+  void last;
+  return event;
+}
+function alertOwners(db, event) {
+  const key = event.type + '|' + (event.ip || '');
+  if (Date.now() - (alerted.get(key) || 0) < 10 * 60000) return;
+  alerted.set(key, Date.now());
+  const { notify } = require('./store');
+  const roles = require('./roles');
+  for (const u of roles.staffWith(db, 'security')) notify(db, u.id, 'security_alert', (event.severity === 'critical' ? 'Critical: ' : 'Security: ') + event.type.replace(/_/g, ' '), event.detail || 'See Admin -> Security.', '/admin/security');
+}
+
+// ---------- Ledger seal ----------
+// The key comes from LEDGER_SECRET (best: kept outside the data folder) or, when that is not
+// set, from data/ledger.key, created on first start. Only the running website creates the
+// file (useKeyFile, called from server.js); tests and tools get a key that lives in memory.
+let ledgerKey = null;
+let keyFileAllowed = false;
+let keySource = 'memory';
+function keyFile() { return path.join(require('./store').DATA_DIR, 'ledger.key'); }
+function useKeyFile() { keyFileAllowed = true; ledgerKey = null; }
+function getLedgerKey() {
+  if (ledgerKey) return ledgerKey;
+  if (process.env.LEDGER_SECRET && String(process.env.LEDGER_SECRET).length >= 16) { keySource = 'env'; return (ledgerKey = String(process.env.LEDGER_SECRET)); }
+  if (keyFileAllowed) {
+    try {
+      const file = keyFile();
+      if (fs.existsSync(file)) ledgerKey = fs.readFileSync(file, 'utf8').trim();
+      else { fs.mkdirSync(path.dirname(file), { recursive: true }); ledgerKey = crypto.randomBytes(32).toString('hex'); fs.writeFileSync(file, ledgerKey, { mode: 0o600 }); }
+      keySource = 'file';
+      if (ledgerKey) return ledgerKey;
+    } catch (err) { console.error('[security] ledger key file:', err.message); }
+  }
+  keySource = 'memory';
+  return (ledgerKey = crypto.randomBytes(32).toString('hex'));
+}
+function ledgerKeySource() { getLedgerKey(); return keySource; }
+function entrySeal(prev, e) {
+  return crypto.createHmac('sha256', getLedgerKey()).update([prev || '', e.id, e.userId || '', Number(e.amountCents || 0), e.type || '', e.matchId || '', e.tournamentId || '', e.createdAt || ''].join('|')).digest('hex').slice(0, 32);
+}
+// Seals every entry that has no seal yet (new entries, and old data the first time).
+function sealLedger(db) {
+  const ledger = db.ledger || [];
+  let changed = false;
+  for (let i = 0; i < ledger.length; i++) {
+    if (ledger[i].seal) continue;
+    ledger[i].seal = entrySeal(i ? ledger[i - 1].seal : '', ledger[i]);
+    changed = true;
+  }
+  return changed;
+}
+function verifyLedger(db) {
+  const ledger = db.ledger || [];
+  for (let i = 0; i < ledger.length; i++) {
+    if (!ledger[i].seal) return { ok: false, index: i, id: ledger[i].id, reason: 'Transaction ' + (ledger[i].id || '#' + i) + ' was added outside TokenBlox (it has no seal).' };
+    if (ledger[i].seal !== entrySeal(i ? ledger[i - 1].seal : '', ledger[i])) return { ok: false, index: i, id: ledger[i].id, reason: 'Transaction ' + ledger[i].id + ' (or one just before it) was changed outside TokenBlox.' };
+  }
+  const head = readLedgerHead();
+  if (head && head.count > 0) {
+    const at = ledger[head.count - 1];
+    if (!at || at.seal !== head.seal) return { ok: false, index: head.count - 1, reason: 'The ledger is shorter than, or different from, the last one TokenBlox saved (' + head.count + ' transactions on ' + String(head.at || '').slice(0, 16).replace('T', ' ') + ' UTC). db.json may have been replaced by an older copy.' };
+  }
+  return { ok: true, count: ledger.length };
+}
+// The newest seal is also written next to db.json (data/ledger.head), so swapping db.json
+// for an older copy (to undo spending) is noticed too.
+function headFile() { return path.join(require('./store').DATA_DIR, 'ledger.head'); }
+function readLedgerHead() {
+  if (!keyFileAllowed) return null;
+  try { return JSON.parse(fs.readFileSync(headFile(), 'utf8')); } catch { return null; }
+}
+function writeLedgerHead(db) {
+  if (!keyFileAllowed) return;
+  const ledger = db.ledger || [];
+  const last = ledger[ledger.length - 1];
+  if (!last?.seal) return;
+  const prev = readLedgerHead();
+  if (prev && prev.count === ledger.length && prev.seal === last.seal) return;
+  fs.writeFileSync(headFile(), JSON.stringify({ count: ledger.length, seal: last.seal, at: new Date().toISOString() }), { mode: 0o600 });
+}
+function ledgerHeadExists() { return Boolean(readLedgerHead()); }
+// The owner accepts the current ledger after checking it (Admin -> Security): every entry is
+// sealed again from scratch. Recorded in the audit log by the route.
+function resealLedger(db) {
+  for (const e of db.ledger || []) delete e.seal;
+  sealLedger(db);
+  try { fs.rmSync(headFile(), { force: true }); } catch {}
+  writeLedgerHead(db);
+}
+
+// ---------- Integrity checker ----------
+// Looks for anything that would mean Tokens were created or duplicated.
+function integrityCheck(db, nowMs = Date.now()) {
+  const issues = [];
+  const add = (key, severity, text) => issues.push({ key, severity, text });
+  const seal = verifyLedger(db);
+  if (!seal.ok) add('ledger_tampered', 'critical', seal.reason);
+  const sum = (list) => list.reduce((s, e) => s + Number(e.amountCents || 0), 0);
+  const byKey = new Map();
+  for (const e of db.ledger || []) {
+    if (!Number.isFinite(Number(e.amountCents)) || !Number.isInteger(Number(e.amountCents))) add('bad_amount:' + e.id, 'critical', 'Transaction ' + e.id + ' has an invalid amount.');
+    if (!e.matchId) continue;
+    const k = e.matchId;
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(e);
+  }
+  for (const [matchId, entries] of byKey) {
+    const users = new Set(entries.map((e) => e.userId).filter(Boolean));
+    for (const uid of users) {
+      const mine = entries.filter((e) => e.userId === uid);
+      const locks = mine.filter((e) => e.type === 'match_lock').length, refunds = mine.filter((e) => e.type === 'match_refund').length;
+      const prizes = mine.filter((e) => e.type === 'match_prize').length, reversals = mine.filter((e) => e.type === 'decision_reversal').length;
+      if (refunds > locks) add('double_refund:' + matchId + ':' + uid, 'high', 'A player got more entry refunds than entries in match ' + matchId + '.');
+      if (prizes - reversals > 1) add('double_prize:' + matchId + ':' + uid, 'high', 'A player was paid twice for match ' + matchId + '.');
+    }
+    const paidOut = sum(entries.filter((e) => ['match_prize', 'platform_fee', 'decision_reversal', 'match_refund'].includes(e.type)));
+    const lockedIn = -sum(entries.filter((e) => e.type === 'match_lock'));
+    if (paidOut > lockedIn + 1) add('overpaid:' + matchId, 'high', 'Match ' + matchId + ' paid out ' + (paidOut - lockedIn) + ' cents more than was locked.');
+  }
+  // Matches: a captain may report once; everyone holding an entry lock must be in the match.
+  const { matchPlayerIds, userBalance } = require('./store');
+  const matchById = new Map((db.matches || []).map((m) => [m.id, m]));
+  for (const m of db.matches || []) {
+    const reporters = (m.reports || []).map((r) => r.reporterId);
+    if (new Set(reporters).size !== reporters.length) add('double_report:' + m.id, 'high', 'Match ' + m.id + ' has two result reports from the same captain.');
+  }
+  for (const [matchId, entries] of byKey) {
+    const m = matchById.get(matchId);
+    if (!m) continue;
+    const players = new Set(matchPlayerIds(m));
+    const held = new Map();
+    for (const e of entries) if (e.userId && (e.type === 'match_lock' || e.type === 'match_refund')) held.set(e.userId, (held.get(e.userId) || 0) + Number(e.amountCents || 0));
+    for (const [uid, net] of held) if (net < 0 && !players.has(uid)) add('orphan_lock:' + matchId + ':' + uid, 'high', 'An entry is still held from a player who is no longer in match ' + matchId + ' (it would never be returned).');
+  }
+  // Gift cards: never more uses than allowed, one per player, one ledger credit per use.
+  const giftCredits = new Map();
+  for (const e of db.ledger || []) if (e.type === 'gift_card_redeem') giftCredits.set(e.id, e);
+  for (const card of db.giftCards || []) {
+    const uses = card.redemptions || [];
+    if (uses.length > Number(card.maxRedemptions || 1)) add('gift_overused:' + card.id, 'high', 'Gift card ' + card.id + ' was used ' + uses.length + ' times (limit ' + Number(card.maxRedemptions || 1) + ').');
+    if (new Set(uses.map((r) => r.userId)).size !== uses.length) add('gift_double_redeem:' + card.id, 'high', 'Someone redeemed gift card ' + card.id + ' twice.');
+    for (const r of uses) if (r.transactionId && !giftCredits.has(r.transactionId)) add('gift_missing_credit:' + card.id + ':' + r.userId, 'medium', 'A redemption of gift card ' + card.id + ' has no matching transaction.');
+  }
+  // Token requests: at most one credit each.
+  const creditedTx = new Map();
+  for (const r of db.tokenPurchaseRequests || []) if (r.transactionId) creditedTx.set(r.transactionId, (creditedTx.get(r.transactionId) || 0) + 1);
+  for (const [tx, n] of creditedTx) if (n > 1) add('double_token_request:' + tx, 'high', 'One Token request credit was counted for ' + n + ' requests.');
+  // Giveaways: prizes go to the drawn winners, once each.
+  const gvPaid = new Map();
+  for (const e of db.ledger || []) if (e.type === 'giveaway_prize' && e.giveawayId) { const k = e.giveawayId + '|' + e.userId; gvPaid.set(k, (gvPaid.get(k) || 0) + 1); }
+  for (const g of db.giveaways || []) {
+    const winners = new Set(g.winnerIds || []);
+    for (const [k, n] of gvPaid) {
+      const [gid, uid] = k.split('|');
+      if (gid !== g.id) continue;
+      if (n > 1) add('double_giveaway_prize:' + k, 'high', 'A giveaway prize was paid ' + n + ' times (' + g.title + ').');
+      if (!winners.has(uid)) add('giveaway_not_winner:' + k, 'high', 'A giveaway prize went to someone who was not drawn (' + g.title + ').');
+    }
+  }
+  // Tips: what leaves one wallet arrives in the other, never more.
+  const tips = new Map();
+  for (const e of db.ledger || []) if (e.tipId && (e.type === 'tip_sent' || e.type === 'tip_received')) { const t = tips.get(e.tipId) || { sent: 0, received: 0 }; if (e.type === 'tip_sent') t.sent += -Number(e.amountCents || 0); else t.received += Number(e.amountCents || 0); tips.set(e.tipId, t); }
+  for (const [tipId, t] of tips) if (t.received > t.sent) add('tip_overpaid:' + tipId, 'high', 'Tip ' + tipId + ' credited ' + (t.received - t.sent) + ' cents more than was sent.');
+  // Wallets below zero.
+  for (const u of db.users || []) {
+    const bal = userBalance(db, u.id);
+    if (bal < 0) add('negative_balance:' + u.id, 'medium', '@' + (u.username || u.id) + ' has a negative balance (' + (bal / 100) + ' Tokens).');
+  }
+  const prizesT = new Map();
+  for (const e of db.ledger || []) if (e.type === 'tournament_prize' && e.tournamentId) { const k = e.tournamentId + '|' + e.userId; prizesT.set(k, (prizesT.get(k) || 0) + 1); }
+  for (const [k, n] of prizesT) if (n > 1) add('double_tournament_prize:' + k, 'high', 'A tournament prize was paid ' + n + ' times (' + k + ').');
+  // Fast gains outside staff actions in the last hour.
+  const hourAgo = nowMs - 3600000, gains = new Map();
+  for (const e of db.ledger || []) {
+    if (!e.userId || Date.parse(e.createdAt || 0) < hourAgo || Number(e.amountCents) <= 0) continue;
+    if (['admin_adjustment', 'admin_credit', 'test_credit', 'test_purchase_credit', 'match_refund'].includes(e.type)) continue;
+    gains.set(e.userId, (gains.get(e.userId) || 0) + Number(e.amountCents));
+  }
+  const limit = Number(db.settings?.security?.gainAlertCents || 50000);
+  for (const [uid, cents] of gains) if (cents > limit) add('fast_gain:' + uid, 'medium', 'A player gained ' + (cents / 100) + ' Tokens in the last hour (alert above ' + (limit / 100) + ').');
+  return issues;
+}
+// Runs the checker, records new problems once and, if the ledger was edited by hand, pauses
+// Token transactions until the owner looks at it (switch on Admin -> Security).
+function runIntegrity(db) {
+  const issues = integrityCheck(db);
+  db.securityState = db.securityState && typeof db.securityState === 'object' ? db.securityState : {};
+  const seen = new Set(db.securityState.knownIssues || []);
+  let changed = false;
+  for (const issue of issues) {
+    if (seen.has(issue.key)) continue;
+    logEvent(db, { type: issue.key.split(':')[0], severity: issue.severity, detail: issue.text });
+    changed = true;
+    if (issue.key === 'ledger_tampered' && db.settings?.security?.autoPauseOnTamper !== false) {
+      db.settings.maintenance = { ...(db.settings.maintenance || {}), transactions: true, matchCreate: true, matchJoin: true, shop: true, tips: true };
+      logEvent(db, { type: 'transactions_paused', severity: 'critical', detail: 'Token transactions, matches, the Shop and tips were paused because the ledger looks edited. Check Admin -> Security, then resume in Admin -> Platform.' });
+    }
+  }
+  db.securityState.knownIssues = issues.map((i) => i.key).slice(0, 500);
+  db.securityState.lastCheckAt = new Date().toISOString();
+  db.securityState.lastIssues = issues.slice(0, 50);
+  return changed;
+}
+
+// ---------- Backups ----------
+function backupDir() { return process.env.BACKUP_DIR || path.join(require('./store').DATA_DIR, 'backups'); }
+function backupNow(reason = 'scheduled') {
+  const store = require('./store');
+  const dir = backupDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const raw = fs.existsSync(store.DB_FILE) ? fs.readFileSync(store.DB_FILE) : Buffer.from(JSON.stringify(store.loadDb()));
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const file = path.join(dir, 'db-' + stamp + '.json.gz');
+  fs.writeFileSync(file, zlib.gzipSync(raw), { mode: 0o600 });
+  const day = path.join(dir, 'daily-' + stamp.slice(0, 10) + '.json.gz');
+  if (!fs.existsSync(day)) fs.copyFileSync(file, day);
+  pruneBackups();
+  return { file: path.basename(file), bytes: fs.statSync(file).size, reason };
+}
+function listBackups() {
+  const dir = backupDir();
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => /^(db|daily)-.+\.json\.gz$/.test(f)).map((f) => { const st = fs.statSync(path.join(dir, f)); return { name: f, bytes: st.size, at: st.mtime.toISOString() }; }).sort((a, b) => b.at.localeCompare(a.at));
+}
+function pruneBackups() {
+  const dir = backupDir();
+  const files = listBackups();
+  const hourly = files.filter((f) => f.name.startsWith('db-')), daily = files.filter((f) => f.name.startsWith('daily-'));
+  for (const f of hourly.slice(72)) fs.rmSync(path.join(dir, f.name), { force: true });
+  for (const f of daily.slice(30)) fs.rmSync(path.join(dir, f.name), { force: true });
+}
+function backupFile(name) {
+  if (!/^(db|daily)-[0-9TZ-]+\.json\.gz$/.test(String(name))) return null;
+  const file = path.join(backupDir(), name);
+  return fs.existsSync(file) ? file : null;
+}
+
+// ---------- Staff minting limits ----------
+// Non-owner staff can create at most settings.security.staffDailyMintCents of new Tokens per
+// 24 hours, counting Token adjustments, approved Token requests, gift cards (value x uses) and
+// giveaway prizes. The owner has no limit.
+const MINT_TYPES = new Set(['admin_adjustment', 'admin_credit', 'test_credit', 'test_purchase_credit']);
+function staffMintedCents(db, staffId, nowMs = Date.now()) {
+  const since = nowMs - 86400000;
+  let total = 0;
+  for (const e of db.ledger || []) if (e.actorUserId === staffId && MINT_TYPES.has(e.type) && Number(e.amountCents) > 0 && Date.parse(e.createdAt || 0) >= since) total += Number(e.amountCents);
+  for (const c of db.giftCards || []) if (c.createdByUserId === staffId && Date.parse(c.createdAt || 0) >= since && !c.disabledAt) total += Number(c.amountCents || 0) * Number(c.maxRedemptions || 1);
+  for (const g of db.giveaways || []) if (g.createdByUserId === staffId && Date.parse(g.createdAt || 0) >= since && g.status !== 'cancelled') total += Number(g.prizeCents || 0) * Number(g.winnerCount || 1);
+  return total;
+}
+function staffMintCheck(db, staff, cents, what = 'this') {
+  if (!staff || require('./roles').isOwner(staff) || !(Number(cents) > 0)) return '';
+  const cap = Number(db.settings?.security?.staffDailyMintCents ?? 500000);
+  if (!(cap > 0)) return '';
+  const used = staffMintedCents(db, staff.id);
+  if (used + Number(cents) <= cap) return '';
+  logEvent(db, { type: 'staff_mint_limit', severity: 'high', userId: staff.id, detail: '@' + staff.username + ' tried to create ' + (cents / 100) + ' Tokens (' + what + ') with ' + (used / 100) + ' of ' + (cap / 100) + ' already used in 24 hours.' });
+  return 'This would go over your daily limit for creating Tokens (' + (cap / 100) + ' Tokens per 24 hours, ' + (Math.max(0, cap - used) / 100) + ' left). Ask the owner.';
+}
+
+// ---------- Safe local links ----------
+// Only paths on this site: "/x", never "//other.site" or "/\\other.site".
+function isLocalPath(value) {
+  return typeof value === 'string' && value.length <= 500 && /^\/(?![\/\\])[^\s\x00-\x1f\\]*$/.test(value);
+}
+
+// ---------- Support attachments ----------
+// Served in a locked-down sandbox: images open inline, anything else downloads, and the file
+// name is encoded so any language works (non-Latin names used to crash the response).
+function attachmentHeaders(file, size) {
+  const mime = String(file.mime || 'application/octet-stream');
+  const inline = /^image\/(png|jpeg|gif|webp)$/.test(mime);
+  const name = String(file.name || 'attachment').replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 120) || 'attachment';
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return {
+    'Content-Type': mime === 'text/plain' ? 'text/plain; charset=utf-8' : mime,
+    'Content-Disposition': (inline ? 'inline' : 'attachment') + '; filename="' + ascii + '"; filename*=UTF-8\'\'' + encodeURIComponent(name),
+    'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private,no-store',
+    ...(size != null ? { 'Content-Length': size } : {})
+  };
+}
+
+// ---------- Session tokens ----------
+// Sessions are stored as a hash of the cookie, so a copy of db.json cannot be used to sign in.
+function hashToken(token) { return crypto.createHash('sha256').update(String(token || '')).digest('hex'); }
+
+// ---------- Discord account age (anti-bot) ----------
+function discordAccountCreatedAt(discordId) {
+  try { return new Date(Number((BigInt(String(discordId)) >> 22n) + 1420070400000n)); } catch { return null; }
+}
+
+module.exports = {
+  normalizeIp, isPrivateAddress, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
+  filterRequest, sameOriginRequest, readBody, serialize, queueLength, logEvent, sealLedger, verifyLedger, entrySeal,
+  integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
+  networkKey, useKeyFile, ledgerKeySource, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger,
+  staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders
+};
