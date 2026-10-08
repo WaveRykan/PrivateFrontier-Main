@@ -61,7 +61,8 @@ tournament page and bracket, `tf-*` tournament settings form; 9C sidebar `nav-ic
 `nav-tone-*` and the top-bar gears), then **Piece 10** (10A every select styled through
 `app.js`, number/file/date inputs, red `danger` buttons, yellow → site blue; 10B hidden
 opponents, stickers, score row; 10D `role-tag`, staff nav and pages; 10C no-show box; 10E VIP
-names, shop tools, giveaways; 10F footer settings search). Later layers win — add new
+names, shop tools, giveaways; 10F footer settings search), then **Piece 11** (hidden game badge,
+6-column match details, avatar borders with `!important`, header pill avatar, `sec-*` Security page). Later layers win — add new
 visual rules at the end of the file, not earlier. Keep grids symmetrical: pick column
 counts that divide the number of cards (e.g. 8 profile stats → 4 + 4, 6 leaderboard
 tabs → 6 / 3 + 3 / 2 + 2 + 2).
@@ -112,6 +113,15 @@ Roblox/Twitch OAuth linking is in `lib/connections.js` (switched off until
 tiers, reliability and achievements are in `lib/progression.js` (`onMatchSettled` runs
 from `settle()` in `lib/v9.js`). Games live in `settings.games`; use `enabledGames(db)`
 and `gameName(db, id)` from `lib/store.js`.
+
+Piece 11 protection (Admin → Security, owner-only `security` permission):
+- `lib/security.js` holds the client IP logic, the request filter, strikes and blocks, the CSRF origin check, `serialize`, the ledger seal and integrity checker, backups, security events and the staff mint limit.
+- `server.js` `frontDoor()` handles every request first. It turns away blocked IPs, runs the filter, refuses cross-site POSTs, and accepts only form, multipart or JSON bodies. It reads POST bodies up front into `req.preReadBody`, which `readRawBody` and `parseMultipart` use, then runs POSTs one at a time. Never await network calls inside a POST handler.
+- Client IP comes only from `security.clientIp` (`TRUST_PROXY`).
+- `appendLedger` refuses non-integer amounts and unknown players, and seals each entry. Never edit ledger entries after writing them. The preview seed strips seals because it shifts dates.
+- **Inline scripts:** write them as `<script nonce="${CSP_MARK}">` (from `lib/csp.js`). `send()` swaps in the per-response CSP nonce. No inline `on*=` attributes: use the `data-open-dialog`, `data-close-dialog`, `data-autosubmit` and `data-copy-ref` hooks in `public/app.js`. Put JSON inside scripts through `jsonForScript`.
+- Sessions store `tokenHash` only (`findSession`). Settings live in `db.settings.security`.
+- Tests: `npm run test:security`, and the Piece 11 flow in `scripts/site-smoke.js`.
 
 Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,
 `staffWith`; staff routes use `requirePermission(req,res,db,key)`, and `user.isAdmin` still

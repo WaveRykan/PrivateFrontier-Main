@@ -80,6 +80,21 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
 - VIP perks page (/vip): tip and gift, shiny golden username with a style choice, display name any time, quicker result reporting, giveaways (/giveaways, drawn automatically), priority support (first in the staff queue, marked VIP on the website and in Discord) and several matches at once. Shop → Profile tools: Reset Stats, Reset Earnings, Reset All, Unlink Game Account and Streak Shield. Every price is set in Admin → Platform → Shop & VIP.
 - Every drop-down and control uses the site style; yellow buttons and selected states use the site blue (gold stays for Tokens, prizes, medals and VIP). Pop-ups explain blocked actions. Support text is larger. Join by code explains where the code comes from and the creator can copy an invite link. The footer has a settings search: typing "a" lists every setting or option containing "a".
 
+## Piece 11 additions
+
+- Match room: the game badge is gone from the header tiles. When one captain reports a result and the other reports nothing, the report counts after 10 minutes (5 minutes when the reporter has VIP; both in Admin → Platform → Shop & VIP). An open staff call sends it to staff review instead.
+- The owner can give anyone any avatar, title, border or sticker (or everything at once) from the player's "Give items" card; Mods with the Profile items permission can give single items. Borders show on the profile and in the top-right header pill, which now shows the avatar. Every new player gets one of five random common starter avatars.
+- Protection (Admin → Security, owner only):
+  - Front door: a request filter drops exploit probes and scanner traffic, addresses that keep hitting limits are blocked for 15 minutes, slow connections are cut, and each address may hold 80 connections.
+  - Limits: per address (pages, actions and sign-ins) and per player per action, tighter on Wallet, Shop and VIP.
+  - Forms and pages: forms posted from other websites are refused (Origin check). Pages run under a strict Content-Security-Policy with a fresh nonce on every response.
+  - Tokens: every state-changing request runs on its own after its body is read, so double spends, double joins and double payouts cannot happen. A double-clicked form runs once. Ledger amounts must be whole cents. Every transaction is sealed in an HMAC chain (LEDGER_SECRET), so hand edits or an older db.json are detected and Token actions pause.
+  - Integrity check: every 5 minutes it looks for duplicated money and alerts the owner on the site and by TokenBlox Bot DM.
+  - Sign-in and accounts: Discord-only sign-in refuses bot accounts and Discord accounts younger than the minimum age, and limits new accounts per network per day. Sessions are stored hashed, and staff sessions end after quiet hours.
+  - Staff limits: staff Token creation has a daily limit, and staff cannot credit their own connection or redeem their own gift cards.
+  - Backups: hourly and daily gzip backups go to BACKUP_DIR; a missing or broken db.json is restored from the newest good backup automatically. To restore by hand, run `node scripts/restore-backup.js <file>`.
+  - The page also lists the edge setup (Cloudflare) that a real DDoS needs.
+
 ## Environment setup
 
 Copy .env.example to .env. Required Discord login values:
@@ -117,4 +132,4 @@ Then open http://localhost:3000.
 
 Development data is stored in data/db.json. Existing V8 data is normalized forward to V9.
 
-V9 intentionally does not enable real-money or crypto deposits/withdrawals. The V9 match model now supports four-player 2v2 rosters, per-player Token locks, four-player pools, captain result reporting, and split winning-side payouts. Before any production use involving money, the project still needs a production transactional database, backups, stronger production rate limiting/session protections, legal/platform review, approved payment/custody infrastructure, and KYC/age/country controls where required.
+V9 intentionally does not enable real-money or crypto deposits/withdrawals. The V9 match model now supports four-player 2v2 rosters, per-player Token locks, four-player pools, captain result reporting, and split winning-side payouts. Piece 11 added backups, request serialization, a sealed ledger, rate limiting and session protections (see above). Before any production use involving money, the project still needs a production transactional database, an edge network in front of the site (see Admin → Security), legal/platform review, approved payment/custody infrastructure, and KYC/age/country controls where required.

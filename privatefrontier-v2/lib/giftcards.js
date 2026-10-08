@@ -116,6 +116,8 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
     return { error: 'That gift card code is not valid.' + (left > 0 && left < 3 ? ' ' + left + ' attempt' + (left === 1 ? '' : 's') + ' left before a short lock.' : ''), counted: true };
   }
   if ((card.redemptions || []).some((r) => r.userId === user.id)) return { error: 'You already redeemed this gift card.' };
+  // Staff cannot turn a card they made into Tokens for themselves.
+  if (card.createdByUserId && card.createdByUserId === user.id) return { error: 'You cannot redeem a gift card you created.' };
   const status = giftCardStatus(card, nowMs);
   if (status === 'disabled') return { error: 'This gift card has been disabled.' };
   if (status === 'expired') return { error: 'This gift card has expired.' };

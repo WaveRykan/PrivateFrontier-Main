@@ -28,9 +28,12 @@ services:
       # Dependencies and runtime data live in volumes, not in the working tree.
       - web-node-modules:/app/node_modules
       - web-data:/app/data
+      # Automatic backups (Admin → Security) go to their own volume, apart from the data.
+      - web-backups:/backups
     environment:
       - PORT=3000
       - NODE_ENV=development
+      - BACKUP_DIR=/backups
       # Sandbox override: the OAuth callback must be the public preview host, not
       # localhost. Discord also has to allow this exact URL on its redirect list.
       - DISCORD_REDIRECT_URI=${DISCORD_REDIRECT_URI:-https://3000-${BASE44_PUBLIC_HOST_SUFFIX}/auth/discord/callback}
@@ -110,3 +113,4 @@ volumes:
   ui-preview-node-modules:
   bot-node-modules:
   web-data:
+  web-backups:

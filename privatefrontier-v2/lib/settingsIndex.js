@@ -71,7 +71,11 @@ const STAFF = [
   ['Tournaments (staff)', 'Admin → Tournaments', '/admin/tournaments', 'create templates', 'tournaments'],
   ['Players', 'Admin → Players', '/admin/players', 'ban suspend tokens vip notes', 'admin_panel'],
   ['Support queue', 'Admin → Support', '/admin/support', 'tickets', 'support'],
-  ['Audit log', 'Admin → Audit log', '/admin/audit', 'history', 'audit']
+  ['Audit log', 'Admin → Audit log', '/admin/audit', 'history', 'audit'],
+  ['Security', 'Admin → Security', '/admin/security', 'hack attack protection firewall waf ddos rate limit block ip backup restore integrity ledger dupe duplicate alerts monitoring', 'security'],
+  ['Backups', 'Admin → Security → Backups', '/admin/security#backups', 'backup restore download data loss', 'security'],
+  ['Blocked addresses', 'Admin → Security', '/admin/security#blocked', 'ip block unblock firewall', 'security'],
+  ['Sign-in protection', 'Admin → Security → Settings', '/admin/security#security-settings', 'discord account age new accounts bots spam staff idle timeout', 'security']
 ];
 
 function indexFor(db, user) {

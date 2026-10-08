@@ -7,7 +7,9 @@ const crypto = require('crypto');
 const querystring = require('querystring');
 
 const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify, snapshotSupportTranscript, featurePaused, enabledGames } = require('./lib/store');
-const { createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
+const { createSession, findSession, destroySession, parseCookies, sessionCookie, clearSessionCookie, secureFlag } = require('./lib/auth');
+const security = require('./lib/security');
+const csp = require('./lib/csp');
 const views = require('./lib/html');
 const v9 = require('./lib/v9');
 const tournamentEngine = require('./lib/tournaments');
@@ -41,7 +43,8 @@ function seedAdmin() {
       username: 'owner',
       isAdmin: true,
       discordId: null,
-      createdAt: now()
+      createdAt: now(),
+      starterCreditAt: now()
     };
     db.users.push(admin);
     appendLedger(db, {
@@ -62,7 +65,14 @@ function seedAdmin() {
   }
 }
 
+// HTML pages get a fresh CSP nonce on every response (see lib/csp.js).
 function send(res, status, body, headers = {}) {
+  const nonce = res.cspNonce || csp.newNonce();
+  const isHtml = !headers['Content-Type'] || /text\/html/i.test(headers['Content-Type']);
+  if (isHtml && typeof body === 'string') {
+    body = csp.applyNonce(body, nonce);
+    res.setHeader('Content-Security-Policy', csp.policy(nonce));
+  }
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(body);
 }
@@ -77,19 +87,11 @@ function redirect(res, location, headers = {}) {
   res.end();
 }
 
+// Bodies of state-changing requests are read before the request runs (see the server
+// wrapper at the bottom), so this normally returns at once.
 function readRawBody(req) {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', (chunk) => {
-      data += chunk;
-      if (data.length > 1_000_000) {
-        reject(new Error('Request too large'));
-        req.destroy();
-      }
-    });
-    req.on('end', () => resolve(data));
-    req.on('error', reject);
-  });
+  if (req.preReadBody) return Promise.resolve(req.preReadBody.toString('utf8'));
+  return security.readBody(req, 256 * 1024, 15000).then((buf) => buf.toString('utf8'));
 }
 
 async function parseBody(req) {
@@ -99,7 +101,12 @@ async function parseBody(req) {
 async function parseJsonBody(req) {
   const raw = await readRawBody(req);
   if (!raw) return {};
-  return JSON.parse(raw);
+  try {
+    // Keys that could reach an object's prototype are dropped.
+    return JSON.parse(raw, (key, value) => (key === '__proto__' || key === 'constructor' || key === 'prototype') ? undefined : value) || {};
+  } catch {
+    throw Object.assign(new Error('The request body is not valid JSON.'), { status: 400 });
+  }
 }
 
 function verifiedRoleRequired(db) {
@@ -108,7 +115,8 @@ function verifiedRoleRequired(db) {
 
 function currentUser(req, db) {
   const token = parseCookies(req).pf_session;
-  return { token, user: getSessionUser(db, token) };
+  const found = findSession(db, token);
+  return { token, user: found?.user || null, session: found?.session || null };
 }
 
 function requireUser(req, res, db) {
@@ -152,7 +160,7 @@ function requireUser(req, res, db) {
   auth.user.unreadSupportCount = unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length;
   auth.user.unreadTeamCount = unread.filter((n) => String(n.type || '').startsWith('team')).length;
   auth.user.platformMaintenance = db.settings?.maintenance || null;
-  const session = (db.sessions || []).find((s) => s.token === auth.token);
+  const session = auth.session;
   let sessionChanged = false;
   if (session) {
     const last = new Date(session.lastSeenAt || session.createdAt || 0).getTime();
@@ -196,10 +204,10 @@ function normalizeIp(ip = '') {
   return clean.startsWith('::ffff:') ? clean.slice(7) : clean;
 }
 
+// The visitor's real address. Proxy headers are only believed from a trusted proxy
+// (TRUST_PROXY, lib/security.js), so nobody can fake an address to dodge limits or bans.
 function clientIp(req) {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  const real = String(req.headers['x-real-ip'] || '').trim();
-  return normalizeIp(forwarded || real || req.socket?.remoteAddress || '');
+  return security.clientIp(req);
 }
 
 function rememberUserIp(user, ip) {
@@ -218,7 +226,9 @@ function rememberUserIp(user, ip) {
 }
 
 function isIpBanned(db, ip) {
-  return Boolean(ip && Array.isArray(db.bannedIps) && db.bannedIps.some((entry) => entry.ip === ip));
+  if (!ip || !Array.isArray(db.bannedIps)) return false;
+  const net = security.networkKey(ip);
+  return db.bannedIps.some((entry) => entry.ip === ip || (net.endsWith('/64') && security.networkKey(entry.ip) === net));
 }
 
 const SUPPORT_CATEGORIES = {
@@ -251,6 +261,11 @@ function validStreamableUrl(value = '') {
   }
 }
 
+// Free text from outside (TokenBlox Bot, Discord): no control or text-direction characters.
+function cleanText(value, max) {
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, max);
+}
+
 function secureEqual(a = '', b = '') {
   const left = Buffer.from(String(a));
   const right = Buffer.from(String(b));
@@ -264,8 +279,7 @@ function botApiAuthorized(req) {
 }
 
 function oauthStateCookie(value, maxAge = 600) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  return `pf_oauth_state=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`;
+  return `pf_oauth_state=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secureFlag()}`;
 }
 
 function clearOauthStateCookie() {
@@ -273,8 +287,7 @@ function clearOauthStateCookie() {
 }
 
 function clearReferralCookie() {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  return `pf_referral=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
+  return `pf_referral=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag()}`;
 }
 
 function sanitizeDiscordUsername(identity, db) {
@@ -293,7 +306,8 @@ function sanitizeDiscordUsername(identity, db) {
 
 async function discordApi(pathname, accessToken) {
   const response = await fetch('https://discord.com/api/v10' + pathname, {
-    headers: { authorization: `Bearer ${accessToken}` }
+    headers: { authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(10000)
   });
   if (!response.ok) {
     const err = new Error('Discord API request failed.');
@@ -314,22 +328,23 @@ async function exchangeDiscordCode(code) {
   const response = await fetch('https://discord.com/api/oauth2/token', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body
+    body,
+    signal: AbortSignal.timeout(10000)
   });
   if (!response.ok) throw new Error('Discord authorization could not be completed.');
   return response.json();
 }
 
-function ensureDiscordUser(db, identity, member, requestIp) {
+// Finds or creates the TokenBlox account for a Discord identity. An account is only ever
+// matched by its Discord ID: the seeded owner account is linked only to DISCORD_OWNER_ID.
+// (Matching older accounts by user name let anyone named "Owner" on Discord take the owner
+// account, so that path is gone.) The starting balance is paid once, at a website sign-in
+// (grantStarter), never to accounts made by TokenBlox Bot for a ticket.
+function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = true } = {}) {
   let user = db.users.find((u) => u.discordId === identity.id);
 
   if (!user && DISCORD_OWNER_ID && identity.id === DISCORD_OWNER_ID) {
     user = db.users.find((u) => u.isAdmin && !u.discordId) || null;
-  }
-
-  if (!user) {
-    const legacyName = sanitizeDiscordUsername(identity, { users: [] });
-    user = db.users.find((u) => !u.discordId && u.username?.toLowerCase() === legacyName.toLowerCase()) || null;
   }
 
   let created = false;
@@ -339,16 +354,22 @@ function ensureDiscordUser(db, identity, member, requestIp) {
       username: sanitizeDiscordUsername(identity, db),
       isAdmin: Boolean(DISCORD_OWNER_ID && identity.id === DISCORD_OWNER_ID),
       discordId: identity.id,
-      createdAt: now()
+      createdAt: now(),
+      signupIp: requestIp || null
     };
     db.users.push(user);
-    appendLedger(db, {
-      userId: user.id,
-      amountCents: db.settings.startingTestBalanceCents,
-      type: 'test_credit',
-      note: 'Starting test balance'
-    });
     created = true;
+  }
+  if (grantStarter && !user.starterCreditAt) {
+    if (Number(db.settings.startingTestBalanceCents || 0) > 0) {
+      appendLedger(db, {
+        userId: user.id,
+        amountCents: Math.round(Number(db.settings.startingTestBalanceCents || 0)),
+        type: 'test_credit',
+        note: 'Starting test balance'
+      });
+    }
+    user.starterCreditAt = now();
   }
 
   user.discordId = identity.id;
@@ -373,9 +394,10 @@ function teamRosterLock(db, team) {
   return '';
 }
 
-const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket_resolved', 'team_invite', 'staff_call', 'tip_received']);
+const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket_resolved', 'team_invite', 'staff_call', 'tip_received', 'security_alert']);
 function dmWorthy(n) {
   if (DM_TYPES.has(String(n.type || ''))) return true;
+  if (n.type === 'security' && n.title === 'New sign-in') return true;
   return n.type === 'tournament' && /starting soon|check-in open|Tournament started|did not start|delayed/i.test(String(n.title || ''));
 }
 
@@ -453,61 +475,97 @@ function rateLimitWait(key, limit, windowMs) {
     rateBuckets.set(key, bucket);
   }
   bucket.count++;
-  if (rateBuckets.size > 20000) for (const [k, b] of rateBuckets) if (nowMs > b.resetAt) rateBuckets.delete(k);
+  // Hard cap: drop the oldest buckets instead of scanning the whole map on every request.
+  while (rateBuckets.size > 50000) rateBuckets.delete(rateBuckets.keys().next().value);
   return bucket.count > limit ? Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000)) : 0;
 }
+function sweepRateBuckets(nowMs = Date.now()) {
+  for (const [k, b] of rateBuckets) if (nowMs > b.resetAt) rateBuckets.delete(k);
+}
+
+function isHttps(req) {
+  if (process.env.NODE_ENV === 'production' || /^https:/i.test(process.env.PUBLIC_URL || '') || /^https:/i.test(DISCORD_REDIRECT_URI)) return true;
+  const remote = security.normalizeIp(req.socket?.remoteAddress || '');
+  return security.isPrivateAddress(remote) && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+}
+
+function securityHeaders(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), display-capture=(), interest-cohort=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  res.setHeader('Origin-Agent-Cluster', '?1');
+  if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+}
+
+// Site files are kept in memory and read again only when they change on disk.
+const STATIC_FILES = {
+  '/styles.css': { file: path.join('public', 'styles.css'), type: 'text/css; charset=utf-8', cache: 'public,max-age=300' },
+  '/app.js': { file: path.join('public', 'app.js'), type: 'text/javascript; charset=utf-8', cache: 'public,max-age=300' },
+  '/brand/logo.png': { file: path.join('public', 'brand', 'logo.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' }
+};
+const staticCache = new Map();
+function serveStatic(res, asset) {
+  const file = path.join(__dirname, asset.file);
+  let stat;
+  try { stat = fs.statSync(file); } catch { return send(res, 404, 'Not found'); }
+  let hit = staticCache.get(file);
+  if (!hit || hit.mtimeMs !== stat.mtimeMs) {
+    hit = { mtimeMs: stat.mtimeMs, body: fs.readFileSync(file) };
+    staticCache.set(file, hit);
+  }
+  res.writeHead(200, { 'Content-Type': asset.type, 'Cache-Control': asset.cache, 'Content-Length': hit.body.length });
+  return res.end(hit.body);
+}
+
+// 429 answer. Each one is a strike against the address; enough of them block it for a while.
+function tooManyRequests(req, res, ip, wait, user = null) {
+  const blockedNow = security.strike(ip, 1);
+  if (blockedNow) {
+    try { const db = loadDb(); security.logEvent(db, { type: 'ip_blocked', severity: 'high', ip, userId: user?.id || null, detail: 'Blocked for 15 minutes after repeated rate-limit hits (' + req.method + ' ' + String(req.url || '').slice(0, 80) + ').' }); saveDb(db); } catch {}
+  }
+  const headers = { 'Retry-After': String(wait) };
+  if (/json/i.test(String(req.headers.accept || ''))) return sendJson(res, 429, { message: 'Too many requests. Try again in ' + wait + ' seconds.' }, headers);
+  return send(res, 429, views.errorPage({ status: 429 }), headers);
+}
+
+const monitor = { lagMs: 0, lastTick: Date.now(), errors: [] };
 
 async function handler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = safePath(url.pathname);
 
-  // Browser security basics for every response.
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-  if (process.env.NODE_ENV === 'production') res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  // Browser security basics for every response (the CSP itself is added by send()).
+  res.cspNonce = csp.newNonce();
+  securityHeaders(req, res);
 
-  if (!pathname.startsWith('/api/bot/')) {
-    const ip = clientIp(req) || 'unknown';
-    const wait = pathname.startsWith('/auth/discord') ? rateLimitWait('auth:' + ip, 30, 60000)
-      : req.method === 'POST' ? rateLimitWait('post:' + ip, 120, 60000)
-      : rateLimitWait('get:' + ip, 600, 60000);
-    if (wait) return send(res, 429, views.errorPage({ status: 429 }), { 'Retry-After': String(wait) });
-  }
-
-  if (req.method === 'GET' && pathname === '/styles.css') {
-    const css = fs.readFileSync(path.join(__dirname, 'public', 'styles.css'));
-    res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'public,max-age=300' });
-    res.end(css);
-    return;
-  }
-
-  // Shared browser script (player cards, compare, tips). Versioned with ?v= like styles.css.
-  if (req.method === 'GET' && pathname === '/app.js') {
-    const js = fs.readFileSync(path.join(__dirname, 'public', 'app.js'));
-    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public,max-age=300' });
-    res.end(js);
-    return;
-  }
-
-  // Self-hosted woff2 fonts (see the @font-face block in public/styles.css).
-  if (req.method === 'GET' && pathname.startsWith('/fonts/')) {
+  // Site files come first and do not count against the request budgets below.
+  const asset = STATIC_FILES[pathname];
+  if ((req.method === 'GET' || req.method === 'HEAD') && asset) return serveStatic(res, asset);
+  if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/fonts/')) {
     const name = path.basename(pathname);
-    const file = path.join(__dirname, 'public', 'fonts', name);
-    if (!/^[a-z0-9-]+\.woff2$/.test(name) || !fs.existsSync(file)) return send(res, 404, 'Not found');
-    res.writeHead(200, { 'Content-Type': 'font/woff2', 'Cache-Control': 'public,max-age=31536000,immutable' });
-    res.end(fs.readFileSync(file));
-    return;
+    if (!/^[a-z0-9-]+\.woff2$/.test(name)) return send(res, 404, 'Not found');
+    return serveStatic(res, { file: path.join('public', 'fonts', name), type: 'font/woff2', cache: 'public,max-age=31536000,immutable' });
+  }
+  if (req.method === 'GET' && pathname === '/robots.txt') {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public,max-age=3600' });
+    return res.end('User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /auth/\nDisallow: /support-files/\n');
+  }
+  if (req.method === 'GET' && pathname === '/healthz') {
+    return sendJson(res, 200, { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength() });
   }
 
-  // Self-hosted brand logo (see public/brand/logo.png), served like the fonts above.
-  if (req.method === 'GET' && pathname === '/brand/logo.png') {
-    const file = path.join(__dirname, 'public', 'brand', 'logo.png');
-    if (!fs.existsSync(file)) return send(res, 404, 'Not found');
-    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public,max-age=31536000,immutable' });
-    res.end(fs.readFileSync(file));
-    return;
+  // Per-address request budgets. Going over them repeatedly blocks the address for a while
+  // (lib/security.js strikes). TokenBlox Bot's authenticated API is exempt.
+  const limitIp = clientIp(req) || 'unknown';
+  if (!pathname.startsWith('/api/bot/')) {
+    const wait = pathname.startsWith('/auth/discord') ? rateLimitWait('auth:' + limitIp, 20, 60000)
+      : req.method === 'POST' ? rateLimitWait('post:' + limitIp, 120, 60000)
+      : rateLimitWait('get:' + limitIp, 600, 60000);
+    if (wait) return tooManyRequests(req, res, limitIp, wait);
   }
 
   let db = loadDb();
@@ -515,7 +573,16 @@ async function handler(req, res) {
   const preAuth = currentUser(req, db);
 
   if (pathname.startsWith('/api/bot/')) {
-    if (!botApiAuthorized(req)) return sendJson(res, BOT_API_KEY ? 401 : 503, { message: BOT_API_KEY ? 'Unauthorized.' : 'Bot API is not configured.' });
+    if (!botApiAuthorized(req)) {
+      if (BOT_API_KEY) {
+        security.strike(requestIp, 3);
+        security.logEvent(db, { type: 'bot_api_auth_failed', severity: 'high', ip: requestIp, detail: 'A request to the TokenBlox Bot API had a wrong or missing key (' + req.method + ' ' + pathname.slice(0, 80) + ').' });
+        saveDb(db);
+      }
+      const wait = rateLimitWait('botfail:' + requestIp, 10, 60000);
+      if (wait) return sendJson(res, 429, { message: 'Too many requests.' }, { 'Retry-After': String(wait) });
+      return sendJson(res, BOT_API_KEY ? 401 : 503, { message: BOT_API_KEY ? 'Unauthorized.' : 'Bot API is not configured.' });
+    }
 
     const botSupportAttachment = pathname.match(/^\/api\/bot\/support-attachments\/(att_[a-f0-9]+)$/);
     if (req.method === 'GET' && botSupportAttachment) {
@@ -538,13 +605,7 @@ async function handler(req, res) {
         res.end('Attachment not found.');
         return;
       }
-      res.writeHead(200, {
-        'Content-Type': found.mime || 'application/octet-stream',
-        'Content-Disposition': 'attachment; filename="' + String(found.name || 'attachment').replace(/["\r\n]/g, '_') + '"',
-        'Content-Length': fs.statSync(file).size,
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'private,no-store'
-      });
+      res.writeHead(200, security.attachmentHeaders(found, fs.statSync(file).size));
       fs.createReadStream(file).pipe(res);
       return;
     }
@@ -678,7 +739,7 @@ async function handler(req, res) {
       let user = db.users.find((u) => u.discordId === discordId);
       if (!user) {
         const identity = { id: discordId, username: discordUsername, global_name: discordUsername };
-        user = ensureDiscordUser(db, identity, { roles: [] }, '').user;
+        user = ensureDiscordUser(db, identity, { roles: [] }, '', { grantStarter: false }).user;
       }
       if (user.bannedAt) return sendJson(res, 403, { message: 'TokenBlox access is restricted for this user.' });
 
@@ -796,7 +857,7 @@ async function handler(req, res) {
       const channelId = String(body.channelId || body.threadId || '');
       if (!/^\d{10,30}$/.test(channelId)) return sendJson(res, 400, { message: 'Valid Discord support channel ID required.' });
       request.discordChannelId = channelId;
-      request.discordStaffMessageId = String(body.staffMessageId || '');
+      request.discordStaffMessageId = /^\d{10,30}$/.test(String(body.staffMessageId || '')) ? String(body.staffMessageId) : '';
       request.discordStateDeliveredVersion = Number(request.discordStateVersion || 0);
       request.updatedAt = now();
       for (const message of request.messages || []) {
@@ -827,19 +888,20 @@ async function handler(req, res) {
       if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Support request is resolved.' });
       const body = await parseJsonBody(req);
       const content = String(body.content || '').trim();
-      const attachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 5).map((a) => ({
-        id: String(a.id || id('att')).slice(0, 80),
-        name: String(a.name || 'Discord attachment').slice(0, 120),
-        mime: String(a.mime || '').slice(0, 120),
-        size: Number(a.size || 0),
+      // Only Discord's own file hosts, so staff browsers never load images from anywhere else.
+      const attachments = Array.isArray(body.attachments) ? body.attachments.filter((a) => a && typeof a === 'object').slice(0, 5).map((a) => ({
+        id: /^[A-Za-z0-9_-]{1,40}$/.test(String(a.id || '')) ? String(a.id) : id('att'),
+        name: cleanText(a.name || 'Discord attachment', 120),
+        mime: String(a.mime || '').replace(/[^a-z0-9.+\/-]/gi, '').slice(0, 120),
+        size: Number.isFinite(Number(a.size)) ? Math.max(0, Math.round(Number(a.size))) : 0,
         kind: String(a.mime || '').startsWith('image/') ? 'image' : 'file',
         url: String(a.url || '').slice(0, 2000),
         source: 'discord'
-      })).filter((a) => /^https:\/\//i.test(a.url)) : [];
+      })).filter((a) => /^https:\/\/(cdn\.discordapp\.com|media\.discordapp\.net)\//i.test(a.url)) : [];
       if ((!content && !attachments.length) || content.length > 2000) return sendJson(res, 400, { message: 'Message must contain text or an attachment, with text limited to 2000 characters.' });
       const message = createSupportMessage(request, {
-        authorDiscordId: String(body.authorDiscordId || ''),
-        authorName: String(body.authorName || 'Staff'),
+        authorDiscordId: /^\d{10,30}$/.test(String(body.authorDiscordId || '')) ? String(body.authorDiscordId) : '',
+        authorName: cleanText(body.authorName || 'Staff', 80) || 'Staff',
         authorRole: body.authorRole === 'user' ? 'user' : 'staff',
         source: 'discord',
         content,
@@ -887,10 +949,10 @@ async function handler(req, res) {
         const u = db.users.find((x) => x.discordId && x.discordId === String(item.discordId || ''));
         if (!u) continue;
         u.discordSyncedAt = now();
-        const name = String(item.username || '').trim().slice(0, 40);
+        const name = cleanText(item.username || '', 40);
         if (name && name !== u.discordUsername) { u.discordUsername = name; changed++; }
-        if (item.globalName !== undefined) u.discordGlobalName = item.globalName ? String(item.globalName).slice(0, 40) : null;
-        if (item.avatar !== undefined) u.discordAvatar = item.avatar ? String(item.avatar).slice(0, 80) : null;
+        if (item.globalName !== undefined) u.discordGlobalName = item.globalName ? cleanText(item.globalName, 40) || null : null;
+        if (item.avatar !== undefined) u.discordAvatar = /^(a_)?[0-9a-f]{32}$/.test(String(item.avatar || '')) ? String(item.avatar) : null;
       }
       saveDb(db);
       return sendJson(res, 200, { ok: true, changed });
@@ -980,7 +1042,7 @@ async function handler(req, res) {
       if (status === 'closed') status = 'resolved';
       if (!['open', 'resolved', 'escalated'].includes(status)) return sendJson(res, 400, { message: 'Invalid status.' });
 
-      const actorDiscordId = String(body.actorDiscordId || '').trim() || null;
+      const actorDiscordId = /^\d{10,30}$/.test(String(body.actorDiscordId || '').trim()) ? String(body.actorDiscordId).trim() : null;
       const actorRole = String(body.actorRole || '').toLowerCase();
       const rawResolutionCategory = String(body.resolutionCategory || '').trim().slice(0, 60);
       const resolutionCategory = SUPPORT_RESOLUTION_CATEGORIES.find((x) => x.toLowerCase() === rawResolutionCategory.toLowerCase()) || null;
@@ -1168,6 +1230,15 @@ async function handler(req, res) {
     return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
   }
 
+  // Per-player budgets for actions, on top of the per-address ones (several players can share
+  // one address). Wallet, Shop and gift card actions get a tighter budget.
+  if (req.method === 'POST' && preAuth.user) {
+    const routeKey = pathname.replace(/[a-z]{3}_[a-f0-9]+/g, ':id').replace(/\/players\/[^/]+/, '/players/:name');
+    const money = /^\/(wallet|shop|vip|gift|giveaways)/.test(pathname);
+    const wait = rateLimitWait('u:' + preAuth.user.id + ':' + routeKey, money ? 15 : 40, 60000);
+    if (wait) return tooManyRequests(req, res, requestIp, wait, preAuth.user);
+  }
+
   if (req.method === 'GET' && pathname === '/discord') {
     return redirect(res, DISCORD_INVITE_URL || '/support');
   }
@@ -1211,9 +1282,14 @@ async function handler(req, res) {
     const code = String(url.searchParams.get('code') || '');
     const returnedState = String(url.searchParams.get('state') || '');
     const expectedState = String(parseCookies(req).pf_oauth_state || '');
+    const refuse = (message, eventType = null, severity = 'info') => {
+      if (eventType) { security.logEvent(db, { type: eventType, severity, ip: requestIp, detail: message }); security.strike(requestIp, 2); saveDb(db); }
+      return redirect(res, '/login?message=' + encodeURIComponent(message), { 'Set-Cookie': clearOauthStateCookie() });
+    };
 
+    if (url.searchParams.get('error')) return refuse('Discord sign-in was cancelled.');
     if (!code || !returnedState || !expectedState || !secureEqual(returnedState, expectedState)) {
-      return redirect(res, '/login?message=' + encodeURIComponent('Discord sign-in expired or could not be verified.'), { 'Set-Cookie': clearOauthStateCookie() });
+      return refuse('Discord sign-in expired or could not be verified.', 'oauth_state_failed', 'medium');
     }
 
     try {
@@ -1228,6 +1304,11 @@ async function handler(req, res) {
         }
         throw err;
       }
+      // The awaits are over: everything below runs in one go, so the database is current.
+      db = loadDb();
+      if (!identity || !/^\d{10,30}$/.test(String(identity.id || ''))) return refuse('Discord sign-in failed. Please try again.', 'oauth_bad_identity', 'medium');
+      if (identity.bot || identity.system) return refuse('Bot accounts cannot sign in to TokenBlox.', 'oauth_bot_account', 'medium');
+      if (member && member.pending) return refuse('Finish the Discord server\'s membership screening first, then sign in again.');
 
       // Being in the Discord server is enough to sign in. Staff can still require the
       // Verified role (Admin → Platform → Sign-in).
@@ -1235,16 +1316,34 @@ async function handler(req, res) {
         return redirect(res, '/login?message=' + encodeURIComponent('You are in the Discord server, but you do not have the Verified role yet. Complete the server verification, then click Verify & Continue again.'), { 'Set-Cookie': clearOauthStateCookie() });
       }
 
-      const linked = ensureDiscordUser(db, identity, member, requestIp);
-      const user = linked.user;
-
-      if (user.bannedAt) {
+      // Every check happens before anything is created or changed.
+      const existing = db.users.find((u) => u.discordId === identity.id) || null;
+      const ownerLink = !existing && DISCORD_OWNER_ID && identity.id === DISCORD_OWNER_ID;
+      if (existing?.bannedAt) {
+        security.logEvent(db, { type: 'banned_signin', severity: 'info', ip: requestIp, userId: existing.id, detail: '@' + existing.username + ' tried to sign in while blocked.' });
+        saveDb(db);
         return send(res, 403, views.discordAccessDeniedPage('Your TokenBlox access is restricted. Contact staff through the Discord server if you believe this is a mistake.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
       }
-
-      if (isIpBanned(db, requestIp) && !user.isAdmin) {
+      if (isIpBanned(db, requestIp) && !existing?.isAdmin && !ownerLink) {
+        security.logEvent(db, { type: 'banned_network_signin', severity: 'medium', ip: requestIp, userId: existing?.id || null, detail: 'Sign-in from a blocked network' + (existing ? ' by @' + existing.username : ' (new Discord account ' + identity.id + ')') + '.' });
+        saveDb(db);
         return send(res, 403, views.discordAccessDeniedPage('Access from this network is restricted.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
       }
+      // Anti-bot for new accounts: a minimum Discord account age, and only a few new
+      // TokenBlox accounts per network per day (Admin → Security).
+      const sec = db.settings.security || {};
+      const discordCreated = security.discordAccountCreatedAt(identity.id);
+      const minAgeDays = Math.max(0, Number(sec.minDiscordAgeDays || 0));
+      const oldEnough = !discordCreated || Date.now() - discordCreated.getTime() >= minAgeDays * 86400000;
+      if (!existing && !ownerLink) {
+        if (!oldEnough) return refuse('Your Discord account is too new. Discord accounts must be at least ' + minAgeDays + ' day' + (minAgeDays === 1 ? '' : 's') + ' old to join TokenBlox.', 'signup_young_discord', 'info');
+        const perIp = Math.max(0, Number(sec.maxNewAccountsPerIpPerDay || 0));
+        const recent = perIp ? db.users.filter((u) => u.signupIp && u.signupIp === requestIp && Date.now() - Date.parse(u.createdAt || 0) < 86400000).length : 0;
+        if (perIp && recent >= perIp) return refuse('Too many new TokenBlox accounts were made from this connection today. Try again tomorrow or ask staff in Discord.', 'signup_network_limit', 'high');
+      }
+
+      const linked = ensureDiscordUser(db, identity, member, requestIp, { grantStarter: oldEnough });
+      const user = linked.user;
 
       const referralCode = String(parseCookies(req).pf_referral || '').trim();
       if (linked.created && referralCode) {
@@ -1261,20 +1360,26 @@ async function handler(req, res) {
           });
         }
       }
+      // A new sign-in replaces whatever session this browser had.
+      const oldToken = parseCookies(req).pf_session;
+      if (oldToken) destroySession(db, oldToken);
       const userAgent = String(req.headers['user-agent'] || '');
       const knownDevice = (db.sessions || []).some((s) => s.userId === user.id && s.ip === requestIp && s.userAgent === userAgent);
-      const session = createSession(db, user.id, { ip: requestIp, userAgent });
+      const sessionToken = createSession(db, user.id, { ip: requestIp, userAgent });
+      const session = findSession(db, sessionToken)?.session;
       if (!linked.created && !knownDevice) {
         notify(db, user.id, 'security', 'New sign-in', 'A new TokenBlox session signed in through Discord.', '/settings');
-        audit(db, { actorUserId: user.id, action: 'new_device_signin', targetType: 'session', targetId: session.id, meta: { ip: requestIp, userAgent: userAgent.slice(0, 120) } });
+        audit(db, { actorUserId: user.id, action: 'new_device_signin', targetType: 'session', targetId: session?.id || null, meta: { ip: requestIp, userAgent: userAgent.slice(0, 120) } });
       }
+      if (user.isAdmin) security.logEvent(db, { type: knownDevice ? 'staff_signin' : 'staff_signin_new_device', severity: knownDevice ? 'info' : 'medium', ip: requestIp, userId: user.id, detail: '@' + user.username + ' (' + (roles.ROLE_LABELS[roles.roleOf(user)] || 'Staff') + ') signed in' + (knownDevice ? '.' : ' from a new device or network.') });
       saveDb(db);
       const needsOnboarding = !user.onboarding?.completedAt;
       return redirect(res, needsOnboarding ? '/onboarding' : (linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. TokenBlox account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.')), {
-        'Set-Cookie': [sessionCookie(session), clearOauthStateCookie(), clearReferralCookie()]
+        'Set-Cookie': [sessionCookie(sessionToken), clearOauthStateCookie(), clearReferralCookie()]
       });
     } catch (err) {
-      console.error('[discord oauth]', err);
+      console.error('[discord oauth]', err?.status || '', err?.message || err);
+      security.strike(requestIp, 1);
       return redirect(res, '/login?message=' + encodeURIComponent('Discord sign-in failed. Please try again.'), { 'Set-Cookie': clearOauthStateCookie() });
     }
   }
@@ -1283,7 +1388,76 @@ async function handler(req, res) {
     const { token } = currentUser(req, db);
     if (token) destroySession(db, token);
     saveDb(db);
-    return redirect(res, '/', { 'Set-Cookie': clearSessionCookie() });
+    return redirect(res, '/', { 'Set-Cookie': clearSessionCookie(), 'Clear-Site-Data': '"cookies", "storage"' });
+  }
+
+  // ---------- Admin → Security (owner only) ----------
+  if (pathname === '/admin/security' || pathname.startsWith('/admin/security/')) {
+    const auth = requirePermission(req, res, db, 'security'); if (!auth) return;
+    const back = (msg) => redirect(res, '/admin/security?msg=' + encodeURIComponent(msg));
+    if (req.method === 'GET' && pathname === '/admin/security') {
+      return send(res, 200, require('./lib/securityhtml').securityPage(db, auth.user, url.searchParams.get('msg') || ''));
+    }
+    const download = pathname.match(/^\/admin\/security\/backups\/([A-Za-z0-9TZ.-]+)$/);
+    if (req.method === 'GET' && download) {
+      const file = security.backupFile(download[1]);
+      if (!file) return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
+      audit(db, { actorUserId: auth.user.id, action: 'backup_downloaded', targetType: 'backup', targetId: download[1] });
+      saveDb(db);
+      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Disposition': 'attachment; filename="' + download[1] + '"', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private,no-store' });
+      return fs.createReadStream(file).pipe(res);
+    }
+    if (req.method !== 'POST') return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
+    const body = await parseBody(req);
+    if (pathname === '/admin/security/check') {
+      security.runIntegrity(db); saveDb(db);
+      const n = (db.securityState?.lastIssues || []).length;
+      return back(n ? 'Check finished: ' + n + ' thing' + (n === 1 ? '' : 's') + ' to look at.' : 'Check finished: every Token is accounted for.');
+    }
+    if (pathname === '/admin/security/backup') {
+      try { const b = security.backupNow('manual'); audit(db, { actorUserId: auth.user.id, action: 'backup_created', targetType: 'backup', targetId: b.file }); saveDb(db); return back('Backup saved: ' + b.file + '.'); }
+      catch (err) { return back('The backup failed: ' + err.message); }
+    }
+    if (pathname === '/admin/security/unblock') {
+      const ip = String(body.ip || '').trim().slice(0, 64);
+      security.unblockIp(ip); audit(db, { actorUserId: auth.user.id, action: 'ip_unblocked', targetType: 'ip', targetId: ip }); saveDb(db);
+      return back(ip + ' can connect again.');
+    }
+    if (pathname === '/admin/security/block') {
+      const ip = security.normalizeIp(body.ip), minutes = Math.floor(Number(body.minutes || 60));
+      if (!require('net').isIP(ip)) return back('That is not a valid address.');
+      if (!(minutes >= 5 && minutes <= 10080)) return back('Block for 5 minutes to 7 days.');
+      if (ip === requestIp) return back('That is your own address, so it was not blocked.');
+      security.blockIp(ip, minutes, 'Blocked by the owner');
+      security.logEvent(db, { type: 'manual_block', severity: 'info', ip, userId: auth.user.id, detail: 'Blocked for ' + minutes + ' minutes by @' + auth.user.username + '.' });
+      audit(db, { actorUserId: auth.user.id, action: 'ip_blocked', targetType: 'ip', targetId: ip, after: { minutes } }); saveDb(db);
+      return back(ip + ' is blocked for ' + minutes + ' minutes.' + (security.isPrivateAddress(ip) ? ' (Private network addresses are never blocked.)' : ''));
+    }
+    if (pathname === '/admin/security/reseal') {
+      if (String(body.confirm || '').trim().toUpperCase() !== 'ACCEPT') return back('Type ACCEPT to accept the ledger. Nothing was changed.');
+      security.resealLedger(db);
+      db.securityState = { ...(db.securityState || {}), knownIssues: [], lastIssues: [] };
+      security.logEvent(db, { type: 'ledger_resealed', severity: 'high', userId: auth.user.id, detail: '@' + auth.user.username + ' accepted the ledger as it is (' + db.ledger.length + ' transactions).' });
+      audit(db, { actorUserId: auth.user.id, action: 'ledger_resealed', targetType: 'ledger', targetId: String(db.ledger.length) });
+      security.runIntegrity(db); saveDb(db);
+      return back('The ledger was accepted. Resume Token actions in Admin → Platform when ready.');
+    }
+    if (pathname === '/admin/security/settings') {
+      const int = (v, min, max) => { const n = Math.floor(Number(v)); return Number.isInteger(n) && n >= min && n <= max ? n : null; };
+      const next = {
+        minDiscordAgeDays: int(body.minDiscordAgeDays, 0, 365), maxNewAccountsPerIpPerDay: int(body.maxNewAccountsPerIpPerDay, 0, 100),
+        staffIdleHours: int(body.staffIdleHours, 1, 168), playerIdleDays: int(body.playerIdleDays, 1, 7),
+        staffDailyMintCents: int(body.staffDailyMintTokens, 0, 10000000), gainAlertCents: int(body.gainAlertTokens, 1, 10000000)
+      };
+      if (Object.values(next).some((v) => v === null)) return back('Every setting must be a whole number in its range. Nothing was saved.');
+      next.staffDailyMintCents *= 100; next.gainAlertCents *= 100;
+      const before = { ...db.settings.security };
+      db.settings.security = { ...db.settings.security, ...next, autoPauseOnTamper: body.autoPauseOnTamper === '1' };
+      audit(db, { actorUserId: auth.user.id, action: 'security_settings_updated', targetType: 'settings', targetId: 'security', before, after: db.settings.security });
+      saveDb(db);
+      return back('Security settings saved.');
+    }
+    return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
   }
 
   if (await v9.handle({
@@ -1777,7 +1951,7 @@ async function handler(req, res) {
       filter: url.searchParams.get('filter') || 'all',
       sort: url.searchParams.get('sort') || 'recent',
       page: Number(url.searchParams.get('page') || 1),
-      open: url.searchParams.get('open') || ''
+      open: /^usr_[a-f0-9]+$/.test(String(url.searchParams.get('open') || '')) ? url.searchParams.get('open') : ''
     }));
   }
 
@@ -2101,15 +2275,184 @@ async function handler(req, res) {
   return send(res, 404, views.errorPage({ status: 404, user: lost && lost.discordId && !lost.bannedAt ? lost : null }));
 }
 
+// ---------- The front door ----------
+// Every request passes through here first:
+// 1. blocked addresses are turned away before any work is done;
+// 2. the request filter drops exploit probes and scanner traffic;
+// 3. state-changing requests from another website are refused (CSRF), and only form,
+//    upload and JSON bodies are accepted;
+// 4. the body is read in full first (size and time limited), then the request runs on its
+//    own, one at a time, so two requests can never interleave a balance check and a ledger
+//    write (no double spends, double joins or duplicated payouts);
+// 5. a double-submitted form (same one-time key from public/app.js) runs only once.
+const FORM_LIMIT_BYTES = 256 * 1024;
+const JSON_LIMIT_BYTES = 1024 * 1024;
+let uploadsInFlight = 0;
+const idemSeen = new Map();
+
+function plain(res, status, text, headers = {}) {
+  if (res.headersSent) { try { res.end(); } catch {} return; }
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
+  res.end(text);
+}
+
+function noteEvent(event) {
+  try { const db = loadDb(); security.logEvent(db, event); saveDb(db); } catch (err) { console.error('[security event]', err.message); }
+}
+
+function withIdempotency(req, res, run) {
+  if (!/x-www-form-urlencoded/i.test(String(req.headers['content-type'] || '')) || !req.preReadBody?.length) return run();
+  const key = String(querystring.parse(req.preReadBody.toString('utf8'))._idem || '');
+  const token = parseCookies(req).pf_session;
+  if (!token || !/^[A-Za-z0-9-]{8,64}$/.test(key)) return run();
+  const id = security.hashToken(token).slice(0, 24) + ':' + key;
+  const seen = idemSeen.get(id);
+  if (seen && Date.now() - seen.at < 10 * 60000 && seen.location) return redirect(res, seen.location);
+  idemSeen.set(id, { at: Date.now(), location: null });
+  const writeHead = res.writeHead;
+  res.writeHead = function (status, ...rest) {
+    const headers = rest.find((x) => x && typeof x === 'object') || {};
+    const location = headers.Location || headers.location || res.getHeader('location');
+    const entry = idemSeen.get(id);
+    if (entry) entry.location = status >= 300 && status < 400 && location ? String(location) : null;
+    return writeHead.apply(this, [status, ...rest]);
+  };
+  return run();
+}
+
+async function frontDoor(req, res) {
+  const ip = security.clientIp(req) || 'unknown';
+  if (security.isBlocked(ip)) return plain(res, 429, 'Too many blocked requests came from your network. Try again in a few minutes.', { 'Retry-After': '900' });
+
+  const filtered = security.filterRequest(req, req.url);
+  if (filtered) {
+    const blockedNow = security.strike(ip, filtered.quiet ? 2 : 3);
+    if (!filtered.quiet || blockedNow) noteEvent({ type: blockedNow ? 'ip_blocked' : 'request_filtered', severity: blockedNow ? 'high' : 'medium', ip, detail: filtered.reason + ': ' + req.method + ' ' + String(req.url || '').slice(0, 160) });
+    return plain(res, filtered.status, filtered.status === 404 ? 'Not found.' : 'This request was blocked.');
+  }
+
+  if (req.method !== 'POST') return handler(req, res);
+
+  const pathname = String(req.url || '').split('?')[0];
+  const isBot = pathname.startsWith('/api/bot/');
+  const type = String(req.headers['content-type'] || '').toLowerCase();
+  if (!isBot && !security.sameOriginRequest(req)) {
+    security.strike(ip, 2);
+    noteEvent({ type: 'csrf_blocked', severity: 'medium', ip, detail: 'A form was sent to ' + pathname.slice(0, 80) + ' from another website (' + String(req.headers.origin || req.headers.referer || 'unknown').slice(0, 80) + ').' });
+    return send(res, 403, views.errorPage({ status: 403, title: 'Request refused', message: 'This action came from another website, so it was not carried out. Open TokenBlox directly and try again.' }), { Connection: 'close' });
+  }
+  const multipart = type.startsWith('multipart/form-data');
+  const length = Number(req.headers['content-length'] || 0);
+  if (!isBot && length > 0 && !(multipart || type.startsWith('application/x-www-form-urlencoded'))) return plain(res, 415, 'Unsupported form type.', { Connection: 'close' });
+  let max = isBot ? JSON_LIMIT_BYTES : FORM_LIMIT_BYTES;
+  if (multipart) { try { max = Number(loadDb().settings.supportUploadMaxBytes || 15 * 1024 * 1024) + 1024 * 1024; } catch { max = 16 * 1024 * 1024; } }
+  if (length > max) return plain(res, 413, 'This request is too large.', { Connection: 'close' });
+  if (multipart && uploadsInFlight >= 4) return plain(res, 503, 'Too many uploads at once. Try again in a moment.', { 'Retry-After': '10', Connection: 'close' });
+
+  if (multipart) uploadsInFlight++;
+  try {
+    req.preReadBody = await security.readBody(req, max, multipart ? 120000 : 15000);
+  } catch (err) {
+    security.strike(ip, 1);
+    return plain(res, err.status || 400, err.status === 413 ? 'This request is too large.' : err.status === 408 ? 'The request took too long to arrive.' : 'The request could not be read.');
+  } finally {
+    if (multipart) uploadsInFlight--;
+  }
+  return security.serialize(async () => {
+    try {
+      await withIdempotency(req, res, () => handler(req, res));
+    } catch (err) {
+      // Throw away half-made changes from the failed request before anything else saves.
+      require('./lib/store').discardUncommitted();
+      throw err;
+    }
+  });
+}
+
 seedAdmin();
+security.useKeyFile();
+{
+  // Seal the ledger once with the real key (the first load may have used a temporary one).
+  const db = loadDb();
+  if (security.ledgerKeySource() !== 'env') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET outside the data folder.' });
+  if (BOT_API_KEY && BOT_API_KEY.length < 32) noteEvent({ type: 'bot_key_weak', severity: 'medium', detail: 'BOT_API_KEY is shorter than 32 characters. Use a long random key.' });
+  void db;
+}
 const server = http.createServer((req, res) => {
-  handler(req, res).catch((err) => {
-    console.error(err);
+  frontDoor(req, res).catch((err) => {
+    const status = [400, 408, 413, 415].includes(err?.status) ? err.status : 500;
+    if (status === 500) {
+      console.error(err);
+      monitor.errors.push(Date.now());
+    }
     if (res.headersSent) { try { res.end(); } catch {} return; }
-    send(res, 500, views.errorPage({ status: 500 }));
+    if (String(req.url || '').startsWith('/api/')) return sendJson(res, status, { message: status === 500 ? 'Something went wrong.' : err.message });
+    send(res, status, views.errorPage({ status }));
   });
 });
+// Slow or idle connections are closed quickly, and no address may hold too many at once.
+server.headersTimeout = 15000;
+server.requestTimeout = 130000;
+server.keepAliveTimeout = 5000;
+server.maxRequestsPerSocket = 1000;
+server.maxConnections = 4000;
+server.on('connection', (socket) => security.trackConnection(socket, 80));
 server.listen(PORT, '0.0.0.0', () => console.log(`TokenBlox V9 running on http://localhost:${PORT}`));
+
+process.on('unhandledRejection', (err) => {
+  console.error('[unhandledRejection]', err);
+  noteEvent({ type: 'server_error', severity: 'high', detail: 'Unhandled error: ' + String(err?.message || err).slice(0, 200) });
+});
+
+// Background protection jobs: integrity check every 5 minutes, a backup every hour (and one
+// at start-up), expired sessions and limiter buckets cleared every minute, and simple health
+// numbers (event-loop lag, memory, error bursts) that alert the owner when they look wrong.
+const jobs = { integrityAt: 0, backupAt: 0, sweepAt: 0, healthAt: 0 };
+function runProtectionJobs(nowMs = Date.now()) {
+  const db = loadDb();
+  let changed = false;
+  if (nowMs - jobs.sweepAt > 60000) {
+    jobs.sweepAt = nowMs;
+    sweepRateBuckets(nowMs);
+    for (const [k, v] of idemSeen) if (nowMs - v.at > 10 * 60000) idemSeen.delete(k);
+    const before = db.sessions.length;
+    db.sessions = db.sessions.filter((x) => new Date(x.expiresAt).getTime() > nowMs);
+    if (db.sessions.length !== before) changed = true;
+  }
+  if (db.securityState?.restoredFrom && !db.securityState.restoredFrom.reportedAt) {
+    const r = db.securityState.restoredFrom;
+    security.logEvent(db, { type: 'db_restored', severity: 'critical', detail: 'db.json was ' + r.reason + ', so it was restored from backup ' + r.backup + '. Changes made after that backup are missing; check recent matches and payments.' });
+    r.reportedAt = new Date(nowMs).toISOString();
+    changed = true;
+  }
+  if (nowMs - jobs.integrityAt > 5 * 60000) {
+    jobs.integrityAt = nowMs;
+    if (security.runIntegrity(db)) changed = true;
+  }
+  if (nowMs - jobs.healthAt > 60000) {
+    jobs.healthAt = nowMs;
+    monitor.errors = monitor.errors.filter((t) => nowMs - t < 5 * 60000);
+    if (monitor.errors.length >= 20) { security.logEvent(db, { type: 'error_burst', severity: 'high', detail: monitor.errors.length + ' server errors in the last 5 minutes.' }); changed = true; }
+    if (monitor.lagMs > 2000) { security.logEvent(db, { type: 'server_slow', severity: 'medium', detail: 'The server was unresponsive for ' + Math.round(monitor.lagMs) + ' ms (possible flood or overload).' }); changed = true; }
+    const rssMb = process.memoryUsage().rss / 1048576;
+    if (rssMb > 1500) { security.logEvent(db, { type: 'memory_high', severity: 'high', detail: 'The server is using ' + Math.round(rssMb) + ' MB of memory.' }); changed = true; }
+  }
+  if (changed) saveDb(db);
+  if (nowMs - jobs.backupAt > 60 * 60000) {
+    jobs.backupAt = nowMs;
+    try { security.backupNow('scheduled'); } catch (err) {
+      console.error('[backup]', err.message);
+      noteEvent({ type: 'backup_failed', severity: 'high', detail: 'The automatic backup failed: ' + err.message });
+    }
+  }
+}
+setInterval(() => {
+  const nowMs = Date.now();
+  monitor.lagMs = Math.max(0, nowMs - monitor.lastTick - 5000);
+  monitor.lastTick = nowMs;
+  try { runProtectionJobs(nowMs); } catch (err) { console.error('[protection jobs]', err); }
+}, 5000).unref();
+setTimeout(() => { try { runProtectionJobs(); } catch (err) { console.error('[protection jobs]', err); } }, 3000).unref();
 
 setInterval(() => {
   try {

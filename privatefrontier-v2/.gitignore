@@ -5,3 +5,10 @@ data/*.tmp
 
 # Local UI preview sandbox (generated dummy data)
 .preview-sandbox/
+
+# Piece 11 protection files (secrets and backups never go into git)
+data/ledger.key
+data/ledger.head
+data/backups/
+data/*.broken-*
+data/*.before-restore-*

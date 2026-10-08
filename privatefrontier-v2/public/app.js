@@ -501,3 +501,49 @@
   });
   document.addEventListener('click', (e) => { if (!e.target.closest('.footer-search')) close(); });
 })();
+
+// Small page behaviours that used to be inline onclick/onchange attributes. They live here so
+// the site can run with a strict Content-Security-Policy (no inline event handlers).
+(() => {
+  document.addEventListener('click', (e) => {
+    const open = e.target.closest('[data-open-dialog]');
+    if (open) { document.getElementById(open.dataset.openDialog)?.showModal(); return; }
+    const close = e.target.closest('[data-close-dialog]');
+    if (close) { document.getElementById(close.dataset.closeDialog)?.close(); return; }
+    const ref = e.target.closest('[data-copy-ref]');
+    if (ref) {
+      const field = document.getElementById(ref.dataset.copyRef);
+      if (field) navigator.clipboard?.writeText(location.origin + field.value).then(() => { ref.textContent = 'Copied!'; });
+    }
+  });
+  document.addEventListener('change', (e) => {
+    const auto = e.target.closest('[data-autosubmit]');
+    if (auto && auto.form) { auto.form.requestSubmit ? auto.form.requestSubmit() : auto.form.submit(); return; }
+    const decision = e.target.closest('[data-decision-select]');
+    if (decision && decision.form) {
+      const f = decision.form, decides = ['award_creator', 'award_joiner', 'no_contest'].includes(decision.value), b = f.querySelector('[type=submit]');
+      if (b) { b.className = decides ? 'danger' : 'primary'; b.textContent = decides ? 'Decide the match' : 'Apply action'; }
+      if (decides) { f.dataset.confirm = 'This decides the match and moves Tokens. Both sides are notified with your reason, and the owner can see and change it.'; f.dataset.confirmTone = 'danger'; f.dataset.confirmTitle = 'Decide this match?'; }
+      else delete f.dataset.confirm;
+    }
+  });
+
+  // Double-submit guard: every post form carries a one-time key, so a double click or a
+  // resent request runs once on the server, and its buttons pause briefly after sending.
+  const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+  document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement) || String(form.method).toLowerCase() !== 'post' || e.defaultPrevented) return;
+    let key = form.querySelector('input[name="_idem"]');
+    if (!key) { key = document.createElement('input'); key.type = 'hidden'; key.name = '_idem'; key.value = newKey(); form.appendChild(key); }
+    const buttons = [...form.querySelectorAll('button[type=submit],button:not([type]),input[type=submit]')];
+    setTimeout(() => buttons.forEach((b) => { b.disabled = true; }), 0);
+    setTimeout(() => buttons.forEach((b) => { b.disabled = false; }), 4000);
+  });
+  // Coming back with the Back button gives every form a fresh key.
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    document.querySelectorAll('input[name="_idem"]').forEach((i) => { i.value = newKey(); });
+    document.querySelectorAll('form button[disabled]').forEach((b) => { b.disabled = false; });
+  });
+})();

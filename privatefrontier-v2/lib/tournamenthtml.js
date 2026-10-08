@@ -1,5 +1,6 @@
 // Tournament pages: the detail page (Overview / Prizes / Groups & Bracket / Staff), the
 // bracket drawing and the settings form staff use to create or edit a tournament.
+const { CSP_MARK, jsonForScript } = require('./csp');
 const tournamentEngine = require('./tournaments');
 const { money, matchPlayerIds, enabledGames, gameName } = require('./store');
 
@@ -380,7 +381,7 @@ function tournamentDetailPage(db, user, t, flash = '') {
   if (require('./roles').can(db, user, 'tournaments')) tabs.push(['staff', 'Staff', staffTab(db, user, t)]);
   const body = `<main class="app-shell td">${head}${stats}${action}
     <section class="td-tabs-wrap" data-tabset="hash"><nav class="td-tabs" role="tablist">${tabs.map(([k, l], i) => `<button type="button" role="tab" data-tab="${k}" class="${i === 0 ? 'active' : ''}" aria-selected="${i === 0}">${esc(l)}${k === 'staff' && (t.needsAdmin || (t.scheduleMissedAt && preStart)) ? ' <i class="td-alert" title="Needs staff"></i>' : ''}</button>`).join('')}</nav>${tabs.map(([k, , html], i) => `<div class="td-panel" data-tab-panel="${k}"${i === 0 ? '' : ' hidden'}>${html}</div>`).join('')}</section>
-    <script>(()=>{document.querySelectorAll('[data-td-search]').forEach(input=>input.addEventListener('input',()=>{const q=input.value.trim().toLowerCase();const scope=input.closest('.td-card')||document;scope.querySelectorAll('[data-name]').forEach(el=>{const hit=q&&el.dataset.name.includes(q);el.classList.toggle('td-hit',Boolean(hit));el.classList.toggle('td-dim',Boolean(q)&&!hit)});const first=scope.querySelector('.td-hit');if(first)first.scrollIntoView({block:'nearest',inline:'center',behavior:'smooth'})}))})()</script></main>`;
+    <script nonce="${CSP_MARK}">(()=>{document.querySelectorAll('[data-td-search]').forEach(input=>input.addEventListener('input',()=>{const q=input.value.trim().toLowerCase();const scope=input.closest('.td-card')||document;scope.querySelectorAll('[data-name]').forEach(el=>{const hit=q&&el.dataset.name.includes(q);el.classList.toggle('td-hit',Boolean(hit));el.classList.toggle('td-dim',Boolean(q)&&!hit)});const first=scope.querySelector('.td-hit');if(first)first.scrollIntoView({block:'nearest',inline:'center',behavior:'smooth'})}))})()</script></main>`;
   return B.layout({ title: t.title, user, active: 'tournaments', flash, body });
 }
 
