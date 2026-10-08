@@ -6,13 +6,14 @@ const path = require('path');
 const crypto = require('crypto');
 const querystring = require('querystring');
 
-const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify, snapshotSupportTranscript, featurePaused } = require('./lib/store');
+const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify, snapshotSupportTranscript, featurePaused, enabledGames } = require('./lib/store');
 const { createSession, getSessionUser, destroySession, parseCookies, sessionCookie, clearSessionCookie } = require('./lib/auth');
 const views = require('./lib/html');
 const v9 = require('./lib/v9');
 const tournamentEngine = require('./lib/tournaments');
 const runtime = require('./lib/runtime');
 const moderation = require('./lib/moderation');
+const progression = require('./lib/progression');
 const adminViews = require('./lib/adminhtml');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -46,6 +47,13 @@ function seedAdmin() {
     });
     saveDb(db);
     console.log('[seed] Owner account created. Link it with DISCORD_OWNER_ID on first Discord sign-in.');
+  }
+  // Ratings, ranks and achievements arrived after matches were already played: build them once.
+  const live = loadDb();
+  if (!live.settings.progressionVersion) {
+    const rated = progression.rebuild(live);
+    saveDb(live);
+    console.log('[progression] Ratings built from ' + rated + ' settled matches.');
   }
 }
 
@@ -333,6 +341,12 @@ function teamRosterLock(db, team) {
   const event = (db.tournaments || []).find((t) => ['open','full','checkin','running'].includes(String(t.status)) && (t.entrants || []).some((e) => e.id === team.id && !['withdrawn','disqualified','eliminated','no_show'].includes(String(e.status))));
   if (event) return 'This team is entered in ' + event.title + '. Withdraw it from the tournament first' + (event.status === 'running' ? ', or wait until it is eliminated or the event ends.' : '.');
   return '';
+}
+
+const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket_resolved', 'team_invite']);
+function dmWorthy(n) {
+  if (DM_TYPES.has(String(n.type || ''))) return true;
+  return n.type === 'tournament' && /starting soon|check-in open|Tournament started|did not start|delayed/i.test(String(n.title || ''));
 }
 
 function supportRequestForUser(db, requestId, user) {
@@ -801,6 +815,31 @@ async function handler(req, res) {
       return sendJson(res, 201, { message: { id: message.id } });
     }
 
+    // Important notifications FrontierBOT should also send as a Discord DM. Only recent ones
+    // are offered, so a bot that was offline does not flood players with old news.
+    if (req.method === 'GET' && pathname === '/api/bot/notifications/outbox') {
+      const since = Date.now() - 30 * 60000;
+      const items = [];
+      for (const n of db.notifications || []) {
+        if (items.length >= 25) break;
+        if (n.dmDeliveredAt || n.dmFailedAt || Date.parse(n.createdAt || 0) < since || !dmWorthy(n)) continue;
+        const u = db.users.find((x) => x.id === n.userId);
+        if (!u?.discordId || u.bannedAt || u.notificationPreferences?.discordDms === false) continue;
+        items.push({ id: n.id, discordUserId: u.discordId, title: n.title, message: n.message || '', href: n.href || '/notifications' });
+      }
+      return sendJson(res, 200, { notifications: items });
+    }
+
+    const dmResult = pathname.match(/^\/api\/bot\/notifications\/(ntf_[a-f0-9]+)\/dm$/);
+    if (req.method === 'POST' && dmResult) {
+      const n = (db.notifications || []).find((x) => x.id === dmResult[1]);
+      if (!n) return sendJson(res, 404, { message: 'Notification not found.' });
+      const body = await parseJsonBody(req);
+      if (body.ok === false) { n.dmFailedAt = now(); n.dmFailReason = String(body.reason || '').slice(0, 120); } else n.dmDeliveredAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
     // FrontierBOT reports a linked ticket room that Discord says no longer exists (deleted by
     // hand, or a link that was saved after the bot had already cleaned the room up). Clearing
     // the link puts an open ticket back in the outbox so a fresh room is created, and the
@@ -1196,7 +1235,7 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/leaderboard') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.leaderboardPage(db, auth.user, url.searchParams.get('metric') || 'earned'));
+    return send(res, 200, views.leaderboardPage(db, auth.user, url.searchParams.get('metric') || 'month'));
   }
 
   if (req.method === 'GET' && pathname === '/teams') {
@@ -1737,6 +1776,7 @@ async function handler(req, res) {
     const schedule = tournamentEngine.parseStartsAt(body);
     if (schedule.error) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(schedule.error) + '#tournamentBuilder');
     const checkInLeadMinutes = Math.max(5, Math.min(240, Number(body.checkInLeadMinutes || 15) || 15));
+    const games = enabledGames(db), gameId = games.some((g) => g.id === String(body.gameId || '')) ? String(body.gameId) : games[0].id;
     if (!title || !db.settings.modes.includes(mode) || !db.settings.regions.includes(region) || !db.settings.rulesets.includes(ruleset) || !db.settings.allowedFirstTo.includes(firstTo)
       || !Number.isFinite(maxEntrants) || !Number.isFinite(prizeCents) || !Number.isFinite(swissRounds) || !Number.isFinite(openDurationMinutes)
       || !Number.isFinite(maxOpponentRepeats) || !Number.isFinite(repeatCooldownMinutes) || !Number.isFinite(pointsPerWin) || !Number.isFinite(pointsPerLoss)
@@ -1788,7 +1828,8 @@ async function handler(req, res) {
       pausedAt: null,
       endsAt: null,
       startsAt: schedule.startsAt,
-      checkInLeadMinutes
+      checkInLeadMinutes,
+      gameId
     };
     db.tournaments.push(tournament);
     if (saveTemplate && templateName) {

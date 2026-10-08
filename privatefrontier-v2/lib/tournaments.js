@@ -311,6 +311,7 @@ function createTournamentMatch(db, tournament, stage, bracketMatch) {
   const createdAt = now();
   const match = {
     id: id('mat'),
+    gameId: tournament.gameId || null,
     source: 'tournament',
     tournamentId: tournament.id,
     tournamentBracketMatchId: bracketMatch.id,

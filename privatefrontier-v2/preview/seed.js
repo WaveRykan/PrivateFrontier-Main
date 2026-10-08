@@ -365,6 +365,7 @@ module.exports = function buildPreviewDb(appDir) {
   const meta = { ip: '127.0.0.1', userAgent: 'PrivateFrontier preview' };
   const sessions = {
     player: createSession(db, U.Vortex.id, meta),
+    rival: createSession(db, U.Jinx.id, meta),
     admin: createSession(db, admin.id, meta)
   };
 

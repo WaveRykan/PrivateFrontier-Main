@@ -6,12 +6,13 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "check": "node --check server.js && node --check lib/store.js && node --check lib/auth.js && node --check lib/html.js && node --check lib/v9.js && node --check lib/v9html.js && node --check lib/tournaments.js && node --check lib/giftcards.js && node --check lib/support.js && node --check lib/moderation.js && node --check lib/runtime.js && node --check lib/adminhtml.js && node --check preview/run.js && node --check preview/seed.js",
+    "check": "node --check server.js && node --check lib/store.js && node --check lib/auth.js && node --check lib/html.js && node --check lib/v9.js && node --check lib/v9html.js && node --check lib/tournaments.js && node --check lib/giftcards.js && node --check lib/support.js && node --check lib/moderation.js && node --check lib/runtime.js && node --check lib/adminhtml.js && node --check lib/connections.js && node --check lib/progression.js &&node --check preview/run.js && node --check preview/seed.js",
     "test:v9": "node scripts/v9-smoke.js",
     "test:giftcards": "node scripts/giftcard-smoke.js",
     "test:admin": "node scripts/admin-smoke.js",
     "test:site": "node scripts/site-smoke.js",
-    "verify": "npm run check && npm run test:v9 && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin && npm run test:site",
+    "test:progression": "node scripts/progression-smoke.js",
+    "verify": "npm run check && npm run test:v9 && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin && npm run test:progression && npm run test:site",
     "preview": "node preview/run.js",
     "test:homepage": "node scripts/homepage-smoke.js",
     "test:tournaments": "node scripts/tournament-smoke.js"

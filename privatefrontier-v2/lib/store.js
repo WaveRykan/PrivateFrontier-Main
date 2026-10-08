@@ -48,6 +48,8 @@ function defaultDb() {
       teamInviteExpiryHours: 72,
       privateMatchExpiryMinutes: 60,
       openMatchExpiryMinutes: 60,
+      games: [{ id: 'frontier', name: 'Frontier', platform: 'Roblox', enabled: true }],
+      requireRobloxForMatches: false,
       blockSameNetworkMatches: true,
       maintenance: {
         enabled: false,
@@ -118,6 +120,7 @@ function normalizeDb(db) {
       referrals: true,
       tournaments: true,
       announcements: true,
+      discordDms: true,
       ...(user.notificationPreferences || {})
     };
     if (!user.onboarding || typeof user.onboarding !== 'object') {
@@ -298,6 +301,13 @@ function normalizeDb(db) {
     if (match.serverNote === undefined) match.serverNote = null;
   }
 
+  // Every match and tournament belongs to a game; Frontier is the first and default one.
+  if (!Array.isArray(db.settings.games) || !db.settings.games.length) db.settings.games = base.settings.games.map((g) => ({ ...g }));
+  for (const g of db.settings.games) { g.id = String(g.id || '').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'game'; g.name = String(g.name || g.id); g.platform = String(g.platform || 'Roblox'); g.enabled = g.enabled !== false; }
+  const defaultGameId = (db.settings.games.find((g) => g.enabled) || db.settings.games[0]).id;
+  for (const match of db.matches) if (!match.gameId) match.gameId = defaultGameId;
+  for (const t of db.tournaments) if (!t.gameId) t.gameId = defaultGameId;
+
   db.schemaVersion = 9;
   return db;
 }
@@ -468,9 +478,17 @@ const MAINTENANCE_FEATURES = {
   giftCards: { label: 'Gift card redemption', help: 'Players keep their codes and can redeem later.' },
   profileEdits: { label: 'Profile edits', help: 'Display name, bio and identity changes.' }
 };
+function enabledGames(db) {
+  const games = (db?.settings?.games || []).filter((g) => g.enabled !== false);
+  return games.length ? games : [{ id: 'frontier', name: 'Frontier', platform: 'Roblox', enabled: true }];
+}
+function gameName(db, gameId) {
+  const g = (db?.settings?.games || []).find((x) => x.id === gameId);
+  return g ? g.name : 'Frontier';
+}
 function featurePaused(db, key) {
   const m = db?.settings?.maintenance || {};
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats };
+module.exports = { DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats };
