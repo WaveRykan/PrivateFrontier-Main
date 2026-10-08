@@ -115,6 +115,43 @@ function playOneVsOne(db, a, b, winner) {
   assert.match(linked.applyLink(db, b, 'roblox', account).error, /already linked to another/i, 'one Roblox account cannot back two players');
 })();
 
+(async function testXLinking() {
+  const linked = require('../lib/connections');
+  const env = { X_CLIENT_ID: 'x-client', X_CLIENT_SECRET: 'x-secret', PUBLIC_URL: 'https://tokenblox.example', TWITCH_CLIENT_ID: 't-client', TWITCH_CLIENT_SECRET: 't-secret' };
+  const req = { headers: {}, socket: {} };
+  assert.ok(linked.configured('x', env) && !linked.configured('x', {}), 'X is on only with both keys');
+  const started = linked.startLink('x', req, env);
+  const url = new URL(started.url);
+  assert.equal(url.origin + url.pathname, 'https://x.com/i/oauth2/authorize');
+  assert.equal(url.searchParams.get('scope'), 'users.read tweet.read');
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://tokenblox.example/connections/x/callback');
+  const verifier = started.cookieValue.split('.')[2];
+  assert.ok(verifier.length >= 43, 'PKCE verifier kept for the callback');
+  const calls = [];
+  const fakeX = async (u, opts) => {
+    calls.push({ u, opts });
+    if (u.includes('/oauth2/token')) return { ok: true, json: async () => ({ access_token: 'xtoken' }) };
+    return { ok: true, json: async () => ({ data: { id: '1234567890', username: 'TokenFan_1', name: 'Token Fan', profile_image_url: 'https://pbs.twimg.com/profile_images/1/a.jpg', created_at: '2015-03-01T10:00:00.000Z' } }) };
+  };
+  const acct = await linked.finishLink('x', req, 'the-code', verifier, env, fakeX);
+  assert.deepEqual([acct.userId, acct.username, acct.profileUrl], ['1234567890', 'TokenFan_1', 'https://x.com/TokenFan_1']);
+  assert.equal(calls[0].opts.headers.authorization, 'Basic ' + Buffer.from('x-client:x-secret').toString('base64'), 'X keys go in the Basic auth header');
+  assert.equal(calls[0].opts.body.get('code_verifier'), verifier);
+  assert.equal(calls[0].opts.body.get('client_secret'), null, 'the secret is never put in the form body for X');
+  assert.equal(calls[1].opts.headers.authorization, 'Bearer xtoken');
+  const odd = async (u) => (u.includes('/oauth2/token') ? { ok: true, json: async () => ({ access_token: 't' }) } : { ok: true, json: async () => ({ data: { id: '1', username: '<script>' } }) });
+  await assert.rejects(linked.finishLink('x', req, 'c', verifier, env, odd), /unexpected account/, 'odd X answers are refused');
+  // Twitch keeps sending its secret in the form body, without Basic auth.
+  const twitchCalls = [];
+  await linked.finishLink('twitch', req, 'c', '', env, async (u, opts) => { twitchCalls.push(opts); return u.includes('token') ? { ok: true, json: async () => ({ access_token: 't' }) } : { ok: true, json: async () => ({ data: [{ id: '9', login: 'streamer' }] }) }; });
+  assert.equal(twitchCalls[0].body.get('client_secret'), 't-secret');
+  assert.equal(twitchCalls[0].headers.authorization, undefined);
+  const db = seed(), [a, b] = db.users;
+  assert.ok(linked.applyLink(db, a, 'x', acct).connection);
+  assert.match(linked.applyLink(db, b, 'x', acct).error, /already linked to another/i, 'one X account cannot back two players');
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+
 (function testPlayerCardAndSearch() {
   const card = require('../lib/playercard');
   const db = seed(), [a, b, c] = db.users;

@@ -1,4 +1,4 @@
-// Linked accounts (Roblox and Twitch) through each service's official OAuth sign-in.
+// Linked accounts (Roblox, Twitch and X) through each service's official OAuth sign-in.
 // A provider is switched on by setting its client ID and secret in .env; until then the
 // Connect button explains that linking is not available yet.
 const crypto = require('crypto');
@@ -27,6 +27,21 @@ const PROVIDERS = {
     clientSecretEnv: 'TWITCH_CLIENT_SECRET',
     redirectEnv: 'TWITCH_REDIRECT_URI',
     pkce: false,
+    unlinkFeeCents: 0,
+    relinkCooldownHours: 0
+  },
+  // X (Twitter) OAuth 2.0 with PKCE. Confidential apps send their keys as HTTP Basic auth.
+  x: {
+    label: 'X',
+    authorizeUrl: 'https://x.com/i/oauth2/authorize',
+    tokenUrl: 'https://api.x.com/2/oauth2/token',
+    userinfoUrl: 'https://api.x.com/2/users/me?user.fields=profile_image_url,created_at',
+    scope: 'users.read tweet.read',
+    clientIdEnv: 'X_CLIENT_ID',
+    clientSecretEnv: 'X_CLIENT_SECRET',
+    redirectEnv: 'X_REDIRECT_URI',
+    pkce: true,
+    basicAuth: true,
     unlinkFeeCents: 0,
     relinkCooldownHours: 0
   }
@@ -87,16 +102,18 @@ async function finishLink(key, req, code, verifier, env = process.env, fetchImpl
     grant_type: 'authorization_code',
     code,
     redirect_uri: redirectUri(key, req, env),
-    client_id: env[p.clientIdEnv],
-    client_secret: env[p.clientSecretEnv]
+    client_id: env[p.clientIdEnv]
   });
+  const tokenHeaders = { 'content-type': 'application/x-www-form-urlencoded' };
+  if (p.basicAuth) tokenHeaders.authorization = 'Basic ' + Buffer.from(env[p.clientIdEnv] + ':' + env[p.clientSecretEnv]).toString('base64');
+  else body.set('client_secret', env[p.clientSecretEnv]);
   if (p.pkce && verifier) body.set('code_verifier', verifier);
-  const tokenRes = await fetchImpl(p.tokenUrl, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body });
+  const tokenRes = await fetchImpl(p.tokenUrl, { method: 'POST', headers: tokenHeaders, body, signal: AbortSignal.timeout(10000) });
   if (!tokenRes.ok) throw new Error(p.label + ' did not accept the sign-in. Try again.');
   const token = await tokenRes.json();
   const headers = { authorization: 'Bearer ' + token.access_token };
   if (key === 'twitch') headers['client-id'] = env[p.clientIdEnv];
-  const infoRes = await fetchImpl(p.userinfoUrl, { headers });
+  const infoRes = await fetchImpl(p.userinfoUrl, { headers, signal: AbortSignal.timeout(10000) });
   if (!infoRes.ok) throw new Error('Could not read your ' + p.label + ' account.');
   const info = await infoRes.json();
   if (key === 'roblox') {
@@ -109,6 +126,19 @@ async function finishLink(key, req, code, verifier, env = process.env, fetchImpl
       profileUrl: String(info.profile || ('https://www.roblox.com/users/' + id + '/profile')),
       avatarUrl: info.picture ? String(info.picture) : null,
       accountCreatedAt: info.created_at ? new Date(Number(info.created_at) * 1000).toISOString() : null
+    };
+  }
+  if (key === 'x') {
+    const xu = info && info.data;
+    const id = String(xu?.id || ''), handle = String(xu?.username || '');
+    if (!/^\d+$/.test(id) || !/^[A-Za-z0-9_]{1,15}$/.test(handle)) throw new Error('X returned an unexpected account.');
+    return {
+      userId: id,
+      username: handle,
+      displayName: String(xu.name || handle).slice(0, 50),
+      profileUrl: 'https://x.com/' + handle,
+      avatarUrl: /^https:\/\/pbs\.twimg\.com\//.test(String(xu.profile_image_url || '')) ? String(xu.profile_image_url) : null,
+      accountCreatedAt: xu.created_at && Number.isFinite(Date.parse(xu.created_at)) ? new Date(xu.created_at).toISOString() : null
     };
   }
   const user = Array.isArray(info.data) ? info.data[0] : null;

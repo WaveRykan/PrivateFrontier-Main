@@ -118,7 +118,7 @@ async function page(who, pathname, expected = 200, check = null) {
   child = spawn(process.execPath, ['server.js'], {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
-    env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1' }
+    env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', X_CLIENT_ID: 'site-smoke-x', X_CLIENT_SECRET: 'site-smoke-x-secret' }
   });
   let serverErrors = '';
   child.stderr.on('data', (d) => { serverErrors += d; });
@@ -286,6 +286,15 @@ async function page(who, pathname, expected = 200, check = null) {
   flowsRun++; // ---- Flow: Roblox linking explains itself when it is not switched on
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
   if (link.status !== 303 || !/^\/profile\?msg=.*not%20switched%20on/.test(link.headers.location || '')) problems.push('Roblox connect without keys should explain it is not switched on: ' + link.headers.location);
+  // X is switched on in this test server (fake keys): Connect goes to X's sign-in page.
+  await page('player', '/settings', 200, (r) => { assert.match(r.body, /class="conn-icon conn-x"/, 'X row on Settings'); assert.match(r.body, /href="\/connections\/x\/connect\?from=settings"/, 'X Connect button when keys are set'); });
+  const xLink = await request('GET', '/connections/x/connect?from=settings', { who: 'player' });
+  if (xLink.status !== 303 || !/^https:\/\/x\.com\/i\/oauth2\/authorize\?/.test(xLink.headers.location || '') || !/code_challenge=/.test(xLink.headers.location || '')) problems.push('X connect should go to X sign-in with PKCE: ' + xLink.headers.location);
+  if (!/pf_link=x\./.test(String(xLink.headers['set-cookie'] || ''))) problems.push('X connect should remember the sign-in in pf_link');
+  const xBad = await request('GET', '/connections/x/callback?code=abc&state=wrong', { who: 'player', headers: { cookie: 'pf_session=' + sessions.player + '; pf_link=x.other.v.settings' } });
+  if (!/That%20X%20sign-in%20expired/.test(xBad.headers.location || '')) problems.push('an X callback with the wrong state must be refused: ' + xBad.headers.location);
+  const xRemove = await request('POST', '/connections/x/remove', { who: 'player', form: { from: 'settings' } });
+  if (!/No%20X%20account%20is%20connected/.test(xRemove.headers.location || '')) problems.push('removing an unlinked X account should explain: ' + xRemove.headers.location);
 
   flowsRun++; // ---- Flow: notifications mark-all-read returns to the inbox
   const readAll = await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications?tab=unread' } });

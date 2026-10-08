@@ -668,13 +668,12 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/connections'){
     const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/settings#connections'),true;
   }
-  // ---------- Linked accounts (Roblox, Twitch) ----------
+  // ---------- Linked accounts (Roblox, Twitch, X) ----------
   const linkStart=pathname.match(/^\/connections\/(roblox|twitch|x)\/connect$/);
   if(linkStart&&(req.method==='GET'||req.method==='POST')){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const key=linkStart[1],from=url.searchParams.get('from')==='profile'?'profile':'settings';
     const back=(msg)=>(redirect(res,(from==='profile'?'/profile':'/settings')+'?msg='+encodeURIComponent(msg)+'#connections'),true);
-    if(key==='x')return back('X linking has been removed.');
     if(featurePaused(db,'profileEdits'))return back('Account linking is paused for maintenance.');
     if(!linkedAccounts.configured(key))return back(linkedAccounts.provider(key).label+' linking is not switched on yet. Staff need to add the '+linkedAccounts.provider(key).label+' app keys.');
     const current=auth.user.connections?.[key];
@@ -682,7 +681,7 @@ async function handle(ctx){
     const started=linkedAccounts.startLink(key,req);
     res.writeHead(303,{Location:started.url,'Set-Cookie':linkedAccounts.linkCookie(started.cookieValue+'.'+from)});res.end();return true;
   }
-  const linkDone=pathname.match(/^\/connections\/(roblox|twitch)\/callback$/);
+  const linkDone=pathname.match(/^\/connections\/(roblox|twitch|x)\/callback$/);
   if(req.method==='GET'&&linkDone){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const key=linkDone[1],label=linkedAccounts.provider(key).label;
@@ -706,7 +705,6 @@ async function handle(ctx){
     const body=await parseBody(req),key=linkRemove[1],from=body.from==='profile'?'/profile':body.from==='shop'?'/shop':'/settings';
     const back=(msg)=>(redirect(res,from+'?'+(from==='/shop'?'tab=tools&':'')+'msg='+encodeURIComponent(msg)+(from==='/shop'?'':'#connections')),true);
     const c=auth.user.connections?.[key];
-    if(key==='x'){if(auth.user.connections)delete auth.user.connections.x;saveDb(db);return back('X connection removed.')}
     // The Roblox unlink fee is the Shop's "Unlink Game Account" price (Admin → Platform → Shop & VIP).
     const p={...linkedAccounts.provider(key)};if(key==='roblox')p.unlinkFeeCents=shop.shopSettings(db).unlinkCents;
     if(!c?.connected)return back('No '+p.label+' account is connected.');

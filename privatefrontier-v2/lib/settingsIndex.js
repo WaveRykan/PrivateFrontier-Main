@@ -13,6 +13,7 @@ const PLAYER = [
   ['Maximum entry per match', 'Settings → Match preferences', '/settings#preferences', 'limit tokens budget max entry'],
   ['Roblox account', 'Settings → Connections', '/settings#connections', 'link unlink game account roblox'],
   ['Twitch account', 'Settings → Connections', '/settings#connections', 'link stream twitch'],
+  ['X (Twitter) account', 'Settings → Connections', '/settings#connections', 'link x twitter social'],
   ['Discord account', 'Settings → Connections', '/settings#connections', 'discord sign in login'],
   ['Sign out other devices', 'Settings → Sessions', '/settings#sessions', 'logout session devices security'],
   ['Notification settings', 'Settings → Notifications', '/settings#notifications', 'alerts inbox notifications'],

@@ -76,7 +76,7 @@ function termsPage(user) {
       p('If we reasonably believe you have broken these Terms or the Rules, we may, with or without notice: warn you; restrict chat, matches, tournaments, the shop or tips; reverse results, payouts and prizes; remove Tokens or Virtual Items gained through the breach; suspend your account for a period; or permanently ban you and any linked accounts.') +
       p('If you think we got it wrong, contact Support within 14 days. A different staff member will review it where possible. Our decision after review is final.') },
     { title: 'Roblox, Discord and other services', html: ul([
-      'TokenBlox is an independent community service. It is <b>not affiliated with, endorsed by or sponsored by Roblox Corporation, Discord Inc. or Twitch Interactive</b>. Roblox, Discord and Twitch are trademarks of their owners.',
+      'TokenBlox is an independent community service. It is <b>not affiliated with, endorsed by or sponsored by Roblox Corporation, Discord Inc., Twitch Interactive or X Corp.</b> Roblox, Discord, Twitch and X are trademarks of their owners.',
       'Using those services is also governed by their own terms. You are responsible for following them.',
       'We are not responsible for those services, their outages, changes, bans or decisions, or anything that happens inside a game. If a game or platform outage affects a match, staff will decide the outcome under the Rules.'
     ]) },
@@ -119,7 +119,7 @@ function privacyPage(user) {
       p('This Privacy Policy explains what personal data TokenBlox ("we", "us") collects when you use the TokenBlox website, Discord server and Discord bot, why we use it, and your rights. TokenBlox is the <b>data controller</b> for this data under the UK General Data Protection Regulation ("UK GDPR") and the Data Protection Act 2018. Contact: <a href="mailto:' + CONTACT + '">' + CONTACT + '</a>.') },
     { title: 'What we collect', html:
       p('<b>From Discord when you sign in:</b> your Discord user ID, username, display name, avatar and whether you are a verified member of the TokenBlox Discord server.') +
-      p('<b>From accounts you choose to link:</b> for Roblox, your Roblox user ID, username, display name and profile link; for Twitch, your Twitch user ID and username. We never receive your passwords for these services.') +
+      p('<b>From accounts you choose to link:</b> for Roblox, your Roblox user ID, username, display name and profile link; for Twitch, your Twitch user ID and username; for X, your X user ID, username, display name and profile picture link. We never receive your passwords for these services.') +
       p('<b>What you give us:</b> your display name, region, platform, settings and preferences, match chat messages, evidence links, support tickets and replies, reports about other players, and anything you send us by email.') +
       p('<b>What happens on TokenBlox:</b> matches, results, ratings, achievements, tournaments, teams, Token transactions, shop purchases, VIP, tips, referrals, notifications and moderation history.') +
       p('<b>Technical data:</b> your IP address, browser and device type, sign-in sessions, the pages and actions you use, and dates and times. We use IP addresses mainly for security and to detect several accounts playing from the same connection.') +
@@ -139,7 +139,7 @@ function privacyPage(user) {
       p('We <b>never sell</b> your personal data. We only share it with:') + ul([
         'service providers who host and run TokenBlox for us (for example hosting and storage providers), under contracts that protect your data;',
         'Discord, to run the Discord bot, ticket rooms and DMs;',
-        'Roblox or Twitch, only when you choose to link an account;',
+        'Roblox, Twitch or X, only when you choose to link an account;',
         'professional advisers such as lawyers and accountants;',
         'the police, regulators or courts when the law requires it, or to protect the rights, safety or property of TokenBlox, our players or others;',
         'a buyer or successor if TokenBlox is ever reorganised, merged or sold.'
@@ -159,7 +159,7 @@ function privacyPage(user) {
     { title: 'Security', html:
       p('We protect your data with encrypted connections, limited staff access, sign-in sessions that can be revoked, security headers, rate limits and audit logs of staff actions. No online service can be completely secure, so please keep your Discord account secure and tell us immediately if you notice anything suspicious.') },
     { title: 'Cookies', html:
-      p('TokenBlox only uses <b>essential cookies</b>: a session cookie that keeps you signed in, and a short-lived security cookie used while you link a Roblox or Twitch account. We do not use advertising or tracking cookies, so no cookie choices are needed. Your browser may also store small settings, such as a remembered filter, on your own device.') },
+      p('TokenBlox only uses <b>essential cookies</b>: a session cookie that keeps you signed in, and a short-lived security cookie used while you link a Roblox, Twitch or X account. We do not use advertising or tracking cookies, so no cookie choices are needed. Your browser may also store small settings, such as a remembered filter, on your own device.') },
     { title: 'Children', html:
       p('TokenBlox is only for people aged 18 and over. If we learn that we hold data about someone under 18, we will close the account and delete the data unless we must keep it for legal or safety reasons. If you think a child is using TokenBlox, please contact us.') },
     { title: 'Changes to this policy', html:

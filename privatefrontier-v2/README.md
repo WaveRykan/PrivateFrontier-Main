@@ -38,7 +38,7 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
 - Open public matches expire after 20 minutes (Admin → Platform; was 60) and refund the creator. Two accounts on the same internet connection cannot play each other unless staff allow it per player.
 - New match room (steps, team cards, "What to do now"), step-by-step Create match with custom entry, Your matches shows the last 5, and a monthly Match history page.
 - New Token coin (now marked TB), sharper and easier-to-read design across the site.
-- Connect and disconnect Roblox/Twitch from Profile or Settings → Connections (needs the keys below). Admin can require a linked Roblox account to play.
+- Connect and disconnect Roblox/Twitch/X from Profile or Settings → Connections (needs the keys below). Admin can require a linked Roblox account to play.
 - Skill rating with ranks (Bronze → Champion after 5 placement matches), reliability score, achievements that unlock profile items, monthly leaderboard (default) and a Rating leaderboard.
 - Challenge a player from their profile: a private match only they can join or decline.
 - Several games: Admin → Platform → Games. Players only see a game picker when more than one game is switched on.
@@ -113,6 +113,7 @@ Optional account linking. Set PUBLIC_URL to the address players use (for example
 
 - Roblox: create an OAuth 2.0 app at create.roblox.com → Credentials with scopes openid and profile, register the redirect PUBLIC_URL/connections/roblox/callback, and set ROBLOX_CLIENT_ID and ROBLOX_CLIENT_SECRET.
 - Twitch: create an app at dev.twitch.tv/console, register PUBLIC_URL/connections/twitch/callback, and set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET.
+- X (Twitter): in developer.x.com open your app → User authentication settings, turn on OAuth 2.0 with type "Web App" and Read permission, register PUBLIC_URL/connections/x/callback, and set X_CLIENT_ID and X_CLIENT_SECRET (the OAuth 2.0 Client ID and Client Secret, not the API key).
 
 Without these keys the Connect buttons explain that linking is not switched on yet.
 

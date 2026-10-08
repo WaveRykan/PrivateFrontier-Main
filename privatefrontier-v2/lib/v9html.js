@@ -101,7 +101,7 @@ function settingsPage(db,user,message=''){
       </form>
 
       <section class="panel settings-connections-card" id="connections">
-        <div class="panel-head"><div><h3>Connections</h3><span>Link your Roblox and Twitch accounts. Discord is how you sign in.</span></div></div>
+        <div class="panel-head"><div><h3>Connections</h3><span>Link your Roblox, Twitch and X accounts. Discord is how you sign in.</span></div></div>
         ${connectionsPanel(db,user,'settings')}
       </section>
     </div>
@@ -995,7 +995,7 @@ function matchHistoryPage(db,user,filters={}){
 function connectionsPanel(db,user,from='settings'){
   const linked=require('./connections');
   const c=user.connections||{},hide=Boolean(user.streamerMode?.enabled&&user.streamerMode?.hideUsername);
-  const icon={discord:'D',roblox:'R',twitch:'T'};
+  const icon={discord:'D',roblox:'R',twitch:'T',x:'X'};
   const row=(key,label,status,detail,action)=>`<div class="conn-row ${status}"><span class="conn-icon conn-${key}" aria-hidden="true">${icon[key]}</span><span class="conn-text"><b>${label}</b><small>${detail}</small></span><span class="conn-status">${status==='on'?'Connected':'Not connected'}</span><span class="conn-action">${action}</span></div>`;
   const discord=row('discord','Discord','on',hide?'Connected account':esc(user.discordUsername?'@'+user.discordUsername:'Verified Discord account'),'<span class="conn-note" title="Discord is how you sign in, so it cannot be disconnected">Used to sign in</span>');
   const provider=(key)=>{
@@ -1006,19 +1006,20 @@ function connectionsPanel(db,user,from='settings'){
       return row(key,p.label,'on',name+(conn.connectedAt?' · linked '+base.localTime(conn.connectedAt,'date'):''),`<form method="post" action="/connections/${key}/remove" data-confirm="${esc(confirm)}" data-confirm-tone="danger"><input type="hidden" name="from" value="${esc(from)}"><button class="danger-outline small" type="submit" aria-label="Disconnect ${p.label}">✕ Disconnect${p.unlinkFeeCents?' · '+money(p.unlinkFeeCents):''}</button></form>`);
     }
     const waiting=conn.relinkAvailableAt&&Date.parse(conn.relinkAvailableAt)>Date.now();
-    const detail=key==='roblox'?'Proves which Roblox account you play on.':'Shows your stream on your profile.';
+    const detail=key==='roblox'?'Proves which Roblox account you play on.':key==='x'?'Shows your X account on your profile.':'Shows your stream on your profile.';
     const action=!linked.configured(key)?`<button class="secondary small" type="button" disabled title="Staff have not switched ${p.label} linking on yet">Coming soon</button>`
       :`<a class="button primary small" href="/connections/${key}/connect?from=${esc(from)}">Connect</a>`;
     return row(key,p.label,'off',detail+(waiting?' You can link a different account in '+base.countdown(conn.relinkAvailableAt,'a moment')+'.':''),action);
   };
-  return `<div class="conn-list">${discord}${provider('roblox')}${provider('twitch')}</div>`;
+  return `<div class="conn-list">${discord}${provider('roblox')}${provider('twitch')}${provider('x')}</div>`;
 }
 // Public view of another player's linked accounts (no buttons, nothing private).
 function publicConnections(target){
   const c=target.connections||{},items=[];
   if(c.roblox?.connected)items.push(`<a class="conn-chip" href="${esc(c.roblox.profileUrl||'#')}" target="_blank" rel="noopener"><span class="conn-icon conn-roblox">R</span>@${esc(c.roblox.username)}</a>`);
   if(c.twitch?.connected)items.push(`<a class="conn-chip" href="${esc(c.twitch.profileUrl||'#')}" target="_blank" rel="noopener"><span class="conn-icon conn-twitch">T</span>@${esc(c.twitch.username)}</a>`);
-  return items.length?`<div class="conn-chips">${items.join('')}</div>`:'<p class="muted">No linked Roblox or Twitch account yet.</p>';
+  if(c.x?.connected)items.push(`<a class="conn-chip" href="${esc(c.x.profileUrl||'#')}" target="_blank" rel="noopener"><span class="conn-icon conn-x">X</span>@${esc(c.x.username)}</a>`);
+  return items.length?`<div class="conn-chips">${items.join('')}</div>`:'<p class="muted">No linked Roblox, Twitch or X account yet.</p>';
 }
 
 function rankBadge(u,small=false){

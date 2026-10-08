@@ -25,7 +25,7 @@ function policy(nonce) {
     "media-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'none'",
-    "form-action 'self' https://discord.com https://apis.roblox.com https://authorize.roblox.com https://id.twitch.tv",
+    "form-action 'self' https://discord.com https://apis.roblox.com https://authorize.roblox.com https://id.twitch.tv https://x.com https://twitter.com",
     "frame-ancestors 'self'"
   ].join('; ');
 }
