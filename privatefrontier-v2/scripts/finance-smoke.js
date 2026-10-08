@@ -712,4 +712,52 @@ const termsLib = require('../lib/terms');
   assert.ok(termsLib.lawyerItems().length >= 6, 'sections needing a lawyer are listed');
 })();
 
+
+// ---------------- F6: analytics ----------------
+const A = require('../lib/analytics');
+(function analyticsNumbersComeFromTheBooks() {
+  const db = cashDb();
+  buyFunded(db, 'usr_01', 10); buyFunded(db, 'usr_02', 5);
+  const m = cashMatch(db, 'usr_01', 'usr_02', 5);
+  _test.settle(db, m, 'usr_01', 'players', 'x');
+  const r = A.range({ range: 'all' });
+  const o = A.overview(db, r);
+  assert.equal(o.grossPaymentsCents, 1500, 'gross payments = verified orders');
+  assert.equal(o.tokensPurchased, 15000);
+  assert.equal(o.cashWinningsCents, 900);
+  assert.equal(o.cashMatchFeesCents, 100);
+  // Owed: Alpha's $9 prize (on hold) + the $5 of purchased Tokens Alpha did not stake.
+  assert.equal(o.liabilitiesCents, 1400);
+  assert.equal(o.assetsCents, 1500);
+  assert.ok(o.estimatedProfitCents <= o.assetsCents - o.liabilitiesCents, 'customer money is never counted as profit');
+  assert.equal(o.criticalIssues, 0);
+  const p = A.playerFinance(db, db.users[0]);
+  assert.equal(p.purchasesCents, 1000);
+  assert.equal(p.winningsCents, 900);
+  const credit = db.ledger.find((e) => e.userId === 'usr_01' && e.type === 'payment_credit');
+  assert.ok(/^Payment ord_/.test(A.originOf(db, credit)), 'every credit shows its origin');
+  const s = A.series(db, A.range({ range: '7d' }));
+  assert.equal(Object.values(s.purchases).reduce((x, y) => x + y, 0), 1500);
+})();
+
+(function analyticsAlerts() {
+  const db = cashDb();
+  assert.deepEqual(A.alerts(db).map((a) => a.title), []);
+  journalLib.post(db, { kind: 'test_owed', lines: [{ account: 'expense:test', currency: 'USD', amount: 5000 }, { account: 'player:usr_02:cash:available', currency: 'USD', amount: -5000 }] });
+  assert.ok(A.alerts(db).some((a) => a.title === 'Reserves are short'), 'owing more than the verified money raises an alert');
+  const at = new Date().toISOString();
+  (db.finance.orders = db.finance.orders || []).push({ id: 'ord_x1', userId: 'usr_03', status: 'charged_back', priceCents: 500, createdAt: at }, { id: 'ord_x2', userId: 'usr_03', status: 'charged_back', priceCents: 500, createdAt: at });
+  assert.ok(A.alerts(db).some((a) => a.title === 'Repeated chargebacks'));
+})();
+
+(function csvExportIsSafe() {
+  const out = A.csv([['name', 'note'], ['=HYPERLINK("http://evil")', 'a,"b"'], ['+1', '@x']]);
+  assert.ok(out.includes("\"'=HYPERLINK(\"\"http://evil\"\")\""), 'formulas are neutralised');
+  assert.ok(out.includes('"a,""b"""'), 'quotes and commas are escaped');
+  assert.ok(out.includes("'+1") && out.includes("'@x"));
+  const r = A.range({ range: 'custom', from: '2026-01-10', to: '2026-01-01' });
+  assert.ok(r.from < r.to, 'a reversed custom range is put in order');
+  assert.equal(A.range({ range: 'nonsense' }).preset, '30d');
+})();
+
 console.log('TokenBlox finance core tests passed');

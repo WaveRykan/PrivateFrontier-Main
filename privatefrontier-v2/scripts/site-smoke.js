@@ -1126,6 +1126,20 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!(live.auditLog || []).some((e) => e.action === 'country_rules_changed')) problems.push('country changes must be audited');
   }
 
+  flowsRun++; // ---- Flow: Finance F6 (Analytics: overview, players, audit, owner-only export)
+  {
+    await page('mod', '/admin/analytics', 403);
+    await page('admin', '/admin/analytics?range=all', 200, (r) => { assert.ok(r.body.includes('Customer money is never profit') && r.body.includes('an-chart'), 'the overview renders with charts'); });
+    await page('admin', '/admin/analytics?range=custom&from=2026-01-01&to=2026-12-31', 200);
+    await page('admin', '/admin/analytics/players?q=' + encodeURIComponent(ids.vortex.username), 200, (r) => assert.ok(r.body.includes('/admin/analytics/players/' + ids.vortex.id)));
+    await page('admin', '/admin/analytics/players/' + ids.vortex.id, 200, (r) => assert.ok(r.body.includes('Token transactions') && r.body.includes('PROMOTIONAL')));
+    await page('admin', '/admin/analytics/audit?range=all&action=finance', 200, (r) => assert.ok(r.body.includes('finance_grant'), 'the audit shows financial actions (the F3 grant)'));
+    const csvRes = await request('GET', '/admin/analytics/export.csv?type=ledger&range=all', { who: 'admin' });
+    if (csvRes.status !== 200 || !/text\/csv/.test(csvRes.headers['content-type'] || '') || !csvRes.body.includes('funding_ref')) problems.push('the owner CSV export failed: ' + csvRes.status);
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if (!(live.auditLog || []).some((e) => e.action === 'finance_export')) problems.push('exports must be audited');
+  }
+
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
 
   if (problems.length) {

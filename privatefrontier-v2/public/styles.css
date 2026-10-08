@@ -5400,3 +5400,35 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .residency-settings{margin:14px 0}
 .residency-settings select{flex:1 1 240px;min-width:0}
 .legal-body h3{margin:18px 0 6px}
+/* Finance F6: Admin → Analytics. Charts: one series, one hue, thin bars, recessive axis. */
+.an-tabs,.an-range{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 14px}
+.an-tabs a,.an-range a{padding:7px 12px;border-radius:99px;border:1px solid var(--hairline-2);color:var(--ink-3);font-size:13px;font-weight:600}
+.an-tabs a.active,.an-range a.active{background:var(--neon);color:#00151a;border-color:var(--neon)}
+.an-custom{display:flex;gap:6px;align-items:center;margin-left:auto;flex-wrap:wrap}
+.an-custom input{min-width:0}
+.an-alerts{display:grid;gap:8px;margin:0 0 14px}
+.an-alert{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-radius:12px;border:1px solid}
+.an-alert div{display:flex;flex-direction:column;gap:2px}
+.an-alert small{font-size:13px;color:var(--ink-2,#c9d1e0)}
+.an-critical{border-color:rgba(255,77,77,.45);background:rgba(255,77,77,.08)}
+.an-warning{border-color:rgba(255,190,60,.45);background:rgba(255,190,60,.07)}
+.an-group{margin:0 0 14px}
+.an-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:14px 18px}
+.an-stats .stat{min-width:0}
+.an-stats .stat-value{font-size:20px;overflow-wrap:anywhere}
+.an-charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 14px}
+.an-chart{margin:0;padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.an-chart figcaption{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.an-chart figcaption span{font-size:12px;color:var(--ink-3)}
+.an-chart svg{width:100%;height:auto;display:block}
+.an-bar path{fill:var(--neon)}
+.an-bar:hover path,.an-bar:focus path{fill:#7ff3ff}
+.an-bar:focus{outline:none}
+.an-axis{stroke:var(--hairline-2);stroke-width:1}
+.an-tick{fill:var(--ink-3);font-size:11px}
+.an-chart details summary{font-size:12px;color:var(--ink-3);cursor:pointer}
+.an-search{margin:0 0 14px}
+@media(max-width:1100px){.an-charts{grid-template-columns:repeat(2,minmax(0,1fr))}.an-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){.an-charts,.an-stats{grid-template-columns:minmax(0,1fr)}.an-custom{margin-left:0}}
+.an-custom input[type=date]{width:150px;flex:0 0 auto}
+.an-empty{margin:0;padding:40px 0;text-align:center;font-size:13px;color:var(--ink-3)}

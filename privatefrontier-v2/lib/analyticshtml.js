@@ -1,0 +1,106 @@
+// Admin → Analytics pages (phase F6). Charts are plain inline SVG: one series each (one hue, no
+// legend needed), thin bars with a gap, a hover tooltip on every bar and a table view.
+const base = require('./html');
+const A = require('./analytics');
+const roles = require('./roles');
+const finance = require('./finance');
+const { money } = require('./store');
+
+const esc = base.esc;
+const usd = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
+const tok = (c) => money(c);
+const t = (iso, style = 'short') => base.localTime(iso, style);
+const player = (db, id) => (db.users || []).find((u) => u.id === id);
+
+function rangeBar(r, path, extra = '') {
+  const q = (p) => path + '?range=' + p + extra;
+  return `<nav class="an-range" aria-label="Date range">${A.PRESETS.filter(([k]) => k !== 'custom').map(([k, label]) => `<a class="${r.preset === k ? 'active' : ''}" href="${q(k)}"${r.preset === k ? ' aria-current="page"' : ''}>${esc(label)}</a>`).join('')}
+    <form method="get" action="${path}" class="an-custom"><input type="hidden" name="range" value="custom"><input type="date" name="from" value="${r.fromIso.slice(0, 10)}" aria-label="From"><input type="date" name="to" value="${r.toIso.slice(0, 10)}" aria-label="To"><button class="secondary small" type="submit">Apply</button></form></nav>`;
+}
+
+// One-series bar chart. Bars are 2px apart, the top corners are rounded, and every bar has a
+// tooltip (SVG <title>, shown on hover/focus) plus a table under the chart.
+function barChart(id, title, keys, values, fmt) {
+  const W = 560, H = 180, pad = 28, n = keys.length;
+  const max = Math.max(1, ...keys.map((k) => values[k] || 0));
+  // Thin bars: each sits centred in its slot and is never wider than 28px.
+  const slot = (W - pad) / Math.max(1, n), bw = Math.max(2, Math.min(28, slot - 2));
+  const bars = keys.map((k, i) => {
+    const v = values[k] || 0, h = v > 0 ? Math.max(2, Math.round((v / max) * (H - 30))) : 0;
+    const x = pad + i * slot + (slot - bw) / 2, y = H - 18 - h, r = Math.min(4, bw / 2, h);
+    const d = h ? `M${x},${H - 18}V${y + r}Q${x},${y} ${x + r},${y}H${x + bw - r}Q${x + bw},${y} ${x + bw},${y + r}V${H - 18}Z` : '';
+ return `<g class="an-bar" tabindex="0"><rect x="${pad + i * slot}" y="0" width="${slot}" height="${H - 18}" fill="transparent"/>${d ? `<path d="${d}"/>` : ''}<title>${esc(k)}: ${esc(fmt(v))}</title></g>`;
+  }).join('');
+  const first = keys[0] || '', last = keys[keys.length - 1] || '';
+  const total = keys.reduce((s, k) => s + (values[k] || 0), 0);
+  if (!total) return `<figure class="panel an-chart" id="${id}"><figcaption><b>${esc(title)}</b><span>${esc(fmt(0))} in this range</span></figcaption><p class="an-empty">Nothing in this range.</p></figure>`;
+  return `<figure class="panel an-chart" id="${id}"><figcaption><b>${esc(title)}</b><span>${esc(fmt(total))} in this range</span></figcaption>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}: ${esc(fmt(total))} in total"><line class="an-axis" x1="${pad}" y1="${H - 18}" x2="${W}" y2="${H - 18}"/><text class="an-tick" x="0" y="12">${esc(fmt(max))}</text><text class="an-tick" x="${pad}" y="${H - 4}">${esc(first)}</text><text class="an-tick" x="${W}" y="${H - 4}" text-anchor="end">${esc(last)}</text>${bars}</svg>
+    <details><summary>Show as a table</summary><div class="table-wrap"><table class="sec-table"><thead><tr><th>${keys.length && keys[0].length === 7 ? 'Month' : 'Day'}</th><th>Value</th></tr></thead><tbody>${keys.filter((k) => values[k]).map((k) => `<tr><td>${esc(k)}</td><td>${esc(fmt(values[k]))}</td></tr>`).join('') || '<tr><td colspan="2" class="sec-empty">Nothing in this range.</td></tr>'}</tbody></table></div></details></figure>`;
+}
+
+function shell(db, user, title, active, body) {
+  const tabs = [['overview', '/admin/analytics', 'Overview'], ['players', '/admin/analytics/players', 'Players'], ['audit', '/admin/analytics/audit', 'Staff and owner audit']];
+  return base.layout({ title: title + ' · Analytics', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page analytics-page">
+    <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Analytics</h1><p class="muted">From the sealed ledger, the finance journal and provider-verified records. Times are stored in UTC and shown in your local time.</p></div></section>
+    ${base.adminNav('analytics', db, user)}
+    <nav class="an-tabs" aria-label="Analytics sections">${tabs.map(([k, href, label]) => `<a class="${active === k ? 'active' : ''}" href="${href}"${active === k ? ' aria-current="page"' : ''}>${esc(label)}</a>`).join('')}</nav>${body}</main>` });
+}
+
+function overviewPage(db, user, r) {
+  const o = A.overview(db, r), s = A.series(db, r), al = A.alerts(db);
+  const owner = roles.isOwner(user);
+  const stat = (label, value, sub = '', tone = '') => `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></article>`;
+  const group = (title, note, stats) => `<section class="panel an-group"><div class="panel-head"><div><h3>${esc(title)}</h3><span>${esc(note)}</span></div></div><div class="an-stats">${stats.join('')}</div></section>`;
+  const exp = (type) => owner ? `<a class="button secondary small" href="/admin/analytics/export.csv?type=${type}&range=${esc(r.preset)}&from=${r.fromIso.slice(0, 10)}&to=${r.toIso.slice(0, 10)}">${esc(type)} CSV</a>` : '';
+  return shell(db, user, 'Overview', 'overview', `
+    ${rangeBar(r, '/admin/analytics')}
+    ${al.length ? `<section class="an-alerts">${al.map((a) => `<div class="an-alert an-${a.tone}" role="alert"><span aria-hidden="true">${a.tone === 'critical' ? '⛔' : '⚠'}</span><div><b>${esc(a.title)}</b><small>${esc(a.text)}</small></div></div>`).join('')}</section>` : '<div class="success" role="status">No financial alerts.</div>'}
+    ${group('Money in', 'Verified payments only', [stat('GROSS PAYMENTS', usd(o.grossPaymentsCents), o.paymentsCount + ' payments'), stat('SETTLED PROCEEDS', usd(o.settledProceedsCents), 'after provider fees'), stat('PROVIDER FEES', usd(o.providerFeesCents)), stat('REFUNDS · CHARGEBACKS', usd(o.refundsCents) + ' · ' + usd(o.chargebacksCents), tok(o.chargebackExposureTokens) + ' exposure', o.chargebacksCents ? 'warn' : '')])}
+    ${group('Tokens', 'Tokens are never withdrawable', [stat('PURCHASED', tok(o.tokensPurchased), 'in this range'), stat('GIFT CARDS REDEEMED', tok(o.giftcardTokensRedeemed)), stat('PROMOTIONAL ISSUED', tok(o.promoIssued), 'free, staff, prizes'), stat('OUTSTANDING', tok(o.fundedOutstanding) + ' paid', tok(o.unfundedOutstanding) + ' promotional · ' + tok(o.restrictedTokens) + ' on hold')])}
+    ${group('Real Money', 'Winnings, withdrawals and fees', [stat('WINNINGS AWARDED', usd(o.cashWinningsCents)), stat('PAYOUTS COMPLETED', usd(o.completedPayoutsCents)), stat('PENDING WITHDRAWALS', usd(o.pendingWithdrawalsCents), 'reserved now', o.pendingWithdrawalsCents ? 'warn' : ''), stat('PLATFORM FEES', usd(o.cashMatchFeesCents), tok(o.tokenMatchFees) + ' from Token matches')])}
+    ${group('Position now', 'Customer money is never profit', [stat('VERIFIED MONEY', usd(o.assetsCents), 'held at providers'), stat('OWED TO PLAYERS', usd(o.liabilitiesCents), usd(o.reservedPrizeCents) + ' in match escrow'), stat('RESERVES NEEDED', usd(o.payoutReserveCents), o.coverage === null ? 'nothing owed' : Math.floor(o.coverage * 100) + '% covered', o.healthy ? 'good' : 'bad'), stat('EST. AVAILABLE PROFIT', usd(Math.max(0, o.estimatedProfitCents)), 'verified money − owed − reserves', o.estimatedProfitCents < 0 ? 'bad' : '')])}
+    ${group('Checks', 'Integrity, risk and failures', [stat('RECONCILIATION', o.reconciliationIssues ? o.reconciliationIssues + ' to check' : 'Clean', o.criticalIssues + ' critical', o.criticalIssues ? 'bad' : 'good'), stat('SUSPICIOUS', String(o.suspicious), 'risk flags in range', o.suspicious ? 'warn' : ''), stat('FAILED PAYMENTS', String(o.failedPayments)), stat('FAILED PAYOUTS', String(o.failedPayouts))])}
+    <section class="an-charts">
+      ${barChart('ch-purchases', 'Purchases', s.keys, s.purchases, usd)}
+      ${barChart('ch-payouts', 'Payouts completed', s.keys, s.payouts, usd)}
+      ${barChart('ch-promo', 'Promotional Tokens issued', s.keys, s.promo, tok)}
+      ${barChart('ch-fees', 'Token-match platform fees', s.keys, s.fees, tok)}
+      ${barChart('ch-players', 'Active players per day (player-days)', s.keys, s.players, (v) => String(v))}
+      ${barChart('ch-cash', 'Real Money prizes awarded', s.keys, s.cashPrizes, usd)}
+    </section>
+    ${owner ? `<section class="panel"><div class="panel-body fin-inline"><b>Export this range:</b>${['ledger', 'journal', 'audit', 'players'].map(exp).join('')}</div></section>` : ''}`);
+}
+
+function playersPage(db, user, q = '') {
+  const query = String(q || '').trim().toLowerCase();
+  const list = (db.users || []).filter((u) => !query || String(u.username || '').toLowerCase().includes(query) || u.id === query || String(u.discordUsername || '').toLowerCase().includes(query)).slice(0, 100);
+  const showBal = roles.isOwner(user) || roles.can(db, user, 'view_balances');
+  const rows = list.map((u) => { const p = A.playerFinance(db, u); return `<tr><td><a href="/admin/analytics/players/${esc(u.id)}">@${esc(u.username)}</a><small>${esc(u.id)}</small></td><td>${showBal ? esc(tok(p.pools.promo)) : '••••'}</td><td>${showBal ? esc(tok(p.pools.funded + p.pools.funded_pending)) : '••••'}</td><td>${showBal ? usd(p.cash.available) : '••••'}</td><td>${usd(p.purchasesCents)}</td><td>${usd(p.winningsCents)}</td><td>${usd(p.withdrawnCents)}</td><td>${p.holds.length ? '<span class="fin-status fin-status-failed">hold</span>' : ''}${p.flags.length ? ` <span class="fin-status fin-status-waiting">${p.flags.length} flag${p.flags.length === 1 ? '' : 's'}</span>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="8" class="sec-empty">No player matches.</td></tr>';
+  return shell(db, user, 'Players', 'players', `<form method="get" action="/admin/analytics/players" class="fin-inline an-search" role="search"><input name="q" value="${esc(q)}" placeholder="Username, Discord name or account ID" aria-label="Search players"><button class="secondary small" type="submit">Search</button></form>
+    <section class="panel"><div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Promotional</th><th>Purchased</th><th>Real Money</th><th>Purchases</th><th>Winnings</th><th>Withdrawn</th><th>Flags</th></tr></thead><tbody>${rows}</tbody></table></div></section>`);
+}
+
+function playerPage(db, user, u) {
+  const p = A.playerFinance(db, u);
+  const showBal = roles.isOwner(user) || roles.can(db, user, 'view_balances');
+  const mask = (v) => showBal ? v : '••••';
+  const stat = (label, value) => `<article class="stat"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div></article>`;
+  const ledger = (db.ledger || []).filter((e) => e.userId === u.id).slice().reverse().slice(0, 300);
+  const jrows = (db.finance?.journal || []).filter((e) => e.lines.some((l) => l.account.startsWith('player:' + u.id + ':'))).slice().reverse().slice(0, 200);
+  return shell(db, user, '@' + u.username, 'players', `<section class="panel"><div class="panel-head"><div><h3>@${esc(u.username)}</h3><span>${esc(u.id)} · Discord ${esc(u.discordUsername || '—')} · joined ${t(u.createdAt, 'date')}</span></div></div>
+    <div class="an-stats">${[stat('PROMOTIONAL', mask(tok(p.pools.promo))), stat('PURCHASED (CLEARING)', mask(tok(p.pools.funded_pending))), stat('PURCHASED', mask(tok(p.pools.funded))), stat('LOCKED', mask(tok(p.locked))), stat('REAL MONEY AVAILABLE', mask(usd(p.cash.available))), stat('ON HOLD', mask(usd(p.cash.hold))), stat('PENDING WITHDRAWAL', mask(usd(p.cash.withdrawal))), stat('WITHDRAWN', usd(p.withdrawnCents)), stat('PURCHASES', usd(p.purchasesCents)), stat('GIFT CARDS BOUGHT · REDEEMED', p.giftcardsBought + ' · ' + p.giftcardsRedeemed), stat('RECEIVED · SPENT (SHOP, VIP, TIPS)', tok(p.tokensReceived) + ' · ' + tok(p.tokensSpent)), stat('FROM STAFF', tok(p.fromStaff)), stat('CASH WINNINGS', usd(p.winningsCents)), stat('MATCHES WON · LOST', p.wins + ' · ' + p.losses), stat('REFUNDS', usd(p.refundsCents)), stat('CHARGEBACKS', String(p.chargebacks))].join('')}</div>
+    ${p.holds.length || p.flags.length || u.accountStanding !== 'good' ? `<div class="panel-body"><b>Restrictions and flags:</b><ul>${[u.accountStanding && u.accountStanding !== 'good' ? `<li>Account: ${esc(u.accountStanding)}</li>` : '', ...p.holds.map((h) => `<li>Hold: ${esc(h.reason)} (${t(h.createdAt)})</li>`), ...p.flags.map((f) => `<li>${esc(f.type)}: ${esc(f.detail)} (${t(f.createdAt)})</li>`)].join('')}</ul></div>` : ''}</section>
+    <section class="panel"><div class="panel-head"><div><h3>Token transactions</h3><span>Every credit shows where it came from.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Type</th><th>Pool</th><th>Amount</th><th>After</th><th>Origin</th><th>ID</th></tr></thead><tbody>${ledger.map((e) => `<tr><td>${t(e.createdAt)}</td><td>${esc(e.type)}</td><td>${esc(finance.POOL_LABELS[finance.poolOf(e)])}</td><td>${showBal || e.amountCents < 0 ? esc(tok(e.amountCents)) : '••••'}</td><td>${showBal && e.balanceAfterCents !== undefined ? esc(tok(e.balanceAfterCents)) : '••••'}</td><td>${e.amountCents > 0 ? esc(A.originOf(db, e)) : ''}</td><td><code>${esc(e.id)}</code></td></tr>`).join('') || '<tr><td colspan="7" class="sec-empty">No transactions.</td></tr>'}</tbody></table></div></section>
+    <section class="panel"><div class="panel-head"><div><h3>Real Money movements</h3><span>From the finance journal.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>What</th><th>Lines</th><th>ID</th></tr></thead><tbody>${jrows.map((e) => `<tr><td>${t(e.createdAt)}</td><td>${esc(e.kind)}</td><td>${e.lines.filter((l) => l.account.startsWith('player:' + u.id + ':')).map((l) => esc(l.account.split(':').slice(2).join(':')) + ' ' + esc((l.amount > 0 ? '−' : '+') + usd(Math.abs(l.amount)))).join('<br>')}</td><td><code>${esc(e.id)}</code></td></tr>`).join('') || '<tr><td colspan="4" class="sec-empty">No Real Money yet.</td></tr>'}</tbody></table></div></section>`);
+}
+
+function auditPage(db, user, r, filters) {
+  const rows = A.auditRows(db, r, filters).slice(0, 500);
+  const name = (id) => player(db, id)?.username || '';
+  return shell(db, user, 'Audit', 'audit', `${rangeBar(r, '/admin/analytics/audit', (filters.actor ? '&actor=' + encodeURIComponent(filters.actor) : '') + (filters.action ? '&action=' + encodeURIComponent(filters.action) : ''))}
+    <form method="get" action="/admin/analytics/audit" class="fin-inline an-search"><input type="hidden" name="range" value="${esc(r.preset)}"><input name="actor" value="${esc(filters.actor || '')}" placeholder="Staff @username" aria-label="Staff member"><input name="action" value="${esc(filters.action || '')}" placeholder="Action contains (grant, withdrawal, gift_card…)" aria-label="Action"><button class="secondary small" type="submit">Filter</button></form>
+    <section class="panel"><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Who</th><th>Role</th><th>Action</th><th>Target</th><th>Amount / details</th><th>Reason</th></tr></thead><tbody>${rows.map((e) => { const a = e.after || {}; const amt = a.amountCents !== undefined ? (a.kind === 'cash' ? usd(a.amountCents) : tok(a.amountCents)) : ''; return `<tr><td>${t(e.createdAt, 'datetime')}</td><td>${e.actorUserId ? '@' + esc(name(e.actorUserId)) : 'System'}</td><td>${esc(e.actorRole || '')}</td><td>${esc(e.action)}</td><td>${esc(e.targetType || '')}${e.targetType === 'user' ? ' @' + esc(name(e.targetId)) : e.targetId ? ' ' + esc(e.targetId) : ''}</td><td>${esc(amt)}${a.fundingSourceId ? `<small>funding ${esc(a.fundingSourceId)}</small>` : ''}${a.transactionId ? `<small>${esc(a.transactionId)}</small>` : ''}</td><td>${esc(e.reason || '')}</td></tr>`; }).join('') || '<tr><td colspan="7" class="sec-empty">No financial actions in this range.</td></tr>'}</tbody></table></div></section>`);
+}
+
+module.exports = { overviewPage, playersPage, playerPage, auditPage, barChart };

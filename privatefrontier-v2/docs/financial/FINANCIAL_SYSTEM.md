@@ -30,6 +30,19 @@ Contents
 
 ---
 
+## Build status (October 2026)
+
+Phases F2 to F7 are built, each in its own pull request, and all of them are **switched off**. Real money cannot be switched on until every launch condition in Admin → Finance is met, and today none of the outside conditions are: legal approval, a payment provider, a payout provider, KYC, an allowed country, and PostgreSQL. Phase G is still to do and needs the owner decisions in section 18.
+
+| Phase | Module(s) | Tests |
+|---|---|---|
+| F2 Ledger core | `lib/finance.js`, seal v2 in `lib/security.js` | `npm run test:finance` |
+| F3 Owner security | `lib/mfa.js`, `lib/financeAdmin.js`, Admin → Finance | test G, example C |
+| F4 Payments | `lib/journal.js`, `lib/payments.js`, paid gift cards | tests C, F, H, I |
+| F5 Real Money | `lib/cash.js` | tests A, B, D, E, J |
+| F6 Analytics | `lib/analytics.js`, Admin → Analytics | numbers, alerts, CSV |
+| F7 Countries and terms | `lib/countries.js`, `lib/terms.js`, Admin → Countries | geolocation, fail closed |
+
 ## 1. Existing systems and their status
 
 TokenBlox today is a **play-money** platform. Nobody can pay real money on the website, and

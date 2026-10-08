@@ -1642,6 +1642,10 @@ async function handler(req, res) {
     return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
   }
 
+  if (await require('./lib/analyticsRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, requirePermission, audit, views
+  })) return;
+
   if (await require('./lib/countryRoutes').handle({
     req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, currentUser
   })) return;

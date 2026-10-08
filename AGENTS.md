@@ -185,6 +185,11 @@ Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
   - Use `countries.blockMessage(db, req, user, feature)`. A site block leaves `siteAllowedPath` reachable (wallet, withdrawals, support, legal, sign-in).
   - Admin → Countries: search, ticked or all shown, owner plus two-step code, audited.
   - Money terms: `/terms/money/(payments|cash|withdrawals)`, versioned and hashed. Acceptance is kept in `db.finance.termsAcceptances` and required before purchase, cash stake and withdrawal. Texts are drafts with `[LAWYER]` markers (`terms.lawyerItems()`).
+- F6 Admin → Analytics (`lib/analytics.js`, `lib/analyticshtml.js`, `lib/analyticsRoutes.js`, `finance_view`):
+  - Shows the overview (payments, Tokens, Real Money, position, checks), six one-series SVG bar charts with tooltips and table views, alerts, per-player finance (the origin of every credit), and the staff and owner audit.
+  - Ranges: today, yesterday, 7d, 30d, month, year, all, custom. Times are stored in UTC and shown locally.
+  - CSV export (`/admin/analytics/export.csv?type=ledger|journal|audit|players`) is owner only and audited, with formula-injection cells neutralised.
+  - Estimated profit is verified money minus everything owed and reserved; customer money is never profit.
 
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 
