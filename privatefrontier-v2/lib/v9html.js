@@ -53,12 +53,16 @@ function notice(message=''){
   return `<div class="${tone}" role="${tone==='error'?'alert':'status'}">${esc(message)}</div>`;
 }
 
-function onboardingPage(db,user,message=''){
-  return base.layout({title:'Finish setup',user,active:'settings',body:`<main class="app-shell narrow">
-    <section class="page-head"><div><div class="eyebrow">WELCOME TO TOKENBLOX</div><h1>Finish your player setup</h1><p class="muted">Two quick choices help us show the right matches. You can change these later.</p></div></section>
-    ${notice(message)}
-    <section class="onboarding-progress"><span class="done">1 Discord verified</span><span>2 Platform & region</span><span>3 Roblox · optional</span><span>4 Done</span></section>
-    <form method="post" action="/onboarding" class="panel form-panel stack">
+// Account setup (and the Roblox confirmation opened from Settings / Profile). See lib/onboarding.js.
+function onboardingPage(db,user,opts={}){
+  const ob=require('./onboarding');
+  const from=opts.from||'setup',setup=from==='setup',message=opts.message||'',fee=money(Number(opts.unlinkCents??300));
+  const home=setup?'/onboarding':'/connections/roblox?from='+from,checkHref=home+(home.includes('?')?'&':'?')+'check=1';
+  const stepNow=setup?ob.step(user):3;
+  const progress=setup?`<ol class="ob-steps" aria-label="Setup progress">${[['Discord','Verified at sign-in'],['Platform & region','Your matches'],['Roblox account','Through Bloxlink'],['Ready','Start playing']].map(([t,sub],i)=>{const n=i+1,state=n<stepNow||n===1?'done':n===stepNow?'current':'todo';return `<li class="ob-step ${state}"${state==='current'?' aria-current="step"':''}><span class="ob-step-num" aria-hidden="true">${state==='done'?'✓':n}</span><span><b>${t}</b><small>${sub}</small></span></li>`}).join('')}</ol>`:'';
+  const help=`<div class="ob-help">Need help? <a href="/support">Contact support</a>${setup?' · <form method="post" action="/logout" class="ob-inline-form"><button class="link-button" type="submit">Sign out</button></form>':''}</div>`;
+  const preferences=`<form method="post" action="/onboarding" class="panel form-panel stack ob-card">
+      <div class="ob-card-head"><span class="ob-badge">Step 2 of 4</span><h2>Platform & region</h2><p class="muted">These choices help us show you the right matches. You can change them later in Settings.</p></div>
       <label>Your main platform</label>
       <div class="radio-grid three">
         ${['pc','mobile','both'].map(v=>`<label class="choice compact-choice"><input type="radio" name="platform" value="${v}" ${String(user.platformPreference||'both')===v?'checked':''}><span>${v==='pc'?'PC':v==='mobile'?'Mobile':'Both'}</span></label>`).join('')}
@@ -69,9 +73,64 @@ function onboardingPage(db,user,message=''){
       </div>
       <label>Also willing to play <span class="field-note">Optional</span></label>
       <div class="check-grid">${db.settings.regions.map(v=>`<label><input type="checkbox" name="acceptableRegion" value="${esc(v)}" ${(user.acceptableRegions||[]).includes(v)?'checked':''}> ${esc(v)}</label>`).join('')}</div>
-      <div class="neutral-box onboarding-connection"><b>Roblox connection · Coming Soon</b><span>Roblox linking is optional and is not faked in V9. You can finish setup now and connect it later when verified Roblox OAuth/API support is enabled.</span></div>
-      <button class="primary big" type="submit">Finish setup</button>
-    </form>
+      <button class="primary big" type="submit">Save and continue</button>
+    </form>`;
+  const r=ob.storedResult(user),acct=r?.account;
+  const accountCard=(a)=>`<div class="ob-account">${a.avatarUrl?`<img class="ob-avatar" src="${esc(a.avatarUrl)}" alt="" width="84" height="84" referrerpolicy="no-referrer">`:`<span class="ob-avatar ob-avatar-empty" aria-hidden="true">${esc(String(a.username||'R').slice(0,1).toUpperCase())}</span>`}<div class="ob-account-text"><small>Found through Bloxlink</small><b>${esc(a.displayName||a.username)}</b><span>@${esc(a.username)}</span><a href="${esc(a.profileUrl)}" target="_blank" rel="noopener noreferrer">View Roblox profile ↗</a></div></div>`;
+  const stepBadge=setup?'<span class="ob-badge">Step 3 of 4</span>':'<span class="ob-badge">Roblox</span>';
+  const later=setup&&ob.canDefer(user)?`<form method="post" action="/onboarding/roblox/later" class="ob-inline-form"><button class="secondary" type="submit">Continue for now</button></form>`:'';
+  let roblox='';
+  if(!r||r.state==='unchecked'){
+    roblox=`<section class="panel ob-card">${stepBadge}<h2>Connect your Roblox account</h2><p class="muted">We look up the Roblox account you verified with Bloxlink in our Discord server.</p><div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Bloxlink</a></div></section>`;
+  }else if(r.state==='found'&&acct){
+    roblox=`<section class="panel ob-card ob-found">${stepBadge}<h2>We found your Roblox account</h2>
+      ${accountCard(acct)}
+      <p class="ob-question">Is this the Roblox account you want to connect to your TokenBlox profile?</p>
+      <div class="ob-actions"><button class="primary" type="button" data-open-dialog="obConfirm">Confirm Account</button><a class="button secondary" href="${esc(checkHref)}">Try Again</a></div>
+      <p class="ob-note">Not the right account? Run <b>/verify</b> again in our Discord server to change it with Bloxlink, then press Try Again.</p>
+    </section>
+    <dialog class="ob-dialog" id="obConfirm" aria-labelledby="obConfirmTitle"><form method="post" action="/onboarding/roblox/confirm">
+      <input type="hidden" name="robloxId" value="${esc(acct.userId)}"><input type="hidden" name="from" value="${esc(from)}">
+      <h3 id="obConfirmTitle">Are you sure you want to connect this Roblox account?</h3>
+      <div class="ob-dialog-account">${acct.avatarUrl?`<img class="ob-avatar sm" src="${esc(acct.avatarUrl)}" alt="" width="44" height="44" referrerpolicy="no-referrer">`:''}<span><b>${esc(acct.displayName||acct.username)}</b><small>@${esc(acct.username)}</small></span></div>
+      <p>Once connected, disconnecting your Roblox account will cost ${esc(fee)}. Please make sure this is the correct account before continuing.</p>
+      <footer><button class="secondary" type="button" data-close-dialog="obConfirm">Go Back</button><button class="primary" type="submit">Confirm &amp; Connect</button></footer>
+    </form></dialog>`;
+  }else if(r.state==='taken'&&acct){
+    roblox=`<section class="panel ob-card ob-warn">${stepBadge}<h2>This Roblox account is already in use</h2>
+      ${accountCard(acct)}
+      <p class="ob-note">This Roblox account is already connected to another TokenBlox player, so it can't be connected again. Verify a different Roblox account with Bloxlink (<b>/verify</b> in our Discord server), then press Check Again. If this is your account, contact support.</p>
+      <div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Again</a><a class="button secondary" href="/support">Contact support</a></div>
+    </section>`;
+  }else if(r.state==='not_verified'){
+    roblox=`<section class="panel ob-card">${stepBadge}<h2>Verify your Roblox account with Bloxlink</h2>
+      <p class="muted">Your Discord account isn't verified with Bloxlink yet. It only takes a minute:</p>
+      <ol class="ob-howto">
+        <li><b>Open our Discord server.</b> <a href="/discord" target="_blank" rel="noopener">Join or open the TokenBlox Discord ↗</a></li>
+        <li><b>Run <code>/verify</code></b> in any channel (Bloxlink), or open <a href="https://blox.link/verify" target="_blank" rel="noopener noreferrer">blox.link/verify ↗</a>, and sign in with the Roblox account you play on.</li>
+        <li><b>Come back here and press Check Again.</b> We'll find your account automatically.</li>
+      </ol>
+      <div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Again</a></div>
+    </section>`;
+  }else if(r.state==='error'){
+    roblox=`<section class="panel ob-card ob-warn">${stepBadge}<h2>We couldn't check Bloxlink right now</h2>
+      <p class="muted">${esc(r.message||'Bloxlink could not be reached.')}</p>
+      <div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Again</a>${later}</div>
+      ${later?'<p class="ob-note">If this keeps happening you can finish setup now and connect Roblox later in Settings → Connections.</p>':''}
+    </section>`;
+  }else{
+    roblox=`<section class="panel ob-card">${stepBadge}<h2>Roblox verification isn't switched on yet</h2>
+      <p class="muted">You can finish setup now and connect your Roblox account later in Settings → Connections.</p>
+      <div class="ob-actions">${later||'<a class="button secondary" href="/settings#connections">Back to Settings</a>'}</div>
+    </section>`;
+  }
+  const title=setup?'Set up your account':'Connect your Roblox account';
+  return base.layout({title,user,active:'settings',body:`<main class="app-shell narrow ob-shell">
+    <section class="page-head"><div><div class="eyebrow">${setup?'WELCOME TO TOKENBLOX':'CONNECTIONS'}</div><h1>${title}</h1><p class="muted">${setup?'A few quick steps and you are ready to play. Your progress is saved as you go.':'Connect the Roblox account you verified with Bloxlink in our Discord server.'}</p></div></section>
+    ${notice(message)}
+    ${progress}
+    ${setup&&stepNow===2?preferences:roblox}
+    ${help}
   </main>`});
 }
 
@@ -1008,7 +1067,7 @@ function connectionsPanel(db,user,from='settings'){
     const waiting=conn.relinkAvailableAt&&Date.parse(conn.relinkAvailableAt)>Date.now();
     const detail=key==='roblox'?'Your Roblox account verified with Bloxlink in our Discord server. Not verified yet? Run /verify there first.':key==='x'?'Shows your X account on your profile.':'Shows your stream on your profile.';
     const action=!linked.configured(key)?`<button class="secondary small" type="button" disabled title="Staff have not switched ${p.label} linking on yet">Coming soon</button>`
-      :`<a class="button primary small" href="/connections/${key}/connect?from=${esc(from)}">Connect</a>`;
+      :`<a class="button primary small" href="${key==='roblox'?'/connections/roblox?from='+esc(from):'/connections/'+key+'/connect?from='+esc(from)}">Connect</a>`;
     return row(key,p.label,'off',detail+(waiting?' You can link a different account in '+base.countdown(conn.relinkAvailableAt,'a moment')+'.':''),action);
   };
   return `<div class="conn-list">${discord}${provider('roblox')}${provider('twitch')}${provider('x')}</div>`;

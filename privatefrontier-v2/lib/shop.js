@@ -182,7 +182,7 @@ function vipReminders(db, nowMs = Date.now()) {
 const SHOP_DEFAULTS = {
   vipCents: 300, vipDays: 30, vipMatchLimit: 3, normalMatchLimit: 1, vipReportDelaySeconds: 60,
   streakShieldCents: 150, streakShieldMax: 3,
-  resetStatsCents: 200, resetEarningsCents: 300, resetAllCents: 400, unlinkCents: 200, resetCooldownDays: 30,
+  resetStatsCents: 200, resetEarningsCents: 300, resetAllCents: 400, unlinkCents: 300, resetCooldownDays: 30,
   stickerSendSeconds: 8,
   // When only one captain reports, that report wins after this long (VIP reporters sooner).
   autoWinMinutes: 10, vipAutoWinMinutes: 5

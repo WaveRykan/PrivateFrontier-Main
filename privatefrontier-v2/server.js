@@ -22,6 +22,7 @@ const legal = require('./lib/legal');
 const tournamentSettings = require('./lib/tournamentSettings');
 const identity = require('./lib/identity');
 const roles = require('./lib/roles');
+const onboarding = require('./lib/onboarding');
 
 const PORT = Number(process.env.PORT || 3000);
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
@@ -138,6 +139,16 @@ function requireUser(req, res, db) {
     const why = auth.user.bannedAt ? (auth.user.banReason ? ' Reason: ' + auth.user.banReason : '') : (auth.user.standingReason ? ' Reason: ' + auth.user.standingReason : '');
     send(res, 403, views.bannedPage((auth.user.bannedAt ? 'This account has been blocked by the owner.' : 'This account is suspended' + until + '.') + why + ' Contact support in Discord if you believe this is a mistake.'));
     return null;
+  }
+  // New players finish account setup first (lib/onboarding.js). Setup, support, help and
+  // signing out stay open.
+  if (onboarding.needsSetup(auth.user)) {
+    const here = safePath(String(req.url || '/'));
+    if (!onboarding.setupAllowed(here)) {
+      if (here.startsWith('/api/') || /json/i.test(String(req.headers.accept || ''))) sendJson(res, 403, { message: onboarding.SETUP_MESSAGE, setup: '/onboarding' });
+      else redirect(res, '/onboarding?msg=' + encodeURIComponent(onboarding.SETUP_MESSAGE));
+      return null;
+    }
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
   auth.user.balanceCents = userBalance(db, auth.user.id);
@@ -1375,7 +1386,7 @@ async function handler(req, res) {
       }
       if (user.isAdmin) security.logEvent(db, { type: knownDevice ? 'staff_signin' : 'staff_signin_new_device', severity: knownDevice ? 'info' : 'medium', ip: requestIp, userId: user.id, detail: '@' + user.username + ' (' + (roles.ROLE_LABELS[roles.roleOf(user)] || 'Staff') + ') signed in' + (knownDevice ? '.' : ' from a new device or network.') });
       saveDb(db);
-      const needsOnboarding = !user.onboarding?.completedAt;
+      const needsOnboarding = onboarding.needsSetup(user);
       return redirect(res, needsOnboarding ? '/onboarding' : (linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. TokenBlox account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.')), {
         'Set-Cookie': [sessionCookie(sessionToken), clearOauthStateCookie(), clearReferralCookie()]
       });
