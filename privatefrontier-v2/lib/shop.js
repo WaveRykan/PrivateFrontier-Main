@@ -78,8 +78,34 @@ const AVATAR_ART = {
   blox_knight: () => torso('#8f9ea8', '<path d="M32 45v24" stroke="#6d7c86" stroke-width="3"/>') + '<rect x="17" y="12" width="30" height="30" rx="7" fill="#b9c6ce"/><rect x="21" y="23.5" width="22" height="5" rx="2" fill="#1e252b"/><path d="M32 12v30" stroke="#93a2ab" stroke-width="2"/><path d="M28 12c0-6 3-9 9-9-1 4-2 6-5 9z" fill="#d32f3a"/>',
   blox_astro: () => torso('#e9eef2', '<rect x="36" y="51" width="9" height="6" rx="1.5" fill="#2b7bd8"/>') + '<circle cx="32" cy="28" r="18" fill="#f4f7f9"/><rect x="20" y="19" width="24" height="18" rx="8" fill="#1a3b66"/><path d="M24 23c3-2 7-2 9-1" stroke="#9fd3ff" stroke-width="2.4" stroke-linecap="round" fill="none"/>',
   blox_robot: () => torso('#55697a', '<circle cx="32" cy="55" r="4" fill="#00e5ff"/>') + '<rect x="18" y="14" width="28" height="27" rx="5" fill="#8396a6"/><rect x="23" y="22" width="7" height="5" rx="1.5" fill="#00e5ff"/><rect x="34" y="22" width="7" height="5" rx="1.5" fill="#00e5ff"/><path d="M25 34h14M25 34v2M29 34v2M33 34v2M37 34v2" stroke="#2c3a46" stroke-width="2"/><path d="M32 14V7" stroke="#8396a6" stroke-width="2.4"/><circle cx="32" cy="6" r="2.8" fill="#ff5a5f"/>',
+  // Free starter avatars (common): every new player gets one of these at random.
+  starter_cap: () => torso('#d64545') + head('#f0c29a') + face() + '<path d="M17.5 21c0-8 6.5-12 14.5-12s14.5 4 14.5 12z" fill="#d64545"/><rect x="30" y="18.5" width="22" height="3.6" rx="1.8" fill="#a83232"/>',
+  starter_headset: () => torso('#2bb3a3') + head('#e2b386') + face() + '<path d="M16.5 27c0-11 7-16 15.5-16s15.5 5 15.5 16" stroke="#1f2a33" stroke-width="3" fill="none"/><rect x="13" y="24" width="6" height="10" rx="2.5" fill="#1f2a33"/><rect x="45" y="24" width="6" height="10" rx="2.5" fill="#1f2a33"/><path d="M15.5 33q2 6 9 6" stroke="#1f2a33" stroke-width="2" fill="none"/>',
+  starter_beanie: () => torso('#7b5cd6') + head('#f5cd3b') + face() + '<path d="M17.5 22c0-8.5 6.5-13 14.5-13s14.5 4.5 14.5 13z" fill="#7b5cd6"/><rect x="17" y="19" width="30" height="4.5" rx="2" fill="#5a3fb0"/><circle cx="32" cy="8.5" r="3.2" fill="#c9b8ff"/>',
+  starter_glasses: () => torso('#f08a1c') + head('#c98f63') + face('#1b1b1f', 'smile') + '<rect x="22.5" y="22" width="9" height="8" rx="2.5" fill="none" stroke="#1b1b1f" stroke-width="2"/><rect x="32.5" y="22" width="9" height="8" rx="2.5" fill="none" stroke="#1b1b1f" stroke-width="2"/><path d="M31.5 25h1" stroke="#1b1b1f" stroke-width="2"/><path d="M18 16c3-4 8-5 14-5s11 1 14 5" stroke="#3b2414" stroke-width="5" fill="none"/>',
+  starter_bandana: () => torso('#3a9b4f') + head('#f0c29a') + face() + '<rect x="17.5" y="15" width="29" height="6" rx="2" fill="#2f6fd6"/><circle cx="23" cy="18" r="1" fill="#fff"/><circle cx="30" cy="18" r="1" fill="#fff"/><circle cx="37" cy="18" r="1" fill="#fff"/><path d="M46 17l7-3-2 7z" fill="#2f6fd6"/>',
   blox_king: () => torso('#6c2bb0', '<path d="M12 50h40" stroke="#ffcf3d" stroke-width="3"/><path d="M32 45v24" stroke="#ffcf3d" stroke-width="2.4"/>') + head('#f5cd3b') + face() + '<path d="M17.5 17l4-9 5.5 6 5-8 5 8 5.5-6 4 9z" fill="#ffcf3d" stroke="#d99a00" stroke-width="1"/><circle cx="32" cy="12" r="1.8" fill="#e53935"/><circle cx="23.5" cy="14" r="1.4" fill="#29b6f6"/><circle cx="40.5" cy="14" r="1.4" fill="#29b6f6"/>'
 };
+const STARTER_AVATARS = [
+  { id: 'starter_cap', name: 'Cap Kid' }, { id: 'starter_headset', name: 'Headset Gamer' }, { id: 'starter_beanie', name: 'Beanie' },
+  { id: 'starter_glasses', name: 'Glasses' }, { id: 'starter_bandana', name: 'Bandana' }
+];
+function randomStarterAvatar() { return STARTER_AVATARS[require('crypto').randomInt(STARTER_AVATARS.length)].id; }
+
+// Every avatar, title, border and sticker that exists, with a readable name. Used for the
+// owner's locker, staff gifting and checks on what may be equipped.
+const BASE_COSMETICS = {
+  avatar: [['default', 'Default'], ['cyan', 'Cyan'], ['scarlet', 'Scarlet'], ['violet', 'Violet'], ['gold', 'Gold'], ['emerald', 'Emerald']],
+  title: [['newbie', 'Newbie'], ['challenger', 'Challenger'], ['veteran', 'Veteran'], ['champion', 'Champion'], ['elite', 'Elite']],
+  border: [['cyan', 'Cyan'], ['scarlet', 'Scarlet'], ['gold', 'Gold'], ['diamond', 'Diamond']]
+};
+function allCosmetics() {
+  const out = { avatar: [...BASE_COSMETICS.avatar, ...STARTER_AVATARS.map((x) => [x.id, x.name + ' (starter)'])], title: [...BASE_COSMETICS.title], border: [...BASE_COSMETICS.border], sticker: [] };
+  for (const item of ITEMS) out[item.type].push([item.id, item.name + ' (' + RARITIES[item.rarity].name + ')']);
+  for (const st of require('./stickers').STICKERS) out.sticker.push([st.id, st.name]);
+  return out;
+}
+
 function avatarArt(itemId) {
   const draw = AVATAR_ART[itemId];
   if (!draw) return '';
@@ -157,7 +183,9 @@ const SHOP_DEFAULTS = {
   vipCents: 300, vipDays: 30, vipMatchLimit: 3, normalMatchLimit: 1, vipReportDelaySeconds: 60,
   streakShieldCents: 150, streakShieldMax: 3,
   resetStatsCents: 200, resetEarningsCents: 300, resetAllCents: 400, unlinkCents: 200, resetCooldownDays: 30,
-  stickerSendSeconds: 8
+  stickerSendSeconds: 8,
+  // When only one captain reports, that report wins after this long (VIP reporters sooner).
+  autoWinMinutes: 10, vipAutoWinMinutes: 5
 };
 function shopSettings(db) {
   const saved = db?.settings?.shop || {};
@@ -176,6 +204,11 @@ function vipNameStyle(user) {
   return VIP_NAME_STYLES.some(([k]) => k === key) ? key : 'gold';
 }
 // VIP perk: VIP captains can report a result sooner after the start.
+// How long the other captain has to report after the first report, before it wins.
+function autoWinMs(db, reporter, nowMs = Date.now()) {
+  const s = shopSettings(db);
+  return Math.max(1, isVip(reporter, nowMs) ? s.vipAutoWinMinutes : s.autoWinMinutes) * 60000;
+}
 function reportOpensAt(db, match, user, nowMs = Date.now()) {
   const normal = Date.parse(match.resultAvailableAt || 0) || 0;
   if (!normal || !isVip(user, nowMs) || !match.startedAt) return normal;
@@ -191,6 +224,7 @@ function vipPerks(db) {
     ['report', 'Quicker Submission Time', 'Report your match result after ' + Math.round(s.vipReportDelaySeconds) + ' seconds instead of ' + Math.round(Number(db?.settings?.resultDelaySeconds || 120)) + '.'],
     ['giveaways', 'Giveaways', 'Enter VIP giveaways for free Tokens. Winners are drawn automatically when a giveaway ends.'],
     ['support', 'Priority Support', 'Your support tickets go to the top of the staff queue and are marked VIP, on the website and in Discord.'],
+    ['autowin', 'Faster Unanswered Wins', 'If you report a result and the other side never answers, the win is yours after ' + s.vipAutoWinMinutes + ' minutes instead of ' + s.autoWinMinutes + '.'],
     ['matches', 'Multiple Matches at the Same Time', 'Have up to ' + s.vipMatchLimit + ' unfinished matches at once. Without VIP it is ' + s.normalMatchLimit + '.']
   ];
 }
@@ -324,5 +358,5 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
 module.exports = {
   RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
   findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip,
-  SHOP_DEFAULTS, shopSettings, matchLimitFor, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool
+  SHOP_DEFAULTS, shopSettings, matchLimitFor, autoWinMs, STARTER_AVATARS, randomStarterAvatar, allCosmetics, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool
 };

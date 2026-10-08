@@ -29,6 +29,7 @@ const cosmeticCatalog={
 };
 for(const item of require('./shop').ITEMS)cosmeticCatalog[item.type].add(item.id);
 cosmeticCatalog.sticker=new Set(require('./stickers').STICKERS.map(x=>x.id));
+for(const [type,list] of Object.entries(require('./shop').allCosmetics()))for(const [itemId] of list)cosmeticCatalog[type].add(itemId);
 const cosmeticField={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders',sticker:'ownedStickers'};
 const matchOfferTtlMs=5*60*1000;
 
@@ -394,7 +395,14 @@ function applyDeadlines(db,match){
     claim.resolvedAt=now();
     changed=settle(db,match,winner,'no-show','The opponent did not answer the no-show claim in time')||changed;
   }
-  if(['active','confirming'].includes(match.status)&&match.resultSubmissionDeadlineAt&&Date.now()>new Date(match.resultSubmissionDeadlineAt).getTime()){
+  // Only one captain reported and the other never answered: the report stands. If staff
+  // were called in the meantime, staff decide instead.
+  if(match.status==='confirming'&&(match.reports||[]).length===1&&match.reportAnswerBy&&Date.now()>Date.parse(match.reportAnswerBy)){
+    if(match.staffCall&&match.staffCall.open){match.status='staff_review';addSystem(match,'The other captain did not report in time, but staff were called, so staff decide this match.','staff_review');changed=true;}
+    else{const rep=match.reports[0],reporter=db.users.find(u=>u.id===rep.reporterId);match.finalScore=rep.score||null;
+      changed=settle(db,match,rep.winnerId,'no-response','@'+(reporter?.username||'The captain')+' reported and the other captain did not answer in time')||changed;}
+  }
+  if(['active','confirming'].includes(match.status)&&!(match.reportAnswerBy&&(match.reports||[]).length===1)&&match.resultSubmissionDeadlineAt&&Date.now()>new Date(match.resultSubmissionDeadlineAt).getTime()){
     if((match.reports||[]).length<2){
       match.status='staff_review';addSystem(match,'Result submission window expired. Match moved to staff review.','staff_review');changed=true;
     }
@@ -914,8 +922,17 @@ async function handle(ctx){
   const cosmeticAdmin=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/cosmetics$/);
   if(req.method==='POST'&&cosmeticAdmin){
     const auth=requirePermission(req,res,db,'cosmetics');if(!auth)return true;const target=db.users.find(u=>u.id===cosmeticAdmin[1]);
-    const body=await parseBody(req),back=moderation.adminReturn(body),type=String(body.type||''),item=String(body.item||''),action=String(body.action||'grant');
+    const body=await parseBody(req),back=moderation.adminReturn(body),combo=String(body.item||'').match(/^(avatar|title|border|sticker|all):(.+)$/),type=combo?combo[1]:String(body.type||''),item=combo?combo[2]:String(body.item||''),action=String(body.action||'grant');
     if(!target)return redirect(res,moderation.withMsg(back,'Player not found.')),true;if(!require('./roles').canActOn(auth.user,target))return redirect(res,moderation.withMsg(back,'You can only do this to players ranked below you.')),true;
+    if(type==='all'){
+      // Owner only: every item that exists, in one go.
+      if(!require('./roles').isOwner(auth.user))return redirect(res,moderation.withMsg(back,'Only the owner can give everything at once.')),true;
+      let added=0;
+      for(const [t,set] of Object.entries(cosmeticCatalog)){const f=cosmeticField[t];target[f]=Array.isArray(target[f])?target[f]:[];for(const id of set){if(id==='none'||target[f].includes(id))continue;target[f].push(id);added++;}}
+      audit(db,{actorUserId:auth.user.id,action:'profile_cosmetic_granted_all',targetType:'user',targetId:target.id,after:{added}});
+      notify(db,target.id,'shop','You got every item','The owner gave you every avatar, title, border and sticker.','/profile?customize=1');
+      saveDb(db);return redirect(res,moderation.withMsg(back,'@'+target.username+' now owns everything ('+added+' new items).')),true;
+    }
     const field=cosmeticField[type];
     if(!field||!cosmeticCatalog[type]?.has(item))return redirect(res,moderation.withMsg(back,'Invalid cosmetic item.')),true;
     target[field]=Array.isArray(target[field])?target[field]:[];
@@ -1414,7 +1431,14 @@ async function handle(ctx){
     const openClaim=m.noShowClaim&&!m.noShowClaim.answeredAt&&!m.noShowClaim.resolvedAt?m.noShowClaim:null;
     if(openClaim&&!sideIds(m,auth.user.id===m.creatorId?'creator':'joiner').includes(openClaim.byUserId)){openClaim.answeredAt=now();openClaim.answeredByUserId=auth.user.id;addSystem(m,'@'+auth.user.username+' reported a result, which answers the no-show claim.','no_show_answered',auth.user.id);}
     m.reports.push({reporterId:auth.user.id,winnerId,score,disputeReason:reason,createdAt:now()});addSystem(m,'Captain @'+auth.user.username+' submitted a match result.','result_submitted',auth.user.id);
-    const other=opponentId(m,auth.user.id);if(other)notify(db,other,'match_result','Opponent submitted a result','Captain @'+auth.user.username+' submitted their result.','/matches/'+m.id);m.status='confirming';
+    const other=opponentId(m,auth.user.id);
+    if(m.reports.length===1){
+      // The other captain now has a fixed time to answer; after that this report wins.
+      const wait=shop.autoWinMs(db,auth.user);m.reportAnswerBy=new Date(Date.now()+wait).toISOString();
+      if(Date.parse(m.resultSubmissionDeadlineAt||0)<Date.parse(m.reportAnswerBy))m.resultSubmissionDeadlineAt=m.reportAnswerBy;
+      if(other)notify(db,other,'match_result','Report your result','Your opponent reported '+(winnerId===auth.user.id?'a win':'a loss')+'. Report within '+Math.round(wait/60000)+' minutes, or their report counts.','/matches/'+m.id);
+    }else if(other)notify(db,other,'match_result','Opponent submitted a result','Captain @'+auth.user.username+' submitted their result.','/matches/'+m.id);
+    m.status='confirming';
     if(m.reports.length>=2){
       if(m.reports[0].winnerId===m.reports[1].winnerId){
         const [s1,s2]=[m.reports[0].score,m.reports[1].score];
@@ -1675,7 +1699,8 @@ async function handle(ctx){
     const int=(k,min,max)=>{const n=Number(body[k]);return Number.isInteger(n)&&n>=min&&n<=max?n:null;};
     const next={vipCents:cents('vipTokens',50,1000000),vipDays:int('vipDays',1,365),vipMatchLimit:int('vipMatchLimit',1,10),normalMatchLimit:int('normalMatchLimit',1,10),vipReportDelaySeconds:int('vipReportDelaySeconds',0,600),
       resetStatsCents:cents('resetStatsTokens',0,1000000),resetEarningsCents:cents('resetEarningsTokens',0,1000000),resetAllCents:cents('resetAllTokens',0,1000000),unlinkCents:cents('unlinkTokens',0,1000000),resetCooldownDays:int('resetCooldownDays',0,365),
-      streakShieldCents:cents('streakShieldTokens',0,1000000),streakShieldMax:int('streakShieldMax',1,20),stickerSendSeconds:int('stickerSendSeconds',0,120)};
+      streakShieldCents:cents('streakShieldTokens',0,1000000),streakShieldMax:int('streakShieldMax',1,20),stickerSendSeconds:int('stickerSendSeconds',0,120),
+      autoWinMinutes:body.autoWinMinutes===undefined?shop.shopSettings(db).autoWinMinutes:int('autoWinMinutes',1,60),vipAutoWinMinutes:body.vipAutoWinMinutes===undefined?shop.shopSettings(db).vipAutoWinMinutes:int('vipAutoWinMinutes',1,60)};
     const bad=Object.entries(next).find(([,v])=>v===null);
     if(bad)return back('Check the value for '+bad[0].replace(/([A-Z])/g,' $1').toLowerCase()+'.');
     if(next.vipMatchLimit<next.normalMatchLimit)return back('VIP players should be allowed at least as many matches as everyone else.');

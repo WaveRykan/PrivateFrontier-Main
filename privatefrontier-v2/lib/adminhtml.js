@@ -293,11 +293,18 @@ function playerManage(db, u, returnTo, viewer) {
       <label><span>Note</span><textarea name="note" maxlength="1000" rows="3" required></textarea></label>
       <button class="secondary small" type="submit">Add note</button>
     </form>`);
-  if (can('cosmetics')) cards.push(`<div class="mod-card">
-      <h4>Profile locker</h4>
+  if (can('cosmetics')) {
+    // Give or take any item that exists: avatars (starter, Shop), titles, borders, stickers.
+    const all = require('./shop').allCosmetics(), labels = { avatar: 'Avatars', title: 'Titles', border: 'Borders', sticker: 'Stickers' };
+    const field = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders', sticker: 'ownedStickers' };
+    const options = Object.entries(all).map(([type, list]) => `<optgroup label="${labels[type]}">${list.map(([id, name]) => `<option value="${type}:${esc(id)}">${esc(name)}${(u[field[type]] || []).includes(id) ? ' · owned' : ''}</option>`).join('')}</optgroup>`).join('');
+    cards.push(`<div class="mod-card locker-card">
+      <h4>Give items</h4>
       <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders · ${(u.ownedStickers || []).length} stickers</p>
-      ${['avatar', 'title', 'border', 'sticker'].map((type) => `<form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<input type="hidden" name="type" value="${type}"><select name="item" aria-label="${type}">${COSMETIC_OPTIONS[type].map((x) => `<option value="${x}">${esc(type === 'sticker' ? (require('./stickers').sticker(x)?.name || x) : x)} ${type}</option>`).join('')}</select><select name="action" aria-label="Grant or revoke"><option value="grant">Grant</option><option value="revoke">Revoke</option></select><button class="secondary small" type="submit">Apply</button></form>`).join('')}
+      <form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<select name="item" aria-label="Item">${options}</select><select name="action" aria-label="Give or take"><option value="grant">Give</option><option value="revoke">Take away</option></select><button class="primary small" type="submit">Apply</button></form>
+      ${roles.isOwner(viewer) ? `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Give @${esc(u.username)} every avatar, title, border and sticker?">${ret}<input type="hidden" name="item" value="all:all"><input type="hidden" name="action" value="grant"><button class="secondary small" type="submit">Give everything</button></form>` : ''}
     </div>`);
+  }
   if (!cards.length) cards.push('<div class="mod-card mod-locked"><h4>View only</h4><p class="muted">Your staff role cannot change player accounts. The owner can add permissions on Admin → Roles.</p></div>');
   return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }

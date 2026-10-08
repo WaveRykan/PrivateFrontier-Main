@@ -4961,3 +4961,30 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .mr-fit .match-report-score{margin:0 0 8px;gap:8px}
 .mr-fit .match-report-score input{width:56px;min-height:34px!important;height:34px;font-size:16px;padding:4px}
 .mr-fit .match-report-form .field{margin-top:8px}
+
+/* ==========================================================================
+   Piece 11: match room without the game badge, profile borders, top-bar
+   avatar, owner gifting, security pages
+   ========================================================================== */
+.mr-game{display:none!important}
+.mr-details{grid-template-columns:repeat(6,minmax(0,1fr))!important}
+@media(max-width:1350px){.mr-details{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media(min-width:1100px) and (min-height:600px){.mr-fit .mr-details{grid-template-columns:repeat(6,minmax(0,1fr))!important}}
+@media(max-width:620px){.mr-details,.mr-fit .mr-details{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+/* Borders always show, also where an older rule sets its own shadow (profile hero, cards) */
+.avatar.avatar-border-cyan{box-shadow:0 0 0 3px #10cee6,0 0 24px rgba(16,206,230,.28)!important}
+.avatar.avatar-border-scarlet{box-shadow:0 0 0 3px #ef3150,0 0 24px rgba(239,49,80,.28)!important}
+.avatar.avatar-border-gold{box-shadow:0 0 0 3px #ffc400,0 0 26px rgba(255,196,0,.3)!important}
+.avatar.avatar-border-diamond{box-shadow:0 0 0 3px #d7f8ff,0 0 9px #76ddff,0 0 28px rgba(118,221,255,.38)!important}
+.avatar.avatar-border-steel{box-shadow:0 0 0 3px #9aa4b2!important}
+.avatar.avatar-border-mint{box-shadow:0 0 0 3px #5eead4,0 0 12px rgba(94,234,212,.3)!important}
+.avatar.avatar-border-ocean{box-shadow:0 0 0 3px #1e88e5,0 0 16px rgba(30,136,229,.45)!important}
+.avatar.avatar-border-ember{box-shadow:0 0 0 3px #ff7a1a,0 0 16px rgba(255,122,26,.45)!important}
+.avatar.avatar-border-amethyst{box-shadow:0 0 0 3px #a259ff,0 0 18px rgba(162,89,255,.5)!important}
+.avatar.avatar-border-neon_pulse{box-shadow:0 0 0 3px #00e5ff,0 0 18px rgba(0,229,255,.55)!important;animation:tbNeonPulse 2.2s ease-in-out infinite}
+.avatar.avatar-border-inferno{box-shadow:0 0 0 2px #ffd34d,0 0 0 5px #ff3d00,0 0 22px rgba(255,61,0,.55)!important}
+.avatar.avatar-border-aurora{box-shadow:0 0 0 3px #2ee6a6,0 0 0 6px #7b61ff,0 0 24px rgba(123,97,255,.5)!important}
+.avatar.avatar-border-galaxy{box-shadow:0 0 0 3px #8f7bff,0 0 0 6px #1b1240,0 0 0 8px #6a5cff,0 0 28px rgba(170,120,255,.6)!important}
+.avatar.avatar-border-royal_gold{box-shadow:0 0 0 3px #ffe08a,0 0 0 6px #c99400,0 0 28px rgba(255,211,77,.6)!important}
+.user-pill .avatar.pill-avatar{width:30px;height:30px;min-width:30px;font-size:11px}
+.user-pill .avatar.pill-avatar:not(.avatar-border-none){margin:3px}

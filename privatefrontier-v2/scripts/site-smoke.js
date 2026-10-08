@@ -196,6 +196,13 @@ async function page(who, pathname, expected = 200, check = null) {
     if (walletBefore !== after) problems.push('reversing should put the balance back: ' + walletBefore + ' → ' + after);
     await page('mod', '/notifications', 200, (r) => assert.match(visibleText(r.body), /The owner changed one of your decisions/));
   }
+  const giveAll = await request('POST', '/admin/users/' + ids.helper.id + '/cosmetics', { who: 'admin', form: { item: 'all:all', action: 'grant', returnTo: '/admin/players' } });
+  if (!/now%20owns%20everything/.test(giveAll.headers.location || '')) problems.push('the owner could not give everything: ' + giveAll.headers.location);
+  const giveOne = await request('POST', '/admin/users/' + ids.jinx.id + '/cosmetics', { who: 'mod', form: { item: 'title:legend', action: 'grant', returnTo: '/admin/players' } });
+  if (!/Profile%20locker%20updated/.test(giveOne.headers.location || '')) problems.push('a Mod could not give a single item: ' + giveOne.headers.location);
+  const modAll = await request('POST', '/admin/users/' + ids.jinx.id + '/cosmetics', { who: 'mod', form: { item: 'all:all', action: 'grant', returnTo: '/admin/players' } });
+  if (!/Only%20the%20owner/.test(modAll.headers.location || '')) problems.push('only the owner can give everything at once');
+  await page('admin', '/players/' + ids.jinx.username, 200, (r) => assert.match(r.body, /Give items/, 'staff see Give items on a profile'));
   const assign = await request('POST', '/admin/roles/assign', { who: 'admin', form: { username: ids.jinx.username, role: 'mod' } });
   if (!/is%20now%20Mod/.test(assign.headers.location || '')) problems.push('the owner could not give a role: ' + (assign.headers.location || assign.status));
   await page('rival', '/admin/players', 200);
@@ -381,7 +388,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (tipNoVip.status !== 403 || !/VIP membership is required/.test(tipNoVip.body)) problems.push('tips without VIP must be refused: ' + tipNoVip.status);
   const vipBuy = await request('POST', '/shop/vip', { who: 'player', form: {} });
   if (!/VIP%20is%20active/.test(vipBuy.headers.location || '')) problems.push('buying VIP failed: ' + vipBuy.headers.location);
-  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="vip-name"/, 'VIP username is gold in the top bar'));
+  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="vip-name vip-style-/, 'VIP username is gold in the top bar'));
   // Every test session shares 127.0.0.1, so the same-connection rule blocks the tip first.
   const tipSameNet = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipSameNet.status !== 400 || !/same internet connection/.test(tipSameNet.body)) problems.push('tips between accounts on one connection must be refused: ' + tipSameNet.body.slice(0, 120));

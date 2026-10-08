@@ -159,12 +159,19 @@ function normalizeDb(db) {
     if (!user.ownedTitles.includes('newbie')) user.ownedTitles.unshift('newbie');
     user.ownedBorders = user.ownedBorders.filter((item) => item && item !== 'none');
     // The owner account owns every avatar, title and border, including everything in the Shop.
+    // Everyone gets one free starter avatar at random (common), worn straight away if they
+    // still wear the plain default.
+    if (!user.starterAvatar) {
+      const shop = require('./shop');
+      user.starterAvatar = shop.randomStarterAvatar();
+      if (!user.ownedAvatars.includes(user.starterAvatar)) user.ownedAvatars.push(user.starterAvatar);
+      if (!user.profileCosmetics || !user.profileCosmetics.avatar || user.profileCosmetics.avatar === 'default') user.profileCosmetics = { ...(user.profileCosmetics || {}), avatar: user.starterAvatar };
+    }
     if (user.staffRole === 'owner') {
-      const all = { avatar: ['default','cyan','scarlet','violet','gold','emerald'], title: ['newbie','challenger','veteran','champion','elite'], border: ['cyan','scarlet','gold','diamond'] };
-      for (const item of require('./shop').ITEMS) all[item.type]?.push(item.id);
-      for (const item of all.avatar) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
-      for (const item of all.title) if (!user.ownedTitles.includes(item)) user.ownedTitles.push(item);
-      for (const item of all.border) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
+      const all = require('./shop').allCosmetics();
+      for (const [item] of all.avatar) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
+      for (const [item] of all.title) if (!user.ownedTitles.includes(item)) user.ownedTitles.push(item);
+      for (const [item] of all.border) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
     }
     if (!user.profileCosmetics || typeof user.profileCosmetics !== 'object') user.profileCosmetics = {};
     user.profileCosmetics.avatar = user.ownedAvatars.includes(user.profileCosmetics.avatar) ? user.profileCosmetics.avatar : 'default';
