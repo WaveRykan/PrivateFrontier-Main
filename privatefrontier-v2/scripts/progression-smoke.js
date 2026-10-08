@@ -311,7 +311,9 @@ function playOneVsOne(db, a, b, winner) {
   a.createdAt = old; b.createdAt = old;
   assert.equal(shop.ITEMS.filter((x) => x.type === 'title').length, 10, '10 titles');
   assert.equal(shop.ITEMS.filter((x) => x.type === 'border').length, 10, '10 borders');
-  assert.ok(shop.ITEMS.every((x) => x.priceCents >= 50 && x.priceCents <= 500), 'prices stay between 0.5 and 5 Tokens');
+  assert.ok(shop.ITEMS.filter((x) => x.type !== 'background').every((x) => x.priceCents >= 50 && x.priceCents <= 500), 'prices stay between 0.5 and 5 Tokens');
+  // Backgrounds were asked for at 1 to 10 Tokens.
+  assert.ok(shop.ITEMS.filter((x) => x.type === 'background').every((x) => x.priceCents >= 100 && x.priceCents <= 1000), 'backgrounds cost 1 to 10 Tokens');
   assert.ok(shop.ITEMS.filter((x) => x.type === 'avatar').every((x) => shop.avatarArt(x.id).startsWith('<svg')), 'every avatar has artwork');
   // Featured items are cheaper today; everything else is full price.
   const featured = shop.featuredItems();

@@ -47,6 +47,7 @@ function rolesPage(db, user, message = '') {
           <label><span>Role</span><select name="role"><option value="admin" ${role === 'admin' ? 'selected' : ''}>Admin</option><option value="mod" ${role === 'mod' ? 'selected' : ''}>Mod</option><option value="none">Remove from staff</option></select></label>
           <button class="danger small" type="submit">Save role</button>
         </form>
+        <form method="post" action="/admin/roles/${esc(u.id)}/role" data-confirm="Remove @${esc(u.username)} from staff? They lose every staff permission right away." data-confirm-tone="danger" data-confirm-title="Remove the role?"><input type="hidden" name="role" value="none"><button class="danger-outline small" type="submit">Remove role</button></form>
         <form method="post" action="/admin/roles/${esc(u.id)}/overrides" class="override-form"><h4>Just for @${esc(u.username)}</h4><p class="muted">Give or take away single permissions for this person only. "Give or remove Tokens" decides who can give money.</p><div class="override-grid">${overrides}</div><button class="primary small" type="submit">Save @${esc(u.username)}'s permissions</button></form>
       </div></details>`;
   };

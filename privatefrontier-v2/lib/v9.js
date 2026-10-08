@@ -26,12 +26,15 @@ const tokenPurchaseOptions=new Set([500,1000,2000,5000,10000]);
 const cosmeticCatalog={
   avatar:new Set(['default','cyan','scarlet','violet','gold','emerald']),
   title:new Set(['newbie','competitor','challenger','veteran','champion','elite']),
-  border:new Set(['none','cyan','scarlet','gold','diamond'])
+  border:new Set(['none','cyan','scarlet','gold','diamond']),
+  background:new Set(['none'])
 };
 for(const item of require('./shop').ITEMS)cosmeticCatalog[item.type].add(item.id);
 cosmeticCatalog.sticker=new Set(require('./stickers').STICKERS.map(x=>x.id));
 for(const [type,list] of Object.entries(require('./shop').allCosmetics()))for(const [itemId] of list)cosmeticCatalog[type].add(itemId);
-const cosmeticField={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders',sticker:'ownedStickers'};
+const cosmeticField={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders',background:'ownedBackgrounds',sticker:'ownedStickers'};
+// Uploaded backgrounds are added after start-up, so they are checked against the live catalog.
+const knownCosmetic=(type,itemId)=>Boolean(cosmeticCatalog[type]&&cosmeticCatalog[type].has(itemId))||(type==='background'&&Boolean(require('./shop').findItem('background',itemId)));
 const matchOfferTtlMs=5*60*1000;
 
 function markNotificationsRead(db,userId,test){
@@ -58,7 +61,10 @@ function validProofUrl(value=''){
 }
 function messageForMatch(match,userId,text,staff=false){
   match.chat=Array.isArray(match.chat)?match.chat:[];
-  const msg={id:id('mmsg'),userId,content:String(text||'').trim().slice(0,500),createdAt:now(),...(staff?{staff:true}:{})};
+  // Slurs and very bad words are masked (***) in match chat. The original is kept (never shown)
+  // so staff still have the evidence when someone reports it.
+  const raw=String(text||'').trim().slice(0,500),content=require('./badwords').maskText(raw);
+  const msg={id:id('mmsg'),userId,content,createdAt:now(),...(staff?{staff:true}:{}),...(content!==raw?{maskedFrom:raw}:{})};
   match.chat.push(msg);return msg;
 }
 // Match problems are handled inside the match chat: calling staff marks the match, posts the
@@ -818,6 +824,11 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/settings/streamer'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.streamerSettingsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
+  if(req.method==='POST'&&pathname==='/recent-opponents/clear'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    auth.user.recentOpponentsClearedAt=now();saveDb(db);
+    return redirect(res,'/matches?msg='+encodeURIComponent('Recent opponents cleared.')),true;
+  }
   if(req.method==='POST'&&pathname==='/settings/identity'){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(featurePaused(db,'profileEdits'))return redirect(res,'/settings?msg='+encodeURIComponent('Profile edits are temporarily unavailable.')),true;
@@ -828,6 +839,7 @@ async function handle(ctx){
     let styleChanged=false;
     if(vipNow&&body.vipNameStyle!==undefined){const style=shop.VIP_NAME_STYLES.some(([k])=>k===String(body.vipNameStyle))?String(body.vipNameStyle):'gold';styleChanged=style!==shop.vipNameStyle(auth.user);auth.user.vipNameStyle=style;}
     if(displayName.length<2||displayName.length>28)return redirect(res,'/settings?msg='+encodeURIComponent('Display name must be 2–28 characters.')),true;
+    if(require('./badwords').badName(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('That name cannot be used. Pick another display name.')+'&popup=bad_name'),true;
     // No hidden or text-direction characters, no markup, and nothing that poses as staff.
     if(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f<>]/.test(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('Display names cannot contain hidden characters or < >.')),true;
     {const plainName=displayName.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g,'');if(!auth.user.isAdmin&&/^(owner|admin|mod|moderator|staff|support|tokenblox|system)/.test(plainName))return redirect(res,'/settings?msg='+encodeURIComponent('That display name looks like a staff or TokenBlox name. Pick another one.')),true;
@@ -1043,16 +1055,16 @@ async function handle(ctx){
 
   if(req.method==='POST'&&pathname==='/profile/customize'){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    const body=await parseBody(req),avatarId=String(body.avatar||'default'),titleId=String(body.title||'newbie'),borderId=String(body.border||'none');
+    const body=await parseBody(req),avatarId=String(body.avatar||'default'),titleId=String(body.title||'newbie'),borderId=String(body.border||'none'),backgroundId=String(body.background||auth.user.profileCosmetics?.background||'none');
     const ownedAvatars=Array.isArray(auth.user.ownedAvatars)?auth.user.ownedAvatars:['default'];
     const ownedTitles=Array.isArray(auth.user.ownedTitles)?auth.user.ownedTitles:['newbie'];
     // "none" means no border and is always allowed.
     const ownedBorders=['none',...(Array.isArray(auth.user.ownedBorders)?auth.user.ownedBorders:[])];
-    if(!cosmeticCatalog.avatar.has(avatarId)||!ownedAvatars.includes(avatarId)||!cosmeticCatalog.title.has(titleId)||!ownedTitles.includes(titleId)||!cosmeticCatalog.border.has(borderId)||!ownedBorders.includes(borderId)){
+    if(!cosmeticCatalog.avatar.has(avatarId)||!ownedAvatars.includes(avatarId)||!cosmeticCatalog.title.has(titleId)||!ownedTitles.includes(titleId)||!cosmeticCatalog.border.has(borderId)||!ownedBorders.includes(borderId)||!(backgroundId==='none'||(knownCosmetic('background',backgroundId)&&(auth.user.ownedBackgrounds||[]).includes(backgroundId)))){
       return redirect(res,'/profile?msg='+encodeURIComponent('One or more selected profile items are not unlocked.')),true;
     }
     const before={...(auth.user.profileCosmetics||{})};
-    auth.user.profileCosmetics={avatar:avatarId,title:titleId,border:borderId};
+    auth.user.profileCosmetics={avatar:avatarId,title:titleId,border:borderId,background:backgroundId};
     audit(db,{actorUserId:auth.user.id,action:'profile_cosmetics_updated',targetType:'user',targetId:auth.user.id,before,after:auth.user.profileCosmetics});
     saveDb(db);return redirect(res,'/profile?msg='+encodeURIComponent('Profile customization saved.')),true;
   }
@@ -1113,6 +1125,7 @@ async function handle(ctx){
     const next=String(body.username||'').trim().replace(/^@/,''),reason=String(body.reason||'').trim().slice(0,300);
     const taken=(name)=>db.users.some(u=>u.id!==target.id&&(u.username.toLowerCase()===name.toLowerCase()||(u.previousUsernames||[]).some(x=>String(x.username||'').toLowerCase()===name.toLowerCase())));
     const invalid=!/^[A-Za-z0-9_]{3,20}$/.test(next)?'Usernames are 3–20 letters, numbers or underscores.'
+      :require('./badwords').badName(next)?'That username cannot be used.'
       :next===target.username?'That is already their username.'
       :taken(next)?'That username is used (or was used) by another player.'
       :reason.length<3?'Add a short reason.':'';
@@ -1159,22 +1172,67 @@ async function handle(ctx){
     saveDb(db);return redirect(res,moderation.withMsg(back,days?'@'+target.username+' has VIP until '+new Date(target.vipUntil).toUTCString().slice(5,22)+' UTC.':'VIP removed from @'+target.username+'.')),true;
   }
 
+  // Profile background pictures (uploaded by the owner): only our own file names, from data/backgrounds.
+  const bgFile=pathname.match(/^\/bg\/(bgc_[a-f0-9]{16}\.(png|jpg|webp))$/);
+  if((req.method==='GET'||req.method==='HEAD')&&bgFile){
+    const file=path.join(DATA_DIR,'backgrounds',bgFile[1]);
+    let data;try{data=fs.readFileSync(file)}catch{res.writeHead(404);res.end();return true}
+    res.writeHead(200,{'Content-Type':{png:'image/png',jpg:'image/jpeg',webp:'image/webp'}[bgFile[2]],'Content-Length':data.length,'Cache-Control':'public,max-age=86400','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; img-src 'self'; style-src 'none'; sandbox"});
+    res.end(req.method==='HEAD'?undefined:data);return true;
+  }
+  // Owner: add a profile background from a picture (PNG, JPG or WebP up to 2 MB). The file
+  // type is checked from its first bytes, never from its name, and it is saved under a new
+  // random name.
+  if(req.method==='POST'&&pathname==='/admin/shop/backgrounds'){
+    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;
+    const back=(msg)=>(redirect(res,'/admin/platform?msg='+encodeURIComponent(msg)+'#backgrounds-admin'),true);
+    if(!require('./roles').isOwner(auth.user))return back('Only the owner can add backgrounds.');
+    let parts;try{parts=await parseMultipart(req,2*1024*1024+64*1024)}catch(e){return back(/too large/i.test(e.message)?'The picture is too big. Use one up to 2 MB.':'The upload could not be read.')}
+    const field=(n)=>String((parts.find(x=>x.name===n&&!x.filename)||{}).data||'').trim();
+    const name=field('name').slice(0,40),priceCents=Math.round(Number(field('priceTokens'))*100),rarity=shop.RARITIES[field('rarity')]?field('rarity'):'rare';
+    const img=parts.find(x=>x.name==='image'&&x.filename);
+    if(name.length<2)return back('Give the background a name (2 to 40 characters).');
+    if(require('./badwords').badName(name))return back('That name cannot be used.');
+    if(!Number.isInteger(priceCents)||priceCents<50||priceCents>100000)return back('The price must be between 0.5 and 1000 Tokens.');
+    if(!img||!img.data?.length)return back('Choose a picture.');
+    if(img.data.length>2*1024*1024)return back('The picture is too big. Use one up to 2 MB.');
+    const ext=['image/png','image/jpeg','image/webp'].find(t=>attachmentContentLooksSafe(t,img.data));
+    if(!ext)return back('Only PNG, JPG or WebP pictures can be used.');
+    const id='bgc_'+require('crypto').randomBytes(8).toString('hex'),file=id+'.'+({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[ext]);
+    const dir=path.join(DATA_DIR,'backgrounds');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,file),img.data,{flag:'wx'});
+    db.settings.shop={...(db.settings.shop||{})};db.settings.shop.customBackgrounds=[...(db.settings.shop.customBackgrounds||[]),{id,file,name,priceCents,rarity,enabled:true,createdAt:now(),createdByUserId:auth.user.id}];
+    shop.registerCustomBackgrounds(db);
+    for(const u of db.users)if(require('./roles').isOwner(u)){u.ownedBackgrounds=[...new Set([...(u.ownedBackgrounds||[]),id])];}
+    audit(db,{actorUserId:auth.user.id,action:'shop_background_added',targetType:'shop',targetId:id,after:{name,priceCents,rarity,bytes:img.data.length}});
+    saveDb(db);return back('Background "'+name+'" added to the Shop.');
+  }
+  const bgToggle=pathname.match(/^\/admin\/shop\/backgrounds\/(bgc_[a-f0-9]{16})\/(enable|disable)$/);
+  if(req.method==='POST'&&bgToggle){
+    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;
+    if(!require('./roles').isOwner(auth.user))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Only the owner can change backgrounds.')),true;
+    const b=(db.settings.shop?.customBackgrounds||[]).find(x=>x.id===bgToggle[1]);
+    if(!b)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Background not found.')),true;
+    b.enabled=bgToggle[2]==='enable';shop.registerCustomBackgrounds(db);
+    audit(db,{actorUserId:auth.user.id,action:'shop_background_'+(b.enabled?'shown':'hidden'),targetType:'shop',targetId:b.id});
+    saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent(b.enabled?'Background is in the Shop again.':'Background hidden from the Shop. Players who bought it keep it.')+'#backgrounds-admin'),true;
+  }
+
   const cosmeticAdmin=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/cosmetics$/);
   if(req.method==='POST'&&cosmeticAdmin){
     const auth=requirePermission(req,res,db,'cosmetics');if(!auth)return true;const target=db.users.find(u=>u.id===cosmeticAdmin[1]);
-    const body=await parseBody(req),back=moderation.adminReturn(body),combo=String(body.item||'').match(/^(avatar|title|border|sticker|all):(.+)$/),type=combo?combo[1]:String(body.type||''),item=combo?combo[2]:String(body.item||''),action=String(body.action||'grant');
+    const body=await parseBody(req),back=moderation.adminReturn(body),combo=String(body.item||'').match(/^(avatar|title|border|background|sticker|all):(.+)$/),type=combo?combo[1]:String(body.type||''),item=combo?combo[2]:String(body.item||''),action=String(body.action||'grant');
     if(!target)return redirect(res,moderation.withMsg(back,'Player not found.')),true;if(!require('./roles').canActOn(auth.user,target))return redirect(res,moderation.withMsg(back,'You can only do this to players ranked below you.')),true;
     if(type==='all'){
       // Owner only: every item that exists, in one go.
       if(!require('./roles').isOwner(auth.user))return redirect(res,moderation.withMsg(back,'Only the owner can give everything at once.')),true;
       let added=0;
-      for(const [t,set] of Object.entries(cosmeticCatalog)){const f=cosmeticField[t];target[f]=Array.isArray(target[f])?target[f]:[];for(const id of set){if(id==='none'||target[f].includes(id))continue;target[f].push(id);added++;}}
+      for(const [t,list] of Object.entries(require('./shop').allCosmetics())){const f=cosmeticField[t];if(!f)continue;target[f]=Array.isArray(target[f])?target[f]:[];for(const [id] of list){if(id==='none'||target[f].includes(id))continue;target[f].push(id);added++;}}
       audit(db,{actorUserId:auth.user.id,action:'profile_cosmetic_granted_all',targetType:'user',targetId:target.id,after:{added}});
-      notify(db,target.id,'shop','You got every item','The owner gave you every avatar, title, border and sticker.','/profile?customize=1');
+      notify(db,target.id,'shop','You got every item','The owner gave you every avatar, title, border, background and sticker.','/profile?customize=1');
       saveDb(db);return redirect(res,moderation.withMsg(back,'@'+target.username+' now owns everything ('+added+' new items).')),true;
     }
     const field=cosmeticField[type];
-    if(!field||!cosmeticCatalog[type]?.has(item))return redirect(res,moderation.withMsg(back,'Invalid cosmetic item.')),true;
+    if(!field||!knownCosmetic(type,item))return redirect(res,moderation.withMsg(back,'Invalid cosmetic item.')),true;
     target[field]=Array.isArray(target[field])?target[field]:[];
     const had=target[field].includes(item),wore=type!=='sticker'&&target.profileCosmetics?.[type]===item;
     const protectedItem=(type==='avatar'&&item==='default')||(type==='title'&&item==='newbie')||(type==='border'&&item==='none');
@@ -1195,7 +1253,7 @@ async function handle(ctx){
   }
   if(req.method==='POST'&&pathname==='/shop/buy'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
-    const type=['avatar','title','border'].includes(String(body.type))?String(body.type):'avatar',back='/shop?tab='+type+'s';
+    const type=['avatar','title','border','background'].includes(String(body.type))?String(body.type):'avatar',back='/shop?tab='+type+'s';
     if(featurePaused(db,'shop'))return redirect(res,back+'&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,back+'&msg='+encodeURIComponent('Your account cannot buy items right now.')),true;
     const result=shop.buyItem(db,auth.user,type,String(body.itemId||''));

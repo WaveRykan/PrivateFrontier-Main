@@ -296,14 +296,23 @@ function playerManage(db, u, returnTo, viewer) {
     </form>`);
   if (can('cosmetics')) {
     // Give or take any item that exists: avatars (starter, Shop), titles, borders, stickers.
-    const all = require('./shop').allCosmetics(), labels = { avatar: 'Avatars', title: 'Titles', border: 'Borders', sticker: 'Stickers' };
-    const field = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders', sticker: 'ownedStickers' };
+    const all = require('./shop').allCosmetics(), labels = { avatar: 'Avatars', title: 'Titles', border: 'Borders', background: 'Backgrounds', sticker: 'Stickers' };
+    const field = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders', background: 'ownedBackgrounds', sticker: 'ownedStickers' };
+    // What the player owns, as chips with a remove (×) button each. The defaults everyone has
+    // (Default avatar, Newbie title) cannot be removed.
+    const nameOf = (type, id) => (all[type].find(([x]) => x === id) || [id, id])[1];
+    const ownedChips = Object.keys(labels).map((type) => {
+      const list = (u[field[type]] || []).filter((id) => id && id !== 'none');
+      if (!list.length) return '';
+      return `<div class="locker-group"><small>${labels[type]} (${list.length})</small><div class="locker-chips">${list.map((id) => { const fixed = (type === 'avatar' && id === 'default') || (type === 'title' && id === 'newbie'); return `<span class="locker-chip${u.profileCosmetics?.[type] === id ? ' worn' : ''}">${esc(nameOf(type, id))}${fixed ? '' : `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Remove ${esc(nameOf(type, id))} from @${esc(u.username)}?" data-confirm-tone="danger">${ret}<input type="hidden" name="item" value="${type}:${esc(id)}"><input type="hidden" name="action" value="revoke"><button type="submit" class="locker-x" aria-label="Remove ${esc(nameOf(type, id))}" title="Remove">×</button></form>`}</span>`; }).join('')}</div></div>`;
+    }).join('');
     const options = Object.entries(all).map(([type, list]) => `<optgroup label="${labels[type]}">${list.map(([id, name]) => `<option value="${type}:${esc(id)}">${esc(name)}${(u[field[type]] || []).includes(id) ? ' · owned' : ''}</option>`).join('')}</optgroup>`).join('');
     cards.push(`<div class="mod-card locker-card">
       <h4>Give items</h4>
-      <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders · ${(u.ownedStickers || []).length} stickers</p>
+      <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders · ${(u.ownedBackgrounds || []).length} backgrounds · ${(u.ownedStickers || []).length} stickers</p>
       <form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<select name="item" aria-label="Item">${options}</select><select name="action" aria-label="Give or take"><option value="grant">Give</option><option value="revoke">Take away</option></select><button class="primary small" type="submit">Apply</button></form>
-      ${roles.isOwner(viewer) ? `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Give @${esc(u.username)} every avatar, title, border and sticker?">${ret}<input type="hidden" name="item" value="all:all"><input type="hidden" name="action" value="grant"><button class="secondary small" type="submit">Give everything</button></form>` : ''}
+      <details class="locker-owned"><summary>Owned items · remove</summary>${ownedChips || '<p class="muted">Nothing to remove.</p>'}</details>
+      ${roles.isOwner(viewer) ? `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Give @${esc(u.username)} every avatar, title, border, background and sticker?">${ret}<input type="hidden" name="item" value="all:all"><input type="hidden" name="action" value="grant"><button class="secondary small" type="submit">Give everything</button></form>` : ''}
     </div>`);
   }
   if (can('connections')) {

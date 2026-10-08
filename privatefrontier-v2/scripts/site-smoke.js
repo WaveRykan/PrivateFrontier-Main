@@ -958,6 +958,81 @@ async function page(who, pathname, expected = 200, check = null) {
     if (readLive().ledger.length < ledgerBefore) problems.push('clearing history must never remove ledger entries');
   }
 
+  flowsRun++; // ---- Flow: Piece 14 (backgrounds, removing items and roles, recent opponents, bad names)
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const balance = (uid) => readLive().ledger.filter((e) => e.userId === uid).reduce((n, e) => n + Number(e.amountCents || 0), 0);
+    const owned = (uid) => readLive().users.find((u) => u.id === uid).ownedBackgrounds || [];
+    // Nobody gets a background for free; the owner has them all.
+    if (owned(ids.vortex.id).length) problems.push('players must not start with a background');
+    const adminUser = readLive().users.find((u) => u.username === 'PF_Admin');
+    if (!adminUser || owned(adminUser.id).length < 10) problems.push('the owner should own every background');
+    await page('player', '/shop?tab=backgrounds', 200, (r) => { for (const n of ['Midnight Grid', 'Royal Gold']) assert.ok(r.body.includes(n), 'shop lists ' + n); });
+    // Buy once: 3 Tokens leave the wallet. Buying again (dupe) is refused and costs nothing.
+    const before = balance(ids.vortex.id);
+    await request('POST', '/shop/buy', { who: 'player', form: { type: 'background', itemId: 'bg_forest' } });
+    if (!owned(ids.vortex.id).includes('bg_forest') || balance(ids.vortex.id) !== before - 300) problems.push('buying a background should cost 3 Tokens once: ' + (before - balance(ids.vortex.id)));
+    await Promise.all([1, 2, 3].map(() => request('POST', '/shop/buy', { who: 'player', form: { type: 'background', itemId: 'bg_forest' } })));
+    if (balance(ids.vortex.id) !== before - 300 || owned(ids.vortex.id).filter((x) => x === 'bg_forest').length !== 1) problems.push('a background must not be bought (or charged) twice');
+    // Cannot wear a background you do not own; can wear one you do.
+    const cos = (k) => readLive().users.find((u) => u.id === ids.vortex.id).profileCosmetics[k];
+    const keep = readLive().users.find((u) => u.id === ids.vortex.id).profileCosmetics;
+    await request('POST', '/profile/customize', { who: 'player', form: { avatar: keep.avatar, title: keep.title, border: keep.border, background: 'bg_royal' } });
+    if (cos('background') === 'bg_royal') problems.push('wearing an unowned background must be refused');
+    await request('POST', '/profile/customize', { who: 'player', form: { avatar: keep.avatar, title: keep.title, border: keep.border, background: 'bg_forest' } });
+    if (cos('background') !== 'bg_forest') problems.push('wearing an owned background should work');
+    await page('player', '/players/' + encodeURIComponent(ids.vortex.username), 200, (r) => assert.ok(r.body.includes('pf-bg-layer'), 'the profile shows the background'));
+    // Owner upload: a real picture is accepted, a fake one (HTML named .png) is refused, and a mod cannot upload.
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const upload = (who, data, name = 'Test Sky') => new Promise((resolve, reject) => {
+      const b = '----pf' + Date.now();
+      const part = (n, v) => Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + n + '"\r\n\r\n' + v + '\r\n');
+      const body = Buffer.concat([part('name', name), part('priceTokens', '2'), part('rarity', 'rare'), Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="image"; filename="x.png"\r\nContent-Type: image/png\r\n\r\n'), data, Buffer.from('\r\n--' + b + '--\r\n')]);
+      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/admin/shop/backgrounds', headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
+      req.on('error', reject); req.end(body);
+    });
+    const fake = await upload('admin', Buffer.from('<html><script>alert(1)</script></html>'));
+    if (!/Only%20PNG/.test(fake.headers.location || '')) problems.push('a fake picture must be refused: ' + fake.headers.location);
+    const bad = await upload('admin', png, 'nigger sky');
+    if (!/cannot%20be%20used/.test(bad.headers.location || '')) problems.push('a background with a bad name must be refused');
+    const modUp = await upload('mod', png);
+    if ((readLive().settings.shop?.customBackgrounds || []).length) problems.push('only the owner may add backgrounds (' + modUp.status + ')');
+    await upload('admin', png);
+    const custom = (readLive().settings.shop?.customBackgrounds || [])[0];
+    if (!custom || custom.priceCents !== 200) problems.push('the owner upload should add a 2 Token background');
+    else {
+      const img = await request('GET', '/bg/' + custom.file);
+      if (img.status !== 200 || img.headers['x-content-type-options'] !== 'nosniff') problems.push('custom backgrounds should be served safely');
+      if ((await request('GET', '/bg/..%2Fdb.json')).status === 200 || (await request('GET', '/bg/bgc_0000000000000000.png')).status !== 404) problems.push('the background route must not read other files');
+      await request('POST', '/admin/shop/backgrounds/' + custom.id + '/disable', { who: 'admin', form: {} });
+      await request('POST', '/shop/buy', { who: 'player', form: { type: 'background', itemId: custom.id } });
+      if (owned(ids.vortex.id).includes(custom.id)) problems.push('a hidden background must not be buyable');
+    }
+    // Staff remove an item with one click, and the owner removes a role.
+    await request('POST', '/admin/users/' + ids.vortex.id + '/cosmetics', { who: 'admin', form: { item: 'background:bg_forest', action: 'revoke' } });
+    if (owned(ids.vortex.id).includes('bg_forest') || cos('background') !== 'none') problems.push('staff should be able to remove a background (and it comes off)');
+    await page('admin', '/admin/players?q=' + encodeURIComponent(ids.vortex.username), 200, (r) => assert.ok(r.body.includes('locker-x'), 'the remove (×) buttons show'));
+    const warden = readLive().users.find((u) => u.username === 'Warden');
+    await request('POST', '/admin/roles/' + warden.id + '/role', { who: 'admin', form: { role: 'none' } });
+    const wardenAfter = readLive().users.find((u) => u.id === warden.id);
+    if (wardenAfter.isAdmin) problems.push('Remove role should take the staff role away');
+    // Recent opponents: at most 5, and Clear empties the list (history stays).
+    const recentCount = (html) => (html.match(/class="opponent-card"/g) || []).length;
+    const m1 = await request('GET', '/matches', { who: 'player' });
+    if (recentCount(m1.body) > 5) problems.push('only 5 recent opponents may show: ' + recentCount(m1.body));
+    if (!m1.body.includes('/recent-opponents/clear') || !/data-confirm="Clear your recent/.test(m1.body)) problems.push('the small Clear link with a confirm should show');
+    const ledgerLen = readLive().ledger.length, matchLen = readLive().matches.length;
+    await request('POST', '/recent-opponents/clear', { who: 'player', form: {} });
+    if (recentCount((await request('GET', '/matches', { who: 'player' })).body)) problems.push('Clear should empty recent opponents');
+    if (readLive().ledger.length !== ledgerLen || readLive().matches.length !== matchLen) problems.push('clearing recent opponents must not touch matches or the ledger');
+    // Bad names are refused with a clear message; normal ones still work.
+    const nameMsg = async (n) => decodeURIComponent((await request('POST', '/settings/identity', { who: 'player', form: { displayName: n } })).headers.location || '');
+    for (const n of ['n1gg@ king', 'F.A.G.G.O.T', 'xX_Hitler_Xx']) { const msg = await nameMsg(n); if (!/cannot be used/.test(msg)) problems.push('bad display name allowed: ' + n + ' → ' + msg); }
+    if (/cannot be used/.test(await nameMsg('bigblackdude'))) problems.push('a normal name must not be blocked');
+    const team = await request('POST', '/teams/create', { who: 'player', form: { name: 'fuck squad' } });
+    if (!/cannot be used/.test(team.body)) problems.push('a bad team name should be refused: ' + team.status + ' ' + (team.headers.location || ''));
+  }
+
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
 
   if (problems.length) {
@@ -972,4 +1047,6 @@ async function page(who, pathname, expected = 200, check = null) {
   console.error(err);
   process.exitCode = 1;
   cleanup();
+  // Close the fake APIs too, so a crash ends the run instead of leaving it waiting.
+  try { fakeApis.close(); } catch {}
 });

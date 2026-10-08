@@ -526,7 +526,7 @@ function seed() {
   assert.deepEqual(old.ownedBorders,['steel'],'bought borders stay');
   assert.equal(old.profileCosmetics.border,'steel');
   const shopItems=require('../lib/shop').ITEMS;
-  for(const item of shopItems){const field={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders'}[item.type];assert.ok(boss[field].includes(item.id),'the owner owns every Shop item: '+item.id);}
+  for(const item of shopItems){const field={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders',background:'ownedBackgrounds'}[item.type];assert.ok(boss[field].includes(item.id),'the owner owns every Shop item: '+item.id);}
   assert.ok(['challenger','veteran','champion','elite'].every(t=>boss.ownedTitles.includes(t))&&['cyan','scarlet','gold','diamond'].every(b=>boss.ownedBorders.includes(b)),'the owner owns every title and border');
 })();
 (function testPiece10OneMatchLimitAndVip() {

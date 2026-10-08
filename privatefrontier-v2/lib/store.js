@@ -148,11 +148,13 @@ function normalizeDb(db) {
     db.settings.maximumEntryCents = 100000;
   }
 
+  // Uploaded profile backgrounds join the Shop catalog (lib/shop.js).
+  require('./shop').registerCustomBackgrounds(db);
   // Staff roles (Admin < Mod < Owner). Keeps user.isAdmin as "is any kind of staff".
   require('./roles').normalizeRoles(db);
 
   for (const user of db.users) {
-    if (user.displayName === undefined) user.displayName = user.discordGlobalName || user.username || 'Player';
+    if (user.displayName === undefined) user.displayName = (user.discordGlobalName && !require('./badwords').badName(user.discordGlobalName) ? user.discordGlobalName : '') || user.username || 'Player';
     require('./connections').useRobloxName(db, user); // shown by Roblox username once linked
     if (!user.accountStanding) user.accountStanding = user.bannedAt ? 'suspended' : 'good';
     if (!user.platformPreference) user.platformPreference = 'both';
@@ -199,6 +201,7 @@ function normalizeDb(db) {
     if (!Array.isArray(user.ownedAvatars)) user.ownedAvatars = ['default','cyan'];
     if (!Array.isArray(user.ownedTitles)) user.ownedTitles = ['newbie'];
     if (!Array.isArray(user.ownedBorders)) user.ownedBorders = [];
+    if (!Array.isArray(user.ownedBackgrounds)) user.ownedBackgrounds = []; // nobody gets a free background
     if (!user.ownedAvatars.includes('default')) user.ownedAvatars.unshift('default');
     user.ownedTitles = user.ownedTitles.filter((item) => item !== 'competitor');
     if (!user.ownedTitles.includes('newbie')) user.ownedTitles.unshift('newbie');
@@ -217,11 +220,13 @@ function normalizeDb(db) {
       for (const [item] of all.avatar) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
       for (const [item] of all.title) if (!user.ownedTitles.includes(item)) user.ownedTitles.push(item);
       for (const [item] of all.border) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
+      for (const [item] of all.background) if (!user.ownedBackgrounds.includes(item)) user.ownedBackgrounds.push(item);
     }
     if (!user.profileCosmetics || typeof user.profileCosmetics !== 'object') user.profileCosmetics = {};
     user.profileCosmetics.avatar = user.ownedAvatars.includes(user.profileCosmetics.avatar) ? user.profileCosmetics.avatar : 'default';
     user.profileCosmetics.title = user.ownedTitles.includes(user.profileCosmetics.title) ? user.profileCosmetics.title : 'newbie';
     user.profileCosmetics.border = user.ownedBorders.includes(user.profileCosmetics.border) ? user.profileCosmetics.border : 'none';
+    user.profileCosmetics.background = user.ownedBackgrounds.includes(user.profileCosmetics.background) ? user.profileCosmetics.background : 'none';
     if (user.tokenPurchaseBlocked === undefined) user.tokenPurchaseBlocked = false;
     if (!user.referralCode) user.referralCode = ('TB' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();
   }

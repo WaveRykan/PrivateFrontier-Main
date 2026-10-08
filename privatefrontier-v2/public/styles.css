@@ -5252,3 +5252,69 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .role-lookup-suggest{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
 .role-lookup-suggest>span{font-size:13px;color:var(--ink-3)}
 .roles-add-form button[disabled]{opacity:.5;cursor:not-allowed}
+
+/* ===== Piece 12L: profile backgrounds ===== */
+.has-bg{position:relative;isolation:isolate;overflow:hidden}
+.pf-bg-layer{position:absolute;inset:0;z-index:-1;background-size:cover;background-position:center;opacity:.9}
+.pf-bg-layer::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(8,8,12,.72) 0,rgba(8,8,12,.35) 55%,rgba(8,8,12,.55) 100%)}
+.tb-top.has-bg,.inspect-hero.has-bg{border-color:rgba(255,255,255,.14)}
+.bg-preview{display:grid;place-items:end start;width:100%;height:96px;border-radius:12px;padding:8px 10px;border:1px solid rgba(255,255,255,.12);background-size:cover!important;background-position:center!important}
+.bg-preview>span{padding:2px 8px;border-radius:99px;background:rgba(0,0,0,.55);font-size:12px;font-weight:700;color:#fff}
+.cosmetic-swatch.cosmetic-background-none{background:repeating-linear-gradient(45deg,#1b1b22 0 6px,#121218 6px 12px)}
+[class*="cosmetic-background-"]{background-size:cover!important;background-position:center!important}
+.locker-owned{margin-top:10px}
+.locker-owned>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--neon)}
+.locker-group{display:grid;gap:4px;margin-top:8px}
+.locker-group>small{font-size:12px;color:var(--ink-3);font-weight:700}
+.locker-chips{display:flex;flex-wrap:wrap;gap:6px}
+.locker-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 4px 3px 10px;border:1px solid var(--hairline-2);border-radius:99px;font-size:12px}
+.locker-chip.worn{border-color:var(--neon-line)}
+.locker-chip form{margin:0;display:inline}
+.locker-x{display:inline-grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;background:rgba(255,77,94,.15);color:#ff7a88;font-size:14px;line-height:1;cursor:pointer}
+.locker-x:hover{background:rgba(255,77,94,.3)}
+
+/* Piece 12M: rows never squeeze their text into the buttons. Rows react to the width of
+   their own card (container queries), so half-width cards on wide screens restack too. */
+.conn-list{container-type:inline-size}
+.conn-text b,.conn-text small{overflow-wrap:anywhere}
+.conn-action{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.conn-action .button,.conn-action button,.conn-action a{white-space:nowrap}
+@container (max-width:620px){
+  .conn-row{grid-template-columns:40px minmax(0,1fr) auto;grid-template-areas:"icon text text" "icon status action";row-gap:10px}
+  .conn-icon{grid-area:icon;align-self:start}
+  .conn-text{grid-area:text}
+  .conn-status{grid-area:status;justify-self:start;align-self:center}
+  .conn-action{grid-area:action;justify-content:flex-end}
+}
+@container (max-width:340px){
+  .conn-row{grid-template-columns:40px minmax(0,1fr);grid-template-areas:"icon text" "icon status" "icon action"}
+  .conn-action{justify-content:flex-start}
+}
+/* Same idea for other name + button rows. */
+.player-row,.staff-row,.ticket-row,.opponent-card,.conn-admin-row,.locker-chip{min-width:0}
+.player-row b,.staff-row b,.ticket-row b,.opponent-card b,.opponent-card small{overflow-wrap:anywhere;min-width:0}
+.opponent-card>span{min-width:0}
+/* Recent opponents: small Clear link. */
+.recent-clear{margin:0 0 0 auto}
+.link-btn{background:none;border:0;padding:2px 4px;min-height:0;color:var(--ink-3);font-size:12px;font-weight:600;text-decoration:underline;cursor:pointer;box-shadow:none}
+.link-btn:hover{color:var(--neon);background:none}
+.section-title{gap:12px;flex-wrap:wrap}
+/* Up to 5 recent opponents: one row of 5 on wide screens, then a simple list. */
+.opponent-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media (max-width:1280px){.opponent-grid{grid-template-columns:minmax(0,1fr)}}
+.opponent-grid .opponent-card{padding:10px 12px;gap:10px}
+/* 8 shop tabs (Backgrounds added): 8 in a row, then 4 + 4, then 2 × 4. */
+.shop-tabs{grid-template-columns:repeat(8,minmax(0,1fr))!important}
+@media(max-width:1100px){.shop-tabs{grid-template-columns:repeat(4,minmax(0,1fr))!important}}
+@media(max-width:520px){.shop-tabs{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+/* Owner background upload: padded 4-field row, TIP above the button. */
+.bg-admin-form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:16px 20px;align-items:end}
+.bg-admin-form label{display:flex;flex-direction:column;gap:6px;min-width:0}
+.bg-admin-form label span{font-size:12px;font-weight:700;color:var(--ink-3)}
+.bg-admin-form .bg-tip,.bg-admin-form button{grid-column:1/-1}
+.bg-admin-form button{justify-self:start}
+.bg-tip{margin:0;padding:10px 14px;border:1px solid rgba(0,229,255,.3);background:rgba(0,229,255,.06);border-radius:10px;font-size:13px;color:var(--ink-2,#c9d1e0)}
+.bg-tip b:first-child{color:var(--neon)}
+.bg-admin-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:0 20px 18px}
+@media(max-width:900px){.bg-admin-form,.bg-admin-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.bg-admin-form,.bg-admin-list{grid-template-columns:minmax(0,1fr)}}

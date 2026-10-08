@@ -142,6 +142,13 @@ Piece 12:
 - Tickets nobody claims close after 30 minutes (`expireUnclaimedTickets`, run by the server tick). The clock restarts on reopen or unclaim (`claimClockAt`). Players can also cancel their own unclaimed ticket (`/support/:id/cancel`). Ticket pages link to `https://discord.com/channels/<guild>/<room>`.
 - Rate limits: an internal (private or CGNAT) client address never becomes one budget for the whole site. Signed-in players get their own budget; guests share a pool 50× larger.
 
+Piece 14:
+- Profile backgrounds are a Shop type (`background`, `ownedBackgrounds`, `profileCosmetics.background`). There are 10 built-in ones in `lib/shop.js` (`BACKGROUND_CSS`, 1 to 10 Tokens). Nobody gets one free except the owner. The owner uploads more in Admin → Platform → Profile backgrounds (`POST /admin/shop/backgrounds`, owner only, PNG/JPG/WebP checked by magic bytes, 2 MB, 1500 × 500 recommended). Uploads are saved as `DATA_DIR/backgrounds/bgc_<16 hex>.<ext>`, listed in `db.settings.shop.customBackgrounds`, registered by `shop.registerCustomBackgrounds(db)` (run from `normalizeDb`) and served only through `/bg/<that exact name>`. A hidden custom background cannot be bought. Use `shop.backgroundCss(id)` to draw one (`.pf-bg-layer`).
+- Staff remove any owned item with the × chips under Admin → Players → Owned items (the same `/admin/users/:id/cosmetics` revoke). The Roles page has Remove role (`role=none`).
+- Recent opponents (Matches page): the 5 latest; `POST /recent-opponents/clear` sets `user.recentOpponentsClearedAt` (matches and the ledger stay).
+- Bad words: `lib/badwords.js` `badName` (undoes leetspeak, separators and accents; some words count only as whole words, plus an innocent-word list so names like Scunthorpe or therapist pass) blocks display names, team names, staff username changes, Discord sign-in names (falls back to `user_<id>`), Roblox names copied by `useRobloxName` and background names. `maskText` turns bad words into `***` in match chat (the original is kept as `maskedFrom`, never sent to players). Support tickets are not masked, so staff see reported abuse. Tests: `npm run test:badwords`.
+- Layout: `.conn-list` rows restack by the width of their own card (container queries), so half-width cards never squeeze text into buttons.
+
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 
 Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,

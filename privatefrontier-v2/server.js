@@ -305,7 +305,7 @@ function clearReferralCookie() {
 function sanitizeDiscordUsername(identity, db) {
   const source = String(identity.global_name || identity.username || 'player');
   let base = source.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').slice(0, 20);
-  if (base.length < 3) base = ('user_' + identity.id.slice(-6)).slice(0, 20);
+  if (base.length < 3 || require('./lib/badwords').badName(source)) base = ('user_' + identity.id.slice(-6)).slice(0, 20);
   let candidate = base;
   let n = 2;
   const used = (name) => db.users.some((u) => u.username.toLowerCase() === name.toLowerCase() || (u.previousUsernames || []).some((x) => String(x.username || '').toLowerCase() === name.toLowerCase()));
@@ -1672,6 +1672,7 @@ async function handler(req, res) {
     const owned = db.teams.filter((t) => t.ownerId === auth.user.id).length;
     const memberOf = db.teams.filter((t) => (t.memberIds || []).includes(auth.user.id)).length;
     const invalid = !/^[A-Za-z0-9 _.-]{2,28}$/.test(name) ? 'Team name must be 2–28 characters.'
+      : require('./lib/badwords').badName(name) ? 'That team name cannot be used. Pick another one.'
       : db.teams.some((t) => t.name.toLowerCase() === name.toLowerCase()) ? 'That team name is already taken.'
       : owned >= 5 ? 'You can own up to 5 teams.'
       : memberOf >= 12 ? 'You are already in the maximum number of teams.'
