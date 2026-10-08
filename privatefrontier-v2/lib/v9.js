@@ -1793,6 +1793,19 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Emergency Escalation sent to higher-ups.')),true;
   }
 
+  // A player can cancel their own ticket while nobody has claimed it yet. It closes like a
+  // resolved ticket (TokenBlox Bot closes the Discord room), marked "Cancelled by player".
+  const supportCancel=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/cancel$/);
+  if(req.method==='POST'&&supportCancel){
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportCancel[1]);
+    if(!r||r.userId!==auth.user.id)return redirect(res,'/support'),true;
+    if(String(r.status)!=='open'||r.claimedByDiscordId)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A staff member already took this ticket, so it cannot be cancelled. Reply to them instead.')),true;
+    r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory='Cancelled by player';r.resolutionReason='The player cancelled this ticket before staff claimed it.';r.cancelledByPlayerAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
+    supportMessage(r,{user:auth.user,role:'user',kind:'system',content:'Ticket cancelled by the player before it was claimed.'});
+    audit(db,{actorUserId:auth.user.id,action:'support_cancelled_by_player',targetType:'support',targetId:r.id});
+    snapshotSupportTranscript(db,r);saveDb(db);
+    return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket cancelled.')),true;
+  }
   const supportResolve=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
   if(req.method==='POST'&&supportResolve){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),rawCategory=String(body.resolutionCategory||'').trim(),category=supportResolutionCategories.find(x=>x.toLowerCase()===rawCategory.toLowerCase()),reason=String(body.resolutionReason||'').trim();if(!category)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Choose a valid resolution category.')),true;if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});snapshotSupportTranscript(db,r);saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;

@@ -839,10 +839,15 @@ function supportThreadPage(db,user,request,message=''){
   const reopen=request.reopenRequest||null;
   const resolvedAt=new Date(request.resolvedAt||0).getTime();
   const emergencyAvailable=!staff&&['resolved','closed'].includes(status)&&Number.isFinite(resolvedAt)&&resolvedAt>0&&Date.now()<=resolvedAt+30000;
+  // The ticket's own Discord room (opens the Discord app when it is installed).
+  const guildId=String(process.env.DISCORD_GUILD_ID||''),roomId=String(request.discordChannelId||request.discordThreadId||'');
+  const discordRoom=/^\d{5,25}$/.test(guildId)&&/^\d{5,25}$/.test(roomId)?'https://discord.com/channels/'+guildId+'/'+roomId:'';
   const claimedByMe=request.claimedByDiscordId&&(request.claimedByDiscordId===user.discordId||request.claimedByDiscordId==='web:'+user.id);
   const controls=`${staff&&canReply?`${claimedByMe?`<form method="post" action="/support/${esc(request.id)}/unclaim"><button class="ghost" type="submit">Unclaim</button></form>`:`<form method="post" action="/support/${esc(request.id)}/claim"${request.claimedByDiscordId?` data-confirm="Take over this ticket from ${esc(claimer||'another staff member')}?"`:''}><button class="secondary" type="submit">${request.claimedByDiscordId?'Take over':'Claim ticket'}</button></form>`}<button class="primary" type="button" data-reveal="resolveBox">Resolve ticket</button>`:''}
     ${!staff&&['resolved','closed'].includes(status)&&reopen?.status!=='pending'?`<button class="secondary" type="button" data-reveal="reopenBox">Request reopen</button>`:''}
     ${emergencyAvailable?`<form method="post" action="/support/${esc(request.id)}/emergency" data-confirm="Emergency Escalation is only for a serious unresolved problem immediately after resolution. Misuse may result in a warning. Escalate now?"><button class="danger-outline" type="submit">Emergency escalation</button></form>`:''}
+    ${discordRoom?`<a class="button discord-open" href="${esc(discordRoom)}" target="_blank" rel="noopener">${base.brandIcon('discord')} Open in Discord</a>`:''}
+    ${!staff&&String(request.status)==='open'&&!request.claimedByDiscordId&&request.userId===user.id?`<form method="post" action="/support/${esc(request.id)}/cancel" data-confirm="Cancel this ticket? Staff will not pick it up. You can open a new one any time." data-confirm-tone="danger" data-confirm-title="Cancel the ticket?"><button class="danger-outline" type="submit">Cancel ticket</button></form>`:''}
     <a class="button secondary" href="/support/${esc(request.id)}/transcript">Transcript</a>
     ${(request.transcriptSnapshots||[]).length?`<a class="button secondary" href="/support/${esc(request.id)}/transcript?snapshot=latest">Resolution snapshot</a>`:''}`;
   const syncText=request.discordChannelId||request.discordThreadId?'Synced with Discord':canReply?'Creating the Discord room…':'Ticket closed';

@@ -5178,3 +5178,6 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .am-decide{display:flex;gap:8px;flex:1;flex-wrap:wrap;margin:0}
 .am-decide select{flex:0 1 300px;min-width:200px}
 .am-decide input{flex:1 1 220px;min-width:160px}
+.button.discord-open{display:inline-flex;align-items:center;gap:8px;background:#5865f2;border-color:#5865f2;color:#fff}
+.button.discord-open:hover{background:#4752c4;border-color:#4752c4}
+.button.discord-open svg{width:18px;height:18px}

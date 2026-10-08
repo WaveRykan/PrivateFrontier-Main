@@ -203,6 +203,23 @@ function seed() {
   assert.ok(!poor.nextVotes||!(poor.nextVotes.double||[]).includes(b.id));
 })();
 
+// Tickets link to their own Discord room, and an unclaimed ticket can be cancelled by its player.
+(function testTicketDiscordLinkAndCancel() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1');a.discordId='100000000000000001';
+  const prev=process.env.DISCORD_GUILD_ID;process.env.DISCORD_GUILD_ID='900000000000000001';
+  const r={id:'sup_aa11',userId:a.id,category:'other',categoryLabel:'Other',status:'open',messages:[],createdAt:new Date().toISOString(),discordChannelId:'800000000000000123'};
+  db.supportRequests.push(r);
+  let out=v9html.supportThreadPage(db,a,r,'');
+  assert.ok(out.includes('href="https://discord.com/channels/900000000000000001/800000000000000123"'),'the ticket opens its Discord room');
+  assert.ok(out.includes('/support/sup_aa11/cancel'),'an unclaimed ticket can be cancelled');
+  r.claimedByDiscordId='200000000000000002';
+  out=v9html.supportThreadPage(db,a,r,'');
+  assert.ok(!out.includes('/support/sup_aa11/cancel'),'a claimed ticket cannot be cancelled');
+  r.discordChannelId=null;
+  assert.ok(!v9html.supportThreadPage(db,a,r,'').includes('discord.com/channels/'),'no link before the room exists');
+  if(prev===undefined)delete process.env.DISCORD_GUILD_ID;else process.env.DISCORD_GUILD_ID=prev;
+})();
+
 (function testSupportTranscriptSnapshot() {
   const db=seed();
   const request={

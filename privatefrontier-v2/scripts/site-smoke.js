@@ -818,6 +818,27 @@ async function page(who, pathname, expected = 200, check = null) {
       await request('POST', '/admin/giveaways/' + ended.id + '/delete', { who: 'admin', form: {} });
       await page('player', '/giveaways', 200, (r) => assert.ok(!r.body.includes(ended.id), 'a deleted giveaway is not listed'));
     }
+    // Tickets: a player can cancel their own ticket until staff claim it; tickets link to their Discord room.
+    const opened = await request('POST', '/support', { who: 'rival', form: { category: 'other', details: 'Please ignore, testing the cancel button.' } });
+    const ticket = readLive().supportRequests.filter((r) => r.userId === ids.jinx.id && r.status === 'open').pop();
+    if (!ticket) problems.push('could not open a ticket to cancel: ' + opened.headers.location);
+    else {
+      await page('rival', '/support/' + ticket.id, 200, (r) => assert.match(r.body, /action="\/support\/sup_[a-f0-9]+\/cancel"/, 'an unclaimed ticket has Cancel ticket'));
+      const notMine = await request('POST', '/support/' + ticket.id + '/cancel', { who: 'player', form: {} });
+      if (readLive().supportRequests.find((r) => r.id === ticket.id).status !== 'open') problems.push('someone else must not cancel a ticket: ' + notMine.headers.location);
+      await request('POST', '/support/' + ticket.id + '/cancel', { who: 'rival', form: {} });
+      const done = readLive().supportRequests.find((r) => r.id === ticket.id);
+      if (done.status !== 'resolved' || done.resolutionCategory !== 'Cancelled by player') problems.push('the player could not cancel an unclaimed ticket');
+    }
+    const claimed = readLive().supportRequests.find((r) => r.status === 'open' && r.claimedByDiscordId && r.userId);
+    if (claimed) {
+      const owner = Object.keys(sessions).find((k) => ids[k] && ids[k].id === claimed.userId);
+      if (owner) { await request('POST', '/support/' + claimed.id + '/cancel', { who: owner, form: {} }); if (readLive().supportRequests.find((r) => r.id === claimed.id).status !== 'open') problems.push('a claimed ticket must not be cancelled by the player'); }
+    }
+    const withRoom = readLive().supportRequests.find((r) => r.discordChannelId && r.userId === ids.vortex.id);
+    if (withRoom) await page('player', '/support/' + withRoom.id, 200, (r) => assert.ok(r.body.includes('https://discord.com/channels/' + GUILD_ID + '/' + withRoom.discordChannelId), 'a ticket links to its Discord room'));
+    const discordRoute = await request('GET', '/discord', { who: 'player' });
+    if (!/^https:\/\/discord\.com\/channels\//.test(discordRoute.headers.location || '')) problems.push('/discord should open the Discord server: ' + discordRoute.headers.location);
     // Match history: only finished matches older than 3 days can be deleted from your list.
     const rowsBefore = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
     const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });

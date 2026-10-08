@@ -1262,7 +1262,8 @@ async function handler(req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/discord') {
-    return redirect(res, DISCORD_INVITE_URL || '/support');
+    // Without an invite link, members still land in the server (everyone who signs in is a member).
+    return redirect(res, DISCORD_INVITE_URL || (/^\d{5,25}$/.test(DISCORD_GUILD_ID) ? 'https://discord.com/channels/' + DISCORD_GUILD_ID : '/support'));
   }
 
   if (req.method === 'GET' && pathname === '/') {
