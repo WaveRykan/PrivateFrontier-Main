@@ -1012,7 +1012,7 @@ function adminGiftCardsPage(db,user,message='',filters={}){
   const counts={all:all.length};
   for(const card of all){const s=giftCards.giftCardStatus(card,nowMs);counts[s]=(counts[s]||0)+1}
   let list=status==='all'?all:all.filter(card=>giftCards.giftCardStatus(card,nowMs)===status);
-  if(q)list=list.filter(card=>giftCards.normalizeCode(card.code).includes(giftCards.normalizeCode(q))||String(card.label||'').toLowerCase().includes(q));
+  if(q)list=list.filter(card=>(card.code&&giftCards.normalizeCode(card.code).includes(giftCards.normalizeCode(q)))||(card.last4&&giftCards.normalizeCode(q).endsWith(card.last4))||String(card.label||'').toLowerCase().includes(q));
   const shownList=list.slice(0,200);
   const created=createdIds.map(cid=>all.find(card=>card.id===cid)).filter(Boolean);
   const statusLabel={active:'Active',used_up:'Used',expired:'Expired',disabled:'Disabled'};
@@ -1020,12 +1020,12 @@ function adminGiftCardsPage(db,user,message='',filters={}){
   const row=(card)=>{
     const s=giftCards.giftCardStatus(card,nowMs),uses=(card.redemptions||[]).length,creator=p(db,card.createdByUserId);
     return `<article class="gift-card-row status-${s}">
-      <div class="gift-card-code"><code>${esc(card.code)}</code><small>${card.label?esc(card.label)+' · ':''}by @${esc(creator?.username||'staff')} · ${base.localTime(card.createdAt,'short')}</small></div>
+      <div class="gift-card-code"><code>${card.code?esc(card.code):'••••'+esc(card.last4||'')+' · paid'}</code><small>${card.label?esc(card.label)+' · ':''}by @${esc(creator?.username||'staff')} · ${base.localTime(card.createdAt,'short')}</small></div>
       <div class="gift-card-value"><b>${money(card.amountCents)}</b><small>per use</small></div>
       <div class="gift-card-uses"><b>${uses}/${Number(card.maxRedemptions||1)}</b><small>used</small></div>
       <div class="gift-card-expiry"><b>${card.expiresAt?base.localTime(card.expiresAt,'short'):'Never'}</b><small>expires</small></div>
       <span class="gift-status ${s}">${statusLabel[s]||s}</span>
-      <div class="gift-card-actions"><button class="ghost small" type="button" data-copy="${esc(card.code)}">Copy</button>${card.disabledAt?`<form method="post" action="/admin/gift-cards/${esc(card.id)}/enable"><button class="secondary small" type="submit">Enable</button></form>`:`<form method="post" action="/admin/gift-cards/${esc(card.id)}/disable" data-confirm="Disable ${esc(card.code)}? Nobody will be able to redeem it until you enable it again. Tokens already redeemed stay in players' wallets." data-confirm-tone="danger"><input type="hidden" name="reason" value="Disabled from the gift card list"><button class="danger-outline small" type="submit">Disable</button></form>`}</div>
+      <div class="gift-card-actions">${card.code?`<button class="ghost small" type="button" data-copy="${esc(card.code)}">Copy</button>`:''}${card.disabledAt?`<form method="post" action="/admin/gift-cards/${esc(card.id)}/enable"><button class="secondary small" type="submit">Enable</button></form>`:`<form method="post" action="/admin/gift-cards/${esc(card.id)}/disable" data-confirm="Disable ${esc(card.code||'this paid card')}? Nobody will be able to redeem it until you enable it again. Tokens already redeemed stay in players' wallets." data-confirm-tone="danger"><input type="hidden" name="reason" value="Disabled from the gift card list"><button class="danger-outline small" type="submit">Disable</button></form>`}</div>
       ${uses?`<details class="gift-card-redemptions"><summary>Redeemed by ${uses} player${uses===1?'':'s'}</summary><div>${(card.redemptions||[]).slice().reverse().map(r=>{const u=p(db,r.userId);return `<span><a href="/players/${encodeURIComponent(u?.username||'')}">@${esc(u?.username||'unknown')}</a><small>${base.localTime(r.redeemedAt,'short')} · ${esc(r.transactionId||'')}</small></span>`}).join('')}</div></details>`:''}
     </article>`;
   };

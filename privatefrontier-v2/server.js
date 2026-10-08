@@ -1632,6 +1632,10 @@ async function handler(req, res) {
     return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
   }
 
+  if (await require('./lib/paymentRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser, views
+  })) return;
+
   if (await require('./lib/financeRoutes').handle({
     req, res, url, pathname, db, saveDb, send, redirect, parseBody, requirePermission, audit, logEvent: security.logEvent
   })) return;
@@ -2538,7 +2542,9 @@ async function frontDoor(req, res) {
   if (req.method !== 'POST') return handler(req, res);
 
   const pathname = String(req.url || '').split('?')[0];
-  const isBot = pathname.startsWith('/api/bot/');
+  // Payment provider webhooks come from the provider's servers (no browser, JSON body). They
+  // are checked by signature instead (lib/payments.js), like the bot API is checked by key.
+  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/');
   const type = String(req.headers['content-type'] || '').toLowerCase();
   if (!isBot && !security.sameOriginRequest(req)) {
     security.strike(ip, 2);
@@ -2676,6 +2682,7 @@ setInterval(() => {
     if (require('./lib/giveaways').syncGiveaways(db)) changed = true;
     if (v9.expireUnclaimedTickets(db)) changed = true;
     if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
+    if (require('./lib/payments').clearDue(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {
     console.error('[v9 match deadlines]', err);

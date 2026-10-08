@@ -89,6 +89,24 @@ async function handle(ctx) {
     if (!r.error) saveDb(db);
     return back(r.error || 'Budget saved for @' + staff.username + '.', '#budgets');
   }
+  if (pathname === '/admin/finance/packages') {
+    // Up to 6 rows: price ($), Tokens, bonus Tokens; empty rows are dropped.
+    const rows = [];
+    for (let i = 0; i < 6; i++) {
+      if (!String(body['price' + i] || '').trim()) continue;
+      rows.push({ id: body['id' + i], price: body['price' + i], tokens: body['tokens' + i], bonus: body['bonus' + i] || 0, active: body['active' + i] === '1' });
+    }
+    const r = require('./payments').setPackages(db, auth.user, rows);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Packages saved.', '#packages');
+  }
+  const extra = pathname.match(/^\/admin\/finance\/giftcards\/(gft_[a-f0-9]+)\/extra$/);
+  if (extra) {
+    const card = (db.giftCards || []).find((c) => c.id === extra[1]);
+    const r = require('./giftcards').addExtraValue(db, auth.user, card, body.totalTokens, { acknowledged: body.acknowledge === '1', reason: body.reason, mfaFresh: true });
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Extra promotional value added to the card.', '#orders');
+  }
   const cancel = pathname.match(/^\/admin\/finance\/pending\/(pact_[a-f0-9]+)\/cancel$/);
   if (cancel) {
     const r = fa.cancelPending(db, auth.user, cancel[1], body.reason);

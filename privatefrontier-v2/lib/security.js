@@ -443,6 +443,9 @@ function integrityCheck(db, nowMs = Date.now()) {
   for (const [tipId, t] of tips) if (t.received > t.sent) add('tip_overpaid:' + tipId, 'high', 'Tip ' + tipId + ' credited ' + (t.received - t.sent) + ' cents more than was sent.');
   // Funding classes: paid Tokens only appear with a funding source, and never go below zero.
   for (const issue of require('./finance').poolIssues(db)) add(issue.key, issue.severity, issue.text);
+  // Payments and the finance journal: every paid credit has a captured payment, nothing is
+  // credited twice, and the journal is sealed and balanced.
+  for (const issue of require('./payments').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
   // Wallets below zero.
   for (const u of db.users || []) {
     const bal = userBalance(db, u.id);

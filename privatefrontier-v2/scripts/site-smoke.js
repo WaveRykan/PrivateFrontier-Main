@@ -173,7 +173,7 @@ async function page(who, pathname, expected = 200, check = null) {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
     env: {
-      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1',
+      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TESTPAY_WEBHOOK_SECRET: 'site-smoke-testpay-secret-0001',
       PUBLIC_URL: 'http://127.0.0.1:' + PORT,
       X_CLIENT_ID: 'site-smoke-x', X_CLIENT_SECRET: 'site-smoke-x-secret',
       TWITCH_CLIENT_ID: 'site-smoke-twitch', TWITCH_CLIENT_SECRET: 'site-smoke-twitch-secret',
@@ -1066,6 +1066,28 @@ async function page(who, pathname, expected = 200, check = null) {
       if (!/saved/.test(decodeURIComponent(saved.headers.location || ''))) problems.push('settings should save with a fresh code: ' + saved.headers.location);
       if ((readLive().ledger || []).some((e) => e.pool && e.pool !== 'promo')) problems.push('no paid Tokens may exist after these attacks');
     }
+  }
+
+  flowsRun++; // ---- Flow: Finance F4 (purchases closed while real money is off, signed webhooks only)
+  {
+    const crypto = require('crypto');
+    await page('player', '/wallet/buy', 200, (r) => assert.ok(r.body.includes('not available yet'), 'buying is closed while real money is off'));
+    const buy = await request('POST', '/wallet/buy', { who: 'player', form: { packageId: 'pkg_any', provider: 'testpay', acceptTerms: '1' } });
+    if (!/not available yet/.test(decodeURIComponent(buy.headers.location || ''))) problems.push('a purchase must be refused while real money is off: ' + buy.headers.location);
+    const hook = (raw, sig) => new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/api/payments/webhook/testpay', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(raw), ...(sig ? { 'x-testpay-signature': sig } : {}) } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, body: d })); });
+      req.on('error', reject); req.end(raw);
+    });
+    const raw = JSON.stringify({ id: 'evt_site_1', type: 'captured', orderId: 'ord_0000000000000000', txnId: 'tx_x', amountCents: 500, currency: 'USD' });
+    if ((await hook(raw, 't=1,v1=' + '0'.repeat(64))).status !== 401) problems.push('a forged webhook must be refused with 401');
+    if ((await hook(raw)).status !== 401) problems.push('an unsigned webhook must be refused');
+    const t = Math.floor(Date.now() / 1000), sig = 't=' + t + ',v1=' + crypto.createHmac('sha256', 'site-smoke-testpay-secret-0001').update(t + '.' + raw).digest('hex');
+    const signed = await hook(raw, sig);
+    if (signed.status !== 200 || !/not applied/.test(signed.body)) problems.push('a signed event for an unknown order is recorded but not applied: ' + signed.status + ' ' + signed.body);
+    if (!/Already processed/.test((await hook(raw, sig)).body)) problems.push('a replayed webhook must be ignored');
+    if ((await request('GET', '/wallet/orders/ord_0000000000000000', { who: 'player' })).status !== 404) problems.push('unknown orders are 404');
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if ((live.ledger || []).some((e) => e.type === 'payment_credit')) problems.push('no purchase credit may exist');
   }
 
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));

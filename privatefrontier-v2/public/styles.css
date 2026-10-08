@@ -5368,3 +5368,18 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .fin-grid{grid-template-columns:repeat(var(--cols,3),minmax(0,1fr))}
 @media(max-width:1100px){.fin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.fin-grid{grid-template-columns:minmax(0,1fr)}}
+/* Finance F4: packages, orders, buy page. */
+.fin-packages{display:flex;flex-direction:column;gap:8px}
+.fin-pkg-head,.fin-pkg-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:center}
+.fin-pkg-head span{font-size:12px;font-weight:700;color:var(--ink-3)}
+.fin-packages button{align-self:flex-start;margin-top:6px}
+#orders .fin-inline{margin-top:8px}
+#orders .fin-inline .check-inline{font-size:12px;flex:1 1 100%}
+.buy-form .panel-body{display:flex;flex-direction:column;gap:14px}
+.buy-form fieldset{border:1px solid var(--hairline-2);border-radius:12px;padding:12px 14px;margin:0;display:flex;flex-wrap:wrap;gap:10px}
+.buy-packages{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))}
+.buy-package{display:flex;flex-direction:column;gap:4px;padding:12px;border:1px solid var(--hairline-2);border-radius:10px;cursor:pointer}
+.buy-package em{font-style:normal;font-size:12px;color:#2ee6a6}
+.buy-package span{font-size:13px;color:var(--ink-3)}
+.buy-rules{margin:0;padding-left:18px;font-size:13px;color:var(--ink-3)}
+@media(max-width:700px){.fin-pkg-head,.fin-pkg-row,.buy-packages{grid-template-columns:repeat(2,minmax(0,1fr))}.fin-pkg-head{display:none}}

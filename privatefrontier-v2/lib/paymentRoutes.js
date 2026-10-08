@@ -1,0 +1,56 @@
+// Player payment routes and the provider webhook (phase F4).
+//   POST /api/payments/webhook/:provider   signed provider events (no session, no browser)
+//   GET  /wallet/buy                       packages (only while real money is on)
+//   POST /wallet/buy                       creates an order and sends the player to the provider
+//   GET  /wallet/orders/:id                the player's own order (and a bought gift card code)
+// Purchases stay closed while real money is off (Admin → Finance launch conditions).
+const payments = require('./payments');
+const fa = require('./financeAdmin');
+const views = require('./paymenthtml');
+
+async function handle(ctx) {
+  const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser } = ctx;
+
+  const hook = pathname.match(/^\/api\/payments\/webhook\/([a-z0-9_-]{2,30})$/);
+  if (hook && req.method === 'POST') {
+    const raw = await readRawBody(req);
+    const r = payments.receiveWebhook(db, hook[1], raw, req.headers);
+    saveDb(db);
+    res.writeHead(r.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: r.status === 200, message: r.message }));
+    return true;
+  }
+
+  if (pathname === '/wallet/buy') {
+    const auth = requireUser(req, res, db); if (!auth) return true;
+    const open = fa.realMoneyActive(db);
+    if (req.method === 'GET') return send(res, 200, views.buyPage(db, auth.user, open, url.searchParams.get('msg') || '')), true;
+    if (req.method !== 'POST') return false;
+    const body = await parseBody(req);
+    if (!open) return redirect(res, '/wallet/buy?msg=' + encodeURIComponent('Buying Tokens is not available yet.')), true;
+    const blocked = countryBlock(db, req, auth.user, body.kind === 'giftcard' ? 'giftcard_purchase' : 'token_purchase');
+    if (blocked) return redirect(res, '/wallet/buy?msg=' + encodeURIComponent(blocked)), true;
+    if (body.acceptTerms !== '1') return redirect(res, '/wallet/buy?msg=' + encodeURIComponent('Accept the payment terms first.')), true;
+    const version = require('./terms').accept(db, auth.user, 'payments', req);
+    const r = payments.createOrder(db, auth.user, { packageId: String(body.packageId || ''), kind: body.kind === 'giftcard' ? 'giftcard' : 'tokens', providerName: String(body.provider || ''), termsVersion: version });
+    if (r.error) return redirect(res, '/wallet/buy?msg=' + encodeURIComponent(r.error)), true;
+    saveDb(db);
+    return redirect(res, r.url), true;
+  }
+
+  const orderView = pathname.match(/^\/wallet\/orders\/(ord_[a-f0-9]{16})$/);
+  if (orderView && req.method === 'GET') {
+    const auth = requireUser(req, res, db); if (!auth) return true;
+    const order = (db.finance?.orders || []).find((o) => o.id === orderView[1]);
+    if (!order || order.userId !== auth.user.id) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
+    return send(res, 200, views.orderPage(db, auth.user, order)), true;
+  }
+  return false;
+}
+
+// Country rules (phase F7). If they cannot be checked, money features are blocked (fail closed).
+function countryBlock(db, req, user, feature) {
+  try { return require('./countries').blockMessage(db, req, user, feature); } catch { return 'Purchases are not available in your country yet.'; }
+}
+
+module.exports = { handle };

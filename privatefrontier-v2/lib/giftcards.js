@@ -20,6 +20,34 @@ function generateCode() {
   return `TB-${block()}-${block()}-${block()}`;
 }
 
+// Paid gift cards (bought through a verified payment, lib/payments.js) use 24 random characters
+// (120 bits) and are stored only as a keyed hash, plus an encrypted copy the buyer can view.
+function generateSecureCode() {
+  const block = () => Array.from({ length: 4 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('');
+  return `TB-${block()}-${block()}-${block()}-${block()}-${block()}-${block()}`;
+}
+function hashCode(code) {
+  const key = require('./security').derivedKey('giftcard-code-v1');
+  const clean = normalizeCode(code);
+  return key ? crypto.createHmac('sha256', key).update(clean).digest('hex') : crypto.createHash('sha256').update(clean).digest('hex');
+}
+function encryptCode(code) {
+  const key = require('./security').derivedKey('giftcard-enc-v1');
+  if (!key) return null;
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([c.update(String(code), 'utf8'), c.final()]);
+  return [iv.toString('base64'), c.getAuthTag().toString('base64'), data.toString('base64')].join('.');
+}
+function decryptCode(blob) {
+  const key = require('./security').derivedKey('giftcard-enc-v1');
+  if (!key || !blob) return null;
+  try {
+    const [iv, tag, data] = String(blob).split('.').map((x) => Buffer.from(x, 'base64'));
+    const d = crypto.createDecipheriv('aes-256-gcm', key, iv); d.setAuthTag(tag);
+    return Buffer.concat([d.update(data), d.final()]).toString('utf8');
+  } catch { return null; }
+}
+
 function maskCode(code = '') {
   const clean = String(code || '');
   return clean.length <= 4 ? clean : '••••' + clean.slice(-4);
@@ -36,7 +64,8 @@ function giftCardStatus(card, nowMs = Date.now()) {
 function findGiftCard(db, input) {
   const wanted = normalizeCode(input);
   if (!wanted) return null;
-  return (db.giftCards || []).find((card) => normalizeCode(card.code) === wanted) || null;
+  const hashed = (db.giftCards || []).some((c) => c.codeHash) ? hashCode(wanted) : null;
+  return (db.giftCards || []).find((card) => (card.code && normalizeCode(card.code) === wanted) || (hashed && card.codeHash === hashed)) || null;
 }
 
 function recentFailures(user, nowMs = Date.now()) {
@@ -123,14 +152,54 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
   if (status === 'expired') return { error: 'This gift card has expired.' };
   if (status === 'used_up') return { error: 'This gift card has already been used.' };
 
-  // Existing (staff-made) gift cards are promotional; the key makes a second credit impossible.
-  const tx = appendLedger(db, { userId: user.id, amountCents: card.amountCents, type: 'gift_card_redeem', pool: 'promo', idemKey: 'giftcard:' + card.id + ':' + user.id, note: 'Gift card ' + maskCode(card.code) + ' redeemed' });
+  let tx;
+  if (card.paid && card.orderId) {
+    // A paid card: the purchased Tokens follow the payment (clearing until it clears), and any
+    // extra value the owner added on top is promotional.
+    const order = (db.finance?.orders || []).find((o) => o.id === card.orderId);
+    if (!order || !['captured', 'settled', 'cleared', 'dispute_won'].includes(order.status)) return { error: 'This gift card cannot be used right now. Contact support.' };
+    if (require('./payments').onHold(db, user.id)) return { error: 'Your account has a payment hold. Contact support.' };
+    tx = require('./finance').credit(db, { userId: user.id, amountCents: order.tokens, type: 'gift_card_redeem', pool: order.status === 'cleared' ? 'funded' : 'funded_pending', fundingRef: 'order:' + order.id, idemKey: 'giftcard:' + card.id + ':' + user.id, note: 'Gift card ••••' + card.last4 + ' redeemed' });
+    order.creditedUserId = user.id;
+    if (Number(card.promoExtraCents) > 0) appendLedger(db, { userId: user.id, amountCents: Number(card.promoExtraCents), type: 'gift_card_redeem', pool: 'promo', idemKey: 'giftcard:' + card.id + ':' + user.id + ':extra', note: 'Gift card extra value (promotional)' });
+  } else {
+    // Staff-made gift cards are promotional; the key makes a second credit impossible.
+    tx = appendLedger(db, { userId: user.id, amountCents: card.amountCents, type: 'gift_card_redeem', pool: 'promo', idemKey: 'giftcard:' + card.id + ':' + user.id, note: 'Gift card ' + maskCode(card.code) + ' redeemed' });
+  }
   card.redemptions = Array.isArray(card.redemptions) ? card.redemptions : [];
   card.redemptions.push({ userId: user.id, transactionId: tx.id, redeemedAt: now() });
   user.giftCardFailedAttempts = [];
-  notify(db, user.id, 'wallet', 'Gift card redeemed', money(card.amountCents) + ' was added to your wallet.', '/wallet');
+  notify(db, user.id, 'wallet', 'Gift card redeemed', money(card.amountCents + Number(card.promoExtraCents || 0)) + ' was added to your wallet.', '/wallet');
   audit(db, { actorUserId: user.id, action: 'gift_card_redeemed', targetType: 'gift_card', targetId: card.id, after: { amountCents: card.amountCents, transactionId: tx.id, uses: card.redemptions.length, maxRedemptions: card.maxRedemptions } });
   return { card, transaction: tx };
+}
+
+// Adding value to a paid gift card beyond what was paid (owner's rule, section 7):
+//   - staff can never do it;
+//   - the owner must confirm the exact sentence, give a reason and have a fresh two-step code;
+//   - the extra is always promotional (it can never be withdrawn or staked for cash).
+const OVERRIDE_TEXT = 'I understand that I am issuing additional Token value beyond the original purchase amount.';
+function addExtraValue(db, actor, card, requestedTokens, { acknowledged = false, reason = '', mfaFresh = false } = {}) {
+  if (!card || !card.paid) return { error: 'Only paid gift cards have a purchase value to compare with.' };
+  const order = (db.finance?.orders || []).find((o) => o.id === card.orderId);
+  const requested = Math.round(Number(requestedTokens) * 100);
+  if (!order || !Number.isSafeInteger(requested) || requested <= 0) return { error: 'Enter the total Token value you want the card to have.' };
+  if (requested <= order.tokens) return { error: 'The card already carries ' + money(order.tokens) + ' from its purchase.' };
+  if (!require('./roles').isOwner(actor)) {
+    audit(db, { actorUserId: actor.id, action: 'gift_card_override_refused', targetType: 'gift_card', targetId: card.id, after: { requested, paidTokens: order.tokens } });
+    return { error: 'This card was bought for ' + money(order.tokens) + '. Only the owner can add more value.' };
+  }
+  if (!acknowledged) return { error: 'Warning: this is more than the ' + money(order.tokens) + ' that was paid for. Tick "' + OVERRIDE_TEXT + '" to continue.', warning: true };
+  const r = String(reason || '').trim().slice(0, 300);
+  if (r.length < 10) return { error: 'Write a reason (10 characters or more).' };
+  if (!mfaFresh) return { error: 'Enter your two-step code first.' };
+  if ((card.redemptions || []).length) return { error: 'This card was already redeemed.' };
+  const extra = requested - order.tokens;
+  card.promoExtraCents = extra;
+  card.overrides = [...(card.overrides || []), { byUserId: actor.id, at: now(), paidTokens: order.tokens, paidCents: order.priceCents, extraTokens: extra, reason: r, acknowledged: OVERRIDE_TEXT }];
+  audit(db, { actorUserId: actor.id, action: 'gift_card_extra_value', targetType: 'gift_card', targetId: card.id, before: { tokens: order.tokens }, after: { extraPromoTokens: extra, paidCents: order.priceCents }, reason: r });
+  require('./security').logEvent(db, { type: 'gift_card_override', severity: 'medium', userId: actor.id, detail: '@' + actor.username + ' added ' + money(extra) + ' of promotional value to a ' + money(order.tokens) + ' paid gift card: ' + r });
+  return { ok: true, extraCents: extra };
 }
 
 function setGiftCardDisabled(db, admin, cardId, disabled, reason = '') {
@@ -168,6 +237,12 @@ module.exports = {
   FAILED_ATTEMPT_LIMIT,
   normalizeCode,
   generateCode,
+  generateSecureCode,
+  hashCode,
+  encryptCode,
+  decryptCode,
+  addExtraValue,
+  OVERRIDE_TEXT,
   maskCode,
   giftCardStatus,
   findGiftCard,

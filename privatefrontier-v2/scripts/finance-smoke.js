@@ -1,6 +1,7 @@
 // Finance core (phase F2): funding classes, seal v2, idempotency and the integrity rules.
 // Runs in memory only. A fixed test key is used so nothing is written to data/.
 process.env.LEDGER_SECRET = process.env.LEDGER_SECRET || 'finance-smoke-test-key-0123456789';
+process.env.TESTPAY_WEBHOOK_SECRET = 'testpay-secret-for-finance-smoke';
 const assert = require('node:assert/strict');
 const { defaultDb, normalizeDb, appendLedger, userBalance } = require('../lib/store');
 const finance = require('../lib/finance');
@@ -300,6 +301,173 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
   assert.equal(security.staffMintCheck(db, mod, 4000, 'test'), '');
   appendLedger(db, { userId: 'usr_01', amountCents: 4000, type: 'admin_adjustment', actorUserId: 'usr_08' });
   assert.ok(/promotional budget/.test(security.staffMintCheck(db, mod, 2000, 'test')), 'a personal daily budget is enforced');
+})();
+
+
+// ---------------- F4: payments, paid gift cards, refunds and chargebacks ----------------
+const crypto = require('crypto');
+const payments = require('../lib/payments');
+const giftcards = require('../lib/giftcards');
+const journalLib = require('../lib/journal');
+function shopDb() {
+  const db = ownerSeed();
+  db.settings.finance = { tokensPerUsd: 10, clearingDays: 7 };
+  // $5 = 50 Tokens (5000 units); $10 = 100 Tokens + 10 bonus.
+  db.settings.finance.packages = [{ id: 'pkg_5', priceCents: 500, tokens: 5000, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 10000, bonusTokens: 1000, active: true }];
+  return db;
+}
+let evSeq = 0;
+function webhook(db, body, { secret = process.env.TESTPAY_WEBHOOK_SECRET, t = Math.floor(Date.now() / 1000) } = {}) {
+  const raw = JSON.stringify({ id: 'evt_' + (++evSeq) + '_' + Date.now(), currency: 'USD', ...body });
+  const sig = crypto.createHmac('sha256', secret).update(t + '.' + raw).digest('hex');
+  return payments.receiveWebhook(db, 'testpay', raw, { 'x-testpay-signature': 't=' + t + ',v1=' + sig });
+}
+function order(db, userId, packageId = 'pkg_5', kind = 'tokens') {
+  const r = payments.createOrder(db, db.users.find((u) => u.id === userId), { packageId, kind, providerName: 'testpay', termsVersion: 'test' });
+  assert.ok(r.order, JSON.stringify(r));
+  return r.order;
+}
+const ok200 = (r) => assert.equal(r.status, 200, JSON.stringify(r));
+const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain'));
+
+(function packagesMustMatchThePrice() {
+  const db = shopDb();
+  assert.ok(/exactly 10 Tokens per \$1/.test(payments.setPackages(db, owner(db), [{ price: '5', tokens: '60' }]).error), 'a package cannot hide extra Tokens as purchased');
+  assert.ok(payments.setPackages(db, owner(db), [{ price: '5', tokens: '50', bonus: '5' }]).ok);
+  assert.ok(/not on sale/.test(payments.createOrder(db, db.users[0], { packageId: 'pkg_nope', providerName: 'testpay', termsVersion: 't' }).error));
+  assert.ok(/terms/.test(payments.createOrder(db, db.users[0], { packageId: payments.packages(db)[0].id, providerName: 'testpay' }).error));
+  assert.ok(/not available/.test(payments.createOrder(db, db.users[0], { packageId: payments.packages(db)[0].id, providerName: 'paypal', termsVersion: 't' }).error), 'an unknown provider is refused');
+})();
+
+(function forgedAndReplayedWebhooksDoNothing() {
+  const db = shopDb();
+  const o = order(db, 'usr_01');
+  assert.equal(webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_1', amountCents: 500 }, { secret: 'wrong-secret-0000000000' }).status, 401, 'a forged signature is refused');
+  assert.equal(webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_1', amountCents: 500 }, { t: Math.floor(Date.now() / 1000) - 3600 }).status, 401, 'an old (replayed) signature is refused');
+  assert.equal(userBalance(db, 'usr_01'), 0);
+  const raw = JSON.stringify({ id: 'evt_fixed_1', type: 'captured', orderId: o.id, txnId: 'tx_1', amountCents: 500, currency: 'USD' });
+  const t = Math.floor(Date.now() / 1000), sig = crypto.createHmac('sha256', process.env.TESTPAY_WEBHOOK_SECRET).update(t + '.' + raw).digest('hex');
+  const h = { 'x-testpay-signature': 't=' + t + ',v1=' + sig };
+  ok200(payments.receiveWebhook(db, 'testpay', raw, h));
+  assert.equal(payments.receiveWebhook(db, 'testpay', raw, h).message, 'Already processed.', 'the same event twice is processed once');
+  ok200(webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_1', amountCents: 500 }));
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 5000, funded: 0 }, 'credited exactly once, as clearing');
+  assert.deepEqual(finIssues(db), []);
+})();
+
+(function tamperedAmountsAndReusedTransactions() {
+  const db = shopDb();
+  const o = order(db, 'usr_01');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_9', amountCents: 1 });
+  assert.equal(o.status, 'created', 'a payment of the wrong amount does not complete the order');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_9', amountCents: 500, currency: 'EUR' });
+  assert.equal(o.status, 'created', 'a payment in another currency does not complete the order');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_9', amountCents: 500 });
+  const o2 = order(db, 'usr_02');
+  webhook(db, { type: 'captured', orderId: o2.id, txnId: 'tx_9', amountCents: 500 });
+  assert.equal(o2.status, 'created', 'one provider transaction can pay for one order only');
+  webhook(db, { type: 'refunded', orderId: 'ord_0000000000000000', amountCents: 500 });
+  assert.equal(userBalance(db, 'usr_02'), 0);
+})();
+
+(function clearingMakesPurchasedTokensFunded() {
+  const db = shopDb();
+  const o = order(db, 'usr_01', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_c1', amountCents: 1000 });
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 1000, funded_pending: 10000, funded: 0 }, 'the bonus is promotional');
+  webhook(db, { type: 'settled', orderId: o.id, amountCents: 1000, feeCents: 59 });
+  assert.equal(payments.clearDue(db), false, 'not before the clearing window');
+  assert.equal(payments.clearDue(db, Date.now() + 8 * 86400000), true);
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 1000, funded_pending: 0, funded: 10000 });
+  assert.equal(o.status, 'cleared');
+  assert.equal(journalLib.balance(db, 'expense:provider_fees'), 59);
+  assert.equal(journalLib.balance(db, 'player:usr_01:token_backing'), -1000, 'the $10 is a liability, not profit');
+  assert.deepEqual(finIssues(db), []);
+})();
+
+(function testCPurchasedTokensAreNotCash() {
+  const db = shopDb();
+  const o = order(db, 'usr_01');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_tc', amountCents: 500 });
+  const w = finance.walletBreakdown(db, 'usr_01');
+  assert.equal(w.cashStakeable, 0, 'clearing Tokens cannot back a cash stake');
+  assert.equal(journalLib.balancePrefix(db, 'player:usr_01:cash:'), 0, 'buying Tokens creates no Real Money');
+})();
+
+(function refundBeforeSpending() {
+  const db = shopDb();
+  const o = order(db, 'usr_01', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_r', amountCents: 1000 });
+  webhook(db, { type: 'refunded', orderId: o.id, amountCents: 1000 });
+  assert.equal(o.status, 'refunded');
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 0 }, 'refunded Tokens and the bonus are taken back');
+  assert.equal(journalLib.balance(db, 'player:usr_01:token_backing'), 0);
+  assert.deepEqual(finIssues(db), []);
+  webhook(db, { type: 'refunded', orderId: o.id, amountCents: 1000 });
+  assert.equal(journalLib.journal(db).filter((e) => e.kind === 'payment_refunded').length, 1, 'refunds once');
+})();
+
+(function testIChargebackAfterPlaying() {
+  const db = shopDb();
+  const o = order(db, 'usr_01');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_cb', amountCents: 500 });
+  webhook(db, { type: 'settled', orderId: o.id, amountCents: 500, feeCents: 30 });
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  appendLedger(db, { userId: 'usr_02', amountCents: 5000, type: 'test_credit' });
+  const m = match(db, 'mat_cb', 5000);
+  _test.settle(db, m, 'usr_02', 'players', 'Alpha lost on purpose');
+  webhook(db, { type: 'dispute_opened', orderId: o.id, amountCents: 500 });
+  assert.ok(payments.onHold(db, 'usr_01'), 'a dispute puts the account on hold');
+  webhook(db, { type: 'chargeback', orderId: o.id, amountCents: 500, feeCents: 1500 });
+  assert.equal(o.status, 'charged_back');
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 0 }, 'no negative balance is created');
+  const exp = db.finance.exposures.find((x) => x.orderId === o.id);
+  assert.ok(exp && exp.tokens === 5000, 'what was already spent is recorded as exposure');
+  assert.equal(finance.poolBalances(db, 'usr_02').funded, 0, 'the winner never received paid Tokens (no cash path)');
+  assert.ok(db.finance.riskFlags.some((f) => f.userId === 'usr_01' && f.type === 'chargeback'));
+  assert.equal(journalLib.balance(db, 'expense:chargebacks'), 1500);
+  assert.deepEqual(finIssues(db), [], 'the ledger and journal stay consistent');
+})();
+
+(function testFAndHPaidGiftCards() {
+  const db = shopDb();
+  const o = order(db, 'usr_01', 'pkg_5', 'giftcard');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_gc', amountCents: 500 });
+  const card = db.giftCards.find((c) => c.orderId === o.id);
+  assert.ok(card && !card.code && card.codeHash && card.codeEnc, 'a paid card stores only a hash and an encrypted copy');
+  const code = giftcards.decryptCode(card.codeEnc);
+  assert.ok(/^TB(-[A-Z2-9]{4}){6}$/.test(code));
+  assert.equal(userBalance(db, 'usr_01'), 0, 'buying a card does not credit the buyer');
+  // Test H: $5 card, someone tries to issue $100 of value.
+  const mod = db.users.find((u) => u.id === 'usr_08');
+  assert.ok(/Only the owner/.test(giftcards.addExtraValue(db, mod, card, 1000).error), 'staff cannot exceed the paid value');
+  assert.ok(/Warning/.test(giftcards.addExtraValue(db, owner(db), card, 1000).error), 'the owner gets a warning first');
+  assert.ok(/reason/.test(giftcards.addExtraValue(db, owner(db), card, 1000, { acknowledged: true, reason: 'x' }).error));
+  assert.ok(/two-step/.test(giftcards.addExtraValue(db, owner(db), card, 1000, { acknowledged: true, reason: 'Apology for an outage' }).error));
+  assert.ok(giftcards.addExtraValue(db, owner(db), card, 1000, { acknowledged: true, reason: 'Apology for an outage', mfaFresh: true }).ok);
+  assert.equal(card.promoExtraCents, 95000);
+  assert.equal(card.overrides[0].paidCents, 500, 'the override records the original value');
+  // Test F: one redemption only.
+  assert.ok(giftcards.redeemGiftCard(db, db.users[1], code).transaction);
+  assert.ok(giftcards.redeemGiftCard(db, db.users[1], code).error, 'the same player cannot redeem twice');
+  assert.ok(giftcards.redeemGiftCard(db, db.users[2], code).error, 'nobody else can redeem it again');
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 95000, funded_pending: 5000, funded: 0 }, 'paid part follows the payment; the extra is promotional');
+  webhook(db, { type: 'settled', orderId: o.id, amountCents: 500 });
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 95000, funded_pending: 0, funded: 5000 }, 'the redeemer’s Tokens clear with the order');
+  assert.deepEqual(finIssues(db), []);
+})();
+
+(function forgedPurchaseCreditAndJournalTamperingAreFound() {
+  const db = shopDb();
+  finance.credit(db, { userId: 'usr_01', amountCents: 999900, type: 'payment_credit', pool: 'funded', fundingRef: 'order:ord_doesnotexist0000' });
+  assert.ok(issueKeys(db).some((k) => k.startsWith('credit_without_payment:')), 'paid Tokens without a captured payment are flagged');
+  const db2 = shopDb();
+  const o = order(db2, 'usr_01');
+  webhook(db2, { type: 'captured', orderId: o.id, txnId: 'tx_j', amountCents: 500 });
+  db2.finance.journal[0].lines[0].amount = 50000;
+  assert.ok(issueKeys(db2).some((k) => k.startsWith('journal_tampered:') || k.startsWith('journal_unbalanced:')), 'an edited journal entry is found');
+  assert.throws(() => journalLib.post(db2, { kind: 'x', lines: [{ account: 'a', currency: 'USD', amount: 100 }, { account: 'b', currency: 'USD', amount: -99 }] }), /unbalanced/, 'money cannot appear from nowhere');
 })();
 
 console.log('TokenBlox finance core tests passed');

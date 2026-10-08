@@ -164,6 +164,13 @@ Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
   - Real money can only be switched on when `launchChecklist` is all true. Today none of it is (no provider in `lib/payments.js`, no PostgreSQL, no legal approval).
   - Grants: promo Tokens (`promo_grant`). Paid Tokens and Real Money need a verified entry in `db.finance.fundingSources` with money left. It can't be typed in, and only verified payments (F4) create one. Grants at or above `delayThresholdCents` wait `delayHours` in `db.finance.pendingActions` (run by the server tick, cancellable).
   - Staff promo budgets (`settings.finance.staffBudgets`) are enforced in `security.staffMintCheck`.
+- F4 payments (`lib/payments.js`, `lib/journal.js`, `lib/paymentRoutes.js`, `lib/paymenthtml.js`, `lib/terms.js`):
+  - Real money moves only through the double-entry, sealed finance journal (`journal.post`). Lines add up to zero per currency, and an `idemKey` can be used once.
+  - Orders are created on the server from `settings.finance.packages`. A package's purchased Tokens must be exactly price × `tokensPerUsd`; any extra is a promo bonus.
+  - Only verified provider webhooks move an order (`POST /api/payments/webhook/:provider`: signature, 5-minute window, unique event id, amount, currency and transaction id must match). The front door treats this path like the bot API: JSON, no origin check.
+  - Order states: captured gives funded_pending; settled plus `clearingDays` gives funded (`clearDue`, on the tick). Refunds and chargebacks take the order's Tokens back as far as the player still has them. The rest becomes `db.finance.exposures`, plus holds and risk flags.
+  - Paid gift cards store `codeHash` and `codeEnc` (no plain code) and are single use. Extra value beyond the payment is owner only, with the exact sentence, a reason and a two-step code, and is always promo (`giftcards.addExtraValue`).
+  - No real provider exists. `testpay` is for tests only (never in production, needs `TESTPAY_WEBHOOK_SECRET`), and purchase pages stay closed while real money is off.
 
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 
