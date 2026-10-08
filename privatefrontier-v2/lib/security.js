@@ -278,6 +278,13 @@ function getLedgerKey() {
 }
 function ledgerKeySource() { getLedgerKey(); return keySource; }
 function hasPermanentKey() { return Boolean(getLedgerKey()); }
+// A separate key for another purpose (for example encrypting two-step secrets), derived from
+// the permanent ledger key. The ledger key itself is never changed or exposed.
+function derivedKey(purpose) {
+  const key = getLedgerKey();
+  if (!key) return null;
+  return Buffer.from(crypto.hkdfSync('sha256', Buffer.from(String(key)), Buffer.from('tokenblox'), Buffer.from(String(purpose)), 32));
+}
 // Returns null when no permanent key is available: the entry then stays unsealed.
 function entrySeal(prev, e) {
   const key = getLedgerKey();
@@ -515,8 +522,8 @@ function backupFile(name) {
 // 24 hours, counting Token adjustments, approved Token requests, gift cards (value x uses) and
 // giveaway prizes. The owner has no limit.
 const MINT_TYPES = new Set(['admin_adjustment', 'admin_credit', 'test_credit', 'test_purchase_credit']);
-function staffMintedCents(db, staffId, nowMs = Date.now()) {
-  const since = nowMs - 86400000;
+function staffMintedCents(db, staffId, nowMs = Date.now(), windowMs = 86400000) {
+  const since = nowMs - windowMs;
   let total = 0;
   for (const e of db.ledger || []) if (e.actorUserId === staffId && MINT_TYPES.has(e.type) && Number(e.amountCents) > 0 && Date.parse(e.createdAt || 0) >= since) total += Number(e.amountCents);
   for (const c of db.giftCards || []) if (c.createdByUserId === staffId && Date.parse(c.createdAt || 0) >= since && !c.disabledAt) total += Number(c.amountCents || 0) * Number(c.maxRedemptions || 1);
@@ -525,6 +532,15 @@ function staffMintedCents(db, staffId, nowMs = Date.now()) {
 }
 function staffMintCheck(db, staff, cents, what = 'this') {
   if (!staff || require('./roles').isOwner(staff) || !(Number(cents) > 0)) return '';
+  // A personal budget set by the owner (Admin → Finance) applies on top of the daily limit.
+  const budget = db.settings?.finance?.staffBudgets?.[staff.id];
+  if (budget) {
+    const day = staffMintedCents(db, staff.id), month = staffMintedCents(db, staff.id, Date.now(), 30 * 86400000);
+    if (day + Number(cents) > Number(budget.dailyCents || 0) || (Number(budget.monthlyCents) > 0 && month + Number(cents) > Number(budget.monthlyCents))) {
+      logEvent(db, { type: 'staff_mint_limit', severity: 'high', userId: staff.id, detail: '@' + staff.username + ' tried to create ' + (cents / 100) + ' Tokens (' + what + ') beyond their personal budget.' });
+      return 'This would go over your promotional budget (' + (Number(budget.dailyCents || 0) / 100) + ' Tokens per day' + (Number(budget.monthlyCents) > 0 ? ', ' + (Number(budget.monthlyCents) / 100) + ' per 30 days' : '') + '). Ask the owner.';
+    }
+  }
   const cap = Number(db.settings?.security?.staffDailyMintCents ?? 500000);
   if (!(cap > 0)) return '';
   const used = staffMintedCents(db, staff.id);
@@ -571,6 +587,6 @@ module.exports = {
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
   filterRequest, sameOriginRequest, readBody, serialize, queueLength, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
-  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger, resealAllowed,
+  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger, resealAllowed, derivedKey,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders
 };

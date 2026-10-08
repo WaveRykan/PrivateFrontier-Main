@@ -158,6 +158,12 @@ Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
 - "Accept ledger" (reseal) is refused once paid Tokens or finance journal entries exist (`security.resealAllowed`).
 - `integrityCheck` adds `finance.poolIssues`: paid Tokens without a source, and negative paid pools.
 - Tests: `npm run test:finance`.
+- F3 Admin → Finance (`lib/financeAdmin.js`, `lib/financeRoutes.js`, `lib/financehtml.js`, permission `finance_view`, which is off for staff):
+  - Every change is owner only and needs a two-step code. That is `lib/mfa.js`: TOTP with the secret AES-GCM encrypted under `security.derivedKey('mfa-secret-v1')` (the ledger key is unchanged), one use per code, 5 wrong codes per 15 minutes, 8 hashed recovery codes. A code confirms the session (`session.mfaAt`) for `mfaWindowMinutes`.
+  - Settings live in `db.settings.finance` (`financeAdmin.settings` merges the defaults).
+  - Real money can only be switched on when `launchChecklist` is all true. Today none of it is (no provider in `lib/payments.js`, no PostgreSQL, no legal approval).
+  - Grants: promo Tokens (`promo_grant`). Paid Tokens and Real Money need a verified entry in `db.finance.fundingSources` with money left. It can't be typed in, and only verified payments (F4) create one. Grants at or above `delayThresholdCents` wait `delayHours` in `db.finance.pendingActions` (run by the server tick, cancellable).
+  - Staff promo budgets (`settings.finance.staffBudgets`) are enforced in `security.staffMintCheck`.
 
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 

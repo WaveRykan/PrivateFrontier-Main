@@ -278,7 +278,8 @@ const TX_LABELS={
   tournament_prize:'Tournament prize',roblox_unlink:'Roblox unlink fee',admin_adjustment:'Staff adjustment',admin_credit:'Staff credit',
   test_credit:'Starting test balance',test_purchase_credit:'Approved Token request',gift_card_redeem:'Gift card',
   shop_purchase:'Shop purchase',vip_purchase:'VIP membership',tip_sent:'Tip sent',tip_received:'Tip received',
-  shop_tool:'Profile tool',shop_gift:'Gift sent',giveaway_prize:'Giveaway prize',decision_reversal:'Prize taken back (result changed)'
+  shop_tool:'Profile tool',shop_gift:'Gift sent',giveaway_prize:'Giveaway prize',decision_reversal:'Prize taken back (result changed)',
+  promo_grant:'Promotional Tokens from TokenBlox',funded_grant:'Funded promotion',payment_credit:'Token purchase'
 };
 // Token requests (test credit approved by staff). Used by Shop -> Tokens.
 function tokenPurchasePanel(db,user){
@@ -400,7 +401,7 @@ function walletPage(db,user,message='',filter='all'){
     giftcards:new Set(['gift_card_redeem']),
     shop:new Set(['shop_purchase','vip_purchase','shop_tool','shop_gift']),
     tips:new Set(['tip_sent','tip_received']),
-    account:new Set(['roblox_unlink','admin_adjustment','admin_credit','test_credit','test_purchase_credit'])
+    account:new Set(['roblox_unlink','admin_adjustment','admin_credit','test_credit','test_purchase_credit','promo_grant','funded_grant','payment_credit'])
   };
   const all=db.ledger.filter(e=>e.userId===user.id).slice().reverse();
   const valid=Object.keys(groups).includes(filter)?filter:'all';

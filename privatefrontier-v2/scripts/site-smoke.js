@@ -1033,6 +1033,41 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/cannot be used/.test(team.body)) problems.push('a bad team name should be refused: ' + team.status + ' ' + (team.headers.location || ''));
   }
 
+  flowsRun++; // ---- Flow: Finance F3 (owner two-step codes, settings, grants, access)
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const mfa = require('../lib/mfa');
+    await page('mod', '/admin/finance', 403);
+    await page('admin', '/admin/finance', 200, (r) => assert.ok(r.body.includes('Set up two-step codes') && r.body.includes('launch conditions'), 'the owner sees the finance page'));
+    const early = await request('POST', '/admin/finance/settings', { who: 'admin', form: { withdrawMinCents: '25' } });
+    if (!/two-step/.test(decodeURIComponent(early.headers.location || ''))) problems.push('finance changes must need a two-step code: ' + early.headers.location);
+    const modPost = await request('POST', '/admin/finance/grants', { who: 'mod', form: { username: ids.vortex.username, kind: 'cash', amount: '100000', reason: 'free money' } });
+    if (modPost.status !== 403) problems.push('a moderator must not reach finance actions (' + modPost.status + ')');
+    const start = await request('POST', '/admin/finance/mfa/start', { who: 'admin', form: {} });
+    const secret = ((start.body.match(/fin-secret"><code>([A-Z2-7 ]+)<\/code>/) || [])[1] || '').replace(/\s+/g, '');
+    if (!secret) problems.push('the setup page should show the key');
+    else {
+      if (JSON.stringify(readLive().users).includes(secret)) problems.push('the two-step key must never be stored in plain text');
+      const wrong = await request('POST', '/admin/finance/mfa/confirm', { who: 'admin', form: { code: '000000' } });
+      if (wrong.status !== 400) problems.push('a wrong setup code must be refused');
+      const ok = await request('POST', '/admin/finance/mfa/confirm', { who: 'admin', form: { code: mfa.codeAt(secret, mfa.stepAt()) } });
+      if (ok.status !== 200 || !/fin-recovery/.test(ok.body)) problems.push('a right setup code should turn two-step codes on: ' + ok.status);
+      const promo = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'promo_tokens', amount: '5', reason: 'Finance smoke grant' } });
+      if (!/promotional Tokens granted/.test(decodeURIComponent(promo.headers.location || ''))) problems.push('owner promo grant failed: ' + promo.headers.location);
+      const g = readLive().ledger.filter((e) => e.type === 'promo_grant').pop();
+      if (!g || g.pool !== 'promo' || g.amountCents !== 500) problems.push('a grant must be promotional');
+      const cash = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'cash', amount: '100000', reason: 'Attack test' } });
+      if (!/switched off/.test(decodeURIComponent(cash.headers.location || ''))) problems.push('a Real Money grant must be refused while real money is off');
+      const funded = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'funded_tokens', amount: '100', reason: 'Attack test', fundingSourceId: 'fsrc_fake' } });
+      if (!/Token price|funding source/.test(decodeURIComponent(funded.headers.location || ''))) problems.push('paid Tokens must be refused without verified funding');
+      const on = await request('POST', '/admin/finance/switch', { who: 'admin', form: { realMoneyEnabled: '1' } });
+      if (!/cannot be switched on/.test(decodeURIComponent(on.headers.location || ''))) problems.push('real money must stay off');
+      const saved = await request('POST', '/admin/finance/settings', { who: 'admin', form: { withdrawMinCents: '20', withdrawMaxCents: '100' } });
+      if (!/saved/.test(decodeURIComponent(saved.headers.location || ''))) problems.push('settings should save with a fresh code: ' + saved.headers.location);
+      if ((readLive().ledger || []).some((e) => e.pool && e.pool !== 'promo')) problems.push('no paid Tokens may exist after these attacks');
+    }
+  }
+
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
 
   if (problems.length) {

@@ -5330,3 +5330,41 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 @media(max-width:420px){.wallet-pools{grid-template-columns:minmax(0,1fr)}}
 .tx-pool{font-style:normal;font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;margin-left:6px;border:1px solid rgba(46,230,166,.4);color:#2ee6a6;background:rgba(46,230,166,.08)}
 .tx-pool-funded_pending{border-color:rgba(0,229,255,.4);color:var(--neon);background:rgba(0,229,255,.08)}
+
+/* Finance F3: Admin → Finance. */
+.finance-page .panel-body{padding:16px 20px}
+.fin-stack{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.fin-inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.fin-inline input{min-width:0;flex:1 1 120px}
+.fin-ok{color:#2ee6a6;margin:0}
+.fin-mfa-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.fin-mfa-form .field{flex:1 1 220px;margin:0}
+.fin-checklist{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.fin-checklist li{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;color:var(--ink-2,#c9d1e0)}
+.fin-checklist li span{flex:0 0 22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800}
+.fin-checklist li.ok span{background:rgba(46,230,166,.15);color:#2ee6a6}
+.fin-checklist li.todo span{background:rgba(255,77,77,.12);color:#ff8a8a}
+.fin-settings{display:flex;flex-direction:column;gap:14px}
+.fin-settings fieldset{border:1px solid var(--hairline-2);border-radius:12px;padding:12px 14px 14px;margin:0;min-width:0}
+.fin-settings legend{padding:0 6px;font-weight:700;font-size:13px;color:var(--ink)}
+.fin-settings small{display:block;font-size:12px;color:var(--ink-3);margin-top:6px}
+.fin-settings button{align-self:flex-start}
+.fin-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.fin-grid .field{margin:0;min-width:0}
+.fin-grant{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:end;margin-bottom:14px}
+.fin-grant .field{margin:0;min-width:0}
+.fin-grant .fin-wide{grid-column:span 2}
+.fin-grant button{justify-self:start}
+.fin-status{font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;border:1px solid var(--hairline-2);text-transform:capitalize}
+.fin-status-done{color:#2ee6a6;border-color:rgba(46,230,166,.4)}
+.fin-status-waiting{color:var(--neon);border-color:rgba(0,229,255,.4)}
+.fin-status-failed,.fin-status-cancelled{color:#ff8a8a;border-color:rgba(255,77,77,.35)}
+.fin-secret code{font-size:20px;letter-spacing:.08em;padding:10px 14px;border-radius:10px;background:#0b0b10;border:1px solid var(--hairline-2);display:inline-block;overflow-wrap:anywhere}
+.fin-recovery{list-style:none;padding:0;margin:0 0 16px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.fin-recovery code{display:block;text-align:center;padding:8px;border-radius:8px;background:#0b0b10;border:1px solid var(--hairline-2);font-size:15px}
+.finance-page fieldset[disabled],.finance-page [disabled]{opacity:.6}
+@media(max-width:900px){.fin-grid,.fin-grant,.fin-recovery{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.fin-grid,.fin-grant,.fin-recovery{grid-template-columns:minmax(0,1fr)}.fin-grant .fin-wide{grid-column:auto}}
+.fin-grid{grid-template-columns:repeat(var(--cols,3),minmax(0,1fr))}
+@media(max-width:1100px){.fin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.fin-grid{grid-template-columns:minmax(0,1fr)}}

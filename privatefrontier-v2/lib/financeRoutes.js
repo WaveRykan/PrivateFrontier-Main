@@ -1,0 +1,101 @@
+// Routes for Admin → Finance (phase F3). Reading needs finance_view; every change needs the
+// owner with a two-step code confirmed within the last few minutes.
+const fa = require('./financeAdmin');
+const mfa = require('./mfa');
+const roles = require('./roles');
+const views = require('./financehtml');
+
+async function handle(ctx) {
+  const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, requirePermission } = ctx;
+  if (!pathname.startsWith('/admin/finance')) return false;
+  const back = (msg, hash = '') => (redirect(res, '/admin/finance?msg=' + encodeURIComponent(msg) + hash), true);
+
+  if (req.method === 'GET' && pathname === '/admin/finance') {
+    const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
+    return send(res, 200, views.financePage(db, auth.user, auth.session, url.searchParams.get('msg') || '')), true;
+  }
+  if (req.method !== 'POST') return false;
+  const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
+  const body = await parseBody(req);
+  const owner = roles.isOwner(auth.user);
+  if (!owner) return back('Only the owner can change finance.');
+
+  // ---- two-step codes ----
+  if (pathname === '/admin/finance/mfa/start') {
+    if (mfa.enabled(auth.user)) return back('Two-step codes are already on.');
+    let setup;
+    try { setup = mfa.beginSetup(auth.user); } catch (e) { return back(e.message); }
+    saveDb(db);
+    return send(res, 200, views.mfaSetupPage(auth.user, setup)), true;
+  }
+  if (pathname === '/admin/finance/mfa/confirm') {
+    const r = mfa.confirmSetup(auth.user, body.code);
+    if (r.error) {
+      saveDb(db);
+      const secret = mfa.pendingSecret(auth.user);
+      if (!secret) return back(r.error, '#mfa');
+      return send(res, 400, views.mfaSetupPage(auth.user, { secret, uri: 'otpauth://totp/TokenBlox?secret=' + secret + '&issuer=TokenBlox&digits=6&period=30' }, r.error)), true;
+    }
+    if (auth.session) auth.session.mfaAt = new Date().toISOString();
+    ctx.audit(db, { actorUserId: auth.user.id, action: 'mfa_enabled', targetType: 'user', targetId: auth.user.id });
+    ctx.logEvent(db, { type: 'mfa_enabled', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' turned on two-step codes.' });
+    saveDb(db);
+    return send(res, 200, views.mfaRecoveryPage(auth.user, r.recovery)), true;
+  }
+  if (pathname === '/admin/finance/mfa/verify') {
+    const r = mfa.verify(auth.user, auth.session, body.code);
+    if (r.error) ctx.logEvent(db, { type: 'mfa_failed', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' typed a wrong two-step code.' });
+    saveDb(db);
+    return back(r.error || (r.how === 'recovery' ? 'Recovery code used (' + r.recoveryLeft + ' left). Set up a new phone soon.' : 'Code confirmed.'), '#mfa');
+  }
+
+  // Everything below changes money settings: a fresh code is required.
+  const s = fa.settings(db);
+  if (!mfa.enabled(auth.user)) return back('Set up two-step codes first.', '#mfa');
+  if (!mfa.fresh(auth.session, s.mfaWindowMinutes)) return back('Enter your two-step code first.', '#mfa');
+
+  if (pathname === '/admin/finance/settings') {
+    const r = fa.saveSettings(db, auth.user, body);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Financial settings saved.', '#settings');
+  }
+  if (pathname === '/admin/finance/switch') {
+    const r = fa.saveSettings(db, auth.user, { realMoneyEnabled: body.realMoneyEnabled === '1' ? '1' : '0' });
+    if (!r.error) saveDb(db);
+    return back(r.error || (body.realMoneyEnabled === '1' ? 'Real money switched on.' : 'Real money switched off.'), '#launch');
+  }
+  if (pathname === '/admin/finance/legal') {
+    const r = fa.recordLegalApproval(db, auth.user, body.note);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Legal approval recorded.', '#launch');
+  }
+  if (pathname === '/admin/finance/pause') {
+    const r = fa.setEmergencyPause(db, auth.user, body.paused === '1', body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || (body.paused === '1' ? 'Real-money activity paused.' : 'Real-money activity resumed.'), '#pause');
+  }
+  if (pathname === '/admin/finance/grants') {
+    const name = String(body.username || '').trim().replace(/^@/, '').toLowerCase();
+    const recipient = (db.users || []).find((u) => String(u.username || '').toLowerCase() === name);
+    if (!recipient) return back('No player is called @' + name + '.', '#grants');
+    const r = fa.grant(db, auth.user, { ...body, recipientId: recipient.id });
+    if (!r.error) saveDb(db);
+    return back(r.error || r.message, '#grants');
+  }
+  if (pathname === '/admin/finance/budgets') {
+    const staff = (db.users || []).find((u) => u.id === String(body.staffId || '') && roles.isStaff(u) && !roles.isOwner(u));
+    if (!staff) return back('Staff member not found.', '#budgets');
+    const r = fa.setStaffBudget(db, auth.user, staff, body.daily, body.monthly);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Budget saved for @' + staff.username + '.', '#budgets');
+  }
+  const cancel = pathname.match(/^\/admin\/finance\/pending\/(pact_[a-f0-9]+)\/cancel$/);
+  if (cancel) {
+    const r = fa.cancelPending(db, auth.user, cancel[1], body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Waiting grant cancelled.', '#pending');
+  }
+  return false;
+}
+
+module.exports = { handle };

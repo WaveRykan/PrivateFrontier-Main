@@ -1632,6 +1632,10 @@ async function handler(req, res) {
     return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
   }
 
+  if (await require('./lib/financeRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, requirePermission, audit, logEvent: security.logEvent
+  })) return;
+
   if (await v9.handle({
     req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin, requirePermission, botApiAuthorized
   })) return;
@@ -2671,6 +2675,7 @@ setInterval(() => {
     if (shop.vipReminders(db)) changed = true;
     if (require('./lib/giveaways').syncGiveaways(db)) changed = true;
     if (v9.expireUnclaimedTickets(db)) changed = true;
+    if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {
     console.error('[v9 match deadlines]', err);
