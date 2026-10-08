@@ -80,7 +80,7 @@ const owner = db.users.find(u=>u.id==='usr_home_owner');
 const html = dashboardPage(db, owner, '');
 
 for (const required of [
-  'PrivateFrontier',
+  'TokenBlox',
   'Play <span class="home-matches-word">Matches</span>',
   'Select Your Game',
   'ROBLOX',
@@ -96,4 +96,15 @@ assert.ok(html.includes('@PlayerTwo'), 'Real leaderboard player data should rend
 assert.ok(!html.includes('134,539'), 'Homepage must not use fake reference player counts.');
 assert.ok(!html.includes('4,647,547'), 'Homepage must not use fake reference match counts.');
 
-console.log('PrivateFrontier homepage smoke test passed');
+// A brand-new site has no tournaments. The empty box must render, and its final CSS must keep
+// it in normal flow: once it was absolutely positioned against nothing and covered the whole
+// page in a dark layer that blocked every click.
+const emptyDb = normalizeDb({ ...db, tournaments: [] });
+const emptyHtml = dashboardPage(emptyDb, owner, '');
+assert.ok(emptyHtml.includes('No live tournaments right now'), 'empty tournament state should render');
+assert.ok(emptyHtml.includes('href="/terms"') && emptyHtml.includes('href="/privacy"'), 'footer links to the Terms and Privacy Policy');
+const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+const emptyRules = [...css.matchAll(/\.home-tournament-empty\{([^}]*)\}/g)].map((m) => m[1]).filter((body) => /position:/.test(body));
+assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the last .home-tournament-empty position rule must be static');
+
+console.log('TokenBlox homepage smoke test passed');

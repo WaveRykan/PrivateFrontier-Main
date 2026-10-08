@@ -58,7 +58,7 @@ function embed(title, description = '', color = COLORS.red) {
     .setColor(color)
     .setTitle(title)
     .setDescription(description)
-    .setFooter({ text: 'PrivateFrontier • Private competitive hub' })
+    .setFooter({ text: 'TokenBlox • Private competitive hub' })
     .setTimestamp();
 }
 
@@ -97,7 +97,7 @@ function absoluteWebsiteAttachmentUrl(value = '') {
   catch { return ''; }
 }
 
-function websiteButton(url = WEBSITE_URL, label = 'Open PrivateFrontier') {
+function websiteButton(url = WEBSITE_URL, label = 'Open TokenBlox') {
   if (!/^https?:\/\//i.test(url)) return null;
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -235,6 +235,17 @@ class PlatformApi {
     });
   }
 
+  discordSyncList() {
+    return this.request('/api/bot/users/discord-sync');
+  }
+
+  discordSyncReport(users) {
+    return this.request('/api/bot/users/discord-sync', {
+      method: 'POST',
+      body: JSON.stringify({ users })
+    });
+  }
+
   supportChannelMissing(requestId, channelId) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/channel-missing', {
       method: 'POST',
@@ -334,7 +345,7 @@ const TICKET_CATEGORIES = {
   },
   bugs: {
     label: 'Bug Report',
-    description: 'Report a bug with PrivateFrontier or the match flow.',
+    description: 'Report a bug with TokenBlox or the match flow.',
     emoji: '🐞',
     matchLink: 'optional',
     evidence: 'optional',
@@ -415,8 +426,8 @@ function validStreamableLink(value) {
 
 function ticketPanelEmbed() {
   return embed(
-    'PrivateFrontier Support',
-    'Choose the category that best describes your issue. FrontierBOT will ask only for the information staff need.\n\nMatch-related issues require the **PrivateFrontier match link**. Video evidence must use **Streamable**.',
+    'TokenBlox Support',
+    'Choose the category that best describes your issue. TokenBlox Bot will ask only for the information staff need.\n\nMatch-related issues require the **TokenBlox match link**. Video evidence must use **Streamable**.',
     COLORS.navy
   );
 }
@@ -439,14 +450,14 @@ function buildTicketModal(categoryKey) {
   if (!category) return null;
   const modal = new ModalBuilder()
     .setCustomId('ticket:submit:' + categoryKey)
-    .setTitle('PrivateFrontier • ' + category.label);
+    .setTitle('TokenBlox • ' + category.label);
 
   if (category.matchLink !== 'none') {
     const matchLink = new TextInputBuilder()
       .setCustomId('match_link')
       .setLabel('Match Link')
       .setStyle(TextInputStyle.Short)
-      .setPlaceholder('Paste the PrivateFrontier match link')
+      .setPlaceholder('Paste the TokenBlox match link')
       .setRequired(category.matchLink === 'required')
       .setMaxLength(500);
     modal.addComponents(new ActionRowBuilder().addComponents(matchLink));
@@ -685,7 +696,7 @@ function supportStatusLabel(ticket) {
 
 function syncedSupportEmbed(ticket) {
   const e = embed(
-    ticket.categoryLabel || 'PrivateFrontier Support',
+    ticket.categoryLabel || 'TokenBlox Support',
     truncate(ticket.details || 'No details provided.', 3500),
     ticket.status === 'escalated' ? COLORS.red : COLORS.navy
   ).addFields(
@@ -805,9 +816,9 @@ async function sendSupportSyncFailureNotice(supportHub, ticket, reason) {
   await supportHub.send({
     embeds: [embed(
       'Support sync needs attention',
-      '**' + ticket.id + '** was created on the website, but FrontierBOT could not create its private Discord ticket room.\n\n' +
+      '**' + ticket.id + '** was created on the website, but TokenBlox Bot could not create its private Discord ticket room.\n\n' +
       '**Reason:** ' + detail + '\n\n' +
-      'Check that FrontierBOT can **View Channel**, **Manage Channels**, **Send Messages**, **Embed Links**, **Attach Files**, and that its bot role is above any staff roles used for ticket permissions. The bot will keep retrying automatically.\n\n' +
+      'Check that TokenBlox Bot can **View Channel**, **Manage Channels**, **Send Messages**, **Embed Links**, **Attach Files**, and that its bot role is above any staff roles used for ticket permissions. The bot will keep retrying automatically.\n\n' +
       '[Open website ticket](' + WEBSITE_URL + '/support/' + ticket.id + ')',
       COLORS.yellow
     )]
@@ -936,9 +947,9 @@ async function ensureReopenRequestsRoom(guild, config) {
     name: 'reopen-requests',
     type: ChannelType.GuildText,
     parent: supportHub?.parentId || undefined,
-    topic: 'PrivateFrontier resolved-ticket reopen requests awaiting staff review',
+    topic: 'TokenBlox resolved-ticket reopen requests awaiting staff review',
     permissionOverwrites: reviewRoomOverwrites(guild, config),
-    reason: 'PrivateFrontier reopen request review room'
+    reason: 'TokenBlox reopen request review room'
   }).catch((err) => {
     console.error('[support sync] reopen-requests room creation failed:', err.message || err);
     return null;
@@ -985,7 +996,7 @@ async function ensureSyncedSupportRoom(ticket) {
   const me = guild.members.me || await guild.members.fetchMe().catch(() => null);
   const hubPermissions = me ? supportHub.permissionsFor(me) : null;
   if (!me || !hubPermissions?.has(PermissionFlagsBits.ViewChannel) || !hubPermissions?.has(PermissionFlagsBits.SendMessages) || !me.permissions.has(PermissionFlagsBits.ManageChannels)) {
-    const reason = 'FrontierBOT is missing View Channel, Send Messages, or Manage Channels.';
+    const reason = 'TokenBlox Bot is missing View Channel, Send Messages, or Manage Channels.';
     console.error('[support sync] ' + reason);
     await sendSupportSyncFailureNotice(supportHub, ticket, reason);
     return false;
@@ -1011,9 +1022,9 @@ async function ensureSyncedSupportRoom(ticket) {
     name: roomName,
     type: ChannelType.GuildText,
     parent: supportHub.parentId || undefined,
-    topic: ('PrivateFrontier synced support • ' + ticket.id + ' • ' + (ticket.categoryLabel || 'Support')).slice(0, 1024),
+    topic: ('TokenBlox synced support • ' + ticket.id + ' • ' + (ticket.categoryLabel || 'Support')).slice(0, 1024),
     permissionOverwrites: ticketRoomPermissionOverwrites(guild, supportHub, config, ticket),
-    reason: 'PrivateFrontier synced support ticket'
+    reason: 'TokenBlox synced support ticket'
   }).catch((err) => {
     creationError = err?.message || String(err);
     console.error('[support sync] ticket room creation failed:', creationError);
@@ -1038,8 +1049,8 @@ async function ensureSyncedSupportRoom(ticket) {
   });
 
   if (!staffMessage) {
-    await sendSupportSyncFailureNotice(supportHub, ticket, creationError || 'Private ticket room was created but FrontierBOT could not post inside it.');
-    await room.delete('PrivateFrontier ticket setup failed').catch(() => {});
+    await sendSupportSyncFailureNotice(supportHub, ticket, creationError || 'Private ticket room was created but TokenBlox Bot could not post inside it.');
+    await room.delete('TokenBlox ticket setup failed').catch(() => {});
     return false;
   }
 
@@ -1047,7 +1058,7 @@ async function ensureSyncedSupportRoom(ticket) {
     await api.supportLink(ticket.id, room.id, staffMessage.id);
   } catch (err) {
     await sendSupportSyncFailureNotice(supportHub, ticket, 'Discord room was created, but linking it back to the website failed: ' + (err.message || err));
-    await room.delete('PrivateFrontier ticket could not be linked to the website').catch(() => {});
+    await room.delete('TokenBlox ticket could not be linked to the website').catch(() => {});
     throw err;
   }
 
@@ -1055,7 +1066,7 @@ async function ensureSyncedSupportRoom(ticket) {
   await room.send({
     embeds: [embed(
       'Private support room',
-      'This room is synced with the PrivateFrontier website. The ticket owner and support staff can talk here. Use **Resolve Ticket** only when the issue is genuinely solved.',
+      'This room is synced with the TokenBlox website. The ticket owner and support staff can talk here. Use **Resolve Ticket** only when the issue is genuinely solved.',
       COLORS.navy
     )]
   }).catch(() => {});
@@ -1091,6 +1102,31 @@ async function fetchTicketRoom(guild, requestId, channelId) {
   return room;
 }
 
+// Players cannot edit their Discord username on the website: the bot looks up accounts the
+// website has not checked for a few hours and reports their current Discord names.
+let nameSyncBusy = false;
+async function syncDiscordNames() {
+  if (!api.enabled || nameSyncBusy) return;
+  nameSyncBusy = true;
+  try {
+    const list = await api.discordSyncList();
+    const report = [];
+    for (const item of list.users || []) {
+      try {
+        const user = await client.users.fetch(item.discordId, { force: true });
+        report.push({ discordId: item.discordId, username: user.username, globalName: user.globalName || null, avatar: user.avatar || null });
+      } catch {
+        report.push({ discordId: item.discordId });
+      }
+    }
+    if (report.length) await api.discordSyncReport(report);
+  } catch {
+    // Website unreachable: try again on the next tick.
+  } finally {
+    nameSyncBusy = false;
+  }
+}
+
 // Important website notifications are also sent as Discord DMs. Players who closed their
 // DMs are reported back once, so the website stops offering that notification.
 let dmSyncBusy = false;
@@ -1104,8 +1140,8 @@ async function syncNotificationDms() {
         const user = await client.users.fetch(item.discordUserId);
         const link = /^https?:\/\//i.test(WEBSITE_URL) ? WEBSITE_URL + (item.href || '/notifications') : '';
         await user.send({
-          embeds: [embed(truncate(item.title || 'PrivateFrontier', 240), truncate(item.message || '', 1800) || 'Open PrivateFrontier for details.', COLORS.navy)],
-          components: link ? [websiteButton(link, 'Open on PrivateFrontier')].filter(Boolean) : []
+          embeds: [embed(truncate(item.title || 'TokenBlox', 240), truncate(item.message || '', 1800) || 'Open TokenBlox for details.', COLORS.navy)],
+          components: link ? [websiteButton(link, 'Open on TokenBlox')].filter(Boolean) : []
         });
         await api.notificationDm(item.id, true).catch(() => {});
       } catch (err) {
@@ -1178,13 +1214,13 @@ async function syncSupportOutbox() {
 
       if (status === 'resolved' || status === 'closed') {
         await setTicketOwnerSendPermission(room, request.discordUserId, false);
-        await room.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
+        await room.setName(('resolved-' + baseName).slice(0, 100), 'TokenBlox ticket state sync').catch(() => {});
         await refreshSyncedSupportMessage(room, request);
         scheduleEmergencyExpiry(room, request);
       } else if (status === 'escalated') {
         await setTicketOwnerSendPermission(room, request.discordUserId, true);
         const higherUpsMention = await grantHigherUpsAccess(room, guild, config);
-        await room.setName(('emergency-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
+        await room.setName(('emergency-' + baseName).slice(0, 100), 'TokenBlox ticket state sync').catch(() => {});
         await refreshSyncedSupportMessage(room, request);
         if (Number(item.version || 0) > Number(request.discordStateDeliveredVersion || 0)) {
           await room.send({
@@ -1195,7 +1231,7 @@ async function syncSupportOutbox() {
         }
       } else {
         await setTicketOwnerSendPermission(room, request.discordUserId, true);
-        await room.setName(('ticket-' + baseName).slice(0, 100), 'PrivateFrontier ticket state sync').catch(() => {});
+        await room.setName(('ticket-' + baseName).slice(0, 100), 'TokenBlox ticket state sync').catch(() => {});
         await refreshSyncedSupportMessage(room, request);
       }
 
@@ -1231,30 +1267,30 @@ async function syncSupportOutbox() {
 const builders = [
   new SlashCommandBuilder()
     .setName('help')
-    .setDescription('Show PrivateFrontier bot commands'),
+    .setDescription('Show TokenBlox bot commands'),
 
   new SlashCommandBuilder()
     .setName('status')
-    .setDescription('Check the PrivateFrontier bot status'),
+    .setDescription('Check the TokenBlox bot status'),
 
   new SlashCommandBuilder()
     .setName('website')
-    .setDescription('Open PrivateFrontier'),
+    .setDescription('Open TokenBlox'),
 
   new SlashCommandBuilder()
     .setName('profile')
-    .setDescription('Inspect a PrivateFrontier player')
+    .setDescription('Inspect a TokenBlox player')
     .addStringOption(o =>
       o.setName('username').setDescription('Leave blank to inspect yourself').setRequired(false)
     ),
 
   new SlashCommandBuilder()
     .setName('balance')
-    .setDescription('View your PrivateFrontier balance'),
+    .setDescription('View your TokenBlox balance'),
 
   new SlashCommandBuilder()
     .setName('leaderboard')
-    .setDescription('View a PrivateFrontier leaderboard')
+    .setDescription('View a TokenBlox leaderboard')
     .addStringOption(o =>
       o.setName('category')
         .setDescription('Leaderboard category')
@@ -1268,7 +1304,7 @@ const builders = [
 
   new SlashCommandBuilder()
     .setName('matches')
-    .setDescription('Browse open PrivateFrontier matches')
+    .setDescription('Browse open TokenBlox matches')
     .addStringOption(o =>
       o.setName('mode')
         .setDescription('Match mode')
@@ -1293,24 +1329,24 @@ const builders = [
     .setName('match')
     .setDescription('Inspect a match')
     .addStringOption(o =>
-      o.setName('id').setDescription('PrivateFrontier match ID').setRequired(true)
+      o.setName('id').setDescription('TokenBlox match ID').setRequired(true)
     ),
 
   new SlashCommandBuilder()
     .setName('tournaments')
-    .setDescription('View current PrivateFrontier tournaments'),
+    .setDescription('View current TokenBlox tournaments'),
 
   new SlashCommandBuilder()
     .setName('rules')
-    .setDescription('Show PrivateFrontier community rules'),
+    .setDescription('Show TokenBlox community rules'),
 
   new SlashCommandBuilder()
     .setName('botinfo')
-    .setDescription('Show FrontierBOT information'),
+    .setDescription('Show TokenBlox Bot information'),
 
   new SlashCommandBuilder()
     .setName('permissions')
-    .setDescription('Check which FrontierBOT permissions are missing'),
+    .setDescription('Check which TokenBlox Bot permissions are missing'),
 
   new SlashCommandBuilder()
     .setName('userinfo')
@@ -1319,7 +1355,7 @@ const builders = [
 
   new SlashCommandBuilder()
     .setName('ticketpanel')
-    .setDescription('Post the PrivateFrontier support category panel')
+    .setDescription('Post the TokenBlox support category panel')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addChannelOption(o =>
       o.setName('channel').setDescription('Channel for the support panel').addChannelTypes(ChannelType.GuildText).setRequired(false)
@@ -1327,11 +1363,11 @@ const builders = [
 
   new SlashCommandBuilder()
     .setName('support')
-    .setDescription('Open a PrivateFrontier support request'),
+    .setDescription('Open a TokenBlox support request'),
 
   new SlashCommandBuilder()
     .setName('report')
-    .setDescription('Report a Discord user to PrivateFrontier staff')
+    .setDescription('Report a Discord user to TokenBlox staff')
     .addUserOption(o => o.setName('user').setDescription('User to report').setRequired(true))
     .addStringOption(o => o.setName('reason').setDescription('Short reason').setRequired(true).setMaxLength(500)),
 
@@ -1369,7 +1405,7 @@ const builders = [
 
   new SlashCommandBuilder()
     .setName('matchpost')
-    .setDescription('Post a formatted PrivateFrontier match announcement')
+    .setDescription('Post a formatted TokenBlox match announcement')
     .addStringOption(o => o.setName('mode').setDescription('Match mode').setRequired(true).addChoices(
       { name: '1v1', value: '1v1' },
       { name: '2v2', value: '2v2' }
@@ -1385,7 +1421,7 @@ const builders = [
 
   new SlashCommandBuilder()
     .setName('tournamentpost')
-    .setDescription('Post a formatted PrivateFrontier tournament announcement')
+    .setDescription('Post a formatted TokenBlox tournament announcement')
     .addStringOption(o => o.setName('title').setDescription('Tournament title').setRequired(true).setMaxLength(120))
     .addStringOption(o => o.setName('mode').setDescription('Mode').setRequired(true).addChoices(
       { name: '1v1', value: '1v1' },
@@ -1403,7 +1439,7 @@ const builders = [
 
   new SlashCommandBuilder()
     .setName('setup')
-    .setDescription('Configure FrontierBOT for this server')
+    .setDescription('Configure TokenBlox Bot for this server')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addSubcommand(s => s.setName('view').setDescription('View current bot configuration'))
     .addSubcommand(s => s.setName('set').setDescription('Set bot channels and support roles')
@@ -1475,7 +1511,7 @@ const builders = [
 
   new SlashCommandBuilder()
     .setName('maintenance')
-    .setDescription('Enable or disable FrontierBOT maintenance mode')
+    .setDescription('Enable or disable TokenBlox Bot maintenance mode')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addBooleanOption(o => o.setName('enabled').setDescription('Maintenance mode state').setRequired(true))
     .addStringOption(o => o.setName('reason').setDescription('Reason shown to users').setRequired(false).setMaxLength(500)),
@@ -1483,7 +1519,7 @@ const builders = [
 
   new SlashCommandBuilder()
     .setName('announce')
-    .setDescription('Post a PrivateFrontier announcement')
+    .setDescription('Post a TokenBlox announcement')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addStringOption(o =>
       o.setName('title').setDescription('Announcement title').setRequired(true).setMaxLength(256)
@@ -1506,7 +1542,7 @@ async function platformReply(interaction, fn) {
       await interaction.editReply({
         embeds: [embed(
           'Website connection comes next',
-          'The Discord bot is running, but account, match and leaderboard commands still need the PrivateFrontier website API. We will connect that when website development resumes.',
+          'The Discord bot is running, but account, match and leaderboard commands still need the TokenBlox website API. We will connect that when website development resumes.',
           COLORS.navy
         )]
       });
@@ -1524,7 +1560,7 @@ function profileEmbed(p) {
   const total = wins + losses;
   const winRate = total ? Math.round((wins / total) * 100) : 0;
 
-  return embed(`@${p.username || 'Unknown'}`, p.tagline || 'PrivateFrontier competitor')
+  return embed(`@${p.username || 'Unknown'}`, p.tagline || 'TokenBlox competitor')
     .addFields(
       { name: 'Record', value: `${wins}W · ${losses}L`, inline: true },
       { name: 'Win rate', value: `${winRate}%`, inline: true },
@@ -1556,17 +1592,19 @@ const client = new Client({
 });
 
 client.once('clientReady', () => {
-  console.log(`PrivateFrontier bot logged in as ${client.user.tag}`);
+  console.log(`TokenBlox bot logged in as ${client.user.tag}`);
   if (!ENABLE_MESSAGE_CONTENT) console.log('[support sync] Discord -> website live chat is paused until DISCORD_MESSAGE_CONTENT_INTENT=true and the portal intent is enabled.');
   const state = loadState();
   const maintenance = Boolean(state.maintenance?.enabled);
   client.user.setPresence({
-    activities: [{ name: maintenance ? 'Maintenance' : 'PrivateFrontier matches', type: maintenance ? ActivityType.Watching : ActivityType.Competing }],
+    activities: [{ name: maintenance ? 'Maintenance' : 'TokenBlox matches', type: maintenance ? ActivityType.Watching : ActivityType.Competing }],
     status: maintenance ? 'idle' : 'online'
   });
   syncSupportOutbox().catch(() => {});
   setInterval(() => syncSupportOutbox().catch(() => {}), 3000);
   setInterval(() => syncNotificationDms().catch(() => {}), 5000);
+  syncDiscordNames().catch(() => {});
+  setInterval(() => syncDiscordNames().catch(() => {}), 10 * 60000);
 });
 
 client.on('messageCreate', async message => {
@@ -1750,7 +1788,7 @@ client.on('interactionCreate', async interaction => {
 
           await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, false);
           const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
-          await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket resolved').catch(() => {});
+          await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'TokenBlox ticket resolved').catch(() => {});
           await refreshSyncedSupportMessage(interaction.channel, request);
           await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
           scheduleEmergencyExpiry(interaction.channel, request);
@@ -1890,7 +1928,7 @@ client.on('interactionCreate', async interaction => {
           await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, true);
           const higherUpsMention = await grantHigherUpsAccess(interaction.channel, interaction.guild, config);
           const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
-          await interaction.channel.setName(('emergency-' + baseName).slice(0, 100), 'PrivateFrontier emergency escalation').catch(() => {});
+          await interaction.channel.setName(('emergency-' + baseName).slice(0, 100), 'TokenBlox emergency escalation').catch(() => {});
           await refreshSyncedSupportMessage(interaction.channel, request);
           await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
 
@@ -1989,7 +2027,7 @@ client.on('interactionCreate', async interaction => {
           if (target) {
             await target.send({
               embeds: [embed(
-                'PrivateFrontier warning',
+                'TokenBlox warning',
                 'You received a warning for misuse of **Emergency Escalation** on ticket **' + request.id + '**.\n\nEmergency escalation is reserved for serious unresolved issues that genuinely require higher-level review.\n\nWarning count: **' + list.length + '**',
                 COLORS.yellow
               )]
@@ -2082,9 +2120,9 @@ client.on('interactionCreate', async interaction => {
     }
 
     if (interaction.isStringSelectMenu() && interaction.customId === 'ticket:new') {
-      if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be opened inside the PrivateFrontier server.', ephemeral: true });
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be opened inside the TokenBlox server.', ephemeral: true });
       if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
-        return safeReply(interaction, { content: 'You must be verified in the PrivateFrontier Discord server before using platform support.', ephemeral: true });
+        return safeReply(interaction, { content: 'You must be verified in the TokenBlox Discord server before using platform support.', ephemeral: true });
       }
       const categoryKey = interaction.values[0];
       const modal = buildTicketModal(categoryKey);
@@ -2128,7 +2166,7 @@ client.on('interactionCreate', async interaction => {
 
         await setTicketOwnerSendPermission(interaction.channel, request.discordUserId, false);
         const baseName = String(interaction.channel.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
-        await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'PrivateFrontier ticket resolved').catch(() => {});
+        await interaction.channel.setName(('resolved-' + baseName).slice(0, 100), 'TokenBlox ticket resolved').catch(() => {});
         await refreshSyncedSupportMessage(interaction.channel, request);
         await api.supportStateDelivered(request.id, request.discordStateVersion || 0).catch(() => {});
         scheduleEmergencyExpiry(interaction.channel, request);
@@ -2178,7 +2216,7 @@ client.on('interactionCreate', async interaction => {
           if (decision === 'approved') {
             await setTicketOwnerSendPermission(originalRoom, request.discordUserId, true);
             const baseName = String(originalRoom.name || 'ticket').replace(/^(ticket|resolved|emergency)-/, '');
-            await originalRoom.setName(('ticket-' + baseName).slice(0, 100), 'PrivateFrontier reopen request approved').catch(() => {});
+            await originalRoom.setName(('ticket-' + baseName).slice(0, 100), 'TokenBlox reopen request approved').catch(() => {});
             await refreshSyncedSupportMessage(originalRoom, request);
             await originalRoom.send({
               content: request.discordUserId ? '<@' + request.discordUserId + '>' : undefined,
@@ -2288,9 +2326,9 @@ client.on('interactionCreate', async interaction => {
     }
 
     if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket:submit:')) {
-      if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be submitted inside the PrivateFrontier server.', ephemeral: true });
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be submitted inside the TokenBlox server.', ephemeral: true });
       if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
-        return safeReply(interaction, { content: 'You must be verified in the PrivateFrontier Discord server before submitting platform support.', ephemeral: true });
+        return safeReply(interaction, { content: 'You must be verified in the TokenBlox Discord server before submitting platform support.', ephemeral: true });
       }
 
       const categoryKey = interaction.customId.split(':')[2];
@@ -2306,11 +2344,11 @@ client.on('interactionCreate', async interaction => {
 
       const matchLink = getModalValue(interaction, 'match_link');
       if (category.matchLink === 'required' && !matchLink) {
-        return safeReply(interaction, { content: 'A PrivateFrontier match link is required for this ticket type.', ephemeral: true });
+        return safeReply(interaction, { content: 'A TokenBlox match link is required for this ticket type.', ephemeral: true });
       }
       if (matchLink && !validMatchLink(matchLink)) {
         return safeReply(interaction, {
-          content: 'That does not look like a valid PrivateFrontier match link. Paste the full match URL from the website.',
+          content: 'That does not look like a valid TokenBlox match link. Paste the full match URL from the website.',
           ephemeral: true
         });
       }
@@ -2382,19 +2420,19 @@ client.on('interactionCreate', async interaction => {
 
     if (!interaction.isChatInputCommand()) return;
     if (!interaction.inGuild() && !['help','status','website','botinfo'].includes(interaction.commandName)) {
-      return safeReply(interaction, { content: 'Use this command inside the PrivateFrontier Discord server.', ephemeral: true });
+      return safeReply(interaction, { content: 'Use this command inside the TokenBlox Discord server.', ephemeral: true });
     }
 
     const state = loadState();
     const config = interaction.guildId ? guildConfig(state, interaction.guildId) : null;
     const maintenanceAllowed = ['status','help','botinfo','maintenance'].includes(interaction.commandName) || (interaction.inGuild() && hasStaffAccess(interaction, config));
     if (state.maintenance.enabled && !maintenanceAllowed) {
-      return safeReply(interaction, { embeds: [embed('FrontierBOT maintenance', state.maintenance.reason || 'Some commands are temporarily unavailable.', COLORS.yellow)], ephemeral: true });
+      return safeReply(interaction, { embeds: [embed('TokenBlox Bot maintenance', state.maintenance.reason || 'Some commands are temporarily unavailable.', COLORS.yellow)], ephemeral: true });
     }
     if (interaction.commandName === 'help') {
       const e = embed(
-        'FrontierBOT',
-        'PrivateFrontier tools inside Discord.'
+        'TokenBlox Bot',
+        'TokenBlox tools inside Discord.'
       ).addFields(
         { name: 'Platform', value: '`/status` `/website` `/rules` `/botinfo` `/permissions` `/userinfo`' },
         { name: 'Account', value: '`/profile` `/balance` — website accounts are linked automatically by Discord login.' },
@@ -2413,7 +2451,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'status') {
       const uptime = Math.floor(process.uptime());
       return interaction.reply({
-        embeds: [embed('FrontierBOT Online', 'Gateway latency: **' + Math.max(0, Math.round(client.ws.ping)) + ' ms**\nUptime: **' + Math.floor(uptime / 60) + 'm ' + (uptime % 60) + 's**\nCommands: **' + commands.length + '**', COLORS.green)],
+        embeds: [embed('TokenBlox Bot Online', 'Gateway latency: **' + Math.max(0, Math.round(client.ws.ping)) + ' ms**\nUptime: **' + Math.floor(uptime / 60) + 'm ' + (uptime % 60) + 's**\nCommands: **' + commands.length + '**', COLORS.green)],
         ephemeral: true
       });
     }
@@ -2421,7 +2459,7 @@ client.on('interactionCreate', async interaction => {
     if (interaction.commandName === 'website') {
       const row = websiteButton();
       return interaction.reply({
-        embeds: [embed('PrivateFrontier', 'Open the private competitive platform.')],
+        embeds: [embed('TokenBlox', 'Open the private competitive platform.')],
         components: row ? [row] : [],
         ephemeral: true
       });
@@ -2429,7 +2467,7 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.commandName === 'rules') {
       return interaction.reply({
-        embeds: [embed('PrivateFrontier Rules',
+        embeds: [embed('TokenBlox Rules',
           '**1. Fair play** — no cheating, exploiting, collusion or account abuse.\n' +
           '**2. Match integrity** — never submit false results or fake evidence.\n' +
           '**3. Respect** — harassment, threats and targeted abuse are not allowed.\n' +
@@ -2442,7 +2480,7 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.commandName === 'botinfo') {
       return interaction.reply({
-        embeds: [embed('FrontierBOT',
+        embeds: [embed('TokenBlox Bot',
           '**Version:** 9.0\n**Servers:** ' + client.guilds.cache.size +
           '\n**Commands:** ' + commands.length +
           '\n**Website integration:** ' + (api.enabled ? 'Connected' : 'Prepared / paused') +
@@ -2467,7 +2505,7 @@ client.on('interactionCreate', async interaction => {
       ];
       const lines = checks.map(([name, flag]) => (me.permissions.has(flag) ? '✅ ' : '❌ ') + name);
       return interaction.reply({
-        embeds: [embed('FrontierBOT Permissions', lines.join('\n') + '\n\nAdministrator is not required.', COLORS.navy)],
+        embeds: [embed('TokenBlox Bot Permissions', lines.join('\n') + '\n\nAdministrator is not required.', COLORS.navy)],
         ephemeral: true
       });
     }
@@ -2506,7 +2544,7 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.commandName === 'support') {
       if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
-        return interaction.reply({ content: 'You must be verified in the PrivateFrontier Discord server before using platform support.', ephemeral: true });
+        return interaction.reply({ content: 'You must be verified in the TokenBlox Discord server before using platform support.', ephemeral: true });
       }
       return interaction.reply({
         embeds: [ticketPanelEmbed()],
@@ -2554,7 +2592,7 @@ client.on('interactionCreate', async interaction => {
           truncate(x.subject || x.details || 'No subject', 120) + ' • <@' + x.userId + '>' +
           (x.claimedBy ? ' • claimed by <@' + x.claimedBy + '>' : '')).join('\n\n')
         : 'No cases match those filters.';
-      return interaction.reply({ embeds: [embed('PrivateFrontier Cases', body, COLORS.navy)], ephemeral: true });
+      return interaction.reply({ embeds: [embed('TokenBlox Cases', body, COLORS.navy)], ephemeral: true });
     }
 
     if (interaction.commandName === 'case_note') {
@@ -2578,7 +2616,7 @@ client.on('interactionCreate', async interaction => {
       const user = await client.users.fetch(record.userId).catch(() => null);
       if (!user) return interaction.reply({ content: 'I could not find the case submitter.', ephemeral: true });
       const sent = await user.send({
-        embeds: [embed('PrivateFrontier case update • ' + id, truncate(message, 1500), COLORS.navy)]
+        embeds: [embed('TokenBlox case update • ' + id, truncate(message, 1500), COLORS.navy)]
       }).then(() => true).catch(() => false);
       addCaseNote(state, id, { staffId: interaction.user.id, text: truncate(message, 1500), createdAt: nowIso(), visibleToUser: true, delivery: sent ? 'sent' : 'failed' });
       saveState(state);
@@ -2607,7 +2645,7 @@ client.on('interactionCreate', async interaction => {
       const mode = interaction.options.getString('mode', true);
       const region = interaction.options.getString('region', true);
       const entry = interaction.options.getString('entry', true);
-      const details = interaction.options.getString('details') || 'A new PrivateFrontier match is available.';
+      const details = interaction.options.getString('details') || 'A new TokenBlox match is available.';
       const e = embed('Match Available • ' + mode, truncate(details, 1000), COLORS.red)
         .addFields(
           { name: 'Mode', value: mode, inline: true },
@@ -2633,7 +2671,7 @@ client.on('interactionCreate', async interaction => {
       const prize = interaction.options.getString('prize', true);
       const slots = interaction.options.getInteger('slots', true);
       const start = interaction.options.getString('start') || 'To be announced';
-      const e = embed(title, 'A PrivateFrontier tournament is open.', COLORS.red)
+      const e = embed(title, 'A TokenBlox tournament is open.', COLORS.red)
         .addFields(
           { name: 'Mode', value: mode, inline: true },
           { name: 'Region', value: region, inline: true },
@@ -2652,7 +2690,7 @@ client.on('interactionCreate', async interaction => {
       const sub = interaction.options.getSubcommand();
       if (sub === 'view') {
         return interaction.reply({
-          embeds: [embed('FrontierBOT Setup',
+          embeds: [embed('TokenBlox Bot Setup',
             '**Support channel:** ' + (config.supportChannelId ? '<#' + config.supportChannelId + '>' : 'Not set') +
             '\n**Reopen review room:** ' + (config.reopenRequestsChannelId ? '<#' + config.reopenRequestsChannelId + '>' : 'Created automatically when first needed') +
             '\n**Logs channel:** ' + (config.logsChannelId ? '<#' + config.logsChannelId + '>' : 'Not set') +
@@ -2673,7 +2711,7 @@ client.on('interactionCreate', async interaction => {
       if (staffRole) config.staffRoleId = staffRole.id;
       if (higherUpsRole) config.higherUpsRoleId = higherUpsRole.id;
       saveState(state);
-      return interaction.reply({ embeds: [embed('Setup updated', 'FrontierBOT server configuration has been saved.', COLORS.green)], ephemeral: true });
+      return interaction.reply({ embeds: [embed('Setup updated', 'TokenBlox Bot server configuration has been saved.', COLORS.green)], ephemeral: true });
     }
 
     if (interaction.commandName === 'warn') {
@@ -2683,7 +2721,7 @@ client.on('interactionCreate', async interaction => {
       const list = addWarning(state, interaction.guildId, target.id, { id: Date.now().toString(36), reason: truncate(reason, 1000), moderatorId: interaction.user.id, createdAt: nowIso() });
       recordModeration(state, interaction, target.id, 'warn', reason);
       saveState(state);
-      await target.send({ embeds: [embed('PrivateFrontier warning', 'Server: **' + interaction.guild.name + '**\nReason: ' + truncate(reason, 1000) + '\nWarning count: **' + list.length + '**', COLORS.yellow)] }).catch(() => {});
+      await target.send({ embeds: [embed('TokenBlox warning', 'Server: **' + interaction.guild.name + '**\nReason: ' + truncate(reason, 1000) + '\nWarning count: **' + list.length + '**', COLORS.yellow)] }).catch(() => {});
       await sendGuildLog(interaction.guild, config, embed('Member warned', '<@' + target.id + '> was warned by <@' + interaction.user.id + '>.\nReason: ' + truncate(reason, 1000), COLORS.yellow));
       return interaction.reply({ content: '<@' + target.id + '> now has ' + list.length + ' warning(s).', ephemeral: true });
     }
@@ -2784,10 +2822,10 @@ client.on('interactionCreate', async interaction => {
       state.maintenance.reason = truncate(interaction.options.getString('reason') || '', 500);
       saveState(state);
       client.user.setPresence({
-        activities: [{ name: enabled ? 'Maintenance' : 'PrivateFrontier matches', type: enabled ? ActivityType.Watching : ActivityType.Competing }],
+        activities: [{ name: enabled ? 'Maintenance' : 'TokenBlox matches', type: enabled ? ActivityType.Watching : ActivityType.Competing }],
         status: enabled ? 'idle' : 'online'
       });
-      return interaction.reply({ embeds: [embed(enabled ? 'Maintenance enabled' : 'Maintenance disabled', enabled ? (state.maintenance.reason || 'FrontierBOT is temporarily limited.') : 'Normal commands are available again.', enabled ? COLORS.yellow : COLORS.green)], ephemeral: true });
+      return interaction.reply({ embeds: [embed(enabled ? 'Maintenance enabled' : 'Maintenance disabled', enabled ? (state.maintenance.reason || 'TokenBlox Bot is temporarily limited.') : 'Normal commands are available again.', enabled ? COLORS.yellow : COLORS.green)], ephemeral: true });
     }
 
     if (interaction.commandName === 'announce') {
@@ -2844,7 +2882,7 @@ client.on('interactionCreate', async interaction => {
       }).join('\n') : 'No ranked players yet.';
 
       return interaction.editReply({
-        embeds: [embed('PrivateFrontier Leaderboard', text)]
+        embeds: [embed('TokenBlox Leaderboard', text)]
       });
     }
 
@@ -2917,7 +2955,7 @@ async function registerCommands() {
 }
 
 process.on('SIGINT', () => {
-  console.log('Shutting down FrontierBOT...');
+  console.log('Shutting down TokenBlox Bot...');
   client.destroy();
   process.exit(0);
 });

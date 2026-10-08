@@ -121,4 +121,4 @@ function seed() {
   assert.ok(page.includes('JUST CREATED'));
 })();
 
-console.log('PrivateFrontier gift card smoke tests passed');
+console.log('TokenBlox gift card smoke tests passed');

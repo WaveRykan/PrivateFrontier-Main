@@ -2,7 +2,7 @@
   "name": "privatefrontier-mvp",
   "version": "0.9.0",
   "private": true,
-  "description": "PrivateFrontier V9 Discord-gated competitive match platform using test credits.",
+  "description": "TokenBlox Discord-gated competitive match platform using test credits.",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",

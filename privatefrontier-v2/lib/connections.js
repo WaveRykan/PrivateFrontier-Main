@@ -126,7 +126,7 @@ async function finishLink(key, req, code, verifier, env = process.env, fetchImpl
 function applyLink(db, user, key, account, nowIso = new Date().toISOString()) {
   const p = provider(key);
   const owner = (db.users || []).find((u) => u.id !== user.id && u.connections?.[key]?.connected && String(u.connections[key].userId) === account.userId);
-  if (owner) return { error: 'That ' + p.label + ' account is already linked to another PrivateFrontier player.' };
+  if (owner) return { error: 'That ' + p.label + ' account is already linked to another TokenBlox player.' };
   const current = user.connections?.[key] || {};
   if (current.connected && String(current.userId) !== account.userId) return { error: 'Disconnect your current ' + p.label + ' account first.' };
   if (current.relinkAvailableAt && Date.parse(current.relinkAvailableAt) > Date.parse(nowIso) && String(current.previousUserId || '') !== account.userId) {

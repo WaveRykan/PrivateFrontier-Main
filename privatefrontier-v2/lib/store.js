@@ -142,7 +142,7 @@ function normalizeDb(db) {
       for (const item of ['none','cyan','scarlet','gold','diamond']) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
     }
     if (user.tokenPurchaseBlocked === undefined) user.tokenPurchaseBlocked = false;
-    if (!user.referralCode) user.referralCode = ('PF' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();
+    if (!user.referralCode) user.referralCode = ('TB' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();
   }
 
   for (const request of db.supportRequests) {
@@ -174,7 +174,7 @@ function normalizeDb(db) {
     if (!Array.isArray(team.memberIds)) team.memberIds = team.ownerId ? [team.ownerId] : [];
     if (team.ownerId && !team.memberIds.includes(team.ownerId)) team.memberIds.unshift(team.ownerId);
     team.memberIds = [...new Set(team.memberIds.filter(Boolean))];
-    // PrivateFrontier teams are the persistent roster used for 2v2: owner + one teammate.
+    // TokenBlox teams are the persistent roster used for 2v2: owner + one teammate.
     // Do not silently delete legacy members; mark every team as 2-player capacity and
     // require owners to remove any legacy extras before using the roster competitively.
     team.maxMembers = 2;

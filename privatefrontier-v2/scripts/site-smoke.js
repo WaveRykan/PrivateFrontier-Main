@@ -1,7 +1,7 @@
 'use strict';
 // Full-site render test. Boots the real server.js on the preview dummy data inside a
 // throwaway folder, then opens every major page as a guest, a player and an admin, and runs
-// a few end-to-end flows (gift card redeem, notifications, FrontierBOT sync endpoints).
+// a few end-to-end flows (gift card redeem, notifications, TokenBlox Bot sync endpoints).
 // It fails on an unexpected status code, a server error, a missing app shell, or visible
 // text that means a template broke ("undefined", "NaN", "[object Object]", "Invalid Date").
 // The real data/db.json is never touched.
@@ -79,7 +79,9 @@ function visibleText(html) {
 }
 
 const problems = [];
+let pagesChecked = 0, flowsRun = 0;
 async function page(who, pathname, expected = 200, check = null) {
+  pagesChecked++;
   const res = await request('GET', pathname, { who });
   const label = (who || 'guest') + ' GET ' + pathname;
   if (res.status !== expected) { problems.push(`${label}: expected ${expected}, got ${res.status}${res.headers.location ? ' → ' + res.headers.location : ''}`); return res; }
@@ -110,6 +112,10 @@ async function page(who, pathname, expected = 200, check = null) {
   await page(null, '/dashboard', 303);
   await page(null, '/admin', 303);
   await page(null, '/this-page-does-not-exist', 404, (r) => assert.match(r.body, /Page not found/));
+  // Legal pages and rules are linked from every footer and readable without signing in.
+  await page(null, '/terms', 200, (r) => { assert.match(r.body, /law of England and Wales/); assert.match(r.body, /18 years old/); });
+  await page(null, '/privacy', 200, (r) => assert.match(r.body, /tokenbloxcontact@gmail\.com/));
+  await page(null, '/rules', 200, (r) => assert.match(r.body, /host&#039;s server/));
 
   // ---- Player: every page in the navigation and the main detail pages
   const playerPages = [
@@ -144,7 +150,7 @@ async function page(who, pathname, expected = 200, check = null) {
   for (const p of adminPages) await page('admin', p, 200, p.startsWith('/admin') ? (r) => assert.ok(r.body.includes('class="admin-nav"'), 'admin tab bar') : null);
   await page('admin', '/admin/live', 200, (r) => assert.ok(r.body.includes('Needs attention') && !r.body.includes('<html'), 'live fragment only'));
 
-  // ---- Flow: redeem the demo promo code as the player, while a slower request from the same
+  flowsRun++; // ---- Flow: redeem the demo promo code as the player, while a slower request from the same
   // player is still uploading. The slow request must not save an old copy over the redemption.
   const before = (await request('GET', '/wallet', { who: 'player' })).body;
   const slow = request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications' }, delayBodyMs: 1200 });
@@ -157,13 +163,13 @@ async function page(who, pathname, expected = 200, check = null) {
   const after = (await request('GET', '/transactions?type=giftcards', { who: 'player' })).body;
   if (before === after || !after.includes('+5 Tokens')) problems.push('gift card transaction missing from the wallet (a slower overlapping request may have overwritten it)');
 
-  // ---- Flow: create a match with a custom entry amount
+  flowsRun++; // ---- Flow: create a match with a custom entry amount
   const created = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: 'custom', customEntryTokens: '2.25', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public', spectatorVisible: '1' } });
   if (created.status !== 303 || !/^\/matches\/mat_/.test(created.headers.location || '')) problems.push('custom entry match was not created: ' + created.status + ' ' + (created.headers.location || created.body.slice(0, 120)));
   else await page('player', created.headers.location.split('?')[0], 200, (r) => assert.match(visibleText(r.body), /2\.25 Tokens/, 'the match shows the custom entry'));
   const badCustom = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: 'custom', customEntryTokens: '', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public' } });
   if (badCustom.status !== 400 || !/Type how many Tokens/.test(badCustom.body) || !/value="custom" checked/.test(badCustom.body)) problems.push('an empty custom entry should come back with the form still filled in');
-  // ---- Flow: challenge a player; only they can accept or decline, and declining refunds
+  flowsRun++; // ---- Flow: challenge a player; only they can accept or decline, and declining refunds
   const challenge = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: '100', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public', challenge: ids.jinx.username } });
   const challengePath = (challenge.headers.location || '').split('?')[0];
   if (challenge.status !== 303 || !/^\/matches\/mat_/.test(challengePath)) problems.push('challenge match was not created: ' + challenge.status + ' ' + (challenge.headers.location || ''));
@@ -175,15 +181,15 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/Challenge%20declined/.test(decline.headers.location || '')) problems.push('challenged player could not decline: ' + decline.headers.location);
     await page('player', challengePath, 200, (r) => assert.match(visibleText(r.body), /declined the challenge/, 'the match explains it was declined'));
   }
-  // ---- Flow: Roblox linking explains itself when it is not switched on
+  flowsRun++; // ---- Flow: Roblox linking explains itself when it is not switched on
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
   if (link.status !== 303 || !/^\/profile\?msg=.*not%20switched%20on/.test(link.headers.location || '')) problems.push('Roblox connect without keys should explain it is not switched on: ' + link.headers.location);
 
-  // ---- Flow: notifications mark-all-read returns to the inbox
+  flowsRun++; // ---- Flow: notifications mark-all-read returns to the inbox
   const readAll = await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications?tab=unread' } });
   if (readAll.headers.location !== '/notifications?tab=unread') problems.push('mark all read did not return to the inbox tab');
 
-  // ---- Flow: FrontierBOT endpoints and missing-room recovery
+  flowsRun++; // ---- Flow: TokenBlox Bot endpoints and missing-room recovery
   const auth = { authorization: 'Bearer ' + BOT_KEY };
   const denied = await request('GET', '/api/bot/support/outbox');
   if (denied.status !== 401) problems.push('bot API accepted a request without the key');
@@ -199,7 +205,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!relink.tickets.some((t) => t.id === ids.supportOpen)) problems.push('ticket with a deleted room should be queued for a new room');
   await page('admin', '/admin', 200, (r) => assert.match(visibleText(r.body), /Online/, 'bot shows online after polling'));
 
-  // ---- Flow: FrontierBOT Discord DMs (the challenge above is DM-worthy for the rival)
+  flowsRun++; // ---- Flow: TokenBlox Bot Discord DMs (the challenge above is DM-worthy for the rival)
   const dms = JSON.parse((await request('GET', '/api/bot/notifications/outbox', { headers: auth })).body).notifications || [];
   const challengeDm = dms.find((n) => n.title === 'You were challenged');
   if (!challengeDm || challengeDm.discordUserId !== ids.jinx.discordId || !/^\/matches\//.test(challengeDm.href)) problems.push('challenge should be queued as a Discord DM to the challenged player');
@@ -211,13 +217,31 @@ async function page(who, pathname, expected = 200, check = null) {
     if (afterSend.some((n) => n.id === challengeDm.id)) problems.push('a delivered DM must not be sent twice');
   }
 
+  flowsRun++; // ---- Flow: names. Display name once every 7 days; only staff change usernames.
+  const firstName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime' } });
+  const secondName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again' } });
+  if (!/Display%20name%20saved/.test(firstName.headers.location || '')) problems.push('first display name change should save: ' + firstName.headers.location);
+  if (!/once%20every%207%20days/.test(secondName.headers.location || '')) problems.push('a second display name change within 7 days must be refused: ' + secondName.headers.location);
+  const selfRename = await request('POST', '/admin/users/' + ids.jinx.id + '/username', { who: 'rival', form: { username: 'JinxNew', reason: 'Trying it myself' } });
+  if (selfRename.status !== 403) problems.push('a player must not be able to change usernames (got ' + selfRename.status + ')');
+  const staffRename = await request('POST', '/admin/users/' + ids.jinx.id + '/username', { who: 'admin', form: { username: 'JinxRenamed', reason: 'Asked in a ticket', returnTo: '/admin/players' } });
+  if (!/is%20now%20%40JinxRenamed/.test(staffRename.headers.location || '')) problems.push('staff username change failed: ' + staffRename.headers.location);
+  await page('player', '/players/' + ids.jinx.username, 303, (r) => assert.equal(r.headers.location, '/players/JinxRenamed', 'old profile link redirects'));
+  const reuse = await request('POST', '/admin/users/' + ids.vortex.id + '/username', { who: 'admin', form: { username: ids.jinx.username, reason: 'Testing reuse', returnTo: '/admin/players' } });
+  if (!/used%20\(or%20was%20used\)/.test(reuse.headers.location || '')) problems.push('an old username must not be given to someone else: ' + reuse.headers.location);
+  // Discord usernames come from Discord through the bot, never from the website form.
+  const stale = JSON.parse((await request('GET', '/api/bot/users/discord-sync', { headers: auth })).body).users || [];
+  if (!stale.some((u) => u.discordId === ids.vortex.discordId)) problems.push('accounts never synced should be offered to the bot');
+  await request('POST', '/api/bot/users/discord-sync', { headers: auth, json: { users: [{ discordId: ids.vortex.discordId, username: 'vortex_new_discord' }] } });
+  await page('player', '/settings', 200, (r) => assert.match(r.body, /@vortex_new_discord/, 'Discord username updated from the bot'));
+
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
 
   if (problems.length) {
     console.error('Site smoke test found ' + problems.length + ' problem(s):\n- ' + problems.join('\n- '));
     process.exitCode = 1;
   } else {
-    console.log('PrivateFrontier site smoke test passed (' + (playerPages.length + adminPages.length + 14) + ' pages and 9 flows)');
+    console.log('TokenBlox site smoke test passed (' + pagesChecked + ' pages and ' + flowsRun + ' flows)');
   }
   cleanup();
 })().catch((err) => {

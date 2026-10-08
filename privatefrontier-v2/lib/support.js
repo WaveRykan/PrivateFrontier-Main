@@ -1,5 +1,5 @@
 // Support ticket helpers shared by the staff queue, the admin dashboard and the ticket page.
-// A ticket's stored status stays open / escalated / resolved (FrontierBOT relies on those);
+// A ticket's stored status stays open / escalated / resolved (TokenBlox Bot relies on those);
 // the finer "stage" below is derived from claim state and who spoke last, so it can never
 // drift out of sync with Discord.
 

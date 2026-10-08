@@ -60,7 +60,7 @@ function hub() {
   const p = (href, label) => personaLink('player', href, label);
   const a = (href, label) => personaLink('admin', href, label);
   const section = (title, links) => `<section><h2>${title}</h2>${links.join('')}</section>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Preview sandbox · PrivateFrontier</title>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Preview sandbox · TokenBlox</title>
 <style>
 body{margin:0;background:#0b0e14;color:#e7ebf2;font:15px/1.5 system-ui,sans-serif}
 main{max-width:1080px;margin:0 auto;padding:40px 24px}
