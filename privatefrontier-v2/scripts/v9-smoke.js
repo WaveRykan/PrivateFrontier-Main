@@ -268,8 +268,9 @@ function seed() {
   assert.ok(output.includes('match-workspace-grid'),'match page should use the three-column workspace');
   assert.ok(output.includes('match-workspace-left'),'details should have a dedicated left column');
   assert.ok(output.includes('match-workspace-chat'),'chat should have a dedicated right column');
-  assert.ok(output.indexOf('Match details') < output.indexOf('Match controls'),'details should render to the left-side workspace before controls');
-  assert.ok(output.indexOf('Match controls') < output.indexOf('Match chat & activity'),'chat should render after the center controls');
+  assert.ok(output.includes('MATCH CONTROLS')&&output.includes('class="match-steps'),'the match room explains the next step and shows progress');
+  assert.ok(output.indexOf('MATCH CONTROLS') < output.indexOf('Match details'),'what to do now comes before the details');
+  assert.ok(output.indexOf('Match details') < output.indexOf('Match chat & activity'),'chat has its own column after the main content');
   assert.ok(output.includes('VICTORY'),'winner should get an explicit victory result');
   assert.ok(output.includes('>Rematch<'),'settled captain should have Rematch');
   assert.ok(output.includes('>Double<'),'settled captain should have Double');

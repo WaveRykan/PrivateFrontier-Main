@@ -101,7 +101,8 @@ function normalizeDb(db) {
     };
     if (!user.connections.roblox) user.connections.roblox = { connected: false, username: null, userId: null, connectedAt: null, placeholder: true };
     if (!user.connections.twitch) user.connections.twitch = { connected: false, username: null, connectedAt: null, placeholder: true };
-    if (!user.connections.x) user.connections.x = { connected: false, username: null, connectedAt: null, placeholder: true };
+    // X linking was dropped; keep a real link only if one was ever made.
+    if (user.connections.x && !user.connections.x.connected) delete user.connections.x;
     user.streamerMode = {
       enabled: false,
       hideBalance: true,

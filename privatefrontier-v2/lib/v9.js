@@ -9,6 +9,7 @@ const errorView=(opts)=>require('./html').errorPage(opts);
 const giftCards=require('./giftcards');
 const supportHelpers=require('./support');
 const moderation=require('./moderation');
+const linkedAccounts=require('./connections');
 
 const activeStatuses=new Set(['waiting','ready','active','confirming','disputed','staff_review']);
 const safeSupportTypes=new Map([
@@ -349,9 +350,15 @@ function createMatch(db,user,raw={}){
     creatorPlayerIds=[user.id,roster.teammate.id];creatorTeamId=roster.team.id;rosterChoice=roster.rosterChoice;teammate=roster.teammate;
     if(strictPlatformLock&&creatorPlayerIds.some(uid=>{const u=db.users.find(x=>x.id===uid);return u&&u.platformPreference!=='both'&&u.platformPreference!==platformPreference;}))return {error:'Every player on your 2v2 roster must be compatible with the strict platform lock.'};
   }
-  let entryCents=Number(raw.entryCents||raw.entryPreset||100);
-  if(raw.customEntryTokens!==undefined&&String(raw.customEntryTokens).trim()!=='')entryCents=Math.round(Number(raw.customEntryTokens)*100);
-  if(String(raw.allIn||'')==='1')entryCents=Math.min(...creatorPlayerIds.map(uid=>userBalance(db,uid)));
+  // entryPreset is a preset amount in cents, "custom" (use customEntryTokens) or "allin".
+  // Older forms sent only customEntryTokens / allIn, which still work.
+  const entryChoice=String(raw.entryPreset||'');
+  let entryCents=Number(raw.entryCents||(/^\d+$/.test(entryChoice)?entryChoice:0)||100);
+  const customGiven=raw.customEntryTokens!==undefined&&String(raw.customEntryTokens).trim()!=='';
+  if(entryChoice==='custom')entryCents=customGiven?Math.round(Number(raw.customEntryTokens)*100):NaN;
+  else if(!entryChoice&&customGiven)entryCents=Math.round(Number(raw.customEntryTokens)*100);
+  if(entryChoice==='allin'||String(raw.allIn||'')==='1')entryCents=Math.min(...creatorPlayerIds.map(uid=>userBalance(db,uid)));
+  if(entryChoice==='custom'&&!Number.isFinite(entryCents))return {error:'Type how many Tokens you want to put in.'};
   const min=Number(db.settings.minimumEntryCents||50),globalMax=Number(db.settings.maximumEntryCents||100000);
   const rosterMax=Math.min(...creatorPlayerIds.map(uid=>{const u=db.users.find(x=>x.id===uid);return Number(u?.maxEntryCents||globalMax)}),globalMax);
   const max=Math.min(globalMax,rosterMax);
@@ -546,18 +553,58 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/connections'){
     const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/settings#connections'),true;
   }
-  if(req.method==='POST'&&/^\/connections\/(roblox|twitch|x)\/connect$/.test(pathname)){
-    const auth=requireUser(req,res,db);if(!auth)return true;return redirect(res,'/settings?msg='+encodeURIComponent('This verified connection is prepared but not enabled yet.')),true;
-  }
-  if(req.method==='POST'&&pathname==='/connections/roblox/remove'){
+  // ---------- Linked accounts (Roblox, Twitch) ----------
+  const linkStart=pathname.match(/^\/connections\/(roblox|twitch|x)\/connect$/);
+  if(linkStart&&(req.method==='GET'||req.method==='POST')){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    if(db.settings.maintenance?.enabled||db.settings.maintenance?.transactions)return redirect(res,'/settings?msg='+encodeURIComponent('Token account changes are temporarily unavailable.')),true;
-    const c=auth.user.connections?.roblox;
-    if(!c?.connected)return redirect(res,'/settings?msg='+encodeURIComponent('No Roblox account is connected.')),true;
-    if(c.unlinkCooldownUntil&&Date.now()<new Date(c.unlinkCooldownUntil).getTime())return redirect(res,'/settings?msg='+encodeURIComponent('Roblox unlink is on cooldown.')),true;
-    if(userBalance(db,auth.user.id)<200)return redirect(res,'/settings?msg='+encodeURIComponent('You need 2 Tokens to remove a Roblox account.')),true;
-    const before={...c};appendLedger(db,{userId:auth.user.id,amountCents:-200,type:'roblox_unlink',note:'Roblox account unlink fee',actorUserId:auth.user.id});auth.user.connections.roblox={connected:false,username:null,userId:null,connectedAt:null,placeholder:true,unlinkCooldownUntil:new Date(Date.now()+24*3600000).toISOString()};
-    audit(db,{actorUserId:auth.user.id,action:'roblox_unlinked',targetType:'connection',targetId:auth.user.id,before,after:auth.user.connections.roblox});notify(db,auth.user.id,'security','Roblox connection removed','2 Tokens were charged and recorded in Transactions.','/wallet');saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Roblox account removed for 2 Tokens.')),true;
+    const key=linkStart[1],from=url.searchParams.get('from')==='profile'?'profile':'settings';
+    const back=(msg)=>(redirect(res,(from==='profile'?'/profile':'/settings')+'?msg='+encodeURIComponent(msg)+'#connections'),true);
+    if(key==='x')return back('X linking has been removed.');
+    if(featurePaused(db,'profileEdits'))return back('Account linking is paused for maintenance.');
+    if(!linkedAccounts.configured(key))return back(linkedAccounts.provider(key).label+' linking is not switched on yet. Staff need to add the '+linkedAccounts.provider(key).label+' app keys.');
+    const current=auth.user.connections?.[key];
+    if(current?.connected)return back('Your '+linkedAccounts.provider(key).label+' account is already connected.');
+    const started=linkedAccounts.startLink(key,req);
+    res.writeHead(303,{Location:started.url,'Set-Cookie':linkedAccounts.linkCookie(started.cookieValue+'.'+from)});res.end();return true;
+  }
+  const linkDone=pathname.match(/^\/connections\/(roblox|twitch)\/callback$/);
+  if(req.method==='GET'&&linkDone){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const key=linkDone[1],label=linkedAccounts.provider(key).label;
+    const raw=String(require('./auth').parseCookies(req).pf_link||'').split('.');
+    const [cookieKey,cookieState,verifier,fromRaw]=raw,from=fromRaw==='profile'?'/profile':'/settings';
+    const finish=(msg)=>{res.writeHead(303,{Location:from+'?msg='+encodeURIComponent(msg)+'#connections','Set-Cookie':linkedAccounts.linkCookie('',0)});res.end();return true};
+    if(url.searchParams.get('error'))return finish(label+' linking was cancelled.');
+    if(cookieKey!==key||!cookieState||cookieState!==url.searchParams.get('state'))return finish('That '+label+' sign-in expired. Try Connect again.');
+    try{
+      const account=await linkedAccounts.finishLink(key,req,String(url.searchParams.get('code')||''),verifier);
+      const result=linkedAccounts.applyLink(db,auth.user,key,account);
+      if(result.error){audit(db,{actorUserId:auth.user.id,action:key+'_link_refused',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,reason:result.error}});saveDb(db);return finish(result.error)}
+      audit(db,{actorUserId:auth.user.id,action:key+'_linked',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,username:account.username}});
+      notify(db,auth.user.id,'security',label+' account connected','@'+account.username+' is now linked to your PrivateFrontier account.',from);
+      saveDb(db);return finish(label+' account @'+account.username+' connected.');
+    }catch(err){return finish(err.message||('Could not link your '+label+' account.'))}
+  }
+  const linkRemove=pathname.match(/^\/connections\/(roblox|twitch|x)\/remove$/);
+  if(req.method==='POST'&&linkRemove){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const body=await parseBody(req),key=linkRemove[1],from=body.from==='profile'?'/profile':'/settings';
+    const back=(msg)=>(redirect(res,from+'?msg='+encodeURIComponent(msg)+'#connections'),true);
+    const c=auth.user.connections?.[key];
+    if(key==='x'){if(auth.user.connections)delete auth.user.connections.x;saveDb(db);return back('X connection removed.')}
+    const p=linkedAccounts.provider(key);
+    if(!c?.connected)return back('No '+p.label+' account is connected.');
+    if(key==='roblox'&&linkedAccounts.activeMatchFor(db,auth.user.id))return back('Finish or cancel your current match before disconnecting Roblox.');
+    if(p.unlinkFeeCents){
+      if(featurePaused(db,'transactions'))return back('Token account changes are temporarily unavailable.');
+      if(userBalance(db,auth.user.id)<p.unlinkFeeCents)return back('You need '+money(p.unlinkFeeCents)+' to disconnect '+p.label+'.');
+      appendLedger(db,{userId:auth.user.id,amountCents:-p.unlinkFeeCents,type:'roblox_unlink',note:p.label+' account unlink fee',actorUserId:auth.user.id});
+    }
+    const before={...c};
+    auth.user.connections[key]={connected:false,username:null,userId:null,connectedAt:null,previousUserId:c.userId||null,relinkAvailableAt:p.relinkCooldownHours?new Date(Date.now()+p.relinkCooldownHours*3600000).toISOString():null};
+    audit(db,{actorUserId:auth.user.id,action:key+'_unlinked',targetType:'connection',targetId:auth.user.id,before,after:auth.user.connections[key]});
+    notify(db,auth.user.id,'security',p.label+' account disconnected',p.unlinkFeeCents?money(p.unlinkFeeCents)+' was charged and recorded in Transactions.':'@'+(c.username||'account')+' is no longer linked.',from);
+    saveDb(db);return back(p.label+' account disconnected'+(p.unlinkFeeCents?' ('+money(p.unlinkFeeCents)+' fee).':'.'));
   }
 
   if(req.method==='GET'&&pathname==='/notifications'){
@@ -777,6 +824,11 @@ async function handle(ctx){
     return send(res,200,v.matchesPage(db,auth.user,url.searchParams.get('msg')||'',filters)),true;
   }
 
+  if(req.method==='GET'&&pathname==='/history'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    return send(res,200,v.matchHistoryPage(db,auth.user,{tab:url.searchParams.get('tab')||'all'})),true;
+  }
+
   const deletePreset=pathname.match(/^\/matches\/presets\/(0|1)\/delete$/);
   if(req.method==='POST'&&deletePreset){
     const auth=requireUser(req,res,db);if(!auth)return true;const index=Number(deletePreset[1]);
@@ -807,7 +859,8 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(auth.user.accountStanding==='restricted')return send(res,403,v.createMatchPage(db,auth.user,'Your account is currently restricted from creating competitive matches.')),true;
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return send(res,503,v.createMatchPage(db,auth.user,'Match creation is temporarily unavailable.')),true;
-    const body=await parseBody(req),result=createMatch(db,auth.user,body);if(result.error)return send(res,400,v.createMatchPage(db,auth.user,result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Match created.')),true;
+    // On a mistake the form comes back with everything the player had picked.
+    const body=await parseBody(req),result=createMatch(db,auth.user,body);if(result.error)return send(res,400,v.createMatchPage(db,auth.user,result.error,null,{...body,spectatorVisible:body.spectatorVisible==='1',strictPlatformLock:body.strictPlatformLock==='1'})),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Match created.')),true;
   }
   if(req.method==='POST'&&pathname==='/matches/quick'){
     const auth=requireUser(req,res,db);if(!auth)return true;
