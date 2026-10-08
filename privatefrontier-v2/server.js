@@ -970,6 +970,7 @@ async function handler(req, res) {
       const discordId = String(body.discordId || '').trim();
       if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
       const staffUser = db.users.find((u) => u.discordId === discordId);
+      if (!roles.can(db, staffUser, 'ticket_tools')) return sendJson(res, 403, { message: 'You need the Ticket queue tools permission on TokenBlox to do this.' });
       const who = { actorUserId: staffUser?.id || null, actorDiscordId: discordId, actorName: staffUser ? '@' + staffUser.username : 'Discord staff' };
       const result = queueAction[2] === 'hold' ? v9.holdTicket(db, request, { ...who, hold: body.hold !== false }) : v9.closeUnclaimedTicket(db, request, { ...who, reason: body.reason });
       if (result.error) return sendJson(res, 409, { message: result.error });
@@ -1150,6 +1151,9 @@ async function handler(req, res) {
       const previousClaim = request.claimedByDiscordId || null;
       if (previousClaim && previousClaim !== discordId && !takeover) {
         return sendJson(res, 409, { message: 'This ticket is already claimed.' });
+      }
+      if (previousClaim && previousClaim !== discordId && !roles.can(db, db.users.find((u) => u.discordId === discordId), 'ticket_takeover')) {
+        return sendJson(res, 403, { message: 'Taking over a claimed ticket needs the Take over tickets permission on TokenBlox.' });
       }
       request.claimedByDiscordId = discordId;
       request.claimedAt = now();
@@ -2439,7 +2443,7 @@ async function handler(req, res) {
   // prizes already paid, their ledger entries and player stats stay exactly as they are.
   const deleteTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/delete$/);
   if (req.method === 'POST' && deleteTournament) {
-    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const auth = requirePermission(req, res, db, 'delete_content'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === deleteTournament[1] && !item.deletedAt);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     if (!['completed', 'cancelled'].includes(String(tournament.status))) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Only finished or cancelled tournaments can be deleted. Cancel it first.'));

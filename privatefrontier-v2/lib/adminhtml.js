@@ -371,11 +371,11 @@ function playersPage(db, user, message = '', filters = {}) {
     const open = filters.open === u.id || (all.length === 1 && q);
     return `<details class="player-row" ${open ? 'open' : ''} id="p-${esc(u.id)}"><summary>
       <span class="player-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)}${base.roleTag(u, true)}</b><small>${u.discordUsername ? 'Discord @' + esc(u.discordUsername) : 'No Discord'} · joined ${t(u.createdAt, 'date')}</small></span></span>
-      <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${money(userBalance(db, u.id))}</small></span>
+      <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${roles.can(db, user, 'view_balances') ? money(userBalance(db, u.id)) : 'Balance hidden'}</small></span>
       <span class="player-row-seen"><b>${u.lastSeenAt ? t(u.lastSeenAt, 'relative') : '—'}</b><small>last seen</small></span>
       <span class="player-row-flags">${playerFlags(u) || '<span class="flag ok">GOOD STANDING</span>'}</span>
       <span class="player-row-actions"><a class="button ghost small" href="/players/${encodeURIComponent(u.username)}">Profile</a><span class="button secondary small player-manage-toggle">Manage</span></span>
-    </summary>${playerManage(db, u, qs({ open: u.id }), user)}<p class="muted player-ip">${roles.canActOn(user, u) ? 'IP ' + esc(u.lastIp || 'not recorded') + ' · ' : ''}ID ${esc(u.id)}</p></details>`;
+    </summary>${playerManage(db, u, qs({ open: u.id }), user)}<p class="muted player-ip">${roles.canActOn(user, u) && roles.can(db, user, 'view_ips') ? 'IP ' + esc(u.lastIp || 'not recorded') + ' · ' : ''}ID ${esc(u.id)}</p></details>`;
   };
   return base.layout({ title: 'Players · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
     ${pageHead(base.staffEyebrow(user), 'Players', 'Search any player, then open Manage for standing, blocks, Tokens, notes and history.')}
@@ -483,7 +483,7 @@ function supportQueuePage(db, user, message = '', filters = {}) {
       <span class="ticket-stage ${s}">${esc(support.STAGE_LABELS[s])}</span>
       <div class="ticket-row-main"><b>${vipRow ? '<em class="vip-badge" title="VIP · priority support">VIP</em> ' : ''}${esc(r.categoryLabel || r.category || 'Support')} · @${esc(requester?.username || 'unknown')}</b><small>${esc(String(r.details || '').slice(0, 140))}</small></div>
       <div class="ticket-row-meta"><b>${{ new: 'Opened', on_hold: 'On hold', waiting_staff: 'Player wrote', waiting_player: 'Staff replied', escalated: 'Escalated', resolved: 'Resolved' }[s]} ${t(support.waitingSince(r), 'relative')}</b><small>${claimer ? 'Handled by ' + esc(claimer) : 'Unclaimed'}${support.unclaimedClosesAt(r) ? ' · closes in ' + base.countdown(new Date(support.unclaimedClosesAt(r)).toISOString(), 'a moment') : ''}${r.matchId ? ` · <a href="/matches/${esc(r.matchId)}">match</a>` : ''}${overdue ? ' · <em class="danger-text">overdue</em>' : ''}${pending ? ` · ${pending} not in Discord yet` : ''}${!(r.discordChannelId || r.discordThreadId) && support.isOpenTicket(r) ? ' · no Discord room yet' : ''}</small></div>
-      <div class="ticket-row-actions">${s === 'new' || s === 'on_hold' ? `<form method="post" action="/support/${esc(r.id)}/claim"><button class="secondary small" type="submit">Claim</button></form><form method="post" action="/support/${esc(r.id)}/${s === 'on_hold' ? 'unhold' : 'hold'}"><input type="hidden" name="returnTo" value="queue"><button class="ghost small" type="submit">${s === 'on_hold' ? 'Remove hold' : 'On hold'}</button></form>` : ''}<a class="button primary small" href="/support/${esc(r.id)}">Open</a></div>
+      <div class="ticket-row-actions">${s === 'new' || s === 'on_hold' ? `<form method="post" action="/support/${esc(r.id)}/claim"><button class="secondary small" type="submit">Claim</button></form>${roles.can(db, user, 'ticket_tools') ? `<form method="post" action="/support/${esc(r.id)}/${s === 'on_hold' ? 'unhold' : 'hold'}"><input type="hidden" name="returnTo" value="queue"><button class="ghost small" type="submit">${s === 'on_hold' ? 'Remove hold' : 'On hold'}</button></form>` : ''}` : ''}<a class="button primary small" href="/support/${esc(r.id)}">Open</a></div>
     </article>`;
   };
   return base.layout({ title: 'Support queue · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}

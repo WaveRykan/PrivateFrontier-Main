@@ -54,7 +54,8 @@ function rolesPage(db, user, message = '') {
     ${head(user, 'Roles and permissions', 'Staff ranks, lowest to highest: <b>Admin</b> &lt; <b>Mod</b> &lt; <b>Owner</b>. Staff can only act on players ranked below them. You decide what each role may do, and can change it for single people.')}
     ${base.adminNav('roles', db, user)}
     <section class="panel roles-add"><div class="panel-head"><div><h3>Give someone a role</h3><span>They get the role's permissions right away and a notification.</span></div></div>
-      <form class="roles-add-form" method="post" action="/admin/roles/assign" data-confirm="Give this player a staff role? They will be able to use the staff pages their role allows." data-confirm-tone="danger"><label><span>Username</span><input name="username" maxlength="20" placeholder="e.g. Vortex" required autocomplete="off"></label><label><span>Role</span><select name="role"><option value="admin">Admin</option><option value="mod">Mod</option></select></label><button class="danger" type="submit">Give role</button></form>
+      <form class="roles-add-form" method="post" action="/admin/roles/assign" data-confirm="Give this player a staff role? They will be able to use the staff pages their role allows." data-confirm-tone="danger"><label><span>Username</span><input name="username" maxlength="20" placeholder="e.g. Vortex" required autocomplete="off" data-role-lookup></label><input type="hidden" name="userId" value=""><label><span>Role</span><select name="role"><option value="admin">Admin</option><option value="mod">Mod</option></select></label><button class="danger" type="submit" data-role-submit disabled>Give role</button></form>
+      <div class="role-lookup" id="roleLookup" aria-live="polite"><p class="muted">Type a username to see the player before you give the role.</p></div>
     </section>
     <section class="panel"><div class="panel-head"><div><h3>Staff (${staff.length})</h3><span>Open a person to change their role or their own permissions.</span></div></div><div class="staff-list">${staff.map(staffRow).join('') || '<p class="muted">No staff yet.</p>'}</div></section>
     <form class="panel roles-matrix" method="post" action="/admin/roles/permissions" data-confirm="Save what Admins and Mods may do? It applies to everyone with that role right away.">
@@ -188,4 +189,12 @@ function searchPage(db, user, rawQuery) {
   </main>` });
 }
 
-module.exports = { rolesPage, activityPage, searchPage, searchResults };
+// The player shown in Roles → Give someone a role before the role is given.
+function roleLookupCard(db, u) {
+  const roblox = u.connections?.roblox?.connected ? u.connections.roblox.username : null;
+  const role = roles.roleOf(u);
+  const s = require('./store').userStats(db, u.id);
+  return `<article class="role-lookup-card">${base.userAvatar(u, 'lg')}<div class="role-lookup-text"><b>${esc(u.displayName || u.username)}</b><small>@${esc(u.username)}${role ? ' · ' + esc(roles.ROLE_LABELS[role] || role) : ' · Player'}${u.bannedAt ? ' · <em class="danger-text">Blocked</em>' : ''}</small><span>${roblox ? 'Roblox @' + esc(roblox) : 'Roblox not linked'}${u.discordUsername ? ' · Discord @' + esc(u.discordUsername) : ''} · joined ${base.localTime(u.createdAt, 'date')} · ${s.wins}W ${s.losses}L</span></div><a class="button secondary small" href="/players/${encodeURIComponent(u.username)}" target="_blank" rel="noopener">View profile ↗</a></article>`;
+}
+
+module.exports = { roleLookupCard, rolesPage, activityPage, searchPage, searchResults };

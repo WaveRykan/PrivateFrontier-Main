@@ -935,6 +935,18 @@ async function page(who, pathname, expected = 200, check = null) {
     const help = await request('POST', '/support', { who: 'rival', form: { category: 'account', details: 'I cannot verify my Roblox account, please help.' } });
     if (/popup=roblox_required/.test(help.headers.location || '')) problems.push('a player without Roblox must still be able to ask support for help');
     await page('player', '/dashboard', 200, (r) => assert.ok(!r.body.includes('data-needs-roblox'), 'linked players are not gated'));
+    // Roles: the player is shown before a role is given; the new permissions start switched off.
+    const look = JSON.parse((await request('GET', '/admin/roles/lookup?q=' + encodeURIComponent(ids.vortex.username), { who: 'admin', headers: { accept: 'application/json' } })).body);
+    if (!look.exact || look.exact.id !== ids.vortex.id || !/View profile/.test(look.exact.html)) problems.push('the role preview should show the exact player');
+    const typo = JSON.parse((await request('GET', '/admin/roles/lookup?q=' + encodeURIComponent(ids.vortex.username.slice(0, -1)), { who: 'admin', headers: { accept: 'application/json' } })).body);
+    if (typo.exact || !typo.suggestions.includes(ids.vortex.username)) problems.push('a typo should show no player but suggest the close name');
+    const mismatch = await request('POST', '/admin/roles/assign', { who: 'admin', form: { username: 'SomeoneElse', userId: ids.vortex.id, role: 'admin' } });
+    if (!/name%20changed/.test(mismatch.headers.location || '')) problems.push('a role must not go to a different player than the one shown: ' + mismatch.headers.location);
+    if ((await request('GET', '/admin/roles/lookup?q=ab', { who: 'mod' })).status !== 403) problems.push('only the owner may use the role lookup');
+    await page('mod', '/admin/matches', 403);
+    const modRow = readLive();
+    if ((modRow.settings.rolePermissions.mod || []).some((k) => ['match_control', 'ticket_tools', 'ticket_takeover', 'delete_content', 'view_ips', 'view_balances'].includes(k))) problems.push('the new permissions must start switched off');
+    await page('admin', '/admin/roles', 200, (r) => { for (const label of ['Match control', 'Ticket queue tools', 'Take over tickets', 'Delete old content', 'See IP addresses', 'See Token balances']) assert.ok(r.body.includes(label), label + ' is on the Roles page'); });
     // Match history: only finished matches older than 3 days can be deleted from your list.
     const rowsBefore = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
     const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });

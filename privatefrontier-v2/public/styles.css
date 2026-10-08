@@ -5242,3 +5242,13 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
   .mr-hero-center{max-width:100%}
   .mr-hero h1{font-size:28px}
 }
+
+/* ===== Piece 12K: Roles → player preview before giving a role ===== */
+.role-lookup{padding:0 16px 16px}
+.role-lookup-card{display:flex;align-items:center;gap:14px;padding:12px 14px;border:1px solid var(--neon-line);border-radius:12px;background:rgba(0,229,255,.05)}
+.role-lookup-text{display:grid;gap:3px;min-width:0;flex:1}
+.role-lookup-text b{font-size:16px}
+.role-lookup-text small,.role-lookup-text span{font-size:13px;color:var(--ink-3)}
+.role-lookup-suggest{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
+.role-lookup-suggest>span{font-size:13px;color:var(--ink-3)}
+.roles-add-form button[disabled]{opacity:.5;cursor:not-allowed}

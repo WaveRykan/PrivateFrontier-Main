@@ -1250,7 +1250,7 @@ async function handle(ctx){
   // paid and their ledger entries stay exactly as they are.
   const giveawayDelete=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/delete$/);
   if(req.method==='POST'&&giveawayDelete){
-    const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayDelete[1]&&!x.deletedAt);
+    const auth=requirePermission(req,res,db,'delete_content');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayDelete[1]&&!x.deletedAt);
     if(!g)return redirect(res,'/giveaways?msg='+encodeURIComponent('Giveaway not found.')),true;
     if(g.status==='open')return redirect(res,'/giveaways?msg='+encodeURIComponent('End or cancel the giveaway before you delete it.')),true;
     g.deletedAt=now();g.deletedByUserId=auth.user.id;
@@ -1784,12 +1784,12 @@ async function handle(ctx){
   }
   // Admin → Matches: every match, with cancel / give the win (reason required).
   if(req.method==='GET'&&pathname==='/admin/matches'){
-    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    const auth=requirePermission(req,res,db,'match_control');if(!auth)return true;
     return send(res,200,require('./adminhtml').matchesAdminPage(db,auth.user,url.searchParams.get('msg')||'',{tab:url.searchParams.get('tab')||'',q:url.searchParams.get('q')||''})),true;
   }
   const adminDecide=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/decide$/);
   if(req.method==='POST'&&adminDecide){
-    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    const auth=requirePermission(req,res,db,'match_control');if(!auth)return true;
     const body=await parseBody(req),m=db.matches.find(x=>x.id===adminDecide[1]);
     const back=(msg)=>(redirect(res,'/admin/matches?tab='+(m&&['settled','cancelled','no_contest'].includes(m.status)?'finished':m&&m.status==='waiting'?'waiting':'live')+'&msg='+encodeURIComponent(msg)),true);
     const result=staffDecideMatch(db,auth.user,m,String(body.outcome||''),String(body.reason||'').trim());
@@ -1850,6 +1850,7 @@ async function handle(ctx){
     const r=db.supportRequests.find(x=>x.id===supportClaim[1]);
     if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
     const previousClaim=r.claimedByDiscordId||null;
+    if(previousClaim&&previousClaim!==(auth.user.discordId||('web:'+auth.user.id))&&!require('./roles').can(db,auth.user,'ticket_takeover'))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Another staff member already claimed this ticket. Taking it over needs the Take over tickets permission.')),true;
     r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);
     r.claimedAt=now();
     r.onHoldAt=null;r.onHoldBy=null;
@@ -1862,7 +1863,7 @@ async function handle(ctx){
 
   const supportQueueAction=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/(hold|unhold|close-unclaimed)$/);
   if(req.method==='POST'&&supportQueueAction){
-    const auth=requirePermission(req,res,db,'support');if(!auth)return true;
+    const auth=requirePermission(req,res,db,'ticket_tools');if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===supportQueueAction[1]);if(!r)return redirect(res,'/admin/support'),true;
     const body=await parseBody(req),who={actorUserId:auth.user.id,actorDiscordId:auth.user.discordId||null,actorName:'@'+auth.user.username};
     const action=supportQueueAction[2];
@@ -2158,11 +2159,25 @@ async function handle(ctx){
     const auth=requirePermission(req,res,db,'roles');if(!auth)return true;
     return send(res,200,require('./staffhtml').rolesPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
+  // Roles → Give someone a role: shows the exact player before the role is given, so a typo
+  // cannot hand a role to someone else. Close names are offered when there is no exact match.
+  if(req.method==='GET'&&pathname==='/admin/roles/lookup'){
+    const auth=requirePermission(req,res,db,'roles');if(!auth)return true;const roles=require('./roles');
+    const q=String(url.searchParams.get('q')||'').trim().replace(/^@/,'').toLowerCase();
+    if(q.length<2)return sendJson(res,200,{exact:null,suggestions:[]}),true;
+    const exact=db.users.find(u=>String(u.username).toLowerCase()===q)||null;
+    const suggestions=db.users.filter(u=>u!==exact&&(String(u.username).toLowerCase().includes(q)||String(u.displayName||'').toLowerCase().includes(q))).slice(0,5).map(u=>u.username);
+    const card=exact?{id:exact.id,html:require('./staffhtml').roleLookupCard(db,exact),canChange:!roles.isOwner(exact)&&!exact.bannedAt}:null;
+    return sendJson(res,200,{exact:card,suggestions}),true;
+  }
   const roleAssign=pathname==='/admin/roles/assign'?['','']:pathname.match(/^\/admin\/roles\/(usr_[a-f0-9]+)\/role$/);
   if(req.method==='POST'&&roleAssign){
     const auth=requirePermission(req,res,db,'roles');if(!auth)return true;const roles=require('./roles');
     const body=await parseBody(req),name=String(body.username||'').trim().replace(/^@/,'');
-    const target=roleAssign[1]?db.users.find(u=>u.id===roleAssign[1]):db.users.find(u=>String(u.username).toLowerCase()===name.toLowerCase());
+    // The add form sends the id of the player shown in the preview; the typed name must still be theirs.
+    const picked=!roleAssign[1]&&/^usr_[a-f0-9]+$/.test(String(body.userId||''))?db.users.find(u=>u.id===String(body.userId)):null;
+    if(picked&&String(picked.username).toLowerCase()!==name.toLowerCase())return redirect(res,'/admin/roles?msg='+encodeURIComponent('The name changed after the player was shown. Check the player and try again.')),true;
+    const target=roleAssign[1]?db.users.find(u=>u.id===roleAssign[1]):picked||db.users.find(u=>String(u.username).toLowerCase()===name.toLowerCase());
     const back=(msg)=>redirect(res,'/admin/roles?msg='+encodeURIComponent(msg));
     if(!target)return back('No player is called @'+name+'.'),true;
     if(roles.isOwner(target))return back('The owner role cannot be changed here.'),true;

@@ -573,3 +573,41 @@
     document.querySelectorAll('form button[disabled]').forEach((b) => { b.disabled = false; });
   });
 })();
+
+// ---------- Roles: show the player before giving a role ----------
+// Typing a username shows that exact player (avatar, names, Roblox, profile link). "Give role"
+// only works once the exact player is shown, and the form sends that player's id.
+(() => {
+  const input = document.querySelector('input[data-role-lookup]');
+  const box = document.getElementById('roleLookup');
+  if (!input || !box) return;
+  const form = input.form, submit = form.querySelector('[data-role-submit]'), idField = form.querySelector('input[name="userId"]');
+  let timer = 0, seq = 0;
+  const set = (html, userId, ok) => { box.innerHTML = html; idField.value = userId || ''; submit.disabled = !ok; };
+  const empty = (text) => { const p = document.createElement('p'); p.className = 'muted'; p.textContent = text; return p.outerHTML; };
+  async function lookup() {
+    const q = input.value.trim().replace(/^@/, '');
+    const mine = ++seq;
+    if (q.length < 2) return set(empty('Type a username to see the player before you give the role.'), '', false);
+    try {
+      const res = await fetch('/admin/roles/lookup?q=' + encodeURIComponent(q), { headers: { accept: 'application/json' } });
+      const data = await res.json();
+      if (mine !== seq) return;
+      if (data.exact) {
+        set(data.exact.html + (data.exact.canChange ? '' : empty('This player cannot be given a role (owner or blocked).')), data.exact.id, data.exact.canChange);
+        return;
+      }
+      const wrap = document.createElement('div');
+      wrap.innerHTML = empty('No player is called @' + q + '.');
+      if (data.suggestions.length) {
+        const row = document.createElement('div'); row.className = 'role-lookup-suggest';
+        const label = document.createElement('span'); label.textContent = 'Did you mean'; row.appendChild(label);
+        for (const name of data.suggestions) { const b = document.createElement('button'); b.type = 'button'; b.className = 'ghost small'; b.textContent = '@' + name; b.dataset.name = name; row.appendChild(b); }
+        wrap.appendChild(row);
+      }
+      set(wrap.innerHTML, '', false);
+    } catch { if (mine === seq) set(empty('Could not look up that player. Try again.'), '', false); }
+  }
+  input.addEventListener('input', () => { clearTimeout(timer); submit.disabled = true; idField.value = ''; timer = setTimeout(lookup, 200); });
+  box.addEventListener('click', (e) => { const b = e.target.closest('button[data-name]'); if (!b) return; input.value = b.dataset.name; lookup(); });
+})();
