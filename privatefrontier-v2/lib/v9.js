@@ -325,7 +325,7 @@ function entryPaid(db,m,uid){const c=coveredBy(m,uid);return c?hasEntryLock(db,m
 function coverTeammate(db,m,captain,mateId){
   if(!m||m.mode!=='2v2')return {error:'Only 2v2 matches have teammates to cover.'};
   if(m.source==='tournament'||m.tournamentId)return {error:'Tournament matches are free, so there is nothing to cover.'};
-  if(!['waiting','ready'].includes(String(m.status)))return {error:'You can cover your teammate only before the match starts.'};
+  if(!['waiting','ready'].includes(String(m.status)))return {error:'You can cover your teammate only when you create or join the match.'};
   const side=captain.id===m.creatorId?'creator':captain.id===m.joinerId?'joiner':null;
   if(!side)return {error:'Only a team captain can cover a teammate.'};
   if(mateId===captain.id||!sideIds(m,side).includes(mateId))return {error:'You can only cover a teammate on your own team.'};
@@ -581,7 +581,10 @@ function createMatch(db,user,raw={}){
   const customGiven=raw.customEntryTokens!==undefined&&String(raw.customEntryTokens).trim()!=='';
   if(entryChoice==='custom')entryCents=customGiven?Math.round(Number(raw.customEntryTokens)*100):NaN;
   else if(!entryChoice&&customGiven)entryCents=Math.round(Number(raw.customEntryTokens)*100);
-  if(entryChoice==='allin'||String(raw.allIn||'')==='1')entryCents=Math.min(...creatorPlayerIds.map(uid=>userBalance(db,uid)));
+  // 2v2 entry: "split" (each pays their own entry, prize split) or "cover" (the captain pays
+  // both entries and takes the whole prize; the teammate needs no balance).
+  const coverMate=mode==='2v2'&&String(raw.teammateEntry||'')==='cover'&&teammate;
+  if(entryChoice==='allin'||String(raw.allIn||'')==='1')entryCents=coverMate?Math.floor(userBalance(db,user.id)/2):Math.min(...creatorPlayerIds.map(uid=>userBalance(db,uid)));
   if(entryChoice==='custom'&&!Number.isFinite(entryCents))return {error:'Type how many Tokens you want to put in.'};
   const min=Number(db.settings.minimumEntryCents||50),globalMax=Number(db.settings.maximumEntryCents||100000);
   const rosterMax=Math.min(...creatorPlayerIds.map(uid=>{const u=db.users.find(x=>x.id===uid);return Number(u?.maxEntryCents||globalMax)}),globalMax);
@@ -593,7 +596,8 @@ function createMatch(db,user,raw={}){
     :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
     :entryCents>globalMax?'Entry exceeds the platform maximum.'
     :entryCents>max?'Entry exceeds a roster member’s personal maximum entry setting.'
-    :creatorPlayerIds.some(uid=>userBalance(db,uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available.'
+    :coverMate&&userBalance(db,user.id)<entryCents*2?'To cover your teammate you need '+money(entryCents*2)+' available (both entries).'
+    :!coverMate&&creatorPlayerIds.some(uid=>userBalance(db,uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.'
     :'';
   if(invalid)return {error:invalid};
   const limitBlock=matchLimitBlock(db,creatorPlayerIds);
@@ -604,7 +608,8 @@ function createMatch(db,user,raw={}){
   const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,firstToLabel,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||20)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
   db.matches.push(match);
   appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
-  addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked; teammates commit their own entry when they Ready.','created',user.id);
+  addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'created',user.id);
+  if(coverMate){const c=coverTeammate(db,match,user,teammate.id);if(c.error){refund(db,match,'Cover failed: '+c.error);return {error:c.error};}}
   if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','A player challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
   else if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
   user.lastMatchSettings={mode,region,ruleset,firstTo:firstToLabel,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
@@ -620,7 +625,7 @@ function createMatch(db,user,raw={}){
     user.savedMatchPresets.push(next);
   }
   audit(db,{actorUserId:user.id,action:'match_created',targetType:'match',targetId:match.id,after:{...user.lastMatchSettings,creatorPlayerIds,creatorTeamId}});
-  for(const uid of creatorPlayerIds.filter(uid=>uid!==user.id))notify(db,uid,'match_joined','Added to 2v2 match','@'+user.username+' selected you as their teammate. Your '+money(entryCents)+' entry will only lock when you personally press Ready.','/matches/'+match.id);
+  if(!coverMate)for(const uid of creatorPlayerIds.filter(uid=>uid!==user.id))notify(db,uid,'match_joined','Added to 2v2 match','@'+user.username+' selected you as their teammate. Your '+money(entryCents)+' entry will only lock when you personally press Ready.','/matches/'+match.id);
   return {match};
 }
 // Support uploads. The body is normally read up front by the server's front door
@@ -1458,7 +1463,9 @@ async function handle(ctx){
     const joinLimit=matchLimitBlock(db,joinerPlayerIds,match.id);
     if(joinLimit)return redirect(res,'/matches/'+match.id+'?'+matchLimitQuery(joinLimit,auth.user.id)),true;
     if(joinerPlayerIds.some(uid=>{const u=db.users.find(x=>x.id===uid);return u?.maxEntryCents&&Number(match.entryCents)>Number(u.maxEntryCents)}))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This entry exceeds a roster member’s personal maximum entry setting.')),true;
-    if(joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available.')),true;
+    const coverMate=match.mode==='2v2'&&String(body.teammateEntry||'')==='cover'&&joinerTeammate;
+    if(coverMate&&userBalance(db,auth.user.id)<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
+    if(!coverMate&&joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.')),true;
     const incompatible=joinerPlayerIds.filter(uid=>{const u=db.users.find(x=>x.id===uid);return match.platformPreference!=='both'&&u&&u.platformPreference!=='both'&&u.platformPreference!==match.platformPreference;});
     if(incompatible.length&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players. Everyone on your roster must be compatible.')),true;
     if(robloxLinkMissing(db,joinerPlayerIds))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Link your Roblox account first (Settings → Connections). Every player on your side needs one.')),true;
@@ -1469,7 +1476,8 @@ async function handle(ctx){
     if(match.status!=='waiting'||match.joinerId)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Someone else joined this match first.')),true;
     match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
     appendLedger(db,{userId:auth.user.id,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
-    addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked; teammates commit their own entry when they Ready.','joined',auth.user.id);
+    addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'joined',auth.user.id);
+    if(coverMate)coverTeammate(db,match,auth.user,joinerTeammate.id);
     for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined','Opponent side joined','The opposing roster joined your match. Ready up when prepared.','/matches/'+match.id);
     for(const uid of joinerPlayerIds)notify(db,uid,'match_joined','Match joined',uid===auth.user.id?('Your '+money(match.entryCents)+' captain entry is locked. Every rostered player must Ready before play begins.'):('You were selected as a teammate. Your '+money(match.entryCents)+' entry will lock only when you personally press Ready.'),'/matches/'+match.id);
     audit(db,{actorUserId:auth.user.id,action:'match_joined',targetType:'match',targetId:match.id,after:{joinerPlayerIds,joinerTeamId}});
@@ -1618,15 +1626,6 @@ async function handle(ctx){
     addSystem(m,first?'The host posted the private server link.':'The host updated the private server link.','host_server',auth.user.id);
     for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_found','Host server is ready',(nameFor(db,m,uid,auth.user)==='Your opponent'?'The host':'@'+auth.user.username)+' posted the private server link. Join within 7 minutes of the start.','/matches/'+m.id);
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Server link saved. Everyone in the match can now join.')),true;
-  }
-
-  const coverRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cover$/);
-  if(req.method==='POST'&&coverRoute){
-    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===coverRoute[1]);
-    if(!m)return redirect(res,'/matches'),true;
-    const body=await parseBody(req),result=coverTeammate(db,m,auth.user,String(body.mateId||''));
-    if(result.error)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(result.error)),true;
-    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You covered your teammate\'s entry.')),true;
   }
 
   const staffCallRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/call-staff$/);

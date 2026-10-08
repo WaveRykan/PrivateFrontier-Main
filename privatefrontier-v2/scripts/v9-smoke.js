@@ -309,6 +309,28 @@ function seed() {
   }
 })();
 
+// Cover is chosen when creating or joining a 2v2: a teammate without Tokens can still play when
+// the captain covers; Split needs both players to have the entry.
+(function testCoverAtCreateAndJoin() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1');
+  appendLedger(db,{userId:'usr_2',amountCents:-userBalance(db,'usr_2'),type:'test_debit',note:'Smoke: teammate has nothing'});
+  const base={mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'};
+  const split=_test.createMatch(db,a,{...base,teammateEntry:'split'});
+  assert.match(split.error||'',/Choose Cover/,'split needs the teammate to have the entry');
+  const before=userBalance(db,'usr_1');
+  const made=_test.createMatch(db,a,{...base,teammateEntry:'cover'});
+  assert.ok(made.match,made.error);
+  assert.equal(made.match.coveredBy.usr_2,'usr_1');
+  assert.equal(userBalance(db,'usr_1'),before-200,'captain pays both entries at create');
+  assert.equal(userBalance(db,'usr_2'),0);
+  // Too little for two entries: refused, nothing taken.
+  const poor=db.users.find(u=>u.id==='usr_3');
+  appendLedger(db,{userId:'usr_3',amountCents:-(userBalance(db,'usr_3')-150),type:'test_debit',note:'Smoke: 1.5 Tokens left'});
+  const tooPoor=_test.createMatch(db,poor,{...base,rosterChoice:'team_b|usr_4',teammateEntry:'cover'});
+  assert.match(tooPoor.error||'',/both entries/);
+  assert.equal(userBalance(db,'usr_3'),150);
+})();
+
 (function testSupportTranscriptSnapshot() {
   const db=seed();
   const request={

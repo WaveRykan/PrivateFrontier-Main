@@ -5193,3 +5193,52 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .mr-cover-form{margin:6px 0 0}
 .mr-cover-btn{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 12px;border:1px solid rgba(255,196,0,.55);border-radius:8px;background:rgba(255,196,0,.12);color:#ffd44d;font-size:13px;font-weight:700}
 .mr-cover-btn:hover{background:rgba(255,196,0,.22)}
+
+/* ===== Piece 12I: 2v2 team picker (team card + Split / Cover) ===== */
+.tp{display:grid;gap:10px;width:100%}
+.tp-teams{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
+.tp-team,.tp-split{position:relative;cursor:pointer}
+.tp-team input,.tp-split input{position:absolute;opacity:0;pointer-events:none}
+.tp-card{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--hairline-2);border-radius:12px;background:var(--surface-solid-3,rgba(255,255,255,.04))}
+.tp-text{display:grid;gap:2px;min-width:0}
+.tp-text b{font-size:14px}
+.tp-text small{font-size:12px;color:var(--ink-3)}
+.tp-low{font-style:normal;color:#ffd44d}
+.tp-team input:checked+.tp-card{border-color:var(--neon);box-shadow:0 0 0 1px var(--neon) inset;background:rgba(0,229,255,.08)}
+.tp-team input:focus-visible+.tp-card,.tp-split input:focus-visible+span{outline:2px solid var(--neon);outline-offset:2px}
+.tp-splits{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tp-split>span{display:grid;gap:3px;height:100%;padding:10px 12px;border:1px solid var(--hairline-2);border-radius:12px;background:var(--surface-solid-3,rgba(255,255,255,.04))}
+.tp-split b{display:flex;align-items:center;gap:6px;font-size:14px}
+.tp-split small{font-size:12px;color:var(--ink-3)}
+.tp-split input:checked+span{border-color:var(--neon);box-shadow:0 0 0 1px var(--neon) inset;background:rgba(0,229,255,.08)}
+.tp-split input[value=cover]:checked+span{border-color:#ffc400;box-shadow:0 0 0 1px #ffc400 inset;background:rgba(255,196,0,.08)}
+@media(max-width:560px){.tp-splits{grid-template-columns:1fr}}
+
+/* ===== Piece 12J: match room layout (centered header, teams + rules side by side) ===== */
+.mr-hero{position:relative;display:flex!important;justify-content:center;align-items:flex-start;gap:12px;padding:2px 0 0;min-height:0}
+.mr-hero .mr-back{position:absolute;left:0;top:4px}
+.mr-hero .match-state{position:absolute;right:0;top:4px}
+.mr-hero .match-id{position:absolute;right:0;top:46px;font-size:12px}
+.mr-hero-center{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;max-width:60%}
+.mr-created{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border:1px solid var(--hairline-2);border-radius:99px;background:var(--surface-solid,#111);font-size:12px;color:var(--ink-2)}
+.mr-created svg{width:13px;height:13px;color:var(--neon)}
+.mr-hero h1{margin:0;font-size:34px;line-height:1.05;letter-spacing:.01em}
+.mr-hero-tags{display:flex;flex-wrap:wrap;justify-content:center;gap:6px}
+.mr-chip{display:inline-flex;align-items:center;padding:3px 10px;border:1px solid var(--neon-line);border-radius:99px;color:var(--neon);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.mr-chip a{color:inherit;text-decoration:underline}
+.mr-fit .mr-details{display:flex!important;flex-wrap:wrap;justify-content:center;gap:8px}
+.mr-fit .mr-details{flex-wrap:nowrap!important}
+.mr-fit .mr-details>.mr-tile{flex:1 1 0;min-width:0;max-width:170px}
+.mr-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,360px);gap:12px;align-items:stretch;min-height:0}
+.mr-fit .mr-body{flex:1 0 auto}
+.mr-left{display:flex;flex-direction:column;gap:10px;min-width:0}
+.mr-right{display:flex;flex-direction:column;min-width:0;min-height:0}
+.mr-right .mr-dock{flex:1 1 auto;min-height:260px;max-height:calc(100dvh - 330px)}
+@media(max-width:1600px){.mr-body{grid-template-columns:1fr}.mr-right .mr-dock{max-height:none;min-height:220px}}
+@media(max-width:760px){.mr-fit .mr-details{flex-wrap:wrap!important}.mr-fit .mr-details>.mr-tile{flex:1 1 40%;max-width:none}}
+@media(max-width:760px){
+  .mr-hero{flex-direction:column;align-items:center}
+  .mr-hero .mr-back,.mr-hero .match-state,.mr-hero .match-id{position:static}
+  .mr-hero-center{max-width:100%}
+  .mr-hero h1{font-size:28px}
+}

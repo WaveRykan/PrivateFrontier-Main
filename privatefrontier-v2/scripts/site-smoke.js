@@ -663,22 +663,9 @@ async function page(who, pathname, expected = 200, check = null) {
   const early = await request('POST', '/matches/' + ids.ready2v2 + '/call-staff', { who: 'player', form: { reason: 'other', details: 'Calling before the start.' } });
   if (!/only%20while%20the%20match%20is%20being%20played/.test(early.headers.location || '')) problems.push('call staff before the start must do nothing: ' + early.headers.location);
   await page('player', '/matches/' + ids.ready2v2, 200, (r) => assert.ok(!r.body.includes('data-open-dialog="callStaffDialog"'), 'no Call staff button before the match starts'));
-  // Teammate cover: the captain pays the teammate's entry from the match room.
-  {
-    const before = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
-    const r2 = before.matches.find((m) => m.id === ids.ready2v2);
-    const mate = (r2.creatorPlayerIds || []).find((u) => u !== r2.creatorId);
-    const mateLocked = before.ledger.some((e) => e.matchId === r2.id && e.userId === mate && e.type === 'match_lock');
-    if (!mateLocked) {
-      await page('player', '/matches/' + ids.ready2v2, 200, (r) => assert.match(r.body, /action="\/matches\/mat_[a-f0-9]+\/cover"/, 'the captain sees Cover entry'));
-      const notCaptain = await request('POST', '/matches/' + ids.ready2v2 + '/cover', { who: 'rival', form: { mateId: mate } });
-      if (/You%20covered/.test(notCaptain.headers.location || '')) problems.push('only the captain may cover a teammate');
-      const cover = await request('POST', '/matches/' + ids.ready2v2 + '/cover', { who: 'player', form: { mateId: mate } });
-      const after = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
-      if (!/You%20covered/.test(cover.headers.location || '') || after.matches.find((m) => m.id === ids.ready2v2).coveredBy?.[mate] !== r2.creatorId) problems.push('covering the teammate failed: ' + cover.headers.location);
-      if (after.ledger.filter((e) => e.matchId === r2.id && e.userId === r2.creatorId && e.type === 'match_lock').length !== 2) problems.push('the captain should hold two entries after a cover');
-    }
-  }
+  // Cover is picked when creating or joining a 2v2, not inside the match room.
+  await page('player', '/matches/create', 200, (r) => { assert.match(r.body, /name="teammateEntry" value="split"/); assert.match(r.body, /name="teammateEntry" value="cover"/); assert.match(r.body, /class="tp-team"/); });
+  await page('player', '/matches/' + ids.ready2v2, 200, (r) => assert.ok(!/\/cover"/.test(r.body), 'no cover button inside the match room'));
   // Spectators read the match chat but cannot write in it.
   const spectatorChat = await request('POST', liveMatch + '/chat', { who: 'rival', form: { message: 'Spectator trying to talk' } });
   if (!/Chat%20is%20closed/.test(spectatorChat.headers.location || '')) problems.push('a spectator must not be able to chat: ' + spectatorChat.headers.location);
