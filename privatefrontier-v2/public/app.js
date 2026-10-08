@@ -109,7 +109,8 @@
   async function toggleMark(username, button) {
     const on = button.classList.contains('on');
     const body = new URLSearchParams({ action: on ? 'remove' : 'save', note: '' });
-    const res = await fetch('/players/' + encodeURIComponent(username) + '/marker', { method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } }).catch(() => null);
+    const res = await fetch('/players/' + encodeURIComponent(username) + '/marker', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } }).catch(() => null);
+    if (res && !res.ok) { const data = await res.json().catch(() => ({})); if (data.popup && window.pfShowPopup) return window.pfShowPopup(data.popup); }
     if (!res || !res.ok) return toast('Could not update the marker.');
     button.classList.toggle('on', !on);
     button.setAttribute('aria-pressed', String(!on));
@@ -169,6 +170,7 @@
     try {
       const res = await fetch('/wallet/tip', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } });
       const data = await res.json().catch(() => ({}));
+      if (data.popup && window.pfShowPopup) { dialog.close(); return window.pfShowPopup(data.popup); }
       if (!res.ok || !data.ok) throw new Error(data.message || 'The tip could not be sent.');
       dialog.close();
       toast(data.message || 'Tip sent');
@@ -405,22 +407,20 @@
       text: 'Stickers are bought in the Shop and can only be sent in match chat.',
       actions: [['Open the Shop', '/shop?tab=stickers', 'primary']]
     },
+    roblox_required: {
+      tone: 'warn', title: 'Verify your Roblox account first',
+      text: 'You need a linked Roblox account to play, join matches, buy in the Shop, use teams and everything else on TokenBlox. It takes a minute with Bloxlink.',
+      actions: [['Verify Roblox', '/connections/roblox', 'primary']]
+    },
     streak_shield: {
       tone: 'ok', title: 'Streak Shield ready',
       text: 'Your next loss will not break your win streak. The shield is used up automatically when you lose a match while on a streak.',
       actions: []
     }
   };
-  const params = new URLSearchParams(location.search);
-  const key = params.get('popup');
-  if (!key) return;
-  params.delete('popup');
-  const ref = params.get('popupRef');
-  params.delete('popupRef');
-  const rest = params.toString();
-  history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+  function show(key, ref) {
   const def = POPUPS[key];
-  if (!def) return;
+  if (!def || document.querySelector('dialog.pf-popup[open]')) return;
   const safeRef = ref && /^\/[A-Za-z0-9/_?=&.-]*$/.test(ref) && !ref.startsWith('//') ? ref : null;
   const dlg = document.createElement('dialog');
   dlg.className = 'pf-confirm pf-popup tone-' + def.tone;
@@ -442,8 +442,35 @@
   form.append(h, p, row);
   dlg.appendChild(form);
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener('close', () => dlg.remove());
   document.body.appendChild(dlg);
   dlg.showModal();
+  }
+  window.pfShowPopup = show;
+  const params = new URLSearchParams(location.search);
+  const key = params.get('popup');
+  if (key) {
+    params.delete('popup');
+    const ref = params.get('popupRef');
+    params.delete('popupRef');
+    const rest = params.toString();
+    history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    show(key, ref);
+  }
+  // No linked Roblox account: any action (except linking Roblox, setup, support, notifications
+  // and signing out) shows the pop-up right away. The server refuses these actions as well.
+  if (document.body.dataset.needsRoblox === '1') {
+    const free = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/)/;
+    window.addEventListener('submit', (e) => {
+      const f = e.target;
+      if (!(f instanceof HTMLFormElement) || String(f.method).toLowerCase() !== 'post') return;
+      let path = '/';
+      try { path = new URL((e.submitter && e.submitter.getAttribute('formaction')) || f.getAttribute('action') || location.pathname, location.href).pathname; } catch {}
+      if (free.test(path)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      show('roblox_required');
+    }, true);
+  }
 })();
 
 // ---------- Settings search (footer) ----------

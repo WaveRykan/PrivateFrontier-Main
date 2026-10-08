@@ -498,6 +498,9 @@ function rateLimitWait(key, limit, windowMs) {
   while (rateBuckets.size > 50000) rateBuckets.delete(rateBuckets.keys().next().value);
   return bucket.count > limit ? Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000)) : 0;
 }
+// What a player without a linked Roblox account may still do: link Roblox, finish setup, ask
+// support for help, read notifications and sign out.
+const ROBLOX_FREE_ACTIONS = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/)/;
 // Minimum wait between repeats of one action by the same player: [path, ms, what they can do].
 const ACTION_COOLDOWNS = [
   [/^\/support\/[^/]+\/(reopen-request|emergency)$/, 60000, 'do that again'],
@@ -1367,6 +1370,18 @@ async function handler(req, res) {
     const money = /^\/(wallet|shop|vip|gift|giveaways)/.test(pathname);
     const wait = rateLimitWait('u:' + preAuth.user.id + ':' + routeKey, money ? 15 : 40, 60000);
     if (wait) return tooManyRequests(req, res, requestIp, wait, preAuth.user);
+  }
+
+  // No Roblox account, no actions: players without a linked Roblox account can look around but
+  // cannot play, join, buy, use teams or anything else until they verify Roblox. Staff are not
+  // gated, and nothing is gated while Roblox linking itself is switched off.
+  if (req.method === 'POST' && preAuth.user && !preAuth.user.isAdmin && !preAuth.user.connections?.roblox?.connected
+      && !ROBLOX_FREE_ACTIONS.test(pathname) && !onboarding.needsSetup(preAuth.user) && require('./lib/connections').configured('roblox')) {
+    const text = 'Verify your Roblox account first. Until it is linked you cannot play, join, buy or use teams.';
+    if (/json/i.test(String(req.headers.accept || '')) || pathname.startsWith('/api/')) return sendJson(res, 403, { message: text, popup: 'roblox_required' });
+    let back = '/dashboard';
+    try { const ref = new URL(String(req.headers.referer || ''), 'http://x'); if (ref.host === String(req.headers.host || '') && ref.pathname.startsWith('/')) back = ref.pathname; } catch {}
+    return redirect(res, back + '?popup=roblox_required&msg=' + encodeURIComponent(text));
   }
 
   // Anti-spam: a minimum wait between repeats of the same action by one player (on top of the

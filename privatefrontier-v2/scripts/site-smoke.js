@@ -59,6 +59,9 @@ for (const [who, [username, discordId]] of Object.entries(NEWBIES)) {
   ids[who] = u;
 }
 
+// Jinx starts with Roblox linked (actions need it); the Bloxlink flow below disconnects and
+// links it again.
+db.users.find((u) => u.id === ids.jinx.id).connections.roblox = { connected: true, userId: '55501', username: 'JinxBlox', profileUrl: 'https://www.roblox.com/users/55501/profile', connectedAt: new Date().toISOString(), verifiedVia: 'bloxlink' };
 // Players go by their Roblox username once Roblox is linked (the server does the same on start).
 {
   const { useRobloxName } = require(path.join(SANDBOX, 'lib', 'connections.js'));
@@ -343,6 +346,7 @@ async function page(who, pathname, expected = 200, check = null) {
   }
   await request('POST', '/admin/users/' + ids.vortex.id + '/vip', { who: 'admin', form: { days: '0', reason: 'Smoke test over', returnTo: '/admin/users' } });
   flowsRun++; // ---- Flow: Roblox through Bloxlink, Twitch and X: connect, refuse, disconnect, profiles
+  await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'admin', form: { provider: 'roblox', reason: 'Smoke: start the Bloxlink flow unlinked' } });
   const msgOf = (r) => decodeURIComponent(String(r.headers.location || '').replace(/^[^?]*\?msg=/, '').replace(/#.*$/, ''));
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
   if (!/already connected/.test(msgOf(link))) problems.push('Vortex is already linked to Roblox: ' + msgOf(link));
@@ -634,7 +638,7 @@ async function page(who, pathname, expected = 200, check = null) {
   flowsRun++; // ---- Flow: host server link. Only the creator (host) posts it, and only Roblox links.
   const liveMatch = '/matches/' + ids.live1v1;
   const notHost = await request('POST', liveMatch + '/host-server', { who: 'rival', form: { link: 'https://www.roblox.com/share?code=abc&type=Server' } });
-  if (!/Only%20the%20host/.test(notHost.headers.location || '')) problems.push('only the host may post the server link: ' + notHost.headers.location);
+  if (!/Only%20the%20host|popup=roblox_required/.test(notHost.headers.location || '')) problems.push('only the host may post the server link: ' + notHost.headers.location);
   const badLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://evil.example.com/roblox' } });
   if (!/Roblox%20private%20server%20link/.test(badLink.headers.location || '')) problems.push('non-Roblox server links must be refused: ' + badLink.headers.location);
   const goodLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://www.roblox.com/share?code=abc123&type=Server' } });
@@ -668,7 +672,7 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('player', '/matches/' + ids.ready2v2, 200, (r) => assert.ok(!/\/cover"/.test(r.body), 'no cover button inside the match room'));
   // Spectators read the match chat but cannot write in it.
   const spectatorChat = await request('POST', liveMatch + '/chat', { who: 'rival', form: { message: 'Spectator trying to talk' } });
-  if (!/Chat%20is%20closed/.test(spectatorChat.headers.location || '')) problems.push('a spectator must not be able to chat: ' + spectatorChat.headers.location);
+  if (!/Chat%20is%20closed|popup=roblox_required/.test(spectatorChat.headers.location || '')) problems.push('a spectator must not be able to chat: ' + spectatorChat.headers.location);
   if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).matches.find((m) => m.id === ids.live1v1).chat.some((c) => /Spectator trying/.test(c.content || ''))) problems.push('a spectator message was saved');
   await page('rival', liveMatch, 200, (r) => { assert.ok(!r.body.includes('class="match-chat-form"'), 'spectators get no chat box'); assert.match(r.body, /id="matchFeed"/, 'spectators can still read the chat'); });
   await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="nav-live-match/, 'unfinished matches show in the sidebar'));
@@ -917,6 +921,20 @@ async function page(who, pathname, expected = 200, check = null) {
     if (withRoom) await page('player', '/support/' + withRoom.id, 200, (r) => assert.ok(r.body.includes('https://discord.com/channels/' + GUILD_ID + '/' + withRoom.discordChannelId), 'a ticket links to its Discord room'));
     const discordRoute = await request('GET', '/discord', { who: 'player' });
     if (!/^https:\/\/discord\.com\/channels\//.test(discordRoute.headers.location || '')) problems.push('/discord should open the Discord server: ' + discordRoute.headers.location);
+    // No Roblox, no actions: an unlinked player gets the Verify Roblox pop-up for everything but
+    // linking Roblox, support, notifications and signing out.
+    await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'admin', form: { provider: 'roblox', reason: 'Smoke: test the Roblox gate' } });
+    if (readLive().users.find((u) => u.id === ids.jinx.id).connections?.roblox?.connected) problems.push('could not unlink Roblox for the gate test');
+    await page('rival', '/dashboard', 200, (r) => assert.match(r.body, /data-needs-roblox="1"/, 'pages tell the browser to show the pop-up'));
+    for (const [path, form] of [['/matches/create', { mode: '1v1', entryPreset: '100' }], ['/teams/create', { name: 'Gate Team' }], ['/shop/buy', { itemId: 'x' }], ['/wallet/tip', { username: ids.vortex.username, amountTokens: '1' }], ['/tournaments/' + ids.tournament + '/join', {}]]) {
+      const r = await request('POST', path, { who: 'rival', form });
+      if (!/popup=roblox_required/.test(r.headers.location || '')) problems.push('without Roblox ' + path + ' must show the Verify Roblox pop-up: ' + r.status + ' ' + r.headers.location);
+    }
+    const json = await request('POST', '/wallet/tip', { who: 'rival', form: { username: ids.vortex.username, amountTokens: '1' }, headers: { accept: 'application/json' } });
+    if (json.status !== 403 || !/roblox_required/.test(json.body)) problems.push('JSON actions without Roblox must be refused with the pop-up key: ' + json.status + ' ' + json.body.slice(0, 200));
+    const help = await request('POST', '/support', { who: 'rival', form: { category: 'account', details: 'I cannot verify my Roblox account, please help.' } });
+    if (/popup=roblox_required/.test(help.headers.location || '')) problems.push('a player without Roblox must still be able to ask support for help');
+    await page('player', '/dashboard', 200, (r) => assert.ok(!r.body.includes('data-needs-roblox'), 'linked players are not gated'));
     // Match history: only finished matches older than 3 days can be deleted from your list.
     const rowsBefore = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
     const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });
