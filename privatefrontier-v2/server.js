@@ -2369,12 +2369,14 @@ async function frontDoor(req, res) {
   });
 }
 
-seedAdmin();
+// The ledger key must be in place before anything loads the database: the first load seals
+// older transactions, and sealing them with a temporary key made every one of them look edited.
 security.useKeyFile();
+seedAdmin();
 {
-  // Seal the ledger once with the real key (the first load may have used a temporary one).
+  // Start-up notices about the protection keys.
   const db = loadDb();
-  if (security.ledgerKeySource() !== 'env') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET outside the data folder.' });
+  if (security.ledgerKeySource() === 'file') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET outside the data folder.' });
   if (BOT_API_KEY && BOT_API_KEY.length < 32) noteEvent({ type: 'bot_key_weak', severity: 'medium', detail: 'BOT_API_KEY is shorter than 32 characters. Use a long random key.' });
   void db;
 }

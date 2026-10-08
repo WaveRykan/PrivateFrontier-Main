@@ -199,11 +199,13 @@ function alertOwners(db, event) {
 
 // ---------- Ledger seal ----------
 // The key comes from LEDGER_SECRET (best: kept outside the data folder) or, when that is not
-// set, from data/ledger.key, created on first start. Only the running website creates the
-// file (useKeyFile, called from server.js); tests and tools get a key that lives in memory.
+// set, from data/ledger.key, created on first start. Only the running website reads or
+// creates the file (useKeyFile, called from server.js before the database is first loaded).
+// There is no temporary key: without a permanent one nothing is sealed or verified, because
+// seals made with a throw-away key could never be checked later and would all look edited.
 let ledgerKey = null;
 let keyFileAllowed = false;
-let keySource = 'memory';
+let keySource = 'none';
 function keyFile() { return path.join(require('./store').DATA_DIR, 'ledger.key'); }
 function useKeyFile() { keyFileAllowed = true; ledgerKey = null; }
 function getLedgerKey() {
@@ -218,17 +220,22 @@ function getLedgerKey() {
       if (ledgerKey) return ledgerKey;
     } catch (err) { console.error('[security] ledger key file:', err.message); }
   }
-  keySource = 'memory';
-  return (ledgerKey = crypto.randomBytes(32).toString('hex'));
+  keySource = 'none';
+  return null;
 }
 function ledgerKeySource() { getLedgerKey(); return keySource; }
+function hasPermanentKey() { return Boolean(getLedgerKey()); }
+// Returns null when no permanent key is available: the entry then stays unsealed.
 function entrySeal(prev, e) {
-  return crypto.createHmac('sha256', getLedgerKey()).update([prev || '', e.id, e.userId || '', Number(e.amountCents || 0), e.type || '', e.matchId || '', e.tournamentId || '', e.createdAt || ''].join('|')).digest('hex').slice(0, 32);
+  const key = getLedgerKey();
+  if (!key) return null;
+  return crypto.createHmac('sha256', key).update([prev || '', e.id, e.userId || '', Number(e.amountCents || 0), e.type || '', e.matchId || '', e.tournamentId || '', e.createdAt || ''].join('|')).digest('hex').slice(0, 32);
 }
 // Seals every entry that has no seal yet (new entries, and old data the first time).
 function sealLedger(db) {
   const ledger = db.ledger || [];
   let changed = false;
+  if (!hasPermanentKey()) return false;
   for (let i = 0; i < ledger.length; i++) {
     if (ledger[i].seal) continue;
     ledger[i].seal = entrySeal(i ? ledger[i - 1].seal : '', ledger[i]);
@@ -280,8 +287,13 @@ function resealLedger(db) {
 function integrityCheck(db, nowMs = Date.now()) {
   const issues = [];
   const add = (key, severity, text) => issues.push({ key, severity, text });
-  const seal = verifyLedger(db);
-  if (!seal.ok) add('ledger_tampered', 'critical', seal.reason);
+  // Without the permanent key the seals cannot be checked: say so instead of calling every
+  // transaction edited.
+  if (!hasPermanentKey()) add('ledger_key_unavailable', 'high', 'The ledger seal key (LEDGER_SECRET or data/ledger.key) could not be loaded, so transactions are neither sealed nor checked.');
+  else {
+    const seal = verifyLedger(db);
+    if (!seal.ok) add('ledger_tampered', 'critical', seal.reason);
+  }
   const sum = (list) => list.reduce((s, e) => s + Number(e.amountCents || 0), 0);
   const byKey = new Map();
   for (const e of db.ledger || []) {
@@ -483,6 +495,6 @@ module.exports = {
   normalizeIp, isPrivateAddress, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
   filterRequest, sameOriginRequest, readBody, serialize, queueLength, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
-  networkKey, useKeyFile, ledgerKeySource, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger,
+  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders
 };
