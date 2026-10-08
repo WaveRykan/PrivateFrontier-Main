@@ -50,10 +50,29 @@ function validProofUrl(value=''){
     return u.protocol==='https:' && (u.hostname==='streamable.com'||u.hostname.endsWith('.streamable.com'));
   }catch{return false}
 }
-function messageForMatch(match,userId,text){
+function messageForMatch(match,userId,text,staff=false){
   match.chat=Array.isArray(match.chat)?match.chat:[];
-  const msg={id:id('mmsg'),userId,content:String(text||'').trim().slice(0,500),createdAt:now()};
+  const msg={id:id('mmsg'),userId,content:String(text||'').trim().slice(0,500),createdAt:now(),...(staff?{staff:true}:{})};
   match.chat.push(msg);return msg;
+}
+// Match problems are handled inside the match chat: calling staff marks the match, posts the
+// player's explanation into the chat, and alerts every staff member (website + Discord DM).
+const STAFF_CALL_LABELS={not_marking:'Opponent is not reporting the right result',cheating:'Opponent is cheating',rules:'Rules or settings were broken',host_server:'Problem with the host server',left:'A player left or is AFK',technical:'Technical problem',match_issue:'Match issue',other:'Something else'};
+function callStaff(db,match,user,{reason='other',details=''}={}){
+  if(match.staffCall&&match.staffCall.open){if(String(details||'').trim())messageForMatch(match,user.id,String(details).trim());return {already:true};}
+  const key=STAFF_CALL_LABELS[reason]?reason:'other',label=STAFF_CALL_LABELS[key];
+  match.staffCall={open:true,reason:key,byUserId:user.id,at:now(),staffUserId:null};
+  addSystem(match,'@'+user.username+' called staff: '+label+'. Staff will join this chat.','staff_call',user.id);
+  const text=String(details||'').trim().slice(0,500);
+  if(text)messageForMatch(match,user.id,text);
+  for(const admin of db.users.filter(u=>u.isAdmin))notify(db,admin.id,'staff_call','Staff needed in a match','@'+user.username+' called staff in '+match.mode+' '+match.region+': '+label+'.','/matches/'+match.id);
+  for(const uid of matchPlayerIds(match).filter(uid=>uid!==user.id))notify(db,uid,'match_chat','Staff were called','@'+user.username+' called staff into your match chat.','/matches/'+match.id);
+  audit(db,{actorUserId:user.id,action:'match_staff_called',targetType:'match',targetId:match.id,after:{reason:key}});
+  return {ok:true};
+}
+// Roblox private server links only.
+function validHostServerUrl(value){
+  try{const u=new URL(String(value||'').trim());return u.protocol==='https:'&&(u.hostname==='www.roblox.com'||u.hostname==='roblox.com'||u.hostname==='ro.blox.com')?u.toString():''}catch{return ''}
 }
 function sideIds(match,side){
   const key=side==='creator'?'creatorPlayerIds':'joinerPlayerIds';
@@ -281,7 +300,7 @@ function robloxLinkMissing(db,playerIds){
 }
 // When an open public match stops waiting for an opponent (admin setting, default 60 minutes).
 function openMatchExpiryMs(db,match){
-  const minutes=Math.max(5,Math.min(1440,Number(db.settings?.openMatchExpiryMinutes||60)));
+  const minutes=Math.max(5,Math.min(1440,Number(db.settings?.openMatchExpiryMinutes||20)));
   const fromField=Date.parse(match.openExpiresAt||'');
   if(Number.isFinite(fromField))return fromField;
   return Date.parse(match.createdAt||0)+minutes*60000;
@@ -389,7 +408,7 @@ function createMatch(db,user,raw={}){
   const games=enabledGames(db),gameId=games.some(g=>g.id===String(raw.gameId||''))?String(raw.gameId):games[0].id;
   if(robloxLinkMissing(db,creatorPlayerIds))return {error:'Link your Roblox account first (Settings → Connections). Every player on your side needs one.'};
   if(invited&&creatorPlayerIds.includes(invited.id))return {error:'You cannot challenge your own teammate.'};
-  const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||60)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
+  const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||20)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
   db.matches.push(match);
   appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
   addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked; teammates commit their own entry when they Ready.','created',user.id);
@@ -946,13 +965,16 @@ async function handle(ctx){
       joinerPlayerIds:[...(match.joinerPlayerIds||[])].sort(),
       resultAvailableAt:match.resultAvailableAt||null,
       disputeDeadlineAt:match.disputeDeadlineAt||null,
-      disputePausedAt:match.disputePausedAt||null
+      disputePausedAt:match.disputePausedAt||null,
+      hostServerUrl:match.hostServerUrl||null,
+      staffCallOpen:Boolean(match.staffCall&&match.staffCall.open),
+      staffUserId:(match.staffCall&&match.staffCall.open&&match.staffCall.staffUserId)||null
     };
     return sendJson(res,200,{
       id:match.id,
       controls,
       events:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:e.text,createdAt:e.createdAt})),
-      chat:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:m.userId,username:db.users.find(u=>u.id===m.userId)?.username||'Player',content:m.content,createdAt:m.createdAt}))
+      chat:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:m.userId,username:db.users.find(u=>u.id===m.userId)?.username||'Player',content:m.content,createdAt:m.createdAt,staff:Boolean(m.staff)}))
     }),true;
   }
 
@@ -1047,14 +1069,55 @@ async function handle(ctx){
   const chatRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/chat$/);
   if(req.method==='POST'&&chatRoute){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===chatRoute[1]);
-    if(!m||!participant(m,auth.user.id)||!activeStatuses.has(m.status))return redirect(res,'/matches'),true;
+    if(!m)return redirect(res,'/matches'),true;
+    const isPlayer=participant(m,auth.user.id),staffOpen=Boolean(m.staffCall&&m.staffCall.open);
+    if(!auth.user.isAdmin&&!(isPlayer&&(activeStatuses.has(m.status)||staffOpen)))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Chat is closed for this match.')),true;
+    if(!auth.user.isAdmin&&auth.user.chatRestrictedUntil&&Date.parse(auth.user.chatRestrictedUntil)>Date.now())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Your chat is restricted right now.')),true;
     const body=await parseBody(req),text=String(body.message||'').trim();
     if(!text||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;
     const recent=(m.chat||[]).filter(x=>x.userId===auth.user.id&&Date.now()-new Date(x.createdAt).getTime()<10000);
     if(recent.length>=6)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Slow down for a moment.')),true;
-    messageForMatch(m,auth.user.id,text);
-    for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_chat','New match message','@'+auth.user.username+' sent a message.','/matches/'+m.id);
+    const asStaff=auth.user.isAdmin&&!isPlayer;
+    messageForMatch(m,auth.user.id,text,auth.user.isAdmin);
+    if(asStaff&&staffOpen&&!m.staffCall.staffUserId){m.staffCall.staffUserId=auth.user.id;addSystem(m,'Staff member @'+auth.user.username+' joined the chat.','staff_join',auth.user.id);}
+    for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_chat',asStaff?'Staff replied in your match':'New match message','@'+auth.user.username+(asStaff?' (staff)':'')+' sent a message.','/matches/'+m.id);
+    if(!auth.user.isAdmin&&staffOpen){const helper=m.staffCall.staffUserId;for(const admin of db.users.filter(u=>u.isAdmin&&(!helper||u.id===helper)))notify(db,admin.id,'match_chat','Player replied in a staff call','@'+auth.user.username+' replied in the match chat.','/matches/'+m.id);}
     saveDb(db);return redirect(res,'/matches/'+m.id),true;
+  }
+
+  const hostServer=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/host-server$/);
+  if(req.method==='POST'&&hostServer){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===hostServer[1]);
+    if(!m||m.creatorId!==auth.user.id)return redirect(res,m?'/matches/'+m.id+'?msg='+encodeURIComponent('Only the host (the match creator) can post the server link.'):'/matches'),true;
+    if(['settled','cancelled','no_contest'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This match has ended.')),true;
+    const body=await parseBody(req),link=validHostServerUrl(body.link);
+    if(!link)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Paste a Roblox private server link (it starts with https://www.roblox.com/).')),true;
+    const first=!m.hostServerUrl;m.hostServerUrl=link;m.hostServerSetAt=now();
+    addSystem(m,first?'The host posted the private server link.':'The host updated the private server link.','host_server',auth.user.id);
+    for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_found','Host server is ready','@'+auth.user.username+' posted the private server link. Join within 7 minutes of the start.','/matches/'+m.id);
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Server link saved. Everyone in the match can now join.')),true;
+  }
+
+  const staffCallRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/call-staff$/);
+  if(req.method==='POST'&&staffCallRoute){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===staffCallRoute[1]);
+    if(!m||!participant(m,auth.user.id))return redirect(res,'/matches'),true;
+    const body=await parseBody(req),details=String(body.details||'').trim();
+    if(details.length<5)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Explain the problem in a few words so staff can help.')),true;
+    const result=callStaff(db,m,auth.user,{reason:String(body.reason||'other'),details});
+    if(result.already)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff are already called. Keep talking in the match chat.')),true;
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff have been called. They will reply in the match chat.')),true;
+  }
+
+  const staffCallClose=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/staff-call\/close$/);
+  if(req.method==='POST'&&staffCallClose){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===staffCallClose[1]);
+    if(!m||!m.staffCall||!m.staffCall.open)return redirect(res,m?'/matches/'+m.id:'/admin'),true;
+    m.staffCall.open=false;m.staffCall.closedAt=now();m.staffCall.closedByUserId=auth.user.id;
+    addSystem(m,'Staff member @'+auth.user.username+' closed the staff call.','staff_close',auth.user.id);
+    for(const uid of matchPlayerIds(m))notify(db,uid,'match_chat','Staff call closed','@'+auth.user.username+' closed the staff call in your match.','/matches/'+m.id);
+    audit(db,{actorUserId:auth.user.id,action:'match_staff_call_closed',targetType:'match',targetId:m.id});
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff call closed.')),true;
   }
 
   const cancelVote=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel-vote$/);
@@ -1325,7 +1388,7 @@ async function handle(ctx){
 
   if(req.method==='POST'&&pathname==='/admin/platform/timers'){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const body=await parseBody(req);
-    const ready=Math.round(Number(body.readyTimeoutMinutes)*60),result=Math.round(Number(body.resultTimeoutMinutes)*60),openMinutes=Math.round(Number(body.openMatchExpiryMinutes||db.settings.openMatchExpiryMinutes||60));
+    const ready=Math.round(Number(body.readyTimeoutMinutes)*60),result=Math.round(Number(body.resultTimeoutMinutes)*60),openMinutes=Math.round(Number(body.openMatchExpiryMinutes||db.settings.openMatchExpiryMinutes||20));
     if(!Number.isInteger(ready)||!Number.isInteger(result)||ready<120||ready>1800||result<120||result>3600||!Number.isInteger(openMinutes)||openMinutes<5||openMinutes>1440)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Invalid timeout values.')),true;
     const before={readyTimeoutSeconds:db.settings.readyTimeoutSeconds,resultSubmissionTimeoutSeconds:db.settings.resultSubmissionTimeoutSeconds,openMatchExpiryMinutes:db.settings.openMatchExpiryMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches};
     db.settings.readyTimeoutSeconds=ready;db.settings.resultSubmissionTimeoutSeconds=result;db.settings.resultDelaySeconds=120;db.settings.disputeEvidenceSeconds=180;
@@ -1354,8 +1417,16 @@ async function handle(ctx){
     if(!enabled&&game.enabled!==false&&db.settings.games.filter(g=>g.enabled!==false).length<=1)return redirect(res,'/admin/platform?msg='+encodeURIComponent('At least one game must stay switched on.')+'#games'),true;
     const before={...game};
     game.name=String(body.name||game.name).trim().slice(0,40)||game.name;game.platform=String(body.platform||game.platform).trim().slice(0,30)||game.platform;game.enabled=enabled;
+    if(body.rules!==undefined)game.rules=require('./rules').parseRulesText(body.rules);
     audit(db,{actorUserId:auth.user.id,action:'game_updated',targetType:'game',targetId:game.id,before,after:{...game}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent(game.name+' saved.')+'#games'),true;
+  }
+
+  if(req.method==='POST'&&pathname==='/admin/rules/general'){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    const before=db.settings.generalRules||null;db.settings.generalRules=require('./rules').parseRulesText(body.rules);
+    audit(db,{actorUserId:auth.user.id,action:'general_rules_updated',targetType:'platform',targetId:'rules',before,after:db.settings.generalRules});
+    saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent(db.settings.generalRules.length?'General rules saved.':'General rules reset to the defaults.')+'#games'),true;
   }
 
   if(req.method==='POST'&&pathname==='/admin/announcements'){
@@ -1397,4 +1468,4 @@ async function handle(ctx){
 
   return false;
 }
-module.exports={handle,qualifyReferrals,applyDeadlines,_test:{createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={handle,qualifyReferrals,applyDeadlines,callStaff,_test:{validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

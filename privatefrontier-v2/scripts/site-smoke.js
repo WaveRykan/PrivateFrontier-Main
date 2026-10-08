@@ -217,6 +217,34 @@ async function page(who, pathname, expected = 200, check = null) {
     if (afterSend.some((n) => n.id === challengeDm.id)) problems.push('a delivered DM must not be sent twice');
   }
 
+  flowsRun++; // ---- Flow: host server link. Only the creator (host) posts it, and only Roblox links.
+  const liveMatch = '/matches/' + ids.live1v1;
+  const notHost = await request('POST', liveMatch + '/host-server', { who: 'rival', form: { link: 'https://www.roblox.com/share?code=abc&type=Server' } });
+  if (!/Only%20the%20host/.test(notHost.headers.location || '')) problems.push('only the host may post the server link: ' + notHost.headers.location);
+  const badLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://evil.example.com/roblox' } });
+  if (!/Roblox%20private%20server%20link/.test(badLink.headers.location || '')) problems.push('non-Roblox server links must be refused: ' + badLink.headers.location);
+  const goodLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://www.roblox.com/share?code=abc123&type=Server' } });
+  if (!/Server%20link%20saved/.test(goodLink.headers.location || '')) problems.push('host could not post the server link: ' + goodLink.headers.location);
+  await page('player', liveMatch, 200, (r) => { assert.match(r.body, /Join host server/); assert.match(r.body, /Playing as/); assert.ok(!/Ruleset|Standard rules/.test(visibleText(r.body)), 'no ruleset in the match room'); });
+
+  flowsRun++; // ---- Flow: call staff into the match chat; staff reply there and close the call.
+  const call = await request('POST', liveMatch + '/call-staff', { who: 'player', form: { reason: 'cheating', details: 'Opponent is flying around the map.' } });
+  if (!/Staff%20have%20been%20called/.test(call.headers.location || '')) problems.push('calling staff failed: ' + call.headers.location);
+  await page('admin', '/admin', 200, (r) => assert.match(r.body, /Staff called into a match/, 'staff see the call on the overview'));
+  await request('POST', liveMatch + '/chat', { who: 'admin', form: { message: 'Staff here, checking now.' } });
+  const liveData = JSON.parse((await request('GET', liveMatch + '/live', { who: 'player' })).body);
+  if (!liveData.chat.some((x) => x.staff && /Staff here/.test(x.content))) problems.push('staff messages should be marked as staff in the match chat');
+  if (!liveData.controls.staffCallOpen || !liveData.controls.staffUserId) problems.push('the staff call should show the staff member who joined');
+  const closeCall = await request('POST', liveMatch + '/staff-call/close', { who: 'admin', form: {} });
+  if (!/Staff%20call%20closed/.test(closeCall.headers.location || '')) problems.push('staff could not close the call: ' + closeCall.headers.location);
+  // A match ticket from the Support page goes into the match chat instead of a new ticket.
+  const ticketsBefore = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body).tickets.length;
+  const viaSupport = await request('POST', '/support', { who: 'player', form: { category: 'not_marking', matchLink: ids.live1v1, details: 'They will not report the real result.' } });
+  if (!new RegExp('^' + liveMatch).test(viaSupport.headers.location || '') || !/Staff%20have%20been%20called/.test(viaSupport.headers.location || '')) problems.push('match tickets should open the match chat: ' + viaSupport.headers.location);
+  const ticketsAfter = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body).tickets.length;
+  if (ticketsAfter !== ticketsBefore) problems.push('a match ticket must not create a separate Discord ticket room');
+  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="nav-live-match/, 'unfinished matches show in the sidebar'));
+
   flowsRun++; // ---- Flow: names. Display name once every 7 days; only staff change usernames.
   const firstName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime' } });
   const secondName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again' } });
