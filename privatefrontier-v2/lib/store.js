@@ -99,7 +99,9 @@ function normalizeDb(db) {
   // Piece 11: seal the Token ledger once; from then on every new entry is sealed as it is written.
   // If TokenBlox has saved a sealed ledger before (data/ledger.head) the marker cannot just be
   // deleted to get hand edits sealed: they stay unsealed and the integrity check flags them.
-  if (!db.ledgerSeal) {
+  // Only with the permanent key: without it the marker is not set, so sealing happens on the
+  // first load that has the key instead of with a key that cannot be checked later.
+  if (!db.ledgerSeal && require('./security').hasPermanentKey()) {
     const security = require('./security');
     if (!security.ledgerHeadExists()) security.sealLedger(db);
     db.ledgerSeal = { version: 1, sealedAt: new Date().toISOString(), entriesAtStart: db.ledger.length };
@@ -496,7 +498,8 @@ function appendLedger(db, { userId, amountCents, type, matchId = null, tournamen
     balanceAfterCents: balanceBeforeCents + amount, createdAt: now()
   };
   const prev = db.ledger[db.ledger.length - 1];
-  entry.seal = require('./security').entrySeal(prev?.seal || '', entry);
+  const seal = require('./security').entrySeal(prev?.seal || '', entry);
+  if (seal) entry.seal = seal;
   db.ledger.push(entry);
   return entry;
 }
