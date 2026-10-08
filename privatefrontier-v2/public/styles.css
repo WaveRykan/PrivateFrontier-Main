@@ -5040,3 +5040,56 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 
 /* ===== Piece 12: X (Twitter) linked account ===== */
 .conn-x{background:#000;border:1px solid rgba(255,255,255,.28);font-family:var(--font-display),sans-serif}
+
+/* ===== Piece 12: account setup with Roblox through Bloxlink (ob-*) ===== */
+.ob-shell{max-width:760px}
+.ob-steps{list-style:none;margin:0 0 16px;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.ob-step{display:flex;gap:10px;align-items:center;padding:12px 14px;border:1px solid var(--hairline);border-radius:var(--r);background:var(--surface-solid,#0e0e10)}
+.ob-step b{display:block;font-size:13px;color:var(--ink)}
+.ob-step small{display:block;font-size:12px;color:var(--ink-3)}
+.ob-step-num{flex:0 0 28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:13px;border:1px solid var(--hairline-2);color:var(--ink-3)}
+.ob-step.done .ob-step-num{background:var(--success-soft);border-color:rgba(0,217,160,.35);color:var(--success)}
+.ob-step.current{border-color:var(--neon-line,rgba(0,229,255,.45));box-shadow:0 0 0 1px var(--neon-line,rgba(0,229,255,.25)) inset}
+.ob-step.current .ob-step-num{background:var(--neon);border-color:var(--neon);color:#00151a}
+.ob-card{padding:22px 24px;display:flex;flex-direction:column;gap:14px}
+.ob-card h2{margin:0;font-size:22px}
+.ob-card-head{display:flex;flex-direction:column;gap:6px}
+.ob-card-head p{margin:0}
+.ob-badge{align-self:flex-start;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--neon);background:var(--neon-soft,rgba(0,229,255,.08));border:1px solid var(--neon-line,rgba(0,229,255,.25));border-radius:99px;padding:4px 10px}
+.ob-account{display:flex;gap:18px;align-items:center;padding:16px;border:1px solid var(--hairline);border-radius:var(--r-lg);background:rgba(255,255,255,.02)}
+.ob-avatar{width:84px;height:84px;border-radius:var(--r-lg);object-fit:cover;background:#1b1d22;border:1px solid var(--hairline-2);flex:0 0 auto}
+.ob-avatar.sm{width:44px;height:44px;border-radius:10px}
+.ob-avatar-empty{display:grid;place-items:center;font-size:30px;font-weight:800;color:#fff;background:#e2231a}
+.ob-account-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ob-account-text small{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--success)}
+.ob-account-text b{font-size:20px;color:var(--ink);overflow-wrap:anywhere}
+.ob-account-text span{font-size:14px;color:var(--ink-3)}
+.ob-account-text a{font-size:13px;color:var(--neon);margin-top:4px}
+.ob-question{margin:0;font-size:16px;font-weight:600;color:var(--ink)}
+.ob-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.ob-note{margin:0;font-size:13px;color:var(--ink-3);line-height:1.55}
+.ob-warn{border-color:rgba(255,176,32,.3)}
+.ob-howto{margin:0;padding-left:20px;display:grid;gap:10px;color:var(--ink-2,#c9ced8);font-size:14px;line-height:1.55}
+.ob-howto a{color:var(--neon)}
+.ob-howto code{font-family:var(--font-mono,monospace);font-size:13px;background:var(--surface-2,#16181d);padding:1px 6px;border-radius:6px}
+.ob-help{margin:16px 0 0;text-align:center;font-size:13px;color:var(--ink-3)}
+.ob-help a{color:var(--neon)}
+.ob-inline-form{display:inline;margin:0}
+.link-button{background:none;border:0;padding:0;font:inherit;color:var(--neon);cursor:pointer;text-decoration:underline}
+.ob-dialog{width:min(460px,calc(100% - 28px));padding:0;border:1px solid var(--neon-line,rgba(0,229,255,.3));border-radius:14px;background:#0b0b0d;color:var(--ink);box-shadow:0 26px 90px rgba(0,0,0,.7)}
+.ob-dialog::backdrop{background:rgba(0,0,0,.76);backdrop-filter:blur(4px)}
+.ob-dialog form{padding:24px;display:flex;flex-direction:column;gap:14px}
+.ob-dialog h3{margin:0;font-size:20px;line-height:1.3}
+.ob-dialog p{margin:0;color:var(--ink-3);font-size:14px;line-height:1.55}
+.ob-dialog-account{display:flex;gap:12px;align-items:center;padding:10px 12px;border:1px solid var(--hairline);border-radius:10px}
+.ob-dialog-account b{display:block;color:var(--ink)}
+.ob-dialog-account small{color:var(--ink-3)}
+.ob-dialog footer{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
+@media (max-width:760px){.ob-steps{grid-template-columns:repeat(2,minmax(0,1fr))}.ob-account{flex-direction:column;text-align:center}.ob-dialog footer{flex-direction:column-reverse}.ob-dialog footer button{width:100%}}
+.ob-help .ob-inline-form{display:inline!important;margin:0!important;padding:0!important;border:0!important;background:none!important}
+.ob-help .link-button{display:inline!important;width:auto!important;min-height:0!important;padding:0!important;margin:0!important;border:0!important;background:none!important;box-shadow:none!important;font-size:13px!important;font-weight:500!important;color:var(--neon)!important;text-transform:none!important;letter-spacing:0!important;cursor:pointer;text-decoration:none!important}
+.ob-help .link-button:hover{text-decoration:underline!important}
+.ob-card p.muted{margin:0}
+.ob-dialog footer{border:0!important;margin:4px 0 0!important;padding:0!important;background:none!important}
+.ob-shell > .success,.ob-shell > .error{margin-bottom:12px}
+.ob-shell .ob-steps{margin-top:12px}

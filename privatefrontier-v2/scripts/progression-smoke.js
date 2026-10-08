@@ -196,6 +196,60 @@ function playOneVsOne(db, a, b, winner) {
   assert.match(linked.applyLink(db, b, 'roblox', { ...found.account, userId: '888' }).error, /24-hour wait/);
 })().catch((err) => { console.error(err); process.exitCode = 1; });
 
+(async function testMandatorySetup() {
+  const ob = require('../lib/onboarding');
+  const shop = require('../lib/shop');
+  // Players from before mandatory setup are never held back; new ones are; staff never.
+  const old = defaultDb();
+  old.users.push({ id: 'usr_old1', username: 'OldTimer', discordId: '100000000000000071', createdAt: new Date(0).toISOString(), onboarding: { completedAt: null } });
+  old.settings.shop = { unlinkCents: 200 };
+  normalizeDb(old);
+  const oldTimer = old.users[0];
+  assert.ok(oldTimer.onboarding.grandfatheredAt && !ob.needsSetup(oldTimer), 'existing players keep using TokenBlox');
+  old.users.push({ id: 'usr_new1', username: 'Newcomer', discordId: '100000000000000072', createdAt: new Date().toISOString() });
+  normalizeDb(old);
+  const newcomer = old.users[1];
+  assert.ok(ob.needsSetup(newcomer), 'a player who signs up afterwards must finish setup');
+  assert.ok(!ob.needsSetup({ ...newcomer, isAdmin: true }), 'staff are never locked out');
+  assert.equal(shop.shopSettings(old).unlinkCents, 300, 'the old 2 Token unlink price becomes 3 Tokens');
+  const custom = defaultDb(); custom.settings.shop = { unlinkCents: 500 }; normalizeDb(custom);
+  assert.equal(shop.shopSettings(custom).unlinkCents, 500, 'a price staff chose is kept');
+  assert.equal(shop.shopSettings(normalizeDb(defaultDb())).unlinkCents, 300, 'new sites start at 3 Tokens');
+  // What stays open during setup.
+  for (const p of ['/onboarding', '/onboarding/roblox/confirm', '/support', '/support/sup_1', '/rules', '/terms', '/privacy', '/logout']) assert.ok(ob.setupAllowed(p), p + ' stays open');
+  for (const p of ['/dashboard', '/matches', '/wallet', '/shop', '/settings', '/admin', '/onboardingX', '/supportive']) assert.ok(!ob.setupAllowed(p), p + ' waits for setup');
+  // Steps and completion.
+  assert.equal(ob.step(newcomer), 2);
+  newcomer.onboarding.preferencesAt = new Date().toISOString();
+  assert.equal(ob.step(newcomer), 3);
+  assert.equal(ob.maybeComplete(old, newcomer, new Date().toISOString()), false, 'Roblox is still missing');
+  newcomer.connections.roblox = { connected: true, userId: '1', username: 'NewRBX' };
+  assert.equal(ob.maybeComplete(old, newcomer, new Date().toISOString()), true);
+  assert.ok(!ob.needsSetup(newcomer));
+  // Bloxlink results: taken accounts are spotted; errors (not "not verified") allow skipping.
+  const env = { BLOXLINK_API_KEY: 'k', DISCORD_GUILD_ID: '900000000000000001' };
+  const answer = (status, body) => ({ ok: status < 300, status, json: async () => body });
+  const fakeFor = (id) => async (url) => (url.includes('blox.link') ? (id ? answer(200, { robloxID: id }) : answer(404, { error: 'User not found' })) : url.includes('/v1/users/') && !url.includes('avatar') ? answer(200, { id: Number(id), name: 'Some_' + id }) : answer(200, { data: [] }));
+  const other = { id: 'usr_x', discordId: '100000000000000073', onboarding: {}, connections: {} };
+  old.users.push(other);
+  const savedEnv = { ...process.env }; Object.assign(process.env, env);
+  try {
+    assert.equal((await ob.lookup(old, other, env, fakeFor('1'))).state, 'taken', 'a Roblox account already connected elsewhere is shown as taken');
+    assert.equal((await ob.lookup(old, other, env, fakeFor('2'))).state, 'found');
+    const nv = await ob.lookup(old, other, env, fakeFor(null));
+    assert.equal(nv.state, 'not_verified');
+    other.onboarding.roblox = nv;
+    assert.equal(ob.canDefer(other), false, 'not verified is not an error: verify first');
+    const failed = await ob.lookup(old, other, env, async () => answer(503, {}));
+    assert.equal(failed.state, 'error');
+    other.onboarding.roblox = failed;
+    assert.equal(ob.canDefer(other), true, 'when Bloxlink fails the player is never stuck');
+    other.onboarding.roblox = { ...failed, discordId: '999' };
+    assert.equal(ob.storedResult(other), null, 'a result for another Discord account is ignored');
+  } finally { for (const k of Object.keys(env)) if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
+  assert.equal((await ob.lookup(old, other, {}, fakeFor('2'))).state, 'unavailable', 'without the Bloxlink key Roblox is reported unavailable');
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+
 (function testPlayerCardAndSearch() {
   const card = require('../lib/playercard');
   const db = seed(), [a, b, c] = db.users;

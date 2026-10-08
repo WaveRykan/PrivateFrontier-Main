@@ -19,7 +19,7 @@ function policy(nonce) {
     "default-src 'self'",
     "script-src 'self' 'nonce-" + nonce + "'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    "img-src 'self' data: blob: https://*.rbxcdn.com",
     "font-src 'self'",
     "connect-src 'self'",
     "media-src 'self' blob:",

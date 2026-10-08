@@ -95,6 +95,12 @@ TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and to
   - Backups: hourly and daily gzip backups go to BACKUP_DIR; a missing or broken db.json is restored from the newest good backup automatically. To restore by hand, run `node scripts/restore-backup.js <file>`.
   - The page also lists the edge setup (Cloudflare) that a real DDoS needs.
 
+## Piece 12: account setup with Roblox through Bloxlink
+
+- New players finish account setup before using the rest of TokenBlox. Steps: Discord (at sign-in) → platform & region → Roblox account → ready. Until then every page and action answers "You need to complete your account setup before continuing." and leads back to setup. Setup, support, rules, terms, privacy and signing out stay open. Progress is saved after each step, so a refresh does not start over. Players who already had an account when this arrived, and staff, are never held back.
+- The Roblox step asks Bloxlink (server-side, with the signed-in Discord ID) which Roblox account the player verified, and shows its avatar, username and profile link. The player answers "Is this the Roblox account you want to connect to your TokenBlox profile?" with Confirm Account or Try Again. Confirm Account opens a last check that names the unlink fee. Only Confirm & Connect links it, and linking is free. Not verified: step-by-step Bloxlink instructions and Check Again (at most every 10 seconds). Bloxlink failing: Check Again or Continue for now, so nobody is stuck; Roblox can be connected later in Settings, which uses the same confirmation. Accounts already linked to another player are shown as taken and refused. A connected account is never replaced.
+- Disconnecting Roblox costs the Shop's Unlink Game Account price, now 3 Tokens by default (Admin → Platform → Shop & VIP). A saved price still on the old 2-Token default moves to 3 once. The confirmation, 24-hour relink wait and active-match rule are unchanged.
+
 ## Environment setup
 
 Copy .env.example to .env. Required Discord login values:

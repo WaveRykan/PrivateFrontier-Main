@@ -10,6 +10,7 @@ const giftCards=require('./giftcards');
 const supportHelpers=require('./support');
 const moderation=require('./moderation');
 const linkedAccounts=require('./connections');
+const onboarding=require('./onboarding');
 const progression=require('./progression');
 const playerCard=require('./playercard');
 const shop=require('./shop');
@@ -552,39 +553,6 @@ function saveSupportAttachments(parts,requestId){
 }
 function fieldFromParts(parts,name){const x=parts.find(p=>p.name===name&&!p.filename);return x?x.data.toString('utf8'):'';}
 
-// Roblox comes from Bloxlink: the account the player verified in our Discord server. Linking
-// only starts from a click on TokenBlox itself (another site cannot force a link, which would
-// cost a fee to undo), at most once every 15 seconds per player, and the database is read
-// again after the Bloxlink and Roblox calls before anything is changed.
-const bloxlinkTries=new Map();
-async function linkRobloxFromBloxlink(ctx,auth,back){
-  const {req}=ctx,security=require('./security'),store=require('./store');
-  const site=String(req.headers['sec-fetch-site']||'');
-  if((site&&site!=='same-origin'&&site!=='none')||!security.sameOriginRequest(req))return back('Open Settings on TokenBlox and press Connect there.');
-  const nowMs=Date.now(),last=bloxlinkTries.get(auth.user.id)||0;
-  if(nowMs-last<15000)return back('Wait a few seconds before checking Bloxlink again.');
-  bloxlinkTries.set(auth.user.id,nowMs);
-  if(bloxlinkTries.size>5000)for(const [k,t] of bloxlinkTries)if(nowMs-t>15000)bloxlinkTries.delete(k);
-  let found;
-  try{found=await linkedAccounts.lookupBloxlink(auth.user.discordId)}
-  catch(err){
-    if(err instanceof linkedAccounts.LinkError&&err.kind==='auth'){const live=store.loadDb();security.logEvent(live,{type:'bloxlink_key_refused',severity:'high',userId:auth.user.id,detail:'Bloxlink refused the BLOXLINK_API_KEY (check the key and that it belongs to the TokenBlox server).'});store.saveDb(live)}
-    else if(!(err instanceof linkedAccounts.LinkError))console.error('[bloxlink]',err?.message||err);
-    return back(err instanceof linkedAccounts.LinkError?err.message:'Could not reach Bloxlink. Try again in a minute.');
-  }
-  if(found.notVerified)return back(linkedAccounts.BLOXLINK_VERIFY_HELP);
-  // The awaits are over: work on the current database from here, in one go.
-  const db=store.loadDb(),me=db.users.find(u=>u.id===auth.user.id);
-  if(!me||me.bannedAt)return back('Your account cannot link accounts right now.');
-  if(me.connections?.roblox?.connected)return back('Your Roblox account is already connected.');
-  const account=found.account,result=linkedAccounts.applyLink(db,me,'roblox',account);
-  if(result.error){audit(db,{actorUserId:me.id,action:'roblox_link_refused',targetType:'connection',targetId:me.id,after:{accountId:account.userId,reason:result.error,via:'bloxlink'}});store.saveDb(db);return back(result.error)}
-  audit(db,{actorUserId:me.id,action:'roblox_linked',targetType:'connection',targetId:me.id,after:{accountId:account.userId,username:account.username,via:'bloxlink'}});
-  notify(db,me.id,'security','Roblox account connected','@'+account.username+' (verified with Bloxlink) is now linked to your TokenBlox account.','/settings#connections');
-  store.saveDb(db);
-  return back('Roblox account @'+account.username+' connected through Bloxlink.');
-}
-
 async function handle(ctx){
   const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin,requirePermission,botApiAuthorized}=ctx;
 
@@ -616,17 +584,96 @@ async function handle(ctx){
     res.writeHead(303,{Location:'/login','Set-Cookie':`pf_referral=${encodeURIComponent(owner.referralCode)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`});res.end();return true;
   }
 
-  if(req.method==='GET'&&pathname==='/onboarding'){
+  // ---------- Account setup and the Roblox (Bloxlink) confirmation ----------
+  // Page for each place the Roblox step can be opened from.
+  const robloxHome=(from)=>from==='setup'?'/onboarding':'/connections/roblox?from='+from;
+  const robloxFrom=(value)=>['setup','settings','profile'].includes(String(value))?String(value):'settings';
+  // Runs the Bloxlink check (a GET, so it may wait on Bloxlink) and stores the result on the
+  // player. The database is read again after the network call, before anything is changed.
+  const runRobloxCheck=async(auth)=>{
+    if(!onboarding.checkAllowed(auth.user.id))return 'Wait a few seconds before checking again.';
+    const result=await onboarding.lookup(db,auth.user);
+    const live=require('./store').loadDb(),me=live.users.find(u=>u.id===auth.user.id);
+    if(!me)return '';
+    me.onboarding=me.onboarding||{};me.onboarding.roblox=result;
+    if(result.state==='error'&&result.errorKind==='auth')require('./security').logEvent(live,{type:'bloxlink_key_refused',severity:'high',userId:me.id,detail:'Bloxlink refused the BLOXLINK_API_KEY (check the key and that it belongs to the TokenBlox server).'});
+    saveDb(live);return '';
+  };
+  const robloxPage=async(auth,from,message)=>{
+    const live=require('./store').loadDb(),me=live.users.find(u=>u.id===auth.user.id)||auth.user;
+    Object.defineProperty(me,'_db',{value:live,enumerable:false,configurable:true,writable:true});
+    return send(res,200,v.onboardingPage(live,me,{from,message,unlinkCents:shop.shopSettings(live).unlinkCents})),true;
+  };
+
+  if(req.method==='GET'&&(pathname==='/onboarding'||pathname==='/connections/roblox')){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    return send(res,200,v.onboardingPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+    const from=pathname==='/onboarding'?'setup':(url.searchParams.get('from')==='profile'?'profile':'settings');
+    if(from==='setup'&&!onboarding.needsSetup(auth.user)&&auth.user.onboarding?.completedAt)return redirect(res,'/dashboard'),true;
+    if(from!=='setup'&&onboarding.robloxConnected(auth.user))return redirect(res,(from==='profile'?'/profile':'/settings')+'?msg='+encodeURIComponent('Your Roblox account is already connected.')+'#connections'),true;
+    let message=url.searchParams.get('msg')||'';
+    // Finished every step already (for example Roblox was connected before): complete setup.
+    if(from==='setup'&&onboarding.maybeComplete(db,auth.user,now(),audit)){saveDb(db);return redirect(res,'/dashboard?msg='+encodeURIComponent('Setup complete. Welcome to TokenBlox!')),true}
+    const wantsRoblox=from!=='setup'||onboarding.step(auth.user)===3;
+    if(wantsRoblox){
+      const stored=onboarding.storedResult(auth.user);
+      if(url.searchParams.get('check')==='1'){
+        const wait=await runRobloxCheck(auth);
+        return redirect(res,robloxHome(from)+(robloxHome(from).includes('?')?'&':'?')+(wait?'msg='+encodeURIComponent(wait):'checked=1')),true;
+      }
+      if(!stored||!stored.fresh){const wait=await runRobloxCheck(auth);if(wait&&!message)message=wait}
+    }
+    return robloxPage(auth,from,message);
   }
+
   if(req.method==='POST'&&pathname==='/onboarding'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
     const platform=String(body.platform||''),region=String(body.region||'');
-    if(!['pc','mobile','both'].includes(platform)||!db.settings.regions.includes(region))return send(res,400,v.onboardingPage(db,auth.user,'Choose a valid platform and region.')),true;
-    auth.user.platformPreference=platform;auth.user.mainRegion=region;auth.user.acceptableRegions=formValues(body,'acceptableRegion').filter(x=>db.settings.regions.includes(x));auth.user.onboarding={platform,region,completedAt:now()};
-    audit(db,{actorUserId:auth.user.id,action:'onboarding_completed',targetType:'user',targetId:auth.user.id});saveDb(db);return redirect(res,'/dashboard?msg='+encodeURIComponent('Setup completed.')),true;
+    if(!['pc','mobile','both'].includes(platform)||!db.settings.regions.includes(region))return send(res,400,v.onboardingPage(db,auth.user,{from:'setup',message:'Choose a valid platform and region.',unlinkCents:shop.shopSettings(db).unlinkCents})),true;
+    auth.user.platformPreference=platform;auth.user.mainRegion=region;auth.user.acceptableRegions=formValues(body,'acceptableRegion').filter(x=>db.settings.regions.includes(x));
+    auth.user.onboarding={...(auth.user.onboarding||{}),platform,region,preferencesAt:auth.user.onboarding?.preferencesAt||now()};
+    audit(db,{actorUserId:auth.user.id,action:'onboarding_preferences_saved',targetType:'user',targetId:auth.user.id,after:{platform,region}});
+    if(onboarding.maybeComplete(db,auth.user,now(),audit)){saveDb(db);return redirect(res,'/dashboard?msg='+encodeURIComponent('Setup complete. Welcome to TokenBlox!')),true}
+    saveDb(db);return redirect(res,'/onboarding'),true;
   }
+
+  // Confirm & Connect. Uses only the account Bloxlink returned to the server for this player's
+  // Discord ID (stored above); the browser just names which one it confirmed. Never replaces a
+  // connected Roblox account, refuses accounts linked elsewhere and keeps the relink wait.
+  // Connecting costs nothing.
+  if(req.method==='POST'&&pathname==='/onboarding/roblox/confirm'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    const from=robloxFrom(body.from),home=robloxHome(from),back=(msg)=>(redirect(res,home+(home.includes('?')?'&':'?')+'msg='+encodeURIComponent(msg)),true);
+    if(featurePaused(db,'profileEdits'))return back('Account linking is paused for maintenance.');
+    const current=auth.user.connections?.roblox;
+    if(current?.connected){
+      if(String(current.userId)!==String(body.robloxId||''))return back('You already have a different Roblox account connected. Disconnect it in Settings first.');
+      if(onboarding.maybeComplete(db,auth.user,now(),audit))saveDb(db);
+      return redirect(res,from==='setup'?'/dashboard':(from==='profile'?'/profile':'/settings')+'#connections'),true;
+    }
+    const stored=onboarding.storedResult(auth.user);
+    if(!stored||!stored.fresh||stored.state!=='found'||!stored.account||String(stored.account.userId)!==String(body.robloxId||''))return back('Please check your Roblox account again before connecting.');
+    const result=linkedAccounts.applyLink(db,auth.user,'roblox',{...stored.account,verifiedVia:'bloxlink'});
+    if(result.error){audit(db,{actorUserId:auth.user.id,action:'roblox_link_refused',targetType:'connection',targetId:auth.user.id,after:{accountId:stored.account.userId,reason:result.error,via:'bloxlink'}});saveDb(db);return back(result.error)}
+    auth.user.onboarding.roblox={...stored,state:'connected'};delete auth.user.onboarding.roblox.fresh;
+    audit(db,{actorUserId:auth.user.id,action:'roblox_linked',targetType:'connection',targetId:auth.user.id,after:{accountId:stored.account.userId,username:stored.account.username,via:'bloxlink'}});
+    notify(db,auth.user.id,'security','Roblox account connected','@'+stored.account.username+' (verified with Bloxlink) is now linked to your TokenBlox account.','/settings#connections');
+    const finished=onboarding.maybeComplete(db,auth.user,now(),audit);
+    saveDb(db);
+    const msg='Roblox account @'+stored.account.username+' connected.';
+    if(from==='setup')return redirect(res,finished?'/dashboard?msg='+encodeURIComponent('Setup complete. '+msg+' Welcome to TokenBlox!'):'/onboarding?msg='+encodeURIComponent(msg)),true;
+    return redirect(res,(from==='profile'?'/profile':'/settings')+'?msg='+encodeURIComponent(msg)+'#connections'),true;
+  }
+
+  // Continue without Roblox, only while Bloxlink is unavailable, so nobody is stuck in setup.
+  if(req.method==='POST'&&pathname==='/onboarding/roblox/later'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(!onboarding.canDefer(auth.user))return redirect(res,'/onboarding?msg='+encodeURIComponent('Verify your Roblox account with Bloxlink to finish setup.')),true;
+    auth.user.onboarding={...(auth.user.onboarding||{}),robloxDeferredAt:now()};
+    audit(db,{actorUserId:auth.user.id,action:'onboarding_roblox_deferred',targetType:'user',targetId:auth.user.id,after:{reason:onboarding.storedResult(auth.user)?.state||'unavailable'}});
+    const finished=onboarding.maybeComplete(db,auth.user,now(),audit);saveDb(db);
+    return redirect(res,finished?'/dashboard?msg='+encodeURIComponent('Setup complete. Connect your Roblox account later in Settings → Connections.'):'/onboarding'),true;
+  }
+
 
   if(req.method==='GET'&&pathname==='/settings'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.settingsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
@@ -711,11 +758,9 @@ async function handle(ctx){
     if(!linkedAccounts.configured(key))return back(linkedAccounts.provider(key).label+' linking is not switched on yet. Staff need to add the '+linkedAccounts.provider(key).label+(key==='roblox'?' (Bloxlink) key.':' app keys.'));
     const current=auth.user.connections?.[key];
     if(current?.connected)return back('Your '+linkedAccounts.provider(key).label+' account is already connected.');
-    if(key==='roblox'){
-      // POSTs run one at a time and must never wait on another service: look Bloxlink up on GET.
-      if(req.method==='POST'){res.writeHead(303,{Location:'/connections/roblox/connect?from='+from});res.end();return true}
-      await linkRobloxFromBloxlink(ctx,auth,back);return true;
-    }
+    // Roblox is never linked straight from here: the player sees the account Bloxlink found and
+    // confirms it first (/connections/roblox, shared with account setup).
+    if(key==='roblox'){res.writeHead(303,{Location:'/connections/roblox?from='+from});res.end();return true}
     const started=linkedAccounts.startLink(key,req);
     res.writeHead(303,{Location:started.url,'Set-Cookie':linkedAccounts.linkCookie(started.cookieValue+'.'+from)});res.end();return true;
   }
