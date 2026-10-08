@@ -21,7 +21,7 @@ function seed() {
 (function testCodesAreNormalizedAndReadable() {
   assert.equal(giftCards.normalizeCode(' pf-abcd-efgh '), 'PFABCDEFGH');
   const code = giftCards.generateCode();
-  assert.match(code, /^PF-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/, 'generated codes avoid 0/O/1/I');
+  assert.match(code, /^TB-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/, 'generated codes avoid 0/O/1/I');
   assert.equal(giftCards.maskCode('PF-AAAA-BBBB-CCCC'), '••••CCCC');
 })();
 

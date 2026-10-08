@@ -259,6 +259,28 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('player', '/dashboard', 200, (r) => assert.match(r.body, /<script src="\/app\.js\?v=\d+" defer>/, 'the shared script loads on signed-in pages'));
   await page('player', '/app.js', 200, (r) => assert.equal(r.headers['content-type'], 'text/javascript; charset=utf-8'));
 
+  flowsRun++; // ---- Flow: shop, VIP and tips.
+  for (const tab of ['avatars', 'titles', 'borders', 'vip', 'tokens']) await page('player', '/shop?tab=' + tab, 200);
+  await page('player', '/dashboard', 200, (r) => assert.ok(r.body.includes('href="/shop"'), 'Shop is in the sidebar'));
+  const buy = await request('POST', '/shop/buy', { who: 'player', form: { type: 'title', itemId: 'grinder' } });
+  if (!/is%20yours/.test(buy.headers.location || '')) problems.push('buying a shop item failed: ' + buy.headers.location);
+  const buyAgain = await request('POST', '/shop/buy', { who: 'player', form: { type: 'title', itemId: 'grinder' } });
+  if (!/already%20own/.test(buyAgain.headers.location || '')) problems.push('an owned item must not be sold twice');
+  const tipNoVip = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
+  if (tipNoVip.status !== 403 || !/VIP membership is required/.test(tipNoVip.body)) problems.push('tips without VIP must be refused: ' + tipNoVip.status);
+  const vipBuy = await request('POST', '/shop/vip', { who: 'player', form: {} });
+  if (!/VIP%20is%20active/.test(vipBuy.headers.location || '')) problems.push('buying VIP failed: ' + vipBuy.headers.location);
+  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="vip-name"/, 'VIP username is gold in the top bar'));
+  // Every test session shares 127.0.0.1, so the same-connection rule blocks the tip first.
+  const tipSameNet = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
+  if (tipSameNet.status !== 400 || !/same internet connection/.test(tipSameNet.body)) problems.push('tips between accounts on one connection must be refused: ' + tipSameNet.body.slice(0, 120));
+  await request('POST', '/admin/users/' + ids.jinx.id + '/shared-network/allow', { who: 'admin', form: { reason: 'Family', returnTo: '/admin/players' } });
+  const tipOk = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
+  if (tipOk.status !== 200 || !JSON.parse(tipOk.body).ok) problems.push('a VIP tip should go through: ' + tipOk.body.slice(0, 160));
+  await page('rival', '/transactions?type=tips', 200, (r) => assert.match(visibleText(r.body), /Tip from @Vortex/, 'the receiver sees the tip'));
+  const vipGrant = await request('POST', '/admin/users/' + ids.jinx.id + '/vip', { who: 'admin', form: { days: '7', reason: 'Giveaway winner', returnTo: '/admin/players' } });
+  if (!/has%20VIP%20until/.test(vipGrant.headers.location || '')) problems.push('staff could not give VIP: ' + vipGrant.headers.location);
+
   flowsRun++; // ---- Flow: names. Display name once every 7 days; only staff change usernames.
   const firstName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime' } });
   const secondName = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again' } });

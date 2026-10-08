@@ -1,11 +1,11 @@
-# TokenBlox V9
+# TokenBlox
 
-TokenBlox is a private, Discord-gated competitive match platform for the Frontier Roblox game. V9 builds on the V8 Discord support system and adds the competitive-platform foundation.
+TokenBlox (formerly PrivateFrontier) is a Discord-gated competitive match and tournament platform for Roblox games, starting with Frontier. Players must be 18 or older. The code folders keep their old `privatefrontier-*` names so deployments do not break.
 
 ## V9 systems
 
 - Discord OAuth + Verified-role gating and first-login PC/Mobile/Both + EU/NA/ME onboarding.
-- Separate TokenBlox username, display name, and Discord username, with a 24-hour display-name change cooldown and security notification.
+- Separate TokenBlox username (staff-only changes), display name (once every 7 days) and Discord username (synced from Discord automatically).
 - Private player markers and notes that only the marker owner can see; no player-blocking feature.
 - Recent opponents, sessions/devices, security alerts, notifications and unread indicators.
 - Token ledger with unique transaction IDs, available/locked balances, refunds, prizes, referral rewards, admin adjustments, future Roblox unlink fees, and an original TokenBlox Token mark in the UI.
@@ -35,14 +35,26 @@ TokenBlox is a private, Discord-gated competitive match platform for the Frontie
 ## Piece 7 additions
 
 - Reliability: every request works on one shared copy of the data, so a slow request can no longer erase a Token change made meanwhile. Basic rate limits and security headers on every response.
-- Open public matches expire after 60 minutes (Admin → Platform) and refund the creator. Two accounts on the same internet connection cannot play each other unless staff allow it per player.
+- Open public matches expire after 20 minutes (Admin → Platform; was 60) and refund the creator. Two accounts on the same internet connection cannot play each other unless staff allow it per player.
 - New match room (steps, team cards, "What to do now"), step-by-step Create match with custom entry, Your matches shows the last 5, and a monthly Match history page.
-- New PF coin, sharper and easier-to-read design across the site.
+- New Token coin (now marked TB), sharper and easier-to-read design across the site.
 - Connect and disconnect Roblox/Twitch from Profile or Settings → Connections (needs the keys below). Admin can require a linked Roblox account to play.
 - Skill rating with ranks (Bronze → Champion after 5 placement matches), reliability score, achievements that unlock profile items, monthly leaderboard (default) and a Rating leaderboard.
 - Challenge a player from their profile: a private match only they can join or decline.
 - Several games: Admin → Platform → Games. Players only see a game picker when more than one game is switched on.
 - TokenBlox Bot sends important notifications (match joined, challenges, support replies, tournament start) as Discord DMs; players can turn this off in Settings.
+
+## Piece 8 additions (TokenBlox)
+
+- Renamed to TokenBlox everywhere players see it. Footer on every page with Terms of Service (/terms), Privacy Policy (/privacy) and Rules (/rules), all readable signed out. Terms: law of England and Wales, 18+, contact tokenbloxcontact@gmail.com. Have a lawyer review them before any real money.
+- Home page fix: the "No live tournaments" box used to cover the whole page when there were no tournaments.
+- Names: display name once every 7 days, TokenBlox username changed only by staff (Admin → Players; old names are reserved and old links redirect), Discord username synced by the bot.
+- Every on/off setting is a round On/Off switch.
+- Match room: match on the left, chat on the right. Details strip, 4-step progress, team cards with "Playing as" (verified Roblox username + copy), Victory/Defeat, host server link (the creator always hosts), game + General rules tabs (editable in Admin → Platform → Games), and "Call staff" so match problems are solved in the match chat. Unfinished matches show as 1v1/2v2 shortcuts in the sidebar.
+- Create match fits on one screen; Ruleset removed everywhere.
+- Click any username for a player card pop-up with stats, Discord ID copy, Roblox profile link, Compare and Tip. Search finds players by username, display name, Discord username/ID or Roblox username.
+- Shop: 10 avatars (blocky artwork), 10 titles, 10 borders in Common → Legendary rarities, 0.5–5 Tokens, a daily featured row at 20% off, and the Tokens tab (requests + gift card codes).
+- VIP: 3 Tokens for 30 days, no auto-renew, gold username, VIP badge, and tips. Tips: VIP only, up to 50 Tokens a day, never between accounts on the same connection, accounts must be 7 days old. Staff can give/remove VIP and restrict match chat from Admin → Players.
 
 ## Environment setup
 

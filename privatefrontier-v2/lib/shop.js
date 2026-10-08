@@ -1,0 +1,184 @@
+// Shop (profile items), VIP membership and Tips. Items cost Tokens (0.5–5), go straight into
+// the player's profile locker, and every purchase or tip is a ledger entry.
+const { id, now, money, userBalance, appendLedger, audit, notify } = require('./store');
+
+const RARITIES = {
+  common: { name: 'Common', order: 1 },
+  uncommon: { name: 'Uncommon', order: 2 },
+  rare: { name: 'Rare', order: 3 },
+  epic: { name: 'Epic', order: 4 },
+  legendary: { name: 'Legendary', order: 5 }
+};
+
+const VIP_PRICE_CENTS = 300;
+const VIP_DAYS = 30;
+const TIP_MIN_CENTS = 50;
+const TIP_DAILY_LIMIT_CENTS = 5000;
+const TIP_MIN_ACCOUNT_AGE_DAYS = 7;
+const FEATURED_COUNT = 3;
+const FEATURED_DISCOUNT_PERCENT = 20;
+
+const ITEMS = [
+  // Titles
+  { id: 'rookie', type: 'title', name: 'Rookie', rarity: 'common', priceCents: 50 },
+  { id: 'grinder', type: 'title', name: 'Grinder', rarity: 'common', priceCents: 75 },
+  { id: 'sharpshooter', type: 'title', name: 'Sharpshooter', rarity: 'uncommon', priceCents: 100 },
+  { id: 'frontliner', type: 'title', name: 'Frontliner', rarity: 'uncommon', priceCents: 125 },
+  { id: 'tactician', type: 'title', name: 'Tactician', rarity: 'rare', priceCents: 200 },
+  { id: 'clutch_king', type: 'title', name: 'Clutch King', rarity: 'rare', priceCents: 250 },
+  { id: 'unbreakable', type: 'title', name: 'Unbreakable', rarity: 'epic', priceCents: 300 },
+  { id: 'warlord', type: 'title', name: 'Warlord', rarity: 'epic', priceCents: 350 },
+  { id: 'legend', type: 'title', name: 'Living Legend', rarity: 'legendary', priceCents: 450 },
+  { id: 'blox_royalty', type: 'title', name: 'Blox Royalty', rarity: 'legendary', priceCents: 500 },
+  // Borders
+  { id: 'steel', type: 'border', name: 'Steel', rarity: 'common', priceCents: 50 },
+  { id: 'mint', type: 'border', name: 'Mint', rarity: 'common', priceCents: 75 },
+  { id: 'ocean', type: 'border', name: 'Ocean', rarity: 'uncommon', priceCents: 100 },
+  { id: 'ember', type: 'border', name: 'Ember', rarity: 'uncommon', priceCents: 125 },
+  { id: 'amethyst', type: 'border', name: 'Amethyst', rarity: 'rare', priceCents: 200 },
+  { id: 'neon_pulse', type: 'border', name: 'Neon Pulse', rarity: 'rare', priceCents: 250 },
+  { id: 'inferno', type: 'border', name: 'Inferno', rarity: 'epic', priceCents: 300 },
+  { id: 'aurora', type: 'border', name: 'Aurora', rarity: 'epic', priceCents: 350 },
+  { id: 'galaxy', type: 'border', name: 'Galaxy', rarity: 'legendary', priceCents: 450 },
+  { id: 'royal_gold', type: 'border', name: 'Royal Gold', rarity: 'legendary', priceCents: 500 },
+  // Blocky avatars (original artwork in a classic blocky-game style)
+  { id: 'blox_classic', type: 'avatar', name: 'Classic Blox', rarity: 'common', priceCents: 50 },
+  { id: 'blox_bacon', type: 'avatar', name: 'Bacon Hair', rarity: 'common', priceCents: 75 },
+  { id: 'blox_builder', type: 'avatar', name: 'Builder', rarity: 'uncommon', priceCents: 100 },
+  { id: 'blox_zombie', type: 'avatar', name: 'Zombie', rarity: 'uncommon', priceCents: 125 },
+  { id: 'blox_pirate', type: 'avatar', name: 'Pirate', rarity: 'rare', priceCents: 200 },
+  { id: 'blox_ninja', type: 'avatar', name: 'Ninja', rarity: 'rare', priceCents: 250 },
+  { id: 'blox_knight', type: 'avatar', name: 'Knight', rarity: 'epic', priceCents: 300 },
+  { id: 'blox_astro', type: 'avatar', name: 'Astronaut', rarity: 'epic', priceCents: 350 },
+  { id: 'blox_robot', type: 'avatar', name: 'Robot', rarity: 'legendary', priceCents: 450 },
+  { id: 'blox_king', type: 'avatar', name: 'Blox King', rarity: 'legendary', priceCents: 500 }
+];
+const ITEM_BY_ID = new Map(ITEMS.map((x) => [x.type + ':' + x.id, x]));
+const LOCKER_FIELD = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders' };
+
+function findItem(type, itemId) { return ITEM_BY_ID.get(type + ':' + itemId) || null; }
+function rarityOf(type, itemId) { return findItem(type, itemId)?.rarity || null; }
+
+// ---------- Avatar artwork (64x64 SVG, drawn here so nothing is copied) ----------
+const RARITY_BG = { common: ['#3a4250', '#1d222b'], uncommon: ['#1f6b52', '#0f2f25'], rare: ['#1d5fa8', '#0c2442'], epic: ['#6b34b8', '#2a1248'], legendary: ['#c98a00', '#4a2f00'] };
+function face(eyes = '#1b1b1f', mouth = 'smile') {
+  const m = mouth === 'flat' ? '<path d="M27 35h10" stroke="#1b1b1f" stroke-width="2.4" stroke-linecap="round"/>'
+    : mouth === 'none' ? '' : '<path d="M27 33.5q5 4.5 10 0" stroke="#1b1b1f" stroke-width="2.4" fill="none" stroke-linecap="round"/>';
+  return `<rect x="25.5" y="24" width="3.4" height="5.4" rx="1.7" fill="${eyes}"/><rect x="35.1" y="24" width="3.4" height="5.4" rx="1.7" fill="${eyes}"/>${m}`;
+}
+const head = (skin) => `<rect x="18" y="13" width="28" height="28" rx="6.5" fill="${skin}"/>`;
+const torso = (shirt, extra = '') => `<rect x="12" y="45" width="40" height="24" rx="6" fill="${shirt}"/>${extra}`;
+const AVATAR_ART = {
+  blox_classic: () => torso('#2b7bd8') + head('#f5cd3b') + face(),
+  blox_bacon: () => torso('#3a9b4f') + head('#f0c29a') + face() + '<path d="M16.5 22c0-7 6-11 15.5-11S47.5 15 47.5 22c-2 1.6-4 .4-5-1-1.6 2-4 2-5.5.3-1.6 1.9-4 1.9-5.5.2-1.6 1.7-4 1.7-5.4 0-1.4 1.6-3.6 1.6-5-.2-1 1.2-3 1.8-4.6.7z" fill="#7a4523"/>',
+  blox_builder: () => torso('#f08a1c', '<rect x="23" y="45" width="5" height="24" fill="#ffe14d" opacity=".9"/><rect x="36" y="45" width="5" height="24" fill="#ffe14d" opacity=".9"/>') + head('#e2b386') + face() + '<path d="M18.5 21c0-8.5 6-12.5 13.5-12.5S45.5 12.5 45.5 21z" fill="#ffc21a"/><rect x="14" y="19.5" width="36" height="4" rx="2" fill="#e8a400"/><rect x="30.5" y="9" width="3" height="11" fill="#e8a400"/>',
+  blox_zombie: () => torso('#5d4632', '<path d="M12 60l6-4 5 5 6-5 6 5 5-4 6 4 6-4v13H12z" fill="#3e2e20"/>') + head('#86b84a') + face('#2a0d0d', 'flat') + '<rect x="21" y="16" width="6" height="3" rx="1" fill="#5f8a2f"/><rect x="38" y="31" width="5" height="3" rx="1" fill="#5f8a2f"/>',
+  blox_pirate: () => torso('#c62d35', '<rect x="12" y="51" width="40" height="4" fill="#f4f4f4"/><rect x="12" y="59" width="40" height="4" fill="#f4f4f4"/>') + head('#f0c29a') + face() + '<rect x="24" y="23.5" width="7" height="6.5" rx="2" fill="#151515"/><path d="M18 24l28-6" stroke="#151515" stroke-width="1.6"/><path d="M10 19c7-11 37-11 44 0-8 4-36 4-44 0z" fill="#1d1d1d"/><circle cx="32" cy="13.5" r="2.6" fill="#f2f2f2"/>',
+  blox_ninja: () => torso('#25313a', '<rect x="12" y="53" width="40" height="4" fill="#c62d35"/>') + head('#25313a') + '<rect x="18" y="22" width="28" height="9.5" fill="#f0c29a"/>' + face('#1b1b1f', 'none') + '<rect x="16" y="17" width="32" height="3.5" rx="1.5" fill="#c62d35"/><path d="M47 18l7 3-7 1z" fill="#c62d35"/>',
+  blox_knight: () => torso('#8f9ea8', '<path d="M32 45v24" stroke="#6d7c86" stroke-width="3"/>') + '<rect x="17" y="12" width="30" height="30" rx="7" fill="#b9c6ce"/><rect x="21" y="23.5" width="22" height="5" rx="2" fill="#1e252b"/><path d="M32 12v30" stroke="#93a2ab" stroke-width="2"/><path d="M28 12c0-6 3-9 9-9-1 4-2 6-5 9z" fill="#d32f3a"/>',
+  blox_astro: () => torso('#e9eef2', '<rect x="36" y="51" width="9" height="6" rx="1.5" fill="#2b7bd8"/>') + '<circle cx="32" cy="28" r="18" fill="#f4f7f9"/><rect x="20" y="19" width="24" height="18" rx="8" fill="#1a3b66"/><path d="M24 23c3-2 7-2 9-1" stroke="#9fd3ff" stroke-width="2.4" stroke-linecap="round" fill="none"/>',
+  blox_robot: () => torso('#55697a', '<circle cx="32" cy="55" r="4" fill="#00e5ff"/>') + '<rect x="18" y="14" width="28" height="27" rx="5" fill="#8396a6"/><rect x="23" y="22" width="7" height="5" rx="1.5" fill="#00e5ff"/><rect x="34" y="22" width="7" height="5" rx="1.5" fill="#00e5ff"/><path d="M25 34h14M25 34v2M29 34v2M33 34v2M37 34v2" stroke="#2c3a46" stroke-width="2"/><path d="M32 14V7" stroke="#8396a6" stroke-width="2.4"/><circle cx="32" cy="6" r="2.8" fill="#ff5a5f"/>',
+  blox_king: () => torso('#6c2bb0', '<path d="M12 50h40" stroke="#ffcf3d" stroke-width="3"/><path d="M32 45v24" stroke="#ffcf3d" stroke-width="2.4"/>') + head('#f5cd3b') + face() + '<path d="M17.5 17l4-9 5.5 6 5-8 5 8 5.5-6 4 9z" fill="#ffcf3d" stroke="#d99a00" stroke-width="1"/><circle cx="32" cy="12" r="1.8" fill="#e53935"/><circle cx="23.5" cy="14" r="1.4" fill="#29b6f6"/><circle cx="40.5" cy="14" r="1.4" fill="#29b6f6"/>'
+};
+function avatarArt(itemId) {
+  const draw = AVATAR_ART[itemId];
+  if (!draw) return '';
+  const [a, b] = RARITY_BG[rarityOf('avatar', itemId) || 'common'];
+  const gid = 'g' + itemId.replace(/[^a-z]/g, '');
+  return `<svg class="blox-art" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="64" height="64" fill="url(#${gid})"/>${draw()}</svg>`;
+}
+
+// ---------- Daily featured row ----------
+function dayKey(nowMs = Date.now()) { return new Date(nowMs).toISOString().slice(0, 10); }
+function nextResetIso(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
+}
+function featuredItems(nowMs = Date.now()) {
+  // Same three items for everyone all day; one avatar, one title and one border.
+  let seed = 0;
+  for (const ch of dayKey(nowMs)) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+  const pick = (type, salt) => { const list = ITEMS.filter((x) => x.type === type); return list[(seed + salt) % list.length]; };
+  return [pick('avatar', 7), pick('title', 3), pick('border', 11)].slice(0, FEATURED_COUNT);
+}
+function priceFor(item, nowMs = Date.now()) {
+  const featured = featuredItems(nowMs).some((x) => x.type === item.type && x.id === item.id);
+  if (!featured) return { priceCents: item.priceCents, featured: false };
+  return { priceCents: Math.max(TIP_MIN_CENTS / 2, Math.round((item.priceCents * (100 - FEATURED_DISCOUNT_PERCENT)) / 100 / 5) * 5), featured: true, fullCents: item.priceCents };
+}
+
+// ---------- VIP ----------
+function isVip(user, nowMs = Date.now()) { return Boolean(user && Date.parse(user.vipUntil || 0) > nowMs); }
+
+function owns(user, item) { return (user[LOCKER_FIELD[item.type]] || []).includes(item.id); }
+
+function buyItem(db, user, type, itemId, nowMs = Date.now()) {
+  const item = findItem(type, itemId);
+  if (!item) return { error: 'That item is not in the shop.' };
+  if (owns(user, item)) return { error: 'You already own ' + item.name + '.' };
+  const { priceCents } = priceFor(item, nowMs);
+  if (userBalance(db, user.id) < priceCents) return { error: 'You need ' + money(priceCents) + ' for ' + item.name + '.' };
+  appendLedger(db, { userId: user.id, amountCents: -priceCents, type: 'shop_purchase', note: 'Shop: ' + item.name + ' (' + RARITIES[item.rarity].name + ' ' + item.type + ')' });
+  const field = LOCKER_FIELD[item.type];
+  user[field] = Array.isArray(user[field]) ? user[field] : [];
+  user[field].push(item.id);
+  audit(db, { actorUserId: user.id, action: 'shop_item_bought', targetType: 'user', targetId: user.id, after: { type, itemId, priceCents } });
+  notify(db, user.id, 'shop', 'New ' + item.type + ': ' + item.name, 'It is in your profile now. Equip it with Customize Profile.', '/profile');
+  return { ok: true, item, priceCents };
+}
+
+function buyVip(db, user, nowMs = Date.now()) {
+  if (userBalance(db, user.id) < VIP_PRICE_CENTS) return { error: 'VIP costs ' + money(VIP_PRICE_CENTS) + '.' };
+  const startMs = Math.max(nowMs, Date.parse(user.vipUntil || 0) || 0);
+  user.vipUntil = new Date(startMs + VIP_DAYS * 86400000).toISOString();
+  user.vipReminderFor = null;
+  appendLedger(db, { userId: user.id, amountCents: -VIP_PRICE_CENTS, type: 'vip_purchase', note: 'VIP for ' + VIP_DAYS + ' days' });
+  audit(db, { actorUserId: user.id, action: 'vip_bought', targetType: 'user', targetId: user.id, after: { vipUntil: user.vipUntil } });
+  notify(db, user.id, 'shop', 'You are VIP', 'VIP is active until ' + new Date(user.vipUntil).toUTCString().slice(5, 22) + ' UTC. It does not renew by itself.', '/shop?tab=vip');
+  return { ok: true, vipUntil: user.vipUntil };
+}
+
+// Reminds VIP players 3 days before VIP ends (once per VIP period).
+function vipReminders(db, nowMs = Date.now()) {
+  let changed = false;
+  for (const u of db.users || []) {
+    const until = Date.parse(u.vipUntil || 0);
+    if (!until || until <= nowMs || until - nowMs > 3 * 86400000 || u.vipReminderFor === u.vipUntil) continue;
+    u.vipReminderFor = u.vipUntil;
+    notify(db, u.id, 'shop', 'VIP ends soon', 'Your VIP ends in less than 3 days. Renew it in the Shop to keep your gold name and tips.', '/shop?tab=vip');
+    changed = true;
+  }
+  return changed;
+}
+
+// ---------- Tips ----------
+function tipsSentToday(db, userId, nowMs = Date.now()) {
+  const day = dayKey(nowMs);
+  return (db.ledger || []).filter((e) => e.userId === userId && e.type === 'tip_sent' && String(e.createdAt || '').slice(0, 10) === day)
+    .reduce((sum, e) => sum + Math.abs(Number(e.amountCents || 0)), 0);
+}
+
+function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, nowMs = Date.now() } = {}) {
+  const cents = Math.round(Number(amountCents));
+  if (!isVip(sender, nowMs)) return { error: 'VIP membership is required to send tips.', code: 'vip' };
+  if (!recipient || recipient.bannedAt) return { error: 'That player cannot receive tips.' };
+  if (recipient.id === sender.id) return { error: 'You cannot tip yourself.' };
+  if (['restricted', 'suspended'].includes(String(sender.accountStanding || ''))) return { error: 'Your account cannot send tips right now.' };
+  if (Date.parse(sender.createdAt || 0) > nowMs - TIP_MIN_ACCOUNT_AGE_DAYS * 86400000) return { error: 'New accounts can send tips after ' + TIP_MIN_ACCOUNT_AGE_DAYS + ' days.' };
+  if (!Number.isFinite(cents) || cents < TIP_MIN_CENTS) return { error: 'The smallest tip is ' + money(TIP_MIN_CENTS) + '.' };
+  if (cents > userBalance(db, sender.id)) return { error: 'You only have ' + money(userBalance(db, sender.id)) + ' available.' };
+  const left = TIP_DAILY_LIMIT_CENTS - tipsSentToday(db, sender.id, nowMs);
+  if (cents > left) return { error: left > 0 ? 'You can tip ' + money(left) + ' more today (limit ' + money(TIP_DAILY_LIMIT_CENTS) + ' a day).' : 'You reached today\'s tip limit of ' + money(TIP_DAILY_LIMIT_CENTS) + '.' };
+  if (sharedNetwork) return { error: 'Tips between accounts on the same internet connection are not allowed.' };
+  const tipId = id('tip');
+  appendLedger(db, { userId: sender.id, amountCents: -cents, type: 'tip_sent', note: 'Tip to @' + recipient.username, tipId });
+  appendLedger(db, { userId: recipient.id, amountCents: cents, type: 'tip_received', note: 'Tip from @' + sender.username, tipId });
+  audit(db, { actorUserId: sender.id, action: 'tip_sent', targetType: 'user', targetId: recipient.id, after: { amountCents: cents, tipId } });
+  notify(db, recipient.id, 'tip_received', 'You got a tip', '@' + sender.username + ' tipped you ' + money(cents) + '.', '/transactions');
+  return { ok: true, amountCents: cents, at: now() };
+}
+
+module.exports = {
+  RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
+  findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip
+};

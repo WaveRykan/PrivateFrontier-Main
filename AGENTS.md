@@ -51,8 +51,10 @@ the harness never touches it.
 All styling is one file, `privatefrontier-v2/public/styles.css`, in layers:
 1 tokens, 2 legacy layouts, 3 previous design system, 4 Neon Reef HUD (clipped HUD
 panels, telemetry grid, crystal butterflies), then the **Piece 7 readability layer**
-(solid panels, 12px minimum text, normal-case buttons, the PF coin `.pf-token-icon`,
-match room, create match, history, linked accounts, ranks). Later layers win — add new
+(solid panels, 12px minimum text, normal-case buttons, the Token coin `.pf-token-icon`,
+match room, create match, history, linked accounts, ranks), then the **Piece 8 TokenBlox
+layers** (8A footer/legal/switches, 8B `mr-*` match room and `cm-*` create match, 8C `tb-*`
+player card, 8D shop/VIP/tips). Later layers win — add new
 visual rules at the end of the file, not earlier. Keep grids symmetrical: pick column
 counts that divide the number of cards (e.g. 8 profile stats → 4 + 4, 6 leaderboard
 tabs → 6 / 3 + 3 / 2 + 2 + 2).
@@ -103,3 +105,11 @@ Roblox/Twitch OAuth linking is in `lib/connections.js` (switched off until
 tiers, reliability and achievements are in `lib/progression.js` (`onMatchSettled` runs
 from `settle()` in `lib/v9.js`). Games live in `settings.games`; use `enabledGames(db)`
 and `gameName(db, id)` from `lib/store.js`.
+
+Piece 8 modules: `lib/legal.js` (Terms/Privacy), `lib/rules.js` (general + per-game match
+rules, editable in Admin â†’ Platform â†’ Games), `lib/playercard.js` (card/compare stats and
+player search ranking), `lib/shop.js` (catalog, blocky avatar SVGs, featured row, VIP, tips).
+`public/app.js` is the one shared browser script (player card, compare, tips), served at
+`/app.js?v=N` â€” bump N in `layout()` when you change it. The site name is TokenBlox in all
+visible text; env names (`PRIVATEFRONTIER_URL`), folders and the `pf_session` cookie keep
+their old names on purpose.
