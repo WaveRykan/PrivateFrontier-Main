@@ -142,6 +142,8 @@ function requireUser(req, res, db) {
   });
   auth.user.unreadMatchCount = unread.filter((n) => String(n.type || '').startsWith('match')).length;
   // Unfinished matches show as "1v1" / "2v2" shortcuts under Matches in the sidebar.
+  // Not saved: lets the page layout check the viewer's staff permissions (footer settings search).
+  Object.defineProperty(auth.user, '_db', { value: db, enumerable: false, configurable: true, writable: true });
   Object.defineProperty(auth.user, 'activeMatches', {
     value: (db.matches || []).filter((m) => ['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review'].includes(m.status) && [m.creatorId, m.joinerId, ...(m.creatorPlayerIds || []), ...(m.joinerPlayerIds || [])].includes(auth.user.id))
       .slice(-3).map((m) => ({ id: m.id, mode: m.mode + (m.tournamentId || m.source === 'tournament' ? ' Tournament' : ''), status: m.status })),

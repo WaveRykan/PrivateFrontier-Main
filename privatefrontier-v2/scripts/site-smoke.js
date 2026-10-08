@@ -387,6 +387,10 @@ async function page(who, pathname, expected = 200, check = null) {
   const vipGrant = await request('POST', '/admin/users/' + ids.jinx.id + '/vip', { who: 'admin', form: { days: '7', reason: 'Giveaway winner', returnTo: '/admin/players' } });
   if (!/has%20VIP%20until/.test(vipGrant.headers.location || '')) problems.push('staff could not give VIP: ' + vipGrant.headers.location);
 
+  await page('player', '/leaderboard', 200, (r) => { assert.match(r.body, /id="settingsSearch"/, 'the footer has the settings search'); const idx = JSON.parse(r.body.match(/<script type="application\/json" id="settingsIndex">([\s\S]*?)<\/script>/)[1]); assert.ok(idx.some((x) => x.label === 'Display name') && !idx.some((x) => x.staff), 'players get the player settings only'); });
+  await page('admin', '/leaderboard', 200, (r) => assert.match(r.body, /Roles and permissions/, 'the owner can search staff settings'));
+  await page('helper', '/leaderboard', 200, (r) => assert.ok(!/Roles and permissions/.test(r.body), 'an Admin cannot find owner-only settings'));
+
   flowsRun++; // ---- Flow: VIP perks, stickers, Profile tools, gifts, giveaways and their prices
   await page('player', '/vip', 200, (r) => { const text = visibleText(r.body); for (const perk of ['Tip and Gift', 'Shiny golden username', 'Customise Display Name', 'Quicker Submission Time', 'Giveaways', 'Priority Support', 'Multiple Matches at the Same Time']) assert.ok(text.includes(perk), 'perk listed: ' + perk); });
   await page('player', '/shop?tab=vip', 200, (r) => assert.match(r.body, /href="\/vip"/, 'the VIP tab has View perks'));

@@ -446,3 +446,58 @@
   document.body.appendChild(dlg);
   dlg.showModal();
 })();
+
+// ---------- Settings search (footer) ----------
+// Type anything ("a", "vip", "region") to see every setting or option whose name or place
+// contains it, and jump straight there.
+(() => {
+  const input = document.getElementById('settingsSearch'), list = document.getElementById('settingsSearchList'), data = document.getElementById('settingsIndex');
+  if (!input || !list || !data) return;
+  let index = [];
+  try { index = JSON.parse(data.textContent || '[]'); } catch { index = []; }
+  let active = -1;
+  const close = () => { list.hidden = true; list.replaceChildren(); input.setAttribute('aria-expanded', 'false'); active = -1; };
+  const mark = (text, q) => {
+    const frag = document.createDocumentFragment(), lower = text.toLowerCase();
+    let i = 0, at;
+    while (q && (at = lower.indexOf(q, i)) !== -1) {
+      frag.append(text.slice(i, at));
+      const b = document.createElement('mark'); b.textContent = text.slice(at, at + q.length); frag.append(b);
+      i = at + q.length;
+    }
+    frag.append(text.slice(i));
+    return frag;
+  };
+  const render = () => {
+    const q = input.value.trim().toLowerCase();
+    if (!q) return close();
+    const hits = index.filter((x) => (x.label + ' ' + x.where + ' ' + (x.words || '')).toLowerCase().includes(q))
+      .sort((a, b) => (a.label.toLowerCase().indexOf(q) === -1) - (b.label.toLowerCase().indexOf(q) === -1) || a.label.localeCompare(b.label));
+    list.replaceChildren();
+    const head = document.createElement('div'); head.className = 'footer-search-head';
+    head.textContent = hits.length ? hits.length + ' setting' + (hits.length === 1 ? '' : 's') + ' and options' : 'Nothing matches "' + input.value.trim() + '"';
+    list.appendChild(head);
+    hits.forEach((x, i) => {
+      const a = document.createElement('a'); a.href = x.href; a.className = 'footer-search-hit' + (x.staff ? ' staff' : ''); a.setAttribute('role', 'option'); a.id = 'ssh' + i;
+      const b = document.createElement('b'); b.append(mark(x.label, q));
+      const small = document.createElement('small'); small.textContent = x.where;
+      a.append(b, small); list.appendChild(a);
+    });
+    list.hidden = false; input.setAttribute('aria-expanded', 'true'); active = -1;
+  };
+  input.addEventListener('input', render);
+  input.addEventListener('focus', () => { if (input.value.trim()) render(); });
+  input.addEventListener('keydown', (e) => {
+    const hits = [...list.querySelectorAll('.footer-search-hit')];
+    if (e.key === 'Escape') { close(); return; }
+    if (!hits.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = e.key === 'ArrowDown' ? Math.min(hits.length - 1, active + 1) : Math.max(0, active - 1);
+      hits.forEach((h, i) => h.classList.toggle('active', i === active));
+      hits[active].scrollIntoView({ block: 'nearest' });
+      input.setAttribute('aria-activedescendant', hits[active].id);
+    } else if (e.key === 'Enter') { e.preventDefault(); location.href = (hits[Math.max(0, active)]).href; }
+  });
+  document.addEventListener('click', (e) => { if (!e.target.closest('.footer-search')) close(); });
+})();
