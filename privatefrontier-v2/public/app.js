@@ -203,3 +203,108 @@
 
   window.TokenBlox = Object.assign(window.TokenBlox || {}, { openCard, toast, esc, tokens, signed, coin, getJson, ensureDialog });
 })();
+
+// Tabs: a [data-tabset] holds [data-tab] buttons and [data-tab-panel] panels. Tab sets can be
+// nested (the rules tabs sit inside the match room tabs); each button only switches its own set.
+(() => {
+  const select = (tab) => {
+    const set = tab.closest('[data-tabset]');
+    if (!set) return;
+    const own = (el) => el.closest('[data-tabset]') === set;
+    set.querySelectorAll('[data-tab]').forEach((b) => { if (!own(b)) return; const on = b === tab; b.classList.toggle('active', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+    set.querySelectorAll('[data-tab-panel]').forEach((p) => { if (own(p)) p.hidden = p.dataset.tabPanel !== tab.dataset.tab; });
+    if (set.dataset.tabset === 'hash' && history.replaceState) history.replaceState(null, '', '#' + tab.dataset.tab);
+  };
+  document.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-tab]');
+    if (tab) { e.preventDefault(); select(tab); return; }
+    const jump = e.target.closest('[data-tab-jump]');
+    if (jump) { const t = document.querySelector('[data-tab="' + jump.dataset.tabJump + '"]'); if (t) { e.preventDefault(); select(t); t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } }
+  });
+  // Tab sets marked data-tabset="hash" open the tab named in the address (#prizes).
+  document.querySelectorAll('[data-tabset="hash"]').forEach((set) => {
+    const want = location.hash.slice(1);
+    const tab = want && [...set.querySelectorAll('[data-tab]')].find((b) => b.dataset.tab === want && b.closest('[data-tabset]') === set);
+    if (tab) select(tab);
+  });
+})();
+
+// Styled drop-down for <select data-pf-select>. The real select stays in the form (hidden from
+// sight, not from the form), so values, validation and change listeners keep working.
+(() => {
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+  const chevron = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  let openOne = null;
+  function enhance(sel) {
+    if (sel.dataset.pfReady) return;
+    sel.dataset.pfReady = '1';
+    const wrap = document.createElement('div');
+    wrap.className = 'pf-select';
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pf-select-button';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', 'false');
+    const name = sel.getAttribute('aria-label') || sel.closest('label')?.querySelector('span')?.textContent || '';
+    if (name) btn.setAttribute('aria-label', name.trim());
+    const list = document.createElement('div');
+    list.className = 'pf-select-list';
+    list.setAttribute('role', 'listbox');
+    list.hidden = true;
+    wrap.append(btn, list);
+    const label = () => { const o = sel.options[sel.selectedIndex]; btn.innerHTML = '<span>' + esc(o ? o.textContent : '') + '</span>' + chevron; btn.disabled = sel.disabled; };
+    const close = () => { if (list.hidden) return; list.hidden = true; btn.setAttribute('aria-expanded', 'false'); wrap.classList.remove('open'); if (openOne === close) openOne = null; };
+    const place = () => {
+      const r = btn.getBoundingClientRect();
+      const below = innerHeight - r.bottom - 12, above = r.top - 12;
+      const up = below < 220 && above > below;
+      list.style.left = Math.round(r.left) + 'px';
+      list.style.width = Math.round(r.width) + 'px';
+      list.style.maxHeight = Math.max(140, Math.min(320, up ? above : below)) + 'px';
+      list.style.top = up ? '' : Math.round(r.bottom + 6) + 'px';
+      list.style.bottom = up ? Math.round(innerHeight - r.top + 6) + 'px' : '';
+    };
+    const open = () => {
+      if (openOne) openOne();
+      list.innerHTML = [...sel.options].filter((o) => !o.hidden).map((o) => `<button type="button" role="option" class="pf-select-option${o.selected ? ' selected' : ''}" data-index="${o.index}" aria-selected="${o.selected}"${o.disabled ? ' disabled' : ''}>${esc(o.textContent)}</button>`).join('');
+      list.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      wrap.classList.add('open');
+      place();
+      openOne = close;
+      (list.querySelector('.selected') || list.querySelector('button:not([disabled])'))?.focus({ preventScroll: true });
+    };
+    const choose = (index) => {
+      if (sel.selectedIndex !== index) {
+        sel.selectedIndex = index;
+        sel.dispatchEvent(new Event('input', { bubbles: true }));
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      label();
+      close();
+      btn.focus();
+    };
+    btn.addEventListener('click', () => (list.hidden ? open() : close()));
+    btn.addEventListener('keydown', (e) => { if (['ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); open(); } });
+    list.addEventListener('click', (e) => { const o = e.target.closest('[data-index]'); if (o && !o.disabled) choose(Number(o.dataset.index)); });
+    list.addEventListener('keydown', (e) => {
+      const items = [...list.querySelectorAll('button:not([disabled])')];
+      const at = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') { e.preventDefault(); items[Math.min(items.length - 1, at + 1)]?.focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); items[Math.max(0, at - 1)]?.focus(); }
+      else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); close(); btn.focus(); }
+    });
+    document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) close(); });
+    addEventListener('resize', close);
+    document.addEventListener('scroll', (e) => { if (!list.contains(e.target)) close(); }, true);
+    sel.addEventListener('change', label);
+    sel.addEventListener('invalid', () => wrap.classList.add('invalid'));
+    new MutationObserver(label).observe(sel, { childList: true, subtree: true, attributes: true });
+    label();
+  }
+  const run = (root = document) => root.querySelectorAll('select[data-pf-select]').forEach(enhance);
+  run();
+  window.TokenBlox = Object.assign(window.TokenBlox || {}, { enhanceSelects: run });
+})();
