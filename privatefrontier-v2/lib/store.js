@@ -144,23 +144,18 @@ function normalizeDb(db) {
     user.ownedTitles = user.ownedTitles.filter((item) => item !== 'competitor');
     if (!user.ownedTitles.includes('newbie')) user.ownedTitles.unshift('newbie');
     user.ownedBorders = user.ownedBorders.filter((item) => item && item !== 'none');
-    // Staff accounts used to get every title and border for free. Those free copies are taken
-    // back once; anything the account earned through achievements stays.
-    if (user.isAdmin && !user.lockerResetAt) {
-      const earned = { title: new Set(), border: new Set() };
-      const unlocks = { first_win: { title: ['challenger'] }, ten_wins: { title: ['veteran'], border: ['cyan'] }, fifty_wins: { title: ['elite'], border: ['gold'] }, diamond_rank: { border: ['diamond'] }, champion: { title: ['champion'], border: ['scarlet'] } };
-      for (const a of user.achievements || []) for (const [type, list] of Object.entries(unlocks[a.id] || {})) for (const item of list) earned[type]?.add(item);
-      user.ownedTitles = user.ownedTitles.filter((item) => !['challenger','veteran','champion','elite'].includes(item) || earned.title.has(item));
-      user.ownedBorders = user.ownedBorders.filter((item) => !['cyan','scarlet','gold','diamond'].includes(item) || earned.border.has(item));
-      user.lockerResetAt = new Date().toISOString();
+    // The owner account owns every avatar, title and border, including everything in the Shop.
+    if (user.isAdmin) {
+      const all = { avatar: ['default','cyan','scarlet','violet','gold','emerald'], title: ['newbie','challenger','veteran','champion','elite'], border: ['cyan','scarlet','gold','diamond'] };
+      for (const item of require('./shop').ITEMS) all[item.type]?.push(item.id);
+      for (const item of all.avatar) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
+      for (const item of all.title) if (!user.ownedTitles.includes(item)) user.ownedTitles.push(item);
+      for (const item of all.border) if (!user.ownedBorders.includes(item)) user.ownedBorders.push(item);
     }
     if (!user.profileCosmetics || typeof user.profileCosmetics !== 'object') user.profileCosmetics = {};
     user.profileCosmetics.avatar = user.ownedAvatars.includes(user.profileCosmetics.avatar) ? user.profileCosmetics.avatar : 'default';
     user.profileCosmetics.title = user.ownedTitles.includes(user.profileCosmetics.title) ? user.profileCosmetics.title : 'newbie';
     user.profileCosmetics.border = user.ownedBorders.includes(user.profileCosmetics.border) ? user.profileCosmetics.border : 'none';
-    if (user.isAdmin) {
-      for (const item of ['default','cyan','scarlet','violet','gold','emerald']) if (!user.ownedAvatars.includes(item)) user.ownedAvatars.push(item);
-    }
     if (user.tokenPurchaseBlocked === undefined) user.tokenPurchaseBlocked = false;
     if (!user.referralCode) user.referralCode = ('TB' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();
   }

@@ -341,9 +341,8 @@ function seed() {
   assert.equal(old.profileCosmetics.title,'newbie','wearing the removed free title falls back to Newbie');
   assert.deepEqual(old.ownedBorders,['steel'],'bought borders stay');
   assert.equal(old.profileCosmetics.border,'steel');
-  assert.deepEqual(boss.ownedTitles,['newbie','veteran'],'staff keep titles they earned, not the free copies');
-  assert.deepEqual(boss.ownedBorders,['cyan'],'staff keep borders they earned');
-  normalizeDb(db);
-  assert.deepEqual(boss.ownedTitles,['newbie','veteran'],'the staff reset runs once');
+  const shopItems=require('../lib/shop').ITEMS;
+  for(const item of shopItems){const field={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders'}[item.type];assert.ok(boss[field].includes(item.id),'the owner owns every Shop item: '+item.id);}
+  assert.ok(['challenger','veteran','champion','elite'].every(t=>boss.ownedTitles.includes(t))&&['cyan','scarlet','gold','diamond'].every(b=>boss.ownedBorders.includes(b)),'the owner owns every title and border');
 })();
 console.log('TokenBlox V9 smoke tests passed');
