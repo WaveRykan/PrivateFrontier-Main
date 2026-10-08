@@ -120,7 +120,7 @@ async function page(who, pathname, expected = 200, check = null) {
     '/tournaments', '/tournaments?tab=past', '/tournaments/' + ids.tournament,
     '/support', '/support/' + ids.supportOpen, '/support/' + ids.supportResolved,
     '/notifications', '/notifications?tab=unread', '/notifications?tab=tournaments',
-    '/settings', '/settings/streamer', '/search?q=vortex', '/rules'
+    '/settings', '/settings/streamer', '/search?q=vortex', '/rules', '/history', '/history?tab=won'
   ];
   for (const p of playerPages) await page('player', p);
   await page('player', '/dashboard', 200, (r) => {
@@ -157,6 +157,16 @@ async function page(who, pathname, expected = 200, check = null) {
   const after = (await request('GET', '/transactions?type=giftcards', { who: 'player' })).body;
   if (before === after || !after.includes('+5 Tokens')) problems.push('gift card transaction missing from the wallet (a slower overlapping request may have overwritten it)');
 
+  // ---- Flow: create a match with a custom entry amount
+  const created = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: 'custom', customEntryTokens: '2.25', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public', spectatorVisible: '1' } });
+  if (created.status !== 303 || !/^\/matches\/mat_/.test(created.headers.location || '')) problems.push('custom entry match was not created: ' + created.status + ' ' + (created.headers.location || created.body.slice(0, 120)));
+  else await page('player', created.headers.location.split('?')[0], 200, (r) => assert.match(visibleText(r.body), /2\.25 Tokens/, 'the match shows the custom entry'));
+  const badCustom = await request('POST', '/matches/create', { who: 'player', form: { mode: '1v1', region: 'EU', entryPreset: 'custom', customEntryTokens: '', firstTo: '5', ruleset: 'Standard', platformPreference: 'both', visibility: 'public' } });
+  if (badCustom.status !== 400 || !/Type how many Tokens/.test(badCustom.body) || !/value="custom" checked/.test(badCustom.body)) problems.push('an empty custom entry should come back with the form still filled in');
+  // ---- Flow: Roblox linking explains itself when it is not switched on
+  const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
+  if (link.status !== 303 || !/^\/profile\?msg=.*not%20switched%20on/.test(link.headers.location || '')) problems.push('Roblox connect without keys should explain it is not switched on: ' + link.headers.location);
+
   // ---- Flow: notifications mark-all-read returns to the inbox
   const readAll = await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications?tab=unread' } });
   if (readAll.headers.location !== '/notifications?tab=unread') problems.push('mark all read did not return to the inbox tab');
@@ -183,7 +193,7 @@ async function page(who, pathname, expected = 200, check = null) {
     console.error('Site smoke test found ' + problems.length + ' problem(s):\n- ' + problems.join('\n- '));
     process.exitCode = 1;
   } else {
-    console.log('PrivateFrontier site smoke test passed (' + (playerPages.length + adminPages.length + 12) + ' pages and 4 flows)');
+    console.log('PrivateFrontier site smoke test passed (' + (playerPages.length + adminPages.length + 13) + ' pages and 7 flows)');
   }
   cleanup();
 })().catch((err) => {
