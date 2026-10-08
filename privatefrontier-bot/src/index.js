@@ -581,7 +581,7 @@ async function createConfirmedTicket(interaction, pending) {
   const category = TICKET_CATEGORIES[pending.categoryKey];
   if (!category) return safeReply(interaction, { content: 'That ticket category is no longer available.', embeds: [], components: [] });
 
-  const wait = cooldownHit('ticket:' + pending.guildId + ':' + pending.userId, 60000);
+  const wait = cooldownHit('ticket:' + pending.guildId + ':' + pending.userId, 15000);
   if (wait > 0) {
     return safeReply(interaction, {
       content: 'Please wait ' + Math.ceil(wait / 1000) + ' seconds before opening another ticket.',

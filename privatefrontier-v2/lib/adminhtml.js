@@ -296,14 +296,23 @@ function playerManage(db, u, returnTo, viewer) {
     </form>`);
   if (can('cosmetics')) {
     // Give or take any item that exists: avatars (starter, Shop), titles, borders, stickers.
-    const all = require('./shop').allCosmetics(), labels = { avatar: 'Avatars', title: 'Titles', border: 'Borders', sticker: 'Stickers' };
-    const field = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders', sticker: 'ownedStickers' };
+    const all = require('./shop').allCosmetics(), labels = { avatar: 'Avatars', title: 'Titles', border: 'Borders', background: 'Backgrounds', sticker: 'Stickers' };
+    const field = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders', background: 'ownedBackgrounds', sticker: 'ownedStickers' };
+    // What the player owns, as chips with a remove (×) button each. The defaults everyone has
+    // (Default avatar, Newbie title) cannot be removed.
+    const nameOf = (type, id) => (all[type].find(([x]) => x === id) || [id, id])[1];
+    const ownedChips = Object.keys(labels).map((type) => {
+      const list = (u[field[type]] || []).filter((id) => id && id !== 'none');
+      if (!list.length) return '';
+      return `<div class="locker-group"><small>${labels[type]} (${list.length})</small><div class="locker-chips">${list.map((id) => { const fixed = (type === 'avatar' && id === 'default') || (type === 'title' && id === 'newbie'); return `<span class="locker-chip${u.profileCosmetics?.[type] === id ? ' worn' : ''}">${esc(nameOf(type, id))}${fixed ? '' : `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Remove ${esc(nameOf(type, id))} from @${esc(u.username)}?" data-confirm-tone="danger">${ret}<input type="hidden" name="item" value="${type}:${esc(id)}"><input type="hidden" name="action" value="revoke"><button type="submit" class="locker-x" aria-label="Remove ${esc(nameOf(type, id))}" title="Remove">×</button></form>`}</span>`; }).join('')}</div></div>`;
+    }).join('');
     const options = Object.entries(all).map(([type, list]) => `<optgroup label="${labels[type]}">${list.map(([id, name]) => `<option value="${type}:${esc(id)}">${esc(name)}${(u[field[type]] || []).includes(id) ? ' · owned' : ''}</option>`).join('')}</optgroup>`).join('');
     cards.push(`<div class="mod-card locker-card">
       <h4>Give items</h4>
-      <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders · ${(u.ownedStickers || []).length} stickers</p>
+      <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders · ${(u.ownedBackgrounds || []).length} backgrounds · ${(u.ownedStickers || []).length} stickers</p>
       <form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<select name="item" aria-label="Item">${options}</select><select name="action" aria-label="Give or take"><option value="grant">Give</option><option value="revoke">Take away</option></select><button class="primary small" type="submit">Apply</button></form>
-      ${roles.isOwner(viewer) ? `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Give @${esc(u.username)} every avatar, title, border and sticker?">${ret}<input type="hidden" name="item" value="all:all"><input type="hidden" name="action" value="grant"><button class="secondary small" type="submit">Give everything</button></form>` : ''}
+      <details class="locker-owned"><summary>Owned items · remove</summary>${ownedChips || '<p class="muted">Nothing to remove.</p>'}</details>
+      ${roles.isOwner(viewer) ? `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Give @${esc(u.username)} every avatar, title, border, background and sticker?">${ret}<input type="hidden" name="item" value="all:all"><input type="hidden" name="action" value="grant"><button class="secondary small" type="submit">Give everything</button></form>` : ''}
     </div>`);
   }
   if (can('connections')) {
@@ -371,11 +380,11 @@ function playersPage(db, user, message = '', filters = {}) {
     const open = filters.open === u.id || (all.length === 1 && q);
     return `<details class="player-row" ${open ? 'open' : ''} id="p-${esc(u.id)}"><summary>
       <span class="player-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)}${base.roleTag(u, true)}</b><small>${u.discordUsername ? 'Discord @' + esc(u.discordUsername) : 'No Discord'} · joined ${t(u.createdAt, 'date')}</small></span></span>
-      <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${money(userBalance(db, u.id))}</small></span>
+      <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${roles.can(db, user, 'view_balances') ? money(userBalance(db, u.id)) : 'Balance hidden'}</small></span>
       <span class="player-row-seen"><b>${u.lastSeenAt ? t(u.lastSeenAt, 'relative') : '—'}</b><small>last seen</small></span>
       <span class="player-row-flags">${playerFlags(u) || '<span class="flag ok">GOOD STANDING</span>'}</span>
       <span class="player-row-actions"><a class="button ghost small" href="/players/${encodeURIComponent(u.username)}">Profile</a><span class="button secondary small player-manage-toggle">Manage</span></span>
-    </summary>${playerManage(db, u, qs({ open: u.id }), user)}<p class="muted player-ip">${roles.canActOn(user, u) ? 'IP ' + esc(u.lastIp || 'not recorded') + ' · ' : ''}ID ${esc(u.id)}</p></details>`;
+    </summary>${playerManage(db, u, qs({ open: u.id }), user)}<p class="muted player-ip">${roles.canActOn(user, u) && roles.can(db, user, 'view_ips') ? 'IP ' + esc(u.lastIp || 'not recorded') + ' · ' : ''}ID ${esc(u.id)}</p></details>`;
   };
   return base.layout({ title: 'Players · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
     ${pageHead(base.staffEyebrow(user), 'Players', 'Search any player, then open Manage for standing, blocks, Tokens, notes and history.')}
@@ -483,7 +492,7 @@ function supportQueuePage(db, user, message = '', filters = {}) {
       <span class="ticket-stage ${s}">${esc(support.STAGE_LABELS[s])}</span>
       <div class="ticket-row-main"><b>${vipRow ? '<em class="vip-badge" title="VIP · priority support">VIP</em> ' : ''}${esc(r.categoryLabel || r.category || 'Support')} · @${esc(requester?.username || 'unknown')}</b><small>${esc(String(r.details || '').slice(0, 140))}</small></div>
       <div class="ticket-row-meta"><b>${{ new: 'Opened', on_hold: 'On hold', waiting_staff: 'Player wrote', waiting_player: 'Staff replied', escalated: 'Escalated', resolved: 'Resolved' }[s]} ${t(support.waitingSince(r), 'relative')}</b><small>${claimer ? 'Handled by ' + esc(claimer) : 'Unclaimed'}${support.unclaimedClosesAt(r) ? ' · closes in ' + base.countdown(new Date(support.unclaimedClosesAt(r)).toISOString(), 'a moment') : ''}${r.matchId ? ` · <a href="/matches/${esc(r.matchId)}">match</a>` : ''}${overdue ? ' · <em class="danger-text">overdue</em>' : ''}${pending ? ` · ${pending} not in Discord yet` : ''}${!(r.discordChannelId || r.discordThreadId) && support.isOpenTicket(r) ? ' · no Discord room yet' : ''}</small></div>
-      <div class="ticket-row-actions">${s === 'new' || s === 'on_hold' ? `<form method="post" action="/support/${esc(r.id)}/claim"><button class="secondary small" type="submit">Claim</button></form><form method="post" action="/support/${esc(r.id)}/${s === 'on_hold' ? 'unhold' : 'hold'}"><input type="hidden" name="returnTo" value="queue"><button class="ghost small" type="submit">${s === 'on_hold' ? 'Remove hold' : 'On hold'}</button></form>` : ''}<a class="button primary small" href="/support/${esc(r.id)}">Open</a></div>
+      <div class="ticket-row-actions">${s === 'new' || s === 'on_hold' ? `<form method="post" action="/support/${esc(r.id)}/claim"><button class="secondary small" type="submit">Claim</button></form>${roles.can(db, user, 'ticket_tools') ? `<form method="post" action="/support/${esc(r.id)}/${s === 'on_hold' ? 'unhold' : 'hold'}"><input type="hidden" name="returnTo" value="queue"><button class="ghost small" type="submit">${s === 'on_hold' ? 'Remove hold' : 'On hold'}</button></form>` : ''}` : ''}<a class="button primary small" href="/support/${esc(r.id)}">Open</a></div>
     </article>`;
   };
   return base.layout({ title: 'Support queue · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}

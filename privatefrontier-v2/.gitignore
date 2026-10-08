@@ -10,5 +10,6 @@ data/*.tmp
 data/ledger.key
 data/ledger.head
 data/backups/
+data/backgrounds/
 data/*.broken-*
 data/*.before-restore-*

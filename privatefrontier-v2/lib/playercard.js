@@ -110,7 +110,7 @@ function robloxOf(user) {
 
 function cosmeticsOf(user) {
   const c = user?.profileCosmetics || {};
-  return { avatar: c.avatar || 'default', border: c.border || 'none', title: c.title || 'newbie' };
+  return { avatar: c.avatar || 'default', border: c.border || 'none', title: c.title || 'newbie', background: c.background || 'none' };
 }
 const artOf = (user) => shop.avatarArt(cosmeticsOf(user).avatar);
 
@@ -127,6 +127,7 @@ function cardData(db, viewer, target, period = 'all') {
     joinedAt: target.createdAt || null,
     cosmetics: cosmeticsOf(target),
     avatarArt: artOf(target),
+    backgroundCss: shop.backgroundCss(cosmeticsOf(target).background || 'none'),
     tier: { key: tier.key, name: tier.name, rating: tier.key === 'unranked' ? null : tier.rating, placement: tier.placement ?? null, needed: tier.needed ?? null },
     rank: rankPosition(db, target),
     discord: target.discordId ? { id: target.discordId } : null,

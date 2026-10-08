@@ -272,6 +272,65 @@ function seed() {
   }
 })();
 
+// Teammate cover: the captain pays the teammate's entry; the teammate Readies for free; the
+// prize follows what each player put in, and a cancel gives the captain both entries back.
+(function testTeammateCover() {
+  const mk=()=>{const db=seed(),a=db.users.find(u=>u.id==='usr_1');
+    const m=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'}).match;
+    return {db,a,m};};
+  {
+    const {db,a,m}=mk();
+    const b=db.users.find(u=>u.id==='usr_2'),c=db.users.find(u=>u.id==='usr_3');
+    assert.ok(_test.coverTeammate(db,m,b,'usr_1').error,'only the captain can cover');
+    assert.ok(_test.coverTeammate(db,m,c,'usr_2').error,'nobody outside the team can cover');
+    const before=userBalance(db,'usr_1'),mateBefore=userBalance(db,'usr_2');
+    assert.ok(_test.coverTeammate(db,m,a,'usr_2').ok);
+    assert.equal(userBalance(db,'usr_1'),before-100,'captain pays the second entry');
+    assert.equal(userBalance(db,'usr_2'),mateBefore,'teammate pays nothing');
+    assert.ok(_test.coverTeammate(db,m,a,'usr_2').error,'cannot cover twice');
+    assert.equal(_test.expectedEntry(m,'usr_1'),200);assert.equal(_test.expectedEntry(m,'usr_2'),0);
+    // Opponents join and pay normally; the covered teammate's Ready is free.
+    m.joinerId='usr_3';m.joinerPlayerIds=['usr_3','usr_4'];m.joinerTeamId='team_b';m.status='active';
+    appendLedger(db,{userId:'usr_3',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    appendLedger(db,{userId:'usr_4',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
+    assert.equal(_test.settle(db,m,'usr_1','players','Cover smoke'),true);
+    assert.equal(m.prizeCents,360);
+    assert.equal(m.winnerPayouts.find(x=>x.userId==='usr_1').amountCents,360,'the captain who covered gets the whole team prize');
+    assert.equal(m.winnerPayouts.find(x=>x.userId==='usr_2').amountCents,0);
+    assert.equal(userBalance(db,'usr_1'),before-100+360-100+100,'captain: paid 2 entries, got 3.6 Tokens');
+    assert.equal(userBalance(db,'usr_2'),mateBefore,'covered teammate neither pays nor gets paid');
+  }
+  {
+    const {db,a,m}=mk();
+    const before=userBalance(db,'usr_1');
+    _test.coverTeammate(db,m,a,'usr_2');
+    _test.refund(db,m,'Smoke: cancelled');
+    assert.equal(userBalance(db,'usr_1'),before+100,'a cancel returns both entries to the captain (own entry was already locked at create)');
+  }
+})();
+
+// Cover is chosen when creating or joining a 2v2: a teammate without Tokens can still play when
+// the captain covers; Split needs both players to have the entry.
+(function testCoverAtCreateAndJoin() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1');
+  appendLedger(db,{userId:'usr_2',amountCents:-userBalance(db,'usr_2'),type:'test_debit',note:'Smoke: teammate has nothing'});
+  const base={mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'};
+  const split=_test.createMatch(db,a,{...base,teammateEntry:'split'});
+  assert.match(split.error||'',/Choose Cover/,'split needs the teammate to have the entry');
+  const before=userBalance(db,'usr_1');
+  const made=_test.createMatch(db,a,{...base,teammateEntry:'cover'});
+  assert.ok(made.match,made.error);
+  assert.equal(made.match.coveredBy.usr_2,'usr_1');
+  assert.equal(userBalance(db,'usr_1'),before-200,'captain pays both entries at create');
+  assert.equal(userBalance(db,'usr_2'),0);
+  // Too little for two entries: refused, nothing taken.
+  const poor=db.users.find(u=>u.id==='usr_3');
+  appendLedger(db,{userId:'usr_3',amountCents:-(userBalance(db,'usr_3')-150),type:'test_debit',note:'Smoke: 1.5 Tokens left'});
+  const tooPoor=_test.createMatch(db,poor,{...base,rosterChoice:'team_b|usr_4',teammateEntry:'cover'});
+  assert.match(tooPoor.error||'',/both entries/);
+  assert.equal(userBalance(db,'usr_3'),150);
+})();
+
 (function testSupportTranscriptSnapshot() {
   const db=seed();
   const request={
@@ -394,8 +453,11 @@ function seed() {
   assert.ok(output.includes('mr-fit')&&output.includes('class="panel mr-dock"'),'the match room fits one screen with host server, rules and staff tools in one tabbed panel');
   assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('class="panel mr-dock"'),'teams come before the tabbed panel');
   // Call staff: reasons are cards, not a native drop-down
-  assert.ok(output.includes('id="callStaffDialog"')&&output.includes('class="mr-reasons"')&&!/<select name="reason"/.test(output),'Call staff lists the reasons as cards');
-  assert.equal((output.match(/class="mr-reason"/g)||[]).length,7,'all seven Call staff reasons are shown');
+  // Call staff is only there while the match is being played.
+  assert.ok(!output.includes('id="callStaffDialog"'),'no Call staff after the match ended');
+  const liveOutput=v9html.matchPage(db,a,{...m,status:'active',startedAt:new Date().toISOString(),staffCall:null,staffCallUsedBy:[]},'');
+  assert.ok(liveOutput.includes('id="callStaffDialog"')&&liveOutput.includes('class="mr-reasons"')&&!/<select name="reason"/.test(liveOutput),'Call staff lists the reasons as cards');
+  assert.equal((liveOutput.match(/class="mr-reason"/g)||[]).length,7,'all seven Call staff reasons are shown');
   assert.ok(!/Standard rules|>Ruleset</.test(output),'no ruleset in the match room');
   assert.ok(output.includes('VICTORY'),'winner should get an explicit victory result');
   assert.ok(/Rematch <span class="next-count">0\/2<\/span>/.test(output),'settled player has Rematch with a 0/2 counter');
@@ -464,7 +526,7 @@ function seed() {
   assert.deepEqual(old.ownedBorders,['steel'],'bought borders stay');
   assert.equal(old.profileCosmetics.border,'steel');
   const shopItems=require('../lib/shop').ITEMS;
-  for(const item of shopItems){const field={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders'}[item.type];assert.ok(boss[field].includes(item.id),'the owner owns every Shop item: '+item.id);}
+  for(const item of shopItems){const field={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders',background:'ownedBackgrounds'}[item.type];assert.ok(boss[field].includes(item.id),'the owner owns every Shop item: '+item.id);}
   assert.ok(['challenger','veteran','champion','elite'].every(t=>boss.ownedTitles.includes(t))&&['cyan','scarlet','gold','diamond'].every(b=>boss.ownedBorders.includes(b)),'the owner owns every title and border');
 })();
 (function testPiece10OneMatchLimitAndVip() {

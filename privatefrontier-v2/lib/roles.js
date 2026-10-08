@@ -26,6 +26,13 @@ const PERMISSIONS = [
   ['shared_network', 'Shared connection', 'Allow or block two accounts on one internet connection.'],
   ['platform', 'Platform settings', 'Fees, limits, timers, games, rules, prices and maintenance.'],
   ['audit', 'Audit log', 'Read the audit log of every staff action.'],
+  // Added later: off for Admin and Mod until the owner switches them on (Roles page).
+  ['match_control', 'Match control', 'Admin → Matches: cancel any match or give the win to a side (with a reason).'],
+  ['ticket_tools', 'Ticket queue tools', 'Put unclaimed tickets on hold and close them without claiming (with a reason).'],
+  ['ticket_takeover', 'Take over tickets', 'Take over a ticket another staff member already claimed.'],
+  ['delete_content', 'Delete old content', 'Delete finished giveaways and past tournaments from the lists.'],
+  ['view_ips', 'See IP addresses', 'See players\' IP addresses in Admin → Players.'],
+  ['view_balances', 'See Token balances', 'See players\' Token balances in Admin → Players.'],
   ['roles', 'Roles and permissions', 'Give roles and choose what each role may do. Owner only.'],
   ['owner_activity', 'Owner window', 'See everything everyone does and reverse staff decisions. Owner only.'],
   ['security', 'Security', 'Security events, blocked addresses, the Token integrity check and backups. Owner only.']

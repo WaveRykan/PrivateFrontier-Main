@@ -66,7 +66,7 @@
     const joined = d.joinedAt ? new Date(d.joinedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
     ensureDialog().innerHTML = `<div class="tb-card">
       <header class="tb-head"><div><h2>Player Statistics</h2><p>View ${esc(d.username)}'s statistics.</p></div><div class="tb-head-actions">${d.self ? '' : `<button class="tb-heart ${d.marked ? 'on' : ''}" type="button" data-mark="${esc(d.username)}" title="${d.marked ? 'Remove your private marker' : 'Mark this player privately (only you see it)'}" aria-pressed="${d.marked}">${icons.heart}</button>`}<select class="tb-period" data-period aria-label="Time period"><option value="all" ${d.period === 'all' ? 'selected' : ''}>All time</option><option value="month" ${d.period === 'month' ? 'selected' : ''}>This month</option></select><button class="tb-x" type="button" data-close aria-label="Close">×</button></div></header>
-      <section class="tb-top">${avatar(d, 'xl')}<div class="tb-id"><b class="${nameClass(d)}">${esc(d.displayName)}${d.role ? `<span class="role-tag role-${esc(d.role)} small">${esc({ owner: 'Owner', mod: 'Mod', admin: 'Admin' }[d.role] || '')}</span>` : ''}</b><small>@${esc(d.username)}${d.vip ? ' · <em class="vip-badge">VIP</em>' : ''}</small><div class="tb-chips">${rankChip}${tierChip}</div><div class="tb-links">${links}</div></div><div class="tb-top-right"><div class="tb-streak">${icons.flame} Best: <b>${s.bestStreak}</b><span>|</span>Current: <b>${s.currentStreak}</b></div><div class="tb-actions">${actions}</div></div></section>
+      <section class="tb-top${d.backgroundCss ? ' has-bg' : ''}">${d.backgroundCss ? '<span class="pf-bg-layer" style="background:' + esc(d.backgroundCss) + '" aria-hidden="true"></span>' : ''}${avatar(d, 'xl')}<div class="tb-id"><b class="${nameClass(d)}">${esc(d.displayName)}${d.role ? `<span class="role-tag role-${esc(d.role)} small">${esc({ owner: 'Owner', mod: 'Mod', admin: 'Admin' }[d.role] || '')}</span>` : ''}</b><small>@${esc(d.username)}${d.vip ? ' · <em class="vip-badge">VIP</em>' : ''}</small><div class="tb-chips">${rankChip}${tierChip}</div><div class="tb-links">${links}</div></div><div class="tb-top-right"><div class="tb-streak">${icons.flame} Best: <b>${s.bestStreak}</b><span>|</span>Current: <b>${s.currentStreak}</b></div><div class="tb-actions">${actions}</div></div></section>
       <div class="tb-grid">
         <section class="tb-box"><header>${icons.chart}<b>Performance</b>${joined ? `<small>Joined ${esc(joined)}</small>` : ''}</header><div class="tb-two"><div><small>Win rate</small><strong class="gold">${s.winRate}%</strong></div><div><small>Total matches</small><strong>${s.matches}</strong></div></div><div class="tb-wl"><span class="w">${s.wins}W</span><small>W / L</small><span class="l">${s.losses}L</span></div><div class="tb-bar" role="img" aria-label="${s.wins} wins, ${s.losses} losses"><i style="width:${s.matches ? 100 - lossPct : 0}%"></i></div></section>
         <section class="tb-box"><header>${coin}<b>Token stats</b></header><div class="tb-two"><div><small>Total profit</small><strong class="${s.profitCents > 0 ? 'up' : s.profitCents < 0 ? 'down' : ''}">${signed(s.profitCents)}</strong></div><div><small>Total earned</small><strong>${tokens(s.earnedCents)}</strong></div></div><div class="tb-three"><div><small>Played</small><b>${coin}${tokens(s.playedCents)}</b></div><div><small>Avg / match</small><b>${coin}${tokens(s.avgEntryCents)}</b></div><div><small>Avg profit</small><b class="${s.avgProfitCents > 0 ? 'up' : s.avgProfitCents < 0 ? 'down' : ''}">${coin}${signed(s.avgProfitCents)}</b></div></div></section>
@@ -109,7 +109,8 @@
   async function toggleMark(username, button) {
     const on = button.classList.contains('on');
     const body = new URLSearchParams({ action: on ? 'remove' : 'save', note: '' });
-    const res = await fetch('/players/' + encodeURIComponent(username) + '/marker', { method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } }).catch(() => null);
+    const res = await fetch('/players/' + encodeURIComponent(username) + '/marker', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } }).catch(() => null);
+    if (res && !res.ok) { const data = await res.json().catch(() => ({})); if (data.popup && window.pfShowPopup) return window.pfShowPopup(data.popup); }
     if (!res || !res.ok) return toast('Could not update the marker.');
     button.classList.toggle('on', !on);
     button.setAttribute('aria-pressed', String(!on));
@@ -169,6 +170,7 @@
     try {
       const res = await fetch('/wallet/tip', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } });
       const data = await res.json().catch(() => ({}));
+      if (data.popup && window.pfShowPopup) { dialog.close(); return window.pfShowPopup(data.popup); }
       if (!res.ok || !data.ok) throw new Error(data.message || 'The tip could not be sent.');
       dialog.close();
       toast(data.message || 'Tip sent');
@@ -405,22 +407,25 @@
       text: 'Stickers are bought in the Shop and can only be sent in match chat.',
       actions: [['Open the Shop', '/shop?tab=stickers', 'primary']]
     },
+    roblox_required: {
+      tone: 'warn', title: 'Verify your Roblox account first',
+      text: 'You need a linked Roblox account to play, join matches, buy in the Shop, use teams and everything else on TokenBlox. It takes a minute with Bloxlink.',
+      actions: [['Verify Roblox', '/connections/roblox', 'primary']]
+    },
+    bad_name: {
+      tone: 'warn', title: 'That name cannot be used',
+      text: 'Names with slurs, hate, sexual or other very bad words are not allowed on TokenBlox. Pick a different name.',
+      actions: []
+    },
     streak_shield: {
       tone: 'ok', title: 'Streak Shield ready',
       text: 'Your next loss will not break your win streak. The shield is used up automatically when you lose a match while on a streak.',
       actions: []
     }
   };
-  const params = new URLSearchParams(location.search);
-  const key = params.get('popup');
-  if (!key) return;
-  params.delete('popup');
-  const ref = params.get('popupRef');
-  params.delete('popupRef');
-  const rest = params.toString();
-  history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+  function show(key, ref) {
   const def = POPUPS[key];
-  if (!def) return;
+  if (!def || document.querySelector('dialog.pf-popup[open]')) return;
   const safeRef = ref && /^\/[A-Za-z0-9/_?=&.-]*$/.test(ref) && !ref.startsWith('//') ? ref : null;
   const dlg = document.createElement('dialog');
   dlg.className = 'pf-confirm pf-popup tone-' + def.tone;
@@ -442,8 +447,35 @@
   form.append(h, p, row);
   dlg.appendChild(form);
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener('close', () => dlg.remove());
   document.body.appendChild(dlg);
   dlg.showModal();
+  }
+  window.pfShowPopup = show;
+  const params = new URLSearchParams(location.search);
+  const key = params.get('popup');
+  if (key) {
+    params.delete('popup');
+    const ref = params.get('popupRef');
+    params.delete('popupRef');
+    const rest = params.toString();
+    history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    show(key, ref);
+  }
+  // No linked Roblox account: any action (except linking Roblox, setup, support, notifications
+  // and signing out) shows the pop-up right away. The server refuses these actions as well.
+  if (document.body.dataset.needsRoblox === '1') {
+    const free = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/)/;
+    window.addEventListener('submit', (e) => {
+      const f = e.target;
+      if (!(f instanceof HTMLFormElement) || String(f.method).toLowerCase() !== 'post') return;
+      let path = '/';
+      try { path = new URL((e.submitter && e.submitter.getAttribute('formaction')) || f.getAttribute('action') || location.pathname, location.href).pathname; } catch {}
+      if (free.test(path)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      show('roblox_required');
+    }, true);
+  }
 })();
 
 // ---------- Settings search (footer) ----------
@@ -545,4 +577,42 @@
     document.querySelectorAll('input[name="_idem"]').forEach((i) => { i.value = newKey(); });
     document.querySelectorAll('form button[disabled]').forEach((b) => { b.disabled = false; });
   });
+})();
+
+// ---------- Roles: show the player before giving a role ----------
+// Typing a username shows that exact player (avatar, names, Roblox, profile link). "Give role"
+// only works once the exact player is shown, and the form sends that player's id.
+(() => {
+  const input = document.querySelector('input[data-role-lookup]');
+  const box = document.getElementById('roleLookup');
+  if (!input || !box) return;
+  const form = input.form, submit = form.querySelector('[data-role-submit]'), idField = form.querySelector('input[name="userId"]');
+  let timer = 0, seq = 0;
+  const set = (html, userId, ok) => { box.innerHTML = html; idField.value = userId || ''; submit.disabled = !ok; };
+  const empty = (text) => { const p = document.createElement('p'); p.className = 'muted'; p.textContent = text; return p.outerHTML; };
+  async function lookup() {
+    const q = input.value.trim().replace(/^@/, '');
+    const mine = ++seq;
+    if (q.length < 2) return set(empty('Type a username to see the player before you give the role.'), '', false);
+    try {
+      const res = await fetch('/admin/roles/lookup?q=' + encodeURIComponent(q), { headers: { accept: 'application/json' } });
+      const data = await res.json();
+      if (mine !== seq) return;
+      if (data.exact) {
+        set(data.exact.html + (data.exact.canChange ? '' : empty('This player cannot be given a role (owner or blocked).')), data.exact.id, data.exact.canChange);
+        return;
+      }
+      const wrap = document.createElement('div');
+      wrap.innerHTML = empty('No player is called @' + q + '.');
+      if (data.suggestions.length) {
+        const row = document.createElement('div'); row.className = 'role-lookup-suggest';
+        const label = document.createElement('span'); label.textContent = 'Did you mean'; row.appendChild(label);
+        for (const name of data.suggestions) { const b = document.createElement('button'); b.type = 'button'; b.className = 'ghost small'; b.textContent = '@' + name; b.dataset.name = name; row.appendChild(b); }
+        wrap.appendChild(row);
+      }
+      set(wrap.innerHTML, '', false);
+    } catch { if (mine === seq) set(empty('Could not look up that player. Try again.'), '', false); }
+  }
+  input.addEventListener('input', () => { clearTimeout(timer); submit.disabled = true; idField.value = ''; timer = setTimeout(lookup, 200); });
+  box.addEventListener('click', (e) => { const b = e.target.closest('button[data-name]'); if (!b) return; input.value = b.dataset.name; lookup(); });
 })();

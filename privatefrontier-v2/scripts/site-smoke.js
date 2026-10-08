@@ -59,6 +59,9 @@ for (const [who, [username, discordId]] of Object.entries(NEWBIES)) {
   ids[who] = u;
 }
 
+// Jinx starts with Roblox linked (actions need it); the Bloxlink flow below disconnects and
+// links it again.
+db.users.find((u) => u.id === ids.jinx.id).connections.roblox = { connected: true, userId: '55501', username: 'JinxBlox', profileUrl: 'https://www.roblox.com/users/55501/profile', connectedAt: new Date().toISOString(), verifiedVia: 'bloxlink' };
 // Players go by their Roblox username once Roblox is linked (the server does the same on start).
 {
   const { useRobloxName } = require(path.join(SANDBOX, 'lib', 'connections.js'));
@@ -343,6 +346,7 @@ async function page(who, pathname, expected = 200, check = null) {
   }
   await request('POST', '/admin/users/' + ids.vortex.id + '/vip', { who: 'admin', form: { days: '0', reason: 'Smoke test over', returnTo: '/admin/users' } });
   flowsRun++; // ---- Flow: Roblox through Bloxlink, Twitch and X: connect, refuse, disconnect, profiles
+  await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'admin', form: { provider: 'roblox', reason: 'Smoke: start the Bloxlink flow unlinked' } });
   const msgOf = (r) => decodeURIComponent(String(r.headers.location || '').replace(/^[^?]*\?msg=/, '').replace(/#.*$/, ''));
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
   if (!/already connected/.test(msgOf(link))) problems.push('Vortex is already linked to Roblox: ' + msgOf(link));
@@ -562,7 +566,7 @@ async function page(who, pathname, expected = 200, check = null) {
   {
     const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     const staffDiscord = readLive().users.find((u) => u.id === ids.admin.id)?.discordId || '200000000000000002';
-    const owners = { rival: ids.jinx.id, mod: ids.mod.id, helper: ids.helper.id };
+    const owners = { fresh: ids.fresh.id, mod: ids.mod.id, helper: ids.helper.id };
     const openTicket = async (who, category, details) => {
       const made = await request('POST', '/support', { who, form: { category, details, matchLink: category === 'rules' ? ids.settled : '' } });
       const t = readLive().supportRequests.filter((r) => r.userId === owners[who] && r.status === 'open' && !r.claimedByDiscordId && r.details === details).pop();
@@ -570,7 +574,7 @@ async function page(who, pathname, expected = 200, check = null) {
       return t;
     };
     try {
-    const t1 = await openTicket('rival', 'general', 'Queue flow test: please ignore this one.');
+    const t1 = await openTicket('fresh', 'general', 'Queue flow test: please ignore this one.');
     let box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
     const card = (box.queue || []).find((t) => t.id === t1?.id);
     if (!card || card.group !== 'system' || !card.closesAt) problems.push('a new ticket should wait as a card in the System queue room with a closing time');
@@ -634,7 +638,7 @@ async function page(who, pathname, expected = 200, check = null) {
   flowsRun++; // ---- Flow: host server link. Only the creator (host) posts it, and only Roblox links.
   const liveMatch = '/matches/' + ids.live1v1;
   const notHost = await request('POST', liveMatch + '/host-server', { who: 'rival', form: { link: 'https://www.roblox.com/share?code=abc&type=Server' } });
-  if (!/Only%20the%20host/.test(notHost.headers.location || '')) problems.push('only the host may post the server link: ' + notHost.headers.location);
+  if (!/Only%20the%20host|popup=roblox_required/.test(notHost.headers.location || '')) problems.push('only the host may post the server link: ' + notHost.headers.location);
   const badLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://evil.example.com/roblox' } });
   if (!/Roblox%20private%20server%20link/.test(badLink.headers.location || '')) problems.push('non-Roblox server links must be refused: ' + badLink.headers.location);
   const goodLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://www.roblox.com/share?code=abc123&type=Server' } });
@@ -651,12 +655,26 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!liveData.controls.staffCallOpen || !liveData.controls.staffUserId) problems.push('the staff call should show the staff member who joined');
   const closeCall = await request('POST', liveMatch + '/staff-call/close', { who: 'admin', form: {} });
   if (!/Staff%20call%20closed/.test(closeCall.headers.location || '')) problems.push('staff could not close the call: ' + closeCall.headers.location);
-  // A match ticket from the Support page goes into the match chat instead of a new ticket.
-  const ticketsBefore = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body).tickets.length;
-  const viaSupport = await request('POST', '/support', { who: 'player', form: { category: 'not_marking', matchLink: ids.live1v1, details: 'They will not report the real result.' } });
-  if (!new RegExp('^' + liveMatch).test(viaSupport.headers.location || '') || !/Staff%20have%20been%20called/.test(viaSupport.headers.location || '')) problems.push('match tickets should open the match chat: ' + viaSupport.headers.location);
-  const ticketsAfter = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body).tickets.length;
-  if (ticketsAfter !== ticketsBefore) problems.push('a match ticket must not create a separate Discord ticket room');
+  // Players can call staff once per match.
+  const secondCall = await request('POST', liveMatch + '/call-staff', { who: 'player', form: { reason: 'other', details: 'Calling staff a second time.' } });
+  if (!/only%20once%20per%20match/.test(secondCall.headers.location || '')) problems.push('staff can only be called once per match: ' + secondCall.headers.location);
+  await page('player', liveMatch, 200, (r) => assert.ok(!r.body.includes('data-open-dialog="callStaffDialog"'), 'no Call staff button after the one call'));
+  // A ticket is always a ticket: it never turns into a staff call in the match.
+  const viaSupport = await request('POST', '/support', { who: 'player', form: { category: 'not_marking', matchLink: ids.ready2v2, details: 'They will not report the real result.' } });
+  if (/^\/matches\//.test(viaSupport.headers.location || '')) problems.push('a ticket must not become a staff call: ' + viaSupport.headers.location);
+  if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).matches.find((m) => m.id === ids.ready2v2).staffCall) problems.push('a ticket must not call staff into the match');
+  // Call staff before the match starts does nothing.
+  const early = await request('POST', '/matches/' + ids.ready2v2 + '/call-staff', { who: 'player', form: { reason: 'other', details: 'Calling before the start.' } });
+  if (!/only%20while%20the%20match%20is%20being%20played/.test(early.headers.location || '')) problems.push('call staff before the start must do nothing: ' + early.headers.location);
+  await page('player', '/matches/' + ids.ready2v2, 200, (r) => assert.ok(!r.body.includes('data-open-dialog="callStaffDialog"'), 'no Call staff button before the match starts'));
+  // Cover is picked when creating or joining a 2v2, not inside the match room.
+  await page('player', '/matches/create', 200, (r) => { assert.match(r.body, /name="teammateEntry" value="split"/); assert.match(r.body, /name="teammateEntry" value="cover"/); assert.match(r.body, /class="tp-team"/); });
+  await page('player', '/matches/' + ids.ready2v2, 200, (r) => assert.ok(!/\/cover"/.test(r.body), 'no cover button inside the match room'));
+  // Spectators read the match chat but cannot write in it.
+  const spectatorChat = await request('POST', liveMatch + '/chat', { who: 'rival', form: { message: 'Spectator trying to talk' } });
+  if (!/Chat%20is%20closed|popup=roblox_required/.test(spectatorChat.headers.location || '')) problems.push('a spectator must not be able to chat: ' + spectatorChat.headers.location);
+  if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).matches.find((m) => m.id === ids.live1v1).chat.some((c) => /Spectator trying/.test(c.content || ''))) problems.push('a spectator message was saved');
+  await page('rival', liveMatch, 200, (r) => { assert.ok(!r.body.includes('class="match-chat-form"'), 'spectators get no chat box'); assert.match(r.body, /id="matchFeed"/, 'spectators can still read the chat'); });
   await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="nav-live-match/, 'unfinished matches show in the sidebar'));
 
   flowsRun++; // ---- Flow: player card, compare and search (JSON used by the click-a-username pop-up).
@@ -903,6 +921,32 @@ async function page(who, pathname, expected = 200, check = null) {
     if (withRoom) await page('player', '/support/' + withRoom.id, 200, (r) => assert.ok(r.body.includes('https://discord.com/channels/' + GUILD_ID + '/' + withRoom.discordChannelId), 'a ticket links to its Discord room'));
     const discordRoute = await request('GET', '/discord', { who: 'player' });
     if (!/^https:\/\/discord\.com\/channels\//.test(discordRoute.headers.location || '')) problems.push('/discord should open the Discord server: ' + discordRoute.headers.location);
+    // No Roblox, no actions: an unlinked player gets the Verify Roblox pop-up for everything but
+    // linking Roblox, support, notifications and signing out.
+    await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'admin', form: { provider: 'roblox', reason: 'Smoke: test the Roblox gate' } });
+    if (readLive().users.find((u) => u.id === ids.jinx.id).connections?.roblox?.connected) problems.push('could not unlink Roblox for the gate test');
+    await page('rival', '/dashboard', 200, (r) => assert.match(r.body, /data-needs-roblox="1"/, 'pages tell the browser to show the pop-up'));
+    for (const [path, form] of [['/matches/create', { mode: '1v1', entryPreset: '100' }], ['/teams/create', { name: 'Gate Team' }], ['/shop/buy', { itemId: 'x' }], ['/wallet/tip', { username: ids.vortex.username, amountTokens: '1' }], ['/tournaments/' + ids.tournament + '/join', {}]]) {
+      const r = await request('POST', path, { who: 'rival', form });
+      if (!/popup=roblox_required/.test(r.headers.location || '')) problems.push('without Roblox ' + path + ' must show the Verify Roblox pop-up: ' + r.status + ' ' + r.headers.location);
+    }
+    const json = await request('POST', '/wallet/tip', { who: 'rival', form: { username: ids.vortex.username, amountTokens: '1' }, headers: { accept: 'application/json' } });
+    if (json.status !== 403 || !/roblox_required/.test(json.body)) problems.push('JSON actions without Roblox must be refused with the pop-up key: ' + json.status + ' ' + json.body.slice(0, 200));
+    const help = await request('POST', '/support', { who: 'rival', form: { category: 'account', details: 'I cannot verify my Roblox account, please help.' } });
+    if (/popup=roblox_required/.test(help.headers.location || '')) problems.push('a player without Roblox must still be able to ask support for help');
+    await page('player', '/dashboard', 200, (r) => assert.ok(!r.body.includes('data-needs-roblox'), 'linked players are not gated'));
+    // Roles: the player is shown before a role is given; the new permissions start switched off.
+    const look = JSON.parse((await request('GET', '/admin/roles/lookup?q=' + encodeURIComponent(ids.vortex.username), { who: 'admin', headers: { accept: 'application/json' } })).body);
+    if (!look.exact || look.exact.id !== ids.vortex.id || !/View profile/.test(look.exact.html)) problems.push('the role preview should show the exact player');
+    const typo = JSON.parse((await request('GET', '/admin/roles/lookup?q=' + encodeURIComponent(ids.vortex.username.slice(0, -1)), { who: 'admin', headers: { accept: 'application/json' } })).body);
+    if (typo.exact || !typo.suggestions.includes(ids.vortex.username)) problems.push('a typo should show no player but suggest the close name');
+    const mismatch = await request('POST', '/admin/roles/assign', { who: 'admin', form: { username: 'SomeoneElse', userId: ids.vortex.id, role: 'admin' } });
+    if (!/name%20changed/.test(mismatch.headers.location || '')) problems.push('a role must not go to a different player than the one shown: ' + mismatch.headers.location);
+    if ((await request('GET', '/admin/roles/lookup?q=ab', { who: 'mod' })).status !== 403) problems.push('only the owner may use the role lookup');
+    await page('mod', '/admin/matches', 403);
+    const modRow = readLive();
+    if ((modRow.settings.rolePermissions.mod || []).some((k) => ['match_control', 'ticket_tools', 'ticket_takeover', 'delete_content', 'view_ips', 'view_balances'].includes(k))) problems.push('the new permissions must start switched off');
+    await page('admin', '/admin/roles', 200, (r) => { for (const label of ['Match control', 'Ticket queue tools', 'Take over tickets', 'Delete old content', 'See IP addresses', 'See Token balances']) assert.ok(r.body.includes(label), label + ' is on the Roles page'); });
     // Match history: only finished matches older than 3 days can be deleted from your list.
     const rowsBefore = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
     const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });
@@ -912,6 +956,81 @@ async function page(who, pathname, expected = 200, check = null) {
     const rowsAfter = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
     if (rowsAfter > rowsBefore) problems.push('clearing history must not add rows');
     if (readLive().ledger.length < ledgerBefore) problems.push('clearing history must never remove ledger entries');
+  }
+
+  flowsRun++; // ---- Flow: Piece 14 (backgrounds, removing items and roles, recent opponents, bad names)
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const balance = (uid) => readLive().ledger.filter((e) => e.userId === uid).reduce((n, e) => n + Number(e.amountCents || 0), 0);
+    const owned = (uid) => readLive().users.find((u) => u.id === uid).ownedBackgrounds || [];
+    // Nobody gets a background for free; the owner has them all.
+    if (owned(ids.vortex.id).length) problems.push('players must not start with a background');
+    const adminUser = readLive().users.find((u) => u.username === 'PF_Admin');
+    if (!adminUser || owned(adminUser.id).length < 10) problems.push('the owner should own every background');
+    await page('player', '/shop?tab=backgrounds', 200, (r) => { for (const n of ['Midnight Grid', 'Royal Gold']) assert.ok(r.body.includes(n), 'shop lists ' + n); });
+    // Buy once: 3 Tokens leave the wallet. Buying again (dupe) is refused and costs nothing.
+    const before = balance(ids.vortex.id);
+    await request('POST', '/shop/buy', { who: 'player', form: { type: 'background', itemId: 'bg_forest' } });
+    if (!owned(ids.vortex.id).includes('bg_forest') || balance(ids.vortex.id) !== before - 300) problems.push('buying a background should cost 3 Tokens once: ' + (before - balance(ids.vortex.id)));
+    await Promise.all([1, 2, 3].map(() => request('POST', '/shop/buy', { who: 'player', form: { type: 'background', itemId: 'bg_forest' } })));
+    if (balance(ids.vortex.id) !== before - 300 || owned(ids.vortex.id).filter((x) => x === 'bg_forest').length !== 1) problems.push('a background must not be bought (or charged) twice');
+    // Cannot wear a background you do not own; can wear one you do.
+    const cos = (k) => readLive().users.find((u) => u.id === ids.vortex.id).profileCosmetics[k];
+    const keep = readLive().users.find((u) => u.id === ids.vortex.id).profileCosmetics;
+    await request('POST', '/profile/customize', { who: 'player', form: { avatar: keep.avatar, title: keep.title, border: keep.border, background: 'bg_royal' } });
+    if (cos('background') === 'bg_royal') problems.push('wearing an unowned background must be refused');
+    await request('POST', '/profile/customize', { who: 'player', form: { avatar: keep.avatar, title: keep.title, border: keep.border, background: 'bg_forest' } });
+    if (cos('background') !== 'bg_forest') problems.push('wearing an owned background should work');
+    await page('player', '/players/' + encodeURIComponent(ids.vortex.username), 200, (r) => assert.ok(r.body.includes('pf-bg-layer'), 'the profile shows the background'));
+    // Owner upload: a real picture is accepted, a fake one (HTML named .png) is refused, and a mod cannot upload.
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const upload = (who, data, name = 'Test Sky') => new Promise((resolve, reject) => {
+      const b = '----pf' + Date.now();
+      const part = (n, v) => Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + n + '"\r\n\r\n' + v + '\r\n');
+      const body = Buffer.concat([part('name', name), part('priceTokens', '2'), part('rarity', 'rare'), Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="image"; filename="x.png"\r\nContent-Type: image/png\r\n\r\n'), data, Buffer.from('\r\n--' + b + '--\r\n')]);
+      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/admin/shop/backgrounds', headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
+      req.on('error', reject); req.end(body);
+    });
+    const fake = await upload('admin', Buffer.from('<html><script>alert(1)</script></html>'));
+    if (!/Only%20PNG/.test(fake.headers.location || '')) problems.push('a fake picture must be refused: ' + fake.headers.location);
+    const bad = await upload('admin', png, 'nigger sky');
+    if (!/cannot%20be%20used/.test(bad.headers.location || '')) problems.push('a background with a bad name must be refused');
+    const modUp = await upload('mod', png);
+    if ((readLive().settings.shop?.customBackgrounds || []).length) problems.push('only the owner may add backgrounds (' + modUp.status + ')');
+    await upload('admin', png);
+    const custom = (readLive().settings.shop?.customBackgrounds || [])[0];
+    if (!custom || custom.priceCents !== 200) problems.push('the owner upload should add a 2 Token background');
+    else {
+      const img = await request('GET', '/bg/' + custom.file);
+      if (img.status !== 200 || img.headers['x-content-type-options'] !== 'nosniff') problems.push('custom backgrounds should be served safely');
+      if ((await request('GET', '/bg/..%2Fdb.json')).status === 200 || (await request('GET', '/bg/bgc_0000000000000000.png')).status !== 404) problems.push('the background route must not read other files');
+      await request('POST', '/admin/shop/backgrounds/' + custom.id + '/disable', { who: 'admin', form: {} });
+      await request('POST', '/shop/buy', { who: 'player', form: { type: 'background', itemId: custom.id } });
+      if (owned(ids.vortex.id).includes(custom.id)) problems.push('a hidden background must not be buyable');
+    }
+    // Staff remove an item with one click, and the owner removes a role.
+    await request('POST', '/admin/users/' + ids.vortex.id + '/cosmetics', { who: 'admin', form: { item: 'background:bg_forest', action: 'revoke' } });
+    if (owned(ids.vortex.id).includes('bg_forest') || cos('background') !== 'none') problems.push('staff should be able to remove a background (and it comes off)');
+    await page('admin', '/admin/players?q=' + encodeURIComponent(ids.vortex.username), 200, (r) => assert.ok(r.body.includes('locker-x'), 'the remove (×) buttons show'));
+    const warden = readLive().users.find((u) => u.username === 'Warden');
+    await request('POST', '/admin/roles/' + warden.id + '/role', { who: 'admin', form: { role: 'none' } });
+    const wardenAfter = readLive().users.find((u) => u.id === warden.id);
+    if (wardenAfter.isAdmin) problems.push('Remove role should take the staff role away');
+    // Recent opponents: at most 5, and Clear empties the list (history stays).
+    const recentCount = (html) => (html.match(/class="opponent-card"/g) || []).length;
+    const m1 = await request('GET', '/matches', { who: 'player' });
+    if (recentCount(m1.body) > 5) problems.push('only 5 recent opponents may show: ' + recentCount(m1.body));
+    if (!m1.body.includes('/recent-opponents/clear') || !/data-confirm="Clear your recent/.test(m1.body)) problems.push('the small Clear link with a confirm should show');
+    const ledgerLen = readLive().ledger.length, matchLen = readLive().matches.length;
+    await request('POST', '/recent-opponents/clear', { who: 'player', form: {} });
+    if (recentCount((await request('GET', '/matches', { who: 'player' })).body)) problems.push('Clear should empty recent opponents');
+    if (readLive().ledger.length !== ledgerLen || readLive().matches.length !== matchLen) problems.push('clearing recent opponents must not touch matches or the ledger');
+    // Bad names are refused with a clear message; normal ones still work.
+    const nameMsg = async (n) => decodeURIComponent((await request('POST', '/settings/identity', { who: 'player', form: { displayName: n } })).headers.location || '');
+    for (const n of ['n1gg@ king', 'F.A.G.G.O.T', 'xX_Hitler_Xx']) { const msg = await nameMsg(n); if (!/cannot be used/.test(msg)) problems.push('bad display name allowed: ' + n + ' → ' + msg); }
+    if (/cannot be used/.test(await nameMsg('bigblackdude'))) problems.push('a normal name must not be blocked');
+    const team = await request('POST', '/teams/create', { who: 'player', form: { name: 'fuck squad' } });
+    if (!/cannot be used/.test(team.body)) problems.push('a bad team name should be refused: ' + team.status + ' ' + (team.headers.location || ''));
   }
 
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
@@ -928,4 +1047,6 @@ async function page(who, pathname, expected = 200, check = null) {
   console.error(err);
   process.exitCode = 1;
   cleanup();
+  // Close the fake APIs too, so a crash ends the run instead of leaving it waiting.
+  try { fakeApis.close(); } catch {}
 });

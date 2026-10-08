@@ -51,10 +51,52 @@ const ITEMS = [
   { id: 'blox_knight', type: 'avatar', name: 'Knight', rarity: 'epic', priceCents: 300 },
   { id: 'blox_astro', type: 'avatar', name: 'Astronaut', rarity: 'epic', priceCents: 350 },
   { id: 'blox_robot', type: 'avatar', name: 'Robot', rarity: 'legendary', priceCents: 450 },
-  { id: 'blox_king', type: 'avatar', name: 'Blox King', rarity: 'legendary', priceCents: 500 }
+  { id: 'blox_king', type: 'avatar', name: 'Blox King', rarity: 'legendary', priceCents: 500 },
+  // Profile backgrounds (shown behind the player card and the profile header). Nobody gets one
+  // for free; the owner can add more with an uploaded picture (Admin → Platform → Shop).
+  { id: 'bg_midnight', type: 'background', name: 'Midnight Grid', rarity: 'common', priceCents: 100 },
+  { id: 'bg_ocean', type: 'background', name: 'Deep Ocean', rarity: 'common', priceCents: 200 },
+  { id: 'bg_forest', type: 'background', name: 'Emerald Forest', rarity: 'uncommon', priceCents: 300 },
+  { id: 'bg_sunset', type: 'background', name: 'Sunset Blox', rarity: 'uncommon', priceCents: 400 },
+  { id: 'bg_lava', type: 'background', name: 'Lava Flow', rarity: 'rare', priceCents: 500 },
+  { id: 'bg_ice', type: 'background', name: 'Frozen Peak', rarity: 'rare', priceCents: 600 },
+  { id: 'bg_neon', type: 'background', name: 'Neon City', rarity: 'epic', priceCents: 700 },
+  { id: 'bg_galaxy', type: 'background', name: 'Galaxy Swirl', rarity: 'epic', priceCents: 800 },
+  { id: 'bg_aurora', type: 'background', name: 'Northern Lights', rarity: 'legendary', priceCents: 900 },
+  { id: 'bg_royal', type: 'background', name: 'Royal Gold', rarity: 'legendary', priceCents: 1000 }
 ];
+// Built-in background art: pure CSS (no outside images).
+const BACKGROUND_CSS = {
+  bg_midnight: 'linear-gradient(rgba(0,229,255,.08) 1px,transparent 1px) 0 0/22px 22px,linear-gradient(90deg,rgba(0,229,255,.08) 1px,transparent 1px) 0 0/22px 22px,linear-gradient(160deg,#0b1020,#05070d)',
+  bg_ocean: 'radial-gradient(120% 90% at 20% 0%,#1b6fb8 0,transparent 60%),radial-gradient(90% 80% at 100% 100%,#0b3d6b 0,transparent 60%),linear-gradient(180deg,#06213d,#020b16)',
+  bg_forest: 'radial-gradient(80% 70% at 15% 20%,#2f9b5f 0,transparent 60%),radial-gradient(70% 70% at 90% 80%,#14532d 0,transparent 65%),linear-gradient(160deg,#0b2a1a,#04110a)',
+  bg_sunset: 'linear-gradient(180deg,#ff8a3d 0,#ff4f7b 45%,#5b2a86 80%,#1e1238 100%)',
+  bg_lava: 'radial-gradient(60% 60% at 30% 100%,#ff6a00 0,transparent 70%),radial-gradient(50% 50% at 80% 90%,#ff2d00 0,transparent 70%),linear-gradient(180deg,#1a0500,#3d0b00)',
+  bg_ice: 'radial-gradient(80% 60% at 70% 0%,#e7fbff 0,transparent 55%),linear-gradient(160deg,#9fe3ff 0,#3a8cc7 55%,#0e2a45 100%)',
+  bg_neon: 'linear-gradient(90deg,rgba(255,0,170,.18) 1px,transparent 1px) 0 0/28px 28px,radial-gradient(70% 90% at 10% 100%,#ff00aa 0,transparent 55%),radial-gradient(70% 90% at 90% 0%,#00e5ff 0,transparent 55%),linear-gradient(160deg,#14002a,#05000d)',
+  bg_galaxy: 'radial-gradient(1px 1px at 20% 30%,#fff 50%,transparent 51%) 0 0/60px 60px,radial-gradient(1px 1px at 70% 60%,#cdd6ff 50%,transparent 51%) 0 0/80px 80px,radial-gradient(70% 70% at 60% 40%,#6a3cff 0,transparent 60%),radial-gradient(60% 60% at 20% 80%,#ff4fd8 0,transparent 60%),linear-gradient(160deg,#0b0620,#020107)',
+  bg_aurora: 'radial-gradient(80% 50% at 30% 10%,rgba(46,230,166,.85) 0,transparent 60%),radial-gradient(70% 50% at 80% 20%,rgba(123,97,255,.8) 0,transparent 60%),linear-gradient(180deg,#071a2a,#020810)',
+  bg_royal: 'radial-gradient(70% 80% at 50% 0%,rgba(255,224,138,.55) 0,transparent 60%),repeating-linear-gradient(45deg,rgba(255,211,77,.08) 0 10px,transparent 10px 20px),linear-gradient(160deg,#3a2400,#120b00)'
+};
+// Uploaded backgrounds (owner) live in settings.shop.customBackgrounds and are added to the
+// catalog here, so buying, gifting and equipping work exactly like the built-in ones.
+const CUSTOM_BG_FILE = /^bgc_[a-f0-9]{16}\.(png|jpg|webp)$/;
+function registerCustomBackgrounds(db) {
+  for (let i = ITEMS.length - 1; i >= 0; i--) if (ITEMS[i].custom) { ITEM_BY_ID.delete(ITEMS[i].type + ':' + ITEMS[i].id); ITEMS.splice(i, 1); }
+  for (const b of db?.settings?.shop?.customBackgrounds || []) {
+    if (!b || !/^bgc_[a-f0-9]{16}$/.test(String(b.id)) || !CUSTOM_BG_FILE.test(String(b.file)) || b.removedAt) continue;
+    const item = { id: b.id, type: 'background', name: String(b.name || 'Background').slice(0, 40), rarity: RARITIES[b.rarity] ? b.rarity : 'rare', priceCents: Math.max(50, Math.round(Number(b.priceCents) || 100)), custom: true, file: b.file, hidden: b.enabled === false };
+    ITEMS.push(item); ITEM_BY_ID.set('background:' + item.id, item);
+  }
+}
+// CSS for a background id (or '' for none). Uploaded files are served from /bg/<file>.
+function backgroundCss(itemId) {
+  if (BACKGROUND_CSS[itemId]) return BACKGROUND_CSS[itemId];
+  const item = ITEM_BY_ID.get('background:' + itemId);
+  return item && item.custom && CUSTOM_BG_FILE.test(item.file) ? "url('/bg/" + item.file + "') center/cover no-repeat,#0b0b10" : '';
+}
 const ITEM_BY_ID = new Map(ITEMS.map((x) => [x.type + ':' + x.id, x]));
-const LOCKER_FIELD = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders' };
+const LOCKER_FIELD = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders', background: 'ownedBackgrounds' };
 
 function findItem(type, itemId) { return ITEM_BY_ID.get(type + ':' + itemId) || null; }
 function rarityOf(type, itemId) { return findItem(type, itemId)?.rarity || null; }
@@ -100,7 +142,7 @@ const BASE_COSMETICS = {
   border: [['cyan', 'Cyan'], ['scarlet', 'Scarlet'], ['gold', 'Gold'], ['diamond', 'Diamond']]
 };
 function allCosmetics() {
-  const out = { avatar: [...BASE_COSMETICS.avatar, ...STARTER_AVATARS.map((x) => [x.id, x.name + ' (starter)'])], title: [...BASE_COSMETICS.title], border: [...BASE_COSMETICS.border], sticker: [] };
+  const out = { avatar: [...BASE_COSMETICS.avatar, ...STARTER_AVATARS.map((x) => [x.id, x.name + ' (starter)'])], title: [...BASE_COSMETICS.title], border: [...BASE_COSMETICS.border], background: [], sticker: [] };
   for (const item of ITEMS) out[item.type].push([item.id, item.name + ' (' + RARITIES[item.rarity].name + ')']);
   for (const st of require('./stickers').STICKERS) out.sticker.push([st.id, st.name]);
   return out;
@@ -140,7 +182,7 @@ function owns(user, item) { return (user[LOCKER_FIELD[item.type]] || []).include
 
 function buyItem(db, user, type, itemId, nowMs = Date.now()) {
   const item = findItem(type, itemId);
-  if (!item) return { error: 'That item is not in the shop.' };
+  if (!item || item.hidden) return { error: 'That item is not in the shop.' };
   if (owns(user, item)) return { error: 'You already own ' + item.name + '.' };
   const { priceCents } = priceFor(item, nowMs);
   if (userBalance(db, user.id) < priceCents) return { error: 'You need ' + money(priceCents) + ' for ' + item.name + '.' };
@@ -355,7 +397,7 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
   return { ok: true, amountCents: cents, at: now() };
 }
 
-module.exports = {
+module.exports = { BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
   RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
   findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip,
   SHOP_DEFAULTS, shopSettings, matchLimitFor, autoWinMs, STARTER_AVATARS, randomStarterAvatar, allCosmetics, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool

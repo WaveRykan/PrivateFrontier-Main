@@ -207,7 +207,8 @@ const ROBLOX_NAME = /^[A-Za-z0-9_]{3,20}$/;
 function useRobloxName(db, user, nowIso = new Date().toISOString()) {
   const c = user?.connections?.roblox;
   const name = c && c.connected ? String(c.username || '') : '';
-  if (!ROBLOX_NAME.test(name)) return false;
+  // A Roblox name with a slur or very bad word is never copied onto TokenBlox.
+  if (!ROBLOX_NAME.test(name) || require('./badwords').badName(name)) return false;
   let changed = false;
   if (user.username !== name) {
     const lower = name.toLowerCase();

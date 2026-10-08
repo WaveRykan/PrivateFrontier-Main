@@ -305,7 +305,7 @@ function clearReferralCookie() {
 function sanitizeDiscordUsername(identity, db) {
   const source = String(identity.global_name || identity.username || 'player');
   let base = source.replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').slice(0, 20);
-  if (base.length < 3) base = ('user_' + identity.id.slice(-6)).slice(0, 20);
+  if (base.length < 3 || require('./lib/badwords').badName(source)) base = ('user_' + identity.id.slice(-6)).slice(0, 20);
   let candidate = base;
   let n = 2;
   const used = (name) => db.users.some((u) => u.username.toLowerCase() === name.toLowerCase() || (u.previousUsernames || []).some((x) => String(x.username || '').toLowerCase() === name.toLowerCase()));
@@ -498,32 +498,33 @@ function rateLimitWait(key, limit, windowMs) {
   while (rateBuckets.size > 50000) rateBuckets.delete(rateBuckets.keys().next().value);
   return bucket.count > limit ? Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000)) : 0;
 }
+// What a player without a linked Roblox account may still do: link Roblox, finish setup, ask
+// support for help, read notifications and sign out.
+const ROBLOX_FREE_ACTIONS = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/)/;
 // Minimum wait between repeats of one action by the same player: [path, ms, what they can do].
 const ACTION_COOLDOWNS = [
-  [/^\/support$/, 120000, 'open another ticket'],
-  [/^\/support\/[^/]+\/reply$/, 3000, 'send another reply'],
   [/^\/support\/[^/]+\/(reopen-request|emergency)$/, 60000, 'do that again'],
   [/^\/support\/[^/]+\/(feedback|cancel)$/, 5000],
-  [/^\/matches\/create$/, 15000, 'create another match'],
+  [/^\/matches\/create$/, 2000, 'create another match'],
   [/^\/matches\/quick$/, 5000, 'use Quick Match again'],
   [/^\/matches\/code$/, 3000, 'try another code'],
-  [/^\/matches\/[^/]+\/join$/, 3000, 'join again'],
-  [/^\/matches\/[^/]+\/chat$/, 1200, 'send another message'],
+  [/^\/matches\/[^/]+\/chat$/, 500, 'send another message'],
+  [/^\/matches\/[^/]+\/join$/, 300, 'join again'],
+  [/^\/support\/[^/]+\/reply$/, 300, 'send another reply'],
   [/^\/matches\/[^/]+\/sticker$/, 4000, 'send another sticker'],
   [/^\/matches\/[^/]+\/(cancel-before-start|cancel-vote|decline-challenge)$/, 4000],
-  [/^\/matches\/[^/]+\/call-staff$/, 120000, 'call staff again'],
   [/^\/matches\/[^/]+\/(report|evidence)$/, 5000, 'send that again'],
   [/^\/matches\/[^/]+\/(host-server|regenerate-code)$/, 5000],
   [/^\/matches\/[^/]+\/(no-show|here|ready|next|offer|rematch)$/, 2000],
   [/^\/matches\/presets\//, 2000],
   [/^\/players\/[^/]+\/marker$/, 3000],
-  [/^\/wallet\/tip$/, 10000, 'send another tip'],
-  [/^\/wallet\/token-request$/, 60000, 'request Tokens again'],
+  [/^\/wallet\/tip$/, 1000, 'send another tip'],
+  [/^\/wallet\/token-request$/, 15000, 'request Tokens again'],
   [/^\/wallet\/redeem$/, 5000, 'redeem another code'],
   [/^\/shop\/(buy|vip|gift|sticker|tool)$/, 4000],
   [/^\/giveaways\/[^/]+\/enter$/, 3000],
-  [/^\/teams\/create$/, 30000, 'create another team'],
-  [/^\/teams\/[^/]+\/invite$/, 10000, 'send another invite'],
+  [/^\/teams\/create$/, 1000, 'create another team'],
+  [/^\/teams\/[^/]+\/invite$/, 1000, 'send another invite'],
   [/^\/teams\/[^/]+\/(leave|remove|role|transfer|delete)$/, 3000],
   [/^\/teams\/invites\/[^/]+\/(accept|decline)$/, 2000],
   [/^\/tournaments\/[^/]+\/(join|withdraw|check-in|queue|leave-queue)$/, 4000],
@@ -810,9 +811,10 @@ async function handler(req, res) {
       }
       if (user.bannedAt) return sendJson(res, 403, { message: 'TokenBlox access is restricted for this user.' });
       {
-        const latest = db.supportRequests.filter((r) => r.userId === user.id).reduce((m, r) => Math.max(m, Date.parse(r.createdAt || 0) || 0), 0);
-        if (Date.now() - latest < 120000) return sendJson(res, 429, { message: 'Please wait ' + Math.ceil((120000 - (Date.now() - latest)) / 1000) + ' seconds before opening another ticket.' });
-        if (db.supportRequests.filter((r) => r.userId === user.id && ['open', 'escalated'].includes(String(r.status || ''))).length >= 3) return sendJson(res, 429, { message: 'You already have 3 open tickets. Finish one before opening another.' });
+        // One open ticket at a time; a new one 15 seconds after the last one closed.
+        if (db.supportRequests.some((r) => r.userId === user.id && ['open', 'escalated'].includes(String(r.status || '')))) return sendJson(res, 429, { message: 'You already have an open ticket. Use that one, or wait until it is closed.' });
+        const lastClosed = db.supportRequests.filter((r) => r.userId === user.id && r.resolvedAt).reduce((m, r) => Math.max(m, Date.parse(r.resolvedAt) || 0), 0);
+        if (Date.now() - lastClosed < 15000) return sendJson(res, 429, { message: 'Please wait ' + Math.ceil((15000 - (Date.now() - lastClosed)) / 1000) + ' seconds after your last ticket closed.' });
       }
 
       let match = null;
@@ -968,6 +970,7 @@ async function handler(req, res) {
       const discordId = String(body.discordId || '').trim();
       if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
       const staffUser = db.users.find((u) => u.discordId === discordId);
+      if (!roles.can(db, staffUser, 'ticket_tools')) return sendJson(res, 403, { message: 'You need the Ticket queue tools permission on TokenBlox to do this.' });
       const who = { actorUserId: staffUser?.id || null, actorDiscordId: discordId, actorName: staffUser ? '@' + staffUser.username : 'Discord staff' };
       const result = queueAction[2] === 'hold' ? v9.holdTicket(db, request, { ...who, hold: body.hold !== false }) : v9.closeUnclaimedTicket(db, request, { ...who, reason: body.reason });
       if (result.error) return sendJson(res, 409, { message: result.error });
@@ -1148,6 +1151,9 @@ async function handler(req, res) {
       const previousClaim = request.claimedByDiscordId || null;
       if (previousClaim && previousClaim !== discordId && !takeover) {
         return sendJson(res, 409, { message: 'This ticket is already claimed.' });
+      }
+      if (previousClaim && previousClaim !== discordId && !roles.can(db, db.users.find((u) => u.discordId === discordId), 'ticket_takeover')) {
+        return sendJson(res, 403, { message: 'Taking over a claimed ticket needs the Take over tickets permission on TokenBlox.' });
       }
       request.claimedByDiscordId = discordId;
       request.claimedAt = now();
@@ -1362,11 +1368,24 @@ async function handler(req, res) {
 
   // Per-player budgets for actions, on top of the per-address ones (several players can share
   // one address). Wallet, Shop and gift card actions get a tighter budget.
-  if (req.method === 'POST' && preAuth.user) {
+  // Joining a match and replying to a ticket are never limited per player.
+  if (req.method === 'POST' && preAuth.user && !/^\/matches\/[^/]+\/join$|^\/support\/[^/]+\/reply$/.test(pathname)) {
     const routeKey = pathname.replace(/[a-z]{3}_[a-f0-9]+/g, ':id').replace(/\/players\/[^/]+/, '/players/:name');
     const money = /^\/(wallet|shop|vip|gift|giveaways)/.test(pathname);
     const wait = rateLimitWait('u:' + preAuth.user.id + ':' + routeKey, money ? 15 : 40, 60000);
     if (wait) return tooManyRequests(req, res, requestIp, wait, preAuth.user);
+  }
+
+  // No Roblox account, no actions: players without a linked Roblox account can look around but
+  // cannot play, join, buy, use teams or anything else until they verify Roblox. Staff are not
+  // gated, and nothing is gated while Roblox linking itself is switched off.
+  if (req.method === 'POST' && preAuth.user && !preAuth.user.isAdmin && !preAuth.user.connections?.roblox?.connected
+      && !ROBLOX_FREE_ACTIONS.test(pathname) && !onboarding.needsSetup(preAuth.user) && require('./lib/connections').configured('roblox')) {
+    const text = 'Verify your Roblox account first. Until it is linked you cannot play, join, buy or use teams.';
+    if (/json/i.test(String(req.headers.accept || '')) || pathname.startsWith('/api/')) return sendJson(res, 403, { message: text, popup: 'roblox_required' });
+    let back = '/dashboard';
+    try { const ref = new URL(String(req.headers.referer || ''), 'http://x'); if (ref.host === String(req.headers.host || '') && ref.pathname.startsWith('/')) back = ref.pathname; } catch {}
+    return redirect(res, back + '?popup=roblox_required&msg=' + encodeURIComponent(text));
   }
 
   // Anti-spam: a minimum wait between repeats of the same action by one player (on top of the
@@ -1653,6 +1672,7 @@ async function handler(req, res) {
     const owned = db.teams.filter((t) => t.ownerId === auth.user.id).length;
     const memberOf = db.teams.filter((t) => (t.memberIds || []).includes(auth.user.id)).length;
     const invalid = !/^[A-Za-z0-9 _.-]{2,28}$/.test(name) ? 'Team name must be 2–28 characters.'
+      : require('./lib/badwords').badName(name) ? 'That team name cannot be used. Pick another one.'
       : db.teams.some((t) => t.name.toLowerCase() === name.toLowerCase()) ? 'That team name is already taken.'
       : owned >= 5 ? 'You can own up to 5 teams.'
       : memberOf >= 12 ? 'You are already in the maximum number of teams.'
@@ -1942,11 +1962,12 @@ async function handler(req, res) {
     const openCount = openRequests.length;
     const duplicate = openRequests.find((r) => r.category === category && String(r.matchId || '') === String(matchId || ''));
     const latest = db.supportRequests.filter((r) => r.userId === auth.user.id).slice().sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
-    const cooldownActive = latest && Date.now() - new Date(latest.createdAt).getTime() < 30000;
+    // One open ticket at a time; a new one 15 seconds after the last one closed.
+    const lastClosedMs = db.supportRequests.filter((r) => r.userId === auth.user.id && r.resolvedAt).reduce((m, r) => Math.max(m, Date.parse(r.resolvedAt) || 0), 0);
+    const cooldownActive = Date.now() - lastClosedMs < 15000;
+    void latest;
 
     let invalid = !categoryInfo ? 'Choose a valid support category.'
-      : duplicate ? 'You already have an open ticket for this same category and match. Please use the existing conversation.'
-      : cooldownActive ? 'Please wait 30 seconds before opening another support ticket.'
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
       : details.length > 3500 ? 'Support details are too long.'
       : !validStreamableUrl(evidenceUrl) ? 'Evidence must be a Streamable link (streamable.com).'
@@ -1967,16 +1988,13 @@ async function handler(req, res) {
       }
     }
 
+    // One open ticket at a time.
+    if (!invalid && openCount) invalid = 'You already have an open ticket. Use that conversation, or wait until it is closed before opening a new one.';
+    if (!invalid && cooldownActive) invalid = 'Please wait ' + Math.ceil((15000 - (Date.now() - lastClosedMs)) / 1000) + ' seconds after your last ticket closed before opening a new one.';
     if (invalid) return send(res, 400, views.supportPage(db, auth.user, invalid, matchId));
 
-    // Problems with a match are solved inside that match's chat, where staff and both sides
-    // talk together, instead of a separate ticket.
-    if (match && [match.creatorId, match.joinerId, ...(match.creatorPlayerIds || []), ...(match.joinerPlayerIds || [])].includes(auth.user.id)) {
-      const reason = ['not_marking', 'cheating', 'rules', 'match_issue'].includes(category) ? category : 'other';
-      const result = v9.callStaff(db, match, auth.user, { reason, details: details + (evidenceUrl ? ' · Proof: ' + evidenceUrl : '') });
-      saveDb(db);
-      return redirect(res, '/matches/' + match.id + '?msg=' + encodeURIComponent(result.already ? 'Staff are already called for this match. Your message was added to the match chat.' : 'Staff have been called into this match chat. Talk to them there.'));
-    }
+    // A ticket is always a ticket. Call staff in the match room is the fast way for a match
+    // being played; the two are never mixed.
 
     const request = {
       id: id('sup'),
@@ -2426,7 +2444,7 @@ async function handler(req, res) {
   // prizes already paid, their ledger entries and player stats stay exactly as they are.
   const deleteTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/delete$/);
   if (req.method === 'POST' && deleteTournament) {
-    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const auth = requirePermission(req, res, db, 'delete_content'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === deleteTournament[1] && !item.deletedAt);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     if (!['completed', 'cancelled'].includes(String(tournament.status))) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Only finished or cancelled tournaments can be deleted. Cancel it first.'));
