@@ -186,7 +186,7 @@ function buyItem(db, user, type, itemId, nowMs = Date.now()) {
   if (owns(user, item)) return { error: 'You already own ' + item.name + '.' };
   const { priceCents } = priceFor(item, nowMs);
   if (userBalance(db, user.id) < priceCents) return { error: 'You need ' + money(priceCents) + ' for ' + item.name + '.' };
-  appendLedger(db, { userId: user.id, amountCents: -priceCents, type: 'shop_purchase', note: 'Shop: ' + item.name + ' (' + RARITIES[item.rarity].name + ' ' + item.type + ')' });
+  require('./finance').debit(db, { userId: user.id, amountCents: priceCents, type: 'shop_purchase', note: 'Shop: ' + item.name + ' (' + RARITIES[item.rarity].name + ' ' + item.type + ')' });
   const field = LOCKER_FIELD[item.type];
   user[field] = Array.isArray(user[field]) ? user[field] : [];
   user[field].push(item.id);
@@ -201,7 +201,7 @@ function buyVip(db, user, nowMs = Date.now()) {
   const startMs = Math.max(nowMs, Date.parse(user.vipUntil || 0) || 0);
   user.vipUntil = new Date(startMs + vipDays * 86400000).toISOString();
   user.vipReminderFor = null;
-  appendLedger(db, { userId: user.id, amountCents: -vipCents, type: 'vip_purchase', note: 'VIP for ' + vipDays + ' days' });
+  require('./finance').debit(db, { userId: user.id, amountCents: vipCents, type: 'vip_purchase', note: 'VIP for ' + vipDays + ' days' });
   audit(db, { actorUserId: user.id, action: 'vip_bought', targetType: 'user', targetId: user.id, after: { vipUntil: user.vipUntil } });
   notify(db, user.id, 'shop', 'You are VIP', 'VIP is active until ' + new Date(user.vipUntil).toUTCString().slice(5, 22) + ' UTC. It does not renew by itself.', '/shop?tab=vip');
   return { ok: true, vipUntil: user.vipUntil };
@@ -291,7 +291,7 @@ function buySticker(db, user, stickerId) {
   if (!item) return { error: 'That sticker is not in the shop.' };
   if (ownsSticker(user, item.id)) return { error: 'You already own the ' + item.name + ' sticker.' };
   if (userBalance(db, user.id) < item.priceCents) return { error: 'You need ' + money(item.priceCents) + ' for the ' + item.name + ' sticker.' };
-  appendLedger(db, { userId: user.id, amountCents: -item.priceCents, type: 'shop_purchase', note: 'Shop: ' + item.name + ' sticker' });
+  require('./finance').debit(db, { userId: user.id, amountCents: item.priceCents, type: 'shop_purchase', note: 'Shop: ' + item.name + ' sticker' });
   user.ownedStickers = Array.isArray(user.ownedStickers) ? user.ownedStickers : [];
   user.ownedStickers.push(item.id);
   audit(db, { actorUserId: user.id, action: 'shop_sticker_bought', targetType: 'user', targetId: user.id, after: { stickerId: item.id, priceCents: item.priceCents } });
@@ -321,7 +321,7 @@ function giftItem(db, sender, recipient, kind, itemId, { sharedNetwork = false, 
     give = () => { const field = LOCKER_FIELD[item.type]; recipient[field] = Array.isArray(recipient[field]) ? recipient[field] : []; recipient[field].push(item.id); };
   }
   if (userBalance(db, sender.id) < priceCents) return { error: 'You need ' + money(priceCents) + ' to gift ' + name + '.' };
-  appendLedger(db, { userId: sender.id, amountCents: -priceCents, type: 'shop_gift', note: 'Gift for @' + recipient.username + ': ' + name });
+  require('./finance').debit(db, { userId: sender.id, amountCents: priceCents, type: 'shop_gift', note: 'Gift for @' + recipient.username + ': ' + name });
   give();
   audit(db, { actorUserId: sender.id, action: 'shop_gift_sent', targetType: 'user', targetId: recipient.id, after: { kind, itemId, priceCents } });
   notify(db, recipient.id, 'shop', 'You got a gift', '@' + sender.username + ' gave you ' + name + '.', kind === 'sticker' ? '/shop?tab=stickers' : '/profile?customize=1');
@@ -358,7 +358,7 @@ function useTool(db, user, toolId, nowMs = Date.now()) {
     if (wait > 0) return { error: 'You can reset again in ' + Math.ceil(wait / 86400000) + ' day' + (Math.ceil(wait / 86400000) === 1 ? '' : 's') + '.' };
   }
   if (userBalance(db, user.id) < priceCents) return { error: tool.name + ' costs ' + money(priceCents) + '.' };
-  appendLedger(db, { userId: user.id, amountCents: -priceCents, type: 'shop_tool', note: 'Shop: ' + tool.name });
+  require('./finance').debit(db, { userId: user.id, amountCents: priceCents, type: 'shop_tool', note: 'Shop: ' + tool.name });
   const before = { statsResetAt: user.statsResetAt || null, earningsResetAt: user.earningsResetAt || null, streakShields: Number(user.streakShields || 0) };
   const at = new Date(nowMs).toISOString();
   if (tool.id === 'streak_shield') user.streakShields = Number(user.streakShields || 0) + 1;
@@ -390,8 +390,9 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
   if (cents > left) return { error: left > 0 ? 'You can tip ' + money(left) + ' more today (limit ' + money(TIP_DAILY_LIMIT_CENTS) + ' a day).' : 'You reached today\'s tip limit of ' + money(TIP_DAILY_LIMIT_CENTS) + '.' };
   if (sharedNetwork) return { error: 'Tips between accounts on the same internet connection are not allowed.' };
   const tipId = id('tip');
-  appendLedger(db, { userId: sender.id, amountCents: -cents, type: 'tip_sent', note: 'Tip to @' + recipient.username, tipId });
-  appendLedger(db, { userId: recipient.id, amountCents: cents, type: 'tip_received', note: 'Tip from @' + sender.username, tipId });
+  require('./finance').debit(db, { userId: sender.id, amountCents: cents, type: 'tip_sent', note: 'Tip to @' + recipient.username, tipId });
+  // Tips always arrive as promotional Tokens: paid value can never be passed to another account.
+  appendLedger(db, { userId: recipient.id, amountCents: cents, type: 'tip_received', pool: 'promo', note: 'Tip from @' + sender.username, tipId });
   audit(db, { actorUserId: sender.id, action: 'tip_sent', targetType: 'user', targetId: recipient.id, after: { amountCents: cents, tipId } });
   notify(db, recipient.id, 'tip_received', 'You got a tip', '@' + sender.username + ' tipped you ' + money(cents) + '.', '/transactions');
   return { ok: true, amountCents: cents, at: now() };

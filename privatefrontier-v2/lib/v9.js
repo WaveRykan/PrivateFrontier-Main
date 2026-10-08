@@ -277,8 +277,8 @@ function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryC
   };
   db.matches.push(match);
   const note=double?'Double rematch entry locked':'Rematch entry locked';
-  appendLedger(db,{userId:match.creatorId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note});
-  appendLedger(db,{userId:match.joinerId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note});
+  require('./finance').debit(db,{userId:match.creatorId,amountCents:entryCents,type:'match_lock',matchId:match.id,note});
+  require('./finance').debit(db,{userId:match.joinerId,amountCents:entryCents,type:'match_lock',matchId:match.id,note});
   addSystem(match,lockedText,'rematch_offer',actor.id,{sourceMatchId:old.id,offerId});
   for(const uid of all)notify(db,uid,'match_found',double?'Double rematch ready':'Rematch ready',notifyText,'/matches/'+match.id);
   return {match};
@@ -340,7 +340,7 @@ function coverTeammate(db,m,captain,mateId){
   const entry=Number(m.entryCents||0);
   if(userBalance(db,captain.id)<entry)return {error:'You need '+money(entry)+' available to cover your teammate.'};
   const mate=db.users.find(u=>u.id===mateId);
-  appendLedger(db,{userId:captain.id,amountCents:-entry,type:'match_lock',matchId:m.id,note:'Covered entry for @'+(mate?.username||'teammate')});
+  require('./finance').debit(db,{userId:captain.id,amountCents:entry,type:'match_lock',matchId:m.id,note:'Covered entry for @'+(mate?.username||'teammate')});
   m.coveredBy={...(m.coveredBy||{}),[mateId]:captain.id};
   addSystem(m,'@'+captain.username+' covers @'+(mate?.username||'teammate')+'\'s entry.','cover',captain.id,{mateId});
   notify(db,mateId,'match_joined','Your entry is covered','@'+captain.username+' paid your '+money(entry)+' entry. Press Ready without paying.','/matches/'+m.id);
@@ -383,8 +383,9 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
       const extra=remainder>0&&(shareTotal===0||shares[i]>0)?1:0;remainder-=extra;
       const payout=parts[i]+extra;
       if(payout<=0){winnerPayouts.push({userId:uid,amountCents:0,covered:true});continue;}
-      appendLedger(db,{userId:uid,amountCents:payout,type:'match_prize',matchId:match.id,note:'Match prize'});
-      winnerPayouts.push({userId:uid,amountCents:payout});
+      // Own stake back in its own funding pools, the rest (won from opponents) as promo.
+      const paid=require('./finance').payPrize(db,{matchId:match.id,userId:uid,payout,note:'Match prize'});
+      winnerPayouts.push({userId:uid,amountCents:payout,pools:paid.pools});
     }
     appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% TokenBlox platform fee'});
   }
@@ -446,7 +447,8 @@ function refund(db,match,reason='Match cancelled',status='cancelled'){
     // decision change included), never more than was taken.
     const held=entryHeld(db,match.id,uid);
     if(held>0){
-      appendLedger(db,{userId:uid,amountCents:held,type:'match_refund',matchId:match.id,note:reason});
+      // Back into exactly the funding pools the entry came from.
+      require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:reason});
       refunded.push(uid);
     }
   }
@@ -613,7 +615,7 @@ function createMatch(db,user,raw={}){
   if(invited&&creatorPlayerIds.includes(invited.id))return {error:'You cannot challenge your own teammate.'};
   const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,firstToLabel,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||20)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
   db.matches.push(match);
-  appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+  require('./finance').debit(db,{userId:user.id,amountCents:entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
   addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'created',user.id);
   if(coverMate){const c=coverTeammate(db,match,user,teammate.id);if(c.error){refund(db,match,'Cover failed: '+c.error);return {error:c.error};}}
   if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','A player challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
@@ -948,7 +950,7 @@ async function handle(ctx){
     if(p.unlinkFeeCents){
       if(featurePaused(db,'transactions'))return back('Token account changes are temporarily unavailable.');
       if(userBalance(db,auth.user.id)<p.unlinkFeeCents)return back('You need '+money(p.unlinkFeeCents)+' to disconnect '+p.label+'.');
-      appendLedger(db,{userId:auth.user.id,amountCents:-p.unlinkFeeCents,type:'roblox_unlink',note:p.label+' account unlink fee',actorUserId:auth.user.id});
+      require('./finance').debit(db,{userId:auth.user.id,amountCents:p.unlinkFeeCents,type:'roblox_unlink',note:p.label+' account unlink fee',actorUserId:auth.user.id});
     }
     const before={...c};
     auth.user.connections[key]={connected:false,username:null,userId:null,connectedAt:null,previousUserId:c.userId||null,relinkAvailableAt:p.relinkCooldownHours?new Date(Date.now()+p.relinkCooldownHours*3600000).toISOString():null};
@@ -1533,7 +1535,7 @@ async function handle(ctx){
     }
     if(match.status!=='waiting'||match.joinerId)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Someone else joined this match first.')),true;
     match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
-    appendLedger(db,{userId:auth.user.id,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+    require('./finance').debit(db,{userId:auth.user.id,amountCents:match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
     addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'joined',auth.user.id);
     if(coverMate)coverTeammate(db,match,auth.user,joinerTeammate.id);
     for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined','Opponent side joined','The opposing roster joined your match. Ready up when prepared.','/matches/'+match.id);
@@ -1578,7 +1580,7 @@ async function handle(ctx){
       }else if(!hasEntryLock(db,m.id,auth.user.id)&&!coveredBy(m,auth.user.id)){
         if(auth.user.maxEntryCents&&Number(m.entryCents)>Number(auth.user.maxEntryCents))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This entry is above your personal maximum entry setting. Change it in Settings if you still want to play.')),true;
         if(userBalance(db,auth.user.id)<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
-        appendLedger(db,{userId:auth.user.id,amountCents:-Number(m.entryCents||0),type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
+        require('./finance').debit(db,{userId:auth.user.id,amountCents:Number(m.entryCents||0),type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
         addSystem(m,'@'+auth.user.username+' committed '+money(m.entryCents)+' and is ready.','ready',auth.user.id);
       }else addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);
       m.readyUserIds.push(auth.user.id);
@@ -2205,7 +2207,8 @@ async function handle(ctx){
       if(capError){saveDb(db);return redirect(res,moderation.withMsg(back,capError)),true}
     }
     if(Math.abs(amountCents)>=100000)require('./security').logEvent(db,{type:'large_token_adjustment',severity:'medium',userId:auth.user.id,detail:'@'+auth.user.username+' '+(amountCents>0?'added ':'removed ')+money(Math.abs(amountCents))+(amountCents>0?' to':' from')+' @'+target.username+': '+reason.slice(0,120)});
-    const tx=appendLedger(db,{userId:target.id,amountCents,type:'admin_adjustment',note:reason,actorUserId:auth.user.id});
+    // Staff and owner Token grants are always promotional; removals take promo first.
+    const tx=amountCents>0?appendLedger(db,{userId:target.id,amountCents,type:'admin_adjustment',pool:'promo',note:reason,actorUserId:auth.user.id}):require('./finance').debit(db,{userId:target.id,amountCents:-amountCents,type:'admin_adjustment',note:reason,actorUserId:auth.user.id});
     moderation.addHistory(target,{action:'tokens',reason,amountCents,transactionId:tx.id,byUserId:auth.user.id});
     audit(db,{actorUserId:auth.user.id,action:'token_admin_adjustment',targetType:'user',targetId:target.id,after:{transactionId:tx.id,amountCents,reason}});
     notify(db,target.id,'wallet','Token balance adjusted',(amountCents>0?'+':'')+money(amountCents)+' · '+reason,'/transactions');
@@ -2356,7 +2359,7 @@ function changeMatchDecision(db,owner,match,outcome,reason){
   if(newWinner&&matchPlayerIds(match).some(uid=>!entryPaid(db,match,uid)))return {error:'Not every player had paid an entry (the match never started), so it can only stay refunded.'};
   const before={status:match.status,winnerId:match.winnerId||null};
   if(match.status==='settled'){
-    for(const pay of (match.winnerPayouts||[]).filter(x=>Number(x.amountCents||0)>0))appendLedger(db,{userId:pay.userId,amountCents:-Number(pay.amountCents||0),type:'decision_reversal',matchId:match.id,note:'The owner changed the result of this match',actorUserId:owner.id});
+    for(const pay of (match.winnerPayouts||[]).filter(x=>Number(x.amountCents||0)>0))require('./finance').reversePayout(db,{matchId:match.id,userId:pay.userId,amountCents:Number(pay.amountCents||0),pools:pay.pools||null,note:'The owner changed the result of this match',actorUserId:owner.id});
     if(match.feeCents)appendLedger(db,{userId:null,amountCents:-Number(match.feeCents),type:'platform_fee',matchId:match.id,note:'Fee returned (result changed)'});
     for(const [uid,delta] of Object.entries(match.ratingDeltas||{})){
       const u=db.users.find(x=>x.id===uid);if(!u)continue;
@@ -2370,12 +2373,12 @@ function changeMatchDecision(db,owner,match,outcome,reason){
     match.ratingApplied=false;match.ratingDeltas=null;match.winnerId=null;match.winnerPlayerIds=[];match.winnerPayouts=[];match.prizeCents=0;match.feeCents=0;
   }
   if(newWinner){
-    if(refunded)for(const uid of matchPlayerIds(match))if(hasEntryLock(db,match.id,uid)&&entryHeld(db,match.id,uid)<=0&&expectedEntry(match,uid)>0)appendLedger(db,{userId:uid,amountCents:-expectedEntry(match,uid),type:'match_lock',matchId:match.id,note:'Entry locked again (the owner changed the result)',actorUserId:owner.id});
+    if(refunded)for(const uid of matchPlayerIds(match))if(hasEntryLock(db,match.id,uid)&&entryHeld(db,match.id,uid)<=0&&expectedEntry(match,uid)>0)require('./finance').debit(db,{userId:uid,amountCents:expectedEntry(match,uid),type:'match_lock',matchId:match.id,note:'Entry locked again (the owner changed the result)',actorUserId:owner.id});
     match.status='staff_review';
     settle(db,match,newWinner,'owner','Owner changed the decision: '+reason);
   }else{
     const back=[];
-    for(const uid of matchPlayerIds(match)){const held=entryHeld(db,match.id,uid);if(held>0){appendLedger(db,{userId:uid,amountCents:held,type:'match_refund',matchId:match.id,note:'Refunded (the owner changed the result)'});back.push(uid);}}
+    for(const uid of matchPlayerIds(match)){const held=entryHeld(db,match.id,uid);if(held>0){require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:'Refunded (the owner changed the result)'});back.push(uid);}}
     match.status='no_contest';match.cancelledAt=now();match.cancelReason='Owner decision: '+reason;
     addSystem(match,'The owner changed the result to no contest. Every locked entry was refunded.','no_contest',owner.id);
     for(const uid of matchPlayerIds(match))notify(db,uid,'match_cancelled','Match result changed','The owner changed this match to no contest: '+reason,'/matches/'+match.id);
@@ -2395,7 +2398,8 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     case 'token_admin_adjustment':case 'token_request_approve':{
       const tx=db.ledger.find(e=>e.id===(a.transactionId||''));
       if(!tx||!tx.userId)return {error:'The original transaction was not found.'};
-      appendLedger(db,{userId:tx.userId,amountCents:-Number(tx.amountCents||0),type:'admin_adjustment',note,actorUserId:owner.id});
+      // Undo the whole movement in the same funding pools it used.
+      require('./finance').reverseGroup(db,tx,{type:'admin_adjustment',note,actorUserId:owner.id});
       if(event.action==='token_request_approve'){const r=(db.tokenPurchaseRequests||[]).find(x=>x.id===event.targetId);if(r){r.status='rejected';r.decisionReason=note;}}
       notify(db,tx.userId,'security','Token change reversed',money(Math.abs(tx.amountCents))+(tx.amountCents>0?' was taken back. ':' was given back. ')+reason,'/wallet');
       return {ok:true,message:'Tokens reversed.'};

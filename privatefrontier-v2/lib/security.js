@@ -282,7 +282,15 @@ function hasPermanentKey() { return Boolean(getLedgerKey()); }
 function entrySeal(prev, e) {
   const key = getLedgerKey();
   if (!key) return null;
+  // Seal v2 (entries written since the funding classes): every field except the seal itself,
+  // in a fixed key order, so the funding class, note, actor and references are covered too.
+  if (e.sealV === 2) return crypto.createHmac('sha256', key).update('v2|' + (prev || '') + '|' + canonicalEntry(e)).digest('hex').slice(0, 32);
   return crypto.createHmac('sha256', key).update([prev || '', e.id, e.userId || '', Number(e.amountCents || 0), e.type || '', e.matchId || '', e.tournamentId || '', e.createdAt || ''].join('|')).digest('hex').slice(0, 32);
+}
+function canonicalEntry(e) {
+  const out = {};
+  for (const k of Object.keys(e).filter((k) => k !== 'seal' && e[k] !== undefined).sort()) out[k] = e[k];
+  return JSON.stringify(out);
 }
 // Seals every entry that has no seal yet (new entries, and old data the first time).
 function sealLedger(db) {
@@ -328,7 +336,15 @@ function writeLedgerHead(db) {
 function ledgerHeadExists() { return Boolean(readLedgerHead()); }
 // The owner accepts the current ledger after checking it (Admin -> Security): every entry is
 // sealed again from scratch. Recorded in the audit log by the route.
+// Refused once paid (funded) Tokens or real-money records exist: those must never be
+// re-blessed after an edit, only corrected with new, linked entries.
+function resealAllowed(db) {
+  if ((db.ledger || []).some((e) => e.pool && e.pool !== 'promo')) return false;
+  if ((db.finance?.journal || []).length) return false;
+  return true;
+}
 function resealLedger(db) {
+  if (!resealAllowed(db)) throw new Error('The ledger holds paid Tokens or real-money records, so it cannot be accepted as it is. Correct it with new entries instead.');
   for (const e of db.ledger || []) delete e.seal;
   sealLedger(db);
   try { fs.rmSync(headFile(), { force: true }); } catch {}
@@ -360,10 +376,15 @@ function integrityCheck(db, nowMs = Date.now()) {
     const users = new Set(entries.map((e) => e.userId).filter(Boolean));
     for (const uid of users) {
       const mine = entries.filter((e) => e.userId === uid);
-      const locks = mine.filter((e) => e.type === 'match_lock').length, refunds = mine.filter((e) => e.type === 'match_refund').length;
-      const prizes = mine.filter((e) => e.type === 'match_prize').length, reversals = mine.filter((e) => e.type === 'decision_reversal').length;
+      // One movement can be split over funding pools (entries sharing a groupId): count movements.
+      const moves = (type) => new Set(mine.filter((e) => e.type === type).map((e) => e.groupId || e.id)).size;
+      const locks = moves('match_lock'), refunds = moves('match_refund'), prizes = moves('match_prize'), reversals = moves('decision_reversal');
       if (refunds > locks) add('double_refund:' + matchId + ':' + uid, 'high', 'A player got more entry refunds than entries in match ' + matchId + '.');
       if (prizes - reversals > 1) add('double_prize:' + matchId + ':' + uid, 'high', 'A player was paid twice for match ' + matchId + '.');
+      // Per funding pool, a refund can never return more than was locked.
+      const net = {};
+      for (const e of mine) if (e.type === 'match_lock' || e.type === 'match_refund') { const p = e.pool || 'promo'; net[p] = (net[p] || 0) + Number(e.amountCents || 0); }
+      for (const [p, v] of Object.entries(net)) if (v > 0) add('pool_overrefund:' + matchId + ':' + uid + ':' + p, 'high', 'Match ' + matchId + ' returned more ' + p + ' Tokens to a player than were locked.');
     }
     const paidOut = sum(entries.filter((e) => ['match_prize', 'platform_fee', 'decision_reversal', 'match_refund'].includes(e.type)));
     const lockedIn = -sum(entries.filter((e) => e.type === 'match_lock'));
@@ -413,6 +434,8 @@ function integrityCheck(db, nowMs = Date.now()) {
   const tips = new Map();
   for (const e of db.ledger || []) if (e.tipId && (e.type === 'tip_sent' || e.type === 'tip_received')) { const t = tips.get(e.tipId) || { sent: 0, received: 0 }; if (e.type === 'tip_sent') t.sent += -Number(e.amountCents || 0); else t.received += Number(e.amountCents || 0); tips.set(e.tipId, t); }
   for (const [tipId, t] of tips) if (t.received > t.sent) add('tip_overpaid:' + tipId, 'high', 'Tip ' + tipId + ' credited ' + (t.received - t.sent) + ' cents more than was sent.');
+  // Funding classes: paid Tokens only appear with a funding source, and never go below zero.
+  for (const issue of require('./finance').poolIssues(db)) add(issue.key, issue.severity, issue.text);
   // Wallets below zero.
   for (const u of db.users || []) {
     const bal = userBalance(db, u.id);
@@ -548,6 +571,6 @@ module.exports = {
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
   filterRequest, sameOriginRequest, readBody, serialize, queueLength, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
-  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger,
+  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger, resealAllowed,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders
 };

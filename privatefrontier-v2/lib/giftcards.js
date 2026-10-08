@@ -123,7 +123,8 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
   if (status === 'expired') return { error: 'This gift card has expired.' };
   if (status === 'used_up') return { error: 'This gift card has already been used.' };
 
-  const tx = appendLedger(db, { userId: user.id, amountCents: card.amountCents, type: 'gift_card_redeem', note: 'Gift card ' + maskCode(card.code) + ' redeemed' });
+  // Existing (staff-made) gift cards are promotional; the key makes a second credit impossible.
+  const tx = appendLedger(db, { userId: user.id, amountCents: card.amountCents, type: 'gift_card_redeem', pool: 'promo', idemKey: 'giftcard:' + card.id + ':' + user.id, note: 'Gift card ' + maskCode(card.code) + ' redeemed' });
   card.redemptions = Array.isArray(card.redemptions) ? card.redemptions : [];
   card.redemptions.push({ userId: user.id, transactionId: tx.id, redeemedAt: now() });
   user.giftCardFailedAttempts = [];

@@ -71,7 +71,12 @@ async function stop(child) {
 function verifyWith(key, ledger) {
   for (let i = 0; i < ledger.length; i++) {
     const e = ledger[i];
-    const expect = crypto.createHmac('sha256', key).update([i ? ledger[i - 1].seal : '', e.id, e.userId || '', Number(e.amountCents || 0), e.type || '', e.matchId || '', e.tournamentId || '', e.createdAt || ''].join('|')).digest('hex').slice(0, 32);
+    const prev = i ? ledger[i - 1].seal : '';
+    // Seal v2 (entries with funding classes) covers every field except the seal, in key order.
+    const canonical = () => { const o = {}; for (const k of Object.keys(e).filter((k) => k !== 'seal' && e[k] !== undefined).sort()) o[k] = e[k]; return JSON.stringify(o); };
+    const expect = e.sealV === 2
+      ? crypto.createHmac('sha256', key).update('v2|' + prev + '|' + canonical()).digest('hex').slice(0, 32)
+      : crypto.createHmac('sha256', key).update([prev, e.id, e.userId || '', Number(e.amountCents || 0), e.type || '', e.matchId || '', e.tournamentId || '', e.createdAt || ''].join('|')).digest('hex').slice(0, 32);
     if (e.seal !== expect) return i;
   }
   return -1;

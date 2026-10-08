@@ -504,16 +504,30 @@ function userLockedBalance(db, userId) {
 // (no NaN, Infinity or fractions that could create Tokens out of rounding), and each entry is
 // sealed into an HMAC chain so a hand edit of db.json is detected (lib/security.js).
 const LEDGER_LIMIT_CENTS = 1e10;
-function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null, tipId = null, giveawayId = null }) {
+// Funding classes (lib/finance.js). Entries written before them have no pool and count as promo.
+const LEDGER_POOLS = ['promo', 'funded_pending', 'funded'];
+function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null, tipId = null, giveawayId = null, pool = 'promo', groupId = null, fundingRef = null, returnOf = null, idemKey = null }) {
   const amount = amountCents === undefined || amountCents === null ? 0 : Number(amountCents);
   if (!Number.isSafeInteger(amount) || Math.abs(amount) > LEDGER_LIMIT_CENTS) throw new Error('Ledger refused an invalid amount: ' + String(amountCents));
   if (!type || typeof type !== 'string') throw new Error('Ledger refused an entry without a type.');
   if (userId && !(db.users || []).some((u) => u.id === userId)) throw new Error('Ledger refused an entry for an unknown player.');
+  if (!LEDGER_POOLS.includes(pool)) throw new Error('Ledger refused an unknown funding class: ' + String(pool));
+  // Paid (funded) Tokens can only appear with a funding reference or as the return of the
+  // player's own locked Tokens; lib/finance.js is the only caller that sets these.
+  if (pool !== 'promo' && amount > 0 && !fundingRef && !returnOf) throw new Error('Ledger refused ' + pool + ' Tokens without a funding reference.');
+  // An idempotency key can be used once: a retried request can never move Tokens twice.
+  if (idemKey && (db.ledger || []).some((e) => e.idemKey === idemKey)) {
+    const err = new Error('Ledger refused a duplicate operation: ' + idemKey);
+    err.code = 'DUPLICATE';
+    throw err;
+  }
   const balanceBeforeCents = userBalance(db, userId);
+  // sealV 2: the seal covers every field of the entry, including the funding class, so it
+  // cannot be changed without the integrity check noticing. Older entries keep seal v1.
   const entry = {
     id: id('txn'), userId, amountCents: amount, type, matchId, tournamentId, referralId, supportId, ...(tipId ? { tipId } : {}), ...(giveawayId ? { giveawayId } : {}),
-    note, actorUserId, currency: 'TOKEN', balanceBeforeCents,
-    balanceAfterCents: balanceBeforeCents + amount, createdAt: now()
+    note, actorUserId, currency: 'TOKEN', pool, ...(groupId ? { groupId } : {}), ...(fundingRef ? { fundingRef: String(fundingRef) } : {}), ...(returnOf ? { returnOf: String(returnOf) } : {}), ...(idemKey ? { idemKey: String(idemKey) } : {}),
+    balanceBeforeCents, balanceAfterCents: balanceBeforeCents + amount, createdAt: now(), sealV: 2
   };
   const prev = db.ledger[db.ledger.length - 1];
   const seal = require('./security').entrySeal(prev?.seal || '', entry);

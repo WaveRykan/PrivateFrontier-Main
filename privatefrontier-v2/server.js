@@ -1606,6 +1606,7 @@ async function handler(req, res) {
     }
     if (pathname === '/admin/security/reseal') {
       if (String(body.confirm || '').trim().toUpperCase() !== 'ACCEPT') return back('Type ACCEPT to accept the ledger. Nothing was changed.');
+      if (!security.resealAllowed(db)) return back('The ledger holds paid Tokens or real-money records, so it cannot be accepted as it is. Nothing was changed.');
       security.resealLedger(db);
       db.securityState = { ...(db.securityState || {}), knownIssues: [], lastIssues: [] };
       security.logEvent(db, { type: 'ledger_resealed', severity: 'high', userId: auth.user.id, detail: '@' + auth.user.username + ' accepted the ledger as it is (' + db.ledger.length + ' transactions).' });

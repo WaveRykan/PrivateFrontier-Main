@@ -5318,3 +5318,15 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .bg-admin-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:0 20px 18px}
 @media(max-width:900px){.bg-admin-form,.bg-admin-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.bg-admin-form,.bg-admin-list{grid-template-columns:minmax(0,1fr)}}
+
+/* Finance F2: where Tokens came from (wallet). 4 tiles → 2 + 2 → 1. */
+.wallet-pools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 18px}
+.wallet-pools>div{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--hairline-2);border-radius:12px;background:var(--panel,#121218);min-width:0}
+.wallet-pools small{font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--ink-3)}
+.wallet-pools b{font-size:18px;color:var(--ink)}
+.wallet-pools span{font-size:12px;color:var(--ink-3)}
+.wallet-pools p{grid-column:1/-1;margin:0;font-size:13px;color:var(--ink-3)}
+@media(max-width:900px){.wallet-pools{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.wallet-pools{grid-template-columns:minmax(0,1fr)}}
+.tx-pool{font-style:normal;font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;margin-left:6px;border:1px solid rgba(46,230,166,.4);color:#2ee6a6;background:rgba(46,230,166,.08)}
+.tx-pool-funded_pending{border-color:rgba(0,229,255,.4);color:var(--neon);background:rgba(0,229,255,.08)}

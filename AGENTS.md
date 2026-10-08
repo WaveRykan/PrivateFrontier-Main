@@ -149,6 +149,16 @@ Piece 14:
 - Bad words: `lib/badwords.js` `badName` (undoes leetspeak, separators and accents; some words count only as whole words, plus an innocent-word list so names like Scunthorpe or therapist pass) blocks display names, team names, staff username changes, Discord sign-in names (falls back to `user_<id>`), Roblox names copied by `useRobloxName` and background names. `maskText` turns bad words into `***` in match chat (the original is kept as `maskedFrom`, never sent to players). Support tickets are not masked, so staff see reported abuse. Tests: `npm run test:badwords`.
 - Layout: `.conn-list` rows restack by the width of their own card (container queries), so half-width cards never squeeze text into buttons.
 
+Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
+- F2 core is `lib/finance.js`. Every Token ledger entry has a funding class `pool`: `promo`, `funded_pending` or `funded`. Entries without one are promo, and that includes every Token from before.
+- Only `finance.credit` with a `fundingRef` (a verified payment, phase F4) or the return of the player's own locked Tokens (`returnOf`) can add paid Tokens. `appendLedger` refuses anything else.
+- Spend with `finance.debit`: promo first, then funded_pending, then funded. It writes one entry per pool, sharing a `groupId`. Match refunds use `refundHeld` (same pools). Prizes use `payPrize`: own stake back in its own pools, winnings as promo. Owner decision changes use `reversePayout`, and undoing an adjustment uses `reverseGroup`. Tips always arrive as promo.
+- New entries use seal v2 (`sealV: 2`, which covers every field). Old entries keep seal v1. Never rewrite either.
+- `idemKey` on an entry can be used once, and gift card redemptions use one.
+- "Accept ledger" (reseal) is refused once paid Tokens or finance journal entries exist (`security.resealAllowed`).
+- `integrityCheck` adds `finance.poolIssues`: paid Tokens without a source, and negative paid pools.
+- Tests: `npm run test:finance`.
+
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 
 Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,
