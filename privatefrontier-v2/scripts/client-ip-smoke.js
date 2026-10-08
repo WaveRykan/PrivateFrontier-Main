@@ -59,7 +59,9 @@ const edge = (ip, extra = {}) => ({ 'x-tokenblox-edge': SECRET, 'cf-connecting-i
 
 async function cloudflareOnly() {
   const { box, sessions, ids, dbFile } = makeBox();
-  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET, CF_EDGE_REQUIRED: '1', PUBLIC_URL: 'https://tokenblox.example' });
+  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET, CF_EDGE_REQUIRED: '1', PUBLIC_URL: 'https://tokenblox.example',
+    DISCORD_CLIENT_ID: '100000000000000999', DISCORD_CLIENT_SECRET: 'discord-secret', DISCORD_GUILD_ID: '900000000000000001', DISCORD_REDIRECT_URI: 'https://tokenblox.example/auth/discord/callback',
+    TWITCH_CLIENT_ID: 'twitch-id', TWITCH_CLIENT_SECRET: 'twitch-secret', X_CLIENT_ID: 'x-id', X_CLIENT_SECRET: 'x-secret' });
   try {
     // Straight to the Railway address: sent to the normal address, or refused.
     const direct = await send(port, 'GET', '/login', { host: 'tokenblox-production.up.railway.app' });
@@ -76,6 +78,24 @@ async function cloudflareOnly() {
     assert.equal(bot.status, 200, 'the bot API works over the private network');
     const badBot = await send(port, 'GET', '/api/bot/me?discordId=1', { authorization: 'Bearer wrong' });
     assert.equal(badBot.status, 401, 'the bot API still needs its key');
+    // Players always arrive through Cloudflare, so sign-in and every callback keep working.
+    const host = { host: 'tokenblox.example' };
+    const signIn = await send(port, 'GET', '/auth/discord', edge('203.0.113.12', host));
+    assert.equal(signIn.status, 303); assert.match(signIn.headers.location, /^https:\/\/discord\.com\/oauth2\/authorize\?/, 'Discord sign-in starts');
+    const discordBack = await send(port, 'GET', '/auth/discord/callback?code=abc&state=nope', edge('203.0.113.12', host));
+    assert.equal(discordBack.status, 303); assert.match(decodeURIComponent(discordBack.headers.location), /^\/login\?message=Discord sign-in expired/, 'the Discord callback is handled by the app (not refused)');
+    for (const cb of ['/connections/twitch/callback?code=a&state=b', '/connections/x/callback?code=a&state=b']) {
+      const r = await send(port, 'GET', cb, edge('203.0.113.12', host));
+      assert.equal(r.status, 303); assert.equal(r.headers.location, '/login', cb + ' reaches the app');
+    }
+    const loggedInCb = await send(port, 'GET', '/connections/twitch/callback?code=a&state=b', edge('203.0.113.12', { ...host, cookie: 'pf_session=' + sessions.player }));
+    assert.match(decodeURIComponent(loggedInCb.headers.location || ''), /That Twitch sign-in expired/, 'a signed-in Twitch callback is handled');
+    const twStart = await send(port, 'GET', '/connections/twitch/connect?from=settings', edge('203.0.113.12', { ...host, cookie: 'pf_session=' + sessions.player }));
+    assert.match(twStart.headers.location || '', /^https:\/\/id\.twitch\.tv\/oauth2\/authorize\?.*redirect_uri=https%3A%2F%2Ftokenblox\.example%2Fconnections%2Ftwitch%2Fcallback/, 'Twitch connect uses the public callback');
+    assert.equal((await send(port, 'GET', '/onboarding', edge('203.0.113.12', { ...host, cookie: 'pf_session=' + sessions.player }))).status, 303, 'setup pages are reachable (finished players go on)');
+    assert.equal((await send(port, 'HEAD', '/healthz')).status, 200, 'HEAD health checks work too');
+    // The edge secret never leaves the server.
+    assert.ok(!JSON.stringify(signIn.headers).includes(SECRET) && !String(signIn.body).includes(SECRET));
     // Through our Cloudflare: the visitor's own address is used.
     assert.equal((await send(port, 'GET', '/login', edge('203.0.113.10', { host: 'tokenblox.example' }))).status, 200);
     const csrf = await send(port, 'POST', '/logout', edge('203.0.113.10', { host: 'tokenblox.example', origin: 'https://evil.example' }), 'a=1');
@@ -100,22 +120,29 @@ async function cloudflareWithoutLock() {
   });
   const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET });
   try {
-    // Forged Cloudflare headers straight at Railway: ignored, Railway's address is used.
-    await send(port, 'POST', '/logout', { 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.20', origin: 'https://evil.example' }, 'a=1');
-    const db = readDb(dbFile);
-    assert.ok(db.securityEvents.some((e) => e.type === 'csrf_blocked' && e.ip === '198.51.100.20'), 'the forged CF-Connecting-IP is ignored');
-    assert.ok(!db.securityEvents.some((e) => e.ip === '9.9.9.9'));
+    // Forged headers straight at Railway: none of them counts (not even X-Real-IP); the
+    // request is the internal hop that delivered it.
+    await send(port, 'POST', '/logout', { 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.20', 'x-forwarded-for': '198.51.100.21', origin: 'https://evil.example' }, 'a=1');
+    let db = readDb(dbFile);
+    assert.ok(db.securityEvents.some((e) => e.type === 'csrf_blocked' && e.ip === '127.0.0.1'), 'a direct request is the internal hop');
+    assert.ok(!db.securityEvents.some((e) => ['9.9.9.9', '198.51.100.20', '198.51.100.21'].includes(e.ip)), 'no forged address is recorded');
+    // Framing a victim: failed bot-key attempts sent "as" a victim's address do not block them.
+    for (let i = 0; i < 12; i++) await send(port, 'GET', '/api/bot/me?discordId=1', { authorization: 'Bearer wrong', 'x-real-ip': '203.0.113.200', 'cf-connecting-ip': '203.0.113.200' });
+    assert.equal((await send(port, 'GET', '/login', edge('203.0.113.200'))).status, 200, 'the victim is not blocked');
+    db = readDb(dbFile);
+    assert.ok(!db.securityEvents.some((e) => e.ip === '203.0.113.200'), 'nothing is recorded against the victim');
     // Rate limits follow the real visitor: forged headers do not give a fresh budget...
     let last;
-    for (let i = 0; i < 21; i++) last = await send(port, 'GET', '/auth/discord', { 'cf-connecting-ip': '9.9.9.' + i, 'x-real-ip': '198.51.100.30' });
+    for (let i = 0; i < 21; i++) last = await send(port, 'GET', '/auth/discord', { 'cf-connecting-ip': '9.9.9.' + i, 'x-real-ip': '198.51.100.' + (30 + i) });
     assert.equal(last.status, 429, 'changing a forged header does not reset the limit');
     // ...while two real visitors behind Cloudflare each have their own.
     for (let i = 0; i < 21; i++) last = await send(port, 'GET', '/auth/discord', edge('203.0.113.50'));
     assert.equal(last.status, 429);
     assert.notEqual((await send(port, 'GET', '/auth/discord', edge('203.0.113.51'))).status, 429, 'another visitor is not limited by the first one');
     // Bans: an old ban on Railway's internal address blocks nobody; a real address ban works.
-    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.player, 'x-real-ip': '198.51.100.41' })).status, 200);
-    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.player, 'x-real-ip': '198.51.100.40' })).status, 403, 'a banned real address stays banned');
+    assert.equal((await send(port, 'GET', '/dashboard', edge('198.51.100.41', { cookie: 'pf_session=' + sessions.player }))).status, 200);
+    assert.equal((await send(port, 'GET', '/dashboard', edge('198.51.100.40', { cookie: 'pf_session=' + sessions.player }))).status, 403, 'a banned real address stays banned');
+    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.player, 'x-real-ip': '198.51.100.40' })).status, 200, 'forging a banned address does nothing');
     assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.rival })).status, 200, 'internal traffic is never caught by an internal-address ban');
     void ids;
   } finally { stop(child); }

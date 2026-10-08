@@ -566,7 +566,7 @@ async function handler(req, res) {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public,max-age=3600' });
     return res.end('User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /auth/\nDisallow: /support-files/\n');
   }
-  if (req.method === 'GET' && pathname === '/healthz') {
+  if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/healthz') {
     return sendJson(res, 200, { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength() });
   }
 

@@ -31,9 +31,12 @@ const zlib = require('zlib');
 //   "railway"       the same, for Railway explicitly,
 //   "cloudflare"    Cloudflare in front of Railway: CF-Connecting-IP is believed ONLY on
 //                   requests that carry our Cloudflare edge secret (CF_EDGE_SECRET, added by a
-//                   Cloudflare Transform Rule). Anything else (someone calling the Railway
-//                   address directly) is treated as in "railway" mode, and CF headers on it are
-//                   ignored,
+//                   Cloudflare Transform Rule). Once the secret is set, a request without it
+//                   (someone calling the Railway address directly, or the bot over Railway's
+//                   private network) gets NO visitor address from headers at all: it counts
+//                   as the internal hop that delivered it, which is never blocked, banned or
+//                   compared. So no header a direct caller sends can matter, whatever Railway
+//                   does with X-Real-IP. (Without the secret, Railway's X-Real-IP is used.)
 //   "0" / "false"   never (the app is directly on the internet),
 //   "1".."5"        always, counting that many proxies from the right of X-Forwarded-For.
 const net = require('net');
@@ -85,9 +88,9 @@ function validPublic(ip) {
 function clientIp(req) {
   const remote = normalizeIp(req.socket?.remoteAddress || '');
   const setting = proxySetting();
-  if (setting === 'cloudflare' && isPrivateAddress(remote) && edgeVerified(req)) {
-    const cf = validPublic(req.headers['cf-connecting-ip']);
-    if (cf) return cf;
+  if (setting === 'cloudflare' && edgeSecret()) {
+    if (!isPrivateAddress(remote) || !edgeVerified(req)) return remote;
+    return validPublic(req.headers['cf-connecting-ip']) || remote;
   }
   if (!trustProxy(remote)) return remote;
   // Railway's edge sets X-Real-IP to the address that connected to it.

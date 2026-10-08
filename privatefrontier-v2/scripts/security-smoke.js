@@ -159,11 +159,16 @@ function makeDb() {
     assert.equal(security.clientIp(req('100.64.0.8', viaEdge)), '203.0.113.99', 'through our Cloudflare the visitor address is used');
     assert.ok(security.edgeVerified(req('100.64.0.8', viaEdge)));
     // Spoofing attempts straight at the Railway address.
-    assert.equal(security.clientIp(req('100.64.0.8', { 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.66' })), '198.51.100.66', 'no edge secret: the fake CF-Connecting-IP is ignored');
-    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': 'guess', 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.66' })), '198.51.100.66', 'a wrong edge secret is ignored');
-    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': SECRET.slice(0, -1), 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.66' })), '198.51.100.66', 'an almost-right secret is ignored');
+    // Spoofing attempts straight at the Railway address: no header counts, not even X-Real-IP.
+    assert.equal(security.clientIp(req('100.64.0.8', { 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.66', 'x-forwarded-for': '198.51.100.67' })), '100.64.0.8', 'no edge secret: every visitor header is ignored');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': 'guess', 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.66' })), '100.64.0.8', 'a wrong edge secret is ignored');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': SECRET.slice(0, -1), 'cf-connecting-ip': '9.9.9.9', 'x-real-ip': '198.51.100.66' })), '100.64.0.8', 'an almost-right secret is ignored');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': SECRET + SECRET, 'cf-connecting-ip': '9.9.9.9' })), '100.64.0.8', 'a longer value containing the secret is ignored');
+    assert.equal(security.clientIp(req('100.64.0.8', { 'x-tokenblox-edge': [SECRET, SECRET], 'cf-connecting-ip': '9.9.9.9' })), '100.64.0.8', 'a repeated header is ignored');
+    assert.ok(security.isPrivateAddress(security.clientIp(req('100.64.0.8', { 'x-real-ip': '198.51.100.66' }))), 'direct callers count as the internal hop, which is never blocked or banned');
     assert.equal(security.clientIp(req('203.0.113.50', viaEdge)), '203.0.113.50', 'the secret only counts on traffic from Railway\'s network');
-    assert.equal(security.clientIp(req('100.64.0.8', { ...viaEdge, 'cf-connecting-ip': '10.1.2.3' })), '172.68.1.1', 'a private CF-Connecting-IP is not a visitor (Railway\'s address is used)');
+    assert.equal(security.clientIp(req('100.64.0.8', { ...viaEdge, 'cf-connecting-ip': '10.1.2.3' })), '100.64.0.8', 'a private CF-Connecting-IP is not a visitor');
+    assert.equal(security.clientIp(req('100.64.0.8', { ...viaEdge, 'cf-connecting-ip': 'not-an-ip' })), '100.64.0.8', 'garbage CF-Connecting-IP is not a visitor');
     assert.equal(security.edgeRequired(), false, 'Cloudflare-only mode needs CF_EDGE_REQUIRED=1');
     process.env.CF_EDGE_REQUIRED = '1';
     assert.equal(security.edgeRequired(), true);
