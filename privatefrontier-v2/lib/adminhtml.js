@@ -77,6 +77,18 @@ function attentionItems(db, nowMs = Date.now()) {
     if (tr.scheduleMissedAt && ['open', 'full', 'checkin'].includes(tr.status)) items.push({ tone: 'bad', title: 'Tournament missed its start time', text: `${tr.title} · ${tr.scheduleIssue || ''}`, href: '/tournaments/' + tr.id, action: 'Decide' });
     else if (tr.needsAdmin && tr.status === 'running') items.push({ tone: 'warn', title: 'Tournament needs staff', text: tr.title + (tr.phaseIssue ? ' · ' + tr.phaseIssue : ''), href: '/tournaments/' + tr.id, action: 'Open' });
   }
+  // The same two players settling many matches in a day is the classic pattern for passing
+  // Tokens between accounts. Flag it for a human to look at; nothing is blocked automatically.
+  const pairs = new Map();
+  for (const m of (db.matches || []).filter((x) => x.status === 'settled' && nowMs - Date.parse(x.settledAt || 0) < DAY_MS && x.creatorId && x.joinerId)) {
+    const key = [m.creatorId, m.joinerId].sort().join('|');
+    pairs.set(key, (pairs.get(key) || 0) + 1);
+  }
+  for (const [key, count] of pairs) {
+    if (count < 5) continue;
+    const [a, b] = key.split('|').map((id) => player(db, id));
+    items.push({ tone: 'warn', title: 'Same two players keep matching', text: `@${esc(a?.username || '?')} and @${esc(b?.username || '?')} settled ${count} matches in 24 hours. Check for win trading.`, href: '/admin/players?q=' + encodeURIComponent(a?.username || ''), action: 'Inspect' });
+  }
   const stuck = (db.supportRequests || []).reduce((n, r) => n + support.pendingDiscordMessages(r, nowMs, support.DISCORD_STUCK_MS).length, 0);
   if (stuck) items.push({ tone: 'bad', title: stuck + ' support repl' + (stuck === 1 ? 'y has' : 'ies have') + ' not reached Discord', text: bot.online ? 'FrontierBOT is online but has not delivered them. Check its permissions in the ticket rooms.' : 'FrontierBOT is offline. Replies will be delivered when it reconnects.', href: '/admin/support', action: 'Open queue' });
   const m = db.settings.maintenance || {};
@@ -180,7 +192,8 @@ function playerFlags(u) {
     standing !== 'good' ? `<span class="flag standing-${standing}">${esc(moderation.STANDING_LABELS[standing].toUpperCase())}${u.standingExpiresAt ? ' · ENDS ' + t(u.standingExpiresAt, 'short') : ''}</span>` : '',
     u.profileHiddenAt ? '<span class="flag hidden">PROFILE HIDDEN</span>' : '',
     u.leaderboardHiddenAt ? '<span class="flag hidden">OFF LEADERBOARD</span>' : '',
-    u.tokenPurchaseBlocked ? '<span class="flag banned">NO TOKEN REQUESTS</span>' : ''
+    u.tokenPurchaseBlocked ? '<span class="flag banned">NO TOKEN REQUESTS</span>' : '',
+    u.allowSharedNetwork ? '<span class="flag hidden">SHARED CONNECTION OK</span>' : ''
   ].join('');
 }
 
@@ -210,6 +223,7 @@ function playerManage(db, u, returnTo) {
         <form method="post" action="/admin/users/${u.id}/${u.leaderboardHiddenAt ? 'show-leaderboard' : 'hide-leaderboard'}">${ret}<button class="ghost small" type="submit">${u.leaderboardHiddenAt ? 'Show on leaderboard' : 'Remove from leaderboard'}</button></form>
         <form method="post" action="/admin/users/${u.id}/${u.profileHiddenAt ? 'show-profile' : 'hide-profile'}">${ret}<button class="ghost small" type="submit">${u.profileHiddenAt ? 'Show profile' : 'Hide profile'}</button></form>
         <form method="post" action="/admin/users/${u.id}/token-requests/${u.tokenPurchaseBlocked ? 'unblock' : 'block'}">${ret}<button class="ghost small" type="submit">${u.tokenPurchaseBlocked ? 'Allow Token requests' : 'Block Token requests'}</button></form>
+        <form method="post" action="/admin/users/${u.id}/shared-network/${u.allowSharedNetwork ? 'block' : 'allow'}"${u.allowSharedNetwork ? '' : ` data-confirm="Let @${esc(u.username)} play against people on the same internet connection? Only do this for real cases like family members."`}>${ret}<button class="ghost small" type="submit">${u.allowSharedNetwork ? 'Protect shared connection' : 'Allow shared connection'}</button></form>
       </div>
       ${u.bannedAt
         ? `<form method="post" action="/admin/users/${u.id}/unban" data-confirm="Unblock @${esc(u.username)} and lift their IP bans?">${ret}<p class="muted">Blocked ${t(u.bannedAt, 'short')}${u.banReason ? ' · ' + esc(u.banReason) : ''}</p><button class="secondary small" type="submit">Unblock account</button></form>`

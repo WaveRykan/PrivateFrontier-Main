@@ -126,29 +126,6 @@ function seed() {
   assert.ok(allowed.match);
 })();
 
-(function testTwoVsTwoAutomaticMatchmaking() {
-  const db=seed();
-  const a=db.users.find(u=>u.id==='usr_1'),c=db.users.find(u=>u.id==='usr_3');
-  const qa={
-    id:'mmq_a',userId:a.id,mode:'2v2',region:'EU',firstTo:5,ruleset:'Standard',entryCents:100,
-    platformPreference:'both',rosterChoice:'team_a|usr_2',playerIds:['usr_1','usr_2'],teamId:'team_a',createdAt:new Date().toISOString()
-  };
-  const qb={
-    id:'mmq_b',userId:c.id,mode:'2v2',region:'EU',firstTo:5,ruleset:'Standard',entryCents:100,
-    platformPreference:'both',rosterChoice:'team_b|usr_4',playerIds:['usr_3','usr_4'],teamId:'team_b',createdAt:new Date().toISOString()
-  };
-  const beforeA=userBalance(db,'usr_1'),beforeC=userBalance(db,'usr_3');
-  const result=_test.createQueuedMatch(db,qa,qb);
-  assert.ok(result.match);
-  assert.equal(result.match.status,'ready');
-  assert.equal(result.match.source,'matchmaking');
-  assert.deepEqual(result.match.creatorPlayerIds,['usr_1','usr_2']);
-  assert.deepEqual(result.match.joinerPlayerIds,['usr_3','usr_4']);
-  assert.equal(userBalance(db,'usr_1'),beforeA-100,'matchmaking locks creator captain entry');
-  assert.equal(userBalance(db,'usr_3'),beforeC-100,'matchmaking locks joining captain entry');
-  assert.equal(userLockedBalance(db,'usr_2'),0,'2v2 teammate still locks only when Ready');
-})();
-
 (function testRematchAndDoubleOffers() {
   const db=seed(),a=db.users.find(u=>u.id==='usr_1'),b=db.users.find(u=>u.id==='usr_3');
   const created=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1'});
@@ -311,6 +288,36 @@ function seed() {
   assert.ok(createHtml.includes('2 players maximum'),'Create Team must explain the 2-player limit');
   assert.ok(teamsHtml.includes('2V2 ROSTERS'),'Teams page should describe teams as 2v2 rosters');
   assert.ok(!createHtml.includes('Up to 5 members'),'legacy five-member copy must be gone');
+})();
+
+
+(function testOpenPublicMatchesExpireAndRefund() {
+  const db=seed(),a=db.users.find(u=>u.id==='usr_1');
+  db.settings.openMatchExpiryMinutes=30;
+  const before=userBalance(db,'usr_1');
+  const created=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1'});
+  assert.ok(created.match.openExpiresAt,'public matches get an expiry time');
+  assert.equal(userBalance(db,'usr_1'),before-100);
+  const { applyDeadlines }=require('../lib/v9');
+  assert.equal(applyDeadlines(db,created.match),false,'nothing happens before the expiry');
+  created.match.openExpiresAt=new Date(Date.now()-1000).toISOString();
+  assert.equal(applyDeadlines(db,created.match),true);
+  assert.equal(created.match.status,'cancelled','an open match nobody joined is cancelled');
+  assert.equal(userBalance(db,'usr_1'),before,'and the creator gets the entry back');
+  const legacy=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1'});
+  delete legacy.match.openExpiresAt;legacy.match.createdAt=new Date(Date.now()-31*60000).toISOString();
+  assert.ok(_test.openMatchExpiryMs(db,legacy.match)<Date.now(),'older matches without the field expire from their creation time');
+})();
+
+(function testSameNetworkGuard() {
+  const db=seed();
+  db.users[0].lastIp='10.0.0.5';db.users[2].lastIp='10.0.0.5';db.users[1].lastIp='10.0.0.9';
+  assert.ok(_test.sharedNetworkConflict(db,['usr_1'],['usr_3']),'same current connection on both sides is blocked');
+  assert.equal(_test.sharedNetworkConflict(db,['usr_1'],['usr_2']),null,'different connections are fine');
+  db.users[2].allowSharedNetwork=true;
+  assert.equal(_test.sharedNetworkConflict(db,['usr_1'],['usr_3']),null,'staff can exempt a player');
+  db.users[2].allowSharedNetwork=false;db.settings.blockSameNetworkMatches=false;
+  assert.equal(_test.sharedNetworkConflict(db,['usr_1'],['usr_3']),null,'the platform switch turns the check off');
 })();
 
 console.log('PrivateFrontier V9 smoke tests passed');

@@ -544,6 +544,8 @@ function adminPlatformPage(db,user,message=''){
       <div class="identity-fields">
         <label>Ready no-response · minutes<input name="readyTimeoutMinutes" type="number" min="2" max="30" step="1" value="${Math.round(Number(db.settings.readyTimeoutSeconds||600)/60)}" required></label>
         <label>Result no-response · minutes<input name="resultTimeoutMinutes" type="number" min="2" max="60" step="1" value="${Math.round(Number(db.settings.resultSubmissionTimeoutSeconds||600)/60)}" required></label>
+        <label>Open match expires · minutes<input name="openMatchExpiryMinutes" type="number" min="5" max="1440" step="1" value="${Number(db.settings.openMatchExpiryMinutes||60)}" required></label>
+        <label class="check-inline"><input type="checkbox" name="blockSameNetworkMatches" value="1" ${db.settings.blockSameNetworkMatches!==false?'checked':''}> Block matches between players on the same internet connection</label>
         <label>Result unlock<input value="2 minutes" readonly></label>
         <label>Dispute proof<input value="3 minutes" readonly></label>
         <button class="primary" type="submit">Save timeout rules</button>

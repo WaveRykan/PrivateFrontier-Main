@@ -47,6 +47,8 @@ function defaultDb() {
       disputeEvidenceSeconds: 180,
       teamInviteExpiryHours: 72,
       privateMatchExpiryMinutes: 60,
+      openMatchExpiryMinutes: 60,
+      blockSameNetworkMatches: true,
       maintenance: {
         enabled: false,
         message: '',
@@ -304,9 +306,21 @@ function ensureDb() {
   if (!fs.existsSync(DB_FILE)) fs.writeFileSync(DB_FILE, JSON.stringify(defaultDb(), null, 2));
 }
 
+// One live copy of the data per process. Every request and the background tick share it, so
+// a slow request (for example a large support upload) can no longer save its old copy over
+// changes made in the meantime. That used to silently erase payouts, refunds and gift card
+// redemptions. The file stays the source of truth: it is read on start-up and read again
+// whenever something outside this process rewrites it.
+let liveDb = null;
+let liveDbMtimeMs = 0;
+
 function loadDb() {
   ensureDb();
-  return normalizeDb(JSON.parse(fs.readFileSync(DB_FILE, 'utf8')));
+  const mtimeMs = fs.statSync(DB_FILE).mtimeMs;
+  if (liveDb && mtimeMs === liveDbMtimeMs) return liveDb;
+  liveDb = normalizeDb(JSON.parse(fs.readFileSync(DB_FILE, 'utf8')));
+  liveDbMtimeMs = mtimeMs;
+  return liveDb;
 }
 
 function saveDb(db) {
@@ -314,6 +328,8 @@ function saveDb(db) {
   const temp = `${DB_FILE}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(normalizeDb(db), null, 2));
   fs.renameSync(temp, DB_FILE);
+  liveDb = db;
+  liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
 }
 
 function id(prefix = 'id') { return `${prefix}_${crypto.randomBytes(8).toString('hex')}`; }
