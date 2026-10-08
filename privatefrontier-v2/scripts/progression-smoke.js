@@ -98,12 +98,12 @@ function playOneVsOne(db, a, b, winner) {
   const before = userBalance(db, a.id);
   const ok = _test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100 });
   assert.ok(ok.match, 'the Roblox rule is not enforced while Roblox linking is switched off');
-  process.env.ROBLOX_CLIENT_ID = 'test'; process.env.ROBLOX_CLIENT_SECRET = 'test';
+  process.env.BLOXLINK_API_KEY = 'test'; process.env.DISCORD_GUILD_ID = '900000000000000001';
   try {
     assert.match(_test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100 }).error, /Link your Roblox account/);
     a.connections.roblox = { connected: true, userId: '1', username: 'AlphaRBX' };
     assert.ok(_test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100 }).match, 'linked players can play');
-  } finally { delete process.env.ROBLOX_CLIENT_ID; delete process.env.ROBLOX_CLIENT_SECRET; }
+  } finally { delete process.env.BLOXLINK_API_KEY; delete process.env.DISCORD_GUILD_ID; }
   assert.ok(userBalance(db, a.id) < before);
 })();
 
@@ -114,6 +114,87 @@ function playOneVsOne(db, a, b, winner) {
   assert.ok(linked.applyLink(db, a, 'roblox', account).connection);
   assert.match(linked.applyLink(db, b, 'roblox', account).error, /already linked to another/i, 'one Roblox account cannot back two players');
 })();
+
+(async function testXLinking() {
+  const linked = require('../lib/connections');
+  const env = { X_CLIENT_ID: 'x-client', X_CLIENT_SECRET: 'x-secret', PUBLIC_URL: 'https://tokenblox.example', TWITCH_CLIENT_ID: 't-client', TWITCH_CLIENT_SECRET: 't-secret' };
+  const req = { headers: {}, socket: {} };
+  assert.ok(linked.configured('x', env) && !linked.configured('x', {}), 'X is on only with both keys');
+  const started = linked.startLink('x', req, env);
+  const url = new URL(started.url);
+  assert.equal(url.origin + url.pathname, 'https://x.com/i/oauth2/authorize');
+  assert.equal(url.searchParams.get('scope'), 'users.read tweet.read');
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://tokenblox.example/connections/x/callback');
+  const verifier = started.cookieValue.split('.')[2];
+  assert.ok(verifier.length >= 43, 'PKCE verifier kept for the callback');
+  const calls = [];
+  const fakeX = async (u, opts) => {
+    calls.push({ u, opts });
+    if (u.includes('/oauth2/token')) return { ok: true, json: async () => ({ access_token: 'xtoken' }) };
+    return { ok: true, json: async () => ({ data: { id: '1234567890', username: 'TokenFan_1', name: 'Token Fan', profile_image_url: 'https://pbs.twimg.com/profile_images/1/a.jpg', created_at: '2015-03-01T10:00:00.000Z' } }) };
+  };
+  const acct = await linked.finishLink('x', req, 'the-code', verifier, env, fakeX);
+  assert.deepEqual([acct.userId, acct.username, acct.profileUrl], ['1234567890', 'TokenFan_1', 'https://x.com/TokenFan_1']);
+  assert.equal(calls[0].opts.headers.authorization, 'Basic ' + Buffer.from('x-client:x-secret').toString('base64'), 'X keys go in the Basic auth header');
+  assert.equal(calls[0].opts.body.get('code_verifier'), verifier);
+  assert.equal(calls[0].opts.body.get('client_secret'), null, 'the secret is never put in the form body for X');
+  assert.equal(calls[1].opts.headers.authorization, 'Bearer xtoken');
+  const odd = async (u) => (u.includes('/oauth2/token') ? { ok: true, json: async () => ({ access_token: 't' }) } : { ok: true, json: async () => ({ data: { id: '1', username: '<script>' } }) });
+  await assert.rejects(linked.finishLink('x', req, 'c', verifier, env, odd), /unexpected account/, 'odd X answers are refused');
+  // Twitch keeps sending its secret in the form body, without Basic auth.
+  const twitchCalls = [];
+  await linked.finishLink('twitch', req, 'c', '', env, async (u, opts) => { twitchCalls.push(opts); return u.includes('token') ? { ok: true, json: async () => ({ access_token: 't' }) } : { ok: true, json: async () => ({ data: [{ id: '9', login: 'streamer' }] }) }; });
+  assert.equal(twitchCalls[0].body.get('client_secret'), 't-secret');
+  assert.equal(twitchCalls[0].headers.authorization, undefined);
+  const db = seed(), [a, b] = db.users;
+  assert.ok(linked.applyLink(db, a, 'x', acct).connection);
+  assert.match(linked.applyLink(db, b, 'x', acct).error, /already linked to another/i, 'one X account cannot back two players');
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+
+(async function testBloxlinkRoblox() {
+  const linked = require('../lib/connections');
+  const KEY = 'test-bloxlink-key-123';
+  const env = { BLOXLINK_API_KEY: KEY, DISCORD_GUILD_ID: '900000000000000001' };
+  assert.ok(linked.configured('roblox', env), 'Roblox is on with a Bloxlink key and the server ID');
+  assert.ok(!linked.configured('roblox', { BLOXLINK_API_KEY: KEY }), 'the server ID is needed too');
+  assert.ok(!linked.configured('roblox', { ROBLOX_CLIENT_ID: 'a', ROBLOX_CLIENT_SECRET: 'b' }), 'old Roblox OAuth keys no longer switch it on');
+  const calls = [];
+  const answer = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+  const fake = (bloxlink) => async (url, opts) => {
+    calls.push({ url, opts });
+    if (url.includes('api.blox.link')) return bloxlink(url, opts);
+    if (url.includes('users.roblox.com')) return answer(200, { id: 55501, name: 'JinxBlox', displayName: 'Jinx', created: '2019-05-01T00:00:00Z' });
+    return answer(200, { data: [{ imageUrl: 'https://tr.rbxcdn.com/abc/150/150/AvatarHeadshot/Png' }] });
+  };
+  const found = await linked.lookupBloxlink('100000000000000042', env, fake(() => answer(200, { robloxID: '55501', resolved: {} })));
+  assert.equal(calls[0].url, 'https://api.blox.link/v4/public/guilds/900000000000000001/discord-to-roblox/100000000000000042');
+  assert.equal(calls[0].opts.headers.Authorization, KEY, 'the key is sent as-is in the Authorization header');
+  assert.deepEqual([found.account.userId, found.account.username, found.account.profileUrl, found.account.verifiedVia], ['55501', 'JinxBlox', 'https://www.roblox.com/users/55501/profile', 'bloxlink']);
+  assert.equal(found.account.avatarUrl, 'https://tr.rbxcdn.com/abc/150/150/AvatarHeadshot/Png');
+  assert.equal((await linked.lookupBloxlink('100000000000000042', env, fake(() => answer(404, { error: 'User not found' })))).notVerified, true, 'not verified with Bloxlink');
+  for (const [status, kind] of [[401, 'auth'], [429, 'rate'], [500, 'upstream']]) {
+    const err = await linked.lookupBloxlink('100000000000000042', env, fake(() => answer(status, { error: 'x' }))).catch((e) => e);
+    assert.ok(err instanceof linked.LinkError && err.kind === kind, status + ' → ' + kind);
+    assert.ok(!String(err.message).includes(KEY), 'the key never appears in a message');
+  }
+  const down = await linked.lookupBloxlink('100000000000000042', env, async () => { throw new Error('ECONNRESET ' + KEY); }).catch((e) => e);
+  assert.equal(down.kind, 'network'); assert.ok(!down.message.includes(KEY));
+  await assert.rejects(linked.lookupBloxlink('not-a-discord-id', env, fake(() => answer(200, {}))), /Sign in with Discord again/);
+  await assert.rejects(linked.lookupBloxlink('100000000000000042', env, fake(() => answer(200, { robloxID: '12; DROP' }))), /unexpected Roblox account/);
+  // Roblox answering for a different account, or a picture from another host, is not trusted.
+  const wrongUser = async (url) => (url.includes('blox.link') ? answer(200, { robloxID: '55501' }) : url.includes('users.roblox') ? answer(200, { id: 1, name: 'Someone' }) : answer(200, {}));
+  await assert.rejects(linked.lookupBloxlink('100000000000000042', env, wrongUser), /different account/);
+  const oddPicture = async (url) => (url.includes('blox.link') ? answer(200, { robloxID: '55501' }) : url.includes('users.roblox') ? answer(200, { id: 55501, name: 'JinxBlox' }) : answer(200, { data: [{ imageUrl: 'https://evil.example/x.png' }] }));
+  assert.equal((await linked.lookupBloxlink('100000000000000042', env, oddPicture)).account.avatarUrl, null);
+  // Duplicates and the 24-hour wait after unlinking still apply to Bloxlink links.
+  const db = seed(), [a, b] = db.users;
+  assert.ok(linked.applyLink(db, a, 'roblox', found.account).connection);
+  assert.equal(a.connections.roblox.verifiedVia, 'bloxlink');
+  assert.match(linked.applyLink(db, b, 'roblox', found.account).error, /already linked to another/i);
+  b.connections.roblox = { connected: false, previousUserId: '777', relinkAvailableAt: new Date(Date.now() + 3600000).toISOString() };
+  assert.match(linked.applyLink(db, b, 'roblox', { ...found.account, userId: '888' }).error, /24-hour wait/);
+})().catch((err) => { console.error(err); process.exitCode = 1; });
 
 (function testPlayerCardAndSearch() {
   const card = require('../lib/playercard');

@@ -1,19 +1,13 @@
-// Linked accounts (Roblox and Twitch) through each service's official OAuth sign-in.
-// A provider is switched on by setting its client ID and secret in .env; until then the
-// Connect button explains that linking is not available yet.
+// Linked accounts. Twitch and X link through their official OAuth sign-in (switched on by
+// setting the client ID and secret). Roblox comes from Bloxlink: the Roblox account the
+// player verified in our Discord server, looked up by their Discord ID (switched on by
+// BLOXLINK_API_KEY and DISCORD_GUILD_ID). Until a provider is on, Connect explains why not.
 const crypto = require('crypto');
 
 const PROVIDERS = {
   roblox: {
     label: 'Roblox',
-    authorizeUrl: 'https://apis.roblox.com/oauth/v1/authorize',
-    tokenUrl: 'https://apis.roblox.com/oauth/v1/token',
-    userinfoUrl: 'https://apis.roblox.com/oauth/v1/userinfo',
-    scope: 'openid profile',
-    clientIdEnv: 'ROBLOX_CLIENT_ID',
-    clientSecretEnv: 'ROBLOX_CLIENT_SECRET',
-    redirectEnv: 'ROBLOX_REDIRECT_URI',
-    pkce: true,
+    bloxlink: true,
     unlinkFeeCents: 200,
     relinkCooldownHours: 24
   },
@@ -29,6 +23,21 @@ const PROVIDERS = {
     pkce: false,
     unlinkFeeCents: 0,
     relinkCooldownHours: 0
+  },
+  // X (Twitter) OAuth 2.0 with PKCE. Confidential apps send their keys as HTTP Basic auth.
+  x: {
+    label: 'X',
+    authorizeUrl: 'https://x.com/i/oauth2/authorize',
+    tokenUrl: 'https://api.x.com/2/oauth2/token',
+    userinfoUrl: 'https://api.x.com/2/users/me?user.fields=profile_image_url,created_at',
+    scope: 'users.read tweet.read',
+    clientIdEnv: 'X_CLIENT_ID',
+    clientSecretEnv: 'X_CLIENT_SECRET',
+    redirectEnv: 'X_REDIRECT_URI',
+    pkce: true,
+    basicAuth: true,
+    unlinkFeeCents: 0,
+    relinkCooldownHours: 0
   }
 };
 
@@ -38,7 +47,71 @@ function provider(key) {
 
 function configured(key, env = process.env) {
   const p = provider(key);
+  if (p?.bloxlink) return Boolean(env.BLOXLINK_API_KEY && /^\d{10,30}$/.test(String(env.DISCORD_GUILD_ID || '')));
   return Boolean(p && env[p.clientIdEnv] && env[p.clientSecretEnv]);
+}
+
+// ---------- Roblox through Bloxlink ----------
+// The API key is only ever sent to api.blox.link in the Authorization header; it is never
+// logged, shown or put in an error message. BLOXLINK_API_BASE and ROBLOX_API_BASE exist only
+// so the test suite can point these calls at a local fake server.
+class LinkError extends Error {
+  constructor(message, kind) { super(message); this.kind = kind; }
+}
+const BLOXLINK_VERIFY_HELP = 'Your Discord account is not verified with Bloxlink yet. In the TokenBlox Discord server run /verify (or open blox.link/verify), link your Roblox account, then press Connect again.';
+
+async function lookupBloxlink(discordId, env = process.env, fetchImpl = fetch) {
+  const guild = String(env.DISCORD_GUILD_ID || ''), id = String(discordId || '');
+  if (!configured('roblox', env)) throw new LinkError('Roblox linking is not switched on yet.', 'config');
+  if (!/^\d{10,30}$/.test(id)) throw new LinkError('Sign in with Discord again, then press Connect.', 'input');
+  const bloxlinkBase = String(env.BLOXLINK_API_BASE || 'https://api.blox.link').replace(/\/+$/, '');
+  let res;
+  try {
+    res = await fetchImpl(bloxlinkBase + '/v4/public/guilds/' + guild + '/discord-to-roblox/' + id, { headers: { Authorization: env.BLOXLINK_API_KEY, accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+  } catch {
+    throw new LinkError('Bloxlink did not answer. Try again in a minute.', 'network');
+  }
+  let body = null;
+  try { body = await res.json(); } catch {}
+  if (res.status === 404 || (!res.ok && /not\s*(found|verified|linked)/i.test(String(body?.error || '')))) return { notVerified: true };
+  if (res.status === 401 || res.status === 403) throw new LinkError('Roblox linking is not available right now. Staff have been told.', 'auth');
+  if (res.status === 429) throw new LinkError('Bloxlink is busy right now. Try again in a minute.', 'rate');
+  if (!res.ok) throw new LinkError('Bloxlink could not be reached. Try again in a minute.', 'upstream');
+  const robloxId = String(body?.robloxID ?? body?.robloxId ?? '');
+  if (!robloxId) return { notVerified: true };
+  if (!/^\d{1,20}$/.test(robloxId)) throw new LinkError('Bloxlink returned an unexpected Roblox account.', 'upstream');
+  return { account: await robloxAccount(robloxId, body?.resolved?.roblox, env, fetchImpl) };
+}
+
+// Public Roblox profile for a Roblox user ID (username, display name, avatar picture).
+async function robloxAccount(robloxId, resolved, env = process.env, fetchImpl = fetch) {
+  const base = env.ROBLOX_API_BASE ? String(env.ROBLOX_API_BASE).replace(/\/+$/, '') : null;
+  const usersUrl = (base || 'https://users.roblox.com') + '/v1/users/' + robloxId;
+  const thumbUrl = (base || 'https://thumbnails.roblox.com') + '/v1/users/avatar-headshot?userIds=' + robloxId + '&size=150x150&format=Png&isCircular=false';
+  let info = null;
+  try {
+    const r = await fetchImpl(usersUrl, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+    if (r.ok) info = await r.json();
+  } catch {}
+  const username = String(info?.name || resolved?.name || '');
+  if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) throw new LinkError('Roblox did not answer with your account details. Try again in a minute.', 'upstream');
+  if (info && String(info.id) !== robloxId) throw new LinkError('Roblox returned a different account. Try again in a minute.', 'upstream');
+  let avatarUrl = null;
+  try {
+    const r = await fetchImpl(thumbUrl, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+    const url = r.ok ? String((await r.json())?.data?.[0]?.imageUrl || '') : '';
+    if (/^https:\/\/[a-z0-9.-]+\.rbxcdn\.com\//i.test(url)) avatarUrl = url;
+  } catch {}
+  const created = info?.created && Number.isFinite(Date.parse(info.created)) ? new Date(info.created).toISOString() : null;
+  return {
+    userId: robloxId,
+    username,
+    displayName: String(info?.displayName || resolved?.displayName || username).slice(0, 50),
+    profileUrl: 'https://www.roblox.com/users/' + robloxId + '/profile',
+    avatarUrl,
+    accountCreatedAt: created,
+    verifiedVia: 'bloxlink'
+  };
 }
 
 function publicOrigin(req, env = process.env) {
@@ -87,28 +160,31 @@ async function finishLink(key, req, code, verifier, env = process.env, fetchImpl
     grant_type: 'authorization_code',
     code,
     redirect_uri: redirectUri(key, req, env),
-    client_id: env[p.clientIdEnv],
-    client_secret: env[p.clientSecretEnv]
+    client_id: env[p.clientIdEnv]
   });
+  const tokenHeaders = { 'content-type': 'application/x-www-form-urlencoded' };
+  if (p.basicAuth) tokenHeaders.authorization = 'Basic ' + Buffer.from(env[p.clientIdEnv] + ':' + env[p.clientSecretEnv]).toString('base64');
+  else body.set('client_secret', env[p.clientSecretEnv]);
   if (p.pkce && verifier) body.set('code_verifier', verifier);
-  const tokenRes = await fetchImpl(p.tokenUrl, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body });
+  const tokenRes = await fetchImpl(p.tokenUrl, { method: 'POST', headers: tokenHeaders, body, signal: AbortSignal.timeout(10000) });
   if (!tokenRes.ok) throw new Error(p.label + ' did not accept the sign-in. Try again.');
   const token = await tokenRes.json();
   const headers = { authorization: 'Bearer ' + token.access_token };
   if (key === 'twitch') headers['client-id'] = env[p.clientIdEnv];
-  const infoRes = await fetchImpl(p.userinfoUrl, { headers });
+  const infoRes = await fetchImpl(p.userinfoUrl, { headers, signal: AbortSignal.timeout(10000) });
   if (!infoRes.ok) throw new Error('Could not read your ' + p.label + ' account.');
   const info = await infoRes.json();
-  if (key === 'roblox') {
-    const id = String(info.sub || '');
-    if (!/^\d+$/.test(id)) throw new Error('Roblox returned an unexpected account.');
+  if (key === 'x') {
+    const xu = info && info.data;
+    const id = String(xu?.id || ''), handle = String(xu?.username || '');
+    if (!/^\d+$/.test(id) || !/^[A-Za-z0-9_]{1,15}$/.test(handle)) throw new Error('X returned an unexpected account.');
     return {
       userId: id,
-      username: String(info.preferred_username || info.name || ''),
-      displayName: String(info.nickname || info.name || info.preferred_username || ''),
-      profileUrl: String(info.profile || ('https://www.roblox.com/users/' + id + '/profile')),
-      avatarUrl: info.picture ? String(info.picture) : null,
-      accountCreatedAt: info.created_at ? new Date(Number(info.created_at) * 1000).toISOString() : null
+      username: handle,
+      displayName: String(xu.name || handle).slice(0, 50),
+      profileUrl: 'https://x.com/' + handle,
+      avatarUrl: /^https:\/\/pbs\.twimg\.com\//.test(String(xu.profile_image_url || '')) ? String(xu.profile_image_url) : null,
+      accountCreatedAt: xu.created_at && Number.isFinite(Date.parse(xu.created_at)) ? new Date(xu.created_at).toISOString() : null
     };
   }
   const user = Array.isArray(info.data) ? info.data[0] : null;
@@ -133,7 +209,7 @@ function applyLink(db, user, key, account, nowIso = new Date().toISOString()) {
     return { error: 'You can link a different ' + p.label + ' account after the 24-hour wait ends.' };
   }
   user.connections = user.connections || {};
-  user.connections[key] = { connected: true, ...account, connectedAt: nowIso, verifiedVia: 'oauth' };
+  user.connections[key] = { connected: true, ...account, connectedAt: nowIso, verifiedVia: account.verifiedVia || 'oauth' };
   return { connection: user.connections[key] };
 }
 
@@ -142,4 +218,4 @@ function activeMatchFor(db, userId) {
     && [...(m.creatorPlayerIds || [m.creatorId]), ...(m.joinerPlayerIds || [m.joinerId])].includes(userId));
 }
 
-module.exports = { PROVIDERS, provider, configured, startLink, finishLink, applyLink, linkCookie, redirectUri, activeMatchFor };
+module.exports = { PROVIDERS, provider, configured, startLink, finishLink, applyLink, linkCookie, redirectUri, activeMatchFor, lookupBloxlink, robloxAccount, LinkError, BLOXLINK_VERIFY_HELP };

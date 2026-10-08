@@ -5037,3 +5037,6 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
   .sec-protections td.sec-how{grid-column:1/-1}
   .sec-events td:nth-child(3){display:none}
 }
+
+/* ===== Piece 12: X (Twitter) linked account ===== */
+.conn-x{background:#000;border:1px solid rgba(255,255,255,.28);font-family:var(--font-display),sans-serif}

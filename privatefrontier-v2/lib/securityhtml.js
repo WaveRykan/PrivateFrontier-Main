@@ -26,7 +26,8 @@ const EVENT_WORDS = {
   staff_signin: 'Staff sign-in', staff_signin_new_device: 'Staff sign-in from a new device', staff_mint_limit: 'Staff Token limit reached', staff_self_credit: 'Staff credit to own connection',
   large_token_adjustment: 'Large Token adjustment', ledger_key_local: 'Ledger key on the data disk', bot_key_weak: 'Weak bot key', backup_failed: 'Backup failed',
   error_burst: 'Many server errors', server_slow: 'Server slow', memory_high: 'High memory use', server_error: 'Server error', db_restored: 'Database restored from backup',
-  ledger_resealed: 'Ledger accepted by the owner', manual_block: 'Address blocked by the owner'
+  ledger_resealed: 'Ledger accepted by the owner', manual_block: 'Address blocked by the owner',
+  bloxlink_key_refused: 'Bloxlink refused the API key'
 };
 const eventWord = (type) => EVENT_WORDS[type] || String(type || '').replace(/_/g, ' ');
 

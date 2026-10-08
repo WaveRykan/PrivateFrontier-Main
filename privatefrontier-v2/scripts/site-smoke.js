@@ -38,6 +38,33 @@ assert.ok(dbFile.startsWith(SANDBOX + path.sep), 'the smoke test must only ever 
 const { db, sessions, ids } = require(path.join(APP, 'preview', 'seed.js'))(SANDBOX);
 // VIP players may have up to 6 unfinished matches here, so the flows below can create several.
 db.settings.shop = { ...(db.settings.shop || {}), vipMatchLimit: 6 };
+{
+  const jinx = db.users.find((u) => u.id === ids.jinx.id);
+  jinx.connections = jinx.connections || {};
+  jinx.connections.twitch = { connected: true, userId: '7001', username: 'jinx_streams', displayName: 'Jinx', profileUrl: 'https://twitch.tv/jinx_streams', connectedAt: new Date().toISOString(), verifiedVia: 'oauth' };
+  jinx.connections.x = { connected: true, userId: '7002', username: 'JinxOnX', displayName: 'Jinx', profileUrl: 'https://x.com/JinxOnX', connectedAt: new Date().toISOString(), verifiedVia: 'oauth' };
+}
+
+// A stand-in for api.blox.link and the Roblox APIs, so Roblox linking can be tested offline.
+const BLOXLINK_KEY = 'site-smoke-bloxlink-key';
+const GUILD_ID = '900000000000000001';
+const bloxlinkCalls = [];
+const fakeApis = http.createServer((req, res) => {
+  const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+  const m = req.url.match(/^\/v4\/public\/guilds\/(\d+)\/discord-to-roblox\/(\d+)$/);
+  if (m) {
+    bloxlinkCalls.push({ guild: m[1], discordId: m[2], key: req.headers.authorization });
+    if (req.headers.authorization !== BLOXLINK_KEY || m[1] !== GUILD_ID) return reply(401, { error: 'Unauthorized' });
+    if (m[2] === ids.jinx.discordId) return reply(200, { robloxID: '55501', resolved: {} });
+    if (m[2] === ids.admin.discordId) return reply(200, { robloxID: String(ids.vortex.connections?.roblox?.userId || '4412093381'), resolved: {} });
+    return reply(404, { error: 'User not found' });
+  }
+  const u = req.url.match(/^\/v1\/users\/(\d+)$/);
+  if (u) return reply(200, { id: Number(u[1]), name: u[1] === '55501' ? 'JinxBlox' : 'VortexRBX', displayName: 'Roblox ' + u[1], created: '2019-05-01T00:00:00Z' });
+  if (req.url.startsWith('/v1/users/avatar-headshot')) return reply(200, { data: [{ imageUrl: 'https://tr.rbxcdn.com/smoke/150/150/AvatarHeadshot/Png' }] });
+  reply(404, {});
+});
+const FAKE_PORT = PORT + 1000;
 fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 
 function request(method, pathname, { who = null, form = null, json = null, headers = {}, delayBodyMs = 0 } = {}) {
@@ -115,10 +142,18 @@ async function page(who, pathname, expected = 200, check = null) {
 }
 
 (async () => {
+  await new Promise((resolve) => fakeApis.listen(FAKE_PORT, '127.0.0.1', resolve));
   child = spawn(process.execPath, ['server.js'], {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
-    env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1' }
+    env: {
+      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1',
+      PUBLIC_URL: 'http://127.0.0.1:' + PORT,
+      X_CLIENT_ID: 'site-smoke-x', X_CLIENT_SECRET: 'site-smoke-x-secret',
+      TWITCH_CLIENT_ID: 'site-smoke-twitch', TWITCH_CLIENT_SECRET: 'site-smoke-twitch-secret',
+      BLOXLINK_API_KEY: BLOXLINK_KEY, DISCORD_GUILD_ID: GUILD_ID,
+      BLOXLINK_API_BASE: 'http://127.0.0.1:' + FAKE_PORT, ROBLOX_API_BASE: 'http://127.0.0.1:' + FAKE_PORT
+    }
   });
   let serverErrors = '';
   child.stderr.on('data', (d) => { serverErrors += d; });
@@ -283,9 +318,51 @@ async function page(who, pathname, expected = 200, check = null) {
     await request('POST', privPath + '/cancel-before-start', { who: 'player', form: {} });
   }
   await request('POST', '/admin/users/' + ids.vortex.id + '/vip', { who: 'admin', form: { days: '0', reason: 'Smoke test over', returnTo: '/admin/users' } });
-  flowsRun++; // ---- Flow: Roblox linking explains itself when it is not switched on
+  flowsRun++; // ---- Flow: Roblox through Bloxlink, Twitch and X: connect, refuse, disconnect, profiles
+  const msgOf = (r) => decodeURIComponent(String(r.headers.location || '').replace(/^[^?]*\?msg=/, '').replace(/#.*$/, ''));
   const link = await request('GET', '/connections/roblox/connect?from=profile', { who: 'player' });
-  if (link.status !== 303 || !/^\/profile\?msg=.*not%20switched%20on/.test(link.headers.location || '')) problems.push('Roblox connect without keys should explain it is not switched on: ' + link.headers.location);
+  if (!/already connected/.test(msgOf(link))) problems.push('Vortex is already linked to Roblox: ' + msgOf(link));
+  await page('rival', '/settings', 200, (r) => assert.match(r.body, /href="\/connections\/roblox\/connect\?from=settings"/, 'Roblox Connect button when Bloxlink is on'));
+  const forced = await request('GET', '/connections/roblox/connect?from=settings', { who: 'helper', headers: { 'sec-fetch-site': 'cross-site', referer: 'https://evil.example/' } });
+  if (!/press Connect there/.test(msgOf(forced))) problems.push('a Roblox link started from another website must be refused: ' + msgOf(forced));
+  const unverified = await request('GET', '/connections/roblox/connect?from=settings', { who: 'mod' });
+  if (!/not verified with Bloxlink yet.*\/verify/.test(msgOf(unverified))) problems.push('an unverified player should get Bloxlink instructions: ' + msgOf(unverified));
+  const duplicate = await request('GET', '/connections/roblox/connect?from=settings', { who: 'admin' });
+  if (!/already linked to another TokenBlox player/.test(msgOf(duplicate))) problems.push('a Roblox account already used by someone else must be refused: ' + msgOf(duplicate));
+  const robloxPost = await request('POST', '/connections/roblox/connect?from=settings', { who: 'rival', form: {} });
+  if (robloxPost.status !== 303 || robloxPost.headers.location !== '/connections/roblox/connect?from=settings') problems.push('a POST to Roblox connect should become a GET: ' + robloxPost.headers.location);
+  const verified = await request('GET', '/connections/roblox/connect?from=settings', { who: 'rival' });
+  if (!/@JinxBlox connected through Bloxlink/.test(msgOf(verified))) problems.push('a Bloxlink-verified player should be linked: ' + msgOf(verified));
+  if (!bloxlinkCalls.every((c) => c.key === BLOXLINK_KEY && c.guild === GUILD_ID)) problems.push('Bloxlink must get the key and the server ID');
+  const robloxAgain = await request('GET', '/connections/roblox/connect?from=settings', { who: 'rival' });
+  if (!/already connected/.test(msgOf(robloxAgain))) problems.push('a second Roblox link should say it is already connected: ' + msgOf(robloxAgain));
+  {
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const r = live.users.find((u) => u.id === ids.jinx.id).connections.roblox;
+    if (!(r.connected && r.userId === '55501' && r.username === 'JinxBlox' && r.verifiedVia === 'bloxlink' && /rbxcdn\.com/.test(r.avatarUrl || ''))) problems.push('the Bloxlink link was not stored correctly: ' + JSON.stringify(r));
+    if (JSON.stringify(live).includes(BLOXLINK_KEY)) problems.push('the Bloxlink key must never be stored in the database');
+  }
+  // Everyone sees a player's linked Roblox, Twitch and X accounts on their profile.
+  await page('player', '/players/' + ids.jinx.username, 200, (r) => { for (const re of [/@JinxBlox/, /@jinx_streams/, /@JinxOnX/, /conn-icon conn-roblox/, /conn-icon conn-twitch/, /conn-icon conn-x/]) assert.match(r.body, re, 'public profile shows ' + re); });
+  // Twitch: Connect goes to Twitch with our callback; Disconnect removes it from the profile.
+  const tw = await request('GET', '/connections/twitch/connect?from=settings', { who: 'player' });
+  const twUrl = new URL(tw.headers.location || 'http://x/');
+  if (twUrl.origin + twUrl.pathname !== 'https://id.twitch.tv/oauth2/authorize' || twUrl.searchParams.get('redirect_uri') !== 'http://127.0.0.1:' + PORT + '/connections/twitch/callback' || twUrl.searchParams.get('client_id') !== 'site-smoke-twitch') problems.push('Twitch connect should go to Twitch sign-in with our callback: ' + tw.headers.location);
+  if (String(tw.headers.location || '').includes('site-smoke-twitch-secret')) problems.push('the Twitch secret must never reach the browser');
+  const twBad = await request('GET', '/connections/twitch/callback?code=abc&state=wrong', { who: 'player', headers: { cookie: 'pf_session=' + sessions.player + '; pf_link=twitch.other..settings' } });
+  if (!/That Twitch sign-in expired/.test(msgOf(twBad))) problems.push('a Twitch callback with the wrong state must be refused: ' + msgOf(twBad));
+  const twOff = await request('POST', '/connections/twitch/remove', { who: 'rival', form: { from: 'settings' } });
+  if (!/Twitch account disconnected/.test(msgOf(twOff))) problems.push('Twitch disconnect failed: ' + msgOf(twOff));
+  await page('player', '/players/' + ids.jinx.username, 200, (r) => { assert.doesNotMatch(r.body, /@jinx_streams/, 'a disconnected Twitch account is gone from the profile'); assert.match(r.body, /@JinxOnX/); });
+  // X is switched on in this test server (fake keys): Connect goes to X's sign-in page.
+  await page('player', '/settings', 200, (r) => { assert.match(r.body, /class="conn-icon conn-x"/, 'X row on Settings'); assert.match(r.body, /href="\/connections\/x\/connect\?from=settings"/, 'X Connect button when keys are set'); });
+  const xLink = await request('GET', '/connections/x/connect?from=settings', { who: 'player' });
+  if (xLink.status !== 303 || !/^https:\/\/x\.com\/i\/oauth2\/authorize\?/.test(xLink.headers.location || '') || !/code_challenge=/.test(xLink.headers.location || '')) problems.push('X connect should go to X sign-in with PKCE: ' + xLink.headers.location);
+  if (!/pf_link=x\./.test(String(xLink.headers['set-cookie'] || ''))) problems.push('X connect should remember the sign-in in pf_link');
+  const xBad = await request('GET', '/connections/x/callback?code=abc&state=wrong', { who: 'player', headers: { cookie: 'pf_session=' + sessions.player + '; pf_link=x.other.v.settings' } });
+  if (!/That%20X%20sign-in%20expired/.test(xBad.headers.location || '')) problems.push('an X callback with the wrong state must be refused: ' + xBad.headers.location);
+  const xRemove = await request('POST', '/connections/x/remove', { who: 'player', form: { from: 'settings' } });
+  if (!/No%20X%20account%20is%20connected/.test(xRemove.headers.location || '')) problems.push('removing an unlinked X account should explain: ' + xRemove.headers.location);
 
   flowsRun++; // ---- Flow: notifications mark-all-read returns to the inbox
   const readAll = await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications?tab=unread' } });
@@ -560,6 +637,7 @@ async function page(who, pathname, expected = 200, check = null) {
   } else {
     console.log('TokenBlox site smoke test passed (' + pagesChecked + ' pages and ' + flowsRun + ' flows)');
   }
+  fakeApis.close();
   cleanup();
 })().catch((err) => {
   console.error(err);
