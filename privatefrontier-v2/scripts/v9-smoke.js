@@ -220,6 +220,18 @@ function seed() {
   if(prev===undefined)delete process.env.DISCORD_GUILD_ID;else process.env.DISCORD_GUILD_ID=prev;
 })();
 
+// Hidden opponents stay hidden after a rename to the Roblox username: events written with the
+// old name are masked too.
+(function testHiddenOpponentOldNames() {
+  const identity=require('../lib/identity');
+  const db={settings:{},users:[{id:'u1',username:'VortexRBX',previousUsernames:[{username:'Vortex'}]},{id:'u2',username:'Nyx'}]};
+  const m={creatorId:'u1',creatorPlayerIds:['u1'],joinerId:'u2',joinerPlayerIds:['u2'],status:'ready'};
+  const out=identity.maskText(db,m,{id:'u2'},'@Vortex is ready. @VortexRBX joined.');
+  assert.ok(!/Vortex/.test(out),'old and new names of a hidden opponent are masked: '+out);
+  m.startedAt=new Date().toISOString();
+  assert.match(identity.maskText(db,m,{id:'u2'},'@Vortex is ready.'),/@Vortex/,'names show once the match started');
+})();
+
 (function testSupportTranscriptSnapshot() {
   const db=seed();
   const request={

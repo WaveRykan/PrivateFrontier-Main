@@ -128,6 +128,14 @@ Piece 12 account setup: `lib/onboarding.js`.
 - Bloxlink results are stored on `user.onboarding.roblox`. `/onboarding/roblox/confirm` only links the stored, server-side result for that Discord ID. Settings' Roblox Connect opens `/connections/roblox`, which renders the same page.
 - Network calls happen only on GET (POSTs are serialized). Styles live in the `ob-*` classes.
 
+Piece 12:
+- Names: once Roblox is linked, `useRobloxName` (`lib/connections.js`, also run by `normalizeDb`) sets the username and display name to the Roblox username (never the Roblox display name). Old names go to `previousUsernames`, so old profile links redirect, and `identity.maskText` rewrites old names in match events (or hides them).
+- Rematch / Double (`voteNextMatch` in `lib/v9.js`): open for 2 minutes after a match settles. Every player picks one (`match.nextVotes`); when all picked the same, `buildFollowUpMatch` starts it. Nothing is sent as an offer. Double is 2× this match's entry.
+- Admin → Matches (`/admin/matches`, permission `disputes`): `staffDecideMatch` cancels or gives the win, and a reason is required. Finished matches go through `changeMatchDecision` (owner only).
+- Deleting giveaways, past tournaments and match history only hides them (`deletedAt`, `user.matchHistoryClearedBefore`, only matches older than 3 days). The ledger is never touched.
+- Players can cancel their own unclaimed ticket (`/support/:id/cancel`). Ticket pages link to `https://discord.com/channels/<guild>/<room>`.
+- Rate limits: an internal (private or CGNAT) client address never becomes one budget for the whole site. Signed-in players get their own budget; guests share a pool 50× larger.
+
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 
 Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,

@@ -55,15 +55,25 @@ function alias(match, userId, viewer = null) {
 // banners, notification text) with @Opponent.
 function maskText(db, match, viewer, text) {
   const hidden = hiddenIds(db, match, viewer);
-  let out = String(text ?? '');
-  if (!hidden.size) return out;
-  const users = (db.users || []).filter((u) => hidden.has(u.id)).sort((a, b) => String(b.username || '').length - String(a.username || '').length);
-  for (const u of users) {
-    if (!u.username) continue;
-    const name = String(u.username).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp('@' + name + '(?![A-Za-z0-9_])', 'g'), '@' + alias(match, u.id, viewer));
+  const out = String(text ?? '');
+  if (!out.includes('@')) return out;
+  // Events keep the name a player had when they were written. Earlier names of the match's
+  // players become their current username (their Roblox username), and hidden players become
+  // "Opponent", in one pass.
+  const players = new Set([...sidePlayers(match, 'creator'), ...sidePlayers(match, 'joiner')]);
+  const byName = new Map();
+  for (const u of (db.users || []).filter((x) => players.has(x.id) || hidden.has(x.id))) {
+    for (const n of [u.username, ...(Array.isArray(u.previousUsernames) ? u.previousUsernames.map((p) => p && p.username) : [])]) {
+      if (n && !byName.has(String(n).toLowerCase())) byName.set(String(n).toLowerCase(), u);
+    }
   }
-  return out;
+  if (!byName.size) return out;
+  const pattern = [...byName.keys()].sort((x, y) => y.length - x.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return out.replace(new RegExp('@(' + pattern + ')(?![A-Za-z0-9_])', 'gi'), (whole, name) => {
+    const u = byName.get(name.toLowerCase());
+    if (!u) return whole;
+    return '@' + (hidden.has(u.id) ? alias(match, u.id, viewer) : u.username);
+  });
 }
 
 // Stable stand-ins for raw user IDs in live-update payloads.
