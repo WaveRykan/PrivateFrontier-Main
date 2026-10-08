@@ -97,14 +97,6 @@ function eligibleCompetitiveUser(user,entryCents,db){
   const personalMax=Number(user.maxEntryCents||globalMax);
   return Number(entryCents)<=Math.min(globalMax,personalMax)&&userBalance(db,user.id)>=Number(entryCents);
 }
-function queueRoster(db,user,raw={}){
-  const mode=String(raw.mode||'1v1');
-  if(mode==='1v1')return {playerIds:[user.id],teamId:null,rosterChoice:null};
-  if(mode!=='2v2')return {error:'Choose 1v1 or 2v2.'};
-  const roster=resolveRosterChoice(db,user,raw.rosterChoice);
-  if(roster.error)return {error:roster.error};
-  return {playerIds:[user.id,roster.teammate.id],teamId:roster.team.id,rosterChoice:roster.rosterChoice};
-}
 function queuePlatformCompatible(a,b){
   const x=String(a||'both'),y=String(b||'both');
   return x==='both'||y==='both'||x===y;
@@ -123,32 +115,6 @@ function validateQueueEntry(db,q){
     if(!eligibleCompetitiveUser(player,q.entryCents,db))return {error:'A queued player is no longer eligible or does not have enough Tokens.'};
   }
   return {captain,playerIds,teamId:q.teamId||null};
-}
-function createQueuedMatch(db,left,right){
-  const a=validateQueueEntry(db,left),b=validateQueueEntry(db,right);
-  if(a.error||b.error)return {error:a.error||b.error};
-  if(a.playerIds.some(uid=>b.playerIds.includes(uid)))return {error:'The two queued rosters overlap.'};
-  const match={
-    id:id('mat'),source:'matchmaking',
-    mode:left.mode,region:left.region,ruleset:left.ruleset,firstTo:Number(left.firstTo),entryCents:Number(left.entryCents),
-    creatorId:left.userId,joinerId:right.userId,
-    creatorPlayerIds:[...a.playerIds],joinerPlayerIds:[...b.playerIds],
-    creatorTeamId:a.teamId,joinerTeamId:b.teamId,
-    status:'ready',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,
-    platformPreference:left.platformPreference==='both'?right.platformPreference:left.platformPreference,
-    strictPlatformLock:false,visibility:'public',spectatorVisible:true,
-    privateCode:null,privateExpiresAt:null,
-    readyExpiresAt:new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString(),
-    resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,
-    createdAt:now(),joinedAt:now()
-  };
-  db.matches.push(match);
-  appendLedger(db,{userId:left.userId,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Matchmaking entry locked'});
-  appendLedger(db,{userId:right.userId,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Matchmaking entry locked'});
-  addSystem(match,'Matchmaking paired both sides. Captains accepted automatically; every rostered player must Ready.','matchmaking');
-  for(const uid of matchPlayerIds(match))notify(db,uid,'match_found','Match found','A compatible '+match.mode+' '+match.region+' match was found. Complete the ready check.','/matches/'+match.id);
-  audit(db,{actorUserId:right.userId,action:'matchmaking_matched',targetType:'match',targetId:match.id,after:{mode:match.mode,region:match.region,entryCents:match.entryCents,creatorPlayerIds:match.creatorPlayerIds,joinerPlayerIds:match.joinerPlayerIds}});
-  return {match};
 }
 function expireMatchOffers(db){
   let changed=false;
@@ -294,6 +260,22 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   }
   return true;
 }
+// Blocks playing against an account on the same current internet connection, the usual way
+// people farm wins, referrals and leaderboard spots with a second account. Staff can exempt a
+// player (for example family members sharing Wi-Fi) or switch the check off in Platform.
+function sharedNetworkConflict(db,sideA,sideB){
+  if(db.settings?.blockSameNetworkMatches===false)return null;
+  const ipOf=(uid)=>{const u=db.users.find(x=>x.id===uid);return u&&!u.allowSharedNetwork&&u.lastIp?String(u.lastIp):null};
+  for(const a of sideA){const ip=ipOf(a);if(!ip)continue;for(const b of sideB){if(ipOf(b)===ip)return {a,b,ip}}}
+  return null;
+}
+// When an open public match stops waiting for an opponent (admin setting, default 60 minutes).
+function openMatchExpiryMs(db,match){
+  const minutes=Math.max(5,Math.min(1440,Number(db.settings?.openMatchExpiryMinutes||60)));
+  const fromField=Date.parse(match.openExpiresAt||'');
+  if(Number.isFinite(fromField))return fromField;
+  return Date.parse(match.createdAt||0)+minutes*60000;
+}
 function refund(db,match,reason='Match cancelled',status='cancelled'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
   const players=matchPlayerIds(match),refunded=[];
@@ -327,6 +309,10 @@ function applyDeadlines(db,match){
   let changed=false;
   if(match.visibility==='private'&&match.status==='waiting'&&match.privateExpiresAt&&Date.now()>new Date(match.privateExpiresAt).getTime()){
     changed=refund(db,match,'Private match code expired')||changed;
+  }
+  // Public matches nobody joined used to wait forever with the creator's entry locked.
+  if(match.visibility!=='private'&&match.status==='waiting'&&!match.tournamentId&&Date.now()>openMatchExpiryMs(db,match)){
+    changed=refund(db,match,'Nobody joined in time, so the match expired')||changed;
   }
   if(match.status==='ready'&&match.readyExpiresAt&&Date.now()>new Date(match.readyExpiresAt).getTime()){
     changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
@@ -379,7 +365,7 @@ function createMatch(db,user,raw={}){
     :creatorPlayerIds.some(uid=>userBalance(db,uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available.'
     :'';
   if(invalid)return {error:invalid};
-  const match={id:id('mat'),mode,region,ruleset,firstTo,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
+  const match={id:id('mat'),mode,region,ruleset,firstTo,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||60)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
   db.matches.push(match);
   appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
   addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked; teammates commit their own entry when they Ready.','created',user.id);
@@ -708,6 +694,17 @@ async function handle(ctx){
     saveDb(db);return redirect(res,moderation.withMsg(back,blocked?'Token requests blocked for @'+target.username+'.':'Token requests restored for @'+target.username+'.')),true;
   }
 
+  const sharedNetwork=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/shared-network\/(allow|block)$/);
+  if(req.method==='POST'&&sharedNetwork){
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===sharedNetwork[1]);
+    const body=await parseBody(req),back=moderation.adminReturn(body);
+    if(!target||target.isAdmin)return redirect(res,moderation.withMsg(back,'Player not found.')),true;
+    target.allowSharedNetwork=sharedNetwork[2]==='allow';
+    moderation.addHistory(target,{action:target.allowSharedNetwork?'shared_network_allowed':'shared_network_blocked',reason:String(body.reason||'').trim().slice(0,300)||null,byUserId:auth.user.id});
+    audit(db,{actorUserId:auth.user.id,action:target.allowSharedNetwork?'shared_network_allowed':'shared_network_blocked',targetType:'user',targetId:target.id});
+    saveDb(db);return redirect(res,moderation.withMsg(back,target.allowSharedNetwork?'@'+target.username+' may now play against players on the same connection.':'Same-connection protection is back on for @'+target.username+'.')),true;
+  }
+
   const cosmeticAdmin=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/cosmetics$/);
   if(req.method==='POST'&&cosmeticAdmin){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const target=db.users.find(u=>u.id===cosmeticAdmin[1]);
@@ -883,6 +880,10 @@ async function handle(ctx){
     if(joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available.')),true;
     const incompatible=joinerPlayerIds.filter(uid=>{const u=db.users.find(x=>x.id===uid);return match.platformPreference!=='both'&&u&&u.platformPreference!=='both'&&u.platformPreference!==match.platformPreference;});
     if(incompatible.length&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players. Everyone on your roster must be compatible.')),true;
+    if(sharedNetworkConflict(db,sideIds(match,'creator'),joinerPlayerIds)){
+      audit(db,{actorUserId:auth.user.id,action:'match_join_blocked_same_network',targetType:'match',targetId:match.id});saveDb(db);
+      return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('You cannot join a match against a player on the same internet connection. If this is a mistake (for example family members), ask staff to allow it.')),true;
+    }
     match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
     appendLedger(db,{userId:auth.user.id,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
     addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked; teammates commit their own entry when they Ready.','joined',auth.user.id);
@@ -1214,11 +1215,12 @@ async function handle(ctx){
 
   if(req.method==='POST'&&pathname==='/admin/platform/timers'){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const body=await parseBody(req);
-    const ready=Math.round(Number(body.readyTimeoutMinutes)*60),result=Math.round(Number(body.resultTimeoutMinutes)*60);
-    if(!Number.isInteger(ready)||!Number.isInteger(result)||ready<120||ready>1800||result<120||result>3600)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Invalid timeout values.')),true;
-    const before={readyTimeoutSeconds:db.settings.readyTimeoutSeconds,resultSubmissionTimeoutSeconds:db.settings.resultSubmissionTimeoutSeconds};
+    const ready=Math.round(Number(body.readyTimeoutMinutes)*60),result=Math.round(Number(body.resultTimeoutMinutes)*60),openMinutes=Math.round(Number(body.openMatchExpiryMinutes||db.settings.openMatchExpiryMinutes||60));
+    if(!Number.isInteger(ready)||!Number.isInteger(result)||ready<120||ready>1800||result<120||result>3600||!Number.isInteger(openMinutes)||openMinutes<5||openMinutes>1440)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Invalid timeout values.')),true;
+    const before={readyTimeoutSeconds:db.settings.readyTimeoutSeconds,resultSubmissionTimeoutSeconds:db.settings.resultSubmissionTimeoutSeconds,openMatchExpiryMinutes:db.settings.openMatchExpiryMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches};
     db.settings.readyTimeoutSeconds=ready;db.settings.resultSubmissionTimeoutSeconds=result;db.settings.resultDelaySeconds=120;db.settings.disputeEvidenceSeconds=180;
-    audit(db,{actorUserId:auth.user.id,action:'match_timeouts_updated',targetType:'platform',targetId:'match_timers',before,after:{readyTimeoutSeconds:ready,resultSubmissionTimeoutSeconds:result,resultDelaySeconds:120,disputeEvidenceSeconds:180}});
+    db.settings.openMatchExpiryMinutes=openMinutes;db.settings.blockSameNetworkMatches=body.blockSameNetworkMatches==='1';
+    audit(db,{actorUserId:auth.user.id,action:'match_timeouts_updated',targetType:'platform',targetId:'match_timers',before,after:{readyTimeoutSeconds:ready,resultSubmissionTimeoutSeconds:result,resultDelaySeconds:120,disputeEvidenceSeconds:180,openMatchExpiryMinutes:openMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Match timeout rules updated.')),true;
   }
 
@@ -1261,4 +1263,4 @@ async function handle(ctx){
 
   return false;
 }
-module.exports={handle,qualifyReferrals,applyDeadlines,_test:{createMatch,settle,refund,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,queueRoster,createQueuedMatch,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={handle,qualifyReferrals,applyDeadlines,_test:{createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

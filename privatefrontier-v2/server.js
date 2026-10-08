@@ -203,16 +203,6 @@ function extractMatchId(value = '') {
   return match ? match[1] : '';
 }
 
-function validExternalUrl(value = '') {
-  if (!value) return true;
-  try {
-    const url = new URL(String(value));
-    return ['http:', 'https:'].includes(url.protocol);
-  } catch {
-    return false;
-  }
-}
-
 function validStreamableUrl(value = '') {
   if (!value) return true;
   try {
@@ -407,40 +397,39 @@ function createSupportMessage(request, data = {}) {
   return message;
 }
 
-function randomInvite() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const block = () => Array.from({ length: 4 }, () => chars[crypto.randomInt(chars.length)]).join('');
-  return `PF-${block()}-${block()}`;
-}
-
-function settleMatch(db, match, winnerId, settledBy = 'players') {
-  if (match.status === 'settled' || match.status === 'cancelled') return false;
-  if (![match.creatorId, match.joinerId].includes(winnerId)) return false;
-  const totalPot = match.entryCents * 2;
-  const prizeCents = Math.floor(totalPot * (100 - db.settings.platformFeePercent) / 100);
-  const feeCents = totalPot - prizeCents;
-  appendLedger(db, { userId: winnerId, amountCents: prizeCents, type: 'match_prize', matchId: match.id, note: `${match.mode} win` });
-  match.status = 'settled';
-  match.winnerId = winnerId;
-  match.prizeCents = prizeCents;
-  match.feeCents = feeCents;
-  match.settledBy = settledBy;
-  match.settledAt = now();
-  return true;
-}
-
-function refundMatch(db, match, reason = 'Admin refund') {
-  if (match.status === 'settled' || match.status === 'cancelled') return false;
-  if (match.creatorId) appendLedger(db, { userId: match.creatorId, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: reason });
-  if (match.joinerId) appendLedger(db, { userId: match.joinerId, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: reason });
-  match.status = 'cancelled';
-  match.cancelledAt = now();
-  return true;
+// Simple in-memory limits per network address. Enough to stop scripted spam and guessing
+// without getting in the way of normal play; FrontierBOT's authenticated API is exempt.
+const rateBuckets = new Map();
+function rateLimitWait(key, limit, windowMs) {
+  const nowMs = Date.now();
+  let bucket = rateBuckets.get(key);
+  if (!bucket || nowMs > bucket.resetAt) {
+    bucket = { count: 0, resetAt: nowMs + windowMs };
+    rateBuckets.set(key, bucket);
+  }
+  bucket.count++;
+  if (rateBuckets.size > 20000) for (const [k, b] of rateBuckets) if (nowMs > b.resetAt) rateBuckets.delete(k);
+  return bucket.count > limit ? Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000)) : 0;
 }
 
 async function handler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = safePath(url.pathname);
+
+  // Browser security basics for every response.
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  if (process.env.NODE_ENV === 'production') res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+
+  if (!pathname.startsWith('/api/bot/')) {
+    const ip = clientIp(req) || 'unknown';
+    const wait = pathname.startsWith('/auth/discord') ? rateLimitWait('auth:' + ip, 30, 60000)
+      : req.method === 'POST' ? rateLimitWait('post:' + ip, 120, 60000)
+      : rateLimitWait('get:' + ip, 600, 60000);
+    if (wait) return send(res, 429, views.errorPage({ status: 429 }), { 'Retry-After': String(wait) });
+  }
 
   if (req.method === 'GET' && pathname === '/styles.css') {
     const css = fs.readFileSync(path.join(__dirname, 'public', 'styles.css'));
@@ -1199,164 +1188,15 @@ async function handler(req, res) {
     return send(res, 200, views.dashboardPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
-  if (req.method === 'GET' && pathname === '/matches') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.liveMatchesPage(db, auth.user, url.searchParams.get('msg') || '', { tab: url.searchParams.get('tab') || 'available', mode: url.searchParams.get('mode') || '', region: url.searchParams.get('region') || '', entry: url.searchParams.get('entry') || '' }));
-  }
-
-  if (req.method === 'GET' && pathname === '/matches/create') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.createMatchPage(db, auth.user));
-  }
-
-  if (req.method === 'POST' && pathname === '/matches/create') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const body = await parseBody(req);
-    const mode = String(body.mode || '');
-    const region = String(body.region || '');
-    const firstTo = Number(body.firstTo || 5);
-    const ruleset = String(body.ruleset || 'Standard');
-    const entryCents = Number(body.entryCents || 0);
-    const invalid = !db.settings.modes.includes(mode) ? 'Invalid mode.'
-      : !db.settings.regions.includes(region) ? 'Invalid region.'
-      : !db.settings.allowedFirstTo.includes(firstTo) ? 'Invalid first-to target.'
-      : !db.settings.rulesets.includes(ruleset) ? 'Invalid ruleset.'
-      : !db.settings.allowedEntriesCents.includes(entryCents) ? 'Invalid entry amount.'
-      : userBalance(db, auth.user.id) < entryCents ? 'Not enough test balance.'
-      : '';
-    if (invalid) return send(res, 400, views.createMatchPage(db, auth.user, invalid));
-
-    const match = {
-      id: id('mat'), mode, region, firstTo, ruleset, entryCents,
-      creatorId: auth.user.id, joinerId: null,
-      status: 'waiting', readyUserIds: [], reports: [], createdAt: now()
-    };
-    db.matches.push(match);
-    appendLedger(db, { userId: auth.user.id, amountCents: -entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
-    saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=Challenge%20created`);
-  }
-
-  const matchView = pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
-  if (req.method === 'GET' && matchView) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === matchView[1]);
-    if (!match) return send(res, 404, views.errorPage({ status: 404, title: 'Match not found', user: auth.user }));
-    return send(res, 200, views.matchPage(db, auth.user, match, url.searchParams.get('msg') || ''));
-  }
-
-  const joinMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/join$/);
-  if (req.method === 'POST' && joinMatch) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === joinMatch[1]);
-    if (!match || match.status !== 'waiting') return redirect(res, '/matches?msg=Match%20is%20not%20available');
-    if (match.creatorId === auth.user.id) return redirect(res, `/matches/${match.id}?msg=You%20created%20this%20match`);
-    if (userBalance(db, auth.user.id) < match.entryCents) return redirect(res, `/matches/${match.id}?msg=Not%20enough%20test%20balance`);
-    match.joinerId = auth.user.id;
-    match.status = 'ready';
-    match.readyUserIds = [];
-    match.joinedAt = now();
-    appendLedger(db, { userId: auth.user.id, amountCents: -match.entryCents, type: 'match_lock', matchId: match.id, note: 'Entry locked' });
-    saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=Opponent%20joined.%20Both%20players%20must%20ready%20up`);
-  }
-
-  const readyMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/ready$/);
-  if (req.method === 'POST' && readyMatch) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === readyMatch[1]);
-    if (!match || match.status !== 'ready' || !match.joinerId) return redirect(res, '/matches?msg=Match%20is%20not%20ready');
-    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
-    match.readyUserIds = Array.isArray(match.readyUserIds) ? match.readyUserIds : [];
-    if (!match.readyUserIds.includes(auth.user.id)) match.readyUserIds.push(auth.user.id);
-    if ([match.creatorId, match.joinerId].every((uid) => match.readyUserIds.includes(uid))) {
-      match.status = 'active';
-      match.startedAt = now();
-    }
-    saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=${match.status === 'active' ? 'Both%20players%20ready.%20Match%20started' : 'Ready%20confirmed.%20Waiting%20for%20opponent'}`);
-  }
-
-  const cancelMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel$/);
-  if (req.method === 'POST' && cancelMatch) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === cancelMatch[1]);
-    if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
-    if (match.creatorId !== auth.user.id) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
-    if (!['waiting', 'ready'].includes(match.status) || (match.reports?.length || 0) > 0) return redirect(res, `/matches/${match.id}?msg=This%20match%20can%20no%20longer%20be%20cancelled`);
-    refundMatch(db, match, 'Creator cancelled before match start');
-    saveDb(db);
-    return redirect(res, '/matches?msg=Match%20cancelled%20and%20entry%20refunded');
-  }
-
-  const leaveMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/leave$/);
-  if (req.method === 'POST' && leaveMatch) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === leaveMatch[1]);
-    if (!match) return redirect(res, '/matches?msg=Match%20not%20found');
-    if (match.joinerId !== auth.user.id) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
-    if (match.status !== 'ready' || (match.reports?.length || 0) > 0) {
-      return redirect(res, `/matches/${match.id}?msg=You%20can%20only%20leave%20before%20both%20players%20ready%20up`);
-    }
-    appendLedger(db, { userId: auth.user.id, amountCents: match.entryCents, type: 'match_refund', matchId: match.id, note: 'Left match before ready-up completed' });
-    match.joinerId = null;
-    match.status = 'waiting';
-    match.readyUserIds = [];
-    match.reports = [];
-    match.joinedAt = null;
-    match.lastLeftAt = now();
-    match.lastLeftUserId = auth.user.id;
-    saveDb(db);
-    return redirect(res, '/matches?msg=You%20left%20the%20match%20and%20your%20entry%20was%20refunded');
-  }
-
-  const reportMatch = pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/report$/);
-  if (req.method === 'POST' && reportMatch) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const match = db.matches.find((m) => m.id === reportMatch[1]);
-    if (!match || !['active', 'confirming'].includes(match.status)) return redirect(res, '/matches');
-    if (![match.creatorId, match.joinerId].includes(auth.user.id)) return send(res, 403, views.errorPage({ status: 403, title: 'Not allowed', message: 'You do not have permission to do that here.', user: auth.user }));
-    if (match.reports.some((r) => r.reporterId === auth.user.id)) return redirect(res, `/matches/${match.id}?msg=Result%20already%20submitted`);
-    const body = await parseBody(req);
-    const winnerId = String(body.winnerId || '');
-    if (![match.creatorId, match.joinerId].includes(winnerId)) return redirect(res, `/matches/${match.id}?msg=Invalid%20winner`);
-    match.reports.push({ reporterId: auth.user.id, winnerId, createdAt: now() });
-    match.status = 'confirming';
-    if (match.reports.length === 2) {
-      if (match.reports[0].winnerId === match.reports[1].winnerId) settleMatch(db, match, winnerId, 'players');
-      else match.status = 'disputed';
-    }
-    saveDb(db);
-    return redirect(res, `/matches/${match.id}?msg=Result%20submitted`);
-  }
-
-  if (req.method === 'GET' && pathname === '/profile') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.profilePage(db, auth.user, auth.user));
-  }
-
   if (req.method === 'GET' && pathname === '/players') {
     const auth = requireUser(req, res, db); if (!auth) return;
     const query = String(url.searchParams.get('q') || '').trim();
     return send(res, 200, views.playersPage(db, auth.user, query));
   }
 
-  const playerProfile = pathname.match(/^\/players\/([A-Za-z0-9_]{3,20})$/);
-  if (req.method === 'GET' && playerProfile) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const target = db.users.find((u) => u.username.toLowerCase() === decodeURIComponent(playerProfile[1]).toLowerCase());
-    if (!target || ((target.profileHiddenAt || target.bannedAt) && !auth.user.isAdmin && target.id !== auth.user.id)) return send(res, 404, views.errorPage({ status: 404, title: 'Player not found', user: auth.user }));
-    return send(res, 200, views.profilePage(db, auth.user, target));
-  }
-
   if (req.method === 'GET' && pathname === '/leaderboard') {
     const auth = requireUser(req, res, db); if (!auth) return;
     return send(res, 200, views.leaderboardPage(db, auth.user, url.searchParams.get('metric') || 'earned'));
-  }
-
-  if (req.method === 'GET' && pathname === '/wallet') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.walletPage(db, auth.user));
   }
 
   if (req.method === 'GET' && pathname === '/teams') {
@@ -1729,35 +1569,6 @@ async function handler(req, res) {
     return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Support request submitted. Discord staff can reply from the synced ticket room.'));
   }
 
-  const supportView = pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
-  if (req.method === 'GET' && supportView) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const request = supportRequestForUser(db, supportView[1], auth.user);
-    if (!request) return send(res, 404, views.errorPage({ status: 404, title: 'Ticket not found', user: auth.user }));
-    return send(res, 200, views.supportThreadPage(db, auth.user, request, url.searchParams.get('msg') || ''));
-  }
-
-  const supportReply = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reply$/);
-  if (req.method === 'POST' && supportReply) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const request = supportRequestForUser(db, supportReply[1], auth.user);
-    if (!request) return send(res, 404, views.errorPage({ status: 404, title: 'Ticket not found', user: auth.user }));
-    if (!['open', 'escalated'].includes(String(request.status || ''))) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('This support request is resolved.'));
-    const body = await parseBody(req);
-    const messageText = String(body.message || '').trim();
-    if (!messageText || messageText.length > 2000) return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Message must be between 1 and 2000 characters.'));
-    createSupportMessage(request, {
-      authorUserId: auth.user.id,
-      authorDiscordId: auth.user.discordId || null,
-      authorName: auth.user.username,
-      authorRole: auth.user.isAdmin ? 'staff' : 'user',
-      source: 'website',
-      content: messageText
-    });
-    saveDb(db);
-    return redirect(res, '/support/' + request.id);
-  }
-
   const supportReopenRequest = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reopen-request$/);
   if (req.method === 'POST' && supportReopenRequest) {
     const auth = requireUser(req, res, db); if (!auth) return;
@@ -1809,34 +1620,9 @@ async function handler(req, res) {
     return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Reopen request submitted for staff review.'));
   }
 
-  const supportMessages = pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
-  if (req.method === 'GET' && supportMessages) {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    const request = supportRequestForUser(db, supportMessages[1], auth.user);
-    if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
-    return sendJson(res, 200, {
-      id: request.id,
-      status: request.status,
-      discordConnected: Boolean(supportDiscordChannelId(request)),
-      messages: (request.messages || []).map((message) => ({
-        id: message.id,
-        authorName: message.authorName,
-        authorRole: message.authorRole,
-        source: message.source,
-        content: message.content,
-        createdAt: message.createdAt
-      }))
-    });
-  }
-
   if (req.method === 'GET' && pathname === '/rules') {
     const auth = requireUser(req, res, db); if (!auth) return;
     return send(res, 200, views.rulesPage(db, auth.user));
-  }
-
-  if (req.method === 'GET' && pathname === '/history') {
-    const auth = requireUser(req, res, db); if (!auth) return;
-    return redirect(res, '/wallet');
   }
 
   if (req.method === 'GET' && pathname === '/admin/support') {
@@ -1870,29 +1656,9 @@ async function handler(req, res) {
     return send(res, 200, adminViews.overviewLive(db, auth.user));
   }
 
-  const supportAction = pathname.match(/^\/admin\/support\/(sup_[a-f0-9]+)\/(resolve|close)$/);
-  if (req.method === 'POST' && supportAction) {
-    const auth = requireAdmin(req, res, db); if (!auth) return;
-    return redirect(res, '/support/' + supportAction[1] + '?msg=' + encodeURIComponent('V9 requires a resolution category and written reason. Use Resolve Ticket on this page.'));
-  }
-
   if (req.method === 'GET' && pathname === '/admin') {
     const auth = requireAdmin(req, res, db); if (!auth) return;
     return send(res, 200, adminViews.overviewPage(db, auth.user, url.searchParams.get('msg') || ''));
-  }
-
-  if (req.method === 'POST' && pathname === '/admin/invites') {
-    const auth = requireAdmin(req, res, db); if (!auth) return;
-    const body = await parseBody(req);
-    const count = Math.max(1, Math.min(25, Number(body.count || 1)));
-    for (let i = 0; i < count; i++) {
-      let code = randomInvite();
-      while (db.inviteCodes.some((c) => c.code === code)) code = randomInvite();
-      db.inviteCodes.push({ id: id('inv'), code, createdByUserId: auth.user.id, createdAt: now(), usedByUserId: null, usedAt: null, revokedAt: null });
-    }
-    db.adminActions.push({ id: id('adm'), adminId: auth.user.id, action: `Generated ${count} invite code(s)`, createdAt: now() });
-    saveDb(db);
-    return redirect(res, `/admin?msg=${encodeURIComponent(`${count} invite code(s) generated`)}`);
   }
 
   const adminUserAction = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/(hide-leaderboard|show-leaderboard|hide-profile|show-profile|ban|unban)$/);
@@ -2225,51 +1991,6 @@ async function handler(req, res) {
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament cancelled.'));
-  }
-
-  const settleTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/settle$/);
-  if (req.method === 'POST' && settleTournament) {
-    const auth = requireAdmin(req, res, db); if (!auth) return;
-    const tournament = db.tournaments.find((t) => t.id === settleTournament[1]);
-    if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament was not found.'));
-    tournamentEngine.ensureTournament(tournament);
-    if (tournament.format || (tournament.entrants || []).length || (tournament.bracketStages || []).length) {
-      return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('This tournament is managed by the tournament engine. Start it or use its format-specific finalization controls.'));
-    }
-    if (!['open','full'].includes(String(tournament.status || ''))) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament is not available for settlement.'));
-    const body = await parseBody(req);
-    const winnerId = String(body.winnerId || '');
-    const reason = String(body.reason || '').trim().slice(0, 300);
-    if (!(tournament.playerIds || []).includes(winnerId) || reason.length < 5) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Choose a registered winner and provide a result reason.'));
-    const winner = db.users.find((u) => u.id === winnerId);
-    if (!winner) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament winner account was not found.'));
-    let transactionId = null;
-    if (Number(tournament.prizeCents || 0) > 0) {
-      const tx = appendLedger(db, { userId: winnerId, amountCents: Number(tournament.prizeCents), type: 'tournament_prize', tournamentId: tournament.id, note: 'Tournament prize: ' + tournament.title, actorUserId: auth.user.id });
-      transactionId = tx.id;
-    }
-    tournament.status = 'completed';
-    tournament.winnerId = winnerId;
-    tournament.completedAt = now();
-    tournament.completedByUserId = auth.user.id;
-    tournament.resultReason = reason;
-    tournament.prizeTransactionId = transactionId;
-    for (const uid of tournament.playerIds || []) notify(db, uid, 'tournament', 'Tournament completed', '@' + winner.username + ' won ' + tournament.title + '.', '/tournaments');
-    audit(db, { actorUserId: auth.user.id, action: 'tournament_settled', targetType: 'tournament', targetId: tournament.id, after: { winnerId, reason, prizeCents: tournament.prizeCents, transactionId } });
-    saveDb(db);
-    return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament settled and prize transaction recorded.'));
-  }
-
-  const settleAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/settle$/);
-  if (req.method === 'POST' && settleAdmin) {
-    const auth = requireAdmin(req, res, db); if (!auth) return;
-    return redirect(res, '/matches/' + settleAdmin[1] + '?msg=' + encodeURIComponent('V9 requires a staff decision reason. Use the dispute controls on this match.'));
-  }
-
-  const cancelAdmin = pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/cancel$/);
-  if (req.method === 'POST' && cancelAdmin) {
-    const auth = requireAdmin(req, res, db); if (!auth) return;
-    return redirect(res, '/matches/' + cancelAdmin[1] + '?msg=' + encodeURIComponent('V9 requires a staff decision reason. Use No Contest + Refund on the match page.'));
   }
 
   // Unknown address: show the 404 inside the app shell when the visitor is signed in.

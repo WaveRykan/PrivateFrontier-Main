@@ -36,7 +36,7 @@ assert.ok(dbFile.startsWith(SANDBOX + path.sep), 'the smoke test must only ever 
 const { db, sessions, ids } = require(path.join(APP, 'preview', 'seed.js'))(SANDBOX);
 fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 
-function request(method, pathname, { who = null, form = null, json = null, headers = {} } = {}) {
+function request(method, pathname, { who = null, form = null, json = null, headers = {}, delayBodyMs = 0 } = {}) {
   return new Promise((resolve, reject) => {
     const body = form ? new URLSearchParams(form).toString() : json ? JSON.stringify(json) : null;
     const req = http.request({
@@ -55,6 +55,11 @@ function request(method, pathname, { who = null, form = null, json = null, heade
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
     });
     req.on('error', reject);
+    if (delayBodyMs) {
+      req.flushHeaders();
+      setTimeout(() => req.end(body || undefined), delayBodyMs);
+      return;
+    }
     if (body) req.write(body);
     req.end();
   });
@@ -139,14 +144,18 @@ async function page(who, pathname, expected = 200, check = null) {
   for (const p of adminPages) await page('admin', p, 200, p.startsWith('/admin') ? (r) => assert.ok(r.body.includes('class="admin-nav"'), 'admin tab bar') : null);
   await page('admin', '/admin/live', 200, (r) => assert.ok(r.body.includes('Needs attention') && !r.body.includes('<html'), 'live fragment only'));
 
-  // ---- Flow: redeem the demo promo code as the player
+  // ---- Flow: redeem the demo promo code as the player, while a slower request from the same
+  // player is still uploading. The slow request must not save an old copy over the redemption.
   const before = (await request('GET', '/wallet', { who: 'player' })).body;
+  const slow = request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications' }, delayBodyMs: 1200 });
+  await new Promise((r) => setTimeout(r, 250));
   const redeem = await request('POST', '/wallet/redeem', { who: 'player', form: { code: 'launch-2026' } });
+  await slow;
   if (redeem.status !== 303 || !/Gift%20card%20redeemed/.test(redeem.headers.location || '')) problems.push('player redeem: unexpected ' + redeem.status + ' ' + redeem.headers.location);
   const again = await request('POST', '/wallet/redeem', { who: 'player', form: { code: 'LAUNCH2026' } });
   if (!/already%20redeemed/.test(again.headers.location || '')) problems.push('second redeem of the same code was not refused');
   const after = (await request('GET', '/transactions?type=giftcards', { who: 'player' })).body;
-  if (before === after || !after.includes('+5 Tokens')) problems.push('gift card transaction missing from the wallet');
+  if (before === after || !after.includes('+5 Tokens')) problems.push('gift card transaction missing from the wallet (a slower overlapping request may have overwritten it)');
 
   // ---- Flow: notifications mark-all-read returns to the inbox
   const readAll = await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications?tab=unread' } });

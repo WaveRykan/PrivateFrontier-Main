@@ -98,6 +98,8 @@ const proxy = http.createServer((req, res) => {
   }
   const upstream = http.request({ host: '127.0.0.1', port: INTERNAL_PORT, method: req.method, path: req.url, headers: req.headers }, (up) => {
     const headers = { ...up.headers };
+    // The review harness is opened inside the Base44/v0 preview iframe, so allow framing here only.
+    delete headers['x-frame-options'];
     if (headers['set-cookie']) headers['set-cookie'] = [].concat(headers['set-cookie']).map(crossSiteCookie);
     res.writeHead(up.statusCode, headers);
     up.pipe(res);
