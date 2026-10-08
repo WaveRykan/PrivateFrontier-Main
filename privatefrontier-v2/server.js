@@ -144,7 +144,7 @@ function requireUser(req, res, db) {
   // Unfinished matches show as "1v1" / "2v2" shortcuts under Matches in the sidebar.
   Object.defineProperty(auth.user, 'activeMatches', {
     value: (db.matches || []).filter((m) => ['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review'].includes(m.status) && [m.creatorId, m.joinerId, ...(m.creatorPlayerIds || []), ...(m.joinerPlayerIds || [])].includes(auth.user.id))
-      .slice(-3).map((m) => ({ id: m.id, mode: m.mode, status: m.status })),
+      .slice(-3).map((m) => ({ id: m.id, mode: m.mode + (m.tournamentId || m.source === 'tournament' ? ' Tournament' : ''), status: m.status })),
     enumerable: false, configurable: true, writable: true
   });
   auth.user.unreadSupportCount = unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length;
@@ -1525,7 +1525,18 @@ async function handler(req, res) {
     const result = tournamentEngine.registerEntrant(db, tournament, auth.user, String(body.teamId || ''));
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
+    if (result.lateJoin && result.match) return redirect(res, '/matches/' + result.match.id + '?msg=' + encodeURIComponent('You joined ' + tournament.title + ' and were paired with a waiting player. Your match has started.'));
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament registration confirmed.'));
+  }
+
+  const closeLateJoins = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/close-late-joins$/);
+  if (req.method === 'POST' && closeLateJoins) {
+    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === closeLateJoins[1]);
+    if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const result = tournamentEngine.closeLateJoins(db, tournament, auth.user);
+    if (!result.error) { tournamentEngine.syncTournament(db, tournament); saveDb(db); }
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error || 'Late joins closed. Waiting players go through on their bye.') + '#staff');
   }
 
   const withdrawTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/withdraw$/);

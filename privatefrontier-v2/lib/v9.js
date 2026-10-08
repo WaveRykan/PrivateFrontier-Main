@@ -64,6 +64,7 @@ function messageForMatch(match,userId,text,staff=false){
 const STAFF_CALL_LABELS={not_marking:'Opponent is not reporting the right result',cheating:'Opponent is cheating',rules:'Rules or settings were broken',host_server:'Problem with the host server',left:'A player left or is AFK',technical:'Technical problem',match_issue:'Match issue',other:'Something else'};
 // "@name", or "Your opponent" while that player is still hidden from the recipient.
 const codeAttempts=new Map();
+const NO_SHOW_ANSWER_MINUTES=3;
 function nameFor(db,match,recipientId,actor){
   const identity=require('./identity');
   const recipient=db.users.find(u=>u.id===recipientId);
@@ -381,6 +382,14 @@ function applyDeadlines(db,match){
   }
   if(match.status==='ready'&&match.readyExpiresAt&&Date.now()>new Date(match.readyExpiresAt).getTime()){
     changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
+  }
+  // No-show claim (matches that started without a ready check): if the other side does not
+  // press "I'm here" in time, the side that claimed wins.
+  const claim=match.noShowClaim;
+  if(['active','confirming'].includes(match.status)&&claim&&!claim.answeredAt&&!claim.resolvedAt&&Date.now()>Date.parse(claim.answerBy||0)){
+    const winner=sideIds(match,'creator').includes(claim.byUserId)?match.creatorId:match.joinerId;
+    claim.resolvedAt=now();
+    changed=settle(db,match,winner,'no-show','The opponent did not answer the no-show claim in time')||changed;
   }
   if(['active','confirming'].includes(match.status)&&match.resultSubmissionDeadlineAt&&Date.now()>new Date(match.resultSubmissionDeadlineAt).getTime()){
     if((match.reports||[]).length<2){
@@ -1211,6 +1220,39 @@ async function handle(ctx){
     for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_chat',asStaff?'Staff replied in your match':'New match message',(asStaff?'@'+auth.user.username+' (staff)':nameFor(db,m,uid,auth.user))+' sent a message.','/matches/'+m.id);
     if(!auth.user.isAdmin&&staffOpen){const helper=m.staffCall.staffUserId;for(const admin of require('./roles').staffWith(db,'support').filter(u=>!helper||u.id===helper))notify(db,admin.id,'match_chat','Player replied in a staff call','@'+auth.user.username+' replied in the match chat.','/matches/'+m.id);}
     saveDb(db);return redirect(res,'/matches/'+m.id),true;
+  }
+
+  // No-show claim for matches that start right away (late joins and tournaments without a
+  // ready check). Usable NO_SHOW_CLAIM_MINUTES after the start; the other side then has
+  // NO_SHOW_ANSWER_MINUTES to press "I'm here", otherwise the claiming side wins.
+  const noShowRoute=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/(no-show|here)$/);
+  if(req.method==='POST'&&noShowRoute){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===noShowRoute[1]);
+    if(!m)return redirect(res,'/matches'),true;
+    applyDeadlines(db,m);
+    const back=(msg)=>redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(msg));
+    const side=sideForUser(m,auth.user.id);
+    if(!side)return back('Only players in this match can do this.'),true;
+    if(!m.autoStarted||!['active','confirming'].includes(m.status))return back('No-show claims are only for matches that started without a ready check.'),true;
+    const tourn=require('./tournaments');
+    if(noShowRoute[2]==='no-show'){
+      if(!isCaptain(m,auth.user.id))return back('Only your captain can claim a no-show.'),true;
+      if(m.noShowClaim&&!m.noShowClaim.resolvedAt&&!m.noShowClaim.answeredAt)return back('A no-show claim is already running.'),true;
+      if(m.noShowClaim&&m.noShowClaim.answeredAt&&m.noShowClaim.byUserId===auth.user.id)return back('Your opponent already answered. Play the match, or press Call staff if they still are not there.'),true;
+      const openAt=Date.parse(m.startedAt||0)+tourn.NO_SHOW_CLAIM_MINUTES*60000;
+      if(Date.now()<openAt)return back('You can claim a no-show '+tourn.NO_SHOW_CLAIM_MINUTES+' minutes after the start.'),true;
+      m.noShowClaim={byUserId:auth.user.id,at:now(),answerBy:new Date(Date.now()+NO_SHOW_ANSWER_MINUTES*60000).toISOString(),answeredAt:null,resolvedAt:null};
+      addSystem(m,'@'+auth.user.username+' says the other side did not show up. They have '+NO_SHOW_ANSWER_MINUTES+' minutes to press "I\'m here", or they lose this match.','no_show_claim',auth.user.id);
+      for(const uid of sideIds(m,side==='creator'?'joiner':'creator'))notify(db,uid,'match_started','Are you there?','Your opponent says you did not show up. Press "I\'m here" within '+NO_SHOW_ANSWER_MINUTES+' minutes or you lose the match.','/matches/'+m.id);
+      saveDb(db);return back('No-show claimed. If they do not answer in '+NO_SHOW_ANSWER_MINUTES+' minutes, you win.'),true;
+    }
+    const c=m.noShowClaim;
+    if(!c||c.answeredAt||c.resolvedAt)return back('There is no open no-show claim.'),true;
+    if(sideIds(m,side).includes(c.byUserId))return back('Your own side made this claim.'),true;
+    c.answeredAt=now();c.answeredByUserId=auth.user.id;
+    addSystem(m,'@'+auth.user.username+' is here. The no-show claim is closed; play the match.','no_show_answered',auth.user.id);
+    notify(db,c.byUserId,'match_started','Opponent is here','Your opponent answered the no-show claim. Play the match now.','/matches/'+m.id);
+    saveDb(db);return back('Thanks. The claim is closed; play the match now.'),true;
   }
 
   // Stickers: only in match chat, only ones the player owns, and not too often.

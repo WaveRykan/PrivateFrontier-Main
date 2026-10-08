@@ -409,11 +409,49 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.equal(tournaments.roundLabel(5,5),'Final');
 })();
 
+(function testLateJoinersFillWaitingPlayers() {
+  // 5 players start; seeds 1-3 wait (byes). A 6th player joins after the start: they take the
+  // slot opposite the lowest waiting seed and their match starts right away as a Tournament
+  // match. Round 2 waits while late joins are open and somebody is still waiting.
+  const db=seed();
+  while(db.users.length<7)db.users.push(user('usr_'+(db.users.length+1),'Extra'+db.users.length));
+  const t=baseTournament('trn_late',{lateJoinMinutes:10,maxEntrants:8,maxPlayers:8});
+  db.tournaments.push(t);
+  for(const u of db.users.slice(0,5)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
+  assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
+  assert.ok(tournaments.lateJoinOpen(t),'late joins are open while someone waits');
+  assert.equal(tournaments.waitingNodes(t).length,3);
+  settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);
+  assert.equal(t.bracketStages.length,1,'round 2 waits for late joiners');
+  const sixth=tournaments.registerEntrant(db,t,db.users[5]);
+  assert.ok(sixth.lateJoin&&sixth.match,sixth.error);
+  assert.equal(sixth.match.status,'active','a late joiner\'s match starts right away');
+  assert.ok(sixth.match.resultAvailableAt&&sixth.match.startedAt);
+  const seedOf=(id)=>t.entrants.find(e=>e.id===id).seed;
+  const opp=[sixth.match.creatorId,sixth.match.joinerId].find(id=>id!==db.users[5].id);
+  assert.equal(seedOf(opp),3,'the lowest waiting seed meets the newcomer');
+  assert.equal(tournaments.waitingNodes(t).length,2);
+  assert.match(tournaments.registerEntrant(db,t,db.users[5]).error,/already registered/);
+  // No-show claim: the waiting player says the newcomer never came; nobody answers in time.
+  const lm=sixth.match;
+  lm.noShowClaim={byUserId:opp,at:new Date(Date.now()-240000).toISOString(),answerBy:new Date(Date.now()-1000).toISOString(),answeredAt:null,resolvedAt:null};
+  require('../lib/v9').applyDeadlines(db,lm);
+  assert.equal(lm.status,'settled','an unanswered no-show claim settles the match');
+  assert.equal(lm.winnerId,opp,'the side that claimed wins');
+  tournaments.closeLateJoins(db,t,{id:'usr_admin'});
+  assert.ok(!tournaments.lateJoinOpen(t));
+  assert.match(tournaments.registerEntrant(db,t,db.users[6]).error,/closed/i);
+  settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);
+  assert.equal(t.bracketStages.length,2,'round 2 starts once late joins close');
+  for(let guard=0;guard<10&&t.status!=='completed';guard++){settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);}
+  assert.equal(t.status,'completed');
+})();
+
 (function testFivePlayersNobodyWaitsAlone() {
   // 5 players: an 8-slot bracket. Seeds 1-3 get byes, only 4 v 5 plays round 1. The bye
   // players wait for that one match, never for a new player, and never meet someone who is out.
   const db=seed();
-  const t=baseTournament('trn_five',{prizeCents:3000,prizeSplit:tournaments.presetSplit('top8',3000)});
+  const t=baseTournament('trn_five',{prizeCents:3000,prizeSplit:tournaments.presetSplit('top8',3000),lateJoinMinutes:0});
   db.tournaments.push(t);
   for(const u of db.users.slice(0,5)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
   assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);

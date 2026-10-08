@@ -189,6 +189,12 @@ function ensureTournament(tournament) {
   if (tournament.firstToFinal !== undefined && tournament.firstToFinal !== null) tournament.firstToFinal = Math.max(1, Math.min(25, Number(tournament.firstToFinal) || tournament.firstTo));
   tournament.readyMinutes = Math.max(2, Math.min(30, Number(tournament.readyMinutes || 10)));
   if (tournament.noShowForfeit === undefined) tournament.noShowForfeit = true;
+  // Piece 10: late joins fill a waiting player's slot, matches that start right away, and
+  // tournament rules that can replace the normal rules.
+  tournament.lateJoinMinutes = Math.max(0, Math.min(60, Number(tournament.lateJoinMinutes ?? 10)));
+  if (tournament.lateJoinClosedAt === undefined) tournament.lateJoinClosedAt = null;
+  tournament.autoStartMatches = tournament.autoStartMatches === true;
+  tournament.replaceRules = tournament.replaceRules === true;
   tournament.prizeCents = Math.max(0, Number(tournament.prizeCents || 0));
   tournament.prizeSplit = normalizePrizeSplit(tournament.prizeSplit);
 
@@ -295,6 +301,7 @@ function eligibleTeamForRegistration(db, tournament, user, teamId) {
 
 function registerEntrant(db, tournament, user, teamId = '') {
   ensureTournament(tournament);
+  if (tournament.status === 'running') return lateJoinEntrant(db, tournament, user, teamId);
   if (!['open','full'].includes(String(tournament.status))) return { error: 'Registration is closed.' };
   if (tournament.entrants.length >= tournament.maxEntrants) return { error: 'Tournament registration is full.' };
   if (user.bannedAt || ['restricted','suspended'].includes(String(user.accountStanding || 'good'))) return { error: 'This account cannot register for competitive events.' };
@@ -405,7 +412,7 @@ function seededEntrants(db, tournament, entrants) {
   return list;
 }
 
-function createTournamentMatch(db, tournament, stage, bracketMatch) {
+function createTournamentMatch(db, tournament, stage, bracketMatch, opts = {}) {
   const aIds = entrantPlayerIds(db, tournament, bracketMatch.entrantAId);
   const bIds = entrantPlayerIds(db, tournament, bracketMatch.entrantBId);
   const creatorId = entrantCaptainId(db, tournament, bracketMatch.entrantAId);
@@ -455,7 +462,23 @@ function createTournamentMatch(db, tournament, stage, bracketMatch) {
     readyStartedAt: createdAt,
     readyExpiresAt: new Date(Date.now() + Number(tournament.readyMinutes || Math.round(Number(db.settings.readyTimeoutSeconds || 600) / 60)) * 60000).toISOString()
   };
-  addMatchEvent(match, 'tournament_match_created', 'Tournament match created for ' + tournament.title + '. Complete the ready check.', null, {
+  // A late joiner's match, or every match when staff switched the ready check off, starts
+  // straight away: the result can be reported after the usual delay, and a player whose
+  // opponent never shows up can claim the win (see the no-show claim in lib/v9.js).
+  const autoStart = Boolean(opts.autoStart || tournament.autoStartMatches);
+  if (autoStart) {
+    const resultAt = Date.now() + Number(db.settings.resultDelaySeconds || 120) * 1000;
+    Object.assign(match, {
+      status: 'active', autoStarted: true, lateJoin: Boolean(opts.autoStart), startedAt: createdAt,
+      readyUserIds: [...aIds, ...bIds], readyExpiresAt: null,
+      resultAvailableAt: new Date(resultAt).toISOString(),
+      resultSubmissionDeadlineAt: new Date(resultAt + Number(db.settings.resultSubmissionTimeoutSeconds || 600) * 1000).toISOString(),
+      disputeDeadlineAt: null, disputePausedAt: null, evidenceRound: 0
+    });
+  }
+  addMatchEvent(match, autoStart ? 'started' : 'tournament_match_created', autoStart
+    ? 'Tournament match for ' + tournament.title + ' started right away. Join your opponent now; if they do not show up within ' + NO_SHOW_CLAIM_MINUTES + ' minutes you can claim the win.'
+    : 'Tournament match created for ' + tournament.title + '. Complete the ready check.', null, {
     tournamentId: tournament.id,
     bracketMatchId: bracketMatch.id,
     stageNumber: stage.number
@@ -467,7 +490,7 @@ function createTournamentMatch(db, tournament, stage, bracketMatch) {
   tournament.matchIds.push(match.id);
 
   for (const uid of [...aIds, ...bIds]) {
-    notify(db, uid, 'tournament', 'Tournament match ready', 'Your next ' + tournament.title + ' match is ready.', '/matches/' + match.id);
+    notify(db, uid, 'tournament', autoStart ? 'Tournament match started' : 'Tournament match ready', autoStart ? 'Your ' + tournament.mode + ' Tournament match in ' + tournament.title + ' has started. Play now.' : 'Your next ' + tournament.title + ' match is ready.', '/matches/' + match.id);
   }
   return match;
 }
@@ -953,10 +976,76 @@ function eliminationStages(tournament) {
   return (tournament.bracketStages || []).filter((stage) => (stage.kind || 'elimination') === 'elimination');
 }
 
+// ---------- Late joins (Single Elimination) ----------
+// With an odd number of players someone waits in round 1 (a bye). While the late-join window
+// is open (lateJoinMinutes after the start, staff can close it early) a new player can still
+// register: they take the waiting player's empty slot and their match starts right away as
+// "1v1 Tournament". Round 2 waits until every waiting player has an opponent or the window
+// closes; then waiting players go through on their bye as usual.
+const NO_SHOW_CLAIM_MINUTES = 7;
+function waitingNodes(tournament) {
+  if (tournament.format !== 'single_elimination') return [];
+  const stages = eliminationStages(tournament);
+  if (stages.length !== 1 || Number(stages[0].bracketRound || 1) !== 1) return [];
+  return stages[0].matches.filter((node) => node.status === 'bye' && node.reason === 'Bye' && !node.matchId && node.winnerEntrantId);
+}
+function lateJoinEndsAt(tournament) {
+  if (!tournament.startedAt || !Number(tournament.lateJoinMinutes)) return null;
+  return new Date(Date.parse(tournament.startedAt) + Number(tournament.lateJoinMinutes) * 60000).toISOString();
+}
+function lateJoinOpen(tournament, nowMs = Date.now()) {
+  if (tournament.status !== 'running' || tournament.pausedAt || tournament.lateJoinClosedAt) return false;
+  const ends = lateJoinEndsAt(tournament);
+  if (!ends || nowMs >= Date.parse(ends)) return false;
+  return waitingNodes(tournament).length > 0;
+}
+function lateJoinEntrant(db, tournament, user, teamId = '') {
+  if (!lateJoinOpen(tournament)) return { error: tournament.format === 'single_elimination' && tournament.lateJoinMinutes ? 'Late joins are closed: nobody is waiting for an opponent any more.' : 'Registration is closed.' };
+  if (user.bannedAt || ['restricted','suspended'].includes(String(user.accountStanding || 'good'))) return { error: 'This account cannot register for competitive events.' };
+  const counted = tournament.entrants.filter((e) => !['withdrawn', 'no_show'].includes(String(e.status))).length;
+  if (counted >= tournament.maxEntrants) return { error: 'Tournament registration is full.' };
+  let entrantId, type = 'user';
+  if (tournament.mode === '2v2') {
+    const check = eligibleTeamForRegistration(db, tournament, user, teamId);
+    if (check.error) return check;
+    entrantId = check.team.id; type = 'team';
+    if (tournament.entrants.some((item) => item.id === entrantId)) return { error: 'This team is already registered.' };
+    tournament.teamIds.push(entrantId);
+    tournament.playerIds = [...new Set([...tournament.playerIds, ...check.members])];
+  } else {
+    entrantId = user.id;
+    if (tournament.entrants.some((item) => item.id === entrantId)) return { error: 'You are already registered.' };
+    tournament.playerIds.push(user.id);
+  }
+  // The waiting player with the lowest seed meets the newcomer, so top seeds keep their bye longest.
+  const seedOf = (id) => Number(tournament.entrants.find((e) => e.id === id)?.seed || 0);
+  const node = waitingNodes(tournament).sort((a, b) => seedOf(b.winnerEntrantId) - seedOf(a.winnerEntrantId))[0];
+  const maxSeed = Math.max(0, ...tournament.entrants.map((e) => Number(e.seed || 0)));
+  const entrant = { id: entrantId, type, registeredAt: now(), registrationIndex: tournament.entrants.length, checkedInUserIds: [], checkedInAt: now(), seed: maxSeed + 1, losses: 0, wins: 0, status: 'active', eliminatedAt: null, eliminatedStage: null, lateJoinedAt: now() };
+  tournament.entrants.push(entrant);
+  const stage = eliminationStages(tournament)[0];
+  const waiting = node.winnerEntrantId;
+  if (node.byeSide === 'A') { node.entrantAId = entrantId; node.entrantBId = waiting; } else { node.entrantAId = waiting; node.entrantBId = entrantId; }
+  Object.assign(node, { status: 'pending', winnerEntrantId: null, loserEntrantId: null, settledAt: null, reason: null, lateJoin: true });
+  delete node.byeSide;
+  stage.completedAt = null;
+  const match = createTournamentMatch(db, tournament, stage, node, { autoStart: true });
+  if (!match) return { error: 'The match could not be created. Staff were told.' };
+  for (const uid of entrantPlayerIds(db, tournament, waiting)) notify(db, uid, 'tournament', 'Opponent found', 'A new player joined ' + tournament.title + ' and was paired with you. Your match has started.', '/matches/' + match.id);
+  audit(db, { actorUserId: user.id, action: 'tournament_late_join', targetType: 'tournament', targetId: tournament.id, after: { entrantId, pairedWith: waiting, matchId: match.id } });
+  return { entrant, match, lateJoin: true };
+}
+function closeLateJoins(db, tournament, admin) {
+  if (tournament.lateJoinClosedAt) return { error: 'Late joins are already closed.' };
+  tournament.lateJoinClosedAt = now();
+  audit(db, { actorUserId: admin?.id || null, action: 'tournament_late_join_closed', targetType: 'tournament', targetId: tournament.id });
+  return { ok: true };
+}
+
 // Single elimination (and the Groups → Bracket playoffs) use a fixed bracket tree: round 1
 // places everyone by seed with byes for the top seeds, and every later match is "winner of
-// match 2j" against "winner of match 2j+1". Nobody ever waits for a late joiner or meets a
-// player who is already out; if a winner is disqualified before the next round, their
+// match 2j" against "winner of match 2j+1". Nobody meets a player who is already out (late
+// joiners only take round-1 byes, above); if a winner is disqualified before the next round, their
 // next opponent goes through on a walkover.
 function makeTreeStage(db, tournament) {
   const previous = eliminationStages(tournament);
@@ -1443,6 +1532,8 @@ function syncTournament(db, tournament) {
         break;
       }
       if (last && !stageComplete(last)) break;
+      // Players waiting in round 1 (byes) wait for a late joiner while late joins are open.
+      if (last && lateJoinOpen(tournament)) break;
       if (last) last.completedAt = last.completedAt || now();
       const next = makeStage(db, tournament);
       if (!next) {
@@ -1938,6 +2029,12 @@ module.exports = {
   ordinal,
   parseFirstTo,
   firstToFor,
+  lateJoinOpen,
+  lateJoinEndsAt,
+  lateJoinEntrant,
+  closeLateJoins,
+  waitingNodes,
+  NO_SHOW_CLAIM_MINUTES,
   bracketOrder,
   roundLabel,
   eliminationStages,

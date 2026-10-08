@@ -4858,3 +4858,11 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .admin-search{flex:0 1 440px;margin-left:auto}
 .activity-page .filter-bar .pf-select.pf-inline{flex:0 0 240px}
 @media(max-width:760px){.activity-page .filter-bar .pf-select.pf-inline{flex:1 1 100%}}
+/* Piece 10C: no-show claim box, tournament-only rules tag */
+.noshow-box{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px;padding:10px 12px;border:1px dashed var(--hairline-2);border-radius:10px;background:rgba(255,255,255,.02)}
+.noshow-box b{display:block;width:100%;font-size:14.5px;color:var(--ink)}
+.noshow-box span{font-size:13.5px;color:var(--ink-2)}
+.noshow-box.wait{border-color:var(--neon-line);background:var(--neon-soft)}
+.noshow-box.alert{border:1px solid rgba(255,107,125,.55);background:rgba(255,77,94,.08)}
+.noshow-box.alert button{flex:none}
+.rules-only-tag{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;border:1px solid var(--neon-line);background:var(--neon-soft);color:var(--neon);font-size:12px;font-weight:700}

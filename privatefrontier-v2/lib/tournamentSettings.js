@@ -96,6 +96,9 @@ function parseTournamentSettings(db, body = {}, existing = null) {
   }
   values.readyMinutes = int(body.readyMinutes, 2, 30, 10);
   values.noShowForfeit = String(body.noShowForfeit || '') === '1';
+  values.autoStartMatches = String(body.autoStartMatches || '') === '1';
+  values.lateJoinMinutes = [0, 5, 10, 15, 30, 60].includes(Number(body.lateJoinMinutes)) ? Number(body.lateJoinMinutes) : (existing?.lateJoinMinutes ?? 10);
+  values.replaceRules = String(body.replaceRules || '') === '1' && values.extraRules.length > 0;
 
   // Format options
   values.swissRounds = pick('swissRounds', int(body.swissRounds, 2, 10, 4));
@@ -133,7 +136,7 @@ function parseTournamentSettings(db, body = {}, existing = null) {
 // The form fields a template keeps, so "Create copy" fills the same form again.
 function templateForm(body = {}) {
   const keep = ['title', 'gameId', 'format', 'mode', 'region', 'maxEntrants', 'seeding', 'checkInRequired', 'checkInLeadMinutes', 'spectatorVisible',
-    'firstTo', 'firstToGroups', 'firstToFinal', 'gameMode', 'specification', 'description', 'extraRules', 'readyMinutes', 'noShowForfeit',
+    'firstTo', 'firstToGroups', 'firstToFinal', 'gameMode', 'specification', 'description', 'extraRules', 'readyMinutes', 'noShowForfeit', 'autoStartMatches', 'lateJoinMinutes', 'replaceRules',
     'swissRounds', 'openDurationMinutes', 'maxOpponentRepeats', 'repeatCooldownMinutes', 'pointsPerWin', 'pointsPerLoss', 'groupSize', 'advancePerGroup',
     'prizeTokens', 'prizeFrom', 'prizeTo', 'prizeAmount'];
   const form = {};
@@ -150,7 +153,7 @@ function legacyTemplateForm(template = {}) {
     spectatorVisible: template.spectatorVisible ? '1' : '', swissRounds: String(template.swissRounds || 4), openDurationMinutes: String(template.openDurationMinutes ?? 60),
     maxOpponentRepeats: String(template.maxOpponentRepeats || 2), repeatCooldownMinutes: String(template.repeatCooldownMinutes || 10),
     pointsPerWin: String(template.pointsPerWin ?? 3), pointsPerLoss: String(template.pointsPerLoss ?? 0), groupSize: String(template.groupSize || 4),
-    advancePerGroup: String(template.advancePerGroup || 2), noShowForfeit: '1', readyMinutes: '10'
+    advancePerGroup: String(template.advancePerGroup || 2), noShowForfeit: '1', readyMinutes: '10', lateJoinMinutes: '10'
   };
 }
 

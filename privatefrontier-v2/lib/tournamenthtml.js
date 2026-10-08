@@ -64,7 +64,7 @@ function formatInfo(t) {
     };
     default: return {
       title: 'Single Elimination', intro: 'A knockout bracket: lose once and you are out.',
-      steps: [['Seeded bracket', 'Players are placed by seed so the top seeds meet as late as possible.'], ['Byes', 'If the number of players is not a power of two, the top seeds skip the first round. Nobody ever waits for a new player to join.'], ['Win and advance', `Each match is first to ${ftB}. The winner moves to the next round; the loser is out.`], ['Places', 'The final decides 1st and 2nd. Players who lose in the same round share that place (for example 3rd-4th).']]
+      steps: [['Seeded bracket', 'Players are placed by seed so the top seeds meet as late as possible.'], ['Byes', 'If the number of players is not a power of two, the top seeds wait in the first round. ' + (Number(t.lateJoinMinutes) ? 'For ' + Number(t.lateJoinMinutes) + ' minutes after the start a new player can join and take a waiting player\'s slot; their match starts right away. After that, waiting players go through.' : 'Waiting players go through to round 2.')], ['Win and advance', `Each match is first to ${ftB}. The winner moves to the next round; the loser is out.`], ['Places', 'The final decides 1st and 2nd. Players who lose in the same round share that place (for example 3rd-4th).']]
     };
   }
 }
@@ -209,7 +209,7 @@ function settingsForm(db, t = null, { action = '/admin/tournaments', submit = 'C
   const games = enabledGames(db);
   const rows = t ? tournamentEngine.normalizePrizeSplit(t.prizeSplit) : tournamentEngine.presetSplit('top8', 3000);
   const prizeRow = (row = { from: '', to: '', amountCents: '' }) => `<div class="tf-prize-row"><label><span>From</span><input type="number" name="prizeFrom" min="1" max="128" value="${esc(row.from)}"></label><label><span>To</span><input type="number" name="prizeTo" min="1" max="128" value="${esc(row.to)}"></label><label><span>Tokens per place</span><input type="number" name="prizeAmount" min="0" step="0.01" value="${row.amountCents === '' ? '' : tokens(row.amountCents)}"></label><button class="ghost small" type="button" data-tf-remove title="Remove row">✕</button></div>`;
-  const check = (name, on, label, help = '') => `<label class="tf-switch"><input type="checkbox" name="${name}" value="1"${on ? ' checked' : ''}${name !== 'spectatorVisible' && name !== 'noShowForfeit' ? lock : ''}><span><b>${label}</b>${help ? `<small>${help}</small>` : ''}</span></label>`;
+  const check = (name, on, label, help = '') => `<label class="tf-switch"><input type="checkbox" name="${name}" value="1"${on ? ' checked' : ''}${!['spectatorVisible', 'noShowForfeit', 'autoStartMatches', 'replaceRules'].includes(name) ? lock : ''}><span><b>${label}</b>${help ? `<small>${help}</small>` : ''}</span></label>`;
   const fmt = t ? t.format : 'groups_bracket';
   const presets = esc(JSON.stringify(Object.fromEntries(Object.entries(tournamentEngine.PRIZE_PRESETS).map(([k, p]) => [k, p.rows]))));
   return `<form class="tf" method="post" action="${esc(action)}" id="${esc(id)}" data-tf data-tf-presets="${presets}">
@@ -228,7 +228,7 @@ function settingsForm(db, t = null, { action = '/admin/tournaments', submit = 'C
       <label><span>Specification</span><input name="specification" maxlength="60" value="${val('specification')}" placeholder="Pump (Tactical Pistol)"></label>
       <label class="tf-wide"><span>Short description <small>optional</small></span><textarea name="description" maxlength="500" rows="2" placeholder="Anything players should know before they join.">${val('description')}</textarea></label>
       <label class="tf-wide"><span>Extra rules for this tournament <small>one per line, shown next to the game rules</small></span><textarea name="extraRules" rows="3" maxlength="6000" placeholder="Only the Pump (Tactical Pistol) is allowed.">${esc((t?.extraRules || []).join('\n'))}</textarea></label>
-    </div></fieldset>
+    </div>${check('replaceRules', t ? t.replaceRules === true : false, 'Use only these rules', 'Off: the normal game and general rules apply, plus the lines above. On: only the lines above apply in this tournament and its matches.')}</fieldset>
     <fieldset class="tf-group"><legend>Matches</legend><div class="tf-grid">
       <label><span data-tf-ftlabel>First to (bracket)</span><input name="firstTo" maxlength="5" pattern="\\d{1,2}(\\s*\\+\\s*\\d{1,2})?" value="${esc(t?.firstToLabel || '5')}" placeholder="5 or 5+2"${lock}></label>
       <label data-format-fields="groups_bracket"><span>First to (groups)</span><input name="firstToGroups" maxlength="5" pattern="\\d{1,2}(\\s*\\+\\s*\\d{1,2})?" value="${esc(t?.firstToGroupsLabel || '3')}" placeholder="3 or 3+2"${lock}></label>
@@ -236,6 +236,9 @@ function settingsForm(db, t = null, { action = '/admin/tournaments', submit = 'C
       <label><span>Ready check time</span><select name="readyMinutes" data-pf-select>${[3, 5, 7, 10, 15, 20, 30].map((n) => opt(n, n + ' minutes', t?.readyMinutes || 10)).join('')}</select></label>
     </div>
     ${check('noShowForfeit', t ? t.noShowForfeit !== false : true, 'No-show forfeit', 'When the ready check runs out and only one side pressed Ready, that side goes through. Off: staff decide.')}
+    ${check('autoStartMatches', t ? t.autoStartMatches === true : false, 'Start matches right away', 'No ready check: every match starts as soon as it is made. A player whose opponent does not show up within 7 minutes can claim the win.')}
+    <div class="tf-grid" data-format-fields="single_elimination"><label><span>Late joins</span><select name="lateJoinMinutes" data-pf-select>${[[0, 'Off · registration closes at the start'], [5, '5 minutes after the start'], [10, '10 minutes after the start'], [15, '15 minutes after the start'], [30, '30 minutes after the start'], [60, '60 minutes after the start']].map(([v, l]) => opt(v, l, t ? (t.lateJoinMinutes ?? 10) : 10)).join('')}</select></label></div>
+    <p class="tf-help" data-format-fields="single_elimination">With an odd number of players someone waits in round 1. While late joins are open, a new player takes that waiting slot and their match starts right away as "1v1 Tournament". Round 2 starts when nobody is waiting or late joins close.</p>
     </fieldset>
     <fieldset class="tf-group" data-format-fields="groups_bracket"><legend>Group stage</legend><div class="tf-grid">
       <label><span>Players per group</span><input type="number" name="groupSize" min="3" max="8" value="${val('groupSize', 4)}"${lock}></label>
@@ -302,8 +305,17 @@ function tournamentDetailPage(db, user, t, flash = '') {
   } else if (entrant && t.status === 'checkin') {
     const checked = entrant.checkedInUserIds.includes(user.id);
     action = checked ? `<div class="td-action ok"><div><small>CHECKED IN</small><b>You are checked in${entrant.checkedInAt ? '' : ' · waiting for your teammate'}.</b></div>${withdraw}</div>` : `<div class="td-action"><div><small>CHECK-IN OPEN</small><b>Confirm you are here and ready to play.</b>${t.startsAt && !t.scheduleMissedAt ? `<span>Players who are not checked in by ${B.localTime(t.startsAt, 'time')} lose their slot.</span>` : ''}</div><form method="post" action="/tournaments/${esc(t.id)}/check-in"><button class="primary big" type="submit">Check in</button></form>${withdraw}</div>`;
+  } else if (!entrant && t.status === 'running' && tournamentEngine.lateJoinOpen(t)) {
+    // Late join: somebody is waiting in round 1, so a new player can still take their slot.
+    const waiting = tournamentEngine.waitingNodes(t).length, ends = tournamentEngine.lateJoinEndsAt(t);
+    const pitch = `<div><small>JOIN NOW · MATCH STARTS RIGHT AWAY</small><b>${waiting} ${waiting === 1 ? 'player is' : 'players are'} waiting for an opponent.</b><span>Join and you are paired with a waiting player straight away. Late joins close in ${B.countdown(ends, 'a moment')}.</span></div>`;
+    action = t.mode === '2v2'
+      ? (ownedTeams.length ? `<form class="td-action" method="post" action="/tournaments/${esc(t.id)}/join">${pitch}<select name="teamId" required data-pf-select aria-label="Your team"><option value="">Choose team</option>${ownedTeams.map((team) => `<option value="${esc(team.id)}">${esc(team.name)}</option>`).join('')}</select><button class="primary" type="submit">Join with team</button></form>` : `<div class="td-action">${pitch}<a class="button secondary" href="/teams">Manage teams</a></div>`)
+      : `<form class="td-action" method="post" action="/tournaments/${esc(t.id)}/join">${pitch}<button class="primary big" type="submit">Join and play</button></form>`;
   } else if (entrant && t.status === 'running' && activeMatch) {
-    action = `<div class="td-action ok"><div><small>YOUR MATCH IS READY</small><b>Open your match room and press Ready.</b></div><a class="button primary big" href="/matches/${esc(activeMatch.id)}">Open match</a></div>`;
+    action = activeMatch.status === 'ready'
+      ? `<div class="td-action ok"><div><small>YOUR MATCH IS READY</small><b>Open your match room and press Ready.</b></div><a class="button primary big" href="/matches/${esc(activeMatch.id)}">Open match</a></div>`
+      : `<div class="td-action ok"><div><small>YOUR MATCH IS LIVE</small><b>Your ${esc(t.mode)} Tournament match has started. Play now.</b></div><a class="button primary big" href="/matches/${esc(activeMatch.id)}">Open match</a></div>`;
   } else if (entrant && t.status === 'running' && ladder) {
     action = t.pausedAt ? `<div class="td-action"><div><small>PAUSED</small><b>Staff paused matchmaking. Your results are saved.</b></div></div>`
       : queued ? `<form class="td-action" method="post" action="/tournaments/${esc(t.id)}/leave-queue"><div><small>SEARCHING</small><b>Waiting for a free opponent.</b><span>You are matched with the next player who is not already playing.</span></div><button class="danger-outline" type="submit">Cancel search</button></form>`
@@ -315,6 +327,9 @@ function tournamentDetailPage(db, user, t, flash = '') {
     action = `<div class="td-action${out ? '' : ' ok'}"><div><small>YOUR STATUS</small><b>${out ? 'You are out of this tournament.' : 'Still in. Your next match appears here when it is ready.'}</b></div></div>`;
   } else if (entrant && t.status === 'completed' && Number.isInteger(entrant.placement)) {
     action = `<div class="td-action ok"><div><small>YOUR RESULT</small><b>${esc(tournamentEngine.placeLabel(entrant.placement, entrant.placementTo || entrant.placement))} place${Number(entrant.prizeCents) > 0 ? ' · won ' + money(entrant.prizeCents) : ''}</b></div></div>`;
+  }
+  if (t.status === 'running' && tournamentEngine.lateJoinOpen(t) && entrant && tournamentEngine.waitingNodes(t).some((n) => n.winnerEntrantId === entrant.id)) {
+    action = `<div class="td-action ok"><div><small>WAITING FOR AN OPPONENT</small><b>You have a bye for now.</b><span>If a new player joins in the next ${B.countdown(tournamentEngine.lateJoinEndsAt(t), 'moment')}, you play them right away. Otherwise you go through to the next round.</span></div></div>`;
   }
   if (t.scheduleMissedAt && preStart) action += `<div class="td-action warn"><div><small>DELAYED</small><b>This tournament did not start on time.</b><span>${esc(t.scheduleIssue || '')} Staff will start, reschedule or cancel it.</span></div></div>`;
   if (t.status === 'cancelled') action = `<div class="td-action warn"><div><small>CANCELLED</small><b>${esc(t.cancelReason || 'This tournament was cancelled.')}</b></div></div>`;
@@ -333,13 +348,11 @@ function tournamentDetailPage(db, user, t, flash = '') {
     ['Region', esc(t.region)],
     ['Entry Fee', '<span class="td-free">Free to Enter</span>'],
     ['Check-in', t.checkInRequired ? 'Opens ' + Number(t.checkInLeadMinutes || 15) + ' min before start' : 'Not needed'],
-    ['Ready check', Number(t.readyMinutes || 10) + ' min' + (t.noShowForfeit !== false ? ' · no-show forfeits' : '')]
+    ['Ready check', t.autoStartMatches ? 'Off · matches start right away' : Number(t.readyMinutes || 10) + ' min' + (t.noShowForfeit !== false ? ' · no-show forfeits' : '')],
+    t.format === 'single_elimination' ? ['Late joins', Number(t.lateJoinMinutes) ? Number(t.lateJoinMinutes) + ' min after the start' + (t.lateJoinClosedAt ? ' · closed' : '') : 'Off'] : null,
+    (t.extraRules || []).length ? ['Rules', t.replaceRules ? 'Tournament rules only' : 'Game rules + tournament rules'] : null
   ].filter(Boolean);
-  const rules = (() => {
-    const shared = B.rulesTabs(db, t.gameId, { title: 'Rules' });
-    if (!(t.extraRules || []).length) return shared;
-    return shared.replace('<button type="button" data-tab="general"', '<button type="button" data-tab="event" role="tab" aria-selected="false">This tournament</button><button type="button" data-tab="general"').replace('<div data-tab-panel="general" hidden>', `<div data-tab-panel="event" hidden><ol class="rule-list">${t.extraRules.map((r) => `<li>${esc(r)}</li>`).join('')}</ol></div><div data-tab-panel="general" hidden>`);
-  })();
+  const rules = B.rulesTabs(db, t.gameId, { title: 'Rules', extraRules: t.extraRules, replace: t.replaceRules === true });
   const participants = t.entrants.filter((e) => !['withdrawn'].includes(String(e.status))).slice().sort((a, b) => (t.status === 'completed' ? Number(a.placement || 999) - Number(b.placement || 999) : 0) || Number(a.seed || 999) - Number(b.seed || 999) || a.registrationIndex - b.registrationIndex);
   const participantCard = (e) => {
     const out = ['eliminated', 'disqualified', 'no_show'].includes(String(e.status));
@@ -381,6 +394,7 @@ function staffTab(db, user, t) {
   const actions = [
     t.status === 'checkin' ? `<form method="post" action="/admin/tournaments/${esc(t.id)}/reopen-registration" data-confirm="Reopen registration? Current check-ins will reset."><button class="secondary" type="submit">Reopen registration</button></form>` : '',
     ['open', 'full'].includes(t.status) && t.checkInRequired ? `<form method="post" action="/admin/tournaments/${esc(t.id)}/open-checkin"><button class="secondary" type="submit">Open check-in</button></form>` : '',
+    tournamentEngine.lateJoinOpen(t) ? `<form method="post" action="/admin/tournaments/${esc(t.id)}/close-late-joins" data-confirm="Close late joins now? Players still waiting go through on their bye and round 2 starts."><button class="secondary" type="submit">Close late joins (${tournamentEngine.waitingNodes(t).length} waiting)</button></form>` : '',
     preStart ? `<form method="post" action="/admin/tournaments/${esc(t.id)}/start" data-confirm="Start this tournament now? Registration will close."><button class="primary" type="submit">Start tournament</button></form>` : '',
     t.status === 'running' && !t.pausedAt ? `<form method="post" action="/admin/tournaments/${esc(t.id)}/pause"><button class="secondary" type="submit">Pause</button></form>` : '',
     t.status === 'running' && t.pausedAt ? `<form method="post" action="/admin/tournaments/${esc(t.id)}/resume"><button class="primary" type="submit">Resume</button></form>` : '',
