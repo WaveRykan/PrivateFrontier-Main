@@ -479,6 +479,7 @@ function createSupportMessage(request, data = {}) {
 // Simple in-memory limits per network address. Enough to stop scripted spam and guessing
 // without getting in the way of normal play; TokenBlox Bot's authenticated API is exempt.
 const rateBuckets = new Map();
+const SHARED_ADDRESS_SCALE = 50; // guests behind one internal proxy address share 50x the budget
 function rateLimitWait(key, limit, windowMs) {
   const nowMs = Date.now();
   let bucket = rateBuckets.get(key);
@@ -574,9 +575,18 @@ async function handler(req, res) {
   // (lib/security.js strikes). TokenBlox Bot's authenticated API is exempt.
   const limitIp = clientIp(req) || 'unknown';
   if (!pathname.startsWith('/api/bot/')) {
-    const wait = pathname.startsWith('/auth/discord') ? rateLimitWait('auth:' + limitIp, 20, 60000)
-      : req.method === 'POST' ? rateLimitWait('post:' + limitIp, 120, 60000)
-      : rateLimitWait('get:' + limitIp, 600, 60000);
+    // An internal address (Railway's proxy, or Cloudflare without the edge header) is shared
+    // by every visitor, so it never gets one budget for the whole site: signed-in players get
+    // their own budget and guests share a much larger one.
+    let key = limitIp, scale = 1;
+    if (limitIp === 'unknown' || security.isPrivateAddress(limitIp)) {
+      const sharedUser = currentUser(req, loadDb()).user;
+      if (sharedUser) key = 'usr:' + sharedUser.id;
+      else { key = 'shared:' + limitIp; scale = SHARED_ADDRESS_SCALE; }
+    }
+    const wait = pathname.startsWith('/auth/discord') ? rateLimitWait('auth:' + key, 20 * scale, 60000)
+      : req.method === 'POST' ? rateLimitWait('post:' + key, 120 * scale, 60000)
+      : rateLimitWait('get:' + key, 600 * scale, 60000);
     if (wait) return tooManyRequests(req, res, limitIp, wait);
   }
 
