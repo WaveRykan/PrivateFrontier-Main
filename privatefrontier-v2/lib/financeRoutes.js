@@ -14,6 +14,14 @@ async function handle(ctx) {
     const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
     return send(res, 200, views.financePage(db, auth.user, auth.session, url.searchParams.get('msg') || '')), true;
   }
+  // Owner check of the Xsolla setup (GET, so it may call Xsolla): configuration, every
+  // package's catalog item, and where this request would be placed. No credential is shown.
+  if (req.method === 'GET' && pathname === '/admin/finance/xsolla/check') {
+    const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
+    if (!roles.isOwner(auth.user)) return back('Only the owner can run the Xsolla check.', '#providers');
+    const report = await require('./xsolla').setupReport(db, auth.user, req);
+    return send(res, 200, views.xsollaCheckPage(db, auth.user, report)), true;
+  }
   if (req.method !== 'POST') return false;
   const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
   const body = await parseBody(req);
@@ -187,7 +195,7 @@ async function handle(ctx) {
     const rows = [];
     for (let i = 0; i < 6; i++) {
       if (!String(body['price' + i] || '').trim()) continue;
-      rows.push({ id: body['id' + i], price: body['price' + i], tokens: body['tokens' + i], bonus: body['bonus' + i] || 0, active: body['active' + i] === '1' });
+      rows.push({ id: body['id' + i], price: body['price' + i], tokens: body['tokens' + i], bonus: body['bonus' + i] || 0, active: body['active' + i] === '1', xsollaSku: body['sku' + i] || '' });
     }
     const r = require('./payments').setPackages(db, auth.user, rows);
     if (!r.error) saveDb(db);

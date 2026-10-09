@@ -96,9 +96,15 @@ async function handle(ctx) {
       if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
       invoiceInFlight.add(order.id);
       let r;
-      try { r = await xsolla.createToken(order, auth.user, { userIp: require('./security').clientIp(req) }); } finally { invoiceInFlight.delete(order.id); }
-      if (r.error) { console.error('[xsolla]', r.error); return back('The payment page could not be opened. Try again in a minute.'); }
-      await require('./security').serialize(async () => { order.xsollaToken = r.token; order.xsollaTokenAt = new Date().toISOString(); if (r.orderId && !order.xsollaOrderId) order.xsollaOrderId = r.orderId; saveDb(db); });
+      try { r = await xsolla.createToken(order, auth.user, { req }); } finally { invoiceInFlight.delete(order.id); }
+      if (r.error) {
+        // Xsolla's own error (code, message, request id) is kept on the order for the owner and
+        // Xsolla support; the player sees a plain message.
+        console.error('[xsolla] checkout for ' + order.id + ' failed:', JSON.stringify(r.detail || r.error));
+        await require('./security').serialize(async () => { order.xsollaError = { at: new Date().toISOString(), message: r.error, ...(r.detail || {}) }; saveDb(db); });
+        return back(/residence/.test(r.error) ? r.error : 'The payment page could not be opened. Try again in a minute.');
+      }
+      await require('./security').serialize(async () => { order.xsollaToken = r.token; order.xsollaTokenAt = new Date().toISOString(); delete order.xsollaError; if (r.orderId && !order.xsollaOrderId) order.xsollaOrderId = r.orderId; saveDb(db); });
       return redirect(res, r.url), true;
     }
     if (order.provider !== 'paydo' || order.status !== 'created') return back('');

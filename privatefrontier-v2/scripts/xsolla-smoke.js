@@ -47,13 +47,24 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
 const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta') };
 db.users.push(...Object.values(U));
 store.normalizeDb(db);
-db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_20', priceCents: 2000, tokens: 2000, bonusTokens: 0, active: true }] };
+db.settings.finance = { ...(db.settings.finance || {}), packages: [
+  { id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true },
+  { id: 'pkg_20', priceCents: 2000, tokens: 2000, bonusTokens: 0, active: true },
+  { id: 'pkg_1', priceCents: 100, tokens: 100, bonusTokens: 0, active: true, xsollaSku: 'TB_1_TOKEN' }, // the owner's own SKU
+  { id: 'pkg_3', priceCents: 300, tokens: 300, bonusTokens: 0, active: true },  // Xsolla price differs
+  { id: 'pkg_9', priceCents: 900, tokens: 900, bonusTokens: 0, active: true },  // no Xsolla item
+  { id: 'pkg_7', priceCents: 700, tokens: 700, bonusTokens: 0, active: true, xsollaSku: 'tokenblox_broken' } // Xsolla answers 0401-2000
+] };
+db.users.find((u) => u.id === U.charlie.id).residency = { code: 'DE', setAt: iso(DAY) };
 const sessions = {};
 for (const [k, u] of Object.entries(U)) sessions[k] = lib('auth.js').createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'xsolla-smoke' });
 fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 
 // ---------------- stand-in for Xsolla's APIs ----------------
 const tokens = new Map();          // token → { body, orderId }
+const tokenCalls = [];             // every token request (body + X-User-Ip)
+const item = (sku, usd) => ({ sku, name: { en: sku }, type: 'virtual_good', is_enabled: true, is_show_in_store: true, prices: [{ currency: 'USD', amount: usd, is_default: true, is_enabled: true }] });
+const CATALOG = { tokenblox_pkg_5: item('tokenblox_pkg_5', 5), tokenblox_pkg_20: item('tokenblox_pkg_20', 20), TB_1_TOKEN: item('TB_1_TOKEN', 1), tokenblox_pkg_3: item('tokenblox_pkg_3', 4), tokenblox_broken: item('tokenblox_broken', 7) };
 const refundCalls = [];
 const details = new Map();         // transaction id → Get transaction answer
 let paidPayoutRefs = [];           // references the payout report lists as paid
@@ -64,9 +75,20 @@ const fake = http.createServer((req, res) => {
   req.on('end', () => {
     const send = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(json === undefined ? '' : JSON.stringify(json)); };
     const basic = (login) => 'Basic ' + Buffer.from(login + ':' + X.apiKey).toString('base64');
+    const cat = req.url.match(/^\/api\/v2\/project\/317537\/admin\/items\/(virtual_items|virtual_currency\/package)\/sku\/([^/?]+)$/);
+    if (req.method === 'GET' && cat) {
+      if (req.headers.authorization !== basic(X.projectId)) return send(401, { statusCode: 401, errorCode: 1020, errorMessage: '[0401-1020]: Error in Authentication method occurred' });
+      const item = cat[1] === 'virtual_items' ? CATALOG[decodeURIComponent(cat[2])] : null;
+      return item ? send(200, item) : send(404, { statusCode: 404, errorCode: 4001, errorMessage: '[0401-4001]: Item not found' });
+    }
     if (req.method === 'POST' && req.url === '/api/v3/project/' + X.projectId + '/admin/payment/token') {
       if (req.headers.authorization !== basic(X.projectId)) return send(401, { statusCode: 401, errorCode: 1020, errorMessage: '[0401-1020]: Error in Authentication method occurred' });
       const b = JSON.parse(body);
+      tokenCalls.push({ body: b, userIp: req.headers['x-user-ip'] || null });
+      // What staging saw: Pay Station cannot place the buyer (no country, no usable IPv4) or the
+      // catalog item is broken.
+      const ipOk = /^\d+\.\d+\.\d+\.\d+$/.test(String(req.headers['x-user-ip'] || '')) && !/^(10\.|127\.|192\.168\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(req.headers['x-user-ip']);
+      if ((!b.user?.country?.value && !ipOk) || b.purchase.items[0].sku === 'tokenblox_broken' || !CATALOG[b.purchase.items[0].sku]) return send(422, { statusCode: 422, errorCode: 2000, errorMessage: '[0401-2000]: Exception with PayStation service', transactionId: 'f00dfeed' + String(tokenCalls.length).padStart(4, '0') });
       const token = 'tok_' + crypto.randomBytes(12).toString('hex'), orderId = ++xOrderSeq;
       tokens.set(token, { body: b, orderId });
       return send(201, { token, order_id: orderId });
@@ -88,7 +110,7 @@ const fake = http.createServer((req, res) => {
 // ---------------- server ----------------
 function boot() {
   child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: {
-    PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'https://tokenblox.example',
+    PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'https://tokenblox.example', TRUST_PROXY: '1',
     TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: 'xsolla-smoke-testpay-secret-01',
     XSOLLA_SANDBOX: '1', XSOLLA_PROJECT_ID: X.projectId, XSOLLA_MERCHANT_ID: X.merchantId, XSOLLA_API_KEY: X.apiKey, XSOLLA_WEBHOOK_SECRET: X.secret,
     XSOLLA_STORE_BASE: 'http://127.0.0.1:' + fake.address().port + '/api', XSOLLA_API_BASE: 'http://127.0.0.1:' + fake.address().port + '/merchant/v2' } });
@@ -219,6 +241,68 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.equal(alphaOrder.xsollaOrderId, String(t.orderId), 'Xsolla\'s order id is kept');
     const again = await get('alpha', '/wallet/orders/' + id + '/pay');
     assert.equal(tokens.size, 1, 'the token is reused (' + again.status + ')');
+  });
+
+  await step('buyer location: residence, public IPv4; private and Railway addresses never sent', async () => {
+    const xs = lib('xsolla.js');
+    const fakeReq = (remote, headers = {}) => ({ socket: { remoteAddress: remote }, headers });
+    const saved = { ...process.env };
+    try {
+      process.env.TRUST_PROXY = '1';
+      delete process.env.XSOLLA_SANDBOX; delete process.env.XSOLLA_DEFAULT_COUNTRY;
+      assert.deepEqual(xs.buyerLocation({ residency: { code: 'IL' } }, fakeReq('127.0.0.1')), { country: 'IL', source: 'residence' });
+      assert.deepEqual(xs.buyerLocation({}, fakeReq('10.0.0.2', { 'x-forwarded-for': '203.0.113.7' })), { ip: '203.0.113.7', source: 'ip' });
+      for (const ip of ['100.64.3.9', '10.1.2.3', '192.168.1.5', '2001:db8::1']) assert.ok(xs.buyerLocation({}, fakeReq('10.0.0.2', { 'x-forwarded-for': ip })).error, ip + ' is never sent to Xsolla');
+      process.env.XSOLLA_DEFAULT_COUNTRY = 'il';
+      assert.deepEqual(xs.buyerLocation({}, fakeReq('100.64.0.2')), { country: 'IL', source: 'default', allowModify: true });
+      delete process.env.XSOLLA_DEFAULT_COUNTRY; process.env.XSOLLA_SANDBOX = '1';
+      assert.equal(xs.buyerLocation({}, fakeReq('100.64.0.2')).country, 'US', 'sandbox falls back to US (changeable on the payment page)');
+    } finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
+  });
+
+  await step('every token request carries a country or a public IPv4 (the cause of 0401-2000)', async () => {
+    const first = tokenCalls[0];
+    assert.deepEqual(first.body.user.country, { value: 'US', allow_modify: true }, 'no residence, local address: sandbox default country');
+    const viaIp = await buy('alpha', 'pkg_5');
+    const r1 = await request('GET', '/wallet/orders/' + viaIp + '/pay', { who: 'alpha', headers: { 'x-forwarded-for': '203.0.113.7' } });
+    assert.ok([302, 303].includes(r1.status) && /sandbox-secure/.test(r1.location), r1.location);
+    assert.equal(tokenCalls.at(-1).userIp, '203.0.113.7');
+    assert.equal(tokenCalls.at(-1).body.user.country, undefined, 'the public IPv4 lets Xsolla find the country');
+    const viaRailway = await buy('alpha', 'pkg_5');
+    await request('GET', '/wallet/orders/' + viaRailway + '/pay', { who: 'alpha', headers: { 'x-forwarded-for': '100.64.3.9' } });
+    assert.equal(tokenCalls.at(-1).userIp, null, 'a Railway-internal address is never sent');
+    assert.equal(tokenCalls.at(-1).body.user.country.value, 'US');
+    const de = await buy('charlie', 'pkg_5');
+    await openCheckout('charlie', de);
+    assert.deepEqual(tokenCalls.at(-1).body.user.country, { value: 'DE', allow_modify: false }, 'residence (stored as residency.code) is used');
+    assert.ok(tokenCalls.every((c) => c.body.user.country?.value || c.userIp), 'never a request without a country or IPv4');
+  });
+
+  await step('catalog check, the owner\'s own SKU, and Xsolla\'s errors kept for the owner', async () => {
+    const one = await buy('alpha', 'pkg_1');
+    const t = await openCheckout('alpha', one);
+    assert.deepEqual(t.body.purchase.items, [{ sku: 'TB_1_TOKEN', quantity: 1 }], 'the $1 package uses the SKU set for it');
+    assert.equal(order(live(), one).xsollaSku, 'TB_1_TOKEN');
+    const before = tokenCalls.length;
+    const tryPay = async (pkg) => { const id = await buy('bravo', pkg); const r = await get('bravo', '/wallet/orders/' + id + '/pay'); return { id, r }; };
+    let x = await tryPay('pkg_9');
+    assert.match(msgOf(x.r), /could not be opened/);
+    assert.match(order(live(), x.id).xsollaError.reason, /no catalog item with SKU "tokenblox_pkg_9"/);
+    x = await tryPay('pkg_3');
+    assert.match(order(live(), x.id).xsollaError.reason, /no enabled USD price of \$3\.00 \(it has 4 USD\)/);
+    assert.equal(tokenCalls.length, before, 'no token is requested for an item that cannot be sold');
+    x = await tryPay('pkg_7');
+    const e = order(live(), x.id).xsollaError;
+    assert.equal(e.status, 422); assert.equal(e.errorCode, 2000);
+    assert.match(e.errorMessage, /0401-2000/); assert.match(e.transactionId, /^f00dfeed/);
+    assert.equal(e.sku, 'tokenblox_broken'); assert.match(e.location, /country US/);
+    const page = await get('owner', '/admin/finance/xsolla/check');
+    assert.equal(page.status, 200);
+    assert.match(page.body, /TB_1_TOKEN/); assert.match(page.body, /found \(virtual item\)/);
+    assert.match(page.body, /no catalog item with SKU &quot;tokenblox_pkg_9&quot;|no catalog item with SKU "tokenblox_pkg_9"/);
+    assert.match(page.body, /f00dfeed/, 'the Xsolla request id is shown for support');
+    assert.doesNotMatch(page.body, new RegExp(X.apiKey + '|' + X.secret));
+    assert.notEqual((await get('alpha', '/admin/finance/xsolla/check')).status, 200, 'owner only');
   });
 
   await step('order_paid (combined, documented payload) → 20 backed Tokens, once', async () => {
@@ -368,6 +452,18 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.doesNotMatch(f.body, new RegExp(X.apiKey + '|' + X.secret));
     assert.equal((await get('owner', '/admin/analytics?range=all')).status, 200);
     assert.match((await get('owner', '/admin/analytics/export.csv?type=journal')).body, /payment_captured/);
+  });
+
+  await step('the owner sets an Xsolla SKU per package', async () => {
+    const pk = live().settings.finance.packages;
+    const form = {};
+    pk.forEach((p, i) => { form['id' + i] = p.id; form['price' + i] = String(p.priceCents / 100); form['tokens' + i] = String(p.tokens / 100); form['bonus' + i] = '0'; form['active' + i] = '1'; form['sku' + i] = p.id === 'pkg_20' ? 'TB_20_TOKENS' : (p.xsollaSku || ''); });
+    assert.match(msgOf(await post('owner', '/admin/finance/packages', form)), /Packages saved/);
+    const after = live().settings.finance.packages;
+    assert.equal(after.find((p) => p.id === 'pkg_20').xsollaSku, 'TB_20_TOKENS');
+    assert.equal(after.find((p) => p.id === 'pkg_1').xsollaSku, 'TB_1_TOKEN');
+    form.sku0 = 'bad sku!';
+    assert.match(msgOf(await post('owner', '/admin/finance/packages', form)), /SKU may only use/);
   });
 
   await step('restart: records intact and consistent', async () => {

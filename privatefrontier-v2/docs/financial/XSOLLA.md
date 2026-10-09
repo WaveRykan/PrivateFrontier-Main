@@ -45,13 +45,26 @@ The Xsolla `order_id` it returns is stored on the order and must match the webho
 | `XSOLLA_WEBHOOK_SECRET` | Project → Webhooks → secret key |
 | `XSOLLA_MERCHANT_ID` | Company settings → Company (also visible in `publisher.xsolla.com/<merchant_id>`) |
 | `XSOLLA_SANDBOX` | `1` while testing (ignored when `NODE_ENV=production`) |
-| `XSOLLA_SKU_PREFIX` | optional. Defaults to `tokenblox_`, so package `pkg_20` is SKU `tokenblox_pkg_20`. |
+| `XSOLLA_SKU_PREFIX` | optional. Defaults to `tokenblox_`, so package `pkg_20` is SKU `tokenblox_pkg_20`. A SKU can also be set per package in Admin → Finance → Token packages (the *Xsolla SKU* column). |
+| `XSOLLA_DEFAULT_COUNTRY` | optional two-letter country used when a buyer has no country of residence and no public IPv4 (the buyer can still change it on the payment page). In sandbox mode the fallback is `US`. |
 | `PUBLIC_URL` | the site address (return address after payment) |
 | `XSOLLA_IP_CHECK` | optional `1`. Also requires Xsolla's webhook addresses. Use it only with a correct `TRUST_PROXY`. |
 
 **Webhook URL:** `https://<site>/api/payments/webhook/xsolla`
 
-**Catalog items to create:** Admin → Finance → Payment providers lists the exact SKUs and prices for the current packages.
+**Catalog items to create:** Admin → Finance → Payment providers lists the exact SKUs and prices for the current packages. **Check Xsolla setup** (same panel) asks Xsolla's Catalog API for each item. It reports a missing SKU, a disabled item, or a USD price that differs, and lists recent checkout errors with Xsolla's request id.
+
+### Buyer country (required by Xsolla)
+
+Xsolla's token call needs `user.country.value` **or** an `X-User-Ip` header with the buyer's IPv4. Without one, Pay Station answers `422 [0401-2000]: Exception with PayStation service`. TokenBlox sends, in this order:
+
+1. the player's country of residence (Settings);
+2. the country from the verified Cloudflare edge;
+3. the player's public IPv4;
+4. `XSOLLA_DEFAULT_COUNTRY`;
+5. in the sandbox only, `US`.
+
+Private addresses, Railway's internal `100.64.0.0/10` and IPv6 are never sent. Without any of these, the player is asked to set a country of residence. On Railway, the player's public address is read from `X-Real-IP` (`TRUST_PROXY` set to `auto` or `railway`).
 
 ## 3. Webhooks: both formats, one result
 

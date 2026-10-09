@@ -5448,3 +5448,8 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .sandbox-panel .fin-inline{display:flex;flex-wrap:wrap;gap:6px}
 .fin-fee{width:6rem}
 @media (max-width:640px){.cash-setup{grid-template-columns:1fr}}
+
+/* Xsolla SKU column in Admin → Finance → Token packages (5 columns) */
+.fin-packages .fin-pkg-head,.fin-packages .fin-pkg-row{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media(max-width:700px){.fin-packages .fin-pkg-head,.fin-packages .fin-pkg-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.xs-check td small{display:block;color:var(--ink-3)}

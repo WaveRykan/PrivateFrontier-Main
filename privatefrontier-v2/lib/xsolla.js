@@ -64,7 +64,59 @@ function webhooksConfigured() { const c = config(); return /^\d+$/.test(c.projec
 function configured() { const c = config(); return webhooksConfigured() && c.apiKey.length >= 8; }
 function merchantConfigured() { return configured() && /^\d+$/.test(config().merchantId); }
 function payStationUrl(token) { return (config().sandbox ? 'https://sandbox-secure.xsolla.com' : 'https://secure.xsolla.com') + '/paystation4/?token=' + encodeURIComponent(token); }
-function skuFor(order) { return order.packageId ? config().skuPrefix + order.packageId : null; }
+// The SKU of a package's item in Xsolla's catalog: set per package in Admin → Finance → Token
+// packages, or <XSOLLA_SKU_PREFIX><package id>. Stored on the order when it is created.
+function skuForPackage(pkg) { return pkg ? (pkg.xsollaSku || config().skuPrefix + pkg.id) : null; }
+function skuFor(order) { return order.xsollaSku || (order.packageId ? config().skuPrefix + order.packageId : null); }
+
+// Xsolla's token call needs the buyer's country or public IPv4 address ("pass either the
+// user.country.value parameter or the X-User-Ip header"); without it Pay Station cannot pick a
+// currency or payment methods. In order: the player's country of residence, the country from
+// our verified Cloudflare edge, the player's public IPv4, XSOLLA_DEFAULT_COUNTRY, and in the
+// sandbox only, US. Private, Railway-internal (100.64/10) and IPv6 addresses are never sent.
+function buyerLocation(user, req = null) {
+  const countries = require('./countries'), security = require('./security');
+  const res = countries.residence(user);
+  if (res) return { country: res, source: 'residence' };
+  const net = req ? countries.networkCountry(req) : null;
+  if (net) return { country: net, source: 'edge' };
+  const ip = req ? String(security.clientIp(req) || '').replace(/^::ffff:/, '') : '';
+  if (ipToInt(ip) !== null && !security.isPrivateAddress(ip)) return { ip, source: 'ip' };
+  const def = String(process.env.XSOLLA_DEFAULT_COUNTRY || '').trim().toUpperCase();
+  if (countries.NAME.has(def)) return { country: def, source: 'default', allowModify: true };
+  if (config().sandbox) return { country: 'US', source: 'sandbox default', allowModify: true };
+  return { error: 'Set your country of residence in Settings first, so the payment page can show the right payment methods.' };
+}
+
+// The catalog item behind an order, read from Xsolla (Catalog API admin "Get virtual item" and
+// "Get virtual currency package", Basic project_id:api_key). Answers why checkout would fail
+// before asking for a token: no such SKU, disabled, or no enabled USD price equal to ours.
+async function catalogCheck(sku, priceCents, opts = {}) {
+  const c = config();
+  const base = c.storeBase + '/v2/project/' + encodeURIComponent(c.projectId) + '/admin/items/';
+  let item = null, kind = null, status = null;
+  for (const [k, path] of [['virtual item', 'virtual_items/sku/'], ['virtual currency package', 'virtual_currency/package/sku/']]) {
+    let r; try { r = await call('GET', base + path + encodeURIComponent(sku), null, c.projectId, opts); } catch (e) { return { ok: false, problem: 'Xsolla did not answer: ' + e.message }; }
+    status = r.status;
+    if (r.status === 200 && r.json) { item = r.json; kind = k; break; }
+    if (r.status === 401 || r.status === 403) return { ok: false, problem: 'Xsolla refused the API key for project ' + c.projectId + ' (' + r.status + '): ' + errText(r) };
+  }
+  if (!item) return { ok: false, problem: 'Xsolla has no catalog item with SKU "' + sku + '" in project ' + c.projectId + ' (' + status + ').' };
+  if (item.is_enabled === false) return { ok: false, kind, problem: 'The Xsolla item "' + sku + '" is disabled.' };
+  const prices = Array.isArray(item.prices) ? item.prices : [];
+  const usdPrices = prices.filter((p) => String(p.currency || '').toUpperCase() === 'USD' && p.is_enabled !== false && !p.country_iso);
+  const want = Number(priceCents);
+  if (!usdPrices.some((p) => toCents(p.amount) === want)) return { ok: false, kind, problem: 'The Xsolla item "' + sku + '" has no enabled USD price of $' + (want / 100).toFixed(2) + ' (it has ' + (prices.map((p) => p.amount + ' ' + p.currency + (p.is_enabled === false ? ' (off)' : '') + (p.country_iso ? ' for ' + p.country_iso : '')).join(', ') || 'no prices') + ').' };
+  return { ok: true, kind, item: { sku: item.sku, name: item.name?.en || item.name || null, type: item.type || null } };
+}
+const catalogCache = new Map(); // sku → { at, result }: one lookup per 5 minutes per SKU
+async function catalogCheckCached(sku, priceCents, opts) {
+  const key = sku + ':' + priceCents, hit = catalogCache.get(key);
+  if (hit && Date.now() - hit.at < 300000 && hit.result.ok) return hit.result;
+  const result = await catalogCheck(sku, priceCents, opts);
+  catalogCache.set(key, { at: Date.now(), result });
+  return result;
+}
 // Xsolla sells catalog items at their catalog price, so only package orders without a TokenBlox
 // surcharge or tax can go through it (Xsolla adds taxes itself).
 function orderProblem(order) {
@@ -101,28 +153,55 @@ async function call(method, url, body, login, { fetchImpl = globalThis.fetch, ti
 const merchantUrl = (p) => config().apiBase + '/merchants/' + encodeURIComponent(config().merchantId) + p;
 const errText = (r) => String(r.json?.errorMessage || r.json?.message || r.json?.error?.message || r.text).slice(0, 160);
 
-// Catalog API payment token for one TokenBlox order. userIp: the buyer's public IPv4 (Xsolla
-// needs a country or an IP to choose payment methods). Returns { token, orderId, url } or { error }.
-async function createToken(order, user, { userIp = null, ...opts } = {}) {
+// Catalog API payment token for one TokenBlox order. `location` comes from buyerLocation().
+// Returns { token, orderId, url } or { error, detail } (detail: Xsolla's own error, kept for
+// the owner and Xsolla support).
+async function createToken(order, user, { location = null, req = null, skipCatalogCheck = false, ...opts } = {}) {
   const c = config();
   if (!configured()) return { error: 'Xsolla is not configured.' };
   const problem = orderProblem(order); if (problem) return { error: problem };
+  const loc = location || buyerLocation(user, req);
+  if (loc.error) return { error: loc.error, detail: { reason: 'no country or public IPv4 for the buyer' } };
+  const sku = skuFor(order);
+  if (!skipCatalogCheck) {
+    const cat = await catalogCheckCached(sku, Number(order.totalCents || order.priceCents), opts);
+    if (!cat.ok) return { error: 'The payment page is not available right now.', detail: { reason: cat.problem } };
+  }
   const back = c.publicUrl + '/wallet/orders/' + order.id;
-  const country = /^[A-Z]{2}$/.test(String(user?.residency?.country || '')) ? user.residency.country : null;
   const body = {
     sandbox: c.sandbox,
-    user: { id: { value: String(user.id) }, name: { value: String(user.username || user.id).slice(0, 60) }, ...(country ? { country: { value: country, allow_modify: false } } : {}) },
-    purchase: { items: [{ sku: skuFor(order), quantity: 1 }] },
+    user: { id: { value: String(user.id) }, name: { value: String(user.username || user.id).slice(0, 60) }, ...(loc.country ? { country: { value: loc.country, allow_modify: Boolean(loc.allowModify) } } : {}) },
+    purchase: { items: [{ sku, quantity: 1 }] },
     settings: { external_id: order.id, currency: order.currency || 'USD', language: 'en', return_url: back },
     custom_parameters: { order_id: order.id, kind: order.kind }
   };
-  const extra = !country && userIp && ipToInt(userIp) !== null ? { 'X-User-Ip': String(userIp).replace(/^::ffff:/, '') } : {};
+  const headers = loc.ip ? { 'X-User-Ip': loc.ip } : {};
   let r;
-  try { r = await call('POST', c.storeBase + '/v3/project/' + encodeURIComponent(c.projectId) + '/admin/payment/token', body, c.projectId, { ...opts, headers: extra }); } catch (e) { return { error: 'Xsolla did not answer: ' + e.message }; }
+  try { r = await call('POST', c.storeBase + '/v3/project/' + encodeURIComponent(c.projectId) + '/admin/payment/token', body, c.projectId, { ...opts, headers }); } catch (e) { return { error: 'The payment page is not available right now.', detail: { reason: 'Xsolla did not answer: ' + e.message } }; }
   const token = r.json && typeof r.json.token === 'string' ? r.json.token : null;
-  if (r.status < 200 || r.status >= 300 || !token) return { error: 'Xsolla refused the token (' + r.status + '): ' + errText(r) };
-  return { token, orderId: r.json.order_id != null ? String(r.json.order_id) : null, url: payStationUrl(token) };
+  if (r.status < 200 || r.status >= 300 || !token) {
+    return { error: 'The payment page is not available right now.', detail: { status: r.status, errorCode: r.json?.errorCode ?? null, errorMessage: errText(r), transactionId: r.json?.transactionId || null, sku, location: loc.country ? 'country ' + loc.country + ' (' + loc.source + ')' : 'IP (' + loc.source + ')', sandbox: c.sandbox } };
+  }
+  return { token, orderId: r.json.order_id != null ? String(r.json.order_id) : null, url: payStationUrl(token), location: loc };
 }
+
+// Owner's "Check Xsolla setup": configuration, the catalog item of every package, and where the
+// owner's own request would be placed. Never shows a credential.
+async function setupReport(db, user, req, opts = {}) {
+  const c = config();
+  const pkgs = require('./payments').packages(db);
+  const out = { projectId: c.projectId || null, merchantIdSet: Boolean(c.merchantId), apiKeySet: Boolean(c.apiKey), secretSet: Boolean(c.secret), sandbox: c.sandbox, publicUrl: c.publicUrl || null, webhookUrl: (c.publicUrl || '<PUBLIC_URL>') + '/api/payments/webhook/xsolla', location: null, packages: [] };
+  const loc = buyerLocation(user, req);
+  out.location = loc.error ? { problem: loc.error } : loc.country ? { country: loc.country, source: loc.source } : { ip: 'public IPv4', source: loc.source };
+  if (!configured()) return out;
+  for (const p of pkgs) {
+    const sku = skuForPackage(p);
+    const r = await catalogCheck(sku, p.priceCents, opts);
+    out.packages.push({ id: p.id, sku, priceCents: p.priceCents, ok: r.ok, kind: r.kind || null, problem: r.problem || null });
+  }
+  return out;
+}
+
 // Owner refund. Applied only when Xsolla's signed cancellation webhook arrives.
 async function requestRefund(transactionId, description, opts) {
   const r = await call('PUT', merchantUrl('/reports/transactions/' + encodeURIComponent(transactionId) + '/refund'), { description: String(description || 'Refund').slice(0, 200) }, config().merchantId, opts);
@@ -354,4 +433,4 @@ async function sync(loadDb, saveDb, opts = {}) {
   });
 }
 
-module.exports = { XSOLLA_SUBNETS, REFUND_CODES, config, configured, webhooksConfigured, merchantConfigured, payStationUrl, skuFor, orderProblem, signatureOf, verifySignature, fromXsolla, createToken, requestRefund, transactionDetails, paidPayouts, payoutListed, normalize, handleWebhook, settlements, requestSettlement, sync };
+module.exports = { XSOLLA_SUBNETS, REFUND_CODES, config, configured, webhooksConfigured, merchantConfigured, payStationUrl, skuFor, skuForPackage, buyerLocation, catalogCheck, setupReport, orderProblem, signatureOf, verifySignature, fromXsolla, createToken, requestRefund, transactionDetails, paidPayouts, payoutListed, normalize, handleWebhook, settlements, requestSettlement, sync };
