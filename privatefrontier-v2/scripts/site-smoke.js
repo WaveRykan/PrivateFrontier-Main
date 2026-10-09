@@ -184,7 +184,9 @@ async function page(who, pathname, expected = 200, check = null) {
       X_CLIENT_ID: 'site-smoke-x', X_CLIENT_SECRET: 'site-smoke-x-secret',
       TWITCH_CLIENT_ID: 'site-smoke-twitch', TWITCH_CLIENT_SECRET: 'site-smoke-twitch-secret',
       BLOXLINK_API_KEY: BLOXLINK_KEY, DISCORD_GUILD_ID: GUILD_ID,
-      BLOXLINK_API_BASE: 'http://127.0.0.1:' + FAKE_PORT, ROBLOX_API_BASE: 'http://127.0.0.1:' + FAKE_PORT
+      BLOXLINK_API_BASE: 'http://127.0.0.1:' + FAKE_PORT, ROBLOX_API_BASE: 'http://127.0.0.1:' + FAKE_PORT,
+      // Release B2-0: `npm run test:appstore:shadow` runs this suite with change tracking checked.
+      ...(process.env.PF_APPSTORE_SHADOW ? { PF_APPSTORE_SHADOW: process.env.PF_APPSTORE_SHADOW, PF_APPSTORE_SHADOW_REPORT: process.env.PF_APPSTORE_SHADOW_REPORT || '' } : {})
     }
   });
   let serverErrors = '';

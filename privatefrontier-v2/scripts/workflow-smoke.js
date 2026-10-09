@@ -84,7 +84,7 @@ fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 function boot() {
   child = spawn(process.execPath, ['server.js'], {
     cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'],
-    env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: TESTPAY_SECRET, PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'http://127.0.0.1:' + PORT }
+    env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: TESTPAY_SECRET, PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'http://127.0.0.1:' + PORT, ...(process.env.PF_APPSTORE_SHADOW ? { PF_APPSTORE_SHADOW: process.env.PF_APPSTORE_SHADOW, PF_APPSTORE_SHADOW_REPORT: process.env.PF_APPSTORE_SHADOW_REPORT || '' } : {}) }
   });
   child.stderr.on('data', (d) => { const t = String(d); if (/Error|TypeError|ReferenceError/.test(t) && !/^\{"security"/.test(t)) serverErrors.push(t.slice(0, 600)); });
   return waitFor(async () => (await request('GET', '/login')).status === 200, 20000, 'server start');
