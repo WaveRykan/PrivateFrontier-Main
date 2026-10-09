@@ -2170,14 +2170,18 @@ async function handle(ctx){
   }
 
   if(req.method==='POST'&&pathname==='/admin/platform/shop'){
-    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
-    const back=(msg)=>(redirect(res,'/admin/platform?msg='+encodeURIComponent(msg)+'#shop-settings'),true);
+    const auth=requirePermission(req,res,db,'shop');if(!auth)return true;const body=await parseBody(req);
+    const back=(msg)=>(redirect(res,'/admin/shop?msg='+encodeURIComponent(msg)+'#shop-settings'),true);
     const cents=(k,min,max)=>{const n=Math.round(Number(body[k])*100);return Number.isFinite(n)&&n>=min&&n<=max?n:null;};
     const int=(k,min,max)=>{const n=Number(body[k]);return Number.isInteger(n)&&n>=min&&n<=max?n:null;};
     const next={vipCents:cents('vipTokens',50,1000000),vipDays:int('vipDays',1,365),vipMatchLimit:int('vipMatchLimit',1,10),normalMatchLimit:int('normalMatchLimit',1,10),vipReportDelaySeconds:int('vipReportDelaySeconds',0,600),
       resetStatsCents:cents('resetStatsTokens',0,1000000),resetEarningsCents:cents('resetEarningsTokens',0,1000000),resetAllCents:cents('resetAllTokens',0,1000000),unlinkCents:cents('unlinkTokens',0,1000000),resetCooldownDays:int('resetCooldownDays',0,365),
       streakShieldCents:cents('streakShieldTokens',0,1000000),streakShieldMax:int('streakShieldMax',1,20),stickerSendSeconds:int('stickerSendSeconds',0,120),
       autoWinMinutes:body.autoWinMinutes===undefined?shop.shopSettings(db).autoWinMinutes:int('autoWinMinutes',1,60),vipAutoWinMinutes:body.vipAutoWinMinutes===undefined?shop.shopSettings(db).vipAutoWinMinutes:int('vipAutoWinMinutes',1,60)};
+    // Fields left out keep their value; match rules in these settings need Platform settings.
+    {const cur=shop.shopSettings(db),field={vipCents:'vipTokens',resetStatsCents:'resetStatsTokens',resetEarningsCents:'resetEarningsTokens',resetAllCents:'resetAllTokens',unlinkCents:'unlinkTokens',streakShieldCents:'streakShieldTokens'};
+    const plat=require('./roles').can(db,auth.user,'platform'),ruleKeys=['vipMatchLimit','normalMatchLimit','vipReportDelaySeconds','stickerSendSeconds','autoWinMinutes','vipAutoWinMinutes'];
+    for(const k of Object.keys(next))if(body[field[k]||k]===undefined||(!plat&&ruleKeys.includes(k)))next[k]=cur[k];}
     const bad=Object.entries(next).find(([,v])=>v===null);
     if(bad)return back('Check the value for '+bad[0].replace(/([A-Z])/g,' $1').toLowerCase()+'.');
     if(next.vipMatchLimit<next.normalMatchLimit)return back('VIP players should be allowed at least as many matches as everyone else.');
@@ -2187,11 +2191,11 @@ async function handle(ctx){
   }
   // Admin → Shop rotation (lib/shop.js rotationSettings / lineup).
   if(req.method==='GET'&&pathname==='/admin/shop'){
-    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;
+    const auth=requirePermission(req,res,db,'shop');if(!auth)return true;
     return send(res,200,v.shopAdminPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
   if(req.method==='POST'&&['/admin/shop/schedule','/admin/shop/shuffle','/admin/shop/items'].includes(pathname)){
-    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
+    const auth=requirePermission(req,res,db,'shop');if(!auth)return true;const body=await parseBody(req);
     const back=(msg)=>(redirect(res,'/admin/shop?msg='+encodeURIComponent(msg)),true);
     const before=shop.rotationSettings(db),saved={...(db.settings.shop?.rotation||{})};
     if(pathname==='/admin/shop/schedule'){
@@ -2199,16 +2203,15 @@ async function handle(ctx){
       const timezone=String(body.timezone||''),resetTime=String(body.resetTime||'').slice(0,5);
       if(!shop.validTimeZone(timezone))return back('Choose a time zone from the list.');
       if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(resetTime))return back('Enter the reset time as HH:MM.');
-      const next={timezone,resetTime,everyDays:int('everyDays',1,30),mode:body.mode==='rotate'?'rotate':'all',featuredCount:int('featuredCount',0,8),featuredDiscountPercent:int('featuredDiscountPercent',0,90),perType:{}};
-      for(const t of shop.ROTATION_TYPES)next.perType[t]=int('per_'+t,1,40);
-      const bad=['everyDays','featuredCount','featuredDiscountPercent'].find(k=>next[k]===null)||shop.ROTATION_TYPES.find(t=>next.perType[t]===null);
+      const next={timezone,resetTime,everyDays:int('everyDays',1,30),featuredCount:int('featuredCount',0,8),featuredDiscountPercent:int('featuredDiscountPercent',0,90)};
+      const bad=['everyDays','featuredCount','featuredDiscountPercent'].find(k=>next[k]===null);
       if(bad)return back('Check the value for '+String(bad).replace(/([A-Z])/g,' $1').toLowerCase()+'.');
-      Object.assign(saved,next);
+      Object.assign(saved,next);delete saved.mode;delete saved.perType;
     }else if(pathname==='/admin/shop/shuffle'){
       saved.shuffle=(Number(saved.shuffle)||0)+1;
     }else{
       const items={},featured=[].concat(body.featured||[]).map(String);
-      for(const item of shop.ITEMS){
+      for(const item of shop.ROTATION_TYPES.flatMap(t=>shop.catalog(t))){
         if(item.hidden)continue;
         const key=shop.itemKey(item),status=String(body['status:'+key]||'rotation'),raw=String(body['price:'+key]??'').trim();
         if(!['always','rotation','off'].includes(status))return back('Unknown choice for '+item.name+'.');
@@ -2217,6 +2220,7 @@ async function handle(ctx){
         if(status!=='rotation'||priceCents)items[key]={status,priceCents};
       }
       const pins=featured.filter(k=>shop.ITEMS.some(x=>!x.hidden&&shop.itemKey(x)===k));
+      for(const t of shop.ROTATION_TYPES)if(Object.entries(items).filter(([k,v])=>k.startsWith(t+':')&&v.status==='always').length>shop.SHOP_SLOTS)return back('At most '+shop.SHOP_SLOTS+' items per tab can be always on sale.');
       if(pins.length>8)return back('Pin at most 8 featured items.');
       if(pins.some(k=>items[k]?.status==='off'))return back('An item that is off sale cannot be featured.');
       saved.items=items;saved.featured=pins;

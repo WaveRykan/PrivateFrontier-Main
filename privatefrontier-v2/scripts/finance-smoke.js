@@ -485,7 +485,7 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
   payments.clearDue(db, Date.now() + 8 * 86400000);
   // Alpha spends the 5 Tokens in the shop: TokenBlox earned $5.
   const shopLib = require('../lib/shop');
-  const item = shopLib.ITEMS.find((i) => !i.hidden && shopLib.priceFor(i).priceCents <= 500);
+  const item = shopLib.ITEMS.find((i) => !i.hidden && shopLib.onSale(i) && shopLib.priceFor(i).priceCents <= 500);
   const bought = shopLib.buyItem(db, db.users[0], item.type, item.id);
   assert.ok(bought.ok, JSON.stringify(bought));
   webhook(db, { type: 'dispute_opened', orderId: o.id, amountCents: 500 });

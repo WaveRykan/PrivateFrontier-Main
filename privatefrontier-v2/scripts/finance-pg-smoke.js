@@ -250,14 +250,14 @@ async function runChild(name) {
       cash.releaseHolds(db, Date.now() + 4 * 86400000); step('hold released');
       // Spending purchased Tokens, then the revenue sync.
       const shopLib = require('../lib/shop');
-      const item = shopLib.ITEMS.find((i) => !i.hidden && shopLib.priceFor(i).priceCents <= 500);
+      const item = shopLib.ITEMS.find((i) => !i.hidden && shopLib.onSale(i) && shopLib.priceFor(i).priceCents <= 500);
       assert.ok(shopLib.buyItem(db, db.users[0], item.type, item.id).ok); step('shop sale earns revenue');
       fsx.commit(db); assert.ok(journal.balance(db, 'revenue:shop') < 0);
       // A paid gift card bought by one player, redeemed by another, then charged back.
       const g = buy(db, 'usr_03', 'pkg_5', 'giftcard'); clear(db, g); step('gift card bought'); // not instant: reserves count settled money only
       const card = db.giftCards.find((c) => c.orderId === g.id);
       assert.ok(giftcards.redeemGiftCard(db, db.users[3], giftcards.decryptCode(card.codeEnc)).transaction); step('gift card redeemed');
-      const item2 = shopLib.ITEMS.find((i) => !i.hidden && i.id !== item.id && shopLib.priceFor(i).priceCents <= 500);
+      const item2 = shopLib.ITEMS.find((i) => !i.hidden && shopLib.onSale(i) && i.id !== item.id && shopLib.priceFor(i).priceCents <= 500);
       assert.ok(shopLib.buyItem(db, db.users[3], item2.type, item2.id).ok); step('gift card spent');
       webhook(db, { type: 'chargeback', orderId: g.id, amountCents: 500 }); step('gift card chargeback');
       assert.ok(journal.balance(db, 'expense:chargeback_losses') > 0);

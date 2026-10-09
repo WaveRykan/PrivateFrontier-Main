@@ -11,6 +11,8 @@ const roles = require('./roles');
 
 const esc = base.esc;
 const t = base.localTime;
+// Plain-text "5 min ago" for text that is escaped later (the attention list).
+const ago = (iso, nowMs = Date.now()) => { const m = Math.max(0, Math.round((nowMs - Date.parse(iso || 0)) / 60000)); return !Number.isFinite(m) ? '' : m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; };
 const player = (db, id) => (db.users || []).find((u) => u.id === id);
 const ACTIVE_MATCH = ['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review'];
 const DAY_MS = 86400000;
@@ -66,7 +68,7 @@ function attentionItems(db, nowMs = Date.now()) {
   for (const m of (db.matches || []).filter((x) => x.staffCall && x.staffCall.open)) {
     const by = '@' + (player(db, m.staffCall.byUserId)?.username || 'player');
     const helper = m.staffCall.staffUserId ? ' · @' + (player(db, m.staffCall.staffUserId)?.username || 'staff') + ' helping' : ' · nobody has joined yet';
-    items.push({ tone: m.staffCall.staffUserId ? 'warn' : 'bad', title: 'Staff called into a match', text: `${m.mode} · ${m.region} · ${by} ${t(m.staffCall.at, 'relative')}${helper}`, href: '/matches/' + m.id, action: 'Join chat' });
+    items.push({ tone: m.staffCall.staffUserId ? 'warn' : 'bad', title: 'Staff called into a match', text: `${m.mode} · ${m.region} · ${by} ${ago(m.staffCall.at, nowMs)}${helper}`, href: '/matches/' + m.id, action: 'Join chat' });
   }
   for (const m of (db.matches || []).filter((x) => ['disputed', 'staff_review'].includes(x.status))) {
     const names = matchPlayerIds(m).map((id) => '@' + (player(db, id)?.username || '?'));
@@ -76,7 +78,7 @@ function attentionItems(db, nowMs = Date.now()) {
     const stage = support.ticketStage(r);
     const who = '@' + (player(db, r.userId)?.username || 'player');
     if (stage === 'escalated') items.push({ tone: 'bad', title: 'Escalated ticket', text: `${r.categoryLabel || 'Support'} · ${who}`, href: '/support/' + r.id, action: 'Open' });
-    else if (support.isOverdue(r, nowMs)) items.push({ tone: 'warn', title: stage === 'new' ? 'Unclaimed ticket' : 'Player waiting on staff', text: `${r.categoryLabel || 'Support'} · ${who} · ${stage === 'new' ? 'opened' : 'last reply'} ${t(support.waitingSince(r), 'relative')}`, href: '/support/' + r.id, action: stage === 'new' ? 'Claim' : 'Reply' });
+    else if (support.isOverdue(r, nowMs)) items.push({ tone: 'warn', title: stage === 'new' ? 'Unclaimed ticket' : 'Player waiting on staff', text: `${r.categoryLabel || 'Support'} · ${who} · ${stage === 'new' ? 'opened' : 'last reply'} ${ago(support.waitingSince(r), nowMs)}`, href: '/support/' + r.id, action: stage === 'new' ? 'Claim' : 'Reply' });
   }
   const pendingTokens = (db.tokenPurchaseRequests || []).filter((r) => r.status === 'pending');
   if (pendingTokens.length) items.push({ tone: 'warn', title: pendingTokens.length + ' Token request' + (pendingTokens.length === 1 ? '' : 's') + ' waiting', text: 'Approve or reject them below.', href: '#token-requests', action: 'Review' });
@@ -190,7 +192,7 @@ function overviewLive(db, user, nowMs = Date.now()) {
 
 function overviewPage(db, user, message = '') {
   return base.layout({ title: 'Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
-    ${pageHead(base.staffEyebrow(user), 'Admin overview', 'What needs staff right now, live activity and today\'s numbers.', `<a class="button secondary" href="/admin/players">Find a player</a><a class="button primary" href="/admin/support">Support queue</a>`)}
+    ${pageHead(base.staffEyebrow(user), 'Admin overview', 'What needs staff right now, live activity and today\'s numbers.')}
     ${base.adminNav('overview',db,user)}
     <div id="adminLive" data-live-url="/admin/live">${overviewLive(db, user)}</div>
     <script nonce="${CSP_MARK}">(()=>{const box=document.getElementById('adminLive');if(!box)return;let busy=false;const busyUi=()=>box.contains(document.activeElement)&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)||box.querySelector('details[open]')||document.querySelector('dialog[open]');const tick=async()=>{if(busy||document.hidden||busyUi())return;busy=true;try{const r=await fetch(box.dataset.liveUrl,{headers:{accept:'text/html'}});if(r.ok&&r.headers.get('content-type')?.includes('text/html')){const html=await r.text();if(!busyUi()){box.innerHTML=html;if(window.pfLocalize)window.pfLocalize(box)}}}catch{}busy=false};setInterval(tick,15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})})()</script>

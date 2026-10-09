@@ -348,17 +348,20 @@ function playOneVsOne(db, a, b, winner) {
   const w = shop.rotationWindow(Date.parse('2026-10-09T12:00:00Z'), db);
   assert.equal(w.endMs - w.startMs, 3 * 86400000, 'every 3 days');
   assert.equal(iso(w.endMs).slice(11, 16), '22:30', '18:30 New York time is 22:30 UTC in October');
-  // Rotation mode: "always" items plus a random pick, the same for everyone in one window.
-  const rot = { mode: 'rotate', perType: { avatar: 2, title: 2, border: 2, background: 2 }, items: { 'title:rookie': { status: 'always' }, 'title:grinder': { status: 'off' }, 'title:tactician': { status: 'rotation', priceCents: 990 } }, featured: ['title:rookie'] };
+  // Every tab shows exactly 10 items (5 × 2): "always" items first, then a random pick, the same
+  // for everyone in one window. Stickers rotate too.
+  const rot = { items: { 'title:rookie': { status: 'always' }, 'title:grinder': { status: 'off' }, 'title:tactician': { status: 'rotation', priceCents: 990 }, 'sticker:gg': { status: 'off' } }, featured: ['title:rookie'] };
   db.settings.shop.rotation = rot;
   const t0 = Date.parse('2026-10-09T12:00:00Z'), l1 = shop.lineup(t0, db), l2 = shop.lineup(t0 + 3600000, db);
   assert.deepEqual([...l1.onSale].sort(), [...l2.onSale].sort(), 'same shop all day');
+  for (const t of shop.ROTATION_TYPES) assert.equal(l1.byType[t].length, Math.min(shop.SHOP_SLOTS, shop.catalog(t).filter((x) => !(rot.items[t + ':' + x.id]?.status === 'off')).length), '10 ' + t + 's a day');
+  assert.equal(l1.byType.avatar.length, 10, 'avatars: 10 of 15');
   assert.ok(l1.onSale.has('title:rookie') && !l1.onSale.has('title:grinder'), 'always on sale / off sale');
-  assert.equal(shop.ITEMS.filter((x) => x.type === 'avatar' && l1.onSale.has('avatar:' + x.id)).length, 2, 'two random avatars');
   assert.deepEqual(l1.featured.map((x) => x.id), ['rookie'], 'staff pinned the featured item');
   const notToday = shop.ITEMS.find((x) => x.type === 'avatar' && !l1.onSale.has('avatar:' + x.id) && !shop.owns(b, x));
   assert.match(shop.buyItem(db, b, 'avatar', notToday.id, t0).error, /not in the shop right now/, 'items outside the rotation cannot be bought');
   assert.match(shop.buyItem(db, b, 'title', 'grinder', t0).error, /not in the shop right now/, 'off-sale items cannot be bought');
+  assert.match(shop.buySticker(db, b, 'gg').error, /not in the shop right now/, 'off-sale stickers cannot be bought');
   assert.equal(shop.priceFor(shop.findItem('title', 'tactician'), t0, db).priceCents, 990, 'staff price override');
   db.settings.shop.rotation = { ...rot, shuffle: 1 };
   assert.notDeepEqual([...shop.lineup(t0, db).onSale].sort().join(), [...l1.onSale].sort().join(), 'Shuffle now picks a new shop');

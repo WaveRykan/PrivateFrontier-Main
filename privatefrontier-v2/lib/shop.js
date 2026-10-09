@@ -230,20 +230,24 @@ function avatarArt(itemId) {
 // ---------- Shop rotation (Admin → Shop rotation) ----------
 // The shop changes at one moment for everyone: the reset time in the owner's time zone
 // (default 00:00 Israel time), every N days. The countdown players see is the same instant
-// converted to their own clock. Staff decide what is on sale:
-//   mode 'all'    every item that is not switched off is on sale, the featured row rotates;
-//   mode 'rotate' items marked "always" plus a random pick of the "rotation" items per tab.
-// Each item can also get its own price. Featured items are picked at random from what is on
-// sale, unless staff pinned them.
-const ROTATION_TYPES = ['avatar', 'title', 'border', 'background'];
-const ROTATION_DEFAULTS = { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: 1, mode: 'all', perType: { avatar: 6, title: 6, border: 6, background: 4 }, featuredCount: FEATURED_COUNT, featuredDiscountPercent: FEATURED_DISCOUNT_PERCENT, items: {}, featured: [], shuffle: 0 };
+// converted to their own clock. Every tab (avatars, titles, borders, backgrounds, stickers)
+// shows exactly SHOP_SLOTS items (5 per row, 2 rows): the items staff marked "always" first,
+// then a random pick of the "rotation" items. "Off" items are never on sale. Each item can
+// also get its own price. Featured items are picked at random from what is on sale, unless
+// staff pinned them.
+const ROTATION_TYPES = ['avatar', 'title', 'border', 'background', 'sticker'];
+const SHOP_SLOTS = 10;
+const ROTATION_DEFAULTS = { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: 1, featuredCount: FEATURED_COUNT, featuredDiscountPercent: FEATURED_DISCOUNT_PERCENT, items: {}, featured: [], shuffle: 0 };
+// Everything of one type that can be sold (stickers live in lib/stickers.js).
+function catalog(type) {
+  if (type === 'sticker') return require('./stickers').STICKERS.map((x) => ({ id: x.id, type: 'sticker', name: x.name, rarity: x.rarity, priceCents: x.priceCents }));
+  return ITEMS.filter((x) => x.type === type);
+}
 let lastDb = null; // the live database (set on load), for callers that do not pass one
 function validTimeZone(tz) { if (typeof tz !== 'string' || !tz || tz.length > 64) return false; try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; } }
 function rotationSettings(db = lastDb) {
   const saved = db?.settings?.shop?.rotation || {};
   const int = (v, min, max, d) => { const n = Number(v); return Number.isInteger(n) && n >= min && n <= max ? n : d; };
-  const perType = {};
-  for (const t of ROTATION_TYPES) perType[t] = int(saved.perType?.[t], 1, 40, ROTATION_DEFAULTS.perType[t]);
   const items = {};
   for (const [key, v] of Object.entries(saved.items || {})) {
     if (!v || typeof v !== 'object') continue;
@@ -255,8 +259,6 @@ function rotationSettings(db = lastDb) {
     timezone: validTimeZone(saved.timezone) ? saved.timezone : ROTATION_DEFAULTS.timezone,
     resetTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(saved.resetTime)) ? saved.resetTime : ROTATION_DEFAULTS.resetTime,
     everyDays: int(saved.everyDays, 1, 30, 1),
-    mode: saved.mode === 'rotate' ? 'rotate' : 'all',
-    perType,
     featuredCount: int(saved.featuredCount, 0, 8, ROTATION_DEFAULTS.featuredCount),
     featuredDiscountPercent: int(saved.featuredDiscountPercent, 0, 90, ROTATION_DEFAULTS.featuredDiscountPercent),
     items,
@@ -303,7 +305,7 @@ function shuffled(list, rand) { const out = list.slice(); for (let i = out.lengt
 // What is on sale in the current rotation, the same for everyone.
 let lineupCache = null;
 function lineup(nowMs = Date.now(), db = lastDb) {
-  const sig = JSON.stringify(db?.settings?.shop?.rotation || {}) + '|' + ITEMS.map((x) => x.id + (x.hidden ? '-' : '')).join(',');
+  const sig = JSON.stringify(db?.settings?.shop?.rotation || {}) + '|' + ITEMS.map((x) => x.id + (x.hidden ? '-' : '')).join(',') + '|' + require('./stickers').STICKERS.length;
   if (lineupCache && lineupCache.sig === sig && nowMs >= lineupCache.value.startMs && nowMs < lineupCache.value.endMs) return lineupCache.value;
   const value = buildLineup(nowMs, db);
   lineupCache = { sig, value };
@@ -313,24 +315,26 @@ function buildLineup(nowMs, db) {
   const w = rotationWindow(nowMs, db), r = w.settings;
   const seedBase = w.period + ':' + r.shuffle;
   const onSale = new Set();
+  const byType = {};
   for (const type of ROTATION_TYPES) {
-    const pool = ITEMS.filter((x) => x.type === type && !x.hidden && itemStatus(r, x) !== 'off');
-    if (r.mode === 'all') { pool.forEach((x) => onSale.add(itemKey(x))); continue; }
-    pool.filter((x) => itemStatus(r, x) === 'always').forEach((x) => onSale.add(itemKey(x)));
-    shuffled(pool.filter((x) => itemStatus(r, x) === 'rotation'), seeded(seedBase + ':' + type)).slice(0, r.perType[type]).forEach((x) => onSale.add(itemKey(x)));
+    const pool = catalog(type).filter((x) => !x.hidden && itemStatus(r, x) !== 'off');
+    const always = pool.filter((x) => itemStatus(r, x) === 'always').slice(0, SHOP_SLOTS);
+    const picked = always.concat(shuffled(pool.filter((x) => itemStatus(r, x) === 'rotation'), seeded(seedBase + ':' + type)).slice(0, SHOP_SLOTS - always.length));
+    picked.forEach((x) => onSale.add(itemKey(x)));
+    byType[type] = picked.sort((a, b) => RARITIES[a.rarity].order - RARITIES[b.rarity].order || a.priceCents - b.priceCents);
   }
   let featured = r.featured.map((k) => ITEM_BY_ID.get(k)).filter((x) => x && onSale.has(itemKey(x)));
   if (!featured.length && r.featuredCount) {
     // One of each type in turn (avatar, title, border, background), at random from what is on sale.
     const rand = seeded(seedBase + ':featured');
-    const byType = ROTATION_TYPES.map((t) => shuffled(ITEMS.filter((x) => x.type === t && onSale.has(itemKey(x))), rand));
+    const byType = ['avatar', 'title', 'border', 'background'].map((t) => shuffled(ITEMS.filter((x) => x.type === t && onSale.has(itemKey(x))), rand));
     for (let round = 0; featured.length < r.featuredCount && round < 40; round++) {
       const list = byType[round % byType.length];
       if (list.length) featured.push(list.shift());
       if (byType.every((l) => !l.length)) break;
     }
   }
-  return { ...w, onSale, featured: featured.slice(0, Math.max(r.featuredCount, r.featured.length ? featured.length : 0)) };
+  return { ...w, onSale, byType, featured: featured.slice(0, Math.max(r.featuredCount, r.featured.length ? featured.length : 0)) };
 }
 function onSale(item, nowMs = Date.now(), db = lastDb) { return Boolean(item && !item.hidden && lineup(nowMs, db).onSale.has(itemKey(item))); }
 function featuredItems(nowMs = Date.now(), db = lastDb) { return lineup(nowMs, db).featured; }
@@ -524,11 +528,14 @@ function buySticker(db, user, stickerId, opts = {}) {
   const item = sticker(stickerId);
   if (!item) return { error: 'That sticker is not in the shop.' };
   if (ownsSticker(user, item.id)) return { error: 'You already own the ' + item.name + ' sticker.' };
-  const r = sale(db, user, { sku: 'item:sticker:' + item.id, name: item.name + ' sticker', priceCents: item.priceCents, category: 'shop', type: 'shop_purchase', note: 'Shop: ' + item.name + ' sticker', deliver: () => { user.ownedStickers = Array.isArray(user.ownedStickers) ? user.ownedStickers : []; user.ownedStickers.push(item.id); } }, opts);
+  const shopItem = catalog('sticker').find((x) => x.id === item.id);
+  if (!onSale(shopItem, Date.now(), db)) return { error: 'The ' + item.name + ' sticker is not in the shop right now. It may come back in a later rotation.' };
+  const priceCents = priceFor(shopItem, Date.now(), db).priceCents;
+  const r = sale(db, user, { sku: 'item:sticker:' + item.id, name: item.name + ' sticker', priceCents, category: 'shop', type: 'shop_purchase', note: 'Shop: ' + item.name + ' sticker', deliver: () => { user.ownedStickers = Array.isArray(user.ownedStickers) ? user.ownedStickers : []; user.ownedStickers.push(item.id); } }, opts);
   if (r.error) return r;
-  audit(db, { actorUserId: user.id, action: 'shop_sticker_bought', targetType: 'user', targetId: user.id, after: { stickerId: item.id, priceCents: item.priceCents, orderId: r.order.id } });
+  audit(db, { actorUserId: user.id, action: 'shop_sticker_bought', targetType: 'user', targetId: user.id, after: { stickerId: item.id, priceCents, orderId: r.order.id } });
   notify(db, user.id, 'shop', 'New sticker: ' + item.name, 'Use it in match chat with the sticker button next to Send.', '/shop?tab=stickers');
-  return { ok: true, item, priceCents: item.priceCents, order: r.order };
+  return { ok: true, item, priceCents, order: r.order };
 }
 
 // ---------- Gifts (VIP only) ----------
@@ -541,9 +548,10 @@ function giftItem(db, sender, recipient, kind, itemId, { sharedNetwork = false, 
   let name, priceCents, give;
   if (kind === 'sticker') {
     const item = sticker(itemId);
-    if (!item) return { error: 'That sticker is not in the shop.' };
+    const shopItem = item && catalog('sticker').find((x) => x.id === item.id);
+    if (!item || !onSale(shopItem, nowMs, db)) return { error: 'That sticker is not in the shop right now.' };
     if (ownsSticker(recipient, item.id)) return { error: '@' + recipient.username + ' already has the ' + item.name + ' sticker.' };
-    name = item.name + ' sticker'; priceCents = item.priceCents;
+    name = item.name + ' sticker'; priceCents = priceFor(shopItem, nowMs, db).priceCents;
     give = () => { recipient.ownedStickers = Array.isArray(recipient.ownedStickers) ? recipient.ownedStickers : []; recipient.ownedStickers.push(item.id); };
   } else {
     const item = findItem(kind, itemId);
@@ -637,7 +645,7 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
   return { ok: true, amountCents: cents, at: now() };
 }
 
-module.exports = { LEGACY_AVATARS, fxClass, backgroundFx, titleHtml, rarityLabel, ROTATION_TYPES, ROTATION_DEFAULTS, rotationSettings, rotationWindow, lineup, onSale, basePrice, itemKey, itemStatus, validTimeZone, dayKey, extendVip, setVipAutoRenew, renewVips, deliverSku, revokeSku, giveItem, BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
+module.exports = { SHOP_SLOTS, catalog, LEGACY_AVATARS, fxClass, backgroundFx, titleHtml, rarityLabel, ROTATION_TYPES, ROTATION_DEFAULTS, rotationSettings, rotationWindow, lineup, onSale, basePrice, itemKey, itemStatus, validTimeZone, dayKey, extendVip, setVipAutoRenew, renewVips, deliverSku, revokeSku, giveItem, BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
   RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
   findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip,
   SHOP_DEFAULTS, shopSettings, matchLimitFor, autoWinMs, STARTER_AVATARS, randomStarterAvatar, allCosmetics, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool

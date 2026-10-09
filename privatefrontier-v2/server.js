@@ -11,6 +11,7 @@ const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats,
 const { createSession, findSession, destroySession, parseCookies, sessionCookie, clearSessionCookie, secureFlag } = require('./lib/auth');
 const security = require('./lib/security');
 const csp = require('./lib/csp');
+const prefetch = require('./lib/prefetch');
 const views = require('./lib/html');
 const v9 = require('./lib/v9');
 const tournamentEngine = require('./lib/tournaments');
@@ -604,6 +605,12 @@ async function handler(req, res) {
   }
   if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/healthz') {
     return sendJson(res, 200, { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength() });
+  }
+
+  // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click.
+  if (prefetch.isPrefetch(req) && (req.method !== 'GET' || !prefetch.allowed(pathname, url.searchParams))) {
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end('Not available ahead of a click.');
   }
 
   // Per-address request budgets. Going over them repeatedly blocks the address for a while

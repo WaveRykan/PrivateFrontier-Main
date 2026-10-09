@@ -668,3 +668,14 @@
     update();
   });
 })();
+
+// Admin settings forms: the number fields get as many columns as divide them evenly (4, 5 or 3),
+// so no row is left half empty (styles.css reads --fields).
+(() => {
+  document.querySelectorAll('.economy-controls .identity-fields').forEach((grid) => {
+    const n = [...grid.children].filter((el) => el.tagName === 'LABEL' && !el.classList.contains('check-inline') && !el.classList.contains('wide')).length;
+    if (!n) return;
+    const cols = n <= 5 ? n : [5, 4, 3].find((c) => n % c === 0) || 4;
+    grid.style.setProperty('--fields', String(cols));
+  });
+})();

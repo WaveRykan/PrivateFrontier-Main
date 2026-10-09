@@ -123,6 +123,15 @@ function normalizeDb(db) {
     if (db.settings.shop && Number(db.settings.shop.unlinkCents) === 200) db.settings.shop.unlinkCents = 300;
     db.settings.unlinkFee3 = true;
   }
+  // Owner request (October 2026): Admins and Mods can open the Shop settings. Added once to role
+  // permissions the owner already saved; the owner can still take it away on the Roles page.
+  if (!db.settings.shopPermissionAdded) {
+    for (const role of ['admin', 'mod']) {
+      const saved = db.settings.rolePermissions?.[role];
+      if (Array.isArray(saved) && !saved.includes('shop')) saved.push('shop');
+    }
+    db.settings.shopPermissionAdded = true;
+  }
   // Owner request (October 2026): a two-step code keeps finance changes open for 30 minutes
   // instead of 10. A window still on the old default moves once; another value the owner
   // chose in Admin → Finance is kept.
