@@ -93,7 +93,7 @@ function launchChecklist(db) {
     ['payouts', 'A payout provider is connected (withdrawals)', providers.payoutProviderConfigured()],
     ['kyc', 'Identity and sanctions checks are connected', providers.kycProviderConfigured()],
     ['countries', 'At least one country allows cash play (Admin → Countries)', anyCashCountry(db)],
-    ['storage', 'Finance data runs on PostgreSQL with transactions (not the JSON file)', process.env.FINANCE_STORAGE === 'postgres'],
+    ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
     ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
   ].map(([key, label, ok]) => ({ key, label, ok }));
 }
@@ -246,6 +246,8 @@ function executeGrant(db, record) {
     record.status = 'failed'; record.failedReason = 'Real Money grants need the Real Money wallet (phase F5).'; return { error: record.failedReason };
   }
   const tx = require('./finance').credit(db, { userId: recipient.id, amountCents: record.amountCents, type: 'funded_grant', pool: 'funded', fundingRef: 'grant:' + record.id + '|source:' + source.id, note: record.reason, actorUserId: record.byUserId, idemKey: 'grant:' + record.id });
+  // The verified money behind the grant now backs the recipient's purchased Tokens.
+  require('./journal').post(db, { kind: 'funded_grant', idemKey: 'grant:' + record.id + ':backing', refs: { grantId: record.id, fundingSourceId: source.id, userId: recipient.id }, lines: [{ account: 'expense:funded_grants', currency: 'USD', amount: record.valueCents }, { account: 'player:' + recipient.id + ':token_backing', currency: 'USD', amount: -record.valueCents }] });
   record.status = 'done'; record.doneAt = now(); record.transactionIds.push(tx.id);
   audit(db, { actorUserId: record.byUserId, action: 'finance_grant', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind: record.kind, amountCents: record.amountCents, valueCents: record.valueCents, fundingSourceId: source.id, transactionId: tx.id }, reason: record.reason });
   notify(db, recipient.id, 'wallet', 'You received Tokens', money(record.amountCents) + ' · ' + record.reason, '/wallet');

@@ -461,13 +461,19 @@ function loadDb() {
     if (!parsed) throw err;
   }
   liveDb = normalizeDb(parsed);
+  // PostgreSQL is the authority for money records: add anything it has that the file lacks.
+  try { require('./financeStore').reconcileLoaded(liveDb); } catch {}
   liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
   return liveDb;
 }
 
 function saveDb(db) {
   ensureDb();
-  writeDbFile(JSON.stringify(normalizeDb(db), null, 2));
+  const data = normalizeDb(db);
+  // With PostgreSQL switched on (FINANCE_DATABASE_URL), money changes are committed there
+  // first; if the database refuses, nothing is written and the request's changes are dropped.
+  try { require('./financeStore').commit(data); } catch (err) { discardUncommitted(); throw err; }
+  writeDbFile(JSON.stringify(data, null, 2));
   liveDb = db;
   liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
   try { require('./security').writeLedgerHead(db); } catch {}

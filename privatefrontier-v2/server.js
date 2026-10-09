@@ -2590,6 +2590,17 @@ async function frontDoor(req, res) {
 // The ledger key must be in place before anything loads the database: the first load seals
 // older transactions, and sealing them with a temporary key made every one of them look edited.
 security.useKeyFile();
+// PostgreSQL for money records (FINANCE_DATABASE_URL): migrate, import or recover, then check.
+{
+  const financeStore = require('./lib/financeStore');
+  if (financeStore.enabled()) {
+    const fdb = loadDb();
+    const result = financeStore.init(fdb);
+    console.log('[finance db] ' + result);
+    if (financeStore.status().recovered) { try { saveDb(fdb); } catch (err) { console.error('[finance db] could not save recovered entries:', err.message); } }
+    if (!financeStore.status().ok) { try { security.logEvent(fdb, { type: 'finance_db_unavailable', severity: 'critical', detail: 'Finance database: ' + result + '. Money changes are paused.' }); } catch {} }
+  }
+}
 seedAdmin();
 {
   // Start-up notices about the protection keys.
@@ -2697,6 +2708,7 @@ setInterval(() => {
     if (v9.expireUnclaimedTickets(db)) changed = true;
     if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
     if (require('./lib/payments').clearDue(db)) changed = true;
+    if (require('./lib/payments').syncTokenBacking(db)) changed = true;
     if (require('./lib/cash').releaseHolds(db)) changed = true;
     if (require('./lib/cash').markStale(db)) changed = true;
     if (changed) saveDb(db);

@@ -446,6 +446,8 @@ function integrityCheck(db, nowMs = Date.now()) {
   // Payments and the finance journal: every paid credit has a captured payment, nothing is
   // credited twice, and the journal is sealed and balanced.
   for (const issue of require('./payments').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
+  // PostgreSQL (when on): its balances must equal the website's.
+  for (const issue of require('./financeStore').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
   // Wallets below zero.
   for (const u of db.users || []) {
     const bal = userBalance(db, u.id);

@@ -244,9 +244,17 @@ function reverseOrder(db, order, label, fee, nowMs) {
     }
     hold(db, uid, label + ' on order ' + order.id, order.id);
   }
-  // Money leaves the provider back to the payer; the backing liability is gone.
+  // Money leaves the provider back to the payer. Only the Tokens actually taken back release
+  // their backing; the part already spent was booked as revenue or moved into a cash stake, so
+  // it is a chargeback loss now (never a positive backing balance).
   const source = order.settledAt ? 'settled' : 'clearing';
-  const lines = [{ account: order.kind === 'giftcard' ? 'giftcard:' + order.id + ':backing' : 'player:' + order.userId + ':token_backing', currency: 'USD', amount: order.priceCents }, { account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -order.priceCents }];
+  const taken = order.creditedUserId ? order.tokens - shortfall : 0;
+  const releasedCents = order.creditedUserId ? Math.floor(order.priceCents * taken / order.tokens) : order.priceCents;
+  const lostCents = order.priceCents - releasedCents;
+  const backingAccount = order.creditedUserId ? 'player:' + order.creditedUserId + ':token_backing' : 'giftcard:' + order.id + ':backing';
+  const lines = [{ account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -order.priceCents }];
+  if (releasedCents) lines.push({ account: backingAccount, currency: 'USD', amount: releasedCents });
+  if (lostCents) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: lostCents });
   if (label === 'Chargeback' && fee) lines.push({ account: 'expense:chargebacks', currency: 'USD', amount: fee }, { account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -fee });
   journal.post(db, { kind: label === 'Chargeback' ? 'payment_chargeback' : 'payment_refunded', idemKey: 'order:' + order.id + ':reversed', refs: { orderId: order.id }, lines });
   if (shortfall > 0) {
@@ -257,6 +265,40 @@ function reverseOrder(db, order, label, fee, nowMs) {
   }
   if (label === 'Chargeback') flag(db, order.userId, 'chargeback', 'Chargeback on order ' + order.id);
   audit(db, { action: label === 'Chargeback' ? 'payment_charged_back' : 'payment_refunded', targetType: 'order', targetId: order.id, after: { shortfallTokens: shortfall, creditedUserId: order.creditedUserId || null } });
+}
+
+// Purchased-Token backing follows the purchased Tokens a player still has (wallet plus what is
+// locked in unfinished Token matches) at the fixed Token price. When purchased Tokens are used
+// up (shop, VIP, tips, a lost Token match) the backing for them becomes earned revenue; when an
+// owner decision change gives them back, that revenue is reversed. Run by the server tick, so
+// between ticks the liability is only ever overstated, never understated.
+function syncTokenBacking(db) {
+  const rate = Number(require('./financeAdmin').settings(db).tokensPerUsd) || 0;
+  if (!(rate > 0) || !db.finance || !Array.isArray(db.finance.journal) || !db.finance.journal.length) return false;
+  const active = new Set((db.matches || []).filter((m) => !['settled', 'cancelled', 'no_contest'].includes(m.status)).map((m) => m.id));
+  const tokens = new Map();
+  for (const e of db.ledger || []) {
+    if (!e.userId || (e.pool !== 'funded' && e.pool !== 'funded_pending')) continue;
+    let n = Number(e.amountCents || 0);
+    // Locked in an unfinished Token match: still the player's, so the backing stays.
+    if (e.matchId && active.has(e.matchId) && (e.type === 'match_lock' || e.type === 'match_refund')) n = 0;
+    tokens.set(e.userId, (tokens.get(e.userId) || 0) + n);
+  }
+  const backing = new Map();
+  for (const [acc, amount] of Object.entries(journal.balances(db))) {
+    const m = /^player:(.+):token_backing$/.exec(acc);
+    if (m && amount) backing.set(m[1], -amount);
+  }
+  const last = (db.ledger || []).at(-1)?.id || 'none';
+  let changed = false;
+  for (const uid of new Set([...tokens.keys(), ...backing.keys()])) {
+    const target = Math.floor(Math.max(0, tokens.get(uid) || 0) / rate);
+    const diff = (backing.get(uid) || 0) - target;
+    if (!diff) continue;
+    journal.post(db, { kind: diff > 0 ? 'token_spend' : 'token_spend_reversal', idemKey: 'backing:' + uid + ':' + last, refs: { userId: uid }, note: diff > 0 ? 'Purchased Tokens used' : 'Purchased Tokens given back', lines: [{ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: diff }, { account: 'revenue:token_spend', currency: 'USD', amount: -diff }] });
+    changed = true;
+  }
+    return changed;
 }
 
 // Server tick: settled orders past the clearing window (and not disputed) become fully usable.
@@ -328,4 +370,4 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };
+module.exports = { PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, syncTokenBacking, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };

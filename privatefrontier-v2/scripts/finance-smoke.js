@@ -836,4 +836,57 @@ const A = require('../lib/analytics');
   fa.runDueActions(db, Date.now() + 25 * 3600000);
   assert.equal(finance.poolBalances(db, 'usr_03').funded, 0, 'a rejected grant never runs');
 })();
+(function purchasedTokenBackingNeverFlips() {
+  const db = cashDb();
+  for (const [uid, name] of [['usr_04', 'Delta'], ['usr_05', 'Echo'], ['usr_06', 'Foxtrot']]) db.users.push({ ...user(uid, name), createdAt: db.users[0].createdAt });
+  const backing = (uid) => journalLib.balance(db, 'player:' + uid + ':token_backing');
+  const noPositiveBacking = () => { for (const [a, v] of Object.entries(journalLib.balances(db))) if (/token_backing$|:backing$/.test(a)) assert.ok(v <= 0, a + ' must never be above zero (' + v + ')'); };
+  // A paid gift card: the money behind it moves to whoever redeems it.
+  const o = order(db, 'usr_01', 'pkg_5', 'giftcard');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_gcb', amountCents: 500 });
+  assert.equal(journalLib.balance(db, 'giftcard:' + o.id + ':backing'), -500);
+  const card = db.giftCards.find((c) => c.orderId === o.id);
+  assert.ok(giftcards.redeemGiftCard(db, db.users[1], giftcards.decryptCode(card.codeEnc)).transaction);
+  assert.equal(journalLib.balance(db, 'giftcard:' + o.id + ':backing'), 0, 'the card no longer carries the money');
+  assert.equal(backing('usr_02'), -500, 'the redeemer’s purchased Tokens carry it');
+  webhook(db, { type: 'settled', orderId: o.id, amountCents: 500 });
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  // The redeemer stakes those Tokens in a cash match: the backing moves into the escrow.
+  buyFunded(db, 'usr_03', 5);
+  cashMatch(db, 'usr_02', 'usr_03', 5);
+  assert.equal(backing('usr_02'), 0);
+  noPositiveBacking();
+  // Then the card's buyer charges back: nothing is left to take, so it is a loss, not a flip.
+  webhook(db, { type: 'chargeback', orderId: o.id, amountCents: 500 });
+  assert.equal(backing('usr_02'), 0, 'the backing does not go above zero');
+  assert.equal(journalLib.balance(db, 'expense:chargeback_losses'), 500, 'the spent part is a chargeback loss');
+  noPositiveBacking();
+  // Spending purchased Tokens earns the money behind them; giving them back reverses that.
+  buyFunded(db, 'usr_04', 5);
+  assert.equal(backing('usr_04'), -500);
+  const spent = finance.debit(db, { userId: 'usr_04', amountCents: 2000, type: 'shop_purchase', note: 'test' });
+  assert.ok(payments.syncTokenBacking(db));
+  assert.equal(backing('usr_04'), -300, '$3 of purchased Tokens left');
+  assert.equal(journalLib.balance(db, 'revenue:token_spend'), -200, '$2 earned');
+  assert.equal(payments.syncTokenBacking(db), false, 'nothing more to do');
+  finance.reverseGroup(db, spent.entries[0], { note: 'refund' });
+  payments.syncTokenBacking(db);
+  assert.equal(backing('usr_04'), -500);
+  assert.equal(journalLib.balance(db, 'revenue:token_spend'), 0);
+  // Tokens locked in an unfinished Token match still belong to the player.
+  const m = { id: 'mtch_bk', mode: '1v1', status: 'active', entryCents: 3000, creatorId: 'usr_04', joinerId: 'usr_05', creatorPlayerIds: ['usr_04'], joinerPlayerIds: ['usr_05'], reports: [], events: [], chat: [], createdAt: new Date().toISOString() };
+  db.matches.push(m);
+  appendLedger(db, { userId: 'usr_05', amountCents: 3000, type: 'admin_adjustment', note: 'test' });
+  for (const uid of ['usr_04', 'usr_05']) finance.debit(db, { userId: uid, amountCents: 3000, type: 'match_lock', matchId: m.id, note: 'lock' });
+  payments.syncTokenBacking(db);
+  assert.equal(backing('usr_04'), -500, 'locked Tokens keep their backing');
+  // A funded grant books its verified money behind the recipient's Tokens.
+  fa.ensure(db).fundingSources.push({ id: 'fsrc_bk', amountCents: 5000, verifiedAt: new Date().toISOString() });
+  db.users.find((u) => u.id === 'usr_09').mfa = db.users.find((u) => u.id === 'usr_09').mfa || { enabledAt: new Date().toISOString(), secret: 'x' };
+  const g = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_06', amount: 20, reason: 'Season prize', fundingSourceId: 'fsrc_bk' });
+  assert.ok(g.ok, JSON.stringify(g));
+  assert.equal(backing('usr_06'), -Math.ceil(2000 / 10));
+  noPositiveBacking();
+  assert.deepEqual(cashIssues(db), []);
+})();
 console.log('TokenBlox finance core tests passed');
