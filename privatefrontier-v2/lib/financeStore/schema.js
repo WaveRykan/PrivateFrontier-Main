@@ -173,6 +173,15 @@ ALTER TABLE fin_account_balances ADD CONSTRAINT fin_giftcard_never_positive CHEC
 -- One sale per request key and player: a double click can never charge twice.
 CREATE UNIQUE INDEX fin_sale_request ON fin_records ((data->>'userId'), (data->>'requestKey')) WHERE kind = 'shopOrders' AND data->>'requestKey' IS NOT NULL;
 `
+  },
+  {
+    version: 3,
+    name: 'commit receipts',
+    sql: `
+-- One row per website commit, written inside that commit's transaction. When the website never
+-- got the answer (a timeout), this row says for certain whether the commit happened.
+CREATE TABLE fin_commits (id text PRIMARY KEY, committed_at timestamptz NOT NULL DEFAULT now());
+`
   }
 ];
 

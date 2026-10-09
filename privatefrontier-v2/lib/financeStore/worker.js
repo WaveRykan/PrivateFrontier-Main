@@ -5,14 +5,19 @@ const { parentPort, workerData } = require('worker_threads');
 const { Client } = require('pg');
 const { MIGRATIONS } = require('./schema');
 
-let client = null;
+let client = null, backendPid = null;
 async function connect() {
   if (client) return client;
-  client = new Client({ connectionString: workerData.url, statement_timeout: 15000, query_timeout: 20000, application_name: 'tokenblox-finance' });
-  client.on('error', () => { client = null; });
-  await client.connect();
+  const c = new Client({ connectionString: workerData.url, statement_timeout: 15000, query_timeout: 20000, connectionTimeoutMillis: 10000, keepAlive: true, application_name: 'tokenblox-finance' });
+  c.on('error', () => { if (client === c) { client = null; backendPid = null; } });
+  await c.connect();
+  backendPid = (await c.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  client = c;
   return client;
 }
+// The server process (backend) behind this connection. If a commit's answer never arrives, the
+// main thread ends that backend and then asks a new connection whether the commit happened.
+async function pid() { await connect(); return { pid: backendPid }; }
 
 async function migrate() {
   const c = await connect();
@@ -73,7 +78,11 @@ async function commit(delta) {
         await c.query('INSERT INTO fin_giftcard_redemptions (card_id, user_id, transaction_id, redeemed_at) VALUES ($1,$2,$3,$4)', [red.cardId, red.userId, red.transactionId || null, red.redeemedAt || null]);
       }
       if (delta.importNote) await c.query('INSERT INTO fin_imports (source, ledger_count, journal_count, note) VALUES ($1,$2,$3,$4)', ['json', delta.ledger.length, delta.journal.length, delta.importNote]);
+      // Written in the same transaction: its presence later proves the commit happened.
+      if (delta.commitId) await c.query('INSERT INTO fin_commits (id) VALUES ($1)', [delta.commitId]);
       await c.query('COMMIT');
+      // Tests only: the answer is late after a real commit (the 'committed but no answer' case).
+      if (workerData.testDelayAfterCommitMs) await new Promise((r) => setTimeout(r, workerData.testDelayAfterCommitMs));
       return { ok: true, attempts: attempt + 1 };
     } catch (e) {
       try { await c.query('ROLLBACK'); } catch {}
@@ -82,6 +91,21 @@ async function commit(delta) {
     }
   }
   return { error: 'Too many conflicting writes; try again.', code: '40001' };
+}
+
+// Whether a commit whose answer was lost happened. The old backend is ended first and must be
+// gone: only then is its transaction final (committed or rolled back), so the answer is certain.
+async function outcome(commitId, oldPid) {
+  const c = await connect();
+  if (oldPid && Number(oldPid) !== Number(backendPid)) {
+    await c.query('SELECT pg_terminate_backend($1)', [oldPid]);
+    const until = Date.now() + 10000;
+    while ((await c.query('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [oldPid])).rows.length) {
+      if (Date.now() > until) return { error: 'the earlier finance connection is still open' };
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  return { committed: (await c.query('SELECT 1 FROM fin_commits WHERE id = $1', [commitId])).rows.length > 0 };
 }
 
 // Everything after a position (crash recovery: the database is ahead of the JSON file).
@@ -108,11 +132,16 @@ async function raw(sql, params) {
   try { const r = await c.query(sql, params || []); return { rows: r.rows }; } catch (e) { return { error: e.message, code: e.code }; }
 }
 
-const OPS = { migrate, head, commit, since, balances, raw };
-parentPort.on('message', async ({ op, args, flag, port }) => {
-  let out;
-  try { out = await OPS[op](...(args || [])); } catch (e) { out = { error: e.message, code: e.code || null }; }
-  port.postMessage(out);
-  Atomics.store(flag, 0, 1);
-  Atomics.notify(flag, 0);
+const OPS = { migrate, head, commit, since, balances, raw, pid, outcome };
+// One operation at a time on the one connection: a late operation (whose caller already gave up)
+// finishes before the next one starts, so two transactions never mix.
+let queue = Promise.resolve();
+parentPort.on('message', ({ op, args, flag, port }) => {
+  queue = queue.then(async () => {
+    let out;
+    try { out = await OPS[op](...(args || [])); } catch (e) { out = { error: e.message, code: e.code || null }; }
+    try { port.postMessage(out); } catch {}
+    Atomics.store(flag, 0, 1);
+    Atomics.notify(flag, 0);
+  });
 });

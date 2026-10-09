@@ -15,7 +15,7 @@ const { spawn, spawnSync, execFileSync } = require('child_process');
 const assert = require('node:assert/strict');
 
 const APP = path.join(__dirname, '..');
-const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'moneyFlow', 'xsolla', 'staleInstance', 'recovery', 'saveDb', 'unavailable'];
+const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'moneyFlow', 'xsolla', 'staleInstance', 'recovery', 'saveDb', 'unavailable', 'timeouts'];
 const SCENARIOS = process.env.PG_SMOKE_ONLY ? ALL_SCENARIOS.filter((n) => process.env.PG_SMOKE_ONLY.split(',').includes(n)) : ALL_SCENARIOS;
 
 // ---------------------------------------------------------------- parent: the throwaway server
@@ -371,6 +371,90 @@ async function runChild(name) {
     },
 
     // The database cannot be reached: the site keeps working, money stays still.
+    // A commit whose answer does not arrive in time is never guessed (lib/financeStore/index.js).
+    async timeouts() {
+      const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-pg-timeout-'));
+      const { Client } = require('pg');
+      const locker = new Client({ connectionString: process.env.FINANCE_DATABASE_URL });
+      try {
+        for (const item of ['package.json', 'lib']) fs.cpSync(path.join(APP, item), path.join(sandbox, item), { recursive: true });
+        fs.symlinkSync(path.join(APP, 'node_modules'), path.join(sandbox, 'node_modules'), 'junction');
+        fs.mkdirSync(path.join(sandbox, 'data'));
+        fs.writeFileSync(path.join(sandbox, 'data', 'db.json'), JSON.stringify(sampleDb()));
+        const sStore = require(path.join(sandbox, 'lib', 'store'));
+        const fresh = () => { const p = require.resolve(path.join(sandbox, 'lib', 'financeStore')); delete require.cache[p]; return require(p); };
+        const pendingFile = path.join(sandbox, 'data', 'finance-pending.json');
+        const dbCount = (f) => Number(f.raw('SELECT count(*) AS n FROM fin_ledger').rows[0].n);
+        const promo = (db, note) => sStore.appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', note });
+        process.env.FINANCE_DB_TIMEOUT_MS = '1500';
+        let f = fresh();
+        let db = sStore.loadDb();
+        assert.equal(f.init(db), 'in sync');
+        await locker.connect();
+
+        // 1. The commit is stuck behind a lock: it is ended, did not commit, and the save fails cleanly.
+        await locker.query('BEGIN'); await locker.query('SELECT * FROM fin_chain_heads FOR UPDATE');
+        const before = db.ledger.length;
+        promo(db, 'stuck');
+        assert.throws(() => f.commit(db), (e) => e.code === 'FINANCE_DB' && e.pg === 'TIMEOUT', 'a commit without an answer fails');
+        await locker.query('ROLLBACK');
+        assert.equal(dbCount(f), before, 'nothing reached the database');
+        assert.equal(f.status().ok, true, 'and money is not paused: the outcome is known');
+        db.ledger.pop();
+        promo(db, 'after the lock');
+        assert.ok(f.commit(db).ok, 'the next save works');
+        assert.equal(dbCount(f), db.ledger.length, 'database and memory agree');
+        f.stop();
+
+        // 2. The commit happened but its answer came too late: the save goes ahead, nothing is lost.
+        process.env.FINANCE_DB_TEST_COMMIT_DELAY_MS = '3000';
+        f = fresh(); db = sStore.loadDb(); db.ledger = db.ledger.slice(0, dbCount(f));
+        assert.equal(f.init(db), 'in sync');
+        promo(db, 'late answer');
+        const late = f.commit(db);
+        assert.ok(late && late.late, 'a commit confirmed by its receipt counts as saved');
+        assert.equal(dbCount(f), db.ledger.length, 'database and memory agree');
+        assert.equal(f.status().ok, true);
+
+        // 3. The commit happened, the answer was lost and the database cannot be asked: money pauses,
+        //    the question is kept on disk, and the retry restores the entries from the database.
+        process.env.FINANCE_DB_TEST_OUTCOME_FAIL = '1';
+        const kept = db.ledger.length;
+        promo(db, 'unconfirmed');
+        assert.throws(() => f.commit(db), (e) => e.code === 'FINANCE_DB', 'an unconfirmed change is not acknowledged');
+        assert.equal(f.status().ok, false, 'money is paused');
+        assert.ok(fs.existsSync(pendingFile), 'the open question is kept on disk');
+        db.ledger.length = kept; // the request's changes were thrown away, as saveDb does
+        promo(db, 'while paused');
+        assert.throws(() => f.commit(db), (e) => e.code === 'FINANCE_DB', 'later money changes wait');
+        db.ledger.length = kept;
+        delete process.env.FINANCE_DB_TEST_OUTCOME_FAIL; delete process.env.FINANCE_DB_TEST_COMMIT_DELAY_MS;
+        assert.equal(f.retry(db), 'recovered 1 entries from the finance database', 'the retry finds the commit and restores it');
+        assert.equal(f.status().ok, true);
+        assert.ok(!fs.existsSync(pendingFile), 'the question is answered');
+        assert.equal(db.ledger.length, dbCount(f), 'memory has what the database has');
+        assert.equal(db.ledger.at(-1).note, 'unconfirmed');
+        assert.ok((db.securityEvents || []).some((e) => e.type === 'finance_late_commit' && e.severity === 'critical'), 'the owner is told to check it');
+
+        // 4. Not committed and the database cannot be asked: after the retry, nothing was saved.
+        process.env.FINANCE_DB_TEST_OUTCOME_FAIL = '1';
+        await locker.query('BEGIN'); await locker.query('SELECT * FROM fin_chain_heads FOR UPDATE');
+        const n4 = db.ledger.length;
+        promo(db, 'never committed');
+        assert.throws(() => f.commit(db), (e) => e.code === 'FINANCE_DB');
+        db.ledger.length = n4;
+        delete process.env.FINANCE_DB_TEST_OUTCOME_FAIL;
+        assert.equal(f.retry(db), 'in sync', 'the stuck backend is ended and the change is known not to have happened');
+        await locker.query('ROLLBACK');
+        assert.equal(dbCount(f), n4, 'nothing reached the database');
+        assert.ok(!fs.existsSync(pendingFile));
+        f.stop();
+      } finally {
+        delete process.env.FINANCE_DB_TEST_OUTCOME_FAIL; delete process.env.FINANCE_DB_TEST_COMMIT_DELAY_MS; delete process.env.FINANCE_DB_TIMEOUT_MS;
+        try { await locker.end(); } catch {}
+        fs.rmSync(sandbox, { recursive: true, force: true });
+      }
+    },
     unavailable() {
       process.env.FINANCE_DATABASE_URL = 'postgresql://tb@' + encodeURIComponent(path.join(process.env.PG_SMOKE_ROOT, 'nowhere')) + ':1/none';
       const off = freshStore();
@@ -410,7 +494,7 @@ async function runChild(name) {
     }
   };
   if (!S[name]) throw new Error('unknown scenario ' + name);
-  S[name]();
+  await S[name]();
   try { fsx.stop(); } catch {}
   void store; void payments;
 }

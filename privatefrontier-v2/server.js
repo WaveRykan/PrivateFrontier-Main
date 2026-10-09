@@ -2723,6 +2723,20 @@ setInterval(() => {
   require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
   // Xsolla: send owner refunds (applied when Xsolla's signed refund webhook arrives).
   require('./lib/xsolla').sync(loadDb, saveDb).catch((err) => console.error('[xsolla]', err));
+  // Finance database: after a failed start, a lost connection or an unconfirmed money change,
+  // try again (one at a time with requests). Money stays paused until it succeeds.
+  const financeStore = require('./lib/financeStore');
+  if (financeStore.enabled() && !financeStore.status().ok) {
+    security.serialize(async () => {
+      const db = loadDb();
+      const result = financeStore.retry(db);
+      if (result === null) return;
+      console.log('[finance db] retry: ' + result);
+      if (!financeStore.status().ok) return;
+      require('./lib/economy').ensureLegacyBaseline(db);
+      try { saveDb(db); } catch (err) { console.error('[finance db] could not save after recovery:', err.message); }
+    }).catch((err) => console.error('[finance db]', err));
+  }
 }, PAYOUT_TICK_MS).unref();
 
 setInterval(() => {
