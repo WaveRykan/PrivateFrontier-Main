@@ -153,10 +153,42 @@ async function call(method, url, body, login, { fetchImpl = globalThis.fetch, ti
 const merchantUrl = (p) => config().apiBase + '/merchants/' + encodeURIComponent(config().merchantId) + p;
 const errText = (r) => String(r.json?.errorMessage || r.json?.message || r.json?.error?.message || r.text).slice(0, 160);
 
+// Which optional parts go into the token request. 'full' is the documented request with every
+// optional field TokenBlox uses; the others leave parts out. The owner can switch profile after
+// the checkout diagnostic shows which one Xsolla accepts (Admin → Finance → Xsolla).
+const REQUEST_PROFILES = {
+  full: { label: 'Full request (recommended)', omit: [] },
+  no_custom: { label: 'Without custom_parameters', omit: ['custom_parameters'] },
+  no_settings: { label: 'Without settings (currency, language, return page, external id)', omit: ['settings'] },
+  minimal: { label: 'Xsolla\'s minimal example', omit: ['custom_parameters', 'settings', 'name'] }
+};
+// Webhooks still find the order without settings.external_id: the Xsolla order id returned with
+// the token is stored on the order and matched (handleWebhook).
+function tokenBody({ sku, user, loc, order = null, profile = 'full' }) {
+  const c = config(), omit = new Set((REQUEST_PROFILES[profile] || REQUEST_PROFILES.full).omit);
+  const body = {
+    sandbox: c.sandbox,
+    user: { id: { value: String(user.id) }, ...(omit.has('name') ? {} : { name: { value: String(user.username || user.id).slice(0, 60) } }), ...(loc.country ? { country: { value: loc.country, allow_modify: Boolean(loc.allowModify) } } : {}) },
+    purchase: { items: [{ sku, quantity: 1 }] }
+  };
+  if (!omit.has('settings') && order) body.settings = { external_id: order.id, currency: order.currency || 'USD', language: 'en', return_url: c.publicUrl + '/wallet/orders/' + order.id };
+  if (!omit.has('custom_parameters') && order) body.custom_parameters = { order_id: order.id, kind: order.kind };
+  return body;
+}
+async function postToken(body, loc, opts = {}) {
+  const c = config();
+  const headers = loc.ip ? { 'X-User-Ip': loc.ip } : {};
+  let r;
+  try { r = await call('POST', c.storeBase + '/v3/project/' + encodeURIComponent(c.projectId) + '/admin/payment/token', body, c.projectId, { ...opts, headers }); }
+  catch (e) { return { ok: false, status: 0, errorMessage: 'Xsolla did not answer: ' + e.message }; }
+  const token = r.json && typeof r.json.token === 'string' ? r.json.token : null;
+  return { ok: r.status >= 200 && r.status < 300 && Boolean(token), status: r.status, token, orderId: r.json?.order_id != null ? String(r.json.order_id) : null, errorCode: r.json?.errorCode ?? null, errorMessage: token ? '' : errText(r), transactionId: r.json?.transactionId || null };
+}
+
 // Catalog API payment token for one TokenBlox order. `location` comes from buyerLocation().
 // Returns { token, orderId, url } or { error, detail } (detail: Xsolla's own error, kept for
 // the owner and Xsolla support).
-async function createToken(order, user, { location = null, req = null, skipCatalogCheck = false, ...opts } = {}) {
+async function createToken(order, user, { location = null, req = null, skipCatalogCheck = false, profile = 'full', ...opts } = {}) {
   const c = config();
   if (!configured()) return { error: 'Xsolla is not configured.' };
   const problem = orderProblem(order); if (problem) return { error: problem };
@@ -167,22 +199,47 @@ async function createToken(order, user, { location = null, req = null, skipCatal
     const cat = await catalogCheckCached(sku, Number(order.totalCents || order.priceCents), opts);
     if (!cat.ok) return { error: 'The payment page is not available right now.', detail: { reason: cat.problem } };
   }
-  const back = c.publicUrl + '/wallet/orders/' + order.id;
-  const body = {
-    sandbox: c.sandbox,
-    user: { id: { value: String(user.id) }, name: { value: String(user.username || user.id).slice(0, 60) }, ...(loc.country ? { country: { value: loc.country, allow_modify: Boolean(loc.allowModify) } } : {}) },
-    purchase: { items: [{ sku, quantity: 1 }] },
-    settings: { external_id: order.id, currency: order.currency || 'USD', language: 'en', return_url: back },
-    custom_parameters: { order_id: order.id, kind: order.kind }
-  };
-  const headers = loc.ip ? { 'X-User-Ip': loc.ip } : {};
-  let r;
-  try { r = await call('POST', c.storeBase + '/v3/project/' + encodeURIComponent(c.projectId) + '/admin/payment/token', body, c.projectId, { ...opts, headers }); } catch (e) { return { error: 'The payment page is not available right now.', detail: { reason: 'Xsolla did not answer: ' + e.message } }; }
-  const token = r.json && typeof r.json.token === 'string' ? r.json.token : null;
-  if (r.status < 200 || r.status >= 300 || !token) {
-    return { error: 'The payment page is not available right now.', detail: { status: r.status, errorCode: r.json?.errorCode ?? null, errorMessage: errText(r), transactionId: r.json?.transactionId || null, sku, location: loc.country ? 'country ' + loc.country + ' (' + loc.source + ')' : 'IP (' + loc.source + ')', sandbox: c.sandbox } };
+  const r = await postToken(tokenBody({ sku, user, loc, order, profile: REQUEST_PROFILES[profile] ? profile : 'full' }), loc, opts);
+  if (!r.ok) return { error: 'The payment page is not available right now.', detail: { status: r.status, errorCode: r.errorCode, errorMessage: r.errorMessage, transactionId: r.transactionId, sku, profile, location: loc.country ? 'country ' + loc.country + ' (' + loc.source + ')' : 'IP (' + loc.source + ')', sandbox: c.sandbox } };
+  return { token: r.token, orderId: r.orderId, url: payStationUrl(r.token), location: loc };
+}
+
+// Owner's checkout diagnostic (GET): asks Xsolla for a payment token in six ways for the first
+// package and reports each answer, then what it means. Only unpaid orders are created at Xsolla
+// (a token charges nothing). Credentials are never shown.
+async function diagnose(db, user, req, opts = {}) {
+  const c = config();
+  const out = { sandbox: c.sandbox, projectId: c.projectId || null, configured: configured(), results: [], verdict: null };
+  if (!out.configured) { out.verdict = { kind: 'config', text: 'Set XSOLLA_PROJECT_ID, XSOLLA_API_KEY and XSOLLA_WEBHOOK_SECRET on the server first.' }; return out; }
+  const pkg = require('./payments').packages(db)[0];
+  if (!pkg) { out.verdict = { kind: 'config', text: 'Add a Token package first (Admin → Finance → Token packages).' }; return out; }
+  const sku = skuForPackage(pkg);
+  out.sku = sku; out.priceCents = pkg.priceCents;
+  out.catalog = await catalogCheck(sku, pkg.priceCents, opts);
+  const loc = buyerLocation(user, req);
+  const country = loc.country || require('./countries').residence(user) || 'US';
+  const fake = { id: 'ord_diag' + crypto.randomBytes(6).toString('hex'), kind: 'tokens', currency: 'USD' };
+  const variants = [
+    ['minimal_country', 'Xsolla\'s minimal example, country ' + country, tokenBody({ sku, user, loc: { country }, profile: 'minimal' }), { country }],
+    ...(loc.ip ? [['minimal_ip', 'Minimal example, your public IP (no country)', tokenBody({ sku, user, loc: { ip: loc.ip }, profile: 'minimal' }), { ip: loc.ip }]] : []),
+    ['minimal_us', 'Minimal example, country US', tokenBody({ sku, user, loc: { country: 'US' }, profile: 'minimal' }), { country: 'US' }],
+    ['full', 'TokenBlox full request', tokenBody({ sku, user, loc: { country }, order: fake, profile: 'full' }), { country }],
+    ['no_custom', 'Full request without custom_parameters', tokenBody({ sku, user, loc: { country }, order: fake, profile: 'no_custom' }), { country }],
+    ['no_settings', 'Full request without settings', tokenBody({ sku, user, loc: { country }, order: fake, profile: 'no_settings' }), { country }]
+  ];
+  for (const [key, label, body, l] of variants) {
+    const r = await postToken(body, l, opts);
+    out.results.push({ key, label, ok: r.ok, status: r.status, errorCode: r.errorCode, errorMessage: r.errorMessage, transactionId: r.transactionId, sentFields: Object.keys(body).concat(Object.keys(body.user || {}).map((k) => 'user.' + k)).join(', ') });
   }
-  return { token, orderId: r.json.order_id != null ? String(r.json.order_id) : null, url: payStationUrl(token), location: loc };
+  const ok = (k) => out.results.find((x) => x.key === k)?.ok;
+  const anyOk = out.results.some((x) => x.ok);
+  if (!out.catalog.ok) out.verdict = { kind: 'catalog', text: 'Fix the catalog item first: ' + out.catalog.problem };
+  else if (ok('full')) out.verdict = { kind: 'ok', text: 'Xsolla accepts TokenBlox\'s full request: checkout works with the recommended profile.' };
+  else if (anyOk) {
+    const best = ok('no_custom') ? 'no_custom' : ok('no_settings') ? 'no_settings' : 'minimal';
+    out.verdict = { kind: 'code', profile: best, text: 'Xsolla refuses the full request but accepts "' + REQUEST_PROFILES[best].label + '". Switch the request profile below; checkout then uses the shape Xsolla accepts.' };
+  } else out.verdict = { kind: 'provider', text: 'Xsolla refuses even its own minimal documented example with valid credentials and an enabled catalog item. The cause is in the Xsolla project (Pay Station not activated for this project, or an account restriction), not in TokenBlox. Send the message below to Xsolla Support.' };
+  return out;
 }
 
 // Owner's "Check Xsolla setup": configuration, the catalog item of every package, and where the
@@ -433,4 +490,4 @@ async function sync(loadDb, saveDb, opts = {}) {
   });
 }
 
-module.exports = { XSOLLA_SUBNETS, REFUND_CODES, config, configured, webhooksConfigured, merchantConfigured, payStationUrl, skuFor, skuForPackage, buyerLocation, catalogCheck, setupReport, orderProblem, signatureOf, verifySignature, fromXsolla, createToken, requestRefund, transactionDetails, paidPayouts, payoutListed, normalize, handleWebhook, settlements, requestSettlement, sync };
+module.exports = { REQUEST_PROFILES, tokenBody, diagnose, XSOLLA_SUBNETS, REFUND_CODES, config, configured, webhooksConfigured, merchantConfigured, payStationUrl, skuFor, skuForPackage, buyerLocation, catalogCheck, setupReport, orderProblem, signatureOf, verifySignature, fromXsolla, createToken, requestRefund, transactionDetails, paidPayouts, payoutListed, normalize, handleWebhook, settlements, requestSettlement, sync };

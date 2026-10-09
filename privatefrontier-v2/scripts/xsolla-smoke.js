@@ -44,7 +44,7 @@ const DAY = 86400000;
 const iso = (ago) => new Date(Date.now() - ago).toISOString();
 const db = store.defaultDb();
 const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String(n).padStart(2, '0'), username, displayName: username, discordId: '92000000000000' + String(n).padStart(4, '0'), platformPreference: 'both', mainRegion: 'EU', accountStanding: 'good', connections: { roblox: { connected: true, userId: String(88000 + n), username: username + 'RBX', connectedAt: iso(30 * DAY) } }, onboarding: { completedAt: iso(30 * DAY) }, createdAt: iso(40 * DAY), ...extra });
-const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta'), echo: person(15, 'Echo') };
+const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta'), echo: person(15, 'Echo'), foxtrot: person(16, 'Foxtrot') };
 db.users.push(...Object.values(U));
 store.normalizeDb(db);
 db.settings.finance = { ...(db.settings.finance || {}), packages: [
@@ -69,6 +69,7 @@ const refundCalls = [];
 const details = new Map();         // transaction id → Get transaction answer
 let paidPayoutRefs = [];           // references the payout report lists as paid
 let xOrderSeq = 4400;
+let payStationMode = 'normal';      // 'reject_custom' | 'reject_all': how the stand-in's Pay Station fails
 const fake = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
@@ -88,7 +89,7 @@ const fake = http.createServer((req, res) => {
       // What staging saw: Pay Station cannot place the buyer (no country, no usable IPv4) or the
       // catalog item is broken.
       const ipOk = /^\d+\.\d+\.\d+\.\d+$/.test(String(req.headers['x-user-ip'] || '')) && !/^(10\.|127\.|192\.168\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(req.headers['x-user-ip']);
-      if ((!b.user?.country?.value && !ipOk) || b.purchase.items[0].sku === 'tokenblox_broken' || !CATALOG[b.purchase.items[0].sku]) return send(422, { statusCode: 422, errorCode: 2000, errorMessage: '[0401-2000]: Exception with PayStation service', transactionId: 'f00dfeed' + String(tokenCalls.length).padStart(4, '0') });
+      if (payStationMode === 'reject_all' || (payStationMode === 'reject_custom' && b.custom_parameters) || (!b.user?.country?.value && !ipOk) || b.purchase.items[0].sku === 'tokenblox_broken' || !CATALOG[b.purchase.items[0].sku]) return send(422, { statusCode: 422, errorCode: 2000, errorMessage: '[0401-2000]: Exception with PayStation service', transactionId: 'f00dfeed' + String(tokenCalls.length).padStart(4, '0') });
       const token = 'tok_' + crypto.randomBytes(12).toString('hex'), orderId = ++xOrderSeq;
       tokens.set(token, { body: b, orderId });
       return send(201, { token, order_id: orderId });
@@ -303,6 +304,36 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.match(page.body, /f00dfeed/, 'the Xsolla request id is shown for support');
     assert.doesNotMatch(page.body, new RegExp(X.apiKey + '|' + X.secret));
     assert.notEqual((await get('alpha', '/admin/finance/xsolla/check')).status, 200, 'owner only');
+  });
+
+  await step('checkout diagnostic: tells our fault from the provider fault; a profile switch fixes ours', async () => {
+    assert.notEqual((await get('alpha', '/admin/finance/xsolla/diagnose')).status, 200, 'owner only');
+    let page = await get('owner', '/admin/finance/xsolla/diagnose');
+    assert.equal(page.status, 200);
+    assert.match(page.body, /Checkout works/);
+    assert.equal((page.body.match(/token issued/g) || []).length, 5, 'every request shape works when Pay Station is fine');
+    assert.doesNotMatch(page.body, new RegExp(X.apiKey + '|' + X.secret), 'no credential on the page');
+    // Pay Station refuses one optional part: TokenBlox can fix it by itself.
+    payStationMode = 'reject_custom';
+    page = await get('owner', '/admin/finance/xsolla/diagnose');
+    assert.match(page.body, /Fixable in TokenBlox/);
+    assert.match(page.body, /<option value="no_custom" selected>/, 'the working profile is preselected');
+    assert.match(msgOf(await post('owner', '/admin/finance/xsolla/profile', { profile: 'no_custom' })), /now uses: Without custom_parameters/);
+    assert.equal(live().settings.finance.xsollaRequestProfile, 'no_custom');
+    const o = await paidOrder('foxtrot', 'pkg_5', 970001);
+    assert.ok(!tokenCalls.at(-1).body.custom_parameters, 'checkout leaves custom_parameters out');
+    assert.equal(o.status, 'captured', 'and the verified payment is still credited');
+    assert.equal(pools(live(), 'foxtrot').funded + pools(live(), 'foxtrot').funded_pending, 500);
+    // Pay Station refuses everything, even Xsolla's own minimal example: Xsolla must act.
+    payStationMode = 'reject_all';
+    page = await get('owner', '/admin/finance/xsolla/diagnose');
+    assert.match(page.body, /Needs Xsolla/);
+    assert.match(page.body, /Hello Xsolla Support/);
+    assert.match(page.body, /request ID f00dfeed\d{4}/, 'the support message lists the request ids');
+    assert.match(page.body, /Project ID 317537/);
+    assert.ok((live().finance.xsollaDiagnostics || []).length >= 3, 'each run is kept for the record');
+    payStationMode = 'normal';
+    await post('owner', '/admin/finance/xsolla/profile', { profile: 'full' });
   });
 
   await step('order_paid (combined, documented payload) → 20 backed Tokens, once', async () => {

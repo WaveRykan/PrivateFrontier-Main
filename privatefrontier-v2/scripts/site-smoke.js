@@ -1084,7 +1084,12 @@ async function page(who, pathname, expected = 200, check = null) {
   flowsRun++; // ---- Flow: Finance F4 (purchases closed while real money is off, signed webhooks only)
   {
     const crypto = require('crypto');
-    await page('player', '/wallet/buy', 200, (r) => assert.ok(r.body.includes('not available yet'), 'buying is closed while real money is off'));
+    await page('player', '/wallet/buy', 200, (r) => {
+      assert.ok(r.body.includes('Not on sale yet'), 'the shop says purchases are not open yet');
+      assert.ok(/class="tb-buy-pkg"/.test(r.body) && /\$\d+\.\d\d/.test(r.body), 'packages and prices are visible while closed');
+      assert.ok(/class="primary big tb-buy-submit" type="submit" disabled/.test(r.body), 'the buy button is disabled while closed');
+      assert.ok(/<li>PayPal<\/li>/.test(r.body), 'payment methods are listed');
+    });
     const buy = await request('POST', '/wallet/buy', { who: 'player', form: { packageId: 'pkg_any', provider: 'testpay', acceptTerms: '1' } });
     if (!/not available yet/.test(decodeURIComponent(buy.headers.location || ''))) problems.push('a purchase must be refused while real money is off: ' + buy.headers.location);
     const hook = (raw, sig) => new Promise((resolve, reject) => {
