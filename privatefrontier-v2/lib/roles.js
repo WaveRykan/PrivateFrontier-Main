@@ -25,6 +25,7 @@ const PERMISSIONS = [
   ['usernames', 'Usernames', 'Change a player\'s TokenBlox username.'],
   ['shared_network', 'Shared connection', 'Allow or block two accounts on one internet connection.'],
   ['platform', 'Platform settings', 'Fees, limits, timers, games, rules, prices and maintenance.'],
+  ['shop', 'Shop settings', 'Shop rotation (reset time, what is on sale, featured items, item prices) and Shop & VIP prices.'],
   ['audit', 'Audit log', 'Read the audit log of every staff action.'],
   // Added later: off for Admin and Mod until the owner switches them on (Roles page).
   ['match_control', 'Match control', 'Admin → Matches: cancel any match or give the win to a side (with a reason).'],
@@ -44,8 +45,8 @@ const OWNER_ONLY = new Set(['roles', 'owner_activity', 'security']);
 const PERMISSION_KEYS = PERMISSIONS.map(([key]) => key);
 
 const DEFAULT_ROLE_PERMISSIONS = {
-  admin: ['admin_panel', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements'],
-  mod: ['admin_panel', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements', 'suspend_ban', 'tokens', 'token_requests', 'gift_cards', 'vip', 'cosmetics', 'connections', 'giveaways', 'usernames', 'shared_network', 'audit']
+  admin: ['admin_panel', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements', 'shop'],
+  mod: ['admin_panel', 'shop', 'support', 'disputes', 'chat_restrict', 'tournaments', 'announcements', 'suspend_ban', 'tokens', 'token_requests', 'gift_cards', 'vip', 'cosmetics', 'connections', 'giveaways', 'usernames', 'shared_network', 'audit']
 };
 
 // A staff account made outside the roles flow (isAdmin set, no role yet) counts as Admin until

@@ -370,7 +370,7 @@ async function step(name, fn) {
 
   await step('purchase → shop → revenue → analytics', async () => {
     const shop = lib('shop.js');
-    const item = shop.ITEMS.find((i) => !i.hidden && i.type === 'avatar' && shop.priceFor(i).priceCents > 0 && shop.priceFor(i).priceCents <= 500);
+    const item = shop.ITEMS.find((i) => !i.hidden && shop.onSale(i) && i.type === 'avatar' && shop.priceFor(i).priceCents > 0 && shop.priceFor(i).priceCents <= 500);
     const r = await post('bravo', '/shop/buy', { type: 'avatar', itemId: item.id, requestKey: 'shop_b1' });
     assert.match(msgOf(r), /is yours/, msgOf(r));
     const again = await post('bravo', '/shop/buy', { type: 'avatar', itemId: item.id, requestKey: 'shop_b1' });

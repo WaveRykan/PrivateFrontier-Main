@@ -80,6 +80,8 @@ tabs → 6 / 3 + 3 / 2 + 2 + 2).
 - `/styles.css` is served with `max-age=300`, so **bump the `?v=` query on the
   stylesheet link in `layout()` when you change the CSS**, otherwise browsers keep the
   old sheet for five minutes.
+- Hover prefetch (`lib/prefetch.js`): signed-in pages carry speculation rules (moderate eagerness). The server answers 503 to any prefetch of a page that is not on the read-only allowlist (pages that mark notifications read, reset filters, start payments, sign in/out, download), and a prefetched page older than 30 s reloads itself. Add a new read-only page to `READ_ONLY_PAGES` only if opening it changes nothing. Tests: `npm run test:prefetch`.
+- Admin settings forms (`.economy-controls .identity-fields`): number fields share even rows (`--fields`, set by `public/app.js`), every on/off switch is a full-width row, the save button sits bottom right. Staff quick links (Find a player, Shop settings, Support queue) sit beside the staff search on every admin page.
 - Page switches use cross-document view transitions (`@view-transition`): the old page stays
   until the new one is ready, the sidebar and top bar keep their place. `layout()` sets
   `--pf-clock` before the first paint so the floating background continues instead of restarting.
@@ -128,6 +130,15 @@ Piece 11 protection (Admin → Security, owner-only `security` permission):
 - Sessions store `tokenHash` only (`findSession`). Settings live in `db.settings.security`.
 - Tests: `npm run test:security`, and the Piece 11 flow in `scripts/site-smoke.js`.
 
+Security audit (October 2026) rules, tests in `npm run test:hardening` and `scripts/site-smoke.js`:
+- POST front door (`server.js` frontDoor): the one-at-a-time queue is capped (`POST_QUEUE_MAX`), each player or network may have only a few POSTs waiting (`POSTS_PER_CLIENT`, uploads `UPLOADS_PER_CLIENT`, bot/webhooks higher), multipart bodies are read only for a signed-in session, idle sockets close after 60 s (`server.timeout`), request budgets are keyed by `security.networkKey` (an IPv6 /64 is one budget), and security events from refused requests are saved at most every 3 s (`noteEvent`; `PF_EVENT_SAVE_MS` shortens it in tests only).
+- Pages that list many players (leaderboard, dashboard, player search) use `store.statsIndex(db)` and `store.memo(db, key, build)`, rebuilt after every save or reload (`dataVersion`). Never use them inside a request that changes data before saving.
+- `writeDbFile` writes every byte and checks the size before the rename; the ledger head and `finance-pending.json` are written through a temp file.
+- A GET that changes something (backup download, Xsolla diagnostic) refuses navigations started by another website (`security.crossSiteNavigation`); backup downloads also need a fresh two-step code when the owner has codes on. Switching codes on logs a high security event.
+- After a network wait in a GET, change and save a fresh `loadDb()` copy, never the object read before the wait.
+- Staff other than the owner cannot price shop items or tools below half the normal price, give a featured discount above 50% or make VIP last more than twice its length. Staff cannot clear a risk hold on their own winnings; releasing someone else's ticket needs `ticket_takeover`; private matches open for staff with support, disputes, match control or tournaments.
+- Cash risk scoring compares every pair of opponents (2v2 too). `economy.sell` refuses players under a payment hold, and Real Money purchases while real money is closed. Free matches never qualify a referral.
+
 Piece 12 account setup: `lib/onboarding.js`.
 - `needsSetup` / `setupAllowed` gate unfinished players in `requireUser`. Staff are never gated, and neither are players marked `onboarding.grandfatheredAt`.
 - Bloxlink results are stored on `user.onboarding.roblox`. `/onboarding/roblox/confirm` only links the stored, server-side result for that Discord ID. Settings' Roblox Connect opens `/connections/roblox`, which renders the same page.
@@ -158,7 +169,7 @@ Piece 14:
 Piece 15 (cosmetics and shop rotation):
 - Rarity `mythical` (after Legendary): 5 avatars, titles, borders and backgrounds in `lib/shop.js`. Legendary items get one gentle effect, Mythical several. Avatar art marks moving SVG parts with `fx-*` classes; titles render through `shop.titleHtml(id)` (`.pf-title`, `title-fx-<id>`); Mythical borders are `avatar-border-myth_*` (spinning `::before` ring + `::after` sparks, so those avatars are `overflow:visible`); backgrounds add `shop.backgroundFx(id)` classes (`.bg-fx-<id>` layers). Flashing effects stop under `prefers-reduced-motion`.
 - Locker cards show `shop.rarityLabel` (a shop rarity, or Starter / Achievement). The old plain avatars (`LEGACY_AVATARS`: Default, Cyan/Scarlet/Violet Core) are removed from every locker by `normalizeDb`; the player falls back to their starter avatar.
-- Shop rotation (Admin → Platform → Shop rotation, `/admin/shop`, permission `platform`): `settings.shop.rotation` read by `shop.rotationSettings`. The shop resets at one instant for everyone (`rotationWindow`, default 00:00 `Asia/Jerusalem`, every N days, DST-safe). Mode `all` sells everything not switched off; mode `rotate` sells "always" items plus a seeded random pick per tab. Per-item status (always / rotation / off), price override and pinned featured items. `buyItem`, `giftItem` and paid shop orders refuse items not `onSale`. "Shuffle now" bumps `shuffle`.
+- Shop settings (`/admin/shop`, permission `shop`, on for Admin and Mod by default; added once to saved role permissions by `normalizeDb`): `settings.shop.rotation` read by `shop.rotationSettings`. The shop resets at one instant for everyone (`rotationWindow`, default 00:00 `Asia/Jerusalem`, every N days, DST-safe). Every tab (avatars, titles, borders, backgrounds, stickers; `shop.catalog(type)`) shows exactly `SHOP_SLOTS` = 10 items (5 × 2): "always" items first, then a seeded random pick (`lineup().byType`). Per-item status (always / rotation / off), price override and pinned featured items. `buyItem`, `buySticker`, `giftItem` and paid shop orders refuse items not `onSale`. "Shuffle now" bumps `shuffle`. The Shop & VIP prices form (`shopPricesForm`, `POST /admin/platform/shop`) lives on the same page; its match-rule fields (matches at once, report timers, sticker pace) still need `platform`. Tests that buy a shop item must pick one that is `onSale`.
 - Match room: no rank tag; every player votes to cancel (`m.cancelVotes`, 2/2 or 4/4 cancels and refunds); the record-your-game tip is `base.recordTip(kind)` (match, create, tournament). The match room must stay one screen: check the page height after layout changes.
 
 Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):

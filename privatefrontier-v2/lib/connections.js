@@ -149,7 +149,7 @@ function startLink(key, req, env = process.env) {
 }
 
 function linkCookie(value, maxAge = 600) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const secure = require('./auth').secureFlag();
   return `pf_link=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/connections; Max-Age=${maxAge}${secure}`;
 }
 

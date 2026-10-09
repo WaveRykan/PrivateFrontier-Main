@@ -1,0 +1,134 @@
+'use strict';
+// Security audit (October 2026) fixes: each check below covers one change. In memory except the
+// database-write check, which runs in a throwaway copy of lib/ (data/ is never touched).
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+process.env.LEDGER_SECRET = 'hardening-smoke-' + crypto.randomBytes(8).toString('hex');
+process.env.PF_QUIET_SECURITY_LOG = '1';
+
+const store = require('../lib/store');
+const security = require('../lib/security');
+const cash = require('../lib/cash');
+const economy = require('../lib/economy');
+const playercard = require('../lib/playercard');
+const v9 = require('../lib/v9');
+const { defaultDb, normalizeDb } = store;
+const iso = (msAgo = 0) => new Date(Date.now() - msAgo).toISOString();
+const DAY = 86400000;
+
+function users(db, n, extra = {}) {
+  const out = [];
+  for (let i = 0; i < n; i++) { const u = { id: 'usr_h' + i, username: 'Hard' + i, discordId: String(300000000000000000n + BigInt(i)), createdAt: iso(30 * DAY), ...extra }; db.users.push(u); out.push(u); }
+  return out;
+}
+
+// 1. A cut-off database write never replaces db.json (full disk).
+{
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-hard-'));
+  fs.cpSync(path.join(__dirname, '..', 'lib'), path.join(box, 'lib'), { recursive: true });
+  fs.mkdirSync(path.join(box, 'data'));
+  const script = `
+    process.env.PF_QUIET_SECURITY_LOG='1';
+    const fs=require('fs'),path=require('path'),store=require('./lib/store');
+    const db=store.loadDb(); db.settings.marker='first'; store.saveDb(db);
+    const real=fs.writeFileSync;
+    fs.writeFileSync=function(target,data,...rest){ if(typeof target==='number'){ return real.call(fs,target,Buffer.from(data).subarray(0,Math.floor(data.length/2)),...rest); } return real.call(fs,target,data,...rest); };
+    db.settings.marker='second'; let threw=false; try{ store.saveDb(db); }catch(e){ threw=/incomplete/.test(e.message); }
+    fs.writeFileSync=real;
+    const onDisk=JSON.parse(fs.readFileSync(path.join('data','db.json'),'utf8'));
+    process.stdout.write(JSON.stringify({threw,marker:onDisk.settings.marker,leftover:fs.existsSync(path.join('data','db.json.tmp'))}));`;
+  const out = JSON.parse(execFileSync(process.execPath, ['-e', script], { cwd: box, env: { ...process.env, NODE_ENV: 'test' } }).toString());
+  fs.rmSync(box, { recursive: true, force: true });
+  assert.equal(out.threw, true, 'a short write is reported');
+  assert.equal(out.marker, 'first', 'db.json keeps the last complete save');
+  assert.equal(out.leftover, false, 'the half-written temp file is removed');
+}
+
+// 2. GET pages that change something refuse navigations started by another website.
+{
+  const req = (headers) => ({ headers: { host: 'tokenblox.site', ...headers } });
+  assert.equal(security.crossSiteNavigation(req({ 'sec-fetch-site': 'cross-site' })), true);
+  assert.equal(security.crossSiteNavigation(req({ referer: 'https://evil.example/x' })), true);
+  assert.equal(security.crossSiteNavigation(req({ 'sec-fetch-site': 'same-origin', referer: 'https://tokenblox.site/admin/security' })), false);
+  assert.equal(security.crossSiteNavigation(req({})), false, 'old browsers without the headers still work');
+  for (const bad of ['//evil.com/x', '/\\evil.com', '/\\/evil']) assert.equal(security.isLocalPath(bad), false, bad + ' is not a local path');
+}
+
+// 3. Cash risk: every pair of opponents counts, so 2v2 is scored too.
+{
+  const db = normalizeDb(defaultDb());
+  const [a, b, c, d] = users(db, 4);
+  c.createdAt = iso(DAY); // new account
+  a.knownIps = ['203.0.113.7']; d.knownIps = ['203.0.113.7'];
+  const match = { id: 'mat_h1', mode: '2v2', creatorId: a.id, joinerId: c.id, creatorPlayerIds: [a.id, b.id], joinerPlayerIds: [c.id, d.id], cashStakes: { [a.id]: {}, [b.id]: {}, [c.id]: {}, [d.id]: {} } };
+  const r = cash.riskScore(db, match);
+  assert.ok(r.score >= 2, '2v2 with a shared connection and a new account is flagged: ' + r.reasons.join('; '));
+  const teammates = { ...match, joinerPlayerIds: [c.id, d.id], creatorPlayerIds: [a.id, b.id] };
+  b.knownIps = ['203.0.113.9']; c.createdAt = iso(30 * DAY); a.knownIps = ['198.51.100.1']; d.knownIps = ['198.51.100.2'];
+  assert.equal(cash.riskScore(db, teammates).score, 0, 'clean 2v2 is not flagged');
+  a.knownIps = ['198.51.100.1']; b.knownIps = ['198.51.100.1'];
+  assert.equal(cash.riskScore(db, teammates).score, 0, 'teammates sharing a connection are not compared');
+}
+
+// 4. Staff cannot clear a risk hold on their own winnings.
+{
+  const db = normalizeDb(defaultDb());
+  const [staff] = users(db, 1, { isAdmin: true, staffRole: 'mod' });
+  const f = require('../lib/financeAdmin').ensure(db);
+  f.cashHolds = [{ id: 'hold_1', userId: staff.id, amountCents: 1000, review: true }];
+  assert.match(cash.clearReview(db, staff, 'hold_1', 'Looks fine to me').error, /own winnings/);
+  assert.equal(f.cashHolds[0].review, true);
+}
+
+// 5. A player under a payment hold cannot buy; paying with Real Money needs real money open.
+{
+  const db = normalizeDb(defaultDb());
+  const [p] = users(db, 1);
+  require('../lib/payments'); // holds live in db.finance.holds
+  require('../lib/financeAdmin').ensure(db).holds = [{ id: 'hld_1', userId: p.id, reason: 'chargeback' }];
+  const r = economy.sell(db, p, { sku: 'item:test:hat', name: 'Hat', priceCents: 100, deliver: () => {} });
+  assert.match(r.error, /payment is being checked/);
+  require('../lib/financeAdmin').ensure(db).holds = [];
+  assert.match(economy.sell(db, p, { sku: 'item:test:hat', name: 'Hat', priceCents: 100, payWith: 'cash', deliver: () => {} }).error, /Real money is not available/);
+}
+
+// 6. A free match never qualifies a referral (only matches with an entry count).
+{
+  const db = normalizeDb(defaultDb());
+  const [ref, newbie, opp] = users(db, 3);
+  db.referrals = [{ id: 'ref_1', referrerUserId: ref.id, referredUserId: newbie.id, status: 'pending', createdAt: iso() }];
+  db.matches.push({ id: 'mat_free', status: 'settled', free: true, entryCents: 0, creatorId: newbie.id, joinerId: opp.id, creatorPlayerIds: [newbie.id], joinerPlayerIds: [opp.id], winnerId: newbie.id, settledAt: iso() });
+  v9.qualifyReferrals(db, newbie.id);
+  assert.equal(db.referrals[0].status, 'pending', 'a free match does not qualify');
+  db.matches.push({ id: 'mat_paid', status: 'settled', entryCents: 100, creatorId: newbie.id, joinerId: opp.id, creatorPlayerIds: [newbie.id], joinerPlayerIds: [opp.id], winnerId: newbie.id, settledAt: iso() });
+  v9.qualifyReferrals(db, newbie.id);
+  assert.equal(db.referrals[0].status, 'qualified', 'a paid match does');
+}
+
+// 7. Player search and the leaderboard stay fast on a big site (one index, stats only for the top).
+{
+  const db = defaultDb();
+  const list = users(db, 2000);
+  for (let i = 0; i < 20000; i++) { const a = list[i % 2000].id, b = list[(i * 7 + 1) % 2000].id; db.matches.push({ id: 'mat_p' + i, status: 'settled', mode: '1v1', creatorId: a, joinerId: b, creatorPlayerIds: [a], joinerPlayerIds: [b], winnerId: a, winnerPlayerIds: [a], entryCents: 100, createdAt: iso(2 * DAY), settledAt: iso(DAY) }); db.ledger.push({ userId: a, matchId: 'mat_p' + i, type: 'match_prize', amountCents: 180, createdAt: iso(DAY) }); }
+  let t = Date.now();
+  const found = playercard.searchPlayers(db, 'hard', { limit: 8 });
+  assert.equal(found.length, 8);
+  assert.ok(Date.now() - t < 2000, 'search over 2000 players and 20000 matches takes ' + (Date.now() - t) + ' ms');
+  assert.ok(found.every((r) => r.stats && typeof r.stats.wins === 'number'), 'results still carry stats');
+  const viewer = { ...list[0], profileCosmetics: {} };
+  t = Date.now();
+  require('../lib/html').leaderboardPage(db, viewer, 'month');
+  assert.ok(Date.now() - t < 3000, 'leaderboard (month) takes ' + (Date.now() - t) + ' ms');
+  // The index follows the data: after a reload (new data version) new matches count.
+  const before = store.statsIndex(db).matchesByUser.get(list[5].id).length;
+  db.matches.push({ id: 'mat_new', status: 'settled', creatorId: list[5].id, joinerId: list[6].id, creatorPlayerIds: [list[5].id], joinerPlayerIds: [list[6].id], winnerId: list[5].id, settledAt: iso() });
+  store.discardUncommitted();
+  assert.equal(store.statsIndex(db).matchesByUser.get(list[5].id).length, before + 1, 'the index is rebuilt for a new data version');
+  assert.equal(store.userStats(db, list[5].id).matches, store.userStats(db, list[5].id, store.statsIndex(db)).matches, 'indexed stats equal the plain ones');
+}
+
+console.log('TokenBlox hardening tests passed');

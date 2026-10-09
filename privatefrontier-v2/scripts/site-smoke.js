@@ -702,7 +702,10 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('player', '/app.js', 200, (r) => assert.equal(r.headers['content-type'], 'text/javascript; charset=utf-8'));
 
   flowsRun++; // ---- Flow: shop, VIP and tips.
-  for (const tab of ['avatars', 'titles', 'borders', 'vip', 'tokens']) await page('player', '/shop?tab=' + tab, 200);
+  for (const tab of ['avatars', 'titles', 'borders', 'vip', 'tokens']) await page('player', '/shop?tab=' + tab, 200, tab === 'avatars' ? (r) => assert.equal((r.body.match(/<article class="shop-item /g) || []).length, 10, 'every tab shows 10 items a day') : null);
+  // The flows below buy these two, so staff keep them on sale every day (Shop settings).
+  const keep = await request('POST', '/admin/shop/items', { who: 'admin', form: { 'status:title:grinder': 'always', 'status:background:bg_forest': 'always' } });
+  if (!/Shop%20items%20saved/.test(keep.headers.location || '')) problems.push('staff could not keep items on sale: ' + keep.headers.location);
   await page('player', '/dashboard', 200, (r) => assert.ok(r.body.includes('href="/shop"'), 'Shop is in the sidebar'));
   const buy = await request('POST', '/shop/buy', { who: 'player', form: { type: 'title', itemId: 'grinder' } });
   if (!/is%20yours/.test(buy.headers.location || '')) problems.push('buying a shop item failed: ' + buy.headers.location);
@@ -771,8 +774,12 @@ async function page(who, pathname, expected = 200, check = null) {
   const shopSettings = await request('POST', '/admin/platform/shop', { who: 'admin', form: { vipTokens: '4', vipDays: '30', vipMatchLimit: '6', normalMatchLimit: '1', vipReportDelaySeconds: '60', resetStatsTokens: '2', resetEarningsTokens: '3', resetAllTokens: '4', unlinkTokens: '2', resetCooldownDays: '30', streakShieldTokens: '1.5', streakShieldMax: '3', stickerSendSeconds: '8' } });
   if (!/Shop%20%26%20VIP%20settings%20saved/.test(shopSettings.headers.location || '')) problems.push('staff could not save Shop & VIP prices: ' + shopSettings.headers.location);
   await page('player', '/vip', 200, (r) => assert.match(visibleText(r.body), /4 Tokens for 30 days|Extend/, 'the VIP page uses the saved price'));
-  const modShop = await request('POST', '/admin/platform/shop', { who: 'mod', form: { vipTokens: '1' } });
-  if (modShop.status !== 403) problems.push('a Mod without Platform settings must not change prices: ' + modShop.status);
+  // Mods have Shop settings (prices) but not Platform settings: match rules in the same form stay.
+  const modShop = await request('POST', '/admin/platform/shop', { who: 'mod', form: { vipTokens: '5', vipMatchLimit: '9' } });
+  if (!/Shop%20%26%20VIP%20settings%20saved/.test(modShop.headers.location || '')) problems.push('a Mod with Shop settings should change prices: ' + modShop.headers.location);
+  { const liveShop = JSON.parse(fs.readFileSync(dbFile, 'utf8')).settings.shop; if (liveShop.vipCents !== 500 || liveShop.vipMatchLimit !== 6) problems.push('a Mod must change prices only, not match rules'); }
+  const playerShop0 = await request('POST', '/admin/platform/shop', { who: 'player', form: { vipTokens: '1' } });
+  if (/saved/.test(playerShop0.headers.location || '')) problems.push('a player must not change shop prices');
 
   flowsRun++; // ---- Flow: names. Display name once every 7 days (VIP: any time); only staff change usernames.
   const firstName = await request('POST', '/settings/identity', { who: 'helper', form: { displayName: 'Warden Prime' } });
@@ -817,6 +824,9 @@ async function page(who, pathname, expected = 200, check = null) {
     // A form posted from another website is refused; the same form from TokenBlox works.
     const forged = await request('POST', '/settings/sessions/signout-others', { who: 'player', form: {}, headers: { origin: 'https://evil.example' } });
     if (forged.status !== 403) problems.push('a cross-site form must be refused (got ' + forged.status + ')');
+    // "Sign out other sessions" keeps the session that asked (sessions store only a hash).
+    await request('POST', '/settings/sessions/signout-others', { who: 'player', form: {}, headers: { origin } });
+    { const still = await request('GET', '/dashboard', { who: 'player' }); if (still.status !== 200) problems.push('signing out other sessions must keep the current one (got ' + still.status + ')'); }
     const sameSite = await request('POST', '/notifications/read-all', { who: 'player', form: {}, headers: { origin } });
     if (sameSite.status !== 303) problems.push('a same-site form must still work (got ' + sameSite.status + ')');
     const plainText = await request('POST', '/wallet/tip', { who: 'player', form: { username: 'x' }, headers: { 'content-type': 'text/plain' } });
@@ -837,6 +847,25 @@ async function page(who, pathname, expected = 200, check = null) {
       if (dl.status !== 200 || !/gzip/.test(dl.headers['content-type'] || '')) problems.push('backup download failed (' + dl.status + ')');
       const modDl = await request('GET', '/admin/security/backups/' + backupName, { who: 'mod' });
       if (modDl.status !== 403) problems.push('only the owner may download backups (got ' + modDl.status + ')');
+      // A link on another website cannot start the download (it holds the whole database).
+      const crossDl = await request('GET', '/admin/security/backups/' + backupName, { who: 'admin', headers: { 'sec-fetch-site': 'cross-site' } });
+      if (crossDl.status === 200) problems.push('a backup download started from another website must be refused');
+    }
+    // Same for the Xsolla diagnostic (it creates orders at Xsolla).
+    { const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8')); const before = (readLive().finance?.xsollaDiagnostics || []).length;
+      const crossDiag = await request('GET', '/admin/finance/xsolla/diagnose', { who: 'admin', headers: { referer: 'https://evil.example/' } });
+      if (crossDiag.status === 200 || (readLive().finance?.xsollaDiagnostics || []).length !== before) problems.push('the Xsolla diagnostic must not run from another website');
+    }
+    // Uploads are only read for a signed-in player.
+    { const anon = await request('POST', '/support', { headers: { origin, 'content-type': 'multipart/form-data; boundary=x', 'content-length': '20' } });
+      if (anon.status !== 401) problems.push('an upload without a session must be refused before it is read (got ' + anon.status + ')'); }
+    // Mods keep Shop settings but cannot price things almost free.
+    { const cheap = await request('POST', '/admin/platform/shop', { who: 'mod', form: { vipTokens: '1' } });
+      if (!/Only%20the%20owner/.test(cheap.headers.location || '')) problems.push('a Mod must not set VIP below half its normal price: ' + cheap.headers.location);
+      const bigSale = await request('POST', '/admin/shop/schedule', { who: 'mod', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', featuredCount: '3', featuredDiscountPercent: '80' } });
+      if (!/Only%20the%20owner/.test(bigSale.headers.location || '')) problems.push('a Mod must not set a featured discount above 50%: ' + bigSale.headers.location);
+      const ownerSale = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', featuredCount: '3', featuredDiscountPercent: '20' } });
+      if (!/schedule%20saved/.test(ownerSale.headers.location || '')) problems.push('the owner sets the schedule: ' + ownerSale.headers.location);
     }
     // A Mod cannot create more than the daily staff limit (3,000 Tokens after the save above).
     const bigCard = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1000', quantity: '4', maxRedemptions: '1', label: 'Too much' } });
@@ -911,13 +940,24 @@ async function page(who, pathname, expected = 200, check = null) {
     // The staff section bar can show every section: arrows, drag and wheel (public/app.js).
     await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:7"/.test(r.body), 'the owner\'s 14 sections show as two rows of 7'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
     await page('player', '/wallet', 200, (r) => assert.ok(!/Tokens? Tokens/.test(visibleText(r.body)), 'no doubled "Tokens" in Get Tokens'));
+    // /healthz: details for the platform's own checks only; a visitor through a proxy gets just ok.
+    { const inside = await request('GET', '/healthz'); const outside = await request('GET', '/healthz', { headers: { 'x-forwarded-for': '203.0.113.5' } });
+      if (!/uptimeSeconds/.test(inside.body) || /uptimeSeconds|queued/.test(outside.body)) problems.push('healthz details must only go to internal checks: ' + outside.body); }
+    // Hover prefetch (lib/prefetch.js): read-only pages load ahead of a click; pages that change
+    // something when opened are refused, so a hover never marks notifications read.
+    const unreadBefore = JSON.parse(fs.readFileSync(dbFile, 'utf8')).notifications.filter((n) => n.userId === ids.vortex.id && !n.readAt).length;
+    for (const p of ['/notifications', '/teams', '/matches?reset=1', '/logout'])
+      { const r = await request('GET', p, { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 503) problems.push('prefetching ' + p + ' must be refused: ' + r.status); }
+    if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).notifications.filter((n) => n.userId === ids.vortex.id && !n.readAt).length !== unreadBefore) problems.push('a refused prefetch must not mark notifications read');
+    { const r = await request('GET', '/shop?tab=titles', { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 200) problems.push('a read-only page should prefetch: ' + r.status); }
+    await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('type="speculationrules"'), 'signed-in pages carry the prefetch rules'));
     // Piece 15: Mythical items, rarity in the locker, shop rotation admin, old avatars gone.
     await page('player', '/shop?tab=titles', 200, (r) => { assert.ok(r.body.includes('Storm Bringer') && r.body.includes('Mythical title'), 'Mythical titles are on sale'); assert.ok(r.body.includes('NEW SHOP IN'), 'shop countdown'); });
     await page('player', '/profile', 200, (r) => { assert.ok(!/Cyan Core|Scarlet Core|Violet Core|>Default</.test(r.body), 'the old plain avatars are gone'); assert.ok(r.body.includes('cosmetic-rarity'), 'locker cards show their rarity'); });
-    await page('admin', '/admin/shop', 200, (r) => assert.ok(r.body.includes('Shop rotation') && r.body.includes('Asia/Jerusalem'), 'shop rotation page'));
+    await page('admin', '/admin/shop', 200, (r) => assert.ok(r.body.includes('Shop settings') && r.body.includes('Asia/Jerusalem') && r.body.includes('id="shop-settings"'), 'shop settings page'));
     const sched = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', mode: 'rotate', per_avatar: '6', per_title: '6', per_border: '6', per_background: '4', featuredCount: '3', featuredDiscountPercent: '20' } });
     if (!/Shop%20schedule%20saved/.test(sched.headers.location || '')) problems.push('saving the shop schedule failed: ' + sched.headers.location);
-    if (readLive().settings.shop?.rotation?.mode !== 'rotate') problems.push('the shop schedule was not stored');
+    if (readLive().settings.shop?.rotation?.timezone !== 'Asia/Jerusalem' || readLive().settings.shop?.rotation?.featuredCount !== 3) problems.push('the shop schedule was not stored');
     const shuf = await request('POST', '/admin/shop/shuffle', { who: 'admin', form: {} });
     if (!/shuffled/.test(sched.headers.location || '') && !/shuffled/.test(shuf.headers.location || '')) problems.push('shuffle failed');
     const badTz = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Mars/Base', resetTime: '00:00', everyDays: '1' } });
@@ -947,6 +987,10 @@ async function page(who, pathname, expected = 200, check = null) {
     }
     const claimed = readLive().supportRequests.find((r) => r.status === 'open' && r.claimedByDiscordId && r.userId);
     if (claimed) {
+      // Releasing a ticket someone else claimed is a takeover: refused without that permission.
+      const claimer = readLive().users.find((u) => u.discordId === claimed.claimedByDiscordId);
+      const other = ['mod', 'helper'].find((k) => ids[k] && ids[k].id !== claimer?.id && sessions[k]);
+      if (other) { await request('POST', '/support/' + claimed.id + '/unclaim', { who: other, form: {} }); if (!readLive().supportRequests.find((r) => r.id === claimed.id).claimedByDiscordId) problems.push('staff must not release a ticket someone else claimed without Take over tickets'); }
       const owner = Object.keys(sessions).find((k) => ids[k] && ids[k].id === claimed.userId);
       if (owner) { await request('POST', '/support/' + claimed.id + '/cancel', { who: owner, form: {} }); if (readLive().supportRequests.find((r) => r.id === claimed.id).status !== 'open') problems.push('a claimed ticket must not be cancelled by the player'); }
     }

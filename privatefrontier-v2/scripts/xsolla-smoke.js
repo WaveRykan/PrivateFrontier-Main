@@ -409,7 +409,7 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
   await step('order_canceled with code 2 after spending → chargeback, exposure, hold, alert', async () => {
     const o = await paidOrder('delta', 'pkg_20', 940001);
     const shop = lib('shop.js');
-    const item = shop.ITEMS.find((i) => !i.hidden && i.type === 'avatar' && shop.priceFor(i).priceCents > 0 && shop.priceFor(i).priceCents <= 1000);
+    const item = shop.ITEMS.find((i) => !i.hidden && shop.onSale(i) && i.type === 'avatar' && shop.priceFor(i).priceCents > 0 && shop.priceFor(i).priceCents <= 1000);
     assert.match(msgOf(await post('delta', '/shop/buy', { type: 'avatar', itemId: item.id, requestKey: 'xs_shop_1' })), /is yours/);
     assert.equal((await webhook(orderCanceled(o, { txid: 940001 }, 2))).status, 204);
     const d = live();

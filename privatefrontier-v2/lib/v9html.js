@@ -369,12 +369,12 @@ function shopItemPreview(user,item){
 function shopPage(db,user,tabKey='avatars',message=''){
   const tab=SHOP_TABS.some(([k])=>k===tabKey)?tabKey:'avatars',type=(SHOP_TABS.find(([k])=>k===tab)||[])[2];
   const paused=featurePausedView(db,'shop'),vip=shop.isVip(user),balance=userBalance(db,user.id),settings=shop.shopSettings(db);
-  const nowMs=Date.now(),lineup=shop.lineup(nowMs,db),featured=lineup.featured,canManage=require('./roles').can(db,user,'platform');
+  const nowMs=Date.now(),lineup=shop.lineup(nowMs,db),featured=lineup.featured,canManage=require('./roles').can(db,user,'shop');
   const card=(item)=>{const owned=shop.owns(user,item),price=shop.priceFor(item,nowMs,db);return `<article class="shop-item rarity-${item.rarity} ${shop.fxClass(item.type,item.id)} ${owned?'owned':''} ${price.featured?'featured':''}">${price.featured?'<span class="shop-flag">-'+price.percent+'% TODAY</span>':''}<div class="shop-preview">${shopItemPreview(user,item)}</div><b>${esc(item.name)}</b><span class="shop-rarity">${esc(shop.RARITIES[item.rarity].name)} ${esc(item.type)}</span><div class="shop-buy">${owned?`<a class="button ghost small" href="/profile?customize=1">Owned · Equip</a>`:paused?'<span class="muted">Shop paused</span>':`<form method="post" action="/shop/buy" data-confirm="Buy ${esc(item.name)} for ${esc(money(price.priceCents))}? Shop purchases cannot be refunded." data-confirm-title="Buy this item?" data-confirm-label="Buy"><input type="hidden" name="type" value="${item.type}"><input type="hidden" name="itemId" value="${esc(item.id)}"><button class="button primary small" type="submit"${balance<price.priceCents?' title="Not enough Tokens"':''}>${base.tokenIcon('tiny')}${tokenNumber(price.priceCents)}${price.featured?' <s>'+tokenNumber(price.fullCents)+'</s>':''}</button></form>`}${vip&&!paused?giftPop(item.type,item.id,item.name,price.priceCents):''}</div></article>`};
-  const grid=type?`${type==='background'?'<p class="shop-tab-intro">Backgrounds show behind your player card and at the top of your profile. Buy once, switch any time in Customize Profile.</p>':''}${(()=>{const all=shop.ITEMS.filter(x=>x.type===type&&!x.hidden),list=all.filter(x=>lineup.onSale.has(shop.itemKey(x))).sort((a,b)=>shop.RARITIES[a.rarity].order-shop.RARITIES[b.rarity].order||a.priceCents-b.priceCents);return `${lineup.settings.mode==='rotate'?`<p class="shop-rotation-note">Today's shop has <b>${list.length}</b> of ${all.length} ${esc(SHOP_TABS.find(([k])=>k===tab)?.[1]||'items').toLowerCase()}. Others come back in later rotations.</p>`:''}${list.length?`<section class="shop-grid">${list.map(card).join('')}</section>`:'<div class="panel shop-empty"><b>Nothing here today</b><span>Come back after the next shop reset.</span></div>'}`})()}`:'';
+  const grid=type?`${type==='background'?'<p class="shop-tab-intro">Backgrounds show behind your player card and at the top of your profile. Buy once, switch any time in Customize Profile.</p>':''}${(()=>{const list=(lineup.byType[type]||[]).map(x=>shop.findItem(type,x.id)).filter(Boolean);return `${list.length?`<section class="shop-grid">${list.map(card).join('')}</section>`:'<div class="panel shop-empty"><b>Nothing here today</b><span>Come back after the next shop reset.</span></div>'}`})()}`:'';
   const vipPanel=`<section class="panel shop-vip"><div class="shop-vip-main"><span class="vip-crown big" aria-hidden="true">♛</span><div><small class="eyebrow">MEMBERSHIP</small><h2>TokenBlox VIP</h2><p>${vip?'Active until <b>'+base.localTime(user.vipUntil,'datetime')+'</b>.':'Not active.'} VIP never renews by itself.</p></div><div class="shop-vip-price"><b>${base.tokenIcon('small')}${tokenNumber(settings.vipCents)}</b><small>per ${settings.vipDays} days</small></div></div><ul class="shop-vip-perks">${shop.vipPerks(db).map(([k,title,text])=>`<li><b${k==='name'?' class="vip-name vip-style-'+shop.vipNameStyle(user)+'"':''}>${esc(title)}</b><span>${esc(text)}</span></li>`).join('')}</ul><div class="shop-vip-actions"><a class="button secondary big" href="/vip">View perks</a>${paused?'<div class="error">The shop is paused for maintenance.</div>':`<form method="post" action="/shop/vip" data-confirm="${vip?'Add another '+settings.vipDays+' days of VIP':'Buy VIP for '+settings.vipDays+' days'} for ${esc(money(settings.vipCents))}?" data-confirm-title="Get VIP?" data-confirm-label="${vip?'Extend VIP':'Buy VIP'}"><button class="button vip big" type="submit">${vip?'Extend VIP · +'+settings.vipDays+' days':'Get VIP'}</button></form>`}</div></section>`;
-  const stickerCard=(x)=>{const owned=shop.ownsSticker(user,x.id);return `<article class="shop-item sticker-item rarity-${x.rarity} ${owned?'owned':''}"><div class="shop-preview sticker-preview">${x.art()}</div><b>${esc(x.name)}</b><span class="shop-rarity">${esc(shop.RARITIES[x.rarity].name)} sticker</span><div class="shop-buy">${owned?'<span class="button ghost small" title="Send it from the sticker button next to Send in match chat">Owned · use in match chat</span>':paused?'<span class="muted">Shop paused</span>':`<form method="post" action="/shop/sticker" data-confirm="Buy the ${esc(x.name)} sticker for ${esc(money(x.priceCents))}? You can send it in match chat." data-confirm-title="Buy this sticker?" data-confirm-label="Buy"><input type="hidden" name="stickerId" value="${esc(x.id)}"><button class="button primary small" type="submit">${base.tokenIcon('tiny')}${tokenNumber(x.priceCents)}</button></form>`}${vip&&!paused?giftPop('sticker',x.id,x.name+' sticker',x.priceCents):''}</div></article>`};
-  const stickersPanel=`<p class="shop-tab-intro">Stickers can only be used in <b>match chat</b>: press the sticker button next to Send. Buy once, use as often as you like.</p><section class="shop-grid">${shop.STICKERS.map(stickerCard).join('')}</section>`;
+  const stickerCard=(x)=>{const owned=shop.ownsSticker(user,x.id),sp=shop.priceFor({...x,type:'sticker'},nowMs,db).priceCents;return `<article class="shop-item sticker-item rarity-${x.rarity} ${owned?'owned':''}"><div class="shop-preview sticker-preview">${x.art()}</div><b>${esc(x.name)}</b><span class="shop-rarity">${esc(shop.RARITIES[x.rarity].name)} sticker</span><div class="shop-buy">${owned?'<span class="button ghost small" title="Send it from the sticker button next to Send in match chat">Owned · use in match chat</span>':paused?'<span class="muted">Shop paused</span>':`<form method="post" action="/shop/sticker" data-confirm="Buy the ${esc(x.name)} sticker for ${esc(money(sp))}? You can send it in match chat." data-confirm-title="Buy this sticker?" data-confirm-label="Buy"><input type="hidden" name="stickerId" value="${esc(x.id)}"><button class="button primary small" type="submit">${base.tokenIcon('tiny')}${tokenNumber(sp)}</button></form>`}${vip&&!paused?giftPop('sticker',x.id,x.name+' sticker',sp):''}</div></article>`};
+  const stickersPanel=`<p class="shop-tab-intro">Stickers can only be used in <b>match chat</b>: press the sticker button next to Send. Buy once, use as often as you like.</p><section class="shop-grid">${(lineup.byType.sticker||[]).map(x=>shop.STICKERS.find(st=>st.id===x.id)).filter(Boolean).map(stickerCard).join('')}</section>`;
   const linked=Boolean(user.connections?.roblox?.connected);
   const wait=shop.resetWaitMs(db,user);
   const toolCard=(tool)=>{
@@ -390,7 +390,7 @@ function shopPage(db,user,tabKey='avatars',message=''){
   const toolsPanel=`<p class="shop-tab-intro">Paid changes to your match profile. Resets never delete your match history and never change your rank rating.</p><section class="tool-grid">${shop.TOOLS.map(toolCard).join('')}</section>`;
   const tokensPanel=`${tokenPurchasePanel(db,user)}<section class="panel shop-redeem"><div class="panel-head"><div><small class="eyebrow">GIFT CARD</small><h3>Redeem a code</h3></div></div><form method="post" action="/wallet/redeem" class="shop-redeem-row" autocomplete="off"><input name="code" maxlength="40" placeholder="Enter your code" autocapitalize="characters" spellcheck="false" required aria-label="Gift card code"><button class="primary" type="submit">Redeem</button></form></section>`;
   return purchaseForms(base.layout({title:'Shop',user,active:'shop',body:`<main class="app-shell shop-page">${notice(message)}
-    <header class="shop-head"><div class="shop-title"><span class="shop-icon" aria-hidden="true">🛒</span><div><small class="eyebrow">PURCHASE COSMETICS</small><h1>Shop</h1></div></div><div class="shop-reset">${canManage?'<a class="shop-manage" href="/admin/shop">Manage shop</a>':''}<small>NEW SHOP IN</small><div class="shop-timer" data-reset="${new Date(lineup.endMs).toISOString()}" title="Resets at ${esc(lineup.settings.resetTime)} ${esc(lineup.settings.timezone)} time"><span><b data-t="h">00</b><small>HRS</small></span><i>:</i><span><b data-t="m">00</b><small>MIN</small></span><i>:</i><span><b data-t="s">00</b><small>SEC</small></span></div></div></header>
+    <header class="shop-head"><div class="shop-title"><span class="shop-icon" aria-hidden="true">🛒</span><div><small class="eyebrow">PURCHASE COSMETICS</small><h1>Shop</h1></div></div><div class="shop-reset">${canManage?'<a class="button secondary small shop-manage" href="/admin/shop">⚙ Shop settings</a>':''}<small>NEW SHOP IN</small><div class="shop-timer" data-reset="${new Date(lineup.endMs).toISOString()}" title="Resets at ${esc(lineup.settings.resetTime)} ${esc(lineup.settings.timezone)} time"><span><b data-t="h">00</b><small>HRS</small></span><i>:</i><span><b data-t="m">00</b><small>MIN</small></span><i>:</i><span><b data-t="s">00</b><small>SEC</small></span></div></div></header>
     <nav class="shop-tabs" aria-label="Shop sections">${SHOP_TABS.map(([k,label])=>`<a class="${tab===k?'active':''}" href="/shop?tab=${k}"${tab===k?' aria-current="page"':''}>${label}</a>`).join('')}</nav>
     <section class="shop-banners"><a class="shop-banner featured" href="/shop?tab=${({avatar:'avatars',title:'titles',border:'borders',background:'backgrounds'})[featured[0]?.type]||'avatars'}"><span class="shop-banner-art">${shop.avatarArt(featured.find(x=>x.type==='avatar')?.id||'blox_classic')}</span><div><b>Featured today</b><small>${featured.length?featured.map(x=>esc(x.name)).join(' · ')+(lineup.settings.featuredDiscountPercent?' · '+lineup.settings.featuredDiscountPercent+'% off until the reset':''):'New featured items after the reset'}</small></div><span class="shop-banner-go">→</span></a><a class="shop-banner vip" href="/shop?tab=vip"><span class="vip-crown" aria-hidden="true">♛</span><div><b>Explore VIP</b><small>Gold username, priority support, more matches at once and more.</small></div><span class="shop-banner-price">${base.tokenIcon('small')}${tokenNumber(shop.shopSettings(db).vipCents)}<small>/ ${shop.shopSettings(db).vipDays} days</small></span></a></section>
     ${tab==='vip'?vipPanel:tab==='tokens'?tokensPanel:tab==='stickers'?stickersPanel:tab==='tools'?toolsPanel:grid}
@@ -981,27 +981,8 @@ function adminPlatformPage(db,user,message=''){
         <button class="primary" type="submit">Save timeout rules</button>
       </div>
     </form>
-    ${require('./roles').can(db,user,'platform')?(()=>{const ss=shop.shopSettings(db),tk=(c)=>Number(c)/100;const num=(name,label,value,attrs)=>`<label>${label}<input name="${name}" type="number" ${attrs} value="${value}" required></label>`;return `<a class="panel shop-rotation-link" href="/admin/shop"><span><b>Shop rotation</b><small>What is on sale, reset time and time zone, featured items, per-item prices.</small></span><em>Open →</em></a><form class="panel economy-controls" method="post" action="/admin/platform/shop" id="shop-settings">
-      <div class="panel-head"><div><h3>Shop &amp; VIP</h3><span>Prices for VIP, Profile tools and the Streak Shield, and what VIP gives. Changes apply to the next purchase.</span></div></div>
-      <div class="identity-fields">
-        ${num('vipTokens','VIP price · Tokens',tk(ss.vipCents),'min="0.5" max="10000" step="0.01"')}
-        ${num('vipDays','VIP length · days',ss.vipDays,'min="1" max="365" step="1"')}
-        ${num('vipMatchLimit','VIP · matches at once',ss.vipMatchLimit,'min="1" max="10" step="1"')}
-        ${num('normalMatchLimit','Without VIP · matches at once',ss.normalMatchLimit,'min="1" max="10" step="1"')}
-        ${num('vipReportDelaySeconds','VIP · report after · seconds',ss.vipReportDelaySeconds,'min="0" max="600" step="5"')}
-        ${num('resetStatsTokens','Reset Stats · Tokens',tk(ss.resetStatsCents),'min="0" max="10000" step="0.01"')}
-        ${num('resetEarningsTokens','Reset Earnings · Tokens',tk(ss.resetEarningsCents),'min="0" max="10000" step="0.01"')}
-        ${num('resetAllTokens','Reset All · Tokens',tk(ss.resetAllCents),'min="0" max="10000" step="0.01"')}
-        ${num('unlinkTokens','Unlink Game Account · Tokens',tk(ss.unlinkCents),'min="0" max="10000" step="0.01"')}
-        ${num('resetCooldownDays','Days between resets',ss.resetCooldownDays,'min="0" max="365" step="1"')}
-        ${num('streakShieldTokens','Streak Shield · Tokens',tk(ss.streakShieldCents),'min="0" max="10000" step="0.01"')}
-        ${num('streakShieldMax','Streak Shields a player can hold',ss.streakShieldMax,'min="1" max="20" step="1"')}
-        ${num('stickerSendSeconds','Seconds between stickers in chat',ss.stickerSendSeconds,'min="0" max="120" step="1"')}
-        ${num('autoWinMinutes','Unanswered report wins after · minutes',ss.autoWinMinutes,'min="1" max="60" step="1"')}
-        ${num('vipAutoWinMinutes','VIP · unanswered report wins after · minutes',ss.vipAutoWinMinutes,'min="1" max="60" step="1"')}
-        <button class="primary" type="submit">Save Shop &amp; VIP</button>
-      </div>
-    </form>
+    ${require('./roles').can(db,user,'shop')?'<a class="panel shop-rotation-link" href="/admin/shop"><span><b>Shop settings</b><small>Daily shop rotation, featured items, item prices, and Shop &amp; VIP prices.</small></span><em>Open →</em></a>':''}
+    ${require('./roles').can(db,user,'platform')?(()=>{return `
     <form class="panel economy-controls" method="post" action="/admin/platform/play" id="play-settings">
       <div class="panel-head"><div><h3>Sign-in &amp; matches</h3><span>Who can sign in, whether opponents stay hidden before the start, and the First to choices.</span></div></div>
       <div class="identity-fields">
@@ -1221,28 +1202,56 @@ function joinCodePage(db,user,{message='',code=''}={}){
   </main>`});
 }
 
-// Admin → Shop rotation (permission platform): when the shop resets, what is on sale, the
+
+// Shop & VIP prices (Admin → Shop settings, permission shop). Match rules that live in the same
+// settings (matches at once, report timers, sticker pace) stay with Platform settings holders.
+function shopPricesForm(db,user){
+  const ss=shop.shopSettings(db),tk=(c)=>Number(c)/100,plat=require('./roles').can(db,user,'platform');
+  const num=(name,label,value,attrs)=>`<label>${label}<input name="${name}" type="number" ${attrs} value="${value}" required></label>`;
+  return `<form class="panel economy-controls" method="post" action="/admin/platform/shop" id="shop-settings">
+      <div class="panel-head"><div><h3>Shop &amp; VIP</h3><span>Prices for VIP, Profile tools and the Streak Shield, and what VIP gives. Changes apply to the next purchase.</span></div></div>
+      <div class="identity-fields">
+        ${num('vipTokens','VIP price · Tokens',tk(ss.vipCents),'min="0.5" max="10000" step="0.01"')}
+        ${num('vipDays','VIP length · days',ss.vipDays,'min="1" max="365" step="1"')}
+        ${plat?num('vipMatchLimit','VIP · matches at once',ss.vipMatchLimit,'min="1" max="10" step="1"'):''}
+        ${plat?num('normalMatchLimit','Without VIP · matches at once',ss.normalMatchLimit,'min="1" max="10" step="1"'):''}
+        ${plat?num('vipReportDelaySeconds','VIP · report after · seconds',ss.vipReportDelaySeconds,'min="0" max="600" step="5"'):''}
+        ${num('resetStatsTokens','Reset Stats · Tokens',tk(ss.resetStatsCents),'min="0" max="10000" step="0.01"')}
+        ${num('resetEarningsTokens','Reset Earnings · Tokens',tk(ss.resetEarningsCents),'min="0" max="10000" step="0.01"')}
+        ${num('resetAllTokens','Reset All · Tokens',tk(ss.resetAllCents),'min="0" max="10000" step="0.01"')}
+        ${num('unlinkTokens','Unlink Game Account · Tokens',tk(ss.unlinkCents),'min="0" max="10000" step="0.01"')}
+        ${num('resetCooldownDays','Days between resets',ss.resetCooldownDays,'min="0" max="365" step="1"')}
+        ${num('streakShieldTokens','Streak Shield · Tokens',tk(ss.streakShieldCents),'min="0" max="10000" step="0.01"')}
+        ${num('streakShieldMax','Streak Shields a player can hold',ss.streakShieldMax,'min="1" max="20" step="1"')}
+        ${plat?num('stickerSendSeconds','Seconds between stickers in chat',ss.stickerSendSeconds,'min="0" max="120" step="1"'):''}
+        ${plat?num('autoWinMinutes','Unanswered report wins after · minutes',ss.autoWinMinutes,'min="1" max="60" step="1"'):''}
+        ${plat?num('vipAutoWinMinutes','VIP · unanswered report wins after · minutes',ss.vipAutoWinMinutes,'min="1" max="60" step="1"'):''}
+        <button class="primary" type="submit">Save Shop &amp; VIP</button>
+      </div>
+    </form>`;
+}
+// Admin → Shop rotation (permission shop): when the shop resets, what is on sale, the
 // featured row and per-item prices. Every change is audited.
 const SHOP_TIMEZONES=['Asia/Jerusalem','UTC','Europe/London','Europe/Paris','Europe/Berlin','Europe/Moscow','Asia/Dubai','Asia/Kolkata','Asia/Singapore','Asia/Tokyo','Australia/Sydney','America/New_York','America/Chicago','America/Denver','America/Los_Angeles','America/Sao_Paulo'];
 function shopAdminPage(db,user,message=''){
   const nowMs=Date.now(),l=shop.lineup(nowMs,db),r=l.settings;
   const zones=[...new Set([r.timezone,...SHOP_TIMEZONES])];
-  const typeLabel={avatar:'Avatars',title:'Titles',border:'Borders',background:'Backgrounds'};
-  const counts=shop.ROTATION_TYPES.map(t=>{const all=shop.ITEMS.filter(x=>x.type===t&&!x.hidden);return [t,all.filter(x=>l.onSale.has(shop.itemKey(x))).length,all.length]});
-  const preview=(item)=>item.type==='avatar'?`<span class="avatar sm has-art">${shop.avatarArt(item.id)}</span>`:item.type==='border'?avatar({...user,profileCosmetics:{...(user.profileCosmetics||{}),border:item.id}},'sm'):item.type==='background'?`<span class="sa-bg ${shop.backgroundFx(item.id)}" style="background:${esc(shop.backgroundCss(item.id))}"></span>`:shop.titleHtml(item.id);
+  const typeLabel={avatar:'Avatars',title:'Titles',border:'Borders',background:'Backgrounds',sticker:'Stickers'};
+  const counts=shop.ROTATION_TYPES.map(t=>{const all=shop.catalog(t).filter(x=>!x.hidden);return [t,all.filter(x=>l.onSale.has(shop.itemKey(x))).length,all.length]});
+  const preview=(item)=>item.type==='sticker'?`<span class="sa-sticker">${require('./stickers').stickerArt(item.id)}</span>`:item.type==='avatar'?`<span class="avatar sm has-art">${shop.avatarArt(item.id)}</span>`:item.type==='border'?avatar({...user,profileCosmetics:{...(user.profileCosmetics||{}),border:item.id}},'sm'):item.type==='background'?`<span class="sa-bg ${shop.backgroundFx(item.id)}" style="background:${esc(shop.backgroundCss(item.id))}"></span>`:shop.titleHtml(item.id);
   const row=(item)=>{const key=shop.itemKey(item),st=shop.itemStatus(r,item),price=r.items[key]?.priceCents,inShop=l.onSale.has(key),pinned=r.featured.includes(key);
     return `<tr class="${st==='off'?'sa-off':''}"><td class="sa-item">${preview(item)}<span><b>${esc(item.name)}</b><small class="rarity-${item.rarity}">${esc(shop.RARITIES[item.rarity].name)}${item.custom?' · uploaded':''}</small></span></td>
       <td><select name="status:${esc(key)}" aria-label="${esc(item.name)} in the shop">${[['rotation','In rotation'],['always','Always on sale'],['off','Off sale']].map(([v,t])=>`<option value="${v}"${st===v?' selected':''}>${t}</option>`).join('')}</select></td>
       <td><input class="sa-price" name="price:${esc(key)}" type="number" min="0.1" max="1000" step="0.05" value="${price?price/100:''}" placeholder="${item.priceCents/100}" aria-label="${esc(item.name)} price in Tokens"></td>
-      <td class="sa-center"><input type="checkbox" name="featured" value="${esc(key)}"${pinned?' checked':''} aria-label="Feature ${esc(item.name)}"></td>
+      <td class="sa-center">${item.type==='sticker'?'<span class="sa-no">—</span>':`<input type="checkbox" name="featured" value="${esc(key)}"${pinned?' checked':''} aria-label="Feature ${esc(item.name)}">`}</td>
       <td class="sa-center">${inShop?'<span class="sa-yes">On sale</span>':'<span class="sa-no">Not today</span>'}</td></tr>`};
-  const sections=shop.ROTATION_TYPES.map(t=>`<h4 class="sa-type">${typeLabel[t]}</h4><div class="sa-table-wrap"><table class="sa-table"><thead><tr><th>Item</th><th>In the shop</th><th>Price (Tokens)</th><th>Featured</th><th>Today</th></tr></thead><tbody>${shop.ITEMS.filter(x=>x.type===t&&!x.hidden).sort((a,b)=>shop.RARITIES[a.rarity].order-shop.RARITIES[b.rarity].order||a.priceCents-b.priceCents).map(row).join('')}</tbody></table></div>`).join('');
-  return base.layout({title:'Shop rotation',user,active:'admin',body:`<main class="app-shell admin-shell">${notice(message)}
-    <section class="page-head"><div><div class="eyebrow">${base.staffEyebrow(user)}</div><h1>Shop rotation</h1><p class="muted">The shop resets at the same moment for everyone. Players see the countdown in their own time.</p></div><div class="page-actions"><a class="button secondary" href="/shop">Open the Shop</a></div></section>
+  const sections=shop.ROTATION_TYPES.map(t=>`<h4 class="sa-type">${typeLabel[t]}</h4><div class="sa-table-wrap"><table class="sa-table"><thead><tr><th>Item</th><th>In the shop</th><th>Price (Tokens)</th><th>Featured</th><th>Today</th></tr></thead><tbody>${shop.catalog(t).filter(x=>!x.hidden).sort((a,b)=>shop.RARITIES[a.rarity].order-shop.RARITIES[b.rarity].order||a.priceCents-b.priceCents).map(row).join('')}</tbody></table></div>`).join('');
+  return base.layout({title:'Shop settings',user,active:'admin',body:`<main class="app-shell admin-shell">${notice(message)}
+    <section class="page-head"><div><div class="eyebrow">${base.staffEyebrow(user)}</div><h1>Shop settings</h1><p class="muted">Every tab shows ${shop.SHOP_SLOTS} items a day (5 per row, 2 rows), picked at random at the same moment for everyone. Players see the countdown in their own time.</p></div><div class="page-actions"><a class="button secondary" href="/shop">Open the Shop</a></div></section>
     ${base.adminNav('platform',db,user)}
     <section class="sa-stats">
       <article class="panel"><small>THIS SHOP</small><b>${base.localTime(new Date(l.startMs).toISOString(),'short')} → ${base.localTime(new Date(l.endMs).toISOString(),'short')}</b><span>Next reset ${base.countdown?base.countdown(new Date(l.endMs).toISOString()):''} · ${esc(r.resetTime)} ${esc(r.timezone)}</span></article>
-      <article class="panel"><small>ON SALE NOW</small><b>${counts.map(([t,n,all])=>`${n}/${all} ${typeLabel[t].toLowerCase()}`).join(' · ')}</b><span>${r.mode==='rotate'?'Daily rotation':'Everything not switched off'}</span></article>
+      <article class="panel"><small>ON SALE NOW</small><b>${counts.map(([t,n,all])=>`${n}/${all} ${typeLabel[t].toLowerCase()}`).join(' · ')}</b><span>${shop.SHOP_SLOTS} per tab: "always" items first, then a random pick</span></article>
       <article class="panel"><small>FEATURED</small><b>${l.featured.length?l.featured.map(x=>esc(x.name)).join(' · '):'None'}</b><span>${r.featured.length?'Pinned by staff':'Picked at random each reset'} · ${r.featuredDiscountPercent}% off</span></article>
     </section>
     <form class="panel sa-schedule" method="post" action="/admin/shop/schedule">
@@ -1251,19 +1260,18 @@ function shopAdminPage(db,user,message=''){
         <label><span>Time zone</span><select name="timezone">${zones.map(z=>`<option value="${esc(z)}"${z===r.timezone?' selected':''}>${esc(z.replace('_',' '))}</option>`).join('')}</select></label>
         <label><span>Reset time</span><input name="resetTime" type="time" value="${esc(r.resetTime)}" required></label>
         <label><span>Reset every · days</span><input name="everyDays" type="number" min="1" max="30" step="1" value="${r.everyDays}" required></label>
-        <label><span>What is on sale</span><select name="mode"><option value="all"${r.mode==='all'?' selected':''}>Everything not switched off</option><option value="rotate"${r.mode==='rotate'?' selected':''}>Rotation: "always" items + a random pick</option></select></label>
-        ${shop.ROTATION_TYPES.map(t=>`<label><span>Random ${typeLabel[t].toLowerCase()} per reset</span><input name="per_${t}" type="number" min="1" max="40" step="1" value="${r.perType[t]}" required></label>`).join('')}
-        <label class="sa-half"><span>Featured items (random)</span><input name="featuredCount" type="number" min="0" max="8" step="1" value="${r.featuredCount}" required></label>
-        <label class="sa-half"><span>Featured discount · %</span><input name="featuredDiscountPercent" type="number" min="0" max="90" step="1" value="${r.featuredDiscountPercent}" required></label>
+        <label><span>Featured items (random)</span><input name="featuredCount" type="number" min="0" max="8" step="1" value="${r.featuredCount}" required></label>
+        <label><span>Featured discount · %</span><input name="featuredDiscountPercent" type="number" min="0" max="90" step="1" value="${r.featuredDiscountPercent}" required></label>
       </div>
       <div class="sa-actions"><button class="primary" type="submit">Save schedule</button></div>
     </form>
     <form class="panel sa-shuffle" method="post" action="/admin/shop/shuffle" data-confirm="Pick a new random shop now? Featured items and the rotation change for everyone; the reset time stays." data-confirm-title="Shuffle the shop?" data-confirm-label="Shuffle now"><div><h3>Shuffle now</h3><span class="muted">New random items and featured row right away. Pinned and "always" items stay.</span></div><button class="secondary" type="submit">Shuffle now</button></form>
     <form class="panel sa-items" method="post" action="/admin/shop/items">
-      <div class="panel-head"><div><h3>Items</h3><span>Off sale: nobody can buy or gift it; players who own it keep it. An empty price uses the normal price. Ticked Featured items replace the random featured row.</span></div><button class="primary" type="submit">Save items</button></div>
+      <div class="panel-head"><div><h3>Items</h3><span>Always on sale: shown every day (at most ${shop.SHOP_SLOTS} per tab). Off sale: nobody can buy or gift it; players who own it keep it. An empty price uses the normal price. Ticked Featured items replace the random featured row.</span></div><button class="primary" type="submit">Save items</button></div>
       ${sections}
       <div class="sa-actions"><button class="primary" type="submit">Save items</button></div>
     </form>
+    ${shopPricesForm(db,user)}
   </main>`});
 }
 

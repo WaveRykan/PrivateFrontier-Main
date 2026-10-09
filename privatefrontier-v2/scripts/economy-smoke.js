@@ -72,7 +72,7 @@ function cashMatch(db, aId, bId, dollars, { aSource, bSource } = {}) {
 const backing = (db, uid) => 0 - journal.balance(db, 'player:' + uid + ':token_backing');
 const revenue = (db, acc) => 0 - journal.balance(db, 'revenue:' + acc);
 const critical = (db) => security.integrityCheck(db).filter((i) => i.severity === 'critical' || /backing|legacy|negative|unfunded|overpaid|double/.test(i.key)).map((i) => i.key);
-const sellTest = (db, u, cents, opts = {}) => economy.sell(db, u, { sku: 'item:test:' + (opts.sku || 'hat'), name: opts.name || 'Test hat', priceCents: cents, category: opts.category || 'shop', requestKey: opts.requestKey || null, payWith: opts.payWith || 'tokens', deliver: opts.deliver || (() => { u.testItems = [...(u.testItems || []), opts.sku || 'hat']; }) });
+const sellTest = (db, u, cents, opts = {}) => economy.sell(db, u, { sku: 'item:test:' + (opts.sku || 'hat'), name: opts.name || 'Test hat', priceCents: cents, category: opts.category || 'shop', requestKey: opts.requestKey || null, payWith: opts.payWith || 'tokens', testOverride: true, deliver: opts.deliver || (() => { u.testItems = [...(u.testItems || []), opts.sku || 'hat']; }) });
 
 // ---------------------------------------------------------------------------------------------
 scenario(1, 'a new account starts with 0 Tokens and $0', () => {
@@ -138,7 +138,7 @@ scenario(8, 'a duplicate shop request is charged and delivered once', () => {
   assert.deepEqual(a.testItems, ['hat']);
   assert.equal(revenue(db, 'shop'), 300);
   // The real shop route path, double clicked.
-  const item = shop.ITEMS.find((i) => !i.hidden && shop.priceFor(i).priceCents <= 300);
+  const item = shop.ITEMS.find((i) => !i.hidden && shop.onSale(i) && shop.priceFor(i).priceCents <= 300);
   assert.ok(shop.buyItem(db, a, item.type, item.id, Date.now(), { requestKey: 'rk-2' }).ok);
   assert.ok(shop.buyItem(db, a, item.type, item.id, Date.now(), { requestKey: 'rk-2' }).error, 'owned now, so a second order is refused');
 });
@@ -490,7 +490,7 @@ scenario('36-37', 'reserves count each obligation once, and revenue is never als
 scenario(38, 'a refund after shop spending reverses the records', () => {
   const db = world(); const a = U(db, 1);
   buy(db, 'usr_01', 'pkg_10');
-  const item = shop.ITEMS.find((i) => !i.hidden && shop.priceFor(i).priceCents <= 600);
+  const item = shop.ITEMS.find((i) => !i.hidden && shop.onSale(i) && shop.priceFor(i).priceCents <= 600);
   const r = shop.buyItem(db, a, item.type, item.id);
   assert.ok(r.ok);
   const price = shop.priceFor(item).priceCents;
@@ -518,7 +518,7 @@ scenario(39, 'cancelled or unfulfilled subscriptions and products are handled', 
   assert.equal(0 - journal.balance(db, 'deferred:sale:' + r.order.id), 0, 'nothing left unearned');
   // A product paid directly that cannot be delivered stays unearned and is flagged.
   const b = U(db, 2);
-  const item = shop.ITEMS.find((i) => !i.hidden);
+  const item = shop.ITEMS.find((i) => !i.hidden && shop.onSale(i));
   shop.giveItem(b, item);
   const o = buy(db, 'usr_02', null, { kind: 'product', sku: 'item:' + item.type + ':' + item.id });
   const sale = economy.sales(db).find((x) => x.id === o.saleId);

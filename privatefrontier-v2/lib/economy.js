@@ -140,10 +140,14 @@ const REVENUE = { shop: 'revenue:shop', vip: 'revenue:vip', services: 'revenue:s
 function sales(db) { const f = fin(db); f.shopOrders = Array.isArray(f.shopOrders) ? f.shopOrders : []; return f.shopOrders; }
 function cashAvailable(db, userId) { return 0 - journal.balance(db, 'player:' + userId + ':cash:available'); }
 
-function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, deliver, type = 'shop_purchase', note = '', recipientId = null }, nowMs = Date.now()) {
+function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, deliver, type = 'shop_purchase', note = '', recipientId = null, testOverride = false }, nowMs = Date.now()) {
   const finance = require('./finance');
   const price = Math.round(Number(priceCents));
   if (!Number.isSafeInteger(price) || price <= 0) return { error: 'This item has no price.' };
+  // A player under a payment hold (refund or chargeback being sorted out) cannot turn Tokens or
+  // Real Money into goods; paying with Real Money also needs real money to be open.
+  if (require('./payments').onHold(db, user.id)) return { error: 'Purchases are paused on your account while a payment is being checked. Contact support.' };
+  if (payWith === 'cash') { const o = require('./cash').open(db, { testOverride }); if (o.error) return o; }
   if (requestKey) {
     const done = sales(db).find((o) => o.userId === user.id && o.requestKey === String(requestKey));
     if (done) return done.status === 'delivered' ? { ok: true, duplicate: true, order: done } : { error: 'This purchase was already handled.' };

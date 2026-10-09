@@ -110,7 +110,7 @@ function issuedPage(db, user, r) {
   const byActor = new Map();
   for (const e of rows) { const k = e.actorUserId || 'system'; byActor.set(k, (byActor.get(k) || 0) + Number(e.amountCents)); }
   return shell(db, user, 'Tokens given', 'issued', `${rangeBar(r, '/admin/analytics/issued')}
-    <section class="panel"><div class="panel-head"><div><h3>${esc(tok(total))} given in this range</h3><span>${[...byActor.entries()].map(([k, v]) => (k === 'system' ? 'System (prizes, old starting credits)' : '@' + (player(db, k)?.username || k)) + ': ' + tok(v)).join(' · ') || 'Nothing given.'}</span></div></div>
+    <section class="panel"><div class="panel-head"><div><h3>${esc(tok(total))} given in this range</h3><span>${[...byActor.entries()].map(([k, v]) => (k === 'system' ? 'System (prizes, old starting credits)' : '@' + esc(player(db, k)?.username || k)) + ': ' + tok(v)).join(' · ') || 'Nothing given.'}</span></div></div>
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Given by</th><th>To</th><th>Amount</th><th>Funding class</th><th>Type</th><th>Why</th><th>Transaction</th></tr></thead><tbody>${rows.slice(0, 1000).map((e) => `<tr><td>${t(e.createdAt, 'datetime')}</td><td>${e.actorUserId ? '@' + esc(player(db, e.actorUserId)?.username || e.actorUserId) : 'System'}</td><td>@${esc(player(db, e.userId)?.username || e.userId)}</td><td>${esc(tok(e.amountCents))}</td><td>${esc(finance.POOL_LABELS[finance.poolOf(e)])}</td><td>${esc(e.type)}</td><td>${esc(e.note || '')}</td><td><code>${esc(e.id)}</code></td></tr>`).join('') || '<tr><td colspan="8" class="sec-empty">No Tokens were given in this range.</td></tr>'}</tbody></table></div></section>`);
 }
 

@@ -34,7 +34,7 @@ function makeBox(mutate) {
 
 async function boot(box, env) {
   const port = 4700 + Math.floor(Math.random() * 800);
-  const child = spawn(process.execPath, ['server.js'], { cwd: box, stdio: 'ignore', env: { PATH: process.env.PATH, PORT: String(port), NODE_ENV: 'development', PF_QUIET_SECURITY_LOG: '1', BOT_API_KEY: BOT_KEY, ...env } });
+  const child = spawn(process.execPath, ['server.js'], { cwd: box, stdio: 'ignore', env: { PATH: process.env.PATH, PORT: String(port), NODE_ENV: 'development', PF_QUIET_SECURITY_LOG: '1', PF_EVENT_SAVE_MS: '0', BOT_API_KEY: BOT_KEY, ...env } });
   children.add(child);
   for (let i = 0; i < 80; i++) {
     await wait(200);

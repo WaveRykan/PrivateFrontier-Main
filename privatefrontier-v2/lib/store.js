@@ -123,6 +123,15 @@ function normalizeDb(db) {
     if (db.settings.shop && Number(db.settings.shop.unlinkCents) === 200) db.settings.shop.unlinkCents = 300;
     db.settings.unlinkFee3 = true;
   }
+  // Owner request (October 2026): Admins and Mods can open the Shop settings. Added once to role
+  // permissions the owner already saved; the owner can still take it away on the Roles page.
+  if (!db.settings.shopPermissionAdded) {
+    for (const role of ['admin', 'mod']) {
+      const saved = db.settings.rolePermissions?.[role];
+      if (Array.isArray(saved) && !saved.includes('shop')) saved.push('shop');
+    }
+    db.settings.shopPermissionAdded = true;
+  }
   // Owner request (October 2026): a two-step code keeps finance changes open for 30 minutes
   // instead of 10. A window still on the old default moves once; another value the owner
   // chose in Admin → Finance is kept.
@@ -440,14 +449,18 @@ function ensureDb() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   if (fs.existsSync(DB_FILE)) return;
   if (restoreFromBackup('missing')) return;
-  fs.writeFileSync(DB_FILE, JSON.stringify(defaultDb(), null, 2));
+  fs.writeFileSync(DB_FILE, JSON.stringify(defaultDb(), null, 2), { mode: 0o600 });
 }
 
 // Written with fsync before the rename, so a power cut cannot leave a half-written file.
 function writeDbFile(json) {
   const temp = `${DB_FILE}.tmp`;
   const fd = fs.openSync(temp, 'w', 0o600);
-  try { fs.writeSync(fd, json); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  // writeFileSync on the descriptor keeps writing until every byte is out (a single writeSync
+  // can stop short on a full disk); the size is checked before the old file is replaced.
+  const bytes = Buffer.from(json, 'utf8');
+  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  if (fs.statSync(temp).size !== bytes.length) { try { fs.unlinkSync(temp); } catch {} throw new Error('The database write was incomplete (is the disk full?). The previous file was kept.'); }
   fs.renameSync(temp, DB_FILE);
   try { const dir = fs.openSync(DATA_DIR, 'r'); try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); } } catch {}
 }
@@ -472,6 +485,7 @@ function loadDb() {
     if (!parsed) throw err;
   }
   liveDb = normalizeDb(parsed);
+  dataVersion++;
   // PostgreSQL is the authority for money records: add anything it has that the file lacks.
   try { require('./financeStore').reconcileLoaded(liveDb); } catch {}
   liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
@@ -486,6 +500,7 @@ function saveDb(db) {
   try { require('./financeStore').commit(data); } catch (err) { discardUncommitted(); throw err; }
   writeDbFile(JSON.stringify(data, null, 2));
   liveDb = db;
+  dataVersion++;
   liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
   try { require('./security').writeLedgerHead(db); } catch {}
 }
@@ -494,6 +509,7 @@ function saveDb(db) {
 // save to write out: the next loadDb() reads the last saved file again. Safe because every
 // state-changing request runs on its own (lib/security.js serialize).
 function discardUncommitted() {
+  dataVersion++;
   liveDb = null;
   liveDbMtimeMs = 0;
 }
@@ -638,16 +654,42 @@ function addMatchEvent(match, type, text, actorUserId = null, meta = null) {
   match.events.push(event);
   return event;
 }
-function userMatches(db, userId) { return db.matches.filter((m) => matchPlayerIds(m).includes(userId)); }
+function userMatches(db, userId, idx = null) { return idx ? (idx.matchesByUser.get(userId) || []) : db.matches.filter((m) => matchPlayerIds(m).includes(userId)); }
+
+// Read-only pages that show many players at once (leaderboard, dashboard, player search) use
+// one index of every player's matches and ledger entries instead of scanning everything once
+// per player. It is rebuilt after every save or reload (dataVersion), and request handlers that
+// change data never use it.
+let dataVersion = 0;
+// Per database object (tests and tools keep several) and per data version.
+const memoStore = new WeakMap();
+function memo(db, key, build) {
+  if (!db || typeof db !== 'object') return build();
+  let store = memoStore.get(db);
+  if (!store || store.version !== dataVersion) { store = { version: dataVersion, values: new Map() }; memoStore.set(db, store); }
+  if (store.values.has(key)) return store.values.get(key);
+  if (store.values.size > 200) store.values.clear();
+  const value = build();
+  store.values.set(key, value);
+  return value;
+}
+function statsIndex(db) {
+  return memo(db, 'statsIndex', () => {
+    const matchesByUser = new Map(), ledgerByUser = new Map();
+    for (const m of db.matches || []) for (const uid of matchPlayerIds(m)) { if (!matchesByUser.has(uid)) matchesByUser.set(uid, []); matchesByUser.get(uid).push(m); }
+    for (const e of db.ledger || []) { if (!e.userId) continue; if (!ledgerByUser.has(e.userId)) ledgerByUser.set(e.userId, []); ledgerByUser.get(e.userId).push(e); }
+    return { matchesByUser, ledgerByUser };
+  });
+}
 // One win streak across every kind of match (1v1, 2v2 and tournament matches): each win adds
 // one, a loss resets it, refunds and no contests do not count. A loss covered by a Streak
 // Shield (user.streakProtectedMatchIds) neither adds nor resets. "Reset stats" in the Shop
 // starts the count again from user.statsResetAt.
-function streakOf(db, userId) {
+function streakOf(db, userId, idx = null) {
   const user = (db.users || []).find((u) => u.id === userId);
   const protectedIds = new Set(user?.streakProtectedMatchIds || []);
   const since = Date.parse(user?.statsResetAt || 0) || 0;
-  const settled = userMatches(db, userId)
+  const settled = userMatches(db, userId, idx)
     .filter((m) => m.status === 'settled' && Date.parse(m.settledAt || m.createdAt || 0) >= since)
     .sort((a, b) => Date.parse(a.settledAt || a.createdAt || 0) - Date.parse(b.settledAt || b.createdAt || 0));
   let current = 0, best = 0;
@@ -658,18 +700,18 @@ function streakOf(db, userId) {
   }
   return { current, best };
 }
-function userStats(db, userId) {
+function userStats(db, userId, idx = null) {
   const user = (db.users || []).find((u) => u.id === userId);
   const statsSince = Date.parse(user?.statsResetAt || 0) || 0;
   const earningsSince = Date.parse(user?.earningsResetAt || 0) || 0;
-  const settled = userMatches(db, userId).filter((m) => m.status === 'settled' && Date.parse(m.settledAt || m.createdAt || 0) >= statsSince);
+  const settled = userMatches(db, userId, idx).filter((m) => m.status === 'settled' && Date.parse(m.settledAt || m.createdAt || 0) >= statsSince);
   const wins = settled.filter((m) => (Array.isArray(m.winnerPlayerIds) && m.winnerPlayerIds.includes(userId)) || m.winnerId === userId).length;
   const losses = settled.length - wins;
-  const ledger = db.ledger.filter((e) => e.userId === userId && Date.parse(e.createdAt || 0) >= earningsSince);
+  const ledger = (idx ? (idx.ledgerByUser.get(userId) || []) : db.ledger).filter((e) => e.userId === userId && Date.parse(e.createdAt || 0) >= earningsSince);
   const earnedCents = ledger.filter((e) => ['match_prize','decision_reversal'].includes(e.type)).reduce((s,e)=>s+Number(e.amountCents||0),0);
   const feesPaidEntryCents = settled.reduce((sum, m) => sum + Number(m.entryCents || 0), 0);
   const profitCents = ledger.filter((e) => ['match_lock','match_prize','match_refund','decision_reversal'].includes(e.type)).reduce((s,e)=>s+Number(e.amountCents||0),0);
-  const { current: streak, best: bestStreak } = streakOf(db, userId);
+  const { current: streak, best: bestStreak } = streakOf(db, userId, idx);
   return { matches: settled.length, wins, losses, earnedCents, profitCents, streak, bestStreak, feesPaidEntryCents };
 }
 
@@ -700,4 +742,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { memo, statsIndex, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

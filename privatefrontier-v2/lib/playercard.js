@@ -34,18 +34,18 @@ function payoutOf(match, userId) {
   return Math.floor(Number(match.prizeCents || 0) / winners);
 }
 
-function settledMatchesFor(db, userId, sinceMs = 0) {
-  return (db.matches || [])
+function settledMatchesFor(db, userId, sinceMs = 0, idx = null) {
+  return (idx ? (idx.matchesByUser.get(userId) || []) : (db.matches || []))
     .filter((m) => m.status === 'settled' && matchPlayerIds(m).includes(userId) && Date.parse(m.settledAt || m.createdAt || 0) >= sinceMs)
     .sort((a, b) => Date.parse(a.settledAt || a.createdAt || 0) - Date.parse(b.settledAt || b.createdAt || 0));
 }
 
 // Win/loss, Token and streak numbers for one player over a period ("all" or "month").
-function playerStats(db, userId, period = 'all') {
+function playerStats(db, userId, period = 'all', idx = null) {
   const user = (db.users || []).find((u) => u.id === userId);
   const statsSince = Date.parse(user?.statsResetAt || 0) || 0, earningsSince = Date.parse(user?.earningsResetAt || 0) || 0;
   const since = Math.max(period === 'month' ? monthStartMs() : 0, statsSince);
-  const list = settledMatchesFor(db, userId, Math.min(since, Math.max(period === 'month' ? monthStartMs() : 0, earningsSince)));
+  const list = settledMatchesFor(db, userId, Math.min(since, Math.max(period === 'month' ? monthStartMs() : 0, earningsSince)), idx);
   const protectedIds = new Set(user?.streakProtectedMatchIds || []);
   let wins = 0, losses = 0, playedCents = 0, earnedCents = 0, tournamentRoundWins = 0, run = 0, best = 0;
   for (const m of list) {
@@ -60,9 +60,9 @@ function playerStats(db, userId, period = 'all') {
     playedCents += Number(m.entryCents || 0);
     earnedCents += payoutOf(m, userId);
   }
-  if (period !== 'month') { const s = streakOf(db, userId); run = s.current; best = s.best; }
+  if (period !== 'month') { const s = streakOf(db, userId, idx); run = s.current; best = s.best; }
   const matches = wins + losses;
-  const tournamentEarnedCents = (db.ledger || [])
+  const tournamentEarnedCents = (idx ? (idx.ledgerByUser.get(userId) || []) : (db.ledger || []))
     .filter((e) => e.userId === userId && e.type === 'tournament_prize' && Date.parse(e.createdAt || 0) >= Math.max(period === 'month' ? monthStartMs() : 0, earningsSince))
     .reduce((sum, e) => sum + Math.max(0, Number(e.amountCents || 0)), 0);
   const profitCents = earnedCents - playedCents;
@@ -176,12 +176,16 @@ function searchPlayers(db, rawQuery, { limit = 10, includeHidden = false } = {})
       if (score > bestScore) { bestScore = score; matchedOn = 'Discord ID'; }
     }
     if (!bestScore) continue;
-    const stats = playerStats(db, u.id, 'all');
-    const strength = (progression.tierFor(u).key === 'unranked' ? 0 : progression.ratingOf(u)) * 1000 + stats.wins;
-    results.push({ user: u, matchedOn, score: bestScore, strength, stats });
+    results.push({ user: u, matchedOn, score: bestScore, rating: progression.tierFor(u).key === 'unranked' ? 0 : progression.ratingOf(u) });
   }
-  results.sort((a, b) => b.score - a.score || b.strength - a.strength || String(a.user.username).localeCompare(String(b.user.username)));
-  return results.slice(0, limit);
+  // Stats (a scan of the player's matches) only for the few names that can reach the list,
+  // from the shared index: typing in the search box stays cheap however big the site gets.
+  results.sort((a, b) => b.score - a.score || b.rating - a.rating || String(a.user.username).localeCompare(String(b.user.username)));
+  const idx = require('./store').statsIndex(db);
+  const top = results.slice(0, Math.max(limit * 3, limit + 10));
+  for (const r of top) { r.stats = playerStats(db, r.user.id, 'all', idx); r.strength = r.rating * 1000 + r.stats.wins; }
+  top.sort((a, b) => b.score - a.score || b.strength - a.strength || String(a.user.username).localeCompare(String(b.user.username)));
+  return top.slice(0, limit);
 }
 
 module.exports = { DAY_MS, monthStartMs, isVip, playerStats, rankPosition, headToHead, cardData, compareData, searchPlayers, robloxOf };
