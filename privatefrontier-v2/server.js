@@ -1638,6 +1638,10 @@ async function handler(req, res) {
     req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, currentUser
   })) return;
 
+  if (await require('./lib/sandboxRoutes').handle({
+    req, res, pathname, db, saveDb, redirect, parseBody, requireUser, requirePermission
+  })) return;
+
   if (await require('./lib/paymentRoutes').handle({
     req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser, views
   })) return;
@@ -2704,11 +2708,13 @@ setInterval(() => {
 }, 5000).unref();
 setTimeout(() => { try { runProtectionJobs(); } catch (err) { console.error('[protection jobs]', err); } }, 3000).unref();
 // Payouts: approved withdrawals go to the payout provider, unknown ones are reconciled (lib/cash.js).
+// PAYOUT_TICK_MS (outside production only, at least 1 s) lets tests run the job sooner.
+const PAYOUT_TICK_MS = process.env.NODE_ENV !== 'production' && Number(process.env.PAYOUT_TICK_MS) >= 1000 ? Number(process.env.PAYOUT_TICK_MS) : 60000;
 setInterval(() => {
   const cash = require('./lib/cash');
   cash.processPayouts(loadDb, saveDb).catch((err) => console.error('[payouts]', err));
   cash.reconcileUnknownQueued(loadDb, saveDb).catch((err) => console.error('[payout reconcile]', err));
-}, 60000).unref();
+}, PAYOUT_TICK_MS).unref();
 
 setInterval(() => {
   try {

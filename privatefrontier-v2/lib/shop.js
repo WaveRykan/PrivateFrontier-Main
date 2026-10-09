@@ -440,9 +440,14 @@ function tipsSentToday(db, userId, nowMs = Date.now()) {
     .reduce((sum, e) => sum + Math.abs(Number(e.amountCents || 0)), 0);
 }
 
-function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, nowMs = Date.now() } = {}) {
+// requestKey (a one-time key from the form) makes a double click or a retried request a no-op.
+function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, nowMs = Date.now(), requestKey = null } = {}) {
   const cents = Math.round(Number(amountCents));
+  // With a request key the tip id is derived from it, so a repeat finds the tip already sent.
+  const keyedId = requestKey ? 'tip_' + require('crypto').createHash('sha256').update(sender.id + ':' + String(requestKey).slice(0, 80)).digest('hex').slice(0, 16) : null;
+  if (keyedId) { const done = db.ledger.find((e) => e.type === 'tip_sent' && e.userId === sender.id && e.tipId === keyedId); if (done) return { ok: true, duplicate: true, amountCents: db.ledger.filter((e) => e.groupId === done.groupId).reduce((s, e) => s - Number(e.amountCents), 0), at: done.createdAt }; }
   if (!isVip(sender, nowMs)) return { error: 'VIP membership is required to send tips.', code: 'vip' };
+  if (require('./payments').onHold(db, sender.id)) return { error: 'Your account has a payment hold. Contact support.' };
   if (!recipient || recipient.bannedAt) return { error: 'That player cannot receive tips.' };
   if (recipient.id === sender.id) return { error: 'You cannot tip yourself.' };
   if (['restricted', 'suspended'].includes(String(sender.accountStanding || ''))) return { error: 'Your account cannot send tips right now.' };
@@ -454,7 +459,7 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
   const left = TIP_DAILY_LIMIT_CENTS - tipsSentToday(db, sender.id, nowMs);
   if (cents > left) return { error: left > 0 ? 'You can tip ' + money(left) + ' more today (limit ' + money(TIP_DAILY_LIMIT_CENTS) + ' a day).' : 'You reached today\'s tip limit of ' + money(TIP_DAILY_LIMIT_CENTS) + '.' };
   if (sharedNetwork) return { error: 'Tips between accounts on the same internet connection are not allowed.' };
-  const tipId = id('tip');
+  const tipId = keyedId || id('tip');
   // A tip is a transfer: legacy Tokens arrive as legacy, backed Tokens arrive backed and their
   // $1-per-Token backing moves with them. Nothing is created or lost.
   finance.transfer(db, { fromId: sender.id, toId: recipient.id, amountCents: cents, outType: 'tip_sent', inType: 'tip_received', note: 'Tip to @' + recipient.username, inNote: 'Tip from @' + sender.username, tipId });

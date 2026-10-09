@@ -80,20 +80,23 @@ function open(db, { testOverride = false } = {}) {
   return { ok: true };
 }
 
-function blockers(db, user, feature, req = null) {
+// countryChecked: the country was already checked with this player's own request moments ago
+// (a Rematch/Double vote), because the lock itself runs in another player's request.
+function blockers(db, user, feature, req = null, { countryChecked = false } = {}) {
   const payments = require('./payments');
   if (payments.onHold(db, user.id)) return 'Your account has a payment hold. Contact support.';
   if (['restricted', 'suspended'].includes(String(user.accountStanding || '')) || user.bannedAt) return 'Your account cannot use Real Money right now.';
+  if (countryChecked) return '';
   try { const m = require('./countries').blockMessage(db, req, user, feature); if (m) return m; } catch { return 'Real Money is not available in your country yet.'; }
   return '';
 }
 
 // ---------------- cash stakes ----------------
 // Can this player stake `cents` in a cash match? Returns '' or the reason.
-function stakeProblem(db, user, cents, { req = null, testOverride = false } = {}) {
+function stakeProblem(db, user, cents, { req = null, testOverride = false, countryChecked = false } = {}) {
   const o = open(db, { testOverride }); if (o.error) return o.error;
   if (!Number.isSafeInteger(cents) || cents < CASH_MIN_STAKE || cents > CASH_MAX_STAKE) return 'Cash entries are ' + usd(CASH_MIN_STAKE) + ' to ' + usd(CASH_MAX_STAKE) + '.';
-  if (!testOverride) { const b = blockers(db, user, 'cash_match', req); if (b) return b; if (!require('./terms').accepted(db, user, 'cash')) return 'Accept the cash-prize match terms first (/terms/money/cash).'; }
+  if (!testOverride) { const b = blockers(db, user, 'cash_match', req, { countryChecked }); if (b) return b; if (!require('./terms').accepted(db, user, 'cash')) return 'Accept the cash-prize match terms first (/terms/money/cash).'; }
   const have = cashBalances(db, user.id).available + tokenStakeCents(db, user.id);
   if (have < cents) return 'You need ' + usd(cents) + ' of Real Money or purchased, cleared Tokens. Promotional Tokens can’t be used in cash-prize matches.';
   return '';

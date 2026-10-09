@@ -89,6 +89,7 @@ function financePage(db, user, session, message = '') {
     ${owner ? `<section class="panel" id="pause"><div class="panel-head"><div><h3>Emergency pause</h3><span>Stops new cash matches, funded promotions and payouts at once. Nothing is deleted; refunds keep working.</span></div></div><div class="panel-body"><form method="post" action="/admin/finance/pause" class="fin-inline" data-confirm="${s.emergencyPause ? 'Resume real-money activity?' : 'Pause all new real-money activity now?'}" data-confirm-tone="danger"><input type="hidden" name="paused" value="${s.emergencyPause ? '0' : '1'}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required${lock}><button class="${s.emergencyPause ? 'primary' : 'danger'}" type="submit"${lock}>${s.emergencyPause ? 'Resume' : 'Pause now'}</button></form></div></section>` : ''}
     <section class="panel" id="settings"><div class="panel-head"><div><h3>Financial settings</h3><span>Limits for withdrawals, holds, reserves and owner safety. Saved values apply to new actions.</span></div></div><div class="panel-body">${settingsForm}</div></section>
     ${positionPanel(db, owner, lock)}
+    ${sandboxPanel(db, owner, lock)}
     <section class="panel" id="grants"><div class="panel-head"><div><h3>Grants</h3><span>Every granted Token is backed by $1 of available business money, set aside the moment you grant. Without enough, the grant is refused. ${usd(require('./economy').position(db).available)} is available now.</span></div></div><div class="panel-body">
       ${owner ? `<form method="post" action="/admin/finance/grants" class="fin-grant" data-confirm="Make this grant? It is recorded permanently."><label class="field"><span>Player (@username)</span><input name="username" required maxlength="40"${lock}></label><label class="field"><span>What</span><select name="kind"${lock}><option value="funded_tokens">Backed Tokens</option><option value="cash">Real Money (USD)</option></select></label><label class="field"><span>Amount</span><input type="number" name="amount" min="0.01" step="0.01" required${lock}></label><label class="field fin-wide"><span>Reason</span><input name="reason" minlength="5" maxlength="500" required${lock}></label><label class="field"><span>Internal reference (optional)</span><input name="reference" maxlength="120"${lock}></label><button class="primary" type="submit"${lock}>Grant</button></form>` : ''}
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>What</th><th>Amount</th><th>Reason</th><th>By</th><th>Status</th></tr></thead><tbody>${grantRows}</tbody></table></div></div></section>
@@ -180,6 +181,29 @@ function paymentsPanels(db, user, owner, lock) {
     </div></section>
     <section class="panel" id="orders"><div class="panel-head"><div><h3>Orders</h3><span>Moved forward only by verified provider events. ${exposures.length ? esc(exposures.length) + ' open exposure(s) from refunds or chargebacks after spending.' : 'No open exposures.'}</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>What</th><th>Tokens</th><th>Price</th><th>Provider</th><th>Status</th></tr></thead><tbody>${orderRows}</tbody></table></div></section>`;
+}
+
+// Sandbox money mode (development and preview only): the owner plays the payment provider's
+// part. Each button sends a correctly signed provider event through the real webhook handler.
+function sandboxPanel(db, owner, lock) {
+  if (!require('./sandbox').on()) return '';
+  const f = fa.ensure(db);
+  const orders = (f.orders || []).filter((o) => o.provider === 'testpay' && ['captured', 'settled', 'disputed', 'cleared', 'dispute_won'].includes(o.status)).slice().reverse().slice(0, 15);
+  const btn = (o, action, label, tone = 'secondary') => `<button class="${tone} small" type="submit" name="action" value="${action}"${lock}>${label}</button>`;
+  const orderRows = orders.map((o) => {
+    const who = player(db, o.userId);
+    const acts = [o.status === 'captured' ? btn(o, 'settle', 'Settle') : '', ['captured', 'settled', 'cleared', 'dispute_won'].includes(o.status) ? btn(o, 'refund', 'Refund') + btn(o, 'dispute', 'Open dispute') : '', o.status === 'disputed' ? btn(o, 'dispute_won', 'Dispute won') + btn(o, 'chargeback', 'Chargeback', 'danger') : '', ['captured', 'settled', 'cleared'].includes(o.status) ? btn(o, 'chargeback', 'Chargeback', 'danger') : ''].join('');
+    return `<tr><td>${t(o.createdAt)}</td><td>${who ? '@' + esc(who.username) : esc(o.userId)}</td><td>${esc(o.kind)}</td><td>${usd(o.totalCents || o.priceCents)}</td><td>${esc(o.status)}${o.instant ? ' · instant' : ''}</td><td><form method="post" action="/admin/finance/sandbox/order" class="fin-inline"><input type="hidden" name="orderId" value="${esc(o.id)}">${o.status === 'captured' ? `<input type="number" name="feeDollars" min="0" step="0.01" placeholder="Fee $" aria-label="Provider fee in dollars" class="fin-fee"${lock}>` : ''}${acts}</form></td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="sec-empty">No test payments yet. Players pay test orders from the order page.</td></tr>';
+  const payouts = (f.withdrawals || []).filter((w) => ['processing', 'unknown'].includes(w.status)).slice(0, 15);
+  const payoutRows = payouts.map((w) => {
+    const who = player(db, w.userId);
+    return `<tr><td>${t(w.createdAt)}</td><td>${who ? '@' + esc(who.username) : esc(w.userId)}</td><td>${usd(w.payoutCents ?? w.amountCents)}</td><td>${esc(w.status)}${w.payoutRef ? '' : ' · waiting to be sent'}</td><td><form method="post" action="/admin/finance/sandbox/payout" class="fin-inline"><input type="hidden" name="withdrawalId" value="${esc(w.id)}"><button class="secondary small" type="submit" name="action" value="paid"${lock}${w.payoutRef ? '' : ' disabled'}>Confirm paid</button><button class="danger small" type="submit" name="action" value="failed"${lock}${w.payoutRef ? '' : ' disabled'}>Fail payout</button></form></td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="sec-empty">No payouts are waiting for the test provider.</td></tr>';
+  return `<section class="panel sandbox-panel" id="sandbox"><div class="panel-head"><div><h3>Sandbox (test money)</h3><span>Sandbox mode is on: the test provider stands in for a real one. Settling, refunds, disputes, chargebacks and payout answers below are signed provider events, handled by the same code a live provider would use. ${owner ? '' : 'Only the owner can use these.'}</span></div></div>
+    <div class="panel-body"><p class="muted">Start by paying business money in (Business money panel above) and settling it: cash features stay closed until settled money covers everything owed plus the reserve.</p>
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>Kind</th><th>Total</th><th>Status</th><th>Provider event</th></tr></thead><tbody>${orderRows}</tbody></table></div>
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Payout</th><th>Status</th><th>Provider answer</th></tr></thead><tbody>${payoutRows}</tbody></table></div></div></section>`;
 }
 
 // Shown once while setting up two-step codes. The secret is never stored in plain text.

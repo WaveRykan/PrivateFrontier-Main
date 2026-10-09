@@ -42,8 +42,9 @@ async function handle(ctx) {
     const auth = requireUser(req, res, db); if (!auth) return true;
     const body = await parseBody(req);
     const cents = Math.round(Number(body.amount) * 100);
+    if (body.acceptWithdrawTerms === '1') require('./terms').accept(db, auth.user, 'withdrawals', req);
     const r = require('./cash').requestWithdrawal(db, auth.user, cents, { requestKey: String(body.requestKey || '').slice(0, 80) || null, req });
-    if (!r.error) saveDb(db);
+    if (!r.error || body.acceptWithdrawTerms === '1') saveDb(db);
     return redirect(res, '/wallet?msg=' + encodeURIComponent(r.error || (r.duplicate ? 'That withdrawal was already requested.' : 'Withdrawal requested. The money is reserved while it is processed.')) + '#real-money'), true;
   }
   const wCancel = pathname.match(/^\/wallet\/withdrawals\/(wdr_[a-f0-9]{16})\/cancel$/);
@@ -59,7 +60,7 @@ async function handle(ctx) {
     const auth = requireUser(req, res, db); if (!auth) return true;
     const order = (db.finance?.orders || []).find((o) => o.id === orderView[1]);
     if (!order || order.userId !== auth.user.id) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
-    return send(res, 200, views.orderPage(db, auth.user, order)), true;
+    return send(res, 200, views.orderPage(db, auth.user, order, url.searchParams.get('msg') || '')), true;
   }
   return false;
 }

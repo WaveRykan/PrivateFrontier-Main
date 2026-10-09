@@ -5432,3 +5432,19 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 @media(max-width:620px){.an-charts,.an-stats{grid-template-columns:minmax(0,1fr)}.an-custom{margin-left:0}}
 .an-custom input[type=date]{width:150px;flex:0 0 auto}
 .an-empty{margin:0;padding:40px 0;text-align:center;font-size:13px;color:var(--ink-3)}
+
+/* ---------- Connected money (fin11): sandbox banner, order totals, Real Money setup ---------- */
+.sandbox-banner{position:relative;z-index:5;margin:0 auto;padding:6px 16px;background:#3b2a07;color:#ffd98a;border-bottom:1px solid #6b4d10;font-size:13px;text-align:center}
+.sandbox-banner b{margin-right:8px;letter-spacing:.08em}
+.order-total{max-width:360px;margin-bottom:12px}
+.order-total td:last-child,.order-total th:last-child{text-align:right}
+.sandbox-pay{margin:12px 0;padding:12px;border:1px dashed #6b4d10;border-radius:8px}
+.sandbox-pay .fin-inline{display:flex;flex-wrap:wrap;gap:8px}
+.cash-setup{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.cash-setup>div{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--line,#26324a);border-radius:8px;min-width:0}
+.cash-setup small{font-size:12px;letter-spacing:.08em;color:var(--muted,#8b95a7)}
+.cash-setup .fin-inline{display:flex;flex-wrap:wrap;gap:6px}
+.cash-setup .fin-inline input{flex:1 1 140px;min-width:0}
+.sandbox-panel .fin-inline{display:flex;flex-wrap:wrap;gap:6px}
+.fin-fee{width:6rem}
+@media (max-width:640px){.cash-setup{grid-template-columns:1fr}}

@@ -166,7 +166,8 @@
   }
   async function sendTip(username, cents, button) {
     button.disabled = true;
-    const body = new URLSearchParams({ username, amountPreset: 'custom', amountTokens: String(cents / 100) });
+    if (!button.dataset.requestKey) button.dataset.requestKey = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/[^a-z0-9]/gi, '');
+    const body = new URLSearchParams({ username, amountPreset: 'custom', amountTokens: String(cents / 100), requestKey: button.dataset.requestKey });
     try {
       const res = await fetch('/wallet/tip', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } });
       const data = await res.json().catch(() => ({}));

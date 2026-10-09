@@ -278,8 +278,10 @@ function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryC
   if(isCashMatch(old)){match.prizeCurrency='USD';if(old.cashTest)match.cashTest=true;}
   db.matches.push(match);
   const note=double?'Double rematch entry locked':'Rematch entry locked';
-  const a=lockEntry(db,match,db.users.find(u=>u.id===match.creatorId),entryCents,note);
-  const b=a.error?a:lockEntry(db,match,db.users.find(u=>u.id===match.joinerId),entryCents,note);
+  // Each captain's country was checked with their own request when they voted (voteNextMatch).
+  const checked=(uid)=>Boolean(old.nextVoteChecks&&old.nextVoteChecks[uid]&&Date.now()-Date.parse(old.nextVoteChecks[uid])<=NEXT_MATCH_WINDOW_MS);
+  const a=lockEntry(db,match,db.users.find(u=>u.id===match.creatorId),entryCents,note,{countryChecked:checked(match.creatorId)});
+  const b=a.error?a:lockEntry(db,match,db.users.find(u=>u.id===match.joinerId),entryCents,note,{countryChecked:checked(match.joinerId)});
   if(a.error||b.error){refund(db,match,'Rematch could not start: '+(a.error||b.error));return {error:a.error||b.error};}
   addSystem(match,lockedText,'rematch_offer',actor.id,{sourceMatchId:old.id,offerId});
   for(const uid of all)notify(db,uid,'match_found',double?'Double rematch ready':'Rematch ready',notifyText,'/matches/'+match.id);
@@ -296,7 +298,7 @@ function nextMatchOpen(m,nowMs=Date.now()){
   return Boolean(m)&&m.status==='settled'&&!m.tournamentId&&m.source!=='tournament'&&!m.nextMatchId&&nowMs<nextMatchClosesAt(m);
 }
 function nextMatchEntry(m,type){return type==='double'?Number(m.entryCents||0)*2:Number(m.entryCents||0);}
-function voteNextMatch(db,old,user,type){
+function voteNextMatch(db,old,user,type,req=null){
   type=type==='double'?'double':'rematch';
   if(!old||!matchPlayerIds(old).includes(user.id))return {error:'Only players from this match can pick Rematch or Double.'};
   if(old.source==='tournament'||old.tournamentId)return {error:'Tournament matches advance the bracket and cannot be replayed.'};
@@ -305,6 +307,7 @@ function voteNextMatch(db,old,user,type){
   const entryCents=nextMatchEntry(old,type);
   if(entryCents>Number(db.settings.maximumEntryCents||100000))return {error:'Double would go over the highest allowed entry ('+money(Number(db.settings.maximumEntryCents||100000))+').'};
   if(!eligibleCompetitiveUser(user,entryCents,db))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
+  if(isCashMatch(old)){const problem=require('./cash').stakeProblem(db,user,entryCents,{req,testOverride:Boolean(old.cashTest)});if(problem)return {error:problem};old.nextVoteChecks={...(old.nextVoteChecks||{}),[user.id]:now()};}
   const votes=old.nextVotes=old.nextVotes&&typeof old.nextVotes==='object'?old.nextVotes:{rematch:[],double:[]};
   for(const k of ['rematch','double'])votes[k]=(Array.isArray(votes[k])?votes[k]:[]).filter(uid=>uid!==user.id);
   votes[type].push(user.id);
@@ -330,7 +333,7 @@ function expectedEntry(m,uid){
   return Number(m.entryCents||0)*(1+covers);
 }
 function entryPaid(db,m,uid){const c=coveredBy(m,uid);return c?hasEntryLock(db,m.id,c):hasEntryLock(db,m.id,uid);}
-function coverTeammate(db,m,captain,mateId){
+function coverTeammate(db,m,captain,mateId,req=null){
   if(!m||m.mode!=='2v2')return {error:'Only 2v2 matches have teammates to cover.'};
   if(m.source==='tournament'||m.tournamentId)return {error:'Tournament matches are free, so there is nothing to cover.'};
   if(!['waiting','ready'].includes(String(m.status)))return {error:'You can cover your teammate only when you create or join the match.'};
@@ -342,7 +345,7 @@ function coverTeammate(db,m,captain,mateId){
   const entry=Number(m.entryCents||0);
   if(entryBalance(db,captain.id,isCashMatch(m))<entry)return {error:'You need '+money(entry)+' available to cover your teammate.'};
   const mate=db.users.find(u=>u.id===mateId);
-  const locked=lockEntry(db,m,captain,entry,'Covered entry for @'+(mate?.username||'teammate'));
+  const locked=lockEntry(db,m,captain,entry,'Covered entry for @'+(mate?.username||'teammate'),{req});
   if(locked.error)return {error:locked.error};
   m.coveredBy={...(m.coveredBy||{}),[mateId]:captain.id};
   addSystem(m,'@'+captain.username+' covers @'+(mate?.username||'teammate')+'\'s entry.','cover',captain.id,{mateId});
@@ -375,7 +378,7 @@ function isCashMatch(m){return m?.prizeCurrency==='USD'}
 function entryBalance(db,userId,cash){if(!cash)return matchBalance(db,userId);const c=require('./cash');return c.cashBalances(db,userId).available+c.tokenStakeCents(db,userId);}
 // Locks one entry (or a covered teammate's) for any kind of match. Returns {error} or {ok}.
 function lockEntry(db,m,user,cents,note,opts={}){
-  if(isCashMatch(m))return require('./cash').lockStake(db,m,user,cents,{testOverride:Boolean(m.cashTest),req:opts.req||null,source:opts.source});
+  if(isCashMatch(m))return require('./cash').lockStake(db,m,user,cents,{testOverride:Boolean(m.cashTest),req:opts.req||null,source:opts.source,countryChecked:Boolean(opts.countryChecked)});
   if(matchBalance(db,user.id)<cents)return {error:'You need '+money(cents)+' available.'};
   require('./finance').debit(db,{userId:user.id,amountCents:cents,type:'match_lock',matchId:m.id,note});
   return {ok:true};
@@ -664,7 +667,7 @@ function createMatch(db,user,raw={},opts={}){
   db.matches.push(match);
   {const r=lockEntry(db,match,user,entryCents,'Entry locked',{source:raw.stakeSource,req:opts.req||null});if(r.error){db.matches=db.matches.filter(m=>m!==match);return {error:r.error};}}
   addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'created',user.id);
-  if(coverMate){const c=coverTeammate(db,match,user,teammate.id);if(c.error){refund(db,match,'Cover failed: '+c.error);return {error:c.error};}}
+  if(coverMate){const c=coverTeammate(db,match,user,teammate.id,opts.req||null);if(c.error){refund(db,match,'Cover failed: '+c.error);return {error:c.error};}}
   if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','A player challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
   else if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
   user.lastMatchSettings={mode,region,ruleset,firstTo:firstToLabel,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
@@ -1404,9 +1407,9 @@ async function handle(ctx){
     const preset=String(body.amountPreset||'');
     const cents=preset&&preset!=='custom'?Number(preset):Math.round(Number(body.amountTokens||0)*100);
     const sameNet=Boolean(recipient&&!auth.user.allowSharedNetwork&&!recipient.allowSharedNetwork&&auth.user.lastIp&&!require('./security').isPrivateAddress(String(auth.user.lastIp))&&auth.user.lastIp===recipient.lastIp);
-    const result=shop.sendTip(db,auth.user,recipient,cents,{sharedNetwork:sameNet});
+    const result=shop.sendTip(db,auth.user,recipient,cents,{sharedNetwork:sameNet,requestKey:String(body.requestKey||'').slice(0,80)||null});
     if(result.error)return reply(false,result.error,result.code==='vip'?403:400),true;
-    saveDb(db);return reply(true,'You tipped @'+recipient.username+' '+money(result.amountCents)+'.'),true;
+    if(!result.duplicate)saveDb(db);return reply(true,result.duplicate?'That tip was already sent.':'You tipped @'+recipient.username+' '+money(result.amountCents)+'.'),true;
   }
 
   if(req.method==='GET'&&(pathname==='/wallet'||pathname==='/transactions')){
@@ -1598,7 +1601,9 @@ async function handle(ctx){
     match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
     {const r=lockEntry(db,match,auth.user,Number(match.entryCents),'Entry locked',{req,source:body.stakeSource});if(r.error){match.joinerId=null;match.joinerPlayerIds=[];match.joinerTeamId=null;match.status='waiting';return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(r.error)),true;}}
     addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'joined',auth.user.id);
-    if(coverMate)coverTeammate(db,match,auth.user,joinerTeammate.id);
+    // If the cover fails after the join (rare: both entries were checked above), the teammate
+    // simply pays their own entry when they press Ready.
+    if(coverMate){const c=coverTeammate(db,match,auth.user,joinerTeammate.id,req);if(c.error)addSystem(match,'Cover failed ('+c.error+'). @'+joinerTeammate.username+' pays their own entry on Ready.','cover_failed',auth.user.id);}
     for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined','Opponent side joined','The opposing roster joined your match. Ready up when prepared.','/matches/'+match.id);
     for(const uid of joinerPlayerIds)notify(db,uid,'match_joined','Match joined',uid===auth.user.id?('Your '+money(match.entryCents)+' captain entry is locked. Every rostered player must Ready before play begins.'):('You were selected as a teammate. Your '+money(match.entryCents)+' entry will lock only when you personally press Ready.'),'/matches/'+match.id);
     audit(db,{actorUserId:auth.user.id,action:'match_joined',targetType:'match',targetId:match.id,after:{joinerPlayerIds,joinerTeamId}});
@@ -1864,7 +1869,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const old=db.matches.find(x=>x.id===matchOfferRoute[1]);
     const body=await parseBody(req),type=matchOfferRoute[2]!=='rematch'&&String(body.type||'rematch')==='double'?'double':'rematch';
-    const result=voteNextMatch(db,old,auth.user,type);
+    const result=voteNextMatch(db,old,auth.user,type,req);
     if(result.limit){saveDb(db);return redirect(res,'/matches/'+matchOfferRoute[1]+'?'+matchLimitQuery(result.limit,auth.user.id)),true}
     if(result.error){saveDb(db);return redirect(res,'/matches/'+matchOfferRoute[1]+'?msg='+encodeURIComponent(result.error)),true}
     saveDb(db);
