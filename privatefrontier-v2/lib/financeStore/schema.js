@@ -41,6 +41,7 @@ CREATE TABLE fin_ledger (
   seal text,
   created_at timestamptz NOT NULL,
   raw jsonb NOT NULL,
+  raw_text text NOT NULL, -- the entry exactly as sealed (jsonb reorders keys, which would break seals)
   CHECK (pool = 'promo' OR amount <= 0 OR funding_ref IS NOT NULL OR return_of IS NOT NULL)
 );
 CREATE INDEX fin_ledger_user ON fin_ledger (user_id);
@@ -60,7 +61,8 @@ CREATE TABLE fin_journal (
   idem_key text UNIQUE,
   seal text,
   created_at timestamptz NOT NULL,
-  raw jsonb NOT NULL
+  raw jsonb NOT NULL,
+  raw_text text NOT NULL
 );
 CREATE TABLE fin_journal_lines (
   entry_id text NOT NULL REFERENCES fin_journal (id),

@@ -16,9 +16,10 @@ async function connect() {
 
 async function migrate() {
   const c = await connect();
-  await c.query('CREATE TABLE IF NOT EXISTS fin_migrations (version int PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())');
+  // Lock first: two servers starting together must not both create the tables.
   await c.query('SELECT pg_advisory_lock(727001)');
   try {
+    await c.query('CREATE TABLE IF NOT EXISTS fin_migrations (version int PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())');
     const done = new Set((await c.query('SELECT version FROM fin_migrations')).rows.map((r) => r.version));
     for (const m of MIGRATIONS) {
       if (done.has(m.version)) continue;
@@ -54,11 +55,11 @@ async function commit(delta) {
         for (const e of list) {
           if (table === 'fin_ledger') {
             const r = e.raw;
-            await c.query('INSERT INTO fin_ledger (seq, id, user_id, amount, type, pool, currency, match_id, group_id, funding_ref, return_of, idem_key, actor_user_id, seal, created_at, raw) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)',
-              [e.seq, r.id, r.userId || null, r.amountCents, r.type, r.pool || 'promo', r.currency || 'TOKEN', r.matchId || null, r.groupId || null, r.fundingRef || null, r.returnOf || null, r.idemKey || null, r.actorUserId || null, r.seal || null, r.createdAt, r]);
+            await c.query('INSERT INTO fin_ledger (seq, id, user_id, amount, type, pool, currency, match_id, group_id, funding_ref, return_of, idem_key, actor_user_id, seal, created_at, raw, raw_text) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)',
+              [e.seq, r.id, r.userId || null, r.amountCents, r.type, r.pool || 'promo', r.currency || 'TOKEN', r.matchId || null, r.groupId || null, r.fundingRef || null, r.returnOf || null, r.idemKey || null, r.actorUserId || null, r.seal || null, r.createdAt, r, JSON.stringify(r)]);
           } else {
             const r = e.raw;
-            await c.query('INSERT INTO fin_journal (seq, id, kind, idem_key, seal, created_at, raw) VALUES ($1,$2,$3,$4,$5,$6,$7)', [e.seq, r.id, r.kind, r.idemKey || null, r.seal || null, r.createdAt, r]);
+            await c.query('INSERT INTO fin_journal (seq, id, kind, idem_key, seal, created_at, raw, raw_text) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [e.seq, r.id, r.kind, r.idemKey || null, r.seal || null, r.createdAt, r, JSON.stringify(r)]);
             for (const [i, l] of r.lines.entries()) await c.query('INSERT INTO fin_journal_lines (entry_id, line_no, account, currency, amount) VALUES ($1,$2,$3,$4,$5)', [r.id, i, l.account, l.currency, l.amount]);
           }
         }
@@ -86,8 +87,8 @@ async function commit(delta) {
 // Everything after a position (crash recovery: the database is ahead of the JSON file).
 async function since(ledgerFrom, journalFrom) {
   const c = await connect();
-  const ledger = (await c.query('SELECT raw FROM fin_ledger WHERE seq >= $1 ORDER BY seq', [ledgerFrom])).rows.map((r) => r.raw);
-  const journal = (await c.query('SELECT raw FROM fin_journal WHERE seq >= $1 ORDER BY seq', [journalFrom])).rows.map((r) => r.raw);
+  const ledger = (await c.query('SELECT raw_text FROM fin_ledger WHERE seq >= $1 ORDER BY seq', [ledgerFrom])).rows.map((r) => JSON.parse(r.raw_text));
+  const journal = (await c.query('SELECT raw_text FROM fin_journal WHERE seq >= $1 ORDER BY seq', [journalFrom])).rows.map((r) => JSON.parse(r.raw_text));
   const records = (await c.query('SELECT kind, id, data FROM fin_records')).rows;
   const redemptions = (await c.query('SELECT card_id, user_id FROM fin_giftcard_redemptions')).rows;
   return { ledger, journal, records, redemptions };

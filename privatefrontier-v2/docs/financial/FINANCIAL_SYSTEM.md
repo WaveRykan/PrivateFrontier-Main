@@ -557,6 +557,34 @@ Each phase is its own pull request. Each one keeps every existing feature and ba
 | Grants | $100 or more waits **at least 24 hours**; MFA; verified funding; optional independent approver (none chosen yet) | `financeAdmin.grant`, `setSecondApprovers`, `decidePending` |
 | Lawyer | Not appointed; every `[LAWYER]` item is pending | `terms.lawyerItems()`; the launch checklist needs a recorded legal approval |
 
+## 18b. PostgreSQL finance storage (built, switched off)
+
+`lib/financeStore/` makes PostgreSQL the authority for every money record when
+`FINANCE_DATABASE_URL` is set. It is off by default; nothing changes until the owner sets it.
+
+- **Write order.** `saveDb` sends everything the request changed (new ledger and journal
+  entries, orders, withdrawals, holds, gift card redemptions, finance and country settings) to
+  PostgreSQL in one SERIALIZABLE transaction, then writes the JSON file. If PostgreSQL refuses,
+  the request's changes are thrown away and nothing is acknowledged.
+- **What the database itself enforces:** ledger, journal and redemption rows can never be
+  updated or deleted (triggers); ids, idempotency keys, provider events, provider transactions,
+  withdrawal request keys and gift card redemptions are unique; every journal entry balances per
+  currency (checked at commit); paid Token pools never go below zero; Real Money owed to players,
+  match escrow, payouts in flight and purchased-Token backing never flip sign; a chain-head row
+  makes a second server with an old copy fail instead of forking or double-spending.
+- **Start-up:** migrations run once each under an advisory lock. An empty database imports the
+  JSON history only after every seal checks out; each entry is stored with its exact original
+  text, so seals and the ledger key are untouched. A database that is ahead of the file (a crash
+  between the two writes) is copied back into memory. A file whose history differs is refused.
+- **When the database is down** ordinary saves (chat, settings) continue and every money change
+  is refused; Admin → Security shows a critical issue.
+- **Tests:** `npm run test:financepg` starts a throwaway PostgreSQL (Unix socket only) and runs
+  migration, import, tampered import, every constraint, the full money flow, a stale server, a
+  real two-process race on the same Tokens, crash recovery, `saveDb` in a sandbox and an
+  unreachable database. Without PostgreSQL binaries it reports "skipped".
+- **Not done (needs the owner):** creating the production database, backups for it (for example
+  managed point-in-time recovery) and switching it on. Real money stays off until then.
+
 ## 18. Decisions the owner needs to make
 
 1. **The Token price:** how many Tokens equal $1? Once the first funded Token exists, it can't change without a reviewed migration.

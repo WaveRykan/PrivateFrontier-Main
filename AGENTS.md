@@ -199,6 +199,12 @@ Owner decisions (October 2026, see section 18a of the design):
 - Analytics has the Tokens given and Gift cards tabs. Country Restrictions has a change history.
 - `scripts/finance-legacy-review.js <db.json>` lists credits that might have been sold off-site (read-only).
 
+PostgreSQL finance storage (`lib/financeStore/`, off unless `FINANCE_DATABASE_URL` is set):
+- `saveDb` commits the request's money changes to PostgreSQL first (one SERIALIZABLE transaction, run on a worker thread the main thread waits for), then writes the JSON file. A refusal throws `FINANCE_DB` and drops the request's changes.
+- The schema (`schema.js`) is append-only with database checks; never edit a shipped migration, add a new one. Entries keep their exact sealed text in `raw_text`.
+- Purchased-Token backing: `payments.syncTokenBacking` (server tick) books spent purchased Tokens as `revenue:token_spend`; paid gift card redemption moves `giftcard:<order>:backing` to the redeemer; chargebacks after spending book `expense:chargeback_losses`.
+- Tests: `npm run test:financepg` (skips without PostgreSQL binaries; `FINANCE_PG_REQUIRED=1` makes that fail).
+
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 
 Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,

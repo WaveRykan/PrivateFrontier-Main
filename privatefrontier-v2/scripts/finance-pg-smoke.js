@@ -15,7 +15,8 @@ const { spawn, spawnSync, execFileSync } = require('child_process');
 const assert = require('node:assert/strict');
 
 const APP = path.join(__dirname, '..');
-const SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'moneyFlow', 'staleInstance', 'recovery', 'saveDb', 'unavailable'];
+const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'moneyFlow', 'staleInstance', 'recovery', 'saveDb', 'unavailable'];
+const SCENARIOS = process.env.PG_SMOKE_ONLY ? ALL_SCENARIOS.filter((n) => process.env.PG_SMOKE_ONLY.split(',').includes(n)) : ALL_SCENARIOS;
 
 // ---------------------------------------------------------------- parent: the throwaway server
 function findBin() {
@@ -64,7 +65,7 @@ async function parent() {
       const dbName = 'tb_' + (++n) + '_' + name.toLowerCase();
       await admin.query('CREATE DATABASE ' + dbName);
       const env = { ...process.env, FINANCE_DATABASE_URL: url(dbName), FINANCE_DB_ALLOW_RAW: '1', NODE_ENV: 'test', LEDGER_SECRET: 'finance-pg-smoke-key-0123456789abcdef', TESTPAY_WEBHOOK_SECRET: 'testpay-secret-for-pg-smoke', PG_SMOKE_ROOT: root };
-      if (name === 'staleInstance') await race(env);
+      if (name === 'staleInstance') { await admin.query('CREATE DATABASE ' + dbName + '_race'); await race({ ...env, FINANCE_DATABASE_URL: url(dbName + '_race') }); }
       const r = spawnSync(process.execPath, [__filename, '--child', name], { env, stdio: 'inherit', timeout: 120000 });
       assert.equal(r.status, 0, 'scenario ' + name + ' failed');
     }
@@ -83,11 +84,15 @@ async function race(env) {
   const barrier = path.join(env.PG_SMOKE_ROOT, 'race-go');
   let r = spawnSync(process.execPath, [__filename, '--child', 'raceSeed'], { env: { ...env, RACE_SEED: seedFile }, stdio: 'inherit' });
   assert.equal(r.status, 0, 'race seed failed');
+  // Both servers start from a database that already holds the history (the first start imports).
+  r = spawnSync(process.execPath, [__filename, '--child', 'raceCheck'], { env: { ...env, RACE_SEED: seedFile, RACE_IMPORT_ONLY: '1' }, stdio: 'inherit' });
+  assert.equal(r.status, 0, 'race import failed');
   const kids = [0, 1].map((i) => {
     const kid = spawn(process.execPath, [__filename, '--child', 'raceSpend'], { env: { ...env, RACE_SEED: seedFile, RACE_BARRIER: barrier, RACE_ID: String(i) }, stdio: ['ignore', 'pipe', 'inherit'] });
     kid.out = '';
-    kid.ready = new Promise((res) => kid.stdout.on('data', (b) => { kid.out += b; if (kid.out.includes('ready')) res(); }));
     kid.done = new Promise((res) => kid.on('exit', (code) => res(code)));
+    kid.ready = Promise.race([new Promise((res) => kid.stdout.on('data', (b) => { kid.out += b; if (kid.out.includes('ready')) res(); })), kid.done.then((c) => { throw new Error('race child exited early (' + c + ')'); })]);
+    setTimeout(() => kid.kill('SIGKILL'), 60000).unref();
     return kid;
   });
   await Promise.all(kids.map((k) => k.ready));
@@ -97,7 +102,7 @@ async function race(env) {
   const results = kids.map((k) => JSON.parse(k.out.split('\n').find((l) => l.startsWith('{'))));
   assert.equal(results.filter((x) => x.ok).length, 1, 'exactly one of two simultaneous spends succeeds: ' + JSON.stringify(results));
   assert.ok(results.some((x) => !x.ok && /position mismatch|chain mismatch|conflicting|could not serialize/i.test(x.error)), 'the other is refused by the database: ' + JSON.stringify(results));
-  r = spawnSync(process.execPath, [__filename, '--child', 'raceCheck'], { env, stdio: 'inherit' });
+  r = spawnSync(process.execPath, [__filename, '--child', 'raceCheck'], { env: { ...env, RACE_SEED: seedFile }, stdio: 'inherit' });
   assert.equal(r.status, 0, 'race check failed');
   fs.rmSync(barrier, { force: true });
 }
@@ -187,16 +192,16 @@ async function runChild(name) {
       rawFails(fsx, 'UPDATE fin_journal_lines SET amount = 1', [], /append-only/, 'a journal line cannot be edited');
       rawFails(fsx, 'DELETE FROM fin_journal', [], /append-only/, 'the journal cannot be deleted');
       // Duplicates.
-      const ins = 'INSERT INTO fin_ledger (seq, id, user_id, amount, type, pool, idem_key, funding_ref, created_at, raw) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9)';
-      rawFails(fsx, ins, [1000, 'tx_dup', 'usr_02', 2500, 'gift_card_redeem', 'promo', 'giftcard:gft_old:usr_02', null, '{}'], /idem_key|unique/i, 'an idempotency key works once');
-      rawFails(fsx, ins, [1001, db.ledger[0].id, 'usr_01', 1, 'x', 'promo', null, null, '{}'], /unique|fin_ledger_id/i, 'an id is unique');
+      const ins = 'INSERT INTO fin_ledger (seq, id, user_id, amount, type, pool, idem_key, funding_ref, created_at, raw, raw_text) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9::jsonb,$10::text)';
+      rawFails(fsx, ins, [1000, 'tx_dup', 'usr_02', 2500, 'gift_card_redeem', 'promo', 'giftcard:gft_old:usr_02', null, '{}', '{}'], /idem_key|unique/i, 'an idempotency key works once');
+      rawFails(fsx, ins, [1001, db.ledger[0].id, 'usr_01', 1, 'x', 'promo', null, null, '{}', '{}'], /unique|fin_ledger_id/i, 'an id is unique');
       // Paid Tokens need a source, and a paid pool never goes below zero.
-      rawFails(fsx, ins, [1002, 'tx_free_paid', 'usr_01', 5000, 'admin_adjustment', 'funded', null, null, '{}'], /check/i, 'paid Tokens cannot be created without a funding reference');
-      rawFails(fsx, ins, [1003, 'tx_overspend', 'usr_03', -999999, 'shop_purchase', 'funded', null, null, '{}'], /check/i, 'a paid pool cannot go below zero');
+      rawFails(fsx, ins, [1002, 'tx_free_paid', 'usr_01', 5000, 'admin_adjustment', 'funded', null, null, '{}', '{}'], /check/i, 'paid Tokens cannot be created without a funding reference');
+      rawFails(fsx, ins, [1003, 'tx_overspend', 'usr_03', -999999, 'shop_purchase', 'funded', null, null, '{}', '{}'], /check/i, 'a paid pool cannot go below zero');
       // Every journal entry balances, and a liability cannot flip sign.
-      rawFails(fsx, "INSERT INTO fin_journal (seq, id, kind, created_at, raw) VALUES (900, 'jr_x', 'x', now(), '{}'); INSERT INTO fin_journal_lines VALUES ('jr_x', 0, 'provider:testpay:settled', 'USD', 500)", null, /does not balance/, 'money cannot appear from nowhere');
-      rawFails(fsx, "INSERT INTO fin_journal (seq, id, kind, created_at, raw) VALUES (901, 'jr_y', 'x', now(), '{}'); INSERT INTO fin_journal_lines VALUES ('jr_y', 0, 'player:usr_01:cash:available', 'USD', 500), ('jr_y', 1, 'provider:testpay:settled', 'USD', -500)", null, /check/i, 'a player cannot owe TokenBlox Real Money');
-      rawFails(fsx, "INSERT INTO fin_journal (seq, id, kind, created_at, raw) VALUES (902, 'jr_z', 'x', now(), '{}'); INSERT INTO fin_journal_lines VALUES ('jr_z', 0, 'player:usr_01:token_backing', 'USD', 500), ('jr_z', 1, 'revenue:token_spend', 'USD', -500)", null, /check/i, 'purchased-Token backing cannot flip');
+      rawFails(fsx, "INSERT INTO fin_journal (seq, id, kind, created_at, raw, raw_text) VALUES (900, 'jr_x', 'x', now(), '{}', '{}'); INSERT INTO fin_journal_lines VALUES ('jr_x', 0, 'provider:testpay:settled', 'USD', 500)", null, /does not balance/, 'money cannot appear from nowhere');
+      rawFails(fsx, "INSERT INTO fin_journal (seq, id, kind, created_at, raw, raw_text) VALUES (901, 'jr_y', 'x', now(), '{}', '{}'); INSERT INTO fin_journal_lines VALUES ('jr_y', 0, 'player:usr_01:cash:available', 'USD', 500), ('jr_y', 1, 'provider:testpay:settled', 'USD', -500)", null, /check/i, 'a player cannot owe TokenBlox Real Money');
+      rawFails(fsx, "INSERT INTO fin_journal (seq, id, kind, created_at, raw, raw_text) VALUES (902, 'jr_z', 'x', now(), '{}', '{}'); INSERT INTO fin_journal_lines VALUES ('jr_z', 0, 'player:usr_01:token_backing', 'USD', 500), ('jr_z', 1, 'revenue:token_spend', 'USD', -500)", null, /check/i, 'purchased-Token backing cannot flip');
       // Provider events, transactions, withdrawal requests and gift card redemptions are unique.
       const rec = "INSERT INTO fin_records (kind, id, data) VALUES ($1, $2, $3)";
       rawOk(fsx, rec, ['paymentEvents', 'pe_a', { provider: 'testpay', eventId: 'evt_same' }]);
@@ -367,7 +372,8 @@ async function runChild(name) {
       // Whatever was imported first, the purchased Tokens were spent exactly once.
       const fresh = fsx;
       const db = JSON.parse(fs.readFileSync(process.env.RACE_SEED, 'utf8'));
-      fresh.init(db);
+      assert.ok(/in sync|recovered/.test(fresh.init(db)));
+      if (process.env.RACE_IMPORT_ONLY) return;
       assert.equal(finance.poolBalances(db, 'usr_03').funded, 0);
       assert.equal(db.ledger.filter((e) => e.type === 'shop_purchase').length, 1, 'only one spend reached the database');
     }
