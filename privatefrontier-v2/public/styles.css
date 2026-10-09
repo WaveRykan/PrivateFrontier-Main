@@ -5861,3 +5861,11 @@ html{scrollbar-gutter:stable}
   .mr-copy,.mr-fit button.ghost.small,.link-btn,.td-link,.mr-dock-tabs [data-tab],.rules-tabs button{position:relative}
   .mr-copy::after,.mr-fit button.ghost.small::after,.link-btn::after,.td-link::after,.mr-dock-tabs [data-tab]::after,.rules-tabs button::after{content:"";position:absolute;inset:-8px -2px}
 }
+
+/* ---- Match room: "Playing as" is its own full-width row under the player, so the Roblox name
+   (up to 20 characters) shows whole on one line with Copy right after it, never split ---- */
+.mr-player,.mr-fit .mr-player{row-gap:6px}
+.mr-player>.mr-playing-as,.mr-fit .mr-player>.mr-playing-as{grid-column:1/-1;margin-top:0;min-width:0;flex-wrap:nowrap!important}
+.mr-player>.mr-playing-as>a,.mr-fit .mr-player>.mr-playing-as>a{white-space:nowrap!important;overflow-wrap:normal;word-break:normal;overflow:hidden!important;text-overflow:ellipsis!important}
+.mr-player-name a{display:inline-block;max-width:100%;vertical-align:top;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
+@media(max-width:370px){.mr-player>.mr-playing-as>a,.mr-fit .mr-player>.mr-playing-as>a{font-size:13px!important}}
