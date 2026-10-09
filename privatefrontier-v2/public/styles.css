@@ -5537,12 +5537,6 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 /* Switching pages: the browser keeps the current page on screen until the next one is ready
    and swaps them with a short fade, instead of a blank reload. The sidebar and top bar stay
    in place. Reduced motion: no fade, still no blank flash. */
-@view-transition{navigation:auto}
-::view-transition-old(root),::view-transition-new(root){animation-duration:.14s}
-.sidebar{view-transition-name:pf-sidebar}
-.topbar{view-transition-name:pf-topbar}
-::view-transition-group(pf-sidebar),::view-transition-group(pf-topbar),::view-transition-old(pf-sidebar),::view-transition-new(pf-sidebar),::view-transition-old(pf-topbar),::view-transition-new(pf-topbar){animation-duration:0s}
-@media(prefers-reduced-motion:reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}
 /* The floating background continues where it was on the last page (--pf-clock is set before
    the first paint) instead of jumping back to its start on every page. */
 .rbx{animation-delay:calc(var(--delay) - var(--pf-clock,0s))}
@@ -5816,3 +5810,15 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 @media(max-width:900px){.sa-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .sa-sticker{display:inline-grid;place-items:center;width:40px;height:40px;flex:none}
 .sa-sticker svg{width:40px;height:40px}
+
+/* ===== Piece 17: in-place page loads, steady widths, current-place highlighting ===== */
+/* Pages load inside the site (public/app.js), with a thin bar while the next page arrives. */
+.pf-progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:1000;pointer-events:none;opacity:0;transform-origin:0 50%;transform:scaleX(0);background:linear-gradient(90deg,var(--neon),#7dd3fc);box-shadow:0 0 10px var(--neon)}
+.pf-progress.on{opacity:1;transform:scaleX(.8);transition:transform 2.4s cubic-bezier(.1,.7,.2,1),opacity .1s}
+.pf-progress.on.done{transform:scaleX(1);opacity:0;transition:transform .18s ease-out,opacity .2s .1s}
+/* The scrollbar's space is always kept, so a short page and a long page are the same width. */
+html{scrollbar-gutter:stable}
+/* The section the address points at (#tip, #identity …) is highlighted like the current tab. */
+.button.secondary.is-current,a.button.secondary.is-current{background:var(--neon)!important;border-color:var(--neon)!important;color:#001a20!important}
+.settings-jump a.is-current{color:#001a20;background:var(--neon);border-color:var(--neon)}
+.admin-shell>.admin-nav-wrap{margin-bottom:22px}

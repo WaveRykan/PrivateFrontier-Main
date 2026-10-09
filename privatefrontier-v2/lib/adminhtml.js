@@ -195,7 +195,7 @@ function overviewPage(db, user, message = '') {
     ${pageHead(base.staffEyebrow(user), 'Admin overview', 'What needs staff right now, live activity and today\'s numbers.')}
     ${base.adminNav('overview',db,user)}
     <div id="adminLive" data-live-url="/admin/live">${overviewLive(db, user)}</div>
-    <script nonce="${CSP_MARK}">(()=>{const box=document.getElementById('adminLive');if(!box)return;let busy=false;const busyUi=()=>box.contains(document.activeElement)&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)||box.querySelector('details[open]')||document.querySelector('dialog[open]');const tick=async()=>{if(busy||document.hidden||busyUi())return;busy=true;try{const r=await fetch(box.dataset.liveUrl,{headers:{accept:'text/html'}});if(r.ok&&r.headers.get('content-type')?.includes('text/html')){const html=await r.text();if(!busyUi()){box.innerHTML=html;if(window.pfLocalize)window.pfLocalize(box)}}}catch{}busy=false};setInterval(tick,15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()})})()</script>
+    <script nonce="${CSP_MARK}" data-soft>(()=>{const box=document.getElementById('adminLive');if(!box)return;let busy=false;const busyUi=()=>box.contains(document.activeElement)&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)||box.querySelector('details[open]')||document.querySelector('dialog[open]');const tick=async()=>{if(busy||document.hidden||busyUi())return;busy=true;try{const r=await fetch(box.dataset.liveUrl,{headers:{accept:'text/html'}});if(r.ok&&r.headers.get('content-type')?.includes('text/html')){const html=await r.text();if(!busyUi()){box.innerHTML=html;if(window.pfLocalize)window.pfLocalize(box)}}}catch{}busy=false};const timer=setInterval(tick,15000),seen=()=>{if(!document.hidden)tick()};document.addEventListener('visibilitychange',seen);document.addEventListener('pf:leave',()=>{clearInterval(timer);document.removeEventListener('visibilitychange',seen)},{once:true})})()</script>
   </main>` });
 }
 
@@ -413,7 +413,7 @@ function playersPage(db, user, message = '', filters = {}) {
     <nav class="tab-row" aria-label="Player filter">${tab('all', 'All')}${tab('flagged', 'Flagged')}${tab('blocked', 'Blocked')}${tab('restricted', 'Restricted / suspended')}${tab('warning', 'Warnings')}${tab('notes', 'Has notes')}${tab('new', 'New this week')}${tab('staff', 'Staff')}</nav>
     <section class="panel player-list">${list.length ? list.map(row).join('') : emptyState(q ? 'No players match "' + q + '".' : 'No players in this group.', 'Try another filter or clear the search.')}</section>
     ${pages > 1 ? `<nav class="pager" aria-label="Pages">${page > 1 ? `<a class="button secondary small" href="${qs({ page: page - 1 })}">← Previous</a>` : '<span></span>'}<span class="muted">Page ${page} of ${pages} · ${all.length} players</span>${page < pages ? `<a class="button secondary small" href="${qs({ page: page + 1 })}">Next →</a>` : '<span></span>'}</nav>` : `<p class="muted pager-note">${all.length} player${all.length === 1 ? '' : 's'}</p>`}
-    ${filters.open ? `<script nonce="${CSP_MARK}">document.getElementById(${jsonForScript('p-' + filters.open)})?.scrollIntoView({block:'start'})</script>` : ''}
+    ${filters.open ? `<script nonce="${CSP_MARK}" data-soft>document.getElementById(${jsonForScript('p-' + filters.open)})?.scrollIntoView({block:'start'})</script>` : ''}
   </main>` });
 }
 

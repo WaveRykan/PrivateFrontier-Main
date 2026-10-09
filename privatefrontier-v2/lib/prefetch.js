@@ -1,9 +1,10 @@
-// Hover prefetch: the browser loads a page while the mouse rests on its link, so the click
-// feels instant (Chrome / Edge speculation rules). Only plain read-only pages may be loaded
+// Hover prefetch: public/app.js loads a page while the mouse rests on its link (header
+// X-PF-Prefetch: 1), so the click feels instant. Only plain read-only pages may be loaded
 // ahead: a page that changes something when opened (marks notifications read, resets filters,
 // starts a payment, signs in or out, downloads) is refused on the server, whatever the browser
-// asks for. Match rooms are left out too (opening one marks its notifications read). The page
-// script reloads a prefetched page that is more than 30 seconds old.
+// asks for. Match rooms are left out too (opening one marks its notifications read). A page
+// loaded ahead is used for at most 30 seconds. Browser speculation-rules prefetches are held to
+// the same list.
 
 const READ_ONLY_PAGES = new Set([
   '/matches', '/matches/create', '/history', '/tournaments', '/leaderboard', '/giveaways', '/referrals',
@@ -19,24 +20,13 @@ const VIEW_KEYS = new Set(['tab', 'mode', 'type', 'page', 'filter', 'sort', 'sta
 
 function isPrefetch(req) {
   const purpose = String(req.headers['sec-purpose'] || req.headers.purpose || '').toLowerCase();
-  return purpose.includes('prefetch') || purpose.includes('prerender');
+  return purpose.includes('prefetch') || purpose.includes('prerender') || req.headers['x-pf-prefetch'] === '1';
 }
 function allowed(pathname, searchParams) {
   if (!READ_ONLY_PAGES.has(pathname) && !READ_ONLY_PATTERNS.some((re) => re.test(pathname))) return false;
   for (const key of searchParams.keys()) if (!VIEW_KEYS.has(key)) return false;
   return true;
 }
-// The rules the page hands to the browser (the server check above is what keeps it safe).
-const RULES = JSON.stringify({
-  prefetch: [{
-    where: { and: [
-      { href_matches: '/*' },
-      { not: { selector_matches: '[data-no-prefetch], [download], [target=_blank], form a' } },
-      { not: { href_matches: ['/notifications*', '/teams*', '/matches/mat_*', '/auth/*', '/logout*', '/connections*', '/onboarding*', '/wallet/orders/*', '/__preview*', '/ref/*', '/*\\?*reset=*', '/*.csv*', '/support-files/*'] } }
-    ] },
-    eagerness: 'moderate'
-  }]
-}).replace(/</g, '\\u003c');
 const MAX_AGE_MS = 30000;
 
-module.exports = { isPrefetch, allowed, RULES, MAX_AGE_MS, READ_ONLY_PAGES };
+module.exports = { isPrefetch, allowed, MAX_AGE_MS, READ_ONLY_PAGES };

@@ -950,7 +950,12 @@ async function page(who, pathname, expected = 200, check = null) {
       { const r = await request('GET', p, { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 503) problems.push('prefetching ' + p + ' must be refused: ' + r.status); }
     if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).notifications.filter((n) => n.userId === ids.vortex.id && !n.readAt).length !== unreadBefore) problems.push('a refused prefetch must not mark notifications read');
     { const r = await request('GET', '/shop?tab=titles', { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 200) problems.push('a read-only page should prefetch: ' + r.status); }
-    await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('type="speculationrules"'), 'signed-in pages carry the prefetch rules'));
+    for (const p of ['/notifications', '/matches/' + 'mat_x'])
+      { const r = await request('GET', p, { who: 'player', headers: { 'x-pf-prefetch': '1' } }); if (r.status !== 503) problems.push('the site script may not load ' + p + ' ahead: ' + r.status); }
+    // In-place page loads (public/app.js): every page script either cleans up after itself
+    // (data-soft) or the page loads normally; the layout's own scripts never run twice.
+    await page('admin', '/admin', 200, (r) => assert.ok(/<script nonce="[^"]+" data-soft>\(\(\)=>\{const box=document.getElementById\('adminLive'\)/.test(r.body) && r.body.includes("addEventListener('pf:leave'"), 'the live overview stops when the page is left'));
+    await page('player', '/shop', 200, (r) => assert.ok(/data-soft>\(\(\)=>\{const el=document.querySelector\('\.shop-timer'\)/.test(r.body), 'the shop timer is soft-safe'));
     // Piece 15: Mythical items, rarity in the locker, shop rotation admin, old avatars gone.
     await page('player', '/shop?tab=titles', 200, (r) => { assert.ok(r.body.includes('Storm Bringer') && r.body.includes('Mythical title'), 'Mythical titles are on sale'); assert.ok(r.body.includes('NEW SHOP IN'), 'shop countdown'); });
     await page('player', '/profile', 200, (r) => { assert.ok(!/Cyan Core|Scarlet Core|Violet Core|>Default</.test(r.body), 'the old plain avatars are gone'); assert.ok(r.body.includes('cosmetic-rarity'), 'locker cards show their rarity'); });

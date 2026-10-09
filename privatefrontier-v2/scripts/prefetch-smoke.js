@@ -11,7 +11,5 @@ for (const u of ['/notifications', '/notifications/ntf_1/open', '/teams', '/matc
 assert.ok(p.isPrefetch({ headers: { 'sec-purpose': 'prefetch;prerender' } }));
 assert.ok(p.isPrefetch({ headers: { purpose: 'prefetch' } }));
 assert.ok(!p.isPrefetch({ headers: {} }));
-const rules = JSON.parse(p.RULES);
-assert.equal(rules.prefetch[0].eagerness, 'moderate');
-assert.ok(!p.RULES.includes('<'), 'the rules can sit inside a script tag');
+assert.ok(p.isPrefetch({ headers: { 'x-pf-prefetch': '1' } }), 'the site script\'s own hover prefetch counts');
 console.log('TokenBlox prefetch tests passed');
