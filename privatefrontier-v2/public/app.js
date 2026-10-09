@@ -727,11 +727,13 @@
   const nonce = () => document.querySelector('script[nonce]')?.nonce || '';
   const assets = (doc) => [...doc.querySelectorAll('link[rel=stylesheet],script[src]')].map((el) => el.getAttribute('href') || el.getAttribute('src')).join('|');
   const runnable = (s) => !s.src && (!s.type || /^(text|application)\/javascript$|^module$/i.test(s.type));
-  const pageScripts = (root) => [...root.querySelectorAll('script')].filter((s) => runnable(s) && !s.hasAttribute('data-layout'));
+  // Inline scripts that do not carry the server's nonce never run (the CSP blocks them, for
+  // example anything a proxy or extension injects), so only the server's own scripts count.
+  const pageScripts = (root, pageNonce) => [...root.querySelectorAll('script')].filter((s) => runnable(s) && !s.hasAttribute('data-layout') && pageNonce && (s.nonce || s.getAttribute('nonce')) === pageNonce);
   let shown = location.pathname + location.search;
   const siteVersion = assets(document); // the swapped body no longer holds the app.js tag
   // A page opened the normal way whose scripts do not clean up is left the normal way too.
-  let canLeave = pageScripts(document.body).every((s) => s.hasAttribute('data-soft'));
+  let canLeave = pageScripts(document.body, nonce()).every((s) => s.hasAttribute('data-soft'));
 
   const bar = document.createElement('div');
   bar.className = 'pf-progress';
@@ -789,11 +791,11 @@
     if (url.origin !== location.origin || !/text\/html/i.test(page.type)) return full(url.href);
     const doc = new DOMParser().parseFromString(page.html, 'text/html');
     const pageNonce = (/'nonce-([^']+)'/.exec(page.csp) || [])[1] || '';
-    const scripts = pageScripts(doc.body);
+    const scripts = pageScripts(doc.body, pageNonce);
     // Only pages whose scripts are the server's own (this response's nonce) and clean up after
     // themselves are swapped in; everything else, and a new site version, loads normally.
     if (!doc.body.classList.contains('app-body') || assets(doc) !== siteVersion
-      || scripts.some((s) => !s.hasAttribute('data-soft') || !pageNonce || s.getAttribute('nonce') !== pageNonce)) return full(url.href);
+      || !pageNonce || scripts.some((s) => !s.hasAttribute('data-soft'))) return full(url.href);
 
     if (push) {
       try { history.replaceState({ ...(history.state || {}), pf: 1, pfScroll: scrollY }, ''); } catch {}
@@ -815,8 +817,9 @@
     shown = url.pathname + url.search;
     canLeave = true;
     // Scripts parsed by DOMParser never run; recreate the marked ones in place.
-    document.body.querySelectorAll('script').forEach((old) => {
-      if (!runnable(old) || old.hasAttribute('data-layout') || !old.hasAttribute('data-soft')) return;
+    // (Checked before the swap: a browser hides the nonce attribute once the node is on the page.)
+    scripts.forEach((old) => {
+      if (!old.isConnected) return;
       const s = document.createElement('script');
       s.nonce = run;
       s.setAttribute('data-soft', '');
