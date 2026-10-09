@@ -13,7 +13,7 @@ owner's final financial requirements (October 2026). For each one:
 - whether it can be reversed;
 - how duplicates and races are stopped.
 
-"Before" is the state of PRs #48–#56. "Now" is branch `claude/gallant-gates-n4fpqg-fin10-backed`.
+"Before" is the state of PRs #48–#56. "Now" is branch `claude/gallant-gates-n4fpqg-fin10-backed`, updated for `fin11-connected` (see CONNECTED_SYSTEM.md).
 
 How to read the terms:
 
@@ -33,7 +33,7 @@ How to read the terms:
 | Feature | Before | Now | Backed? | Liability | Revenue | Reversible | Duplicates and races |
 |---|---|---|---|---|---|---|---|
 | Starting balance | 100 free Tokens at sign-up (removed in PR #55) | 0 Tokens and $0; a test checks every sign-up path | — | none | none | — | — |
-| Token purchase (provider) | funded_pending → funded after 7 days | Unchanged. Fee and tax are separate lines. A bonus is given only when business funds can back it. | yes, by the payment | `token_backing` +$1 per Token | no; only the surcharge is revenue | refund or chargeback; the spent part becomes `expense:chargeback_losses` | unique provider event id, transaction id and `idemKey` |
+| Token purchase (provider) | funded_pending → funded after 7 days | Usable `funded` at once when business funds cover it with the reserve, otherwise `funded_pending` until settled (`clearingDays` 0). PayDo adapter added (API-confirmed). Fee and tax are separate lines. A bonus is given only when business funds can back it. | yes, by the payment | `token_backing` +$1 per Token | no; only the surcharge is revenue | refund or chargeback; the spent part becomes `expense:chargeback_losses` | unique provider event id, transaction id and `idemKey` |
 | Paid gift card | backing stayed on the card when it was redeemed | Redemption moves `giftcard:<order>:backing` to the redeemer | yes | gift card liability until redeemed | never; it is not earned | disable or chargeback | one redemption per card (unique) |
 | Gift card extra value (owner) | **promo, unbacked** | paid from available business funds (`reserved:giftcard:<id>`), with MFA and a reason | yes | yes | none (it is a cost) | released if the card is disabled | — |
 | Staff gift cards | **promo, unbacked** (mint cap only) | the full value × uses is set aside from business funds or the staff budget when the card is made | yes | `reserved:giftcard` | none | disabling or expiry returns what was not used | unique redemption, `idemKey` |
@@ -55,8 +55,8 @@ How to read the terms:
 | Profile tools, unlink fee | debit only | sale (`revenue:services`) | yes | yes | owner refund | request key |
 | Paying with Real Money | not possible | `payWith: cash` moves `cash:available` → deferred → revenue | yes, Real Money owed | yes | refund returns Real Money | request key |
 | Direct product purchase (provider) | not possible | `kind: product` order; delivered on capture, no Tokens in between; failed delivery stays unearned and is flagged | deferred until earned | yes | refund or chargeback takes the product back | provider event |
-| Tips | **always arrived as promo** (backed value was lost) | `finance.transfer`: legacy arrives as legacy, backed as backed, and the backing moves; Tokens still clearing cannot be tipped | moved, not ended | none | — | daily limit, VIP only, same-network block |
-| Token matches | mixed pools; winnings from paid stakes arrived as **promo** | legacy Tokens only (`LEGACY_ONLY`); backed Tokens never enter | — | the platform fee only destroys legacy Tokens | refunds return the same pools | one settlement (status) |
+| Tips | **always arrived as promo** (backed value was lost) | `finance.transfer`: backed Tokens and their backing move (legacy is frozen by default); Tokens still clearing cannot be tipped | moved, not ended | none | — | one tip per request key, daily limit, VIP only, payment-hold block, same-network block |
+| Token matches | mixed pools; winnings from paid stakes arrived as **promo** | legacy Tokens only (`LEGACY_ONLY`), and only while the owner unfreezes legacy; otherwise every paid match is a cash-prize match | — | the platform fee only destroys legacy Tokens | refunds return the same pools | one settlement (status) |
 | Cash-prize matches | Real Money or funded Tokens | unchanged, plus the player picks the wallet (`stakeSource`). $5 + $5 → $9 to the winner on hold, $1 `revenue:match_fees` | stakes move into escrow | fee only | cancel returns each stake in its own form | `idemKey` on lock, settle and refund |
 | Withdrawals | min/max/velocity checks | plus a shown quote (provider fee, $0 TokenBlox fee, withholding, payout); payout must match provider, reference, destination, currency and amount; a lower real fee goes back to the player | Real Money paid out | none | a failed payout returns the money once | request key, event id, journal `idemKey` |
 

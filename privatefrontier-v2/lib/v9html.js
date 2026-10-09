@@ -1038,7 +1038,7 @@ function adminGiftCardsPage(db,user,message='',filters={}){
   const giftCards=require('./giftcards');
   const nowMs=Date.now();
   const totals=giftCards.giftCardTotals(db,nowMs);
-  const status=['all','active','used_up','expired','disabled'].includes(filters.status)?filters.status:'all';
+  const status=['all','active','used_up','expired','disabled','inventory','refunded'].includes(filters.status)?filters.status:'all';
   const q=String(filters.q||'').trim().toLowerCase();
   const createdIds=String(filters.created||'').split(',').filter(Boolean);
   const all=(db.giftCards||[]).slice().reverse();
@@ -1048,12 +1048,12 @@ function adminGiftCardsPage(db,user,message='',filters={}){
   if(q)list=list.filter(card=>(card.code&&giftCards.normalizeCode(card.code).includes(giftCards.normalizeCode(q)))||(card.last4&&giftCards.normalizeCode(q).endsWith(card.last4))||String(card.label||'').toLowerCase().includes(q));
   const shownList=list.slice(0,200);
   const created=createdIds.map(cid=>all.find(card=>card.id===cid)).filter(Boolean);
-  const statusLabel={active:'Active',used_up:'Used',expired:'Expired',disabled:'Disabled'};
+  const statusLabel={active:'Active',used_up:'Used',expired:'Expired',disabled:'Disabled',inventory:'Not sold yet',refunded:'Refunded'};
   const tab=(key,label)=>`<a class="${status===key?'active':''}" href="/admin/gift-cards?status=${key}${q?'&q='+encodeURIComponent(q):''}">${label}<span class="tab-count">${counts[key]||0}</span></a>`;
   const row=(card)=>{
     const s=giftCards.giftCardStatus(card,nowMs),uses=(card.redemptions||[]).length,creator=p(db,card.createdByUserId);
     return `<article class="gift-card-row status-${s}">
-      <div class="gift-card-code"><code>${card.code?esc(card.code):'••••'+esc(card.last4||'')+' · paid'}</code><small>${card.label?esc(card.label)+' · ':''}by @${esc(creator?.username||'staff')} · ${base.localTime(card.createdAt,'short')}</small></div>
+      <div class="gift-card-code"><code>${card.code?esc(card.code):'••••'+esc(card.last4||'')+(card.inventory?' · '+esc(card.reseller||'reseller'):' · paid')}</code><small>${card.label?esc(card.label)+' · ':''}by @${esc(creator?.username||'staff')} · ${base.localTime(card.createdAt,'short')}</small></div>
       <div class="gift-card-value"><b>${money(card.amountCents)}</b><small>per use</small></div>
       <div class="gift-card-uses"><b>${uses}/${Number(card.maxRedemptions||1)}</b><small>used</small></div>
       <div class="gift-card-expiry"><b>${card.expiresAt?base.localTime(card.expiresAt,'short'):'Never'}</b><small>expires</small></div>
@@ -1089,8 +1089,13 @@ function adminGiftCardsPage(db,user,message='',filters={}){
         :`<div class="panel-head"><div><small class="eyebrow">HOW IT WORKS</small><h3>Giving out Tokens</h3></div></div><ol class="admin-howto"><li><b>Create</b> one code per winner, or one shared code with several uses.</li><li><b>Share</b> the code privately, for example in a Discord DM.</li><li><b>Players redeem</b> it in Wallet → Redeem gift card. Tokens arrive instantly.</li><li><b>Disable</b> a code at any time if it leaks. Past redemptions are kept.</li></ol>`}
       </section>
     </section>
+    ${require('./roles').isOwner(user)?(()=>{const batches=giftCards.resellerBatches(db,nowMs);return `<section class="panel reseller-panel" id="reseller"><div class="panel-head"><div><small class="eyebrow">RESELLERS</small><h3>Reseller gift cards (for example Kinguin)</h3></div><span>Codes have no value until you activate them</span></div><div class="panel-body">
+      <p class="muted">Create inactive codes, export them for the reseller, and activate only the ones the reseller sold and paid for. Each activated code is backed from available business funds. No reseller is connected automatically. Every action needs your two-step code.</p>
+      <form method="post" action="/admin/gift-cards/reseller" class="fin-inline"><input name="reseller" maxlength="40" placeholder="Reseller (e.g. Kinguin)" aria-label="Reseller" required><input type="number" name="amountTokens" min="1" max="1000" step="1" placeholder="Tokens per code" aria-label="Tokens per code" required><input type="number" name="quantity" min="1" max="${giftCards.MAX_RESELLER_BATCH}" placeholder="Codes" aria-label="Number of codes" required><input name="label" maxlength="80" placeholder="Label (optional)" aria-label="Label"><button class="secondary small" type="submit">Create inactive codes</button></form>
+      ${batches.length?`<div class="table-wrap"><table class="sec-table"><thead><tr><th>Batch</th><th>Value</th><th>Not sold</th><th>Active</th><th>Used</th><th>Other</th><th></th></tr></thead><tbody>${batches.map(b=>`<tr><td>${esc(b.reseller||'')}<small>${esc(b.label||'')} · ${base.localTime(b.createdAt,'short')}${b.exportedAt?' · exported '+base.localTime(b.exportedAt,'short'):''}</small></td><td>${money(b.amountCents)}</td><td>${b.counts.inventory||0}</td><td>${b.counts.active||0}</td><td>${b.counts.used_up||0}</td><td>${(b.counts.disabled||0)+(b.counts.refunded||0)}</td><td><a class="button secondary small" href="/admin/gift-cards/batches/${esc(b.batchId)}/export.csv">Export CSV</a>${b.counts.inventory?`<form method="post" action="/admin/gift-cards/batches/${esc(b.batchId)}/activate" class="fin-inline" data-confirm="Activate these codes? Their value is set aside from business funds and they become redeemable."><input type="number" name="count" min="1" max="${b.counts.inventory}" placeholder="Sold" aria-label="Codes sold" required><input name="saleRef" maxlength="120" placeholder="Sale or payout ref" aria-label="Sale reference" required><button class="primary small" type="submit">Activate</button></form>`:''}</td></tr>`).join('')}</tbody></table></div>`:''}
+    </div></section>`})():''}
     <div class="section-title compact"><div><div class="eyebrow">ALL CODES</div><h2>Gift card list</h2></div><form class="inline-search" method="get" action="/admin/gift-cards"><input type="hidden" name="status" value="${status}"><input name="q" value="${esc(filters.q||'')}" placeholder="Search code or label" aria-label="Search gift cards"><button class="secondary small" type="submit">Search</button></form></div>
-    <nav class="tab-row" aria-label="Gift card status">${tab('all','All')}${tab('active','Active')}${tab('used_up','Used')}${tab('expired','Expired')}${tab('disabled','Disabled')}</nav>
+    <nav class="tab-row" aria-label="Gift card status">${tab('all','All')}${tab('active','Active')}${tab('used_up','Used')}${tab('expired','Expired')}${tab('disabled','Disabled')}${tab('inventory','Not sold yet')}${tab('refunded','Refunded')}</nav>
     <section class="panel gift-card-list">${shownList.length?shownList.map(row).join(''):`<div class="empty-state"><b>${all.length?'No gift cards match this filter.':'No gift cards yet.'}</b><span>${all.length?'Try another tab or clear the search.':'Create your first code with the form above.'}</span></div>`}${list.length>shownList.length?`<p class="muted panel-foot">Showing the newest 200 of ${list.length}. Search to narrow the list.</p>`:''}</section>
   </main>`});
 }

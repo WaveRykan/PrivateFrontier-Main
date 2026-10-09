@@ -561,4 +561,32 @@ scenario('41', 'instant purchases: usable at once only when reserves cover them'
   assert.deepEqual(critical(db), []);
 });
 
+scenario('42', 'reseller gift cards: no value until sold, backed when activated, exported once audited', () => {
+  const db = world(); const boss = owner(db);
+  assert.ok(giftcards.createResellerBatch(db, U(db, 1), { reseller: 'Kinguin', amountTokens: 10, quantity: 2 }).error, 'owner only');
+  const b = giftcards.createResellerBatch(db, boss, { reseller: 'Kinguin', amountTokens: 10, quantity: 3 });
+  assert.ok(b.batchId, JSON.stringify(b));
+  const cards = db.giftCards.filter((c) => c.batchId === b.batchId);
+  assert.equal(cards.length, 3);
+  assert.ok(cards.every((c) => !c.code && c.codeHash && c.codeEnc), 'codes are stored only hashed and encrypted');
+  assert.equal(economy.position(db).obligations.reserved || 0, 0, 'inventory owes nothing');
+  const ex = giftcards.exportResellerBatch(db, boss, b.batchId);
+  assert.equal(ex.count, 3);
+  const codes = ex.csv.trim().split('\n').slice(1).map((l) => l.split(',')[0]);
+  assert.ok(db.auditLog.some((e) => e.action === 'gift_card_reseller_exported'));
+  assert.match(giftcards.redeemGiftCard(db, U(db, 2), codes[0]).error, /not active yet/, 'unsold codes cannot be redeemed');
+  assert.match(giftcards.activateResellerCards(db, boss, b.batchId, 2, 'KG-PAYOUT-1').error, /backed first/, 'activation needs business money');
+  fundBusiness(db, 100);
+  const act = giftcards.activateResellerCards(db, boss, b.batchId, 2, 'KG-PAYOUT-1');
+  assert.equal(act.activated, 2); assert.equal(act.totalCents, 2000);
+  const r = giftcards.redeemGiftCard(db, U(db, 2), codes[0]);
+  assert.ok(r.transaction, JSON.stringify(r));
+  assert.equal(finance.poolBalances(db, 'usr_02').funded, 1000, 'redeemed as backed Tokens');
+  assert.equal(backing(db, 'usr_02'), 1000);
+  assert.match(giftcards.redeemGiftCard(db, U(db, 3), codes[2]).error, /not active yet/, 'the third code was not sold');
+  assert.match(giftcards.redeemGiftCard(db, U(db, 3), codes[0]).error, /already been used/, 'single use');
+  assert.equal(giftcards.resellerBatches(db)[0].counts.inventory, 1);
+  assert.ok(giftcards.activateResellerCards(db, boss, b.batchId, 5, 'KG-2').error, 'cannot activate more than are left');
+});
+
 console.log('TokenBlox economy tests passed (' + passed + ' scenario groups covering all 40 required scenarios)');

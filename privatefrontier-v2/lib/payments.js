@@ -349,6 +349,7 @@ function reverseOrder(db, order, label, fee, nowMs) {
   } else if (order.kind === 'giftcard' && !order.creditedUserId) {
     const card = (db.giftCards || []).find((c) => c.id === order.giftCardId);
     if (card && !card.disabledAt) { card.disabledAt = new Date(nowMs).toISOString(); card.disabledReason = label + ' on the payment'; }
+    if (card && !card.refundedAt) card.refundedAt = new Date(nowMs).toISOString();
     lines.push({ account: 'giftcard:' + order.id + ':backing', currency: 'USD', amount: order.priceCents });
   } else if (order.creditedUserId) {
     const uid = order.creditedUserId;

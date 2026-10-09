@@ -59,7 +59,9 @@ function maskCode(code = '') {
 
 function giftCardStatus(card, nowMs = Date.now()) {
   if (!card) return 'missing';
+  if (card.refundedAt) return 'refunded';
   if (card.disabledAt) return 'disabled';
+  if (card.inventory && !card.activatedAt) return 'inventory';
   if (card.expiresAt && Date.parse(card.expiresAt) <= nowMs) return 'expired';
   if ((card.redemptions || []).length >= Number(card.maxRedemptions || 1)) return 'used_up';
   return 'active';
@@ -158,6 +160,8 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
   // Staff cannot turn a card they made into Tokens for themselves.
   if (card.createdByUserId && card.createdByUserId === user.id) return { error: 'You cannot redeem a gift card you created.' };
   const status = giftCardStatus(card, nowMs);
+  if (status === 'refunded') return { error: 'This gift card was refunded and cannot be used.' };
+  if (status === 'inventory') return { error: 'This gift card is not active yet. If you bought it from a reseller, contact support with your order.' };
   if (status === 'disabled') return { error: 'This gift card has been disabled.' };
   if (status === 'expired') return { error: 'This gift card has expired.' };
   if (status === 'used_up') return { error: 'This gift card has already been used.' };
@@ -231,10 +235,11 @@ function setGiftCardDisabled(db, admin, cardId, disabled, reason = '') {
     card.disabledAt = now();
     card.disabledByUserId = admin.id;
     card.disabledReason = cleanReason || null;
-    if (!card.paid) require('./economy').release(db, 'giftcard:' + card.id, { actorUserId: admin.id, reason: 'Gift card disabled' });
+    if (!card.paid && !(card.inventory && !card.activatedAt)) require('./economy').release(db, 'giftcard:' + card.id, { actorUserId: admin.id, reason: 'Gift card disabled' });
   } else {
     if (!card.disabledAt) return { error: 'Gift card is already active.' };
-    if (!card.paid) {
+    if (card.refundedAt) return { error: 'A refunded gift card cannot be enabled again.' };
+    if (!card.paid && !(card.inventory && !card.activatedAt)) {
       const left = (Number(card.maxRedemptions || 1) - (card.redemptions || []).length) * Number(card.amountCents || 0);
       const from = require('./roles').isOwner(admin) ? 'business' : 'staff:' + admin.id;
       const held = left > 0 ? require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: left, from, actorUserId: admin.id, reason: 'Gift card enabled again' }) : { ok: true };
@@ -246,6 +251,79 @@ function setGiftCardDisabled(db, admin, cardId, disabled, reason = '') {
   }
   audit(db, { actorUserId: admin.id, action: disabled ? 'gift_card_disabled' : 'gift_card_enabled', targetType: 'gift_card', targetId: card.id, after: { reason: cleanReason || null } });
   return { card };
+}
+
+// ---------------- reseller inventory (for example Kinguin) ----------------
+// A reseller batch is a set of codes made for a store that sells them to players. The codes
+// carry NO value while they sit in inventory: they cannot be redeemed and nothing is owed.
+// When the reseller reports sales and pays TokenBlox, the owner activates that many codes;
+// each activated code is then backed from available business funds (set aside as
+// reserved:giftcard:<id>), like any other gift card. Codes are stored only as a keyed hash
+// plus an encrypted copy for the owner's export. No reseller API is connected.
+const MAX_RESELLER_BATCH = 500;
+function ownerOnly(actor) { return require('./roles').isOwner(actor) ? '' : 'Only the owner can manage reseller gift cards.'; }
+function createResellerBatch(db, owner, input = {}) {
+  const no = ownerOnly(owner); if (no) return { error: no };
+  const amountCents = Math.round(Number(input.amountTokens || 0) * 100);
+  const quantity = Math.floor(Number(input.quantity || 0));
+  const reseller = String(input.reseller || '').trim().slice(0, 40);
+  if (!Number.isInteger(amountCents) || amountCents < 100 || amountCents > MAX_AMOUNT_CENTS) return { error: 'Reseller cards are 1 to ' + money(MAX_AMOUNT_CENTS) + ' Tokens.' };
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_RESELLER_BATCH) return { error: 'A reseller batch is 1 to ' + MAX_RESELLER_BATCH + ' codes.' };
+  if (reseller.length < 2) return { error: 'Name the reseller (for example Kinguin).' };
+  if (!encryptCode('TEST')) return { error: 'The ledger key is needed to store reseller codes safely.' };
+  db.giftCards = Array.isArray(db.giftCards) ? db.giftCards : [];
+  const batchId = id('gfb');
+  for (let i = 0; i < quantity; i++) {
+    let code = generateSecureCode();
+    while (findGiftCard(db, code)) code = generateSecureCode();
+    db.giftCards.push({ id: id('gft'), inventory: true, reseller, batchId, codeHash: hashCode(code), codeEnc: encryptCode(code), last4: normalizeCode(code).slice(-4), amountCents, maxRedemptions: 1, redemptions: [], label: String(input.label || reseller + ' batch').trim().slice(0, 80), expiresAt: null, disabledAt: null, activatedAt: null, createdByUserId: owner.id, createdAt: now() });
+  }
+  audit(db, { actorUserId: owner.id, action: 'gift_card_reseller_batch_created', targetType: 'gift_card_batch', targetId: batchId, after: { reseller, quantity, amountCents } });
+  return { batchId, quantity };
+}
+function batchCards(db, batchId) { return (db.giftCards || []).filter((c) => c.batchId === batchId && c.inventory); }
+function resellerBatches(db, nowMs = Date.now()) {
+  const map = new Map();
+  for (const c of (db.giftCards || []).filter((x) => x.inventory)) {
+    const b = map.get(c.batchId) || { batchId: c.batchId, reseller: c.reseller, label: c.label, amountCents: c.amountCents, createdAt: c.createdAt, counts: {}, total: 0, exportedAt: null };
+    const st = giftCardStatus(c, nowMs);
+    b.counts[st] = (b.counts[st] || 0) + 1; b.total++;
+    if (c.exportedAt && (!b.exportedAt || c.exportedAt > b.exportedAt)) b.exportedAt = c.exportedAt;
+    map.set(c.batchId, b);
+  }
+  return [...map.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+// The reseller sold `count` codes and paid TokenBlox: activate that many (oldest first), each
+// backed from available business funds. saleRef is the reseller's statement or payout id.
+function activateResellerCards(db, owner, batchId, count, saleRef = '') {
+  const no = ownerOnly(owner); if (no) return { error: no };
+  const n = Math.floor(Number(count));
+  const ref = String(saleRef || '').trim().slice(0, 120);
+  if (ref.length < 3) return { error: 'Enter the reseller sale or payout reference.' };
+  const waiting = batchCards(db, batchId).filter((c) => !c.activatedAt && !c.disabledAt);
+  if (!Number.isInteger(n) || n < 1 || n > waiting.length) return { error: 'You can activate 1 to ' + waiting.length + ' codes from this batch.' };
+  const total = waiting.slice(0, n).reduce((sum, c) => sum + c.amountCents, 0);
+  const problem = require('./economy').fundingProblem(db, total);
+  if (problem) return { error: 'Activated codes must be backed first. ' + problem };
+  for (const c of waiting.slice(0, n)) {
+    const held = require('./economy').reserve(db, { key: 'giftcard:' + c.id, amountCents: c.amountCents, from: 'business', actorUserId: owner.id, reason: 'Reseller gift card sold (' + ref + ')' });
+    if (held.error) return { error: held.error };
+    c.activatedAt = now(); c.saleRef = ref; c.fundedFrom = 'business';
+  }
+  audit(db, { actorUserId: owner.id, action: 'gift_card_reseller_activated', targetType: 'gift_card_batch', targetId: batchId, after: { count: n, totalCents: total, saleRef: ref } });
+  return { activated: n, totalCents: total };
+}
+// CSV of a batch's codes for uploading to the reseller. Owner only; every export is audited.
+function exportResellerBatch(db, owner, batchId) {
+  const no = ownerOnly(owner); if (no) return { error: no };
+  const cards = batchCards(db, batchId);
+  if (!cards.length) return { error: 'Batch not found.' };
+  const at = now();
+  const cell = (v) => { const t = String(v ?? ''); return /^[=+\-@]/.test(t) ? "'" + t : t; };
+  const rows = [['code', 'tokens', 'status', 'card_id'].join(',')];
+  for (const c of cards) { rows.push([cell(decryptCode(c.codeEnc) || ''), (c.amountCents / 100).toFixed(2), giftCardStatus(c), c.id].join(',')); c.exportedAt = at; c.exportCount = Number(c.exportCount || 0) + 1; }
+  audit(db, { actorUserId: owner.id, action: 'gift_card_reseller_exported', targetType: 'gift_card_batch', targetId: batchId, after: { count: cards.length } });
+  return { csv: rows.join('\n') + '\n', count: cards.length };
 }
 
 // Server tick: an expired staff card gives back the money that was set aside for it.
@@ -268,7 +346,7 @@ function giftCardTotals(db, nowMs = Date.now()) {
     redeemedCents += used * Number(card.amountCents || 0);
     if (giftCardStatus(card, nowMs) === 'active') outstandingCents += (Number(card.maxRedemptions || 1) - used) * Number(card.amountCents || 0);
   }
-  return { count: cards.length, active: cards.filter((card) => giftCardStatus(card, nowMs) === 'active').length, redemptions, redeemedCents, outstandingCents };
+  return { count: cards.length, active: cards.filter((card) => giftCardStatus(card, nowMs) === 'active').length, inventory: cards.filter((card) => giftCardStatus(card, nowMs) === 'inventory').length, redemptions, redeemedCents, outstandingCents };
 }
 
 module.exports = {
@@ -288,5 +366,10 @@ module.exports = {
   redeemGiftCard,
   setGiftCardDisabled,
   giftCardTotals,
-  releaseExpired
+  releaseExpired,
+  MAX_RESELLER_BATCH,
+  createResellerBatch,
+  resellerBatches,
+  activateResellerCards,
+  exportResellerBatch
 };

@@ -1095,6 +1095,31 @@ async function handle(ctx){
     const created=result.cards.map(c=>c.id).join(',');
     return redirect(res,'/admin/gift-cards?created='+encodeURIComponent(created)+'&msg='+encodeURIComponent(result.cards.length===1?'Gift card created.':result.cards.length+' gift cards created.')),true;
   }
+  // Reseller gift card inventory (owner, fresh two-step code): create a batch, export its codes
+  // for the reseller, and activate sold codes (backed from business funds). lib/giftcards.js.
+  const resellerRoute=pathname==='/admin/gift-cards/reseller'?['create']:pathname.match(/^\/admin\/gift-cards\/batches\/(gfb_[a-f0-9]+)\/(activate|export\.csv)$/);
+  if(resellerRoute&&(req.method==='POST'||(req.method==='GET'&&resellerRoute[2]==='export.csv'))){
+    const auth=requirePermission(req,res,db,'gift_cards');if(!auth)return true;
+    const back=(msg)=>(redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(msg)+'#reseller'),true);
+    if(!require('./roles').isOwner(auth.user))return back('Only the owner can manage reseller gift cards.');
+    const mfa=require('./mfa');
+    if(!mfa.enabled(auth.user)||!mfa.fresh(auth.session,require('./financeAdmin').settings(db).mfaWindowMinutes))return back('Enter your two-step code in Admin → Finance first.');
+    if(resellerRoute[0]==='create'){
+      const body=await parseBody(req),r=giftCards.createResellerBatch(db,auth.user,body);
+      if(r.error)return back(r.error);
+      saveDb(db);return back(r.quantity+' inactive codes created for '+String(body.reseller||'the reseller')+'. Export them, then activate the ones that sell.');
+    }
+    if(resellerRoute[2]==='activate'){
+      const body=await parseBody(req),r=giftCards.activateResellerCards(db,auth.user,resellerRoute[1],body.count,body.saleRef);
+      if(r.error)return back(r.error);
+      saveDb(db);return back(r.activated+' codes activated, '+money(r.totalCents)+' set aside from business funds.');
+    }
+    const r=giftCards.exportResellerBatch(db,auth.user,resellerRoute[1]);
+    if(r.error)return back(r.error);
+    saveDb(db);
+    res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="tokenblox-'+resellerRoute[1]+'.csv"','Cache-Control':'no-store'});
+    res.end(r.csv);return true;
+  }
   const giftCardToggle=pathname.match(/^\/admin\/gift-cards\/(gft_[a-f0-9]+)\/(disable|enable)$/);
   if(req.method==='POST'&&giftCardToggle){
     const auth=requirePermission(req,res,db,'gift_cards');if(!auth)return true;
