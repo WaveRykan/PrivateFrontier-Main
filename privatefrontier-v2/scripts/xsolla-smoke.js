@@ -44,7 +44,7 @@ const DAY = 86400000;
 const iso = (ago) => new Date(Date.now() - ago).toISOString();
 const db = store.defaultDb();
 const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String(n).padStart(2, '0'), username, displayName: username, discordId: '92000000000000' + String(n).padStart(4, '0'), platformPreference: 'both', mainRegion: 'EU', accountStanding: 'good', connections: { roblox: { connected: true, userId: String(88000 + n), username: username + 'RBX', connectedAt: iso(30 * DAY) } }, onboarding: { completedAt: iso(30 * DAY) }, createdAt: iso(40 * DAY), ...extra });
-const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta') };
+const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta'), echo: person(15, 'Echo') };
 db.users.push(...Object.values(U));
 store.normalizeDb(db);
 db.settings.finance = { ...(db.settings.finance || {}), packages: [
@@ -396,7 +396,23 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     await openCheckout('alpha', id);
     assert.equal((await webhook(orderCanceled(order(live(), id), { txid: 950001 }, 4))).status, 204);
     assert.equal(order(live(), id).status, 'failed');
-    assert.equal((await webhook(orderPaid(order(live(), id), { txid: 950001 }))).status, 400, 'a failed order cannot be paid afterwards');
+    assert.equal((await webhook(orderPaid(order(live(), id), { txid: 950001 }))).status, 400, 'the failed transaction cannot pay the order afterwards');
+    // The player pays again in the same checkout with another card: that transaction is accepted.
+    const before = pools(live(), 'alpha').funded + pools(live(), 'alpha').funded_pending;
+    assert.equal((await webhook(orderPaid(order(live(), id), { txid: 950002 }))).status, 204, 'a later, different transaction pays the order');
+    assert.equal(order(live(), id).status, 'captured');
+    assert.equal(pools(live(), 'alpha').funded + pools(live(), 'alpha').funded_pending, before + 500, 'credited once');
+  });
+
+  await step('a refund while the order is disputed takes the Tokens back', async () => {
+    const o = await paidOrder('echo', 'pkg_5', 950101);
+    const before = pools(live(), 'echo').funded + pools(live(), 'echo').funded_pending;
+    const dispute = { notification_type: 'dispute', settings: { project_id: Number(X.projectId) }, transaction: { id: 950101, external_id: o.id, dry_run: 1 }, user: { id: o.userId }, dispute: { status: 'new' } };
+    assert.equal((await webhook(dispute)).status, 204);
+    assert.equal(order(live(), o.id).status, 'disputed');
+    assert.equal((await webhook(orderCanceled(order(live(), o.id), { txid: 950101 }, 4))).status, 204, 'a fraud refund during a dispute is applied');
+    assert.equal(order(live(), o.id).status, 'refunded');
+    assert.equal(pools(live(), 'echo').funded + pools(live(), 'echo').funded_pending, before - 500, 'the Tokens are taken back');
   });
 
   await step('owner refund: sent to Xsolla once, applied by the signed order_canceled', async () => {

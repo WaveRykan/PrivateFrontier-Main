@@ -2621,8 +2621,13 @@ seedAdmin();
 {
   // The backed economy starts by recording how many legacy (unbacked) Tokens exist, once. From
   // then on that total can only shrink (lib/economy.js legacyIssues).
-  const db = loadDb();
-  if (require('./lib/economy').ensureLegacyBaseline(db)) saveDb(db);
+  // Recorded only while finance storage can take it: with the finance database down, saving
+  // would throw on every start-up; it is recorded on the first start with the database back.
+  const fst = require('./lib/financeStore').status();
+  if (!fst.enabled || fst.ok) {
+    const db = loadDb();
+    try { if (require('./lib/economy').ensureLegacyBaseline(db)) saveDb(db); } catch (err) { console.error('[finance] could not record the legacy baseline:', err.message); }
+  }
 }
 {
   // Start-up notices about the protection keys.

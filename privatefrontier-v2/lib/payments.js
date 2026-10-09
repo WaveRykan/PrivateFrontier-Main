@@ -80,9 +80,11 @@ const TRANSITIONS = {
   captured: ['settled', 'refunded', 'disputed', 'charged_back'],
   settled: ['cleared', 'refunded', 'disputed', 'charged_back'],
   cleared: ['refunded', 'disputed', 'charged_back'],
-  disputed: ['dispute_won', 'charged_back'],
+  disputed: ['dispute_won', 'refunded', 'charged_back'],
   dispute_won: ['cleared', 'refunded', 'disputed', 'charged_back'],
-  failed: [], cancelled: [], refunded: [], charged_back: []
+  // A failed attempt (declined card, anti-fraud reject) does not end the order: the player can
+  // pay again in the same checkout, and that verified, amount-matched capture is accepted.
+  failed: ['captured'], cancelled: [], refunded: [], charged_back: []
 };
 function canMove(order, to) { return (TRANSITIONS[order.status] || []).includes(to); }
 
@@ -242,6 +244,9 @@ function applyEvent(db, ev, nowMs = Date.now()) {
   if (!moveTo) return { error: 'unknown event type' };
   if (order.status === moveTo) return { ok: true, noop: true };
   if (!canMove(order, moveTo)) return { error: 'order is ' + order.status + ', cannot become ' + moveTo };
+  // A transaction that already failed for this order never pays it later; another one can.
+  if (ev.type === 'captured' && ev.txnId && (order.failedTxnIds || []).includes(String(ev.txnId))) return { error: 'that transaction already failed for this order' };
+  if (ev.type === 'failed' && ev.txnId) order.failedTxnIds = [...(order.failedTxnIds || []), String(ev.txnId)].slice(-20);
   if (['captured', 'refunded', 'chargeback', 'settled'].includes(ev.type) && (ev.amountCents !== totalOf(order) || ev.currency !== order.currency)) return { error: 'amount or currency does not match the order' };
   // A processing fee is below the price; a chargeback fee can be higher than a small purchase.
   const feeCap = ev.type === 'chargeback' ? 10000 : totalOf(order) - 1;

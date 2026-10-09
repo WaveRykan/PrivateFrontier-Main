@@ -257,7 +257,7 @@ function alerts(db, nowMs = Date.now()) {
 
 // ---- CSV export (owner only) ----
 function csv(rows) {
-  const cell = (v) => { let s = v === null || v === undefined ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const cell = (v) => { let s = v === null || v === undefined ? '' : String(v); if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   return rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }
 function exportRows(db, type, r) {
