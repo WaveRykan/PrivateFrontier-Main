@@ -1092,6 +1092,20 @@ async function page(who, pathname, expected = 200, check = null) {
       if (myLedger.some((e) => !txs.body.includes(e.id))) problems.push('the transactions download must include every transaction of the player');
       if (otherTx && txs.body.includes(otherTx.id)) problems.push('the transactions download must not include other players\' transactions');
       for (const path of ['/history/download.csv', '/transactions/download.csv']) if ((await request('GET', path)).status === 200) problems.push(path + ' must need a signed-in player');
+      // Delete old matches: hides the finished matches still listed, once every 24 hours.
+      const listed = (body, kind) => (body.match(new RegExp('class="match-row outcome-(' + kind + ')"', 'g')) || []).length;
+      const before = (await request('GET', '/history', { who: 'player' })).body;
+      if (!listed(before, 'won|lost|refunded')) problems.push('the preview data needs a finished match from the last 24 hours');
+      const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });
+      if (!/were%20deleted/.test(cleared.headers.location || '')) problems.push('Delete old matches failed: ' + cleared.headers.location);
+      const after = (await request('GET', '/history', { who: 'player' })).body;
+      if (listed(after, 'won|lost|refunded')) problems.push('Delete old matches must hide the finished matches');
+      if (listed(after, 'live') !== listed(before, 'live')) problems.push('Delete old matches must keep matches in progress');
+      if (!/You can delete old matches again in/.test(after) || !/<button class="danger-outline" type="submit" disabled[^>]*>Delete old matches/.test(after)) problems.push('after deleting, the button waits 24 hours');
+      const again = await request('POST', '/history/clear', { who: 'player', form: {} });
+      if (!/again%2024%20hours/.test(again.headers.location || '')) problems.push('a second Delete old matches within 24 hours must be refused: ' + again.headers.location);
+      const histAfter = await request('GET', '/history/download.csv', { who: 'player' });
+      if (myMatchIds.some((id) => !histAfter.body.includes(id))) problems.push('the download must still hold every match after deleting old matches');
     }
     if (readLive().ledger.length < ledgerBefore) problems.push('hiding old history must never remove ledger entries');
   }

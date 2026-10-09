@@ -1098,15 +1098,20 @@ function adminGiftCardsPage(db,user,message='',filters={}){
 
 // What a match meant for one player, worked out from their own ledger entries for it.
 // Finished matches and wallet transactions show on players' pages for 24 hours, then only in
-// the player's CSV download (/history/download.csv, /transactions/download.csv). Nothing is
-// deleted: the matches, the ledger, balances, stats and ranks all stay.
+// the player's CSV download (/history/download.csv, /transactions/download.csv). Match history →
+// Delete old matches hides the finished matches still listed (user.matchHistoryClearedBefore),
+// once every 24 hours. Nothing is deleted: the matches, the ledger, balances, stats and ranks stay.
 const HISTORY_KEEP_MS=24*3600000;
 // "Download …" button with the site's confirm pop-up (layout's data-confirm), then a CSV file.
 function downloadButton(href,what){return `<form method="get" action="${href}" data-no-soft data-confirm="Are you sure you want to download your ${what} data?" data-confirm-title="Download ${what}" data-confirm-label="Download"><button class="secondary" type="submit">Download ${what}</button></form>`;}
 function matchEndMs(m){return Date.parse(m.settledAt||m.cancelledAt||m.createdAt||0)||0;}
 function historyHidden(u,m){
-  return ['settled','cancelled','no_contest'].includes(String(m.status))&&matchEndMs(m)<Date.now()-HISTORY_KEEP_MS;
+  if(!['settled','cancelled','no_contest'].includes(String(m.status)))return false;
+  const end=matchEndMs(m);
+  return end<Date.now()-HISTORY_KEEP_MS||end<=Date.parse(u?.matchHistoryClearedBefore||0);
 }
+// When the player may use Delete old matches again (0 = now).
+function historyClearAgainMs(u){const last=Date.parse(u?.matchHistoryClearedBefore||0)||0;return last+HISTORY_KEEP_MS>Date.now()?last+HISTORY_KEEP_MS:0;}
 function matchOutcomeFor(db,m,userId){
   const net=(db.ledger||[]).filter(e=>e.matchId===m.id&&e.userId===userId).reduce((s,e)=>s+Number(e.amountCents||0),0);
   const side=sideFor(m,userId),opp=side==='creator'?sideIds(m,'joiner'):side==='joiner'?sideIds(m,'creator'):[];
@@ -1130,10 +1135,12 @@ function matchHistoryPage(db,user,filters={}){
   const rows=mine.map(m=>({m,o:matchOutcomeFor(db,m,user.id)}));
   const counts={all:rows.length};for(const r of rows)counts[r.o.key]=(counts[r.o.key]||0)+1;
   const shown=tab==='all'?rows:rows.filter(r=>r.o.key===tab);
+  const finishedShown=rows.filter(r=>r.o.finished).length,againMs=historyClearAgainMs(user);
+  const clearButton=`<form method="post" action="/history/clear" data-confirm="Delete your finished matches from your match history? They stay in your download, and your stats, rank and wallet do not change. You can do this once every 24 hours." data-confirm-tone="danger" data-confirm-title="Delete old matches?"><button class="danger-outline" type="submit"${againMs?' disabled title="You can delete old matches again in 24 hours"':finishedShown?'':' disabled title="No finished matches to delete"'}>Delete old matches</button></form>`;
   const won=counts.won||0,lost=counts.lost||0,net=rows.filter(r=>r.o.finished).reduce((s,r)=>s+r.o.net,0);
   const tabLink=(key,label)=>`<a class="${tab===key?'active':''}" href="/history${key==='all'?'':'?tab='+key}">${label}<span class="tab-count">${counts[key]||0}</span></a>`;
   return base.layout({title:'Match history',user,active:'history',body:`<main class="app-shell narrow-wide">${notice(filters.message||'')}
-    <section class="page-head"><div><div class="eyebrow"><a href="/matches">MATCHES</a> / HISTORY</div><h1>Match history</h1><p class="muted">Finished matches show here for 24 hours. Download your full match history any time.</p></div><div class="page-head-actions">${downloadButton('/history/download.csv','match history')}<a class="button secondary" href="/transactions">All transactions</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
+    <section class="page-head"><div><div class="eyebrow"><a href="/matches">MATCHES</a> / HISTORY</div><h1>Match history</h1><p class="muted">Finished matches show here for 24 hours. Download your full match history any time.${againMs?' You can delete old matches again in '+base.countdown(new Date(againMs).toISOString(),'a moment')+'.':''}</p></div><div class="page-head-actions">${clearButton}${downloadButton('/history/download.csv','match history')}<a class="button secondary" href="/transactions">All transactions</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
     <section class="history-summary"><article class="stat"><div class="stat-label">PLAYED</div><div class="stat-value">${won+lost}</div><div class="stat-sub">finished in the last 24 hours</div></article><article class="stat good"><div class="stat-label">WON</div><div class="stat-value">${won}</div><div class="stat-sub">${won+lost?Math.round(won/(won+lost)*100)+'% win rate':'no results yet'}</div></article><article class="stat bad"><div class="stat-label">LOST</div><div class="stat-value">${lost}</div><div class="stat-sub">${counts.refunded||0} refunded</div></article><article class="stat ${net>0?'good':net<0?'bad':''}"><div class="stat-label">NET TOKENS</div><div class="stat-value">${net>0?'+':net<0?'−':''}${money(Math.abs(net))}</div><div class="stat-sub">after entries and prizes</div></article></section>
     <nav class="tab-row" aria-label="Match result">${tabLink('all','All')}${tabLink('won','Won')}${tabLink('lost','Lost')}${tabLink('refunded','Refunded')}${tabLink('live','In progress')}</nav>
     <section class="panel match-rows">${shown.length?shown.map(r=>matchRow(db,r.m,user)).join(''):`<div class="empty-state"><b>${rows.length?'Nothing in this tab.':'No matches in the last 24 hours.'}</b><span>${rows.length?'Try the All tab.':'Older matches are in your download.'}</span><a class="button primary small" href="/matches">Find a match</a></div>`}</section>
@@ -1272,4 +1279,4 @@ function shopAdminPage(db,user,message=''){
   </main>`});
 }
 
-module.exports={HISTORY_KEEP_MS,TX_LABELS,matchOutcomeFor,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};
+module.exports={HISTORY_KEEP_MS,historyClearAgainMs,TX_LABELS,matchOutcomeFor,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};

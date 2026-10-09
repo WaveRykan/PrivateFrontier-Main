@@ -1949,6 +1949,14 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent(offer.type==='double'?'Double accepted. Complete the ready check.':'Rematch accepted. Complete the ready check.')),true;
   }
 
+  // Match history → Delete old matches: hides the finished matches still listed, once every 24
+  // hours. Nothing else changes (the matches, the ledger, stats and the download stay).
+  if(req.method==='POST'&&pathname==='/history/clear'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(v.historyClearAgainMs(auth.user))return redirect(res,'/history?msg='+encodeURIComponent('You can delete old matches again 24 hours after the last time.')),true;
+    auth.user.matchHistoryClearedBefore=new Date().toISOString();
+    saveDb(db);return redirect(res,'/history?msg='+encodeURIComponent('Your finished matches were deleted from your match history. They are still in your download.')),true;
+  }
   // Match history and Transactions → Download: everything the player has ever had (the pages
   // show the last 24 hours), as CSV. Only the signed-in player's own data; hidden opponents stay
   // hidden; formulas are neutralised (analytics.csv).
