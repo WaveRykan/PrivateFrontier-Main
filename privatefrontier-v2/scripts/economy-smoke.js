@@ -349,7 +349,7 @@ scenario(27, 'provider fees never reduce the backing players are owed', () => {
 
 scenario(28, 'taxes are kept apart from revenue and backing', () => {
   const db = world(); const a = U(db, 1);
-  a.residency = { country: 'IL' };
+  a.residency = { code: 'IL', setAt: new Date().toISOString() };
   db.settings.finance.taxRules = [{ country: 'IL', kind: 'vat', basisPoints: 1800, appliesTo: ['tokens'] }];
   const o = buy(db, 'usr_01', 'pkg_10', { clear: false });
   assert.equal(o.taxCents, 180);

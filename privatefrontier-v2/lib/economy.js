@@ -227,13 +227,13 @@ function refundSale(db, actor, orderId, reason, revokeFn = null) {
 // the player's country, no tax is added. Every rule is marked for legal review.
 function taxRules(db) { return Array.isArray(db.settings?.finance?.taxRules) ? db.settings.finance.taxRules : []; }
 function taxFor(db, user, baseCents, appliesTo) {
-  const cc = String(user?.residency?.country || '').toUpperCase();
+  const cc = (require('./countries').residence(user) || '');
   const rule = taxRules(db).find((r) => r.country === cc && (r.appliesTo || []).includes(appliesTo) && r.kind !== 'withholding');
   if (!rule) return { cents: 0, rule: null, country: cc || null };
   return { cents: Math.round(baseCents * Number(rule.basisPoints || 0) / 10000), rule, country: cc };
 }
 function withholdingFor(db, user, cents) {
-  const cc = String(user?.residency?.country || '').toUpperCase();
+  const cc = (require('./countries').residence(user) || '');
   const rule = taxRules(db).find((r) => r.country === cc && r.kind === 'withholding');
   return rule ? { cents: Math.round(cents * Number(rule.basisPoints || 0) / 10000), rule, country: cc } : { cents: 0, rule: null, country: cc || null };
 }
@@ -246,7 +246,7 @@ function feeEstimate(cfg, cents) { return Math.round(cents * Number(cfg?.percent
 function purchaseFee(db, user, provider, baseCents) {
   const s = fa().settings(db);
   const est = feeEstimate(s.providerFees?.[provider], baseCents);
-  const cc = String(user?.residency?.country || '').toUpperCase();
+  const cc = (require('./countries').residence(user) || '');
   const surcharge = s.purchaseFeeMode === 'surcharge' && !(s.surchargeBlockedCountries || []).includes(cc);
   return { estimateCents: est, surchargeCents: surcharge ? est : 0, absorbedCents: surcharge ? 0 : est };
 }

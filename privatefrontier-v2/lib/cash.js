@@ -297,7 +297,7 @@ function requestWithdrawal(db, user, cents, { requestKey = null, ...opts } = {})
   const problem = withdrawalProblem(db, user, cents, opts);
   if (problem) return { error: problem };
   const quote = require('./economy').withdrawalQuote(db, user, cents);
-  const w = { id: id('wdr'), userId: user.id, amountCents: cents, providerFeeCents: quote.providerFeeCents, tokenbloxFeeCents: 0, withholdingCents: quote.withholdingCents, payoutCents: quote.payoutCents, withholdingCountry: String(user?.residency?.country || '').toUpperCase() || null, currency: 'USD', status: 'requested', requestKey: requestKey ? String(requestKey).slice(0, 80) : null, destinationId: (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt)?.id || null, createdAt: now(), history: [{ status: 'requested', at: now() }] };
+  const w = { id: id('wdr'), userId: user.id, amountCents: cents, providerFeeCents: quote.providerFeeCents, tokenbloxFeeCents: 0, withholdingCents: quote.withholdingCents, payoutCents: quote.payoutCents, withholdingCountry: require('./countries').residence(user), currency: 'USD', status: 'requested', requestKey: requestKey ? String(requestKey).slice(0, 80) : null, destinationId: (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt)?.id || null, createdAt: now(), history: [{ status: 'requested', at: now() }] };
   journal.post(db, { kind: 'withdrawal_reserved', idemKey: 'wdr:' + w.id + ':reserve', refs: { withdrawalId: w.id }, lines: [{ account: acct(user.id, 'available'), currency: 'USD', amount: cents }, { account: acct(user.id, 'withdrawal'), currency: 'USD', amount: -cents }] });
   f.withdrawals.push(w);
   const s = fa.settings(db);
