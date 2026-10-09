@@ -2635,6 +2635,18 @@ seedAdmin();
   if (security.ledgerKeySource() === 'file') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET outside the data folder.' });
   if (String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && !security.edgeSecret()) noteEvent({ type: 'cf_edge_secret_missing', severity: 'medium', detail: 'TRUST_PROXY=cloudflare is set but CF_EDGE_SECRET is missing or shorter than 24 characters, so Cloudflare visitor addresses are not trusted. Railway\'s X-Real-IP is used instead.' });
   if (BOT_API_KEY && BOT_API_KEY.length < 32) noteEvent({ type: 'bot_key_weak', severity: 'medium', detail: 'BOT_API_KEY is shorter than 32 characters. Use a long random key.' });
+  // On Railway, everything in the data folder (players, balances, settings, packages, uploads,
+  // the ledger key) survives a redeploy only on a volume. Railway sets RAILWAY_VOLUME_MOUNT_PATH
+  // when one is attached; the data folder must be inside it.
+  if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_PROJECT_ID) {
+    const vol = process.env.RAILWAY_VOLUME_MOUNT_PATH ? path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH) : '';
+    const dir = path.resolve(DATA_DIR);
+    if (!vol || (dir !== vol && !dir.startsWith(vol + path.sep))) {
+      const detail = 'The data folder (' + dir + ') is not on a Railway volume' + (vol ? ' (the volume is at ' + vol + ')' : '') + ', so players, balances and settings are lost on every redeploy. Attach a volume at ' + dir + '.';
+      console.error('[data] ' + detail);
+      noteEvent({ type: 'data_not_persistent', severity: 'critical', detail });
+    }
+  }
   void db;
 }
 const server = http.createServer((req, res) => {
