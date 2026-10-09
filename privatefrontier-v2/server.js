@@ -2479,12 +2479,16 @@ async function handler(req, res) {
   if (req.method === 'POST' && deleteTournament) {
     const auth = requirePermission(req, res, db, 'delete_content'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === deleteTournament[1] && !item.deletedAt);
-    if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
-    if (!['completed', 'cancelled'].includes(String(tournament.status))) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Only finished or cancelled tournaments can be deleted. Cancel it first.'));
+    // Back to the page the button was on (only our own tournament lists).
+    const delBody = await parseBody(req);
+    const backTo = ['/tournaments?tab=past', '/admin/tournaments'].includes(String(delBody.back || '')) ? String(delBody.back) : '/admin/tournaments';
+    const backMsg = (m) => backTo + (backTo.includes('?') ? '&' : '?') + 'msg=' + encodeURIComponent(m);
+    if (!tournament) return redirect(res, backMsg('Tournament not found.'));
+    if (!['completed', 'cancelled'].includes(String(tournament.status))) return redirect(res, backMsg('Only finished or cancelled tournaments can be deleted. Cancel it first.'));
     tournament.deletedAt = now(); tournament.deletedByUserId = auth.user.id;
     audit(db, { actorUserId: auth.user.id, action: 'tournament_deleted', targetType: 'tournament', targetId: tournament.id, before: { title: tournament.title, status: tournament.status } });
     saveDb(db);
-    return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament deleted.'));
+    return redirect(res, backMsg('Tournament deleted.'));
   }
 
   // Unknown address: show the 404 inside the app shell when the visitor is signed in.

@@ -617,3 +617,47 @@
   input.addEventListener('input', () => { clearTimeout(timer); submit.disabled = true; idField.value = ''; timer = setTimeout(lookup, 200); });
   box.addEventListener('click', (e) => { const b = e.target.closest('button[data-name]'); if (!b) return; input.value = b.dataset.name; lookup(); });
 })();
+
+// Sideways menus (the staff section bar): drag with the mouse, use the mouse wheel, or press the
+// arrows at either end. The current section is scrolled into view. Touch scrolling stays native.
+(() => {
+  document.querySelectorAll('[data-scroller]').forEach((box) => {
+    const track = box.querySelector('[data-drag-scroll]');
+    if (!track) return;
+    const prev = box.querySelector('[data-scroll-dir="-1"]'), next = box.querySelector('[data-scroll-dir="1"]');
+    const update = () => {
+      const max = track.scrollWidth - track.clientWidth;
+      if (prev) prev.hidden = track.scrollLeft <= 2;
+      if (next) next.hidden = track.scrollLeft >= max - 2;
+      box.classList.toggle('can-left', track.scrollLeft > 2);
+      box.classList.toggle('can-right', track.scrollLeft < max - 2);
+    };
+    const step = () => Math.max(120, track.clientWidth * 0.7);
+    [prev, next].forEach((b) => b && b.addEventListener('click', () => track.scrollBy({ left: Number(b.dataset.scrollDir) * step(), behavior: 'smooth' })));
+    track.addEventListener('wheel', (e) => {
+      if (track.scrollWidth <= track.clientWidth) return;
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const atEnd = (d < 0 && track.scrollLeft <= 0) || (d > 0 && track.scrollLeft >= track.scrollWidth - track.clientWidth);
+      if (atEnd) return;
+      e.preventDefault();
+      track.scrollLeft += d;
+    }, { passive: false });
+    let down = null, moved = false;
+    track.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse' || e.button !== 0) return; down = { x: e.clientX, left: track.scrollLeft }; moved = false; });
+    window.addEventListener('pointermove', (e) => {
+      if (!down) return;
+      const dx = e.clientX - down.x;
+      if (!moved && Math.abs(dx) > 5) { moved = true; track.classList.add('is-dragging'); }
+      if (moved) track.scrollLeft = down.left - dx;
+    });
+    window.addEventListener('pointerup', () => { if (!down) return; down = null; setTimeout(() => track.classList.remove('is-dragging'), 0); });
+    // A drag is not a click on the link under the mouse.
+    track.addEventListener('click', (e) => { if (moved) { e.preventDefault(); e.stopPropagation(); moved = false; } }, true);
+    track.addEventListener('dragstart', (e) => e.preventDefault());
+    track.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    const active = track.querySelector('.active,[aria-current="page"]');
+    if (active) track.scrollLeft = Math.max(0, active.offsetLeft - (track.clientWidth - active.offsetWidth) / 2);
+    update();
+  });
+})();

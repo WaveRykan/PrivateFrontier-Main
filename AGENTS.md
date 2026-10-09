@@ -103,7 +103,7 @@ needs no network or database and never touches `data/db.json`.
 `saveDb()` updates it, so concurrent requests never overwrite each other's changes. Do
 not clone the db object inside a request and save the clone.
 
-Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js`; ticket
+Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js` (the section bar scrolls with arrows, mouse drag and the wheel through the `[data-scroller]` code in `public/app.js`; a drag never opens a link); ticket
 stages are derived in `lib/support.js` (TokenBlox Bot only knows open / escalated /
 resolved); moderation and timed standings are in `lib/moderation.js`; gift cards in
 `lib/giftcards.js`. Feature maintenance switches are listed once in
@@ -132,6 +132,7 @@ Piece 12:
 - Names: once Roblox is linked, `useRobloxName` (`lib/connections.js`, also run by `normalizeDb`) sets the username to the Roblox username (never the Roblox display name). The display name follows it too, unless the player set a custom one (`displayNameChangedAt`). Old names go to `previousUsernames`, so old profile links redirect, and `identity.maskText` rewrites old names in match events (or hides them).
 - Rematch / Double (`voteNextMatch` in `lib/v9.js`): open for 2 minutes after a match settles. Every player picks one (`match.nextVotes`); when all picked the same, `buildFollowUpMatch` starts it. Nothing is sent as an offer. Double is 2× this match's entry.
 - Admin → Matches (`/admin/matches`, permission `disputes`): `staffDecideMatch` cancels or gives the win, and a reason is required. Finished matches go through `changeMatchDecision` (owner only).
+- Past tournaments can be deleted from Admin → Tournaments, the Past tab cards and the tournament's staff tab (`deleteTournamentForm`, permission `delete_content`).
 - Deleting giveaways, past tournaments and match history only hides them (`deletedAt`, `user.matchHistoryClearedBefore`, only matches older than 3 days). The ledger is never touched.
 - Tickets wait in Discord queue rooms by `support.ticketGroup` (matchmaking / tournament / system) until claimed. The bot outbox has `queue` and `queueUpdates` lists. A private room (`tickets`) is made only after a claim, with the player and the claimer only. Staff can put a ticket on hold (stops the 30-minute timer) or close it without claiming (a reason is required) on the website or from the card.
 - Anti-spam: `ACTION_COOLDOWNS` in `server.js` sets the minimum wait between repeats of each player action. Joining a match and replying to a ticket have no per-player limit. A player can have only one open ticket, and must wait 15 seconds after it closes before opening another (website and bot API). Joining a match and replying to a ticket wait 0.3 s between repeats. Call staff works only while the match is being played (`STAFF_CALL_STATUSES`), once per player (`match.staffCallUsedBy`). A ticket is always a ticket and never becomes a staff call. Match chat: only the players and staff with Support or Disputes can write; spectators only read. The site smoke test switches it off with `PF_TEST_NO_COOLDOWNS=1`, which is ignored when `NODE_ENV=production`. `client-ip-smoke` tests it on.

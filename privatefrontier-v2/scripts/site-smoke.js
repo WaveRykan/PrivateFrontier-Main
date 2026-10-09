@@ -898,11 +898,19 @@ async function page(who, pathname, expected = 200, check = null) {
     const delOpen = await request('POST', '/admin/tournaments/' + ids.tournament + '/delete', { who: 'admin', form: {} });
     if (!/Only%20finished/.test(delOpen.headers.location || '')) problems.push('an open tournament must not be deletable: ' + delOpen.headers.location);
     const pastTrn = readLive().tournaments.find((t) => t.status === 'completed' && !t.deletedAt);
-    await request('POST', '/admin/tournaments/' + pastTrn.id + '/delete', { who: 'admin', form: {} });
+    // The owner deletes it straight from the past tournaments list (or its page); players see no button.
+    await page('admin', '/tournaments?tab=past', 200, (r) => assert.ok(r.body.includes('/admin/tournaments/' + pastTrn.id + '/delete'), 'the owner sees Delete on past tournaments'));
+    await page('player', '/tournaments?tab=past', 200, (r) => assert.ok(!r.body.includes('/delete"'), 'players see no Delete button'));
+    await page('admin', '/tournaments/' + pastTrn.id, 200, (r) => assert.ok(r.body.includes('Delete tournament'), 'the tournament page has Delete for the owner'));
+    const del = await request('POST', '/admin/tournaments/' + pastTrn.id + '/delete', { who: 'admin', form: { back: '/tournaments?tab=past' } });
+    if (!/^\/tournaments\?tab=past&msg=Tournament%20deleted/.test(del.headers.location || '')) problems.push('deleting from the past list should return there: ' + del.headers.location);
     if (!readLive().tournaments.find((t) => t.id === pastTrn.id).deletedAt) problems.push('a finished tournament could not be deleted');
     await page('player', '/tournaments/' + pastTrn.id, 303);
     await page('player', '/tournaments', 200, (r) => assert.ok(!r.body.includes(pastTrn.id), 'a deleted tournament is not listed'));
     if (readLive().ledger.length < ledgerBefore) problems.push('deleting must never remove ledger entries');
+    // The staff section bar can show every section: arrows, drag and wheel (public/app.js).
+    await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); });
+    await page('player', '/wallet', 200, (r) => assert.ok(!/Tokens? Tokens/.test(visibleText(r.body)), 'no doubled "Tokens" in Get Tokens'));
     // Deleting an ended giveaway hides it; an open one must be ended first.
     const gw = readLive().giveaways || [];
     const ended = gw.find((g) => g.status !== 'open' && !g.deletedAt), open = gw.find((g) => g.status === 'open');

@@ -386,6 +386,12 @@ function tournamentDetailPage(db, user, t, flash = '') {
 }
 
 // ---------- Staff tab ----------
+// Delete a past (completed or cancelled) tournament from every list, for the owner and staff
+// with "Delete old content". It is only hidden: prizes, ledger entries and stats stay.
+function deleteTournamentForm(db, user, t, back) {
+  if (!['completed', 'cancelled'].includes(String(t.status)) || !require('./roles').can(db, user, 'delete_content')) return '';
+  return `<form method="post" action="/admin/tournaments/${esc(t.id)}/delete" class="trn-delete" data-confirm="Delete this past tournament from every list? Prizes already paid and player stats stay as they are." data-confirm-tone="danger" data-confirm-title="Delete the tournament?"><input type="hidden" name="back" value="${esc(back)}"><button class="danger-outline small" type="submit">Delete tournament</button></form>`;
+}
 function staffTab(db, user, t) {
   const B = base();
   const preStart = PRE_START.includes(t.status);
@@ -415,10 +421,10 @@ function staffTab(db, user, t) {
     return `<div class="td-staff-entrant"><span class="td-seed">${mark}</span><b>${esc(name)}</b><em>${esc(String(e.status || 'registered').replaceAll('_', ' '))}</em><div>${manage}</div></div>`;
   }).join('') || '<div class="td-muted">No entrants yet.</div>';
   return `${attention ? `<div class="td-action warn"><div><small>NEEDS STAFF</small><b>${esc(attention)}</b></div></div>` : ''}
-    <section class="panel td-card"><h3>Controls</h3>${schedule}<div class="td-staff-actions">${actions || '<span class="td-muted">Nothing to do: the tournament has ended.</span>'}</div></section>
+    <section class="panel td-card"><h3>Controls</h3>${schedule}<div class="td-staff-actions">${actions || '<span class="td-muted">Nothing to do: the tournament has ended.</span>'}${deleteTournamentForm(db, user, t, '/tournaments?tab=past')}</div></section>
     ${t.status === 'running' ? `<section class="panel td-card"><h3>Open matches</h3><p class="td-note">Record a result only for forfeits, no-shows or a decision staff made.</p>${results}</section>` : ''}
     <section class="panel td-card"><h3>Entrants (${t.entrants.length})</h3><div class="td-staff-entrants">${entrants}</div></section>
     ${['completed', 'cancelled'].includes(t.status) ? '' : `<section class="panel td-card"><h3>Edit settings</h3>${settingsForm(db, t, { action: '/admin/tournaments/' + t.id + '/settings', submit: 'Save settings', id: 'tournamentSettings' })}</section>`}`;
 }
 
-module.exports = { tournamentDetailPage, settingsForm, treeBracket, formatInfo, statusInfo, prizeRowsHtml, plannedBracketSize };
+module.exports = { deleteTournamentForm, tournamentDetailPage, settingsForm, treeBracket, formatInfo, statusInfo, prizeRowsHtml, plannedBracketSize };
