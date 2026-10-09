@@ -329,7 +329,8 @@ function playOneVsOne(db, a, b, winner) {
   const featured = shop.featuredItems();
   assert.equal(featured.length, 3);
   assert.ok(shop.priceFor(featured[0]).priceCents < featured[0].priceCents);
-  const plain = shop.ITEMS.find((x) => !featured.some((f) => f.type === x.type && f.id === x.id));
+  // The shop rotates daily: pick an item that is on sale today but not featured.
+  const plain = shop.ITEMS.find((x) => shop.onSale(x, Date.now(), db) && !featured.some((f) => f.type === x.type && f.id === x.id));
   assert.equal(shop.priceFor(plain).priceCents, plain.priceCents);
   // Buying puts the item in the locker once and records the spend.
   const before = userBalance(db, a.id);
