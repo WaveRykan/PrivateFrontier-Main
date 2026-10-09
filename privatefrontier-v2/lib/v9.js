@@ -167,7 +167,7 @@ function eligibleCompetitiveUser(user,entryCents,db){
   if(!user||user.bannedAt||['restricted','suspended'].includes(String(user.accountStanding||'good')))return false;
   const globalMax=Number(db.settings.maximumEntryCents||100000);
   const personalMax=Number(user.maxEntryCents||globalMax);
-  return Number(entryCents)<=Math.min(globalMax,personalMax)&&userBalance(db,user.id)>=Number(entryCents);
+  return Number(entryCents)<=Math.min(globalMax,personalMax)&&matchBalance(db,user.id)>=Number(entryCents);
 }
 function queuePlatformCompatible(a,b){
   const x=String(a||'both'),y=String(b||'both');
@@ -338,7 +338,7 @@ function coverTeammate(db,m,captain,mateId){
   if(coveredBy(m,mateId))return {error:'This teammate is already covered.'};
   if(hasEntryLock(db,m.id,mateId))return {error:'Your teammate already paid their entry.'};
   const entry=Number(m.entryCents||0);
-  if(userBalance(db,captain.id)<entry)return {error:'You need '+money(entry)+' available to cover your teammate.'};
+  if(matchBalance(db,captain.id)<entry)return {error:'You need '+money(entry)+' available to cover your teammate.'};
   const mate=db.users.find(u=>u.id===mateId);
   require('./finance').debit(db,{userId:captain.id,amountCents:entry,type:'match_lock',matchId:m.id,note:'Covered entry for @'+(mate?.username||'teammate')});
   m.coveredBy={...(m.coveredBy||{}),[mateId]:captain.id};
@@ -359,6 +359,9 @@ function supportMessage(request,{user=null,role='user',content='',attachments=[]
   const m={id:id('smsg'),authorUserId:user?.id||null,authorDiscordId:user?.discordId||null,authorName:user?.username||'TokenBlox',authorRole:role,source,kind,content:String(content||'').trim().slice(0,2000),attachments:Array.isArray(attachments)?attachments:[],createdAt:now(),discordDeliveredAt:null};
   request.messages.push(m);request.updatedAt=m.createdAt;return m;
 }
+// What a player can put into a Token match: legacy Tokens only (backed Tokens play for Real
+// Money in cash-prize matches), and nothing while the owner has frozen legacy Tokens.
+function matchBalance(db,userId){return require('./finance').spendable(db,userId,['promo'])}
 function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
   if(![match.creatorId,match.joinerId].includes(winnerId))return false;
@@ -608,7 +611,7 @@ function createMatch(db,user,raw={},opts={}){
   // 2v2 entry: "split" (each pays their own entry, prize split) or "cover" (the captain pays
   // both entries and takes the whole prize; the teammate needs no balance).
   const coverMate=mode==='2v2'&&String(raw.teammateEntry||'')==='cover'&&teammate;
-  if(entryChoice==='allin'||String(raw.allIn||'')==='1')entryCents=coverMate?Math.floor(userBalance(db,user.id)/2):Math.min(...creatorPlayerIds.map(uid=>userBalance(db,uid)));
+  if(entryChoice==='allin'||String(raw.allIn||'')==='1')entryCents=coverMate?Math.floor(matchBalance(db,user.id)/2):Math.min(...creatorPlayerIds.map(uid=>matchBalance(db,uid)));
   if(entryChoice==='custom'&&!Number.isFinite(entryCents))return {error:'Type how many Tokens you want to put in.'};
   // Cash-prize matches (lib/cash.js): 1v1 only, entry in US cents, funded stakes only.
   const cashMatch=String(raw.prizeType||'')==='cash';
@@ -629,8 +632,8 @@ function createMatch(db,user,raw={},opts={}){
     :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
     :entryCents>globalMax?'Entry exceeds the platform maximum.'
     :entryCents>max?'Entry exceeds a roster member’s personal maximum entry setting.'
-    :coverMate&&userBalance(db,user.id)<entryCents*2?'To cover your teammate you need '+money(entryCents*2)+' available (both entries).'
-    :!coverMate&&creatorPlayerIds.some(uid=>userBalance(db,uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.'
+    :coverMate&&matchBalance(db,user.id)<entryCents*2?'To cover your teammate you need '+money(entryCents*2)+' available (both entries).'
+    :!coverMate&&creatorPlayerIds.some(uid=>matchBalance(db,uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.'
     :'';
   if(invalid)return {error:invalid};
   const limitBlock=matchLimitBlock(db,creatorPlayerIds);
@@ -1558,8 +1561,8 @@ async function handle(ctx){
     if(joinerPlayerIds.some(uid=>{const u=db.users.find(x=>x.id===uid);return u?.maxEntryCents&&Number(match.entryCents)>Number(u.maxEntryCents)}))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This entry exceeds a roster member’s personal maximum entry setting.')),true;
     const coverMate=match.mode==='2v2'&&String(body.teammateEntry||'')==='cover'&&joinerTeammate;
     if(match.prizeCurrency==='USD'){const problem=require('./cash').stakeProblem(db,auth.user,Number(match.entryCents),{req});if(problem)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(problem)),true;}
-    else if(coverMate&&userBalance(db,auth.user.id)<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
-    if(match.prizeCurrency!=='USD'&&!coverMate&&joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.')),true;
+    else if(coverMate&&matchBalance(db,auth.user.id)<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
+    if(match.prizeCurrency!=='USD'&&!coverMate&&joinerPlayerIds.some(uid=>matchBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.')),true;
     const incompatible=joinerPlayerIds.filter(uid=>{const u=db.users.find(x=>x.id===uid);return match.platformPreference!=='both'&&u&&u.platformPreference!=='both'&&u.platformPreference!==match.platformPreference;});
     if(incompatible.length&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players. Everyone on your roster must be compatible.')),true;
     if(robloxLinkMissing(db,joinerPlayerIds))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Link your Roblox account first (Settings → Connections). Every player on your side needs one.')),true;
@@ -1614,7 +1617,7 @@ async function handle(ctx){
         addSystem(m,'@'+auth.user.username+' is ready for the tournament match.','ready',auth.user.id);
       }else if(m.prizeCurrency!=='USD'&&!hasEntryLock(db,m.id,auth.user.id)&&!coveredBy(m,auth.user.id)){
         if(auth.user.maxEntryCents&&Number(m.entryCents)>Number(auth.user.maxEntryCents))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This entry is above your personal maximum entry setting. Change it in Settings if you still want to play.')),true;
-        if(userBalance(db,auth.user.id)<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
+        if(matchBalance(db,auth.user.id)<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
         require('./finance').debit(db,{userId:auth.user.id,amountCents:Number(m.entryCents||0),type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
         addSystem(m,'@'+auth.user.username+' committed '+money(m.entryCents)+' and is ready.','ready',auth.user.id);
       }else addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);
@@ -2230,6 +2233,20 @@ async function handle(ctx){
     return redirect(res,moderation.withMsg(back,'@'+target.username+': '+parts.join('; ')+'.')),true;
   }
 
+  // Staff grant: backed Tokens from the staff member's funded budget (lib/financeAdmin.js).
+  const staffGrantRoute=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/grant$/);
+  if(req.method==='POST'&&staffGrantRoute){
+    const auth=requirePermission(req,res,db,'tokens');if(!auth)return true;const target=db.users.find(u=>u.id===staffGrantRoute[1]);
+    const body=await parseBody(req),back=moderation.adminReturn(body);
+    if(!target)return redirect(res,moderation.withMsg(back,'Player not found.')),true;
+    if(!require('./roles').canActOn(auth.user,target))return redirect(res,moderation.withMsg(back,'You can only do this to players ranked below you.')),true;
+    const security=require('./security'),mine=new Set((auth.user.knownIps||[]).filter(ip=>!security.isPrivateAddress(ip)).map(security.networkKey));
+    if((target.knownIps||[]).some(ip=>mine.has(security.networkKey(ip)))){security.logEvent(db,{type:'staff_self_credit',severity:'high',userId:auth.user.id,detail:'@'+auth.user.username+' tried to grant Tokens to @'+target.username+', who uses the same internet connection.'});saveDb(db);return redirect(res,moderation.withMsg(back,'@'+target.username+' uses the same internet connection as you, so another staff member has to do this.')),true}
+    const r=require('./financeAdmin').staffGrant(db,auth.user,target,body.amountTokens,body.reason);
+    if(r.error)return redirect(res,moderation.withMsg(back,r.error)),true;
+    moderation.addHistory(target,{action:'tokens',reason:String(body.reason||''),amountCents:r.grant.amountCents,transactionId:r.grant.transactionIds[0],byUserId:auth.user.id});
+    saveDb(db);return redirect(res,moderation.withMsg(back,money(r.grant.amountCents)+' granted to @'+target.username+' from your funded budget.')),true;
+  }
   const tokenAdjustment=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/tokens$/);
   if(req.method==='POST'&&tokenAdjustment){
     const auth=requirePermission(req,res,db,'tokens');if(!auth)return true;const target=db.users.find(u=>u.id===tokenAdjustment[1]);if(!target)return redirect(res,'/admin?msg='+encodeURIComponent('Player not found.')),true;if(!require('./roles').canActOn(auth.user,target))return redirect(res,'/admin/players?msg='+encodeURIComponent(target.id===auth.user.id?'Only the owner can change their own Tokens.':'You can only do this to players ranked below you.')),true;

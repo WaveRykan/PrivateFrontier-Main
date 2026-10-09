@@ -244,7 +244,7 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('admin', '/admin/roles', 200, (r) => { assert.match(visibleText(r.body), /Roles and permissions/); assert.match(r.body, /role-tag role-owner/); assert.match(r.body, /Sentinel/); });
   await page('admin', '/admin/activity', 200, (r) => assert.match(visibleText(r.body), /Owner window/));
   await page('admin', '/admin/search?q=' + ids.vortex.username, 200, (r) => assert.ok(r.body.includes('@' + ids.vortex.username), 'staff search finds the player'));
-  await page('mod', '/admin/players', 200, (r) => { assert.ok(!r.body.includes('href="/admin/roles"'), 'a Mod does not see the Roles tab'); assert.match(r.body, /Adjust Tokens/, 'Mods can give money by default'); });
+  await page('mod', '/admin/players', 200, (r) => { assert.ok(!r.body.includes('href="/admin/roles"'), 'a Mod does not see the Roles tab'); assert.match(r.body, /Grant from my budget/, 'Mods grant backed Tokens only from a funded budget'); assert.ok(!/Remove legacy Tokens/.test(r.body), 'only the owner removes legacy Tokens'); });
   await page('mod', '/admin/roles', 403);
   await page('mod', '/admin/activity', 403);
   await page('helper', '/admin/gift-cards', 403, (r) => assert.match(visibleText(r.body), /Not part of your role/));

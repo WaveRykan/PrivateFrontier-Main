@@ -52,7 +52,41 @@ function overview(db, r) {
   const reserves = cash.reserves(db);
   const withdrawals = f.withdrawals || [];
   const issues = require('./security').integrityCheck(db);
+  const economy = require('./economy');
+  const pos2 = economy.position(db);
+  const sales = economy.sales(db).filter((o) => o.status !== 'failed' && inRange(o.deliveredAt || o.createdAt, r));
+  const revenueIn = (acc) => -sumLines(jl(null, (l) => l.account === acc));
+  const expenseIn = (acc) => sumLines(jl(null, (l) => l.account === acc));
+  const ledgerSum = (type, pred = () => true) => pos(ledger.filter((e) => e.type === type && pred(e)));
   return {
+    // Business revenue (earned) versus money held for players: never the same dollar twice.
+    grossShopSalesCents: sales.reduce((s2, o) => s2 + o.paidBackedCents + o.paidCashCents + (o.paidProviderCents || 0), 0),
+    legacyShopSalesTokens: sales.reduce((s2, o) => s2 + (o.paidLegacyCents || 0), 0),
+    shopRevenueCents: revenueIn('revenue:shop'),
+    vipRevenueCents: revenueIn('revenue:vip'),
+    servicesRevenueCents: revenueIn('revenue:services'),
+    purchaseFeeRevenueCents: revenueIn('revenue:purchase_fees'),
+    otherRevenueCents: revenueIn('revenue:other'),
+    tokensSpentShopTokens: sales.filter((o) => o.payWith === 'tokens').reduce((s2, o) => s2 + o.paidBackedCents, 0),
+    backingReleasedCents: sumLines(jl('token_spend', (l) => l.account.endsWith(':token_backing'))),
+    outstandingBackingCents: pos2.obligations.tokenBacking,
+    giftcardLiabilityCents: pos2.obligations.giftcards,
+    realMoneyLiabilityCents: pos2.obligations.cash,
+    deferredRevenueCents: pos2.obligations.deferred,
+    reservedCents: pos2.obligations.reserved,
+    taxesPayableCents: pos2.obligations.taxes,
+    taxesCollectedCents: -sumLines(jl(null, (l) => l.account.startsWith('tax:'))),
+    tournamentFundingCents: expenseIn('expense:tournament_prizes'),
+    tournamentAwardsTokens: ledgerSum('tournament_prize', (e) => e.pool === 'funded'),
+    giveawayFundingCents: expenseIn('expense:giveaway_prizes'),
+    ownerGrantsCents: expenseIn('expense:owner_grants'),
+    staffGrantsTokens: ledgerSum('staff_grant'),
+    chargebackLossesCents: expenseIn('expense:chargeback_losses'),
+    settledMoneyCents: pos2.settled,
+    clearingMoneyCents: pos2.clearing,
+    requiredReserveCents: pos2.required,
+    availableBusinessCents: pos2.available,
+    netEarnedCents: pos2.netEarned,
     grossPaymentsCents: paid.reduce((s, o) => s + o.priceCents, 0),
     paymentsCount: paid.length,
     settledProceedsCents: sumLines(jl('payment_settled', (l) => l.account.endsWith(':settled'))),
@@ -77,7 +111,9 @@ function overview(db, r) {
     assetsCents: reserves.assets,
     expensesCents: reserves.expenses,
     revenueCents: reserves.revenue,
-    estimatedProfitCents: reserves.assets - reserves.needed,
+    estimatedProfitCents: pos2.netEarned, // earned revenue minus recorded costs
+    revenueTotalCents: pos2.revenueTotal,
+    expensesTotalCents: pos2.expensesTotal,
     coverage: reserves.coverage,
     healthy: reserves.healthy,
     reconciliationIssues: issues.length,
@@ -140,6 +176,16 @@ function playerFinance(db, u) {
     losses: settled.filter((m) => !(m.winnerPlayerIds || [m.winnerId]).includes(u.id)).length,
     wins: settled.filter((m) => (m.winnerPlayerIds || [m.winnerId]).includes(u.id)).length,
     withdrawnCents: cash.withdrawn,
+    shopSpendingTokens: neg((e) => ['shop_purchase', 'shop_gift', 'shop_tool', 'roblox_unlink'].includes(e.type)),
+    vipPurchasesTokens: neg((e) => e.type === 'vip_purchase'),
+    tournamentAwardsTokens: pos((e) => e.type === 'tournament_prize'),
+    ownerGrantsTokens: pos((e) => e.type === 'funded_grant'),
+    staffGrantsTokens: pos((e) => e.type === 'staff_grant'),
+    matchEntrySpendingTokens: neg((e) => e.type === 'match_lock') - pos((e) => e.type === 'match_refund'),
+    matchWinningsTokens: pos((e) => e.type === 'match_prize'),
+    shopRefundsTokens: pos((e) => e.type === 'shop_refund'),
+    roblox: u.connections?.roblox?.connected ? u.connections.roblox.username : null,
+    discord: u.discordUsername || u.discordId || null,
     refundsCents: orders.filter((o) => o.status === 'refunded').reduce((s, o) => s + o.priceCents, 0),
     chargebacks: orders.filter((o) => o.status === 'charged_back').length,
     holds: (db.finance?.holds || []).filter((h) => h.userId === u.id && !h.releasedAt),
@@ -149,7 +195,14 @@ function playerFinance(db, u) {
 // Where every Token credit came from, newest first.
 function originOf(db, e) {
   if (e.fundingRef?.startsWith('order:')) return 'Payment ' + e.fundingRef.slice(6);
-  if (e.fundingRef?.startsWith('grant:')) return 'Funded grant ' + e.fundingRef.slice(6).split('|')[0];
+  if (e.fundingRef?.startsWith('grant:')) return 'Owner grant ' + e.fundingRef.slice(6).split('|')[0] + ' (business funds)';
+  if (e.fundingRef?.startsWith('staffgrant:')) return 'Staff grant ' + e.fundingRef.slice(11) + ' (staff budget) by @' + ((db.users || []).find((u) => u.id === e.actorUserId)?.username || '?');
+  if (e.fundingRef?.startsWith('tournament:')) return 'Tournament prize ' + e.fundingRef.slice(11) + ' (funded)';
+  if (e.fundingRef?.startsWith('giveaway:')) return 'Giveaway prize ' + e.fundingRef.slice(9) + ' (funded)';
+  if (e.fundingRef?.startsWith('giftcard:')) return 'Gift card ' + e.fundingRef.slice(9).split(':')[0];
+  if (e.fundingRef?.startsWith('referral:')) return 'Referral reward (business funds)';
+  if (e.fundingRef?.startsWith('bonus:')) return 'Purchase bonus (business funds)';
+  if (e.fundingRef?.startsWith('transfer:')) return 'Transfer of backed Tokens';
   if (e.returnOf) return 'Returned stake (' + e.returnOf + ')';
   if (e.actorUserId && e.actorUserId !== e.userId) return 'Staff @' + ((db.users || []).find((u) => u.id === e.actorUserId)?.username || e.actorUserId);
   if (e.matchId) return 'Match ' + e.matchId;

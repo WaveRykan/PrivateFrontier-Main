@@ -260,13 +260,26 @@ function playerManage(db, u, returnTo, viewer) {
         ? `<form method="post" action="/admin/users/${u.id}/unban" data-confirm="Unblock @${esc(u.username)} and lift their IP bans?">${ret}<p class="muted">Blocked ${t(u.bannedAt, 'short')}${u.banReason ? ' · ' + esc(u.banReason) : ''}</p><button class="secondary small" type="submit">Unblock account</button></form>`
         : `<form class="mod-inline" method="post" action="/admin/users/${u.id}/ban" data-confirm="Block @${esc(u.username)}? They are signed out everywhere and their known IP addresses are banned." data-confirm-tone="danger" data-confirm-title="Block this account?">${ret}<input name="reason" minlength="5" maxlength="500" placeholder="Reason for blocking" required><button class="danger small" type="submit">Block account</button></form>`}
     </div>`);
-  if (can('tokens')) cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/tokens" data-confirm="Record this Token adjustment for @${esc(u.username)}? It appears in their transaction history and in the owner's activity log." data-confirm-tone="danger" data-confirm-title="Change this player's Tokens?">${ret}
-      <h4>Adjust Tokens</h4>
-      <p class="muted">Balance ${money(userBalance(db, u.id))}. Use a minus sign to remove Tokens.</p>
-      <label><span>Amount</span><input type="number" name="amountTokens" step="0.01" placeholder="+5 or -2.5" required></label>
-      <label><span>Reason · the player sees this</span><input name="reason" minlength="5" maxlength="500" required></label>
-      <button class="danger small" type="submit">Record adjustment</button>
+  if (can('tokens')) {
+    // 1 Token = $1: staff grant backed Tokens only from the budget the owner funded for them;
+    // the owner can additionally remove legacy (unbacked) Tokens.
+    const pools = require('./finance').poolBalances(db, u.id);
+    const left = require('./economy').reservedLeft(db, 'staff:' + viewer.id);
+    cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/grant" data-confirm="Grant these backed Tokens to @${esc(u.username)} from your funded budget? It is recorded permanently." data-confirm-title="Grant Tokens?">${ret}
+      <h4>Grant Tokens</h4>
+      <p class="muted">Backed ${money(pools.funded + pools.funded_pending)} · legacy ${money(Math.max(0, pools.promo))}. ${roles.isOwner(viewer) ? 'You grant from business funds in Admin → Finance.' : 'Your funded budget: $' + (left / 100).toFixed(2) + '.'}</p>
+      <label><span>Tokens</span><input type="number" name="amountTokens" min="0.01" step="0.01" required${roles.isOwner(viewer) ? ' disabled' : ''}></label>
+      <label><span>Reason · the player sees this</span><input name="reason" minlength="5" maxlength="500" required${roles.isOwner(viewer) ? ' disabled' : ''}></label>
+      <button class="primary small" type="submit"${roles.isOwner(viewer) ? ' disabled' : ''}>Grant from my budget</button>
     </form>`);
+    if (roles.isOwner(viewer)) cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/tokens" data-confirm="Remove these legacy Tokens from @${esc(u.username)}? It appears in their history and can be changed back in the owner's activity log." data-confirm-tone="danger" data-confirm-title="Remove legacy Tokens?">${ret}
+      <h4>Remove legacy Tokens</h4>
+      <p class="muted">Only legacy (unbacked) Tokens can be removed here; backed Tokens leave only through a refund.</p>
+      <label><span>Tokens to remove</span><input type="number" name="amountTokens" max="-0.01" step="0.01" placeholder="-2.5" required></label>
+      <label><span>Reason · the player sees this</span><input name="reason" minlength="5" maxlength="500" required></label>
+      <button class="danger small" type="submit">Remove</button>
+    </form>`);
+  }
   if (can('chat_restrict')) cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/chat-restrict">${ret}
       <h4>Match chat</h4>
       <p class="muted">${Date.parse(u.chatRestrictedUntil || 0) > Date.now() ? 'Chat restricted until ' + t(u.chatRestrictedUntil, 'short') + '.' : 'Can chat normally.'}</p>
