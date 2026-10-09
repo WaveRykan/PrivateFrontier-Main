@@ -21,6 +21,7 @@
     if (dialog) return dialog;
     dialog = document.createElement('dialog');
     dialog.className = 'tb-modal';
+    dialog.dataset.keep = '1'; // stays when app.js swaps the page in place
     dialog.setAttribute('aria-label', 'Player statistics');
     dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
     document.body.appendChild(dialog);
@@ -224,11 +225,13 @@
     if (jump) { const t = document.querySelector('[data-tab="' + jump.dataset.tabJump + '"]'); if (t) { e.preventDefault(); select(t); t.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } }
   });
   // Tab sets marked data-tabset="hash" open the tab named in the address (#prizes).
-  document.querySelectorAll('[data-tabset="hash"]').forEach((set) => {
+  const openFromHash = () => document.querySelectorAll('[data-tabset="hash"]').forEach((set) => {
     const want = location.hash.slice(1);
     const tab = want && [...set.querySelectorAll('[data-tab]')].find((b) => b.dataset.tab === want && b.closest('[data-tabset]') === set);
     if (tab) select(tab);
   });
+  openFromHash();
+  document.addEventListener('pf:page', openFromHash);
 })();
 
 // Styled drop-down for every <select> on the site (add data-native to keep one native). The real
@@ -333,7 +336,8 @@
 // Tournament settings form (staff): shows the fields for the chosen format, manages the
 // prize rows, fills quick splits and keeps a running total against the prize pool.
 (() => {
-  document.querySelectorAll('form[data-tf]').forEach((form) => {
+  const init = () => document.querySelectorAll('form[data-tf]:not([data-tf-ready])').forEach((form) => {
+    form.dataset.tfReady = '1';
     const format = form.querySelector('[data-tf-format]');
     const pool = form.querySelector('[data-tf-pool]');
     const rowsBox = form.querySelector('[data-tf-rows]');
@@ -392,6 +396,8 @@
     syncFormat();
     syncTotal();
   });
+  init();
+  document.addEventListener('pf:page', init);
 })();
 
 // ---------- Pop-ups after an action ----------
@@ -460,21 +466,25 @@
   dlg.showModal();
   }
   window.pfShowPopup = show;
-  const params = new URLSearchParams(location.search);
-  const key = params.get('popup');
-  if (key) {
+  const fromAddress = () => {
+    const params = new URLSearchParams(location.search);
+    const key = params.get('popup');
+    if (!key) return;
     params.delete('popup');
     const ref = params.get('popupRef');
     params.delete('popupRef');
     const rest = params.toString();
-    history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    history.replaceState(history.state, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
     show(key, ref);
-  }
+  };
+  fromAddress();
+  document.addEventListener('pf:page', fromAddress);
   // No linked Roblox account: any action (except linking Roblox, setup, support, notifications
   // and signing out) shows the pop-up right away. The server refuses these actions as well.
-  if (document.body.dataset.needsRoblox === '1') {
+  {
     const free = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/)/;
     window.addEventListener('submit', (e) => {
+      if (document.body.dataset.needsRoblox !== '1') return;
       const f = e.target;
       if (!(f instanceof HTMLFormElement) || String(f.method).toLowerCase() !== 'post') return;
       let path = '/';
@@ -490,8 +500,12 @@
 // Type anything ("a", "vip", "region") to see every setting or option whose name or place
 // contains it, and jump straight there.
 (() => {
+  let closeOpen = () => {};
+  document.addEventListener('click', (e) => { if (!e.target.closest('.footer-search')) closeOpen(); });
+  const init = () => {
   const input = document.getElementById('settingsSearch'), list = document.getElementById('settingsSearchList'), data = document.getElementById('settingsIndex');
-  if (!input || !list || !data) return;
+  if (!input || !list || !data || input.dataset.ready) return;
+  input.dataset.ready = '1';
   let index = [];
   try { index = JSON.parse(data.textContent || '[]'); } catch { index = []; }
   let active = -1;
@@ -536,9 +550,12 @@
       hits.forEach((h, i) => h.classList.toggle('active', i === active));
       hits[active].scrollIntoView({ block: 'nearest' });
       input.setAttribute('aria-activedescendant', hits[active].id);
-    } else if (e.key === 'Enter') { e.preventDefault(); location.href = (hits[Math.max(0, active)]).href; }
+    } else if (e.key === 'Enter') { e.preventDefault(); const go = hits[Math.max(0, active)].href; window.pfGo ? window.pfGo(go) : (location.href = go); }
   });
-  document.addEventListener('click', (e) => { if (!e.target.closest('.footer-search')) close(); });
+  closeOpen = close;
+  };
+  init();
+  document.addEventListener('pf:page', init);
 })();
 
 // Small page behaviours that used to be inline onclick/onchange attributes. They live here so
@@ -591,9 +608,11 @@
 // Typing a username shows that exact player (avatar, names, Roblox, profile link). "Give role"
 // only works once the exact player is shown, and the form sends that player's id.
 (() => {
+  const init = () => {
   const input = document.querySelector('input[data-role-lookup]');
   const box = document.getElementById('roleLookup');
-  if (!input || !box) return;
+  if (!input || !box || input.dataset.ready) return;
+  input.dataset.ready = '1';
   const form = input.form, submit = form.querySelector('[data-role-submit]'), idField = form.querySelector('input[name="userId"]');
   let timer = 0, seq = 0;
   const set = (html, userId, ok) => { box.innerHTML = html; idField.value = userId || ''; submit.disabled = !ok; };
@@ -623,14 +642,28 @@
   }
   input.addEventListener('input', () => { clearTimeout(timer); submit.disabled = true; idField.value = ''; timer = setTimeout(lookup, 200); });
   box.addEventListener('click', (e) => { const b = e.target.closest('button[data-name]'); if (!b) return; input.value = b.dataset.name; lookup(); });
+  };
+  init();
+  document.addEventListener('pf:page', init);
 })();
 
 // Sideways menus (the staff section bar): drag with the mouse, use the mouse wheel, or press the
 // arrows at either end. The current section is scrolled into view. Touch scrolling stays native.
 (() => {
-  document.querySelectorAll('[data-scroller]').forEach((box) => {
+  let down = null, moved = false, dragged = null;
+  const updates = new Set();
+  window.addEventListener('pointermove', (e) => {
+    if (!down) return;
+    const dx = e.clientX - down.x;
+    if (!moved && Math.abs(dx) > 5) { moved = true; down.track.classList.add('is-dragging'); }
+    if (moved) down.track.scrollLeft = down.left - dx;
+  });
+  window.addEventListener('pointerup', () => { if (!down) return; const t = down.track; dragged = moved ? t : null; down = null; setTimeout(() => t.classList.remove('is-dragging'), 0); });
+  window.addEventListener('resize', () => updates.forEach((u) => (u.isConnected() ? u() : updates.delete(u))));
+  const init = () => document.querySelectorAll('[data-scroller]:not([data-ready])').forEach((box) => {
     const track = box.querySelector('[data-drag-scroll]');
     if (!track) return;
+    box.dataset.ready = '1';
     const prev = box.querySelector('[data-scroll-dir="-1"]'), next = box.querySelector('[data-scroll-dir="1"]');
     const update = () => {
       const max = track.scrollWidth - track.clientWidth;
@@ -649,33 +682,196 @@
       e.preventDefault();
       track.scrollLeft += d;
     }, { passive: false });
-    let down = null, moved = false;
-    track.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse' || e.button !== 0) return; down = { x: e.clientX, left: track.scrollLeft }; moved = false; });
-    window.addEventListener('pointermove', (e) => {
-      if (!down) return;
-      const dx = e.clientX - down.x;
-      if (!moved && Math.abs(dx) > 5) { moved = true; track.classList.add('is-dragging'); }
-      if (moved) track.scrollLeft = down.left - dx;
-    });
-    window.addEventListener('pointerup', () => { if (!down) return; down = null; setTimeout(() => track.classList.remove('is-dragging'), 0); });
+    track.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse' || e.button !== 0) return; down = { x: e.clientX, left: track.scrollLeft, track }; moved = false; });
     // A drag is not a click on the link under the mouse.
-    track.addEventListener('click', (e) => { if (moved) { e.preventDefault(); e.stopPropagation(); moved = false; } }, true);
+    track.addEventListener('click', (e) => { if (dragged === track) { e.preventDefault(); e.stopPropagation(); dragged = null; moved = false; } }, true);
     track.addEventListener('dragstart', (e) => e.preventDefault());
     track.addEventListener('scroll', update, { passive: true });
-    window.addEventListener('resize', update);
+    update.isConnected = () => track.isConnected;
+    updates.add(update);
     const active = track.querySelector('.active,[aria-current="page"]');
     if (active) track.scrollLeft = Math.max(0, active.offsetLeft - (track.clientWidth - active.offsetWidth) / 2);
     update();
   });
+  init();
+  document.addEventListener('pf:page', init);
 })();
 
 // Admin settings forms: the number fields get as many columns as divide them evenly (4, 5 or 3),
 // so no row is left half empty (styles.css reads --fields).
 (() => {
-  document.querySelectorAll('.economy-controls .identity-fields').forEach((grid) => {
+  const init = () => document.querySelectorAll('.economy-controls .identity-fields').forEach((grid) => {
     const n = [...grid.children].filter((el) => el.tagName === 'LABEL' && !el.classList.contains('check-inline') && !el.classList.contains('wide')).length;
     if (!n) return;
     const cols = n <= 5 ? n : [5, 4, 3].find((c) => n % c === 0) || 4;
     grid.style.setProperty('--fields', String(cols));
   });
+  init();
+  document.addEventListener('pf:page', init);
+})();
+
+// ---------- In-place page loads ----------
+// Links and search/filter forms inside TokenBlox load the next page with fetch and swap the page
+// content in place: the sidebar, background and browser tab stay, so moving around feels like
+// one app instead of a new website on every click. Hovering a link loads read-only pages ahead
+// (header X-PF-Prefetch, held to the same read-only list on the server, lib/prefetch.js).
+// Page scripts run only when the server marked them (CSP nonce of that response) and they are
+// written to clean up when the page is left (data-soft, 'pf:leave'); any other page, a new
+// site version, a download, sign-in/out or anything off-site loads the normal way.
+(() => {
+  if (!window.fetch || !window.DOMParser || !history.pushState || !document.body.classList.contains('app-body')) return;
+  const SKIP = /^\/(logout|auth\/|connections(\/|$)|onboarding(\/|$)|wallet\/orders\/|__preview|ref\/|support-files\/|bg\/|fonts\/|brand\/|api\/|matches\/mat_|support\/sup_|admin\/security\/backups|terms\/money\/)|\.(csv|json|png|jpe?g|webp|svg|pdf|zip)$/i;
+  const AHEAD = /^\/(matches|matches\/create|history|tournaments|tournaments\/trn_[a-f0-9]+|leaderboard|giveaways|referrals|shop|vip|wallet|transactions|profile|support|settings|players|players\/[A-Za-z0-9_.-]{1,40}|search|rules|terms|privacy|admin|admin\/(players|matches|support|tournaments|gift-cards|platform|audit|roles|activity|finance|analytics|countries|security|shop))$/;
+  const VIEW_KEYS = new Set(['tab', 'mode', 'type', 'page', 'filter', 'sort', 'stage', 'range', 'period', 'view', 'status', 'region', 'game', 'q']);
+  const MAX_AGE = 30000;
+  const nonce = () => document.querySelector('script[nonce]')?.nonce || '';
+  const assets = (doc) => [...doc.querySelectorAll('link[rel=stylesheet],script[src]')].map((el) => el.getAttribute('href') || el.getAttribute('src')).join('|');
+  const runnable = (s) => !s.src && (!s.type || /^(text|application)\/javascript$|^module$/i.test(s.type));
+  // Inline scripts that do not carry the server's nonce never run (the CSP blocks them, for
+  // example anything a proxy or extension injects), so only the server's own scripts count.
+  const pageScripts = (root, pageNonce) => [...root.querySelectorAll('script')].filter((s) => runnable(s) && !s.hasAttribute('data-layout') && pageNonce && (s.nonce || s.getAttribute('nonce')) === pageNonce);
+  let shown = location.pathname + location.search;
+  const siteVersion = assets(document); // the swapped body no longer holds the app.js tag
+  // A page opened the normal way whose scripts do not clean up is left the normal way too.
+  let canLeave = pageScripts(document.body, nonce()).every((s) => s.hasAttribute('data-soft'));
+
+  const bar = document.createElement('div');
+  bar.className = 'pf-progress';
+  bar.dataset.keep = '1';
+  document.body.appendChild(bar);
+  let barTimer = 0;
+  const barStart = () => { clearTimeout(barTimer); barTimer = setTimeout(() => bar.classList.add('on'), 90); };
+  const barDone = () => { clearTimeout(barTimer); if (bar.classList.contains('on')) { bar.classList.add('done'); setTimeout(() => bar.classList.remove('on', 'done'), 260); } };
+
+  const eligible = (url) => url.origin === location.origin && !SKIP.test(url.pathname);
+  const fromLink = (a) => {
+    if (!a || a.target || a.hasAttribute('download') || a.hasAttribute('data-no-soft') || a.closest('[data-no-soft]')) return null;
+    let url; try { url = new URL(a.href, location.href); } catch { return null; }
+    if (!eligible(url)) return null;
+    return url;
+  };
+
+  // Pages loaded ahead (hover), kept 30 seconds.
+  const ahead = new Map();
+  const load = (href, prefetch) => fetch(href, { credentials: 'same-origin', headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
+    .then(async (res) => ({ ok: !prefetch || res.ok, url: res.url || href, type: res.headers.get('content-type') || '', csp: res.headers.get('content-security-policy') || '', html: await res.text() }));
+  const loadAhead = (url) => {
+    if (!AHEAD.test(url.pathname) || [...url.searchParams.keys()].some((k) => !VIEW_KEYS.has(k))) return;
+    const hit = ahead.get(url.href);
+    if (hit && Date.now() - hit.at < MAX_AGE) return;
+    if (ahead.size > 20) ahead.delete(ahead.keys().next().value);
+    const entry = { at: Date.now(), page: load(url.href, true).catch(() => null) };
+    ahead.set(url.href, entry);
+  };
+  const takeAhead = (href) => {
+    const hit = ahead.get(href);
+    ahead.delete(href);
+    return hit && Date.now() - hit.at < MAX_AGE ? hit.page.then((p) => (p && p.ok ? p : null)) : Promise.resolve(null);
+  };
+  let hoverTimer = 0;
+  document.addEventListener('mouseover', (e) => {
+    const a = e.target.closest && e.target.closest('a[href]');
+    if (!a || !canLeave) return;
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => { const url = fromLink(a); if (url && url.pathname + url.search !== shown) loadAhead(url); }, 70);
+  });
+  document.addEventListener('mouseout', () => clearTimeout(hoverTimer));
+  document.addEventListener('touchstart', (e) => { const url = canLeave && fromLink(e.target.closest && e.target.closest('a[href]')); if (url) loadAhead(url); }, { passive: true });
+
+  let seq = 0;
+  async function go(href, { push = true, scroll = 0, method = 'link' } = {}) {
+    const mine = ++seq;
+    const full = (to) => { if (mine === seq) (push ? location.assign(to) : location.replace(to)); };
+    if (!canLeave) return full(href);
+    barStart();
+    let page = null;
+    try { page = (method === 'link' && await takeAhead(href)) || await load(href, false); } catch { return full(href); }
+    if (mine !== seq) return;
+    const url = new URL(page.url, location.href);
+    if (url.origin !== location.origin || !/text\/html/i.test(page.type)) return full(url.href);
+    const doc = new DOMParser().parseFromString(page.html, 'text/html');
+    const pageNonce = (/'nonce-([^']+)'/.exec(page.csp) || [])[1] || '';
+    const scripts = pageScripts(doc.body, pageNonce);
+    // Only pages whose scripts are the server's own (this response's nonce) and clean up after
+    // themselves are swapped in; everything else, and a new site version, loads normally.
+    if (!doc.body.classList.contains('app-body') || assets(doc) !== siteVersion
+      || !pageNonce || scripts.some((s) => !s.hasAttribute('data-soft'))) return full(url.href);
+
+    if (push) {
+      try { history.replaceState({ ...(history.state || {}), pf: 1, pfScroll: scrollY }, ''); } catch {}
+      history.pushState({ pf: 1 }, '', url.href);
+    } else if (url.href !== location.href) history.replaceState({ pf: 1 }, '', url.href);
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+
+    document.dispatchEvent(new CustomEvent('pf:leave'));
+    document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    document.querySelectorAll('details[open]').forEach((d) => { d.open = false; });
+    document.title = doc.title;
+    [...document.body.attributes].forEach((a) => { if (a.name === 'class' || a.name.startsWith('data-')) document.body.removeAttribute(a.name); });
+    [...doc.body.attributes].forEach((a) => { if (a.name === 'class' || a.name.startsWith('data-')) document.body.setAttribute(a.name, a.value); });
+    const run = nonce();
+    const fresh = [...doc.body.childNodes].filter((n) => !(n.nodeType === 1 && (n.matches('.reef-layer') || (n.tagName === 'SCRIPT' && (n.src || n.hasAttribute('data-layout'))))));
+    [...document.body.childNodes].forEach((n) => { if (!(n.nodeType === 1 && (n.matches('.reef-layer') || n.hasAttribute('data-keep')))) n.remove(); });
+    const keepFirst = document.body.querySelector(':scope > [data-keep]');
+    fresh.forEach((n) => document.body.insertBefore(document.adoptNode(n), keepFirst));
+    shown = url.pathname + url.search;
+    canLeave = true;
+    // Scripts parsed by DOMParser never run; recreate the marked ones in place.
+    // (Checked before the swap: a browser hides the nonce attribute once the node is on the page.)
+    scripts.forEach((old) => {
+      if (!old.isConnected) return;
+      const s = document.createElement('script');
+      s.nonce = run;
+      s.setAttribute('data-soft', '');
+      s.textContent = old.textContent;
+      old.replaceWith(s);
+    });
+    const target = url.hash && document.getElementById(decodeURIComponent(url.hash.slice(1)));
+    if (target) target.scrollIntoView(); else window.scrollTo(0, scroll || 0);
+    document.dispatchEvent(new CustomEvent('pf:page'));
+    barDone();
+  }
+  window.pfGo = (href) => { let url; try { url = new URL(href, location.href); } catch { return location.assign(href); } return eligible(url) ? go(url.href) : location.assign(url.href); };
+
+  document.addEventListener('click', (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target.closest && e.target.closest('a[href]');
+    const url = fromLink(a);
+    if (!url) return;
+    // Same page, only a different #section: let the browser scroll.
+    if (url.pathname + url.search === location.pathname + location.search && url.hash) return;
+    e.preventDefault();
+    go(url.href);
+  });
+  document.addEventListener('submit', (e) => {
+    const f = e.target;
+    if (e.defaultPrevented || !(f instanceof HTMLFormElement) || String(f.method).toLowerCase() !== 'get' || f.target || f.hasAttribute('data-no-soft')) return;
+    let url; try { url = new URL(f.getAttribute('action') || location.pathname, location.href); } catch { return; }
+    if (!eligible(url)) return;
+    let data; try { data = new FormData(f, e.submitter || undefined); } catch { data = new FormData(f); }
+    url.search = new URLSearchParams([...data].filter(([, v]) => typeof v === 'string')).toString();
+    e.preventDefault();
+    go(url.href, { method: 'form' });
+  });
+  addEventListener('popstate', (e) => {
+    const now = location.pathname + location.search;
+    if (now === shown) return;
+    go(location.href, { push: false, scroll: (e.state && e.state.pfScroll) || 0, method: 'back' });
+  });
+})();
+
+// Links to a section of the same page (#tip, #identity): the one the address points at is
+// shown as current, like a tab.
+(() => {
+  const mark = () => {
+    const hash = location.hash;
+    document.querySelectorAll('.settings-jump a[href^="#"], .wallet-actions a[href^="#"]').forEach((a) => {
+      const on = Boolean(hash) && a.getAttribute('href') === hash;
+      a.classList.toggle('is-current', on);
+      if (on) a.setAttribute('aria-current', 'location'); else a.removeAttribute('aria-current');
+    });
+  };
+  mark();
+  addEventListener('hashchange', mark);
+  document.addEventListener('pf:page', mark);
 })();
