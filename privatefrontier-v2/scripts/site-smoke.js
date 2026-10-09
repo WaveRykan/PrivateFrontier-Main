@@ -940,6 +940,9 @@ async function page(who, pathname, expected = 200, check = null) {
     // The staff section bar can show every section: arrows, drag and wheel (public/app.js).
     await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:7"/.test(r.body), 'the owner\'s 14 sections show as two rows of 7'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
     await page('player', '/wallet', 200, (r) => assert.ok(!/Tokens? Tokens/.test(visibleText(r.body)), 'no doubled "Tokens" in Get Tokens'));
+    // /healthz: details for the platform's own checks only; a visitor through a proxy gets just ok.
+    { const inside = await request('GET', '/healthz'); const outside = await request('GET', '/healthz', { headers: { 'x-forwarded-for': '203.0.113.5' } });
+      if (!/uptimeSeconds/.test(inside.body) || /uptimeSeconds|queued/.test(outside.body)) problems.push('healthz details must only go to internal checks: ' + outside.body); }
     // Hover prefetch (lib/prefetch.js): read-only pages load ahead of a click; pages that change
     // something when opened are refused, so a hover never marks notifications read.
     const unreadBefore = JSON.parse(fs.readFileSync(dbFile, 'utf8')).notifications.filter((n) => n.userId === ids.vortex.id && !n.readAt).length;

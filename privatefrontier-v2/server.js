@@ -604,8 +604,11 @@ async function handler(req, res) {
     return res.end('User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /auth/\nDisallow: /support-files/\n');
   }
   if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/healthz') {
-    // Details only for the platform's own checks (private address); the public answer is just ok.
-    const fromInside = security.isPrivateAddress(String(req.socket?.remoteAddress || ''));
+    // Details only for the platform's own checks: the visitor's real address (through the trusted
+    // proxy, security.clientIp) is internal. Behind Railway every socket is internal, so the
+    // socket address alone would show the details to everyone.
+    const visitor = security.clientIp(req);
+    const fromInside = Boolean(visitor) && security.isPrivateAddress(visitor) && !req.headers['x-forwarded-for'] && !req.headers['cf-connecting-ip'];
     return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength() } : { ok: true });
   }
 
