@@ -128,7 +128,7 @@ function seed() {
   assert.ok(queue.includes('Leaderboard stuck') && queue.includes('>Claim<'), 'new tickets can be claimed from the queue');
   assert.ok(adminhtml.supportQueuePage(db, admin, '', { stage: 'resolved' }).includes('No resolved tickets'));
   for (const page of [overview, players, queue, adminhtml.tournamentsAdminPage(db, admin, '')]) {
-    assert.ok(page.includes('class="admin-nav"'), 'every admin page has the admin tab bar');
+    assert.ok(page.includes('class="admin-nav admin-nav-grid"'), 'every admin page has the admin tab bar');
   }
 })();
 

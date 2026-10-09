@@ -238,16 +238,17 @@
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
   const chevron = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
   let openOne = null;
-  function enhance(sel) {
+  // In a row of controls (filter bars, inline forms) the drop-down sizes like its neighbours.
+  // Read before any select is changed, so a page with many selects lays out once, not per select.
+  const inRow = (sel) => { const ps = getComputedStyle(sel.parentElement); return ps.display.includes('flex') && !ps.flexDirection.startsWith('column'); };
+  function enhance(sel, inline = inRow(sel)) {
     if (sel.dataset.pfReady) return;
     sel.dataset.pfReady = '1';
     const wrap = document.createElement('div');
     wrap.className = 'pf-select';
     sel.parentNode.insertBefore(wrap, sel);
     wrap.appendChild(sel);
-    // In a row of controls (filter bars, inline forms) the drop-down sizes like its neighbours.
-    const parentStyle = getComputedStyle(wrap.parentElement);
-    if (parentStyle.display.includes('flex') && !parentStyle.flexDirection.startsWith('column')) wrap.classList.add('pf-inline');
+    if (inline) wrap.classList.add('pf-inline');
     if (sel.classList.contains('tb-period')) wrap.classList.add('pf-compact');
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -263,6 +264,7 @@
     wrap.append(btn, list);
     const label = () => { const o = sel.options[sel.selectedIndex]; btn.innerHTML = '<span>' + esc(o ? o.textContent : '') + '</span>' + chevron; btn.disabled = sel.disabled; };
     const close = () => { if (list.hidden) return; list.hidden = true; btn.setAttribute('aria-expanded', 'false'); wrap.classList.remove('open'); if (openOne === close) openOne = null; };
+    close.wrap = wrap; close.list = list;
     const place = () => {
       const r = btn.getBoundingClientRect();
       const below = innerHeight - r.bottom - 12, above = r.top - 12;
@@ -303,15 +305,20 @@
       else if (e.key === 'ArrowUp') { e.preventDefault(); items[Math.max(0, at - 1)]?.focus(); }
       else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); close(); btn.focus(); }
     });
-    document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) close(); });
-    addEventListener('resize', close);
-    document.addEventListener('scroll', (e) => { if (!list.contains(e.target)) close(); }, true);
     sel.addEventListener('change', label);
     sel.addEventListener('invalid', () => wrap.classList.add('invalid'));
     new MutationObserver(label).observe(sel, { childList: true, subtree: true, attributes: true });
     label();
   }
-  const run = (root = document) => root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])').forEach(enhance);
+  // One set of page listeners closes whichever drop-down is open (not one set per select).
+  document.addEventListener('click', (e) => { if (openOne && !openOne.wrap.contains(e.target)) openOne(); });
+  addEventListener('resize', () => openOne && openOne());
+  document.addEventListener('scroll', (e) => { if (openOne && !openOne.list.contains(e.target)) openOne(); }, { capture: true, passive: true });
+  const run = (root = document) => {
+    const sels = [...root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])')].filter((sel) => !sel.dataset.pfReady);
+    const rows = sels.map(inRow);
+    sels.forEach((sel, i) => enhance(sel, rows[i]));
+  };
   run();
   new MutationObserver((records) => {
     for (const r of records) for (const node of r.addedNodes) {

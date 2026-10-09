@@ -119,7 +119,7 @@ function seed() {
   assert.ok(v9html.walletPage(db, alpha, '', 'all').includes('paused for maintenance'), 'maintenance pauses the redeem form');
 
   const page = v9html.adminGiftCardsPage(db, admin, '', { status: 'active', created: a.id });
-  assert.ok(page.includes('class="admin-nav"'), 'admin pages share the admin tab bar');
+  assert.ok(page.includes('class="admin-nav admin-nav-grid"'), 'admin pages share the admin tab bar');
   assert.ok(page.includes(a.code), 'admins can see and copy codes');
   assert.ok(page.includes('JUST CREATED'));
 })();

@@ -267,7 +267,7 @@ $9:
 - **A. 1,000 free Tokens** gives 1,000 promo, 0 funded and $0. A cash match is refused: "Promotional Tokens can't be used in cash-prize matches." Token matches still work.
 - **B. 500 free + 20 purchased** gives a cash-stake capacity of 20 Tokens ($2 at the example rate), never 520.
 - **C. Cashable promotional Tokens** go through Owner → Funded promotion. The owner needs:
-  - MFA within the last 10 minutes;
+  - MFA within the last 30 minutes (owner decision, October 2026);
   - a funding reference;
   - enough money in `reserve:promo_funding`, which can only be filled from **verified** money (a provider payment or a reconciled bank import), never by typing a number;
   - to stay within the promotion's liability limit;
@@ -466,7 +466,7 @@ This must be confirmed by a lawyer (section 15).
   - chargeback history raises holds on everyone connected to that account.
 - **Sessions:**
   - owner and finance sessions are tied to MFA;
-  - re-auth every 10 minutes for money actions;
+  - re-auth every 30 minutes for money actions;
   - a session is dropped if its IP network changes during a financial action;
   - all of this sits on top of the existing CSRF checks, one-at-a-time POSTs and rate limits.
 - **Server authority:** amounts, pools, fees, rates and limits are calculated on the server only, and every client value is checked again.

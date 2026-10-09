@@ -846,6 +846,24 @@ const A = require('../lib/analytics');
 })();
 
 
+// ---------------- Two-step code window: 30 minutes ----------------
+(function mfaWindowThirtyMinutes() {
+  const fa = require('../lib/financeAdmin');
+  assert.equal(fa.settings(normalizeDb(defaultDb())).mfaWindowMinutes, 30, 'a new site keeps finance changes open 30 minutes after a code');
+  const old = defaultDb();
+  delete old.settings.mfaWindow30;
+  old.settings.finance = { ...(old.settings.finance || {}), mfaWindowMinutes: 10 };
+  normalizeDb(old);
+  assert.equal(fa.settings(old).mfaWindowMinutes, 30, 'a window still on the old 10-minute default moves to 30');
+  old.settings.finance.mfaWindowMinutes = 15;
+  normalizeDb(old);
+  assert.equal(fa.settings(old).mfaWindowMinutes, 15, 'a window the owner chose later is kept');
+  const mine = defaultDb();
+  delete mine.settings.mfaWindow30;
+  mine.settings.finance = { ...(mine.settings.finance || {}), mfaWindowMinutes: 5 };
+  assert.equal(fa.settings(normalizeDb(mine)).mfaWindowMinutes, 5, 'an owner-chosen window other than the old default is never changed');
+})();
+
 // ---------------- Owner decisions: no free Tokens at sign-up ----------------
 (function newAccountsStartAtZero() {
   const old = defaultDb();

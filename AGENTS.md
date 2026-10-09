@@ -80,6 +80,11 @@ tabs → 6 / 3 + 3 / 2 + 2 + 2).
 - `/styles.css` is served with `max-age=300`, so **bump the `?v=` query on the
   stylesheet link in `layout()` when you change the CSS**, otherwise browsers keep the
   old sheet for five minutes.
+- Page switches use cross-document view transitions (`@view-transition`): the old page stays
+  until the new one is ready, the sidebar and top bar keep their place. `layout()` sets
+  `--pf-clock` before the first paint so the floating background continues instead of restarting.
+  Do not put `backdrop-filter` on the sidebar or top bar (it re-blurs the moving background every
+  frame), and keep page-wide listeners out of per-element setup code (the select styling shares one).
 - Motion honours `prefers-reduced-motion`: entrances and the scan sweep switch off, and
   the butterflies keep drifting at half speed (they are an explicit product request).
   Note that the Base44 preview iframe reports *reduce*, so the butterflies there look
@@ -103,7 +108,7 @@ needs no network or database and never touches `data/db.json`.
 `saveDb()` updates it, so concurrent requests never overwrite each other's changes. Do
 not clone the db object inside a request and save the clone.
 
-Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js` (the section bar scrolls with arrows, mouse drag and the wheel through the `[data-scroller]` code in `public/app.js`; a drag never opens a link); ticket
+Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js` (on wide screens the sections are a grid: one row up to 10, otherwise two even rows, `--nav-cols`; narrow screens get the drag/wheel/arrow bar from the `[data-scroller]` code in `public/app.js`, where a drag never opens a link); ticket
 stages are derived in `lib/support.js` (TokenBlox Bot only knows open / escalated /
 resolved); moderation and timed standings are in `lib/moderation.js`; gift cards in
 `lib/giftcards.js`. Feature maintenance switches are listed once in
@@ -166,7 +171,7 @@ Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
 - `integrityCheck` adds `finance.poolIssues`: paid Tokens without a source, and negative paid pools.
 - Tests: `npm run test:finance`.
 - F3 Admin → Finance (`lib/financeAdmin.js`, `lib/financeRoutes.js`, `lib/financehtml.js`, permission `finance_view`, which is off for staff):
-  - Every change is owner only and needs a two-step code. That is `lib/mfa.js`: TOTP with the secret AES-GCM encrypted under `security.derivedKey('mfa-secret-v1')` (the ledger key is unchanged), one use per code, 5 wrong codes per 15 minutes, 8 hashed recovery codes. A code confirms the session (`session.mfaAt`) for `mfaWindowMinutes`.
+  - Every change is owner only and needs a two-step code. That is `lib/mfa.js`: TOTP with the secret AES-GCM encrypted under `security.derivedKey('mfa-secret-v1')` (the ledger key is unchanged), one use per code, 5 wrong codes per 15 minutes, 8 hashed recovery codes. A code confirms the session (`session.mfaAt`) for `mfaWindowMinutes` (30 by default; an old saved 10 moves to 30 once, `settings.mfaWindow30`).
   - Settings live in `db.settings.finance` (`financeAdmin.settings` merges the defaults).
   - Real money can only be switched on when `launchChecklist` is all true. Today it is not (PayDo needs credentials and approval, no PostgreSQL in production, no legal approval).
   - Grants: backed Tokens or Real Money only, from available business funds (set aside at once as `reserved:grant:<id>`). Business money comes from earned revenue or verified owner deposits (`kind: capital` orders, recorded in `db.finance.fundingSources`). Grants at or above `delayThresholdCents` wait `delayHours` in `db.finance.pendingActions` (run by the server tick, cancellable, which releases the money).

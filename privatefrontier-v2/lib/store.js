@@ -123,6 +123,13 @@ function normalizeDb(db) {
     if (db.settings.shop && Number(db.settings.shop.unlinkCents) === 200) db.settings.shop.unlinkCents = 300;
     db.settings.unlinkFee3 = true;
   }
+  // Owner request (October 2026): a two-step code keeps finance changes open for 30 minutes
+  // instead of 10. A window still on the old default moves once; another value the owner
+  // chose in Admin → Finance is kept.
+  if (!db.settings.mfaWindow30) {
+    if (db.settings.finance && Number(db.settings.finance.mfaWindowMinutes) === 10) db.settings.finance.mfaWindowMinutes = 30;
+    db.settings.mfaWindow30 = true;
+  }
   // Owner decision: new accounts start with 0 Tokens and $0. The old 100-Token starting credit
   // is switched off for good; balances players already have are not touched.
   db.settings.startingTestBalanceCents = 0;
