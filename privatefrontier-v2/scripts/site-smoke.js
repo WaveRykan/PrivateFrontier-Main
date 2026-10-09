@@ -986,7 +986,17 @@ async function page(who, pathname, expected = 200, check = null) {
     await page('admin', '/admin', 200, (r) => assert.ok(/<script nonce="[^"]+" data-soft>\(\(\)=>\{const box=document.getElementById\('adminLive'\)/.test(r.body) && r.body.includes("addEventListener('pf:leave'"), 'the live overview stops when the page is left'));
     await page('player', '/shop', 200, (r) => assert.ok(/data-soft>\(\(\)=>\{const el=document.querySelector\('\.shop-timer'\)/.test(r.body), 'the shop timer is soft-safe'));
     // Piece 15: Mythical items, rarity in the locker, shop rotation admin, old avatars gone.
-    await page('player', '/shop?tab=titles', 200, (r) => { assert.ok(r.body.includes('Storm Bringer') && r.body.includes('Mythical title'), 'Mythical titles are on sale'); assert.ok(r.body.includes('NEW SHOP IN'), 'shop countdown'); });
+    // The titles on sale change every day: check today's lineup, not one fixed title.
+    {
+      const shopLib = require(path.join(SANDBOX, 'lib', 'shop.js'));
+      const titles = shopLib.lineup(Date.now(), readLive()).byType.title;
+      assert.ok(shopLib.catalog('title').some((x) => x.rarity === 'mythical' && x.name === 'Storm Bringer'), 'Mythical titles exist');
+      await page('player', '/shop?tab=titles', 200, (r) => {
+        for (const t of titles) assert.ok(r.body.includes(t.name.replace(/&/g, '&amp;').replace(/'/g, '&#39;')), "today's title " + t.name + ' is on sale');
+        if (titles.some((x) => x.rarity === 'mythical')) assert.ok(r.body.includes('Mythical title'), 'Mythical titles are labelled');
+        assert.ok(r.body.includes('NEW SHOP IN'), 'shop countdown');
+      });
+    }
     await page('player', '/profile', 200, (r) => { assert.ok(!/Cyan Core|Scarlet Core|Violet Core|>Default</.test(r.body), 'the old plain avatars are gone'); assert.ok(r.body.includes('cosmetic-rarity'), 'locker cards show their rarity'); });
     await page('admin', '/admin/shop', 200, (r) => assert.ok(r.body.includes('Shop settings') && r.body.includes('Asia/Jerusalem') && r.body.includes('id="shop-settings"'), 'shop settings page'));
     const sched = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', mode: 'rotate', per_avatar: '6', per_title: '6', per_border: '6', per_background: '4', featuredCount: '3', featuredDiscountPercent: '20' } });
