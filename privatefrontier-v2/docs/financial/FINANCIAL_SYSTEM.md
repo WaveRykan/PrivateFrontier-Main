@@ -585,6 +585,105 @@ Each phase is its own pull request. Each one keeps every existing feature and ba
 - **Not done (needs the owner):** creating the production database, backups for it (for example
   managed point-in-time recovery) and switching it on. Real money stays off until then.
 
+## 18c. The backed economy (final requirements, October 2026)
+
+**Rule:** every spendable Token is backed by $1 of real money. Nothing on the website creates
+spendable value from nothing. The code is `lib/economy.js` and `lib/finance.js`; the audit
+of every feature is in `docs/financial/AUDIT.md`.
+
+### Wallets
+
+| Wallet | What it holds | Withdrawable | Can be spent on |
+|---|---|---|---|
+| Tokens, backed (`funded`, `funded_pending`) | bought Tokens, paid gift cards, owner and staff grants, funded prizes, transfers of backed Tokens | never | shop, VIP, services, cash-prize stakes (once cleared), tips (once cleared) |
+| Tokens, legacy (`promo`) | everything from before. Kept, never deleted, never turned into backed Tokens | never | cosmetics, VIP and legacy-only Token matches while the owner allows it; the owner can freeze them |
+| Real Money (`player:<id>:cash:*`) | cash-prize winnings (held at least 3 days), funded cash grants | yes, after checks | cash stakes and shop purchases (the player chooses) |
+
+The wallets never merge. Buying Tokens never creates Real Money. Only a won cash-prize match does.
+
+### Accounts (USD cents, double-entry journal)
+
+| Type | Accounts |
+|---|---|
+| Assets | `provider:<p>:settled` (counted), `provider:<p>:clearing` (shown, never counted) |
+| Obligations | `player:<id>:token_backing`, `player:<id>:cash:available/hold/withdrawal`, `giftcard:*`, `match:<id>:escrow`, `payout:in_flight`, `deferred:sale:<id>` (paid, not yet earned), `reserved:<purpose>` (prizes, staff budgets, staff gift cards, waiting grants), `tax:payable:<CC>` / `tax:withheld:<CC>`, `payable:*` (sellers, none yet) |
+| Business | `revenue:shop`, `revenue:vip`, `revenue:services`, `revenue:match_fees`, `revenue:purchase_fees`; `expense:*` (provider fees, chargebacks and chargeback losses, owner grants, staff budgets, tournament and giveaway prizes, gift card value, purchase bonuses, referrals); `equity:owner_capital` |
+
+### Reserve rule
+
+- `required = ceil(obligations × reserveMinPercent / 100) + chargeback reserve`.
+- The chargeback reserve is `chargebackReservePercent` of card and wallet sales in the last
+  120 days.
+- `available business funds = max(0, settled money − required)`.
+
+Each obligation is counted once, in one class. Clearing money is never counted. When settled
+money is below `required`:
+
+- reserves are "short";
+- new cash commitments stop (`cash.open`);
+- grants, prizes and gift cards are refused (`fundingProblem`);
+- the owner is told once (`reserveWatch`).
+
+With the decided 120% and no business money of its own, TokenBlox is short as soon as anyone
+buys Tokens. The owner must deposit capital (or earn revenue) before cash features can open.
+
+### Revenue
+
+- A sale (`economy.sell`) moves the backed or Real Money payment into `deferred:sale:<id>`
+  and delivers in the same step.
+  - If delivery fails, the payment is returned and nothing is earned.
+  - If it succeeds, the money becomes revenue: shop items at once, VIP day by day.
+- Legacy Tokens can still pay (while allowed), but they carry no money and earn nothing.
+- A refund reverses what was earned and gives the payment back in the same form.
+- Cash-prize matches earn only the 10% fee.
+- Taxes collected are obligations, never revenue.
+- Direct provider purchases (`kind: product`) issue no Tokens. They are delivered on capture
+  and earned the same way.
+
+### Legacy balances: identification and migration plan (not run)
+
+1. **Identify.** Run `node scripts/finance-legacy-review.js <backup.json> --csv legacy.csv`
+   on a production backup. It is read-only. It lists every player's legacy balance by source
+   (starting credits, staff credits, Token requests, prizes, gift cards, match results, tips)
+   and flags credits whose notes mention payments.
+2. **Verify.** For each approved Token request or money-related credit, the owner matches it
+   against PayPal, bank or Discord records.
+3. **Decide (owner, in writing), per group.** Options:
+   - keep as legacy (the default);
+   - freeze (`legacyTokensUsable = false`);
+   - for credits proven to have been paid for, convert them to backed Tokens with a new,
+     linked, audited entry, funded by depositing the matching money as owner capital.
+
+   Old entries are never edited.
+4. **Execute** in a reviewed migration script, with a dry run, a backup first and an audit
+   entry. The ledger key is never changed.
+
+Until then, legacy Tokens can never reach cash, and their total can only shrink: the
+`legacy_supply_grew` check guards against new ones.
+
+### Safe merge and deployment order (for the owner's approval)
+
+1. #48 design → #49 ledger v2 → #50 owner/MFA → #51 payments → #52 cash → #53 countries →
+   #54 analytics → #55 decisions → #56 PostgreSQL → the backed-economy PR.
+
+   These PRs are stacked, so merge them in this order or squash the stack.
+2. Before deploying:
+   - take a full backup (Admin → Security);
+   - keep `LEDGER_SECRET` / `data/ledger.key` unchanged;
+   - leave `FINANCE_DATABASE_URL` unset at first.
+3. After the first start, check that the legacy baseline was recorded and that Admin →
+   Security shows no critical issues. Run the legacy review.
+4. Set up PostgreSQL (with backups):
+   - set `FINANCE_DATABASE_URL`;
+   - restart;
+   - check that the import says "in sync" and that Security is clean.
+5. Real money stays off until every launch condition is met and the owner approves:
+   - a provider approved in writing;
+   - KYC;
+   - legal approval;
+   - countries enabled;
+   - reserves funded.
+
 ## 18. Decisions the owner needs to make
 
 1. **The Token price:** how many Tokens equal $1? Once the first funded Token exists, it can't change without a reviewed migration.
