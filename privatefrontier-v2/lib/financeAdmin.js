@@ -15,7 +15,7 @@ const DEFAULTS = {
   realMoneyEnabled: false,
   emergencyPause: false,
   tokensPerUsd: 1,             // owner decision: 1 Token = $1 (fixed)
-  legacyTokensUsable: true,    // legacy (unbacked) Tokens: spendable on cosmetics and legacy matches until the owner freezes them
+  legacyTokensUsable: false,   // legacy (unbacked) Tokens are frozen (owner decision); kept and shown, never spendable
   purchaseFeeMode: 'surcharge', // 'surcharge' adds the provider fee to the price; 'absorb' pays it from business funds
   surchargeBlockedCountries: [],// countries where a surcharge is not allowed (the fee is absorbed there)
   providerFees: {},            // { provider: { percentBps, fixedCents } } estimates until the provider reports the fee
@@ -32,7 +32,7 @@ const DEFAULTS = {
   withdrawMaxPending: 1,
   newAccountWaitDays: 7,
   destinationCooldownHours: 72,
-  clearingDays: 7,
+  clearingDays: 0,             // owner decision: no waiting period; Tokens are usable at once when reserves cover them
   winnerHoldDays: 3,
   reserveMinPercent: 120,
   chargebackReservePercent: 10,
@@ -61,7 +61,7 @@ const NUMERIC = [
   ['withdrawMaxPending', 'Pending withdrawals per player', 1, 10, 'count'],
   ['newAccountWaitDays', 'Days before a new account can withdraw', 7, 90, 'days'],
   ['destinationCooldownHours', 'Hours after a payout method change', 72, 720, 'hours'],
-  ['clearingDays', 'Days before paid Tokens clear', 7, 60, 'days'],
+  ['clearingDays', 'Extra days before settled payments count as cleared', 0, 60, 'days'],
   ['winnerHoldDays', 'Days new winnings stay on hold', 3, 30, 'days'],
   ['reserveMinPercent', 'Minimum reserve coverage', 120, 300, 'percent'],
   ['chargebackReservePercent', 'Chargeback reserve', 0, 100, 'percent'],
@@ -79,7 +79,7 @@ function ensure(db) {
 }
 // Settings with the defaults filled in. The owner's minimums (and the fixed Token price) are
 // enforced here too, so a lower value can never take effect even if one were saved.
-const FLOORS = { clearingDays: 7, winnerHoldDays: 3, newAccountWaitDays: 7, destinationCooldownHours: 72, reserveMinPercent: 120, delayHours: 24 };
+const FLOORS = { clearingDays: 0, winnerHoldDays: 3, newAccountWaitDays: 7, destinationCooldownHours: 72, reserveMinPercent: 120, delayHours: 24 };
 function settings(db) {
   const s = { ...DEFAULTS, ...(db.settings?.finance || {}), staffBudgets: { ...(db.settings?.finance?.staffBudgets || {}) } };
   for (const [k, min] of Object.entries(FLOORS)) s[k] = Math.max(min, Number(s[k]) || 0);
@@ -114,6 +114,8 @@ function anyCashCountry(db) {
 }
 function realMoneyActive(db) {
   const s = settings(db);
+  // Development sandbox (lib/sandbox.js, never in production): test money only.
+  if (require('./sandbox').on()) return !s.emergencyPause;
   return Boolean(s.realMoneyEnabled && !s.emergencyPause && launchChecklist(db).every((c) => c.ok));
 }
 

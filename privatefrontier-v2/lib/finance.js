@@ -24,7 +24,9 @@
 const { appendLedger, id } = require('./store');
 
 const POOLS = ['promo', 'funded_pending', 'funded'];
-const SPEND_ORDER = ['promo', 'funded_pending', 'funded'];
+// Tokens whose payment could not be backed at once (funded_pending) are not spendable until the
+// payment settles; everything else is usable immediately.
+const SPEND_ORDER = ['promo', 'funded'];
 // Highest value first: what is handed back to a winner as their own stake.
 const RETURN_ORDER = ['funded', 'funded_pending', 'promo'];
 const POOL_LABELS = { promo: 'Legacy (unbacked)', funded_pending: 'Backed (clearing)', funded: 'Backed' };
@@ -42,7 +44,8 @@ function poolBalances(db, userId) {
   return out;
 }
 
-function legacyUsable(db) { return db?.settings?.finance?.legacyTokensUsable !== false; }
+// Owner decision (final): legacy Tokens are frozen unless the owner explicitly unfreezes them.
+function legacyUsable(db) { return db?.settings?.finance?.legacyTokensUsable === true; }
 function tokenRate(db) { return Math.max(1, Number(require('./financeAdmin').settings(db).tokensPerUsd) || 1); }
 
 // What a player can spend right now in a given order of pools (frozen legacy Tokens excluded).
@@ -56,13 +59,14 @@ function spendable(db, userId, order = SPEND_ORDER) {
 // is set (used only to take back what is left after an owner decision change); the rest is
 // then returned as `shortfall` for the caller to record as money owed, never as a negative
 // balance.
-function spendPlan(db, userId, amount, order = SPEND_ORDER, { partial = false } = {}) {
+// `includeFrozen` is only for the owner removing legacy Tokens (removal is not spending).
+function spendPlan(db, userId, amount, order = SPEND_ORDER, { partial = false, includeFrozen = false } = {}) {
   const bal = poolBalances(db, userId);
   const parts = [];
   let left = amount;
   for (const pool of order) {
     if (left <= 0) break;
-    if (pool === 'promo' && !legacyUsable(db) && !partial) continue;
+    if (pool === 'promo' && !legacyUsable(db) && !partial && !includeFrozen) continue;
     const take = Math.min(left, Math.max(0, bal[pool]));
     if (take > 0) { parts.push({ pool, amountCents: take }); left -= take; }
   }
@@ -80,11 +84,11 @@ function checkAmount(amountCents) {
 // Takes Tokens out of a wallet (positive amount). One ledger entry per pool used, all sharing
 // a groupId so the movement can be found, shown and reversed as one. Match entries are
 // legacy-only (see LEGACY_ONLY).
-function debit(db, { userId, amountCents, type, order = SPEND_ORDER, partial = false, ...refs }) {
+function debit(db, { userId, amountCents, type, order = SPEND_ORDER, partial = false, includeFrozen = false, ...refs }) {
   const amount = checkAmount(amountCents);
   if (type === 'match_lock') order = LEGACY_ONLY;
   const groupId = id('grp');
-  const plan = spendPlan(db, userId, amount, order, { partial });
+  const plan = spendPlan(db, userId, amount, order, { partial, includeFrozen: includeFrozen && type === 'admin_adjustment' });
   const entries = plan.map((part) =>
     appendLedger(db, { ...refs, userId, type, pool: part.pool, groupId, amountCents: -part.amountCents }));
   return { groupId, entries, id: entries[0]?.id || null, shortfall: plan.shortfall, pools: Object.fromEntries(plan.map((p) => [p.pool, p.amountCents])) };

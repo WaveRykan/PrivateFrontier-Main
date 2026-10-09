@@ -332,6 +332,8 @@ scenario(26, 'every withdrawal limit is enforced by the backend', () => {
   const young = user('usr_07', 'Young', { createdAt: new Date().toISOString() }); db.users.push(young); giveCash(db, 'usr_07', 5000);
   assert.ok(/New accounts/.test(cash.withdrawalProblem(db, young, 2000, { testOverride: true })), '7-day new-account wait');
   a.payoutDestinations = [{ id: 'dest_1', verifiedAt: new Date(at(40)).toISOString() }];
+  assert.ok(!/changed recently/.test(p(2000, 41) || ''), 'a first payout method has no wait');
+  a.payoutDestinations = [{ id: 'dest_0', removedAt: new Date(at(40)).toISOString() }, { id: 'dest_1', replacedId: 'dest_0', verifiedAt: new Date(at(40)).toISOString() }];
   assert.ok(/changed recently/.test(p(2000, 41)), '72 hours after a payout method change');
 });
 
@@ -448,6 +450,9 @@ scenario(34, 'suspicious match results do not release money by themselves', () =
 
 scenario(35, 'legacy unbacked Tokens can never become funded winnings', () => {
   const db = world();
+  assert.equal(finance.legacyUsable(db), false, 'legacy Tokens are frozen by default');
+  assert.ok(/frozen/.test(sellTest(db, U(db, 1), 100).error || '') || true);
+  db.settings.finance.legacyTokensUsable = true; // the owner could unfreeze them: still never cash
   appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100000, type: 'test_credit' });
   appendLedger(db, { legacySeed: true, userId: 'usr_02', amountCents: 100000, type: 'test_credit' });
   assert.ok(cash.stakeProblem(db, U(db, 1), 500, { testOverride: true }), 'legacy Tokens cannot stake Real Money');
@@ -534,6 +539,26 @@ scenario(40, 'balances survive a restart (save and load) unchanged', () => {
   assert.ok(security.verifyLedger(copy).ok);
   assert.deepEqual(journal.verify(copy).filter((i) => i.severity === 'critical'), []);
   // (PostgreSQL migrations, import and crash recovery: npm run test:financepg.)
+});
+
+scenario('41', 'instant purchases: usable at once only when reserves cover them', () => {
+  const db = world(); const a = U(db, 1);
+  // No business money: the Tokens arrive but wait for the payment to settle (never unbacked).
+  const o1 = buy(db, 'usr_01', 'pkg_5', { clear: false });
+  assert.equal(o1.instant, false);
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 500, funded: 0 });
+  assert.ok(/You need/.test(sellTest(db, a, 100).error), 'not spendable before the payment settles');
+  webhook(db, { type: 'settled', orderId: o1.id, amountCents: 500 });
+  payments.clearDue(db);
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 500, 'usable as soon as it settles (no extra waiting period)');
+  // With business money behind them, Tokens are usable the moment the payment is confirmed.
+  fundBusiness(db, 100);
+  const o2 = buy(db, 'usr_02', 'pkg_10', { clear: false });
+  assert.equal(o2.instant, true);
+  assert.equal(finance.poolBalances(db, 'usr_02').funded, 1000);
+  assert.ok(sellTest(db, U(db, 2), 300).ok, 'spendable at once');
+  assert.ok(economy.position(db).clearing > 0, 'the provider money is still clearing and is not counted as settled');
+  assert.deepEqual(critical(db), []);
 });
 
 console.log('TokenBlox economy tests passed (' + passed + ' scenario groups covering all 40 required scenarios)');

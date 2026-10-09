@@ -12,7 +12,8 @@ function seed() {
   for (const u of db.users) appendLedger(db, { legacySeed: true, userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Seed' });
   // These tests play many matches back to back; the one-match limit has its own test in v9-smoke.
   db.settings.shop = { normalMatchLimit: 50 };
-  return normalizeDb(db);
+  normalizeDb(db); db.settings.finance={...(db.settings.finance||{}),legacyTokensUsable:true}; // these tests cover the legacy Token-match mechanics
+  return db;
 }
 function playOneVsOne(db, a, b, winner) {
   const created = _test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100, platformPreference: 'both', visibility: 'public', spectatorVisible: '1' });

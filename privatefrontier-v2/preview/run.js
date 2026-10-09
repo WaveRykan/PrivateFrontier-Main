@@ -42,7 +42,8 @@ fs.writeFileSync(sandboxDb, JSON.stringify(db, null, 2));
 const child = spawn(process.execPath, ['server.js'], {
   cwd: SANDBOX,
   stdio: 'inherit',
-  env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'development', PORT: String(INTERNAL_PORT) }
+  // Sandbox money mode: test payments and payouts through signed test webhooks (see lib/sandbox.js).
+  env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'development', PORT: String(INTERNAL_PORT), TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: require('crypto').randomBytes(24).toString('hex') }
 });
 child.on('exit', (code) => { console.log('[preview] App exited with code', code); process.exit(code || 0); });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { child.kill(sig); process.exit(0); });

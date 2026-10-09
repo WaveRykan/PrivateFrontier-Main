@@ -254,7 +254,7 @@ async function runChild(name) {
       assert.ok(shopLib.buyItem(db, db.users[0], item.type, item.id).ok); step('shop sale earns revenue');
       fsx.commit(db); assert.ok(journal.balance(db, 'revenue:shop') < 0);
       // A paid gift card bought by one player, redeemed by another, then charged back.
-      const g = buy(db, 'usr_03', 'pkg_5', 'giftcard'); step('gift card bought');
+      const g = buy(db, 'usr_03', 'pkg_5', 'giftcard'); clear(db, g); step('gift card bought'); // not instant: reserves count settled money only
       const card = db.giftCards.find((c) => c.orderId === g.id);
       assert.ok(giftcards.redeemGiftCard(db, db.users[3], giftcards.decryptCode(card.codeEnc)).transaction); step('gift card redeemed');
       const item2 = shopLib.ITEMS.find((i) => !i.hidden && i.id !== item.id && shopLib.priceFor(i).priceCents <= 500);

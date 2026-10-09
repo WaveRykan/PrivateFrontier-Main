@@ -169,7 +169,7 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
     const order = (db.finance?.orders || []).find((o) => o.id === card.orderId);
     if (!order || !['captured', 'settled', 'cleared', 'dispute_won'].includes(order.status)) return { error: 'This gift card cannot be used right now. Contact support.' };
     if (require('./payments').onHold(db, user.id)) return { error: 'Your account has a payment hold. Contact support.' };
-    tx = require('./finance').credit(db, { userId: user.id, amountCents: order.tokens, type: 'gift_card_redeem', pool: order.status === 'cleared' ? 'funded' : 'funded_pending', fundingRef: 'order:' + order.id, idemKey: 'giftcard:' + card.id + ':' + user.id, note: 'Gift card ••••' + card.last4 + ' redeemed' });
+    tx = require('./finance').credit(db, { userId: user.id, amountCents: order.tokens, type: 'gift_card_redeem', pool: order.instant || ['settled', 'cleared'].includes(order.status) ? 'funded' : 'funded_pending', fundingRef: 'order:' + order.id, idemKey: 'giftcard:' + card.id + ':' + user.id, note: 'Gift card ••••' + card.last4 + ' redeemed' });
     order.creditedUserId = user.id;
     // The money behind the card now backs the redeemer's purchased Tokens.
     require('./journal').post(db, { kind: 'giftcard_redeemed', idemKey: 'giftcard:' + card.id + ':backing', refs: { orderId: order.id, cardId: card.id, userId: user.id }, lines: [{ account: 'giftcard:' + order.id + ':backing', currency: 'USD', amount: order.priceCents }, { account: 'player:' + user.id + ':token_backing', currency: 'USD', amount: -order.priceCents }] });

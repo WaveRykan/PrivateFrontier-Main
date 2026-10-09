@@ -47,7 +47,7 @@ const PROVIDERS = {
 function provider(name) { const p = PROVIDERS[name]; return p && p.enabled() ? p : null; }
 function liveProviderConfigured() { return Object.values(PROVIDERS).some((p) => p.live && p.enabled()); }
 function payoutProviderConfigured() { return false; }
-function kycProviderConfigured() { return false; }
+function kycProviderConfigured() { return require('./sandbox').on(); }
 
 // ---------------- state ----------------
 function fin(db) {
@@ -209,6 +209,10 @@ function applyEvent(db, ev, nowMs = Date.now()) {
 
   if (ev.type === 'captured') {
     order.providerTxnId = ev.txnId || null;
+    // Owner decision: no waiting period. The provider's money is still clearing (never counted
+    // as settled cash), so the Tokens are usable at once only when TokenBlox's own available
+    // money already covers them with the reserve. Otherwise they wait until the payment settles.
+    if (order.kind === 'tokens' || order.kind === 'giftcard') order.instant = !require('./economy').fundingProblem(db, order.priceCents);
     // Everything the payer paid is accounted for: the Token backing (or gift card, product,
     // owner capital), the tax owed to the authority and the fee surcharge, each on its own line.
     let saleId = null;
@@ -217,7 +221,7 @@ function applyEvent(db, ev, nowMs = Date.now()) {
     if (order.taxCents) lines.push({ account: 'tax:payable:' + (order.taxCountry || 'XX'), currency: 'USD', amount: -order.taxCents });
     if (order.surchargeCents) lines.push({ account: 'revenue:purchase_fees', currency: 'USD', amount: -order.surchargeCents });
     journal.post(db, { kind: 'payment_captured', idemKey: 'order:' + order.id + ':captured', refs: { orderId: order.id, provider: order.provider, txnId: ev.txnId }, lines });
-    if (order.kind === 'tokens') creditOrder(db, order, order.userId, 'funded_pending');
+    if (order.kind === 'tokens') creditOrder(db, order, order.userId, order.instant ? 'funded' : 'funded_pending');
     else if (order.kind === 'giftcard') createPaidCard(db, order);
     else if (order.kind === 'capital') { fin(db).fundingSources.push({ id: id('fsrc'), orderId: order.id, label: 'Owner deposit ' + order.id, amountCents: order.priceCents, verifiedAt: now() }); audit(db, { actorUserId: order.userId, action: 'business_capital_received', targetType: 'order', targetId: order.id, after: { amountCents: order.priceCents } }); }
     else fulfilProduct(db, order, saleId, nowMs);
@@ -253,7 +257,7 @@ function creditOrder(db, order, userId, pool) {
   if (order.bonusTokens > 0) giveBonus(db, order, userId);
   order.creditedUserId = userId;
   order.creditTransactionId = tx.id;
-  notify(db, userId, 'wallet', 'Tokens added', money(order.tokens) + ' were added. They become fully usable once the payment clears.', '/wallet');
+  notify(db, userId, 'wallet', 'Tokens added', money(order.tokens) + (pool === 'funded' ? ' were added and are ready to use.' : ' were added. They become usable as soon as the payment settles.'), '/wallet');
   return tx;
 }
 function giveBonus(db, order, userId) {
@@ -367,7 +371,7 @@ function clearDue(db, nowMs = Date.now()) {
   for (const order of f.orders) {
     if (!['settled', 'dispute_won'].includes(order.status) || !order.settledAt) continue;
     if (Date.parse(order.settledAt) + days * 86400000 > nowMs) continue;
-    if (order.creditedUserId) {
+    if (order.creditedUserId && !order.instant) {
       const have = require('./finance').poolBalances(db, order.creditedUserId);
       const move = Math.min(order.tokens, Math.max(0, have.funded_pending));
       if (move > 0) {

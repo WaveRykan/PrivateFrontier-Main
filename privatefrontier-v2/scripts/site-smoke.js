@@ -38,6 +38,9 @@ assert.ok(dbFile.startsWith(SANDBOX + path.sep), 'the smoke test must only ever 
 const { db, sessions, ids } = require(path.join(APP, 'preview', 'seed.js'))(SANDBOX);
 // VIP players may have up to 6 unfinished matches here, so the flows below can create several.
 db.settings.shop = { ...(db.settings.shop || {}), vipMatchLimit: 6 };
+// These page and flow checks spend the dummy (legacy) balances, so legacy Tokens are unfrozen
+// here. The backed flow (buy → play → win → withdraw) is tested over HTTP in workflow-smoke.js.
+db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true };
 {
   const jinx = db.users.find((u) => u.id === ids.jinx.id);
   jinx.connections = jinx.connections || {};

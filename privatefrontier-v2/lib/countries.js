@@ -61,6 +61,7 @@ function blockMessage(db, req, user, feature) {
   const label = (FEATURES.find(([k]) => k === feature) || [feature, feature])[1];
   const net = networkCountry(req);
   if (MONEY.has(feature)) {
+    if (require('./sandbox').on()) return ''; // test money in development: country rules apply only to real money
     const home = residence(user);
     if (!net) return label + ' needs us to confirm your country, and we can’t right now (unknown location, Tor or a blocked lookup).';
     if (!home) return 'Set your country of residence in Settings first.';

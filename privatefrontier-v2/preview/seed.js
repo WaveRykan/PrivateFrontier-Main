@@ -138,11 +138,15 @@ module.exports = function buildPreviewDb(appDir) {
   // refuse; the limit is lifted while seeding and restored afterwards.
   const shopBeforeSeed = db.settings.shop;
   db.settings.shop = { ...(shopBeforeSeed || {}), normalMatchLimit: 99, vipMatchLimit: 99 };
+  // The demo matches are old-style Token matches (dummy legacy Tokens). Legacy Tokens are frozen
+  // by default, so they are unfrozen only while seeding; new matches in the preview are backed.
+  const financeBeforeSeed = db.settings.finance;
+  db.settings.finance = { ...(financeBeforeSeed || {}), legacyTokensUsable: true };
   let matchSeq = 0;
   function create(captain, opts) {
     const result = _test.createMatch(db, captain, {
       mode: opts.mode || '1v1', region: opts.region || 'EU', ruleset: opts.ruleset || 'Standard',
-      firstTo: opts.firstTo || 5, entryCents: opts.entry || 100, platformPreference: 'both',
+      firstTo: opts.firstTo || 5, entryCents: opts.entry || 100, platformPreference: 'both', prizeType: 'legacy',
       visibility: 'public', spectatorVisible: '1', rosterChoice: opts.roster
     });
     if (result.error) throw new Error('[preview seed] createMatch failed: ' + result.error);
@@ -417,6 +421,7 @@ module.exports = function buildPreviewDb(appDir) {
   giftCards.setGiftCardDisabled(db, admin, leaked.id, true, 'Posted publicly');
 
   db.settings.shop = shopBeforeSeed;
+  db.settings.finance = financeBeforeSeed;
   if (db.settings.shop === undefined) delete db.settings.shop;
 
   // The seed moves dates and match ids after writing ledger entries, so their seals no longer

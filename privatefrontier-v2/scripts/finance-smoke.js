@@ -13,10 +13,14 @@ const { fundBusiness, fundStaff } = require('./helpers/fund');
 function user(id, username) {
   return { id, username, displayName: username, discordId: '2000000000000000' + id.slice(-2), platformPreference: 'both', mainRegion: 'EU', acceptableRegions: [], accountStanding: 'good', connections: {}, streamerMode: {}, notificationPreferences: {} };
 }
+// These unit tests cover legacy behaviour too, so they unfreeze legacy Tokens explicitly
+// (frozenByDefault below checks the real default).
 function seed() {
   const db = defaultDb();
   db.users = [user('usr_01', 'Alpha'), user('usr_02', 'Bravo'), user('usr_03', 'Charlie')];
-  return normalizeDb(db);
+  normalizeDb(db);
+  db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true };
+  return db;
 }
 // A cleared purchase (money received and its $1-per-Token backing booked), standing in for a
 // verified provider payment in these unit tests.
@@ -55,6 +59,12 @@ const issueKeys = (db) => security.integrityCheck(db).map((i) => i.key);
   assert.throws(() => finance.credit(db, { userId: 'usr_01', amountCents: 0, type: 'x' }), /non-positive/);
   assert.throws(() => finance.debit(db, { userId: 'usr_01', amountCents: 1.5, type: 'x' }), /non-positive|invalid/);
   assert.equal(userBalance(db, 'usr_01'), 0);
+})();
+
+(function frozenByDefault() {
+  const db = normalizeDb(defaultDb());
+  assert.equal(finance.legacyUsable(db), false, 'owner decision: legacy Tokens are frozen unless unfrozen');
+  assert.equal(require('../lib/financeAdmin').settings(db).clearingDays, 0, 'owner decision: no purchase waiting period');
 })();
 
 (function spendingOrderKeepsPaidTokens() {
@@ -316,7 +326,7 @@ const giftcards = require('../lib/giftcards');
 
 function shopDb() {
   const db = ownerSeed();
-  db.settings.finance = { clearingDays: 7 };
+  db.settings.finance = { ...db.settings.finance, clearingDays: 7 }; // an owner-chosen extra wait, to test the clearing path
   // 1 Token = $1: $5 = 5 Tokens (500 units); $10 = 10 Tokens + a 1 Token bonus (backed by TokenBlox when it can).
   db.settings.finance.packages = [{ id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 100, active: true }];
   return db;
@@ -398,7 +408,7 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
   fundBusiness(db, 20);
   const o = order(db, 'usr_01', 'pkg_10');
   webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_b1', amountCents: 1000 });
-  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 1000, funded: 100 }, 'the bonus is a backed Token paid by TokenBlox');
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 1100 }, 'business money covers the purchase, so the Tokens are usable at once, and the bonus is backed by TokenBlox');
   assert.equal(journalLib.balance(db, 'player:usr_01:token_backing'), -1100);
   assert.equal(journalLib.balance(db, 'expense:purchase_bonus'), 100);
   assert.deepEqual(finIssues(db), []);
@@ -816,7 +826,7 @@ const A = require('../lib/analytics');
   db.settings.finance = { packages: [{ id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true }] };
   const s = fa.settings(db);
   assert.deepEqual([s.tokensPerUsd, s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.newAccountWaitDays, s.destinationCooldownHours, s.clearingDays, s.winnerHoldDays, s.cashFeePercent, s.withdrawFeeCents, s.reserveMinPercent, s.chargebackReservePercent, s.delayThresholdCents, s.delayHours],
-    [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 7, 72, 7, 3, 10, 0, 120, 10, 10000, 24], 'every setting matches the owner decisions');
+    [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 7, 72, 0, 3, 10, 0, 120, 10, 10000, 24], 'every setting matches the owner decisions');
   assert.ok(/exactly 1 Token per \$1/.test(payments.setPackages(db, owner(db), [{ price: '5', tokens: '6' }]).error), '$5 buys exactly 5 Tokens');
   // Player A and B each buy 5 Tokens for $5.
   for (const uid of ['usr_01', 'usr_02']) {

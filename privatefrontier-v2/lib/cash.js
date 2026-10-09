@@ -113,13 +113,14 @@ function lockStake(db, match, user, cents, opts = {}) {
   const fromTokensCents = cents - fromCash;
   const tokens = fromTokensCents * rate;
   if (fromTokensCents > 0 && !(rate > 0)) return { error: 'The Token price is not set.' };
-  const key = 'cash:' + match.id + ':lock:' + user.id;
+  const prev = match.cashStakes?.[user.id] || null;
+  const key = 'cash:' + match.id + ':lock:' + user.id + (prev ? ':' + ((prev.locks || 1) + 1) : '');
   const lines = [{ account: 'match:' + match.id + ':escrow', currency: 'USD', amount: -cents }];
   if (fromCash) lines.push({ account: acct(user.id, 'available'), currency: 'USD', amount: fromCash });
   if (fromTokensCents) lines.push({ account: 'player:' + user.id + ':token_backing', currency: 'USD', amount: fromTokensCents });
   journal.post(db, { kind: 'cash_stake', idemKey: key, refs: { matchId: match.id, userId: user.id }, lines });
   if (tokens) appendLedger(db, { userId: user.id, amountCents: -tokens, type: 'cash_stake', pool: 'funded', matchId: match.id, idemKey: key, note: 'Purchased Tokens used for a ' + usd(cents) + ' cash entry' });
-  match.cashStakes = { ...(match.cashStakes || {}), [user.id]: { cashCents: fromCash, tokenCents: fromTokensCents, tokens, totalCents: cents, at: now() } };
+  match.cashStakes = { ...(match.cashStakes || {}), [user.id]: prev ? { cashCents: prev.cashCents + fromCash, tokenCents: prev.tokenCents + fromTokensCents, tokens: prev.tokens + tokens, totalCents: prev.totalCents + cents, locks: (prev.locks || 1) + 1, at: now() } : { cashCents: fromCash, tokenCents: fromTokensCents, tokens, totalCents: cents, locks: 1, at: now() } };
   return { ok: true };
 }
 
@@ -255,7 +256,8 @@ function withdrawalProblem(db, user, cents, { req = null, testOverride = false, 
   if (nowMs - Date.parse(user.createdAt || 0) < s.newAccountWaitDays * 86400000) return 'New accounts can withdraw after ' + s.newAccountWaitDays + ' days.';
   const dest = (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
   if (!dest && !testOverride) return 'Add and verify a payout method first.';
-  if (dest && nowMs - Date.parse(dest.verifiedAt) < s.destinationCooldownHours * 3600000) return 'Your payout method changed recently. Withdrawals open ' + s.destinationCooldownHours + ' hours after a change.';
+  // The cooldown applies to a CHANGE of payout method (a first one can be used at once).
+  if (dest && dest.replacedId && nowMs - Date.parse(dest.verifiedAt) < s.destinationCooldownHours * 3600000) return 'Your payout method changed recently. Withdrawals open ' + s.destinationCooldownHours + ' hours after a change.';
   const mine = fin(db).withdrawals.filter((w) => w.userId === user.id && !['rejected', 'failed', 'canceled'].includes(w.status));
   if (mine.filter((w) => OPEN_W.includes(w.status)).length >= s.withdrawMaxPending) return 'You already have a withdrawal in progress.';
   const within = (ms) => mine.filter((w) => nowMs - Date.parse(w.createdAt) < ms);
@@ -265,6 +267,23 @@ function withdrawalProblem(db, user, cents, { req = null, testOverride = false, 
   if (sum(within(7 * 86400000)) + cents > s.withdrawPerWeekCents) return 'This would go over the weekly withdrawal limit (' + usd(s.withdrawPerWeekCents) + ').';
   if (sum(within(30 * 86400000)) + cents > s.withdrawPerMonthCents) return 'This would go over the monthly withdrawal limit (' + usd(s.withdrawPerMonthCents) + ').';
   return '';
+}
+
+// Payout methods. A method is verified by the payout provider (sandbox: at once). Adding a
+// second one replaces the first and starts the change cooldown.
+function setPayoutDestination(db, user, { provider, label, account }) {
+  const p = PAYOUTS[provider];
+  if (!p || !p.enabled()) return { error: 'That payout method is not available.' };
+  const acc = String(account || '').trim().slice(0, 120);
+  if (acc.length < 3) return { error: 'Enter the account to pay out to.' };
+  const prev = (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
+  if (prev && prev.provider === provider && prev.account === acc) return { ok: true, destination: prev, unchanged: true };
+  for (const x of user.payoutDestinations || []) if (!x.removedAt && (x === prev || !x.verifiedAt)) x.removedAt = now();
+  const d = { id: id('dest'), provider, label: String(label || provider).slice(0, 40), account: acc, accountHint: acc.length > 6 ? acc.slice(0, 2) + '•••' + acc.slice(-3) : '•••', verifiedAt: p.verifiesInstantly ? now() : null, replacedId: prev ? prev.id : null, createdAt: now() };
+  user.payoutDestinations = [...(user.payoutDestinations || []), d];
+  audit(db, { actorUserId: user.id, action: prev ? 'payout_destination_changed' : 'payout_destination_added', targetType: 'user', targetId: user.id, after: { provider, accountHint: d.accountHint } });
+  if (prev) notify(db, user.id, 'security', 'Payout method changed', 'Your payout method was changed. For your safety, withdrawals open again in ' + fa.settings(db).destinationCooldownHours + ' hours.', '/wallet#real-money');
+  return { ok: true, destination: d };
 }
 
 // Reserves the money at once (available → withdrawal) so it can't be spent or staked again.
@@ -321,6 +340,7 @@ function cancelWithdrawal(db, user, withdrawalId) {
 const PAYOUTS = {
   testpayout: {
     webhookProvider: 'testpay',
+    verifiesInstantly: true,
     enabled: () => process.env.NODE_ENV !== 'production' && String(process.env.TESTPAY_WEBHOOK_SECRET || '').length >= 16,
     sent: new Map(),
     async send(w) { if (this.sent.has(w.id)) return { ref: this.sent.get(w.id).ref, status: 'processing' }; const ref = 'po_' + w.id.slice(4); this.sent.set(w.id, { ref, status: 'processing', amount: w.amountCents }); return { ref, status: 'processing' }; },
@@ -424,4 +444,4 @@ async function reconcileUnknownQueued(loadDb, saveDb) {
   });
 }
 
-module.exports = { reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };
+module.exports = { setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };

@@ -32,7 +32,8 @@ function seed() {
     { id:'team_b', name:'Charlie Team', ownerId:'usr_3', memberIds:['usr_3','usr_4'], roles:{usr_3:'owner',usr_4:'member'}, activity:[], maxMembers:5 }
   ];
   for (const u of db.users) appendLedger(db, { legacySeed: true, userId:u.id,amountCents:10000,type:'test_credit',note:'Smoke test seed'});
-  return normalizeDb(db);
+  normalizeDb(db); db.settings.finance={...(db.settings.finance||{}),legacyTokensUsable:true}; // these tests cover the legacy Token-match mechanics
+  return db;
 }
 
 (function testLegacyNormalization() {
