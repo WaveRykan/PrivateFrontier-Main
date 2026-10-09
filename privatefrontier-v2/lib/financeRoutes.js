@@ -149,6 +149,21 @@ async function handle(ctx) {
     saveDb(db);
     return redirect(res, r.url), true;
   }
+  // Refund a provider payment (PayDo). Queued here; the PayDo job sends it once and applies
+  // the refund only after PayDo accepts it.
+  const orderRefund = pathname.match(/^\/admin\/finance\/orders\/(ord_[a-f0-9]{16})\/refund$/);
+  if (orderRefund) {
+    const order = (fa.ensure(db).orders || []).find((o) => o.id === orderRefund[1]);
+    if (!order || order.provider !== 'paydo') return back('Only PayDo orders are refunded from here.', '#orders');
+    if (!['captured', 'settled', 'cleared'].includes(order.status) || !order.providerTxnId) return back('This order cannot be refunded now.', '#orders');
+    if (order.refundRequest && ['queued', 'sending', 'sent', 'unknown'].includes(order.refundRequest.status)) return back('A refund for this order is already ' + order.refundRequest.status + '.', '#orders');
+    const reason = String(body.reason || '').trim().slice(0, 300);
+    if (reason.length < 5) return back('Write a reason (5 characters or more).', '#orders');
+    order.refundRequest = { status: 'queued', byUserId: auth.user.id, reason, at: new Date().toISOString() };
+    ctx.audit(db, { actorUserId: auth.user.id, action: 'payment_refund_requested', targetType: 'order', targetId: order.id, after: { reason } });
+    saveDb(db);
+    return back('Refund queued. It is sent to PayDo within a minute and applied when PayDo accepts it.', '#orders');
+  }
   const saleRefund = pathname.match(/^\/admin\/finance\/sales\/(sho_[a-f0-9]{16})\/refund$/);
   if (saleRefund) {
     const economy = require('./economy'), shop = require('./shop');

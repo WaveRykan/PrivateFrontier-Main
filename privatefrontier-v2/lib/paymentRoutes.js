@@ -3,10 +3,14 @@
 //   GET  /wallet/buy                       packages (only while real money is on)
 //   POST /wallet/buy                       creates an order and sends the player to the provider
 //   GET  /wallet/orders/:id                the player's own order (and a bought gift card code)
+//   GET  /wallet/orders/:id/pay            PayDo: creates the invoice and opens PayDo's checkout
+//   POST /api/payments/ipn/paydo           PayDo notifications (recorded, then confirmed by API)
 // Purchases stay closed while real money is off (Admin → Finance launch conditions).
 const payments = require('./payments');
 const fa = require('./financeAdmin');
 const views = require('./paymenthtml');
+
+const invoiceInFlight = new Set();
 
 async function handle(ctx) {
   const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser } = ctx;
@@ -53,6 +57,38 @@ async function handle(ctx) {
     const r = require('./cash').cancelWithdrawal(db, auth.user, wCancel[1]);
     if (!r.error) saveDb(db);
     return redirect(res, '/wallet?msg=' + encodeURIComponent(r.error || 'Withdrawal cancelled. The money is available again.') + '#real-money'), true;
+  }
+
+  // PayDo: unsigned notifications are only recorded here (lib/paydo.js confirms them later).
+  if (req.method === 'POST' && pathname === '/api/payments/ipn/paydo') {
+    const raw = await readRawBody(req);
+    const r = require('./paydo').receiveIpn(db, raw, require('./security').clientIp(req));
+    if (r.status === 200 || r.status === 403) saveDb(db);
+    res.writeHead(r.status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(r.status === 200 ? 'OK' : r.message);
+    return true;
+  }
+  // PayDo checkout: the invoice is created here, on a GET, because POST handlers never wait
+  // for the network. One invoice per order: a second visit reuses it.
+  const payView = pathname.match(/^\/wallet\/orders\/(ord_[a-f0-9]{16})\/pay$/);
+  if (payView && req.method === 'GET') {
+    const auth = requireUser(req, res, db); if (!auth) return true;
+    const order = (db.finance?.orders || []).find((o) => o.id === payView[1]);
+    if (!order || order.userId !== auth.user.id) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
+    const paydo = require('./paydo');
+    const back = (msg) => (redirect(res, '/wallet/orders/' + order.id + (msg ? '?msg=' + encodeURIComponent(msg) : '')), true);
+    if (order.provider !== 'paydo' || order.status !== 'created') return back('');
+    if (order.providerInvoiceId) return redirect(res, paydo.checkoutUrl(order.providerInvoiceId)), true;
+    if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
+    invoiceInFlight.add(order.id);
+    let r;
+    try { r = await paydo.createInvoice(order); } finally { invoiceInFlight.delete(order.id); }
+    if (r.error) { console.error('[paydo]', r.error); return back('The payment page could not be opened. Try again in a minute.'); }
+    const invoiceId = await require('./security').serialize(async () => {
+      if (!order.providerInvoiceId) { order.providerInvoiceId = r.invoiceId; order.invoiceCreatedAt = new Date().toISOString(); saveDb(db); }
+      return order.providerInvoiceId;
+    });
+    return redirect(res, paydo.checkoutUrl(invoiceId)), true;
   }
 
   const orderView = pathname.match(/^\/wallet\/orders\/(ord_[a-f0-9]{16})$/);

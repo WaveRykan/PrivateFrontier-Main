@@ -42,6 +42,16 @@ const PROVIDERS = {
       return { event: body };
     },
     checkoutUrl(order) { return '/wallet/orders/' + order.id; }
+  },
+  // PayDo (lib/paydo.js): off until PAYDO_PUBLIC_KEY, PAYDO_SECRET_KEY and PAYDO_API_TOKEN are
+  // set. Its notifications are unsigned, so they never reach receiveWebhook: they are recorded
+  // as hints at /api/payments/ipn/paydo and confirmed through PayDo's authenticated API.
+  paydo: {
+    label: 'Card or local payment method (PayDo)',
+    live: true,
+    enabled: () => require('./paydo').configured(),
+    verify() { return { error: 'PayDo notifications are not signed; they are confirmed through the PayDo API instead' }; },
+    checkoutUrl(order) { return '/wallet/orders/' + order.id + '/pay'; }
   }
 };
 function provider(name) { const p = PROVIDERS[name]; return p && p.enabled() ? p : null; }
@@ -158,16 +168,26 @@ function receiveWebhook(db, providerName, raw, headers, nowMs = Date.now()) {
   const ev = v.event || {};
   const eventId = String(ev.id || '');
   if (!/^[A-Za-z0-9_.:-]{6,100}$/.test(eventId)) return { status: 400, message: 'Missing event id.' };
+  const r = applyVerified(db, providerName, { ...ev, eventId }, nowMs);
+  // A refused but authentic event is still acknowledged so the provider does not retry it
+  // forever; it is kept for reconciliation.
+  return { status: 200, message: r.duplicate ? 'Already processed.' : r.applied ? 'Applied.' : 'Recorded, not applied.' };
+}
+
+// Applies one event whose authenticity is already established: a signed webhook (above) or a
+// record fetched from the provider's authenticated API (lib/paydo.js). Each provider event id
+// is applied at most once; every event is kept for reconciliation.
+function applyVerified(db, providerName, ev, nowMs = Date.now()) {
+  const eventId = String(ev.eventId || '');
+  if (!/^[A-Za-z0-9_.:-]{6,140}$/.test(eventId)) return { error: 'missing event id' };
   const f = fin(db);
-  if (f.paymentEvents.some((e) => e.provider === providerName && e.eventId === eventId)) return { status: 200, message: 'Already processed.' };
+  if (f.paymentEvents.some((e) => e.provider === providerName && e.eventId === eventId)) return { duplicate: true };
   const record = { id: id('pev'), provider: providerName, eventId, type: String(ev.type || ''), orderId: String(ev.orderId || ''), txnId: String(ev.txnId || ''), destinationId: ev.destinationId ? String(ev.destinationId) : null, amountCents: Number(ev.amountCents), currency: String(ev.currency || ''), feeCents: Number(ev.feeCents || 0), receivedAt: new Date(nowMs).toISOString() };
   const r = applyEvent(db, record, nowMs);
   record.result = r.error ? 'refused: ' + r.error : 'applied';
   f.paymentEvents.push(record);
-  if (r.error) security.logEvent(db, { type: 'payment_event_refused', severity: 'high', detail: providerName + ' event ' + eventId + ' (' + record.type + '): ' + r.error });
-  // A refused but authentic event is still acknowledged so the provider does not retry it
-  // forever; it is kept for reconciliation.
-  return { status: 200, message: r.error ? 'Recorded, not applied.' : 'Applied.' };
+  if (r.error) require('./security').logEvent(db, { type: 'payment_event_refused', severity: 'high', detail: providerName + ' event ' + eventId + ' (' + record.type + '): ' + r.error });
+  return { applied: !r.error, error: r.error || null };
 }
 
 function applyEvent(db, ev, nowMs = Date.now()) {
@@ -432,4 +452,4 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };
+module.exports = { applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };

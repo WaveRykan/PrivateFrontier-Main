@@ -2568,7 +2568,7 @@ async function frontDoor(req, res) {
   const pathname = String(req.url || '').split('?')[0];
   // Payment provider webhooks come from the provider's servers (no browser, JSON body). They
   // are checked by signature instead (lib/payments.js), like the bot API is checked by key.
-  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/');
+  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/') || pathname === '/api/payments/ipn/paydo';
   const type = String(req.headers['content-type'] || '').toLowerCase();
   if (!isBot && !security.sameOriginRequest(req)) {
     security.strike(ip, 2);
@@ -2714,6 +2714,8 @@ setInterval(() => {
   const cash = require('./lib/cash');
   cash.processPayouts(loadDb, saveDb).catch((err) => console.error('[payouts]', err));
   cash.reconcileUnknownQueued(loadDb, saveDb).catch((err) => console.error('[payout reconcile]', err));
+  // PayDo: confirm recorded notifications and unpaid invoices through PayDo's API (lib/paydo.js).
+  require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
 }, PAYOUT_TICK_MS).unref();
 
 setInterval(() => {
