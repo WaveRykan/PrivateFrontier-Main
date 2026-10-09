@@ -446,8 +446,8 @@ function seed() {
   const output=v9html.matchPage(db,a,m,'');
   assert.ok(output.includes('class="mr-grid"'),'match page has the match on the left and the chat on the right');
   assert.ok(output.includes('class="mr-details"'),'match details are a strip of tiles at the top');
-  assert.ok(output.includes('WHAT TO DO NOW')&&output.includes('class="mr-progress'),'the match room explains the next step and shows progress');
-  assert.ok(output.indexOf('class="mr-progress') < output.indexOf('WHAT TO DO NOW'),'progress line comes before what to do now');
+  assert.ok(output.includes('id="match-controls"')&&!output.includes('WHAT TO DO NOW')&&output.includes('class="mr-progress'),'the match room explains the next step and shows progress');
+  assert.ok(output.indexOf('class="mr-progress') < output.indexOf('id="match-controls"'),'progress line comes before what to do now');
   assert.ok(output.indexOf('class="mr-main"') < output.indexOf('class="panel mr-chat"'),'chat has its own column after the main content');
   assert.ok(output.includes('Victory')&&output.includes('Defeat'),'team cards show Victory and Defeat');
   assert.ok(output.includes('class="rules-tabs"')&&output.includes('data-tab="game"')&&output.includes('data-tab="general"'),'rules panel has a game tab and a General tab');
@@ -464,7 +464,7 @@ function seed() {
   assert.ok(/Rematch <span class="next-count">0\/2<\/span>/.test(output),'settled player has Rematch with a 0/2 counter');
   assert.ok(/Double · [^<]*<span class="next-count">0\/2<\/span>/.test(output),'settled player has Double with a 0/2 counter');
   assert.ok(!output.includes('Double the stakes?')&&!output.includes('/offer"'),'no offer is sent any more');
-  assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('WHAT TO DO NOW'),'what to do now sits under the team cards');
+  assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('id="match-controls"'),'what to do now sits under the team cards');
 
   const loserOutput=v9html.matchPage(db,b,m,'');
   assert.ok(loserOutput.includes('DEFEAT'),'loser should get an explicit defeat result');

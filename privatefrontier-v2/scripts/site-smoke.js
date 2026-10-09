@@ -911,6 +911,20 @@ async function page(who, pathname, expected = 200, check = null) {
     // The staff section bar can show every section: arrows, drag and wheel (public/app.js).
     await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:7"/.test(r.body), 'the owner\'s 14 sections show as two rows of 7'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
     await page('player', '/wallet', 200, (r) => assert.ok(!/Tokens? Tokens/.test(visibleText(r.body)), 'no doubled "Tokens" in Get Tokens'));
+    // Piece 15: Mythical items, rarity in the locker, shop rotation admin, old avatars gone.
+    await page('player', '/shop?tab=titles', 200, (r) => { assert.ok(r.body.includes('Storm Bringer') && r.body.includes('Mythical title'), 'Mythical titles are on sale'); assert.ok(r.body.includes('NEW SHOP IN'), 'shop countdown'); });
+    await page('player', '/profile', 200, (r) => { assert.ok(!/Cyan Core|Scarlet Core|Violet Core|>Default</.test(r.body), 'the old plain avatars are gone'); assert.ok(r.body.includes('cosmetic-rarity'), 'locker cards show their rarity'); });
+    await page('admin', '/admin/shop', 200, (r) => assert.ok(r.body.includes('Shop rotation') && r.body.includes('Asia/Jerusalem'), 'shop rotation page'));
+    const sched = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', mode: 'rotate', per_avatar: '6', per_title: '6', per_border: '6', per_background: '4', featuredCount: '3', featuredDiscountPercent: '20' } });
+    if (!/Shop%20schedule%20saved/.test(sched.headers.location || '')) problems.push('saving the shop schedule failed: ' + sched.headers.location);
+    if (readLive().settings.shop?.rotation?.mode !== 'rotate') problems.push('the shop schedule was not stored');
+    const shuf = await request('POST', '/admin/shop/shuffle', { who: 'admin', form: {} });
+    if (!/shuffled/.test(sched.headers.location || '') && !/shuffled/.test(shuf.headers.location || '')) problems.push('shuffle failed');
+    const badTz = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Mars/Base', resetTime: '00:00', everyDays: '1' } });
+    if (!/time%20zone/.test(badTz.headers.location || '')) problems.push('an unknown time zone must be refused');
+    const playerShop = await request('POST', '/admin/shop/shuffle', { who: 'player', form: {} });
+    if (playerShop.status === 302 && /shuffled/.test(playerShop.headers.location || '')) problems.push('players must not change the shop');
+    await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', mode: 'all', per_avatar: '6', per_title: '6', per_border: '6', per_background: '4', featuredCount: '3', featuredDiscountPercent: '20' } });
     // Deleting an ended giveaway hides it; an open one must be ended first.
     const gw = readLive().giveaways || [];
     const ended = gw.find((g) => g.status !== 'open' && !g.deletedAt), open = gw.find((g) => g.status === 'open');

@@ -310,11 +310,20 @@ function playOneVsOne(db, a, b, winner) {
   const db = seed(), [a, b] = db.users;
   const old = new Date(Date.now() - 30 * 86400000).toISOString();
   a.createdAt = old; b.createdAt = old;
-  assert.equal(shop.ITEMS.filter((x) => x.type === 'title').length, 10, '10 titles');
-  assert.equal(shop.ITEMS.filter((x) => x.type === 'border').length, 10, '10 borders');
-  assert.ok(shop.ITEMS.filter((x) => x.type !== 'background').every((x) => x.priceCents >= 50 && x.priceCents <= 500), 'prices stay between 0.5 and 5 Tokens');
-  // Backgrounds were asked for at 1 to 10 Tokens.
-  assert.ok(shop.ITEMS.filter((x) => x.type === 'background').every((x) => x.priceCents >= 100 && x.priceCents <= 1000), 'backgrounds cost 1 to 10 Tokens');
+  // 10 of each type from Common to Legendary, plus 5 animated Mythical ones.
+  for (const type of ['avatar', 'title', 'border', 'background']) {
+    assert.equal(shop.ITEMS.filter((x) => x.type === type && x.rarity !== 'mythical').length, 10, '10 ' + type + 's up to Legendary');
+    assert.equal(shop.ITEMS.filter((x) => x.type === type && x.rarity === 'mythical').length, 5, '5 Mythical ' + type + 's');
+  }
+  assert.ok(shop.ITEMS.filter((x) => x.type !== 'background' && x.rarity !== 'mythical').every((x) => x.priceCents >= 50 && x.priceCents <= 500), 'prices stay between 0.5 and 5 Tokens');
+  assert.ok(shop.ITEMS.filter((x) => x.type !== 'background' && x.rarity === 'mythical').every((x) => x.priceCents >= 600 && x.priceCents <= 1000), 'Mythical items cost 6 to 10 Tokens');
+  // Backgrounds were asked for at 1 to 10 Tokens (Mythical 12 to 15).
+  assert.ok(shop.ITEMS.filter((x) => x.type === 'background' && x.rarity !== 'mythical').every((x) => x.priceCents >= 100 && x.priceCents <= 1000), 'backgrounds cost 1 to 10 Tokens');
+  assert.ok(shop.ITEMS.filter((x) => x.type === 'background' && x.rarity === 'mythical').every((x) => x.priceCents >= 1200 && x.priceCents <= 1500 && shop.backgroundFx(x.id).includes('fx-mythical')), 'Mythical backgrounds move');
+  assert.ok(shop.ITEMS.filter((x) => x.type === 'avatar' && x.rarity === 'mythical').every((x) => /class="blox-art fx-mythical"/.test(shop.avatarArt(x.id)) && /class="fx-/.test(shop.avatarArt(x.id))), 'Mythical avatars have moving parts');
+  assert.ok(/fx-mythical/.test(shop.titleHtml('storm_bringer')) && /fx-legendary/.test(shop.titleHtml('legend')) && /rarity-starter/.test(shop.titleHtml('newbie')), 'titles carry their rarity and effect');
+  assert.equal(shop.rarityLabel('title', 'challenger').name, 'Achievement');
+  assert.equal(shop.rarityLabel('title', 'hellfire').name, 'Mythical');
   assert.ok(shop.ITEMS.filter((x) => x.type === 'avatar').every((x) => shop.avatarArt(x.id).startsWith('<svg')), 'every avatar has artwork');
   // Featured items are cheaper today; everything else is full price.
   const featured = shop.featuredItems();
@@ -330,6 +339,30 @@ function playOneVsOne(db, a, b, winner) {
   assert.equal(userBalance(db, a.id), before - plain.priceCents);
   assert.match(shop.buyItem(db, a, plain.type, plain.id).error, /already own/);
   assert.match(shop.buyItem(db, a, 'title', 'not_real').error, /not in the shop/);
+  // Shop rotation: one reset for everyone at 00:00 Israel time (21:00 UTC in summer, 22:00 in winter).
+  const iso = (ms) => new Date(ms).toISOString();
+  assert.equal(shop.nextResetIso(Date.parse('2026-10-09T20:59:00Z'), db), '2026-10-09T21:00:00.000Z');
+  assert.equal(shop.nextResetIso(Date.parse('2026-10-09T21:00:01Z'), db), '2026-10-10T21:00:00.000Z');
+  assert.equal(shop.nextResetIso(Date.parse('2026-12-01T05:00:00Z'), db), '2026-12-01T22:00:00.000Z');
+  db.settings.shop = { ...(db.settings.shop || {}), rotation: { timezone: 'America/New_York', resetTime: '18:30', everyDays: 3 } };
+  const w = shop.rotationWindow(Date.parse('2026-10-09T12:00:00Z'), db);
+  assert.equal(w.endMs - w.startMs, 3 * 86400000, 'every 3 days');
+  assert.equal(iso(w.endMs).slice(11, 16), '22:30', '18:30 New York time is 22:30 UTC in October');
+  // Rotation mode: "always" items plus a random pick, the same for everyone in one window.
+  const rot = { mode: 'rotate', perType: { avatar: 2, title: 2, border: 2, background: 2 }, items: { 'title:rookie': { status: 'always' }, 'title:grinder': { status: 'off' }, 'title:tactician': { status: 'rotation', priceCents: 990 } }, featured: ['title:rookie'] };
+  db.settings.shop.rotation = rot;
+  const t0 = Date.parse('2026-10-09T12:00:00Z'), l1 = shop.lineup(t0, db), l2 = shop.lineup(t0 + 3600000, db);
+  assert.deepEqual([...l1.onSale].sort(), [...l2.onSale].sort(), 'same shop all day');
+  assert.ok(l1.onSale.has('title:rookie') && !l1.onSale.has('title:grinder'), 'always on sale / off sale');
+  assert.equal(shop.ITEMS.filter((x) => x.type === 'avatar' && l1.onSale.has('avatar:' + x.id)).length, 2, 'two random avatars');
+  assert.deepEqual(l1.featured.map((x) => x.id), ['rookie'], 'staff pinned the featured item');
+  const notToday = shop.ITEMS.find((x) => x.type === 'avatar' && !l1.onSale.has('avatar:' + x.id) && !shop.owns(b, x));
+  assert.match(shop.buyItem(db, b, 'avatar', notToday.id, t0).error, /not in the shop right now/, 'items outside the rotation cannot be bought');
+  assert.match(shop.buyItem(db, b, 'title', 'grinder', t0).error, /not in the shop right now/, 'off-sale items cannot be bought');
+  assert.equal(shop.priceFor(shop.findItem('title', 'tactician'), t0, db).priceCents, 990, 'staff price override');
+  db.settings.shop.rotation = { ...rot, shuffle: 1 };
+  assert.notDeepEqual([...shop.lineup(t0, db).onSale].sort().join(), [...l1.onSale].sort().join(), 'Shuffle now picks a new shop');
+  delete db.settings.shop.rotation;
   // Tips need VIP.
   assert.equal(shop.sendTip(db, a, b, 100).code, 'vip');
   assert.ok(shop.buyVip(db, a).ok);
