@@ -43,6 +43,16 @@ const PROVIDERS = {
     },
     checkoutUrl(order) { return '/wallet/orders/' + order.id; }
   },
+  // Xsolla Pay Station (lib/xsolla.js): off until XSOLLA_PROJECT_ID, XSOLLA_MERCHANT_ID,
+  // XSOLLA_API_KEY and XSOLLA_WEBHOOK_SECRET are set. Its signed webhooks are answered in
+  // Xsolla's own format by xsolla.handleWebhook (204 / 400 with an error code).
+  xsolla: {
+    label: 'Card, PayPal or local method (Xsolla)',
+    get live() { return !require('./xsolla').config().sandbox; },
+    enabled: () => require('./xsolla').configured(),
+    verify() { return { error: 'Xsolla webhooks are handled by lib/xsolla.js' }; },
+    checkoutUrl(order) { return '/wallet/orders/' + order.id + '/pay'; }
+  },
   // PayDo (lib/paydo.js): off until PAYDO_PUBLIC_KEY, PAYDO_SECRET_KEY and PAYDO_API_TOKEN are
   // set. Its notifications are unsigned, so they never reach receiveWebhook: they are recorded
   // as hints at /api/payments/ipn/paydo and confirmed through PayDo's authenticated API.

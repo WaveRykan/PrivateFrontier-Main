@@ -154,7 +154,7 @@ async function handle(ctx) {
   const orderRefund = pathname.match(/^\/admin\/finance\/orders\/(ord_[a-f0-9]{16})\/refund$/);
   if (orderRefund) {
     const order = (fa.ensure(db).orders || []).find((o) => o.id === orderRefund[1]);
-    if (!order || order.provider !== 'paydo') return back('Only PayDo orders are refunded from here.', '#orders');
+    if (!order || !['paydo', 'xsolla'].includes(order.provider)) return back('Only PayDo and Xsolla orders are refunded from here.', '#orders');
     if (!['captured', 'settled', 'cleared'].includes(order.status) || !order.providerTxnId) return back('This order cannot be refunded now.', '#orders');
     if (order.refundRequest && ['queued', 'sending', 'sent', 'unknown'].includes(order.refundRequest.status)) return back('A refund for this order is already ' + order.refundRequest.status + '.', '#orders');
     const reason = String(body.reason || '').trim().slice(0, 300);
@@ -162,7 +162,13 @@ async function handle(ctx) {
     order.refundRequest = { status: 'queued', byUserId: auth.user.id, reason, at: new Date().toISOString() };
     ctx.audit(db, { actorUserId: auth.user.id, action: 'payment_refund_requested', targetType: 'order', targetId: order.id, after: { reason } });
     saveDb(db);
-    return back('Refund queued. It is sent to PayDo within a minute and applied when PayDo accepts it.', '#orders');
+    return back('Refund queued. It is sent to ' + (order.provider === 'xsolla' ? 'Xsolla within a minute and applied when Xsolla\'s signed refund webhook arrives.' : 'PayDo within a minute and applied when PayDo accepts it.'), '#orders');
+  }
+  // Xsolla payout report: captured Xsolla payments up to a date become settled money.
+  if (pathname === '/admin/finance/xsolla/settle') {
+    const r = require('./xsolla').markSettled(db, auth.user, { beforeIso: body.before, payoutRef: body.payoutRef, feePercent: body.feePercent || 0 });
+    if (!r.error) saveDb(db);
+    return back(r.error || r.settled + ' Xsolla payment(s) marked as settled.', '#providers');
   }
   const saleRefund = pathname.match(/^\/admin\/finance\/sales\/(sho_[a-f0-9]{16})\/refund$/);
   if (saleRefund) {

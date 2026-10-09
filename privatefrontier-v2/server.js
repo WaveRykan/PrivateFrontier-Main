@@ -2716,6 +2716,8 @@ setInterval(() => {
   cash.reconcileUnknownQueued(loadDb, saveDb).catch((err) => console.error('[payout reconcile]', err));
   // PayDo: confirm recorded notifications and unpaid invoices through PayDo's API (lib/paydo.js).
   require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
+  // Xsolla: send owner refunds (applied when Xsolla's signed refund webhook arrives).
+  require('./lib/xsolla').sync(loadDb, saveDb).catch((err) => console.error('[xsolla]', err));
 }, PAYOUT_TICK_MS).unref();
 
 setInterval(() => {

@@ -13,7 +13,9 @@ const crypto = require('crypto');
 function on() {
   if (process.env.NODE_ENV === 'production') return false;
   if (process.env.TOKENBLOX_SANDBOX !== '1') return false;
-  return Boolean(require('./payments').provider('testpay'));
+  // The test provider, or Xsolla in its sandbox (test payments only).
+  const x = require('./xsolla');
+  return Boolean(require('./payments').provider('testpay')) || (x.config().sandbox && x.configured());
 }
 
 // Sends a correctly signed test-provider event through the real webhook handler, exactly as the

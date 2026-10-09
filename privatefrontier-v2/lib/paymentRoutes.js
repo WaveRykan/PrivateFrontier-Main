@@ -5,6 +5,8 @@
 //   GET  /wallet/orders/:id                the player's own order (and a bought gift card code)
 //   GET  /wallet/orders/:id/pay            PayDo: creates the invoice and opens PayDo's checkout
 //   POST /api/payments/ipn/paydo           PayDo notifications (recorded, then confirmed by API)
+//   POST /api/payments/webhook/xsolla      Xsolla signed webhooks (lib/xsolla.js)
+//   GET  /wallet/orders/:id/pay            also opens Xsolla Pay Station (server-side token)
 // Purchases stay closed while real money is off (Admin → Finance launch conditions).
 const payments = require('./payments');
 const fa = require('./financeAdmin');
@@ -16,6 +18,16 @@ async function handle(ctx) {
   const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser } = ctx;
 
   const hook = pathname.match(/^\/api\/payments\/webhook\/([a-z0-9_-]{2,30})$/);
+  // Xsolla answers in its own format: 204 when handled, 400 + {"error":{"code":...}} otherwise.
+  if (hook && req.method === 'POST' && hook[1] === 'xsolla') {
+    const raw = await readRawBody(req);
+    const r = require('./xsolla').handleWebhook(db, raw, req.headers, require('./security').clientIp(req));
+    saveDb(db);
+    if (r.status === 204) { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return true; }
+    res.writeHead(r.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(r.body || {}));
+    return true;
+  }
   if (hook && req.method === 'POST') {
     const raw = await readRawBody(req);
     const r = payments.receiveWebhook(db, hook[1], raw, req.headers);
@@ -77,6 +89,18 @@ async function handle(ctx) {
     if (!order || order.userId !== auth.user.id) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
     const paydo = require('./paydo');
     const back = (msg) => (redirect(res, '/wallet/orders/' + order.id + (msg ? '?msg=' + encodeURIComponent(msg) : '')), true);
+    if (order.provider === 'xsolla' && order.status === 'created') {
+      // Xsolla: a server-side Pay Station token (valid 24 hours), reused while it is fresh.
+      const xsolla = require('./xsolla');
+      if (order.xsollaToken && Date.now() - Date.parse(order.xsollaTokenAt || 0) < 23 * 3600000) return redirect(res, xsolla.payStationUrl(order.xsollaToken)), true;
+      if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
+      invoiceInFlight.add(order.id);
+      let r;
+      try { r = await xsolla.createToken(order, auth.user); } finally { invoiceInFlight.delete(order.id); }
+      if (r.error) { console.error('[xsolla]', r.error); return back('The payment page could not be opened. Try again in a minute.'); }
+      await require('./security').serialize(async () => { order.xsollaToken = r.token; order.xsollaTokenAt = new Date().toISOString(); saveDb(db); });
+      return redirect(res, r.url), true;
+    }
     if (order.provider !== 'paydo' || order.status !== 'created') return back('');
     if (order.providerInvoiceId) return redirect(res, paydo.checkoutUrl(order.providerInvoiceId)), true;
     if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
