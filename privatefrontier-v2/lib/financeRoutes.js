@@ -143,7 +143,8 @@ async function handle(ctx) {
   }
   // Owner pays business money in (only through a verified payment provider).
   if (pathname === '/admin/finance/capital') {
-    const providerName = Object.keys(require('./payments').PROVIDERS).find((k) => require('./payments').provider(k)) || '';
+    // Xsolla sells catalog packages only, so business deposits use a provider that takes any amount.
+    const providerName = Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla').find((k) => require('./payments').provider(k)) || '';
     const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, termsVersion: 'owner' });
     if (r.error) return back(r.error, '#position');
     saveDb(db);
@@ -165,10 +166,12 @@ async function handle(ctx) {
     return back('Refund queued. It is sent to ' + (order.provider === 'xsolla' ? 'Xsolla within a minute and applied when Xsolla\'s signed refund webhook arrives.' : 'PayDo within a minute and applied when PayDo accepts it.'), '#orders');
   }
   // Xsolla payout report: captured Xsolla payments up to a date become settled money.
+  // Xsolla payout: queued for verification with Xsolla (payout report + every transaction);
+  // nothing counts as settled until that check passes (lib/xsolla.js sync).
   if (pathname === '/admin/finance/xsolla/settle') {
-    const r = require('./xsolla').markSettled(db, auth.user, { beforeIso: body.before, payoutRef: body.payoutRef, feePercent: body.feePercent || 0 });
+    const r = require('./xsolla').requestSettlement(db, auth.user, { payoutRef: body.payoutRef, fromIso: body.from, toIso: body.to });
     if (!r.error) saveDb(db);
-    return back(r.error || r.settled + ' Xsolla payment(s) marked as settled.', '#providers');
+    return back(r.error || 'Payout queued. TokenBlox checks it with Xsolla within a minute; only verified payments become settled.', '#providers');
   }
   const saleRefund = pathname.match(/^\/admin\/finance\/sales\/(sho_[a-f0-9]{16})\/refund$/);
   if (saleRefund) {

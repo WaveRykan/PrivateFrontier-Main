@@ -277,13 +277,19 @@ async function runChild(name) {
       const sign = (body) => { const raw = JSON.stringify({ settings: { project_id: 317537 }, ...body }); return [raw, { authorization: 'Signature ' + crypto.createHash('sha1').update(raw + process.env.XSOLLA_WEBHOOK_SECRET).digest('hex') }]; };
       const r = payments.createOrder(db, db.users[0], { packageId: 'pkg_20', providerName: 'xsolla', termsVersion: 'v1' });
       assert.ok(r.order, JSON.stringify(r)); step('order');
-      const pay = sign({ notification_type: 'payment', purchase: { checkout: { amount: 20, currency: 'USD' } }, transaction: { id: 5550001, external_id: r.order.id, dry_run: 1 } });
+      // Xsolla's documented combined payloads (scripts/fixtures/xsolla), filled in for this order.
+      const fx = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'xsolla', name), 'utf8'));
+      const combined = (name, extra) => { const d = fx(name); d.order = { ...d.order, id: 777, mode: 'sandbox', currency_type: 'real', currency: 'USD', amount: '20.00' }; d.user.external_id = 'usr_01'; d.billing.settings.project_id = 317537; d.billing.transaction = { ...d.billing.transaction, id: 5550001, external_id: r.order.id, dry_run: 1 }; Object.assign(d.billing, extra || {}); const raw = JSON.stringify(d); return [raw, { authorization: 'Signature ' + crypto.createHash('sha1').update(raw + process.env.XSOLLA_WEBHOOK_SECRET).digest('hex') }]; };
+      const pay = combined('order_paid.combined.json');
       assert.equal(xsolla.handleWebhook(db, ...pay).status, 204); step('payment');
       assert.equal(xsolla.handleWebhook(db, ...pay).status, 204); step('resent payment');
       assert.equal(finance.poolBalances(db, 'usr_01').funded_pending + finance.poolBalances(db, 'usr_01').funded, 2000, 'credited once');
       assert.equal(Number(rawOk(fsx, "SELECT count(*) AS n FROM fin_records WHERE kind = 'paymentEvents' AND data->>'provider' = 'xsolla'")[0].n), 1, 'one Xsolla event stored in PostgreSQL');
+      assert.equal(r.order.xsollaDetails?.format, 'combined');
       assert.equal(rawOk(fsx, "SELECT data->>'status' AS s FROM fin_records WHERE kind = 'orders' AND id = '" + r.order.id + "'")[0].s, 'captured');
-      assert.equal(xsolla.handleWebhook(db, ...sign({ notification_type: 'refund', refund_details: { code: 1 }, transaction: { id: 5550001, external_id: r.order.id, dry_run: 1 } })).status, 204); step('refund');
+      assert.equal(xsolla.handleWebhook(db, ...combined('order_canceled.combined.json', { refund_details: { code: 1, reason: 'Requested by the game', author: 'API' } })).status, 204); step('refund');
+      assert.equal(xsolla.handleWebhook(db, ...combined('order_canceled.combined.json', { refund_details: { code: 1 } })).status, 204); step('resent refund');
+      assert.equal(Number(rawOk(fsx, "SELECT count(*) AS n FROM fin_records WHERE kind = 'paymentEvents' AND data->>'provider' = 'xsolla' AND data->>'result' = 'applied'")[0].n), 2, 'one payment and one refund applied');
       assert.equal(rawOk(fsx, "SELECT data->>'status' AS s FROM fin_records WHERE kind = 'orders' AND id = '" + r.order.id + "'")[0].s, 'refunded');
       const head = rawOk(fsx, "SELECT count FROM fin_chain_heads WHERE chain = 'ledger'")[0];
       assert.equal(Number(head.count), db.ledger.length, 'every ledger entry is in PostgreSQL');

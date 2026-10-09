@@ -215,18 +215,22 @@ function providersPanel(db, owner, lock) {
   const yes = (v) => v ? '<span class="fin-status fin-status-done">set</span>' : '<span class="fin-status fin-status-waiting">missing</span>';
   const captured = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.status === 'captured');
   const capturedCents = captured.reduce((sum, o) => sum + Number(o.totalCents || o.priceCents), 0);
+  const pkgs = require('./payments').packages(db);
+  const runs = x.settlements(db).slice().reverse().slice(0, 8);
   return `<section class="panel" id="providers"><div class="panel-head"><div><h3>Payment providers</h3><span>Credentials live only in the server's environment variables. Nothing here shows them.</span></div></div><div class="panel-body">
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>Xsolla setting</th><th>Status</th></tr></thead><tbody>
       <tr><td>XSOLLA_PROJECT_ID</td><td>${xc.projectId ? esc(xc.projectId) : yes(false)}</td></tr>
-      <tr><td>XSOLLA_MERCHANT_ID</td><td>${yes(xc.merchantId)}</td></tr>
-      <tr><td>XSOLLA_API_KEY</td><td>${yes(xc.apiKey)}</td></tr>
+      <tr><td>XSOLLA_API_KEY (company-wide key needed for refunds and payout checks)</td><td>${yes(xc.apiKey)}</td></tr>
       <tr><td>XSOLLA_WEBHOOK_SECRET</td><td>${yes(xc.secret)}</td></tr>
+      <tr><td>XSOLLA_MERCHANT_ID</td><td>${yes(xc.merchantId)}</td></tr>
       <tr><td>Mode</td><td>${xc.sandbox ? 'Sandbox (test payments only)' : 'Live (only when real money is switched on)'}</td></tr>
       <tr><td>Webhook URL for Xsolla</td><td><code>${esc(site)}/api/payments/webhook/xsolla</code></td></tr>
+      <tr><td>Catalog items to create in Xsolla</td><td>${pkgs.map((p) => `<code>${esc(xc.skuPrefix + p.id)}</code> at ${usd(p.priceCents)}`).join(', ') || 'no packages'}</td></tr>
       <tr><td>PayDo</td><td>${paydo.configured() ? 'configured' : 'not configured'} · IPN <code>${esc(site)}/api/payments/ipn/paydo</code></td></tr>
     </tbody></table></div>
-    <p class="muted">Xsolla payments count as clearing money until an Xsolla payout report covers them. ${captured.length} payment(s), ${usd(capturedCents)}, are waiting.</p>
-    ${owner ? `<form method="post" action="/admin/finance/xsolla/settle" class="fin-inline" data-confirm="Mark every Xsolla payment captured before this date as paid out to TokenBlox?"><input type="date" name="before" aria-label="Payout report covers payments up to" required${lock}><input name="payoutRef" maxlength="120" placeholder="Payout report reference" aria-label="Payout report reference" required${lock}><input type="number" name="feePercent" min="0" max="30" step="0.01" placeholder="Xsolla fee %" aria-label="Xsolla fee percent"${lock}><button class="secondary small" type="submit"${lock}>Confirm Xsolla payout</button></form>` : ''}
+    <p class="muted">Xsolla payments count as clearing money until a payout is verified with Xsolla: the payout must be listed as paid in Xsolla's payout report, and each transaction is checked again with Xsolla. ${captured.length} payment(s), ${usd(capturedCents)}, are waiting.</p>
+    ${owner ? `<form method="post" action="/admin/finance/xsolla/settle" class="fin-inline" data-confirm="Ask TokenBlox to verify this payout with Xsolla?"><input name="payoutRef" maxlength="120" placeholder="Payout reference (Xsolla report)" aria-label="Payout reference" required${lock}><input type="date" name="from" aria-label="Payout period from" required${lock}><input type="date" name="to" aria-label="Payout period to" required${lock}><button class="secondary small" type="submit"${lock}>Verify Xsolla payout</button></form>` : ''}
+    ${runs.length ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Payout</th><th>Period</th><th>Status</th><th>Settled</th><th>Not settled</th></tr></thead><tbody>${runs.map((r) => `<tr><td>${esc(r.ref)}</td><td>${t(r.from)} – ${t(r.to)}</td><td>${esc(r.status)}${r.reason ? `<small>${esc(r.reason)}</small>` : ''}</td><td>${esc(r.settled || 0)}</td><td>${(r.skipped || []).map((k) => `<small>${esc(k.orderId)}: ${esc(k.why)}</small>`).join('') || '0'}</td></tr>`).join('')}</tbody></table></div>` : ''}
   </div></section>`;
 }
 

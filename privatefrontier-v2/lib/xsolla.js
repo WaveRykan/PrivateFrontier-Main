@@ -1,32 +1,49 @@
-// Xsolla Pay Station adapter (Token purchases, paid gift cards, owner deposits).
+// Xsolla adapter (Token packages and paid gift cards).
 //
-// Built from Xsolla's documentation and Xsolla's official SDK (github.com/xsolla/xsolla-sdk-php:
-// WebhookAuthenticator, Message/*). Switched off until these server-side environment variables
-// are set (never in the repository, never sent to the browser):
-//   XSOLLA_PROJECT_ID      Publisher Account project id (TokenBlox: 317537)
-//   XSOLLA_MERCHANT_ID     Company settings → Company → Merchant ID (used for the API login)
-//   XSOLLA_API_KEY         Company or Project settings → API keys (shown once when created)
-//   XSOLLA_WEBHOOK_SECRET  Project → Webhooks → secret key (signs every webhook)
+// Built from Xsolla's official documentation (developers.xsolla.com, read October 2026: Catalog
+// API "Create payment token for purchase", the combined webhooks "Successful payment for order"
+// and "Order cancellation (with payment and transaction details)", Pay Station API refunds and
+// reports) and Xsolla's official SDK (github.com/xsolla/xsolla-sdk-php, WebhookAuthenticator).
+//
+// Server-side environment variables only (never in the repository, never sent to a browser):
+//   XSOLLA_PROJECT_ID      project id (TokenBlox: 317537)
+//   XSOLLA_API_KEY         API key. Checkout needs a key valid for the project; refunds,
+//                          transaction checks and payout reports have no project id in their
+//                          path, so Xsolla requires a key valid for ALL company projects
+//                          (Company settings → API keys).
+//   XSOLLA_WEBHOOK_SECRET  Project → Webhooks secret key
+//   XSOLLA_MERCHANT_ID     Company settings → Company (refunds, transaction checks, payouts)
 // Optional:
-//   XSOLLA_SANDBOX=1       test payments only (sandbox Pay Station, dry-run webhooks accepted);
-//                          refused when NODE_ENV=production
-//   XSOLLA_IP_CHECK=1      also require Xsolla's published webhook addresses (needs a correct
-//                          client IP, i.e. TRUST_PROXY set up)
-//   XSOLLA_API_BASE        default https://api.xsolla.com
-// Webhook URL to enter in Publisher Account: <PUBLIC_URL>/api/payments/webhook/xsolla
+//   XSOLLA_SANDBOX=1       sandbox checkout and test payments only; ignored in production
+//   XSOLLA_SKU_PREFIX      catalog SKU for a package is <prefix><package id> (default tokenblox_)
+//   XSOLLA_IP_CHECK=1      also require Xsolla's webhook addresses (needs TRUST_PROXY)
+//   XSOLLA_STORE_BASE / XSOLLA_API_BASE   API hosts (tests point them at a stand-in)
+// Webhook URL: <PUBLIC_URL>/api/payments/webhook/xsolla
 //
-// Trust model. Every webhook must carry "Authorization: Signature <sha1(raw body + secret)>";
-// anything else is refused with 400 INVALID_SIGNATURE. A signed payment is applied only when
-// the order id (our external_id), the amount and the currency match the order exactly, and a
-// test (dry-run) payment is applied only in sandbox mode. Each Xsolla transaction is applied
-// once (event id xsolla:<transaction>:<type>), so a resent webhook never credits twice.
-// Real money stays off anyway until Admin → Finance's launch checklist is complete.
+// Checkout. Xsolla's documented server-side purchase is the Catalog API token
+// (POST https://store.xsolla.com/api/v3/project/<project>/admin/payment/token, Basic
+// project_id:api_key) for catalog items. Each Token package is an Xsolla item whose price must
+// equal the package price; the token carries settings.external_id = our order id, and the
+// Xsolla order id it returns is kept to match the webhooks.
+//
+// Webhooks. Every webhook needs "Authorization: Signature <sha1(raw body + secret)>". Projects
+// registered after 22 January 2025 receive combined webhooks: order_paid / order_canceled with
+// the payment inside `billing` (billing.notification_type payment / refund). Older projects
+// receive separate payment / refund webhooks (and order_paid / order_canceled without
+// `billing`, which only repeat the item side). Both formats are turned into the same event, keyed
+// by Xsolla's transaction id (xsolla:<transaction>:payment / :refund), so one transaction is
+// credited once and reversed once whichever format, retry or mix of both arrives.
+//
+// Settlement. Paid orders stay clearing money. They become settled only after the background
+// job has (1) found the owner's payout reference with status paid in Xsolla's payout report and
+// (2) re-checked every order's transaction with Xsolla (status done, our project, our user, a USD
+// payout amount). The fee is what Xsolla really kept (total − payout). Nothing typed by hand is
+// counted as settled money.
 const crypto = require('crypto');
 
-// Xsolla's webhook addresses (xsolla-sdk-php WebhookAuthenticator).
 const XSOLLA_SUBNETS = ['185.30.20.0/24', '185.30.21.0/24', '185.30.22.0/24', '185.30.23.0/24', '34.102.38.178/32', '34.94.43.207/32', '35.236.73.234/32', '34.94.69.44/32', '34.102.22.197/32'];
-// Refund reason codes (Xsolla refund webhook, refund_details.code). 2 is a chargeback.
-const REFUND_CODES = { 1: 'cancelled by the user or game', 2: 'chargeback', 3: 'integration error', 4: 'anti-fraud rejection', 5: 'test payment', 6: 'expired invoice', 7: 'payment system fraud notice' };
+// refund_details.code. 2 is a chargeback; 4 is an anti-fraud (potential fraud) cancellation.
+const REFUND_CODES = { 1: 'cancelled by the user or game', 2: 'chargeback', 3: 'integration error', 4: 'potential fraud', 5: 'test payment', 6: 'expired invoice', 7: 'payment system fraud notice' };
 
 function config() {
   const env = process.env;
@@ -37,15 +54,24 @@ function config() {
     secret: String(env.XSOLLA_WEBHOOK_SECRET || ''),
     sandbox: env.XSOLLA_SANDBOX === '1' && env.NODE_ENV !== 'production',
     ipCheck: env.XSOLLA_IP_CHECK === '1',
-    apiBase: String(env.XSOLLA_API_BASE || 'https://api.xsolla.com').replace(/\/+$/, ''),
+    skuPrefix: String(env.XSOLLA_SKU_PREFIX || 'tokenblox_'),
+    storeBase: String(env.XSOLLA_STORE_BASE || 'https://store.xsolla.com/api').replace(/\/+$/, ''),
+    apiBase: String(env.XSOLLA_API_BASE || 'https://api.xsolla.com/merchant/v2').replace(/\/+$/, ''),
     publicUrl: String(env.PUBLIC_URL || env.PRIVATEFRONTIER_URL || '').replace(/\/+$/, '')
   };
 }
-// Webhooks can be verified as soon as the project and secret are set; checkout also needs the
-// merchant id and API key.
 function webhooksConfigured() { const c = config(); return /^\d+$/.test(c.projectId) && c.secret.length >= 8; }
-function configured() { const c = config(); return webhooksConfigured() && /^\d+$/.test(c.merchantId) && c.apiKey.length >= 8; }
+function configured() { const c = config(); return webhooksConfigured() && c.apiKey.length >= 8; }
+function merchantConfigured() { return configured() && /^\d+$/.test(config().merchantId); }
 function payStationUrl(token) { return (config().sandbox ? 'https://sandbox-secure.xsolla.com' : 'https://secure.xsolla.com') + '/paystation4/?token=' + encodeURIComponent(token); }
+function skuFor(order) { return order.packageId ? config().skuPrefix + order.packageId : null; }
+// Xsolla sells catalog items at their catalog price, so only package orders without a TokenBlox
+// surcharge or tax can go through it (Xsolla adds taxes itself).
+function orderProblem(order) {
+  if (!['tokens', 'giftcard'].includes(order.kind) || !order.packageId) return 'Xsolla sells the Token packages only.';
+  if (Number(order.surchargeCents || 0) || Number(order.taxCents || 0)) return 'Xsolla adds its own taxes and fees; TokenBlox surcharges are not used with Xsolla.';
+  return '';
+}
 
 // ---------------- signature and addresses ----------------
 function signatureOf(raw, secret) { return crypto.createHash('sha1').update(String(raw) + secret).digest('hex'); }
@@ -62,57 +88,107 @@ function fromXsolla(ip) {
 }
 
 // ---------------- API ----------------
-async function call(method, pathname, body, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
-  const c = config();
+async function call(method, url, body, login, { fetchImpl = globalThis.fetch, timeoutMs = 15000, headers = {} } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(c.apiBase + pathname, { method, signal: ctrl.signal, headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Basic ' + Buffer.from(c.merchantId + ':' + c.apiKey).toString('base64') }, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetchImpl(url, { method, signal: ctrl.signal, headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Basic ' + Buffer.from(login + ':' + config().apiKey).toString('base64'), ...headers }, body: body ? JSON.stringify(body) : undefined });
     const text = await res.text();
     let json = null; try { json = JSON.parse(text); } catch {}
     return { status: res.status, json, text: text.slice(0, 400) };
   } finally { clearTimeout(timer); }
 }
+const merchantUrl = (p) => config().apiBase + '/merchants/' + encodeURIComponent(config().merchantId) + p;
+const errText = (r) => String(r.json?.errorMessage || r.json?.message || r.json?.error?.message || r.text).slice(0, 160);
 
-// Server-side Pay Station token for one TokenBlox order (price decided by TokenBlox, never by
-// the browser). Returns { token, url } or { error }.
-async function createToken(order, user, opts = {}) {
+// Catalog API payment token for one TokenBlox order. userIp: the buyer's public IPv4 (Xsolla
+// needs a country or an IP to choose payment methods). Returns { token, orderId, url } or { error }.
+async function createToken(order, user, { userIp = null, ...opts } = {}) {
   const c = config();
   if (!configured()) return { error: 'Xsolla is not configured.' };
+  const problem = orderProblem(order); if (problem) return { error: problem };
   const back = c.publicUrl + '/wallet/orders/' + order.id;
+  const country = /^[A-Z]{2}$/.test(String(user?.residency?.country || '')) ? user.residency.country : null;
   const body = {
-    user: { id: { value: String(user.id) }, name: { value: String(user.username || user.id).slice(0, 60) } },
-    settings: { project_id: Number(c.projectId), external_id: order.id, currency: order.currency || 'USD', language: 'en', return_url: back, ...(c.sandbox ? { mode: 'sandbox' } : {}) },
-    purchase: { checkout: { amount: Number(order.totalCents || order.priceCents) / 100, currency: order.currency || 'USD' }, description: { value: order.kind === 'giftcard' ? 'TokenBlox gift card' : order.kind === 'capital' ? 'TokenBlox business deposit' : 'TokenBlox Tokens' } },
+    sandbox: c.sandbox,
+    user: { id: { value: String(user.id) }, name: { value: String(user.username || user.id).slice(0, 60) }, ...(country ? { country: { value: country, allow_modify: false } } : {}) },
+    purchase: { items: [{ sku: skuFor(order), quantity: 1 }] },
+    settings: { external_id: order.id, currency: order.currency || 'USD', language: 'en', return_url: back },
     custom_parameters: { order_id: order.id, kind: order.kind }
   };
+  const extra = !country && userIp && ipToInt(userIp) !== null ? { 'X-User-Ip': String(userIp).replace(/^::ffff:/, '') } : {};
   let r;
-  try { r = await call('POST', '/merchant/v2/merchants/' + encodeURIComponent(c.merchantId) + '/token', body, opts); } catch (e) { return { error: 'Xsolla did not answer: ' + e.message }; }
+  try { r = await call('POST', c.storeBase + '/v3/project/' + encodeURIComponent(c.projectId) + '/admin/payment/token', body, c.projectId, { ...opts, headers: extra }); } catch (e) { return { error: 'Xsolla did not answer: ' + e.message }; }
   const token = r.json && typeof r.json.token === 'string' ? r.json.token : null;
-  if (r.status < 200 || r.status >= 300 || !token) return { error: 'Xsolla refused the token (' + r.status + '): ' + String(r.json?.message || r.json?.error?.message || r.text).slice(0, 160) };
-  return { token, url: payStationUrl(token) };
+  if (r.status < 200 || r.status >= 300 || !token) return { error: 'Xsolla refused the token (' + r.status + '): ' + errText(r) };
+  return { token, orderId: r.json.order_id != null ? String(r.json.order_id) : null, url: payStationUrl(token) };
 }
-// Owner refund (Xsolla API). The refund itself is applied only when Xsolla's signed refund
-// webhook arrives.
+// Owner refund. Applied only when Xsolla's signed cancellation webhook arrives.
 async function requestRefund(transactionId, description, opts) {
-  const c = config();
-  const r = await call('PUT', '/merchant/v2/merchants/' + encodeURIComponent(c.merchantId) + '/reports/transactions/' + encodeURIComponent(transactionId) + '/refund', { description: String(description || 'Refund').slice(0, 200) }, opts);
-  if (r.status >= 200 && r.status < 300) return { ok: true };
-  return { error: 'Xsolla refused the refund (' + r.status + '): ' + String(r.json?.message || r.json?.error?.message || r.text).slice(0, 160), definite: r.status >= 400 && r.status < 500 };
+  const r = await call('PUT', merchantUrl('/reports/transactions/' + encodeURIComponent(transactionId) + '/refund'), { description: String(description || 'Refund').slice(0, 200) }, config().merchantId, opts);
+  if (r.status >= 200 && r.status < 300) return { ok: true, message: errText(r) };
+  return { error: 'Xsolla refused the refund (' + r.status + '): ' + errText(r), definite: r.status >= 400 && r.status < 500 };
+}
+async function transactionDetails(transactionId, opts) {
+  const r = await call('GET', merchantUrl('/reports/transactions/' + encodeURIComponent(transactionId) + '/details'), null, config().merchantId, opts);
+  return r.status === 200 && r.json ? r.json : null;
+}
+async function paidPayouts(fromIso, toIso, opts) {
+  const q = new URLSearchParams({ datetime_from: fromIso, datetime_to: toIso, status: 'paid' });
+  const r = await call('GET', merchantUrl('/reports/transfers?' + q), null, config().merchantId, opts);
+  return r.status === 200 ? r.json : null;
+}
+// Xsolla does not publish the payout report's fields, so the payout is accepted only when an
+// entry in the paid-payouts answer carries the owner's reference and, if it states a status,
+// that status is "paid".
+function payoutListed(report, ref) {
+  let found = false;
+  const walk = (v) => {
+    if (found || !v || typeof v !== 'object') return;
+    if (!Array.isArray(v)) {
+      const vals = Object.values(v);
+      if (vals.some((x) => (typeof x === 'string' || typeof x === 'number') && String(x) === ref) && (v.status === undefined || String(v.status).toLowerCase() === 'paid')) { found = true; return; }
+    }
+    for (const x of Array.isArray(v) ? v : Object.values(v)) walk(x);
+  };
+  walk(report);
+  return found;
 }
 
 // ---------------- webhooks ----------------
 const reply = (status, code = null, message = '') => ({ status, body: code ? { error: { code, message } } : null });
 const toCents = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100) : NaN; };
-function amountOf(body) {
-  // What TokenBlox asked for: purchase.checkout (fallback purchase.total). Xsolla's own fees
-  // and taxes are outside this amount.
-  const a = body?.purchase?.checkout || body?.purchase?.total || {};
-  return { cents: toCents(a.amount), currency: String(a.currency || '').toUpperCase() };
+const usdCents = (o) => (o && String(o.currency || '').toUpperCase() === 'USD' ? toCents(o.amount) : null);
+
+// One shape for both formats. Returns null for messages that carry no payment.
+function normalize(body) {
+  const type = String(body?.notification_type || '');
+  if (type === 'order_paid' || type === 'order_canceled') {
+    const b = body.billing;
+    // Separate model: order_paid / order_canceled without billing only repeat the item side; the
+    // money moves with the payment / refund webhooks.
+    if (!b || typeof b !== 'object') return { kind: 'items_only', type };
+    return {
+      format: 'combined', type, inner: String(b.notification_type || (type === 'order_paid' ? 'payment' : 'refund')),
+      projectId: b.settings?.project_id, tx: b.transaction || {}, refund: b.refund_details || null, paymentDetails: b.payment_details || {},
+      amount: { cents: toCents(body.order?.amount), currency: String(body.order?.currency || '').toUpperCase(), type: body.order?.currency_type || null },
+      xsollaOrderId: body.order?.id != null ? String(body.order.id) : null, mode: body.order?.mode || null, userId: body.user?.external_id != null ? String(body.user.external_id) : null,
+      customOrderId: body.custom_parameters?.order_id || null
+    };
+  }
+  if (['payment', 'refund', 'partial_refund', 'afs_reject', 'dispute'].includes(type)) {
+    const a = body.purchase?.checkout || body.purchase?.total || {};
+    return {
+      format: 'separate', type, inner: type, projectId: body.settings?.project_id, tx: body.transaction || {}, refund: body.refund_details || null, paymentDetails: body.payment_details || {},
+      amount: { cents: toCents(a.amount), currency: String(a.currency || '').toUpperCase(), type: null }, xsollaOrderId: null, mode: null,
+      userId: body.user?.id != null ? String(body.user.id) : null, customOrderId: body.custom_parameters?.order_id || null, dispute: body.dispute || null, action: body.action || null
+    };
+  }
+  return null;
 }
 
-// Handles one webhook. Returns { status, body } for the HTTP answer: 204 when handled (or
-// already handled), 400 with Xsolla's error format otherwise.
+// Handles one webhook. Returns { status, body }: 204 when handled (or already handled), 400 with
+// Xsolla's error format otherwise.
 function handleWebhook(db, raw, headers, ip, nowMs = Date.now()) {
   const security = require('./security'), payments = require('./payments');
   const c = config();
@@ -126,119 +202,156 @@ function handleWebhook(db, raw, headers, ip, nowMs = Date.now()) {
     return reply(400, 'INVALID_SIGNATURE', 'Invalid signature.');
   }
   let body; try { body = JSON.parse(String(raw)); } catch { return reply(400, 'INVALID_PARAMETER', 'Bad JSON.'); }
-  if (String(body?.settings?.project_id ?? c.projectId) !== c.projectId) return reply(400, 'INVALID_PARAMETER', 'Wrong project.');
-  const type = String(body.notification_type || '');
-
-  // Xsolla asks whether the user exists before a payment.
-  if (type === 'user_validation') {
-    const uid = String(body?.user?.id || '');
-    const u = (db.users || []).find((x) => x.id === uid);
+  if (String(body?.notification_type) === 'user_validation') {
+    if (body?.settings?.project_id != null && String(body.settings.project_id) !== c.projectId) return reply(400, 'INVALID_PARAMETER', 'Wrong project.');
+    const u = (db.users || []).find((x) => x.id === String(body?.user?.id || ''));
     return u && !u.bannedAt ? reply(204) : reply(400, 'INVALID_USER', 'Unknown user.');
   }
+  const n = normalize(body);
+  if (!n || n.kind === 'items_only') return reply(204); // nothing to move (or not used by TokenBlox)
+  if (n.projectId != null && String(n.projectId) !== c.projectId) return reply(400, 'INVALID_PARAMETER', 'Wrong project.');
 
-  const tx = body.transaction || {};
-  const txnId = String(tx.id ?? '');
-  const orderId = String(tx.external_id ?? body?.custom_parameters?.order_id ?? '');
-  const order = (db.finance?.orders || []).find((o) => o.id === orderId && o.provider === 'xsolla');
-  const dryRun = Number(tx.dry_run) === 1 || tx.dry_run === true;
-  const known = ['payment', 'refund', 'partial_refund', 'afs_reject', 'dispute'];
-  if (!known.includes(type)) return reply(204); // other notification types are not used by TokenBlox
-  if (!/^[A-Za-z0-9_-]{1,40}$/.test(txnId)) return reply(400, 'INVALID_PARAMETER', 'Missing transaction id.');
-  if (!order) {
-    security.logEvent(db, { type: 'payment_event_refused', severity: 'high', detail: 'Xsolla ' + type + ' for transaction ' + txnId + ': no TokenBlox order ' + orderId.slice(0, 40) });
-    return reply(400, 'INVALID_PARAMETER', 'Unknown order.');
-  }
-  // A test payment must never become real Tokens on a live site.
-  if (dryRun && !c.sandbox) {
-    security.logEvent(db, { type: 'payment_event_refused', severity: 'high', detail: 'Xsolla test (dry-run) ' + type + ' for ' + order.id + ' refused: sandbox is off' });
-    return reply(400, 'INVALID_PARAMETER', 'Test payments are not accepted here.');
-  }
-  if (!dryRun && c.sandbox) return reply(400, 'INVALID_PARAMETER', 'This server only accepts test payments.');
+  const txnId = String(n.tx.id ?? '');
+  if (!/^[0-9A-Za-z_-]{1,40}$/.test(txnId)) return reply(400, 'INVALID_PARAMETER', 'Missing transaction id.');
+  const ourId = String(n.tx.external_id ?? n.customOrderId ?? '');
+  const order = (db.finance?.orders || []).find((o) => o.provider === 'xsolla' && (o.id === ourId || (n.xsollaOrderId && o.xsollaOrderId === n.xsollaOrderId)));
+  const refuse = (why) => { security.logEvent(db, { type: 'payment_event_refused', severity: 'high', detail: 'Xsolla ' + n.type + ' (transaction ' + txnId + ')' + (order ? ' for ' + order.id : '') + ': ' + why }); return reply(400, 'INVALID_PARAMETER', why); };
+  if (!order) return refuse('no matching TokenBlox order');
+  // Every identifier that is present must agree.
+  if (ourId && ourId !== order.id) return refuse('external id does not match the order');
+  if (n.xsollaOrderId && order.xsollaOrderId && n.xsollaOrderId !== order.xsollaOrderId) return refuse('Xsolla order id does not match');
+  if (n.userId && n.userId !== order.userId) return refuse('the buyer does not match the order');
+  // Once paid, an order belongs to that one transaction; any other transaction is refused.
+  if (order.providerTxnId && order.providerTxnId !== txnId) return refuse('the order was paid by another transaction');
+  // Test or real must match this server: a test payment is never real Tokens, and the sandbox
+  // never takes real money.
+  const dryRun = Number(n.tx.dry_run) === 1 || n.tx.dry_run === true;
+  if (n.mode && (n.mode === 'sandbox') !== dryRun) return refuse('order mode and transaction test flag disagree');
+  if (dryRun && !c.sandbox) return refuse('test payments are not accepted on this server');
+  if (!dryRun && c.sandbox) return refuse('this server only accepts test payments');
 
-  const amt = amountOf(body);
-  const base = { provider: 'xsolla', orderId: order.id, txnId, currency: amt.currency || order.currency || 'USD', amountCents: Number.isFinite(amt.cents) ? amt.cents : NaN, feeCents: 0 };
-  let ev = null;
-  if (type === 'payment') ev = { ...base, eventId: 'xsolla:' + txnId + ':payment', type: 'captured' };
-  else if (type === 'refund') {
-    const code = Number(body?.refund_details?.code);
-    ev = { ...base, eventId: 'xsolla:' + txnId + ':refund', type: code === 2 ? 'chargeback' : 'refunded', amountCents: Number(order.totalCents || order.priceCents), currency: order.currency || 'USD' };
-    order.refundReason = REFUND_CODES[code] || ('code ' + (Number.isFinite(code) ? code : '?'));
-  } else if (type === 'afs_reject') {
+  const total = Number(order.totalCents || order.priceCents);
+  const base = { provider: 'xsolla', orderId: order.id, txnId, feeCents: 0 };
+  let ev;
+  if (n.inner === 'payment') {
+    if (n.amount.type && n.amount.type !== 'real') return refuse('not a real-currency payment');
+    ev = { ...base, eventId: 'xsolla:' + txnId + ':payment', type: 'captured', amountCents: n.amount.cents, currency: n.amount.currency };
+    // Xsolla's own numbers, kept for reconciliation (the payout amount is checked again later).
+    const pd = n.paymentDetails || {};
+    order.xsollaDetails = { paidCents: usdCents(pd.payment), payoutCents: usdCents(pd.payout), xsollaFeeCents: usdCents(pd.xsolla_fee), methodFeeCents: usdCents(pd.payment_method_fee), format: n.format };
+  } else if (n.inner === 'refund') {
+    const code = Number(n.refund?.code);
+    order.refundReason = (REFUND_CODES[code] || ('code ' + (Number.isFinite(code) ? code : '?'))) + (n.refund?.reason ? ': ' + String(n.refund.reason).slice(0, 80) : '');
+    // A cancellation before TokenBlox credited anything just closes the order.
+    const type = order.status === 'created' ? 'failed' : code === 2 ? 'chargeback' : 'refunded';
+    ev = { ...base, eventId: 'xsolla:' + txnId + ':refund', type, amountCents: total, currency: order.currency || 'USD' };
+  } else if (n.inner === 'afs_reject') {
     if (order.status !== 'created') return flagForOwner(db, order, txnId, 'Xsolla anti-fraud rejected a transaction for an order that is already ' + order.status);
-    ev = { ...base, eventId: 'xsolla:' + txnId + ':afs_reject', type: 'failed' };
-  } else if (type === 'partial_refund') {
-    // TokenBlox sells whole packages; a partial refund is put on hold for the owner.
+    ev = { ...base, eventId: 'xsolla:' + txnId + ':afs_reject', type: 'failed', amountCents: total, currency: order.currency || 'USD' };
+  } else if (n.inner === 'partial_refund') {
     return flagForOwner(db, order, txnId, 'Xsolla sent a partial refund; the order needs the owner review');
-  } else if (type === 'dispute') {
-    const status = String(body?.dispute?.status || body?.action || '').toLowerCase();
+  } else if (n.inner === 'dispute') {
+    const status = String(n.dispute?.status || n.action || '').toLowerCase();
     if (/won/.test(status)) ev = { ...base, eventId: 'xsolla:' + txnId + ':dispute_won', type: 'dispute_won' };
     else if (/lost|closed/.test(status)) return reply(204); // a lost dispute arrives as a refund with code 2
     else ev = { ...base, eventId: 'xsolla:' + txnId + ':dispute:' + (status || 'opened').slice(0, 20), type: 'dispute_opened' };
-  }
+  } else return reply(204);
   const r = payments.applyVerified(db, 'xsolla', ev, nowMs);
+  if (r.refused) return reply(400, 'INVALID_PARAMETER', 'Refused before.');
   if (r.duplicate || r.applied) return reply(204);
-  return reply(400, 'INVALID_PARAMETER', String(r.error || 'Refused.').slice(0, 120));
+  return refuse(String(r.error || 'refused').slice(0, 120));
 }
 function flagForOwner(db, order, txnId, why) {
-  const payments = require('./payments');
-  payments.hold(db, order.userId, why + ' (' + order.id + ')', order.id);
+  require('./payments').hold(db, order.userId, why + ' (' + order.id + ')', order.id);
   require('./security').logEvent(db, { type: 'finance_payment_review', severity: 'high', userId: order.userId, detail: why + ' (' + order.id + ', transaction ' + txnId + ')' });
   return reply(204);
 }
 
-// Owner refunds: queued in Admin → Finance, sent here once (outside the request queue). A lost
-// answer becomes "unknown" and is never resent; the refund webhook applies the refund.
+// ---------------- settlement (verified payouts only) ----------------
+function settlements(db) { const f = require('./financeAdmin').ensure(db); if (!Array.isArray(f.xsollaSettlements)) f.xsollaSettlements = []; return f.xsollaSettlements; }
+// Owner asks TokenBlox to verify a payout. Nothing is settled here; the background job checks
+// the payout and every transaction with Xsolla first.
+function requestSettlement(db, owner, { payoutRef, fromIso, toIso }) {
+  if (!require('./roles').isOwner(owner)) return { error: 'Only the owner can reconcile Xsolla payouts.' };
+  if (!merchantConfigured()) return { error: 'Set XSOLLA_MERCHANT_ID and a company-wide XSOLLA_API_KEY first.' };
+  const ref = String(payoutRef || '').trim().slice(0, 120);
+  if (ref.length < 3) return { error: 'Enter the payout reference from Xsolla\'s payout report.' };
+  const dayStart = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? Date.parse(v + 'T00:00:00Z') : Date.parse(String(v || ''));
+  const from = dayStart(fromIso), to0 = dayStart(toIso);
+  const to = /^\d{4}-\d{2}-\d{2}$/.test(String(toIso || '')) ? to0 + 86400000 - 1 : to0;
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from > to || to > Date.now() + 86400000) return { error: 'Choose the payout period (from, to).' };
+  const list = settlements(db);
+  if (list.some((s) => s.ref === ref && ['queued', 'checking', 'done'].includes(s.status))) return { error: 'That payout is already being reconciled or done.' };
+  const s = { id: require('./store').id('xst'), ref, from: new Date(from).toISOString(), to: new Date(to).toISOString(), status: 'queued', byUserId: owner.id, createdAt: new Date().toISOString(), settled: 0, skipped: [] };
+  list.push(s);
+  require('./store').audit(db, { actorUserId: owner.id, action: 'xsolla_payout_reconcile_requested', targetType: 'provider', targetId: 'xsolla', after: { ref, from: s.from, to: s.to } });
+  return { settlement: s };
+}
+
+// Background job (payout tick): sends queued owner refunds once, and reconciles queued payouts.
+// Network calls happen outside the one-at-a-time request queue; changes inside it.
 async function sync(loadDb, saveDb, opts = {}) {
-  if (!configured()) return { sent: 0 };
+  if (!merchantConfigured()) return { sent: 0, settled: 0 };
   const security = require('./security');
   const todo = await security.serialize(async () => {
     const db = loadDb();
-    const list = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.refundRequest?.status === 'queued' && o.providerTxnId);
-    for (const o of list) { o.refundRequest.status = 'sending'; o.refundRequest.sentAt = new Date().toISOString(); }
-    if (list.length) saveDb(db);
-    return list.map((o) => [o.id, o.providerTxnId, o.refundRequest.reason]);
+    const refunds = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.refundRequest?.status === 'queued' && o.providerTxnId);
+    for (const o of refunds) { o.refundRequest.status = 'sending'; o.refundRequest.sentAt = new Date().toISOString(); }
+    const s = settlements(db).find((x) => x.status === 'queued') || null;
+    let orders = [];
+    if (s) {
+      s.status = 'checking';
+      orders = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.status === 'captured' && o.providerTxnId).filter((o) => { const at = Date.parse(o.history?.find((h) => h.status === 'captured')?.at || o.createdAt); return at >= Date.parse(s.from) && at <= Date.parse(s.to); }).map((o) => ({ id: o.id, txid: o.providerTxnId, userId: o.userId, total: Number(o.totalCents || o.priceCents) }));
+    }
+    if (refunds.length || s) saveDb(db);
+    return { refunds: refunds.map((o) => [o.id, o.providerTxnId, o.refundRequest.reason]), settlement: s ? { id: s.id, ref: s.ref, from: s.from, to: s.to } : null, orders };
   });
-  const answers = [];
-  for (const [oid, txid, reason] of todo) { let r; try { r = await requestRefund(txid, reason, opts); } catch (e) { r = { error: e.message, definite: false }; } answers.push([oid, r]); }
-  if (!answers.length) return { sent: 0 };
+  const refundAnswers = [];
+  for (const [oid, txid, reason] of todo.refunds) { let r; try { r = await requestRefund(txid, reason, opts); } catch (e) { r = { error: e.message, definite: false }; } refundAnswers.push([oid, r]); }
+  let payoutOk = false; const checks = [];
+  if (todo.settlement) {
+    try { payoutOk = payoutListed(await paidPayouts(todo.settlement.from, todo.settlement.to, opts), todo.settlement.ref); } catch { payoutOk = false; }
+    if (payoutOk) for (const o of todo.orders) { let d = null; try { d = await transactionDetails(o.txid, opts); } catch {} checks.push([o, d]); }
+  }
   return security.serialize(async () => {
-    const db = loadDb();
-    for (const [oid, r] of answers) {
+    const db = loadDb(), payments = require('./payments');
+    for (const [oid, r] of refundAnswers) {
       const o = (db.finance?.orders || []).find((x) => x.id === oid);
       if (!o?.refundRequest || o.refundRequest.status !== 'sending') continue;
-      if (r.ok) o.refundRequest.status = 'sent';
+      if (r.ok) { o.refundRequest.status = 'sent'; o.refundRequest.note = r.message || null; }
       else { o.refundRequest.status = r.definite ? 'refused' : 'unknown'; o.refundRequest.error = String(r.error || '').slice(0, 200); security.logEvent(db, { type: 'finance_refund_problem', severity: 'high', detail: 'Xsolla refund for ' + oid + ': ' + o.refundRequest.error }); }
     }
+    let settled = 0;
+    const s = todo.settlement && settlements(db).find((x) => x.id === todo.settlement.id);
+    if (s && s.status === 'checking') {
+      if (!payoutOk) {
+        s.status = 'refused'; s.reason = 'Xsolla\'s payout report has no paid payout with this reference for this period.';
+        security.logEvent(db, { type: 'finance_payout_unverified', severity: 'high', detail: 'Xsolla payout ' + s.ref + ' could not be verified; nothing was counted as settled.' });
+      } else {
+        const c = config();
+        for (const [o, d] of checks) {
+          const order = (db.finance?.orders || []).find((x) => x.id === o.id);
+          const td = d?.transaction_details || {}, fd = d?.finance_details || {};
+          const why = !d ? 'Xsolla did not return the transaction'
+            : String(td.status) !== 'done' ? 'Xsolla status is ' + String(td.status || 'unknown')
+            : String(td.project ?? '') !== c.projectId ? 'another project'
+            : td.user_id != null && String(td.user_id) !== o.userId ? 'another user'
+            : usdCents(fd.payout) == null ? 'no USD payout amount'
+            : '';
+          if (why || !order || order.status !== 'captured') { s.skipped.push({ orderId: o.id, why: why || 'order changed' }); continue; }
+          const payout = usdCents(fd.payout);
+          const fee = Math.max(0, Math.min(o.total - 1, o.total - payout));
+          const r = payments.applyVerified(db, 'xsolla', { provider: 'xsolla', eventId: 'xsolla:' + o.txid + ':settled', type: 'settled', orderId: o.id, txnId: o.txid, amountCents: o.total, currency: order.currency || 'USD', feeCents: fee });
+          if (r.applied) { settled++; order.settlementRef = s.ref; }
+        }
+        payments.clearDue(db);
+        s.status = 'done'; s.settled = settled; s.doneAt = new Date().toISOString();
+        require('./store').audit(db, { action: 'xsolla_payout_reconciled', targetType: 'provider', targetId: 'xsolla', after: { ref: s.ref, settled, skipped: s.skipped.length } });
+      }
+    }
     saveDb(db);
-    return { sent: answers.filter(([, r]) => r.ok).length };
+    return { sent: refundAnswers.filter(([, r]) => r.ok).length, settled };
   });
 }
 
-// Xsolla pays merchants out on its own schedule, so a captured payment counts as clearing money
-// until the owner confirms an Xsolla payout report that covers it.
-function markSettled(db, owner, { beforeIso, payoutRef, feePercent = 0 }) {
-  if (!require('./roles').isOwner(owner)) return { error: 'Only the owner can confirm Xsolla payouts.' };
-  const ref = String(payoutRef || '').trim().slice(0, 120);
-  // A plain date (from the form) covers that whole day, up to now.
-  let before = Date.parse(String(beforeIso || ''));
-  if (/^\d{4}-\d{2}-\d{2}$/.test(String(beforeIso || '')) && Number.isFinite(before)) before = Math.min(before + 86400000 - 1, Date.now());
-  if (ref.length < 3) return { error: 'Enter the Xsolla payout report reference.' };
-  if (!Number.isFinite(before) || before > Date.now()) return { error: 'Choose a date that is not in the future.' };
-  // Xsolla's commission (from the contract or the payout report) is a TokenBlox cost; the Token
-  // backing players are owed never changes.
-  const pct = Number(feePercent);
-  if (!Number.isFinite(pct) || pct < 0 || pct > 30) return { error: 'The Xsolla fee is 0 to 30 percent.' };
-  const payments = require('./payments');
-  let n = 0;
-  for (const o of (db.finance?.orders || []).filter((x) => x.provider === 'xsolla' && x.status === 'captured' && x.providerTxnId)) {
-    const at = Date.parse(o.history?.find((h) => h.status === 'captured')?.at || o.createdAt);
-    if (at > before) continue;
-    const r = payments.applyVerified(db, 'xsolla', { provider: 'xsolla', eventId: 'xsolla:' + o.providerTxnId + ':settled', type: 'settled', orderId: o.id, txnId: o.providerTxnId, amountCents: Number(o.totalCents || o.priceCents), currency: o.currency || 'USD', feeCents: Math.round(Number(o.totalCents || o.priceCents) * pct / 100) });
-    if (r.applied) n++;
-  }
-  payments.clearDue(db);
-  require('./store').audit(db, { actorUserId: owner.id, action: 'xsolla_payout_confirmed', targetType: 'provider', targetId: 'xsolla', after: { before: new Date(before).toISOString(), payoutRef: ref, orders: n, feePercent: pct } });
-  return { settled: n };
-}
-
-module.exports = { XSOLLA_SUBNETS, REFUND_CODES, config, configured, webhooksConfigured, payStationUrl, signatureOf, verifySignature, fromXsolla, createToken, requestRefund, handleWebhook, sync, markSettled };
+module.exports = { XSOLLA_SUBNETS, REFUND_CODES, config, configured, webhooksConfigured, merchantConfigured, payStationUrl, skuFor, orderProblem, signatureOf, verifySignature, fromXsolla, createToken, requestRefund, transactionDetails, paidPayouts, payoutListed, normalize, handleWebhook, settlements, requestSettlement, sync };

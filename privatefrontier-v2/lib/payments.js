@@ -156,6 +156,7 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   // A fee TokenBlox absorbs must be paid from money it really has, so the Tokens stay fully backed.
   if (kind !== 'capital' && fee.absorbedCents > 0) { const problem = economy.fundingProblem(db, fee.absorbedCents); if (problem) return { error: 'Purchases are paused: TokenBlox cannot cover the payment fee right now.' }; }
   const tax = kind === 'capital' ? { cents: 0, country: null } : economy.taxFor(db, user, base, kind === 'giftcard' ? 'giftcards' : kind === 'product' ? 'products' : 'tokens');
+  if (providerName === 'xsolla') { const p = require('./xsolla').orderProblem({ kind, packageId: pkg?.id || null, surchargeCents: surcharge, taxCents: tax.cents }); if (p) return { error: p }; }
   const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
   f.orders.push(order);
   audit(db, { actorUserId: user.id, action: 'order_created', targetType: 'order', targetId: order.id, after: { kind: order.kind, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, totalCents: order.totalCents, tokens: order.tokens, sku: order.sku, provider: providerName } });
@@ -191,10 +192,17 @@ function applyVerified(db, providerName, ev, nowMs = Date.now()) {
   const eventId = String(ev.eventId || '');
   if (!/^[A-Za-z0-9_.:-]{6,140}$/.test(eventId)) return { error: 'missing event id' };
   const f = fin(db);
+  // An applied event makes later copies duplicates. A refused one is kept under its own id
+  // (eventId#refused-<record>) with a fingerprint of its content: the very same event sent again
+  // is a duplicate (and stays refused), but different content under that id is checked afresh,
+  // so a refused message can never block the genuine one that follows.
   if (f.paymentEvents.some((e) => e.provider === providerName && e.eventId === eventId)) return { duplicate: true };
-  const record = { id: id('pev'), provider: providerName, eventId, type: String(ev.type || ''), orderId: String(ev.orderId || ''), txnId: String(ev.txnId || ''), destinationId: ev.destinationId ? String(ev.destinationId) : null, amountCents: Number(ev.amountCents), currency: String(ev.currency || ''), feeCents: Number(ev.feeCents || 0), receivedAt: new Date(nowMs).toISOString() };
+  const fingerprint = require('crypto').createHash('sha256').update(JSON.stringify([ev.type, ev.orderId, ev.txnId, Number(ev.amountCents), ev.currency, ev.destinationId || null, Number(ev.feeCents || 0)])).digest('hex').slice(0, 32);
+  if (f.paymentEvents.some((e) => e.provider === providerName && e.fingerprint === fingerprint && String(e.eventId).startsWith(eventId + '#refused-'))) return { duplicate: true, refused: true };
+  const record = { id: id('pev'), provider: providerName, eventId, fingerprint, type: String(ev.type || ''), orderId: String(ev.orderId || ''), txnId: String(ev.txnId || ''), destinationId: ev.destinationId ? String(ev.destinationId) : null, amountCents: Number(ev.amountCents), currency: String(ev.currency || ''), feeCents: Number(ev.feeCents || 0), receivedAt: new Date(nowMs).toISOString() };
   const r = applyEvent(db, record, nowMs);
   record.result = r.error ? 'refused: ' + r.error : 'applied';
+  if (r.error) record.eventId = eventId + '#refused-' + record.id;
   f.paymentEvents.push(record);
   if (r.error) require('./security').logEvent(db, { type: 'payment_event_refused', severity: 'high', detail: providerName + ' event ' + eventId + ' (' + record.type + '): ' + r.error });
   return { applied: !r.error, error: r.error || null };
