@@ -1070,15 +1070,30 @@ async function page(who, pathname, expected = 200, check = null) {
     const modRow = readLive();
     if ((modRow.settings.rolePermissions.mod || []).some((k) => ['match_control', 'ticket_tools', 'ticket_takeover', 'delete_content', 'view_ips', 'view_balances'].includes(k))) problems.push('the new permissions must start switched off');
     await page('admin', '/admin/roles', 200, (r) => { for (const label of ['Match control', 'Ticket queue tools', 'Take over tickets', 'Delete old content', 'See IP addresses', 'See Token balances']) assert.ok(r.body.includes(label), label + ' is on the Roles page'); });
-    // Match history: only finished matches older than 3 days can be deleted from your list.
-    const rowsBefore = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
-    const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });
-    if (!/older%20than%203%20days/.test(cleared.headers.location || '')) problems.push('clearing match history failed: ' + cleared.headers.location);
-    const me = readLive().users.find((u) => u.id === ids.vortex.id);
-    if (!me.matchHistoryClearedBefore || Date.now() - Date.parse(me.matchHistoryClearedBefore) < 3 * 86400000 - 60000) problems.push('only matches older than 3 days may be cleared');
-    const rowsAfter = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
-    if (rowsAfter > rowsBefore) problems.push('clearing history must not add rows');
-    if (readLive().ledger.length < ledgerBefore) problems.push('clearing history must never remove ledger entries');
+    // Match history and transactions: the pages show the last 24 hours; the CSV downloads hold
+    // everything the player ever had (and nobody else's); nothing is deleted.
+    {
+      const live = readLive(), day = 24 * 3600000, mine = (m) => [m.creatorId, m.joinerId, ...(m.creatorPlayerIds || []), ...(m.joinerPlayerIds || [])].includes(ids.vortex.id);
+      const ended = (m) => Date.parse(m.settledAt || m.cancelledAt || m.createdAt || 0);
+      const oldMatch = live.matches.find((m) => mine(m) && ['settled', 'cancelled', 'no_contest'].includes(m.status) && Date.now() - ended(m) > day);
+      const myLedger = live.ledger.filter((e) => e.userId === ids.vortex.id), oldTx = myLedger.find((e) => Date.now() - Date.parse(e.createdAt || 0) > day);
+      const otherTx = live.ledger.find((e) => e.userId && e.userId !== ids.vortex.id);
+      if (!oldMatch || !oldTx || !otherTx) problems.push('the preview data needs an old match, an old transaction and another player\'s transaction');
+      await page('player', '/history', 200, (r) => { assert.ok(!oldMatch || !r.body.includes('/matches/' + oldMatch.id + '"'), 'a match that ended over 24 hours ago is not listed'); assert.ok(/action="\/history\/download\.csv" data-no-soft data-confirm="Are you sure you want to download your match history data\?"/.test(r.body), 'match history download button with a confirm pop-up'); });
+      await page('player', '/transactions', 200, (r) => { assert.ok(!oldTx || !r.body.includes(oldTx.id), 'a transaction older than 24 hours is not listed'); assert.ok(/action="\/transactions\/download\.csv" data-no-soft data-confirm="Are you sure you want to download your transactions data\?"/.test(r.body), 'transactions download button with a confirm pop-up'); });
+      const hist = await request('GET', '/history/download.csv', { who: 'player' });
+      if (hist.status !== 200 || !/text\/csv/.test(hist.headers['content-type'] || '') || !/attachment; filename="tokenblox-match-history-/.test(hist.headers['content-disposition'] || '')) problems.push('match history download: ' + hist.status);
+      if (!hist.body.startsWith('created_utc,ended_utc,match_id,')) problems.push('match history CSV header');
+      const myMatchIds = live.matches.filter(mine).map((m) => m.id);
+      if (myMatchIds.some((id) => !hist.body.includes(id))) problems.push('the match history download must include every match of the player, old ones too');
+      if (live.matches.some((m) => !mine(m) && hist.body.includes(m.id))) problems.push('the match history download must not include other players\' matches');
+      const txs = await request('GET', '/transactions/download.csv', { who: 'player' });
+      if (txs.status !== 200 || !txs.body.startsWith('time_utc,transaction_id,')) problems.push('transactions download: ' + txs.status);
+      if (myLedger.some((e) => !txs.body.includes(e.id))) problems.push('the transactions download must include every transaction of the player');
+      if (otherTx && txs.body.includes(otherTx.id)) problems.push('the transactions download must not include other players\' transactions');
+      for (const path of ['/history/download.csv', '/transactions/download.csv']) if ((await request('GET', path)).status === 200) problems.push(path + ' must need a signed-in player');
+    }
+    if (readLive().ledger.length < ledgerBefore) problems.push('hiding old history must never remove ledger entries');
   }
 
   flowsRun++; // ---- Flow: Piece 14 (backgrounds, removing items and roles, recent opponents, bad names)

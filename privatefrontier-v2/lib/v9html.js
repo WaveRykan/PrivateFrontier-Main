@@ -413,9 +413,10 @@ function walletPage(db,user,message='',filter='all'){
     account:new Set(['roblox_unlink','admin_adjustment','admin_credit','test_credit','test_purchase_credit','promo_grant','funded_grant','payment_credit'])
   };
   const all=db.ledger.filter(e=>e.userId===user.id).slice().reverse();
+  const recent=all.filter(e=>Date.parse(e.createdAt||0)>=Date.now()-HISTORY_KEEP_MS); // the list shows 24 hours; the download has everything
   const valid=Object.keys(groups).includes(filter)?filter:'all';
-  const tx=valid==='all'?all:all.filter(e=>groups[valid].has(e.type));
-  const count=(key)=>key==='all'?all.length:all.filter(e=>groups[key].has(e.type)).length;
+  const tx=valid==='all'?recent:recent.filter(e=>groups[valid].has(e.type));
+  const count=(key)=>key==='all'?recent.length:recent.filter(e=>groups[key].has(e.type)).length;
   const tab=(key,label)=>`<a class="${valid===key?'active':''}" href="/transactions?type=${key}#transactions"${valid===key?' aria-current="page"':''}>${label}<span class="tab-count">${count(key)}</span></a>`;
   const related=(t)=>t.matchId?`<a href="/matches/${esc(t.matchId)}">Match</a>`:t.referralId?`<a href="/referrals">Referral</a>`:t.tournamentId?`<a href="/tournaments/${esc(t.tournamentId)}">Tournament</a>`:t.supportId?`<a href="/support/${esc(t.supportId)}">Support ticket</a>`:'';
   const requests=(db.tokenPurchaseRequests||[]).filter(x=>x.userId===user.id).slice().reverse().slice(0,6);
@@ -456,9 +457,9 @@ function walletPage(db,user,message='',filter='all'){
     ${tipPanel(db,user)}
   </section>
 
-  <div class="section-title compact" id="transactions"><div><div class="eyebrow">HISTORY</div><h2>Transactions</h2></div><span class="muted">${tx.length} record${tx.length===1?'':'s'}</span></div>
+  <div class="section-title compact" id="transactions"><div><div class="eyebrow">HISTORY</div><h2>Transactions</h2><p class="muted">The last 24 hours. Download all your transactions any time.</p></div>${downloadButton('/transactions/download.csv','transactions')}</div>
   <nav class="tab-row transaction-tabs" aria-label="Transaction type">${tab('all','All')}${tab('matches','Matches')}${tab('refunds','Refunds')}${tab('tournaments','Tournaments')}${tab('giftcards','Gift cards')}${tab('shop','Shop')}${tab('tips','Tips')}${tab('referrals','Referrals')}${tab('account','Account')}</nav>
-  <section class="panel"><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code title="Transaction ID">${esc(t.id)}</code><span><b>${esc(t.note||TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}${t.pool&&t.pool!=='promo'?` <em class="tx-pool tx-pool-${esc(t.pool)}">${esc(require('./finance').POOL_LABELS[t.pool]||t.pool)}</em>`:''}</b><small>${base.localTime(t.createdAt,'short')} · ${esc(TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}${related(t)?' · '+related(t):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${hideAmounts?'••••':((t.amountCents>=0?'+':'')+money(t.amountCents))}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy ID</button></div>`).join('')||`<div class="empty-state"><b>No transactions here yet.</b><span>${valid==='giftcards'?'Redeem a gift card above and it will show up here.':'Entries appear as soon as Tokens move in or out of your wallet.'}</span></div>`}</div></section>
+  <section class="panel"><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code title="Transaction ID">${esc(t.id)}</code><span><b>${esc(t.note||TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}${t.pool&&t.pool!=='promo'?` <em class="tx-pool tx-pool-${esc(t.pool)}">${esc(require('./finance').POOL_LABELS[t.pool]||t.pool)}</em>`:''}</b><small>${base.localTime(t.createdAt,'short')} · ${esc(TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}${related(t)?' · '+related(t):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${hideAmounts?'••••':((t.amountCents>=0?'+':'')+money(t.amountCents))}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy ID</button></div>`).join('')||`<div class="empty-state"><b>No transactions in the last 24 hours.</b><span>${all.length?'Older transactions are in your download.':valid==='giftcards'?'Redeem a gift card above and it will show up here.':'Entries appear as soon as Tokens move in or out of your wallet.'}</span></div>`}</div></section>
   </main>`});
 }
 function profilePage(db,user,target=user,message=''){
@@ -1096,14 +1097,15 @@ function adminGiftCardsPage(db,user,message='',filters={}){
 }
 
 // What a match meant for one player, worked out from their own ledger entries for it.
-// Match history a player cleared: finished matches older than 3 days can be removed from their
-// own history (Match history → Delete old matches). Only the list changes: wallet transactions,
-// stats, ranks and the matches themselves stay.
-const HISTORY_KEEP_MS=3*86400000;
+// Finished matches and wallet transactions show on players' pages for 24 hours, then only in
+// the player's CSV download (/history/download.csv, /transactions/download.csv). Nothing is
+// deleted: the matches, the ledger, balances, stats and ranks all stay.
+const HISTORY_KEEP_MS=24*3600000;
+// "Download …" button with the site's confirm pop-up (layout's data-confirm), then a CSV file.
+function downloadButton(href,what){return `<form method="get" action="${href}" data-no-soft data-confirm="Are you sure you want to download your ${what} data?" data-confirm-title="Download ${what}" data-confirm-label="Download"><button class="secondary" type="submit">Download ${what}</button></form>`;}
 function matchEndMs(m){return Date.parse(m.settledAt||m.cancelledAt||m.createdAt||0)||0;}
 function historyHidden(u,m){
-  const cut=Date.parse(u?.matchHistoryClearedBefore||0);
-  return Boolean(cut)&&['settled','cancelled','no_contest'].includes(String(m.status))&&matchEndMs(m)<cut;
+  return ['settled','cancelled','no_contest'].includes(String(m.status))&&matchEndMs(m)<Date.now()-HISTORY_KEEP_MS;
 }
 function matchOutcomeFor(db,m,userId){
   const net=(db.ledger||[]).filter(e=>e.matchId===m.id&&e.userId===userId).reduce((s,e)=>s+Number(e.amountCents||0),0);
@@ -1122,26 +1124,20 @@ function matchRow(db,m,user){
   const amount=o.finished?(o.net>0?'+'+money(o.net):o.net<0?'−'+money(-o.net):'±0'):(o.net<0?money(-o.net)+' locked':'');
   return `<a class="match-row outcome-${o.key}" href="/matches/${esc(m.id)}"><span class="match-row-mode">${esc(String(m.mode||'1v1'))}${m.tournamentId||m.source==='tournament'?'<small>Tournament</small>':''}</span><span class="match-row-main"><b>${esc(o.label)}</b><small>${esc(m.region)} · ${money(m.entryCents)} entry · ${base.localTime(m.settledAt||m.cancelledAt||m.createdAt,'short')}</small></span><span class="match-row-tag ${o.key}">${esc(o.tag)}</span><span class="match-row-net ${o.net>0&&o.finished?'up':o.net<0&&o.finished?'down':''}">${amount}</span></a>`;
 }
-// Match history starts fresh on the 1st of every month (UTC). Nothing is deleted: wallet
-// transactions, stats and leaderboards still count every match.
-function monthStartMs(nowMs=Date.now()){const d=new Date(nowMs);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1)}
-function nextMonthStartMs(nowMs=Date.now()){const d=new Date(nowMs);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)}
 function matchHistoryPage(db,user,filters={}){
-  const start=monthStartMs(),tab=['all','won','lost','refunded','live'].includes(filters.tab)?filters.tab:'all';
-  const mine=matchesOf(db,user.id).filter(m=>matchPlayerIds(m).includes(user.id)&&Date.parse(m.createdAt||0)>=start&&!historyHidden(user,m)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0));
+  const tab=['all','won','lost','refunded','live'].includes(filters.tab)?filters.tab:'all';
+  const mine=matchesOf(db,user.id).filter(m=>matchPlayerIds(m).includes(user.id)&&!historyHidden(user,m)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0));
   const rows=mine.map(m=>({m,o:matchOutcomeFor(db,m,user.id)}));
-  const oldCount=matchesOf(db,user.id).filter(m=>matchPlayerIds(m).includes(user.id)&&['settled','cancelled','no_contest'].includes(String(m.status))&&!historyHidden(user,m)&&Date.now()-matchEndMs(m)>HISTORY_KEEP_MS).length;
   const counts={all:rows.length};for(const r of rows)counts[r.o.key]=(counts[r.o.key]||0)+1;
   const shown=tab==='all'?rows:rows.filter(r=>r.o.key===tab);
   const won=counts.won||0,lost=counts.lost||0,net=rows.filter(r=>r.o.finished).reduce((s,r)=>s+r.o.net,0);
-  const monthName=new Date(start).toLocaleString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'});
   const tabLink=(key,label)=>`<a class="${tab===key?'active':''}" href="/history${key==='all'?'':'?tab='+key}">${label}<span class="tab-count">${counts[key]||0}</span></a>`;
   return base.layout({title:'Match history',user,active:'history',body:`<main class="app-shell narrow-wide">${notice(filters.message||'')}
-    <section class="page-head"><div><div class="eyebrow"><a href="/matches">MATCHES</a> / HISTORY</div><h1>Match history</h1><p class="muted">${esc(monthName)} · starts fresh on the 1st of every month (UTC). Next reset in ${base.countdown(new Date(nextMonthStartMs()).toISOString(),'a moment')}.</p></div><div class="page-head-actions"><form method="post" action="/history/clear" data-confirm="Delete every finished match older than 3 days from your match history? Your wallet transactions, stats and rank stay the same." data-confirm-tone="danger" data-confirm-title="Delete old match history?"><button class="danger-outline" type="submit"${oldCount?'':' disabled title="Only finished matches older than 3 days can be deleted"'}>Delete old matches${oldCount?' ('+oldCount+')':''}</button></form><a class="button secondary" href="/transactions">All transactions</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
-    <section class="history-summary"><article class="stat"><div class="stat-label">PLAYED</div><div class="stat-value">${won+lost}</div><div class="stat-sub">finished this month</div></article><article class="stat good"><div class="stat-label">WON</div><div class="stat-value">${won}</div><div class="stat-sub">${won+lost?Math.round(won/(won+lost)*100)+'% win rate':'no results yet'}</div></article><article class="stat bad"><div class="stat-label">LOST</div><div class="stat-value">${lost}</div><div class="stat-sub">${counts.refunded||0} refunded</div></article><article class="stat ${net>0?'good':net<0?'bad':''}"><div class="stat-label">NET TOKENS</div><div class="stat-value">${net>0?'+':net<0?'−':''}${money(Math.abs(net))}</div><div class="stat-sub">after entries and prizes</div></article></section>
+    <section class="page-head"><div><div class="eyebrow"><a href="/matches">MATCHES</a> / HISTORY</div><h1>Match history</h1><p class="muted">Finished matches show here for 24 hours. Download your full match history any time.</p></div><div class="page-head-actions">${downloadButton('/history/download.csv','match history')}<a class="button secondary" href="/transactions">All transactions</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
+    <section class="history-summary"><article class="stat"><div class="stat-label">PLAYED</div><div class="stat-value">${won+lost}</div><div class="stat-sub">finished in the last 24 hours</div></article><article class="stat good"><div class="stat-label">WON</div><div class="stat-value">${won}</div><div class="stat-sub">${won+lost?Math.round(won/(won+lost)*100)+'% win rate':'no results yet'}</div></article><article class="stat bad"><div class="stat-label">LOST</div><div class="stat-value">${lost}</div><div class="stat-sub">${counts.refunded||0} refunded</div></article><article class="stat ${net>0?'good':net<0?'bad':''}"><div class="stat-label">NET TOKENS</div><div class="stat-value">${net>0?'+':net<0?'−':''}${money(Math.abs(net))}</div><div class="stat-sub">after entries and prizes</div></article></section>
     <nav class="tab-row" aria-label="Match result">${tabLink('all','All')}${tabLink('won','Won')}${tabLink('lost','Lost')}${tabLink('refunded','Refunded')}${tabLink('live','In progress')}</nav>
-    <section class="panel match-rows">${shown.length?shown.map(r=>matchRow(db,r.m,user)).join(''):`<div class="empty-state"><b>${rows.length?'Nothing in this tab.':'No matches yet this month.'}</b><span>${rows.length?'Try the All tab.':'Your matches from '+esc(monthName)+' will show up here.'}</span><a class="button primary small" href="/matches">Find a match</a></div>`}</section>
-    <p class="muted pager-note">Older matches are still counted in your <a href="/profile">stats</a>, the <a href="/leaderboard">leaderboard</a> and your <a href="/transactions?type=matches">match transactions</a>.</p>
+    <section class="panel match-rows">${shown.length?shown.map(r=>matchRow(db,r.m,user)).join(''):`<div class="empty-state"><b>${rows.length?'Nothing in this tab.':'No matches in the last 24 hours.'}</b><span>${rows.length?'Try the All tab.':'Older matches are in your download.'}</span><a class="button primary small" href="/matches">Find a match</a></div>`}</section>
+    <p class="muted pager-note">Older matches still count in your <a href="/profile">stats</a> and the <a href="/leaderboard">leaderboard</a>, and they are all in your download.</p>
   </main>`});
 }
 
@@ -1276,4 +1272,4 @@ function shopAdminPage(db,user,message=''){
   </main>`});
 }
 
-module.exports={HISTORY_KEEP_MS,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};
+module.exports={HISTORY_KEEP_MS,TX_LABELS,matchOutcomeFor,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};

@@ -215,4 +215,17 @@ const same = (a, b, msg) => assert.deepEqual(a.map((x) => x.id), b.map((x) => x.
   assert.ok(out.acceptedAtAction !== null && out.acceptedAtAction - out.firstAtAction <= 2, 'the 40 visitors were taken in within two queued actions, not one per action: ' + JSON.stringify(out));
 }
 
+// Notifications are deleted for good after 24 hours (server tick, at most once a minute).
+{
+  const t = Date.now(), H = 3600000;
+  const db = { notifications: [{ id: 'ntf_old', createdAt: new Date(t - 25 * H).toISOString() }, { id: 'ntf_new', createdAt: new Date(t - 23 * H).toISOString() }, { id: 'ntf_now', createdAt: new Date(t).toISOString() }] };
+  assert.equal(store.pruneNotifications(db, t), true, 'something was deleted');
+  assert.deepEqual(db.notifications.map((n) => n.id), ['ntf_new', 'ntf_now'], 'only notifications older than 24 hours go');
+  db.notifications.unshift({ id: 'ntf_old2', createdAt: new Date(t - 30 * H).toISOString() });
+  assert.equal(store.pruneNotifications(db, t + 30000), false, 'runs at most once a minute');
+  assert.equal(store.pruneNotifications(db, t + 61000), true);
+  assert.deepEqual(db.notifications.map((n) => n.id), ['ntf_new', 'ntf_now']);
+  assert.equal(store.pruneNotifications(db, t + 122000), false, 'nothing left to delete');
+}
+
 console.log('TokenBlox Release B smoke tests passed');

@@ -672,6 +672,20 @@ function audit(db, { actorUserId = null, actorDiscordId = null, action, targetTy
   db.auditLog.push(event);
   return event;
 }
+// Notifications are deleted for good 24 hours after they were sent (owner decision). Run from the
+// server tick, at most once a minute. Discord DMs only go out for the last 30 minutes, so this
+// never drops one that is still waiting.
+const NOTIFICATION_KEEP_MS = 24 * 3600000;
+let lastNotificationPrune = 0;
+function pruneNotifications(db, nowMs = Date.now()) {
+  if (nowMs - lastNotificationPrune < 60000) return false;
+  lastNotificationPrune = nowMs;
+  const list = db.notifications || [], cut = nowMs - NOTIFICATION_KEEP_MS;
+  const kept = list.filter((n) => Date.parse(n.createdAt || 0) >= cut);
+  if (kept.length === list.length) return false;
+  db.notifications = kept;
+  return true;
+}
 function notify(db, userId, type, title, message = '', href = '') {
   if (!userId) return null;
   const user = userById(db, userId);
@@ -941,4 +955,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

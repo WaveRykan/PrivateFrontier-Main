@@ -2953,6 +2953,7 @@ setInterval(() => {
     if (shop.vipReminders(db)) changed = true;
     if (require('./lib/giveaways').syncGiveaways(db)) changed = true;
     if (v9.expireUnclaimedTickets(db)) changed = true;
+    if (require('./lib/store').pruneNotifications(db)) changed = true;
     if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
     if (require('./lib/payments').clearDue(db)) changed = true;
     if (require('./lib/economy').recognizeDue(db)) changed = true;

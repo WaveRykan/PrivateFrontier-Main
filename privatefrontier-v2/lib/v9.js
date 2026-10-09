@@ -2,7 +2,7 @@ const fs=require('fs');
 const path=require('path');
 const crypto=require('crypto');
 const {
-  DATA_DIR,id,now,money,userBalance,userStats,appendLedger,audit,notify,snapshotSupportTranscript,addMatchEvent,MAINTENANCE_FEATURES,featurePaused,enabledGames
+  DATA_DIR,id,now,money,userBalance,userStats,appendLedger,audit,notify,snapshotSupportTranscript,addMatchEvent,MAINTENANCE_FEATURES,featurePaused,enabledGames,gameName,matchesOf
 }=require('./store');
 const v=require('./v9html');
 const errorView=(opts)=>require('./html').errorPage(opts);
@@ -1949,13 +1949,24 @@ async function handle(ctx){
     saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent(offer.type==='double'?'Double accepted. Complete the ready check.':'Rematch accepted. Complete the ready check.')),true;
   }
 
-  // Match history → Delete old matches: hides every finished match older than 3 days from the
-  // player's own history. Nothing else changes (ledger, stats and the matches stay).
-  if(req.method==='POST'&&pathname==='/history/clear'){
+  // Match history and Transactions → Download: everything the player has ever had (the pages
+  // show the last 24 hours), as CSV. Only the signed-in player's own data; hidden opponents stay
+  // hidden; formulas are neutralised (analytics.csv).
+  if(req.method==='GET'&&(pathname==='/history/download.csv'||pathname==='/transactions/download.csv')){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    const cut=new Date(Date.now()-v.HISTORY_KEEP_MS).toISOString();
-    if(!auth.user.matchHistoryClearedBefore||auth.user.matchHistoryClearedBefore<cut)auth.user.matchHistoryClearedBefore=cut;
-    saveDb(db);return redirect(res,'/history?msg='+encodeURIComponent('Finished matches older than 3 days were deleted from your match history.')),true;
+    const csv=require('./analytics').csv,me=auth.user,tokens=c=>(Number(c||0)/100).toFixed(2);
+    let name,rows;
+    if(pathname==='/history/download.csv'){
+      name='match-history';
+      const mine=matchesOf(db,me.id).filter(m=>matchPlayerIds(m).includes(me.id)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0));
+      rows=[['created_utc','ended_utc','match_id','game','mode','region','result','details','tokens_net','status'],...mine.map(m=>{const o=v.matchOutcomeFor(db,m,me.id);return [m.createdAt||'',m.settledAt||m.cancelledAt||'',m.id,gameName(db,m.game),m.mode||'',m.region||'',o.tag,o.label,o.finished?tokens(o.net):'',m.status||'']})];
+    }else{
+      name='transactions';
+      const mine=(db.ledger||[]).filter(e=>e.userId===me.id).slice().reverse();
+      rows=[['time_utc','transaction_id','type','description','pool','amount_tokens','match_id','tournament_id'],...mine.map(e=>[e.createdAt||'',e.id,e.type,e.note||v.TX_LABELS[e.type]||String(e.type).replaceAll('_',' '),e.pool||'',tokens(e.amountCents),e.matchId||'',e.tournamentId||''])];
+    }
+    res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="tokenblox-'+name+'-'+new Date().toISOString().slice(0,10)+'.csv"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+    res.end(csv(rows));return true;
   }
   // Admin → Matches: every match, with cancel / give the win (reason required).
   if(req.method==='GET'&&pathname==='/admin/matches'){
