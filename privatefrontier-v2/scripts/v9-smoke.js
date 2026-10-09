@@ -663,4 +663,64 @@ function seed() {
   assert.equal(n2.profileCosmetics.avatar,'blox_king','a player who already chose an avatar keeps it');
   const before=n1.starterAvatar;normalizeDb(db);assert.equal(n1.starterAvatar,before,'the starter is given once');
 })();
+// Free matches: no entry, no prize, no Tokens or money moved; the result counts for ranks. They
+// work with legacy Tokens frozen and real money off (the default production state).
+(function testFreeMatches() {
+  const db = seed();
+  db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: false }; // frozen, as in production
+  const progression = require('../lib/progression');
+  const a = db.users.find((u) => u.id === 'usr_1'), b = db.users.find((u) => u.id === 'usr_3');
+  const opts = { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, platformPreference: 'both', visibility: 'public', spectatorVisible: '1' };
+  const ledgerBefore = db.ledger.length, balA = userBalance(db, a.id), balB = userBalance(db, b.id);
+  // A paid match is not possible: legacy Tokens are frozen and real money is off.
+  assert.match(_test.createMatch(db, a, { ...opts, entryCents: 500 }).error, /Real money is not available/);
+  const created = _test.createMatch(db, a, { ...opts, entryPreset: 'free' });
+  assert.ok(created.match, created.error);
+  const m = created.match;
+  assert.equal(m.free, true); assert.equal(m.entryCents, 0); assert.ok(!m.prizeCurrency, 'not a cash match');
+  assert.equal(db.ledger.length, ledgerBefore, 'creating a free match moves nothing');
+  m.joinerId = b.id; m.joinerPlayerIds = [b.id]; m.status = 'active';
+  const ratingBefore = progression.ratingOf ? progression.ratingOf(a) : null;
+  assert.equal(_test.settle(db, m, a.id, 'players', 'Free match result'), true);
+  assert.equal(m.status, 'settled'); assert.equal(m.prizeCents, 0); assert.equal(m.feeCents, 0);
+  assert.equal(db.ledger.length, ledgerBefore, 'settling a free match writes no ledger entry (no prize, no fee)');
+  assert.equal(userBalance(db, a.id), balA); assert.equal(userBalance(db, b.id), balB);
+  assert.equal(m.ratingApplied, true, 'the result counts for ratings and ranks');
+  if (ratingBefore !== null) assert.ok(progression.ratingOf(a) > ratingBefore, 'the winner gains rating');
+  assert.equal(userStats(db, a.id).wins >= 1, true, 'the win is in the stats');
+  assert.ok(m.events.some((e) => /Free match/.test(e.text || e.message || '')), 'the room says it is a free match');
+  // Rematch stays free; Double is not offered for free matches.
+  assert.match(_test.voteNextMatch(db, m, a, 'double').error, /not available in free matches/);
+  _test.voteNextMatch(db, m, a, 'rematch');
+  const next = _test.voteNextMatch(db, m, b, 'rematch');
+  assert.ok(next.match && next.created, next.error);
+  assert.equal(next.match.free, true); assert.equal(next.match.entryCents, 0);
+  assert.equal(db.ledger.length, ledgerBefore, 'a free rematch locks nothing');
+  // Cancelling a free match refunds nothing because nothing was taken.
+  _test.refund(db, next.match, 'Free match cancelled');
+  assert.equal(next.match.status, 'cancelled'); assert.equal(db.ledger.length, ledgerBefore);
+  // Quick Match after a free match makes another free match.
+  assert.equal(a.lastMatchSettings.free, true);
+  const quick = _test.createMatch(db, a, a.lastMatchSettings);
+  assert.ok(quick.match && quick.match.free, quick.error);
+  _test.refund(db, quick.match, 'cleanup');
+  // Owner switch: free matches can be turned off.
+  db.settings.freeMatches = false;
+  assert.match(_test.createMatch(db, a, { ...opts, entryPreset: 'free' }).error, /switched off/);
+  db.settings.freeMatches = true;
+  // The create page offers Free and hides paid entries while they cannot work.
+  const page = v9html.createMatchPage(db, a);
+  assert.match(page, /value="free" checked/, 'Free is preselected');
+  assert.match(page, /Paid matches return when payments open/);
+  // Staff decisions on a free match move nothing either.
+  const disputed = _test.createMatch(db, a, { ...opts, entryPreset: 'free' }).match;
+  disputed.joinerId = b.id; disputed.joinerPlayerIds = [b.id];
+  const owner0 = { ...user('usr_8', 'Boss0'), isAdmin: true, staffRole: 'owner' }; db.users.push(owner0);
+  assert.match(_test.staffDecideMatch(db, owner0, disputed, 'award_creator', 'Never started') .error, /ready check is not done/, 'a free match that never started can only be cancelled');
+  disputed.status = 'disputed'; disputed.startedAt = new Date().toISOString();
+  const owner = { ...user('usr_9', 'Boss'), isAdmin: true, staffRole: 'owner' }; db.users.push(owner);
+  const decided = _test.staffDecideMatch(db, owner, disputed, 'award_creator', 'Clear video evidence');
+  assert.ok(!decided?.error, decided?.error);
+  assert.equal(disputed.status, 'settled'); assert.equal(db.ledger.length, ledgerBefore);
+})();
 console.log('TokenBlox V9 smoke tests passed');

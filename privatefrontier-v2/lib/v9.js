@@ -276,6 +276,7 @@ function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryC
     createdAt:now(),joinedAt:now()
   };
   if(isCashMatch(old)){match.prizeCurrency='USD';if(old.cashTest)match.cashTest=true;}
+  if(isFreeMatch(old))match.free=true;
   db.matches.push(match);
   const note=double?'Double rematch entry locked':'Rematch entry locked';
   // Each captain's country was checked with their own request when they voted (voteNextMatch).
@@ -304,6 +305,7 @@ function voteNextMatch(db,old,user,type,req=null){
   if(old.source==='tournament'||old.tournamentId)return {error:'Tournament matches advance the bracket and cannot be replayed.'};
   if(old.nextMatchId)return {match:db.matches.find(x=>x.id===old.nextMatchId)||null,already:true};
   if(!nextMatchOpen(old))return {error:'Rematch and Double are open for 2 minutes after a match. Create a new match instead.'};
+  if(isFreeMatch(old)&&type==='double')return {error:'Double is not available in free matches. Pick Rematch.'};
   const entryCents=nextMatchEntry(old,type);
   if(entryCents>Number(db.settings.maximumEntryCents||100000))return {error:'Double would go over the highest allowed entry ('+money(Number(db.settings.maximumEntryCents||100000))+').'};
   if(!eligibleCompetitiveUser(user,entryCents,db))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
@@ -332,7 +334,8 @@ function expectedEntry(m,uid){
   const covers=Object.values(m.coveredBy||{}).filter(x=>x===uid).length;
   return Number(m.entryCents||0)*(1+covers);
 }
-function entryPaid(db,m,uid){const c=coveredBy(m,uid);return c?hasEntryLock(db,m.id,c):hasEntryLock(db,m.id,uid);}
+// A free match has no entry: a player is in once the match started or they pressed Ready.
+function entryPaid(db,m,uid){if(isFreeMatch(m))return Boolean(m.startedAt)||(m.readyUserIds||[]).includes(uid);const c=coveredBy(m,uid);return c?hasEntryLock(db,m.id,c):hasEntryLock(db,m.id,uid);}
 function coverTeammate(db,m,captain,mateId,req=null){
   if(!m||m.mode!=='2v2')return {error:'Only 2v2 matches have teammates to cover.'};
   if(m.source==='tournament'||m.tournamentId)return {error:'Tournament matches are free, so there is nothing to cover.'};
@@ -374,10 +377,15 @@ function matchBalance(db,userId){return require('./finance').spendable(db,userId
 // from backed Tokens or Real Money (the player chooses) and the prize is Real Money (lib/cash.js).
 function backedMatchesNow(db){return !require('./finance').legacyUsable(db)}
 function isCashMatch(m){return m?.prizeCurrency==='USD'}
+// Free match: no entry and no prize (no Tokens or money move at all); it still counts for rating,
+// ranks, streaks and history. On unless the owner switches it off (settings.freeMatches=false).
+function isFreeMatch(m){return m?.free===true}
+function freeMatchesOn(db){return db.settings?.freeMatches!==false}
 // What a player can put into a match of this kind.
 function entryBalance(db,userId,cash){if(!cash)return matchBalance(db,userId);const c=require('./cash');return c.cashBalances(db,userId).available+c.tokenStakeCents(db,userId);}
 // Locks one entry (or a covered teammate's) for any kind of match. Returns {error} or {ok}.
 function lockEntry(db,m,user,cents,note,opts={}){
+  if(isFreeMatch(m))return {ok:true};
   if(isCashMatch(m))return require('./cash').lockStake(db,m,user,cents,{testOverride:Boolean(m.cashTest),req:opts.req||null,source:opts.source,countryChecked:Boolean(opts.countryChecked)});
   if(matchBalance(db,user.id)<cents)return {error:'You need '+money(cents)+' available.'};
   require('./finance').debit(db,{userId:user.id,amountCents:cents,type:'match_lock',matchId:m.id,note});
@@ -413,13 +421,13 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
       const paid=require('./finance').payPrize(db,{matchId:match.id,userId:uid,payout,note:'Match prize'});
       winnerPayouts.push({userId:uid,amountCents:payout,pools:paid.pools});
     }
-    appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% TokenBlox platform fee'});
+    if(!isFreeMatch(match))appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% TokenBlox platform fee'});
   }
   match.status='settled';match.winnerId=winnerId;match.winnerPlayerIds=[...winners];match.winnerPayouts=winnerPayouts;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
   const label=match.mode==='2v2'?'Winning team':'Winner';
   addSystem(match,tournamentMatch
     ?'Tournament match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. The bracket will advance automatically.'
-    :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+money(prize)+' paid across the winning side.',
+    :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+(isFreeMatch(match)?'Free match: no prize, the result counts for ranks.':money(prize)+' paid across the winning side.'),
     'settled',winnerId,{feeCents:fee,reason,tournamentId:match.tournamentId||null});
   audit(db,{actorUserId:by==='players'?winnerId:null,action:tournamentMatch?'tournament_match_settled':'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason,tournamentId:match.tournamentId||null}});
   progression.onMatchSettled(db,match);
@@ -432,7 +440,7 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
       const teammateId=match.mode==='2v2'?sideIds(match,side).find(uid=>uid!==captainId):null;
       const teamId=side==='creator'?match.creatorTeamId:match.joinerTeamId;
       captain.lastMatchSettings={
-        mode:match.mode,region:match.region,ruleset:match.ruleset,firstTo:match.firstToLabel||match.firstTo,entryCents:match.entryCents,
+        mode:match.mode,region:match.region,ruleset:match.ruleset,firstTo:match.firstToLabel||match.firstTo,entryCents:match.entryCents,free:isFreeMatch(match),
         platformPreference:match.platformPreference,strictPlatformLock:Boolean(match.strictPlatformLock),
         visibility:match.visibility,spectatorVisible:match.spectatorVisible!==false,
         rosterChoice:match.mode==='2v2'&&teamId&&teammateId?teamId+'|'+teammateId:null
@@ -625,18 +633,23 @@ function createMatch(db,user,raw={},opts={}){
   // entryPreset is a preset amount in cents, "custom" (use customEntryTokens) or "allin".
   // Older forms sent only customEntryTokens / allIn, which still work.
   const entryChoice=String(raw.entryPreset||'');
-  let entryCents=Number(raw.entryCents||(/^\d+$/.test(entryChoice)?entryChoice:0)||100);
+  // Free match: chosen explicitly (entryPreset=free or prizeType=free).
+  // (raw.free===true only comes from saved settings: Quick Match after a free match.)
+  const free=entryChoice==='free'||String(raw.prizeType||'')==='free'||raw.free===true;
+  if(free&&!freeMatchesOn(db))return {error:'Free matches are switched off right now.'};
+  let entryCents=free?0:Number(raw.entryCents||(/^\d+$/.test(entryChoice)?entryChoice:0)||100);
   const customGiven=raw.customEntryTokens!==undefined&&String(raw.customEntryTokens).trim()!=='';
-  if(entryChoice==='custom')entryCents=customGiven?Math.round(Number(raw.customEntryTokens)*100):NaN;
+  if(free)entryCents=0;
+  else if(entryChoice==='custom')entryCents=customGiven?Math.round(Number(raw.customEntryTokens)*100):NaN;
   else if(!entryChoice&&customGiven)entryCents=Math.round(Number(raw.customEntryTokens)*100);
   // 2v2 entry: "split" (each pays their own entry, prize split) or "cover" (the captain pays
   // both entries and takes the whole prize; the teammate needs no balance).
-  const coverMate=mode==='2v2'&&String(raw.teammateEntry||'')==='cover'&&teammate;
+  const coverMate=!free&&mode==='2v2'&&String(raw.teammateEntry||'')==='cover'&&teammate;
   // Backed (cash-prize) match: chosen explicitly, or every paid match while legacy Tokens are
   // frozen. Entries are backed Tokens or Real Money (1 Token = $1); the prize is Real Money.
-  const cashMatch=String(raw.prizeType||'')==='cash'||(String(raw.prizeType||'')!=='legacy'&&backedMatchesNow(db));
+  const cashMatch=!free&&(String(raw.prizeType||'')==='cash'||(String(raw.prizeType||'')!=='legacy'&&backedMatchesNow(db)));
   const bal=(uid)=>entryBalance(db,uid,cashMatch);
-  if(entryChoice==='allin'||String(raw.allIn||'')==='1')entryCents=coverMate?Math.floor(bal(user.id)/2):Math.min(...creatorPlayerIds.map(uid=>bal(uid)));
+  if(!free&&(entryChoice==='allin'||String(raw.allIn||'')==='1'))entryCents=coverMate?Math.floor(bal(user.id)/2):Math.min(...creatorPlayerIds.map(uid=>bal(uid)));
   if(entryChoice==='custom'&&!Number.isFinite(entryCents))return {error:'Type how many Tokens you want to put in.'};
   if(cashMatch){
     if(raw.cashEntryDollars!==undefined&&String(raw.cashEntryDollars).trim()!=='')entryCents=Math.round(Number(raw.cashEntryDollars)*100);
@@ -650,6 +663,7 @@ function createMatch(db,user,raw={},opts={}){
     :!db.settings.regions.includes(region)?'Invalid region.'
     :!db.settings.rulesets.includes(ruleset)?'Invalid ruleset.'
     :!ftFormat||!(db.settings.firstToOptions||[]).includes(firstToLabel)?'Pick one of the First to options.'
+    :free?''
     :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
     :entryCents>globalMax?'Entry exceeds the platform maximum.'
     :entryCents>max?'Entry exceeds a roster member’s personal maximum entry setting.'
@@ -664,13 +678,14 @@ function createMatch(db,user,raw={},opts={}){
   if(invited&&creatorPlayerIds.includes(invited.id))return {error:'You cannot challenge your own teammate.'};
   const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,firstToLabel,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||20)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
   if(cashMatch){match.prizeCurrency='USD';match.cashTest=testCash||undefined;}
+  if(free)match.free=true;
   db.matches.push(match);
   {const r=lockEntry(db,match,user,entryCents,'Entry locked',{source:raw.stakeSource,req:opts.req||null});if(r.error){db.matches=db.matches.filter(m=>m!==match);return {error:r.error};}}
-  addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'created',user.id);
+  addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+(free?'. Free match: no entry, no prize; the result counts for ranks.':'. Captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.')),'created',user.id);
   if(coverMate){const c=coverTeammate(db,match,user,teammate.id,opts.req||null);if(c.error){refund(db,match,'Cover failed: '+c.error);return {error:c.error};}}
   if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','A player challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
   else if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
-  user.lastMatchSettings={mode,region,ruleset,firstTo:firstToLabel,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
+  user.lastMatchSettings={mode,region,ruleset,firstTo:firstToLabel,entryCents,free,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
   const presetName=String(raw.savePresetName||'').trim().slice(0,24);
   if(presetName){
     user.savedMatchPresets=Array.isArray(user.savedMatchPresets)?user.savedMatchPresets:[];
@@ -1672,7 +1687,7 @@ async function handle(ctx){
         if(auth.user.maxEntryCents&&Number(m.entryCents)>Number(auth.user.maxEntryCents))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This entry is above your personal maximum entry setting. Change it in Settings if you still want to play.')),true;
         if(entryBalance(db,auth.user.id,isCashMatch(m))<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
         {const r=lockEntry(db,m,auth.user,Number(m.entryCents||0),'Entry locked on Ready',{req});if(r.error)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(r.error)),true;}
-        addSystem(m,'@'+auth.user.username+' committed '+money(m.entryCents)+' and is ready.','ready',auth.user.id);
+        addSystem(m,'@'+auth.user.username+(isFreeMatch(m)?' is ready.':' committed '+money(m.entryCents)+' and is ready.'),'ready',auth.user.id);
       }else addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);
       m.readyUserIds.push(auth.user.id);
       for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_ready','Player ready',nameFor(db,m,uid,auth.user)+' is ready.','/matches/'+m.id);
@@ -2185,10 +2200,10 @@ async function handle(ctx){
     const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
     const ready=Math.round(Number(body.readyTimeoutMinutes)*60),result=Math.round(Number(body.resultTimeoutMinutes)*60),openMinutes=Math.round(Number(body.openMatchExpiryMinutes||db.settings.openMatchExpiryMinutes||20));
     if(!Number.isInteger(ready)||!Number.isInteger(result)||ready<120||ready>1800||result<120||result>3600||!Number.isInteger(openMinutes)||openMinutes<5||openMinutes>1440)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Invalid timeout values.')),true;
-    const before={readyTimeoutSeconds:db.settings.readyTimeoutSeconds,resultSubmissionTimeoutSeconds:db.settings.resultSubmissionTimeoutSeconds,openMatchExpiryMinutes:db.settings.openMatchExpiryMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches};
+    const before={freeMatches:db.settings.freeMatches!==false,readyTimeoutSeconds:db.settings.readyTimeoutSeconds,resultSubmissionTimeoutSeconds:db.settings.resultSubmissionTimeoutSeconds,openMatchExpiryMinutes:db.settings.openMatchExpiryMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches};
     db.settings.readyTimeoutSeconds=ready;db.settings.resultSubmissionTimeoutSeconds=result;db.settings.resultDelaySeconds=120;db.settings.disputeEvidenceSeconds=180;
-    db.settings.openMatchExpiryMinutes=openMinutes;db.settings.blockSameNetworkMatches=body.blockSameNetworkMatches==='1';db.settings.requireRobloxForMatches=body.requireRobloxForMatches==='1';
-    audit(db,{actorUserId:auth.user.id,action:'match_timeouts_updated',targetType:'platform',targetId:'match_timers',before,after:{readyTimeoutSeconds:ready,resultSubmissionTimeoutSeconds:result,resultDelaySeconds:120,disputeEvidenceSeconds:180,openMatchExpiryMinutes:openMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches}});
+    db.settings.openMatchExpiryMinutes=openMinutes;db.settings.blockSameNetworkMatches=body.blockSameNetworkMatches==='1';db.settings.requireRobloxForMatches=body.requireRobloxForMatches==='1';db.settings.freeMatches=body.freeMatches==='1';
+    audit(db,{actorUserId:auth.user.id,action:'match_timeouts_updated',targetType:'platform',targetId:'match_timers',before,after:{readyTimeoutSeconds:ready,resultSubmissionTimeoutSeconds:result,resultDelaySeconds:120,disputeEvidenceSeconds:180,openMatchExpiryMinutes:openMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches,freeMatches:db.settings.freeMatches}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Match timeout rules updated.')),true;
   }
 

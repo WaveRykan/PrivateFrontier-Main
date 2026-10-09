@@ -70,7 +70,7 @@ function attentionItems(db, nowMs = Date.now()) {
   }
   for (const m of (db.matches || []).filter((x) => ['disputed', 'staff_review'].includes(x.status))) {
     const names = matchPlayerIds(m).map((id) => '@' + (player(db, id)?.username || '?'));
-    items.push({ tone: 'bad', title: m.status === 'disputed' ? 'Match dispute' : 'Match needs a staff decision', text: `${m.mode} · ${m.region} · ${money(m.entryCents)} · ${names.join(' vs ')}`, href: '/matches/' + m.id, action: 'Review' });
+    items.push({ tone: 'bad', title: m.status === 'disputed' ? 'Match dispute' : 'Match needs a staff decision', text: `${m.mode} · ${m.region} · ${m.free ? 'Free' : money(m.entryCents)} · ${names.join(' vs ')}`, href: '/matches/' + m.id, action: 'Review' });
   }
   for (const r of (db.supportRequests || []).filter(support.isOpenTicket)) {
     const stage = support.ticketStage(r);

@@ -62,7 +62,9 @@ function person(n, username, extra = {}) {
 const U = {
   owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }),
   mod: person(2, 'Helper', { isAdmin: true, staffRole: 'mod' }),
-  alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta')
+  alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta'),
+  // New players with 0 Tokens and $0: they can still play free matches.
+  echo: person(15, 'Echo'), foxtrot: person(16, 'Foxtrot')
 };
 db.users.push(...Object.values(U));
 store.normalizeDb(db);
@@ -435,6 +437,35 @@ async function step(name, fn) {
     assert.match(await providerAction(rid, 'refund'), /applied/);
     assert.equal(order(live(), rid).status, 'refunded');
     assert.equal(pools(live(), 'delta').funded, pools(d, 'delta').funded, 'the refunded Tokens left again');
+  });
+
+  await step('free match with 0 Tokens: create, join, ready, result, ranks (legacy frozen)', async () => {
+    assert.equal(live().settings.finance.legacyTokensUsable === true, false, 'legacy Tokens stay frozen');
+    const ledgerBefore = live().ledger.length, journalBefore = (live().finance.journal || []).length;
+    const page = await get('echo', '/matches/create');
+    assert.match(page.body, /name="entryPreset" value="free"/, 'the create page offers Free');
+    const c = await post('echo', '/matches/create', { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: '5', entryPreset: 'free', platformPreference: 'both', visibility: 'public', spectatorVisible: '1' });
+    const id = (c.location.match(/mat_[a-f0-9]+/) || [])[0];
+    assert.ok(id, 'free match created with 0 Tokens: ' + msgOf(c));
+    const room = await get('foxtrot', '/matches/' + id);
+    assert.match(room.body, /Free match: no entry and no prize/, 'the match room explains it');
+    assert.match(msgOf(await post('foxtrot', '/matches/' + id + '/join', {})), /Joined/);
+    for (const who of ['echo', 'foxtrot']) await post(who, '/matches/' + id + '/ready', {});
+    await new Promise((r) => setTimeout(r, 1100));
+    const notes = [];
+    for (const who of ['echo', 'foxtrot']) notes.push(msgOf(await post(who, '/matches/' + id + '/report', { winnerId: U.echo.id })));
+    const d = live(), m = d.matches.find((x) => x.id === id);
+    assert.equal(m.status, 'settled', 'settled: ' + notes.join(' | '));
+    assert.equal(m.free, true); assert.equal(m.prizeCents, 0); assert.equal(m.feeCents, 0);
+    assert.equal(d.ledger.length, ledgerBefore, 'no Token moved');
+    assert.equal((d.finance.journal || []).length, journalBefore, 'no money moved');
+    const echo = d.users.find((u) => u.id === U.echo.id), fox = d.users.find((u) => u.id === U.foxtrot.id);
+    assert.ok(Number(echo.rating) > Number(fox.rating), 'the result moved the ratings (rank)');
+    assert.equal(store.userBalance(d, U.echo.id), 0); assert.equal(store.userBalance(d, U.foxtrot.id), 0);
+    const settled = await get('echo', '/matches/' + id);
+    assert.match(settled.body, /Free match · the result counts for ranks/);
+    assert.match(settled.body, /name="type" value="rematch"/, 'Rematch is offered');
+    assert.ok(!/name="type" value="double"/.test(settled.body), 'no Double for a free match');
   });
 
   await step('crash (SIGKILL) during writes, restart, records intact', async () => {
