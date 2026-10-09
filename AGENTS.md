@@ -80,6 +80,11 @@ tabs → 6 / 3 + 3 / 2 + 2 + 2).
 - `/styles.css` is served with `max-age=300`, so **bump the `?v=` query on the
   stylesheet link in `layout()` when you change the CSS**, otherwise browsers keep the
   old sheet for five minutes.
+- Page switches use cross-document view transitions (`@view-transition`): the old page stays
+  until the new one is ready, the sidebar and top bar keep their place. `layout()` sets
+  `--pf-clock` before the first paint so the floating background continues instead of restarting.
+  Do not put `backdrop-filter` on the sidebar or top bar (it re-blurs the moving background every
+  frame), and keep page-wide listeners out of per-element setup code (the select styling shares one).
 - Motion honours `prefers-reduced-motion`: entrances and the scan sweep switch off, and
   the butterflies keep drifting at half speed (they are an explicit product request).
   Note that the Base44 preview iframe reports *reduce*, so the butterflies there look
@@ -103,7 +108,7 @@ needs no network or database and never touches `data/db.json`.
 `saveDb()` updates it, so concurrent requests never overwrite each other's changes. Do
 not clone the db object inside a request and save the clone.
 
-Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js`; ticket
+Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js` (on wide screens the sections are a grid: one row up to 10, otherwise two even rows, `--nav-cols`; narrow screens get the drag/wheel/arrow bar from the `[data-scroller]` code in `public/app.js`, where a drag never opens a link); ticket
 stages are derived in `lib/support.js` (TokenBlox Bot only knows open / escalated /
 resolved); moderation and timed standings are in `lib/moderation.js`; gift cards in
 `lib/giftcards.js`. Feature maintenance switches are listed once in
@@ -132,6 +137,7 @@ Piece 12:
 - Names: once Roblox is linked, `useRobloxName` (`lib/connections.js`, also run by `normalizeDb`) sets the username to the Roblox username (never the Roblox display name). The display name follows it too, unless the player set a custom one (`displayNameChangedAt`). Old names go to `previousUsernames`, so old profile links redirect, and `identity.maskText` rewrites old names in match events (or hides them).
 - Rematch / Double (`voteNextMatch` in `lib/v9.js`): open for 2 minutes after a match settles. Every player picks one (`match.nextVotes`); when all picked the same, `buildFollowUpMatch` starts it. Nothing is sent as an offer. Double is 2× this match's entry.
 - Admin → Matches (`/admin/matches`, permission `disputes`): `staffDecideMatch` cancels or gives the win, and a reason is required. Finished matches go through `changeMatchDecision` (owner only).
+- Past tournaments can be deleted from Admin → Tournaments, the Past tab cards and the tournament's staff tab (`deleteTournamentForm`, permission `delete_content`).
 - Deleting giveaways, past tournaments and match history only hides them (`deletedAt`, `user.matchHistoryClearedBefore`, only matches older than 3 days). The ledger is never touched.
 - Tickets wait in Discord queue rooms by `support.ticketGroup` (matchmaking / tournament / system) until claimed. The bot outbox has `queue` and `queueUpdates` lists. A private room (`tickets`) is made only after a claim, with the player and the claimer only. Staff can put a ticket on hold (stops the 30-minute timer) or close it without claiming (a reason is required) on the website or from the card.
 - Anti-spam: `ACTION_COOLDOWNS` in `server.js` sets the minimum wait between repeats of each player action. Joining a match and replying to a ticket have no per-player limit. A player can have only one open ticket, and must wait 15 seconds after it closes before opening another (website and bot API). Joining a match and replying to a ticket wait 0.3 s between repeats. Call staff works only while the match is being played (`STAFF_CALL_STATUSES`), once per player (`match.staffCallUsedBy`). A ticket is always a ticket and never becomes a staff call. Match chat: only the players and staff with Support or Disputes can write; spectators only read. The site smoke test switches it off with `PF_TEST_NO_COOLDOWNS=1`, which is ignored when `NODE_ENV=production`. `client-ip-smoke` tests it on.
@@ -149,6 +155,12 @@ Piece 14:
 - Bad words: `lib/badwords.js` `badName` (undoes leetspeak, separators and accents; some words count only as whole words, plus an innocent-word list so names like Scunthorpe or therapist pass) blocks display names, team names, staff username changes, Discord sign-in names (falls back to `user_<id>`), Roblox names copied by `useRobloxName` and background names. `maskText` turns bad words into `***` in match chat (the original is kept as `maskedFrom`, never sent to players). Support tickets are not masked, so staff see reported abuse. Tests: `npm run test:badwords`.
 - Layout: `.conn-list` rows restack by the width of their own card (container queries), so half-width cards never squeeze text into buttons.
 
+Piece 15 (cosmetics and shop rotation):
+- Rarity `mythical` (after Legendary): 5 avatars, titles, borders and backgrounds in `lib/shop.js`. Legendary items get one gentle effect, Mythical several. Avatar art marks moving SVG parts with `fx-*` classes; titles render through `shop.titleHtml(id)` (`.pf-title`, `title-fx-<id>`); Mythical borders are `avatar-border-myth_*` (spinning `::before` ring + `::after` sparks, so those avatars are `overflow:visible`); backgrounds add `shop.backgroundFx(id)` classes (`.bg-fx-<id>` layers). Flashing effects stop under `prefers-reduced-motion`.
+- Locker cards show `shop.rarityLabel` (a shop rarity, or Starter / Achievement). The old plain avatars (`LEGACY_AVATARS`: Default, Cyan/Scarlet/Violet Core) are removed from every locker by `normalizeDb`; the player falls back to their starter avatar.
+- Shop rotation (Admin → Platform → Shop rotation, `/admin/shop`, permission `platform`): `settings.shop.rotation` read by `shop.rotationSettings`. The shop resets at one instant for everyone (`rotationWindow`, default 00:00 `Asia/Jerusalem`, every N days, DST-safe). Mode `all` sells everything not switched off; mode `rotate` sells "always" items plus a seeded random pick per tab. Per-item status (always / rotation / off), price override and pinned featured items. `buyItem`, `giftItem` and paid shop orders refuse items not `onSale`. "Shuffle now" bumps `shuffle`.
+- Match room: no rank tag; every player votes to cancel (`m.cancelVotes`, 2/2 or 4/4 cancels and refunds); the record-your-game tip is `base.recordTip(kind)` (match, create, tournament). The match room must stay one screen: check the page height after layout changes.
+
 Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
 - **Backed economy (final requirements):** 1 Token = $1 of real backing. `funded_pending`/`funded` are backed Tokens (with `player:<id>:token_backing` in the journal); `promo` is now **legacy, unbacked**: kept, never created again (`appendLedger` refuses positive promo except the return types in `LEGACY_RETURN_TYPES`; tests and the preview use `legacySeed: true`, refused in production), never cash, and **frozen by default** (`finance.legacyUsable(db)` is true only when the owner sets `settings.finance.legacyTokensUsable`). Frozen legacy Tokens can't be spent, staked, tipped or transferred; the owner can still remove them (`includeFrozen` on an `admin_adjustment` debit). `economy.legacyIssues` flags any growth above `legacyBaseline` (recorded once at start-up).
 - `lib/economy.js`: `position(db)` (settled vs clearing money, obligations by class, `required = ceil(obligations × 120%) + chargeback reserve`, available business funds, revenue, costs), `fundingProblem`, `reserve`/`release`/`payFromReserve` (`reserved:<purpose>` for grants, staff budgets, tournament and giveaway prizes, staff gift cards, bonuses, referrals), `sell` (one order per `requestKey`, delivery in the same step, `deferred:sale:<id>` → revenue; VIP earned day by day by `recognizeDue`), `refundSale`, `taxFor` (owner rules only), `purchaseFee`, `withdrawalQuote`, `backingIssues`.
@@ -165,7 +177,7 @@ Finance (design: `privatefrontier-v2/docs/financial/FINANCIAL_SYSTEM.md`):
 - `integrityCheck` adds `finance.poolIssues`: paid Tokens without a source, and negative paid pools.
 - Tests: `npm run test:finance`.
 - F3 Admin → Finance (`lib/financeAdmin.js`, `lib/financeRoutes.js`, `lib/financehtml.js`, permission `finance_view`, which is off for staff):
-  - Every change is owner only and needs a two-step code. That is `lib/mfa.js`: TOTP with the secret AES-GCM encrypted under `security.derivedKey('mfa-secret-v1')` (the ledger key is unchanged), one use per code, 5 wrong codes per 15 minutes, 8 hashed recovery codes. A code confirms the session (`session.mfaAt`) for `mfaWindowMinutes`.
+  - Every change is owner only and needs a two-step code. That is `lib/mfa.js`: TOTP with the secret AES-GCM encrypted under `security.derivedKey('mfa-secret-v1')` (the ledger key is unchanged), one use per code, 5 wrong codes per 15 minutes, 8 hashed recovery codes. A code confirms the session (`session.mfaAt`) for `mfaWindowMinutes` (30 by default; an old saved 10 moves to 30 once, `settings.mfaWindow30`).
   - Settings live in `db.settings.finance` (`financeAdmin.settings` merges the defaults).
   - Real money can only be switched on when `launchChecklist` is all true. Today it is not (PayDo needs credentials and approval, no PostgreSQL in production, no legal approval).
   - Grants: backed Tokens or Real Money only, from available business funds (set aside at once as `reserved:grant:<id>`). Business money comes from earned revenue or verified owner deposits (`kind: capital` orders, recorded in `db.finance.fundingSources`). Grants at or above `delayThresholdCents` wait `delayHours` in `db.finance.pendingActions` (run by the server tick, cancellable, which releases the money).

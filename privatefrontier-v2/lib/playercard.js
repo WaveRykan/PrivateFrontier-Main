@@ -128,6 +128,7 @@ function cardData(db, viewer, target, period = 'all') {
     cosmetics: cosmeticsOf(target),
     avatarArt: artOf(target),
     backgroundCss: shop.backgroundCss(cosmeticsOf(target).background || 'none'),
+    backgroundFx: shop.backgroundFx(cosmeticsOf(target).background || 'none'),
     tier: { key: tier.key, name: tier.name, rating: tier.key === 'unranked' ? null : tier.rating, placement: tier.placement ?? null, needed: tier.needed ?? null },
     rank: rankPosition(db, target),
     discord: target.discordId ? { id: target.discordId } : null,

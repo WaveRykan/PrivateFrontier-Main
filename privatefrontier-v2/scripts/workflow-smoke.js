@@ -127,7 +127,7 @@ const cashOf = (d, k) => cash.cashBalances(d, U[k].id);
 const order = (d, id) => d.finance.orders.find((o) => o.id === id);
 
 // The owner's two-step code (the test reads the secret from the setup page, like a phone app).
-// A confirmed code keeps the session open for 10 minutes; a new code needs a new 30 s step.
+// A confirmed code keeps the session open for 30 minutes; a new code needs a new 30 s step.
 let mfaSecret = null, mfaStep = 0, mfaAt = 0;
 async function ownerCode() {
   if (Date.now() - mfaAt < 8 * 60000) return;

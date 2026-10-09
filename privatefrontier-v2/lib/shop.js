@@ -7,7 +7,8 @@ const RARITIES = {
   uncommon: { name: 'Uncommon', order: 2 },
   rare: { name: 'Rare', order: 3 },
   epic: { name: 'Epic', order: 4 },
-  legendary: { name: 'Legendary', order: 5 }
+  legendary: { name: 'Legendary', order: 5 },
+  mythical: { name: 'Mythical', order: 6 }
 };
 
 const VIP_PRICE_CENTS = 300;
@@ -52,6 +53,22 @@ const ITEMS = [
   { id: 'blox_astro', type: 'avatar', name: 'Astronaut', rarity: 'epic', priceCents: 350 },
   { id: 'blox_robot', type: 'avatar', name: 'Robot', rarity: 'legendary', priceCents: 450 },
   { id: 'blox_king', type: 'avatar', name: 'Blox King', rarity: 'legendary', priceCents: 500 },
+  // Mythical (animated): avatars, titles, borders and backgrounds with moving effects.
+  { id: 'myth_storm_titan', type: 'avatar', name: 'Storm Titan', rarity: 'mythical', priceCents: 750 },
+  { id: 'myth_phoenix', type: 'avatar', name: 'Phoenix Lord', rarity: 'mythical', priceCents: 800 },
+  { id: 'myth_void_walker', type: 'avatar', name: 'Void Walker', rarity: 'mythical', priceCents: 850 },
+  { id: 'myth_frost_monarch', type: 'avatar', name: 'Frost Monarch', rarity: 'mythical', priceCents: 900 },
+  { id: 'myth_celestial', type: 'avatar', name: 'Celestial Seraph', rarity: 'mythical', priceCents: 1000 },
+  { id: 'storm_bringer', type: 'title', name: 'Storm Bringer', rarity: 'mythical', priceCents: 600 },
+  { id: 'hellfire', type: 'title', name: 'Hellfire', rarity: 'mythical', priceCents: 700 },
+  { id: 'void_sovereign', type: 'title', name: 'Void Sovereign', rarity: 'mythical', priceCents: 800 },
+  { id: 'eternal_frost', type: 'title', name: 'Eternal Frost', rarity: 'mythical', priceCents: 900 },
+  { id: 'celestial', type: 'title', name: 'Celestial', rarity: 'mythical', priceCents: 1000 },
+  { id: 'myth_storm', type: 'border', name: 'Storm Ring', rarity: 'mythical', priceCents: 750 },
+  { id: 'myth_hellfire', type: 'border', name: 'Hellfire Ring', rarity: 'mythical', priceCents: 800 },
+  { id: 'myth_void', type: 'border', name: 'Void Rift', rarity: 'mythical', priceCents: 850 },
+  { id: 'myth_frost', type: 'border', name: 'Frostbite', rarity: 'mythical', priceCents: 900 },
+  { id: 'myth_celestial', type: 'border', name: 'Celestial Halo', rarity: 'mythical', priceCents: 1000 },
   // Profile backgrounds (shown behind the player card and the profile header). Nobody gets one
   // for free; the owner can add more with an uploaded picture (Admin → Platform → Shop).
   { id: 'bg_midnight', type: 'background', name: 'Midnight Grid', rarity: 'common', priceCents: 100 },
@@ -63,7 +80,12 @@ const ITEMS = [
   { id: 'bg_neon', type: 'background', name: 'Neon City', rarity: 'epic', priceCents: 700 },
   { id: 'bg_galaxy', type: 'background', name: 'Galaxy Swirl', rarity: 'epic', priceCents: 800 },
   { id: 'bg_aurora', type: 'background', name: 'Northern Lights', rarity: 'legendary', priceCents: 900 },
-  { id: 'bg_royal', type: 'background', name: 'Royal Gold', rarity: 'legendary', priceCents: 1000 }
+  { id: 'bg_royal', type: 'background', name: 'Royal Gold', rarity: 'legendary', priceCents: 1000 },
+  { id: 'bg_thunderstorm', type: 'background', name: 'Thunderstorm', rarity: 'mythical', priceCents: 1200 },
+  { id: 'bg_hellscape', type: 'background', name: 'Hellscape', rarity: 'mythical', priceCents: 1300 },
+  { id: 'bg_void_nebula', type: 'background', name: 'Void Nebula', rarity: 'mythical', priceCents: 1400 },
+  { id: 'bg_blizzard', type: 'background', name: 'Blizzard', rarity: 'mythical', priceCents: 1500 },
+  { id: 'bg_celestial', type: 'background', name: 'Celestial Heaven', rarity: 'mythical', priceCents: 1500 }
 ];
 // Built-in background art: pure CSS (no outside images).
 const BACKGROUND_CSS = {
@@ -76,12 +98,49 @@ const BACKGROUND_CSS = {
   bg_neon: 'linear-gradient(90deg,rgba(255,0,170,.18) 1px,transparent 1px) 0 0/28px 28px,radial-gradient(70% 90% at 10% 100%,#ff00aa 0,transparent 55%),radial-gradient(70% 90% at 90% 0%,#00e5ff 0,transparent 55%),linear-gradient(160deg,#14002a,#05000d)',
   bg_galaxy: 'radial-gradient(1px 1px at 20% 30%,#fff 50%,transparent 51%) 0 0/60px 60px,radial-gradient(1px 1px at 70% 60%,#cdd6ff 50%,transparent 51%) 0 0/80px 80px,radial-gradient(70% 70% at 60% 40%,#6a3cff 0,transparent 60%),radial-gradient(60% 60% at 20% 80%,#ff4fd8 0,transparent 60%),linear-gradient(160deg,#0b0620,#020107)',
   bg_aurora: 'radial-gradient(80% 50% at 30% 10%,rgba(46,230,166,.85) 0,transparent 60%),radial-gradient(70% 50% at 80% 20%,rgba(123,97,255,.8) 0,transparent 60%),linear-gradient(180deg,#071a2a,#020810)',
-  bg_royal: 'radial-gradient(70% 80% at 50% 0%,rgba(255,224,138,.55) 0,transparent 60%),repeating-linear-gradient(45deg,rgba(255,211,77,.08) 0 10px,transparent 10px 20px),linear-gradient(160deg,#3a2400,#120b00)'
+  bg_royal: 'radial-gradient(70% 80% at 50% 0%,rgba(255,224,138,.55) 0,transparent 60%),repeating-linear-gradient(45deg,rgba(255,211,77,.08) 0 10px,transparent 10px 20px),linear-gradient(160deg,#3a2400,#120b00)',
+  // Mythical: the base picture; the moving effects (rain, lightning, embers, stars, snow, rays)
+  // are layers drawn by the stylesheet (.bg-fx-<id>).
+  bg_thunderstorm: 'radial-gradient(90% 60% at 30% 0%,#3a4a6b 0,transparent 60%),radial-gradient(80% 60% at 85% 10%,#2a3550 0,transparent 60%),linear-gradient(180deg,#141b2c,#05070d)',
+  bg_hellscape: 'radial-gradient(90% 70% at 50% 110%,#ff4d00 0,transparent 60%),radial-gradient(60% 50% at 10% 100%,#b31200 0,transparent 70%),linear-gradient(180deg,#1a0200,#420800)',
+  bg_void_nebula: 'radial-gradient(60% 60% at 30% 40%,rgba(143,60,255,.75) 0,transparent 60%),radial-gradient(50% 50% at 75% 60%,rgba(255,60,200,.55) 0,transparent 60%),linear-gradient(160deg,#0b0420,#010006)',
+  bg_blizzard: 'radial-gradient(80% 60% at 50% 0%,rgba(220,245,255,.55) 0,transparent 60%),linear-gradient(180deg,#5b9cc8 0,#1e4a6e 60%,#0a1d2e 100%)',
+  bg_celestial: 'radial-gradient(70% 70% at 50% 0%,rgba(255,236,170,.9) 0,transparent 55%),radial-gradient(60% 60% at 50% 100%,rgba(140,120,255,.45) 0,transparent 60%),linear-gradient(180deg,#3b2f6b,#120c2a)'
 };
+// Legendary and Mythical cosmetics move. Legendary: one gentle effect; Mythical: several.
+function fxClass(type, itemId) {
+  const r = rarityOf(type, itemId);
+  return r === 'mythical' ? 'fx-mythical' : r === 'legendary' ? 'fx-legendary' : '';
+}
+// Classes for a background layer (the moving layers for built-in Legendary/Mythical ones).
+function backgroundFx(itemId) {
+  const item = findItem('background', itemId);
+  if (!item || item.custom || !['legendary', 'mythical'].includes(item.rarity)) return '';
+  return 'bg-fx bg-fx-' + item.id + ' ' + fxClass('background', item.id);
+}
+// A title as shown everywhere: its rarity colour, and its effect for Legendary and Mythical.
+function titleHtml(titleId, label) {
+  const item = findItem('title', titleId);
+  const text = String(label || item?.name || titleId || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+  const cls = item ? 'rarity-' + item.rarity + ' title-fx-' + item.id + ' ' + fxClass('title', item.id) : BASE_TITLE_KIND[titleId] === 'achievement' ? 'rarity-achievement' : 'rarity-starter';
+  return '<span class="pf-title ' + cls.trim() + '" data-text="' + text + '">' + text + '</span>';
+}
+// What a locker item is, for the label under it: a shop rarity, or Starter / Achievement for
+// the free and earned ones.
+const BASE_TITLE_KIND = { newbie: 'starter', competitor: 'achievement', challenger: 'achievement', veteran: 'achievement', champion: 'achievement', elite: 'achievement' };
+function rarityLabel(type, itemId) {
+  const item = findItem(type, itemId);
+  if (item) return { key: item.rarity, name: RARITIES[item.rarity].name };
+  if (type === 'avatar' && STARTER_AVATARS.some((x) => x.id === itemId)) return { key: 'starter', name: 'Starter' };
+  if (type === 'title' && BASE_TITLE_KIND[itemId] === 'starter') return { key: 'starter', name: 'Starter' };
+  if (itemId === 'none') return { key: 'none', name: 'Nothing equipped' };
+  return { key: 'achievement', name: 'Achievement' };
+}
 // Uploaded backgrounds (owner) live in settings.shop.customBackgrounds and are added to the
 // catalog here, so buying, gifting and equipping work exactly like the built-in ones.
 const CUSTOM_BG_FILE = /^bgc_[a-f0-9]{16}\.(png|jpg|webp)$/;
 function registerCustomBackgrounds(db) {
+  if (db) lastDb = db;
   for (let i = ITEMS.length - 1; i >= 0; i--) if (ITEMS[i].custom) { ITEM_BY_ID.delete(ITEMS[i].type + ':' + ITEMS[i].id); ITEMS.splice(i, 1); }
   for (const b of db?.settings?.shop?.customBackgrounds || []) {
     if (!b || !/^bgc_[a-f0-9]{16}$/.test(String(b.id)) || !CUSTOM_BG_FILE.test(String(b.file)) || b.removedAt) continue;
@@ -102,7 +161,9 @@ function findItem(type, itemId) { return ITEM_BY_ID.get(type + ':' + itemId) || 
 function rarityOf(type, itemId) { return findItem(type, itemId)?.rarity || null; }
 
 // ---------- Avatar artwork (64x64 SVG, drawn here so nothing is copied) ----------
-const RARITY_BG = { common: ['#3a4250', '#1d222b'], uncommon: ['#1f6b52', '#0f2f25'], rare: ['#1d5fa8', '#0c2442'], epic: ['#6b34b8', '#2a1248'], legendary: ['#c98a00', '#4a2f00'] };
+const RARITY_BG = { common: ['#3a4250', '#1d222b'], uncommon: ['#1f6b52', '#0f2f25'], rare: ['#1d5fa8', '#0c2442'], epic: ['#6b34b8', '#2a1248'], legendary: ['#c98a00', '#4a2f00'], mythical: ['#a3123a', '#1c0010'] };
+// Mythical avatars bring their own backdrop colours.
+const AVATAR_BG = { myth_storm_titan: ['#18306b', '#030817'], myth_phoenix: ['#7a1600', '#170300'], myth_void_walker: ['#3b0f6b', '#06010f'], myth_frost_monarch: ['#1d6a99', '#03111e'], myth_celestial: ['#4a3a8f', '#120a2c'] };
 function face(eyes = '#1b1b1f', mouth = 'smile') {
   const m = mouth === 'flat' ? '<path d="M27 35h10" stroke="#1b1b1f" stroke-width="2.4" stroke-linecap="round"/>'
     : mouth === 'none' ? '' : '<path d="M27 33.5q5 4.5 10 0" stroke="#1b1b1f" stroke-width="2.4" fill="none" stroke-linecap="round"/>';
@@ -119,15 +180,24 @@ const AVATAR_ART = {
   blox_ninja: () => torso('#25313a', '<rect x="12" y="53" width="40" height="4" fill="#c62d35"/>') + head('#25313a') + '<rect x="18" y="22" width="28" height="9.5" fill="#f0c29a"/>' + face('#1b1b1f', 'none') + '<rect x="16" y="17" width="32" height="3.5" rx="1.5" fill="#c62d35"/><path d="M47 18l7 3-7 1z" fill="#c62d35"/>',
   blox_knight: () => torso('#8f9ea8', '<path d="M32 45v24" stroke="#6d7c86" stroke-width="3"/>') + '<rect x="17" y="12" width="30" height="30" rx="7" fill="#b9c6ce"/><rect x="21" y="23.5" width="22" height="5" rx="2" fill="#1e252b"/><path d="M32 12v30" stroke="#93a2ab" stroke-width="2"/><path d="M28 12c0-6 3-9 9-9-1 4-2 6-5 9z" fill="#d32f3a"/>',
   blox_astro: () => torso('#e9eef2', '<rect x="36" y="51" width="9" height="6" rx="1.5" fill="#2b7bd8"/>') + '<circle cx="32" cy="28" r="18" fill="#f4f7f9"/><rect x="20" y="19" width="24" height="18" rx="8" fill="#1a3b66"/><path d="M24 23c3-2 7-2 9-1" stroke="#9fd3ff" stroke-width="2.4" stroke-linecap="round" fill="none"/>',
-  blox_robot: () => torso('#55697a', '<circle cx="32" cy="55" r="4" fill="#00e5ff"/>') + '<rect x="18" y="14" width="28" height="27" rx="5" fill="#8396a6"/><rect x="23" y="22" width="7" height="5" rx="1.5" fill="#00e5ff"/><rect x="34" y="22" width="7" height="5" rx="1.5" fill="#00e5ff"/><path d="M25 34h14M25 34v2M29 34v2M33 34v2M37 34v2" stroke="#2c3a46" stroke-width="2"/><path d="M32 14V7" stroke="#8396a6" stroke-width="2.4"/><circle cx="32" cy="6" r="2.8" fill="#ff5a5f"/>',
+  blox_robot: () => torso('#55697a', '<circle cx="32" cy="55" r="4" fill="#00e5ff"/>') + '<rect x="18" y="14" width="28" height="27" rx="5" fill="#8396a6"/><rect x="23" y="22" width="7" height="5" rx="1.5" fill="#00e5ff"/><rect x="34" y="22" width="7" height="5" rx="1.5" fill="#00e5ff"/><path d="M25 34h14M25 34v2M29 34v2M33 34v2M37 34v2" stroke="#2c3a46" stroke-width="2"/><path d="M32 14V7" stroke="#8396a6" stroke-width="2.4"/><circle class="fx-pulse" cx="32" cy="6" r="2.8" fill="#ff5a5f"/>',
   // Free starter avatars (common): every new player gets one of these at random.
   starter_cap: () => torso('#d64545') + head('#f0c29a') + face() + '<path d="M17.5 21c0-8 6.5-12 14.5-12s14.5 4 14.5 12z" fill="#d64545"/><rect x="30" y="18.5" width="22" height="3.6" rx="1.8" fill="#a83232"/>',
   starter_headset: () => torso('#2bb3a3') + head('#e2b386') + face() + '<path d="M16.5 27c0-11 7-16 15.5-16s15.5 5 15.5 16" stroke="#1f2a33" stroke-width="3" fill="none"/><rect x="13" y="24" width="6" height="10" rx="2.5" fill="#1f2a33"/><rect x="45" y="24" width="6" height="10" rx="2.5" fill="#1f2a33"/><path d="M15.5 33q2 6 9 6" stroke="#1f2a33" stroke-width="2" fill="none"/>',
   starter_beanie: () => torso('#7b5cd6') + head('#f5cd3b') + face() + '<path d="M17.5 22c0-8.5 6.5-13 14.5-13s14.5 4.5 14.5 13z" fill="#7b5cd6"/><rect x="17" y="19" width="30" height="4.5" rx="2" fill="#5a3fb0"/><circle cx="32" cy="8.5" r="3.2" fill="#c9b8ff"/>',
   starter_glasses: () => torso('#f08a1c') + head('#c98f63') + face('#1b1b1f', 'smile') + '<rect x="22.5" y="22" width="9" height="8" rx="2.5" fill="none" stroke="#1b1b1f" stroke-width="2"/><rect x="32.5" y="22" width="9" height="8" rx="2.5" fill="none" stroke="#1b1b1f" stroke-width="2"/><path d="M31.5 25h1" stroke="#1b1b1f" stroke-width="2"/><path d="M18 16c3-4 8-5 14-5s11 1 14 5" stroke="#3b2414" stroke-width="5" fill="none"/>',
   starter_bandana: () => torso('#3a9b4f') + head('#f0c29a') + face() + '<rect x="17.5" y="15" width="29" height="6" rx="2" fill="#2f6fd6"/><circle cx="23" cy="18" r="1" fill="#fff"/><circle cx="30" cy="18" r="1" fill="#fff"/><circle cx="37" cy="18" r="1" fill="#fff"/><path d="M46 17l7-3-2 7z" fill="#2f6fd6"/>',
-  blox_king: () => torso('#6c2bb0', '<path d="M12 50h40" stroke="#ffcf3d" stroke-width="3"/><path d="M32 45v24" stroke="#ffcf3d" stroke-width="2.4"/>') + head('#f5cd3b') + face() + '<path d="M17.5 17l4-9 5.5 6 5-8 5 8 5.5-6 4 9z" fill="#ffcf3d" stroke="#d99a00" stroke-width="1"/><circle cx="32" cy="12" r="1.8" fill="#e53935"/><circle cx="23.5" cy="14" r="1.4" fill="#29b6f6"/><circle cx="40.5" cy="14" r="1.4" fill="#29b6f6"/>'
+  blox_king: () => torso('#6c2bb0', '<path d="M12 50h40" stroke="#ffcf3d" stroke-width="3"/><path d="M32 45v24" stroke="#ffcf3d" stroke-width="2.4"/>') + head('#f5cd3b') + face() + '<path d="M17.5 17l4-9 5.5 6 5-8 5 8 5.5-6 4 9z" fill="#ffcf3d" stroke="#d99a00" stroke-width="1"/><circle class="fx-twinkle" cx="32" cy="12" r="1.8" fill="#e53935"/><circle cx="23.5" cy="14" r="1.4" fill="#29b6f6"/><circle cx="40.5" cy="14" r="1.4" fill="#29b6f6"/><path class="fx-twinkle fx-d2" d="M50 8l1 2.4 2.4 1-2.4 1-1 2.4-1-2.4-2.4-1 2.4-1z" fill="#fff6c2"/>',
+  // Mythical: every moving part has an fx-* class (animated in styles.css).
+  myth_storm_titan: () => '<path class="fx-bolt" d="M9 3 4 17h5l-3 11 9-15h-5l3-10z" fill="#8ff0ff"/><path class="fx-bolt fx-d2" d="M53 5l-5 11h4l-3 9 8-12h-4l3-8z" fill="#c9f6ff"/>' + torso('#1d3a78', '<path class="fx-pulse" d="M34 47l-5 9h4l-2 9 7-11h-4l2-7z" fill="#5ee9ff"/>') + head('#cfe0f5') + '<rect class="fx-pulse" x="24.5" y="23" width="5.4" height="5" rx="1.6" fill="#38e1ff"/><rect class="fx-pulse" x="34.1" y="23" width="5.4" height="5" rx="1.6" fill="#38e1ff"/><path d="M27 34h10" stroke="#1b2a44" stroke-width="2.4" stroke-linecap="round"/><path d="M18 18l3-8 4 5 3-7 4 6 4-6 3 7 4-5 3 8z" fill="#9fb4d4"/><circle class="fx-twinkle" cx="14" cy="34" r="1.2" fill="#bff7ff"/><circle class="fx-twinkle fx-d3" cx="51" cy="30" r="1.2" fill="#bff7ff"/>',
+  myth_phoenix: () => '<path class="fx-flame" d="M10 50c-4-12 2-20 5-30 3 8 6 10 6 17 2-8 6-12 9-21 4 9 7 13 9 21 1-7 4-10 7-17 3 10 9 18 5 30z" fill="#ff5a00"/><path class="fx-flame fx-d2" d="M16 50c-2-9 2-14 4-21 2 6 4 8 4 12 2-6 5-9 8-15 3 6 6 9 8 15 0-4 2-6 4-12 2 7 6 12 4 21z" fill="#ffc21a"/>' + torso('#b3170c', '<path d="M32 46l-6 10 6 12 6-12z" fill="#ff9f1a"/>') + head('#ffb347') + '<rect class="fx-pulse" x="25.5" y="24" width="3.4" height="5.4" rx="1.7" fill="#fff36b"/><rect class="fx-pulse" x="35.1" y="24" width="3.4" height="5.4" rx="1.7" fill="#fff36b"/><path d="M27 33.5q5 4.5 10 0" stroke="#5a1200" stroke-width="2.4" fill="none" stroke-linecap="round"/><circle class="fx-ember" cx="12" cy="58" r="1.4" fill="#ffd27a"/><circle class="fx-ember fx-d2" cx="50" cy="60" r="1.2" fill="#ffb347"/><circle class="fx-ember fx-d3" cx="30" cy="62" r="1.1" fill="#fff0a8"/><circle class="fx-ember fx-d4" cx="42" cy="58" r="1" fill="#ff8a3d"/>',
+  myth_void_walker: () => '<g class="fx-orbit"><circle cx="32" cy="5" r="2.2" fill="#e2b8ff"/><circle cx="59" cy="32" r="1.6" fill="#9b6bff"/><circle cx="32" cy="59" r="1.9" fill="#ff7ae0"/><circle cx="5" cy="32" r="1.4" fill="#c9a2ff"/></g>' + torso('#120a24', '<path class="fx-pulse" d="M26 52h12M29 57h6M32 47v18" stroke="#b46bff" stroke-width="1.6"/>') + '<path d="M14 42c0-20 8-31 18-31s18 11 18 31z" fill="#1d0f38"/><rect x="21" y="18" width="22" height="20" rx="8" fill="#05010c"/><rect class="fx-pulse" x="25" y="25" width="4.6" height="3.4" rx="1.6" fill="#d17bff"/><rect class="fx-pulse" x="34.4" y="25" width="4.6" height="3.4" rx="1.6" fill="#d17bff"/>',
+  myth_frost_monarch: () => torso('#2f7fc1', '<path d="M24 48l8 8 8-8M32 56v12" stroke="#d8f4ff" stroke-width="1.8" fill="none"/>') + head('#e3f6ff') + face('#1a6fb3') + '<path class="fx-shimmer" d="M17 17l3-11 4 7 3-10 5 9 5-9 3 10 4-7 3 11z" fill="#bdefff" stroke="#7fd6ff" stroke-width="1"/><circle class="fx-twinkle" cx="32" cy="9" r="1.6" fill="#ffffff"/><circle class="fx-snow" cx="9" cy="2" r="1.3" fill="#fff"/><circle class="fx-snow fx-d2" cx="52" cy="2" r="1.1" fill="#fff"/><circle class="fx-snow fx-d3" cx="22" cy="2" r=".9" fill="#e6f8ff"/><circle class="fx-snow fx-d4" cx="44" cy="2" r="1.2" fill="#fff"/>',
+  myth_celestial: () => '<path class="fx-wing" d="M18 50C6 46 2 34 4 24c5 8 10 11 16 13z" fill="#f3efff"/><path class="fx-wing fx-wing-r" d="M46 50c12-4 16-16 14-26-5 8-10 11-16 13z" fill="#f3efff"/>' + torso('#f7f2ff', '<path d="M32 45v24M24 50h16" stroke="#e8b923" stroke-width="2.4"/>') + head('#ffe2a6') + face('#5a3f00') + '<ellipse class="fx-halo" cx="32" cy="8" rx="11" ry="3.2" fill="none" stroke="#ffd34d" stroke-width="2.4"/><path class="fx-twinkle" d="M9 12l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z" fill="#fff6c2"/><path class="fx-twinkle fx-d3" d="M55 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="#fff6c2"/>'
 };
+// The plain colour avatars from the first version (Default, Cyan/Scarlet/Violet Core). Removed
+// from every locker; whoever wore one wears their starter avatar instead.
+const LEGACY_AVATARS = ['default', 'cyan', 'scarlet', 'violet'];
 const STARTER_AVATARS = [
   { id: 'starter_cap', name: 'Cap Kid' }, { id: 'starter_headset', name: 'Headset Gamer' }, { id: 'starter_beanie', name: 'Beanie' },
   { id: 'starter_glasses', name: 'Glasses' }, { id: 'starter_bandana', name: 'Bandana' }
@@ -137,7 +207,7 @@ function randomStarterAvatar() { return STARTER_AVATARS[require('crypto').random
 // Every avatar, title, border and sticker that exists, with a readable name. Used for the
 // owner's locker, staff gifting and checks on what may be equipped.
 const BASE_COSMETICS = {
-  avatar: [['default', 'Default'], ['cyan', 'Cyan'], ['scarlet', 'Scarlet'], ['violet', 'Violet'], ['gold', 'Gold'], ['emerald', 'Emerald']],
+  avatar: [['gold', 'Gold'], ['emerald', 'Emerald']],
   title: [['newbie', 'Newbie'], ['challenger', 'Challenger'], ['veteran', 'Veteran'], ['champion', 'Champion'], ['elite', 'Elite']],
   border: [['cyan', 'Cyan'], ['scarlet', 'Scarlet'], ['gold', 'Gold'], ['diamond', 'Diamond']]
 };
@@ -151,28 +221,126 @@ function allCosmetics() {
 function avatarArt(itemId) {
   const draw = AVATAR_ART[itemId];
   if (!draw) return '';
-  const [a, b] = RARITY_BG[rarityOf('avatar', itemId) || 'common'];
+  const [a, b] = AVATAR_BG[itemId] || RARITY_BG[rarityOf('avatar', itemId) || 'common'];
   const gid = 'g' + itemId.replace(/[^a-z]/g, '');
-  return `<svg class="blox-art" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="64" height="64" fill="url(#${gid})"/>${draw()}</svg>`;
+  const fx = fxClass('avatar', itemId);
+  return `<svg class="blox-art${fx ? ' ' + fx : ''}" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="64" height="64" fill="url(#${gid})"/>${draw()}</svg>`;
 }
 
-// ---------- Daily featured row ----------
+// ---------- Shop rotation (Admin → Shop rotation) ----------
+// The shop changes at one moment for everyone: the reset time in the owner's time zone
+// (default 00:00 Israel time), every N days. The countdown players see is the same instant
+// converted to their own clock. Staff decide what is on sale:
+//   mode 'all'    every item that is not switched off is on sale, the featured row rotates;
+//   mode 'rotate' items marked "always" plus a random pick of the "rotation" items per tab.
+// Each item can also get its own price. Featured items are picked at random from what is on
+// sale, unless staff pinned them.
+const ROTATION_TYPES = ['avatar', 'title', 'border', 'background'];
+const ROTATION_DEFAULTS = { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: 1, mode: 'all', perType: { avatar: 6, title: 6, border: 6, background: 4 }, featuredCount: FEATURED_COUNT, featuredDiscountPercent: FEATURED_DISCOUNT_PERCENT, items: {}, featured: [], shuffle: 0 };
+let lastDb = null; // the live database (set on load), for callers that do not pass one
+function validTimeZone(tz) { if (typeof tz !== 'string' || !tz || tz.length > 64) return false; try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; } }
+function rotationSettings(db = lastDb) {
+  const saved = db?.settings?.shop?.rotation || {};
+  const int = (v, min, max, d) => { const n = Number(v); return Number.isInteger(n) && n >= min && n <= max ? n : d; };
+  const perType = {};
+  for (const t of ROTATION_TYPES) perType[t] = int(saved.perType?.[t], 1, 40, ROTATION_DEFAULTS.perType[t]);
+  const items = {};
+  for (const [key, v] of Object.entries(saved.items || {})) {
+    if (!v || typeof v !== 'object') continue;
+    const status = ['always', 'rotation', 'off'].includes(v.status) ? v.status : 'rotation';
+    const priceCents = Number.isInteger(v.priceCents) && v.priceCents >= 10 && v.priceCents <= 100000 ? v.priceCents : null;
+    items[key] = { status, priceCents };
+  }
+  return {
+    timezone: validTimeZone(saved.timezone) ? saved.timezone : ROTATION_DEFAULTS.timezone,
+    resetTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(saved.resetTime)) ? saved.resetTime : ROTATION_DEFAULTS.resetTime,
+    everyDays: int(saved.everyDays, 1, 30, 1),
+    mode: saved.mode === 'rotate' ? 'rotate' : 'all',
+    perType,
+    featuredCount: int(saved.featuredCount, 0, 8, ROTATION_DEFAULTS.featuredCount),
+    featuredDiscountPercent: int(saved.featuredDiscountPercent, 0, 90, ROTATION_DEFAULTS.featuredDiscountPercent),
+    items,
+    featured: (Array.isArray(saved.featured) ? saved.featured : []).filter((k) => typeof k === 'string' && ITEM_BY_ID.has(k)).slice(0, 8),
+    shuffle: int(saved.shuffle, 0, 1e9, 0)
+  };
+}
+// Milliseconds the time zone is ahead of UTC at that instant.
+const TZ_FORMATS = new Map();
+function tzOffsetMs(tz, ms) {
+  if (!TZ_FORMATS.has(tz)) TZ_FORMATS.set(tz, new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+  const parts = Object.fromEntries(TZ_FORMATS.get(tz).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second) - Math.floor(ms / 1000) * 1000;
+}
+// The UTC instant of a wall-clock time in a time zone (daylight saving included).
+function zonedToUtc(tz, y, mo, d, h, mi) {
+  const guess = Date.UTC(y, mo, d, h, mi);
+  let t = guess - tzOffsetMs(tz, guess);
+  const again = guess - tzOffsetMs(tz, t);
+  if (again !== t) t = again;
+  return t;
+}
+function rotationWindow(nowMs = Date.now(), db = lastDb) {
+  const r = rotationSettings(db);
+  const [h, mi] = r.resetTime.split(':').map(Number);
+  const local = new Date(nowMs + tzOffsetMs(r.timezone, nowMs));
+  let day = Math.floor(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) / 86400000);
+  if (local.getUTCHours() * 60 + local.getUTCMinutes() < h * 60 + mi) day -= 1;
+  const startDay = day - (((day % r.everyDays) + r.everyDays) % r.everyDays);
+  const at = (n) => { const d = new Date(n * 86400000); return zonedToUtc(r.timezone, d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h, mi); };
+  return { startMs: at(startDay), endMs: at(startDay + r.everyDays), period: startDay, settings: r };
+}
+// Calendar day (UTC) for the daily tip limit; the shop's own day is rotationWindow().
 function dayKey(nowMs = Date.now()) { return new Date(nowMs).toISOString().slice(0, 10); }
-function nextResetIso(nowMs = Date.now()) {
-  const d = new Date(nowMs);
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
+function nextResetIso(nowMs = Date.now(), db = lastDb) { return new Date(rotationWindow(nowMs, db).endMs).toISOString(); }
+function itemKey(item) { return item.type + ':' + item.id; }
+function itemStatus(r, item) { return r.items[itemKey(item)]?.status || 'rotation'; }
+function seeded(seedText) {
+  let seed = 2166136261;
+  for (const ch of seedText) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619) >>> 0;
+  return () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
 }
-function featuredItems(nowMs = Date.now()) {
-  // Same three items for everyone all day; one avatar, one title and one border.
-  let seed = 0;
-  for (const ch of dayKey(nowMs)) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
-  const pick = (type, salt) => { const list = ITEMS.filter((x) => x.type === type); return list[(seed + salt) % list.length]; };
-  return [pick('avatar', 7), pick('title', 3), pick('border', 11)].slice(0, FEATURED_COUNT);
+function shuffled(list, rand) { const out = list.slice(); for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; } return out; }
+// What is on sale in the current rotation, the same for everyone.
+let lineupCache = null;
+function lineup(nowMs = Date.now(), db = lastDb) {
+  const sig = JSON.stringify(db?.settings?.shop?.rotation || {}) + '|' + ITEMS.map((x) => x.id + (x.hidden ? '-' : '')).join(',');
+  if (lineupCache && lineupCache.sig === sig && nowMs >= lineupCache.value.startMs && nowMs < lineupCache.value.endMs) return lineupCache.value;
+  const value = buildLineup(nowMs, db);
+  lineupCache = { sig, value };
+  return value;
 }
-function priceFor(item, nowMs = Date.now()) {
-  const featured = featuredItems(nowMs).some((x) => x.type === item.type && x.id === item.id);
-  if (!featured) return { priceCents: item.priceCents, featured: false };
-  return { priceCents: Math.max(TIP_MIN_CENTS / 2, Math.round((item.priceCents * (100 - FEATURED_DISCOUNT_PERCENT)) / 100 / 5) * 5), featured: true, fullCents: item.priceCents };
+function buildLineup(nowMs, db) {
+  const w = rotationWindow(nowMs, db), r = w.settings;
+  const seedBase = w.period + ':' + r.shuffle;
+  const onSale = new Set();
+  for (const type of ROTATION_TYPES) {
+    const pool = ITEMS.filter((x) => x.type === type && !x.hidden && itemStatus(r, x) !== 'off');
+    if (r.mode === 'all') { pool.forEach((x) => onSale.add(itemKey(x))); continue; }
+    pool.filter((x) => itemStatus(r, x) === 'always').forEach((x) => onSale.add(itemKey(x)));
+    shuffled(pool.filter((x) => itemStatus(r, x) === 'rotation'), seeded(seedBase + ':' + type)).slice(0, r.perType[type]).forEach((x) => onSale.add(itemKey(x)));
+  }
+  let featured = r.featured.map((k) => ITEM_BY_ID.get(k)).filter((x) => x && onSale.has(itemKey(x)));
+  if (!featured.length && r.featuredCount) {
+    // One of each type in turn (avatar, title, border, background), at random from what is on sale.
+    const rand = seeded(seedBase + ':featured');
+    const byType = ROTATION_TYPES.map((t) => shuffled(ITEMS.filter((x) => x.type === t && onSale.has(itemKey(x))), rand));
+    for (let round = 0; featured.length < r.featuredCount && round < 40; round++) {
+      const list = byType[round % byType.length];
+      if (list.length) featured.push(list.shift());
+      if (byType.every((l) => !l.length)) break;
+    }
+  }
+  return { ...w, onSale, featured: featured.slice(0, Math.max(r.featuredCount, r.featured.length ? featured.length : 0)) };
+}
+function onSale(item, nowMs = Date.now(), db = lastDb) { return Boolean(item && !item.hidden && lineup(nowMs, db).onSale.has(itemKey(item))); }
+function featuredItems(nowMs = Date.now(), db = lastDb) { return lineup(nowMs, db).featured; }
+function basePrice(item, db = lastDb) { return rotationSettings(db).items[itemKey(item)]?.priceCents || item.priceCents; }
+function priceFor(item, nowMs = Date.now(), db = lastDb) {
+  const full = basePrice(item, db), l = lineup(nowMs, db);
+  const featured = l.featured.some((x) => x.type === item.type && x.id === item.id);
+  const pct = l.settings.featuredDiscountPercent;
+  if (!featured || !pct) return { priceCents: full, featured: false };
+  return { priceCents: Math.max(TIP_MIN_CENTS / 2, Math.round((full * (100 - pct)) / 100 / 5) * 5), featured: true, fullCents: full, percent: pct };
 }
 
 // ---------- VIP ----------
@@ -196,7 +364,8 @@ function buyItem(db, user, type, itemId, nowMs = Date.now(), opts = {}) {
   const item = findItem(type, itemId);
   if (!item || item.hidden) return { error: 'That item is not in the shop.' };
   if (owns(user, item)) return { error: 'You already own ' + item.name + '.' };
-  const { priceCents } = priceFor(item, nowMs);
+  if (!onSale(item, nowMs, db)) return { error: item.name + ' is not in the shop right now. It may come back in a later rotation.' };
+  const { priceCents } = priceFor(item, nowMs, db);
   const r = sale(db, user, { sku: 'item:' + item.type + ':' + item.id, name: item.name, priceCents, category: 'shop', type: 'shop_purchase', note: 'Shop: ' + item.name + ' (' + RARITIES[item.rarity].name + ' ' + item.type + ')', deliver: () => giveItem(user, item) }, opts);
   if (r.error) return r;
   if (r.duplicate) return { ok: true, item, priceCents, duplicate: true };
@@ -378,9 +547,9 @@ function giftItem(db, sender, recipient, kind, itemId, { sharedNetwork = false, 
     give = () => { recipient.ownedStickers = Array.isArray(recipient.ownedStickers) ? recipient.ownedStickers : []; recipient.ownedStickers.push(item.id); };
   } else {
     const item = findItem(kind, itemId);
-    if (!item) return { error: 'That item is not in the shop.' };
+    if (!item || !onSale(item, nowMs, db)) return { error: 'That item is not in the shop right now.' };
     if (owns(recipient, item)) return { error: '@' + recipient.username + ' already owns ' + item.name + '.' };
-    name = item.name; priceCents = priceFor(item, nowMs).priceCents;
+    name = item.name; priceCents = priceFor(item, nowMs, db).priceCents;
     give = () => { const field = LOCKER_FIELD[item.type]; recipient[field] = Array.isArray(recipient[field]) ? recipient[field] : []; recipient[field].push(item.id); };
   }
   const r = sale(db, sender, { sku: 'item:' + kind + ':' + itemId, name: name + ' (gift for @' + recipient.username + ')', priceCents, category: 'gifts', type: 'shop_gift', recipientId: recipient.id, note: 'Gift for @' + recipient.username + ': ' + name, deliver: give }, { payWith, requestKey });
@@ -468,7 +637,7 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
   return { ok: true, amountCents: cents, at: now() };
 }
 
-module.exports = { extendVip, setVipAutoRenew, renewVips, deliverSku, revokeSku, giveItem, BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
+module.exports = { LEGACY_AVATARS, fxClass, backgroundFx, titleHtml, rarityLabel, ROTATION_TYPES, ROTATION_DEFAULTS, rotationSettings, rotationWindow, lineup, onSale, basePrice, itemKey, itemStatus, validTimeZone, dayKey, extendVip, setVipAutoRenew, renewVips, deliverSku, revokeSku, giveItem, BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
   RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
   findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip,
   SHOP_DEFAULTS, shopSettings, matchLimitFor, autoWinMs, STARTER_AVATARS, randomStarterAvatar, allCosmetics, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool

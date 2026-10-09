@@ -123,6 +123,13 @@ function normalizeDb(db) {
     if (db.settings.shop && Number(db.settings.shop.unlinkCents) === 200) db.settings.shop.unlinkCents = 300;
     db.settings.unlinkFee3 = true;
   }
+  // Owner request (October 2026): a two-step code keeps finance changes open for 30 minutes
+  // instead of 10. A window still on the old default moves once; another value the owner
+  // chose in Admin → Finance is kept.
+  if (!db.settings.mfaWindow30) {
+    if (db.settings.finance && Number(db.settings.finance.mfaWindowMinutes) === 10) db.settings.finance.mfaWindowMinutes = 30;
+    db.settings.mfaWindow30 = true;
+  }
   // Owner decision: new accounts start with 0 Tokens and $0. The old 100-Token starting credit
   // is switched off for good; balances players already have are not touched.
   db.settings.startingTestBalanceCents = 0;
@@ -202,11 +209,10 @@ function normalizeDb(db) {
     // Profile locker. Everyone starts with the "Newbie" title and no borders; more titles and
     // borders come from the Shop, from achievements, or from staff. ("No border" is simply not
     // wearing one, so it is never stored as an item.)
-    if (!Array.isArray(user.ownedAvatars)) user.ownedAvatars = ['default','cyan'];
+    if (!Array.isArray(user.ownedAvatars)) user.ownedAvatars = [];
     if (!Array.isArray(user.ownedTitles)) user.ownedTitles = ['newbie'];
     if (!Array.isArray(user.ownedBorders)) user.ownedBorders = [];
     if (!Array.isArray(user.ownedBackgrounds)) user.ownedBackgrounds = []; // nobody gets a free background
-    if (!user.ownedAvatars.includes('default')) user.ownedAvatars.unshift('default');
     user.ownedTitles = user.ownedTitles.filter((item) => item !== 'competitor');
     if (!user.ownedTitles.includes('newbie')) user.ownedTitles.unshift('newbie');
     user.ownedBorders = user.ownedBorders.filter((item) => item && item !== 'none');
@@ -227,7 +233,12 @@ function normalizeDb(db) {
       for (const [item] of all.background) if (!user.ownedBackgrounds.includes(item)) user.ownedBackgrounds.push(item);
     }
     if (!user.profileCosmetics || typeof user.profileCosmetics !== 'object') user.profileCosmetics = {};
-    user.profileCosmetics.avatar = user.ownedAvatars.includes(user.profileCosmetics.avatar) ? user.profileCosmetics.avatar : 'default';
+    // The old plain avatars (Default, Cyan/Scarlet/Violet Core) are gone from every locker;
+    // whoever wore one now wears their starter avatar.
+    const legacyAvatars = require('./shop').LEGACY_AVATARS;
+    user.ownedAvatars = user.ownedAvatars.filter((item) => !legacyAvatars.includes(item));
+    if (user.starterAvatar && !user.ownedAvatars.includes(user.starterAvatar)) user.ownedAvatars.unshift(user.starterAvatar);
+    user.profileCosmetics.avatar = user.ownedAvatars.includes(user.profileCosmetics.avatar) ? user.profileCosmetics.avatar : (user.starterAvatar || user.ownedAvatars[0] || 'default');
     user.profileCosmetics.title = user.ownedTitles.includes(user.profileCosmetics.title) ? user.profileCosmetics.title : 'newbie';
     user.profileCosmetics.border = user.ownedBorders.includes(user.profileCosmetics.border) ? user.profileCosmetics.border : 'none';
     user.profileCosmetics.background = user.ownedBackgrounds.includes(user.profileCosmetics.background) ? user.profileCosmetics.background : 'none';

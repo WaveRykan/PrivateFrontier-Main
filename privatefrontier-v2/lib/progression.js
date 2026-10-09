@@ -92,7 +92,7 @@ const ACHIEVEMENTS = [
   { id: 'ten_wins', name: '10 wins', hint: 'Win 10 matches', test: (s) => s.wins >= 10, unlocks: { title: ['veteran'], border: ['cyan'] } },
   { id: 'fifty_wins', name: '50 wins', hint: 'Win 50 matches', test: (s) => s.wins >= 50, unlocks: { title: ['elite'], border: ['gold'] } },
   { id: 'gold_rank', name: 'Gold rank', hint: 'Reach Gold rank', test: (s, u) => tierFor(u).key !== 'unranked' && ratingOf(u) >= 1100, unlocks: { avatar: ['gold'] } },
-  { id: 'diamond_rank', name: 'Diamond rank', hint: 'Reach Diamond rank', test: (s, u) => tierFor(u).key !== 'unranked' && ratingOf(u) >= 1500, unlocks: { avatar: ['violet'], border: ['diamond'] } },
+  { id: 'diamond_rank', name: 'Diamond rank', hint: 'Reach Diamond rank', test: (s, u) => tierFor(u).key !== 'unranked' && ratingOf(u) >= 1500, unlocks: { avatar: ['emerald'], border: ['diamond'] } },
   { id: 'champion', name: 'Tournament champion', hint: 'Win a tournament', test: (s, u, db) => championships(db, u.id) > 0, unlocks: { title: ['champion'], border: ['scarlet'] } }
 ];
 const LOCKER_FIELD = { avatar: 'ownedAvatars', title: 'ownedTitles', border: 'ownedBorders' };

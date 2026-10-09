@@ -41,7 +41,7 @@ const DEFAULTS = {
   delayHours: 24,
   withdrawFeeCents: 0,          // TokenBlox's own withdrawal fee (owner decision: 0%)
   secondApproverIds: [],        // optional independent approvers (none chosen yet)
-  mfaWindowMinutes: 10,
+  mfaWindowMinutes: 30,
   promoGrantMaxCents: 1000000, // 10,000 Tokens per owner promo grant
   staffBudgets: {},
   legalApprovedAt: null,

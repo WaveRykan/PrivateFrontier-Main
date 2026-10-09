@@ -201,7 +201,7 @@ function overviewPage(db, user, message = '') {
 
 const PAGE_SIZE = 25;
 const COSMETIC_OPTIONS = {
-  avatar: ['cyan', 'scarlet', 'violet', 'gold', 'emerald'],
+  avatar: ['gold', 'emerald'],
   title: ['challenger', 'veteran', 'champion', 'elite'],
   border: ['cyan', 'scarlet', 'gold', 'diamond'],
   sticker: require('./stickers').STICKERS.map((x) => x.id)

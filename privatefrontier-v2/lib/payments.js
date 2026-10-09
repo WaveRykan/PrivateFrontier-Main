@@ -124,7 +124,7 @@ function product(db, sku) {
   const shop = require('./shop');
   if (sku === 'vip') { const s = shop.shopSettings(db); return { sku, name: 'VIP for ' + s.vipDays + ' days', priceCents: s.vipCents, category: 'vip', deferDays: s.vipDays }; }
   const m = /^item:([a-z]+):([A-Za-z0-9_-]+)$/.exec(String(sku || ''));
-  if (m) { const item = shop.findItem(m[1], m[2]); if (item && !item.hidden) return { sku, name: item.name, priceCents: shop.priceFor(item).priceCents, category: 'shop', deferDays: 0 }; }
+  if (m) { const item = shop.findItem(m[1], m[2]); if (item && !item.hidden && shop.onSale(item, Date.now(), db)) return { sku, name: item.name, priceCents: shop.priceFor(item, Date.now(), db).priceCents, category: 'shop', deferDays: 0 }; }
   return null;
 }
 

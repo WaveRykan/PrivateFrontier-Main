@@ -240,7 +240,7 @@ async function page(who, pathname, expected = 200, check = null) {
   // ---- Admin: every admin tab and the staff view of a dispute
   const adminPages = ['/admin', '/admin/players', '/admin/players?filter=flagged&sort=name', '/admin/support', '/admin/support?stage=resolved',
     '/admin/tournaments', '/admin/gift-cards', '/admin/gift-cards?status=disabled', '/admin/platform', '/admin/audit', '/matches/' + ids.disputed];
-  for (const p of adminPages) await page('admin', p, 200, p.startsWith('/admin') ? (r) => assert.ok(r.body.includes('class="admin-nav"'), 'admin tab bar') : null);
+  for (const p of adminPages) await page('admin', p, 200, p.startsWith('/admin') ? (r) => assert.ok(r.body.includes('class="admin-nav admin-nav-grid"'), 'admin tab bar') : null);
   await page('admin', '/admin/live', 200, (r) => assert.ok(r.body.includes('Needs attention') && !r.body.includes('<html'), 'live fragment only'));
 
   flowsRun++; // ---- Flow: staff roles. Owner > Mod > Admin; each role only reaches what it is allowed
@@ -898,11 +898,33 @@ async function page(who, pathname, expected = 200, check = null) {
     const delOpen = await request('POST', '/admin/tournaments/' + ids.tournament + '/delete', { who: 'admin', form: {} });
     if (!/Only%20finished/.test(delOpen.headers.location || '')) problems.push('an open tournament must not be deletable: ' + delOpen.headers.location);
     const pastTrn = readLive().tournaments.find((t) => t.status === 'completed' && !t.deletedAt);
-    await request('POST', '/admin/tournaments/' + pastTrn.id + '/delete', { who: 'admin', form: {} });
+    // The owner deletes it straight from the past tournaments list (or its page); players see no button.
+    await page('admin', '/tournaments?tab=past', 200, (r) => assert.ok(r.body.includes('/admin/tournaments/' + pastTrn.id + '/delete'), 'the owner sees Delete on past tournaments'));
+    await page('player', '/tournaments?tab=past', 200, (r) => assert.ok(!r.body.includes('/delete"'), 'players see no Delete button'));
+    await page('admin', '/tournaments/' + pastTrn.id, 200, (r) => assert.ok(r.body.includes('Delete tournament'), 'the tournament page has Delete for the owner'));
+    const del = await request('POST', '/admin/tournaments/' + pastTrn.id + '/delete', { who: 'admin', form: { back: '/tournaments?tab=past' } });
+    if (!/^\/tournaments\?tab=past&msg=Tournament%20deleted/.test(del.headers.location || '')) problems.push('deleting from the past list should return there: ' + del.headers.location);
     if (!readLive().tournaments.find((t) => t.id === pastTrn.id).deletedAt) problems.push('a finished tournament could not be deleted');
     await page('player', '/tournaments/' + pastTrn.id, 303);
     await page('player', '/tournaments', 200, (r) => assert.ok(!r.body.includes(pastTrn.id), 'a deleted tournament is not listed'));
     if (readLive().ledger.length < ledgerBefore) problems.push('deleting must never remove ledger entries');
+    // The staff section bar can show every section: arrows, drag and wheel (public/app.js).
+    await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:7"/.test(r.body), 'the owner\'s 14 sections show as two rows of 7'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
+    await page('player', '/wallet', 200, (r) => assert.ok(!/Tokens? Tokens/.test(visibleText(r.body)), 'no doubled "Tokens" in Get Tokens'));
+    // Piece 15: Mythical items, rarity in the locker, shop rotation admin, old avatars gone.
+    await page('player', '/shop?tab=titles', 200, (r) => { assert.ok(r.body.includes('Storm Bringer') && r.body.includes('Mythical title'), 'Mythical titles are on sale'); assert.ok(r.body.includes('NEW SHOP IN'), 'shop countdown'); });
+    await page('player', '/profile', 200, (r) => { assert.ok(!/Cyan Core|Scarlet Core|Violet Core|>Default</.test(r.body), 'the old plain avatars are gone'); assert.ok(r.body.includes('cosmetic-rarity'), 'locker cards show their rarity'); });
+    await page('admin', '/admin/shop', 200, (r) => assert.ok(r.body.includes('Shop rotation') && r.body.includes('Asia/Jerusalem'), 'shop rotation page'));
+    const sched = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', mode: 'rotate', per_avatar: '6', per_title: '6', per_border: '6', per_background: '4', featuredCount: '3', featuredDiscountPercent: '20' } });
+    if (!/Shop%20schedule%20saved/.test(sched.headers.location || '')) problems.push('saving the shop schedule failed: ' + sched.headers.location);
+    if (readLive().settings.shop?.rotation?.mode !== 'rotate') problems.push('the shop schedule was not stored');
+    const shuf = await request('POST', '/admin/shop/shuffle', { who: 'admin', form: {} });
+    if (!/shuffled/.test(sched.headers.location || '') && !/shuffled/.test(shuf.headers.location || '')) problems.push('shuffle failed');
+    const badTz = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Mars/Base', resetTime: '00:00', everyDays: '1' } });
+    if (!/time%20zone/.test(badTz.headers.location || '')) problems.push('an unknown time zone must be refused');
+    const playerShop = await request('POST', '/admin/shop/shuffle', { who: 'player', form: {} });
+    if (playerShop.status === 302 && /shuffled/.test(playerShop.headers.location || '')) problems.push('players must not change the shop');
+    await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', mode: 'all', per_avatar: '6', per_title: '6', per_border: '6', per_background: '4', featuredCount: '3', featuredDiscountPercent: '20' } });
     // Deleting an ended giveaway hides it; an open one must be ended first.
     const gw = readLive().giveaways || [];
     const ended = gw.find((g) => g.status !== 'open' && !g.deletedAt), open = gw.find((g) => g.status === 'open');

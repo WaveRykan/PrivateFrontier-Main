@@ -66,7 +66,7 @@
     const joined = d.joinedAt ? new Date(d.joinedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
     ensureDialog().innerHTML = `<div class="tb-card">
       <header class="tb-head"><div><h2>Player Statistics</h2><p>View ${esc(d.username)}'s statistics.</p></div><div class="tb-head-actions">${d.self ? '' : `<button class="tb-heart ${d.marked ? 'on' : ''}" type="button" data-mark="${esc(d.username)}" title="${d.marked ? 'Remove your private marker' : 'Mark this player privately (only you see it)'}" aria-pressed="${d.marked}">${icons.heart}</button>`}<select class="tb-period" data-period aria-label="Time period"><option value="all" ${d.period === 'all' ? 'selected' : ''}>All time</option><option value="month" ${d.period === 'month' ? 'selected' : ''}>This month</option></select><button class="tb-x" type="button" data-close aria-label="Close">×</button></div></header>
-      <section class="tb-top${d.backgroundCss ? ' has-bg' : ''}">${d.backgroundCss ? '<span class="pf-bg-layer" style="background:' + esc(d.backgroundCss) + '" aria-hidden="true"></span>' : ''}${avatar(d, 'xl')}<div class="tb-id"><b class="${nameClass(d)}">${esc(d.displayName)}${d.role ? `<span class="role-tag role-${esc(d.role)} small">${esc({ owner: 'Owner', mod: 'Mod', admin: 'Admin' }[d.role] || '')}</span>` : ''}</b><small>@${esc(d.username)}${d.vip ? ' · <em class="vip-badge">VIP</em>' : ''}</small><div class="tb-chips">${rankChip}${tierChip}</div><div class="tb-links">${links}</div></div><div class="tb-top-right"><div class="tb-streak">${icons.flame} Best: <b>${s.bestStreak}</b><span>|</span>Current: <b>${s.currentStreak}</b></div><div class="tb-actions">${actions}</div></div></section>
+      <section class="tb-top${d.backgroundCss ? ' has-bg' : ''}">${d.backgroundCss ? '<span class="pf-bg-layer ' + esc(d.backgroundFx || '') + '" style="background:' + esc(d.backgroundCss) + '" aria-hidden="true"></span>' : ''}${avatar(d, 'xl')}<div class="tb-id"><b class="${nameClass(d)}">${esc(d.displayName)}${d.role ? `<span class="role-tag role-${esc(d.role)} small">${esc({ owner: 'Owner', mod: 'Mod', admin: 'Admin' }[d.role] || '')}</span>` : ''}</b><small>@${esc(d.username)}${d.vip ? ' · <em class="vip-badge">VIP</em>' : ''}</small><div class="tb-chips">${rankChip}${tierChip}</div><div class="tb-links">${links}</div></div><div class="tb-top-right"><div class="tb-streak">${icons.flame} Best: <b>${s.bestStreak}</b><span>|</span>Current: <b>${s.currentStreak}</b></div><div class="tb-actions">${actions}</div></div></section>
       <div class="tb-grid">
         <section class="tb-box"><header>${icons.chart}<b>Performance</b>${joined ? `<small>Joined ${esc(joined)}</small>` : ''}</header><div class="tb-two"><div><small>Win rate</small><strong class="gold">${s.winRate}%</strong></div><div><small>Total matches</small><strong>${s.matches}</strong></div></div><div class="tb-wl"><span class="w">${s.wins}W</span><small>W / L</small><span class="l">${s.losses}L</span></div><div class="tb-bar" role="img" aria-label="${s.wins} wins, ${s.losses} losses"><i style="width:${s.matches ? 100 - lossPct : 0}%"></i></div></section>
         <section class="tb-box"><header>${coin}<b>Token stats</b></header><div class="tb-two"><div><small>Total profit</small><strong class="${s.profitCents > 0 ? 'up' : s.profitCents < 0 ? 'down' : ''}">${signed(s.profitCents)}</strong></div><div><small>Total earned</small><strong>${tokens(s.earnedCents)}</strong></div></div><div class="tb-three"><div><small>Played</small><b>${coin}${tokens(s.playedCents)}</b></div><div><small>Avg / match</small><b>${coin}${tokens(s.avgEntryCents)}</b></div><div><small>Avg profit</small><b class="${s.avgProfitCents > 0 ? 'up' : s.avgProfitCents < 0 ? 'down' : ''}">${coin}${signed(s.avgProfitCents)}</b></div></div></section>
@@ -238,16 +238,17 @@
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
   const chevron = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
   let openOne = null;
-  function enhance(sel) {
+  // In a row of controls (filter bars, inline forms) the drop-down sizes like its neighbours.
+  // Read before any select is changed, so a page with many selects lays out once, not per select.
+  const inRow = (sel) => { const ps = getComputedStyle(sel.parentElement); return ps.display.includes('flex') && !ps.flexDirection.startsWith('column'); };
+  function enhance(sel, inline = inRow(sel)) {
     if (sel.dataset.pfReady) return;
     sel.dataset.pfReady = '1';
     const wrap = document.createElement('div');
     wrap.className = 'pf-select';
     sel.parentNode.insertBefore(wrap, sel);
     wrap.appendChild(sel);
-    // In a row of controls (filter bars, inline forms) the drop-down sizes like its neighbours.
-    const parentStyle = getComputedStyle(wrap.parentElement);
-    if (parentStyle.display.includes('flex') && !parentStyle.flexDirection.startsWith('column')) wrap.classList.add('pf-inline');
+    if (inline) wrap.classList.add('pf-inline');
     if (sel.classList.contains('tb-period')) wrap.classList.add('pf-compact');
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -263,6 +264,7 @@
     wrap.append(btn, list);
     const label = () => { const o = sel.options[sel.selectedIndex]; btn.innerHTML = '<span>' + esc(o ? o.textContent : '') + '</span>' + chevron; btn.disabled = sel.disabled; };
     const close = () => { if (list.hidden) return; list.hidden = true; btn.setAttribute('aria-expanded', 'false'); wrap.classList.remove('open'); if (openOne === close) openOne = null; };
+    close.wrap = wrap; close.list = list;
     const place = () => {
       const r = btn.getBoundingClientRect();
       const below = innerHeight - r.bottom - 12, above = r.top - 12;
@@ -303,15 +305,20 @@
       else if (e.key === 'ArrowUp') { e.preventDefault(); items[Math.max(0, at - 1)]?.focus(); }
       else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); close(); btn.focus(); }
     });
-    document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) close(); });
-    addEventListener('resize', close);
-    document.addEventListener('scroll', (e) => { if (!list.contains(e.target)) close(); }, true);
     sel.addEventListener('change', label);
     sel.addEventListener('invalid', () => wrap.classList.add('invalid'));
     new MutationObserver(label).observe(sel, { childList: true, subtree: true, attributes: true });
     label();
   }
-  const run = (root = document) => root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])').forEach(enhance);
+  // One set of page listeners closes whichever drop-down is open (not one set per select).
+  document.addEventListener('click', (e) => { if (openOne && !openOne.wrap.contains(e.target)) openOne(); });
+  addEventListener('resize', () => openOne && openOne());
+  document.addEventListener('scroll', (e) => { if (openOne && !openOne.list.contains(e.target)) openOne(); }, { capture: true, passive: true });
+  const run = (root = document) => {
+    const sels = [...root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])')].filter((sel) => !sel.dataset.pfReady);
+    const rows = sels.map(inRow);
+    sels.forEach((sel, i) => enhance(sel, rows[i]));
+  };
   run();
   new MutationObserver((records) => {
     for (const r of records) for (const node of r.addedNodes) {
@@ -616,4 +623,48 @@
   }
   input.addEventListener('input', () => { clearTimeout(timer); submit.disabled = true; idField.value = ''; timer = setTimeout(lookup, 200); });
   box.addEventListener('click', (e) => { const b = e.target.closest('button[data-name]'); if (!b) return; input.value = b.dataset.name; lookup(); });
+})();
+
+// Sideways menus (the staff section bar): drag with the mouse, use the mouse wheel, or press the
+// arrows at either end. The current section is scrolled into view. Touch scrolling stays native.
+(() => {
+  document.querySelectorAll('[data-scroller]').forEach((box) => {
+    const track = box.querySelector('[data-drag-scroll]');
+    if (!track) return;
+    const prev = box.querySelector('[data-scroll-dir="-1"]'), next = box.querySelector('[data-scroll-dir="1"]');
+    const update = () => {
+      const max = track.scrollWidth - track.clientWidth;
+      if (prev) prev.hidden = track.scrollLeft <= 2;
+      if (next) next.hidden = track.scrollLeft >= max - 2;
+      box.classList.toggle('can-left', track.scrollLeft > 2);
+      box.classList.toggle('can-right', track.scrollLeft < max - 2);
+    };
+    const step = () => Math.max(120, track.clientWidth * 0.7);
+    [prev, next].forEach((b) => b && b.addEventListener('click', () => track.scrollBy({ left: Number(b.dataset.scrollDir) * step(), behavior: 'smooth' })));
+    track.addEventListener('wheel', (e) => {
+      if (track.scrollWidth <= track.clientWidth) return;
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const atEnd = (d < 0 && track.scrollLeft <= 0) || (d > 0 && track.scrollLeft >= track.scrollWidth - track.clientWidth);
+      if (atEnd) return;
+      e.preventDefault();
+      track.scrollLeft += d;
+    }, { passive: false });
+    let down = null, moved = false;
+    track.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse' || e.button !== 0) return; down = { x: e.clientX, left: track.scrollLeft }; moved = false; });
+    window.addEventListener('pointermove', (e) => {
+      if (!down) return;
+      const dx = e.clientX - down.x;
+      if (!moved && Math.abs(dx) > 5) { moved = true; track.classList.add('is-dragging'); }
+      if (moved) track.scrollLeft = down.left - dx;
+    });
+    window.addEventListener('pointerup', () => { if (!down) return; down = null; setTimeout(() => track.classList.remove('is-dragging'), 0); });
+    // A drag is not a click on the link under the mouse.
+    track.addEventListener('click', (e) => { if (moved) { e.preventDefault(); e.stopPropagation(); moved = false; } }, true);
+    track.addEventListener('dragstart', (e) => e.preventDefault());
+    track.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    const active = track.querySelector('.active,[aria-current="page"]');
+    if (active) track.scrollLeft = Math.max(0, active.offsetLeft - (track.clientWidth - active.offsetWidth) / 2);
+    update();
+  });
 })();

@@ -1328,10 +1328,10 @@ async function handle(ctx){
     if(!field||!knownCosmetic(type,item))return redirect(res,moderation.withMsg(back,'Invalid cosmetic item.')),true;
     target[field]=Array.isArray(target[field])?target[field]:[];
     const had=target[field].includes(item),wore=type!=='sticker'&&target.profileCosmetics?.[type]===item;
-    const protectedItem=(type==='avatar'&&item==='default')||(type==='title'&&item==='newbie')||(type==='border'&&item==='none');
+    const protectedItem=(type==='avatar'&&(item==='default'||item===target.starterAvatar))||(type==='title'&&item==='newbie')||(type==='border'&&item==='none');
     if(action==='revoke'&&!protectedItem){
       target[field]=target[field].filter(x=>x!==item);
-      if(type!=='sticker'&&target.profileCosmetics?.[type]===item)target.profileCosmetics[type]=type==='avatar'?'default':type==='title'?'newbie':'none';
+      if(type!=='sticker'&&target.profileCosmetics?.[type]===item)target.profileCosmetics[type]=type==='avatar'?(target.starterAvatar||'default'):type==='title'?'newbie':'none';
     }else if(!target[field].includes(item))target[field].push(item);
     audit(db,{actorUserId:auth.user.id,action:'profile_cosmetic_'+(action==='revoke'?'revoked':'granted'),targetType:'user',targetId:target.id,before:{type,item,owned:had,equipped:wore},after:{type,item,owned:target[field].includes(item)}});
     notify(db,target.id,'security','Profile locker updated',(action==='revoke'?'Removed ':'Unlocked ')+type+' '+item+'.','/profile');
@@ -1821,15 +1821,18 @@ async function handle(ctx){
   const cancelVote=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/cancel-vote$/);
   if(req.method==='POST'&&cancelVote){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===cancelVote[1]);
-    if(!m||!isCaptain(m,auth.user.id)||!['active','confirming','disputed'].includes(m.status))return redirect(res,'/matches'),true;
+    // Every player in the match votes (1v1: 2 votes, 2v2: 4); it is cancelled and refunded
+    // only when all of them voted.
+    if(!m||!matchPlayerIds(m).includes(auth.user.id)||!['active','confirming','disputed'].includes(m.status))return redirect(res,'/matches'),true;
     if(m.source==='tournament'||m.tournamentId)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Tournament matches cannot be cancelled by player vote. Contact staff for a forfeit or no-show.')),true;
-    m.cancelVotes=Array.isArray(m.cancelVotes)?m.cancelVotes:[];
+    const voters=matchPlayerIds(m);
+    m.cancelVotes=(Array.isArray(m.cancelVotes)?m.cancelVotes:[]).filter(uid=>voters.includes(uid));
     if(!m.cancelVotes.includes(auth.user.id)){
-      m.cancelVotes.push(auth.user.id);addSystem(m,'@'+auth.user.username+' voted to cancel the match.','cancel_vote',auth.user.id);
-      const other=opponentId(m,auth.user.id);if(other)notify(db,other,'match_cancel_vote','Opponent captain voted to cancel','@'+auth.user.username+' voted to cancel the match.','/matches/'+m.id);
+      m.cancelVotes.push(auth.user.id);addSystem(m,'@'+auth.user.username+' voted to cancel the match ('+m.cancelVotes.length+'/'+voters.length+').','cancel_vote',auth.user.id);
+      for(const other of voters)if(other!==auth.user.id&&!m.cancelVotes.includes(other))notify(db,other,'match_cancel_vote','A player voted to cancel','@'+auth.user.username+' voted to cancel the match ('+m.cancelVotes.length+'/'+voters.length+'). It is cancelled only if every player votes.','/matches/'+m.id);
     }
-    if(m.cancelVotes.includes(m.creatorId)&&m.cancelVotes.includes(m.joinerId))refund(db,m,'Both captains voted to cancel');
-    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='cancelled'?'Match cancelled by both captains.':'Cancel vote submitted.')),true;
+    if(voters.every(uid=>m.cancelVotes.includes(uid)))refund(db,m,'Every player voted to cancel');
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='cancelled'?'Match cancelled: every player voted.':'Cancel vote submitted ('+m.cancelVotes.length+'/'+voters.length+').')),true;
   }
 
   const report=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/report$/);
@@ -2181,6 +2184,48 @@ async function handle(ctx){
     const before={...shop.shopSettings(db)};db.settings.shop={...(db.settings.shop||{}),...next};
     audit(db,{actorUserId:auth.user.id,action:'shop_settings_updated',targetType:'platform',targetId:'shop',before,after:next});
     saveDb(db);return back('Shop & VIP settings saved.');
+  }
+  // Admin → Shop rotation (lib/shop.js rotationSettings / lineup).
+  if(req.method==='GET'&&pathname==='/admin/shop'){
+    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;
+    return send(res,200,v.shopAdminPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  if(req.method==='POST'&&['/admin/shop/schedule','/admin/shop/shuffle','/admin/shop/items'].includes(pathname)){
+    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
+    const back=(msg)=>(redirect(res,'/admin/shop?msg='+encodeURIComponent(msg)),true);
+    const before=shop.rotationSettings(db),saved={...(db.settings.shop?.rotation||{})};
+    if(pathname==='/admin/shop/schedule'){
+      const int=(k,min,max)=>{const n=Number(body[k]);return Number.isInteger(n)&&n>=min&&n<=max?n:null;};
+      const timezone=String(body.timezone||''),resetTime=String(body.resetTime||'').slice(0,5);
+      if(!shop.validTimeZone(timezone))return back('Choose a time zone from the list.');
+      if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(resetTime))return back('Enter the reset time as HH:MM.');
+      const next={timezone,resetTime,everyDays:int('everyDays',1,30),mode:body.mode==='rotate'?'rotate':'all',featuredCount:int('featuredCount',0,8),featuredDiscountPercent:int('featuredDiscountPercent',0,90),perType:{}};
+      for(const t of shop.ROTATION_TYPES)next.perType[t]=int('per_'+t,1,40);
+      const bad=['everyDays','featuredCount','featuredDiscountPercent'].find(k=>next[k]===null)||shop.ROTATION_TYPES.find(t=>next.perType[t]===null);
+      if(bad)return back('Check the value for '+String(bad).replace(/([A-Z])/g,' $1').toLowerCase()+'.');
+      Object.assign(saved,next);
+    }else if(pathname==='/admin/shop/shuffle'){
+      saved.shuffle=(Number(saved.shuffle)||0)+1;
+    }else{
+      const items={},featured=[].concat(body.featured||[]).map(String);
+      for(const item of shop.ITEMS){
+        if(item.hidden)continue;
+        const key=shop.itemKey(item),status=String(body['status:'+key]||'rotation'),raw=String(body['price:'+key]??'').trim();
+        if(!['always','rotation','off'].includes(status))return back('Unknown choice for '+item.name+'.');
+        let priceCents=null;
+        if(raw){priceCents=Math.round(Number(raw)*100);if(!Number.isInteger(priceCents)||priceCents<10||priceCents>100000)return back('The price for '+item.name+' must be between 0.1 and 1000 Tokens.');if(priceCents===item.priceCents)priceCents=null;}
+        if(status!=='rotation'||priceCents)items[key]={status,priceCents};
+      }
+      const pins=featured.filter(k=>shop.ITEMS.some(x=>!x.hidden&&shop.itemKey(x)===k));
+      if(pins.length>8)return back('Pin at most 8 featured items.');
+      if(pins.some(k=>items[k]?.status==='off'))return back('An item that is off sale cannot be featured.');
+      saved.items=items;saved.featured=pins;
+    }
+    db.settings.shop={...(db.settings.shop||{}),rotation:saved};
+    const after=shop.rotationSettings(db);
+    audit(db,{actorUserId:auth.user.id,action:pathname==='/admin/shop/shuffle'?'shop_rotation_shuffled':pathname==='/admin/shop/items'?'shop_items_updated':'shop_schedule_updated',targetType:'platform',targetId:'shop',before,after});
+    saveDb(db);
+    return back(pathname==='/admin/shop/shuffle'?'The shop was shuffled.':pathname==='/admin/shop/items'?'Shop items saved.':'Shop schedule saved. Next reset: '+new Date(shop.lineup(Date.now(),db).endMs).toISOString().replace('T',' ').slice(0,16)+' UTC.');
   }
   if(req.method==='POST'&&pathname==='/admin/platform/play'){
     const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
