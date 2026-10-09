@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const querystring = require('querystring');
 
 const countries = require('./lib/countries');
-const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify, snapshotSupportTranscript, featurePaused, enabledGames } = require('./lib/store');
+const { DATA_DIR, loadDb, saveDb, id, now, balanceOf, notificationsOf, matchesOf, userById, OPEN_STATUSES, appendLedger, userStats, audit, notify, snapshotSupportTranscript, featurePaused, enabledGames } = require('./lib/store');
 const { createSession, findSession, destroySession, parseCookies, sessionCookie, clearSessionCookie, secureFlag } = require('./lib/auth');
 const security = require('./lib/security');
 const csp = require('./lib/csp');
@@ -148,12 +148,15 @@ function requireUser(req, res, db) {
     }
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
-  auth.user.balanceCents = userBalance(db, auth.user.id);
-  const unread = (db.notifications || []).filter((n) => n.userId === auth.user.id && !n.readAt);
+  // Per-player lookups (lib/store.js) instead of scanning the whole ledger, notification list
+  // and match list on every request.
+  auth.user.balanceCents = balanceOf(db, auth.user.id);
+  const mine = notificationsOf(db, auth.user.id);
+  const unread = mine.filter((n) => !n.readAt);
   auth.user.unreadNotificationsCount = unread.length;
   // For the bell drop-down. Non-enumerable so it is never written back into db.json.
   Object.defineProperty(auth.user, 'recentNotifications', {
-    value: (db.notifications || []).filter((n) => n.userId === auth.user.id).sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0)).slice(0, 6),
+    value: mine.slice().sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0)).slice(0, 6),
     enumerable: false, configurable: true, writable: true
   });
   auth.user.unreadMatchCount = unread.filter((n) => String(n.type || '').startsWith('match')).length;
@@ -161,7 +164,7 @@ function requireUser(req, res, db) {
   // Not saved: lets the page layout check the viewer's staff permissions (footer settings search).
   Object.defineProperty(auth.user, '_db', { value: db, enumerable: false, configurable: true, writable: true });
   Object.defineProperty(auth.user, 'activeMatches', {
-    value: (db.matches || []).filter((m) => ['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review'].includes(m.status) && [m.creatorId, m.joinerId, ...(m.creatorPlayerIds || []), ...(m.joinerPlayerIds || [])].includes(auth.user.id))
+    value: matchesOf(db, auth.user.id).filter((m) => OPEN_STATUSES.has(m.status))
       .slice(-3).map((m) => ({ id: m.id, mode: m.mode + (m.tournamentId || m.source === 'tournament' ? ' Tournament' : ''), status: m.status })),
     enumerable: false, configurable: true, writable: true
   });
@@ -177,7 +180,10 @@ function requireUser(req, res, db) {
       sessionChanged = true;
     }
   }
-  if (ipChanged || sessionChanged) saveDb(db);
+  // A new sign-in address is saved at once (bans and shared-connection checks rely on it; it is
+  // rare). "Last seen" only rides on the next save, at most a few seconds later (saveSoon).
+  if (ipChanged) saveDb(db);
+  else if (sessionChanged) require('./lib/store').saveSoon();
   return auth;
 }
 
@@ -465,7 +471,8 @@ function createSupportMessage(request, data = {}) {
     content: String(data.content || '').trim().slice(0, 2000),
     attachments: Array.isArray(data.attachments) ? data.attachments.slice(0, 5) : [],
     createdAt: now(),
-    discordDeliveredAt: data.discordDeliveredAt || null
+    discordDeliveredAt: data.discordDeliveredAt || null,
+    ...(data.discordMessageId ? { discordMessageId: data.discordMessageId } : {})
   };
   request.messages.push(message);
   request.updatedAt = message.createdAt;
@@ -490,7 +497,7 @@ function rateLimitWait(key, limit, windowMs) {
 }
 // What a player without a linked Roblox account may still do: link Roblox, finish setup, ask
 // support for help, read notifications and sign out.
-const ROBLOX_FREE_ACTIONS = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/)/;
+const ROBLOX_FREE_ACTIONS = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/|guide\/dismiss$)/;
 // Minimum wait between repeats of one action by the same player: [path, ms, what they can do].
 const ACTION_COOLDOWNS = [
   [/^\/support\/[^/]+\/(reopen-request|emergency)$/, 60000, 'do that again'],
@@ -554,20 +561,36 @@ function securityHeaders(req, res) {
 const STATIC_FILES = {
   '/styles.css': { file: path.join('public', 'styles.css'), type: 'text/css; charset=utf-8', cache: 'public,max-age=300' },
   '/app.js': { file: path.join('public', 'app.js'), type: 'text/javascript; charset=utf-8', cache: 'public,max-age=300' },
-  '/brand/logo.png': { file: path.join('public', 'brand', 'logo.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' }
+  '/brand/logo.png': { file: path.join('public', 'brand', 'logo.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' },
+  // The same logo at 256 px (it is never shown larger than 80 px): 71 KB instead of 978 KB.
+  '/brand/logo-256.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' }
 };
+// Text files are also kept gzip-compressed (made once per change). Pages link the stylesheet and
+// the site script with ?v=N, which changes whenever the file does, so a versioned request may be
+// cached for a year; every answer carries an ETag, so a browser that asks again gets a short 304.
+const COMPRESSIBLE = /^(text\/|application\/(javascript|json))/;
 const staticCache = new Map();
-function serveStatic(res, asset) {
+function serveStatic(req, res, asset) {
   const file = path.join(__dirname, asset.file);
   let stat;
   try { stat = fs.statSync(file); } catch { return send(res, 404, 'Not found'); }
   let hit = staticCache.get(file);
   if (!hit || hit.mtimeMs !== stat.mtimeMs) {
-    hit = { mtimeMs: stat.mtimeMs, body: fs.readFileSync(file) };
+    const body = fs.readFileSync(file);
+    const gzip = COMPRESSIBLE.test(asset.type) ? require('zlib').gzipSync(body, { level: 9 }) : null;
+    hit = { mtimeMs: stat.mtimeMs, body, gzip, etag: '"' + crypto.createHash('sha1').update(body).digest('base64url').slice(0, 20) + '"' };
     staticCache.set(file, hit);
   }
-  res.writeHead(200, { 'Content-Type': asset.type, 'Cache-Control': asset.cache, 'Content-Length': hit.body.length });
-  return res.end(hit.body);
+  const versioned = /[?&]v=\w+/.test(String(req.url || ''));
+  const headers = { 'Content-Type': asset.type, 'Cache-Control': versioned ? 'public,max-age=31536000,immutable' : asset.cache, ETag: hit.etag };
+  if (hit.gzip) headers.Vary = 'Accept-Encoding';
+  if (String(req.headers['if-none-match'] || '') === hit.etag) { res.writeHead(304, headers); return res.end(); }
+  const useGzip = hit.gzip && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
+  const body = useGzip ? hit.gzip : hit.body;
+  if (useGzip) headers['Content-Encoding'] = 'gzip';
+  headers['Content-Length'] = body.length;
+  res.writeHead(200, headers);
+  return res.end(req.method === 'HEAD' ? undefined : body);
 }
 
 // 429 answer. Each one is a strike against the address; enough of them block it for a while.
@@ -581,7 +604,33 @@ function tooManyRequests(req, res, ip, wait, user = null) {
   return send(res, 429, views.errorPage({ status: 429 }), headers);
 }
 
-const monitor = { lagMs: 0, lastTick: Date.now(), errors: [] };
+const monitor = { lagMs: 0, lastTick: Date.now(), errors: [], routes: new Map(), windowStart: Date.now(), alertedAt: new Map() };
+// Response times per kind of page (ids replaced), in 5-minute windows, for slow-page alerts and
+// the internal /healthz. Site files are left out.
+function timingRoute(req) {
+  const p = String(req.url || '/').split('?')[0];
+  if (STATIC_FILES[p] || p.startsWith('/fonts/')) return null;
+  // Same grouping as the per-player rate limit (ids and player names replaced).
+  return req.method + ' ' + p.replace(/[a-z]{2,4}_[A-Za-z0-9]+/g, ':id').replace(/\/players\/[^/]+/, '/players/:name').slice(0, 80);
+}
+function recordTiming(req, ms) {
+  const key = timingRoute(req);
+  if (!key) return;
+  if (!monitor.routes.has(key) && monitor.routes.size > 500) return;
+  const r = monitor.routes.get(key) || { n: 0, slow: 0, max: 0, sum: 0 };
+  r.n++; r.sum += ms; if (ms > r.max) r.max = ms; if (ms > 1000) r.slow++;
+  monitor.routes.set(key, r);
+}
+function slowRoutes(limit = 3) {
+  return [...monitor.routes].filter(([, r]) => r.slow).sort((a, b) => b[1].slow - a[1].slow).slice(0, limit).map(([k, r]) => ({ route: k, slow: r.slow, of: r.n, maxMs: Math.round(r.max) }));
+}
+// One alert per kind every 15 minutes at most.
+function alertOnce(db, type, severity, detail, nowMs = Date.now()) {
+  if (nowMs - (monitor.alertedAt.get(type) || 0) < 15 * 60000) return false;
+  monitor.alertedAt.set(type, nowMs);
+  security.logEvent(db, { type, severity, detail });
+  return true;
+}
 
 async function handler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -593,11 +642,11 @@ async function handler(req, res) {
 
   // Site files come first and do not count against the request budgets below.
   const asset = STATIC_FILES[pathname];
-  if ((req.method === 'GET' || req.method === 'HEAD') && asset) return serveStatic(res, asset);
+  if ((req.method === 'GET' || req.method === 'HEAD') && asset) return serveStatic(req, res, asset);
   if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/fonts/')) {
     const name = path.basename(pathname);
     if (!/^[a-z0-9-]+\.woff2$/.test(name)) return send(res, 404, 'Not found');
-    return serveStatic(res, { file: path.join('public', 'fonts', name), type: 'font/woff2', cache: 'public,max-age=31536000,immutable' });
+    return serveStatic(req, res, { file: path.join('public', 'fonts', name), type: 'font/woff2', cache: 'public,max-age=31536000,immutable' });
   }
   if (req.method === 'GET' && pathname === '/robots.txt') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public,max-age=3600' });
@@ -609,7 +658,7 @@ async function handler(req, res) {
     // socket address alone would show the details to everyone.
     const visitor = security.clientIp(req);
     const fromInside = Boolean(visitor) && security.isPrivateAddress(visitor) && !req.headers['x-forwarded-for'] && !req.headers['cf-connecting-ip'];
-    return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength() } : { ok: true });
+    return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength(), inFlight, admitted: postsAdmitted, abandoned: abandonedPosts, actionMs: Math.round(actionMsAvg), rssMb: Math.round(process.memoryUsage().rss / 1048576), saves: require('./lib/store').saveStats(), slowRoutes: slowRoutes(5) } : { ok: true });
   }
 
   // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click.
@@ -693,7 +742,7 @@ async function handler(req, res) {
       const stats = userStats(db, user.id);
       return sendJson(res, 200, {
         username: user.username,
-        balanceCents: userBalance(db, user.id),
+        balanceCents: balanceOf(db, user.id),
         wins: stats.wins,
         losses: stats.losses
       });
@@ -1024,6 +1073,11 @@ async function handler(req, res) {
       if (!request) return sendJson(res, 404, { message: 'Support request not found.' });
       if (!['open', 'escalated'].includes(String(request.status || ''))) return sendJson(res, 409, { message: 'Support request is resolved.' });
       const body = await parseJsonBody(req);
+      // TokenBlox Bot sends the Discord message id and retries when the website was busy or
+      // restarting, so the same Discord message is stored once, however often it arrives.
+      const discordMessageId = /^\d{10,30}$/.test(String(body.discordMessageId || '')) ? String(body.discordMessageId) : null;
+      const already = discordMessageId && (request.messages || []).find((m) => m.discordMessageId === discordMessageId);
+      if (already) return sendJson(res, 200, { message: { id: already.id }, duplicate: true });
       const content = String(body.content || '').trim();
       // Only Discord's own file hosts, so staff browsers never load images from anywhere else.
       const attachments = Array.isArray(body.attachments) ? body.attachments.filter((a) => a && typeof a === 'object').slice(0, 5).map((a) => ({
@@ -1043,7 +1097,8 @@ async function handler(req, res) {
         source: 'discord',
         content,
         attachments,
-        discordDeliveredAt: now()
+        discordDeliveredAt: now(),
+        discordMessageId
       });
       if (message.authorRole === 'staff') {
         notify(db, request.userId, 'ticket_reply', 'New support reply', (message.authorName || 'Staff') + ' replied to ' + request.id + '.', '/support/' + request.id);
@@ -1060,10 +1115,16 @@ async function handler(req, res) {
     if (req.method === 'GET' && pathname === '/api/bot/notifications/outbox') {
       const since = Date.now() - 30 * 60000;
       const items = [];
-      for (const n of db.notifications || []) {
+      // Notifications are added in time order, so only the newest end is read (from a minute
+      // before the window, in case the clock was adjusted), oldest first as before.
+      const list = db.notifications || [];
+      let from = list.length;
+      while (from > 0 && Date.parse(list[from - 1].createdAt || 0) >= since - 60000) from--;
+      for (let i = from; i < list.length; i++) {
+        const n = list[i];
         if (items.length >= 25) break;
         if (n.dmDeliveredAt || n.dmFailedAt || Date.parse(n.createdAt || 0) < since || !dmWorthy(n)) continue;
-        const u = db.users.find((x) => x.id === n.userId);
+        const u = userById(db, n.userId);
         if (!u?.discordId || u.bannedAt || u.notificationPreferences?.discordDms === false) continue;
         items.push({ id: n.id, discordUserId: u.discordId, title: n.title, message: n.message || '', href: n.href || '/notifications' });
       }
@@ -1688,9 +1749,7 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/teams') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    let changed = false;
-    for (const n of db.notifications || []) if (n.userId === auth.user.id && !n.readAt && String(n.type || '').startsWith('team')) { n.readAt = now(); changed = true; }
-    if (changed) saveDb(db);
+    require('./lib/store').markNotificationsRead(db, auth.user.id, (n) => String(n.type || '').startsWith('team'));
     return send(res, 200, views.teamsPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
@@ -2536,17 +2595,11 @@ function plain(res, status, text, headers = {}) {
 
 // Security events from refused requests are written at most once every few seconds, so a
 // flood of bad requests cannot turn into a flood of full database writes.
-let eventSaveTimer = null;
 function noteEvent(event) {
   try {
     const db = loadDb(); security.logEvent(db, event);
     if (!EVENT_SAVE_DELAY_MS) return saveDb(db);
-    if (eventSaveTimer) return;
-    eventSaveTimer = setTimeout(() => {
-      eventSaveTimer = null;
-      security.serialize(async () => { try { saveDb(loadDb()); } catch (err) { console.error('[security event]', err.message); } });
-    }, EVENT_SAVE_DELAY_MS);
-    if (eventSaveTimer.unref) eventSaveTimer.unref();
+    require('./lib/store').saveSoon(EVENT_SAVE_DELAY_MS);
   } catch (err) { console.error('[security event]', err.message); }
 }
 // Tests can shorten the wait (never in production).
@@ -2621,7 +2674,17 @@ async function frontDoor(req, res) {
   if (length > max) return plain(res, 413, 'This request is too large.', { Connection: 'close' });
   // The one-at-a-time queue is bounded: a full queue, or one client with many requests already
   // waiting, is told to retry instead of holding memory and everyone else's turn.
-  if (security.queueLength() >= POST_QUEUE_MAX) return plain(res, 503, 'TokenBlox is busy. Try again in a moment.', { 'Retry-After': '5' });
+  // postsAdmitted also counts actions whose body is still arriving: when hundreds arrive in the
+  // same instant they are all checked before any of them reaches the queue (Release B).
+  // A player action is also refused when the wait already queued ahead of it (actions waiting ×
+  // the recent time per action) would pass POST_WAIT_MAX_MS: a quick "busy" beats a page that
+  // hangs until the browser or Cloudflare gives up. Bot and payment calls keep only the count
+  // limit (they retry on their own).
+  // While the server is stopping, the limit is the time left before it must exit.
+  // An action costs at least one save, so the estimate never drops below the recent save time.
+  const waitLimitMs = shutdownDeadline ? Math.min(POST_WAIT_MAX_MS, shutdownDeadline - Date.now() - 1000) : POST_WAIT_MAX_MS;
+  const perActionMs = Math.max(actionMsAvg, require('./lib/store').saveStats().avgMs || 0);
+  if (security.queueLength() >= POST_QUEUE_MAX || postsAdmitted >= POST_QUEUE_MAX || (!isBot && (postsAdmitted >= 20 || shutdownDeadline) && (postsAdmitted + 1) * perActionMs > waitLimitMs)) return plain(res, 503, 'TokenBlox is busy. Try again in a moment.', { 'Retry-After': '5' });
   const clientKey = isBot ? 'bot:' + security.networkKey(ip) : postClientKey(req, ip);
   if ((postsInFlight.get(clientKey) || 0) >= (multipart ? UPLOADS_PER_CLIENT : isBot ? BOT_POSTS_PER_CLIENT : POSTS_PER_CLIENT)) return plain(res, 429, 'Too many requests at once. Wait for the last one to finish.', { 'Retry-After': '5' });
   // Uploads are only read for a signed-in player (support files, owner backgrounds).
@@ -2629,7 +2692,13 @@ async function frontDoor(req, res) {
   if (multipart && uploadsInFlight >= 4) return plain(res, 503, 'Too many uploads at once. Try again in a moment.', { 'Retry-After': '10', Connection: 'close' });
 
   postsInFlight.set(clientKey, (postsInFlight.get(clientKey) || 0) + 1);
-  const releaseClient = () => { const n = (postsInFlight.get(clientKey) || 1) - 1; if (n > 0) postsInFlight.set(clientKey, n); else postsInFlight.delete(clientKey); };
+  postsAdmitted++;
+  const releaseClient = () => { postsAdmitted--; const n = (postsInFlight.get(clientKey) || 1) - 1; if (n > 0) postsInFlight.set(clientKey, n); else postsInFlight.delete(clientKey); };
+  // A player who closed the page or gave up while the action waited its turn no longer gets it
+  // carried out behind their back (it has not started, so nothing is lost; a retry with the same
+  // form key still runs once).
+  let clientGone = false;
+  res.once('close', () => { if (!res.writableEnded) clientGone = true; });
   if (multipart) uploadsInFlight++;
   try {
     req.preReadBody = await security.readBody(req, max, multipart ? 120000 : 15000);
@@ -2641,17 +2710,22 @@ async function frontDoor(req, res) {
     if (multipart) uploadsInFlight--;
   }
   return security.serialize(async () => {
+    if (clientGone) { abandonedPosts++; return; }
+    const startedAt = Date.now();
     try {
       await withIdempotency(req, res, () => handler(req, res));
     } catch (err) {
       // Throw away half-made changes from the failed request before anything else saves.
       require('./lib/store').discardUncommitted();
       throw err;
+    } finally {
+      actionMsAvg = actionMsAvg * 0.9 + (Date.now() - startedAt) * 0.1;
     }
   }).finally(releaseClient);
 }
-const POST_QUEUE_MAX = 300, POSTS_PER_CLIENT = 10, BOT_POSTS_PER_CLIENT = 50, UPLOADS_PER_CLIENT = 2;
+const POST_QUEUE_MAX = 300, POST_WAIT_MAX_MS = 25000, POSTS_PER_CLIENT = 10, BOT_POSTS_PER_CLIENT = 50, UPLOADS_PER_CLIENT = 2;
 const postsInFlight = new Map();
+let postsAdmitted = 0, abandonedPosts = 0, actionMsAvg = 50;
 // One key per player when signed in, otherwise per network (an IPv6 /64 counts as one).
 function postClientKey(req, ip) {
   const token = parseCookies(req).pf_session;
@@ -2704,7 +2778,17 @@ seedAdmin();
   }
   void db;
 }
+// Requests being handled right now (for a graceful shutdown).
+let inFlight = 0, shuttingDown = false, shutdownDeadline = 0;
 const server = http.createServer((req, res) => {
+  inFlight++;
+  let counted = true;
+  const startedAt = process.hrtime.bigint();
+  const done = () => { if (counted) { counted = false; inFlight--; recordTiming(req, Number(process.hrtime.bigint() - startedAt) / 1e6); } };
+  res.on('finish', done);
+  res.on('close', done);
+  // While the server is stopping, connections are not kept open for further requests.
+  if (shuttingDown) res.setHeader('Connection', 'close');
   frontDoor(req, res).catch((err) => {
     const status = [400, 408, 413, 415].includes(err?.status) ? err.status : 500;
     if (status === 500) {
@@ -2726,6 +2810,46 @@ server.maxRequestsPerSocket = 1000;
 server.maxConnections = 4000;
 server.on('connection', (socket) => security.trackConnection(socket, 80));
 server.listen(PORT, '0.0.0.0', () => console.log(`TokenBlox V9 running on http://localhost:${PORT}`));
+
+// Graceful shutdown. Railway sends SIGTERM before it stops an instance (deploy, restart, scaling
+// down). Without this the process died at once: requests being handled got no answer and the
+// security events waiting to be written (noteEvent) were lost. Now every request that reached
+// the server gets an answer (carried out, or 503 when it cannot finish in time), queued player
+// actions finish, the waiting events are written and the process exits. After SHUTDOWN_GRACE_MS
+// (default 20 s) or a second signal it exits anyway; every save is already complete on disk
+// (lib/store.js writeDbFile).
+function shutdown(signal) {
+  if (shuttingDown) { console.error('[shutdown] second ' + signal + '; exiting now'); process.exit(1); }
+  shuttingDown = true;
+  const graceMs = Math.max(1000, Number(process.env.SHUTDOWN_GRACE_MS) || 20000);
+  shutdownDeadline = Date.now() + graceMs;
+  console.log('[shutdown] ' + signal + ': finishing ' + inFlight + ' open request(s) and ' + security.queueLength() + ' queued action(s)');
+  setTimeout(() => { console.error('[shutdown] still busy after ' + graceMs + ' ms; exiting'); process.exit(0); }, graceMs).unref();
+  // Connections that reached the machine just before the signal wait in the system's queue until
+  // Node takes them in, and closing the listener resets them with no answer (Node's own
+  // server.close() also drops accepted connections whose request is not read yet). So the
+  // listener stays open until the server has been quiet for QUIET_MS (nothing running, nothing
+  // queued, no new connection), then stops taking connections (net.Server close only) and the
+  // process exits once what is left has been answered. Behind Railway no new traffic arrives
+  // after the signal, so this ends quickly; SHUTDOWN_GRACE_MS still bounds it.
+  let listening = true, quietSince = 0, lastSeen = security.connectionCount();
+  const QUIET_MS = 250;
+  const stopAt = Date.now() + graceMs / 2; // traffic that never stops: stop listening halfway
+  const stopListening = () => { listening = false; quietSince = 0; require('net').Server.prototype.close.call(server); };
+  const finish = () => {
+    if (listening && Date.now() > stopAt) stopListening();
+    const seen = security.connectionCount();
+    if (seen !== lastSeen || inFlight > 0 || security.queueLength() > 0) { lastSeen = seen; quietSince = 0; return setTimeout(finish, 50); }
+    if (!quietSince) quietSince = Date.now();
+    if (Date.now() - quietSince < QUIET_MS) return setTimeout(finish, 50);
+    if (listening) { stopListening(); return setTimeout(finish, 50); }
+    // Waiting marks and security events (saveSoon) are written now.
+    require('./lib/store').flushSaveSoon().finally(() => { console.log('[shutdown] done'); process.exit(0); });
+  };
+  finish();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 process.on('unhandledRejection', (err) => {
   console.error('[unhandledRejection]', err);
@@ -2764,6 +2888,13 @@ function runProtectionJobs(nowMs = Date.now()) {
     if (monitor.lagMs > 2000) { security.logEvent(db, { type: 'server_slow', severity: 'medium', detail: 'The server was unresponsive for ' + Math.round(monitor.lagMs) + ' ms (possible flood or overload).' }); changed = true; }
     const rssMb = process.memoryUsage().rss / 1048576;
     if (rssMb > 1500) { security.logEvent(db, { type: 'memory_high', severity: 'high', detail: 'The server is using ' + Math.round(rssMb) + ' MB of memory.' }); changed = true; }
+    // Release B: slow pages, a growing queue of player actions and slow database saves.
+    const slowTotal = [...monitor.routes.values()].reduce((s, r) => s + r.slow, 0);
+    if (slowTotal >= 20 && alertOnce(db, 'slow_pages', 'medium', slowTotal + ' answers took over 1 s in the last few minutes. Slowest: ' + slowRoutes(3).map((r) => r.route + ' (' + r.slow + 'x, max ' + r.maxMs + ' ms)').join('; '), nowMs)) changed = true;
+    if (security.queueLength() >= 100 && alertOnce(db, 'action_backlog', 'high', security.queueLength() + ' player actions are waiting their turn (each one saves the whole database).', nowMs)) changed = true;
+    const saves = require('./lib/store').saveStats();
+    if (saves.recent >= 10 && saves.avgMs > 750 && alertOnce(db, 'slow_saves', 'high', 'Database saves take ' + saves.avgMs + ' ms on average (max ' + saves.maxMs + ' ms); every player action waits for one. The data has outgrown the single file: see docs/performance/RELEASE_B.md.', nowMs)) changed = true;
+    if (nowMs - monitor.windowStart > 5 * 60000) { monitor.routes.clear(); monitor.windowStart = nowMs; }
   }
   if (changed) saveDb(db);
   if (nowMs - jobs.backupAt > 60 * 60000) {

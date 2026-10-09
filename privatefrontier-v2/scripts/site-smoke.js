@@ -570,6 +570,14 @@ async function page(who, pathname, expected = 200, check = null) {
   if (missing.status !== 200 || !JSON.parse(missing.body).relinkPending) problems.push('channel-missing was not accepted');
   const relink = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
   if (!relink.tickets.some((t) => t.id === ids.supportOpen)) problems.push('ticket with a deleted room should be queued for a new room');
+  // Release B: TokenBlox Bot retries a Discord message when the website was busy; it is stored once.
+  {
+    const msg = { discordMessageId: '1300000000000000001', authorDiscordId: '900000000000000991', authorName: 'Retry Test', authorRole: 'staff', content: 'Sent twice by a retrying bot' };
+    const first = await request('POST', '/api/bot/support/' + ids.supportOpen + '/messages', { headers: auth, json: msg });
+    const again = await request('POST', '/api/bot/support/' + ids.supportOpen + '/messages', { headers: auth, json: msg });
+    const stored = (JSON.parse(fs.readFileSync(dbFile, 'utf8')).supportRequests.find((r) => r.id === ids.supportOpen).messages || []).filter((m) => m.discordMessageId === msg.discordMessageId);
+    if (first.status !== 201 || again.status !== 200 || stored.length !== 1) problems.push('a retried Discord message must be stored once: ' + first.status + '/' + again.status + '/' + stored.length);
+  }
   await page('admin', '/admin', 200, (r) => assert.match(visibleText(r.body), /Online/, 'bot shows online after polling'));
 
   flowsRun++; // ---- Flow: ticket queue rooms (card until claimed, hold, close without claiming, private room after a claim)
@@ -952,6 +960,27 @@ async function page(who, pathname, expected = 200, check = null) {
     { const r = await request('GET', '/shop?tab=titles', { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 200) problems.push('a read-only page should prefetch: ' + r.status); }
     for (const p of ['/notifications', '/matches/' + 'mat_x'])
       { const r = await request('GET', p, { who: 'player', headers: { 'x-pf-prefetch': '1' } }); if (r.status !== 503) problems.push('the site script may not load ' + p + ' ahead: ' + r.status); }
+    // Release B: versioned site files are cached for a year, revalidated with an ETag and gzipped.
+    {
+      const css = await request('GET', '/styles.css?v=1', { headers: { 'accept-encoding': 'gzip' } });
+      if (!/immutable/.test(css.headers['cache-control'] || '') || css.headers['content-encoding'] !== 'gzip' || !css.headers.etag) problems.push('versioned stylesheet: ' + JSON.stringify([css.headers['cache-control'], css.headers['content-encoding'], css.headers.etag]));
+      const again = await request('GET', '/styles.css?v=1', { headers: { 'if-none-match': css.headers.etag } });
+      if (again.status !== 304) problems.push('an unchanged stylesheet should answer 304, got ' + again.status);
+      const plain = await request('GET', '/app.js');
+      if (/immutable/.test(plain.headers['cache-control'] || '') || plain.headers['content-encoding']) problems.push('an unversioned script keeps the short cache and plain body');
+      const logo = await request('GET', '/brand/logo-256.png');
+      if (logo.status !== 200 || Number(logo.headers['content-length']) > 120000) problems.push('the small logo is served: ' + logo.status + ' ' + logo.headers['content-length']);
+      await page('player', '/dashboard', 200, (r) => assert.ok(r.body.includes('/brand/logo-256.png') && !r.body.includes('/brand/logo.png"'), 'pages use the small logo'));
+    }
+    // Release B: the getting-started guide is for new players and is hidden with one click.
+    {
+      const show = await request('GET', '/dashboard', { who: 'admin' });
+      if (/gs-card/.test(show.body)) problems.push('staff never see the getting-started guide');
+      const hide = await request('POST', '/guide/dismiss', { who: 'rival', form: {} });
+      if (hide.status !== 303 || !JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((x) => x.id === ids.jinx.id).guideDismissedAt) problems.push('hiding the guide is saved: ' + hide.status);
+      const after = await request('GET', '/dashboard', { who: 'rival' });
+      if (/gs-card/.test(after.body)) problems.push('a hidden guide stays hidden');
+    }
     // In-place page loads (public/app.js): every page script either cleans up after itself
     // (data-soft) or the page loads normally; the layout's own scripts never run twice.
     await page('admin', '/admin', 200, (r) => assert.ok(/<script nonce="[^"]+" data-soft>\(\(\)=>\{const box=document.getElementById\('adminLive'\)/.test(r.body) && r.body.includes("addEventListener('pf:leave'"), 'the live overview stops when the page is left'));

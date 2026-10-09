@@ -5822,3 +5822,42 @@ html{scrollbar-gutter:stable}
 .button.secondary.is-current,a.button.secondary.is-current{background:var(--neon)!important;border-color:var(--neon)!important;color:#001a20!important}
 .settings-jump a.is-current{color:#001a20;background:var(--neon);border-color:var(--neon)}
 .admin-shell>.admin-nav-wrap{margin-bottom:22px}
+
+/* ===== Release B: "Getting started" guide on the home page (lib/guide.js) ===== */
+.gs-card{margin:0 0 20px;padding:20px 22px}
+.gs-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:14px}
+.gs-head h2{margin:2px 0 4px;font-size:22px}
+.gs-head p{margin:0}
+.gs-steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.gs-step{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--hairline);border-radius:10px;background:rgba(255,255,255,.02)}
+.gs-step b{display:block;font-size:14px}
+.gs-step small{display:block;color:var(--ink-3);font-size:12px;line-height:1.45;margin-top:2px}
+.gs-num{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;border:1px solid var(--neon-line);color:var(--neon)}
+.gs-step.done{border-color:rgba(52,211,153,.35)}
+.gs-step.done .gs-num{background:rgba(52,211,153,.16);border-color:rgba(52,211,153,.5);color:#34d399}
+.gs-step .button{white-space:nowrap}
+@media(max-width:760px){.gs-steps{grid-template-columns:1fr}.gs-card{padding:16px}.gs-head{flex-direction:column}.gs-step{grid-template-columns:auto minmax(0,1fr)}.gs-step .button{grid-column:1/-1;justify-self:start}}
+
+/* ===== Release B: mobile and tablet fixes found by scripts/perf/mobile.js ===== */
+/* The match room column is as wide as its box, never as wide as its widest content (at iPad
+   width the whole room was wider than the screen). Narrow rooms wrap the detail tiles. */
+.mr-main{grid-template-columns:minmax(0,1fr)}
+@container mrmain (max-width:700px){.mr-fit .mr-details{flex-wrap:wrap!important}.mr-fit .mr-details>.mr-tile{flex:1 1 30%;max-width:none}}
+/* The hidden native select behind each styled drop-down stays 1 px (an older filter-bar
+   min-width made it stick out past the right edge of the screen). */
+.pf-select>select{min-width:0!important;max-width:1px!important}
+/* Filter rows wrap at every width (only phones wrapped; at tablet width "Save & apply" and
+   "Reset" sat off screen). On wide screens they still fit on one line. */
+.filter-bar{flex-wrap:wrap}
+/* Small phones (360 px): the top bar fits, so the menu button stays on screen. */
+@media(max-width:400px){.topbar-right{gap:4px}.balance-pill{padding:0 8px;gap:6px}}
+/* Text minimum (12 px): shop countdown labels and price tags, the home leaderboard label. */
+.shop-timer small,.shop-flag,.home-leaderboard-card>header small{font-size:12px}
+/* Staff quick actions wrap on phones instead of running off the screen. */
+.admin-quick{flex-wrap:wrap}
+@media(max-width:760px){.admin-quick .button{flex:1 1 auto}}
+/* Small buttons get a finger-sized touch area on touch screens; they look the same. */
+@media(pointer:coarse){
+  .mr-copy,.mr-fit button.ghost.small,.link-btn,.td-link,.mr-dock-tabs [data-tab],.rules-tabs button{position:relative}
+  .mr-copy::after,.mr-fit button.ghost.small::after,.link-btn::after,.td-link::after,.mr-dock-tabs [data-tab]::after,.rules-tabs button::after{content:"";position:absolute;inset:-8px -2px}
+}

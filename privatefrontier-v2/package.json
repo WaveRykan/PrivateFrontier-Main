@@ -22,12 +22,17 @@
     "test:paydo": "node scripts/paydo-smoke.js",
     "test:xsolla": "node scripts/xsolla-smoke.js",
     "test:badwords": "node scripts/badwords-smoke.js",
-    "verify": "npm run check && npm run test:badwords && npm run test:finance && npm run test:economy && npm run test:paydo && npm run test:financepg && npm run test:v9 && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin && npm run test:progression && npm run test:security && npm run test:prefetch && npm run test:hardening && npm run test:ledgerkey && npm run test:clientip && npm run test:site && npm run test:workflow && npm run test:xsolla",
+    "verify": "npm run check && npm run test:badwords && npm run test:finance && npm run test:economy && npm run test:paydo && npm run test:financepg && npm run test:v9 && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin && npm run test:progression && npm run test:security && npm run test:prefetch && npm run test:hardening && npm run test:releaseb && npm run test:ledgerkey && npm run test:clientip && npm run test:site && npm run test:workflow && npm run test:xsolla",
     "preview": "node preview/run.js",
     "test:homepage": "node scripts/homepage-smoke.js",
     "test:tournaments": "node scripts/tournament-smoke.js",
     "test:prefetch": "node scripts/prefetch-smoke.js",
-    "test:hardening": "node scripts/hardening-smoke.js"
+    "test:hardening": "node scripts/hardening-smoke.js",
+    "test:releaseb": "node scripts/releaseb-smoke.js",
+    "perf:load": "node scripts/perf/load.js",
+    "perf:concurrency": "node scripts/perf/concurrency.js",
+    "perf:recovery": "node scripts/perf/recovery.js",
+    "perf:mobile": "node scripts/perf/mobile.js"
   },
   "engines": {
     "node": ">=20"

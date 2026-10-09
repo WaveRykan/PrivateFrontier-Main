@@ -1,6 +1,6 @@
 const { CSP_MARK, jsonForScript } = require('./csp');
 const base = require('./html');
-const { money, userBalance, userLockedBalance, userStats, MAINTENANCE_FEATURES, enabledGames, gameName } = require('./store');
+const { money, balanceOf, matchesOf, openMatches, notificationsOf, userLockedBalance, userStats, MAINTENANCE_FEATURES, enabledGames, gameName } = require('./store');
 const { standingKey, STANDING_LABELS, STANDING_EFFECTS } = require('./moderation');
 const tournamentEngine = require('./tournaments');
 
@@ -49,7 +49,7 @@ const rosterChoices=(db,user)=>(db.teams||[])
 // the whole prize). Only one of the two can be chosen.
 function teamPicker(db,user,choices,{selected='',entryCents=0,entryMode='split',required=false}={}){
   if(!choices.length)return `<span class="cm-note">You need a 2-player team. <a href="/teams">Teams →</a></span>`;
-  const cards=choices.map(x=>{const val=x.team.id+'|'+x.player.id,low=entryCents&&userBalance(db,x.player.id)<entryCents;
+  const cards=choices.map(x=>{const val=x.team.id+'|'+x.player.id,low=entryCents&&balanceOf(db,x.player.id)<entryCents;
     return `<label class="tp-team"><input type="radio" name="rosterChoice" value="${esc(val)}" ${selected===val||choices.length===1?'checked':''}${required?' required':''}><span class="tp-card">${avatar(x.player,'sm')}<span class="tp-text"><b>${esc(x.team.name)}</b><small>with @${esc(x.player.username)}${low?' · <em class="tp-low">needs a cover</em>':''}</small></span></span></label>`;}).join('');
   const opt=(v,title,sub)=>`<label class="tp-split"><input type="radio" name="teammateEntry" value="${v}" ${entryMode===v?'checked':''}><span><b>${title}</b><small>${sub}</small></span></label>`;
   return `<div class="tp"><div class="tp-teams" role="radiogroup" aria-label="Your team">${cards}</div><div class="tp-splits" role="radiogroup" aria-label="Who pays">${opt('split','Split','Each of you pays your own entry. The prize is split.')}${opt('cover',base.tokenIcon('small')+' Cover · take all','You pay both entries and take the whole prize.')}</div></div>`;
@@ -227,7 +227,7 @@ function streamerSettingsPage(db,user,message=''){
 function streamerPreviewPage(db,user){
   const sm=user.streamerMode||{};
   return base.layout({title:'Streamer Preview',user,active:'settings',body:`<main class="app-shell narrow"><section class="page-head"><div><div class="eyebrow">STREAMER MODE</div><h1>Privacy preview</h1><p class="muted">This is how protected values are represented while your current streamer settings are enabled.</p></div><a class="button secondary" href="/settings/streamer">← Streamer Mode</a></section>
-  <section class="panel streamer-preview"><div><small>USERNAME</small><b>${sm.enabled&&sm.hideUsername?'••••••••':'@'+esc(user.username)}</b></div><div><small>TOKEN BALANCE</small><b>${sm.enabled&&sm.hideBalance?'•••• Tokens':base.tokenIcon('inline')+money(userBalance(db,user.id))}</b></div><div><small>EARNINGS</small><b>${sm.enabled&&sm.hideEarnings?'•••• Tokens':base.tokenIcon('inline')+money(userStats(db,user.id).earnedCents)}</b></div><div><small>MATCH DETAILS</small><b>${sm.enabled&&sm.hideMatchDetails?'Hidden':'Visible'}</b></div></section></main>`});
+  <section class="panel streamer-preview"><div><small>USERNAME</small><b>${sm.enabled&&sm.hideUsername?'••••••••':'@'+esc(user.username)}</b></div><div><small>TOKEN BALANCE</small><b>${sm.enabled&&sm.hideBalance?'•••• Tokens':base.tokenIcon('inline')+money(balanceOf(db,user.id))}</b></div><div><small>EARNINGS</small><b>${sm.enabled&&sm.hideEarnings?'•••• Tokens':base.tokenIcon('inline')+money(userStats(db,user.id).earnedCents)}</b></div><div><small>MATCH DETAILS</small><b>${sm.enabled&&sm.hideMatchDetails?'Hidden':'Visible'}</b></div></section></main>`});
 }
 
 function connectionsPage(db,user,message=''){
@@ -251,7 +251,7 @@ function notificationLabel(type=''){
 }
 function notificationsPage(db,user,filters={},message=''){
   const PAGE=30;
-  const mine=(db.notifications||[]).filter(n=>n.userId===user.id).slice().sort((a,b)=>Date.parse(b.createdAt||0)-Date.parse(a.createdAt||0));
+  const mine=notificationsOf(db,user.id).slice().sort((a,b)=>Date.parse(b.createdAt||0)-Date.parse(a.createdAt||0));
   const tab=NOTIFICATION_TABS.find(([k])=>k===filters.tab)||NOTIFICATION_TABS[0];
   const list=mine.filter(tab[2]);
   const pages=Math.max(1,Math.ceil(list.length/PAGE)),page=Math.min(pages,Math.max(1,Math.floor(Number(filters.page)||1)));
@@ -368,7 +368,7 @@ function shopItemPreview(user,item){
 }
 function shopPage(db,user,tabKey='avatars',message=''){
   const tab=SHOP_TABS.some(([k])=>k===tabKey)?tabKey:'avatars',type=(SHOP_TABS.find(([k])=>k===tab)||[])[2];
-  const paused=featurePausedView(db,'shop'),vip=shop.isVip(user),balance=userBalance(db,user.id),settings=shop.shopSettings(db);
+  const paused=featurePausedView(db,'shop'),vip=shop.isVip(user),balance=balanceOf(db,user.id),settings=shop.shopSettings(db);
   const nowMs=Date.now(),lineup=shop.lineup(nowMs,db),featured=lineup.featured,canManage=require('./roles').can(db,user,'shop');
   const card=(item)=>{const owned=shop.owns(user,item),price=shop.priceFor(item,nowMs,db);return `<article class="shop-item rarity-${item.rarity} ${shop.fxClass(item.type,item.id)} ${owned?'owned':''} ${price.featured?'featured':''}">${price.featured?'<span class="shop-flag">-'+price.percent+'% TODAY</span>':''}<div class="shop-preview">${shopItemPreview(user,item)}</div><b>${esc(item.name)}</b><span class="shop-rarity">${esc(shop.RARITIES[item.rarity].name)} ${esc(item.type)}</span><div class="shop-buy">${owned?`<a class="button ghost small" href="/profile?customize=1">Owned · Equip</a>`:paused?'<span class="muted">Shop paused</span>':`<form method="post" action="/shop/buy" data-confirm="Buy ${esc(item.name)} for ${esc(money(price.priceCents))}? Shop purchases cannot be refunded." data-confirm-title="Buy this item?" data-confirm-label="Buy"><input type="hidden" name="type" value="${item.type}"><input type="hidden" name="itemId" value="${esc(item.id)}"><button class="button primary small" type="submit"${balance<price.priceCents?' title="Not enough Tokens"':''}>${base.tokenIcon('tiny')}${tokenNumber(price.priceCents)}${price.featured?' <s>'+tokenNumber(price.fullCents)+'</s>':''}</button></form>`}${vip&&!paused?giftPop(item.type,item.id,item.name,price.priceCents):''}</div></article>`};
   const grid=type?`${type==='background'?'<p class="shop-tab-intro">Backgrounds show behind your player card and at the top of your profile. Buy once, switch any time in Customize Profile.</p>':''}${(()=>{const list=(lineup.byType[type]||[]).map(x=>shop.findItem(type,x.id)).filter(Boolean);return `${list.length?`<section class="shop-grid">${list.map(card).join('')}</section>`:'<div class="panel shop-empty"><b>Nothing here today</b><span>Come back after the next shop reset.</span></div>'}`})()}`:'';
@@ -399,7 +399,7 @@ function shopPage(db,user,tabKey='avatars',message=''){
   </main>`}),db,user);
 }
 function walletPage(db,user,message='',filter='all'){
-  const available=userBalance(db,user.id), locked=userLockedBalance(db,user.id), total=available+locked;
+  const available=balanceOf(db,user.id), locked=userLockedBalance(db,user.id), total=available+locked;
   const streamer=Boolean(user.streamerMode?.enabled),hideBalance=streamer&&user.streamerMode?.hideBalance,hideAmounts=hideBalance||(streamer&&user.streamerMode?.hideEarnings);
   const shown=(cents)=>hideBalance?'•••• Tokens':money(cents);
   const groups={
@@ -465,9 +465,9 @@ function profilePage(db,user,target=user,message=''){
   const self=user.id===target.id,s=userStats(db,target.id),m=markerFor(db,user.id,target.id);
   const streamer=self&&Boolean(user.streamerMode?.enabled),hideName=streamer&&user.streamerMode?.hideUsername,hideEarnings=streamer&&user.streamerMode?.hideEarnings;
   const shownDisplay=hideName?'Streamer':(target.displayName||target.username),shownUsername=hideName?'hidden':target.username,shownDiscord=hideName?'hidden':target.discordUsername;
-  const encounters=db.matches.filter(x=>x.status==='settled'&&participantForView(x,user.id)&&participantForView(x,target.id)&&sideFor(x,user.id)&&sideFor(x,target.id)&&sideFor(x,user.id)!==sideFor(x,target.id)).length;
+  const encounters=matchesOf(db,target.id).filter(x=>x.status==='settled'&&participantForView(x,user.id)&&participantForView(x,target.id)&&sideFor(x,user.id)&&sideFor(x,target.id)&&sideFor(x,user.id)!==sideFor(x,target.id)).length;
   const connections=target.connections||{};
-  const history=db.matches.filter(x=>x.status==='settled'&&participantForView(x,target.id)&&!historyHidden(target,x)).slice().sort((x,y)=>new Date(y.settledAt||y.createdAt)-new Date(x.settledAt||x.createdAt)).slice(0,12);
+  const history=matchesOf(db,target.id).filter(x=>x.status==='settled'&&participantForView(x,target.id)&&!historyHidden(target,x)).slice().sort((x,y)=>new Date(y.settledAt||y.createdAt)-new Date(x.settledAt||x.createdAt)).slice(0,12);
   const tournamentHistory=(db.tournaments||[]).filter(t=>!t.deletedAt).map(t=>{
     tournamentEngine.ensureTournament(t);
     const entrant=(t.entrants||[]).find(item=>tournamentEngine.entrantPlayerIds(db,t,item.id).includes(target.id));
@@ -522,13 +522,14 @@ function matchesPage(db,user,message='',filters={}){
     else if(/^\d+$/.test(entry))out=out.filter(m=>String(m.entryCents)===entry);
     return out.slice().reverse();
   };
-  const availableAll=db.matches.filter(m=>m.status==='waiting'&&!participantForView(m,user.id)&&m.visibility!=='private');
-  const ongoingAll=db.matches.filter(m=>['ready','active','confirming','disputed','staff_review'].includes(m.status)&&m.visibility!=='private'&&m.spectatorVisible!==false);
+  const open=openMatches(db);
+  const availableAll=open.filter(m=>m.status==='waiting'&&!participantForView(m,user.id)&&m.visibility!=='private');
+  const ongoingAll=open.filter(m=>['ready','active','confirming','disputed','staff_review'].includes(m.status)&&m.visibility!=='private'&&m.spectatorVisible!==false);
   const available=applyFilters(availableAll),ongoing=applyFilters(ongoingAll),shown=tab==='ongoing'?ongoing:available;
-  const mine=db.matches.filter(m=>participantForView(m,user.id)&&!historyHidden(user,m)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0)).slice(0,5);
+  const mine=matchesOf(db,user.id).filter(m=>participantForView(m,user.id)&&!historyHidden(user,m)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0)).slice(0,5);
   // The 5 latest opponents; a newer one pushes the oldest out. "Clear" hides everyone so far.
   const recentMap=new Map(),recentClearedAt=Date.parse(user.recentOpponentsClearedAt||0)||0;
-  for(const m of db.matches.slice().reverse()){
+  for(const m of matchesOf(db,user.id).slice().reverse()){
     if(m.status!=='settled'||!participantForView(m,user.id))continue;
     if(recentClearedAt&&(Date.parse(m.settledAt||m.createdAt||0)||0)<=recentClearedAt)continue;
     const side=sideFor(m,user.id);
@@ -587,7 +588,7 @@ function createMatchPage(db,user,message='',presetIndex=null,draft=null){
   // While legacy Tokens are frozen every paid match is a backed match: entries come from backed
   // Tokens or Real Money (1 Token = $1) and the winner is paid Real Money.
   const cashMode=!require('./finance').legacyUsable(db),cashLib=require('./cash'),cashBal=cashLib.cashBalances(db,user.id),feePct=cashMode?Number(require('./financeAdmin').settings(db).cashFeePercent):10;
-  const balance=cashMode?cashBal.available+cashLib.tokenStakeCents(db,user.id):userBalance(db,user.id),choices=rosterChoices(db,user);
+  const balance=cashMode?cashBal.available+cashLib.tokenStakeCents(db,user.id):balanceOf(db,user.id),choices=rosterChoices(db,user);
   const min=cashMode?Math.max(Number(db.settings.minimumEntryCents||50),cashLib.CASH_MIN_STAKE):Number(db.settings.minimumEntryCents||50),max=cashMode?Math.min(Number(db.settings.maximumEntryCents||100000),cashLib.CASH_MAX_STAKE):Number(db.settings.maximumEntryCents||100000);
   const cashTermsNeeded=cashMode&&!require('./terms').accepted(db,user,'cash');
   const personalMax=user.maxEntryCents?Math.min(max,Number(user.maxEntryCents)):max;
@@ -1127,9 +1128,9 @@ function monthStartMs(nowMs=Date.now()){const d=new Date(nowMs);return Date.UTC(
 function nextMonthStartMs(nowMs=Date.now()){const d=new Date(nowMs);return Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)}
 function matchHistoryPage(db,user,filters={}){
   const start=monthStartMs(),tab=['all','won','lost','refunded','live'].includes(filters.tab)?filters.tab:'all';
-  const mine=db.matches.filter(m=>matchPlayerIds(m).includes(user.id)&&Date.parse(m.createdAt||0)>=start&&!historyHidden(user,m)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0));
+  const mine=matchesOf(db,user.id).filter(m=>matchPlayerIds(m).includes(user.id)&&Date.parse(m.createdAt||0)>=start&&!historyHidden(user,m)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0));
   const rows=mine.map(m=>({m,o:matchOutcomeFor(db,m,user.id)}));
-  const oldCount=db.matches.filter(m=>matchPlayerIds(m).includes(user.id)&&['settled','cancelled','no_contest'].includes(String(m.status))&&!historyHidden(user,m)&&Date.now()-matchEndMs(m)>HISTORY_KEEP_MS).length;
+  const oldCount=matchesOf(db,user.id).filter(m=>matchPlayerIds(m).includes(user.id)&&['settled','cancelled','no_contest'].includes(String(m.status))&&!historyHidden(user,m)&&Date.now()-matchEndMs(m)>HISTORY_KEEP_MS).length;
   const counts={all:rows.length};for(const r of rows)counts[r.o.key]=(counts[r.o.key]||0)+1;
   const shown=tab==='all'?rows:rows.filter(r=>r.o.key===tab);
   const won=counts.won||0,lost=counts.lost||0,net=rows.filter(r=>r.o.finished).reduce((s,r)=>s+r.o.net,0);

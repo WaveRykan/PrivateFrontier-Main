@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { id, now } = require('./store');
+const { id, now, sessionByHash, userById } = require('./store');
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -55,9 +55,10 @@ function findSession(db, token) {
   if (!token || typeof token !== 'string' || token.length > 200) return null;
   const hash = hashToken(token);
   const nowMs = Date.now();
-  const session = (db.sessions || []).find((s) => (s.tokenHash === hash || (s.token && s.token === token)) && new Date(s.expiresAt).getTime() > nowMs);
+  // Looked up by hash instead of scanning every session (same rules as before).
+  const session = sessionByHash(db, hash, token).find((s) => (s.tokenHash === hash || (s.token && s.token === token)) && new Date(s.expiresAt).getTime() > nowMs);
   if (!session) return null;
-  const user = (db.users || []).find((u) => u.id === session.userId) || null;
+  const user = userById(db, session.userId);
   if (!user) return null;
   const last = Date.parse(session.lastSeenAt || session.createdAt || 0);
   if (Number.isFinite(last) && nowMs - last > sessionIdleLimitMs(db, user)) return null;
