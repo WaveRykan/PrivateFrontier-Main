@@ -25,6 +25,7 @@ function financePage(db, user, session, message = '') {
   const checklist = fa.launchChecklist(db);
   const ready = checklist.every((c) => c.ok);
   const live = fa.realMoneyActive(db);
+  const salesList = fa.tokenSalesChecklist(db), salesReady = salesList.every((c) => c.ok), salesOn = fa.tokenSalesActive(db);
   const lock = owner && mfaFresh ? '' : ' disabled';
   const stat = (label, value, sub, tone = '') => `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></article>`;
   const sources = fa.fundingSources(db);
@@ -73,10 +74,10 @@ function financePage(db, user, session, message = '') {
   return base.layout({ title: 'Finance · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">${notice(message)}
     <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Finance</h1><p class="muted">Financial settings, the real-money switch, grants and staff budgets. Every change needs the owner and a two-step code.</p></div></section>
     ${base.adminNav('finance', db, user)}
-    ${s.emergencyPause ? '<section class="sec-alert" role="alert"><b>Real-money activity is paused.</b><span>New cash matches, funded promotions and payouts are stopped. Balances and records are untouched.</span></section>' : ''}
+    ${s.emergencyPause ? '<section class="sec-alert" role="alert"><b>Real-money activity is paused.</b><span>New Token sales, cash matches, funded promotions and payouts are stopped. Balances and records are untouched.</span></section>' : ''}
     <section class="admin-command-stats sec-stats">
       ${stat('REAL MONEY', live ? 'On' : 'Off', ready ? 'all launch conditions met' : checklist.filter((c) => !c.ok).length + ' launch conditions open', live ? 'warn' : 'good')}
-      ${stat('TOKEN PRICE', '1 Token = $1', 'fixed, fully backed', '')}
+      ${stat('TOKEN SALES', salesOn ? 'On' : 'Off', '1 Token = $1 · ' + (salesOn ? 'players can buy' : salesList.filter((c) => !c.ok).length + ' conditions open'), salesOn ? 'good' : '')}
       ${stat('TWO-STEP CODES', mfaOn ? (mfaFresh ? 'Confirmed' : 'On') : 'Not set up', mfaOn ? 'for financial changes' : 'needed for every change', mfaOn ? 'good' : 'warn')}
       ${stat('WAITING GRANTS', String(pending.length), 'cancellable until they run', pending.length ? 'warn' : '')}
     </section>
@@ -86,7 +87,13 @@ function financePage(db, user, session, message = '') {
         ${owner ? `<form method="post" action="/admin/finance/legal" class="fin-stack"><label class="field"><span>Record the legal approval (who, which countries, date)</span><textarea name="note" rows="2" maxlength="500"${lock}>${esc(s.legalNote || '')}</textarea></label><button class="secondary small" type="submit"${lock}>Save legal approval</button></form>
         <form method="post" action="/admin/finance/switch" data-confirm="Change the real-money switch?" class="fin-stack"><input type="hidden" name="realMoneyEnabled" value="${s.realMoneyEnabled ? '0' : '1'}"><button class="${s.realMoneyEnabled ? 'danger' : 'primary'}" type="submit"${lock}${!s.realMoneyEnabled && !ready ? ' disabled title="Every launch condition must be met first"' : ''}>${s.realMoneyEnabled ? 'Switch real money off' : 'Switch real money on'}</button></form>` : ''}</div></section>
     </div>
-    ${owner ? `<section class="panel" id="pause"><div class="panel-head"><div><h3>Emergency pause</h3><span>Stops new cash matches, funded promotions and payouts at once. Nothing is deleted; refunds keep working.</span></div></div><div class="panel-body"><form method="post" action="/admin/finance/pause" class="fin-inline" data-confirm="${s.emergencyPause ? 'Resume real-money activity?' : 'Pause all new real-money activity now?'}" data-confirm-tone="danger"><input type="hidden" name="paused" value="${s.emergencyPause ? '0' : '1'}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required${lock}><button class="${s.emergencyPause ? 'primary' : 'danger'}" type="submit"${lock}>${s.emergencyPause ? 'Resume' : 'Pause now'}</button></form></div></section>` : ''}
+    <section class="panel" id="token-sales"><div class="panel-head"><div><h3>Token sales: conditions</h3><span>Buying Tokens and paid gift cards for real money. Separate from cash-prize matches and withdrawals, which stay off until the full launch conditions above are met.</span></div><span class="pill ${salesOn ? 'good' : ''}">${salesOn ? 'On' : 'Off'}</span></div><div class="panel-body">
+      <ul class="fin-checklist">${salesList.map((c) => `<li class="${c.ok ? 'ok' : 'todo'}"><span aria-hidden="true">${c.ok ? '✓' : '✕'}</span>${esc(c.label)}</li>`).join('')}</ul>
+      ${s.providerApprovedAt ? `<p class="muted">Approval recorded ${esc(String(s.providerApprovedAt).slice(0, 10))}: ${esc(s.providerApprovalNote)}</p>` : ''}
+      ${owner ? `<form method="post" action="/admin/finance/provider-approval" class="fin-stack"><label class="field"><span>Record the provider's written approval (provider, what was approved, reference, date)</span><textarea name="note" rows="2" maxlength="500"${lock}>${esc(s.providerApprovalNote || '')}</textarea></label><button class="secondary small" type="submit"${lock}>Save provider approval</button></form>
+      <form method="post" action="/admin/finance/token-sales" data-confirm="${s.tokenSalesEnabled ? 'Stop Token sales?' : 'Start selling Tokens for real money?'}" class="fin-stack"><input type="hidden" name="tokenSalesEnabled" value="${s.tokenSalesEnabled ? '0' : '1'}"><button class="${s.tokenSalesEnabled ? 'danger' : 'primary'}" type="submit"${lock}${!s.tokenSalesEnabled && !salesReady ? ' disabled title="Every condition must be met first"' : ''}>${s.tokenSalesEnabled ? 'Stop Token sales' : 'Start Token sales'}</button></form>` : ''}
+    </div></section>
+    ${owner ? `<section class="panel" id="pause"><div class="panel-head"><div><h3>Emergency pause</h3><span>Stops new Token sales, cash matches, funded promotions and payouts at once. Nothing is deleted; refunds keep working.</span></div></div><div class="panel-body"><form method="post" action="/admin/finance/pause" class="fin-inline" data-confirm="${s.emergencyPause ? 'Resume real-money activity?' : 'Pause all new real-money activity now?'}" data-confirm-tone="danger"><input type="hidden" name="paused" value="${s.emergencyPause ? '0' : '1'}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required${lock}><button class="${s.emergencyPause ? 'primary' : 'danger'}" type="submit"${lock}>${s.emergencyPause ? 'Resume' : 'Pause now'}</button></form></div></section>` : ''}
     <section class="panel" id="settings"><div class="panel-head"><div><h3>Financial settings</h3><span>Limits for withdrawals, holds, reserves and owner safety. Saved values apply to new actions.</span></div></div><div class="panel-body">${settingsForm}</div></section>
     ${positionPanel(db, owner, lock)}
     ${sandboxPanel(db, owner, lock)}
@@ -225,7 +232,7 @@ function providersPanel(db, owner, lock) {
       <tr><td>XSOLLA_MERCHANT_ID</td><td>${yes(xc.merchantId)}</td></tr>
       <tr><td>Mode</td><td>${xc.sandbox ? 'Sandbox (test payments only)' : 'Live (only when real money is switched on)'}</td></tr>
       <tr><td>Webhook URL for Xsolla</td><td><code>${esc(site)}/api/payments/webhook/xsolla</code></td></tr>
-      <tr><td>Catalog items in Xsolla (SKU and USD price must match)</td><td>${pkgs.map((p) => `<code>${esc(x.skuForPackage(p))}</code> at ${usd(p.priceCents)}`).join(', ') || 'no packages'} · <a href="/admin/finance/xsolla/check">Check Xsolla setup</a></td></tr>
+      <tr><td>Catalog items in Xsolla (SKU and USD price must match)</td><td>${pkgs.map((p) => `<code>${esc(x.skuForPackage(p))}</code> at ${usd(p.priceCents)}`).join(', ') || 'no packages'} · <a href="/admin/finance/xsolla/check">Check Xsolla setup</a> · <a href="/admin/finance/xsolla/diagnose">Diagnose checkout</a></td></tr>
       <tr><td>PayDo</td><td>${paydo.configured() ? 'configured' : 'not configured'} · IPN <code>${esc(site)}/api/payments/ipn/paydo</code></td></tr>
     </tbody></table></div>
     <p class="muted">Xsolla payments count as clearing money until a payout is verified with Xsolla: the payout must be listed as paid in Xsolla's payout report, and each transaction is checked again with Xsolla. ${captured.length} payment(s), ${usd(capturedCents)}, are waiting.</p>
@@ -249,7 +256,48 @@ function xsollaCheckPage(db, user, r) {
     </tbody></table></div></section>
     <section class="panel xs-check"><div class="panel-head"><div><h3>Token packages in Xsolla's catalog</h3><span>Each package needs an enabled item with this SKU and the same USD price.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>SKU</th><th>Price</th><th>Result</th></tr></thead><tbody>${r.packages.map((p) => `<tr><td><code>${esc(p.sku)}</code></td><td>${usd(p.priceCents)}</td><td>${p.ok ? '<span class="fin-status fin-status-done">found (' + esc(p.kind) + ')</span>' : '<b>' + esc(p.problem || 'not checked') + '</b>'}</td></tr>`).join('') || '<tr><td colspan="3" class="sec-empty">No packages, or Xsolla is not configured.</td></tr>'}</tbody></table></div></section>
     ${recent.length ? `<section class="panel xs-check"><div class="panel-head"><div><h3>Recent checkout errors from Xsolla</h3><span>Give the request id to Xsolla support if an error is unclear.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Order</th><th>Xsolla answer</th></tr></thead><tbody>${recent.map((o) => `<tr><td>${t(o.xsollaError.at)}</td><td>${esc(o.id)}</td><td>${esc([o.xsollaError.status, o.xsollaError.errorCode, o.xsollaError.errorMessage || o.xsollaError.reason].filter((v) => v != null && v !== '').join(' · '))}<small>${esc([o.xsollaError.sku && 'SKU ' + o.xsollaError.sku, o.xsollaError.location, o.xsollaError.transactionId && 'request id ' + o.xsollaError.transactionId].filter(Boolean).join(' · '))}</small></td></tr>`).join('')}</tbody></table></div></section>` : ''}
-    <p><a class="button secondary" href="/admin/finance#providers">Back to Finance</a></p>
+    <p><a class="button primary" href="/admin/finance/xsolla/diagnose">Diagnose checkout</a> <a class="button secondary" href="/admin/finance#providers">Back to Finance</a></p>
+  </main>` });
+}
+
+// Owner checkout diagnostic: Xsolla's answer to six token requests, what it means, the request
+// profile switch and a ready message for Xsolla Support (request ids included).
+function xsollaDiagnosePage(db, user, session, r) {
+  const s = fa.settings(db);
+  const lock = mfa.enabled(user) && mfa.fresh(session, s.mfaWindowMinutes) ? '' : ' disabled';
+  const xs = require('./xsolla');
+  const v = r.verdict || { kind: 'config', text: '' };
+  const tone = v.kind === 'ok' ? 'fin-ok' : 'sec-alert';
+  const rows = (r.results || []).map((x) => `<tr><td>${esc(x.label)}<small>${esc(x.sentFields)}</small></td><td>${x.ok ? '<span class="fin-status fin-status-done">token issued</span>' : `<span class="fin-status fin-status-failed">HTTP ${esc(x.status)}${x.errorCode != null ? ' · ' + esc(x.errorCode) : ''}</span>`}</td><td>${esc(x.errorMessage || '')}</td><td><code>${esc(x.transactionId || '')}</code></td></tr>`).join('');
+  const ids = (r.results || []).filter((x) => x.transactionId).map((x) => '- ' + x.label + ': HTTP ' + x.status + ', code ' + x.errorCode + ', request ID ' + x.transactionId).join('\n');
+  const support = `Hello Xsolla Support,
+
+Project ID ${r.projectId || '317537'}, ${r.sandbox ? 'sandbox' : 'live'} mode. Creating a payment token with the Catalog API
+POST https://store.xsolla.com/api/v3/project/${r.projectId || '317537'}/admin/payment/token (Basic auth: project ID + API key)
+fails with HTTP 422, [0401-2000] "Exception with PayStation service".
+
+What we verified:
+- The API key is accepted (the Catalog admin API returns our items).
+- SKU ${r.sku || ''} exists, is enabled and has an enabled USD price of $${((r.priceCents || 0) / 100).toFixed(2)}.
+- We send sandbox: true, user.id, user.country (or the X-User-Ip header) and purchase.items [{sku, quantity: 1}].
+- Your own minimal documented example fails the same way.
+
+Our requests today:
+${ids || '- (no request IDs returned)'}
+
+Please tell us what Pay Station rejected, whether Pay Station is activated for this project (sandbox and live), and whether anything is pending on our account (licensing agreement, project verification, payment methods). We want to accept cards, PayPal and local methods for a virtual currency (1 Token = $1).
+
+Thank you.`;
+  return base.layout({ title: 'Xsolla checkout diagnostic · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">
+    <section class="page-head"><div><div class="eyebrow">FINANCE</div><h1>Xsolla checkout diagnostic</h1><p class="muted">${r.sandbox ? 'Sandbox' : 'Live'} mode · project ${esc(r.projectId || '—')}. Each request below only creates an unpaid order at Xsolla; nothing is charged.</p></div><a class="button ghost small" href="/admin/finance#providers">← Finance</a></section>
+    <section class="${tone}" role="status"><b>${v.kind === 'ok' ? 'Checkout works' : v.kind === 'code' ? 'Fixable in TokenBlox' : v.kind === 'provider' ? 'Needs Xsolla' : 'Setup needed'}</b><span>${esc(v.text)}</span></section>
+    ${r.catalog ? `<section class="panel xs-check"><div class="table-wrap"><table class="sec-table"><tbody><tr><td>Catalog item ${esc(r.sku || '')}</td><td>${r.catalog.ok ? '<span class="fin-status fin-status-done">ok</span> ' + esc(r.catalog.kind || '') : '<span class="fin-status fin-status-failed">problem</span> ' + esc(r.catalog.problem || '')}</td></tr><tr><td>Checkout request profile in use</td><td>${esc((xs.REQUEST_PROFILES[s.xsollaRequestProfile] || xs.REQUEST_PROFILES.full).label)}</td></tr></tbody></table></div></section>` : ''}
+    ${rows ? `<section class="panel xs-check"><div class="panel-head"><div><h3>Token requests</h3><span>Request IDs identify each call for Xsolla Support.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Request</th><th>Answer</th><th>Message</th><th>Request ID</th></tr></thead><tbody>${rows}</tbody></table></div></section>` : ''}
+    <section class="panel"><div class="panel-head"><div><h3>Checkout request profile</h3><span>Use the shape Xsolla accepts. Webhooks match orders by Xsolla's order id either way.</span></div></div><div class="panel-body">
+      <form method="post" action="/admin/finance/xsolla/profile" class="fin-inline"><label class="field"><span>Profile</span><select name="profile"${lock}>${Object.entries(xs.REQUEST_PROFILES).map(([k, p]) => `<option value="${esc(k)}"${(v.profile || s.xsollaRequestProfile) === k ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label><button class="primary" type="submit"${lock}>Use this profile</button></form>
+      ${lock ? '<p class="muted">Enter your two-step code on the Finance page to change it.</p>' : ''}</div></section>
+    ${v.kind !== 'ok' ? `<section class="panel"><div class="panel-head"><div><h3>Message for Xsolla Support</h3><span>Copy it into Publisher Account → Support, or email your account manager.</span></div></div><div class="panel-body"><textarea class="xs-support" rows="18" readonly>${esc(support)}</textarea><button class="secondary small" type="button" data-copy="${esc(support)}">Copy message</button></div></section>` : ''}
+    <p><a class="button secondary" href="/admin/finance/xsolla/diagnose">Run again</a></p>
   </main>` });
 }
 
@@ -271,4 +319,4 @@ function mfaRecoveryPage(user, codes) {
     <section class="panel"><div class="panel-body"><ul class="fin-recovery">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ul><a class="button primary" href="/admin/finance">Done</a></div></section></main>` });
 }
 
-module.exports = { financePage, mfaSetupPage, mfaRecoveryPage, xsollaCheckPage };
+module.exports = { xsollaDiagnosePage, financePage, mfaSetupPage, mfaRecoveryPage, xsollaCheckPage };

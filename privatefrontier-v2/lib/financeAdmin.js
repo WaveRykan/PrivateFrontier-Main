@@ -46,7 +46,14 @@ const DEFAULTS = {
   staffBudgets: {},
   legalApprovedAt: null,
   legalApprovedBy: null,
-  legalNote: ''
+  legalNote: '',
+  // Token sales (buying Tokens and paid gift cards) open on their own, before cash play:
+  // they need a live provider that approved TokenBlox, not payouts, KYC or the gaming lawyer.
+  tokenSalesEnabled: false,
+  xsollaRequestProfile: 'full', // lib/xsolla.js REQUEST_PROFILES; chosen after the checkout diagnostic
+  providerApprovedAt: null,
+  providerApprovedBy: null,
+  providerApprovalNote: ''
 };
 
 // [key, label, min, max, unit] for the numeric settings form. Money is entered in dollars or
@@ -112,6 +119,37 @@ function launchChecklist(db) {
 function anyCashCountry(db) {
   try { return Boolean(require('./countries').anyCashCountry(db)); } catch { return false; }
 }
+// What must be true before Tokens can be sold for real money. Cash-prize matches and
+// withdrawals still need the full launch checklist above.
+function tokenSalesChecklist(db) {
+  const s = settings(db);
+  const providers = require('./payments'), security = require('./security');
+  return [
+    ['provider', 'A payment provider is connected with LIVE credentials (not sandbox)', providers.liveProviderConfigured()],
+    ['approval', 'The payment provider approved TokenBlox in writing: agreement signed, project live (owner records it)', Boolean(s.providerApprovedAt)],
+    ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
+    ['countries', 'At least one country allows buying Tokens (Admin → Countries)', (() => { try { return require('./countries').anyCountryFor(db, 'token_purchase'); } catch { return false; } })()],
+    ['edge', 'Buyer countries come from Cloudflare (TRUST_PROXY=cloudflare and CF_EDGE_SECRET)', String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && Boolean(security.edgeSecret())],
+    ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
+    ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
+  ].map(([key, label, ok]) => ({ key, label, ok }));
+}
+// Buying Tokens / paid gift cards: on in the development sandbox (test money), when real money
+// is fully on, or when the owner switched Token sales on with every condition above met.
+function tokenSalesActive(db) {
+  const s = settings(db);
+  if (s.emergencyPause) return false;
+  if (realMoneyActive(db)) return true;
+  return Boolean(s.tokenSalesEnabled && tokenSalesChecklist(db).every((c) => c.ok));
+}
+function recordProviderApproval(db, owner, note) {
+  const n = String(note || '').trim().slice(0, 500);
+  if (n.length < 20) return { error: 'Describe the approval (provider, what they approved, reference or date): at least 20 characters.' };
+  db.settings.finance = { ...(db.settings.finance || {}), providerApprovedAt: now(), providerApprovedBy: owner.id, providerApprovalNote: n };
+  audit(db, { actorUserId: owner.id, action: 'finance_provider_approval_recorded', targetType: 'settings', targetId: 'finance', after: { note: n } });
+  return { ok: true };
+}
+
 function realMoneyActive(db) {
   const s = settings(db);
   // Development sandbox (lib/sandbox.js, never in production): test money only.
@@ -150,6 +188,15 @@ function saveSettings(db, owner, body) {
     const want = body.realMoneyEnabled === '1';
     if (want && !launchChecklist(db).every((c) => c.ok)) return { error: 'Real money cannot be switched on yet: every launch condition must be met first.' };
     next.realMoneyEnabled = want;
+  }
+  if (body.xsollaRequestProfile !== undefined) {
+    if (!require('./xsolla').REQUEST_PROFILES[body.xsollaRequestProfile]) return { error: 'Unknown Xsolla request profile.' };
+    next.xsollaRequestProfile = body.xsollaRequestProfile;
+  }
+  if (body.tokenSalesEnabled !== undefined) {
+    const want = body.tokenSalesEnabled === '1';
+    if (want && !tokenSalesChecklist(db).every((c) => c.ok)) return { error: 'Token sales cannot be switched on yet: every condition must be met first.' };
+    next.tokenSalesEnabled = want;
   }
   db.settings.finance = { ...(db.settings.finance || {}), ...next };
   audit(db, { actorUserId: owner.id, action: 'finance_settings_updated', targetType: 'settings', targetId: 'finance', before, after: settings(db) });
@@ -353,4 +400,4 @@ function runDueActions(db, nowMs = Date.now()) {
   return changed;
 }
 
-module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, paidTokensExist, saveSettings, setEmergencyPause, recordLegalApproval, fundingSources, fundingLeft, setStaffBudget, staffBudget, fundStaffBudget, defundStaffBudget, staffGrant, grant, executeGrant, cancelPending, runDueActions };
+module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, tokenSalesChecklist, tokenSalesActive, recordProviderApproval, paidTokensExist, saveSettings, setEmergencyPause, recordLegalApproval, fundingSources, fundingLeft, setStaffBudget, staffBudget, fundStaffBudget, defundStaffBudget, staffGrant, grant, executeGrant, cancelPending, runDueActions };

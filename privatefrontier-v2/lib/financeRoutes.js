@@ -22,6 +22,15 @@ async function handle(ctx) {
     const report = await require('./xsolla').setupReport(db, auth.user, req);
     return send(res, 200, views.xsollaCheckPage(db, auth.user, report)), true;
   }
+  // Owner checkout diagnostic (GET, so it may call Xsolla): six token requests, their answers
+  // and what they mean. Creates only unpaid orders at Xsolla; charges nothing.
+  if (req.method === 'GET' && pathname === '/admin/finance/xsolla/diagnose') {
+    const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
+    if (!roles.isOwner(auth.user)) return back('Only the owner can run the Xsolla diagnostic.', '#providers');
+    const report = await require('./xsolla').diagnose(db, auth.user, req);
+    await require('./security').serialize(async () => { fa.ensure(db).xsollaDiagnostics = [...(fa.ensure(db).xsollaDiagnostics || []), { at: new Date().toISOString(), byUserId: auth.user.id, verdict: report.verdict, results: report.results }].slice(-10); saveDb(db); });
+    return send(res, 200, views.xsollaDiagnosePage(db, auth.user, auth.session, report)), true;
+  }
   if (req.method !== 'POST') return false;
   const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
   const body = await parseBody(req);
@@ -93,6 +102,21 @@ async function handle(ctx) {
     const r = fa.saveSettings(db, auth.user, { realMoneyEnabled: body.realMoneyEnabled === '1' ? '1' : '0' });
     if (!r.error) saveDb(db);
     return back(r.error || (body.realMoneyEnabled === '1' ? 'Real money switched on.' : 'Real money switched off.'), '#launch');
+  }
+  if (pathname === '/admin/finance/xsolla/profile') {
+    const r = fa.saveSettings(db, auth.user, { xsollaRequestProfile: String(body.profile || '') });
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Xsolla checkout now uses: ' + require('./xsolla').REQUEST_PROFILES[body.profile].label + '.', '#providers');
+  }
+  if (pathname === '/admin/finance/token-sales') {
+    const r = fa.saveSettings(db, auth.user, { tokenSalesEnabled: body.tokenSalesEnabled === '1' ? '1' : '0' });
+    if (!r.error) saveDb(db);
+    return back(r.error || (body.tokenSalesEnabled === '1' ? 'Token sales switched on.' : 'Token sales switched off.'), '#token-sales');
+  }
+  if (pathname === '/admin/finance/provider-approval') {
+    const r = fa.recordProviderApproval(db, auth.user, body.note);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Provider approval recorded.', '#token-sales');
   }
   if (pathname === '/admin/finance/legal') {
     const r = fa.recordLegalApproval(db, auth.user, body.note);

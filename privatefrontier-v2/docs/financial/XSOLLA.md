@@ -164,10 +164,52 @@ Sandbox payments are never paid out, so the payout verification can only be test
 
 ## 6. Tests
 
-- `npm run test:xsolla`: 13 steps over HTTP on the real server in sandbox mode. It uses Xsolla's documented combined payloads, signed webhooks, and a stand-in for the Catalog token, refund, transaction-details and payout-report APIs.
+- `npm run test:xsolla`: 19 steps over HTTP on the real server in sandbox mode. It uses Xsolla's documented combined payloads, signed webhooks, and a stand-in for the Catalog token, refund, transaction-details and payout-report APIs.
 - `npm run test:financepg`: the `xsolla` scenario sends the combined payloads to real PostgreSQL.
 
-## 7. Still needed from Xsolla
+## 7. Checkout diagnostic (error 422 / 0401-2000)
+
+`0401-2000 Exception with PayStation service` is not in Xsolla's published error list: the
+Store service accepted the request and Pay Station refused to create the payment. To tell a
+TokenBlox problem from an Xsolla one, the owner opens **Admin → Finance → Xsolla → Diagnose
+checkout** (`/admin/finance/xsolla/diagnose`). With the server's own credentials it asks for a
+token in six ways for the first package and shows Xsolla's answer and request ID for each:
+
+| Request | Shows |
+|---|---|
+| Xsolla's minimal example with a country | whether Pay Station works at all |
+| minimal example with the buyer's public IP | whether the IP route works |
+| minimal example, country US | whether it depends on the country |
+| TokenBlox's full request | what checkout sends |
+| full request without `custom_parameters` / without `settings` | which optional part Xsolla refuses |
+
+Verdicts: **Checkout works**; **Fixable in TokenBlox** (choose the request profile Xsolla
+accepts on the same page, `settings.finance.xsollaRequestProfile`; webhooks still match orders
+through Xsolla's order id); **Needs Xsolla** (even the minimal documented example fails: the
+page shows a ready message for Xsolla Support with the request IDs). Each run creates only an
+unpaid order at Xsolla and is kept in `finance.xsollaDiagnostics`.
+
+## 8. Going live (Token sales)
+
+Token sales open on their own, before cash play (`financeAdmin.tokenSalesActive`). Admin →
+Finance → **Token sales: conditions** must all be ticked, then the owner presses Start:
+
+1. Xsolla LIVE credentials on the production server: `XSOLLA_PROJECT_ID`, `XSOLLA_MERCHANT_ID`,
+   `XSOLLA_API_KEY` (company-wide), `XSOLLA_WEBHOOK_SECRET`, and **no** `XSOLLA_SANDBOX`.
+2. Xsolla's written approval (agreement signed, project live) recorded by the owner.
+3. At least one country allows "Buying Tokens" (Admin → Countries).
+4. Buyer countries from Cloudflare: `TRUST_PROXY=cloudflare`, `CF_EDGE_SECRET` (24+ characters)
+   and a Cloudflare Transform Rule that adds the header `X-TokenBlox-Edge: <CF_EDGE_SECRET>`.
+5. PostgreSQL for finance records (`FINANCE_DATABASE_URL`, Railway PostgreSQL).
+6. The owner's two-step codes.
+
+In Xsolla Publisher Account: the webhook URL `https://tokenblox.site/api/payments/webhook/xsolla`
+with the same secret, the live catalog items with the package SKUs and USD prices, and the
+payment methods to offer (cards, PayPal, Apple Pay, Google Pay, local methods). Cash-prize
+matches and withdrawals stay off: they need the full launch conditions (payout provider,
+identity checks, legal approval).
+
+## 9. Still needed from Xsolla
 
 1. **The merchant ID, a company-wide API key and the webhook secret.**
 2. **Catalog items** for the packages (SKUs above), priced in USD.

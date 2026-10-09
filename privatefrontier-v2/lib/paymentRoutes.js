@@ -39,7 +39,7 @@ async function handle(ctx) {
 
   if (pathname === '/wallet/buy') {
     const auth = requireUser(req, res, db); if (!auth) return true;
-    const open = fa.realMoneyActive(db);
+    const open = fa.tokenSalesActive(db);
     if (req.method === 'GET') return send(res, 200, views.buyPage(db, auth.user, open, url.searchParams.get('msg') || '')), true;
     if (req.method !== 'POST') return false;
     const body = await parseBody(req);
@@ -89,6 +89,8 @@ async function handle(ctx) {
     if (!order || order.userId !== auth.user.id) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
     const paydo = require('./paydo');
     const back = (msg) => (redirect(res, '/wallet/orders/' + order.id + (msg ? '?msg=' + encodeURIComponent(msg) : '')), true);
+    // Checkout never opens while Token sales are off (switched off or paused after the order was made).
+    if (order.status === 'created' && ['tokens', 'giftcard'].includes(order.kind) && !fa.tokenSalesActive(db)) return back('Buying Tokens is paused right now. Nothing was charged.');
     if (order.provider === 'xsolla' && order.status === 'created') {
       // Xsolla: a server-side Pay Station token (valid 24 hours), reused while it is fresh.
       const xsolla = require('./xsolla');
@@ -96,7 +98,7 @@ async function handle(ctx) {
       if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
       invoiceInFlight.add(order.id);
       let r;
-      try { r = await xsolla.createToken(order, auth.user, { req }); } finally { invoiceInFlight.delete(order.id); }
+      try { r = await xsolla.createToken(order, auth.user, { req, profile: fa.settings(db).xsollaRequestProfile }); } finally { invoiceInFlight.delete(order.id); }
       if (r.error) {
         // Xsolla's own error (code, message, request id) is kept on the order for the owner and
         // Xsolla support; the player sees a plain message.

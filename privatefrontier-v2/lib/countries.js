@@ -44,6 +44,7 @@ function allowed(db, code, feature) {
   return DEFAULT[feature];
 }
 function anyCashCountry(db) { return COUNTRIES.some((c) => allowed(db, c.code, 'cash_match')); }
+function anyCountryFor(db, feature) { return COUNTRIES.some((c) => allowed(db, c.code, feature)); }
 
 // The network country, only from Cloudflare through the verified edge.
 function networkCountry(req) {
@@ -121,4 +122,4 @@ function setResidence(db, user, code) {
   return { ok: true };
 }
 
-module.exports = { COUNTRIES, NAME, FEATURES, FEATURE_KEYS, MONEY, allowed, anyCashCountry, networkCountry, residence, blockMessage, siteAllowedPath, setRules, setUnknownSite, setResidence, config };
+module.exports = { COUNTRIES, NAME, FEATURES, FEATURE_KEYS, MONEY, allowed, anyCashCountry, anyCountryFor, networkCountry, residence, blockMessage, siteAllowedPath, setRules, setUnknownSite, setResidence, config };

@@ -302,6 +302,47 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
   assert.ok(db.auditLog.filter((a) => a.action === 'finance_settings_updated').length >= 2, 'every settings change is in the audit history');
 })();
 
+// Token sales open on their own (before cash play), but only with a LIVE provider that approved
+// TokenBlox, PostgreSQL, Cloudflare countries, an allowed country and the owner's two-step codes.
+(function tokenSalesNeedEveryCondition() {
+  const db = ownerSeed();
+  const keys = ['XSOLLA_PROJECT_ID', 'XSOLLA_API_KEY', 'XSOLLA_WEBHOOK_SECRET', 'XSOLLA_SANDBOX', 'TRUST_PROXY', 'CF_EDGE_SECRET'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const fstore = require('../lib/financeStore'), realStatus = fstore.status;
+  const open = () => fa.tokenSalesChecklist(db).filter((c) => !c.ok).map((c) => c.key);
+  try {
+    assert.equal(fa.tokenSalesActive(db), false, 'off by default');
+    assert.deepEqual(open(), ['provider', 'approval', 'countries', 'edge', 'storage', 'mfa']);
+    assert.ok(/cannot be switched on/.test(fa.saveSettings(db, owner(db), { tokenSalesEnabled: '1' }).error), 'the switch is refused while conditions are open');
+    // A sandbox provider never counts as live.
+    Object.assign(process.env, { XSOLLA_PROJECT_ID: '317537', XSOLLA_API_KEY: 'k'.repeat(24), XSOLLA_WEBHOOK_SECRET: 's'.repeat(24), XSOLLA_SANDBOX: '1' });
+    assert.ok(open().includes('provider'), 'Xsolla in sandbox is not a live provider');
+    delete process.env.XSOLLA_SANDBOX;
+    assert.ok(!open().includes('provider'), 'Xsolla with live credentials counts');
+    assert.ok(/at least 20/.test(fa.recordProviderApproval(db, owner(db), 'ok').error));
+    assert.ok(fa.recordProviderApproval(db, owner(db), 'Xsolla: licensing agreement signed, project 317537 live, 2026-10-10').ok);
+    db.settings.countries = { byCountry: { IL: { token_purchase: true } } };
+    Object.assign(process.env, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: 'e'.repeat(32) });
+    owner(db).mfa = { enabledAt: new Date().toISOString(), secret: 'x' };
+    assert.deepEqual(open(), ['storage'], 'only PostgreSQL is left');
+    fstore.status = () => ({ enabled: true, ok: true });
+    assert.deepEqual(open(), []);
+    assert.equal(fa.tokenSalesActive(db), false, 'still off until the owner switches it on');
+    assert.ok(fa.saveSettings(db, owner(db), { tokenSalesEnabled: '1' }).ok);
+    assert.equal(fa.tokenSalesActive(db), true, 'Token sales are on');
+    assert.equal(fa.realMoneyActive(db), false, 'cash-prize matches and withdrawals stay off');
+    db.settings.finance.emergencyPause = true;
+    assert.equal(fa.tokenSalesActive(db), false, 'the emergency pause stops sales');
+    db.settings.finance.emergencyPause = false;
+    fstore.status = () => ({ enabled: true, ok: false });
+    assert.equal(fa.tokenSalesActive(db), false, 'a finance database that is down stops sales');
+    assert.ok(db.auditLog.some((a) => a.action === 'finance_provider_approval_recorded'));
+  } finally {
+    fstore.status = realStatus;
+    for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  }
+})();
+
 (function staffGrantsUsePrefundedBudgets() {
   const db = ownerSeed();
   const mod = db.users.find((u) => u.id === 'usr_08');
