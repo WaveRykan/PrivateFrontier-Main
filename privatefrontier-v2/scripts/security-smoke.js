@@ -26,21 +26,21 @@ function makeDb() {
     { id: 'usr_p2', username: 'PlayerTwo', discordId: '100000000000000004', createdAt: iso }
   );
   const out = normalizeDb(db);
-  for (const u of out.users) appendLedger(out, { userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Seed' });
+  for (const u of out.users) appendLedger(out, { legacySeed: true, userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Seed' });
   return out;
 }
 
 (function ledgerRefusesBadAmounts() {
   const db = makeDb();
-  for (const bad of [NaN, Infinity, 1.5, 1e12, '12abc']) assert.throws(() => appendLedger(db, { userId: 'usr_p1', amountCents: bad, type: 'test_credit' }), /invalid amount/, 'refuses ' + bad);
-  assert.throws(() => appendLedger(db, { userId: 'usr_ghost', amountCents: 100, type: 'test_credit' }), /unknown player/);
-  assert.throws(() => appendLedger(db, { userId: 'usr_p1', amountCents: 100, type: '' }), /without a type/);
+  for (const bad of [NaN, Infinity, 1.5, 1e12, '12abc']) assert.throws(() => appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: bad, type: 'test_credit' }), /invalid amount/, 'refuses ' + bad);
+  assert.throws(() => appendLedger(db, { legacySeed: true, userId: 'usr_ghost', amountCents: 100, type: 'test_credit' }), /unknown player/);
+  assert.throws(() => appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: 100, type: '' }), /without a type/);
   assert.equal(userBalance(db, 'usr_p1'), 10000, 'refused entries leave no trace');
 })();
 
 (function ledgerSealCatchesHandEdits() {
   const db = makeDb();
-  appendLedger(db, { userId: 'usr_p1', amountCents: -500, type: 'match_lock', matchId: 'mat_x' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: -500, type: 'match_lock', matchId: 'mat_x' });
   assert.ok(security.verifyLedger(db).ok, 'a ledger written by TokenBlox checks out');
   const copy = JSON.parse(JSON.stringify(db));
   copy.ledger[1].amountCents = 999999;
@@ -75,16 +75,16 @@ function makeDb() {
 (function integrityFindsDuplicatedMoney() {
   const db = makeDb();
   db.matches.push({ id: 'mat_d1', creatorId: 'usr_p1', joinerId: 'usr_p2', creatorPlayerIds: ['usr_p1'], joinerPlayerIds: ['usr_p2'], status: 'settled', entryCents: 500, reports: [{ reporterId: 'usr_p1', winnerId: 'usr_p1' }, { reporterId: 'usr_p1', winnerId: 'usr_p1' }] });
-  appendLedger(db, { userId: 'usr_p1', amountCents: -500, type: 'match_lock', matchId: 'mat_d1' });
-  appendLedger(db, { userId: 'usr_p2', amountCents: -500, type: 'match_lock', matchId: 'mat_d1' });
-  appendLedger(db, { userId: 'usr_p1', amountCents: 900, type: 'match_prize', matchId: 'mat_d1' });
-  appendLedger(db, { userId: 'usr_p1', amountCents: 900, type: 'match_prize', matchId: 'mat_d1' });
-  appendLedger(db, { userId: 'usr_a2', amountCents: -500, type: 'match_lock', matchId: 'mat_d1' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: -500, type: 'match_lock', matchId: 'mat_d1' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p2', amountCents: -500, type: 'match_lock', matchId: 'mat_d1' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: 900, type: 'match_prize', matchId: 'mat_d1' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: 900, type: 'match_prize', matchId: 'mat_d1' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_a2', amountCents: -500, type: 'match_lock', matchId: 'mat_d1' });
   db.giftCards.push({ id: 'gft_1', maxRedemptions: 1, redemptions: [{ userId: 'usr_p1' }, { userId: 'usr_p1' }] });
   db.giveaways.push({ id: 'gvw_1', title: 'Test', winnerIds: ['usr_p2'], status: 'ended' });
-  appendLedger(db, { userId: 'usr_p1', amountCents: 300, type: 'giveaway_prize', giveawayId: 'gvw_1' });
-  appendLedger(db, { userId: 'usr_p1', amountCents: -100, type: 'tip_sent', tipId: 'tip_1' });
-  appendLedger(db, { userId: 'usr_p2', amountCents: 400, type: 'tip_received', tipId: 'tip_1' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: 300, type: 'giveaway_prize', giveawayId: 'gvw_1' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: -100, type: 'tip_sent', tipId: 'tip_1' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p2', amountCents: 400, type: 'tip_received', tipId: 'tip_1' });
   const keys = security.integrityCheck(db).map((i) => i.key.split(':')[0]);
   for (const k of ['double_prize', 'overpaid', 'double_report', 'orphan_lock', 'gift_overused', 'gift_double_redeem', 'giveaway_not_winner', 'tip_overpaid']) assert.ok(keys.includes(k), 'finds ' + k);
   assert.ok(!keys.includes('ledger_tampered'), 'every entry was written properly');
@@ -95,9 +95,9 @@ function makeDb() {
   const db = makeDb();
   const m = { id: 'mat_r1', creatorId: 'usr_p1', joinerId: 'usr_p2', creatorPlayerIds: ['usr_p1'], joinerPlayerIds: ['usr_p2'], status: 'active', entryCents: 500, events: [] };
   db.matches.push(m);
-  appendLedger(db, { userId: 'usr_p1', amountCents: -500, type: 'match_lock', matchId: m.id });
-  appendLedger(db, { userId: 'usr_p2', amountCents: -500, type: 'match_lock', matchId: m.id });
-  appendLedger(db, { userId: 'usr_p2', amountCents: -500, type: 'match_lock', matchId: m.id }); // a doubled lock from the old race
+  appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: -500, type: 'match_lock', matchId: m.id });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p2', amountCents: -500, type: 'match_lock', matchId: m.id });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p2', amountCents: -500, type: 'match_lock', matchId: m.id }); // a doubled lock from the old race
   _test.refund(db, m, 'Test refund');
   assert.equal(userBalance(db, 'usr_p1'), 10000);
   assert.equal(userBalance(db, 'usr_p2'), 10000, 'everything held is returned, never more');
@@ -216,7 +216,7 @@ function makeDb() {
   db.settings.security.staffDailyMintCents = 100000;
   const mod = db.users.find((u) => u.id === 'usr_a2'), owner = db.users.find((u) => u.id === 'usr_a1');
   assert.equal(security.staffMintCheck(db, mod, 60000), '');
-  appendLedger(db, { userId: 'usr_p1', amountCents: 60000, type: 'admin_adjustment', actorUserId: mod.id });
+  appendLedger(db, { legacySeed: true, userId: 'usr_p1', amountCents: 60000, type: 'admin_adjustment', actorUserId: mod.id });
   assert.match(security.staffMintCheck(db, mod, 50000), /daily limit/);
   assert.ok(db.securityEvents.some((e) => e.type === 'staff_mint_limit'));
   db.giftCards.push({ id: 'gft_x', createdByUserId: mod.id, amountCents: 1000, maxRedemptions: 50, createdAt: new Date().toISOString() });
@@ -228,6 +228,7 @@ function makeDb() {
   const giftCards = require('../lib/giftcards');
   const db = makeDb();
   const mod = db.users.find((u) => u.id === 'usr_a2');
+  require('./helpers/fund').fundBusiness(db, 100); require('./helpers/fund').fundStaff(db, mod, 10);
   const card = giftCards.createGiftCards(db, mod, { amountTokens: 5 }).cards[0];
   assert.match(giftCards.redeemGiftCard(db, mod, card.code).error, /you created/);
   assert.ok(giftCards.redeemGiftCard(db, db.users.find((u) => u.id === 'usr_p1'), card.code).ok !== false);

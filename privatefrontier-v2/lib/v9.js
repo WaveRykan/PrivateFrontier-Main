@@ -167,7 +167,7 @@ function eligibleCompetitiveUser(user,entryCents,db){
   if(!user||user.bannedAt||['restricted','suspended'].includes(String(user.accountStanding||'good')))return false;
   const globalMax=Number(db.settings.maximumEntryCents||100000);
   const personalMax=Number(user.maxEntryCents||globalMax);
-  return Number(entryCents)<=Math.min(globalMax,personalMax)&&userBalance(db,user.id)>=Number(entryCents);
+  return Number(entryCents)<=Math.min(globalMax,personalMax)&&entryBalance(db,user.id,backedMatchesNow(db))>=Number(entryCents);
 }
 function queuePlatformCompatible(a,b){
   const x=String(a||'both'),y=String(b||'both');
@@ -275,10 +275,15 @@ function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryC
     resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,
     createdAt:now(),joinedAt:now()
   };
+  if(isCashMatch(old)){match.prizeCurrency='USD';if(old.cashTest)match.cashTest=true;}
+  if(isFreeMatch(old))match.free=true;
   db.matches.push(match);
   const note=double?'Double rematch entry locked':'Rematch entry locked';
-  appendLedger(db,{userId:match.creatorId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note});
-  appendLedger(db,{userId:match.joinerId,amountCents:-entryCents,type:'match_lock',matchId:match.id,note});
+  // Each captain's country was checked with their own request when they voted (voteNextMatch).
+  const checked=(uid)=>Boolean(old.nextVoteChecks&&old.nextVoteChecks[uid]&&Date.now()-Date.parse(old.nextVoteChecks[uid])<=NEXT_MATCH_WINDOW_MS);
+  const a=lockEntry(db,match,db.users.find(u=>u.id===match.creatorId),entryCents,note,{countryChecked:checked(match.creatorId)});
+  const b=a.error?a:lockEntry(db,match,db.users.find(u=>u.id===match.joinerId),entryCents,note,{countryChecked:checked(match.joinerId)});
+  if(a.error||b.error){refund(db,match,'Rematch could not start: '+(a.error||b.error));return {error:a.error||b.error};}
   addSystem(match,lockedText,'rematch_offer',actor.id,{sourceMatchId:old.id,offerId});
   for(const uid of all)notify(db,uid,'match_found',double?'Double rematch ready':'Rematch ready',notifyText,'/matches/'+match.id);
   return {match};
@@ -294,15 +299,17 @@ function nextMatchOpen(m,nowMs=Date.now()){
   return Boolean(m)&&m.status==='settled'&&!m.tournamentId&&m.source!=='tournament'&&!m.nextMatchId&&nowMs<nextMatchClosesAt(m);
 }
 function nextMatchEntry(m,type){return type==='double'?Number(m.entryCents||0)*2:Number(m.entryCents||0);}
-function voteNextMatch(db,old,user,type){
+function voteNextMatch(db,old,user,type,req=null){
   type=type==='double'?'double':'rematch';
   if(!old||!matchPlayerIds(old).includes(user.id))return {error:'Only players from this match can pick Rematch or Double.'};
   if(old.source==='tournament'||old.tournamentId)return {error:'Tournament matches advance the bracket and cannot be replayed.'};
   if(old.nextMatchId)return {match:db.matches.find(x=>x.id===old.nextMatchId)||null,already:true};
   if(!nextMatchOpen(old))return {error:'Rematch and Double are open for 2 minutes after a match. Create a new match instead.'};
+  if(isFreeMatch(old)&&type==='double')return {error:'Double is not available in free matches. Pick Rematch.'};
   const entryCents=nextMatchEntry(old,type);
   if(entryCents>Number(db.settings.maximumEntryCents||100000))return {error:'Double would go over the highest allowed entry ('+money(Number(db.settings.maximumEntryCents||100000))+').'};
   if(!eligibleCompetitiveUser(user,entryCents,db))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
+  if(isCashMatch(old)){const problem=require('./cash').stakeProblem(db,user,entryCents,{req,testOverride:Boolean(old.cashTest)});if(problem)return {error:problem};old.nextVoteChecks={...(old.nextVoteChecks||{}),[user.id]:now()};}
   const votes=old.nextVotes=old.nextVotes&&typeof old.nextVotes==='object'?old.nextVotes:{rematch:[],double:[]};
   for(const k of ['rematch','double'])votes[k]=(Array.isArray(votes[k])?votes[k]:[]).filter(uid=>uid!==user.id);
   votes[type].push(user.id);
@@ -327,8 +334,9 @@ function expectedEntry(m,uid){
   const covers=Object.values(m.coveredBy||{}).filter(x=>x===uid).length;
   return Number(m.entryCents||0)*(1+covers);
 }
-function entryPaid(db,m,uid){const c=coveredBy(m,uid);return c?hasEntryLock(db,m.id,c):hasEntryLock(db,m.id,uid);}
-function coverTeammate(db,m,captain,mateId){
+// A free match has no entry: a player is in once the match started or they pressed Ready.
+function entryPaid(db,m,uid){if(isFreeMatch(m))return Boolean(m.startedAt)||(m.readyUserIds||[]).includes(uid);const c=coveredBy(m,uid);return c?hasEntryLock(db,m.id,c):hasEntryLock(db,m.id,uid);}
+function coverTeammate(db,m,captain,mateId,req=null){
   if(!m||m.mode!=='2v2')return {error:'Only 2v2 matches have teammates to cover.'};
   if(m.source==='tournament'||m.tournamentId)return {error:'Tournament matches are free, so there is nothing to cover.'};
   if(!['waiting','ready'].includes(String(m.status)))return {error:'You can cover your teammate only when you create or join the match.'};
@@ -338,9 +346,10 @@ function coverTeammate(db,m,captain,mateId){
   if(coveredBy(m,mateId))return {error:'This teammate is already covered.'};
   if(hasEntryLock(db,m.id,mateId))return {error:'Your teammate already paid their entry.'};
   const entry=Number(m.entryCents||0);
-  if(userBalance(db,captain.id)<entry)return {error:'You need '+money(entry)+' available to cover your teammate.'};
+  if(entryBalance(db,captain.id,isCashMatch(m))<entry)return {error:'You need '+money(entry)+' available to cover your teammate.'};
   const mate=db.users.find(u=>u.id===mateId);
-  appendLedger(db,{userId:captain.id,amountCents:-entry,type:'match_lock',matchId:m.id,note:'Covered entry for @'+(mate?.username||'teammate')});
+  const locked=lockEntry(db,m,captain,entry,'Covered entry for @'+(mate?.username||'teammate'),{req});
+  if(locked.error)return {error:locked.error};
   m.coveredBy={...(m.coveredBy||{}),[mateId]:captain.id};
   addSystem(m,'@'+captain.username+' covers @'+(mate?.username||'teammate')+'\'s entry.','cover',captain.id,{mateId});
   notify(db,mateId,'match_joined','Your entry is covered','@'+captain.username+' paid your '+money(entry)+' entry. Press Ready without paying.','/matches/'+m.id);
@@ -348,6 +357,8 @@ function coverTeammate(db,m,captain,mateId){
   return {ok:true};
 }
 function hasEntryLock(db,matchId,userId){
+  const m=db.matches.find(x=>x.id===matchId);
+  if(isCashMatch(m))return Boolean(m.cashStakes?.[userId]);
   return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_lock');
 }
 function hasEntryRefund(db,matchId,userId){
@@ -359,6 +370,27 @@ function supportMessage(request,{user=null,role='user',content='',attachments=[]
   const m={id:id('smsg'),authorUserId:user?.id||null,authorDiscordId:user?.discordId||null,authorName:user?.username||'TokenBlox',authorRole:role,source,kind,content:String(content||'').trim().slice(0,2000),attachments:Array.isArray(attachments)?attachments:[],createdAt:now(),discordDeliveredAt:null};
   request.messages.push(m);request.updatedAt=m.createdAt;return m;
 }
+// What a player can put into a Token match: legacy Tokens only (backed Tokens play for Real
+// Money in cash-prize matches), and nothing while the owner has frozen legacy Tokens.
+function matchBalance(db,userId){return require('./finance').spendable(db,userId,['promo'])}
+// With legacy Tokens frozen (owner decision), every paid match is a backed match: entries come
+// from backed Tokens or Real Money (the player chooses) and the prize is Real Money (lib/cash.js).
+function backedMatchesNow(db){return !require('./finance').legacyUsable(db)}
+function isCashMatch(m){return m?.prizeCurrency==='USD'}
+// Free match: no entry and no prize (no Tokens or money move at all); it still counts for rating,
+// ranks, streaks and history. On unless the owner switches it off (settings.freeMatches=false).
+function isFreeMatch(m){return m?.free===true}
+function freeMatchesOn(db){return db.settings?.freeMatches!==false}
+// What a player can put into a match of this kind.
+function entryBalance(db,userId,cash){if(!cash)return matchBalance(db,userId);const c=require('./cash');return c.cashBalances(db,userId).available+c.tokenStakeCents(db,userId);}
+// Locks one entry (or a covered teammate's) for any kind of match. Returns {error} or {ok}.
+function lockEntry(db,m,user,cents,note,opts={}){
+  if(isFreeMatch(m))return {ok:true};
+  if(isCashMatch(m))return require('./cash').lockStake(db,m,user,cents,{testOverride:Boolean(m.cashTest),req:opts.req||null,source:opts.source,countryChecked:Boolean(opts.countryChecked)});
+  if(matchBalance(db,user.id)<cents)return {error:'You need '+money(cents)+' available.'};
+  require('./finance').debit(db,{userId:user.id,amountCents:cents,type:'match_lock',matchId:m.id,note});
+  return {ok:true};
+}
 function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
   if(![match.creatorId,match.joinerId].includes(winnerId))return false;
@@ -367,13 +399,15 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   const players=matchPlayerIds(match);
   if(!winners.length||players.length<2)return false;
   const tournamentMatch=match.source==='tournament'||Boolean(match.tournamentId);
+  const cashMatch=match.prizeCurrency==='USD';
+  if(cashMatch){const r=require('./cash').settleCash(db,match,winners);if(r.error)return false;}
   // The pool is what the players actually have locked in this match, so a payout can never
   // be bigger than the entries that were paid.
-  const pool=tournamentMatch?0:players.reduce((sum,uid)=>sum+Math.max(0,entryHeld(db,match.id,uid)),0);
-  const fee=tournamentMatch?0:Math.round(pool*Number(db.settings.platformFeePercent||10)/100);
-  const prize=tournamentMatch?0:pool-fee;
+  const pool=tournamentMatch||cashMatch?0:players.reduce((sum,uid)=>sum+Math.max(0,entryHeld(db,match.id,uid)),0);
+  const fee=tournamentMatch||cashMatch?0:Math.round(pool*Number(db.settings.platformFeePercent||10)/100);
+  const prize=tournamentMatch||cashMatch?0:pool-fee;
   const winnerPayouts=[];
-  if(!tournamentMatch){
+  if(!tournamentMatch&&!cashMatch){
     // Each winner gets the prize in proportion to the entry they put in (a captain who covered
     // a teammate gets that teammate's share); equal entries split equally as before.
     const shares=winners.map(uid=>Math.max(0,entryHeld(db,match.id,uid))),shareTotal=shares.reduce((a,b)=>a+b,0);
@@ -383,16 +417,17 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
       const extra=remainder>0&&(shareTotal===0||shares[i]>0)?1:0;remainder-=extra;
       const payout=parts[i]+extra;
       if(payout<=0){winnerPayouts.push({userId:uid,amountCents:0,covered:true});continue;}
-      appendLedger(db,{userId:uid,amountCents:payout,type:'match_prize',matchId:match.id,note:'Match prize'});
-      winnerPayouts.push({userId:uid,amountCents:payout});
+      // Own stake back in its own funding pools, the rest (won from opponents) as promo.
+      const paid=require('./finance').payPrize(db,{matchId:match.id,userId:uid,payout,note:'Match prize'});
+      winnerPayouts.push({userId:uid,amountCents:payout,pools:paid.pools});
     }
-    appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% TokenBlox platform fee'});
+    if(!isFreeMatch(match))appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% TokenBlox platform fee'});
   }
   match.status='settled';match.winnerId=winnerId;match.winnerPlayerIds=[...winners];match.winnerPayouts=winnerPayouts;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
   const label=match.mode==='2v2'?'Winning team':'Winner';
   addSystem(match,tournamentMatch
     ?'Tournament match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. The bracket will advance automatically.'
-    :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+money(prize)+' paid across the winning side.',
+    :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+(isFreeMatch(match)?'Free match: no prize, the result counts for ranks.':money(prize)+' paid across the winning side.'),
     'settled',winnerId,{feeCents:fee,reason,tournamentId:match.tournamentId||null});
   audit(db,{actorUserId:by==='players'?winnerId:null,action:tournamentMatch?'tournament_match_settled':'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason,tournamentId:match.tournamentId||null}});
   progression.onMatchSettled(db,match);
@@ -405,7 +440,7 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
       const teammateId=match.mode==='2v2'?sideIds(match,side).find(uid=>uid!==captainId):null;
       const teamId=side==='creator'?match.creatorTeamId:match.joinerTeamId;
       captain.lastMatchSettings={
-        mode:match.mode,region:match.region,ruleset:match.ruleset,firstTo:match.firstToLabel||match.firstTo,entryCents:match.entryCents,
+        mode:match.mode,region:match.region,ruleset:match.ruleset,firstTo:match.firstToLabel||match.firstTo,entryCents:match.entryCents,free:isFreeMatch(match),
         platformPreference:match.platformPreference,strictPlatformLock:Boolean(match.strictPlatformLock),
         visibility:match.visibility,spectatorVisible:match.spectatorVisible!==false,
         rosterChoice:match.mode==='2v2'&&teamId&&teammateId?teamId+'|'+teammateId:null
@@ -441,12 +476,14 @@ function openMatchExpiryMs(db,match){
 function refund(db,match,reason='Match cancelled',status='cancelled'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
   const players=matchPlayerIds(match),refunded=[];
+  if(match.prizeCurrency==='USD'){require('./cash').refundCash(db,match);refunded.push(...Object.keys(match.cashStakes||{}));}
   for(const uid of players){
     // Returns exactly what is still held for this player (an entry locked again by an owner
     // decision change included), never more than was taken.
     const held=entryHeld(db,match.id,uid);
     if(held>0){
-      appendLedger(db,{userId:uid,amountCents:held,type:'match_refund',matchId:match.id,note:reason});
+      // Back into exactly the funding pools the entry came from.
+      require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:reason});
       refunded.push(uid);
     }
   }
@@ -455,6 +492,12 @@ function refund(db,match,reason='Match cancelled',status='cancelled'){
   audit(db,{action:'match_refund',targetType:'match',targetId:match.id,after:{reason,status,refundedPlayerIds:refunded}});
   for(const uid of players)notify(db,uid,'match_cancelled','Match cancelled',reason+(refunded.includes(uid)?' Your locked entry was refunded.':' No Token entry had been locked from your account.'),'/matches/'+match.id);
   return true;
+}
+// Tokens a player owes after an owner decision change took back a prize they had already
+// spent. Recorded for staff (Admin → Analytics); balances never go below zero.
+function owed(db,userId,cents,matchId,reason){
+  const f=require('./financeAdmin').ensure(db);f.receivables=Array.isArray(f.receivables)?f.receivables:[];
+  f.receivables.push({id:id('rcv'),userId,amountCents:cents,matchId,reason,createdAt:now(),settledAt:null});
 }
 function qualifyReferrals(db,userId){
   const referral=db.referrals.find(r=>r.referredUserId===userId&&r.status==='pending');
@@ -465,7 +508,12 @@ function qualifyReferrals(db,userId){
   referral.status='qualified';referral.qualifiedAt=now();
   referral.rewardCents=Math.max(0,Number(db.settings.referralRewardCents||0));
   if(referral.rewardCents>0){
-    appendLedger(db,{userId:referral.referrerUserId,amountCents:referral.rewardCents,type:'referral_reward',referralId:referral.id,note:'Qualified referral reward'});
+    // A referral reward is a backed grant from business funds. When TokenBlox cannot back it,
+    // it is recorded as not paid (never as unbacked Tokens).
+    const economy=require('./economy');
+    const held=economy.reserve(db,{key:'referral:'+referral.id,amountCents:referral.rewardCents,from:'business',reason:'Referral reward'});
+    if(held.error){referral.rewardStatus='unfunded';referral.rewardNote=held.error;referral.rewardCents=0;}
+    else{const paid=economy.payFromReserve(db,'referral:'+referral.id,{userId:referral.referrerUserId,amountCents:referral.rewardCents,type:'referral_reward',fundingRef:'referral:'+referral.id,idemKey:'referral:'+referral.id,note:'Qualified referral reward',ledgerRefs:{referralId:referral.id}});referral.rewardStatus=paid.ok?'paid':'unfunded';}
   }
   notify(db,referral.referrerUserId,'referral','Referral qualified',referral.rewardCents>0?('You earned '+money(referral.rewardCents)+' for a qualified referral.'):'A referred player completed legitimate verified activity.','/referrals');
   audit(db,{actorUserId:userId,action:'referral_qualified',targetType:'referral',targetId:referral.id,after:{rewardCents:referral.rewardCents}});
@@ -560,7 +608,9 @@ function applyDeadlines(db,match){
   }
   return changed;
 }
-function createMatch(db,user,raw={}){
+function createMatch(db,user,raw={},opts={}){
+  // opts.testCash (code only, never from a request): lets the unit tests open cash matches while real money is off.
+  const testCash=Boolean(opts.testCash)&&process.env.NODE_ENV!=='production';
   const mode=String(raw.mode||'1v1'),region=String(raw.region||user.mainRegion||'EU'),ruleset=String(raw.ruleset||'Standard');
   const ftFormat=require('./score').parseLabel(raw.firstToLabel||raw.firstTo||5);
   const firstTo=ftFormat?ftFormat.firstTo:NaN,firstToLabel=ftFormat?ftFormat.label:'';
@@ -583,15 +633,29 @@ function createMatch(db,user,raw={}){
   // entryPreset is a preset amount in cents, "custom" (use customEntryTokens) or "allin".
   // Older forms sent only customEntryTokens / allIn, which still work.
   const entryChoice=String(raw.entryPreset||'');
-  let entryCents=Number(raw.entryCents||(/^\d+$/.test(entryChoice)?entryChoice:0)||100);
+  // Free match: chosen explicitly (entryPreset=free or prizeType=free).
+  // (raw.free===true only comes from saved settings: Quick Match after a free match.)
+  const free=entryChoice==='free'||String(raw.prizeType||'')==='free'||raw.free===true;
+  if(free&&!freeMatchesOn(db))return {error:'Free matches are switched off right now.'};
+  let entryCents=free?0:Number(raw.entryCents||(/^\d+$/.test(entryChoice)?entryChoice:0)||100);
   const customGiven=raw.customEntryTokens!==undefined&&String(raw.customEntryTokens).trim()!=='';
-  if(entryChoice==='custom')entryCents=customGiven?Math.round(Number(raw.customEntryTokens)*100):NaN;
+  if(free)entryCents=0;
+  else if(entryChoice==='custom')entryCents=customGiven?Math.round(Number(raw.customEntryTokens)*100):NaN;
   else if(!entryChoice&&customGiven)entryCents=Math.round(Number(raw.customEntryTokens)*100);
   // 2v2 entry: "split" (each pays their own entry, prize split) or "cover" (the captain pays
   // both entries and takes the whole prize; the teammate needs no balance).
-  const coverMate=mode==='2v2'&&String(raw.teammateEntry||'')==='cover'&&teammate;
-  if(entryChoice==='allin'||String(raw.allIn||'')==='1')entryCents=coverMate?Math.floor(userBalance(db,user.id)/2):Math.min(...creatorPlayerIds.map(uid=>userBalance(db,uid)));
+  const coverMate=!free&&mode==='2v2'&&String(raw.teammateEntry||'')==='cover'&&teammate;
+  // Backed (cash-prize) match: chosen explicitly, or every paid match while legacy Tokens are
+  // frozen. Entries are backed Tokens or Real Money (1 Token = $1); the prize is Real Money.
+  const cashMatch=!free&&(String(raw.prizeType||'')==='cash'||(String(raw.prizeType||'')!=='legacy'&&backedMatchesNow(db)));
+  const bal=(uid)=>entryBalance(db,uid,cashMatch);
+  if(!free&&(entryChoice==='allin'||String(raw.allIn||'')==='1'))entryCents=coverMate?Math.floor(bal(user.id)/2):Math.min(...creatorPlayerIds.map(uid=>bal(uid)));
   if(entryChoice==='custom'&&!Number.isFinite(entryCents))return {error:'Type how many Tokens you want to put in.'};
+  if(cashMatch){
+    if(raw.cashEntryDollars!==undefined&&String(raw.cashEntryDollars).trim()!=='')entryCents=Math.round(Number(raw.cashEntryDollars)*100);
+    const problem=require('./cash').stakeProblem(db,user,coverMate?entryCents*2:entryCents,{testOverride:testCash,req:opts.req||null});
+    if(problem)return {error:problem};
+  }
   const min=Number(db.settings.minimumEntryCents||50),globalMax=Number(db.settings.maximumEntryCents||100000);
   const rosterMax=Math.min(...creatorPlayerIds.map(uid=>{const u=db.users.find(x=>x.id===uid);return Number(u?.maxEntryCents||globalMax)}),globalMax);
   const max=Math.min(globalMax,rosterMax);
@@ -599,11 +663,12 @@ function createMatch(db,user,raw={}){
     :!db.settings.regions.includes(region)?'Invalid region.'
     :!db.settings.rulesets.includes(ruleset)?'Invalid ruleset.'
     :!ftFormat||!(db.settings.firstToOptions||[]).includes(firstToLabel)?'Pick one of the First to options.'
+    :free?''
     :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
     :entryCents>globalMax?'Entry exceeds the platform maximum.'
     :entryCents>max?'Entry exceeds a roster member’s personal maximum entry setting.'
-    :coverMate&&userBalance(db,user.id)<entryCents*2?'To cover your teammate you need '+money(entryCents*2)+' available (both entries).'
-    :!coverMate&&creatorPlayerIds.some(uid=>userBalance(db,uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.'
+    :coverMate&&bal(user.id)<entryCents*2?'To cover your teammate you need '+money(entryCents*2)+' available (both entries).'
+    :!coverMate&&creatorPlayerIds.some(uid=>bal(uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.'
     :'';
   if(invalid)return {error:invalid};
   const limitBlock=matchLimitBlock(db,creatorPlayerIds);
@@ -612,13 +677,15 @@ function createMatch(db,user,raw={}){
   if(robloxLinkMissing(db,creatorPlayerIds))return {error:'Link your Roblox account first (Settings → Connections). Every player on your side needs one.'};
   if(invited&&creatorPlayerIds.includes(invited.id))return {error:'You cannot challenge your own teammate.'};
   const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,firstToLabel,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||20)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
+  if(cashMatch){match.prizeCurrency='USD';match.cashTest=testCash||undefined;}
+  if(free)match.free=true;
   db.matches.push(match);
-  appendLedger(db,{userId:user.id,amountCents:-entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
-  addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'created',user.id);
-  if(coverMate){const c=coverTeammate(db,match,user,teammate.id);if(c.error){refund(db,match,'Cover failed: '+c.error);return {error:c.error};}}
+  {const r=lockEntry(db,match,user,entryCents,'Entry locked',{source:raw.stakeSource,req:opts.req||null});if(r.error){db.matches=db.matches.filter(m=>m!==match);return {error:r.error};}}
+  addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+(free?'. Free match: no entry, no prize; the result counts for ranks.':'. Captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.')),'created',user.id);
+  if(coverMate){const c=coverTeammate(db,match,user,teammate.id,opts.req||null);if(c.error){refund(db,match,'Cover failed: '+c.error);return {error:c.error};}}
   if(invited){addSystem(match,'@'+user.username+' challenged @'+invited.username+'. Only @'+invited.username+' can join this match.','challenge',user.id);notify(db,invited.id,'match_found','You were challenged','A player challenged you to a '+mode+' match: '+money(entryCents)+' per player. Join or decline before it expires.','/matches/'+match.id);}
   else if(visibility==='private')addSystem(match,'Private join code created. It expires if nobody joins in time.','private_code',user.id);
-  user.lastMatchSettings={mode,region,ruleset,firstTo:firstToLabel,entryCents,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
+  user.lastMatchSettings={mode,region,ruleset,firstTo:firstToLabel,entryCents,free,platformPreference,strictPlatformLock,visibility,spectatorVisible,rosterChoice};
   const presetName=String(raw.savePresetName||'').trim().slice(0,24);
   if(presetName){
     user.savedMatchPresets=Array.isArray(user.savedMatchPresets)?user.savedMatchPresets:[];
@@ -947,8 +1014,9 @@ async function handle(ctx){
     if(key==='roblox'&&linkedAccounts.activeMatchFor(db,auth.user.id))return back('Finish or cancel your current match before disconnecting Roblox.');
     if(p.unlinkFeeCents){
       if(featurePaused(db,'transactions'))return back('Token account changes are temporarily unavailable.');
-      if(userBalance(db,auth.user.id)<p.unlinkFeeCents)return back('You need '+money(p.unlinkFeeCents)+' to disconnect '+p.label+'.');
-      appendLedger(db,{userId:auth.user.id,amountCents:-p.unlinkFeeCents,type:'roblox_unlink',note:p.label+' account unlink fee',actorUserId:auth.user.id});
+      const body=await parseBody(req);
+      const paid=require('./economy').sell(db,auth.user,{sku:'service:unlink:'+key,name:p.label+' account unlink',priceCents:p.unlinkFeeCents,category:'services',type:'roblox_unlink',note:p.label+' account unlink fee',payWith:body.payWith==='cash'?'cash':'tokens',requestKey:body.requestKey||null,deliver:()=>{}});
+      if(paid.error)return back(paid.error.replace(/^You need/,'You need')+' (to disconnect '+p.label+')');
     }
     const before={...c};
     auth.user.connections[key]={connected:false,username:null,userId:null,connectedAt:null,previousUserId:c.userId||null,relinkAvailableAt:p.relinkCooldownHours?new Date(Date.now()+p.relinkCooldownHours*3600000).toISOString():null};
@@ -1023,6 +1091,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const m=db.settings.maintenance||{};
     if(m.enabled||m.transactions||m.giftCards)return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redemption is temporarily unavailable.')+'#redeem'),true;
+    {const cb=require('./countries').blockMessage(db,req,auth.user,'giftcard_redeem');if(cb)return redirect(res,'/wallet?msg='+encodeURIComponent(cb)+'#redeem'),true;}
     const body=await parseBody(req),result=giftCards.redeemGiftCard(db,auth.user,body.code);
     if(result.error){if(result.counted)saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent(result.error)+'#redeem'),true}
     saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redeemed: '+money(result.card.amountCents)+' added to your wallet.')),true;
@@ -1035,14 +1104,36 @@ async function handle(ctx){
   if(req.method==='POST'&&pathname==='/admin/gift-cards'){
     const auth=requirePermission(req,res,db,'gift_cards');if(!auth)return true;
     const body=await parseBody(req);
-    const cardValue=Math.round(Number(body.amountTokens||0)*100)*Math.max(1,Math.floor(Number(body.quantity||1)))*Math.max(1,Math.floor(Number(body.maxRedemptions||1)));
-    const capError=Number.isFinite(cardValue)?require('./security').staffMintCheck(db,auth.user,cardValue,'gift cards'):'';
-    if(capError){saveDb(db);return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(capError)),true}
     const result=giftCards.createGiftCards(db,auth.user,body);
     if(result.error)return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(result.error)),true;
     saveDb(db);
     const created=result.cards.map(c=>c.id).join(',');
     return redirect(res,'/admin/gift-cards?created='+encodeURIComponent(created)+'&msg='+encodeURIComponent(result.cards.length===1?'Gift card created.':result.cards.length+' gift cards created.')),true;
+  }
+  // Reseller gift card inventory (owner, fresh two-step code): create a batch, export its codes
+  // for the reseller, and activate sold codes (backed from business funds). lib/giftcards.js.
+  const resellerRoute=pathname==='/admin/gift-cards/reseller'?['create']:pathname.match(/^\/admin\/gift-cards\/batches\/(gfb_[a-f0-9]+)\/(activate|export\.csv)$/);
+  if(resellerRoute&&(req.method==='POST'||(req.method==='GET'&&resellerRoute[2]==='export.csv'))){
+    const auth=requirePermission(req,res,db,'gift_cards');if(!auth)return true;
+    const back=(msg)=>(redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(msg)+'#reseller'),true);
+    if(!require('./roles').isOwner(auth.user))return back('Only the owner can manage reseller gift cards.');
+    const mfa=require('./mfa');
+    if(!mfa.enabled(auth.user)||!mfa.fresh(auth.session,require('./financeAdmin').settings(db).mfaWindowMinutes))return back('Enter your two-step code in Admin → Finance first.');
+    if(resellerRoute[0]==='create'){
+      const body=await parseBody(req),r=giftCards.createResellerBatch(db,auth.user,body);
+      if(r.error)return back(r.error);
+      saveDb(db);return back(r.quantity+' inactive codes created for '+String(body.reseller||'the reseller')+'. Export them, then activate the ones that sell.');
+    }
+    if(resellerRoute[2]==='activate'){
+      const body=await parseBody(req),r=giftCards.activateResellerCards(db,auth.user,resellerRoute[1],body.count,body.saleRef);
+      if(r.error)return back(r.error);
+      saveDb(db);return back(r.activated+' codes activated, '+money(r.totalCents)+' set aside from business funds.');
+    }
+    const r=giftCards.exportResellerBatch(db,auth.user,resellerRoute[1]);
+    if(r.error)return back(r.error);
+    saveDb(db);
+    res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="tokenblox-'+resellerRoute[1]+'.csv"','Cache-Control':'no-store'});
+    res.end(r.csv);return true;
   }
   const giftCardToggle=pathname.match(/^\/admin\/gift-cards\/(gft_[a-f0-9]+)\/(disable|enable)$/);
   if(req.method==='POST'&&giftCardToggle){
@@ -1080,7 +1171,9 @@ async function handle(ctx){
     const body=await parseBody(req),decision=tokenRequestAction[2],reason=String(body.reason||'').trim().slice(0,500);
     if(decision==='reject'&&reason.length<5)return redirect(res,'/admin?msg='+encodeURIComponent('A rejection reason of at least 5 characters is required.')),true;
     if(request.status!=='pending')return redirect(res,'/admin?msg='+encodeURIComponent('Token request is no longer pending.')),true;
-    if(decision==='approve'){const capError=require('./security').staffMintCheck(db,auth.user,Number(request.amountCents||0),'Token request');if(capError){saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent(capError)),true}}
+    // 1 Token = $1 of real backing: a Token request can no longer add Tokens. Players buy Tokens
+    // through a verified payment; requests can only be answered (rejected) here.
+    if(decision==='approve')return redirect(res,'/admin?msg='+encodeURIComponent('Token requests can no longer add Tokens: every Token needs a verified payment. Reject it with a note pointing the player to Wallet → Buy Tokens.')),true;
     request.status=decision==='approve'?'approved':'rejected';request.handledAt=now();request.handledByUserId=auth.user.id;request.decisionReason=reason||null;
     if(decision==='approve'){
       const tx=appendLedger(db,{userId:target.id,amountCents:Number(request.amountCents||0),type:'test_purchase_credit',note:'Admin-approved test Token request',actorUserId:auth.user.id});
@@ -1256,7 +1349,7 @@ async function handle(ctx){
     const type=['avatar','title','border','background'].includes(String(body.type))?String(body.type):'avatar',back='/shop?tab='+type+'s';
     if(featurePaused(db,'shop'))return redirect(res,back+'&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,back+'&msg='+encodeURIComponent('Your account cannot buy items right now.')),true;
-    const result=shop.buyItem(db,auth.user,type,String(body.itemId||''));
+    const result=shop.buyItem(db,auth.user,type,String(body.itemId||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey});
     if(result.error)return redirect(res,back+'&msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,back+'&msg='+encodeURIComponent(result.item.name+' is yours. Equip it with Customize Profile.')),true;
   }
@@ -1271,12 +1364,12 @@ async function handle(ctx){
     if(featurePaused(db,'shop'))return go('The shop is paused for maintenance.'),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return go('Your account cannot buy items right now.'),true;
     let result;
-    if(pathname==='/shop/sticker'){result=shop.buySticker(db,auth.user,String(body.stickerId||''));if(!result.error){saveDb(db);return go('The '+result.item.name+' sticker is yours. Send it from the sticker button next to Send in match chat.'),true;}}
-    else if(pathname==='/shop/tool'){result=shop.useTool(db,auth.user,String(body.tool||''));if(!result.error){saveDb(db);return go(result.tool.name+' done.',result.tool.id==='streak_shield'?'&popup=streak_shield':''),true;}}
+    if(pathname==='/shop/sticker'){result=shop.buySticker(db,auth.user,String(body.stickerId||''),{payWith:body.payWith,requestKey:body.requestKey});if(!result.error){saveDb(db);return go('The '+result.item.name+' sticker is yours. Send it from the sticker button next to Send in match chat.'),true;}}
+    else if(pathname==='/shop/tool'){result=shop.useTool(db,auth.user,String(body.tool||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey});if(!result.error){saveDb(db);return go(result.tool.name+' done.',result.tool.id==='streak_shield'?'&popup=streak_shield':''),true;}}
     else{
       const name=String(body.username||'').trim().replace(/^@/,'');const recipient=db.users.find(u=>String(u.username).toLowerCase()===name.toLowerCase());
       if(!recipient)return go('No player is called @'+name+'.'),true;
-      result=shop.giftItem(db,auth.user,recipient,String(body.kind||''),String(body.itemId||''),{sharedNetwork:sharedNetworkConflict(db,[auth.user.id],[recipient.id])});
+      result=shop.giftItem(db,auth.user,recipient,String(body.kind||''),String(body.itemId||''),{sharedNetwork:sharedNetworkConflict(db,[auth.user.id],[recipient.id]),payWith:body.payWith,requestKey:body.requestKey});
       if(result.code==='vip')return go(result.error,'&popup=vip_only'),true;
       if(!result.error){saveDb(db);return go('Gift sent: @'+recipient.username+' got '+result.name+'.'),true;}
     }
@@ -1297,9 +1390,6 @@ async function handle(ctx){
   }
   if(req.method==='POST'&&pathname==='/admin/giveaways'){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);
-    const gvValue=Math.round(Number(body.prizeTokens||0)*100)*Math.max(1,Math.floor(Number(body.winners||1)));
-    const gvCap=Number.isFinite(gvValue)?require('./security').staffMintCheck(db,auth.user,gvValue,'giveaway'):'';
-    if(gvCap){saveDb(db);return redirect(res,'/giveaways?msg='+encodeURIComponent(gvCap)),true}
     const result=require('./giveaways').create(db,auth.user,{title:body.title,prizeTokens:body.prizeTokens,winners:body.winners,vipOnly:String(body.vipOnly||'1')==='1',minutes:body.minutes});
     if(!result.error)saveDb(db);
     return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Giveaway started.')),true;
@@ -1315,6 +1405,13 @@ async function handle(ctx){
     audit(db,{actorUserId:auth.user.id,action:'giveaway_deleted',targetType:'giveaway',targetId:g.id,before:{title:g.title,status:g.status}});
     saveDb(db);return redirect(res,'/giveaways?msg='+encodeURIComponent('Giveaway deleted.')),true;
   }
+  const giveawayLate=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/pay-unpaid$/);
+  if(req.method==='POST'&&giveawayLate){
+    const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayLate[1]);
+    const result=g?require('./giveaways').payUnpaid(db,g,auth.user):{error:'Giveaway not found.'};
+    if(!result.error)saveDb(db);
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Unpaid winners paid from business funds.')),true;
+  }
   const giveawayStaff=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/(draw|cancel)$/);
   if(req.method==='POST'&&giveawayStaff){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayStaff[1]);
@@ -1326,15 +1423,23 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(featurePaused(db,'shop'))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('Your account cannot buy VIP right now.')),true;
-    const result=shop.buyVip(db,auth.user);
+    const body=await parseBody(req);
+    const result=shop.buyVip(db,auth.user,Date.now(),{payWith:body.payWith,requestKey:body.requestKey,autoRenew:body.autoRenew==='1'?true:undefined});
     if(result.error)return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('VIP is active. Your username is gold now.')),true;
+  }
+  // VIP subscription: turn automatic renewal on or off (off keeps the period already paid).
+  if(req.method==='POST'&&pathname==='/shop/vip/autorenew'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    shop.setVipAutoRenew(db,auth.user,body.on==='1');saveDb(db);
+    return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(body.on==='1'?'VIP will renew automatically from your wallet.':'Automatic VIP renewal is off. Your current VIP stays until it ends.')),true;
   }
   // Tips: VIP only, daily limit, never between accounts on the same internet connection.
   // Answers JSON for the player-card pop-up and redirects for the Wallet form.
   if(req.method==='POST'&&pathname==='/wallet/tip'){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const wantsJson=String(req.headers.accept||'').includes('application/json');
+    {const cb=require('./countries').blockMessage(db,req,auth.user,'tips');if(cb){if(wantsJson)return sendJson(res,403,{error:cb}),true;return redirect(res,'/wallet?msg='+encodeURIComponent(cb)+'#tip'),true;}}
     const body=await parseBody(req);
     const reply=(ok,message,status=200)=>wantsJson?sendJson(res,ok?200:status,{ok,message}):redirect(res,'/wallet?msg='+encodeURIComponent(message)+'#tip');
     if(featurePaused(db,'tips')||featurePaused(db,'transactions'))return reply(false,'Tips are paused for maintenance right now.',503),true;
@@ -1342,9 +1447,9 @@ async function handle(ctx){
     const preset=String(body.amountPreset||'');
     const cents=preset&&preset!=='custom'?Number(preset):Math.round(Number(body.amountTokens||0)*100);
     const sameNet=Boolean(recipient&&!auth.user.allowSharedNetwork&&!recipient.allowSharedNetwork&&auth.user.lastIp&&!require('./security').isPrivateAddress(String(auth.user.lastIp))&&auth.user.lastIp===recipient.lastIp);
-    const result=shop.sendTip(db,auth.user,recipient,cents,{sharedNetwork:sameNet});
+    const result=shop.sendTip(db,auth.user,recipient,cents,{sharedNetwork:sameNet,requestKey:String(body.requestKey||'').slice(0,80)||null});
     if(result.error)return reply(false,result.error,result.code==='vip'?403:400),true;
-    saveDb(db);return reply(true,'You tipped @'+recipient.username+' '+money(result.amountCents)+'.'),true;
+    if(!result.duplicate)saveDb(db);return reply(true,result.duplicate?'That tip was already sent.':'You tipped @'+recipient.username+' '+money(result.amountCents)+'.'),true;
   }
 
   if(req.method==='GET'&&(pathname==='/wallet'||pathname==='/transactions')){
@@ -1440,7 +1545,7 @@ async function handle(ctx){
     if(auth.user.accountStanding==='restricted')return send(res,403,v.createMatchPage(db,auth.user,'Your account is currently restricted from creating competitive matches.')),true;
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return send(res,503,v.createMatchPage(db,auth.user,'Match creation is temporarily unavailable.')),true;
     // On a mistake the form comes back with everything the player had picked.
-    const body=await parseBody(req),result=createMatch(db,auth.user,body);if(result.limit)return redirect(res,'/matches/create?'+matchLimitQuery(result.limit,auth.user.id)),true;if(result.error)return send(res,400,v.createMatchPage(db,auth.user,result.error,null,{...body,spectatorVisible:body.spectatorVisible==='1',strictPlatformLock:body.strictPlatformLock==='1'})),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Match created.')),true;
+    const body=await parseBody(req);if(body.acceptCashTerms==='1')require('./terms').accept(db,auth.user,'cash',req);const result=createMatch(db,auth.user,body,{req});if(result.limit)return redirect(res,'/matches/create?'+matchLimitQuery(result.limit,auth.user.id)),true;if(result.error)return send(res,400,v.createMatchPage(db,auth.user,result.error,null,{...body,spectatorVisible:body.spectatorVisible==='1',strictPlatformLock:body.strictPlatformLock==='1'})),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Match created.')),true;
   }
   if(req.method==='POST'&&pathname==='/matches/quick'){
     const auth=requireUser(req,res,db);if(!auth)return true;
@@ -1510,7 +1615,7 @@ async function handle(ctx){
     if(match.status!=='waiting'){saveDb(db);return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Match expired.')),true}
     if(participant(match,auth.user.id))return redirect(res,'/matches/'+match.id),true;
     if(match.visibility==='private'&&!match.invitedUserId&&!(match.codeAccessUserIds||[]).includes(auth.user.id))return redirect(res,'/matches/code?msg='+encodeURIComponent('Enter the private code first.')),true;
-    const body=await parseBody(req);
+    const body=await parseBody(req);if(body.acceptCashTerms==='1')require('./terms').accept(db,auth.user,'cash',req);
     let joinerPlayerIds=[auth.user.id],joinerTeamId=null,joinerTeammate=null;
     if(match.mode==='2v2'){
       const roster=resolveRosterChoice(db,auth.user,body.rosterChoice);
@@ -1522,8 +1627,9 @@ async function handle(ctx){
     if(joinLimit)return redirect(res,'/matches/'+match.id+'?'+matchLimitQuery(joinLimit,auth.user.id)),true;
     if(joinerPlayerIds.some(uid=>{const u=db.users.find(x=>x.id===uid);return u?.maxEntryCents&&Number(match.entryCents)>Number(u.maxEntryCents)}))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This entry exceeds a roster member’s personal maximum entry setting.')),true;
     const coverMate=match.mode==='2v2'&&String(body.teammateEntry||'')==='cover'&&joinerTeammate;
-    if(coverMate&&userBalance(db,auth.user.id)<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
-    if(!coverMate&&joinerPlayerIds.some(uid=>userBalance(db,uid)<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.')),true;
+    if(isCashMatch(match)){const problem=require('./cash').stakeProblem(db,auth.user,Number(match.entryCents)*(coverMate?2:1),{req,testOverride:Boolean(match.cashTest)});if(problem)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(problem)),true;}
+    if(coverMate&&entryBalance(db,auth.user.id,isCashMatch(match))<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
+    if(!coverMate&&joinerPlayerIds.some(uid=>entryBalance(db,uid,isCashMatch(match))<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.')),true;
     const incompatible=joinerPlayerIds.filter(uid=>{const u=db.users.find(x=>x.id===uid);return match.platformPreference!=='both'&&u&&u.platformPreference!=='both'&&u.platformPreference!==match.platformPreference;});
     if(incompatible.length&&match.strictPlatformLock)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This match is strictly locked to '+match.platformPreference.toUpperCase()+' players. Everyone on your roster must be compatible.')),true;
     if(robloxLinkMissing(db,joinerPlayerIds))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Link your Roblox account first (Settings → Connections). Every player on your side needs one.')),true;
@@ -1533,9 +1639,11 @@ async function handle(ctx){
     }
     if(match.status!=='waiting'||match.joinerId)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Someone else joined this match first.')),true;
     match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
-    appendLedger(db,{userId:auth.user.id,amountCents:-match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
+    {const r=lockEntry(db,match,auth.user,Number(match.entryCents),'Entry locked',{req,source:body.stakeSource});if(r.error){match.joinerId=null;match.joinerPlayerIds=[];match.joinerTeamId=null;match.status='waiting';return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(r.error)),true;}}
     addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'joined',auth.user.id);
-    if(coverMate)coverTeammate(db,match,auth.user,joinerTeammate.id);
+    // If the cover fails after the join (rare: both entries were checked above), the teammate
+    // simply pays their own entry when they press Ready.
+    if(coverMate){const c=coverTeammate(db,match,auth.user,joinerTeammate.id,req);if(c.error)addSystem(match,'Cover failed ('+c.error+'). @'+joinerTeammate.username+' pays their own entry on Ready.','cover_failed',auth.user.id);}
     for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined','Opponent side joined','The opposing roster joined your match. Ready up when prepared.','/matches/'+match.id);
     for(const uid of joinerPlayerIds)notify(db,uid,'match_joined','Match joined',uid===auth.user.id?('Your '+money(match.entryCents)+' captain entry is locked. Every rostered player must Ready before play begins.'):('You were selected as a teammate. Your '+money(match.entryCents)+' entry will lock only when you personally press Ready.'),'/matches/'+match.id);
     audit(db,{actorUserId:auth.user.id,action:'match_joined',targetType:'match',targetId:match.id,after:{joinerPlayerIds,joinerTeamId}});
@@ -1577,9 +1685,9 @@ async function handle(ctx){
         addSystem(m,'@'+auth.user.username+' is ready for the tournament match.','ready',auth.user.id);
       }else if(!hasEntryLock(db,m.id,auth.user.id)&&!coveredBy(m,auth.user.id)){
         if(auth.user.maxEntryCents&&Number(m.entryCents)>Number(auth.user.maxEntryCents))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This entry is above your personal maximum entry setting. Change it in Settings if you still want to play.')),true;
-        if(userBalance(db,auth.user.id)<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
-        appendLedger(db,{userId:auth.user.id,amountCents:-Number(m.entryCents||0),type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
-        addSystem(m,'@'+auth.user.username+' committed '+money(m.entryCents)+' and is ready.','ready',auth.user.id);
+        if(entryBalance(db,auth.user.id,isCashMatch(m))<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
+        {const r=lockEntry(db,m,auth.user,Number(m.entryCents||0),'Entry locked on Ready',{req});if(r.error)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(r.error)),true;}
+        addSystem(m,'@'+auth.user.username+(isFreeMatch(m)?' is ready.':' committed '+money(m.entryCents)+' and is ready.'),'ready',auth.user.id);
       }else addSystem(m,'@'+auth.user.username+' is ready.','ready',auth.user.id);
       m.readyUserIds.push(auth.user.id);
       for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_ready','Player ready',nameFor(db,m,uid,auth.user)+' is ready.','/matches/'+m.id);
@@ -1801,7 +1909,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const old=db.matches.find(x=>x.id===matchOfferRoute[1]);
     const body=await parseBody(req),type=matchOfferRoute[2]!=='rematch'&&String(body.type||'rematch')==='double'?'double':'rematch';
-    const result=voteNextMatch(db,old,auth.user,type);
+    const result=voteNextMatch(db,old,auth.user,type,req);
     if(result.limit){saveDb(db);return redirect(res,'/matches/'+matchOfferRoute[1]+'?'+matchLimitQuery(result.limit,auth.user.id)),true}
     if(result.error){saveDb(db);return redirect(res,'/matches/'+matchOfferRoute[1]+'?msg='+encodeURIComponent(result.error)),true}
     saveDb(db);
@@ -2050,6 +2158,9 @@ async function handle(ctx){
     const min=Math.round(Number(body.minimumEntryTokens)*100),max=Math.round(Number(body.maximumEntryTokens)*100),referral=Math.round(Number(body.referralRewardTokens)*100);
     if(!Number.isInteger(min)||!Number.isInteger(max)||!Number.isInteger(referral)||min<50||max<min||max>10000000||referral<0||referral>1000000)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Invalid Token economy limits.')),true;
     const before={minimumEntryCents:db.settings.minimumEntryCents,maximumEntryCents:db.settings.maximumEntryCents,referralRewardCents:db.settings.referralRewardCents,platformFeePercent:db.settings.platformFeePercent};
+    // The referral reward creates free Tokens, so only the owner can change it (default 0).
+    const referralChange=referral!==Number(db.settings.referralRewardCents||0);
+    if(referralChange&&!require('./roles').isOwner(auth.user))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Only the owner can change the referral reward (it gives free Tokens).')),true;
     db.settings.minimumEntryCents=min;db.settings.maximumEntryCents=max;db.settings.referralRewardCents=referral;db.settings.platformFeePercent=10;
     audit(db,{actorUserId:auth.user.id,action:'economy_limits_updated',targetType:'platform',targetId:'token_economy',before,after:{minimumEntryCents:min,maximumEntryCents:max,referralRewardCents:referral,platformFeePercent:10}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Token economy limits updated. Platform fee remains 10%.')),true;
@@ -2089,10 +2200,10 @@ async function handle(ctx){
     const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
     const ready=Math.round(Number(body.readyTimeoutMinutes)*60),result=Math.round(Number(body.resultTimeoutMinutes)*60),openMinutes=Math.round(Number(body.openMatchExpiryMinutes||db.settings.openMatchExpiryMinutes||20));
     if(!Number.isInteger(ready)||!Number.isInteger(result)||ready<120||ready>1800||result<120||result>3600||!Number.isInteger(openMinutes)||openMinutes<5||openMinutes>1440)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Invalid timeout values.')),true;
-    const before={readyTimeoutSeconds:db.settings.readyTimeoutSeconds,resultSubmissionTimeoutSeconds:db.settings.resultSubmissionTimeoutSeconds,openMatchExpiryMinutes:db.settings.openMatchExpiryMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches};
+    const before={freeMatches:db.settings.freeMatches!==false,readyTimeoutSeconds:db.settings.readyTimeoutSeconds,resultSubmissionTimeoutSeconds:db.settings.resultSubmissionTimeoutSeconds,openMatchExpiryMinutes:db.settings.openMatchExpiryMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches};
     db.settings.readyTimeoutSeconds=ready;db.settings.resultSubmissionTimeoutSeconds=result;db.settings.resultDelaySeconds=120;db.settings.disputeEvidenceSeconds=180;
-    db.settings.openMatchExpiryMinutes=openMinutes;db.settings.blockSameNetworkMatches=body.blockSameNetworkMatches==='1';db.settings.requireRobloxForMatches=body.requireRobloxForMatches==='1';
-    audit(db,{actorUserId:auth.user.id,action:'match_timeouts_updated',targetType:'platform',targetId:'match_timers',before,after:{readyTimeoutSeconds:ready,resultSubmissionTimeoutSeconds:result,resultDelaySeconds:120,disputeEvidenceSeconds:180,openMatchExpiryMinutes:openMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches}});
+    db.settings.openMatchExpiryMinutes=openMinutes;db.settings.blockSameNetworkMatches=body.blockSameNetworkMatches==='1';db.settings.requireRobloxForMatches=body.requireRobloxForMatches==='1';db.settings.freeMatches=body.freeMatches==='1';
+    audit(db,{actorUserId:auth.user.id,action:'match_timeouts_updated',targetType:'platform',targetId:'match_timers',before,after:{readyTimeoutSeconds:ready,resultSubmissionTimeoutSeconds:result,resultDelaySeconds:120,disputeEvidenceSeconds:180,openMatchExpiryMinutes:openMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches,freeMatches:db.settings.freeMatches}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Match timeout rules updated.')),true;
   }
 
@@ -2190,22 +2301,34 @@ async function handle(ctx){
     return redirect(res,moderation.withMsg(back,'@'+target.username+': '+parts.join('; ')+'.')),true;
   }
 
+  // Staff grant: backed Tokens from the staff member's funded budget (lib/financeAdmin.js).
+  const staffGrantRoute=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/grant$/);
+  if(req.method==='POST'&&staffGrantRoute){
+    const auth=requirePermission(req,res,db,'tokens');if(!auth)return true;const target=db.users.find(u=>u.id===staffGrantRoute[1]);
+    const body=await parseBody(req),back=moderation.adminReturn(body);
+    if(!target)return redirect(res,moderation.withMsg(back,'Player not found.')),true;
+    if(!require('./roles').canActOn(auth.user,target))return redirect(res,moderation.withMsg(back,'You can only do this to players ranked below you.')),true;
+    const security=require('./security'),mine=new Set((auth.user.knownIps||[]).filter(ip=>!security.isPrivateAddress(ip)).map(security.networkKey));
+    if((target.knownIps||[]).some(ip=>mine.has(security.networkKey(ip)))){security.logEvent(db,{type:'staff_self_credit',severity:'high',userId:auth.user.id,detail:'@'+auth.user.username+' tried to grant Tokens to @'+target.username+', who uses the same internet connection.'});saveDb(db);return redirect(res,moderation.withMsg(back,'@'+target.username+' uses the same internet connection as you, so another staff member has to do this.')),true}
+    const r=require('./financeAdmin').staffGrant(db,auth.user,target,body.amountTokens,body.reason);
+    if(r.error)return redirect(res,moderation.withMsg(back,r.error)),true;
+    moderation.addHistory(target,{action:'tokens',reason:String(body.reason||''),amountCents:r.grant.amountCents,transactionId:r.grant.transactionIds[0],byUserId:auth.user.id});
+    saveDb(db);return redirect(res,moderation.withMsg(back,money(r.grant.amountCents)+' granted to @'+target.username+' from your funded budget.')),true;
+  }
   const tokenAdjustment=pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/tokens$/);
   if(req.method==='POST'&&tokenAdjustment){
     const auth=requirePermission(req,res,db,'tokens');if(!auth)return true;const target=db.users.find(u=>u.id===tokenAdjustment[1]);if(!target)return redirect(res,'/admin?msg='+encodeURIComponent('Player not found.')),true;if(!require('./roles').canActOn(auth.user,target))return redirect(res,'/admin/players?msg='+encodeURIComponent(target.id===auth.user.id?'Only the owner can change their own Tokens.':'You can only do this to players ranked below you.')),true;
     const body=await parseBody(req),back=moderation.adminReturn(body),amountCents=Math.round(Number(body.amountTokens)*100),reason=String(body.reason||'').trim().slice(0,500);
     if(!Number.isInteger(amountCents)||amountCents===0||Math.abs(amountCents)>10000000||reason.length<5)return redirect(res,moderation.withMsg(back,'Token adjustment needs a non-zero amount and a reason of at least 5 characters.')),true;
-    if(userBalance(db,target.id)+amountCents<0)return redirect(res,moderation.withMsg(back,'Adjustment would make the available Token balance negative.')),true;
-    if(amountCents>0&&!require('./roles').isOwner(auth.user)){
-      // Staff cannot add Tokens to an account on their own connection (an alt), and stay within
-      // the daily limit for creating Tokens (Admin → Security).
-      const security=require('./security'),mine=new Set((auth.user.knownIps||[]).filter(ip=>!security.isPrivateAddress(ip)).map(security.networkKey));
-      if((target.knownIps||[]).some(ip=>mine.has(security.networkKey(ip)))){security.logEvent(db,{type:'staff_self_credit',severity:'high',userId:auth.user.id,detail:'@'+auth.user.username+' tried to add '+money(amountCents)+' to @'+target.username+', who uses the same internet connection.'});saveDb(db);return redirect(res,moderation.withMsg(back,'@'+target.username+' uses the same internet connection as you, so another staff member or the owner has to do this.')),true}
-      const capError=security.staffMintCheck(db,auth.user,amountCents,'Token adjustment');
-      if(capError){saveDb(db);return redirect(res,moderation.withMsg(back,capError)),true}
-    }
-    if(Math.abs(amountCents)>=100000)require('./security').logEvent(db,{type:'large_token_adjustment',severity:'medium',userId:auth.user.id,detail:'@'+auth.user.username+' '+(amountCents>0?'added ':'removed ')+money(Math.abs(amountCents))+(amountCents>0?' to':' from')+' @'+target.username+': '+reason.slice(0,120)});
-    const tx=appendLedger(db,{userId:target.id,amountCents,type:'admin_adjustment',note:reason,actorUserId:auth.user.id});
+    // 1 Token = $1 of real backing: nobody can type Tokens into an account. Staff grant backed
+    // Tokens from the budget the owner funded (Admin → Finance → Staff grant); the owner grants
+    // from business funds. What is left here is the owner removing legacy (unbacked) Tokens,
+    // for example ones that were given by mistake. Backed Tokens leave only through refunds.
+    if(amountCents>0)return redirect(res,moderation.withMsg(back,'Tokens can no longer be added here. Use a funded grant (Admin → Finance): every Token needs real backing.')),true;
+    if(!require('./roles').isOwner(auth.user))return redirect(res,moderation.withMsg(back,'Only the owner can remove Tokens, and only legacy (unbacked) ones.')),true;
+    if(require('./finance').poolBalances(db,target.id).promo<-amountCents)return redirect(res,moderation.withMsg(back,'@'+target.username+' has only '+money(Math.max(0,require('./finance').poolBalances(db,target.id).promo))+' legacy Tokens. Backed Tokens can only leave through a refund.')),true;
+    if(Math.abs(amountCents)>=100000)require('./security').logEvent(db,{type:'large_token_adjustment',severity:'medium',userId:auth.user.id,detail:'@'+auth.user.username+' removed '+money(Math.abs(amountCents))+' legacy Tokens from @'+target.username+': '+reason.slice(0,120)});
+    const tx=require('./finance').debit(db,{userId:target.id,amountCents:-amountCents,type:'admin_adjustment',order:['promo'],includeFrozen:true,note:reason,actorUserId:auth.user.id});
     moderation.addHistory(target,{action:'tokens',reason,amountCents,transactionId:tx.id,byUserId:auth.user.id});
     audit(db,{actorUserId:auth.user.id,action:'token_admin_adjustment',targetType:'user',targetId:target.id,after:{transactionId:tx.id,amountCents,reason}});
     notify(db,target.id,'wallet','Token balance adjusted',(amountCents>0?'+':'')+money(amountCents)+' · '+reason,'/transactions');
@@ -2345,6 +2468,7 @@ function staffDecideMatch(db,staff,m,outcome,reason){
 }
 
 function changeMatchDecision(db,owner,match,outcome,reason){
+  if(match.prizeCurrency==='USD'&&['settled','cancelled','no_contest'].includes(match.status))return {error:'A finished cash-prize match cannot be changed here. Use the payment dispute process.'};
   if(match.source==='tournament'||match.tournamentId)return {error:'Change tournament results on the tournament page (Staff tab).'};
   if(!['award_creator','award_joiner','no_contest'].includes(outcome))return {error:'Choose a new decision.'};
   if(!match.joinerId)return {error:'Nobody joined this match, so there is no decision to change.'};
@@ -2356,7 +2480,11 @@ function changeMatchDecision(db,owner,match,outcome,reason){
   if(newWinner&&matchPlayerIds(match).some(uid=>!entryPaid(db,match,uid)))return {error:'Not every player had paid an entry (the match never started), so it can only stay refunded.'};
   const before={status:match.status,winnerId:match.winnerId||null};
   if(match.status==='settled'){
-    for(const pay of (match.winnerPayouts||[]).filter(x=>Number(x.amountCents||0)>0))appendLedger(db,{userId:pay.userId,amountCents:-Number(pay.amountCents||0),type:'decision_reversal',matchId:match.id,note:'The owner changed the result of this match',actorUserId:owner.id});
+    for(const pay of (match.winnerPayouts||[]).filter(x=>Number(x.amountCents||0)>0)){
+      const taken=require('./finance').reversePayout(db,{matchId:match.id,userId:pay.userId,amountCents:Number(pay.amountCents||0),pools:pay.pools||null,note:'The owner changed the result of this match',actorUserId:owner.id});
+      // Already spent: recorded as owed, never as a negative balance.
+      if(taken.shortfall>0)owed(db,pay.userId,taken.shortfall,match.id,'Prize taken back after the result changed');
+    }
     if(match.feeCents)appendLedger(db,{userId:null,amountCents:-Number(match.feeCents),type:'platform_fee',matchId:match.id,note:'Fee returned (result changed)'});
     for(const [uid,delta] of Object.entries(match.ratingDeltas||{})){
       const u=db.users.find(x=>x.id===uid);if(!u)continue;
@@ -2370,12 +2498,12 @@ function changeMatchDecision(db,owner,match,outcome,reason){
     match.ratingApplied=false;match.ratingDeltas=null;match.winnerId=null;match.winnerPlayerIds=[];match.winnerPayouts=[];match.prizeCents=0;match.feeCents=0;
   }
   if(newWinner){
-    if(refunded)for(const uid of matchPlayerIds(match))if(hasEntryLock(db,match.id,uid)&&entryHeld(db,match.id,uid)<=0&&expectedEntry(match,uid)>0)appendLedger(db,{userId:uid,amountCents:-expectedEntry(match,uid),type:'match_lock',matchId:match.id,note:'Entry locked again (the owner changed the result)',actorUserId:owner.id});
+    if(refunded)for(const uid of matchPlayerIds(match))if(hasEntryLock(db,match.id,uid)&&entryHeld(db,match.id,uid)<=0&&expectedEntry(match,uid)>0){const d=require('./finance').debit(db,{userId:uid,amountCents:expectedEntry(match,uid),type:'match_lock',matchId:match.id,partial:true,note:'Entry locked again (the owner changed the result)',actorUserId:owner.id});if(d.shortfall>0)owed(db,uid,d.shortfall,match.id,'Entry locked again after the result changed');}
     match.status='staff_review';
     settle(db,match,newWinner,'owner','Owner changed the decision: '+reason);
   }else{
     const back=[];
-    for(const uid of matchPlayerIds(match)){const held=entryHeld(db,match.id,uid);if(held>0){appendLedger(db,{userId:uid,amountCents:held,type:'match_refund',matchId:match.id,note:'Refunded (the owner changed the result)'});back.push(uid);}}
+    for(const uid of matchPlayerIds(match)){const held=entryHeld(db,match.id,uid);if(held>0){require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:'Refunded (the owner changed the result)'});back.push(uid);}}
     match.status='no_contest';match.cancelledAt=now();match.cancelReason='Owner decision: '+reason;
     addSystem(match,'The owner changed the result to no contest. Every locked entry was refunded.','no_contest',owner.id);
     for(const uid of matchPlayerIds(match))notify(db,uid,'match_cancelled','Match result changed','The owner changed this match to no contest: '+reason,'/matches/'+match.id);
@@ -2395,7 +2523,9 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     case 'token_admin_adjustment':case 'token_request_approve':{
       const tx=db.ledger.find(e=>e.id===(a.transactionId||''));
       if(!tx||!tx.userId)return {error:'The original transaction was not found.'};
-      appendLedger(db,{userId:tx.userId,amountCents:-Number(tx.amountCents||0),type:'admin_adjustment',note,actorUserId:owner.id});
+      // Undo the whole movement in the same funding pools it used.
+      const undone=require('./finance').reverseGroup(db,tx,{type:'admin_adjustment',note,actorUserId:owner.id});
+      if(undone.error)return {error:undone.error};
       if(event.action==='token_request_approve'){const r=(db.tokenPurchaseRequests||[]).find(x=>x.id===event.targetId);if(r){r.status='rejected';r.decisionReason=note;}}
       notify(db,tx.userId,'security','Token change reversed',money(Math.abs(tx.amountCents))+(tx.amountCents>0?' was taken back. ':' was given back. ')+reason,'/wallet');
       return {ok:true,message:'Tokens reversed.'};
@@ -2403,10 +2533,8 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     case 'token_request_reject':{
       const r=(db.tokenPurchaseRequests||[]).find(x=>x.id===event.targetId);if(!r)return {error:'Token request not found.'};
       if(r.status!=='rejected'||r.transactionId)return {error:'This Token request was already paid, so it cannot be approved again.'};
-      const tx=appendLedger(db,{userId:r.userId,amountCents:Number(r.amountCents||0),type:'test_purchase_credit',note:'Token request approved by the owner',actorUserId:owner.id});
-      r.status='approved';r.transactionId=tx.id;r.decisionReason=note;
-      notify(db,r.userId,'security','Token request approved',money(r.amountCents)+' was added to your balance by the owner.','/wallet');
-      return {ok:true,message:'Token request approved.'};
+      // Approving would create unbacked Tokens, which the backed economy never does.
+      return {error:'A Token request cannot add Tokens any more (every Token needs a verified payment).'};
     }
     case 'vip_granted':case 'vip_removed':{
       // Only the time this decision added (or took away) changes, so VIP the player bought

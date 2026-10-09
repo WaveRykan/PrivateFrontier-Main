@@ -1,0 +1,228 @@
+// Routes for Admin → Finance (phase F3). Reading needs finance_view; every change needs the
+// owner with a two-step code confirmed within the last few minutes.
+const fa = require('./financeAdmin');
+const mfa = require('./mfa');
+const roles = require('./roles');
+const views = require('./financehtml');
+
+async function handle(ctx) {
+  const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, requirePermission } = ctx;
+  if (!pathname.startsWith('/admin/finance')) return false;
+  const back = (msg, hash = '') => (redirect(res, '/admin/finance?msg=' + encodeURIComponent(msg) + hash), true);
+
+  if (req.method === 'GET' && pathname === '/admin/finance') {
+    const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
+    return send(res, 200, views.financePage(db, auth.user, auth.session, url.searchParams.get('msg') || '')), true;
+  }
+  // Owner check of the Xsolla setup (GET, so it may call Xsolla): configuration, every
+  // package's catalog item, and where this request would be placed. No credential is shown.
+  if (req.method === 'GET' && pathname === '/admin/finance/xsolla/check') {
+    const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
+    if (!roles.isOwner(auth.user)) return back('Only the owner can run the Xsolla check.', '#providers');
+    const report = await require('./xsolla').setupReport(db, auth.user, req);
+    return send(res, 200, views.xsollaCheckPage(db, auth.user, report)), true;
+  }
+  if (req.method !== 'POST') return false;
+  const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
+  const body = await parseBody(req);
+  const owner = roles.isOwner(auth.user);
+
+  // ---- two-step codes ----
+  if (pathname === '/admin/finance/mfa/start') {
+    if (mfa.enabled(auth.user)) return back('Two-step codes are already on.');
+    let setup;
+    try { setup = mfa.beginSetup(auth.user); } catch (e) { return back(e.message); }
+    saveDb(db);
+    return send(res, 200, views.mfaSetupPage(auth.user, setup)), true;
+  }
+  if (pathname === '/admin/finance/mfa/confirm') {
+    const r = mfa.confirmSetup(auth.user, body.code);
+    if (r.error) {
+      saveDb(db);
+      const secret = mfa.pendingSecret(auth.user);
+      if (!secret) return back(r.error, '#mfa');
+      return send(res, 400, views.mfaSetupPage(auth.user, { secret, uri: 'otpauth://totp/TokenBlox?secret=' + secret + '&issuer=TokenBlox&digits=6&period=30' }, r.error)), true;
+    }
+    if (auth.session) auth.session.mfaAt = new Date().toISOString();
+    ctx.audit(db, { actorUserId: auth.user.id, action: 'mfa_enabled', targetType: 'user', targetId: auth.user.id });
+    ctx.logEvent(db, { type: 'mfa_enabled', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' turned on two-step codes.' });
+    saveDb(db);
+    return send(res, 200, views.mfaRecoveryPage(auth.user, r.recovery)), true;
+  }
+  if (pathname === '/admin/finance/mfa/verify') {
+    const r = mfa.verify(auth.user, auth.session, body.code);
+    if (r.error) ctx.logEvent(db, { type: 'mfa_failed', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' typed a wrong two-step code.' });
+    saveDb(db);
+    return back(r.error || (r.how === 'recovery' ? 'Recovery code used (' + r.recoveryLeft + ' left). Set up a new phone soon.' : 'Code confirmed.'), '#mfa');
+  }
+
+  // Everything below changes money: a fresh code is required (owner and finance reviewers).
+  const s = fa.settings(db);
+  if (!mfa.enabled(auth.user)) return back('Set up two-step codes first.', '#mfa');
+  if (!mfa.fresh(auth.session, s.mfaWindowMinutes)) return back('Enter your two-step code first.', '#mfa');
+
+  // Withdrawal review (finance_withdrawal_review) and review holds (finance_risk).
+  const wReview = pathname.match(/^\/admin\/finance\/withdrawals\/(wdr_[a-f0-9]{16})\/(approve|reject|hold)$/);
+  if (wReview) {
+    if (!owner && !roles.can(db, auth.user, 'finance_withdrawal_review')) return back('You cannot review withdrawals.', '#withdrawals');
+    const r = require('./cash').review(db, auth.user, wReview[1], wReview[2], body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Withdrawal ' + r.withdrawal.status.replace(/_/g, ' ') + '.', '#withdrawals');
+  }
+  const pDecide = pathname.match(/^\/admin\/finance\/pending\/(pact_[a-f0-9]+)\/(approve|reject)$/);
+  if (pDecide) {
+    const r = fa.decidePending(db, auth.user, pDecide[1], pDecide[2] === 'approve', body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || (pDecide[2] === 'approve' ? 'Approved. It runs when its waiting time ends.' : 'Rejected; it will not run.'), '#pending');
+  }
+  const hReview = pathname.match(/^\/admin\/finance\/holds\/(chold_[a-f0-9]{16})\/clear$/);
+  if (hReview) {
+    if (!owner && !roles.can(db, auth.user, 'finance_risk')) return back('You cannot clear review holds.', '#withdrawals');
+    const r = require('./cash').clearReview(db, auth.user, hReview[1], body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Review cleared; the winnings release on schedule.', '#withdrawals');
+  }
+  if (!owner) return back('Only the owner can change finance.');
+
+  if (pathname === '/admin/finance/settings') {
+    const r = fa.saveSettings(db, auth.user, body);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Financial settings saved.', '#settings');
+  }
+  if (pathname === '/admin/finance/switch') {
+    const r = fa.saveSettings(db, auth.user, { realMoneyEnabled: body.realMoneyEnabled === '1' ? '1' : '0' });
+    if (!r.error) saveDb(db);
+    return back(r.error || (body.realMoneyEnabled === '1' ? 'Real money switched on.' : 'Real money switched off.'), '#launch');
+  }
+  if (pathname === '/admin/finance/legal') {
+    const r = fa.recordLegalApproval(db, auth.user, body.note);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Legal approval recorded.', '#launch');
+  }
+  if (pathname === '/admin/finance/pause') {
+    const r = fa.setEmergencyPause(db, auth.user, body.paused === '1', body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || (body.paused === '1' ? 'Real-money activity paused.' : 'Real-money activity resumed.'), '#pause');
+  }
+  if (pathname === '/admin/finance/grants') {
+    const name = String(body.username || '').trim().replace(/^@/, '').toLowerCase();
+    const recipient = (db.users || []).find((u) => String(u.username || '').toLowerCase() === name);
+    if (!recipient) return back('No player is called @' + name + '.', '#grants');
+    const r = fa.grant(db, auth.user, { ...body, recipientId: recipient.id });
+    if (!r.error) saveDb(db);
+    return back(r.error || r.message, '#grants');
+  }
+  if (pathname === '/admin/finance/budgets') {
+    const staff = (db.users || []).find((u) => u.id === String(body.staffId || '') && roles.isStaff(u) && !roles.isOwner(u));
+    if (!staff) return back('Staff member not found.', '#budgets');
+    const r = fa.setStaffBudget(db, auth.user, staff, body.daily, body.monthly);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Budget saved for @' + staff.username + '.', '#budgets');
+  }
+  if (pathname === '/admin/finance/budgets/fund' || pathname === '/admin/finance/budgets/return') {
+    const staff = (db.users || []).find((u) => u.id === String(body.staffId || '') && roles.isStaff(u) && !roles.isOwner(u));
+    if (!staff) return back('Staff member not found.', '#budgets');
+    const r = pathname.endsWith('/fund') ? fa.fundStaffBudget(db, auth.user, staff, body.amount, body.reason) : fa.defundStaffBudget(db, auth.user, staff, body.reason || 'Budget returned');
+    if (!r.error) saveDb(db);
+    return back(r.error || (pathname.endsWith('/fund') ? 'Budget funded for @' + staff.username + '.' : 'Unused budget returned from @' + staff.username + '.'), '#budgets');
+  }
+  // Tax rules: only what the owner enters (after legal advice). TokenBlox never invents a rate.
+  if (pathname === '/admin/finance/taxes') {
+    const cc = String(body.country || '').trim().toUpperCase();
+    const kind = ['vat', 'sales', 'withholding'].includes(body.kind) ? body.kind : null;
+    const pct = Number(body.percent);
+    const applies = ['tokens', 'giftcards', 'products'].filter((k) => body['applies_' + k] === '1');
+    if (!/^[A-Z]{2}$/.test(cc) || !kind || !(pct > 0 && pct <= 50)) return back('A tax rule needs a 2-letter country, a type and a rate above 0% and up to 50%.', '#taxes');
+    if (kind !== 'withholding' && !applies.length) return back('Choose what the tax applies to.', '#taxes');
+    const before = fa.settings(db).taxRules;
+    const next = [...before.filter((r) => !(r.country === cc && r.kind === kind)), { country: cc, kind, basisPoints: Math.round(pct * 100), appliesTo: kind === 'withholding' ? [] : applies, source: String(body.source || '').slice(0, 200), addedAt: new Date().toISOString(), addedBy: auth.user.id }];
+    db.settings.finance = { ...(db.settings.finance || {}), taxRules: next };
+    ctx.audit(db, { actorUserId: auth.user.id, action: 'finance_tax_rule_saved', targetType: 'settings', targetId: 'taxes', before, after: next });
+    saveDb(db);
+    return back('Tax rule saved for ' + cc + '.', '#taxes');
+  }
+  if (pathname === '/admin/finance/taxes/remove') {
+    const before = fa.settings(db).taxRules;
+    const next = before.filter((r) => !(r.country === String(body.country) && r.kind === String(body.kind)));
+    db.settings.finance = { ...(db.settings.finance || {}), taxRules: next };
+    ctx.audit(db, { actorUserId: auth.user.id, action: 'finance_tax_rule_removed', targetType: 'settings', targetId: 'taxes', before, after: next });
+    saveDb(db);
+    return back('Tax rule removed.', '#taxes');
+  }
+  // Owner pays business money in (only through a verified payment provider).
+  if (pathname === '/admin/finance/capital') {
+    // Xsolla sells catalog packages only, so business deposits use a provider that takes any amount.
+    const providerName = Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla').find((k) => require('./payments').provider(k)) || '';
+    const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, termsVersion: 'owner' });
+    if (r.error) return back(r.error, '#position');
+    saveDb(db);
+    return redirect(res, r.url), true;
+  }
+  // Refund a provider payment (PayDo). Queued here; the PayDo job sends it once and applies
+  // the refund only after PayDo accepts it.
+  const orderRefund = pathname.match(/^\/admin\/finance\/orders\/(ord_[a-f0-9]{16})\/refund$/);
+  if (orderRefund) {
+    const order = (fa.ensure(db).orders || []).find((o) => o.id === orderRefund[1]);
+    if (!order || !['paydo', 'xsolla'].includes(order.provider)) return back('Only PayDo and Xsolla orders are refunded from here.', '#orders');
+    if (!['captured', 'settled', 'cleared'].includes(order.status) || !order.providerTxnId) return back('This order cannot be refunded now.', '#orders');
+    if (order.refundRequest && ['queued', 'sending', 'sent', 'unknown'].includes(order.refundRequest.status)) return back('A refund for this order is already ' + order.refundRequest.status + '.', '#orders');
+    const reason = String(body.reason || '').trim().slice(0, 300);
+    if (reason.length < 5) return back('Write a reason (5 characters or more).', '#orders');
+    order.refundRequest = { status: 'queued', byUserId: auth.user.id, reason, at: new Date().toISOString() };
+    ctx.audit(db, { actorUserId: auth.user.id, action: 'payment_refund_requested', targetType: 'order', targetId: order.id, after: { reason } });
+    saveDb(db);
+    return back('Refund queued. It is sent to ' + (order.provider === 'xsolla' ? 'Xsolla within a minute and applied when Xsolla\'s signed refund webhook arrives.' : 'PayDo within a minute and applied when PayDo accepts it.'), '#orders');
+  }
+  // Xsolla payout report: captured Xsolla payments up to a date become settled money.
+  // Xsolla payout: queued for verification with Xsolla (payout report + every transaction);
+  // nothing counts as settled until that check passes (lib/xsolla.js sync).
+  if (pathname === '/admin/finance/xsolla/settle') {
+    const r = require('./xsolla').requestSettlement(db, auth.user, { payoutRef: body.payoutRef, fromIso: body.from, toIso: body.to });
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Payout queued. TokenBlox checks it with Xsolla within a minute; only verified payments become settled.', '#providers');
+  }
+  const saleRefund = pathname.match(/^\/admin\/finance\/sales\/(sho_[a-f0-9]{16})\/refund$/);
+  if (saleRefund) {
+    const economy = require('./economy'), shop = require('./shop');
+    const sale = economy.sales(db).find((o) => o.id === saleRefund[1]);
+    const target = sale && (db.users || []).find((u) => u.id === sale.recipientId);
+    const r = sale && sale.payWith === 'provider' ? { error: 'This sale was paid directly; refund it through the payment provider so the money really goes back.' } : economy.refundSale(db, auth.user, saleRefund[1], body.reason, (o) => { if (target && /^(item|vip)/.test(o.sku)) shop.revokeSku(db, target, o.sku, o); });
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Sale refunded and its revenue reversed.', '#sales');
+  }
+  if (pathname === '/admin/finance/packages') {
+    // Up to 6 rows: price ($), Tokens, bonus Tokens; empty rows are dropped.
+    const rows = [];
+    for (let i = 0; i < 6; i++) {
+      if (!String(body['price' + i] || '').trim()) continue;
+      rows.push({ id: body['id' + i], price: body['price' + i], tokens: body['tokens' + i], bonus: body['bonus' + i] || 0, active: body['active' + i] === '1', xsollaSku: body['sku' + i] || '' });
+    }
+    const r = require('./payments').setPackages(db, auth.user, rows);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Packages saved.', '#packages');
+  }
+  const extra = pathname.match(/^\/admin\/finance\/giftcards\/(gft_[a-f0-9]+)\/extra$/);
+  if (extra) {
+    const card = (db.giftCards || []).find((c) => c.id === extra[1]);
+    const r = require('./giftcards').addExtraValue(db, auth.user, card, body.totalTokens, { acknowledged: body.acknowledge === '1', reason: body.reason, mfaFresh: true });
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Extra value added to the card, backed by business funds.', '#orders');
+  }
+  if (pathname === '/admin/finance/approvers') {
+    const names = String(body.usernames || '').split(/[\s,]+/).map((x) => x.replace(/^@/, '').toLowerCase()).filter(Boolean);
+    const ids = [];
+    for (const n of names) { const u = (db.users || []).find((x) => String(x.username || '').toLowerCase() === n); if (!u) return back('No staff member is called @' + n + '.', '#pending'); ids.push(u.id); }
+    const r = fa.setSecondApprovers(db, auth.user, ids);
+    if (!r.error) saveDb(db);
+    return back(r.error || (ids.length ? 'Independent approvers saved.' : 'Independent approval switched off.'), '#pending');
+  }
+  const cancel = pathname.match(/^\/admin\/finance\/pending\/(pact_[a-f0-9]+)\/cancel$/);
+  if (cancel) {
+    const r = fa.cancelPending(db, auth.user, cancel[1], body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Waiting grant cancelled.', '#pending');
+  }
+  return false;
+}
+
+module.exports = { handle };

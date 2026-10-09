@@ -32,7 +32,8 @@ function defaultDb() {
     giveaways: [],
     settings: {
       platformFeePercent: 10,
-      startingTestBalanceCents: 10000,
+      // No free Tokens at sign-up (owner decision): every new account starts at 0.
+      startingTestBalanceCents: 0,
       regions: ['EU', 'NA', 'ME'],
       modes: ['1v1', '2v2'],
       allowedFirstTo: [3, 5, 7],
@@ -103,7 +104,7 @@ function normalizeDb(db) {
   // first load that has the key instead of with a key that cannot be checked later.
   if (!db.ledgerSeal && require('./security').hasPermanentKey()) {
     const security = require('./security');
-    if (!security.ledgerHeadExists()) security.sealLedger(db);
+    if (!security.ledgerHeadExists()) { security.sealLedger(db); require('./journal').sealFirstTime(db); }
     db.ledgerSeal = { version: 1, sealedAt: new Date().toISOString(), entriesAtStart: db.ledger.length };
   }
   if (!Array.isArray(db.securityEvents)) db.securityEvents = [];
@@ -122,6 +123,9 @@ function normalizeDb(db) {
     if (db.settings.shop && Number(db.settings.shop.unlinkCents) === 200) db.settings.shop.unlinkCents = 300;
     db.settings.unlinkFee3 = true;
   }
+  // Owner decision: new accounts start with 0 Tokens and $0. The old 100-Token starting credit
+  // is switched off for good; balances players already have are not touched.
+  db.settings.startingTestBalanceCents = 0;
   if (!db.settings.starterCreditTracked) {
     for (const u of db.users) if (!u.starterCreditAt) u.starterCreditAt = u.createdAt || new Date().toISOString();
     db.settings.starterCreditTracked = true;
@@ -457,13 +461,19 @@ function loadDb() {
     if (!parsed) throw err;
   }
   liveDb = normalizeDb(parsed);
+  // PostgreSQL is the authority for money records: add anything it has that the file lacks.
+  try { require('./financeStore').reconcileLoaded(liveDb); } catch {}
   liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
   return liveDb;
 }
 
 function saveDb(db) {
   ensureDb();
-  writeDbFile(JSON.stringify(normalizeDb(db), null, 2));
+  const data = normalizeDb(db);
+  // With PostgreSQL switched on (FINANCE_DATABASE_URL), money changes are committed there
+  // first; if the database refuses, nothing is written and the request's changes are dropped.
+  try { require('./financeStore').commit(data); } catch (err) { discardUncommitted(); throw err; }
+  writeDbFile(JSON.stringify(data, null, 2));
   liveDb = db;
   liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
   try { require('./security').writeLedgerHead(db); } catch {}
@@ -504,16 +514,38 @@ function userLockedBalance(db, userId) {
 // (no NaN, Infinity or fractions that could create Tokens out of rounding), and each entry is
 // sealed into an HMAC chain so a hand edit of db.json is detected (lib/security.js).
 const LEDGER_LIMIT_CENTS = 1e10;
-function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null, tipId = null, giveawayId = null }) {
+// Funding classes (lib/finance.js). Entries written before them have no pool and count as promo.
+const LEDGER_POOLS = ['promo', 'funded_pending', 'funded'];
+// Legacy (unbacked) Tokens can never be created again: a positive legacy entry is only allowed
+// when it gives back legacy Tokens a player already had (a refund, a legacy match prize paid
+// out of legacy stakes, a transfer, a restored removal). `legacySeed` exists for the preview's
+// dummy data and the tests and is refused in production.
+const LEGACY_RETURN_TYPES = new Set(['match_refund', 'match_prize', 'transfer_in', 'tip_received', 'shop_refund', 'legacy_restore', 'decision_reversal']);
+function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null, tipId = null, giveawayId = null, pool = 'promo', groupId = null, fundingRef = null, returnOf = null, idemKey = null, legacySeed = false }) {
   const amount = amountCents === undefined || amountCents === null ? 0 : Number(amountCents);
   if (!Number.isSafeInteger(amount) || Math.abs(amount) > LEDGER_LIMIT_CENTS) throw new Error('Ledger refused an invalid amount: ' + String(amountCents));
   if (!type || typeof type !== 'string') throw new Error('Ledger refused an entry without a type.');
   if (userId && !(db.users || []).some((u) => u.id === userId)) throw new Error('Ledger refused an entry for an unknown player.');
+  if (!LEDGER_POOLS.includes(pool)) throw new Error('Ledger refused an unknown funding class: ' + String(pool));
+  // Paid (funded) Tokens can only appear with a funding reference or as the return of the
+  // player's own locked Tokens; lib/finance.js is the only caller that sets these.
+  if (pool !== 'promo' && amount > 0 && !fundingRef && !returnOf) throw new Error('Ledger refused ' + pool + ' Tokens without a funding reference.');
+  if (pool === 'promo' && amount > 0 && !(userId === null && type === 'platform_fee') && !LEGACY_RETURN_TYPES.has(type)) {
+    if (!legacySeed || process.env.NODE_ENV === 'production') throw Object.assign(new Error('Ledger refused unbacked Tokens (' + type + '): every new Token needs real financial backing.'), { code: 'UNBACKED' });
+  }
+  // An idempotency key can be used once: a retried request can never move Tokens twice.
+  if (idemKey && (db.ledger || []).some((e) => e.idemKey === idemKey)) {
+    const err = new Error('Ledger refused a duplicate operation: ' + idemKey);
+    err.code = 'DUPLICATE';
+    throw err;
+  }
   const balanceBeforeCents = userBalance(db, userId);
+  // sealV 2: the seal covers every field of the entry, including the funding class, so it
+  // cannot be changed without the integrity check noticing. Older entries keep seal v1.
   const entry = {
     id: id('txn'), userId, amountCents: amount, type, matchId, tournamentId, referralId, supportId, ...(tipId ? { tipId } : {}), ...(giveawayId ? { giveawayId } : {}),
-    note, actorUserId, currency: 'TOKEN', balanceBeforeCents,
-    balanceAfterCents: balanceBeforeCents + amount, createdAt: now()
+    note, actorUserId, currency: 'TOKEN', pool, ...(groupId ? { groupId } : {}), ...(fundingRef ? { fundingRef: String(fundingRef) } : {}), ...(returnOf ? { returnOf: String(returnOf) } : {}), ...(idemKey ? { idemKey: String(idemKey) } : {}),
+    balanceBeforeCents, balanceAfterCents: balanceBeforeCents + amount, createdAt: now(), sealV: 2
   };
   const prev = db.ledger[db.ledger.length - 1];
   const seal = require('./security').entrySeal(prev?.seal || '', entry);
@@ -657,4 +689,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

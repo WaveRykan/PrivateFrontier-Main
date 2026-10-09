@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const querystring = require('querystring');
 
+const countries = require('./lib/countries');
 const { DATA_DIR, loadDb, saveDb, id, now, userBalance, appendLedger, userStats, audit, notify, snapshotSupportTranscript, featurePaused, enabledGames } = require('./lib/store');
 const { createSession, findSession, destroySession, parseCookies, sessionCookie, clearSessionCookie, secureFlag } = require('./lib/auth');
 const security = require('./lib/security');
@@ -48,12 +49,7 @@ function seedAdmin() {
       starterCreditAt: now()
     };
     db.users.push(admin);
-    appendLedger(db, {
-      userId: admin.id,
-      amountCents: db.settings.startingTestBalanceCents,
-      type: 'test_credit',
-      note: 'Owner test balance'
-    });
+    // No starting Tokens, not even for the owner account (owner decision).
     saveDb(db);
     console.log('[seed] Owner account created. Link it with DISCORD_OWNER_ID on first Discord sign-in.');
   }
@@ -350,8 +346,8 @@ async function exchangeDiscordCode(code) {
 // Finds or creates the TokenBlox account for a Discord identity. An account is only ever
 // matched by its Discord ID: the seeded owner account is linked only to DISCORD_OWNER_ID.
 // (Matching older accounts by user name let anyone named "Owner" on Discord take the owner
-// account, so that path is gone.) The starting balance is paid once, at a website sign-in
-// (grantStarter), never to accounts made by TokenBlox Bot for a ticket.
+// account, so that path is gone.) New accounts start with 0 Tokens and $0; grantStarter only
+// marks a website sign-in (accounts made by TokenBlox Bot for a ticket are not marked).
 function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = true } = {}) {
   let user = db.users.find((u) => u.discordId === identity.id);
 
@@ -372,17 +368,10 @@ function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = tru
     db.users.push(user);
     created = true;
   }
-  if (grantStarter && !user.starterCreditAt) {
-    if (Number(db.settings.startingTestBalanceCents || 0) > 0) {
-      appendLedger(db, {
-        userId: user.id,
-        amountCents: Math.round(Number(db.settings.startingTestBalanceCents || 0)),
-        type: 'test_credit',
-        note: 'Starting test balance'
-      });
-    }
-    user.starterCreditAt = now();
-  }
+  // Owner decision: no free Tokens at sign-up, through Discord, Bloxlink, referrals or any other
+  // path. New accounts start with 0 Tokens and $0. (starterCreditAt still marks the account so
+  // nothing can ever pay an old-style starting credit later.)
+  if (grantStarter && !user.starterCreditAt) user.starterCreditAt = now();
 
   user.discordId = identity.id;
   user.discordUsername = identity.username;
@@ -639,6 +628,13 @@ async function handler(req, res) {
   let db = loadDb();
   const requestIp = clientIp(req);
   const preAuth = currentUser(req, db);
+
+  // Country restrictions (lib/countries.js): a country where the website is blocked still
+  // reaches sign-in, legal pages, support and the wallet (withdrawals and refunds owed).
+  if (!countries.siteAllowedPath(pathname) && !(preAuth.user && preAuth.user.isAdmin)) {
+    const siteBlock = countries.blockMessage(db, req, preAuth.user, 'site');
+    if (siteBlock) return send(res, 451, views.errorPage({ status: 451, user: preAuth.user, title: 'Not available in your country', message: siteBlock + ' Your account, balances and any withdrawals you are owed are kept; support can help.', actions: '<a class="button primary" href="/support">Support</a>' }));
+  }
 
   if (pathname.startsWith('/api/bot/')) {
     if (!botApiAuthorized(req)) {
@@ -1506,6 +1502,8 @@ async function handler(req, res) {
       const minAgeDays = Math.max(0, Number(sec.minDiscordAgeDays || 0));
       const oldEnough = !discordCreated || Date.now() - discordCreated.getTime() >= minAgeDays * 86400000;
       if (!existing && !ownerLink) {
+        const regBlock = countries.blockMessage(db, req, null, 'registration');
+        if (regBlock) return refuse(regBlock + ' New accounts cannot be created from here.', 'signup_country_blocked', 'info');
         if (!oldEnough) return refuse('Your Discord account is too new. Discord accounts must be at least ' + minAgeDays + ' day' + (minAgeDays === 1 ? '' : 's') + ' old to join TokenBlox.', 'signup_young_discord', 'info');
         const perIp = Math.max(0, Number(sec.maxNewAccountsPerIpPerDay || 0));
         // Internal addresses (Railway's proxies) are shared by everyone, so they are never counted.
@@ -1606,6 +1604,7 @@ async function handler(req, res) {
     }
     if (pathname === '/admin/security/reseal') {
       if (String(body.confirm || '').trim().toUpperCase() !== 'ACCEPT') return back('Type ACCEPT to accept the ledger. Nothing was changed.');
+      if (!security.resealAllowed(db)) return back('The ledger holds paid Tokens or real-money records, so it cannot be accepted as it is. Nothing was changed.');
       security.resealLedger(db);
       db.securityState = { ...(db.securityState || {}), knownIssues: [], lastIssues: [] };
       security.logEvent(db, { type: 'ledger_resealed', severity: 'high', userId: auth.user.id, detail: '@' + auth.user.username + ' accepted the ledger as it is (' + db.ledger.length + ' transactions).' });
@@ -1630,6 +1629,26 @@ async function handler(req, res) {
     }
     return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
   }
+
+  if (await require('./lib/analyticsRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, requirePermission, audit, views
+  })) return;
+
+  if (await require('./lib/countryRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, currentUser
+  })) return;
+
+  if (await require('./lib/sandboxRoutes').handle({
+    req, res, pathname, db, saveDb, redirect, parseBody, requireUser, requirePermission
+  })) return;
+
+  if (await require('./lib/paymentRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser, views
+  })) return;
+
+  if (await require('./lib/financeRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, requirePermission, audit, logEvent: security.logEvent
+  })) return;
 
   if (await v9.handle({
     req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin, requirePermission, botApiAuthorized
@@ -1871,6 +1890,8 @@ async function handler(req, res) {
     if (featurePaused(db, 'tournaments')) return redirect(res, '/tournaments/' + joinTournament[1] + '?msg=' + encodeURIComponent('Tournament registration and check-in are temporarily unavailable.'));
     const tournament = db.tournaments.find((item) => item.id === joinTournament[1]);
     if (!tournament) return redirect(res, '/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments');
+    if (trnBlock) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(trnBlock));
     const body = await parseBody(req);
     const result = tournamentEngine.registerEntrant(db, tournament, auth.user, String(body.teamId || ''));
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
@@ -2224,6 +2245,7 @@ async function handler(req, res) {
     };
     tournamentEngine.ensureTournament(tournament);
     db.tournaments.push(tournament);
+    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error) + '#tournamentBuilder'); } }
     const templateName = String(body.templateName || v.title || '').trim().slice(0, 60);
     if (String(body.saveTemplate || '') === '1' && templateName) {
       db.tournamentTemplates = Array.isArray(db.tournamentTemplates) ? db.tournamentTemplates : [];
@@ -2258,6 +2280,7 @@ async function handler(req, res) {
     if (!parsed.started) tournament.phase = ['most_wins','points_race'].includes(tournament.format) ? 'ladder' : tournament.format === 'groups_bracket' ? 'groups' : 'competition';
     if (['open','full'].includes(tournament.status)) tournament.status = tournament.entrants.length >= tournament.maxEntrants ? 'full' : 'open';
     tournamentEngine.ensureTournament(tournament);
+    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { Object.assign(tournament, { prizeCents: before.prizeCents, prizeSplit: before.prizeSplit }); return redirect(res, back + '?msg=' + encodeURIComponent(funded.error) + '#staff'); } }
     audit(db, { actorUserId: auth.user.id, action: 'tournament_settings_updated', targetType: 'tournament', targetId: tournament.id, before, after: { title: tournament.title, prizeCents: tournament.prizeCents, prizeSplit: tournament.prizeSplit, maxEntrants: tournament.maxEntrants, format: tournament.format } });
     saveDb(db);
     return redirect(res, back + '?msg=' + encodeURIComponent('Tournament settings saved.') + '#staff');
@@ -2276,6 +2299,7 @@ async function handler(req, res) {
     const tournament = { id: id('trn'), ...v, ruleset: 'Standard', maxPlayers: v.maxEntrants, status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: now(), createdByUserId: auth.user.id, needsAdmin: false, ladderQueue: [], ladderMatches: [], opponentHistory: [], roundSchedule: [], groups: [], groupRoundSchedule: [], pausedAt: null, endsAt: null };
     tournamentEngine.ensureTournament(tournament);
     db.tournaments.push(tournament);
+    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error)); } }
     for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', v.title + ' is now open in ' + v.region + '.', '/tournaments/' + tournament.id);
     audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { title: v.title, fromTemplate: template.id } });
     saveDb(db);
@@ -2390,6 +2414,15 @@ async function handler(req, res) {
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament resumed.'));
   }
 
+  const payUnpaidTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/pay-unpaid$/);
+  if (req.method === 'POST' && payUnpaidTournament) {
+    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === payUnpaidTournament[1]);
+    if (!tournament) return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
+    const r = tournamentEngine.payUnpaidPrizes(db, tournament, auth.user);
+    if (!r.error) saveDb(db);
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(r.error || 'Unpaid prizes paid from business funds.') + '#staff');
+  }
   const finalizeTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/finalize$/);
   if (req.method === 'POST' && finalizeTournament) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
@@ -2533,7 +2566,9 @@ async function frontDoor(req, res) {
   if (req.method !== 'POST') return handler(req, res);
 
   const pathname = String(req.url || '').split('?')[0];
-  const isBot = pathname.startsWith('/api/bot/');
+  // Payment provider webhooks come from the provider's servers (no browser, JSON body). They
+  // are checked by signature instead (lib/payments.js), like the bot API is checked by key.
+  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/') || pathname === '/api/payments/ipn/paydo';
   const type = String(req.headers['content-type'] || '').toLowerCase();
   if (!isBot && !security.sameOriginRequest(req)) {
     security.strike(ip, 2);
@@ -2571,13 +2606,47 @@ async function frontDoor(req, res) {
 // The ledger key must be in place before anything loads the database: the first load seals
 // older transactions, and sealing them with a temporary key made every one of them look edited.
 security.useKeyFile();
+// PostgreSQL for money records (FINANCE_DATABASE_URL): migrate, import or recover, then check.
+{
+  const financeStore = require('./lib/financeStore');
+  if (financeStore.enabled()) {
+    const fdb = loadDb();
+    const result = financeStore.init(fdb);
+    console.log('[finance db] ' + result);
+    if (financeStore.status().recovered) { try { saveDb(fdb); } catch (err) { console.error('[finance db] could not save recovered entries:', err.message); } }
+    if (!financeStore.status().ok) { try { security.logEvent(fdb, { type: 'finance_db_unavailable', severity: 'critical', detail: 'Finance database: ' + result + '. Money changes are paused.' }); } catch {} }
+  }
+}
 seedAdmin();
+{
+  // The backed economy starts by recording how many legacy (unbacked) Tokens exist, once. From
+  // then on that total can only shrink (lib/economy.js legacyIssues).
+  // Recorded only while finance storage can take it: with the finance database down, saving
+  // would throw on every start-up; it is recorded on the first start with the database back.
+  const fst = require('./lib/financeStore').status();
+  if (!fst.enabled || fst.ok) {
+    const db = loadDb();
+    try { if (require('./lib/economy').ensureLegacyBaseline(db)) saveDb(db); } catch (err) { console.error('[finance] could not record the legacy baseline:', err.message); }
+  }
+}
 {
   // Start-up notices about the protection keys.
   const db = loadDb();
   if (security.ledgerKeySource() === 'file') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET outside the data folder.' });
   if (String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && !security.edgeSecret()) noteEvent({ type: 'cf_edge_secret_missing', severity: 'medium', detail: 'TRUST_PROXY=cloudflare is set but CF_EDGE_SECRET is missing or shorter than 24 characters, so Cloudflare visitor addresses are not trusted. Railway\'s X-Real-IP is used instead.' });
   if (BOT_API_KEY && BOT_API_KEY.length < 32) noteEvent({ type: 'bot_key_weak', severity: 'medium', detail: 'BOT_API_KEY is shorter than 32 characters. Use a long random key.' });
+  // On Railway, everything in the data folder (players, balances, settings, packages, uploads,
+  // the ledger key) survives a redeploy only on a volume. Railway sets RAILWAY_VOLUME_MOUNT_PATH
+  // when one is attached; the data folder must be inside it.
+  if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_PROJECT_ID) {
+    const vol = process.env.RAILWAY_VOLUME_MOUNT_PATH ? path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH) : '';
+    const dir = path.resolve(DATA_DIR);
+    if (!vol || (dir !== vol && !dir.startsWith(vol + path.sep))) {
+      const detail = 'The data folder (' + dir + ') is not on a Railway volume' + (vol ? ' (the volume is at ' + vol + ')' : '') + ', so players, balances and settings are lost on every redeploy. Attach a volume at ' + dir + '.';
+      console.error('[data] ' + detail);
+      noteEvent({ type: 'data_not_persistent', severity: 'critical', detail });
+    }
+  }
   void db;
 }
 const server = http.createServer((req, res) => {
@@ -2655,6 +2724,32 @@ setInterval(() => {
   try { runProtectionJobs(nowMs); } catch (err) { console.error('[protection jobs]', err); }
 }, 5000).unref();
 setTimeout(() => { try { runProtectionJobs(); } catch (err) { console.error('[protection jobs]', err); } }, 3000).unref();
+// Payouts: approved withdrawals go to the payout provider, unknown ones are reconciled (lib/cash.js).
+// PAYOUT_TICK_MS (outside production only, at least 1 s) lets tests run the job sooner.
+const PAYOUT_TICK_MS = process.env.NODE_ENV !== 'production' && Number(process.env.PAYOUT_TICK_MS) >= 1000 ? Number(process.env.PAYOUT_TICK_MS) : 60000;
+setInterval(() => {
+  const cash = require('./lib/cash');
+  cash.processPayouts(loadDb, saveDb).catch((err) => console.error('[payouts]', err));
+  cash.reconcileUnknownQueued(loadDb, saveDb).catch((err) => console.error('[payout reconcile]', err));
+  // PayDo: confirm recorded notifications and unpaid invoices through PayDo's API (lib/paydo.js).
+  require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
+  // Xsolla: send owner refunds (applied when Xsolla's signed refund webhook arrives).
+  require('./lib/xsolla').sync(loadDb, saveDb).catch((err) => console.error('[xsolla]', err));
+  // Finance database: after a failed start, a lost connection or an unconfirmed money change,
+  // try again (one at a time with requests). Money stays paused until it succeeds.
+  const financeStore = require('./lib/financeStore');
+  if (financeStore.enabled() && !financeStore.status().ok) {
+    security.serialize(async () => {
+      const db = loadDb();
+      const result = financeStore.retry(db);
+      if (result === null) return;
+      console.log('[finance db] retry: ' + result);
+      if (!financeStore.status().ok) return;
+      require('./lib/economy').ensureLegacyBaseline(db);
+      try { saveDb(db); } catch (err) { console.error('[finance db] could not save after recovery:', err.message); }
+    }).catch((err) => console.error('[finance db]', err));
+  }
+}, PAYOUT_TICK_MS).unref();
 
 setInterval(() => {
   try {
@@ -2670,6 +2765,14 @@ setInterval(() => {
     if (shop.vipReminders(db)) changed = true;
     if (require('./lib/giveaways').syncGiveaways(db)) changed = true;
     if (v9.expireUnclaimedTickets(db)) changed = true;
+    if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
+    if (require('./lib/payments').clearDue(db)) changed = true;
+    if (require('./lib/economy').recognizeDue(db)) changed = true;
+    if (require('./lib/giftcards').releaseExpired(db)) changed = true;
+    if (require('./lib/shop').renewVips(db)) changed = true;
+    if (require('./lib/cash').reserveWatch(db)) changed = true;
+    if (require('./lib/cash').releaseHolds(db)) changed = true;
+    if (require('./lib/cash').markStale(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {
     console.error('[v9 match deadlines]', err);

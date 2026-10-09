@@ -38,6 +38,9 @@ assert.ok(dbFile.startsWith(SANDBOX + path.sep), 'the smoke test must only ever 
 const { db, sessions, ids } = require(path.join(APP, 'preview', 'seed.js'))(SANDBOX);
 // VIP players may have up to 6 unfinished matches here, so the flows below can create several.
 db.settings.shop = { ...(db.settings.shop || {}), vipMatchLimit: 6 };
+// These page and flow checks spend the dummy (legacy) balances, so legacy Tokens are unfrozen
+// here. The backed flow (buy → play → win → withdraw) is tested over HTTP in workflow-smoke.js.
+db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true };
 {
   const jinx = db.users.find((u) => u.id === ids.jinx.id);
   jinx.connections = jinx.connections || {};
@@ -53,7 +56,7 @@ const NEWBIES = { rookie: ['Rookie', '100000000000009001'], fresh: ['FreshFace',
 for (const [who, [username, discordId]] of Object.entries(NEWBIES)) {
   const u = { id: 'usr_newbie' + discordId.slice(-4), username, displayName: username, discordId, discordUsername: username.toLowerCase(), isAdmin: false, createdAt: new Date().toISOString(), starterCreditAt: new Date().toISOString(), onboarding: { completedAt: null }, connections: {} };
   db.users.push(u);
-  const e = store.appendLedger(db, { userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Starting test balance' });
+  const e = store.appendLedger(db, { legacySeed: true, userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Starting test balance' });
   delete e.seal; // the server seals the whole dummy ledger on its first load
   sessions[who] = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'smoke' });
   ids[who] = u;
@@ -90,7 +93,9 @@ const fakeApis = http.createServer((req, res) => {
   if (req.url.startsWith('/v1/users/avatar-headshot')) return reply(200, { data: [{ imageUrl: 'https://tr.rbxcdn.com/smoke/150/150/AvatarHeadshot/Png' }] });
   reply(404, {});
 });
-const FAKE_PORT = PORT + 1000;
+// The fake Bloxlink/Roblox API gets a free port from the system (a fixed offset could collide
+// with another test server and look like a network failure).
+let FAKE_PORT = 0;
 fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 
 function request(method, pathname, { who = null, form = null, json = null, headers = {}, delayBodyMs = 0 } = {}) {
@@ -168,12 +173,13 @@ async function page(who, pathname, expected = 200, check = null) {
 }
 
 (async () => {
-  await new Promise((resolve) => fakeApis.listen(FAKE_PORT, '127.0.0.1', resolve));
+  await new Promise((resolve, reject) => { fakeApis.once('error', reject); fakeApis.listen(0, '127.0.0.1', resolve); });
+  FAKE_PORT = fakeApis.address().port;
   child = spawn(process.execPath, ['server.js'], {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
     env: {
-      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1',
+      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TESTPAY_WEBHOOK_SECRET: 'site-smoke-testpay-secret-0001',
       PUBLIC_URL: 'http://127.0.0.1:' + PORT,
       X_CLIENT_ID: 'site-smoke-x', X_CLIENT_SECRET: 'site-smoke-x-secret',
       TWITCH_CLIENT_ID: 'site-smoke-twitch', TWITCH_CLIENT_SECRET: 'site-smoke-twitch-secret',
@@ -241,7 +247,7 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('admin', '/admin/roles', 200, (r) => { assert.match(visibleText(r.body), /Roles and permissions/); assert.match(r.body, /role-tag role-owner/); assert.match(r.body, /Sentinel/); });
   await page('admin', '/admin/activity', 200, (r) => assert.match(visibleText(r.body), /Owner window/));
   await page('admin', '/admin/search?q=' + ids.vortex.username, 200, (r) => assert.ok(r.body.includes('@' + ids.vortex.username), 'staff search finds the player'));
-  await page('mod', '/admin/players', 200, (r) => { assert.ok(!r.body.includes('href="/admin/roles"'), 'a Mod does not see the Roles tab'); assert.match(r.body, /Adjust Tokens/, 'Mods can give money by default'); });
+  await page('mod', '/admin/players', 200, (r) => { assert.ok(!r.body.includes('href="/admin/roles"'), 'a Mod does not see the Roles tab'); assert.match(r.body, /Grant from my budget/, 'Mods grant backed Tokens only from a funded budget'); assert.ok(!/Remove legacy Tokens/.test(r.body), 'only the owner removes legacy Tokens'); });
   await page('mod', '/admin/roles', 403);
   await page('mod', '/admin/activity', 403);
   await page('helper', '/admin/gift-cards', 403, (r) => assert.match(visibleText(r.body), /Not part of your role/));
@@ -261,8 +267,12 @@ async function page(who, pathname, expected = 200, check = null) {
   await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
   await page('helper', '/support/' + ids.supportOpen, 200);
   const walletBefore = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
+  // 1 Token = $1: nobody can type Tokens into an account any more.
   const give = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'mod', form: { amountTokens: '7', reason: 'Smoke test bonus', returnTo: '/admin/players' } });
-  if (give.status !== 303) problems.push('a Mod could not give Tokens: ' + give.status);
+  if (!/can%20no%20longer%20be%20added/.test(give.headers.location || '')) problems.push('a Mod must not be able to add Tokens: ' + give.headers.location);
+  // The owner can remove legacy (unbacked) Tokens, and change that decision again.
+  const take = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: { amountTokens: '-7', reason: 'Smoke test removal', returnTo: '/admin/players' } });
+  if (take.status !== 303 || !/recorded/.test(decodeURIComponent(take.headers.location || ''))) problems.push('the owner could not remove legacy Tokens: ' + take.headers.location);
   const activity = (await request('GET', '/admin/activity?kind=decisions', { who: 'admin' })).body;
   const audId = (activity.match(/\/admin\/activity\/(aud_[a-f0-9]+)\/reverse/) || [])[1];
   if (!audId || !/changed Tokens/.test(visibleText(activity))) problems.push('the owner window should list the Token change with Change decision');
@@ -271,7 +281,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/Tokens%20reversed/.test(undo.headers.location || '')) problems.push('the owner could not reverse the Token change: ' + (undo.headers.location || undo.status));
     const after = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
     if (walletBefore !== after) problems.push('reversing should put the balance back: ' + walletBefore + ' → ' + after);
-    await page('mod', '/notifications', 200, (r) => assert.match(visibleText(r.body), /The owner changed one of your decisions/));
+
   }
   const giveAll = await request('POST', '/admin/users/' + ids.helper.id + '/cosmetics', { who: 'admin', form: { item: 'all:all', action: 'grant', returnTo: '/admin/players' } });
   if (!/now%20owns%20everything/.test(giveAll.headers.location || '')) problems.push('the owner could not give everything: ' + giveAll.headers.location);
@@ -830,14 +840,15 @@ async function page(who, pathname, expected = 200, check = null) {
     }
     // A Mod cannot create more than the daily staff limit (3,000 Tokens after the save above).
     const bigCard = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1000', quantity: '4', maxRedemptions: '1', label: 'Too much' } });
-    if (!/daily%20limit/.test(bigCard.headers.location || '')) problems.push('the staff Token limit must stop a 4,000 Token gift card batch: ' + bigCard.headers.location);
+    if (!/funded%20staff%20budget/.test(bigCard.headers.location || '')) problems.push('staff gift cards must be funded from a staff budget first: ' + bigCard.headers.location);
     // Double submit: the same one-time form key runs once.
     const key = 'smoke-' + Date.now().toString(16);
-    const adjust = { amountTokens: '3', reason: 'Double submit check ' + key, returnTo: '/admin/players', _idem: key };
+    const adjust = { amountTokens: '-3', reason: 'Double submit check ' + key, returnTo: '/admin/players', _idem: key };
     const first = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
     const second = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
     if (first.headers.location !== second.headers.location) problems.push('a resent form should get the first answer back');
-    // Races: two approvals of one Token request sent at the same moment pay once.
+    // Races: approvals of a Token request sent at the same moment never pay (Token requests can no
+    // longer add Tokens at all: every Token needs a verified payment).
     await request('POST', '/wallet/token-request', { who: 'player', form: { amountTokens: '10' } });
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     const tpr = (live.tokenPurchaseRequests || []).find((r) => r.userId === ids.vortex.id && r.status === 'pending');
@@ -849,7 +860,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (adjustments !== 1) problems.push('double submit made ' + adjustments + ' Token adjustments (expected 1)');
     if (tpr) {
       const credits = final.ledger.filter((e) => e.type === 'test_purchase_credit' && e.userId === ids.vortex.id && e.createdAt >= tpr.createdAt).length;
-      if (credits !== 1) problems.push('parallel approvals paid ' + credits + ' times (expected 1)');
+      if (credits !== 0) problems.push('Token request approvals paid ' + credits + ' times (expected 0: requests cannot add Tokens)');
     }
     if (final.sessions.some((x) => x.token)) problems.push('sessions must be stored as hashes only');
     const sandboxSecurity = require(path.join(SANDBOX, 'lib', 'security.js'));
@@ -1031,6 +1042,123 @@ async function page(who, pathname, expected = 200, check = null) {
     if (/cannot be used/.test(await nameMsg('bigblackdude'))) problems.push('a normal name must not be blocked');
     const team = await request('POST', '/teams/create', { who: 'player', form: { name: 'fuck squad' } });
     if (!/cannot be used/.test(team.body)) problems.push('a bad team name should be refused: ' + team.status + ' ' + (team.headers.location || ''));
+  }
+
+  flowsRun++; // ---- Flow: Finance F3 (owner two-step codes, settings, grants, access)
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const mfa = require('../lib/mfa');
+    await page('mod', '/admin/finance', 403);
+    await page('admin', '/admin/finance', 200, (r) => assert.ok(r.body.includes('Set up two-step codes') && r.body.includes('launch conditions'), 'the owner sees the finance page'));
+    const early = await request('POST', '/admin/finance/settings', { who: 'admin', form: { withdrawMinCents: '25' } });
+    if (!/two-step/.test(decodeURIComponent(early.headers.location || ''))) problems.push('finance changes must need a two-step code: ' + early.headers.location);
+    const modPost = await request('POST', '/admin/finance/grants', { who: 'mod', form: { username: ids.vortex.username, kind: 'cash', amount: '100000', reason: 'free money' } });
+    if (modPost.status !== 403) problems.push('a moderator must not reach finance actions (' + modPost.status + ')');
+    const start = await request('POST', '/admin/finance/mfa/start', { who: 'admin', form: {} });
+    const secret = ((start.body.match(/fin-secret"><code>([A-Z2-7 ]+)<\/code>/) || [])[1] || '').replace(/\s+/g, '');
+    if (!secret) problems.push('the setup page should show the key');
+    else {
+      if (JSON.stringify(readLive().users).includes(secret)) problems.push('the two-step key must never be stored in plain text');
+      const wrong = await request('POST', '/admin/finance/mfa/confirm', { who: 'admin', form: { code: '000000' } });
+      if (wrong.status !== 400) problems.push('a wrong setup code must be refused');
+      const ok = await request('POST', '/admin/finance/mfa/confirm', { who: 'admin', form: { code: mfa.codeAt(secret, mfa.stepAt()) } });
+      if (ok.status !== 200 || !/fin-recovery/.test(ok.body)) problems.push('a right setup code should turn two-step codes on: ' + ok.status);
+      const promo = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'promo_tokens', amount: '5', reason: 'Unbacked attempt' } });
+      if (!/Unbacked Tokens no longer exist/.test(decodeURIComponent(promo.headers.location || ''))) problems.push('an unbacked grant must be refused: ' + promo.headers.location);
+      const backed = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'funded_tokens', amount: '5', reason: 'Finance smoke grant' } });
+      if (!/Grant done/.test(decodeURIComponent(backed.headers.location || ''))) problems.push('an owner grant from business funds failed: ' + backed.headers.location);
+      const g = readLive().ledger.filter((e) => e.type === 'funded_grant').pop();
+      if (!g || g.pool !== 'funded' || g.amountCents !== 500 || !g.fundingRef) problems.push('a grant must be backed and carry its funding reference');
+      const cash = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'cash', amount: '100000', reason: 'Attack test' } });
+      if (!/switched off/.test(decodeURIComponent(cash.headers.location || ''))) problems.push('a Real Money grant must be refused while real money is off');
+      const funded = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'funded_tokens', amount: '1000000', reason: 'Attack test', fundingSourceId: 'fsrc_fake' } });
+      if (!/Not enough available business funds/.test(decodeURIComponent(funded.headers.location || ''))) problems.push('a grant beyond available business funds must be refused: ' + funded.headers.location);
+      const on = await request('POST', '/admin/finance/switch', { who: 'admin', form: { realMoneyEnabled: '1' } });
+      if (!/cannot be switched on/.test(decodeURIComponent(on.headers.location || ''))) problems.push('real money must stay off');
+      const saved = await request('POST', '/admin/finance/settings', { who: 'admin', form: { withdrawMinCents: '20', withdrawMaxCents: '100' } });
+      if (!/saved/.test(decodeURIComponent(saved.headers.location || ''))) problems.push('settings should save with a fresh code: ' + saved.headers.location);
+      if ((readLive().ledger || []).some((e) => e.pool && e.pool !== 'promo' && Number(e.amountCents) > 0 && !e.fundingRef && !e.returnOf)) problems.push('every backed Token must carry its funding reference');
+    }
+  }
+
+  flowsRun++; // ---- Flow: Finance F4 (purchases closed while real money is off, signed webhooks only)
+  {
+    const crypto = require('crypto');
+    await page('player', '/wallet/buy', 200, (r) => assert.ok(r.body.includes('not available yet'), 'buying is closed while real money is off'));
+    const buy = await request('POST', '/wallet/buy', { who: 'player', form: { packageId: 'pkg_any', provider: 'testpay', acceptTerms: '1' } });
+    if (!/not available yet/.test(decodeURIComponent(buy.headers.location || ''))) problems.push('a purchase must be refused while real money is off: ' + buy.headers.location);
+    const hook = (raw, sig) => new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/api/payments/webhook/testpay', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(raw), ...(sig ? { 'x-testpay-signature': sig } : {}) } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, body: d })); });
+      req.on('error', reject); req.end(raw);
+    });
+    const raw = JSON.stringify({ id: 'evt_site_1', type: 'captured', orderId: 'ord_0000000000000000', txnId: 'tx_x', amountCents: 500, currency: 'USD' });
+    if ((await hook(raw, 't=1,v1=' + '0'.repeat(64))).status !== 401) problems.push('a forged webhook must be refused with 401');
+    if ((await hook(raw)).status !== 401) problems.push('an unsigned webhook must be refused');
+    const t = Math.floor(Date.now() / 1000), sig = 't=' + t + ',v1=' + crypto.createHmac('sha256', 'site-smoke-testpay-secret-0001').update(t + '.' + raw).digest('hex');
+    const signed = await hook(raw, sig);
+    if (signed.status !== 200 || !/not applied/.test(signed.body)) problems.push('a signed event for an unknown order is recorded but not applied: ' + signed.status + ' ' + signed.body);
+    if (!/Already processed/.test((await hook(raw, sig)).body)) problems.push('a replayed webhook must be ignored');
+    if ((await request('GET', '/wallet/orders/ord_0000000000000000', { who: 'player' })).status !== 404) problems.push('unknown orders are 404');
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if ((live.ledger || []).some((e) => e.type === 'payment_credit')) problems.push('no purchase credit may exist');
+  }
+
+  flowsRun++; // ---- Flow: Finance F5 (Real Money shown separately, closed while real money is off)
+  {
+    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Not available yet'), 'the wallet shows Real Money separately'); assert.ok(/Tokens are never withdrawable/.test(r.body)); assert.ok(/TokenBlox fee \$0\.00/.test(r.body), 'the withdrawal fees are shown before confirming'); });
+    const w = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '25', requestKey: 'abc' } });
+    if (!/not available/.test(decodeURIComponent(w.headers.location || ''))) problems.push('withdrawals must be refused while real money is off: ' + w.headers.location);
+    const forced = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '-500' } });
+    if (!/not available/.test(decodeURIComponent(forced.headers.location || ''))) problems.push('a forced negative withdrawal must be refused');
+    await page('admin', '/admin/finance', 200, (r) => assert.ok(r.body.includes('COVERAGE') && r.body.includes('Withdrawals'), 'the owner sees reserves and withdrawals'));
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if ((live.finance?.withdrawals || []).length) problems.push('no withdrawal may exist');
+  }
+
+  flowsRun++; // ---- Flow: Finance F7 (countries, residence, money terms)
+  {
+    await page('mod', '/admin/countries', 403);
+    await page('admin', '/admin/countries?q=isra', 200, (r) => assert.ok(r.body.includes('Israel') && !r.body.includes('>Germany<'), 'country search works'));
+    await page('player', '/terms/money/cash', 200, (r) => assert.ok(r.body.includes('Cash-prize matches') && r.body.includes('draft'), 'the cash terms are shown as a draft'));
+    const acc = await request('POST', '/terms/money/cash/accept', { who: 'player', form: { agree: '1' } });
+    if (!/accepted/.test(decodeURIComponent(acc.headers.location || ''))) problems.push('accepting terms failed: ' + acc.headers.location);
+    const res1 = await request('POST', '/settings/residency', { who: 'player', form: { country: 'IL' } });
+    if (!/saved/.test(decodeURIComponent(res1.headers.location || ''))) problems.push('setting residence failed: ' + res1.headers.location);
+    const block = await request('POST', '/admin/countries/rules', { who: 'admin', form: { code: 'IL', feature: 'site', allow: '0' } });
+    if (!/Saved for 1 country/.test(decodeURIComponent(block.headers.location || ''))) problems.push('blocking a country failed: ' + block.headers.location);
+    if ((await request('GET', '/matches', { who: 'player' })).status !== 451) problems.push('a blocked country must not reach the matches page');
+    if ((await request('GET', '/wallet', { who: 'player' })).status !== 200) problems.push('the wallet must stay reachable in a blocked country (withdrawals and refunds owed)');
+    if ((await request('GET', '/support', { who: 'player' })).status !== 200) problems.push('support must stay reachable in a blocked country');
+    await request('POST', '/admin/countries/rules', { who: 'admin', form: { code: 'IL', feature: 'site', allow: '1' } });
+    if ((await request('GET', '/matches', { who: 'player' })).status !== 200) problems.push('unblocking must restore access');
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if (!(live.finance?.termsAcceptances || []).some((a) => a.doc === 'cash')) problems.push('the acceptance must be recorded');
+    if (!(live.auditLog || []).some((e) => e.action === 'country_rules_changed')) problems.push('country changes must be audited');
+  }
+
+  flowsRun++; // ---- Flow: Finance F6 (Analytics: overview, players, audit, owner-only export)
+  {
+    await page('mod', '/admin/analytics', 403);
+    await page('admin', '/admin/analytics?range=all', 200, (r) => { assert.ok(r.body.includes('Customer money is never profit') && r.body.includes('an-chart'), 'the overview renders with charts'); });
+    await page('admin', '/admin/analytics?range=custom&from=2026-01-01&to=2026-12-31', 200);
+    await page('admin', '/admin/analytics/players?q=' + encodeURIComponent(ids.vortex.username), 200, (r) => assert.ok(r.body.includes('/admin/analytics/players/' + ids.vortex.id)));
+    await page('admin', '/admin/analytics/players/' + ids.vortex.id, 200, (r) => assert.ok(r.body.includes('Token transactions') && r.body.includes('LEGACY (UNBACKED)')));
+    await page('admin', '/admin/analytics/audit?range=all&action=finance', 200, (r) => assert.ok(r.body.includes('finance_grant'), 'the audit shows financial actions (the F3 grant)'));
+    const csvRes = await request('GET', '/admin/analytics/export.csv?type=ledger&range=all', { who: 'admin' });
+    if (csvRes.status !== 200 || !/text\/csv/.test(csvRes.headers['content-type'] || '') || !csvRes.body.includes('funding_ref')) problems.push('the owner CSV export failed: ' + csvRes.status);
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if (!(live.auditLog || []).some((e) => e.action === 'finance_export')) problems.push('exports must be audited');
+  }
+
+  flowsRun++; // ---- Flow: owner decisions (no free Tokens, Tokens given, gift cards, country history)
+  {
+    await page('admin', '/admin/analytics/issued?range=all', 200, (r) => assert.ok(r.body.includes('Finance smoke grant') && r.body.includes('@PF_Admin'), 'Tokens given shows who gave what and why'));
+    await page('admin', '/admin/analytics/giftcards?range=all', 200, (r) => assert.ok(r.body.includes('Issued or bought') && r.body.includes('Redemptions')));
+    await page('admin', '/admin/analytics/players?page=1', 200, (r) => assert.ok(/\d+ players/.test(r.body), 'all players are listed'));
+    await page('admin', '/admin/countries', 200, (r) => assert.ok(r.body.includes('Country Restrictions') && r.body.includes('Change history') && r.body.includes('Website access: blocked'), 'country rule changes have a history'));
+    await page('player', '/wallet', 200, (r) => assert.ok(r.body.includes('TokenBlox charges no withdrawal fee'), 'the 0% withdrawal fee is disclosed'));
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    if (Number(live.settings.startingTestBalanceCents) !== 0) problems.push('new accounts must start with 0 Tokens');
   }
 
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));

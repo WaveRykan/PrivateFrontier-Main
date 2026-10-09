@@ -1,0 +1,274 @@
+// Admin → Finance (phase F3). Read by anyone with finance_view; every change is owner only and
+// needs a two-step code confirmed in the last few minutes (lib/financeAdmin.js).
+const base = require('./html');
+const fa = require('./financeAdmin');
+const mfa = require('./mfa');
+const roles = require('./roles');
+const { money } = require('./store');
+
+const esc = base.esc;
+const t = (iso, style = 'short') => base.localTime(iso, style);
+const player = (db, id) => (db.users || []).find((u) => u.id === id);
+const usd = (cents) => '$' + (Number(cents || 0) / 100).toFixed(2);
+function notice(message = '') {
+  if (!message) return '';
+  const bad = /\b(not|cannot|must|invalid|failed|refused|only|first|wrong|no)\b/i.test(message);
+  return `<div class="${bad ? 'error' : 'success'}" role="${bad ? 'alert' : 'status'}">${esc(message)}</div>`;
+}
+const UNIT = { usd: '$', tokens: 'Tokens', count: '', days: 'days', hours: 'hours', minutes: 'minutes', percent: '%' };
+
+function financePage(db, user, session, message = '') {
+  const s = fa.settings(db);
+  const owner = roles.isOwner(user);
+  const fin = fa.ensure(db);
+  const mfaOn = mfa.enabled(user), mfaFresh = mfaOn && mfa.fresh(session, s.mfaWindowMinutes);
+  const checklist = fa.launchChecklist(db);
+  const ready = checklist.every((c) => c.ok);
+  const live = fa.realMoneyActive(db);
+  const lock = owner && mfaFresh ? '' : ' disabled';
+  const stat = (label, value, sub, tone = '') => `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></article>`;
+  const sources = fa.fundingSources(db);
+  const staff = (db.users || []).filter((u) => roles.isStaff(u) && !roles.isOwner(u));
+
+  const mfaPanel = !mfaOn
+    ? `<p>Every financial change needs a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password…). Set it up once:</p><form method="post" action="/admin/finance/mfa/start"><button class="primary" type="submit">Set up two-step codes</button></form>`
+    : mfaFresh
+      ? `<p class="fin-ok">Code confirmed. Financial changes are open for ${esc(s.mfaWindowMinutes)} minutes after your last code.</p>`
+      : `<form class="fin-mfa-form" method="post" action="/admin/finance/mfa/verify" autocomplete="off"><label class="field"><span>6-digit code (or a recovery code)</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required autofocus></label><button class="primary" type="submit">Confirm</button></form>`;
+
+  const checkRows = checklist.map((c) => `<li class="${c.ok ? 'ok' : 'todo'}"><span aria-hidden="true">${c.ok ? '✓' : '✕'}</span>${esc(c.label)}</li>`).join('');
+  const groups = [
+    ['Withdrawals', ['withdrawMinCents', 'withdrawMaxCents', 'withdrawPerDayCount', 'withdrawPerDayCents', 'withdrawPerWeekCents', 'withdrawPerMonthCents', 'withdrawMaxPending', 'newAccountWaitDays', 'destinationCooldownHours']],
+    ['Holds and reserves', ['clearingDays', 'winnerHoldDays', 'reserveMinPercent', 'chargebackReservePercent', 'cashFeePercent']],
+    ['Owner safety', ['delayThresholdCents', 'delayHours', 'mfaWindowMinutes', 'staffGrantMaxCents']]
+  ];
+  const field = (key) => {
+    const [, label, min, max, unit] = fa.NUMERIC.find(([k]) => k === key);
+    const money = unit === 'usd' || unit === 'tokens';
+    const value = money ? Number(s[key]) / 100 : s[key];
+    return `<label class="field"><span>${esc(label)}${UNIT[unit] ? ' (' + esc(UNIT[unit]) + ')' : ''}</span><input type="number" name="${key}" value="${esc(value)}" min="${money ? min / 100 : min}" max="${money ? max / 100 : max}" step="${money ? '0.01' : '1'}" required${lock}></label>`;
+  };
+  const settingsForm = `<form method="post" action="/admin/finance/settings" class="fin-settings">
+    <fieldset${lock}><legend>Token price</legend><p><b>1 Token = $1</b> of real backing (owner decision; fixed).</p></fieldset>
+    <fieldset${lock}><legend>Legacy (unbacked) Tokens</legend><label class="field"><span>Tokens from before the backed economy</span><select name="legacyTokensUsable"${lock}><option value="1"${s.legacyTokensUsable ? ' selected' : ''}>Usable for cosmetics, VIP and legacy Token matches (never cash)</option><option value="0"${s.legacyTokensUsable ? '' : ' selected'}>Frozen (kept and shown, cannot be spent)</option></select></label><small>Legacy Tokens are never deleted, never become backed and never earn revenue. Their total can only shrink.</small></fieldset>
+    <fieldset${lock}><legend>Purchase and payout fees</legend><div class="fin-grid" style="--cols:3">
+      <label class="field"><span>Payment fee</span><select name="purchaseFeeMode"${lock}><option value="surcharge"${s.purchaseFeeMode === 'surcharge' ? ' selected' : ''}>Shown and added to the price</option><option value="absorb"${s.purchaseFeeMode === 'absorb' ? ' selected' : ''}>Paid by TokenBlox from business funds</option></select></label>
+      <label class="field"><span>Countries where no surcharge is allowed</span><input name="surchargeBlockedCountries" value="${esc((s.surchargeBlockedCountries || []).join(' '))}" placeholder="e.g. DE FR"${lock}></label>
+      <label class="field"><span>Provider (payments)</span><input name="providerFeeName" placeholder="provider name"${lock}></label>
+      <label class="field"><span>Payment fee %</span><input type="number" name="providerFeePercent" min="0" max="20" step="0.01"${lock}></label>
+      <label class="field"><span>Payment fee fixed ($)</span><input type="number" name="providerFeeFixed" min="0" max="20" step="0.01"${lock}></label>
+      <label class="field"><span>Payout provider (or "default")</span><input name="payoutFeeName" placeholder="default"${lock}></label>
+      <label class="field"><span>Payout fee %</span><input type="number" name="payoutFeePercent" min="0" max="20" step="0.01"${lock}></label>
+      <label class="field"><span>Payout fee fixed ($)</span><input type="number" name="payoutFeeFixed" min="0" max="20" step="0.01"${lock}></label>
+      <div class="field"><span>Saved fee estimates</span><small>${Object.entries({ ...s.providerFees }).map(([k, f]) => esc(k) + ': ' + (f.percentBps / 100) + '% + ' + usd(f.fixedCents)).join(' · ') || 'Payments: none'}<br>${Object.entries({ ...s.payoutFees }).map(([k, f]) => esc(k) + ': ' + (f.percentBps / 100) + '% + ' + usd(f.fixedCents)).join(' · ') || 'Payouts: none'}</small></div>
+    </div><small>Estimates are shown to players before they confirm; the provider's real fee is what the books record. TokenBlox's own withdrawal fee is 0%.</small></fieldset>
+    ${groups.map(([title, keys]) => `<fieldset${lock}><legend>${esc(title)}</legend><div class="fin-grid" style="--cols:${keys.length % 3 === 0 ? 3 : keys.length}">${keys.map(field).join('')}</div></fieldset>`).join('')}
+    <button class="primary" type="submit"${lock}>Save financial settings</button></form>`;
+
+  const grantRows = fin.grants.slice().reverse().slice(0, 50).map((g) => `<tr><td>${t(g.createdAt)}</td><td>@${esc(player(db, g.recipientId)?.username || '?')}</td><td>${esc(fa.KINDS[g.kind] || g.kind)}</td><td>${g.kind === 'cash' ? usd(g.amountCents) : esc(money(g.amountCents))}</td><td>${esc(g.reason)}${g.reference ? `<small>Ref ${esc(g.reference)}</small>` : ''}</td><td>@${esc(player(db, g.byUserId)?.username || '?')}</td><td><span class="fin-status fin-status-${esc(g.status)}">${esc(g.status)}</span>${g.failedReason ? `<small>${esc(g.failedReason)}</small>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="sec-empty">No grants yet.</td></tr>';
+  const pending = fin.pendingActions.filter((a) => a.status === 'waiting');
+  const pendingRows = pending.map((a) => { const g = fin.grants.find((x) => x.id === a.grantId); return `<tr><td>${esc(fa.KINDS[g?.kind] || a.kind)} for @${esc(player(db, g?.recipientId)?.username || '?')}</td><td>${g ? (g.kind === 'cash' ? usd(g.amountCents) : esc(money(g.amountCents))) : ''}</td><td>${t(a.executeAfter, 'datetime')}${a.needsApproval ? `<small>${a.approvedBy ? 'Approved by @' + esc(player(db, a.approvedBy)?.username || '?') : 'Needs an independent approval'}</small>` : ''}</td><td>${owner ? `<form method="post" action="/admin/finance/pending/${esc(a.id)}/cancel" data-confirm="Cancel this waiting grant?"><input type="hidden" name="reason" value="Cancelled by the owner"><button class="danger small" type="submit"${lock}>Cancel</button></form>` : ''}${a.needsApproval && !a.approvedBy && s.secondApproverIds.includes(user.id) && a.byUserId !== user.id ? ['approve', 'reject'].map((d) => `<form class="fin-inline" method="post" action="/admin/finance/pending/${esc(a.id)}/${d}"><input name="reason" placeholder="Reason" minlength="5" required aria-label="Reason"${mfaFresh ? '' : ' disabled'}><button class="${d === 'approve' ? 'primary' : 'danger'} small" type="submit"${mfaFresh ? '' : ' disabled'}>${d === 'approve' ? 'Approve' : 'Reject'}</button></form>`).join('') : ''}</td></tr>`; }).join('') || '<tr><td colspan="4" class="sec-empty">Nothing is waiting.</td></tr>';
+  const budgetRows = staff.map((u) => { const b = s.staffBudgets[u.id]; const left = require('./economy').reservedLeft(db, 'staff:' + u.id); return `<tr><td>@${esc(u.username)} <small>${esc(roles.ROLE_LABELS[roles.roleOf(u)] || '')}</small></td><td>${usd(left)}</td><td>${b ? esc(money(b.dailyCents)) : '—'}</td><td>${b && b.monthlyCents ? esc(money(b.monthlyCents)) : '—'}</td><td>${owner ? `<form class="fin-inline" method="post" action="/admin/finance/budgets"><input type="hidden" name="staffId" value="${esc(u.id)}"><input type="number" name="daily" min="0" step="0.01" value="${b ? b.dailyCents / 100 : 0}" aria-label="Daily Tokens" placeholder="Per day"${lock}><input type="number" name="monthly" min="0" step="0.01" value="${b ? b.monthlyCents / 100 : 0}" aria-label="30-day Tokens" placeholder="Per 30 days"${lock}><button class="secondary small" type="submit"${lock}>Save limits</button></form><form class="fin-inline" method="post" action="/admin/finance/budgets/fund" data-confirm="Set aside this business money for @${esc(u.username)}?"><input type="hidden" name="staffId" value="${esc(u.id)}"><input type="number" name="amount" min="1" step="0.01" placeholder="$" aria-label="Amount to fund" required${lock}><input name="reason" placeholder="Reason" minlength="5" required aria-label="Reason"${lock}><button class="primary small" type="submit"${lock}>Fund</button></form>${left > 0 ? `<form class="fin-inline" method="post" action="/admin/finance/budgets/return"><input type="hidden" name="staffId" value="${esc(u.id)}"><button class="secondary small" type="submit"${lock}>Return unused</button></form>` : ''}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="5" class="sec-empty">No staff besides the owner.</td></tr>';
+
+  return base.layout({ title: 'Finance · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">${notice(message)}
+    <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Finance</h1><p class="muted">Financial settings, the real-money switch, grants and staff budgets. Every change needs the owner and a two-step code.</p></div></section>
+    ${base.adminNav('finance', db, user)}
+    ${s.emergencyPause ? '<section class="sec-alert" role="alert"><b>Real-money activity is paused.</b><span>New cash matches, funded promotions and payouts are stopped. Balances and records are untouched.</span></section>' : ''}
+    <section class="admin-command-stats sec-stats">
+      ${stat('REAL MONEY', live ? 'On' : 'Off', ready ? 'all launch conditions met' : checklist.filter((c) => !c.ok).length + ' launch conditions open', live ? 'warn' : 'good')}
+      ${stat('TOKEN PRICE', '1 Token = $1', 'fixed, fully backed', '')}
+      ${stat('TWO-STEP CODES', mfaOn ? (mfaFresh ? 'Confirmed' : 'On') : 'Not set up', mfaOn ? 'for financial changes' : 'needed for every change', mfaOn ? 'good' : 'warn')}
+      ${stat('WAITING GRANTS', String(pending.length), 'cancellable until they run', pending.length ? 'warn' : '')}
+    </section>
+    <div class="sec-grid">
+      <section class="panel" id="mfa"><div class="panel-head"><div><h3>Two-step codes</h3><span>A stolen session alone can never move money.</span></div></div><div class="panel-body">${mfaPanel}</div></section>
+      <section class="panel" id="launch"><div class="panel-head"><div><h3>Real money: launch conditions</h3><span>Real money stays off until every line is ticked.</span></div></div><div class="panel-body"><ul class="fin-checklist">${checkRows}</ul>
+        ${owner ? `<form method="post" action="/admin/finance/legal" class="fin-stack"><label class="field"><span>Record the legal approval (who, which countries, date)</span><textarea name="note" rows="2" maxlength="500"${lock}>${esc(s.legalNote || '')}</textarea></label><button class="secondary small" type="submit"${lock}>Save legal approval</button></form>
+        <form method="post" action="/admin/finance/switch" data-confirm="Change the real-money switch?" class="fin-stack"><input type="hidden" name="realMoneyEnabled" value="${s.realMoneyEnabled ? '0' : '1'}"><button class="${s.realMoneyEnabled ? 'danger' : 'primary'}" type="submit"${lock}${!s.realMoneyEnabled && !ready ? ' disabled title="Every launch condition must be met first"' : ''}>${s.realMoneyEnabled ? 'Switch real money off' : 'Switch real money on'}</button></form>` : ''}</div></section>
+    </div>
+    ${owner ? `<section class="panel" id="pause"><div class="panel-head"><div><h3>Emergency pause</h3><span>Stops new cash matches, funded promotions and payouts at once. Nothing is deleted; refunds keep working.</span></div></div><div class="panel-body"><form method="post" action="/admin/finance/pause" class="fin-inline" data-confirm="${s.emergencyPause ? 'Resume real-money activity?' : 'Pause all new real-money activity now?'}" data-confirm-tone="danger"><input type="hidden" name="paused" value="${s.emergencyPause ? '0' : '1'}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required${lock}><button class="${s.emergencyPause ? 'primary' : 'danger'}" type="submit"${lock}>${s.emergencyPause ? 'Resume' : 'Pause now'}</button></form></div></section>` : ''}
+    <section class="panel" id="settings"><div class="panel-head"><div><h3>Financial settings</h3><span>Limits for withdrawals, holds, reserves and owner safety. Saved values apply to new actions.</span></div></div><div class="panel-body">${settingsForm}</div></section>
+    ${positionPanel(db, owner, lock)}
+    ${sandboxPanel(db, owner, lock)}
+    ${providersPanel(db, owner, lock)}
+    <section class="panel" id="grants"><div class="panel-head"><div><h3>Grants</h3><span>Every granted Token is backed by $1 of available business money, set aside the moment you grant. Without enough, the grant is refused. ${usd(require('./economy').position(db).available)} is available now.</span></div></div><div class="panel-body">
+      ${owner ? `<form method="post" action="/admin/finance/grants" class="fin-grant" data-confirm="Make this grant? It is recorded permanently."><label class="field"><span>Player (@username)</span><input name="username" required maxlength="40"${lock}></label><label class="field"><span>What</span><select name="kind"${lock}><option value="funded_tokens">Backed Tokens</option><option value="cash">Real Money (USD)</option></select></label><label class="field"><span>Amount</span><input type="number" name="amount" min="0.01" step="0.01" required${lock}></label><label class="field fin-wide"><span>Reason</span><input name="reason" minlength="5" maxlength="500" required${lock}></label><label class="field"><span>Internal reference (optional)</span><input name="reference" maxlength="120"${lock}></label><button class="primary" type="submit"${lock}>Grant</button></form>` : ''}
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>What</th><th>Amount</th><th>Reason</th><th>By</th><th>Status</th></tr></thead><tbody>${grantRows}</tbody></table></div></div></section>
+    ${cashPanels(db, user, owner, mfaFresh)}
+    ${paymentsPanels(db, user, owner, lock)}
+    <div class="sec-grid">
+      <section class="panel" id="pending"><div class="panel-head"><div><h3>Waiting grants</h3><span>Big paid or Real Money grants wait ${esc(s.delayHours)} hours${s.secondApproverIds.length ? ' and need an independent approval' : ''}.</span></div></div>
+        ${owner ? `<form method="post" action="/admin/finance/approvers" class="fin-inline panel-body"><input name="usernames" value="${esc(s.secondApproverIds.map((uid) => '@' + (player(db, uid)?.username || uid)).join(' '))}" placeholder="Independent approvers (optional): @username" aria-label="Independent approvers"${lock}><button class="secondary small" type="submit"${lock}>Save approvers</button></form>` : ''}<div class="table-wrap"><table class="sec-table"><thead><tr><th>Grant</th><th>Amount</th><th>Runs at</th><th></th></tr></thead><tbody>${pendingRows}</tbody></table></div></section>
+      <section class="panel" id="budgets"><div class="panel-head"><div><h3>Staff grant budgets</h3><span>Staff grant backed Tokens only from money you set aside for them, within their daily and 30-day limits.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Staff</th><th>Funded, unused</th><th>Per day</th><th>Per 30 days</th><th></th></tr></thead><tbody>${budgetRows}</tbody></table></div></section>
+    </div>
+    ${taxPanel(db, owner, lock)}
+    ${salesPanel(db, owner, lock)}
+    ${historyPanel(db)}
+  </main>` });
+}
+
+// Where the money is: settled money, what is owed to whom, the reserve, and what TokenBlox has
+// earned. Player money is never shown as available.
+function positionPanel(db, owner, lock) {
+  const p = require('./economy').position(db);
+  const label = Object.fromEntries(require('./economy').OBLIGATIONS.map(([k, , l]) => [k, l]));
+  const ob = Object.entries(p.obligations).filter(([, v]) => v).map(([k, v]) => `<tr><td>${esc(label[k])}</td><td>${usd(v)}</td></tr>`).join('') || '<tr><td colspan="2" class="sec-empty">Nothing is owed.</td></tr>';
+  const rev = Object.entries(p.revenue).filter(([, v]) => v).map(([k, v]) => `<tr><td>${esc(k.replace(/_/g, ' '))}</td><td>${usd(v)}</td></tr>`).join('') || '<tr><td colspan="2" class="sec-empty">No revenue yet.</td></tr>';
+  const exp = Object.entries(p.expenses).filter(([, v]) => v).map(([k, v]) => `<tr><td>${esc(k.replace(/_/g, ' '))}</td><td>${usd(v)}</td></tr>`).join('') || '<tr><td colspan="2" class="sec-empty">No costs yet.</td></tr>';
+  return `<section class="panel" id="position"><div class="panel-head"><div><h3>Business money and player money</h3><span>Settled money must cover everything owed × ${p.reservePercent}% plus the chargeback reserve. Only what is left is available to the business.</span></div></div><div class="panel-body">
+    <div class="fin-grid" style="--cols:4"><div><b>${usd(p.settled)}</b><small>Settled money</small></div><div><b>${usd(p.clearing)}</b><small>Still clearing (not counted)</small></div><div><b>${usd(p.required)}</b><small>Required (owed × ${p.reservePercent}% + ${usd(p.chargebackReserve)} chargeback reserve)</small></div><div><b class="${p.healthy ? 'fin-ok' : 'fin-bad'}">${usd(p.available)}</b><small>${p.healthy ? 'Available business funds' : 'SHORT by ' + usd(p.shortfall) + ' — new cash commitments are paused'}</small></div></div>
+    <div class="sec-grid"><div class="table-wrap"><table class="sec-table"><thead><tr><th>Owed (player money and obligations)</th><th>USD</th></tr></thead><tbody>${ob}</tbody></table></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Earned revenue</th><th>USD</th></tr></thead><tbody>${rev}</tbody></table><table class="sec-table"><thead><tr><th>Costs</th><th>USD</th></tr></thead><tbody>${exp}</tbody></table><p><b>Estimated profit after recorded costs: ${usd(p.netEarned)}</b> · owner capital paid in: ${usd(p.ownerCapital)}</p></div></div>
+    ${owner ? `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="1" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}><button class="secondary small" type="submit"${lock}${require('./payments').liveProviderConfigured() || Object.keys(require('./payments').PROVIDERS).some((k) => require('./payments').provider(k)) ? '' : ' disabled title="No payment provider is connected"'}>Pay business money in</button><small>Business money only counts once a payment provider confirms it.</small></form>` : ''}
+  </div></section>`;
+}
+function taxPanel(db, owner, lock) {
+  const rules = fa.settings(db).taxRules;
+  const rows = rules.map((r) => `<tr><td>${esc(r.country)}</td><td>${esc(r.kind)}</td><td>${(r.basisPoints / 100).toFixed(2)}%</td><td>${esc((r.appliesTo || []).join(', ') || 'withdrawals')}</td><td>${esc(r.source || '')}</td><td>${owner ? `<form method="post" action="/admin/finance/taxes/remove"><input type="hidden" name="country" value="${esc(r.country)}"><input type="hidden" name="kind" value="${esc(r.kind)}"><button class="danger small" type="submit"${lock}>Remove</button></form>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="sec-empty">No tax rules. No tax is added anywhere until you enter rules your adviser confirmed. [LAWYER]</td></tr>';
+  return `<section class="panel" id="taxes"><div class="panel-head"><div><h3>Taxes</h3><span>VAT, sales tax and prize withholding are kept apart from revenue and owed to the authority. TokenBlox never invents a rate.</span></div></div>
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>Country</th><th>Type</th><th>Rate</th><th>Applies to</th><th>Source</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${owner ? `<form method="post" action="/admin/finance/taxes" class="fin-inline panel-body"><input name="country" maxlength="2" placeholder="CC" aria-label="Country code" required${lock}><select name="kind" aria-label="Type"${lock}><option value="vat">VAT</option><option value="sales">Sales tax</option><option value="withholding">Prize withholding</option></select><input type="number" name="percent" min="0.01" max="50" step="0.01" placeholder="%" aria-label="Rate" required${lock}><label class="check-inline"><input type="checkbox" name="applies_tokens" value="1"${lock}> Tokens</label><label class="check-inline"><input type="checkbox" name="applies_giftcards" value="1"${lock}> Gift cards</label><label class="check-inline"><input type="checkbox" name="applies_products" value="1"${lock}> Products</label><input name="source" placeholder="Source (adviser, date)" maxlength="200" aria-label="Source"${lock}><button class="secondary small" type="submit"${lock}>Save rule</button></form>` : ''}</section>`;
+}
+function salesPanel(db, owner, lock) {
+  const list = require('./economy').sales(db).slice().reverse().slice(0, 40);
+  const rows = list.map((o) => `<tr><td>${t(o.createdAt)}</td><td>@${esc(player(db, o.userId)?.username || '?')}${o.recipientId && o.recipientId !== o.userId ? ' → @' + esc(player(db, o.recipientId)?.username || '?') : ''}</td><td>${esc(o.name)}</td><td>${esc(money(o.priceCents))}</td><td>${o.paidBackedCents ? usd(o.paidBackedCents) + ' backed' : ''}${o.paidLegacyCents ? ' ' + esc(money(o.paidLegacyCents)) + ' legacy' : ''}${o.paidCashCents ? ' ' + usd(o.paidCashCents) + ' Real Money' : ''}${o.paidProviderCents ? ' ' + usd(o.paidProviderCents) + ' paid directly' : ''}</td><td>${usd(o.recognizedCents)}</td><td><span class="fin-status fin-status-${o.status === 'delivered' ? 'done' : o.status === 'refunded' || o.status === 'failed' ? 'failed' : 'waiting'}">${esc(o.status.replace(/_/g, ' '))}</span></td><td>${owner && o.status === 'delivered' && o.payWith !== 'provider' ? `<form class="fin-inline" method="post" action="/admin/finance/sales/${esc(o.id)}/refund" data-confirm="Refund this sale and take the item back?"><input name="reason" placeholder="Reason" minlength="5" required aria-label="Reason"${lock}><button class="danger small" type="submit"${lock}>Refund</button></form>` : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="sec-empty">No sales yet.</td></tr>';
+  return `<section class="panel" id="sales"><div class="panel-head"><div><h3>Sales (shop, VIP, services)</h3><span>Each sale is one order: paid once, delivered once, earned when delivered (VIP: day by day). A refund gives the payment back in the same form and reverses the revenue.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Buyer</th><th>Item</th><th>Price</th><th>Paid with</th><th>Earned</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+function historyPanel(db) {
+  const ev = (db.auditLog || []).filter((e) => /^finance_(settings_updated|tax_rule|packages_updated|staff_budget|emergency|legal|second_approvers)/.test(e.action)).slice().reverse().slice(0, 40);
+  const changed = (e) => { if (!e.before || !e.after || typeof e.after !== 'object') return ''; return Object.keys(e.after).filter((k) => JSON.stringify(e.before[k]) !== JSON.stringify(e.after[k])).slice(0, 8).join(', '); };
+  const rows = ev.map((e) => `<tr><td>${t(e.createdAt, 'datetime')}</td><td>@${esc(player(db, e.actorUserId)?.username || '?')}</td><td>${esc(e.action.replace(/^finance_/, '').replace(/_/g, ' '))}</td><td>${esc(changed(e) || e.reason || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="sec-empty">No changes yet.</td></tr>';
+  return `<details class="panel" id="history"><summary class="panel-body"><b>Change history</b> (${ev.length})</summary><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Who</th><th>Change</th><th>What changed</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+}
+
+function cashPanels(db, user, owner, mfaFresh) {
+  const cash = require('./cash');
+  const r = cash.reserves(db);
+  const canReview = owner || roles.can(db, user, 'finance_withdrawal_review');
+  const canRisk = owner || roles.can(db, user, 'finance_risk');
+  const off = mfaFresh ? '' : ' disabled';
+  const ws = (db.finance?.withdrawals || []).slice().reverse().slice(0, 50);
+  const holds = (db.finance?.cashHolds || []).filter((h) => !h.releasedAt && h.review);
+  const stat = (label, value, sub, tone = '') => `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></article>`;
+  const wRows = ws.map((w) => `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}</td><td><span class="fin-status fin-status-${['completed'].includes(w.status) ? 'done' : ['rejected', 'failed', 'canceled'].includes(w.status) ? 'failed' : 'waiting'}">${esc(w.status.replace(/_/g, ' '))}</span>${w.payoutRef ? `<small>${esc(w.payoutRef)}</small>` : ''}</td><td>${canReview && ['requested', 'pending_review', 'on_hold'].includes(w.status) ? ['approve', 'hold', 'reject'].map((d) => `<form class="fin-inline" method="post" action="/admin/finance/withdrawals/${esc(w.id)}/${d}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required aria-label="Reason"${off}><button class="${d === 'reject' ? 'danger' : d === 'approve' ? 'primary' : 'secondary'} small" type="submit"${off}>${d[0].toUpperCase() + d.slice(1)}</button></form>`).join('') : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="sec-empty">No withdrawals yet.</td></tr>';
+  const hRows = holds.map((h) => `<tr><td>@${esc(player(db, h.userId)?.username || '?')}</td><td>${usd(h.amountCents)}</td><td>${esc(h.reason)}</td><td>${canRisk ? `<form class="fin-inline" method="post" action="/admin/finance/holds/${esc(h.id)}/clear"><input name="reason" placeholder="What you checked" minlength="5" required aria-label="Reason"${off}><button class="secondary small" type="submit"${off}>Clear review</button></form>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="sec-empty">No winnings under review.</td></tr>';
+  return `<section class="admin-command-stats sec-stats" id="reserves">
+      ${stat('SETTLED MONEY', usd(r.assets), usd(r.clearing) + ' more still clearing (not counted)')}
+      ${stat('OWED TO PLAYERS', usd(r.liabilities), 'Real Money, purchased Tokens, escrow, payouts', r.liabilities ? 'warn' : '')}
+      ${stat('RESERVES NEEDED', usd(r.needed), 'owed × reserve % + chargeback reserve')}
+      ${stat('COVERAGE', r.coverage === null ? '—' : Math.floor(r.coverage * 100) + '%', r.healthy ? 'healthy' : 'SHORT by ' + usd(r.shortfall), r.healthy ? 'good' : 'bad')}
+    </section>
+    <section class="panel" id="withdrawals"><div class="panel-head"><div><h3>Withdrawals</h3><span>Review can approve, hold or reject. Only the payout provider's confirmation marks a payout as paid.</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
+      <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
+}
+
+function paymentsPanels(db, user, owner, lock) {
+  const payments = require('./payments');
+  const giftcards = require('./giftcards');
+  const s = fa.settings(db);
+  const pk = (s.packages || []);
+  const rows = Array.from({ length: 6 }, (_, i) => pk[i] || null);
+  const orders = (db.finance?.orders || []).slice().reverse().slice(0, 50);
+  const STATUS_TONE = { cleared: 'done', captured: 'waiting', settled: 'waiting', created: 'waiting', refunded: 'failed', charged_back: 'failed', disputed: 'failed', failed: 'failed', cancelled: 'cancelled', dispute_won: 'done' };
+  const orderRows = orders.map((o) => {
+    const card = o.giftCardId ? (db.giftCards || []).find((c) => c.id === o.giftCardId) : null;
+    const override = owner && card && !(card.redemptions || []).length && !card.disabledAt ? `<form class="fin-inline" method="post" action="/admin/finance/giftcards/${esc(card.id)}/extra" data-confirm="Add value beyond what was paid? The extra is paid from available business funds and recorded permanently." data-confirm-tone="danger"><input type="number" name="totalTokens" min="0.01" step="0.01" placeholder="Total Tokens" aria-label="Total Tokens on the card"${lock}><input name="reason" placeholder="Reason" minlength="10" maxlength="300" aria-label="Reason"${lock}><label class="check-inline"><input type="checkbox" name="acknowledge" value="1"${lock}> ${esc(giftcards.OVERRIDE_TEXT)}</label><button class="danger small" type="submit"${lock}>Add value</button></form>` : '';
+    return `<tr><td>${t(o.createdAt)}</td><td>@${esc(player(db, o.userId)?.username || '?')}</td><td>${o.kind === 'giftcard' ? 'Gift card' + (card ? ' ••••' + esc(card.last4) : '') : o.kind === 'capital' ? 'Business deposit' : o.kind === 'product' ? esc(o.productName || 'Product') : 'Tokens'}</td><td>${esc(money(o.tokens))}${card && card.promoExtraCents ? `<small>+ ${esc(money(card.promoExtraCents))} promotional</small>` : ''}</td><td>${usd(o.priceCents)}</td><td>${esc(o.provider)}</td><td><span class="fin-status fin-status-${esc(STATUS_TONE[o.status] || 'waiting')}">${esc(o.status.replace(/_/g, ' '))}</span>${o.refundRequest ? `<small>Refund ${esc(o.refundRequest.status)}${o.refundRequest.error ? ': ' + esc(o.refundRequest.error) : ''}</small>` : ''}${override}${owner && ['paydo', 'xsolla'].includes(o.provider) && ['captured', 'settled', 'cleared'].includes(o.status) && (!o.refundRequest || o.refundRequest.status === 'refused') ? `<form class="fin-inline" method="post" action="/admin/finance/orders/${esc(o.id)}/refund" data-confirm="Refund this payment through the payment provider? The Tokens are taken back as far as the player still has them." data-confirm-tone="danger"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" aria-label="Refund reason" required${lock}><button class="danger small" type="submit"${lock}>Refund</button></form>` : ''}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="sec-empty">No orders yet. Purchases open only when real money is switched on.</td></tr>';
+  const exposures = (db.finance?.exposures || []).filter((x) => !x.resolvedAt);
+  return `<section class="panel" id="packages"><div class="panel-head"><div><h3>Token packages</h3><span>Purchased Tokens must equal the price × the Token price (${esc(s.tokensPerUsd || 'not set')} per $1). Anything extra is a promotional bonus.</span></div></div><div class="panel-body">
+      ${owner ? `<form method="post" action="/admin/finance/packages" class="fin-packages"><div class="fin-pkg-head"><span>Price ($)</span><span>Tokens</span><span>Bonus Tokens</span><span>Xsolla SKU</span><span>On sale</span></div>${rows.map((p, i) => `<div class="fin-pkg-row"><input type="hidden" name="id${i}" value="${esc(p?.id || '')}"><input type="number" name="price${i}" min="1" max="1000" step="0.01" value="${p ? p.priceCents / 100 : ''}" aria-label="Price"${lock}><input type="number" name="tokens${i}" min="0" step="0.01" value="${p ? p.tokens / 100 : ''}" aria-label="Tokens"${lock}><input type="number" name="bonus${i}" min="0" step="0.01" value="${p ? (p.bonusTokens || 0) / 100 : ''}" aria-label="Bonus"${lock}><input name="sku${i}" maxlength="255" pattern="[A-Za-z0-9._-]+" value="${esc(p?.xsollaSku || '')}" placeholder="${esc(p ? require('./xsolla').skuForPackage(p) : 'Xsolla SKU')}" aria-label="Xsolla SKU"${lock}><label class="check-inline"><input type="checkbox" name="active${i}" value="1"${!p || p.active !== false ? ' checked' : ''}${lock}> On sale</label></div>`).join('')}<button class="primary" type="submit"${lock}>Save packages</button></form>` : ''}
+    </div></section>
+    <section class="panel" id="orders"><div class="panel-head"><div><h3>Orders</h3><span>Moved forward only by verified provider events. ${exposures.length ? esc(exposures.length) + ' open exposure(s) from refunds or chargebacks after spending.' : 'No open exposures.'}</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>What</th><th>Tokens</th><th>Price</th><th>Provider</th><th>Status</th></tr></thead><tbody>${orderRows}</tbody></table></div></section>`;
+}
+
+// Sandbox money mode (development and preview only): the owner plays the payment provider's
+// part. Each button sends a correctly signed provider event through the real webhook handler.
+function sandboxPanel(db, owner, lock) {
+  if (!require('./sandbox').on()) return '';
+  const f = fa.ensure(db);
+  const orders = (f.orders || []).filter((o) => o.provider === 'testpay' && ['captured', 'settled', 'disputed', 'cleared', 'dispute_won'].includes(o.status)).slice().reverse().slice(0, 15);
+  const btn = (o, action, label, tone = 'secondary') => `<button class="${tone} small" type="submit" name="action" value="${action}"${lock}>${label}</button>`;
+  const orderRows = orders.map((o) => {
+    const who = player(db, o.userId);
+    const acts = [o.status === 'captured' ? btn(o, 'settle', 'Settle') : '', ['captured', 'settled', 'cleared', 'dispute_won'].includes(o.status) ? btn(o, 'refund', 'Refund') + btn(o, 'dispute', 'Open dispute') : '', o.status === 'disputed' ? btn(o, 'dispute_won', 'Dispute won') + btn(o, 'chargeback', 'Chargeback', 'danger') : '', ['captured', 'settled', 'cleared'].includes(o.status) ? btn(o, 'chargeback', 'Chargeback', 'danger') : ''].join('');
+    return `<tr><td>${t(o.createdAt)}</td><td>${who ? '@' + esc(who.username) : esc(o.userId)}</td><td>${esc(o.kind)}</td><td>${usd(o.totalCents || o.priceCents)}</td><td>${esc(o.status)}${o.instant ? ' · instant' : ''}</td><td><form method="post" action="/admin/finance/sandbox/order" class="fin-inline"><input type="hidden" name="orderId" value="${esc(o.id)}">${o.status === 'captured' ? `<input type="number" name="feeDollars" min="0" step="0.01" placeholder="Fee $" aria-label="Provider fee in dollars" class="fin-fee"${lock}>` : ''}${acts}</form></td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="sec-empty">No test payments yet. Players pay test orders from the order page.</td></tr>';
+  const payouts = (f.withdrawals || []).filter((w) => ['processing', 'unknown'].includes(w.status)).slice(0, 15);
+  const payoutRows = payouts.map((w) => {
+    const who = player(db, w.userId);
+    return `<tr><td>${t(w.createdAt)}</td><td>${who ? '@' + esc(who.username) : esc(w.userId)}</td><td>${usd(w.payoutCents ?? w.amountCents)}</td><td>${esc(w.status)}${w.payoutRef ? '' : ' · waiting to be sent'}</td><td><form method="post" action="/admin/finance/sandbox/payout" class="fin-inline"><input type="hidden" name="withdrawalId" value="${esc(w.id)}"><button class="secondary small" type="submit" name="action" value="paid"${lock}${w.payoutRef ? '' : ' disabled'}>Confirm paid</button><button class="danger small" type="submit" name="action" value="failed"${lock}${w.payoutRef ? '' : ' disabled'}>Fail payout</button></form></td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="sec-empty">No payouts are waiting for the test provider.</td></tr>';
+  return `<section class="panel sandbox-panel" id="sandbox"><div class="panel-head"><div><h3>Sandbox (test money)</h3><span>Sandbox mode is on: the test provider stands in for a real one. Settling, refunds, disputes, chargebacks and payout answers below are signed provider events, handled by the same code a live provider would use. ${owner ? '' : 'Only the owner can use these.'}</span></div></div>
+    <div class="panel-body"><p class="muted">Start by paying business money in (Business money panel above) and settling it: cash features stay closed until settled money covers everything owed plus the reserve.</p>
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>Kind</th><th>Total</th><th>Status</th><th>Provider event</th></tr></thead><tbody>${orderRows}</tbody></table></div>
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Payout</th><th>Status</th><th>Provider answer</th></tr></thead><tbody>${payoutRows}</tbody></table></div></div></section>`;
+}
+
+// Payment providers: what is configured (never the credentials themselves), the webhook
+// addresses to give each provider, and the Xsolla payout confirmation.
+function providersPanel(db, owner, lock) {
+  const x = require('./xsolla'), xc = x.config(), paydo = require('./paydo');
+  const site = xc.publicUrl || '<PUBLIC_URL>';
+  const yes = (v) => v ? '<span class="fin-status fin-status-done">set</span>' : '<span class="fin-status fin-status-waiting">missing</span>';
+  const captured = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.status === 'captured');
+  const capturedCents = captured.reduce((sum, o) => sum + Number(o.totalCents || o.priceCents), 0);
+  const pkgs = require('./payments').packages(db);
+  const runs = x.settlements(db).slice().reverse().slice(0, 8);
+  return `<section class="panel" id="providers"><div class="panel-head"><div><h3>Payment providers</h3><span>Credentials live only in the server's environment variables. Nothing here shows them.</span></div></div><div class="panel-body">
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>Xsolla setting</th><th>Status</th></tr></thead><tbody>
+      <tr><td>XSOLLA_PROJECT_ID</td><td>${xc.projectId ? esc(xc.projectId) : yes(false)}</td></tr>
+      <tr><td>XSOLLA_API_KEY (company-wide key needed for refunds and payout checks)</td><td>${yes(xc.apiKey)}</td></tr>
+      <tr><td>XSOLLA_WEBHOOK_SECRET</td><td>${yes(xc.secret)}</td></tr>
+      <tr><td>XSOLLA_MERCHANT_ID</td><td>${yes(xc.merchantId)}</td></tr>
+      <tr><td>Mode</td><td>${xc.sandbox ? 'Sandbox (test payments only)' : 'Live (only when real money is switched on)'}</td></tr>
+      <tr><td>Webhook URL for Xsolla</td><td><code>${esc(site)}/api/payments/webhook/xsolla</code></td></tr>
+      <tr><td>Catalog items in Xsolla (SKU and USD price must match)</td><td>${pkgs.map((p) => `<code>${esc(x.skuForPackage(p))}</code> at ${usd(p.priceCents)}`).join(', ') || 'no packages'} · <a href="/admin/finance/xsolla/check">Check Xsolla setup</a></td></tr>
+      <tr><td>PayDo</td><td>${paydo.configured() ? 'configured' : 'not configured'} · IPN <code>${esc(site)}/api/payments/ipn/paydo</code></td></tr>
+    </tbody></table></div>
+    <p class="muted">Xsolla payments count as clearing money until a payout is verified with Xsolla: the payout must be listed as paid in Xsolla's payout report, and each transaction is checked again with Xsolla. ${captured.length} payment(s), ${usd(capturedCents)}, are waiting.</p>
+    ${owner ? `<form method="post" action="/admin/finance/xsolla/settle" class="fin-inline" data-confirm="Ask TokenBlox to verify this payout with Xsolla?"><input name="payoutRef" maxlength="120" placeholder="Payout reference (Xsolla report)" aria-label="Payout reference" required${lock}><input type="date" name="from" aria-label="Payout period from" required${lock}><input type="date" name="to" aria-label="Payout period to" required${lock}><button class="secondary small" type="submit"${lock}>Verify Xsolla payout</button></form>` : ''}
+    ${runs.length ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Payout</th><th>Period</th><th>Status</th><th>Settled</th><th>Not settled</th></tr></thead><tbody>${runs.map((r) => `<tr><td>${esc(r.ref)}</td><td>${t(r.from)} – ${t(r.to)}</td><td>${esc(r.status)}${r.reason ? `<small>${esc(r.reason)}</small>` : ''}</td><td>${esc(r.settled || 0)}</td><td>${(r.skipped || []).map((k) => `<small>${esc(k.orderId)}: ${esc(k.why)}</small>`).join('') || '0'}</td></tr>`).join('')}</tbody></table></div>` : ''}
+  </div></section>`;
+}
+
+// Result of "Check Xsolla setup" (lib/xsolla.js setupReport).
+function xsollaCheckPage(db, user, r) {
+  const yes = (v) => v ? '<span class="fin-status fin-status-done">ok</span>' : '<span class="fin-status fin-status-failed">missing</span>';
+  const recent = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.xsollaError).slice(-5).reverse();
+  return base.layout({ title: 'Xsolla check · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">
+    <section class="page-head"><div><div class="eyebrow">FINANCE</div><h1>Xsolla setup check</h1><p class="muted">Read from the server's settings and Xsolla's Catalog API. Credentials are never shown.</p></div></section>
+    <section class="panel xs-check"><div class="table-wrap"><table class="sec-table"><tbody>
+      <tr><td>Project ID</td><td>${r.projectId ? esc(r.projectId) : yes(false)}</td></tr>
+      <tr><td>API key / webhook secret / merchant ID</td><td>${yes(r.apiKeySet)} ${yes(r.secretSet)} ${yes(r.merchantIdSet)}</td></tr>
+      <tr><td>Mode</td><td>${r.sandbox ? 'Sandbox (test payments only)' : 'Live'}</td></tr>
+      <tr><td>Webhook URL for Xsolla</td><td><code>${esc(r.webhookUrl)}</code></td></tr>
+      <tr><td>Your request would be placed by</td><td>${r.location.problem ? '<b>' + esc(r.location.problem) + '</b>' : esc(r.location.country ? 'country ' + r.location.country : r.location.ip) + `<small>source: ${esc(r.location.source)}</small>`}</td></tr>
+    </tbody></table></div></section>
+    <section class="panel xs-check"><div class="panel-head"><div><h3>Token packages in Xsolla's catalog</h3><span>Each package needs an enabled item with this SKU and the same USD price.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>SKU</th><th>Price</th><th>Result</th></tr></thead><tbody>${r.packages.map((p) => `<tr><td><code>${esc(p.sku)}</code></td><td>${usd(p.priceCents)}</td><td>${p.ok ? '<span class="fin-status fin-status-done">found (' + esc(p.kind) + ')</span>' : '<b>' + esc(p.problem || 'not checked') + '</b>'}</td></tr>`).join('') || '<tr><td colspan="3" class="sec-empty">No packages, or Xsolla is not configured.</td></tr>'}</tbody></table></div></section>
+    ${recent.length ? `<section class="panel xs-check"><div class="panel-head"><div><h3>Recent checkout errors from Xsolla</h3><span>Give the request id to Xsolla support if an error is unclear.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Order</th><th>Xsolla answer</th></tr></thead><tbody>${recent.map((o) => `<tr><td>${t(o.xsollaError.at)}</td><td>${esc(o.id)}</td><td>${esc([o.xsollaError.status, o.xsollaError.errorCode, o.xsollaError.errorMessage || o.xsollaError.reason].filter((v) => v != null && v !== '').join(' · '))}<small>${esc([o.xsollaError.sku && 'SKU ' + o.xsollaError.sku, o.xsollaError.location, o.xsollaError.transactionId && 'request id ' + o.xsollaError.transactionId].filter(Boolean).join(' · '))}</small></td></tr>`).join('')}</tbody></table></div></section>` : ''}
+    <p><a class="button secondary" href="/admin/finance#providers">Back to Finance</a></p>
+  </main>` });
+}
+
+// Shown once while setting up two-step codes. The secret is never stored in plain text.
+function mfaSetupPage(user, setup, message = '') {
+  return base.layout({ title: 'Two-step codes · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">${notice(message)}
+    <section class="page-head"><div><div class="eyebrow">FINANCE</div><h1>Set up two-step codes</h1><p class="muted">Add TokenBlox to your authenticator app, then type the 6-digit code it shows.</p></div></section>
+    <section class="panel"><div class="panel-body fin-stack">
+      <p>In your authenticator app choose <b>Add account → Enter a setup key</b>, and use this key (time based, 6 digits):</p>
+      <p class="fin-secret"><code>${esc(setup.secret.replace(/(.{4})/g, '$1 ').trim())}</code></p>
+      <p class="muted">Or open this link on the phone with the app: <a href="${esc(setup.uri)}">add to authenticator</a>. Don't share the key with anyone, including staff.</p>
+      <form method="post" action="/admin/finance/mfa/confirm" class="fin-mfa-form" autocomplete="off"><label class="field"><span>6-digit code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus></label><button class="primary" type="submit">Turn on</button></form>
+    </div></section></main>` });
+}
+
+function mfaRecoveryPage(user, codes) {
+  return base.layout({ title: 'Recovery codes · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">
+    <section class="page-head"><div><div class="eyebrow">FINANCE</div><h1>Two-step codes are on</h1><p class="muted">Save these recovery codes somewhere safe and offline. Each works once if you lose your phone. They are shown only now.</p></div></section>
+    <section class="panel"><div class="panel-body"><ul class="fin-recovery">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ul><a class="button primary" href="/admin/finance">Done</a></div></section></main>` });
+}
+
+module.exports = { financePage, mfaSetupPage, mfaRecoveryPage, xsollaCheckPage };

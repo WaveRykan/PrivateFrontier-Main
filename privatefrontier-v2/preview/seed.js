@@ -103,10 +103,10 @@ module.exports = function buildPreviewDb(appDir) {
   db.users.push(mod, helper);
 
   for (const user of db.users) {
-    const entry = appendLedger(db, { userId: user.id, amountCents: db.settings.startingTestBalanceCents, type: 'test_credit', note: 'Starting test balance' });
+    const entry = appendLedger(db, { legacySeed: true, userId: user.id, amountCents: 10000, type: 'test_credit', note: 'Preview dummy balance' }); // preview data only; real accounts start at 0
     entry.createdAt = user.createdAt;
   }
-  appendLedger(db, { userId: U.Vortex.id, amountCents: 2500, type: 'admin_credit', note: 'Tournament host bonus', actorUserId: admin.id }).createdAt = iso(12 * DAY);
+  appendLedger(db, { legacySeed: true, userId: U.Vortex.id, amountCents: 2500, type: 'admin_credit', note: 'Tournament host bonus', actorUserId: admin.id }).createdAt = iso(12 * DAY);
 
   // ---------- Teams ----------
   function team(n, name, owner, member, wins, losses) {
@@ -138,11 +138,15 @@ module.exports = function buildPreviewDb(appDir) {
   // refuse; the limit is lifted while seeding and restored afterwards.
   const shopBeforeSeed = db.settings.shop;
   db.settings.shop = { ...(shopBeforeSeed || {}), normalMatchLimit: 99, vipMatchLimit: 99 };
+  // The demo matches are old-style Token matches (dummy legacy Tokens). Legacy Tokens are frozen
+  // by default, so they are unfrozen only while seeding; new matches in the preview are backed.
+  const financeBeforeSeed = db.settings.finance;
+  db.settings.finance = { ...(financeBeforeSeed || {}), legacyTokensUsable: true };
   let matchSeq = 0;
   function create(captain, opts) {
     const result = _test.createMatch(db, captain, {
       mode: opts.mode || '1v1', region: opts.region || 'EU', ruleset: opts.ruleset || 'Standard',
-      firstTo: opts.firstTo || 5, entryCents: opts.entry || 100, platformPreference: 'both',
+      firstTo: opts.firstTo || 5, entryCents: opts.entry || 100, platformPreference: 'both', prizeType: 'legacy',
       visibility: 'public', spectatorVisible: '1', rosterChoice: opts.roster
     });
     if (result.error) throw new Error('[preview seed] createMatch failed: ' + result.error);
@@ -158,13 +162,13 @@ module.exports = function buildPreviewDb(appDir) {
     m.joinerPlayerIds = [captain.id, ...mates.map((u) => u.id)];
     m.joinerTeamId = teamId;
     m.status = 'ready';
-    appendLedger(db, { userId: captain.id, amountCents: -m.entryCents, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+    appendLedger(db, { legacySeed: true, userId: captain.id, amountCents: -m.entryCents, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
     addMatchEvent(m, 'joined', '@' + captain.username + ' joined the match.', captain.id);
   }
   function ready(m, users) {
     for (const u of users) {
       const isCaptain = u.id === m.creatorId || u.id === m.joinerId;
-      if (!isCaptain) appendLedger(db, { userId: u.id, amountCents: -m.entryCents, type: 'match_lock', matchId: m.id, note: 'Entry locked on Ready' });
+      if (!isCaptain) appendLedger(db, { legacySeed: true, userId: u.id, amountCents: -m.entryCents, type: 'match_lock', matchId: m.id, note: 'Entry locked on Ready' });
       m.readyUserIds.push(u.id);
       addMatchEvent(m, 'ready', '@' + u.username + ' is ready.', u.id);
     }
@@ -280,7 +284,7 @@ module.exports = function buildPreviewDb(appDir) {
     { id: hexId('trn', 'd', 3), title: 'NA Night Brawl', mode: '1v1', region: 'NA', maxPlayers: 8, prizeCents: 2500, status: 'open', playerIds: ids(U.Talon, U.Riptide, U.Ember), createdAt: iso(1 * DAY), createdByUserId: admin.id },
     { id: hexId('trn', 'd', 4), title: 'Launch Week Invitational', mode: '1v1', region: 'EU', maxPlayers: 8, prizeCents: 7500, status: 'completed', playerIds: ids(U.Vortex, U.Nyx, U.Halcyon, U.Wraith, U.Talon, U.Jinx), createdAt: iso(14 * DAY), createdByUserId: admin.id, winnerId: U.Halcyon.id, completedAt: iso(12 * DAY), completedByUserId: admin.id, resultReason: 'Won the grand final 5-3 on stream.', prizeTransactionId: null }
   );
-  const trnPrize = appendLedger(db, { userId: U.Halcyon.id, amountCents: 7500, type: 'tournament_prize', tournamentId: hexId('trn', 'd', 4), note: 'Tournament prize: Launch Week Invitational', actorUserId: admin.id });
+  const trnPrize = appendLedger(db, { legacySeed: true, userId: U.Halcyon.id, amountCents: 7500, type: 'tournament_prize', tournamentId: hexId('trn', 'd', 4), note: 'Tournament prize: Launch Week Invitational', actorUserId: admin.id });
   trnPrize.createdAt = iso(12 * DAY);
   db.tournaments[3].prizeTransactionId = trnPrize.id;
 
@@ -406,6 +410,9 @@ module.exports = function buildPreviewDb(appDir) {
 
   // ---------- Gift cards ----------
   const giftCards = require(path.join(appDir, 'lib', 'giftcards.js'));
+  // Preview only: dummy settled business money, so the dummy staff cards below are funded the
+  // way real ones must be (1 Token = $1 of backing). Real money only comes from verified payments.
+  require(path.join(appDir, 'lib', 'journal.js')).post(db, { kind: 'preview_dummy_capital', note: 'Preview dummy business money', lines: [{ account: 'provider:preview:settled', currency: 'USD', amount: 500000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -500000 }] });
   const promo = giftCards.createGiftCards(db, admin, { amountTokens: 5, maxRedemptions: 50, label: 'Launch week promo', customCode: 'LAUNCH2026' }).cards[0];
   giftCards.createGiftCards(db, admin, { amountTokens: 25, quantity: 3, label: 'Friday Cup prizes' });
   giftCards.redeemGiftCard(db, U.Nyx, promo.code);
@@ -414,6 +421,7 @@ module.exports = function buildPreviewDb(appDir) {
   giftCards.setGiftCardDisabled(db, admin, leaked.id, true, 'Posted publicly');
 
   db.settings.shop = shopBeforeSeed;
+  db.settings.finance = financeBeforeSeed;
   if (db.settings.shop === undefined) delete db.settings.shop;
 
   // The seed moves dates and match ids after writing ledger entries, so their seals no longer

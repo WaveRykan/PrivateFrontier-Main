@@ -71,7 +71,12 @@ async function stop(child) {
 function verifyWith(key, ledger) {
   for (let i = 0; i < ledger.length; i++) {
     const e = ledger[i];
-    const expect = crypto.createHmac('sha256', key).update([i ? ledger[i - 1].seal : '', e.id, e.userId || '', Number(e.amountCents || 0), e.type || '', e.matchId || '', e.tournamentId || '', e.createdAt || ''].join('|')).digest('hex').slice(0, 32);
+    const prev = i ? ledger[i - 1].seal : '';
+    // Seal v2 (entries with funding classes) covers every field except the seal, in key order.
+    const canonical = () => { const o = {}; for (const k of Object.keys(e).filter((k) => k !== 'seal' && e[k] !== undefined).sort()) o[k] = e[k]; return JSON.stringify(o); };
+    const expect = e.sealV === 2
+      ? crypto.createHmac('sha256', key).update('v2|' + prev + '|' + canonical()).digest('hex').slice(0, 32)
+      : crypto.createHmac('sha256', key).update([prev, e.id, e.userId || '', Number(e.amountCents || 0), e.type || '', e.matchId || '', e.tournamentId || '', e.createdAt || ''].join('|')).digest('hex').slice(0, 32);
     if (e.seal !== expect) return i;
   }
   return -1;
@@ -107,7 +112,7 @@ async function firstStartAndRestart() {
   assert.ok(!(after.securityEvents || []).some((e) => e.type === 'ledger_tampered'));
 
   // 3. A new transaction after the restart chains onto the old ones and checks out.
-  const adj = await request(run.port, 'POST', '/admin/users/' + ids.vortex.id + '/tokens', { cookie: sessions.admin, form: { amountTokens: '2', reason: 'Ledger key restart test', returnTo: '/admin/players' } });
+  const adj = await request(run.port, 'POST', '/admin/users/' + ids.vortex.id + '/tokens', { cookie: sessions.admin, form: { amountTokens: '-2', reason: 'Ledger key restart test', returnTo: '/admin/players' } });
   assert.equal(adj.status, 303);
   const checked = await request(run.port, 'POST', '/admin/security/check', { cookie: sessions.admin, form: {} });
   assert.match(checked.location, /every%20Token%20is%20accounted%20for/, 'the owner check is clean: ' + checked.location);
@@ -150,7 +155,7 @@ function noPermanentKey() {
   assert.equal(security.hasPermanentKey(), false);
   const db = store.normalizeDb(store.defaultDb());
   db.users.push({ id: 'usr_k1', username: 'KeyTest', createdAt: new Date().toISOString() });
-  const e = store.appendLedger(db, { userId: 'usr_k1', amountCents: 500, type: 'test_credit' });
+  const e = store.appendLedger(db, { legacySeed: true, userId: 'usr_k1', amountCents: 500, type: 'test_credit' });
   assert.equal(e.seal, undefined, 'no seal without a permanent key');
   assert.equal(db.ledgerSeal, undefined, 'the ledger is not marked as sealed');
   const issues = security.integrityCheck(db).map((i) => i.key);

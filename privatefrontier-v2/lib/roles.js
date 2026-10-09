@@ -33,6 +33,9 @@ const PERMISSIONS = [
   ['delete_content', 'Delete old content', 'Delete finished giveaways and past tournaments from the lists.'],
   ['view_ips', 'See IP addresses', 'See players\' IP addresses in Admin → Players.'],
   ['view_balances', 'See Token balances', 'See players\' Token balances in Admin → Players.'],
+  ['finance_view', 'Finance (view)', 'Open Admin → Finance to read settings, grants and the launch checklist. Changes stay owner only.'],
+  ['finance_withdrawal_review', 'Review withdrawals', 'Approve, hold or reject withdrawals waiting for review. Never marks a payout as paid.'],
+  ['finance_risk', 'Risk holds', 'Clear review holds on cash winnings after checking them.'],
   ['roles', 'Roles and permissions', 'Give roles and choose what each role may do. Owner only.'],
   ['owner_activity', 'Owner window', 'See everything everyone does and reverse staff decisions. Owner only.'],
   ['security', 'Security', 'Security events, blocked addresses, the Token integrity check and backups. Owner only.']

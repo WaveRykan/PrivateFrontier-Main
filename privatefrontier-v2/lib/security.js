@@ -278,11 +278,26 @@ function getLedgerKey() {
 }
 function ledgerKeySource() { getLedgerKey(); return keySource; }
 function hasPermanentKey() { return Boolean(getLedgerKey()); }
+// A separate key for another purpose (for example encrypting two-step secrets), derived from
+// the permanent ledger key. The ledger key itself is never changed or exposed.
+function derivedKey(purpose) {
+  const key = getLedgerKey();
+  if (!key) return null;
+  return Buffer.from(crypto.hkdfSync('sha256', Buffer.from(String(key)), Buffer.from('tokenblox'), Buffer.from(String(purpose)), 32));
+}
 // Returns null when no permanent key is available: the entry then stays unsealed.
 function entrySeal(prev, e) {
   const key = getLedgerKey();
   if (!key) return null;
+  // Seal v2 (entries written since the funding classes): every field except the seal itself,
+  // in a fixed key order, so the funding class, note, actor and references are covered too.
+  if (e.sealV === 2) return crypto.createHmac('sha256', key).update('v2|' + (prev || '') + '|' + canonicalEntry(e)).digest('hex').slice(0, 32);
   return crypto.createHmac('sha256', key).update([prev || '', e.id, e.userId || '', Number(e.amountCents || 0), e.type || '', e.matchId || '', e.tournamentId || '', e.createdAt || ''].join('|')).digest('hex').slice(0, 32);
+}
+function canonicalEntry(e) {
+  const out = {};
+  for (const k of Object.keys(e).filter((k) => k !== 'seal' && e[k] !== undefined).sort()) out[k] = e[k];
+  return JSON.stringify(out);
 }
 // Seals every entry that has no seal yet (new entries, and old data the first time).
 function sealLedger(db) {
@@ -328,7 +343,15 @@ function writeLedgerHead(db) {
 function ledgerHeadExists() { return Boolean(readLedgerHead()); }
 // The owner accepts the current ledger after checking it (Admin -> Security): every entry is
 // sealed again from scratch. Recorded in the audit log by the route.
+// Refused once paid (funded) Tokens or real-money records exist: those must never be
+// re-blessed after an edit, only corrected with new, linked entries.
+function resealAllowed(db) {
+  if ((db.ledger || []).some((e) => e.pool && e.pool !== 'promo')) return false;
+  if ((db.finance?.journal || []).length) return false;
+  return true;
+}
 function resealLedger(db) {
+  if (!resealAllowed(db)) throw new Error('The ledger holds paid Tokens or real-money records, so it cannot be accepted as it is. Correct it with new entries instead.');
   for (const e of db.ledger || []) delete e.seal;
   sealLedger(db);
   try { fs.rmSync(headFile(), { force: true }); } catch {}
@@ -360,13 +383,20 @@ function integrityCheck(db, nowMs = Date.now()) {
     const users = new Set(entries.map((e) => e.userId).filter(Boolean));
     for (const uid of users) {
       const mine = entries.filter((e) => e.userId === uid);
-      const locks = mine.filter((e) => e.type === 'match_lock').length, refunds = mine.filter((e) => e.type === 'match_refund').length;
-      const prizes = mine.filter((e) => e.type === 'match_prize').length, reversals = mine.filter((e) => e.type === 'decision_reversal').length;
+      // One movement can be split over funding pools (entries sharing a groupId): count movements.
+      const moves = (type) => new Set(mine.filter((e) => e.type === type).map((e) => e.groupId || e.id)).size;
+      const locks = moves('match_lock'), refunds = moves('match_refund'), prizes = moves('match_prize'), reversals = moves('decision_reversal');
       if (refunds > locks) add('double_refund:' + matchId + ':' + uid, 'high', 'A player got more entry refunds than entries in match ' + matchId + '.');
       if (prizes - reversals > 1) add('double_prize:' + matchId + ':' + uid, 'high', 'A player was paid twice for match ' + matchId + '.');
+      // Per funding pool, a refund can never return more than was locked.
+      const net = {};
+      for (const e of mine) if (e.type === 'match_lock' || e.type === 'match_refund') { const p = e.pool || 'promo'; net[p] = (net[p] || 0) + Number(e.amountCents || 0); }
+      for (const [p, v] of Object.entries(net)) if (v > 0) add('pool_overrefund:' + matchId + ':' + uid + ':' + p, 'high', 'Match ' + matchId + ' returned more ' + p + ' Tokens to a player than were locked.');
     }
     const paidOut = sum(entries.filter((e) => ['match_prize', 'platform_fee', 'decision_reversal', 'match_refund'].includes(e.type)));
-    const lockedIn = -sum(entries.filter((e) => e.type === 'match_lock'));
+    // Prizes the owner took back after they were spent are recorded as owed (receivables).
+    const owedBack = (db.finance?.receivables || []).filter((r) => r.matchId === matchId).reduce((a, r) => a + Number(r.amountCents || 0), 0);
+    const lockedIn = -sum(entries.filter((e) => e.type === 'match_lock')) + owedBack;
     if (paidOut > lockedIn + 1) add('overpaid:' + matchId, 'high', 'Match ' + matchId + ' paid out ' + (paidOut - lockedIn) + ' cents more than was locked.');
   }
   // Matches: a captain may report once; everyone holding an entry lock must be in the match.
@@ -413,6 +443,15 @@ function integrityCheck(db, nowMs = Date.now()) {
   const tips = new Map();
   for (const e of db.ledger || []) if (e.tipId && (e.type === 'tip_sent' || e.type === 'tip_received')) { const t = tips.get(e.tipId) || { sent: 0, received: 0 }; if (e.type === 'tip_sent') t.sent += -Number(e.amountCents || 0); else t.received += Number(e.amountCents || 0); tips.set(e.tipId, t); }
   for (const [tipId, t] of tips) if (t.received > t.sent) add('tip_overpaid:' + tipId, 'high', 'Tip ' + tipId + ' credited ' + (t.received - t.sent) + ' cents more than was sent.');
+  // Funding classes: paid Tokens only appear with a funding source, and never go below zero.
+  for (const issue of require('./finance').poolIssues(db)) add(issue.key, issue.severity, issue.text);
+  // Payments and the finance journal: every paid credit has a captured payment, nothing is
+  // credited twice, and the journal is sealed and balanced.
+  for (const issue of require('./payments').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
+  // PostgreSQL (when on): its balances must equal the website's.
+  for (const issue of require('./financeStore').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
+  for (const issue of require('./economy').backingIssues(db)) add(issue.key, issue.severity, issue.text);
+  for (const issue of require('./economy').legacyIssues(db)) add(issue.key, issue.severity, issue.text);
   // Wallets below zero.
   for (const u of db.users || []) {
     const bal = userBalance(db, u.id);
@@ -492,8 +531,8 @@ function backupFile(name) {
 // 24 hours, counting Token adjustments, approved Token requests, gift cards (value x uses) and
 // giveaway prizes. The owner has no limit.
 const MINT_TYPES = new Set(['admin_adjustment', 'admin_credit', 'test_credit', 'test_purchase_credit']);
-function staffMintedCents(db, staffId, nowMs = Date.now()) {
-  const since = nowMs - 86400000;
+function staffMintedCents(db, staffId, nowMs = Date.now(), windowMs = 86400000) {
+  const since = nowMs - windowMs;
   let total = 0;
   for (const e of db.ledger || []) if (e.actorUserId === staffId && MINT_TYPES.has(e.type) && Number(e.amountCents) > 0 && Date.parse(e.createdAt || 0) >= since) total += Number(e.amountCents);
   for (const c of db.giftCards || []) if (c.createdByUserId === staffId && Date.parse(c.createdAt || 0) >= since && !c.disabledAt) total += Number(c.amountCents || 0) * Number(c.maxRedemptions || 1);
@@ -502,6 +541,15 @@ function staffMintedCents(db, staffId, nowMs = Date.now()) {
 }
 function staffMintCheck(db, staff, cents, what = 'this') {
   if (!staff || require('./roles').isOwner(staff) || !(Number(cents) > 0)) return '';
+  // A personal budget set by the owner (Admin → Finance) applies on top of the daily limit.
+  const budget = db.settings?.finance?.staffBudgets?.[staff.id];
+  if (budget) {
+    const day = staffMintedCents(db, staff.id), month = staffMintedCents(db, staff.id, Date.now(), 30 * 86400000);
+    if (day + Number(cents) > Number(budget.dailyCents || 0) || (Number(budget.monthlyCents) > 0 && month + Number(cents) > Number(budget.monthlyCents))) {
+      logEvent(db, { type: 'staff_mint_limit', severity: 'high', userId: staff.id, detail: '@' + staff.username + ' tried to create ' + (cents / 100) + ' Tokens (' + what + ') beyond their personal budget.' });
+      return 'This would go over your promotional budget (' + (Number(budget.dailyCents || 0) / 100) + ' Tokens per day' + (Number(budget.monthlyCents) > 0 ? ', ' + (Number(budget.monthlyCents) / 100) + ' per 30 days' : '') + '). Ask the owner.';
+    }
+  }
   const cap = Number(db.settings?.security?.staffDailyMintCents ?? 500000);
   if (!(cap > 0)) return '';
   const used = staffMintedCents(db, staff.id);
@@ -548,6 +596,6 @@ module.exports = {
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
   filterRequest, sameOriginRequest, readBody, serialize, queueLength, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
-  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger,
+  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger, resealAllowed, derivedKey,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders
 };

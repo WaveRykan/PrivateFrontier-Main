@@ -5318,3 +5318,138 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .bg-admin-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:0 20px 18px}
 @media(max-width:900px){.bg-admin-form,.bg-admin-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.bg-admin-form,.bg-admin-list{grid-template-columns:minmax(0,1fr)}}
+
+/* Finance F2: where Tokens came from (wallet). 4 tiles → 2 + 2 → 1. */
+.wallet-pools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 18px}
+.wallet-pools>div{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--hairline-2);border-radius:12px;background:var(--panel,#121218);min-width:0}
+.wallet-pools small{font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--ink-3)}
+.wallet-pools b{font-size:18px;color:var(--ink)}
+.wallet-pools span{font-size:12px;color:var(--ink-3)}
+.wallet-pools p{grid-column:1/-1;margin:0;font-size:13px;color:var(--ink-3)}
+@media(max-width:900px){.wallet-pools{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.wallet-pools{grid-template-columns:minmax(0,1fr)}}
+.tx-pool{font-style:normal;font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;margin-left:6px;border:1px solid rgba(46,230,166,.4);color:#2ee6a6;background:rgba(46,230,166,.08)}
+.tx-pool-funded_pending{border-color:rgba(0,229,255,.4);color:var(--neon);background:rgba(0,229,255,.08)}
+
+/* Finance F3: Admin → Finance. */
+.finance-page .panel-body{padding:16px 20px}
+.fin-stack{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.fin-inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.fin-inline input{min-width:0;flex:1 1 120px}
+.fin-ok{color:#2ee6a6;margin:0}
+.fin-mfa-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.fin-mfa-form .field{flex:1 1 220px;margin:0}
+.fin-checklist{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.fin-checklist li{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;color:var(--ink-2,#c9d1e0)}
+.fin-checklist li span{flex:0 0 22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800}
+.fin-checklist li.ok span{background:rgba(46,230,166,.15);color:#2ee6a6}
+.fin-checklist li.todo span{background:rgba(255,77,77,.12);color:#ff8a8a}
+.fin-settings{display:flex;flex-direction:column;gap:14px}
+.fin-settings fieldset{border:1px solid var(--hairline-2);border-radius:12px;padding:12px 14px 14px;margin:0;min-width:0}
+.fin-settings legend{padding:0 6px;font-weight:700;font-size:13px;color:var(--ink)}
+.fin-settings small{display:block;font-size:12px;color:var(--ink-3);margin-top:6px}
+.fin-settings button{align-self:flex-start}
+.fin-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.fin-grid .field{margin:0;min-width:0}
+.fin-grant{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:end;margin-bottom:14px}
+.fin-grant .field{margin:0;min-width:0}
+.fin-grant .fin-wide{grid-column:span 2}
+.fin-grant button{justify-self:start}
+.fin-status{font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px;border:1px solid var(--hairline-2);text-transform:capitalize}
+.fin-status-done{color:#2ee6a6;border-color:rgba(46,230,166,.4)}
+.fin-status-waiting{color:var(--neon);border-color:rgba(0,229,255,.4)}
+.fin-status-failed,.fin-status-cancelled{color:#ff8a8a;border-color:rgba(255,77,77,.35)}
+.fin-secret code{font-size:20px;letter-spacing:.08em;padding:10px 14px;border-radius:10px;background:#0b0b10;border:1px solid var(--hairline-2);display:inline-block;overflow-wrap:anywhere}
+.fin-recovery{list-style:none;padding:0;margin:0 0 16px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.fin-recovery code{display:block;text-align:center;padding:8px;border-radius:8px;background:#0b0b10;border:1px solid var(--hairline-2);font-size:15px}
+.finance-page fieldset[disabled],.finance-page [disabled]{opacity:.6}
+@media(max-width:900px){.fin-grid,.fin-grant,.fin-recovery{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.fin-grid,.fin-grant,.fin-recovery{grid-template-columns:minmax(0,1fr)}.fin-grant .fin-wide{grid-column:auto}}
+.fin-grid{grid-template-columns:repeat(var(--cols,3),minmax(0,1fr))}
+@media(max-width:1100px){.fin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.fin-grid{grid-template-columns:minmax(0,1fr)}}
+/* Finance F4: packages, orders, buy page. */
+.fin-packages{display:flex;flex-direction:column;gap:8px}
+.fin-pkg-head,.fin-pkg-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:center}
+.fin-pkg-head span{font-size:12px;font-weight:700;color:var(--ink-3)}
+.fin-packages button{align-self:flex-start;margin-top:6px}
+#orders .fin-inline{margin-top:8px}
+#orders .fin-inline .check-inline{font-size:12px;flex:1 1 100%}
+.buy-form .panel-body{display:flex;flex-direction:column;gap:14px}
+.buy-form fieldset{border:1px solid var(--hairline-2);border-radius:12px;padding:12px 14px;margin:0;display:flex;flex-wrap:wrap;gap:10px}
+.buy-packages{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))}
+.buy-package{display:flex;flex-direction:column;gap:4px;padding:12px;border:1px solid var(--hairline-2);border-radius:10px;cursor:pointer}
+.buy-package em{font-style:normal;font-size:12px;color:#2ee6a6}
+.buy-package span{font-size:13px;color:var(--ink-3)}
+.buy-rules{margin:0;padding-left:18px;font-size:13px;color:var(--ink-3)}
+@media(max-width:700px){.fin-pkg-head,.fin-pkg-row,.buy-packages{grid-template-columns:repeat(2,minmax(0,1fr))}.fin-pkg-head{display:none}}
+/* Finance F5: Real Money on the wallet. 6 tiles → 3 + 3 → 2 × 3. */
+.cash-panel{margin:0 0 18px}
+.cash-panel .panel-body{display:flex;flex-direction:column;gap:12px}
+.cash-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.cash-tiles>div{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--hairline-2);border-radius:12px;min-width:0}
+.cash-tiles small{font-size:12px;font-weight:700;color:var(--ink-3);letter-spacing:.04em}
+.cash-tiles b{font-size:18px;color:#2ee6a6}
+.cash-panel p{margin:0;font-size:13px}
+@media(max-width:600px){.cash-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Finance F7: countries and money terms. */
+.ctry-table th{white-space:nowrap;font-size:12px}
+.ctry-cell{text-align:center;font-weight:800}
+.ctry-cell.on{color:#2ee6a6}
+.ctry-cell.off{color:#ff8a8a}
+.residency-settings{margin:14px 0}
+.residency-settings select{flex:1 1 240px;min-width:0}
+.legal-body h3{margin:18px 0 6px}
+/* Finance F6: Admin → Analytics. Charts: one series, one hue, thin bars, recessive axis. */
+.an-tabs,.an-range{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 14px}
+.an-tabs a,.an-range a{padding:7px 12px;border-radius:99px;border:1px solid var(--hairline-2);color:var(--ink-3);font-size:13px;font-weight:600}
+.an-tabs a.active,.an-range a.active{background:var(--neon);color:#00151a;border-color:var(--neon)}
+.an-custom{display:flex;gap:6px;align-items:center;margin-left:auto;flex-wrap:wrap}
+.an-custom input{min-width:0}
+.an-alerts{display:grid;gap:8px;margin:0 0 14px}
+.an-alert{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-radius:12px;border:1px solid}
+.an-alert div{display:flex;flex-direction:column;gap:2px}
+.an-alert small{font-size:13px;color:var(--ink-2,#c9d1e0)}
+.an-critical{border-color:rgba(255,77,77,.45);background:rgba(255,77,77,.08)}
+.an-warning{border-color:rgba(255,190,60,.45);background:rgba(255,190,60,.07)}
+.an-group{margin:0 0 14px}
+.an-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:14px 18px}
+.an-stats .stat{min-width:0}
+.an-stats .stat-value{font-size:20px;overflow-wrap:anywhere}
+.an-charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 14px}
+.an-chart{margin:0;padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.an-chart figcaption{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.an-chart figcaption span{font-size:12px;color:var(--ink-3)}
+.an-chart svg{width:100%;height:auto;display:block}
+.an-bar path{fill:var(--neon)}
+.an-bar:hover path,.an-bar:focus path{fill:#7ff3ff}
+.an-bar:focus{outline:none}
+.an-axis{stroke:var(--hairline-2);stroke-width:1}
+.an-tick{fill:var(--ink-3);font-size:11px}
+.an-chart details summary{font-size:12px;color:var(--ink-3);cursor:pointer}
+.an-search{margin:0 0 14px}
+@media(max-width:1100px){.an-charts{grid-template-columns:repeat(2,minmax(0,1fr))}.an-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){.an-charts,.an-stats{grid-template-columns:minmax(0,1fr)}.an-custom{margin-left:0}}
+.an-custom input[type=date]{width:150px;flex:0 0 auto}
+.an-empty{margin:0;padding:40px 0;text-align:center;font-size:13px;color:var(--ink-3)}
+
+/* ---------- Connected money (fin11): sandbox banner, order totals, Real Money setup ---------- */
+.sandbox-banner{position:relative;z-index:5;margin:0 auto;padding:6px 16px;background:#3b2a07;color:#ffd98a;border-bottom:1px solid #6b4d10;font-size:13px;text-align:center}
+.sandbox-banner b{margin-right:8px;letter-spacing:.08em}
+.order-total{max-width:360px;margin-bottom:12px}
+.order-total td:last-child,.order-total th:last-child{text-align:right}
+.sandbox-pay{margin:12px 0;padding:12px;border:1px dashed #6b4d10;border-radius:8px}
+.sandbox-pay .fin-inline{display:flex;flex-wrap:wrap;gap:8px}
+.cash-setup{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.cash-setup>div{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--line,#26324a);border-radius:8px;min-width:0}
+.cash-setup small{font-size:12px;letter-spacing:.08em;color:var(--muted,#8b95a7)}
+.cash-setup .fin-inline{display:flex;flex-wrap:wrap;gap:6px}
+.cash-setup .fin-inline input{flex:1 1 140px;min-width:0}
+.sandbox-panel .fin-inline{display:flex;flex-wrap:wrap;gap:6px}
+.fin-fee{width:6rem}
+@media (max-width:640px){.cash-setup{grid-template-columns:1fr}}
+
+/* Xsolla SKU column in Admin → Finance → Token packages (5 columns) */
+.fin-packages .fin-pkg-head,.fin-packages .fin-pkg-row{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media(max-width:700px){.fin-packages .fin-pkg-head,.fin-packages .fin-pkg-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.xs-check td small{display:block;color:var(--ink-3)}

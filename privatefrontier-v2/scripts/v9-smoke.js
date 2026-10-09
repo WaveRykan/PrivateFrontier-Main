@@ -31,8 +31,9 @@ function seed() {
     { id:'team_a', name:'Alpha Team', ownerId:'usr_1', memberIds:['usr_1','usr_2'], roles:{usr_1:'owner',usr_2:'member'}, activity:[], maxMembers:5 },
     { id:'team_b', name:'Charlie Team', ownerId:'usr_3', memberIds:['usr_3','usr_4'], roles:{usr_3:'owner',usr_4:'member'}, activity:[], maxMembers:5 }
   ];
-  for (const u of db.users) appendLedger(db,{userId:u.id,amountCents:10000,type:'test_credit',note:'Smoke test seed'});
-  return normalizeDb(db);
+  for (const u of db.users) appendLedger(db, { legacySeed: true, userId:u.id,amountCents:10000,type:'test_credit',note:'Smoke test seed'});
+  normalizeDb(db); db.settings.finance={...(db.settings.finance||{}),legacyTokensUsable:true}; // these tests cover the legacy Token-match mechanics
+  return db;
 }
 
 (function testLegacyNormalization() {
@@ -68,9 +69,9 @@ function seed() {
   m.joinerPlayerIds=['usr_3','usr_4'];
   m.joinerTeamId='team_b';
   m.status='ready';
-  appendLedger(db,{userId:'usr_3',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
-  appendLedger(db,{userId:'usr_2',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
-  appendLedger(db,{userId:'usr_4',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
+  appendLedger(db, { legacySeed: true, userId:'usr_3',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  appendLedger(db, { legacySeed: true, userId:'usr_2',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
+  appendLedger(db, { legacySeed: true, userId:'usr_4',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
   m.readyUserIds=['usr_1','usr_2','usr_3','usr_4'];
   m.status='active';
 
@@ -111,7 +112,7 @@ function seed() {
   assert.ok(created.match);
   const m=created.match;
   m.joinerId='usr_3';m.joinerPlayerIds=['usr_3'];m.status='active';
-  appendLedger(db,{userId:'usr_3',amountCents:-50,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  appendLedger(db, { legacySeed: true, userId:'usr_3',amountCents:-50,type:'match_lock',matchId:m.id,note:'Entry locked'});
   assert.equal(_test.settle(db,m,'usr_1','players','1v1 fee test'),true);
   assert.equal(m.feeCents,10,'10% of a 1.00 Token pool is 0.10 Token');
   assert.equal(m.prizeCents,90,'winner receives 0.90 Token from two 0.5 entries');
@@ -132,7 +133,7 @@ function seed() {
   assert.ok(created.match);
   const old=created.match;
   old.joinerId=b.id;old.joinerPlayerIds=[b.id];old.status='active';
-  appendLedger(db,{userId:b.id,amountCents:-100,type:'match_lock',matchId:old.id,note:'Entry locked'});
+  appendLedger(db, { legacySeed: true, userId:b.id,amountCents:-100,type:'match_lock',matchId:old.id,note:'Entry locked'});
   assert.equal(_test.settle(db,old,a.id,'players','Offer smoke result'),true);
 
   const offered=_test.createMatchOffer(db,old,a,'double');
@@ -161,7 +162,7 @@ function seed() {
     const created=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:entry,platformPreference:'both',visibility:'public',spectatorVisible:'1'});
     assert.ok(created.match,created.error);
     const m=created.match;m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';
-    appendLedger(db,{userId:b.id,amountCents:-entry,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    appendLedger(db, { legacySeed: true, userId:b.id,amountCents:-entry,type:'match_lock',matchId:m.id,note:'Entry locked'});
     assert.equal(_test.settle(db,m,a.id,'players','Vote smoke result'),true);
     return m;
   };
@@ -198,7 +199,7 @@ function seed() {
   // Not enough Tokens for the Double: refused, nothing changes.
   const poor=play(100);
   const bal=require('../lib/store').userBalance(db,b.id);
-  appendLedger(db,{userId:b.id,amountCents:-(bal-150),type:'test_debit',note:'Smoke: leave 1.5 Tokens'});
+  appendLedger(db, { legacySeed: true, userId:b.id,amountCents:-(bal-150),type:'test_debit',note:'Smoke: leave 1.5 Tokens'});
   assert.match(_test.voteNextMatch(db,poor,b,'double').error||'',/available/);
   assert.ok(!poor.nextVotes||!(poor.nextVotes.double||[]).includes(b.id));
 })();
@@ -291,8 +292,8 @@ function seed() {
     assert.equal(_test.expectedEntry(m,'usr_1'),200);assert.equal(_test.expectedEntry(m,'usr_2'),0);
     // Opponents join and pay normally; the covered teammate's Ready is free.
     m.joinerId='usr_3';m.joinerPlayerIds=['usr_3','usr_4'];m.joinerTeamId='team_b';m.status='active';
-    appendLedger(db,{userId:'usr_3',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
-    appendLedger(db,{userId:'usr_4',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
+    appendLedger(db, { legacySeed: true, userId:'usr_3',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    appendLedger(db, { legacySeed: true, userId:'usr_4',amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked on Ready'});
     assert.equal(_test.settle(db,m,'usr_1','players','Cover smoke'),true);
     assert.equal(m.prizeCents,360);
     assert.equal(m.winnerPayouts.find(x=>x.userId==='usr_1').amountCents,360,'the captain who covered gets the whole team prize');
@@ -313,7 +314,7 @@ function seed() {
 // the captain covers; Split needs both players to have the entry.
 (function testCoverAtCreateAndJoin() {
   const db=seed(),a=db.users.find(u=>u.id==='usr_1');
-  appendLedger(db,{userId:'usr_2',amountCents:-userBalance(db,'usr_2'),type:'test_debit',note:'Smoke: teammate has nothing'});
+  appendLedger(db, { legacySeed: true, userId:'usr_2',amountCents:-userBalance(db,'usr_2'),type:'test_debit',note:'Smoke: teammate has nothing'});
   const base={mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'};
   const split=_test.createMatch(db,a,{...base,teammateEntry:'split'});
   assert.match(split.error||'',/Choose Cover/,'split needs the teammate to have the entry');
@@ -325,7 +326,7 @@ function seed() {
   assert.equal(userBalance(db,'usr_2'),0);
   // Too little for two entries: refused, nothing taken.
   const poor=db.users.find(u=>u.id==='usr_3');
-  appendLedger(db,{userId:'usr_3',amountCents:-(userBalance(db,'usr_3')-150),type:'test_debit',note:'Smoke: 1.5 Tokens left'});
+  appendLedger(db, { legacySeed: true, userId:'usr_3',amountCents:-(userBalance(db,'usr_3')-150),type:'test_debit',note:'Smoke: 1.5 Tokens left'});
   const tooPoor=_test.createMatch(db,poor,{...base,rosterChoice:'team_b|usr_4',teammateEntry:'cover'});
   assert.match(tooPoor.error||'',/both entries/);
   assert.equal(userBalance(db,'usr_3'),150);
@@ -439,7 +440,7 @@ function seed() {
   assert.ok(created.match);
   const m=created.match;
   m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';
-  appendLedger(db,{userId:b.id,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  appendLedger(db, { legacySeed: true, userId:b.id,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
   assert.equal(_test.settle(db,m,a.id,'players','Piece 4 settled result'),true);
 
   const output=v9html.matchPage(db,a,m,'');
@@ -576,7 +577,7 @@ function seed() {
   const start={a:userBalance(db,a.id),b:userBalance(db,b.id)};
   const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:1000}).match;
   m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';
-  appendLedger(db,{userId:b.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  appendLedger(db, { legacySeed: true, userId:b.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
   assert.equal(_test.settle(db,m,a.id,'staff','test'),true);
   assert.equal(userBalance(db,a.id),start.a+800,'winner got the 18 Token prize for a 10 Token entry');
   const flip=_test.changeMatchDecision(db,owner,m,'award_joiner','Wrong side was awarded');
@@ -609,8 +610,8 @@ function seed() {
   const m=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:1000,rosterChoice:'team_a|usr_2'}).match;
   assert.ok(m,'2v2 created');
   m.joinerId=c.id;m.joinerPlayerIds=[c.id,d.id];m.status='active';
-  appendLedger(db,{userId:c.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
-  appendLedger(db,{userId:d.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  appendLedger(db, { legacySeed: true, userId:c.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  appendLedger(db, { legacySeed: true, userId:d.id,amountCents:-1000,type:'match_lock',matchId:m.id,note:'Entry locked'});
   const locked=-db.ledger.filter(e=>e.matchId===m.id&&e.type==='match_lock').reduce((s,e)=>s+e.amountCents,0);
   assert.equal(locked,3000,'only three entries were locked (teammate b never readied)');
   _test.settle(db,m,c.id,'staff','test');
@@ -621,7 +622,7 @@ function seed() {
   const owner={...user('usr_9','Boss'),isAdmin:true,staffRole:'owner'};db2.users.push(owner);
   const m2=_test.createMatch(db2,a2,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:200,rosterChoice:'team_a|usr_2'}).match;
   m2.joinerId=c2.id;m2.joinerPlayerIds=[c2.id,d2.id];m2.status='ready';
-  appendLedger(db2,{userId:c2.id,amountCents:-200,type:'match_lock',matchId:m2.id,note:'Entry locked'});
+  appendLedger(db2, { legacySeed: true, userId:c2.id,amountCents:-200,type:'match_lock',matchId:m2.id,note:'Entry locked'});
   _test.refund(db2,m2,'Ready check expired before both players confirmed');
   assert.match(_test.changeMatchDecision(db2,owner,m2,'award_creator','x').error||'',/only stay refunded/);
   // Spectators see which side a hidden player is on; players see "Opponent".
@@ -641,7 +642,7 @@ function seed() {
   assert.equal(shop.autoWinMs(db,a),5*60000,'5 minutes for a VIP reporter');
   const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100}).match;
   m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='confirming';m.startedAt=new Date(Date.now()-900000).toISOString();
-  appendLedger(db,{userId:b.id,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+  appendLedger(db, { legacySeed: true, userId:b.id,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
   m.reports=[{reporterId:a.id,winnerId:a.id,createdAt:new Date().toISOString()}];
   m.reportAnswerBy=new Date(Date.now()+60000).toISOString();
   applyDeadlines(db,m);assert.equal(m.status,'confirming','still waiting for the other captain');
@@ -661,5 +662,65 @@ function seed() {
   assert.ok(starters.every(id=>shop.avatarArt(id).includes('<svg')),'every starter has artwork');
   assert.equal(n2.profileCosmetics.avatar,'blox_king','a player who already chose an avatar keeps it');
   const before=n1.starterAvatar;normalizeDb(db);assert.equal(n1.starterAvatar,before,'the starter is given once');
+})();
+// Free matches: no entry, no prize, no Tokens or money moved; the result counts for ranks. They
+// work with legacy Tokens frozen and real money off (the default production state).
+(function testFreeMatches() {
+  const db = seed();
+  db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: false }; // frozen, as in production
+  const progression = require('../lib/progression');
+  const a = db.users.find((u) => u.id === 'usr_1'), b = db.users.find((u) => u.id === 'usr_3');
+  const opts = { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, platformPreference: 'both', visibility: 'public', spectatorVisible: '1' };
+  const ledgerBefore = db.ledger.length, balA = userBalance(db, a.id), balB = userBalance(db, b.id);
+  // A paid match is not possible: legacy Tokens are frozen and real money is off.
+  assert.match(_test.createMatch(db, a, { ...opts, entryCents: 500 }).error, /Real money is not available/);
+  const created = _test.createMatch(db, a, { ...opts, entryPreset: 'free' });
+  assert.ok(created.match, created.error);
+  const m = created.match;
+  assert.equal(m.free, true); assert.equal(m.entryCents, 0); assert.ok(!m.prizeCurrency, 'not a cash match');
+  assert.equal(db.ledger.length, ledgerBefore, 'creating a free match moves nothing');
+  m.joinerId = b.id; m.joinerPlayerIds = [b.id]; m.status = 'active';
+  const ratingBefore = progression.ratingOf ? progression.ratingOf(a) : null;
+  assert.equal(_test.settle(db, m, a.id, 'players', 'Free match result'), true);
+  assert.equal(m.status, 'settled'); assert.equal(m.prizeCents, 0); assert.equal(m.feeCents, 0);
+  assert.equal(db.ledger.length, ledgerBefore, 'settling a free match writes no ledger entry (no prize, no fee)');
+  assert.equal(userBalance(db, a.id), balA); assert.equal(userBalance(db, b.id), balB);
+  assert.equal(m.ratingApplied, true, 'the result counts for ratings and ranks');
+  if (ratingBefore !== null) assert.ok(progression.ratingOf(a) > ratingBefore, 'the winner gains rating');
+  assert.equal(userStats(db, a.id).wins >= 1, true, 'the win is in the stats');
+  assert.ok(m.events.some((e) => /Free match/.test(e.text || e.message || '')), 'the room says it is a free match');
+  // Rematch stays free; Double is not offered for free matches.
+  assert.match(_test.voteNextMatch(db, m, a, 'double').error, /not available in free matches/);
+  _test.voteNextMatch(db, m, a, 'rematch');
+  const next = _test.voteNextMatch(db, m, b, 'rematch');
+  assert.ok(next.match && next.created, next.error);
+  assert.equal(next.match.free, true); assert.equal(next.match.entryCents, 0);
+  assert.equal(db.ledger.length, ledgerBefore, 'a free rematch locks nothing');
+  // Cancelling a free match refunds nothing because nothing was taken.
+  _test.refund(db, next.match, 'Free match cancelled');
+  assert.equal(next.match.status, 'cancelled'); assert.equal(db.ledger.length, ledgerBefore);
+  // Quick Match after a free match makes another free match.
+  assert.equal(a.lastMatchSettings.free, true);
+  const quick = _test.createMatch(db, a, a.lastMatchSettings);
+  assert.ok(quick.match && quick.match.free, quick.error);
+  _test.refund(db, quick.match, 'cleanup');
+  // Owner switch: free matches can be turned off.
+  db.settings.freeMatches = false;
+  assert.match(_test.createMatch(db, a, { ...opts, entryPreset: 'free' }).error, /switched off/);
+  db.settings.freeMatches = true;
+  // The create page offers Free and hides paid entries while they cannot work.
+  const page = v9html.createMatchPage(db, a);
+  assert.match(page, /value="free" checked/, 'Free is preselected');
+  assert.match(page, /Paid matches return when payments open/);
+  // Staff decisions on a free match move nothing either.
+  const disputed = _test.createMatch(db, a, { ...opts, entryPreset: 'free' }).match;
+  disputed.joinerId = b.id; disputed.joinerPlayerIds = [b.id];
+  const owner0 = { ...user('usr_8', 'Boss0'), isAdmin: true, staffRole: 'owner' }; db.users.push(owner0);
+  assert.match(_test.staffDecideMatch(db, owner0, disputed, 'award_creator', 'Never started') .error, /ready check is not done/, 'a free match that never started can only be cancelled');
+  disputed.status = 'disputed'; disputed.startedAt = new Date().toISOString();
+  const owner = { ...user('usr_9', 'Boss'), isAdmin: true, staffRole: 'owner' }; db.users.push(owner);
+  const decided = _test.staffDecideMatch(db, owner, disputed, 'award_creator', 'Clear video evidence');
+  assert.ok(!decided?.error, decided?.error);
+  assert.equal(disputed.status, 'settled'); assert.equal(db.ledger.length, ledgerBefore);
 })();
 console.log('TokenBlox V9 smoke tests passed');

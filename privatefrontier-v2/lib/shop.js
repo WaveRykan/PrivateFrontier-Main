@@ -180,31 +180,96 @@ function isVip(user, nowMs = Date.now()) { return Boolean(user && Date.parse(use
 
 function owns(user, item) { return (user[LOCKER_FIELD[item.type]] || []).includes(item.id); }
 
-function buyItem(db, user, type, itemId, nowMs = Date.now()) {
+// Every purchase goes through economy.sell: one order with a request key (a double click or a
+// retry is charged once), delivery in the same step (a failed delivery charges nothing), and
+// the backed part becomes TokenBlox revenue once delivered (VIP: day by day as it is provided).
+// opts: { payWith: 'tokens' | 'cash', requestKey }.
+function sale(db, user, args, opts = {}) {
+  return require('./economy').sell(db, user, { ...args, payWith: opts.payWith === 'cash' ? 'cash' : 'tokens', requestKey: opts.requestKey || null });
+}
+function giveItem(user, item) {
+  const field = LOCKER_FIELD[item.type];
+  user[field] = Array.isArray(user[field]) ? user[field] : [];
+  if (!user[field].includes(item.id)) user[field].push(item.id);
+}
+function buyItem(db, user, type, itemId, nowMs = Date.now(), opts = {}) {
   const item = findItem(type, itemId);
   if (!item || item.hidden) return { error: 'That item is not in the shop.' };
   if (owns(user, item)) return { error: 'You already own ' + item.name + '.' };
   const { priceCents } = priceFor(item, nowMs);
-  if (userBalance(db, user.id) < priceCents) return { error: 'You need ' + money(priceCents) + ' for ' + item.name + '.' };
-  appendLedger(db, { userId: user.id, amountCents: -priceCents, type: 'shop_purchase', note: 'Shop: ' + item.name + ' (' + RARITIES[item.rarity].name + ' ' + item.type + ')' });
-  const field = LOCKER_FIELD[item.type];
-  user[field] = Array.isArray(user[field]) ? user[field] : [];
-  user[field].push(item.id);
-  audit(db, { actorUserId: user.id, action: 'shop_item_bought', targetType: 'user', targetId: user.id, after: { type, itemId, priceCents } });
+  const r = sale(db, user, { sku: 'item:' + item.type + ':' + item.id, name: item.name, priceCents, category: 'shop', type: 'shop_purchase', note: 'Shop: ' + item.name + ' (' + RARITIES[item.rarity].name + ' ' + item.type + ')', deliver: () => giveItem(user, item) }, opts);
+  if (r.error) return r;
+  if (r.duplicate) return { ok: true, item, priceCents, duplicate: true };
+  audit(db, { actorUserId: user.id, action: 'shop_item_bought', targetType: 'user', targetId: user.id, after: { type, itemId, priceCents, orderId: r.order.id } });
   notify(db, user.id, 'shop', 'New ' + item.type + ': ' + item.name, 'It is in your profile now. Equip it with Customize Profile.', '/profile');
-  return { ok: true, item, priceCents };
+  return { ok: true, item, priceCents, order: r.order };
 }
 
-function buyVip(db, user, nowMs = Date.now()) {
-  const { vipCents, vipDays } = shopSettings(db);
-  if (userBalance(db, user.id) < vipCents) return { error: 'VIP costs ' + money(vipCents) + '.' };
+function extendVip(user, days, nowMs = Date.now()) {
   const startMs = Math.max(nowMs, Date.parse(user.vipUntil || 0) || 0);
-  user.vipUntil = new Date(startMs + vipDays * 86400000).toISOString();
+  user.vipUntil = new Date(startMs + days * 86400000).toISOString();
   user.vipReminderFor = null;
-  appendLedger(db, { userId: user.id, amountCents: -vipCents, type: 'vip_purchase', note: 'VIP for ' + vipDays + ' days' });
-  audit(db, { actorUserId: user.id, action: 'vip_bought', targetType: 'user', targetId: user.id, after: { vipUntil: user.vipUntil } });
-  notify(db, user.id, 'shop', 'You are VIP', 'VIP is active until ' + new Date(user.vipUntil).toUTCString().slice(5, 22) + ' UTC. It does not renew by itself.', '/shop?tab=vip');
-  return { ok: true, vipUntil: user.vipUntil };
+}
+function buyVip(db, user, nowMs = Date.now(), opts = {}) {
+  const { vipCents, vipDays } = shopSettings(db);
+  const r = sale(db, user, { sku: 'vip', name: 'VIP for ' + vipDays + ' days', priceCents: vipCents, category: 'vip', deferDays: vipDays, type: 'vip_purchase', note: 'VIP for ' + vipDays + ' days', deliver: () => extendVip(user, vipDays, nowMs) }, opts);
+  if (r.error) return r;
+  if (opts.autoRenew !== undefined) user.vipSubscription = { ...(user.vipSubscription || {}), autoRenew: Boolean(opts.autoRenew), payWith: opts.payWith === 'cash' ? 'cash' : 'tokens', startedAt: user.vipSubscription?.startedAt || now(), failures: 0 };
+  audit(db, { actorUserId: user.id, action: 'vip_bought', targetType: 'user', targetId: user.id, after: { vipUntil: user.vipUntil, orderId: r.order?.id || null, autoRenew: Boolean(user.vipSubscription?.autoRenew) } });
+  notify(db, user.id, 'shop', 'You are VIP', 'VIP is active until ' + new Date(user.vipUntil).toUTCString().slice(5, 22) + ' UTC. ' + (user.vipSubscription?.autoRenew ? 'It renews automatically; cancel any time in the Shop.' : 'It does not renew by itself.'), '/shop?tab=vip');
+  return { ok: true, vipUntil: user.vipUntil, order: r.order };
+}
+// VIP subscription: renews from the wallet when VIP ends, if the player turned renewal on.
+// A failed payment retries once a day for 3 days, then renewal stops. Cancelling only stops
+// future renewals; the period already paid for stays.
+function setVipAutoRenew(db, user, on) {
+  user.vipSubscription = { ...(user.vipSubscription || {}), autoRenew: Boolean(on), failures: 0, ...(on ? {} : { cancelledAt: now() }) };
+  audit(db, { actorUserId: user.id, action: on ? 'vip_autorenew_on' : 'vip_autorenew_off', targetType: 'user', targetId: user.id });
+  return { ok: true };
+}
+function renewVips(db, nowMs = Date.now()) {
+  let changed = false;
+  for (const u of db.users || []) {
+    const sub = u.vipSubscription;
+    if (!sub?.autoRenew) continue;
+    const until = Date.parse(u.vipUntil || 0) || 0;
+    if (until > nowMs + 3600000) continue;
+    if (sub.lastAttemptAt && nowMs - Date.parse(sub.lastAttemptAt) < 86400000) continue;
+    sub.lastAttemptAt = new Date(nowMs).toISOString();
+    const r = buyVip(db, u, nowMs, { payWith: sub.payWith, requestKey: 'vip-renew:' + u.id + ':' + (u.vipUntil || 'start') });
+    if (r.error) {
+      sub.failures = Number(sub.failures || 0) + 1;
+      if (sub.failures >= 3) { sub.autoRenew = false; sub.endedAt = new Date(nowMs).toISOString(); sub.endReason = 'payment failed 3 times'; }
+      notify(db, u.id, 'shop', 'VIP renewal failed', r.error + (sub.autoRenew ? ' We will try again tomorrow.' : ' Automatic renewal is now off.'), '/shop?tab=vip');
+    } else { sub.failures = 0; sub.renewals = Number(sub.renewals || 0) + 1; }
+    changed = true;
+  }
+  return changed;
+}
+
+// Direct money purchases (lib/payments.js products) deliver and take back through these.
+function deliverSku(db, user, sku) {
+  if (sku === 'vip') return extendVip(user, shopSettings(db).vipDays);
+  const m = /^item:([a-z]+):([A-Za-z0-9_-]+)$/.exec(String(sku || ''));
+  const item = m && findItem(m[1], m[2]);
+  if (!item) throw new Error('unknown product ' + sku);
+  if (owns(user, item)) throw new Error('already owned');
+  giveItem(user, item);
+}
+// Takes a refunded product back: an item leaves the locker; VIP loses the days not used yet.
+function revokeSku(db, user, sku, saleRecord = null, nowMs = Date.now()) {
+  if (sku === 'vip') {
+    const days = saleRecord?.deferDays || shopSettings(db).vipDays;
+    const until = Date.parse(user.vipUntil || 0) || 0;
+    user.vipUntil = new Date(Math.max(nowMs, until - days * 86400000)).toISOString();
+    return;
+  }
+  const m = /^item:([a-z]+):([A-Za-z0-9_-]+)$/.exec(String(sku || ''));
+  const item = m && findItem(m[1], m[2]);
+  if (m && m[1] === 'sticker') { user.ownedStickers = (user.ownedStickers || []).filter((x) => x !== m[2]); return; }
+  if (!item) return;
+  const field = LOCKER_FIELD[item.type];
+  user[field] = (user[field] || []).filter((x) => x !== item.id);
 }
 
 // Reminds VIP players 3 days before VIP ends (once per VIP period).
@@ -286,22 +351,20 @@ function ownsSticker(user, stickerId) {
 function ownedStickers(user) {
   return STICKERS.filter((x) => ownsSticker(user, x.id));
 }
-function buySticker(db, user, stickerId) {
+function buySticker(db, user, stickerId, opts = {}) {
   const item = sticker(stickerId);
   if (!item) return { error: 'That sticker is not in the shop.' };
   if (ownsSticker(user, item.id)) return { error: 'You already own the ' + item.name + ' sticker.' };
-  if (userBalance(db, user.id) < item.priceCents) return { error: 'You need ' + money(item.priceCents) + ' for the ' + item.name + ' sticker.' };
-  appendLedger(db, { userId: user.id, amountCents: -item.priceCents, type: 'shop_purchase', note: 'Shop: ' + item.name + ' sticker' });
-  user.ownedStickers = Array.isArray(user.ownedStickers) ? user.ownedStickers : [];
-  user.ownedStickers.push(item.id);
-  audit(db, { actorUserId: user.id, action: 'shop_sticker_bought', targetType: 'user', targetId: user.id, after: { stickerId: item.id, priceCents: item.priceCents } });
+  const r = sale(db, user, { sku: 'item:sticker:' + item.id, name: item.name + ' sticker', priceCents: item.priceCents, category: 'shop', type: 'shop_purchase', note: 'Shop: ' + item.name + ' sticker', deliver: () => { user.ownedStickers = Array.isArray(user.ownedStickers) ? user.ownedStickers : []; user.ownedStickers.push(item.id); } }, opts);
+  if (r.error) return r;
+  audit(db, { actorUserId: user.id, action: 'shop_sticker_bought', targetType: 'user', targetId: user.id, after: { stickerId: item.id, priceCents: item.priceCents, orderId: r.order.id } });
   notify(db, user.id, 'shop', 'New sticker: ' + item.name, 'Use it in match chat with the sticker button next to Send.', '/shop?tab=stickers');
-  return { ok: true, item, priceCents: item.priceCents };
+  return { ok: true, item, priceCents: item.priceCents, order: r.order };
 }
 
 // ---------- Gifts (VIP only) ----------
 // A VIP buys a profile item or a sticker for another player. Same price as buying it.
-function giftItem(db, sender, recipient, kind, itemId, { sharedNetwork = false, nowMs = Date.now() } = {}) {
+function giftItem(db, sender, recipient, kind, itemId, { sharedNetwork = false, nowMs = Date.now(), payWith = 'tokens', requestKey = null } = {}) {
   if (!isVip(sender, nowMs)) return { error: 'VIP membership is required to send gifts.', code: 'vip' };
   if (!recipient || recipient.bannedAt) return { error: 'That player cannot receive gifts.' };
   if (recipient.id === sender.id) return { error: 'Buy it for yourself from the Shop instead.' };
@@ -320,10 +383,9 @@ function giftItem(db, sender, recipient, kind, itemId, { sharedNetwork = false, 
     name = item.name; priceCents = priceFor(item, nowMs).priceCents;
     give = () => { const field = LOCKER_FIELD[item.type]; recipient[field] = Array.isArray(recipient[field]) ? recipient[field] : []; recipient[field].push(item.id); };
   }
-  if (userBalance(db, sender.id) < priceCents) return { error: 'You need ' + money(priceCents) + ' to gift ' + name + '.' };
-  appendLedger(db, { userId: sender.id, amountCents: -priceCents, type: 'shop_gift', note: 'Gift for @' + recipient.username + ': ' + name });
-  give();
-  audit(db, { actorUserId: sender.id, action: 'shop_gift_sent', targetType: 'user', targetId: recipient.id, after: { kind, itemId, priceCents } });
+  const r = sale(db, sender, { sku: 'item:' + kind + ':' + itemId, name: name + ' (gift for @' + recipient.username + ')', priceCents, category: 'gifts', type: 'shop_gift', recipientId: recipient.id, note: 'Gift for @' + recipient.username + ': ' + name, deliver: give }, { payWith, requestKey });
+  if (r.error) return r;
+  audit(db, { actorUserId: sender.id, action: 'shop_gift_sent', targetType: 'user', targetId: recipient.id, after: { kind, itemId, priceCents, orderId: r.order.id } });
   notify(db, recipient.id, 'shop', 'You got a gift', '@' + sender.username + ' gave you ' + name + '.', kind === 'sticker' ? '/shop?tab=stickers' : '/profile?customize=1');
   return { ok: true, name, priceCents };
 }
@@ -347,7 +409,7 @@ function resetWaitMs(db, user, nowMs = Date.now()) {
   const last = Date.parse(user.lastResetAt || 0) || 0;
   return Math.max(0, last + shopSettings(db).resetCooldownDays * 86400000 - nowMs);
 }
-function useTool(db, user, toolId, nowMs = Date.now()) {
+function useTool(db, user, toolId, nowMs = Date.now(), opts = {}) {
   const tool = TOOLS.find((t) => t.id === toolId);
   if (!tool || tool.id === 'unlink_game') return { error: 'That tool is not available here.' };
   const settings = shopSettings(db), priceCents = settings[tool.priceKey];
@@ -357,14 +419,15 @@ function useTool(db, user, toolId, nowMs = Date.now()) {
     const wait = resetWaitMs(db, user, nowMs);
     if (wait > 0) return { error: 'You can reset again in ' + Math.ceil(wait / 86400000) + ' day' + (Math.ceil(wait / 86400000) === 1 ? '' : 's') + '.' };
   }
-  if (userBalance(db, user.id) < priceCents) return { error: tool.name + ' costs ' + money(priceCents) + '.' };
-  appendLedger(db, { userId: user.id, amountCents: -priceCents, type: 'shop_tool', note: 'Shop: ' + tool.name });
   const before = { statsResetAt: user.statsResetAt || null, earningsResetAt: user.earningsResetAt || null, streakShields: Number(user.streakShields || 0) };
   const at = new Date(nowMs).toISOString();
-  if (tool.id === 'streak_shield') user.streakShields = Number(user.streakShields || 0) + 1;
-  if (tool.id === 'reset_stats' || tool.id === 'reset_all') user.statsResetAt = at;
-  if (tool.id === 'reset_earnings' || tool.id === 'reset_all') user.earningsResetAt = at;
-  if (tool.id !== 'streak_shield') user.lastResetAt = at;
+  const r = sale(db, user, { sku: 'tool:' + tool.id, name: tool.name, priceCents, category: 'services', type: 'shop_tool', note: 'Shop: ' + tool.name, deliver: () => {
+    if (tool.id === 'streak_shield') user.streakShields = Number(user.streakShields || 0) + 1;
+    if (tool.id === 'reset_stats' || tool.id === 'reset_all') user.statsResetAt = at;
+    if (tool.id === 'reset_earnings' || tool.id === 'reset_all') user.earningsResetAt = at;
+    if (tool.id !== 'streak_shield') user.lastResetAt = at;
+  } }, opts);
+  if (r.error) return r;
   audit(db, { actorUserId: user.id, action: 'shop_tool_used', targetType: 'user', targetId: user.id, before, after: { tool: tool.id, priceCents, statsResetAt: user.statsResetAt || null, earningsResetAt: user.earningsResetAt || null, streakShields: Number(user.streakShields || 0) } });
   notify(db, user.id, 'shop', tool.name + ' done', tool.id === 'streak_shield' ? 'You now hold ' + user.streakShields + ' Streak Shield' + (user.streakShields === 1 ? '' : 's') + '.' : 'Your ' + (tool.id === 'reset_all' ? 'stats and earnings count' : tool.id === 'reset_stats' ? 'stats count' : 'earnings count') + ' again from now.', '/profile');
   return { ok: true, tool, priceCents };
@@ -377,27 +440,35 @@ function tipsSentToday(db, userId, nowMs = Date.now()) {
     .reduce((sum, e) => sum + Math.abs(Number(e.amountCents || 0)), 0);
 }
 
-function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, nowMs = Date.now() } = {}) {
+// requestKey (a one-time key from the form) makes a double click or a retried request a no-op.
+function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, nowMs = Date.now(), requestKey = null } = {}) {
   const cents = Math.round(Number(amountCents));
+  // With a request key the tip id is derived from it, so a repeat finds the tip already sent.
+  const keyedId = requestKey ? 'tip_' + require('crypto').createHash('sha256').update(sender.id + ':' + String(requestKey).slice(0, 80)).digest('hex').slice(0, 16) : null;
+  if (keyedId) { const done = db.ledger.find((e) => e.type === 'tip_sent' && e.userId === sender.id && e.tipId === keyedId); if (done) return { ok: true, duplicate: true, amountCents: db.ledger.filter((e) => e.groupId === done.groupId).reduce((s, e) => s - Number(e.amountCents), 0), at: done.createdAt }; }
   if (!isVip(sender, nowMs)) return { error: 'VIP membership is required to send tips.', code: 'vip' };
+  if (require('./payments').onHold(db, sender.id)) return { error: 'Your account has a payment hold. Contact support.' };
   if (!recipient || recipient.bannedAt) return { error: 'That player cannot receive tips.' };
   if (recipient.id === sender.id) return { error: 'You cannot tip yourself.' };
   if (['restricted', 'suspended'].includes(String(sender.accountStanding || ''))) return { error: 'Your account cannot send tips right now.' };
   if (Date.parse(sender.createdAt || 0) > nowMs - TIP_MIN_ACCOUNT_AGE_DAYS * 86400000) return { error: 'New accounts can send tips after ' + TIP_MIN_ACCOUNT_AGE_DAYS + ' days.' };
   if (!Number.isFinite(cents) || cents < TIP_MIN_CENTS) return { error: 'The smallest tip is ' + money(TIP_MIN_CENTS) + '.' };
-  if (cents > userBalance(db, sender.id)) return { error: 'You only have ' + money(userBalance(db, sender.id)) + ' available.' };
+  const finance = require('./finance');
+  const canTip = finance.spendable(db, sender.id, ['promo', 'funded']);
+  if (cents > canTip) return { error: 'You only have ' + money(canTip) + ' you can tip (Tokens still clearing cannot be passed on).' };
   const left = TIP_DAILY_LIMIT_CENTS - tipsSentToday(db, sender.id, nowMs);
   if (cents > left) return { error: left > 0 ? 'You can tip ' + money(left) + ' more today (limit ' + money(TIP_DAILY_LIMIT_CENTS) + ' a day).' : 'You reached today\'s tip limit of ' + money(TIP_DAILY_LIMIT_CENTS) + '.' };
   if (sharedNetwork) return { error: 'Tips between accounts on the same internet connection are not allowed.' };
-  const tipId = id('tip');
-  appendLedger(db, { userId: sender.id, amountCents: -cents, type: 'tip_sent', note: 'Tip to @' + recipient.username, tipId });
-  appendLedger(db, { userId: recipient.id, amountCents: cents, type: 'tip_received', note: 'Tip from @' + sender.username, tipId });
+  const tipId = keyedId || id('tip');
+  // A tip is a transfer: legacy Tokens arrive as legacy, backed Tokens arrive backed and their
+  // $1-per-Token backing moves with them. Nothing is created or lost.
+  finance.transfer(db, { fromId: sender.id, toId: recipient.id, amountCents: cents, outType: 'tip_sent', inType: 'tip_received', note: 'Tip to @' + recipient.username, inNote: 'Tip from @' + sender.username, tipId });
   audit(db, { actorUserId: sender.id, action: 'tip_sent', targetType: 'user', targetId: recipient.id, after: { amountCents: cents, tipId } });
   notify(db, recipient.id, 'tip_received', 'You got a tip', '@' + sender.username + ' tipped you ' + money(cents) + '.', '/transactions');
   return { ok: true, amountCents: cents, at: now() };
 }
 
-module.exports = { BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
+module.exports = { extendVip, setVipAutoRenew, renewVips, deliverSku, revokeSku, giveItem, BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
   RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
   findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip,
   SHOP_DEFAULTS, shopSettings, matchLimitFor, autoWinMs, STARTER_AVATARS, randomStarterAvatar, allCosmetics, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool
