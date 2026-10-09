@@ -465,6 +465,37 @@ function writeDbFile(json) {
   try { const dir = fs.openSync(DATA_DIR, 'r'); try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); } } catch {}
 }
 
+// Release B2-0 shadow mode (tests only; never in production, never on by default): the live data
+// is wrapped by the app store's change tracker (lib/appStore/tracker.js), and every save checks
+// that the records it marked as changed cover everything that really changed. Misses and shared
+// objects (aliases) are appended to PF_APPSTORE_SHADOW_REPORT. Storage does not change: db.json is
+// still written exactly as before. Run with `npm run test:appstore:shadow`.
+const APPSTORE_SHADOW = process.env.NODE_ENV !== 'production' && process.env.PF_APPSTORE_SHADOW === '1';
+let shadow = null;
+function shadowAttach(data) {
+  const T = require('./appStore/tracker');
+  const tracker = T.createTracker(data);
+  shadow = { tracker, before: T.snapshot(data), checks: 0, aliases: 0 };
+  return tracker.db;
+}
+function shadowCheck() {
+  if (!shadow) return;
+  const T = require('./appStore/tracker');
+  const after = T.snapshot(shadow.tracker.raw);
+  const missed = T.verify(shadow.before, after, shadow.tracker.changes());
+  const aliases = shadow.tracker.aliases().slice(shadow.aliases);
+  shadow.aliases += aliases.length;
+  shadow.before = after;
+  shadow.tracker.clear();
+  shadow.checks++;
+  const file = process.env.PF_APPSTORE_SHADOW_REPORT;
+  if (!file) { if (missed.length) console.error('[appstore shadow] missed changes: ' + JSON.stringify(missed).slice(0, 2000)); return; }
+  try {
+    if (missed.length || aliases.length) fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), missed, aliases }) + '\n');
+    fs.writeFileSync(file + '.status', JSON.stringify({ checks: shadow.checks, pid: process.pid }));
+  } catch {}
+}
+
 // One live copy of the data per process. Every request and the background tick share it, so
 // a slow request (for example a large support upload) can no longer save its old copy over
 // changes made in the meantime. That used to silently erase payouts, refunds and gift card
@@ -485,6 +516,7 @@ function loadDb() {
     if (!parsed) throw err;
   }
   liveDb = normalizeDb(parsed);
+  if (APPSTORE_SHADOW) liveDb = shadowAttach(liveDb);
   dataVersion++;
   // PostgreSQL is the authority for money records: add anything it has that the file lacks.
   try { require('./financeStore').reconcileLoaded(liveDb); } catch {}
@@ -509,6 +541,7 @@ function saveDb(db) {
   try { require('./financeStore').commit(data); } catch (err) { discardUncommitted(); throw err; }
   // Written without indentation: the same JSON at about half the size and write time.
   writeDbFile(JSON.stringify(data));
+  if (APPSTORE_SHADOW) shadowCheck();
   liveDb = db;
   dataVersion++;
   liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
@@ -558,6 +591,7 @@ function flushSaveSoon() {
 // state-changing request runs on its own (lib/security.js serialize).
 function discardUncommitted() {
   dataVersion++;
+  shadow = null;
   liveDb = null;
   liveDbMtimeMs = 0;
 }
@@ -630,7 +664,11 @@ function appendLedger(db, { userId, amountCents, type, matchId = null, tournamen
 }
 function audit(db, { actorUserId = null, actorDiscordId = null, action, targetType = null, targetId = null, before = null, after = null, meta = null, reason = null }) {
   const actor = actorUserId ? (db.users || []).find((u) => u.id === actorUserId) : null;
-  const event = { id: id('aud'), actorUserId, actorDiscordId, actorRole: actor?.staffRole || null, action: String(action || ''), targetType, targetId, before, after, meta, ...(reason ? { reason: String(reason).slice(0, 500) } : {}), createdAt: now() };
+  // before/after/meta are stored as copies: an audit row is a permanent snapshot and must not
+  // change later when the live record it was taken from changes (several callers pass a live
+  // list such as match.joinerPlayerIds; found by the Release B2-0 shadow test).
+  const copy = (v) => (v === null || v === undefined ? v : JSON.parse(JSON.stringify(v)));
+  const event = { id: id('aud'), actorUserId, actorDiscordId, actorRole: actor?.staffRole || null, action: String(action || ''), targetType, targetId, before: copy(before), after: copy(after), meta: copy(meta), ...(reason ? { reason: String(reason).slice(0, 500) } : {}), createdAt: now() };
   db.auditLog.push(event);
   return event;
 }
@@ -686,9 +724,10 @@ function snapshotSupportTranscript(db, request) {
       actorUserId: x.actorUserId || null,
       actorDiscordId: x.actorDiscordId || null,
       action: x.action,
-      before: x.before ?? null,
-      after: x.after ?? null,
-      meta: x.meta ?? null,
+      // Copies: a transcript is a frozen record and must not share objects with the audit rows.
+      before: x.before == null ? null : JSON.parse(JSON.stringify(x.before)),
+      after: x.after == null ? null : JSON.parse(JSON.stringify(x.after)),
+      meta: x.meta == null ? null : JSON.parse(JSON.stringify(x.meta)),
       createdAt: x.createdAt
     }))
   };
