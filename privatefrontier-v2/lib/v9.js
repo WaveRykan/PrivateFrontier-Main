@@ -461,6 +461,12 @@ function refund(db,match,reason='Match cancelled',status='cancelled'){
   for(const uid of players)notify(db,uid,'match_cancelled','Match cancelled',reason+(refunded.includes(uid)?' Your locked entry was refunded.':' No Token entry had been locked from your account.'),'/matches/'+match.id);
   return true;
 }
+// Tokens a player owes after an owner decision change took back a prize they had already
+// spent. Recorded for staff (Admin → Analytics); balances never go below zero.
+function owed(db,userId,cents,matchId,reason){
+  const f=require('./financeAdmin').ensure(db);f.receivables=Array.isArray(f.receivables)?f.receivables:[];
+  f.receivables.push({id:id('rcv'),userId,amountCents:cents,matchId,reason,createdAt:now(),settledAt:null});
+}
 function qualifyReferrals(db,userId){
   const referral=db.referrals.find(r=>r.referredUserId===userId&&r.status==='pending');
   if(!referral)return;
@@ -470,7 +476,12 @@ function qualifyReferrals(db,userId){
   referral.status='qualified';referral.qualifiedAt=now();
   referral.rewardCents=Math.max(0,Number(db.settings.referralRewardCents||0));
   if(referral.rewardCents>0){
-    appendLedger(db,{userId:referral.referrerUserId,amountCents:referral.rewardCents,type:'referral_reward',referralId:referral.id,note:'Qualified referral reward'});
+    // A referral reward is a backed grant from business funds. When TokenBlox cannot back it,
+    // it is recorded as not paid (never as unbacked Tokens).
+    const economy=require('./economy');
+    const held=economy.reserve(db,{key:'referral:'+referral.id,amountCents:referral.rewardCents,from:'business',reason:'Referral reward'});
+    if(held.error){referral.rewardStatus='unfunded';referral.rewardNote=held.error;referral.rewardCents=0;}
+    else{const paid=economy.payFromReserve(db,'referral:'+referral.id,{userId:referral.referrerUserId,amountCents:referral.rewardCents,type:'referral_reward',fundingRef:'referral:'+referral.id,idemKey:'referral:'+referral.id,note:'Qualified referral reward',ledgerRefs:{referralId:referral.id}});referral.rewardStatus=paid.ok?'paid':'unfunded';}
   }
   notify(db,referral.referrerUserId,'referral','Referral qualified',referral.rewardCents>0?('You earned '+money(referral.rewardCents)+' for a qualified referral.'):'A referred player completed legitimate verified activity.','/referrals');
   audit(db,{actorUserId:userId,action:'referral_qualified',targetType:'referral',targetId:referral.id,after:{rewardCents:referral.rewardCents}});
@@ -630,7 +641,7 @@ function createMatch(db,user,raw={},opts={}){
   const match={id:id('mat'),gameId,invitedUserId:invited?invited.id:null,challenge:Boolean(invited),mode,region,ruleset,firstTo,firstToLabel,entryCents,creatorId:user.id,joinerId:null,creatorPlayerIds,joinerPlayerIds:[],creatorTeamId,joinerTeamId:null,status:'waiting',readyUserIds:[],reports:[],chat:[],events:[],cancelVotes:[],evidence:[],evidenceRound:0,platformPreference,strictPlatformLock,visibility,spectatorVisible,privateCode:visibility==='private'?generatePrivateCode():null,privateExpiresAt:visibility==='private'?new Date(Date.now()+Number(db.settings.privateMatchExpiryMinutes||60)*60000).toISOString():null,openExpiresAt:visibility==='public'?new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings.openMatchExpiryMinutes||20)))*60000).toISOString():null,resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,createdAt:now()};
   if(cashMatch){match.prizeCurrency='USD';match.cashTest=testCash||undefined;}
   db.matches.push(match);
-  if(cashMatch){const r=require('./cash').lockStake(db,match,user,entryCents,{testOverride:testCash});if(r.error){db.matches=db.matches.filter(m=>m!==match);return {error:r.error};}}
+  if(cashMatch){const r=require('./cash').lockStake(db,match,user,entryCents,{testOverride:testCash,source:raw.stakeSource});if(r.error){db.matches=db.matches.filter(m=>m!==match);return {error:r.error};}}
   else require('./finance').debit(db,{userId:user.id,amountCents:entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
   addSystem(match,'Match created by @'+user.username+(teammate?' with @'+teammate.username:'')+'. Captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'created',user.id);
   if(coverMate){const c=coverTeammate(db,match,user,teammate.id);if(c.error){refund(db,match,'Cover failed: '+c.error);return {error:c.error};}}
@@ -965,8 +976,9 @@ async function handle(ctx){
     if(key==='roblox'&&linkedAccounts.activeMatchFor(db,auth.user.id))return back('Finish or cancel your current match before disconnecting Roblox.');
     if(p.unlinkFeeCents){
       if(featurePaused(db,'transactions'))return back('Token account changes are temporarily unavailable.');
-      if(userBalance(db,auth.user.id)<p.unlinkFeeCents)return back('You need '+money(p.unlinkFeeCents)+' to disconnect '+p.label+'.');
-      require('./finance').debit(db,{userId:auth.user.id,amountCents:p.unlinkFeeCents,type:'roblox_unlink',note:p.label+' account unlink fee',actorUserId:auth.user.id});
+      const body=await parseBody(req);
+      const paid=require('./economy').sell(db,auth.user,{sku:'service:unlink:'+key,name:p.label+' account unlink',priceCents:p.unlinkFeeCents,category:'services',type:'roblox_unlink',note:p.label+' account unlink fee',payWith:body.payWith==='cash'?'cash':'tokens',requestKey:body.requestKey||null,deliver:()=>{}});
+      if(paid.error)return back(paid.error.replace(/^You need/,'You need')+' (to disconnect '+p.label+')');
     }
     const before={...c};
     auth.user.connections[key]={connected:false,username:null,userId:null,connectedAt:null,previousUserId:c.userId||null,relinkAvailableAt:p.relinkCooldownHours?new Date(Date.now()+p.relinkCooldownHours*3600000).toISOString():null};
@@ -1054,9 +1066,6 @@ async function handle(ctx){
   if(req.method==='POST'&&pathname==='/admin/gift-cards'){
     const auth=requirePermission(req,res,db,'gift_cards');if(!auth)return true;
     const body=await parseBody(req);
-    const cardValue=Math.round(Number(body.amountTokens||0)*100)*Math.max(1,Math.floor(Number(body.quantity||1)))*Math.max(1,Math.floor(Number(body.maxRedemptions||1)));
-    const capError=Number.isFinite(cardValue)?require('./security').staffMintCheck(db,auth.user,cardValue,'gift cards'):'';
-    if(capError){saveDb(db);return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(capError)),true}
     const result=giftCards.createGiftCards(db,auth.user,body);
     if(result.error)return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(result.error)),true;
     saveDb(db);
@@ -1099,7 +1108,9 @@ async function handle(ctx){
     const body=await parseBody(req),decision=tokenRequestAction[2],reason=String(body.reason||'').trim().slice(0,500);
     if(decision==='reject'&&reason.length<5)return redirect(res,'/admin?msg='+encodeURIComponent('A rejection reason of at least 5 characters is required.')),true;
     if(request.status!=='pending')return redirect(res,'/admin?msg='+encodeURIComponent('Token request is no longer pending.')),true;
-    if(decision==='approve'){const capError=require('./security').staffMintCheck(db,auth.user,Number(request.amountCents||0),'Token request');if(capError){saveDb(db);return redirect(res,'/admin?msg='+encodeURIComponent(capError)),true}}
+    // 1 Token = $1 of real backing: a Token request can no longer add Tokens. Players buy Tokens
+    // through a verified payment; requests can only be answered (rejected) here.
+    if(decision==='approve')return redirect(res,'/admin?msg='+encodeURIComponent('Token requests can no longer add Tokens: every Token needs a verified payment. Reject it with a note pointing the player to Wallet → Buy Tokens.')),true;
     request.status=decision==='approve'?'approved':'rejected';request.handledAt=now();request.handledByUserId=auth.user.id;request.decisionReason=reason||null;
     if(decision==='approve'){
       const tx=appendLedger(db,{userId:target.id,amountCents:Number(request.amountCents||0),type:'test_purchase_credit',note:'Admin-approved test Token request',actorUserId:auth.user.id});
@@ -1275,7 +1286,7 @@ async function handle(ctx){
     const type=['avatar','title','border','background'].includes(String(body.type))?String(body.type):'avatar',back='/shop?tab='+type+'s';
     if(featurePaused(db,'shop'))return redirect(res,back+'&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,back+'&msg='+encodeURIComponent('Your account cannot buy items right now.')),true;
-    const result=shop.buyItem(db,auth.user,type,String(body.itemId||''));
+    const result=shop.buyItem(db,auth.user,type,String(body.itemId||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey});
     if(result.error)return redirect(res,back+'&msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,back+'&msg='+encodeURIComponent(result.item.name+' is yours. Equip it with Customize Profile.')),true;
   }
@@ -1290,12 +1301,12 @@ async function handle(ctx){
     if(featurePaused(db,'shop'))return go('The shop is paused for maintenance.'),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return go('Your account cannot buy items right now.'),true;
     let result;
-    if(pathname==='/shop/sticker'){result=shop.buySticker(db,auth.user,String(body.stickerId||''));if(!result.error){saveDb(db);return go('The '+result.item.name+' sticker is yours. Send it from the sticker button next to Send in match chat.'),true;}}
-    else if(pathname==='/shop/tool'){result=shop.useTool(db,auth.user,String(body.tool||''));if(!result.error){saveDb(db);return go(result.tool.name+' done.',result.tool.id==='streak_shield'?'&popup=streak_shield':''),true;}}
+    if(pathname==='/shop/sticker'){result=shop.buySticker(db,auth.user,String(body.stickerId||''),{payWith:body.payWith,requestKey:body.requestKey});if(!result.error){saveDb(db);return go('The '+result.item.name+' sticker is yours. Send it from the sticker button next to Send in match chat.'),true;}}
+    else if(pathname==='/shop/tool'){result=shop.useTool(db,auth.user,String(body.tool||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey});if(!result.error){saveDb(db);return go(result.tool.name+' done.',result.tool.id==='streak_shield'?'&popup=streak_shield':''),true;}}
     else{
       const name=String(body.username||'').trim().replace(/^@/,'');const recipient=db.users.find(u=>String(u.username).toLowerCase()===name.toLowerCase());
       if(!recipient)return go('No player is called @'+name+'.'),true;
-      result=shop.giftItem(db,auth.user,recipient,String(body.kind||''),String(body.itemId||''),{sharedNetwork:sharedNetworkConflict(db,[auth.user.id],[recipient.id])});
+      result=shop.giftItem(db,auth.user,recipient,String(body.kind||''),String(body.itemId||''),{sharedNetwork:sharedNetworkConflict(db,[auth.user.id],[recipient.id]),payWith:body.payWith,requestKey:body.requestKey});
       if(result.code==='vip')return go(result.error,'&popup=vip_only'),true;
       if(!result.error){saveDb(db);return go('Gift sent: @'+recipient.username+' got '+result.name+'.'),true;}
     }
@@ -1316,9 +1327,6 @@ async function handle(ctx){
   }
   if(req.method==='POST'&&pathname==='/admin/giveaways'){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);
-    const gvValue=Math.round(Number(body.prizeTokens||0)*100)*Math.max(1,Math.floor(Number(body.winners||1)));
-    const gvCap=Number.isFinite(gvValue)?require('./security').staffMintCheck(db,auth.user,gvValue,'giveaway'):'';
-    if(gvCap){saveDb(db);return redirect(res,'/giveaways?msg='+encodeURIComponent(gvCap)),true}
     const result=require('./giveaways').create(db,auth.user,{title:body.title,prizeTokens:body.prizeTokens,winners:body.winners,vipOnly:String(body.vipOnly||'1')==='1',minutes:body.minutes});
     if(!result.error)saveDb(db);
     return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Giveaway started.')),true;
@@ -1345,9 +1353,16 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(featurePaused(db,'shop'))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('Your account cannot buy VIP right now.')),true;
-    const result=shop.buyVip(db,auth.user);
+    const body=await parseBody(req);
+    const result=shop.buyVip(db,auth.user,Date.now(),{payWith:body.payWith,requestKey:body.requestKey,autoRenew:body.autoRenew==='1'?true:undefined});
     if(result.error)return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('VIP is active. Your username is gold now.')),true;
+  }
+  // VIP subscription: turn automatic renewal on or off (off keeps the period already paid).
+  if(req.method==='POST'&&pathname==='/shop/vip/autorenew'){
+    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
+    shop.setVipAutoRenew(db,auth.user,body.on==='1');saveDb(db);
+    return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(body.on==='1'?'VIP will renew automatically from your wallet.':'Automatic VIP renewal is off. Your current VIP stays until it ends.')),true;
   }
   // Tips: VIP only, daily limit, never between accounts on the same internet connection.
   // Answers JSON for the player-card pop-up and redirects for the Wallet form.
@@ -1554,7 +1569,7 @@ async function handle(ctx){
     }
     if(match.status!=='waiting'||match.joinerId)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Someone else joined this match first.')),true;
     match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
-    if(match.prizeCurrency==='USD'){const r=require('./cash').lockStake(db,match,auth.user,Number(match.entryCents),{req});if(r.error){match.joinerId=null;match.joinerPlayerIds=[];match.status='waiting';return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(r.error)),true;}}
+    if(match.prizeCurrency==='USD'){const r=require('./cash').lockStake(db,match,auth.user,Number(match.entryCents),{req,source:body.stakeSource});if(r.error){match.joinerId=null;match.joinerPlayerIds=[];match.status='waiting';return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(r.error)),true;}}
     else require('./finance').debit(db,{userId:auth.user.id,amountCents:match.entryCents,type:'match_lock',matchId:match.id,note:'Entry locked'});
     addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'joined',auth.user.id);
     if(coverMate)coverTeammate(db,match,auth.user,joinerTeammate.id);
@@ -2220,18 +2235,15 @@ async function handle(ctx){
     const auth=requirePermission(req,res,db,'tokens');if(!auth)return true;const target=db.users.find(u=>u.id===tokenAdjustment[1]);if(!target)return redirect(res,'/admin?msg='+encodeURIComponent('Player not found.')),true;if(!require('./roles').canActOn(auth.user,target))return redirect(res,'/admin/players?msg='+encodeURIComponent(target.id===auth.user.id?'Only the owner can change their own Tokens.':'You can only do this to players ranked below you.')),true;
     const body=await parseBody(req),back=moderation.adminReturn(body),amountCents=Math.round(Number(body.amountTokens)*100),reason=String(body.reason||'').trim().slice(0,500);
     if(!Number.isInteger(amountCents)||amountCents===0||Math.abs(amountCents)>10000000||reason.length<5)return redirect(res,moderation.withMsg(back,'Token adjustment needs a non-zero amount and a reason of at least 5 characters.')),true;
-    if(userBalance(db,target.id)+amountCents<0)return redirect(res,moderation.withMsg(back,'Adjustment would make the available Token balance negative.')),true;
-    if(amountCents>0&&!require('./roles').isOwner(auth.user)){
-      // Staff cannot add Tokens to an account on their own connection (an alt), and stay within
-      // the daily limit for creating Tokens (Admin → Security).
-      const security=require('./security'),mine=new Set((auth.user.knownIps||[]).filter(ip=>!security.isPrivateAddress(ip)).map(security.networkKey));
-      if((target.knownIps||[]).some(ip=>mine.has(security.networkKey(ip)))){security.logEvent(db,{type:'staff_self_credit',severity:'high',userId:auth.user.id,detail:'@'+auth.user.username+' tried to add '+money(amountCents)+' to @'+target.username+', who uses the same internet connection.'});saveDb(db);return redirect(res,moderation.withMsg(back,'@'+target.username+' uses the same internet connection as you, so another staff member or the owner has to do this.')),true}
-      const capError=security.staffMintCheck(db,auth.user,amountCents,'Token adjustment');
-      if(capError){saveDb(db);return redirect(res,moderation.withMsg(back,capError)),true}
-    }
-    if(Math.abs(amountCents)>=100000)require('./security').logEvent(db,{type:'large_token_adjustment',severity:'medium',userId:auth.user.id,detail:'@'+auth.user.username+' '+(amountCents>0?'added ':'removed ')+money(Math.abs(amountCents))+(amountCents>0?' to':' from')+' @'+target.username+': '+reason.slice(0,120)});
-    // Staff and owner Token grants are always promotional; removals take promo first.
-    const tx=amountCents>0?appendLedger(db,{userId:target.id,amountCents,type:'admin_adjustment',pool:'promo',note:reason,actorUserId:auth.user.id}):require('./finance').debit(db,{userId:target.id,amountCents:-amountCents,type:'admin_adjustment',note:reason,actorUserId:auth.user.id});
+    // 1 Token = $1 of real backing: nobody can type Tokens into an account. Staff grant backed
+    // Tokens from the budget the owner funded (Admin → Finance → Staff grant); the owner grants
+    // from business funds. What is left here is the owner removing legacy (unbacked) Tokens,
+    // for example ones that were given by mistake. Backed Tokens leave only through refunds.
+    if(amountCents>0)return redirect(res,moderation.withMsg(back,'Tokens can no longer be added here. Use a funded grant (Admin → Finance): every Token needs real backing.')),true;
+    if(!require('./roles').isOwner(auth.user))return redirect(res,moderation.withMsg(back,'Only the owner can remove Tokens, and only legacy (unbacked) ones.')),true;
+    if(require('./finance').poolBalances(db,target.id).promo<-amountCents)return redirect(res,moderation.withMsg(back,'@'+target.username+' has only '+money(Math.max(0,require('./finance').poolBalances(db,target.id).promo))+' legacy Tokens. Backed Tokens can only leave through a refund.')),true;
+    if(Math.abs(amountCents)>=100000)require('./security').logEvent(db,{type:'large_token_adjustment',severity:'medium',userId:auth.user.id,detail:'@'+auth.user.username+' removed '+money(Math.abs(amountCents))+' legacy Tokens from @'+target.username+': '+reason.slice(0,120)});
+    const tx=require('./finance').debit(db,{userId:target.id,amountCents:-amountCents,type:'admin_adjustment',order:['promo'],note:reason,actorUserId:auth.user.id});
     moderation.addHistory(target,{action:'tokens',reason,amountCents,transactionId:tx.id,byUserId:auth.user.id});
     audit(db,{actorUserId:auth.user.id,action:'token_admin_adjustment',targetType:'user',targetId:target.id,after:{transactionId:tx.id,amountCents,reason}});
     notify(db,target.id,'wallet','Token balance adjusted',(amountCents>0?'+':'')+money(amountCents)+' · '+reason,'/transactions');
@@ -2383,7 +2395,11 @@ function changeMatchDecision(db,owner,match,outcome,reason){
   if(newWinner&&matchPlayerIds(match).some(uid=>!entryPaid(db,match,uid)))return {error:'Not every player had paid an entry (the match never started), so it can only stay refunded.'};
   const before={status:match.status,winnerId:match.winnerId||null};
   if(match.status==='settled'){
-    for(const pay of (match.winnerPayouts||[]).filter(x=>Number(x.amountCents||0)>0))require('./finance').reversePayout(db,{matchId:match.id,userId:pay.userId,amountCents:Number(pay.amountCents||0),pools:pay.pools||null,note:'The owner changed the result of this match',actorUserId:owner.id});
+    for(const pay of (match.winnerPayouts||[]).filter(x=>Number(x.amountCents||0)>0)){
+      const taken=require('./finance').reversePayout(db,{matchId:match.id,userId:pay.userId,amountCents:Number(pay.amountCents||0),pools:pay.pools||null,note:'The owner changed the result of this match',actorUserId:owner.id});
+      // Already spent: recorded as owed, never as a negative balance.
+      if(taken.shortfall>0)owed(db,pay.userId,taken.shortfall,match.id,'Prize taken back after the result changed');
+    }
     if(match.feeCents)appendLedger(db,{userId:null,amountCents:-Number(match.feeCents),type:'platform_fee',matchId:match.id,note:'Fee returned (result changed)'});
     for(const [uid,delta] of Object.entries(match.ratingDeltas||{})){
       const u=db.users.find(x=>x.id===uid);if(!u)continue;
@@ -2397,7 +2413,7 @@ function changeMatchDecision(db,owner,match,outcome,reason){
     match.ratingApplied=false;match.ratingDeltas=null;match.winnerId=null;match.winnerPlayerIds=[];match.winnerPayouts=[];match.prizeCents=0;match.feeCents=0;
   }
   if(newWinner){
-    if(refunded)for(const uid of matchPlayerIds(match))if(hasEntryLock(db,match.id,uid)&&entryHeld(db,match.id,uid)<=0&&expectedEntry(match,uid)>0)require('./finance').debit(db,{userId:uid,amountCents:expectedEntry(match,uid),type:'match_lock',matchId:match.id,note:'Entry locked again (the owner changed the result)',actorUserId:owner.id});
+    if(refunded)for(const uid of matchPlayerIds(match))if(hasEntryLock(db,match.id,uid)&&entryHeld(db,match.id,uid)<=0&&expectedEntry(match,uid)>0){const d=require('./finance').debit(db,{userId:uid,amountCents:expectedEntry(match,uid),type:'match_lock',matchId:match.id,partial:true,note:'Entry locked again (the owner changed the result)',actorUserId:owner.id});if(d.shortfall>0)owed(db,uid,d.shortfall,match.id,'Entry locked again after the result changed');}
     match.status='staff_review';
     settle(db,match,newWinner,'owner','Owner changed the decision: '+reason);
   }else{
@@ -2423,7 +2439,8 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
       const tx=db.ledger.find(e=>e.id===(a.transactionId||''));
       if(!tx||!tx.userId)return {error:'The original transaction was not found.'};
       // Undo the whole movement in the same funding pools it used.
-      require('./finance').reverseGroup(db,tx,{type:'admin_adjustment',note,actorUserId:owner.id});
+      const undone=require('./finance').reverseGroup(db,tx,{type:'admin_adjustment',note,actorUserId:owner.id});
+      if(undone.error)return {error:undone.error};
       if(event.action==='token_request_approve'){const r=(db.tokenPurchaseRequests||[]).find(x=>x.id===event.targetId);if(r){r.status='rejected';r.decisionReason=note;}}
       notify(db,tx.userId,'security','Token change reversed',money(Math.abs(tx.amountCents))+(tx.amountCents>0?' was taken back. ':' was given back. ')+reason,'/wallet');
       return {ok:true,message:'Tokens reversed.'};
@@ -2431,10 +2448,8 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     case 'token_request_reject':{
       const r=(db.tokenPurchaseRequests||[]).find(x=>x.id===event.targetId);if(!r)return {error:'Token request not found.'};
       if(r.status!=='rejected'||r.transactionId)return {error:'This Token request was already paid, so it cannot be approved again.'};
-      const tx=appendLedger(db,{userId:r.userId,amountCents:Number(r.amountCents||0),type:'test_purchase_credit',note:'Token request approved by the owner',actorUserId:owner.id});
-      r.status='approved';r.transactionId=tx.id;r.decisionReason=note;
-      notify(db,r.userId,'security','Token request approved',money(r.amountCents)+' was added to your balance by the owner.','/wallet');
-      return {ok:true,message:'Token request approved.'};
+      // Approving would create unbacked Tokens, which the backed economy never does.
+      return {error:'A Token request cannot add Tokens any more (every Token needs a verified payment).'};
     }
     case 'vip_granted':case 'vip_removed':{
       // Only the time this decision added (or took away) changes, so VIP the player bought

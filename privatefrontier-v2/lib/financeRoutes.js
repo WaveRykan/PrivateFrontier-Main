@@ -111,6 +111,53 @@ async function handle(ctx) {
     if (!r.error) saveDb(db);
     return back(r.error || 'Budget saved for @' + staff.username + '.', '#budgets');
   }
+  if (pathname === '/admin/finance/budgets/fund' || pathname === '/admin/finance/budgets/return') {
+    const staff = (db.users || []).find((u) => u.id === String(body.staffId || '') && roles.isStaff(u) && !roles.isOwner(u));
+    if (!staff) return back('Staff member not found.', '#budgets');
+    const r = pathname.endsWith('/fund') ? fa.fundStaffBudget(db, auth.user, staff, body.amount, body.reason) : fa.defundStaffBudget(db, auth.user, staff, body.reason || 'Budget returned');
+    if (!r.error) saveDb(db);
+    return back(r.error || (pathname.endsWith('/fund') ? 'Budget funded for @' + staff.username + '.' : 'Unused budget returned from @' + staff.username + '.'), '#budgets');
+  }
+  // Tax rules: only what the owner enters (after legal advice). TokenBlox never invents a rate.
+  if (pathname === '/admin/finance/taxes') {
+    const cc = String(body.country || '').trim().toUpperCase();
+    const kind = ['vat', 'sales', 'withholding'].includes(body.kind) ? body.kind : null;
+    const pct = Number(body.percent);
+    const applies = ['tokens', 'giftcards', 'products'].filter((k) => body['applies_' + k] === '1');
+    if (!/^[A-Z]{2}$/.test(cc) || !kind || !(pct > 0 && pct <= 50)) return back('A tax rule needs a 2-letter country, a type and a rate above 0% and up to 50%.', '#taxes');
+    if (kind !== 'withholding' && !applies.length) return back('Choose what the tax applies to.', '#taxes');
+    const before = fa.settings(db).taxRules;
+    const next = [...before.filter((r) => !(r.country === cc && r.kind === kind)), { country: cc, kind, basisPoints: Math.round(pct * 100), appliesTo: kind === 'withholding' ? [] : applies, source: String(body.source || '').slice(0, 200), addedAt: new Date().toISOString(), addedBy: auth.user.id }];
+    db.settings.finance = { ...(db.settings.finance || {}), taxRules: next };
+    ctx.audit(db, { actorUserId: auth.user.id, action: 'finance_tax_rule_saved', targetType: 'settings', targetId: 'taxes', before, after: next });
+    saveDb(db);
+    return back('Tax rule saved for ' + cc + '.', '#taxes');
+  }
+  if (pathname === '/admin/finance/taxes/remove') {
+    const before = fa.settings(db).taxRules;
+    const next = before.filter((r) => !(r.country === String(body.country) && r.kind === String(body.kind)));
+    db.settings.finance = { ...(db.settings.finance || {}), taxRules: next };
+    ctx.audit(db, { actorUserId: auth.user.id, action: 'finance_tax_rule_removed', targetType: 'settings', targetId: 'taxes', before, after: next });
+    saveDb(db);
+    return back('Tax rule removed.', '#taxes');
+  }
+  // Owner pays business money in (only through a verified payment provider).
+  if (pathname === '/admin/finance/capital') {
+    const providerName = Object.keys(require('./payments').PROVIDERS).find((k) => require('./payments').provider(k)) || '';
+    const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, termsVersion: 'owner' });
+    if (r.error) return back(r.error, '#position');
+    saveDb(db);
+    return redirect(res, r.url), true;
+  }
+  const saleRefund = pathname.match(/^\/admin\/finance\/sales\/(sho_[a-f0-9]{16})\/refund$/);
+  if (saleRefund) {
+    const economy = require('./economy'), shop = require('./shop');
+    const sale = economy.sales(db).find((o) => o.id === saleRefund[1]);
+    const target = sale && (db.users || []).find((u) => u.id === sale.recipientId);
+    const r = sale && sale.payWith === 'provider' ? { error: 'This sale was paid directly; refund it through the payment provider so the money really goes back.' } : economy.refundSale(db, auth.user, saleRefund[1], body.reason, (o) => { if (target && /^(item|vip)/.test(o.sku)) shop.revokeSku(db, target, o.sku, o); });
+    if (!r.error) saveDb(db);
+    return back(r.error || 'Sale refunded and its revenue reversed.', '#sales');
+  }
   if (pathname === '/admin/finance/packages') {
     // Up to 6 rows: price ($), Tokens, bonus Tokens; empty rows are dropped.
     const rows = [];
@@ -127,7 +174,7 @@ async function handle(ctx) {
     const card = (db.giftCards || []).find((c) => c.id === extra[1]);
     const r = require('./giftcards').addExtraValue(db, auth.user, card, body.totalTokens, { acknowledged: body.acknowledge === '1', reason: body.reason, mfaFresh: true });
     if (!r.error) saveDb(db);
-    return back(r.error || 'Extra promotional value added to the card.', '#orders');
+    return back(r.error || 'Extra value added to the card, backed by business funds.', '#orders');
   }
   if (pathname === '/admin/finance/approvers') {
     const names = String(body.usernames || '').split(/[\s,]+/).map((x) => x.replace(/^@/, '').toLowerCase()).filter(Boolean);

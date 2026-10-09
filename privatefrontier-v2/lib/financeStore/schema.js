@@ -9,7 +9,9 @@
 //   - every journal entry balances per currency (checked at commit);
 //   - purchased (funded) Token pools never go below zero, and Real Money owed to a player,
 //     match escrow and payouts in flight never flip sign;
-//   - one chain head row serialises writers, so the sealed chain can never fork.
+//   - one chain head row serialises writers, so the sealed chain can never fork;
+//   - (v2) reserves, unearned revenue, taxes and gift card value never flip sign, and one sale
+//     per request key.
 const MIGRATIONS = [
   {
     version: 1,
@@ -156,6 +158,20 @@ BEGIN
   RETURN NULL;
 END $$;
 CREATE CONSTRAINT TRIGGER fin_entry_balanced AFTER INSERT ON fin_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fin_entry_balanced();
+`
+  },
+  {
+    version: 2,
+    name: 'backed economy',
+    sql: `
+-- Money set aside (prizes, budgets, gift cards), revenue not yet earned, taxes owed and amounts
+-- owed to sellers are obligations: they can reach zero but never flip.
+ALTER TABLE fin_account_balances ADD CONSTRAINT fin_reserved_never_positive CHECK (NOT (account LIKE 'reserved:%' AND amount > 0));
+ALTER TABLE fin_account_balances ADD CONSTRAINT fin_deferred_never_positive CHECK (NOT (account LIKE 'deferred:%' AND amount > 0));
+ALTER TABLE fin_account_balances ADD CONSTRAINT fin_tax_never_positive CHECK (NOT (account LIKE 'tax:%' AND amount > 0));
+ALTER TABLE fin_account_balances ADD CONSTRAINT fin_giftcard_never_positive CHECK (NOT (account LIKE 'giftcard:%' AND amount > 0));
+-- One sale per request key and player: a double click can never charge twice.
+CREATE UNIQUE INDEX fin_sale_request ON fin_records ((data->>'userId'), (data->>'requestKey')) WHERE kind = 'shopOrders' AND data->>'requestKey' IS NOT NULL;
 `
   }
 ];

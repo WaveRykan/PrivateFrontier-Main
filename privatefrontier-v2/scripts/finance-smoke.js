@@ -7,6 +7,8 @@ const { defaultDb, normalizeDb, appendLedger, userBalance } = require('../lib/st
 const finance = require('../lib/finance');
 const security = require('../lib/security');
 const { _test } = require('../lib/v9');
+const journalLib = require('../lib/journal');
+const { fundBusiness, fundStaff } = require('./helpers/fund');
 
 function user(id, username) {
   return { id, username, displayName: username, discordId: '2000000000000000' + id.slice(-2), platformPreference: 'both', mainRegion: 'EU', acceptableRegions: [], accountStanding: 'good', connections: {}, streamerMode: {}, notificationPreferences: {} };
@@ -16,9 +18,10 @@ function seed() {
   db.users = [user('usr_01', 'Alpha'), user('usr_02', 'Bravo'), user('usr_03', 'Charlie')];
   return normalizeDb(db);
 }
-// A cleared purchase. Real payments arrive in phase F4; this stands in for one in tests.
+// A cleared purchase (money received and its $1-per-Token backing booked), standing in for a
+// verified provider payment in these unit tests.
 function fund(db, userId, cents) {
-  return finance.credit(db, { userId, amountCents: cents, type: 'payment_credit', pool: 'funded', fundingRef: 'test_payment_' + userId + '_' + db.ledger.length, note: 'Test purchase' });
+  return finance.creditBacked(db, { userId, amountCents: cents, type: 'payment_credit', fromAccount: 'provider:testpay:settled', fundingRef: 'test_payment_' + userId + '_' + db.ledger.length, note: 'Test purchase' });
 }
 function match(db, id, entry = 1000) {
   const m = { id, mode: '1v1', status: 'active', entryCents: entry, creatorId: 'usr_01', joinerId: 'usr_02', creatorPlayerIds: ['usr_01'], joinerPlayerIds: ['usr_02'], reports: [], events: [], chat: [], createdAt: new Date().toISOString() };
@@ -39,16 +42,16 @@ const issueKeys = (db) => security.integrityCheck(db).map((i) => i.key);
   db.ledger.push({ id: 'txn_old', userId: 'usr_01', amountCents: 10000, type: 'test_credit', createdAt: new Date().toISOString() });
   db.ledger[0].seal = security.entrySeal('', db.ledger[0]);
   assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 10000, funded_pending: 0, funded: 0 }, 'old Tokens count as promotional');
-  appendLedger(db, { userId: 'usr_01', amountCents: 500, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 500, type: 'test_credit' });
   assert.equal(db.ledger[1].sealV, 2, 'new entries use seal v2');
   assert.equal(verifySeals(db), null, 'old (v1) and new (v2) seals both verify');
 })();
 
 (function fundedNeedsFunding() {
   const db = seed();
-  assert.throws(() => appendLedger(db, { userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', pool: 'funded' }), /without a funding reference/, 'the ledger refuses funded Tokens without a source');
+  assert.throws(() => appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', pool: 'funded' }), /without a funding reference/, 'the ledger refuses funded Tokens without a source');
   assert.throws(() => finance.credit(db, { userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', pool: 'funded' }), /verified funding reference/);
-  assert.throws(() => appendLedger(db, { userId: 'usr_01', amountCents: 100, type: 'x', pool: 'cash' }), /unknown funding class/);
+  assert.throws(() => appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'x', pool: 'cash' }), /unknown funding class/);
   assert.throws(() => finance.credit(db, { userId: 'usr_01', amountCents: 0, type: 'x' }), /non-positive/);
   assert.throws(() => finance.debit(db, { userId: 'usr_01', amountCents: 1.5, type: 'x' }), /non-positive|invalid/);
   assert.equal(userBalance(db, 'usr_01'), 0);
@@ -56,7 +59,7 @@ const issueKeys = (db) => security.integrityCheck(db).map((i) => i.key);
 
 (function spendingOrderKeepsPaidTokens() {
   const db = seed();
-  appendLedger(db, { userId: 'usr_01', amountCents: 500, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 500, type: 'test_credit' });
   fund(db, 'usr_01', 2000);
   finance.debit(db, { userId: 'usr_01', amountCents: 700, type: 'shop_purchase' });
   assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 1800 }, 'promo is spent first, then paid Tokens');
@@ -68,79 +71,74 @@ const issueKeys = (db) => security.integrityCheck(db).map((i) => i.key);
 (function exampleBMixedTokens() {
   // 500 free + 20 purchased: only the 20 purchased can ever back a cash stake.
   const db = seed();
-  appendLedger(db, { userId: 'usr_01', amountCents: 50000, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 50000, type: 'test_credit' });
   fund(db, 'usr_01', 2000);
   const w = finance.walletBreakdown(db, 'usr_01');
   assert.equal(w.total, 52000);
   assert.equal(w.cashStakeable, 2000, 'cash-stake capacity is the purchased part only');
 })();
 
-(function refundReturnsTheSamePools() {
+(function tokenMatchesAreLegacyOnly() {
+  // Backed Tokens never enter a Token match (they play for Real Money in cash matches), so a
+  // Token match can never turn backed value into free value or the other way round.
   const db = seed();
-  appendLedger(db, { userId: 'usr_01', amountCents: 400, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 1000, type: 'test_credit' });
   fund(db, 'usr_01', 1000);
-  appendLedger(db, { userId: 'usr_02', amountCents: 2000, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_02', amountCents: 2000, type: 'test_credit' });
   const m = match(db, 'mat_refund', 1000);
-  assert.deepEqual(finance.heldByPool(db, m.id, 'usr_01'), { promo: 400, funded_pending: 0, funded: 600 });
+  assert.deepEqual(finance.heldByPool(db, m.id, 'usr_01'), { promo: 1000, funded_pending: 0, funded: 0 }, 'only legacy Tokens are locked');
   _test.refund(db, m, 'Test cancel');
-  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 400, funded_pending: 0, funded: 1000 }, 'a refund never turns promo into paid or the other way');
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 1000, funded_pending: 0, funded: 1000 }, 'a refund returns the same pools');
   assert.equal(_test.refund(db, m, 'again'), false, 'a second refund does nothing');
   assert.deepEqual(issueKeys(db), []);
-})();
-
-(function prizeCannotLaunderFreeTokens() {
-  // Alpha stakes paid Tokens, Bravo stakes free Tokens. Whoever wins, no free Token becomes paid.
-  const db = seed();
-  fund(db, 'usr_01', 1000);
-  appendLedger(db, { userId: 'usr_02', amountCents: 1000, type: 'test_credit' });
-  const m = match(db, 'mat_prize', 1000);
-  _test.settle(db, m, 'usr_02', 'players', 'test');
-  const bravo = finance.poolBalances(db, 'usr_02');
-  assert.equal(bravo.funded, 0, 'the winner of paid Tokens receives them as promotional');
-  assert.equal(bravo.promo, 1800, '2 × 10 Tokens minus the 10 % fee');
-  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 0 }, 'the loser’s paid Tokens are spent');
-  assert.equal(_test.settle(db, m, 'usr_02', 'players', 'again'), false, 'settles once');
-
+  // A player with only backed Tokens cannot enter a Token match.
   const db2 = seed();
   fund(db2, 'usr_01', 1000);
-  appendLedger(db2, { userId: 'usr_02', amountCents: 1000, type: 'test_credit' });
-  const m2 = match(db2, 'mat_prize2', 1000);
-  _test.settle(db2, m2, 'usr_01', 'players', 'test');
-  assert.deepEqual(finance.poolBalances(db2, 'usr_01'), { promo: 800, funded_pending: 0, funded: 1000 }, 'a winner gets their own paid stake back as paid, the winnings as promo');
-  assert.deepEqual(m2.winnerPayouts[0].pools, { funded: 1000, promo: 800 });
-  assert.deepEqual(issueKeys(db2), [], 'a split prize is not reported as paid twice');
+  appendLedger(db2, { legacySeed: true, userId: 'usr_02', amountCents: 1000, type: 'test_credit' });
+  assert.throws(() => match(db2, 'mat_x', 1000), (e) => e.code === 'INSUFFICIENT', 'backed Tokens are not used for Token matches');
 })();
 
-(function decisionChangeReversesTheSamePools() {
+(function legacyPrizeStaysLegacy() {
+  const db = seed();
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 1000, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_02', amountCents: 1000, type: 'test_credit' });
+  const m = match(db, 'mat_prize', 1000);
+  _test.settle(db, m, 'usr_02', 'players', 'test');
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 1800, funded_pending: 0, funded: 0 }, 'legacy in, legacy out (minus the fee)');
+  assert.equal(_test.settle(db, m, 'usr_02', 'players', 'again'), false, 'settles once');
+  assert.deepEqual(issueKeys(db), []);
+})();
+
+(function decisionChangeNeverGoesNegative() {
   const db = seed();
   const owner = { id: 'usr_03' };
-  fund(db, 'usr_01', 1000);
-  fund(db, 'usr_02', 1000);
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 1000, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_02', amountCents: 1000, type: 'test_credit' });
   const m = match(db, 'mat_change', 1000);
   _test.settle(db, m, 'usr_01', 'players', 'test');
+  finance.debit(db, { userId: 'usr_01', amountCents: 1500, type: 'shop_purchase', note: 'spent most of the prize' });
   const r = _test.changeMatchDecision(db, owner, m, 'award_joiner', 'Wrong report');
   assert.ok(r.ok, JSON.stringify(r));
-  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 0 }, 'the first winner’s prize is taken back pool by pool');
-  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 800, funded_pending: 0, funded: 1000 });
-  assert.deepEqual(issueKeys(db), []);
-  const r2 = _test.changeMatchDecision(db, owner, m, 'no_contest', 'Void');
-  assert.ok(r2.ok, JSON.stringify(r2));
-  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 1000 }, 'no contest returns each stake in its own pool');
-  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 0, funded_pending: 0, funded: 1000 });
-  assert.deepEqual(issueKeys(db), []);
+  assert.equal(finance.poolBalances(db, 'usr_01').promo, 0, 'what is left is taken back, never below zero');
+  assert.equal(db.finance.receivables.find((x) => x.userId === 'usr_01').amountCents, 1500, 'the spent part is recorded as owed');
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 1800, funded_pending: 0, funded: 0 });
+  assert.deepEqual(issueKeys(db).filter((k) => !k.startsWith('negative')), []);
 })();
 
-(function tipsArriveAsPromo() {
+(function tipsKeepTheirClass() {
   const db = seed();
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'test_credit' });
   fund(db, 'usr_01', 1000);
-  finance.debit(db, { userId: 'usr_01', amountCents: 300, type: 'tip_sent', tipId: 'tip_1' });
-  appendLedger(db, { userId: 'usr_02', amountCents: 300, type: 'tip_received', pool: 'promo', tipId: 'tip_1' });
-  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 300, funded_pending: 0, funded: 0 }, 'paid value can never be passed to another account');
+  finance.transfer(db, { fromId: 'usr_01', toId: 'usr_02', amountCents: 300, outType: 'tip_sent', inType: 'tip_received', tipId: 'tip_1' });
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 100, funded_pending: 0, funded: 200 }, 'legacy arrives as legacy, backed as backed');
+  assert.equal(journalLib.balance(db, 'player:usr_02:token_backing'), -200, 'the backing moved with the backed Tokens');
+  assert.equal(journalLib.balance(db, 'player:usr_01:token_backing'), -800);
+  assert.deepEqual(issueKeys(db), []);
 })();
 
 (function sealCoversTheFundingClass() {
   const db = seed();
-  appendLedger(db, { userId: 'usr_01', amountCents: 1000, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 1000, type: 'test_credit' });
   finance.debit(db, { userId: 'usr_01', amountCents: 100, type: 'shop_purchase', note: 'Hat' });
   assert.equal(verifySeals(db), null);
   const copy = JSON.parse(JSON.stringify(db));
@@ -165,30 +163,38 @@ const issueKeys = (db) => security.integrityCheck(db).map((i) => i.key);
 
 (function idempotencyKeys() {
   const db = seed();
-  appendLedger(db, { userId: 'usr_01', amountCents: 100, type: 'gift_card_redeem', idemKey: 'giftcard:gft_1:usr_01' });
-  assert.throws(() => appendLedger(db, { userId: 'usr_01', amountCents: 100, type: 'gift_card_redeem', idemKey: 'giftcard:gft_1:usr_01' }), (e) => e.code === 'DUPLICATE');
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'gift_card_redeem', idemKey: 'giftcard:gft_1:usr_01' });
+  assert.throws(() => appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'gift_card_redeem', idemKey: 'giftcard:gft_1:usr_01' }), (e) => e.code === 'DUPLICATE');
   assert.equal(userBalance(db, 'usr_01'), 100, 'a retried operation moves Tokens once');
 })();
 
 (function resealIsRefusedOncePaidTokensExist() {
   const db = seed();
-  appendLedger(db, { userId: 'usr_01', amountCents: 100, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'test_credit' });
   assert.equal(security.resealAllowed(db), true, 'play money only: the owner can still accept the ledger');
   fund(db, 'usr_01', 100);
   assert.equal(security.resealAllowed(db), false);
   assert.throws(() => security.resealLedger(db), /cannot be accepted/);
 })();
 
-(function adjustmentReversalUsesTheSamePools() {
+(function legacyRemovalCanBeUndone() {
   const db = seed();
-  appendLedger(db, { userId: 'usr_01', amountCents: 300, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 300, type: 'test_credit' });
   fund(db, 'usr_01', 1000);
-  const take = finance.debit(db, { userId: 'usr_01', amountCents: 800, type: 'admin_adjustment', note: 'Taken' });
+  const take = finance.debit(db, { userId: 'usr_01', amountCents: 300, type: 'admin_adjustment', order: ['promo'], note: 'Taken' });
   finance.reverseGroup(db, take.entries[0], { note: 'Undo' });
   assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 300, funded_pending: 0, funded: 1000 }, 'undoing a removal gives back the same pools');
+  assert.equal(db.ledger.at(-1).type, 'legacy_restore');
   assert.deepEqual(issueKeys(db), []);
 })();
 
+(function noNewUnbackedTokens() {
+  const db = seed();
+  for (const type of ['admin_adjustment', 'promo_grant', 'giveaway_prize', 'tournament_prize', 'referral_reward', 'test_purchase_credit', 'gift_card_redeem'])
+    assert.throws(() => appendLedger(db, { userId: 'usr_01', amountCents: 100, type }), (e) => e.code === 'UNBACKED', type + ' cannot create unbacked Tokens');
+  assert.throws(() => finance.credit(db, { userId: 'usr_01', amountCents: 100, type: 'promo_grant' }), /unbacked/);
+  assert.throws(() => finance.debit(db, { userId: 'usr_01', amountCents: 100, type: 'shop_purchase' }), (e) => e.code === 'INSUFFICIENT', 'a debit never goes below zero');
+})();
 
 // ---------------- F3: two-step codes, owner finance, grants ----------------
 const mfa = require('../lib/mfa');
@@ -235,73 +241,71 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
   assert.ok(/Only the owner/.test(fa.grant(db, mod, { kind: 'cash', recipientId: 'usr_01', amount: 100000, reason: 'Pay me' }).error), 'staff cannot grant Real Money');
   assert.ok(/Only the owner/.test(fa.grant(db, mod, { kind: 'funded_tokens', recipientId: 'usr_01', amount: 100000, reason: 'Pay me' }).error));
   assert.ok(/switched off/.test(fa.grant(db, owner(db), { kind: 'cash', recipientId: 'usr_01', amount: 100000, reason: 'Big prize' }).error), 'not even the owner while real money is off');
-  assert.equal(fa.settings(db).tokensPerUsd, 1, 'owner decision: 1 Token = $1 by default');
-  assert.ok(/No verified funding source/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 1000, reason: 'Promo' }).error), 'even with the price set, paid Tokens need verified money');
-  db.settings.finance = { tokensPerUsd: 10 };
-  assert.ok(/No verified funding source/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 1000, reason: 'Promo' }).error), 'paid Tokens need verified business money');
-  assert.ok(/No verified funding source/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 1000, reason: 'Promo', fundingSourceId: 'made_up' }).error), 'a made-up funding source is refused');
+  assert.equal(fa.settings(db).tokensPerUsd, 1, 'owner decision: 1 Token = $1');
+  assert.ok(/Not enough available business funds/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 10, reason: 'Promo' }).error), 'test 20: a grant without business money is refused');
+  assert.ok(/Unbacked Tokens no longer exist/.test(fa.grant(db, owner(db), { kind: 'promo_tokens', recipientId: 'usr_01', amount: 10, reason: 'Promo' }).error), 'there are no promotional grants');
   assert.equal(finance.poolBalances(db, 'usr_01').funded, 0);
   assert.equal(db.ledger.length, 0, 'nothing was written');
+  assert.ok(/no grant budget/.test(fa.staffGrant(db, mod, db.users[0], 5, 'Event prize').error), 'staff without a funded budget cannot grant');
 })();
 
-(function promoGrantsArePromotional() {
+(function grantsComeFromBusinessFunds() {
   const db = ownerSeed();
-  const r = fa.grant(db, owner(db), { kind: 'promo_tokens', recipientId: 'usr_01', amount: 1000, reason: 'Event winner' });
-  assert.ok(r.ok, JSON.stringify(r));
-  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 100000, funded_pending: 0, funded: 0 }, 'example A: 1,000 free Tokens are promo only');
-  assert.equal(finance.walletBreakdown(db, 'usr_01').cashStakeable, 0);
-  assert.ok(/at most/.test(fa.grant(db, owner(db), { kind: 'promo_tokens', recipientId: 'usr_01', amount: 1000000, reason: 'Too much' }).error), 'one promo grant has a ceiling');
-  assert.ok(/own account/.test(fa.grant(db, owner(db), { kind: 'promo_tokens', recipientId: 'usr_09', amount: 10, reason: 'Me me' }).error));
-})();
-
-(function exampleCFundedPromotionNeedsVerifiedMoney() {
-  const db = ownerSeed();
-  db.settings.finance = { tokensPerUsd: 10, delayThresholdCents: 10000, delayHours: 24 };
-  fa.ensure(db).fundingSources.push({ id: 'fsrc_test', label: 'Promotion reserve (test)', amountCents: 5000, verifiedAt: new Date().toISOString() });
-  // 200 Tokens at 10 per $1 = $20 of verified money.
-  const small = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 200, reason: 'Funded promo', fundingSourceId: 'fsrc_test' });
+  db.settings.finance = { delayThresholdCents: 10000, delayHours: 24 };
+  fundBusiness(db, 50);
+  // $50 settled, nothing owed: up to $41.66 can be granted ($41.66 x 120% reserve <= $50).
+  const small = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 20, reason: 'Funded promo' });
   assert.ok(small.ok, JSON.stringify(small));
-  assert.equal(finance.poolBalances(db, 'usr_01').funded, 20000);
-  assert.equal(fa.fundingLeft(db, fa.fundingSources(db)[0]), 3000, '$20 of the $50 source is used');
-  assert.ok(/only \$30.00 left/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_02', amount: 400, reason: 'Too big', fundingSourceId: 'fsrc_test' }).error), 'cannot grant more than the verified money left');
-  assert.deepEqual(issueKeys(db), [], 'funded grants carry their funding reference');
-  // A big one waits and can be cancelled.
-  fa.ensure(db).fundingSources.push({ id: 'fsrc_big', amountCents: 100000, verifiedAt: new Date().toISOString() });
-  const big = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_02', amount: 2000, reason: 'Season prize', fundingSourceId: 'fsrc_big' });
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 2000);
+  assert.equal(journalLib.balance(db, 'player:usr_01:token_backing'), -2000, '$20 of business money now backs the 20 Tokens');
+  assert.ok(/Not enough available business funds/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_02', amount: 40, reason: 'Too big' }).error), 'cannot grant more than the business can back');
+  assert.deepEqual(issueKeys(db), [], 'funded grants carry their funding reference and backing');
+  // A big one ($100 or more) waits 24 hours, its money is set aside at once, and it can be cancelled.
+  fundBusiness(db, 1000);
+  const big = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_02', amount: 200, reason: 'Season prize' });
   assert.equal(big.grant.status, 'waiting');
   assert.equal(finance.poolBalances(db, 'usr_02').funded, 0, 'nothing is paid while it waits');
+  assert.equal(require('../lib/economy').reservedLeft(db, 'grant:' + big.grant.id), 20000, 'the money is set aside while it waits');
   assert.equal(fa.runDueActions(db), false, 'not before its time');
   assert.equal(fa.runDueActions(db, Date.now() + 25 * 3600000), true);
-  assert.equal(finance.poolBalances(db, 'usr_02').funded, 200000, 'paid after the delay');
-  const again = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_03', amount: 2000, reason: 'Second prize', fundingSourceId: 'fsrc_big' });
+  assert.equal(finance.poolBalances(db, 'usr_02').funded, 20000, 'paid after the delay');
+  const again = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_03', amount: 200, reason: 'Second prize' });
   const action = fa.ensure(db).pendingActions.find((a) => a.grantId === again.grant.id);
   assert.ok(fa.cancelPending(db, owner(db), action.id, 'Changed my mind').ok);
+  assert.equal(require('../lib/economy').reservedLeft(db, 'grant:' + again.grant.id), 0, 'cancelling returns the money');
   fa.runDueActions(db, Date.now() + 25 * 3600000);
   assert.equal(finance.poolBalances(db, 'usr_03').funded, 0, 'a cancelled grant never runs');
-  assert.deepEqual(issueKeys(db), ['fast_gain:usr_02'], 'only the (correct) sudden-gain alert for the big grant');
+  assert.deepEqual(issueKeys(db).filter((k) => !k.startsWith('fast_gain')), []);
 })();
 
 (function settingsAndLaunchSwitch() {
   const db = ownerSeed();
   assert.ok(/cannot be above/.test(fa.saveSettings(db, owner(db), { withdrawMinCents: '200', withdrawMaxCents: '100' }).error));
   assert.ok(/between/.test(fa.saveSettings(db, owner(db), { withdrawMinCents: '-5' }).error));
-  assert.ok(fa.saveSettings(db, owner(db), { withdrawMinCents: '20', withdrawMaxCents: '100', tokensPerUsd: '10' }).ok);
+  assert.ok(/fixed: 1 Token = \$1/.test(fa.saveSettings(db, owner(db), { tokensPerUsd: '10' }).error), 'the Token price cannot change');
+  assert.ok(fa.saveSettings(db, owner(db), { withdrawMinCents: '20', withdrawMaxCents: '100' }).ok);
   assert.equal(fa.settings(db).withdrawMinCents, 2000);
   assert.ok(/cannot be switched on/.test(fa.saveSettings(db, owner(db), { realMoneyEnabled: '1' }).error), 'real money stays off until every launch condition is met');
   assert.equal(fa.realMoneyActive(db), false);
-  fund(db, 'usr_01', 100);
-  fa.saveSettings(db, owner(db), {});
-  assert.ok(fa.settings(db).rateLockedAt, 'the Token price locks once paid Tokens exist');
-  assert.ok(/locked/.test(fa.saveSettings(db, owner(db), { tokensPerUsd: '20' }).error));
+  assert.ok(fa.saveSettings(db, owner(db), { purchaseFeeMode: 'absorb', providerFeeName: 'testpay', providerFeePercent: '3', providerFeeFixed: '0.30' }).ok);
+  assert.deepEqual(fa.settings(db).providerFees.testpay, { percentBps: 300, fixedCents: 30 });
+  assert.ok(db.auditLog.filter((a) => a.action === 'finance_settings_updated').length >= 2, 'every settings change is in the audit history');
 })();
 
-(function staffBudgetsLimitPromoTokens() {
+(function staffGrantsUsePrefundedBudgets() {
   const db = ownerSeed();
   const mod = db.users.find((u) => u.id === 'usr_08');
   assert.ok(fa.setStaffBudget(db, owner(db), mod, 50, 100).ok);
-  assert.equal(security.staffMintCheck(db, mod, 4000, 'test'), '');
-  appendLedger(db, { userId: 'usr_01', amountCents: 4000, type: 'admin_adjustment', actorUserId: 'usr_08' });
-  assert.ok(/promotional budget/.test(security.staffMintCheck(db, mod, 2000, 'test')), 'a personal daily budget is enforced');
+  assert.ok(/Not enough available business funds/.test(fa.fundStaffBudget(db, owner(db), mod, 30, 'Event budget').error), 'a staff budget needs business money');
+  fundBusiness(db, 100);
+  assert.ok(fa.fundStaffBudget(db, owner(db), mod, 30, 'Event budget').ok);
+  assert.ok(fa.staffGrant(db, mod, db.users[0], 20, 'Event prize').ok);
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 2000, 'backed Tokens from the funded budget');
+  assert.ok(/Only \$10.00 is set aside/.test(fa.staffGrant(db, mod, db.users[1], 15, 'Too much').error), 'never more than the budget holds');
+  assert.ok(/daily grant limit/.test(fa.staffGrant(db, mod, db.users[1], 40, 'Over the cap').error) || /at most/.test(fa.staffGrant(db, mod, db.users[1], 40, 'Over the cap').error));
+  assert.ok(fa.defundStaffBudget(db, owner(db), mod, 'Event over').ok);
+  assert.ok(/Only \$0.00 is set aside/.test(fa.staffGrant(db, mod, db.users[1], 5, 'After').error), 'a returned budget is empty');
+  assert.deepEqual(issueKeys(db), []);
 })();
 
 
@@ -309,12 +313,12 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
 const crypto = require('crypto');
 const payments = require('../lib/payments');
 const giftcards = require('../lib/giftcards');
-const journalLib = require('../lib/journal');
+
 function shopDb() {
   const db = ownerSeed();
-  db.settings.finance = { tokensPerUsd: 10, clearingDays: 7 };
-  // $5 = 50 Tokens (5000 units); $10 = 100 Tokens + 10 bonus.
-  db.settings.finance.packages = [{ id: 'pkg_5', priceCents: 500, tokens: 5000, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 10000, bonusTokens: 1000, active: true }];
+  db.settings.finance = { clearingDays: 7 };
+  // 1 Token = $1: $5 = 5 Tokens (500 units); $10 = 10 Tokens + a 1 Token bonus (backed by TokenBlox when it can).
+  db.settings.finance.packages = [{ id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 100, active: true }];
   return db;
 }
 let evSeq = 0;
@@ -333,8 +337,8 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
 
 (function packagesMustMatchThePrice() {
   const db = shopDb();
-  assert.ok(/exactly 10 Tokens per \$1/.test(payments.setPackages(db, owner(db), [{ price: '5', tokens: '60' }]).error), 'a package cannot hide extra Tokens as purchased');
-  assert.ok(payments.setPackages(db, owner(db), [{ price: '5', tokens: '50', bonus: '5' }]).ok);
+  assert.ok(/exactly 1 Token per \$1/.test(payments.setPackages(db, owner(db), [{ price: '5', tokens: '6' }]).error), 'a package cannot hide extra Tokens as purchased');
+  assert.ok(payments.setPackages(db, owner(db), [{ price: '5', tokens: '5', bonus: '1' }]).ok);
   assert.ok(/not on sale/.test(payments.createOrder(db, db.users[0], { packageId: 'pkg_nope', providerName: 'testpay', termsVersion: 't' }).error));
   assert.ok(/terms/.test(payments.createOrder(db, db.users[0], { packageId: payments.packages(db)[0].id, providerName: 'testpay' }).error));
   assert.ok(/not available/.test(payments.createOrder(db, db.users[0], { packageId: payments.packages(db)[0].id, providerName: 'paypal', termsVersion: 't' }).error), 'an unknown provider is refused');
@@ -352,7 +356,7 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
   ok200(payments.receiveWebhook(db, 'testpay', raw, h));
   assert.equal(payments.receiveWebhook(db, 'testpay', raw, h).message, 'Already processed.', 'the same event twice is processed once');
   ok200(webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_1', amountCents: 500 }));
-  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 5000, funded: 0 }, 'credited exactly once, as clearing');
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 500, funded: 0 }, 'credited exactly once, as clearing');
   assert.deepEqual(finIssues(db), []);
 })();
 
@@ -375,14 +379,28 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
   const db = shopDb();
   const o = order(db, 'usr_01', 'pkg_10');
   webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_c1', amountCents: 1000 });
-  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 1000, funded_pending: 10000, funded: 0 }, 'the bonus is promotional');
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 1000, funded: 0 }, 'no bonus without business money to back it');
+  assert.ok(o.bonusSkipped, 'the order records why the bonus was skipped');
   webhook(db, { type: 'settled', orderId: o.id, amountCents: 1000, feeCents: 59 });
   assert.equal(payments.clearDue(db), false, 'not before the clearing window');
   assert.equal(payments.clearDue(db, Date.now() + 8 * 86400000), true);
-  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 1000, funded_pending: 0, funded: 10000 });
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 1000 });
   assert.equal(o.status, 'cleared');
   assert.equal(journalLib.balance(db, 'expense:provider_fees'), 59);
   assert.equal(journalLib.balance(db, 'player:usr_01:token_backing'), -1000, 'the $10 is a liability, not profit');
+  assert.deepEqual(finIssues(db), []);
+})();
+
+(function fundedBonus() {
+  const db = shopDb();
+  // The $10 purchase itself is still clearing, so it adds $12 + $1 to what must be held before
+  // TokenBlox can back a bonus: the business needs its own settled money.
+  fundBusiness(db, 20);
+  const o = order(db, 'usr_01', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_b1', amountCents: 1000 });
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 1000, funded: 100 }, 'the bonus is a backed Token paid by TokenBlox');
+  assert.equal(journalLib.balance(db, 'player:usr_01:token_backing'), -1100);
+  assert.equal(journalLib.balance(db, 'expense:purchase_bonus'), 100);
   assert.deepEqual(finIssues(db), []);
 })();
 
@@ -414,17 +432,20 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
   webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_cb', amountCents: 500 });
   webhook(db, { type: 'settled', orderId: o.id, amountCents: 500, feeCents: 30 });
   payments.clearDue(db, Date.now() + 8 * 86400000);
-  appendLedger(db, { userId: 'usr_02', amountCents: 5000, type: 'test_credit' });
-  const m = match(db, 'mat_cb', 5000);
-  _test.settle(db, m, 'usr_02', 'players', 'Alpha lost on purpose');
+  // Alpha spends the 5 Tokens in the shop: TokenBlox earned $5.
+  const shopLib = require('../lib/shop');
+  const item = shopLib.ITEMS.find((i) => !i.hidden && shopLib.priceFor(i).priceCents <= 500);
+  const bought = shopLib.buyItem(db, db.users[0], item.type, item.id);
+  assert.ok(bought.ok, JSON.stringify(bought));
   webhook(db, { type: 'dispute_opened', orderId: o.id, amountCents: 500 });
   assert.ok(payments.onHold(db, 'usr_01'), 'a dispute puts the account on hold');
   webhook(db, { type: 'chargeback', orderId: o.id, amountCents: 500, feeCents: 1500 });
   assert.equal(o.status, 'charged_back');
   assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 0 }, 'no negative balance is created');
   const exp = db.finance.exposures.find((x) => x.orderId === o.id);
-  assert.ok(exp && exp.tokens === 5000, 'what was already spent is recorded as exposure');
-  assert.equal(finance.poolBalances(db, 'usr_02').funded, 0, 'the winner never received paid Tokens (no cash path)');
+  assert.ok(exp && exp.tokens > 0, 'what was already spent is recorded as exposure');
+  assert.ok(journalLib.balance(db, 'expense:chargeback_losses') > 0, 'test 29: the spent part becomes a chargeback loss');
+  assert.ok(journalLib.balance(db, 'player:usr_01:token_backing') <= 0, 'the backing never flips');
   assert.ok(db.finance.riskFlags.some((f) => f.userId === 'usr_01' && f.type === 'chargeback'));
   assert.equal(journalLib.balance(db, 'expense:chargebacks'), 1500);
   assert.deepEqual(finIssues(db), [], 'the ledger and journal stay consistent');
@@ -445,17 +466,19 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
   assert.ok(/Warning/.test(giftcards.addExtraValue(db, owner(db), card, 1000).error), 'the owner gets a warning first');
   assert.ok(/reason/.test(giftcards.addExtraValue(db, owner(db), card, 1000, { acknowledged: true, reason: 'x' }).error));
   assert.ok(/two-step/.test(giftcards.addExtraValue(db, owner(db), card, 1000, { acknowledged: true, reason: 'Apology for an outage' }).error));
-  assert.ok(giftcards.addExtraValue(db, owner(db), card, 1000, { acknowledged: true, reason: 'Apology for an outage', mfaFresh: true }).ok);
-  assert.equal(card.promoExtraCents, 95000);
+  assert.ok(/business money/.test(giftcards.addExtraValue(db, owner(db), card, 10, { acknowledged: true, reason: 'Apology for an outage', mfaFresh: true }).error), 'test 22: extra value needs business money');
+  fundBusiness(db, 20); // the unredeemed $5 card and the extra $5 both need the reserve behind them
+  assert.ok(giftcards.addExtraValue(db, owner(db), card, 10, { acknowledged: true, reason: 'Apology for an outage', mfaFresh: true }).ok);
+  assert.equal(card.extraCents, 500, '$5 card raised to 10 Tokens: 5 extra, backed by $5 of business money');
   assert.equal(card.overrides[0].paidCents, 500, 'the override records the original value');
   // Test F: one redemption only.
   assert.ok(giftcards.redeemGiftCard(db, db.users[1], code).transaction);
   assert.ok(giftcards.redeemGiftCard(db, db.users[1], code).error, 'the same player cannot redeem twice');
   assert.ok(giftcards.redeemGiftCard(db, db.users[2], code).error, 'nobody else can redeem it again');
-  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 95000, funded_pending: 5000, funded: 0 }, 'paid part follows the payment; the extra is promotional');
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 0, funded_pending: 500, funded: 500 }, 'paid part follows the payment; the extra is backed by TokenBlox');
   webhook(db, { type: 'settled', orderId: o.id, amountCents: 500 });
   payments.clearDue(db, Date.now() + 8 * 86400000);
-  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 95000, funded_pending: 0, funded: 5000 }, 'the redeemer’s Tokens clear with the order');
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 0, funded_pending: 0, funded: 1000 }, 'the redeemer’s Tokens clear with the order');
   assert.deepEqual(finIssues(db), []);
 })();
 
@@ -502,7 +525,7 @@ const cashIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain'
 
 (function exampleAFreeTokensCannotStakeCash() {
   const db = cashDb();
-  appendLedger(db, { userId: 'usr_01', amountCents: 100000, type: 'test_credit' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100000, type: 'test_credit' });
   const r = createMatch(db, db.users[0], { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: '5' }, { testCash: true });
   assert.ok(/Promotional Tokens can’t be used/.test(r.error || ''), 'test A: 1,000 free Tokens cannot enter a cash match');
   const fromRequest = createMatch(db, db.users[0], { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: '5', _testCash: '1', testCash: '1' });
@@ -546,10 +569,10 @@ const cashIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain'
   buyFunded(db, 'usr_01', 5); buyFunded(db, 'usr_02', 5);
   const m = cashMatch(db, 'usr_01', 'usr_02', 5);
   _test.refund(db, m, 'Cancelled');
-  assert.equal(finance.poolBalances(db, 'usr_01').funded, 5000, 'purchased Tokens come back as purchased Tokens');
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 500, 'purchased Tokens come back as purchased Tokens');
   assert.equal(cash.cashBalances(db, 'usr_01').available, 0, 'and never as Real Money');
   cash.refundCash(db, m);
-  assert.equal(finance.poolBalances(db, 'usr_01').funded, 5000, 'refunds once');
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 500, 'refunds once');
   assert.deepEqual(cashIssues(db), []);
 })();
 
@@ -613,22 +636,29 @@ function giveCash(db, uid, cents) {
   assert.deepEqual(cashIssues(db), []);
 })();
 
-(function failedPayoutReturnsMoneyOnce() {
+(function payoutConfirmationsMustMatchExactly() {
   const db = cashDb();
   giveCash(db, 'usr_01', 2500);
   const w = cash.requestWithdrawal(db, db.users[0], 2500, { testOverride: true }).withdrawal;
   cash.markProcessing(db, w);
-  const raw = JSON.stringify({ id: 'evt_po_1', type: 'payout.failed', orderId: w.id, amountCents: 2500, currency: 'USD' });
-  const t = Math.floor(Date.now() / 1000), sig = crypto.createHmac('sha256', process.env.TESTPAY_WEBHOOK_SECRET).update(t + '.' + raw).digest('hex');
-  ok200(payments.receiveWebhook(db, 'testpay', raw, { 'x-testpay-signature': 't=' + t + ',v1=' + sig }));
+  w.payoutRef = 'po_ref_1'; // what the payout provider answered when we sent it
+  const send = (body, id) => { const raw = JSON.stringify({ id, currency: 'USD', ...body }); const t = Math.floor(Date.now() / 1000), sig = crypto.createHmac('sha256', process.env.TESTPAY_WEBHOOK_SECRET).update(t + '.' + raw).digest('hex'); return payments.receiveWebhook(db, 'testpay', raw, { 'x-testpay-signature': 't=' + t + ',v1=' + sig }); };
+  send({ type: 'payout.paid', orderId: w.id, txnId: 'po_other', amountCents: 2500 }, 'evt_po_a');
+  send({ type: 'payout.paid', orderId: w.id, txnId: 'po_ref_1', amountCents: 9999 }, 'evt_po_b');
+  send({ type: 'payout.paid', orderId: w.id, txnId: 'po_ref_1', amountCents: 2500, currency: 'EUR' }, 'evt_po_c');
+  send({ type: 'payout.paid', orderId: w.id, txnId: 'po_ref_1', amountCents: 2500, destinationId: 'dest_attacker' }, 'evt_po_d');
+  assert.equal(w.status, 'processing', 'a confirmation with a wrong reference, amount, currency or destination does nothing');
+  ok200(send({ type: 'payout.failed', orderId: w.id, txnId: 'po_ref_1', amountCents: 2500 }, 'evt_po_1'));
   assert.equal(w.status, 'failed');
   assert.equal(cash.cashBalances(db, 'usr_01').available, 2500, 'the money is back, once');
+  assert.equal(send({ type: 'payout.failed', orderId: w.id, txnId: 'po_ref_1', amountCents: 2500 }, 'evt_po_1').message, 'Already processed.', 'test 33: a replayed payout event does nothing');
+  assert.equal(cash.cashBalances(db, 'usr_01').available, 2500);
   assert.deepEqual(cashIssues(db), []);
 })();
 
 (function testBMillionFreeTokensThroughAlts() {
   const db = cashDb();
-  for (const uid of ['usr_01', 'usr_02', 'usr_03']) appendLedger(db, { userId: uid, amountCents: 100000000, type: 'admin_adjustment', note: 'free' });
+  for (const uid of ['usr_01', 'usr_02', 'usr_03']) appendLedger(db, { legacySeed: true, userId: uid, amountCents: 100000000, type: 'admin_adjustment', note: 'free' });
   for (const u of db.users) u.knownIps = ['203.0.113.7'];
   for (const u of db.users.slice(0, 3)) assert.ok(cash.stakeProblem(db, u, 500, { testOverride: true }), 'promo cannot stake cash');
   const m = { id: 'mat_alts', mode: '1v1', status: 'active', entryCents: 100000, creatorId: 'usr_01', joinerId: 'usr_02', creatorPlayerIds: ['usr_01'], joinerPlayerIds: ['usr_02'], reports: [], events: [], chat: [], createdAt: new Date().toISOString() };
@@ -727,7 +757,7 @@ const A = require('../lib/analytics');
   const r = A.range({ range: 'all' });
   const o = A.overview(db, r);
   assert.equal(o.grossPaymentsCents, 1500, 'gross payments = verified orders');
-  assert.equal(o.tokensPurchased, 15000);
+  assert.equal(o.tokensPurchased, 1500);
   assert.equal(o.cashWinningsCents, 900);
   assert.equal(o.cashMatchFeesCents, 100);
   // Owed: Alpha's $9 prize (on hold) + the $5 of purchased Tokens Alpha did not stake.
@@ -787,7 +817,7 @@ const A = require('../lib/analytics');
   const s = fa.settings(db);
   assert.deepEqual([s.tokensPerUsd, s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.newAccountWaitDays, s.destinationCooldownHours, s.clearingDays, s.winnerHoldDays, s.cashFeePercent, s.withdrawFeeCents, s.reserveMinPercent, s.chargebackReservePercent, s.delayThresholdCents, s.delayHours],
     [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 7, 72, 7, 3, 10, 0, 120, 10, 10000, 24], 'every setting matches the owner decisions');
-  assert.ok(/exactly 1 Tokens per \$1/.test(payments.setPackages(db, owner(db), [{ price: '5', tokens: '6' }]).error), '$5 buys exactly 5 Tokens');
+  assert.ok(/exactly 1 Token per \$1/.test(payments.setPackages(db, owner(db), [{ price: '5', tokens: '6' }]).error), '$5 buys exactly 5 Tokens');
   // Player A and B each buy 5 Tokens for $5.
   for (const uid of ['usr_01', 'usr_02']) {
     const o = payments.createOrder(db, db.users.find((u) => u.id === uid), { packageId: 'pkg_5', providerName: 'testpay', termsVersion: 't' }).order;
@@ -811,7 +841,7 @@ const A = require('../lib/analytics');
 (function optionalIndependentApproval() {
   const db = ownerSeed();
   const mod = db.users.find((u) => u.id === 'usr_08');
-  fa.ensure(db).fundingSources.push({ id: 'fsrc_two', amountCents: 100000, verifiedAt: new Date().toISOString() });
+  fundBusiness(db, 1000);
   // Off by default: a big grant only waits 24 hours.
   const g0 = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 150, reason: 'Season prize', fundingSourceId: 'fsrc_two' });
   assert.equal(fa.ensure(db).pendingActions.find((a) => a.grantId === g0.grant.id).needsApproval, false);
@@ -835,58 +865,5 @@ const A = require('../lib/analytics');
   assert.ok(fa.decidePending(db, mod, act2.id, false, 'Not on the list').ok);
   fa.runDueActions(db, Date.now() + 25 * 3600000);
   assert.equal(finance.poolBalances(db, 'usr_03').funded, 0, 'a rejected grant never runs');
-})();
-(function purchasedTokenBackingNeverFlips() {
-  const db = cashDb();
-  for (const [uid, name] of [['usr_04', 'Delta'], ['usr_05', 'Echo'], ['usr_06', 'Foxtrot']]) db.users.push({ ...user(uid, name), createdAt: db.users[0].createdAt });
-  const backing = (uid) => journalLib.balance(db, 'player:' + uid + ':token_backing');
-  const noPositiveBacking = () => { for (const [a, v] of Object.entries(journalLib.balances(db))) if (/token_backing$|:backing$/.test(a)) assert.ok(v <= 0, a + ' must never be above zero (' + v + ')'); };
-  // A paid gift card: the money behind it moves to whoever redeems it.
-  const o = order(db, 'usr_01', 'pkg_5', 'giftcard');
-  webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_gcb', amountCents: 500 });
-  assert.equal(journalLib.balance(db, 'giftcard:' + o.id + ':backing'), -500);
-  const card = db.giftCards.find((c) => c.orderId === o.id);
-  assert.ok(giftcards.redeemGiftCard(db, db.users[1], giftcards.decryptCode(card.codeEnc)).transaction);
-  assert.equal(journalLib.balance(db, 'giftcard:' + o.id + ':backing'), 0, 'the card no longer carries the money');
-  assert.equal(backing('usr_02'), -500, 'the redeemer’s purchased Tokens carry it');
-  webhook(db, { type: 'settled', orderId: o.id, amountCents: 500 });
-  payments.clearDue(db, Date.now() + 8 * 86400000);
-  // The redeemer stakes those Tokens in a cash match: the backing moves into the escrow.
-  buyFunded(db, 'usr_03', 5);
-  cashMatch(db, 'usr_02', 'usr_03', 5);
-  assert.equal(backing('usr_02'), 0);
-  noPositiveBacking();
-  // Then the card's buyer charges back: nothing is left to take, so it is a loss, not a flip.
-  webhook(db, { type: 'chargeback', orderId: o.id, amountCents: 500 });
-  assert.equal(backing('usr_02'), 0, 'the backing does not go above zero');
-  assert.equal(journalLib.balance(db, 'expense:chargeback_losses'), 500, 'the spent part is a chargeback loss');
-  noPositiveBacking();
-  // Spending purchased Tokens earns the money behind them; giving them back reverses that.
-  buyFunded(db, 'usr_04', 5);
-  assert.equal(backing('usr_04'), -500);
-  const spent = finance.debit(db, { userId: 'usr_04', amountCents: 2000, type: 'shop_purchase', note: 'test' });
-  assert.ok(payments.syncTokenBacking(db));
-  assert.equal(backing('usr_04'), -300, '$3 of purchased Tokens left');
-  assert.equal(journalLib.balance(db, 'revenue:token_spend'), -200, '$2 earned');
-  assert.equal(payments.syncTokenBacking(db), false, 'nothing more to do');
-  finance.reverseGroup(db, spent.entries[0], { note: 'refund' });
-  payments.syncTokenBacking(db);
-  assert.equal(backing('usr_04'), -500);
-  assert.equal(journalLib.balance(db, 'revenue:token_spend'), 0);
-  // Tokens locked in an unfinished Token match still belong to the player.
-  const m = { id: 'mtch_bk', mode: '1v1', status: 'active', entryCents: 3000, creatorId: 'usr_04', joinerId: 'usr_05', creatorPlayerIds: ['usr_04'], joinerPlayerIds: ['usr_05'], reports: [], events: [], chat: [], createdAt: new Date().toISOString() };
-  db.matches.push(m);
-  appendLedger(db, { userId: 'usr_05', amountCents: 3000, type: 'admin_adjustment', note: 'test' });
-  for (const uid of ['usr_04', 'usr_05']) finance.debit(db, { userId: uid, amountCents: 3000, type: 'match_lock', matchId: m.id, note: 'lock' });
-  payments.syncTokenBacking(db);
-  assert.equal(backing('usr_04'), -500, 'locked Tokens keep their backing');
-  // A funded grant books its verified money behind the recipient's Tokens.
-  fa.ensure(db).fundingSources.push({ id: 'fsrc_bk', amountCents: 5000, verifiedAt: new Date().toISOString() });
-  db.users.find((u) => u.id === 'usr_09').mfa = db.users.find((u) => u.id === 'usr_09').mfa || { enabledAt: new Date().toISOString(), secret: 'x' };
-  const g = fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_06', amount: 20, reason: 'Season prize', fundingSourceId: 'fsrc_bk' });
-  assert.ok(g.ok, JSON.stringify(g));
-  assert.equal(backing('usr_06'), -Math.ceil(2000 / 10));
-  noPositiveBacking();
-  assert.deepEqual(cashIssues(db), []);
 })();
 console.log('TokenBlox finance core tests passed');

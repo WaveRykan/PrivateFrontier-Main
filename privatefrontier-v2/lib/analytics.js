@@ -9,7 +9,7 @@ const journal = require('./journal');
 const DAY = 86400000;
 // Token credits that create new (promotional) Tokens, as opposed to moving existing ones.
 const ISSUE_TYPES = new Set(['test_credit', 'test_purchase_credit', 'admin_adjustment', 'admin_credit', 'promo_grant', 'giveaway_prize', 'tournament_prize', 'referral_reward', 'gift_card_redeem']);
-const STAFF_TYPES = new Set(['admin_adjustment', 'admin_credit', 'promo_grant', 'funded_grant', 'test_purchase_credit']);
+const STAFF_TYPES = new Set(['admin_adjustment', 'admin_credit', 'promo_grant', 'funded_grant', 'staff_grant', 'test_purchase_credit']);
 
 // ---- date ranges ----
 const PRESETS = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['month', 'This month'], ['year', 'This year'], ['all', 'All time'], ['custom', 'Custom']];

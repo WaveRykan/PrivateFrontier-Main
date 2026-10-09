@@ -1234,6 +1234,32 @@ function stageComplete(stage) {
   return stage.matches.every((match) => ['settled','bye','void'].includes(match.status));
 }
 
+// Tournament prizes are backed Tokens (1 Token = $1). The whole promised prize is set aside
+// before anyone can rely on it: from business funds when the owner creates or edits the
+// tournament, otherwise from the staff member's funded budget. Winners are paid from that
+// reserve; what is not paid (unreached places, a cancellation) goes back.
+function prizeTotal(tournament) { return placePrizeAmounts(tournament).reduce((sum, a) => sum + Number(a || 0), 0); }
+function fundPrize(db, tournament, actor) {
+  if (tournament.prizeAwardedAt || ['completed', 'cancelled'].includes(tournament.status)) return { ok: true };
+  const economy = require('./economy');
+  const key = 'tournament:' + tournament.id;
+  const want = prizeTotal(tournament), have = economy.reservedLeft(db, key);
+  if (want === have) return { ok: true };
+  if (have > 0) economy.release(db, key, { actorUserId: actor?.id || null, reason: 'Prize changed' });
+  if (want <= 0) { tournament.prizeFundedCents = 0; return { ok: true }; }
+  const from = require('./roles').isOwner(actor) ? 'business' : 'staff:' + actor.id;
+  const r = economy.reserve(db, { key, amountCents: want, from, actorUserId: actor?.id || null, reason: 'Tournament prize: ' + tournament.title });
+  if (r.error) {
+    if (have > 0) economy.reserve(db, { key, amountCents: have, from: tournament.prizeFundedFrom || from, actorUserId: actor?.id || null, reason: 'Prize kept' });
+    return { error: 'The prize must be funded before it is promised. ' + r.error };
+  }
+  tournament.prizeFundedCents = want; tournament.prizeFundedFrom = from; tournament.prizeFundedAt = now();
+  return { ok: true };
+}
+function releasePrize(db, tournament, reason) {
+  require('./economy').release(db, 'tournament:' + tournament.id, { reason });
+}
+
 function payEntrant(db, tournament, entrant, amountCents, label) {
   const players = entrantPlayerIds(db, tournament, entrant.id);
   if (!players.length || amountCents <= 0) return 0;
@@ -1242,14 +1268,9 @@ function payEntrant(db, tournament, entrant, amountCents, label) {
     const amount = Math.floor(remaining / (players.length - index));
     remaining -= amount;
     if (amount > 0) {
-      const tx = appendLedger(db, {
-        userId: players[index],
-        amountCents: amount,
-        type: 'tournament_prize',
-        tournamentId: tournament.id,
-        note: 'Tournament prize (' + label + '): ' + tournament.title
-      });
-      tournament.prizeTransactionIds.push(tx.id);
+      const paid = require('./economy').payFromReserve(db, 'tournament:' + tournament.id, { userId: players[index], amountCents: amount, type: 'tournament_prize', fundingRef: 'tournament:' + tournament.id, idemKey: 'tournament:' + tournament.id + ':' + players[index] + ':' + label, note: 'Tournament prize (' + label + '): ' + tournament.title, ledgerRefs: { tournamentId: tournament.id } });
+      if (paid.error) { tournament.unpaidPrizes = [...(tournament.unpaidPrizes || []), { userId: players[index], amountCents: amount, label, reason: paid.error }]; continue; }
+      tournament.prizeTransactionIds.push(paid.transaction.id);
     }
   }
   return amountCents;
@@ -1282,6 +1303,7 @@ function awardTournamentPrize(db, tournament) {
     });
   }
   tournament.prizeAwardedAt = now();
+  releasePrize(db, tournament, 'Prize places not reached');
 }
 
 function completeTournament(db, tournament, championEntrantId, reason = 'Bracket completed') {
@@ -2005,6 +2027,7 @@ function cancelTournament(db, tournament, reason, actorUserId = null) {
   tournament.cancelledAt = now();
   tournament.cancelReason = cleanReason;
   tournament.cancelledByUserId = actorUserId;
+  releasePrize(db, tournament, 'Tournament cancelled');
   for (const matchId of tournament.matchIds || []) {
     const match = db.matches.find((candidate) => candidate.id === matchId);
     if (match && !['settled','cancelled','no_contest'].includes(match.status)) {
@@ -2020,6 +2043,7 @@ function cancelTournament(db, tournament, reason, actorUserId = null) {
 }
 
 module.exports = {
+  fundPrize, prizeTotal, releasePrize,
   FORMAT_LABELS,
   PRIZE_PRESETS,
   normalizePrizeSplit,

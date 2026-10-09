@@ -37,6 +37,14 @@ function baseTournament(id, overrides = {}) {
   };
 }
 
+// Prizes are backed Tokens: the owner sets the prize money aside from business funds first.
+const OWNER = { id: 'usr_owner', staffRole: 'owner', isAdmin: true };
+function fundTournament(db, t) {
+  if (!db._funded) { require('./helpers/fund').fundBusiness(db, 100000); db._funded = true; }
+  tournaments.ensureTournament(t);
+  const r = tournaments.fundPrize(db, t, OWNER);
+  if (r.error) throw new Error(r.error);
+}
 function seed() {
   const db = defaultDb();
   db.users = [
@@ -71,7 +79,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testSingleEliminationLifecycle() {
   const db = seed();
   const t = baseTournament('trn_single');
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for (const u of db.users.slice(0,4)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
   assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
   assert.equal(t.status,'running');
@@ -94,7 +102,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testDoubleEliminationRequiresTwoLosses() {
   const db = seed();
   const t = baseTournament('trn_double',{format:'double_elimination',prizeCents:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for (const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
 
@@ -114,7 +122,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testTeamRegistrationAndCheckIn() {
   const db = seed();
   const t = baseTournament('trn_teams',{mode:'2v2',checkInRequired:true,maxEntrants:4,maxPlayers:4});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   const owner=db.users.find(u=>u.id==='usr_1');
   const join=tournaments.registerEntrant(db,t,owner,'team_a');
   assert.ok(join.entrant);
@@ -131,7 +139,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testProperFirstRoundByes() {
   const db=seed();
   const t=baseTournament('trn_byes',{maxEntrants:8,maxPlayers:8,prizeCents:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for (const u of db.users.slice(0,6)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   const first=t.bracketStages[0];
@@ -142,7 +150,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testForcedBracketWinner() {
   const db=seed();
   const t=baseTournament('trn_force',{prizeCents:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   tournaments.registerEntrant(db,t,db.users[0]);
   tournaments.registerEntrant(db,t,db.users[1]);
   tournaments.startTournament(db,t,'usr_admin');
@@ -156,7 +164,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testRoundRobinLifecycle() {
   const db=seed();
   const t=baseTournament('trn_round_robin',{format:'round_robin',maxEntrants:4,maxPlayers:4,prizeCents:0,pointsPerWin:3,pointsPerLoss:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   assert.equal(t.phase,'round_robin');
@@ -173,7 +181,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testSwissLifecycle() {
   const db=seed();
   const t=baseTournament('trn_swiss',{format:'swiss',maxEntrants:4,maxPlayers:4,prizeCents:0,swissRounds:3,pointsPerWin:3,pointsPerLoss:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   assert.equal(t.phase,'swiss');
@@ -190,7 +198,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testMostWinsOpenQueueAndAntiFarm() {
   const db=seed();
   const t=baseTournament('trn_most_wins',{format:'most_wins',maxEntrants:4,maxPlayers:4,prizeCents:0,openDurationMinutes:0,maxOpponentRepeats:1,repeatCooldownMinutes:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,3)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   assert.equal(t.endsAt,null,'manual finish should not create an automatic end time');
@@ -222,7 +230,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testPointsRaceScoring() {
   const db=seed();
   const t=baseTournament('trn_points',{format:'points_race',maxEntrants:4,maxPlayers:4,prizeCents:0,openDurationMinutes:0,maxOpponentRepeats:2,repeatCooldownMinutes:0,pointsPerWin:5,pointsPerLoss:1});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,2)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   tournaments.queueLadderEntrant(db,t,db.users[0]);
@@ -239,7 +247,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testGroupsToBracketLifecycle() {
   const db=seed();
   const t=baseTournament('trn_groups',{format:'groups_bracket',maxEntrants:8,maxPlayers:8,prizeCents:0,groupSize:4,advancePerGroup:2,pointsPerWin:3,pointsPerLoss:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,8)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   assert.equal(t.phase,'groups');
@@ -259,7 +267,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testPauseResumeAndDisqualification() {
   const db=seed();
   const t=baseTournament('trn_ops',{format:'single_elimination',maxEntrants:4,maxPlayers:4,prizeCents:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   assert.ok(tournaments.pauseTournament(db,t,'usr_admin').tournament);
@@ -276,7 +284,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testManualSeedingAndPreStartRosterControls() {
   const db=seed();
   const t=baseTournament('trn_manual',{seeding:'manual',maxEntrants:4,maxPlayers:4,prizeCents:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
   assert.ok(tournaments.setManualSeed(db,t,'usr_4',1,'usr_admin').entrant);
   assert.ok(tournaments.setManualSeed(db,t,'usr_1',4,'usr_admin').entrant);
@@ -323,7 +331,7 @@ function settleAllActiveAsCreator(db, tournament) {
   const db=seed();
   const start=Date.parse('2026-10-08T20:00:00Z');
   const t=baseTournament('trn_sched',{maxEntrants:4,maxPlayers:4,prizeCents:0,checkInRequired:true,checkInLeadMinutes:30,startsAt:new Date(start).toISOString()});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,4)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
 
   assert.equal(tournaments.syncAllTournaments(db,start-60*60000),false,'nothing happens an hour before');
@@ -351,7 +359,7 @@ function settleAllActiveAsCreator(db, tournament) {
   db.users.push({...user('usr_admin','Admin'),isAdmin:true});
   const start=Date.parse('2026-10-08T20:00:00Z');
   const t=baseTournament('trn_short',{maxEntrants:4,maxPlayers:4,prizeCents:0,startsAt:new Date(start).toISOString()});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   assert.ok(tournaments.registerEntrant(db,t,db.users[0]).entrant);
 
   tournaments.syncAllTournaments(db,start+1000);
@@ -373,7 +381,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testPlayersCanLeaveBeforeStart() {
   const db=seed();
   const solo=baseTournament('trn_leave',{maxEntrants:2,maxPlayers:2,prizeCents:0});
-  db.tournaments.push(solo);
+  db.tournaments.push(solo); fundTournament(db, solo);
   tournaments.registerEntrant(db,solo,db.users[0]);
   tournaments.registerEntrant(db,solo,db.users[1]);
   assert.equal(solo.status,'full');
@@ -384,7 +392,7 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.match(tournaments.withdrawEntrant(db,solo,db.users[0]).error,/not registered/i);
 
   const duo=baseTournament('trn_leave_2v2',{mode:'2v2',maxEntrants:4,maxPlayers:4,prizeCents:0});
-  db.tournaments.push(duo);
+  db.tournaments.push(duo); fundTournament(db, duo);
   assert.ok(tournaments.registerEntrant(db,duo,db.users[0],'team_a').entrant);
   assert.ok(tournaments.withdrawEntrant(db,duo,db.users[1]).entrant,'either teammate can withdraw the team');
   assert.equal(duo.entrants.length,0);
@@ -416,7 +424,7 @@ function settleAllActiveAsCreator(db, tournament) {
   const db=seed();
   while(db.users.length<7)db.users.push(user('usr_'+(db.users.length+1),'Extra'+db.users.length));
   const t=baseTournament('trn_late',{lateJoinMinutes:10,maxEntrants:8,maxPlayers:8});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,5)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
   assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
   assert.ok(tournaments.lateJoinOpen(t),'late joins are open while someone waits');
@@ -451,7 +459,7 @@ function settleAllActiveAsCreator(db, tournament) {
   const db=seed();
   while(db.users.length<7)db.users.push(user('usr_'+(db.users.length+1),'Extra'+db.users.length));
   const t=baseTournament('trn_late2',{lateJoinMinutes:60,maxEntrants:6,maxPlayers:8});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,5)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
   assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
   const waiting=tournaments.waitingNodes(t).map(n=>n.winnerEntrantId);
@@ -470,7 +478,7 @@ function settleAllActiveAsCreator(db, tournament) {
   // players wait for that one match, never for a new player, and never meet someone who is out.
   const db=seed();
   const t=baseTournament('trn_five',{prizeCents:3000,prizeSplit:tournaments.presetSplit('top8',3000),lateJoinMinutes:0});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,5)) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
   assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
   const r1=t.bracketStages[0];
@@ -523,7 +531,7 @@ function settleAllActiveAsCreator(db, tournament) {
   // 4 players with separate 3rd and 4th prizes: the two semi-final losers share 3rd-4th.
   const db=seed();
   const t=baseTournament('trn_split',{prizeCents:1000,prizeSplit:[{from:1,to:1,amountCents:500},{from:2,to:2,amountCents:300},{from:3,to:3,amountCents:150},{from:4,to:4,amountCents:50}]});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   for(let guard=0;guard<10&&t.status!=='completed';guard++){settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);}
@@ -536,7 +544,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testGroupMatesNeverMeetInFirstPlayoffRound() {
   const db=seed();
   const t=baseTournament('trn_apart',{format:'groups_bracket',maxEntrants:8,maxPlayers:8,prizeCents:0,groupSize:4,advancePerGroup:2,firstToGroups:3,firstToGroupsLabel:'3+2',firstTo:5,firstToLabel:'5'});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,8)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   const groupMatch=db.matches.find(m=>m.tournamentId===t.id);
@@ -560,7 +568,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testGroupTieBrokenByHeadToHead() {
   const db=seed();
   const t=baseTournament('trn_h2h',{format:'groups_bracket',maxEntrants:3,maxPlayers:3,groupSize:3,advancePerGroup:1});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,3)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   // Round robin of three: everyone wins once. The tie is broken by who beat whom.
@@ -574,7 +582,7 @@ function settleAllActiveAsCreator(db, tournament) {
   const v9=require('../lib/v9');
   const db=seed();
   const t=baseTournament('trn_noshow',{readyMinutes:5});
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,2)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   const match=db.matches.find(m=>m.tournamentId===t.id);
@@ -602,7 +610,7 @@ function settleAllActiveAsCreator(db, tournament) {
 (function testDisqualifiedWinnerGivesWalkover() {
   const db=seed();
   const t=baseTournament('trn_walkover');
-  db.tournaments.push(t);
+  db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
   // usr_1 (seed 1) plays usr_4; usr_2 v usr_3. usr_1 wins, then is disqualified before the final.

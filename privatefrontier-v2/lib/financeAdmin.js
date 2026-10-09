@@ -3,17 +3,25 @@
 //
 // Hard rules (docs/financial/FINANCIAL_SYSTEM.md sections 6, 10, 14):
 //   - Every change here needs the owner with a two-step code confirmed in the last few minutes.
-//   - Token grants are promotional. Paid (funded) Tokens and Real Money can only be granted
-//     from a verified funding source with enough money left. No such source can be typed in by
-//     hand: they are created by verified payments (phase F4). Without one, the grant is refused.
+//   - 1 Token = $1 of real backing. There are no promotional grants any more: backed Tokens and
+//     Real Money are only granted out of available business funds (settled money minus every
+//     obligation and the reserve, lib/economy.js). Without enough, the grant is refused.
+//   - Staff never create value: they grant only from a budget the owner funded in advance.
 //   - Big funded or Real Money grants wait (default 24 hours) and can be cancelled meanwhile.
 //   - Real money cannot be switched on until every launch condition is met.
-const { id, now, money, audit, notify, appendLedger } = require('./store');
+const { id, now, money, audit, notify } = require('./store');
 
 const DEFAULTS = {
   realMoneyEnabled: false,
   emergencyPause: false,
-  tokensPerUsd: 1,             // owner decision: 1 Token = $1; locked once the first paid Token exists
+  tokensPerUsd: 1,             // owner decision: 1 Token = $1 (fixed)
+  legacyTokensUsable: true,    // legacy (unbacked) Tokens: spendable on cosmetics and legacy matches until the owner freezes them
+  purchaseFeeMode: 'surcharge', // 'surcharge' adds the provider fee to the price; 'absorb' pays it from business funds
+  surchargeBlockedCountries: [],// countries where a surcharge is not allowed (the fee is absorbed there)
+  providerFees: {},            // { provider: { percentBps, fixedCents } } estimates until the provider reports the fee
+  payoutFees: {},              // { provider|default: { percentBps, fixedCents } } shown before a withdrawal
+  taxRules: [],                // [{ country, kind: vat|sales|withholding, basisPoints, appliesTo: [tokens, giftcards, products] }] — legal review needed
+  staffGrantMaxCents: 10000,   // largest single staff grant from a funded budget ($100)
   rateLockedAt: null,
   withdrawMinCents: 2000,
   withdrawMaxCents: 10000,
@@ -61,7 +69,7 @@ const NUMERIC = [
   ['delayThresholdCents', 'Delay grants from', 100, 10000000, 'usd'],
   ['delayHours', 'Delay length', 24, 168, 'hours'],
   ['mfaWindowMinutes', 'Minutes a two-step code stays valid', 1, 30, 'minutes'],
-  ['promoGrantMaxCents', 'Largest owner promo grant', 100, 100000000, 'tokens']
+  ['staffGrantMaxCents', 'Largest single staff grant (from a funded budget)', 100, 10000000, 'usd']
 ];
 
 function ensure(db) {
@@ -75,7 +83,10 @@ const FLOORS = { clearingDays: 7, winnerHoldDays: 3, newAccountWaitDays: 7, dest
 function settings(db) {
   const s = { ...DEFAULTS, ...(db.settings?.finance || {}), staffBudgets: { ...(db.settings?.finance?.staffBudgets || {}) } };
   for (const [k, min] of Object.entries(FLOORS)) s[k] = Math.max(min, Number(s[k]) || 0);
-  if (!Number(s.tokensPerUsd)) s.tokensPerUsd = DEFAULTS.tokensPerUsd;
+  s.tokensPerUsd = 1; // owner decision: 1 Token = $1 everywhere
+  s.purchaseFeeMode = s.purchaseFeeMode === 'absorb' ? 'absorb' : 'surcharge';
+  for (const k of ['surchargeBlockedCountries', 'taxRules']) s[k] = Array.isArray(s[k]) ? s[k] : [];
+  for (const k of ['providerFees', 'payoutFees']) s[k] = s[k] && typeof s[k] === 'object' ? s[k] : {};
   s.withdrawFeeCents = 0; // a TokenBlox withdrawal fee needs a separate owner decision
   s.secondApproverIds = Array.isArray(s.secondApproverIds) ? s.secondApproverIds : [];
   return s;
@@ -88,7 +99,8 @@ function launchChecklist(db) {
   const providers = require('./payments');
   return [
     ['legal', 'A lawyer approved real-money play for the allowed countries (owner records the approval)', Boolean(s.legalApprovedAt)],
-    ['rate', 'The Token price is set (Tokens per $1)', Number(s.tokensPerUsd) > 0],
+    ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
+    ['reserves', 'Settled money covers every obligation plus the reserve', require('./economy').position(db).healthy],
     ['payments', 'A payment provider approved TokenBlox in writing and is connected', providers.liveProviderConfigured()],
     ['payouts', 'A payout provider is connected (withdrawals)', providers.payoutProviderConfigured()],
     ['kyc', 'Identity and sanctions checks are connected', providers.kycProviderConfigured()],
@@ -117,12 +129,13 @@ function parseSettings(db, body) {
   }
   const merged = { ...s, ...next };
   if (merged.withdrawMinCents > merged.withdrawMaxCents) errors.push('The minimum withdrawal cannot be above the maximum.');
-  if (body.tokensPerUsd !== undefined && body.tokensPerUsd !== '') {
-    const rate = Number(body.tokensPerUsd);
-    if (s.rateLockedAt && rate !== Number(s.tokensPerUsd)) errors.push('The Token price is locked because paid Tokens exist. Changing it needs a reviewed migration.');
-    else if (!Number.isInteger(rate) || rate < 1 || rate > 1000) errors.push('Tokens per $1 must be a whole number from 1 to 1000.');
-    else next.tokensPerUsd = rate;
-  }
+  if (body.tokensPerUsd !== undefined && body.tokensPerUsd !== '' && Number(body.tokensPerUsd) !== 1) errors.push('The Token price is fixed: 1 Token = $1.');
+  if (body.legacyTokensUsable !== undefined) next.legacyTokensUsable = body.legacyTokensUsable === '1';
+  if (body.purchaseFeeMode !== undefined) next.purchaseFeeMode = body.purchaseFeeMode === 'absorb' ? 'absorb' : 'surcharge';
+  if (body.surchargeBlockedCountries !== undefined) next.surchargeBlockedCountries = String(body.surchargeBlockedCountries).toUpperCase().split(/[^A-Z]+/).filter((c) => /^[A-Z]{2}$/.test(c));
+  const fee = (pfx) => { const pct = Number(body[pfx + 'Percent'] || 0), fixed = Math.round(Number(body[pfx + 'Fixed'] || 0) * 100); if (!(pct >= 0 && pct <= 20) || !(fixed >= 0 && fixed <= 2000)) { errors.push('Fees must be 0–20% plus $0–$20.'); return null; } return { percentBps: Math.round(pct * 100), fixedCents: fixed }; };
+  if (body.providerFeeName) { const f = fee('providerFee'); if (f) next.providerFees = { ...s.providerFees, [String(body.providerFeeName).toLowerCase().replace(/[^a-z0-9_]/g, '')]: f }; }
+  if (body.payoutFeeName) { const f = fee('payoutFee'); if (f) next.payoutFees = { ...s.payoutFees, [String(body.payoutFeeName).toLowerCase().replace(/[^a-z0-9_]/g, '') || 'default']: f }; }
   return { errors, next };
 }
 
@@ -136,7 +149,6 @@ function saveSettings(db, owner, body) {
     if (want && !launchChecklist(db).every((c) => c.ok)) return { error: 'Real money cannot be switched on yet: every launch condition must be met first.' };
     next.realMoneyEnabled = want;
   }
-  if (paidTokensExist(db) && !before.rateLockedAt) next.rateLockedAt = now();
   db.settings.finance = { ...(db.settings.finance || {}), ...next };
   audit(db, { actorUserId: owner.id, action: 'finance_settings_updated', targetType: 'settings', targetId: 'finance', before, after: settings(db) });
   return { ok: true };
@@ -159,14 +171,14 @@ function recordLegalApproval(db, owner, note) {
   return { ok: true };
 }
 
-// ---- funding sources (filled by verified payments in phase F4) ----
+// ---- funding sources: verified owner deposits (capital orders, lib/payments.js) ----
+// Kept for traceability; what can be spent is the available business funds (lib/economy.js).
 function fundingSources(db) { return (ensure(db).fundingSources || []).filter((f) => f.verifiedAt && !f.revokedAt); }
-function fundingLeft(db, source) {
-  const used = ensure(db).grants.filter((g) => g.fundingSourceId === source.id && ['done', 'waiting'].includes(g.status)).reduce((s, g) => s + g.valueCents, 0);
-  return Math.max(0, Number(source.amountCents || 0) - used);
-}
+function fundingLeft(db) { return require('./economy').position(db).available; }
 
-// ---- staff promotional budgets ----
+// ---- staff budgets: funded in advance by the owner ----
+// The owner sets daily and monthly caps and moves business money into reserved:staff:<id>.
+// Staff grants are paid out of that reserve only; when it is empty, staff cannot grant.
 function setStaffBudget(db, owner, staff, dailyTokens, monthlyTokens) {
   const daily = Math.round(Number(dailyTokens) * 100), monthly = Math.round(Number(monthlyTokens) * 100);
   if (!Number.isInteger(daily) || !Number.isInteger(monthly) || daily < 0 || monthly < 0 || daily > 100000000 || monthly > 1000000000) return { error: 'Budgets are whole or decimal Token amounts from 0.' };
@@ -178,48 +190,72 @@ function setStaffBudget(db, owner, staff, dailyTokens, monthlyTokens) {
   return { ok: true };
 }
 function staffBudget(db, staffId) { return settings(db).staffBudgets[staffId] || null; }
-
-// ---- grants ----
-const KINDS = { promo_tokens: 'Promotional Tokens', funded_tokens: 'Paid (funded) Tokens', cash: 'Real Money' };
-
-function grant(db, owner, input, nowMs = Date.now()) {
+function fundStaffBudget(db, owner, staff, dollars, reason) {
   const roles = require('./roles');
-  if (!roles.isOwner(owner)) return { error: 'Only the owner can make financial grants here. Staff give promotional Tokens from the player page, within their budget.' };
+  if (!roles.isOwner(owner)) return { error: 'Only the owner can fund staff budgets.' };
+  if (!staff || !staff.isAdmin || roles.isOwner(staff)) return { error: 'Choose a staff member.' };
+  const cents = Math.round(Number(dollars) * 100);
+  const r = String(reason || '').trim();
+  if (r.length < 5) return { error: 'Write a reason (5 characters or more).' };
+  const res = require('./economy').reserve(db, { key: 'staff:' + staff.id, amountCents: cents, from: 'business', actorUserId: owner.id, reason: r });
+  if (res.error) return res;
+  audit(db, { actorUserId: owner.id, action: 'finance_staff_budget_funded', targetType: 'user', targetId: staff.id, after: { amountCents: cents, reservationId: res.reservation.id }, reason: r });
+  return { ok: true };
+}
+function defundStaffBudget(db, owner, staff, reason) {
+  if (!require('./roles').isOwner(owner)) return { error: 'Only the owner can do this.' };
+  const r = require('./economy').release(db, 'staff:' + staff.id, { actorUserId: owner.id, reason: String(reason || 'Budget returned') });
+  audit(db, { actorUserId: owner.id, action: 'finance_staff_budget_returned', targetType: 'user', targetId: staff.id, after: { releasedCents: r.releasedCents } });
+  return { ok: true, releasedCents: r.releasedCents };
+}
+function staffGrantedSince(db, staffId, sinceMs) { return (ensure(db).grants || []).filter((g) => g.kind === 'staff_tokens' && g.byUserId === staffId && Date.parse(g.createdAt) >= sinceMs && g.status === 'done').reduce((s2, g) => s2 + g.amountCents, 0); }
+// A staff grant: backed Tokens from the staff member's funded budget, within their caps.
+function staffGrant(db, staff, recipient, tokens, reason, nowMs = Date.now()) {
+  const amount = Math.round(Number(tokens) * 100);
+  const r = String(reason || '').trim().slice(0, 500);
+  const s = settings(db), b = staffBudget(db, staff.id), economy = require('./economy');
+  if (!recipient) return { error: 'Choose the player.' };
+  if (recipient.id === staff.id) return { error: 'You cannot grant to yourself.' };
+  if (!Number.isSafeInteger(amount) || amount <= 0) return { error: 'Enter an amount above 0.' };
+  if (amount > s.staffGrantMaxCents) return { error: 'One staff grant can be at most ' + money(s.staffGrantMaxCents) + '.' };
+  if (r.length < 5) return { error: 'Write a reason (5 characters or more).' };
+  if (!b) return { error: 'You have no grant budget. The owner sets and funds staff budgets.' };
+  if (b.dailyCents && staffGrantedSince(db, staff.id, nowMs - 86400000) + amount > b.dailyCents) return { error: 'This would pass your daily grant limit.' };
+  if (b.monthlyCents && staffGrantedSince(db, staff.id, nowMs - 30 * 86400000) + amount > b.monthlyCents) return { error: 'This would pass your monthly grant limit.' };
+  const record = { id: id('grt'), kind: 'staff_tokens', recipientId: recipient.id, amountCents: amount, valueCents: amount, reason: r, byUserId: staff.id, createdAt: new Date(nowMs).toISOString(), status: 'done', fundingSourceId: 'staff:' + staff.id, transactionIds: [] };
+  const paid = economy.payFromReserve(db, 'staff:' + staff.id, { userId: recipient.id, amountCents: amount, type: 'staff_grant', fundingRef: 'staffgrant:' + record.id, idemKey: 'grant:' + record.id, note: r, actorUserId: staff.id });
+  if (paid.error) return { error: paid.error };
+  record.transactionIds.push(paid.transaction.id);
+  ensure(db).grants.push(record);
+  audit(db, { actorUserId: staff.id, action: 'finance_staff_grant', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, amountCents: amount, fundingSource: 'staff budget', transactionId: paid.transaction.id }, reason: r });
+  notify(db, recipient.id, 'wallet', 'You received Tokens', money(amount) + ' · ' + r, '/wallet');
+  return { ok: true, grant: record };
+}
+
+// ---- owner grants ----
+const KINDS = { funded_tokens: 'Backed Tokens', cash: 'Real Money' };
+
+// Backed Tokens or Real Money from available business funds. The money is set aside at once
+// (reserved:grant:<id>), so a waiting grant cannot be promised twice; cancelling returns it.
+function grant(db, owner, input, nowMs = Date.now()) {
+  const roles = require('./roles'), economy = require('./economy');
+  if (!roles.isOwner(owner)) return { error: 'Only the owner can make financial grants here. Staff grant from the budget the owner funded for them.' };
   const kind = Object.keys(KINDS).includes(String(input.kind)) ? String(input.kind) : null;
   const recipient = (db.users || []).find((u) => u.id === String(input.recipientId || ''));
   const reason = String(input.reason || '').trim().slice(0, 500), reference = String(input.reference || '').trim().slice(0, 120);
   const amount = Math.round(Number(input.amount) * 100);
-  if (!kind) return { error: 'Choose what to grant.' };
+  if (!kind) return { error: 'Choose what to grant (backed Tokens or Real Money). Unbacked Tokens no longer exist.' };
   if (!recipient) return { error: 'Choose the player.' };
   if (recipient.id === owner.id) return { error: 'You cannot grant to your own account.' };
   if (!Number.isSafeInteger(amount) || amount <= 0) return { error: 'Enter an amount above 0.' };
   if (reason.length < 5) return { error: 'Write a reason (5 characters or more).' };
-  const s = settings(db), fin = ensure(db);
-  const record = { id: id('grt'), kind, recipientId: recipient.id, amountCents: amount, valueCents: 0, reason, reference: reference || null, byUserId: owner.id, createdAt: new Date(nowMs).toISOString(), status: 'done', fundingSourceId: null, transactionIds: [], mfa: true };
-
-  if (kind === 'promo_tokens') {
-    if (amount > s.promoGrantMaxCents) return { error: 'One promotional grant can be at most ' + money(s.promoGrantMaxCents) + ' (Financial settings).' };
-    const tx = appendLedger(db, { userId: recipient.id, amountCents: amount, type: 'promo_grant', pool: 'promo', note: reason, actorUserId: owner.id });
-    record.transactionIds.push(tx.id);
-    fin.grants.push(record);
-    audit(db, { actorUserId: owner.id, action: 'finance_grant', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind, amountCents: amount, transactionId: tx.id, reference: record.reference }, reason });
-    notify(db, recipient.id, 'wallet', 'You received Tokens', money(amount) + ' (promotional) · ' + reason, '/wallet');
-    if (amount >= 100000) require('./security').logEvent(db, { type: 'large_promo_grant', severity: 'medium', userId: owner.id, detail: '@' + owner.username + ' granted ' + money(amount) + ' (promotional) to @' + recipient.username + ': ' + reason.slice(0, 120) });
-    return { ok: true, grant: record, message: money(amount) + ' promotional Tokens granted to @' + recipient.username + '.' };
-  }
-
-  // Paid Tokens or Real Money: only from verified business money that is still available.
   if (kind === 'cash' && !realMoneyActive(db)) return { error: 'Real Money cannot be granted while real money is switched off.' };
-  const rate = Number(s.tokensPerUsd);
-  if (kind === 'funded_tokens' && !(rate > 0)) return { error: 'Set the Token price first (Financial settings).' };
-  // Value in US cents: Real Money is already cents; paid Tokens are worth tokens / rate.
-  const valueCents = kind === 'cash' ? amount : Math.ceil(amount / rate);
-  const source = fundingSources(db).find((f) => f.id === String(input.fundingSourceId || ''));
-  if (!source) return { error: 'No verified funding source was chosen. Paid Tokens and Real Money can only come from verified business money (a confirmed payment into the promotion reserve). Typing an amount can never create it.' };
-  const left = fundingLeft(db, source);
-  if (left < valueCents) return { error: 'That funding source has only $' + (left / 100).toFixed(2) + ' left; this grant needs $' + (valueCents / 100).toFixed(2) + '.' };
-  record.valueCents = valueCents;
-  record.fundingSourceId = source.id;
+  const s = settings(db), fin = ensure(db);
+  const valueCents = amount; // 1 Token = $1, Real Money is already in cents
+  const record = { id: id('grt'), kind, recipientId: recipient.id, amountCents: amount, valueCents, reason, reference: reference || null, byUserId: owner.id, createdAt: new Date(nowMs).toISOString(), status: 'done', fundingSourceId: 'business', transactionIds: [], mfa: true };
+  const held = economy.reserve(db, { key: 'grant:' + record.id, amountCents: valueCents, from: 'business', actorUserId: owner.id, reason });
+  if (held.error) return { error: held.error };
+  record.reservationId = held.reservation.id;
   if (valueCents >= s.delayThresholdCents) {
     record.status = 'waiting';
     record.executeAfter = new Date(nowMs + s.delayHours * 3600000).toISOString();
@@ -227,7 +263,7 @@ function grant(db, owner, input, nowMs = Date.now()) {
     // With independent approvers chosen (optional), the grant also needs one of them to approve.
     const needsApproval = s.secondApproverIds.length > 0;
     fin.pendingActions.push({ id: id('pact'), kind: 'grant', grantId: record.id, createdAt: record.createdAt, executeAfter: record.executeAfter, status: 'waiting', byUserId: owner.id, needsApproval, approvedBy: null, approvedAt: null });
-    audit(db, { actorUserId: owner.id, action: 'finance_grant_queued', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind, amountCents: amount, valueCents, executeAfter: record.executeAfter }, reason });
+    audit(db, { actorUserId: owner.id, action: 'finance_grant_queued', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind, amountCents: amount, valueCents, executeAfter: record.executeAfter, fundingSource: 'business funds' }, reason });
     notify(db, owner.id, 'security', 'Big grant waiting', KINDS[kind] + ' for @' + recipient.username + ' runs at ' + record.executeAfter + ' unless you cancel it.', '/admin/finance#pending');
     return { ok: true, grant: record, message: 'Grant waiting ' + s.delayHours + ' hours (it can be cancelled until then).' };
   }
@@ -235,22 +271,25 @@ function grant(db, owner, input, nowMs = Date.now()) {
   return executeGrant(db, record);
 }
 
-// Runs a funded or Real Money grant: checks the source again at the moment it runs.
+// Pays a grant out of its reservation.
 function executeGrant(db, record) {
+  const economy = require('./economy');
   const recipient = (db.users || []).find((u) => u.id === record.recipientId);
-  const source = fundingSources(db).find((f) => f.id === record.fundingSourceId);
-  const own = record.status === 'waiting' ? record.valueCents : 0; // a waiting grant already counts against its source
-  if (!recipient || !source || fundingLeft(db, source) + own < record.valueCents) { record.status = 'failed'; record.failedReason = 'The funding source no longer covers this grant.'; return { error: record.failedReason }; }
+  if (!recipient) { record.status = 'failed'; record.failedReason = 'The player no longer exists.'; economy.release(db, 'grant:' + record.id, { reason: 'grant failed' }); return { error: record.failedReason }; }
+  let txId = null;
   if (record.kind === 'cash') {
-    // Real Money ledger postings arrive with the finance journal (phase F5).
-    record.status = 'failed'; record.failedReason = 'Real Money grants need the Real Money wallet (phase F5).'; return { error: record.failedReason };
+    const s = settings(db);
+    require('./journal').post(db, { kind: 'cash_grant', idemKey: 'grant:' + record.id + ':cash', refs: { grantId: record.id, userId: recipient.id }, lines: [{ account: 'reserved:grant:' + record.id, currency: 'USD', amount: record.valueCents }, { account: 'player:' + recipient.id + ':cash:hold', currency: 'USD', amount: -record.valueCents }] });
+    const f = ensure(db); f.cashHolds = Array.isArray(f.cashHolds) ? f.cashHolds : [];
+    f.cashHolds.push({ id: id('chold'), userId: recipient.id, amountCents: record.valueCents, grantId: record.id, reason: 'Owner grant', releaseAt: new Date(Date.now() + s.winnerHoldDays * 86400000).toISOString(), releasedAt: null, review: false });
+  } else {
+    const paid = economy.payFromReserve(db, 'grant:' + record.id, { userId: recipient.id, amountCents: record.amountCents, type: 'funded_grant', fundingRef: 'grant:' + record.id + '|business', idemKey: 'grant:' + record.id, note: record.reason, actorUserId: record.byUserId });
+    if (paid.error) { record.status = 'failed'; record.failedReason = paid.error; return { error: paid.error }; }
+    txId = paid.transaction.id;
   }
-  const tx = require('./finance').credit(db, { userId: recipient.id, amountCents: record.amountCents, type: 'funded_grant', pool: 'funded', fundingRef: 'grant:' + record.id + '|source:' + source.id, note: record.reason, actorUserId: record.byUserId, idemKey: 'grant:' + record.id });
-  // The verified money behind the grant now backs the recipient's purchased Tokens.
-  require('./journal').post(db, { kind: 'funded_grant', idemKey: 'grant:' + record.id + ':backing', refs: { grantId: record.id, fundingSourceId: source.id, userId: recipient.id }, lines: [{ account: 'expense:funded_grants', currency: 'USD', amount: record.valueCents }, { account: 'player:' + recipient.id + ':token_backing', currency: 'USD', amount: -record.valueCents }] });
-  record.status = 'done'; record.doneAt = now(); record.transactionIds.push(tx.id);
-  audit(db, { actorUserId: record.byUserId, action: 'finance_grant', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind: record.kind, amountCents: record.amountCents, valueCents: record.valueCents, fundingSourceId: source.id, transactionId: tx.id }, reason: record.reason });
-  notify(db, recipient.id, 'wallet', 'You received Tokens', money(record.amountCents) + ' · ' + record.reason, '/wallet');
+  record.status = 'done'; record.doneAt = now(); if (txId) record.transactionIds.push(txId);
+  audit(db, { actorUserId: record.byUserId, action: 'finance_grant', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind: record.kind, amountCents: record.amountCents, valueCents: record.valueCents, fundingSource: 'business funds', transactionId: txId }, reason: record.reason });
+  notify(db, recipient.id, 'wallet', record.kind === 'cash' ? 'You received Real Money' : 'You received Tokens', (record.kind === 'cash' ? '$' + (record.valueCents / 100).toFixed(2) : money(record.amountCents)) + ' · ' + record.reason, '/wallet');
   return { ok: true, grant: record, message: 'Grant done.' };
 }
 
@@ -260,7 +299,7 @@ function cancelPending(db, owner, actionId, reason) {
   if (!a || a.status !== 'waiting') return { error: 'That action is not waiting any more.' };
   a.status = 'cancelled'; a.cancelledAt = now(); a.cancelledBy = owner.id;
   const g = fin.grants.find((x) => x.id === a.grantId);
-  if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; }
+  if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; require('./economy').release(db, 'grant:' + g.id, { actorUserId: owner.id, reason: 'grant cancelled' }); }
   audit(db, { actorUserId: owner.id, action: 'finance_pending_cancelled', targetType: 'finance_action', targetId: a.id, reason: String(reason || '').slice(0, 300) });
   return { ok: true };
 }
@@ -291,7 +330,7 @@ function decidePending(db, approver, actionId, approve, reason) {
   const r = String(reason || '').trim();
   if (r.length < 5) return { error: 'Write a reason.' };
   if (approve) { a.approvedBy = approver.id; a.approvedAt = now(); }
-  else { a.status = 'cancelled'; a.cancelledAt = now(); a.cancelledBy = approver.id; const g = fin.grants.find((x) => x.id === a.grantId); if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; } }
+  else { a.status = 'cancelled'; a.cancelledAt = now(); a.cancelledBy = approver.id; const g = fin.grants.find((x) => x.id === a.grantId); if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; require('./economy').release(db, 'grant:' + g.id, { actorUserId: approver.id, reason: 'grant rejected' }); } }
   audit(db, { actorUserId: approver.id, action: approve ? 'finance_pending_approved' : 'finance_pending_rejected', targetType: 'finance_action', targetId: a.id, reason: r });
   return { ok: true };
 }
@@ -312,4 +351,4 @@ function runDueActions(db, nowMs = Date.now()) {
   return changed;
 }
 
-module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, paidTokensExist, saveSettings, setEmergencyPause, recordLegalApproval, fundingSources, fundingLeft, setStaffBudget, staffBudget, grant, executeGrant, cancelPending, runDueActions };
+module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, paidTokensExist, saveSettings, setEmergencyPause, recordLegalApproval, fundingSources, fundingLeft, setStaffBudget, staffBudget, fundStaffBudget, defundStaffBudget, staffGrant, grant, executeGrant, cancelPending, runDueActions };

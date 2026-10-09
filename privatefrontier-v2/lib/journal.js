@@ -84,6 +84,16 @@ function balances(db, currency = 'USD') {
 }
 
 // Integrity: seals, balance per entry and per currency, unique idempotency keys.
+// First start with a permanent key on data written without one (the preview's dummy data):
+// seals the journal once, exactly like the Token ledger. Never touches a journal that already
+// has a seal, so an edit to real records can never be re-blessed this way.
+function sealFirstTime(db) {
+  const list = journal(db);
+  if (!list.length || list.some((e) => e.seal) || !require('./security').hasPermanentKey()) return false;
+  let prev = '';
+  for (const e of list) { e.seal = sealOf(prev, e); prev = e.seal; }
+  return true;
+}
 function verify(db) {
   const issues = [];
   const list = journal(db);
@@ -104,4 +114,4 @@ function verify(db) {
   return issues;
 }
 
-module.exports = { CURRENCIES, post, balance, balancePrefix, balances, verify, journal };
+module.exports = { sealFirstTime, CURRENCIES, post, balance, balancePrefix, balances, verify, journal };

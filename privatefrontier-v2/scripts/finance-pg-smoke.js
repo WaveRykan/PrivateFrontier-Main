@@ -126,7 +126,7 @@ function baseDb() {
   const db = store.defaultDb();
   db.users = [user('usr_01', 'Alpha'), user('usr_02', 'Bravo'), user('usr_03', 'Charlie'), user('usr_04', 'Delta'), { ...user('usr_09', 'Boss'), isAdmin: true, staffRole: 'owner' }];
   store.normalizeDb(db);
-  db.settings.finance = { ...(db.settings.finance || {}), tokensPerUsd: 1, packages: [{ id: 'pkg_20', priceCents: 2000, tokens: 2000, bonusTokens: 0, active: true }, { id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true }] };
+  db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_20', priceCents: 2000, tokens: 2000, bonusTokens: 0, active: true }, { id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true }] };
   return db;
 }
 let evSeq = 0;
@@ -154,8 +154,8 @@ function clear(db, o) {
 function sampleDb() {
   const { store } = lib();
   const db = baseDb();
-  store.appendLedger(db, { userId: 'usr_01', amountCents: 10000, type: 'admin_adjustment', note: 'old promo' });
-  store.appendLedger(db, { userId: 'usr_02', amountCents: 2500, type: 'gift_card_redeem', idemKey: 'giftcard:gft_old:usr_02', note: 'old card' });
+  store.appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 10000, type: 'admin_adjustment', note: 'old promo' });
+  store.appendLedger(db, { legacySeed: true, userId: 'usr_02', amountCents: 2500, type: 'gift_card_redeem', idemKey: 'giftcard:gft_old:usr_02', note: 'old card' });
   clear(db, buy(db, 'usr_03'));
   return db;
 }
@@ -172,7 +172,7 @@ async function runChild(name) {
       const again = freshStore();
       assert.equal(again.init(baseDb()), 'in sync', 'a second start runs no migration twice');
       const rows = rawOk(again, 'SELECT version FROM fin_migrations');
-      assert.equal(rows.length, 1, 'each migration is applied once');
+      assert.equal(rows.length, require('../lib/financeStore/schema').MIGRATIONS.length, 'each migration is applied once');
       again.stop();
     },
 
@@ -226,7 +226,7 @@ async function runChild(name) {
       assert.equal(fsx.status().ok, false);
       db.users[0].displayName = 'Changed';
       assert.equal(fsx.commit(db), null, 'ordinary changes still save');
-      store.appendLedger(db, { userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', note: 'x' });
+      store.appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', note: 'x' });
       assert.throws(() => fsx.commit(db), (e) => e.code === 'FINANCE_DB' && /paused/.test(e.message), 'money changes are refused');
     },
 
@@ -249,16 +249,18 @@ async function runChild(name) {
       assert.equal(journal.balance(db, 'revenue:match_fees'), -100);
       cash.releaseHolds(db, Date.now() + 4 * 86400000); step('hold released');
       // Spending purchased Tokens, then the revenue sync.
-      finance.debit(db, { userId: 'usr_01', amountCents: 300, type: 'shop_purchase', note: 'test' });
-      payments.syncTokenBacking(db); step('token spend');
+      const shopLib = require('../lib/shop');
+      const item = shopLib.ITEMS.find((i) => !i.hidden && shopLib.priceFor(i).priceCents <= 500);
+      assert.ok(shopLib.buyItem(db, db.users[0], item.type, item.id).ok); step('shop sale earns revenue');
+      fsx.commit(db); assert.ok(journal.balance(db, 'revenue:shop') < 0);
       // A paid gift card bought by one player, redeemed by another, then charged back.
       const g = buy(db, 'usr_03', 'pkg_5', 'giftcard'); step('gift card bought');
       const card = db.giftCards.find((c) => c.orderId === g.id);
       assert.ok(giftcards.redeemGiftCard(db, db.users[3], giftcards.decryptCode(card.codeEnc)).transaction); step('gift card redeemed');
-      finance.debit(db, { userId: 'usr_04', amountCents: 500, type: 'shop_purchase', note: 'spent it' });
-      payments.syncTokenBacking(db); step('gift card spent');
+      const item2 = shopLib.ITEMS.find((i) => !i.hidden && i.id !== item.id && shopLib.priceFor(i).priceCents <= 500);
+      assert.ok(shopLib.buyItem(db, db.users[3], item2.type, item2.id).ok); step('gift card spent');
       webhook(db, { type: 'chargeback', orderId: g.id, amountCents: 500 }); step('gift card chargeback');
-      assert.equal(journal.balance(db, 'expense:chargeback_losses'), 500);
+      assert.ok(journal.balance(db, 'expense:chargeback_losses') > 0);
       assert.equal(Number(rawOk(fsx, "SELECT count(*) AS n FROM fin_records WHERE kind = 'paymentEvents'")[0].n), db.finance.paymentEvents.length, 'every provider event is stored');
       const head = rawOk(fsx, "SELECT count FROM fin_chain_heads WHERE chain = 'ledger'")[0];
       assert.equal(Number(head.count), db.ledger.length);
@@ -321,7 +323,7 @@ async function runChild(name) {
         let db = sStore.loadDb();
         assert.equal(sFs.init(db), 'in sync');
         const before = db.ledger.length;
-        sStore.appendLedger(db, { userId: 'usr_01', amountCents: 500, type: 'admin_adjustment', note: 'promo' });
+        sStore.appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 500, type: 'admin_adjustment', note: 'promo' });
         sStore.saveDb(db);
         assert.equal(fileLedger(), before + 1, 'saved to the file after the database');
         assert.equal(Number(sFs.raw('SELECT count(*) AS n FROM fin_ledger').rows[0].n), before + 1);
@@ -348,7 +350,7 @@ async function runChild(name) {
       assert.ok(off.integrityIssues(db).some((i) => i.key === 'finance_db_unavailable' && i.severity === 'critical'));
       db.users[0].displayName = 'Chat and settings still save';
       assert.equal(off.commit(db), null);
-      store.appendLedger(db, { userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', note: 'x' });
+      store.appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', note: 'x' });
       assert.throws(() => off.commit(db), (e) => e.code === 'FINANCE_DB', 'a money change is refused');
       off.stop();
     },

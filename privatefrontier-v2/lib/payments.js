@@ -68,15 +68,15 @@ function canMove(order, to) { return (TRANSITIONS[order.status] || []).includes(
 
 // ---------------- packages and orders ----------------
 // Packages live in settings.finance.packages: { id, tokens, priceCents, bonusTokens, active }.
-// Purchased Tokens must equal the price × the Token price exactly; any extra is a promotional
-// bonus and is credited as promo.
+// 1 Token = $1: purchased Tokens equal the price exactly. A bonus is only given when TokenBlox
+// can back it from available business funds at the moment of payment (otherwise it is skipped
+// and the order says so); it is never unbacked.
 function packages(db) { return (db.settings?.finance?.packages || []).filter((p) => p && p.active !== false); }
 function validatePackage(db, p) {
   const rate = Number(require('./financeAdmin').settings(db).tokensPerUsd);
-  if (!(rate > 0)) return 'Set the Token price first.';
   if (!Number.isSafeInteger(p.priceCents) || p.priceCents < 100 || p.priceCents > 100000) return 'Package prices are $1 to $1,000.';
   // tokens are in 1/100 units: $1 = rate Tokens = rate*100 units.
-  if (p.tokens !== p.priceCents * rate) return 'A package gives exactly ' + rate + ' Tokens per $1 (add any extra as a bonus).';
+  if (p.tokens !== p.priceCents * rate) return 'A package gives exactly ' + rate + ' Token' + (rate === 1 ? '' : 's') + ' per $1 (add any extra as a funded bonus).';
   if (!Number.isSafeInteger(p.bonusTokens || 0) || (p.bonusTokens || 0) < 0) return 'The bonus must be 0 or more.';
   return '';
 }
@@ -94,12 +94,36 @@ function setPackages(db, owner, list) {
   return { ok: true };
 }
 
-// kind 'tokens' (for yourself) or 'giftcard' (a single-use code for someone else).
-function createOrder(db, user, { packageId, kind = 'tokens', providerName, termsVersion }) {
-  const p = packages(db).find((x) => x.id === packageId);
-  if (!p) return { error: 'That package is not on sale.' };
-  const err = validatePackage(db, p);
-  if (err) return { error: 'That package is not available right now.' };
+// Things TokenBlox sells directly for money (no Tokens in between): VIP and shop items.
+function product(db, sku) {
+  const shop = require('./shop');
+  if (sku === 'vip') { const s = shop.shopSettings(db); return { sku, name: 'VIP for ' + s.vipDays + ' days', priceCents: s.vipCents, category: 'vip', deferDays: s.vipDays }; }
+  const m = /^item:([a-z]+):([A-Za-z0-9_-]+)$/.exec(String(sku || ''));
+  if (m) { const item = shop.findItem(m[1], m[2]); if (item && !item.hidden) return { sku, name: item.name, priceCents: shop.priceFor(item).priceCents, category: 'shop', deferDays: 0 }; }
+  return null;
+}
+
+// kind 'tokens' (for yourself), 'giftcard' (a single-use code for someone else), 'product'
+// (VIP or a shop item paid directly) or 'capital' (the owner paying business money in).
+// Price, fee and tax are decided here on the server; the provider must confirm exactly the total.
+function createOrder(db, user, { packageId, kind = 'tokens', providerName, termsVersion, sku = null, amountCents = null }) {
+  const economy = require('./economy'), roles = require('./roles');
+  kind = ['tokens', 'giftcard', 'product', 'capital'].includes(kind) ? kind : 'tokens';
+  let base, tokens = 0, bonus = 0, pkg = null, prod = null;
+  if (kind === 'capital') {
+    if (!roles.isOwner(user)) return { error: 'Only the owner can pay money into the business.' };
+    base = Math.round(Number(amountCents));
+    if (!Number.isSafeInteger(base) || base < 100 || base > 10000000) return { error: 'Business deposits are $1 to $100,000.' };
+  } else if (kind === 'product') {
+    prod = product(db, sku);
+    if (!prod) return { error: 'That product is not on sale.' };
+    base = prod.priceCents;
+  } else {
+    pkg = packages(db).find((x) => x.id === packageId);
+    if (!pkg) return { error: 'That package is not on sale.' };
+    if (validatePackage(db, pkg)) return { error: 'That package is not available right now.' };
+    base = pkg.priceCents; tokens = pkg.tokens; bonus = pkg.bonusTokens || 0;
+  }
   if (!provider(providerName)) return { error: 'That payment method is not available.' };
   if (!termsVersion) return { error: 'Accept the payment terms first.' };
   if (onHold(db, user.id)) return { error: 'Your account has a payment hold. Contact support.' };
@@ -107,11 +131,17 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   // Card-testing protection: at most 5 unpaid orders in an hour.
   const hourAgo = Date.now() - 3600000;
   if (f.orders.filter((o) => o.userId === user.id && o.status === 'created' && Date.parse(o.createdAt) > hourAgo).length >= 5) return { error: 'Too many unfinished payments. Wait an hour or finish the ones you started.' };
-  const order = { id: id('ord'), userId: user.id, kind: kind === 'giftcard' ? 'giftcard' : 'tokens', packageId: p.id, tokens: p.tokens, bonusTokens: p.bonusTokens || 0, priceCents: p.priceCents, currency: 'USD', provider: providerName, status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
+  const fee = economy.purchaseFee(db, user, providerName, base);
+  const surcharge = kind === 'capital' ? 0 : fee.surchargeCents;
+  // A fee TokenBlox absorbs must be paid from money it really has, so the Tokens stay fully backed.
+  if (kind !== 'capital' && fee.absorbedCents > 0) { const problem = economy.fundingProblem(db, fee.absorbedCents); if (problem) return { error: 'Purchases are paused: TokenBlox cannot cover the payment fee right now.' }; }
+  const tax = kind === 'capital' ? { cents: 0, country: null } : economy.taxFor(db, user, base, kind === 'giftcard' ? 'giftcards' : kind === 'product' ? 'products' : 'tokens');
+  const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
   f.orders.push(order);
-  audit(db, { actorUserId: user.id, action: 'order_created', targetType: 'order', targetId: order.id, after: { kind: order.kind, priceCents: order.priceCents, tokens: order.tokens, provider: providerName } });
+  audit(db, { actorUserId: user.id, action: 'order_created', targetType: 'order', targetId: order.id, after: { kind: order.kind, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, totalCents: order.totalCents, tokens: order.tokens, sku: order.sku, provider: providerName } });
   return { order, url: PROVIDERS[providerName].checkoutUrl(order) };
 }
+function totalOf(order) { return Number(order.totalCents || order.priceCents); }
 
 // ---------------- webhooks ----------------
 // Verifies, de-duplicates and applies one provider event. Returns { status, message } for the
@@ -130,7 +160,7 @@ function receiveWebhook(db, providerName, raw, headers, nowMs = Date.now()) {
   if (!/^[A-Za-z0-9_.:-]{6,100}$/.test(eventId)) return { status: 400, message: 'Missing event id.' };
   const f = fin(db);
   if (f.paymentEvents.some((e) => e.provider === providerName && e.eventId === eventId)) return { status: 200, message: 'Already processed.' };
-  const record = { id: id('pev'), provider: providerName, eventId, type: String(ev.type || ''), orderId: String(ev.orderId || ''), txnId: String(ev.txnId || ''), amountCents: Number(ev.amountCents), currency: String(ev.currency || ''), feeCents: Number(ev.feeCents || 0), receivedAt: new Date(nowMs).toISOString() };
+  const record = { id: id('pev'), provider: providerName, eventId, type: String(ev.type || ''), orderId: String(ev.orderId || ''), txnId: String(ev.txnId || ''), destinationId: ev.destinationId ? String(ev.destinationId) : null, amountCents: Number(ev.amountCents), currency: String(ev.currency || ''), feeCents: Number(ev.feeCents || 0), receivedAt: new Date(nowMs).toISOString() };
   const r = applyEvent(db, record, nowMs);
   record.result = r.error ? 'refused: ' + r.error : 'applied';
   f.paymentEvents.push(record);
@@ -144,10 +174,19 @@ function applyEvent(db, ev, nowMs = Date.now()) {
   const f = fin(db);
   // Payout confirmations (withdrawals): only a verified provider event completes or fails one.
   if (ev.type === 'payout.paid' || ev.type === 'payout.failed') {
+    // Every detail must match what TokenBlox sent: the provider, the withdrawal, the provider's
+    // payout reference, the destination, the currency and the exact amount paid out. A forged,
+    // replayed (event ids are unique) or mismatched confirmation never completes a payout.
     const w = (f.withdrawals || []).find((x) => x.id === ev.orderId);
     if (!w) return { error: 'unknown withdrawal' };
-    if (Number(ev.amountCents) !== w.amountCents) return { error: 'payout amount does not match' };
-    return require('./cash').applyPayoutResult(db, w, ev.type === 'payout.paid' ? 'paid' : 'failed', 'webhook ' + ev.eventId);
+    const cash = require('./cash');
+    const po = cash.PAYOUTS[w.payoutProvider || ''];
+    if (!po || po.webhookProvider !== ev.provider) return { error: 'payout confirmation from the wrong provider' };
+    if (!w.payoutRef || ev.txnId !== w.payoutRef) return { error: 'payout reference does not match' };
+    if ((ev.destinationId || null) !== (w.destinationId || null)) return { error: 'payout destination does not match' };
+    if (ev.currency !== 'USD') return { error: 'payout currency does not match' };
+    if (Number(ev.amountCents) !== Number(w.payoutCents ?? w.amountCents)) return { error: 'payout amount does not match' };
+    return cash.applyPayoutResult(db, w, ev.type === 'payout.paid' ? 'paid' : 'failed', 'webhook ' + ev.eventId, { actualFeeCents: ev.feeCents });
   }
   const order = f.orders.find((o) => o.id === ev.orderId);
   if (!order) return { error: 'unknown order' };
@@ -161,20 +200,29 @@ function applyEvent(db, ev, nowMs = Date.now()) {
   if (!moveTo) return { error: 'unknown event type' };
   if (order.status === moveTo) return { ok: true, noop: true };
   if (!canMove(order, moveTo)) return { error: 'order is ' + order.status + ', cannot become ' + moveTo };
-  if (['captured', 'refunded', 'chargeback', 'settled'].includes(ev.type) && (ev.amountCents !== order.priceCents || ev.currency !== order.currency)) return { error: 'amount or currency does not match the order' };
+  if (['captured', 'refunded', 'chargeback', 'settled'].includes(ev.type) && (ev.amountCents !== totalOf(order) || ev.currency !== order.currency)) return { error: 'amount or currency does not match the order' };
   // A processing fee is below the price; a chargeback fee can be higher than a small purchase.
-  const feeCap = ev.type === 'chargeback' ? 10000 : order.priceCents - 1;
+  const feeCap = ev.type === 'chargeback' ? 10000 : totalOf(order) - 1;
   const fee = Number.isSafeInteger(ev.feeCents) && ev.feeCents >= 0 && ev.feeCents <= feeCap ? ev.feeCents : 0;
   const prov = 'provider:' + order.provider;
   const backing = order.kind === 'giftcard' ? 'giftcard:' + order.id + ':backing' : 'player:' + order.userId + ':token_backing';
 
   if (ev.type === 'captured') {
     order.providerTxnId = ev.txnId || null;
-    journal.post(db, { kind: 'payment_captured', idemKey: 'order:' + order.id + ':captured', refs: { orderId: order.id, provider: order.provider, txnId: ev.txnId }, lines: [{ account: prov + ':clearing', currency: 'USD', amount: order.priceCents }, { account: backing, currency: 'USD', amount: -order.priceCents }] });
+    // Everything the payer paid is accounted for: the Token backing (or gift card, product,
+    // owner capital), the tax owed to the authority and the fee surcharge, each on its own line.
+    let saleId = null;
+    const target = order.kind === 'capital' ? 'equity:owner_capital' : order.kind === 'product' ? 'deferred:sale:' + (saleId = id('sho')) : backing;
+    const lines = [{ account: prov + ':clearing', currency: 'USD', amount: totalOf(order) }, { account: target, currency: 'USD', amount: -order.priceCents }];
+    if (order.taxCents) lines.push({ account: 'tax:payable:' + (order.taxCountry || 'XX'), currency: 'USD', amount: -order.taxCents });
+    if (order.surchargeCents) lines.push({ account: 'revenue:purchase_fees', currency: 'USD', amount: -order.surchargeCents });
+    journal.post(db, { kind: 'payment_captured', idemKey: 'order:' + order.id + ':captured', refs: { orderId: order.id, provider: order.provider, txnId: ev.txnId }, lines });
     if (order.kind === 'tokens') creditOrder(db, order, order.userId, 'funded_pending');
-    else createPaidCard(db, order);
+    else if (order.kind === 'giftcard') createPaidCard(db, order);
+    else if (order.kind === 'capital') { fin(db).fundingSources.push({ id: id('fsrc'), orderId: order.id, label: 'Owner deposit ' + order.id, amountCents: order.priceCents, verifiedAt: now() }); audit(db, { actorUserId: order.userId, action: 'business_capital_received', targetType: 'order', targetId: order.id, after: { amountCents: order.priceCents } }); }
+    else fulfilProduct(db, order, saleId, nowMs);
   } else if (ev.type === 'settled') {
-    const lines = [{ account: prov + ':settled', currency: 'USD', amount: order.priceCents - fee }, { account: prov + ':clearing', currency: 'USD', amount: -order.priceCents }];
+    const lines = [{ account: prov + ':settled', currency: 'USD', amount: totalOf(order) - fee }, { account: prov + ':clearing', currency: 'USD', amount: -totalOf(order) }];
     if (fee) lines.push({ account: 'expense:provider_fees', currency: 'USD', amount: fee });
     journal.post(db, { kind: 'payment_settled', idemKey: 'order:' + order.id + ':settled', refs: { orderId: order.id }, lines });
     order.settledAt = new Date(nowMs).toISOString();
@@ -197,15 +245,48 @@ function applyEvent(db, ev, nowMs = Date.now()) {
 function setStatus(order, status, nowMs) { order.status = status; order.history = [...(order.history || []), { status, at: new Date(nowMs).toISOString() }]; }
 
 // Tokens for an order: funded_pending (or funded once cleared) for the buyer or redeemer, plus
-// any promotional bonus. Each can only happen once (idempotency keys).
+// any bonus that TokenBlox can back from available business funds. Each can only happen once
+// (idempotency keys).
 function creditOrder(db, order, userId, pool) {
   const finance = require('./finance');
   const tx = finance.credit(db, { userId, amountCents: order.tokens, type: 'payment_credit', pool, fundingRef: 'order:' + order.id, idemKey: 'order:' + order.id + ':credit', note: 'Token purchase (' + money(order.tokens) + ' for $' + (order.priceCents / 100).toFixed(2) + ')' });
-  if (order.bonusTokens > 0) appendLedger(db, { userId, amountCents: order.bonusTokens, type: 'promo_grant', pool: 'promo', idemKey: 'order:' + order.id + ':bonus', note: 'Purchase bonus (promotional)' });
+  if (order.bonusTokens > 0) giveBonus(db, order, userId);
   order.creditedUserId = userId;
   order.creditTransactionId = tx.id;
   notify(db, userId, 'wallet', 'Tokens added', money(order.tokens) + ' were added. They become fully usable once the payment clears.', '/wallet');
   return tx;
+}
+function giveBonus(db, order, userId) {
+  const economy = require('./economy');
+  const held = economy.reserve(db, { key: 'bonus:' + order.id, amountCents: require('./finance').backingOf(db, order.bonusTokens), from: 'business', reason: 'Purchase bonus for ' + order.id });
+  if (held.error) { order.bonusSkipped = 'Not enough available business funds to back the bonus.'; return null; }
+  const paid = economy.payFromReserve(db, 'bonus:' + order.id, { userId, amountCents: order.bonusTokens, type: 'purchase_bonus', fundingRef: 'bonus:' + order.id, idemKey: 'order:' + order.id + ':bonus', note: 'Purchase bonus (backed by TokenBlox)' });
+  order.bonusGiven = paid.ok ? order.bonusTokens : 0;
+  return paid.transaction || null;
+}
+
+// A product paid directly with money: delivered at once, earned at once (shop items) or over
+// the service period (VIP). The money waits in deferred:sale:<id> until it is earned. No Tokens
+// are issued in between.
+function fulfilProduct(db, order, saleId, nowMs) {
+  const shop = require('./shop'), economy = require('./economy');
+  const user = (db.users || []).find((u) => u.id === order.userId);
+  const prod = product(db, order.sku) || { name: order.productName, category: order.sku === 'vip' ? 'vip' : 'shop', deferDays: 0 };
+  const sale = { id: saleId, userId: order.userId, recipientId: order.userId, sku: order.sku, name: prod.name, category: prod.category, priceCents: order.priceCents, payWith: 'provider', providerOrderId: order.id, requestKey: 'order:' + order.id, status: 'pending', paidBackedCents: 0, paidLegacyCents: 0, paidCashCents: 0, paidProviderCents: order.priceCents, recognizedCents: 0, deferDays: prod.deferDays || 0, createdAt: new Date(nowMs).toISOString() };
+  economy.sales(db).push(sale);
+  order.saleId = sale.id;
+  try {
+    if (!user) throw new Error('player not found');
+    shop.deliverSku(db, user, order.sku);
+    sale.status = 'delivered'; sale.deliveredAt = new Date(nowMs).toISOString();
+    if (sale.deferDays) { sale.earnFrom = sale.deliveredAt; sale.earnUntil = new Date(nowMs + sale.deferDays * 86400000).toISOString(); }
+    else economy.recognizeSale(db, sale, order.priceCents);
+    notify(db, order.userId, 'shop', 'Purchase delivered', prod.name + ' is on your account.', '/shop');
+  } catch (e) {
+    // Not delivered: the money stays unearned (deferred) and the order is flagged for a refund.
+    sale.status = 'pending_fulfilment'; sale.failReason = String(e.message || e).slice(0, 200);
+    flag(db, order.userId, 'fulfilment_failed', 'Order ' + order.id + ' paid but not delivered: ' + sale.failReason);
+  }
 }
 
 function createPaidCard(db, order) {
@@ -221,14 +302,30 @@ function createPaidCard(db, order) {
 
 // Refund or chargeback: the order's Tokens come back out of the wallet that got them, as far as
 // they are still there; the rest is an exposure, and the account goes on hold. An unredeemed
-// paid gift card is disabled.
+// paid gift card is disabled; a product is taken back. Only the Tokens actually taken back
+// release their backing; the part already spent was earned or staked, so it becomes a
+// chargeback loss (never a negative liability). Tax collected and the surcharge go back too.
 function reverseOrder(db, order, label, fee, nowMs) {
   const finance = require('./finance');
   const f = fin(db);
-  let shortfall = 0;
-  if (order.kind === 'giftcard' && !order.creditedUserId) {
+  let shortfall = 0, bonusTaken = 0;
+  const source = order.settledAt ? 'settled' : 'clearing';
+  const lines = [{ account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -totalOf(order) }];
+  if (order.taxCents) lines.push({ account: 'tax:payable:' + (order.taxCountry || 'XX'), currency: 'USD', amount: order.taxCents });
+  if (order.surchargeCents) lines.push({ account: 'revenue:purchase_fees', currency: 'USD', amount: order.surchargeCents });
+  if (order.kind === 'capital') {
+    lines.push({ account: 'equity:owner_capital', currency: 'USD', amount: order.priceCents });
+    for (const src of f.fundingSources || []) if (src.orderId === order.id) src.revokedAt = now();
+  } else if (order.kind === 'product') {
+    const sale = require('./economy').sales(db).find((x) => x.id === order.saleId);
+    const earned = sale?.recognizedCents || 0;
+    if (earned) lines.push({ account: sale.category === 'vip' ? 'revenue:vip' : 'revenue:shop', currency: 'USD', amount: earned });
+    if (order.priceCents - earned) lines.push({ account: 'deferred:sale:' + order.saleId, currency: 'USD', amount: order.priceCents - earned });
+    if (sale) { const user = (db.users || []).find((u) => u.id === order.userId); try { if (user && sale.status === 'delivered') require('./shop').revokeSku(db, user, sale.sku, sale); } catch {} sale.status = 'refunded'; sale.recognizedCents = 0; sale.refundedAt = now(); }
+  } else if (order.kind === 'giftcard' && !order.creditedUserId) {
     const card = (db.giftCards || []).find((c) => c.id === order.giftCardId);
     if (card && !card.disabledAt) { card.disabledAt = new Date(nowMs).toISOString(); card.disabledReason = label + ' on the payment'; }
+    lines.push({ account: 'giftcard:' + order.id + ':backing', currency: 'USD', amount: order.priceCents });
   } else if (order.creditedUserId) {
     const uid = order.creditedUserId;
     const have = finance.poolBalances(db, uid);
@@ -238,67 +335,27 @@ function reverseOrder(db, order, label, fee, nowMs) {
     if (fromPending) appendLedger(db, { userId: uid, amountCents: -fromPending, type: 'payment_reversal', pool: 'funded_pending', groupId, idemKey: 'order:' + order.id + ':reverse:pending', note: label + ' of order ' + order.id });
     if (fromFunded) appendLedger(db, { userId: uid, amountCents: -fromFunded, type: 'payment_reversal', pool: 'funded', groupId, idemKey: 'order:' + order.id + ':reverse:funded', note: label + ' of order ' + order.id });
     shortfall = order.tokens - fromPending - fromFunded;
-    if (order.bonusTokens > 0) {
-      const promo = Math.min(order.bonusTokens, Math.max(0, finance.poolBalances(db, uid).promo));
-      if (promo) appendLedger(db, { userId: uid, amountCents: -promo, type: 'payment_reversal', pool: 'promo', groupId, idemKey: 'order:' + order.id + ':reverse:bonus', note: label + ': purchase bonus' });
+    // A bonus TokenBlox backed goes back too, as far as it is still there.
+    if (order.bonusGiven > 0) {
+      const after = finance.poolBalances(db, uid);
+      bonusTaken = Math.min(order.bonusGiven, Math.max(0, after.funded));
+      if (bonusTaken) appendLedger(db, { userId: uid, amountCents: -bonusTaken, type: 'payment_reversal', pool: 'funded', groupId, idemKey: 'order:' + order.id + ':reverse:bonus', note: label + ': purchase bonus' });
     }
+    const released = Math.floor(order.priceCents * (order.tokens - shortfall) / order.tokens);
+    if (released) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: released });
+    if (order.priceCents - released) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: order.priceCents - released });
+    if (bonusTaken) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: finance.backingOf(db, bonusTaken) }, { account: 'expense:purchase_bonus', currency: 'USD', amount: -finance.backingOf(db, bonusTaken) });
     hold(db, uid, label + ' on order ' + order.id, order.id);
   }
-  // Money leaves the provider back to the payer. Only the Tokens actually taken back release
-  // their backing; the part already spent was booked as revenue or moved into a cash stake, so
-  // it is a chargeback loss now (never a positive backing balance).
-  const source = order.settledAt ? 'settled' : 'clearing';
-  const taken = order.creditedUserId ? order.tokens - shortfall : 0;
-  const releasedCents = order.creditedUserId ? Math.floor(order.priceCents * taken / order.tokens) : order.priceCents;
-  const lostCents = order.priceCents - releasedCents;
-  const backingAccount = order.creditedUserId ? 'player:' + order.creditedUserId + ':token_backing' : 'giftcard:' + order.id + ':backing';
-  const lines = [{ account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -order.priceCents }];
-  if (releasedCents) lines.push({ account: backingAccount, currency: 'USD', amount: releasedCents });
-  if (lostCents) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: lostCents });
   if (label === 'Chargeback' && fee) lines.push({ account: 'expense:chargebacks', currency: 'USD', amount: fee }, { account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -fee });
   journal.post(db, { kind: label === 'Chargeback' ? 'payment_chargeback' : 'payment_refunded', idemKey: 'order:' + order.id + ':reversed', refs: { orderId: order.id }, lines });
   if (shortfall > 0) {
-    const rate = Number(require('./financeAdmin').settings(db).tokensPerUsd) || 0;
-    const exposure = { id: id('exp'), userId: order.creditedUserId, orderId: order.id, tokens: shortfall, usdCents: rate ? Math.ceil(shortfall / rate) : null, reason: label + ' after the Tokens were spent', createdAt: new Date(nowMs).toISOString(), resolvedAt: null };
+    const exposure = { id: id('exp'), userId: order.creditedUserId, orderId: order.id, tokens: shortfall, usdCents: order.priceCents - Math.floor(order.priceCents * (order.tokens - shortfall) / order.tokens), reason: label + ' after the Tokens were spent', createdAt: new Date(nowMs).toISOString(), resolvedAt: null };
     f.exposures.push(exposure);
     flag(db, order.creditedUserId, 'chargeback_exposure', label + ' of ' + order.id + ' with ' + money(shortfall) + ' already spent');
   }
   if (label === 'Chargeback') flag(db, order.userId, 'chargeback', 'Chargeback on order ' + order.id);
-  audit(db, { action: label === 'Chargeback' ? 'payment_charged_back' : 'payment_refunded', targetType: 'order', targetId: order.id, after: { shortfallTokens: shortfall, creditedUserId: order.creditedUserId || null } });
-}
-
-// Purchased-Token backing follows the purchased Tokens a player still has (wallet plus what is
-// locked in unfinished Token matches) at the fixed Token price. When purchased Tokens are used
-// up (shop, VIP, tips, a lost Token match) the backing for them becomes earned revenue; when an
-// owner decision change gives them back, that revenue is reversed. Run by the server tick, so
-// between ticks the liability is only ever overstated, never understated.
-function syncTokenBacking(db) {
-  const rate = Number(require('./financeAdmin').settings(db).tokensPerUsd) || 0;
-  if (!(rate > 0) || !db.finance || !Array.isArray(db.finance.journal) || !db.finance.journal.length) return false;
-  const active = new Set((db.matches || []).filter((m) => !['settled', 'cancelled', 'no_contest'].includes(m.status)).map((m) => m.id));
-  const tokens = new Map();
-  for (const e of db.ledger || []) {
-    if (!e.userId || (e.pool !== 'funded' && e.pool !== 'funded_pending')) continue;
-    let n = Number(e.amountCents || 0);
-    // Locked in an unfinished Token match: still the player's, so the backing stays.
-    if (e.matchId && active.has(e.matchId) && (e.type === 'match_lock' || e.type === 'match_refund')) n = 0;
-    tokens.set(e.userId, (tokens.get(e.userId) || 0) + n);
-  }
-  const backing = new Map();
-  for (const [acc, amount] of Object.entries(journal.balances(db))) {
-    const m = /^player:(.+):token_backing$/.exec(acc);
-    if (m && amount) backing.set(m[1], -amount);
-  }
-  const last = (db.ledger || []).at(-1)?.id || 'none';
-  let changed = false;
-  for (const uid of new Set([...tokens.keys(), ...backing.keys()])) {
-    const target = Math.floor(Math.max(0, tokens.get(uid) || 0) / rate);
-    const diff = (backing.get(uid) || 0) - target;
-    if (!diff) continue;
-    journal.post(db, { kind: diff > 0 ? 'token_spend' : 'token_spend_reversal', idemKey: 'backing:' + uid + ':' + last, refs: { userId: uid }, note: diff > 0 ? 'Purchased Tokens used' : 'Purchased Tokens given back', lines: [{ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: diff }, { account: 'revenue:token_spend', currency: 'USD', amount: -diff }] });
-    changed = true;
-  }
-    return changed;
+  audit(db, { action: label === 'Chargeback' ? 'payment_charged_back' : 'payment_refunded', targetType: 'order', targetId: order.id, after: { shortfallTokens: shortfall, creditedUserId: order.creditedUserId || null, kind: order.kind } });
 }
 
 // Server tick: settled orders past the clearing window (and not disputed) become fully usable.
@@ -364,10 +421,11 @@ function integrityIssues(db) {
     const ref = String(e.fundingRef || '');
     if (!ref.startsWith('grant:') || Number(e.amountCents) <= 0) continue;
     const g = grants.get(ref.slice(6).split('|')[0]);
-    if (!g || !g.fundingSourceId || !(f.fundingSources || []).some((x) => x.id === g.fundingSourceId && x.verifiedAt)) issues.push({ key: 'grant_without_funding:' + e.id, severity: 'critical', text: 'Transaction ' + e.id + ' added paid Tokens from a grant without verified funding.' });
+    const backedByBusiness = g && g.fundingSourceId === 'business' && (f.reservations || []).some((r) => r.key === 'grant:' + g.id);
+    if (!g || !(backedByBusiness || (f.fundingSources || []).some((x) => x.id === g.fundingSourceId && x.verifiedAt))) issues.push({ key: 'grant_without_funding:' + e.id, severity: 'critical', text: 'Transaction ' + e.id + ' added paid Tokens from a grant without verified funding.' });
   }
   for (const [ref, total] of credited) { const o = orders.get(ref.slice(6)); if (o && total > o.tokens) issues.push({ key: 'order_overcredited:' + o.id, severity: 'critical', text: 'Order ' + o.id + ' credited ' + money(total) + ' for ' + money(o.tokens) + '.' }); }
   return issues;
 }
 
-module.exports = { PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, syncTokenBacking, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };
+module.exports = { PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };

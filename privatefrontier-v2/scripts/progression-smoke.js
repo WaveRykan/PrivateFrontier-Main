@@ -9,7 +9,7 @@ function user(id, username) {
 function seed() {
   const db = defaultDb();
   db.users = [user('usr_1', 'Alpha'), user('usr_2', 'Bravo'), user('usr_3', 'Charlie')];
-  for (const u of db.users) appendLedger(db, { userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Seed' });
+  for (const u of db.users) appendLedger(db, { legacySeed: true, userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Seed' });
   // These tests play many matches back to back; the one-match limit has its own test in v9-smoke.
   db.settings.shop = { normalMatchLimit: 50 };
   return normalizeDb(db);
@@ -19,7 +19,7 @@ function playOneVsOne(db, a, b, winner) {
   assert.ok(created.match, created.error);
   const m = created.match;
   m.joinerId = b.id; m.joinerPlayerIds = [b.id]; m.status = 'active';
-  appendLedger(db, { userId: b.id, amountCents: -100, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+  appendLedger(db, { legacySeed: true, userId: b.id, amountCents: -100, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
   assert.equal(_test.settle(db, m, winner.id, 'players', 'test'), true);
   return m;
 }
@@ -346,7 +346,7 @@ function playOneVsOne(db, a, b, winner) {
   assert.ok(shop.sendTip(db, a, b, 150).ok);
   assert.equal(userBalance(db, b.id), bBefore + 150, 'the tip arrives');
   assert.ok(db.notifications.some((n) => n.userId === b.id && n.type === 'tip_received'));
-  appendLedger(db, { userId: a.id, amountCents: 10000, type: 'test_credit', note: 'More' });
+  appendLedger(db, { legacySeed: true, userId: a.id, amountCents: 10000, type: 'test_credit', note: 'More' });
   assert.ok(shop.sendTip(db, a, b, 4850).ok, 'up to the daily limit');
   assert.match(shop.sendTip(db, a, b, 50).error, /tip limit/, '50 Tokens a day at most');
   // VIP reminder fires once, 3 days before the end.

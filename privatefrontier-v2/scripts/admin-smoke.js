@@ -18,7 +18,7 @@ function msg(role, minutesAgo, extra = {}) {
 function seed() {
   const db = defaultDb();
   db.users = [user('usr_1', 'Alpha'), user('usr_2', 'Bravo'), user('usr_9', 'Owner', { isAdmin: true })];
-  for (const u of db.users) appendLedger(db, { userId: u.id, amountCents: 1000, type: 'test_credit', note: 'Seed' });
+  for (const u of db.users) appendLedger(db, { legacySeed: true, userId: u.id, amountCents: 1000, type: 'test_credit', note: 'Seed' });
   return normalizeDb(db);
 }
 

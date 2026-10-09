@@ -104,7 +104,7 @@ function normalizeDb(db) {
   // first load that has the key instead of with a key that cannot be checked later.
   if (!db.ledgerSeal && require('./security').hasPermanentKey()) {
     const security = require('./security');
-    if (!security.ledgerHeadExists()) security.sealLedger(db);
+    if (!security.ledgerHeadExists()) { security.sealLedger(db); require('./journal').sealFirstTime(db); }
     db.ledgerSeal = { version: 1, sealedAt: new Date().toISOString(), entriesAtStart: db.ledger.length };
   }
   if (!Array.isArray(db.securityEvents)) db.securityEvents = [];
@@ -516,7 +516,12 @@ function userLockedBalance(db, userId) {
 const LEDGER_LIMIT_CENTS = 1e10;
 // Funding classes (lib/finance.js). Entries written before them have no pool and count as promo.
 const LEDGER_POOLS = ['promo', 'funded_pending', 'funded'];
-function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null, tipId = null, giveawayId = null, pool = 'promo', groupId = null, fundingRef = null, returnOf = null, idemKey = null }) {
+// Legacy (unbacked) Tokens can never be created again: a positive legacy entry is only allowed
+// when it gives back legacy Tokens a player already had (a refund, a legacy match prize paid
+// out of legacy stakes, a transfer, a restored removal). `legacySeed` exists for the preview's
+// dummy data and the tests and is refused in production.
+const LEGACY_RETURN_TYPES = new Set(['match_refund', 'match_prize', 'transfer_in', 'tip_received', 'shop_refund', 'legacy_restore', 'decision_reversal']);
+function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null, tipId = null, giveawayId = null, pool = 'promo', groupId = null, fundingRef = null, returnOf = null, idemKey = null, legacySeed = false }) {
   const amount = amountCents === undefined || amountCents === null ? 0 : Number(amountCents);
   if (!Number.isSafeInteger(amount) || Math.abs(amount) > LEDGER_LIMIT_CENTS) throw new Error('Ledger refused an invalid amount: ' + String(amountCents));
   if (!type || typeof type !== 'string') throw new Error('Ledger refused an entry without a type.');
@@ -525,6 +530,9 @@ function appendLedger(db, { userId, amountCents, type, matchId = null, tournamen
   // Paid (funded) Tokens can only appear with a funding reference or as the return of the
   // player's own locked Tokens; lib/finance.js is the only caller that sets these.
   if (pool !== 'promo' && amount > 0 && !fundingRef && !returnOf) throw new Error('Ledger refused ' + pool + ' Tokens without a funding reference.');
+  if (pool === 'promo' && amount > 0 && !(userId === null && type === 'platform_fee') && !LEGACY_RETURN_TYPES.has(type)) {
+    if (!legacySeed || process.env.NODE_ENV === 'production') throw Object.assign(new Error('Ledger refused unbacked Tokens (' + type + '): every new Token needs real financial backing.'), { code: 'UNBACKED' });
+  }
   // An idempotency key can be used once: a retried request can never move Tokens twice.
   if (idemKey && (db.ledger || []).some((e) => e.idemKey === idemKey)) {
     const err = new Error('Ledger refused a duplicate operation: ' + idemKey);
@@ -681,4 +689,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

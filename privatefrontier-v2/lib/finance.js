@@ -1,29 +1,36 @@
-// TokenBlox finance core (docs/financial/FINANCIAL_SYSTEM.md, phase F2).
+// TokenBlox finance core (docs/financial/FINANCIAL_SYSTEM.md, phases F2 and E).
 //
-// Every Token carries a funding class ("pool"):
-//   promo           free or promotional Tokens: the starting credit, staff and owner grants,
-//                   giveaways, tournament and referral prizes, tips received, Token-match
-//                   winnings and every Token that existed before this module (entries without
-//                   a pool are promo).
-//   funded_pending  paid for, but the payment has not cleared yet.
-//   funded          paid for and cleared. The only Tokens that can ever back a cash stake.
+// 1 Token = $1 of real financial backing. Every Token carries a funding class ("pool"):
+//   funded_pending  paid for, the payment has not cleared yet (backed).
+//   funded          paid for and cleared, or given from verified business money (backed).
+//   promo           LEGACY, unbacked: every Token that existed before the backed economy
+//                   (entries without a pool are promo). Kept exactly as it is, never deleted
+//                   and never turned into backed Tokens. Nothing can create new legacy Tokens
+//                   any more except returning legacy Tokens a player already had (refunds, a
+//                   legacy match prize paid out of legacy stakes, a reversal). Legacy Tokens can
+//                   never be withdrawn, staked for Real Money or earn TokenBlox revenue, and the
+//                   owner can freeze them completely (settings.finance.legacyTokensUsable).
 //
 // Rules this module enforces (and lib/security.js integrityCheck verifies afterwards):
-//   - Spending takes promo first, then funded_pending, then funded, so paid Tokens are kept.
+//   - A debit never takes more than the player has: it is refused (INSUFFICIENT), never booked
+//     as a negative balance.
+//   - Spending takes legacy first (it is worth nothing to TokenBlox), then backed Tokens. The
+//     backed part moves its USD backing out of the player's liability in the finance journal,
+//     into the account the caller names (revenue, unearned revenue, escrow).
 //   - A refund returns exactly the pools that were locked.
-//   - A Token-match winner gets their own stake back in its original pools; whatever they win
-//     from opponents arrives as promo. Tips always arrive as promo.
-//   - Nothing moves a Token to a higher pool except a credit that names a verified funding
-//     reference (a cleared payment, phase F4) or the return of the same player's own locked
-//     funded Tokens from the same match.
-// Every movement is a normal entry in the sealed Token ledger (lib/store.js appendLedger).
+//   - Token matches without a cash prize are legacy-only; backed Tokens play for Real Money in
+//     cash-prize matches (lib/cash.js).
+//   - A transfer between players keeps the funding class and moves its backing with it.
 const { appendLedger, id } = require('./store');
 
 const POOLS = ['promo', 'funded_pending', 'funded'];
 const SPEND_ORDER = ['promo', 'funded_pending', 'funded'];
 // Highest value first: what is handed back to a winner as their own stake.
 const RETURN_ORDER = ['funded', 'funded_pending', 'promo'];
-const POOL_LABELS = { promo: 'Promotional', funded_pending: 'Purchased (clearing)', funded: 'Purchased' };
+const POOL_LABELS = { promo: 'Legacy (unbacked)', funded_pending: 'Backed (clearing)', funded: 'Backed' };
+const BACKED = ['funded_pending', 'funded'];
+// Legacy Token matches use only legacy Tokens, so backed value can never become free value.
+const LEGACY_ONLY = ['promo'];
 
 function poolOf(entry) { return POOLS.includes(entry?.pool) ? entry.pool : 'promo'; }
 function emptyPools() { return { promo: 0, funded_pending: 0, funded: 0 }; }
@@ -35,23 +42,32 @@ function poolBalances(db, userId) {
   return out;
 }
 
-// How a debit of `amount` is split across pools. Never takes more from a pool than it holds;
-// if the whole balance is short (callers check the total first, so only legacy paths such as
-// an owner taking back an already spent prize get here) the rest is booked on promo, exactly
-// as the single-balance ledger did before.
-function spendPlan(db, userId, amount, order = SPEND_ORDER) {
+function legacyUsable(db) { return db?.settings?.finance?.legacyTokensUsable !== false; }
+function tokenRate(db) { return Math.max(1, Number(require('./financeAdmin').settings(db).tokensPerUsd) || 1); }
+
+// What a player can spend right now in a given order of pools (frozen legacy Tokens excluded).
+function spendable(db, userId, order = SPEND_ORDER) {
+  const bal = poolBalances(db, userId);
+  return order.filter((p) => p !== 'promo' || legacyUsable(db)).reduce((s, p) => s + Math.max(0, bal[p]), 0);
+}
+
+// How a debit of `amount` is split across pools. Never takes more from a pool than it holds.
+// When the pools in `order` cannot cover the amount it throws INSUFFICIENT, unless `partial`
+// is set (used only to take back what is left after an owner decision change); the rest is
+// then returned as `shortfall` for the caller to record as money owed, never as a negative
+// balance.
+function spendPlan(db, userId, amount, order = SPEND_ORDER, { partial = false } = {}) {
   const bal = poolBalances(db, userId);
   const parts = [];
   let left = amount;
   for (const pool of order) {
     if (left <= 0) break;
+    if (pool === 'promo' && !legacyUsable(db) && !partial) continue;
     const take = Math.min(left, Math.max(0, bal[pool]));
     if (take > 0) { parts.push({ pool, amountCents: take }); left -= take; }
   }
-  if (left > 0) {
-    const promo = parts.find((p) => p.pool === 'promo');
-    if (promo) promo.amountCents += left; else parts.unshift({ pool: 'promo', amountCents: left });
-  }
+  if (left > 0 && !partial) throw Object.assign(new Error('Not enough Tokens: ' + (amount - left) + ' of ' + amount + ' available.'), { code: 'INSUFFICIENT', available: amount - left });
+  parts.shortfall = Math.max(0, left);
   return parts;
 }
 
@@ -62,13 +78,62 @@ function checkAmount(amountCents) {
 }
 
 // Takes Tokens out of a wallet (positive amount). One ledger entry per pool used, all sharing
-// a groupId so the movement can be found, shown and reversed as one.
-function debit(db, { userId, amountCents, type, order = SPEND_ORDER, ...refs }) {
+// a groupId so the movement can be found, shown and reversed as one. Match entries are
+// legacy-only (see LEGACY_ONLY).
+function debit(db, { userId, amountCents, type, order = SPEND_ORDER, partial = false, ...refs }) {
   const amount = checkAmount(amountCents);
+  if (type === 'match_lock') order = LEGACY_ONLY;
   const groupId = id('grp');
-  const entries = spendPlan(db, userId, amount, order).map((part) =>
+  const plan = spendPlan(db, userId, amount, order, { partial });
+  const entries = plan.map((part) =>
     appendLedger(db, { ...refs, userId, type, pool: part.pool, groupId, amountCents: -part.amountCents }));
-  return { groupId, entries, id: entries[0].id };
+  return { groupId, entries, id: entries[0]?.id || null, shortfall: plan.shortfall, pools: Object.fromEntries(plan.map((p) => [p.pool, p.amountCents])) };
+}
+
+// USD backing of an amount of backed Tokens (1 Token = $1, so 100 units = 100 cents).
+function backingOf(db, tokens) { return Math.floor(Number(tokens || 0) / tokenRate(db)); }
+function backedPart(pools) { return BACKED.reduce((s, p) => s + Number(pools?.[p] || 0), 0); }
+
+// Spends Tokens on something TokenBlox sells or holds. The backed part's USD leaves the
+// player's backing liability and goes to `toAccount` (for example deferred:shop:<order>, then
+// revenue when delivered). Legacy Tokens carry no money, so nothing is booked for them.
+function spend(db, { userId, amountCents, type, toAccount, order = SPEND_ORDER, idemKey = null, refs = {}, ...ledgerRefs }) {
+  if (!toAccount) throw new Error('spend needs the account that receives the backing');
+  const d = debit(db, { userId, amountCents, type, order, ...ledgerRefs });
+  const backedCents = backingOf(db, backedPart(d.pools));
+  let journalEntry = null;
+  if (backedCents > 0) journalEntry = require('./journal').post(db, { kind: 'token_spend', idemKey: idemKey ? idemKey + ':backing' : null, refs: { userId, groupId: d.groupId, type, ...refs }, lines: [{ account: 'player:' + userId + ':token_backing', currency: 'USD', amount: backedCents }, { account: toAccount, currency: 'USD', amount: -backedCents }] });
+  return { ...d, backedCents, legacyCents: Number(d.pools.promo || 0), journalId: journalEntry?.id || null };
+}
+
+// Gives back exactly what a spend took (a failed delivery or a refund). The backing returns
+// from `fromAccount` to the player's liability.
+function unspend(db, spent, { userId, type, fromAccount, note = '', actorUserId = null, idemKey = null }) {
+  const groupId = id('grp');
+  const entries = (spent.entries || []).map((e) => appendLedger(db, { userId, type, pool: poolOf(e), groupId, amountCents: -Number(e.amountCents), note, actorUserId, ...(poolOf(e) !== 'promo' ? { returnOf: 'txn:' + e.id } : {}) }));
+  if (spent.backedCents > 0) require('./journal').post(db, { kind: 'token_unspend', idemKey, refs: { userId, groupId }, lines: [{ account: fromAccount, currency: 'USD', amount: spent.backedCents }, { account: 'player:' + userId + ':token_backing', currency: 'USD', amount: -spent.backedCents }] });
+  return { groupId, entries };
+}
+
+// Moves Tokens from one player to another keeping their funding class: legacy stays legacy,
+// backed stays backed and its USD backing moves too. Tokens still clearing cannot be passed on.
+function transfer(db, { fromId, toId, amountCents, outType = 'transfer_out', inType = 'transfer_in', note = '', inNote = null, ...refs }) {
+  const d = debit(db, { userId: fromId, amountCents, type: outType, order: ['promo', 'funded'], note, ...refs });
+  const groupId = id('grp');
+  const entries = d.entries.map((e) => appendLedger(db, { ...refs, userId: toId, type: inType, pool: poolOf(e), groupId, amountCents: -Number(e.amountCents), note: inNote || note, ...(poolOf(e) !== 'promo' ? { fundingRef: 'transfer:' + e.id } : {}) }));
+  const backedCents = backingOf(db, backedPart(d.pools));
+  if (backedCents > 0) require('./journal').post(db, { kind: 'token_transfer', refs: { fromId, toId, groupId: d.groupId }, lines: [{ account: 'player:' + fromId + ':token_backing', currency: 'USD', amount: backedCents }, { account: 'player:' + toId + ':token_backing', currency: 'USD', amount: -backedCents }] });
+  return { out: d, entries, backedCents, pools: d.pools };
+}
+
+// Adds backed Tokens whose USD backing comes out of `fromAccount` (a business reserve, a
+// tournament prize reserve, a gift card). One ledger entry and one journal entry.
+function creditBacked(db, { userId, amountCents, type, fromAccount, fundingRef, idemKey = null, note = '', actorUserId = null, refs = {}, ledgerRefs = {} }) {
+  const amount = checkAmount(amountCents);
+  if (!fromAccount || !fundingRef) throw new Error('Backed Tokens need a funding account and reference.');
+  const tx = appendLedger(db, { ...ledgerRefs, userId, amountCents: amount, type, pool: 'funded', fundingRef, note, actorUserId, ...(idemKey ? { idemKey } : {}) });
+  require('./journal').post(db, { kind: 'backed_credit', idemKey: idemKey ? idemKey + ':backing' : null, refs: { userId, fundingRef, transactionId: tx.id, ...refs }, lines: [{ account: fromAccount, currency: 'USD', amount: backingOf(db, amount) }, { account: 'player:' + userId + ':token_backing', currency: 'USD', amount: -backingOf(db, amount) }] });
+  return tx;
 }
 
 // Adds Tokens. Only promo can be created freely; funded pools need a funding reference
@@ -77,6 +142,8 @@ function credit(db, { userId, amountCents, type, pool = 'promo', fundingRef = nu
   const amount = checkAmount(amountCents);
   if (!POOLS.includes(pool)) throw new Error('Finance refused an unknown pool: ' + pool);
   if (pool !== 'promo' && !fundingRef && !returnOf) throw new Error('Finance refused to create ' + pool + ' Tokens without a verified funding reference.');
+  // New legacy (unbacked) Tokens can only be the return of legacy Tokens a player already had.
+  if (pool === 'promo' && !returnOf && !refs.legacyReturn) throw new Error('Finance refused to create unbacked Tokens: every new Token needs real financial backing.');
   return appendLedger(db, { ...refs, userId, type, pool, amountCents: amount, ...(fundingRef ? { fundingRef } : {}), ...(returnOf ? { returnOf } : {}) });
 }
 
@@ -123,19 +190,35 @@ function payPrize(db, { matchId, userId, payout, note = 'Match prize', type = 'm
 }
 
 // Takes back a payout pool by pool (owner decision changes). `pools` is what was paid; old
-// matches without a breakdown were all promo.
+// matches without a breakdown were all legacy. Never more than the player still has in that
+// pool: whatever was already spent is returned as `shortfall` (recorded as money owed).
 function reversePayout(db, { matchId, userId, amountCents, pools = null, note = '', actorUserId = null }) {
   const parts = pools && typeof pools === 'object' ? Object.entries(pools).filter(([p, c]) => POOLS.includes(p) && Number(c) > 0) : [['promo', Number(amountCents || 0)]];
   const groupId = id('grp');
-  return parts.filter(([, c]) => c > 0).map(([pool, cents]) =>
-    appendLedger(db, { userId, matchId, type: 'decision_reversal', pool, groupId, amountCents: -Number(cents), note, actorUserId }));
+  const have = poolBalances(db, userId);
+  const entries = [];
+  let shortfall = 0;
+  for (const [pool, cents] of parts) {
+    const take = Math.min(Number(cents), Math.max(0, have[pool]));
+    shortfall += Number(cents) - take;
+    if (take > 0) entries.push(appendLedger(db, { userId, matchId, type: 'decision_reversal', pool, groupId, amountCents: -take, note, actorUserId }));
+  }
+  entries.shortfall = shortfall;
+  return entries;
 }
 
-// Reverses one recorded movement (all entries of its group) in the same pools.
+// Reverses one recorded movement (all entries of its group) in the same pools. A reversal that
+// takes Tokens back is refused when the player no longer has them (no negative balances).
 function reverseGroup(db, firstEntry, { type = 'admin_adjustment', note = '', actorUserId = null }) {
   const group = firstEntry.groupId ? (db.ledger || []).filter((e) => e.groupId === firstEntry.groupId) : [firstEntry];
+  const need = new Map();
+  for (const e of group) if (Number(e.amountCents) > 0) { const k = e.userId + '|' + poolOf(e); need.set(k, (need.get(k) || 0) + Number(e.amountCents)); }
+  for (const [k, cents] of need) { const [uid, pool] = k.split('|'); if (poolBalances(db, uid)[pool] < cents) return { error: 'The player no longer has those Tokens, so this cannot be undone.' }; }
   const groupId = id('grp');
-  return group.map((e) => appendLedger(db, { userId: e.userId, type, pool: poolOf(e), groupId, amountCents: -Number(e.amountCents || 0), note, actorUserId, ...(poolOf(e) !== 'promo' && Number(e.amountCents) < 0 ? { returnOf: 'txn:' + e.id } : {}) }));
+  return group.map((e) => {
+    const back = -Number(e.amountCents || 0);
+    return appendLedger(db, { userId: e.userId, type: back > 0 && poolOf(e) === 'promo' ? 'legacy_restore' : type, pool: poolOf(e), groupId, amountCents: back, note, actorUserId, ...(poolOf(e) !== 'promo' && back > 0 ? { returnOf: 'txn:' + e.id } : {}) });
+  });
 }
 
 // Wallet breakdown for pages: totals per pool, plus what is locked in unfinished matches.
@@ -173,4 +256,4 @@ function poolIssues(db) {
   return issues;
 }
 
-module.exports = { POOLS, SPEND_ORDER, RETURN_ORDER, POOL_LABELS, poolOf, poolBalances, spendPlan, debit, credit, heldByPool, refundHeld, payPrize, reversePayout, reverseGroup, walletBreakdown, poolIssues };
+module.exports = { POOLS, BACKED, LEGACY_ONLY, SPEND_ORDER, RETURN_ORDER, POOL_LABELS, poolOf, poolBalances, legacyUsable, spendable, tokenRate, backingOf, backedPart, spendPlan, debit, spend, unspend, transfer, creditBacked, credit, heldByPool, refundHeld, payPrize, reversePayout, reverseGroup, walletBreakdown, poolIssues };

@@ -394,7 +394,9 @@ function integrityCheck(db, nowMs = Date.now()) {
       for (const [p, v] of Object.entries(net)) if (v > 0) add('pool_overrefund:' + matchId + ':' + uid + ':' + p, 'high', 'Match ' + matchId + ' returned more ' + p + ' Tokens to a player than were locked.');
     }
     const paidOut = sum(entries.filter((e) => ['match_prize', 'platform_fee', 'decision_reversal', 'match_refund'].includes(e.type)));
-    const lockedIn = -sum(entries.filter((e) => e.type === 'match_lock'));
+    // Prizes the owner took back after they were spent are recorded as owed (receivables).
+    const owedBack = (db.finance?.receivables || []).filter((r) => r.matchId === matchId).reduce((a, r) => a + Number(r.amountCents || 0), 0);
+    const lockedIn = -sum(entries.filter((e) => e.type === 'match_lock')) + owedBack;
     if (paidOut > lockedIn + 1) add('overpaid:' + matchId, 'high', 'Match ' + matchId + ' paid out ' + (paidOut - lockedIn) + ' cents more than was locked.');
   }
   // Matches: a captain may report once; everyone holding an entry lock must be in the match.
@@ -448,6 +450,8 @@ function integrityCheck(db, nowMs = Date.now()) {
   for (const issue of require('./payments').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
   // PostgreSQL (when on): its balances must equal the website's.
   for (const issue of require('./financeStore').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
+  for (const issue of require('./economy').backingIssues(db)) add(issue.key, issue.severity, issue.text);
+  for (const issue of require('./economy').legacyIssues(db)) add(issue.key, issue.severity, issue.text);
   // Wallets below zero.
   for (const u of db.users || []) {
     const bal = userBalance(db, u.id);

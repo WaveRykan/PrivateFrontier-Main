@@ -53,7 +53,7 @@ const NEWBIES = { rookie: ['Rookie', '100000000000009001'], fresh: ['FreshFace',
 for (const [who, [username, discordId]] of Object.entries(NEWBIES)) {
   const u = { id: 'usr_newbie' + discordId.slice(-4), username, displayName: username, discordId, discordUsername: username.toLowerCase(), isAdmin: false, createdAt: new Date().toISOString(), starterCreditAt: new Date().toISOString(), onboarding: { completedAt: null }, connections: {} };
   db.users.push(u);
-  const e = store.appendLedger(db, { userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Starting test balance' });
+  const e = store.appendLedger(db, { legacySeed: true, userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Starting test balance' });
   delete e.seal; // the server seals the whole dummy ledger on its first load
   sessions[who] = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'smoke' });
   ids[who] = u;
@@ -264,8 +264,12 @@ async function page(who, pathname, expected = 200, check = null) {
   await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
   await page('helper', '/support/' + ids.supportOpen, 200);
   const walletBefore = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
+  // 1 Token = $1: nobody can type Tokens into an account any more.
   const give = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'mod', form: { amountTokens: '7', reason: 'Smoke test bonus', returnTo: '/admin/players' } });
-  if (give.status !== 303) problems.push('a Mod could not give Tokens: ' + give.status);
+  if (!/can%20no%20longer%20be%20added/.test(give.headers.location || '')) problems.push('a Mod must not be able to add Tokens: ' + give.headers.location);
+  // The owner can remove legacy (unbacked) Tokens, and change that decision again.
+  const take = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: { amountTokens: '-7', reason: 'Smoke test removal', returnTo: '/admin/players' } });
+  if (take.status !== 303 || !/recorded/.test(decodeURIComponent(take.headers.location || ''))) problems.push('the owner could not remove legacy Tokens: ' + take.headers.location);
   const activity = (await request('GET', '/admin/activity?kind=decisions', { who: 'admin' })).body;
   const audId = (activity.match(/\/admin\/activity\/(aud_[a-f0-9]+)\/reverse/) || [])[1];
   if (!audId || !/changed Tokens/.test(visibleText(activity))) problems.push('the owner window should list the Token change with Change decision');
@@ -274,7 +278,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/Tokens%20reversed/.test(undo.headers.location || '')) problems.push('the owner could not reverse the Token change: ' + (undo.headers.location || undo.status));
     const after = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
     if (walletBefore !== after) problems.push('reversing should put the balance back: ' + walletBefore + ' → ' + after);
-    await page('mod', '/notifications', 200, (r) => assert.match(visibleText(r.body), /The owner changed one of your decisions/));
+
   }
   const giveAll = await request('POST', '/admin/users/' + ids.helper.id + '/cosmetics', { who: 'admin', form: { item: 'all:all', action: 'grant', returnTo: '/admin/players' } });
   if (!/now%20owns%20everything/.test(giveAll.headers.location || '')) problems.push('the owner could not give everything: ' + giveAll.headers.location);
@@ -833,14 +837,15 @@ async function page(who, pathname, expected = 200, check = null) {
     }
     // A Mod cannot create more than the daily staff limit (3,000 Tokens after the save above).
     const bigCard = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1000', quantity: '4', maxRedemptions: '1', label: 'Too much' } });
-    if (!/daily%20limit/.test(bigCard.headers.location || '')) problems.push('the staff Token limit must stop a 4,000 Token gift card batch: ' + bigCard.headers.location);
+    if (!/funded%20staff%20budget/.test(bigCard.headers.location || '')) problems.push('staff gift cards must be funded from a staff budget first: ' + bigCard.headers.location);
     // Double submit: the same one-time form key runs once.
     const key = 'smoke-' + Date.now().toString(16);
-    const adjust = { amountTokens: '3', reason: 'Double submit check ' + key, returnTo: '/admin/players', _idem: key };
+    const adjust = { amountTokens: '-3', reason: 'Double submit check ' + key, returnTo: '/admin/players', _idem: key };
     const first = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
     const second = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
     if (first.headers.location !== second.headers.location) problems.push('a resent form should get the first answer back');
-    // Races: two approvals of one Token request sent at the same moment pay once.
+    // Races: approvals of a Token request sent at the same moment never pay (Token requests can no
+    // longer add Tokens at all: every Token needs a verified payment).
     await request('POST', '/wallet/token-request', { who: 'player', form: { amountTokens: '10' } });
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     const tpr = (live.tokenPurchaseRequests || []).find((r) => r.userId === ids.vortex.id && r.status === 'pending');
@@ -852,7 +857,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (adjustments !== 1) problems.push('double submit made ' + adjustments + ' Token adjustments (expected 1)');
     if (tpr) {
       const credits = final.ledger.filter((e) => e.type === 'test_purchase_credit' && e.userId === ids.vortex.id && e.createdAt >= tpr.createdAt).length;
-      if (credits !== 1) problems.push('parallel approvals paid ' + credits + ' times (expected 1)');
+      if (credits !== 0) problems.push('Token request approvals paid ' + credits + ' times (expected 0: requests cannot add Tokens)');
     }
     if (final.sessions.some((x) => x.token)) problems.push('sessions must be stored as hashes only');
     const sandboxSecurity = require(path.join(SANDBOX, 'lib', 'security.js'));
@@ -1055,19 +1060,21 @@ async function page(who, pathname, expected = 200, check = null) {
       if (wrong.status !== 400) problems.push('a wrong setup code must be refused');
       const ok = await request('POST', '/admin/finance/mfa/confirm', { who: 'admin', form: { code: mfa.codeAt(secret, mfa.stepAt()) } });
       if (ok.status !== 200 || !/fin-recovery/.test(ok.body)) problems.push('a right setup code should turn two-step codes on: ' + ok.status);
-      const promo = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'promo_tokens', amount: '5', reason: 'Finance smoke grant' } });
-      if (!/promotional Tokens granted/.test(decodeURIComponent(promo.headers.location || ''))) problems.push('owner promo grant failed: ' + promo.headers.location);
-      const g = readLive().ledger.filter((e) => e.type === 'promo_grant').pop();
-      if (!g || g.pool !== 'promo' || g.amountCents !== 500) problems.push('a grant must be promotional');
+      const promo = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'promo_tokens', amount: '5', reason: 'Unbacked attempt' } });
+      if (!/Unbacked Tokens no longer exist/.test(decodeURIComponent(promo.headers.location || ''))) problems.push('an unbacked grant must be refused: ' + promo.headers.location);
+      const backed = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'funded_tokens', amount: '5', reason: 'Finance smoke grant' } });
+      if (!/Grant done/.test(decodeURIComponent(backed.headers.location || ''))) problems.push('an owner grant from business funds failed: ' + backed.headers.location);
+      const g = readLive().ledger.filter((e) => e.type === 'funded_grant').pop();
+      if (!g || g.pool !== 'funded' || g.amountCents !== 500 || !g.fundingRef) problems.push('a grant must be backed and carry its funding reference');
       const cash = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'cash', amount: '100000', reason: 'Attack test' } });
       if (!/switched off/.test(decodeURIComponent(cash.headers.location || ''))) problems.push('a Real Money grant must be refused while real money is off');
-      const funded = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'funded_tokens', amount: '100', reason: 'Attack test', fundingSourceId: 'fsrc_fake' } });
-      if (!/Token price|funding source/.test(decodeURIComponent(funded.headers.location || ''))) problems.push('paid Tokens must be refused without verified funding');
+      const funded = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'funded_tokens', amount: '1000000', reason: 'Attack test', fundingSourceId: 'fsrc_fake' } });
+      if (!/Not enough available business funds/.test(decodeURIComponent(funded.headers.location || ''))) problems.push('a grant beyond available business funds must be refused: ' + funded.headers.location);
       const on = await request('POST', '/admin/finance/switch', { who: 'admin', form: { realMoneyEnabled: '1' } });
       if (!/cannot be switched on/.test(decodeURIComponent(on.headers.location || ''))) problems.push('real money must stay off');
       const saved = await request('POST', '/admin/finance/settings', { who: 'admin', form: { withdrawMinCents: '20', withdrawMaxCents: '100' } });
       if (!/saved/.test(decodeURIComponent(saved.headers.location || ''))) problems.push('settings should save with a fresh code: ' + saved.headers.location);
-      if ((readLive().ledger || []).some((e) => e.pool && e.pool !== 'promo')) problems.push('no paid Tokens may exist after these attacks');
+      if ((readLive().ledger || []).some((e) => e.pool && e.pool !== 'promo' && Number(e.amountCents) > 0 && !e.fundingRef && !e.returnOf)) problems.push('every backed Token must carry its funding reference');
     }
   }
 
@@ -1095,7 +1102,7 @@ async function page(who, pathname, expected = 200, check = null) {
 
   flowsRun++; // ---- Flow: Finance F5 (Real Money shown separately, closed while real money is off)
   {
-    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Not available yet'), 'the wallet shows Real Money separately'); assert.ok(/Tokens \(purchased or promotional\) are never withdrawable/.test(r.body)); });
+    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Not available yet'), 'the wallet shows Real Money separately'); assert.ok(/Tokens are never withdrawable/.test(r.body)); assert.ok(/TokenBlox fee \$0\.00/.test(r.body), 'the withdrawal fees are shown before confirming'); });
     const w = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '25', requestKey: 'abc' } });
     if (!/not available/.test(decodeURIComponent(w.headers.location || ''))) problems.push('withdrawals must be refused while real money is off: ' + w.headers.location);
     const forced = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '-500' } });
@@ -1132,7 +1139,7 @@ async function page(who, pathname, expected = 200, check = null) {
     await page('admin', '/admin/analytics?range=all', 200, (r) => { assert.ok(r.body.includes('Customer money is never profit') && r.body.includes('an-chart'), 'the overview renders with charts'); });
     await page('admin', '/admin/analytics?range=custom&from=2026-01-01&to=2026-12-31', 200);
     await page('admin', '/admin/analytics/players?q=' + encodeURIComponent(ids.vortex.username), 200, (r) => assert.ok(r.body.includes('/admin/analytics/players/' + ids.vortex.id)));
-    await page('admin', '/admin/analytics/players/' + ids.vortex.id, 200, (r) => assert.ok(r.body.includes('Token transactions') && r.body.includes('PROMOTIONAL')));
+    await page('admin', '/admin/analytics/players/' + ids.vortex.id, 200, (r) => assert.ok(r.body.includes('Token transactions') && r.body.includes('LEGACY (UNBACKED)')));
     await page('admin', '/admin/analytics/audit?range=all&action=finance', 200, (r) => assert.ok(r.body.includes('finance_grant'), 'the audit shows financial actions (the F3 grant)'));
     const csvRes = await request('GET', '/admin/analytics/export.csv?type=ledger&range=all', { who: 'admin' });
     if (csvRes.status !== 200 || !/text\/csv/.test(csvRes.headers['content-type'] || '') || !csvRes.body.includes('funding_ref')) problems.push('the owner CSV export failed: ' + csvRes.status);

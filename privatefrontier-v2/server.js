@@ -2241,6 +2241,7 @@ async function handler(req, res) {
     };
     tournamentEngine.ensureTournament(tournament);
     db.tournaments.push(tournament);
+    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error) + '#tournamentBuilder'); } }
     const templateName = String(body.templateName || v.title || '').trim().slice(0, 60);
     if (String(body.saveTemplate || '') === '1' && templateName) {
       db.tournamentTemplates = Array.isArray(db.tournamentTemplates) ? db.tournamentTemplates : [];
@@ -2275,6 +2276,7 @@ async function handler(req, res) {
     if (!parsed.started) tournament.phase = ['most_wins','points_race'].includes(tournament.format) ? 'ladder' : tournament.format === 'groups_bracket' ? 'groups' : 'competition';
     if (['open','full'].includes(tournament.status)) tournament.status = tournament.entrants.length >= tournament.maxEntrants ? 'full' : 'open';
     tournamentEngine.ensureTournament(tournament);
+    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { Object.assign(tournament, { prizeCents: before.prizeCents, prizeSplit: before.prizeSplit }); return redirect(res, back + '?msg=' + encodeURIComponent(funded.error) + '#staff'); } }
     audit(db, { actorUserId: auth.user.id, action: 'tournament_settings_updated', targetType: 'tournament', targetId: tournament.id, before, after: { title: tournament.title, prizeCents: tournament.prizeCents, prizeSplit: tournament.prizeSplit, maxEntrants: tournament.maxEntrants, format: tournament.format } });
     saveDb(db);
     return redirect(res, back + '?msg=' + encodeURIComponent('Tournament settings saved.') + '#staff');
@@ -2293,6 +2295,7 @@ async function handler(req, res) {
     const tournament = { id: id('trn'), ...v, ruleset: 'Standard', maxPlayers: v.maxEntrants, status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: now(), createdByUserId: auth.user.id, needsAdmin: false, ladderQueue: [], ladderMatches: [], opponentHistory: [], roundSchedule: [], groups: [], groupRoundSchedule: [], pausedAt: null, endsAt: null };
     tournamentEngine.ensureTournament(tournament);
     db.tournaments.push(tournament);
+    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error)); } }
     for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', v.title + ' is now open in ' + v.region + '.', '/tournaments/' + tournament.id);
     audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { title: v.title, fromTemplate: template.id } });
     saveDb(db);
@@ -2603,6 +2606,12 @@ security.useKeyFile();
 }
 seedAdmin();
 {
+  // The backed economy starts by recording how many legacy (unbacked) Tokens exist, once. From
+  // then on that total can only shrink (lib/economy.js legacyIssues).
+  const db = loadDb();
+  if (require('./lib/economy').ensureLegacyBaseline(db)) saveDb(db);
+}
+{
   // Start-up notices about the protection keys.
   const db = loadDb();
   if (security.ledgerKeySource() === 'file') noteEvent({ type: 'ledger_key_local', severity: 'info', detail: 'The ledger seal key is kept in data/ledger.key. For stronger protection set LEDGER_SECRET outside the data folder.' });
@@ -2708,7 +2717,10 @@ setInterval(() => {
     if (v9.expireUnclaimedTickets(db)) changed = true;
     if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
     if (require('./lib/payments').clearDue(db)) changed = true;
-    if (require('./lib/payments').syncTokenBacking(db)) changed = true;
+    if (require('./lib/economy').recognizeDue(db)) changed = true;
+    if (require('./lib/giftcards').releaseExpired(db)) changed = true;
+    if (require('./lib/shop').renewVips(db)) changed = true;
+    if (require('./lib/cash').reserveWatch(db)) changed = true;
     if (require('./lib/cash').releaseHolds(db)) changed = true;
     if (require('./lib/cash').markStale(db)) changed = true;
     if (changed) saveDb(db);

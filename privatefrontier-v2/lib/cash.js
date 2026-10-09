@@ -44,22 +44,27 @@ function tokenStakeCents(db, userId) {
 }
 
 // ---------------- reserves (section 13) ----------------
+// Reserves (owner decision 6), from lib/economy.js so there is one definition: settled money
+// against every obligation x the reserve percentage plus the chargeback reserve. Money still
+// clearing at a provider is never counted.
 function reserves(db, nowMs = Date.now()) {
-  const b = journal.balances(db, 'USD');
-  let assets = 0, liabilities = 0;
-  for (const [account, v] of Object.entries(b)) {
-    if (account.startsWith('provider:') || account.startsWith('bank:')) assets += v;
-    else if (account.startsWith('player:') || account.startsWith('match:') || account.startsWith('payout:') || account.startsWith('giftcard:')) liabilities += -v;
-  }
-  const s = fa.settings(db);
-  const since = nowMs - 120 * 86400000;
-  const recentSales = (db.finance?.orders || []).filter((o) => ['captured', 'settled', 'cleared', 'disputed', 'dispute_won'].includes(o.status) && Date.parse(o.createdAt) >= since).reduce((sum, o) => sum + o.priceCents, 0);
-  const chargebackReserve = Math.ceil(recentSales * s.chargebackReservePercent / 100);
-  const promoReserve = fa.fundingSources(db).reduce((sum, f) => sum + fa.fundingLeft(db, f), 0);
-  const needed = liabilities + chargebackReserve + promoReserve;
-  const coverage = needed > 0 ? assets / needed : null;
-  const healthy = needed === 0 ? assets >= 0 : coverage * 100 >= s.reserveMinPercent;
-  return { assets, liabilities, chargebackReserve, promoReserve, needed, coverage, healthy, shortfall: Math.max(0, Math.ceil(needed * s.reserveMinPercent / 100) - assets), revenue: -(b['revenue:match_fees'] || 0) - (b['revenue:token_spend'] || 0), expenses: Object.entries(b).filter(([k]) => k.startsWith('expense:')).reduce((s2, [, v]) => s2 + v, 0) };
+  const p = require('./economy').position(db, nowMs);
+  return { assets: p.settled, clearing: p.clearing, liabilities: p.obligationsTotal, obligations: p.obligations, chargebackReserve: p.chargebackReserve, promoReserve: 0, needed: p.required, coverage: p.obligationsTotal > 0 ? p.settled / p.obligationsTotal : null, healthy: p.healthy, shortfall: p.shortfall, available: p.available, revenue: p.revenueTotal, expenses: p.expensesTotal };
+}
+// Server tick: tells the owner once when reserves fall short (and once when they recover).
+function reserveWatch(db) {
+  const r = reserves(db);
+  const f = fin(db);
+  const was = f.reserveState?.healthy;
+  if (was === r.healthy) return false;
+  f.reserveState = { healthy: r.healthy, at: now(), shortfallCents: r.shortfall };
+  if (was === undefined && r.healthy) return true;
+  const owner = (db.users || []).find((u) => require('./roles').isOwner(u));
+  if (!r.healthy) {
+    require('./security').logEvent(db, { type: 'finance_reserve_short', severity: 'critical', detail: 'Reserves are ' + usd(r.shortfall) + ' short. New cash commitments are paused until they recover.' });
+    if (owner) notify(db, owner.id, 'security', 'Reserves are short', 'TokenBlox needs ' + usd(r.shortfall) + ' more settled money to cover what it owes plus the reserve. New cash matches, grants and prizes are paused.', '/admin/finance');
+  } else if (owner) notify(db, owner.id, 'security', 'Reserves recovered', 'Settled money covers every obligation and the reserve again.', '/admin/finance');
+  return true;
 }
 
 // Cash features are open only when real money is on, nothing is paused, the reserve is
@@ -100,7 +105,11 @@ function lockStake(db, match, user, cents, opts = {}) {
   const problem = stakeProblem(db, user, cents, opts);
   if (problem) return { error: problem };
   const rate = Number(fa.settings(db).tokensPerUsd) || 0;
-  const fromCash = Math.min(cents, cashBalances(db, user.id).available);
+  // The player picks the wallet (opts.source): Real Money, backed Tokens, or both (Real Money first).
+  const source = ['cash', 'tokens'].includes(opts.source) ? opts.source : 'auto';
+  const fromCash = source === 'tokens' ? 0 : Math.min(cents, cashBalances(db, user.id).available);
+  if (source === 'cash' && fromCash < cents) return { error: 'You need ' + usd(cents) + ' of available Real Money.' };
+  if (source === 'tokens' && tokenStakeCents(db, user.id) < cents) return { error: 'You need ' + usd(cents) + ' of cleared backed Tokens.' };
   const fromTokensCents = cents - fromCash;
   const tokens = fromTokensCents * rate;
   if (fromTokensCents > 0 && !(rate > 0)) return { error: 'The Token price is not set.' };
@@ -265,7 +274,8 @@ function requestWithdrawal(db, user, cents, { requestKey = null, ...opts } = {})
   if (requestKey) { const same = f.withdrawals.find((w) => w.userId === user.id && w.requestKey === requestKey); if (same) return { ok: true, withdrawal: same, duplicate: true }; }
   const problem = withdrawalProblem(db, user, cents, opts);
   if (problem) return { error: problem };
-  const w = { id: id('wdr'), userId: user.id, amountCents: cents, currency: 'USD', status: 'requested', requestKey: requestKey ? String(requestKey).slice(0, 80) : null, destinationId: (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt)?.id || null, createdAt: now(), history: [{ status: 'requested', at: now() }] };
+  const quote = require('./economy').withdrawalQuote(db, user, cents);
+  const w = { id: id('wdr'), userId: user.id, amountCents: cents, providerFeeCents: quote.providerFeeCents, tokenbloxFeeCents: 0, withholdingCents: quote.withholdingCents, payoutCents: quote.payoutCents, withholdingCountry: String(user?.residency?.country || '').toUpperCase() || null, currency: 'USD', status: 'requested', requestKey: requestKey ? String(requestKey).slice(0, 80) : null, destinationId: (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt)?.id || null, createdAt: now(), history: [{ status: 'requested', at: now() }] };
   journal.post(db, { kind: 'withdrawal_reserved', idemKey: 'wdr:' + w.id + ':reserve', refs: { withdrawalId: w.id }, lines: [{ account: acct(user.id, 'available'), currency: 'USD', amount: cents }, { account: acct(user.id, 'withdrawal'), currency: 'USD', amount: -cents }] });
   f.withdrawals.push(w);
   const s = fa.settings(db);
@@ -310,6 +320,7 @@ function cancelWithdrawal(db, user, withdrawalId) {
 // "unknown" and is only ever settled by asking the provider (reconcile), never re-sent.
 const PAYOUTS = {
   testpayout: {
+    webhookProvider: 'testpay',
     enabled: () => process.env.NODE_ENV !== 'production' && String(process.env.TESTPAY_WEBHOOK_SECRET || '').length >= 16,
     sent: new Map(),
     async send(w) { if (this.sent.has(w.id)) return { ref: this.sent.get(w.id).ref, status: 'processing' }; const ref = 'po_' + w.id.slice(4); this.sent.set(w.id, { ref, status: 'processing', amount: w.amountCents }); return { ref, status: 'processing' }; },
@@ -321,16 +332,26 @@ function payoutProvider() { return Object.entries(PAYOUTS).find(([, p]) => p.ena
 // Step 1 (inside the serialized tick): approved → processing, money → payout:in_flight.
 function markProcessing(db, w) {
   wMove(w, 'processing', null, 'Sent to the payout provider');
-  w.payoutKey = w.id; w.sentAt = now();
+  w.payoutKey = w.id; w.sentAt = now(); w.payoutProvider = payoutProvider()?.[0] || null;
   journal.post(db, { kind: 'payout_sent', idemKey: 'wdr:' + w.id + ':sent', refs: { withdrawalId: w.id }, lines: [{ account: acct(w.userId, 'withdrawal'), currency: 'USD', amount: w.amountCents }, { account: 'payout:in_flight', currency: 'USD', amount: -w.amountCents }] });
 }
 // Provider confirmation (verified webhook or API lookup) completes or fails a payout once.
-function applyPayoutResult(db, w, result, source) {
+// Paid: the player receives payoutCents; withholding goes to the tax authority account; the
+// provider fee the player was shown leaves with the payout. If the provider's real fee is
+// lower, the difference goes back to the player (no hidden fee); if higher, TokenBlox pays it.
+function applyPayoutResult(db, w, result, source, { actualFeeCents = null } = {}) {
   if (!['processing', 'unknown'].includes(w.status)) return { ok: true, noop: true };
   if (result === 'paid') {
     wMove(w, 'completed', null, 'Confirmed by the payout provider (' + source + ')');
-    journal.post(db, { kind: 'payout_completed', idemKey: 'wdr:' + w.id + ':paid', refs: { withdrawalId: w.id, source }, lines: [{ account: 'payout:in_flight', currency: 'USD', amount: w.amountCents }, { account: 'provider:payouts:settled', currency: 'USD', amount: -w.amountCents }] });
-    notify(db, w.userId, 'wallet', 'Withdrawal sent', usd(w.amountCents) + ' was paid out.', '/wallet');
+    const shownFee = Number(w.providerFeeCents || 0), withheld = Number(w.withholdingCents || 0), payout = Number(w.payoutCents ?? w.amountCents);
+    const realFee = Number.isSafeInteger(Number(actualFeeCents)) && Number(actualFeeCents) >= 0 ? Number(actualFeeCents) : shownFee;
+    const lines = [{ account: 'payout:in_flight', currency: 'USD', amount: w.amountCents }, { account: 'provider:payouts:settled', currency: 'USD', amount: -(payout + realFee) }];
+    if (withheld) lines.push({ account: 'tax:withheld:' + (w.withholdingCountry || 'XX'), currency: 'USD', amount: -withheld });
+    if (shownFee > realFee) lines.push({ account: acct(w.userId, 'available'), currency: 'USD', amount: -(shownFee - realFee) });
+    if (realFee > shownFee) lines.push({ account: 'expense:provider_fees', currency: 'USD', amount: realFee - shownFee });
+    journal.post(db, { kind: 'payout_completed', idemKey: 'wdr:' + w.id + ':paid', refs: { withdrawalId: w.id, source, payoutRef: w.payoutRef || null }, lines });
+    w.actualFeeCents = realFee;
+    notify(db, w.userId, 'wallet', 'Withdrawal sent', usd(payout) + ' was paid out' + (shownFee > realFee ? ' and ' + usd(shownFee - realFee) + ' of the estimated fee came back to your wallet' : '') + '.', '/wallet');
   } else if (result === 'failed') {
     wMove(w, 'failed', null, 'Payout failed (' + source + ')');
     journal.post(db, { kind: 'payout_failed', idemKey: 'wdr:' + w.id + ':failed', refs: { withdrawalId: w.id }, lines: [{ account: 'payout:in_flight', currency: 'USD', amount: w.amountCents }, { account: acct(w.userId, 'available'), currency: 'USD', amount: -w.amountCents }] });
@@ -403,4 +424,4 @@ async function reconcileUnknownQueued(loadDb, saveDb) {
   });
 }
 
-module.exports = { reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };
+module.exports = { reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };

@@ -73,8 +73,8 @@ db.tournaments = [{
 }];
 
 normalizeDb(db);
-appendLedger(db,{userId:'usr_home_player',amountCents:180,type:'match_prize',matchId:'mat_home_settled',note:'Homepage smoke prize'});
-appendLedger(db,{userId:'usr_home_player',amountCents:5000,type:'tournament_prize',tournamentId:'trn_home',note:'Homepage smoke tournament prize'});
+appendLedger(db, { legacySeed: true, userId:'usr_home_player',amountCents:180,type:'match_prize',matchId:'mat_home_settled',note:'Homepage smoke prize'});
+appendLedger(db, { legacySeed: true, userId:'usr_home_player',amountCents:5000,type:'tournament_prize',tournamentId:'trn_home',note:'Homepage smoke tournament prize'});
 
 const owner = db.users.find(u=>u.id==='usr_home_owner');
 const html = dashboardPage(db, owner, '');
