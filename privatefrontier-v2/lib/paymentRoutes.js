@@ -88,6 +88,8 @@ async function handle(ctx) {
     const order = (db.finance?.orders || []).find((o) => o.id === payView[1]);
     if (!order || order.userId !== auth.user.id) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
     const paydo = require('./paydo');
+    // After a network wait the shared data may have been reloaded: change and save the current copy.
+    const fresh = () => { const live = require('./store').loadDb(); return { live, o: (live.finance?.orders || []).find((x) => x.id === order.id) }; };
     const back = (msg) => (redirect(res, '/wallet/orders/' + order.id + (msg ? '?msg=' + encodeURIComponent(msg) : '')), true);
     // Checkout never opens while Token sales are off (switched off or paused after the order was made).
     if (order.status === 'created' && ['tokens', 'giftcard'].includes(order.kind) && !fa.tokenSalesActive(db)) return back('Buying Tokens is paused right now. Nothing was charged.');
@@ -103,10 +105,10 @@ async function handle(ctx) {
         // Xsolla's own error (code, message, request id) is kept on the order for the owner and
         // Xsolla support; the player sees a plain message.
         console.error('[xsolla] checkout for ' + order.id + ' failed:', JSON.stringify(r.detail || r.error));
-        await require('./security').serialize(async () => { order.xsollaError = { at: new Date().toISOString(), message: r.error, ...(r.detail || {}) }; saveDb(db); });
+        await require('./security').serialize(async () => { const { live, o } = fresh(); if (!o) return; o.xsollaError = { at: new Date().toISOString(), message: r.error, ...(r.detail || {}) }; saveDb(live); });
         return back(/residence/.test(r.error) ? r.error : 'The payment page could not be opened. Try again in a minute.');
       }
-      await require('./security').serialize(async () => { order.xsollaToken = r.token; order.xsollaTokenAt = new Date().toISOString(); delete order.xsollaError; if (r.orderId && !order.xsollaOrderId) order.xsollaOrderId = r.orderId; saveDb(db); });
+      await require('./security').serialize(async () => { const { live, o } = fresh(); if (!o) return; o.xsollaToken = r.token; o.xsollaTokenAt = new Date().toISOString(); delete o.xsollaError; if (r.orderId && !o.xsollaOrderId) o.xsollaOrderId = r.orderId; saveDb(live); });
       return redirect(res, r.url), true;
     }
     if (order.provider !== 'paydo' || order.status !== 'created') return back('');
@@ -117,8 +119,9 @@ async function handle(ctx) {
     try { r = await paydo.createInvoice(order); } finally { invoiceInFlight.delete(order.id); }
     if (r.error) { console.error('[paydo]', r.error); return back('The payment page could not be opened. Try again in a minute.'); }
     const invoiceId = await require('./security').serialize(async () => {
-      if (!order.providerInvoiceId) { order.providerInvoiceId = r.invoiceId; order.invoiceCreatedAt = new Date().toISOString(); saveDb(db); }
-      return order.providerInvoiceId;
+      const { live, o } = fresh(); if (!o) return r.invoiceId;
+      if (!o.providerInvoiceId) { o.providerInvoiceId = r.invoiceId; o.invoiceCreatedAt = new Date().toISOString(); saveDb(live); }
+      return o.providerInvoiceId;
     });
     return redirect(res, paydo.checkoutUrl(invoiceId)), true;
   }

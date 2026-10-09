@@ -72,7 +72,7 @@ function cashMatch(db, aId, bId, dollars, { aSource, bSource } = {}) {
 const backing = (db, uid) => 0 - journal.balance(db, 'player:' + uid + ':token_backing');
 const revenue = (db, acc) => 0 - journal.balance(db, 'revenue:' + acc);
 const critical = (db) => security.integrityCheck(db).filter((i) => i.severity === 'critical' || /backing|legacy|negative|unfunded|overpaid|double/.test(i.key)).map((i) => i.key);
-const sellTest = (db, u, cents, opts = {}) => economy.sell(db, u, { sku: 'item:test:' + (opts.sku || 'hat'), name: opts.name || 'Test hat', priceCents: cents, category: opts.category || 'shop', requestKey: opts.requestKey || null, payWith: opts.payWith || 'tokens', deliver: opts.deliver || (() => { u.testItems = [...(u.testItems || []), opts.sku || 'hat']; }) });
+const sellTest = (db, u, cents, opts = {}) => economy.sell(db, u, { sku: 'item:test:' + (opts.sku || 'hat'), name: opts.name || 'Test hat', priceCents: cents, category: opts.category || 'shop', requestKey: opts.requestKey || null, payWith: opts.payWith || 'tokens', testOverride: true, deliver: opts.deliver || (() => { u.testItems = [...(u.testItems || []), opts.sku || 'hat']; }) });
 
 // ---------------------------------------------------------------------------------------------
 scenario(1, 'a new account starts with 0 Tokens and $0', () => {

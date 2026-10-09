@@ -27,8 +27,10 @@ async function handle(ctx) {
   if (req.method === 'GET' && pathname === '/admin/finance/xsolla/diagnose') {
     const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
     if (!roles.isOwner(auth.user)) return back('Only the owner can run the Xsolla diagnostic.', '#providers');
+    // It creates orders at Xsolla, so a link from another website must not start it.
+    if (require('./security').crossSiteNavigation(req)) return back('Open the diagnostic from Admin → Finance.', '#providers');
     const report = await require('./xsolla').diagnose(db, auth.user, req);
-    await require('./security').serialize(async () => { fa.ensure(db).xsollaDiagnostics = [...(fa.ensure(db).xsollaDiagnostics || []), { at: new Date().toISOString(), byUserId: auth.user.id, verdict: report.verdict, results: report.results }].slice(-10); saveDb(db); });
+    await require('./security').serialize(async () => { const db = require('./store').loadDb(); fa.ensure(db).xsollaDiagnostics = [...(fa.ensure(db).xsollaDiagnostics || []), { at: new Date().toISOString(), byUserId: auth.user.id, verdict: report.verdict, results: report.results }].slice(-10); saveDb(db); });
     return send(res, 200, views.xsollaDiagnosePage(db, auth.user, auth.session, report)), true;
   }
   if (req.method !== 'POST') return false;
@@ -54,6 +56,9 @@ async function handle(ctx) {
     }
     if (auth.session) auth.session.mfaAt = new Date().toISOString();
     ctx.audit(db, { actorUserId: auth.user.id, action: 'mfa_enabled', targetType: 'user', targetId: auth.user.id });
+    // A security event (high) also reaches the owner's Discord, so a stolen session that sets up
+    // codes does not go unnoticed.
+    require('./security').logEvent(db, { type: 'mfa_enabled', severity: 'high', userId: auth.user.id, ip: require('./security').clientIp(req), detail: 'Two-step codes were switched on for @' + auth.user.username + '. If this was not you, sign out every session and contact support.' });
     ctx.logEvent(db, { type: 'mfa_enabled', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' turned on two-step codes.' });
     saveDb(db);
     return send(res, 200, views.mfaRecoveryPage(auth.user, r.recovery)), true;

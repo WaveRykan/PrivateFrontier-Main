@@ -196,6 +196,7 @@ function clearReview(db, staff, holdId, reason) {
   const h = fin(db).cashHolds.find((x) => x.id === holdId);
   if (!h || h.releasedAt || !h.review) return { error: 'That hold is not under review.' };
   if (String(reason || '').trim().length < 5) return { error: 'Write a reason.' };
+  if (h.userId === staff.id && !require('./roles').isOwner(staff)) return { error: 'You cannot clear a hold on your own winnings. Ask another staff member or the owner.' };
   h.review = false; h.reviewedBy = staff.id; h.reviewedAt = now(); h.reviewReason = String(reason).slice(0, 300);
   audit(db, { actorUserId: staff.id, action: 'cash_hold_review_cleared', targetType: 'user', targetId: h.userId, after: { holdId, amountCents: h.amountCents }, reason });
   return { ok: true };
@@ -206,20 +207,25 @@ function clearReview(db, staff, holdId, reason) {
 function riskScore(db, match) {
   const reasons = [];
   const players = Object.keys(match.cashStakes || {});
-  if (players.length === 2) {
-    const [a, b] = players;
-    const weekAgo = Date.now() - 7 * 86400000;
+  // Every pair of opponents is checked (one pair in 1v1, four in 2v2); any pair can raise a
+  // signal. Teammates are never compared with each other.
+  const sideOf = (key, captain) => { const list = Array.isArray(match[key]) && match[key].length ? match[key] : (captain ? [captain] : []); return list.filter((uid) => players.includes(uid)); };
+  let creators = sideOf('creatorPlayerIds', match.creatorId), joiners = sideOf('joinerPlayerIds', match.joinerId);
+  if (!creators.length || !joiners.length) { if (players.length !== 2) return { score: 0, reasons }; creators = [players[0]]; joiners = [players[1]]; }
+  const weekAgo = Date.now() - 7 * 86400000;
+  const sec = require('./security');
+  const net = (u) => (u?.knownIps || []).filter((ip) => !sec.isPrivateAddress(ip)).map(sec.networkKey);
+  const add = (text) => { if (!reasons.includes(text)) reasons.push(text); };
+  for (const a of creators) for (const b of joiners) {
     const together = (db.matches || []).filter((m) => m.prizeCurrency === 'USD' && m.cashStakes && m.cashStakes[a] && m.cashStakes[b] && Date.parse(m.createdAt || 0) >= weekAgo);
-    if (together.length >= 5) reasons.push('the same two players played ' + together.length + ' cash matches this week');
+    if (together.length >= 5) add('the same players played ' + together.length + ' cash matches against each other this week');
     const decided = together.filter((m) => m.cashSettledAt && m.winnerId);
     const aWins = decided.filter((m) => (m.winnerPlayerIds || [m.winnerId]).includes(a)).length;
-    if (decided.length >= 3 && (aWins === 0 || aWins === decided.length)) reasons.push('one player always wins against the other');
+    if (decided.length >= 3 && (aWins === 0 || aWins === decided.length)) add('one player always wins against the other');
     const ua = db.users.find((u) => u.id === a), ub = db.users.find((u) => u.id === b);
-    const sec = require('./security');
-    const net = (u) => (u?.knownIps || []).filter((ip) => !sec.isPrivateAddress(ip)).map(sec.networkKey);
-    if (net(ua).some((n) => net(ub).includes(n))) reasons.push('both players used the same internet connection');
-    for (const u of [ua, ub]) if (u && Date.now() - Date.parse(u.createdAt || 0) < 3 * 86400000) reasons.push('@' + u.username + ' is a new account');
+    if (net(ua).some((n) => net(ub).includes(n))) add('opponents used the same internet connection');
   }
+  for (const uid of players) { const u = db.users.find((x) => x.id === uid); if (u && Date.now() - Date.parse(u.createdAt || 0) < 3 * 86400000) add('@' + u.username + ' is a new account'); }
   return { score: reasons.length, reasons };
 }
 function flagRisk(db, userId, type, detail) {

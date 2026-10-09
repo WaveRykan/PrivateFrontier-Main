@@ -130,6 +130,15 @@ Piece 11 protection (Admin → Security, owner-only `security` permission):
 - Sessions store `tokenHash` only (`findSession`). Settings live in `db.settings.security`.
 - Tests: `npm run test:security`, and the Piece 11 flow in `scripts/site-smoke.js`.
 
+Security audit (October 2026) rules, tests in `npm run test:hardening` and `scripts/site-smoke.js`:
+- POST front door (`server.js` frontDoor): the one-at-a-time queue is capped (`POST_QUEUE_MAX`), each player or network may have only a few POSTs waiting (`POSTS_PER_CLIENT`, uploads `UPLOADS_PER_CLIENT`, bot/webhooks higher), multipart bodies are read only for a signed-in session, idle sockets close after 60 s (`server.timeout`), request budgets are keyed by `security.networkKey` (an IPv6 /64 is one budget), and security events from refused requests are saved at most every 3 s (`noteEvent`; `PF_EVENT_SAVE_MS` shortens it in tests only).
+- Pages that list many players (leaderboard, dashboard, player search) use `store.statsIndex(db)` and `store.memo(db, key, build)`, rebuilt after every save or reload (`dataVersion`). Never use them inside a request that changes data before saving.
+- `writeDbFile` writes every byte and checks the size before the rename; the ledger head and `finance-pending.json` are written through a temp file.
+- A GET that changes something (backup download, Xsolla diagnostic) refuses navigations started by another website (`security.crossSiteNavigation`); backup downloads also need a fresh two-step code when the owner has codes on. Switching codes on logs a high security event.
+- After a network wait in a GET, change and save a fresh `loadDb()` copy, never the object read before the wait.
+- Staff other than the owner cannot price shop items or tools below half the normal price, give a featured discount above 50% or make VIP last more than twice its length. Staff cannot clear a risk hold on their own winnings; releasing someone else's ticket needs `ticket_takeover`; private matches open for staff with support, disputes, match control or tournaments.
+- Cash risk scoring compares every pair of opponents (2v2 too). `economy.sell` refuses players under a payment hold, and Real Money purchases while real money is closed. Free matches never qualify a referral.
+
 Piece 12 account setup: `lib/onboarding.js`.
 - `needsSetup` / `setupAllowed` gate unfinished players in `requireUser`. Staff are never gated, and neither are players marked `onboarding.grandfatheredAt`.
 - Bloxlink results are stored on `user.onboarding.roblox`. `/onboarding/roblox/confirm` only links the stored, server-side result for that Discord ID. Settings' Roblox Connect opens `/connections/roblox`, which renders the same page.

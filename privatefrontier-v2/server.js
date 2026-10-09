@@ -604,7 +604,9 @@ async function handler(req, res) {
     return res.end('User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /auth/\nDisallow: /support-files/\n');
   }
   if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/healthz') {
-    return sendJson(res, 200, { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength() });
+    // Details only for the platform's own checks (private address); the public answer is just ok.
+    const fromInside = security.isPrivateAddress(String(req.socket?.remoteAddress || ''));
+    return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength() } : { ok: true });
   }
 
   // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click.
@@ -620,7 +622,7 @@ async function handler(req, res) {
     // An internal address (Railway's proxy, or Cloudflare without the edge header) is shared
     // by every visitor, so it never gets one budget for the whole site: signed-in players get
     // their own budget and guests share a much larger one.
-    let key = limitIp, scale = 1;
+    let key = security.networkKey(limitIp), scale = 1;
     if (limitIp === 'unknown' || security.isPrivateAddress(limitIp)) {
       const sharedUser = currentUser(req, loadDb()).user;
       if (sharedUser) key = 'usr:' + sharedUser.id;
@@ -1387,7 +1389,7 @@ async function handler(req, res) {
     const text = 'Verify your Roblox account first. Until it is linked you cannot play, join, buy or use teams.';
     if (/json/i.test(String(req.headers.accept || '')) || pathname.startsWith('/api/')) return sendJson(res, 403, { message: text, popup: 'roblox_required' });
     let back = '/dashboard';
-    try { const ref = new URL(String(req.headers.referer || ''), 'http://x'); if (ref.host === String(req.headers.host || '') && ref.pathname.startsWith('/')) back = ref.pathname; } catch {}
+    try { const ref = new URL(String(req.headers.referer || ''), 'http://x'); if (ref.host === String(req.headers.host || '') && security.isLocalPath(ref.pathname)) back = ref.pathname; } catch {}
     return redirect(res, back + '?popup=roblox_required&msg=' + encodeURIComponent(text));
   }
 
@@ -1403,7 +1405,7 @@ async function handler(req, res) {
         const text = 'Slow down: you can ' + (cd[2] || 'do that again') + ' in ' + secs + ' second' + (secs === 1 ? '' : 's') + '.';
         if (/json/i.test(String(req.headers.accept || '')) || pathname.startsWith('/api/')) return sendJson(res, 429, { message: text }, { 'Retry-After': String(secs) });
         let back = '/dashboard';
-        try { const ref = new URL(String(req.headers.referer || ''), 'http://x'); if (ref.host === String(req.headers.host || '') && ref.pathname.startsWith('/')) back = ref.pathname; } catch {}
+        try { const ref = new URL(String(req.headers.referer || ''), 'http://x'); if (ref.host === String(req.headers.host || '') && security.isLocalPath(ref.pathname)) back = ref.pathname; } catch {}
         return redirect(res, back + '?msg=' + encodeURIComponent(text));
       }
       actionCooldowns.set(key, nowMs);
@@ -1578,6 +1580,10 @@ async function handler(req, res) {
     if (req.method === 'GET' && download) {
       const file = security.backupFile(download[1]);
       if (!file) return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
+      // A backup holds the whole database: it is downloaded from Admin → Security only, and with
+      // two-step codes on, only within the window of a fresh code.
+      if (security.crossSiteNavigation(req)) return redirect(res, '/admin/security?msg=' + encodeURIComponent('Download backups from this page.'));
+      { const mfa = require('./lib/mfa'), fa = require('./lib/financeAdmin'); if (mfa.enabled(auth.user) && !mfa.fresh(auth.session, fa.settings(db).mfaWindowMinutes)) return redirect(res, '/admin/finance?msg=' + encodeURIComponent('Enter your two-step code first, then download the backup.') + '#mfa'); }
       audit(db, { actorUserId: auth.user.id, action: 'backup_downloaded', targetType: 'backup', targetId: download[1] });
       saveDb(db);
       res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Disposition': 'attachment; filename="' + download[1] + '"', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private,no-store' });
@@ -2517,6 +2523,7 @@ const FORM_LIMIT_BYTES = 256 * 1024;
 const JSON_LIMIT_BYTES = 1024 * 1024;
 let uploadsInFlight = 0;
 const idemSeen = new Map();
+const IDEM_MAX = 50000;
 
 function plain(res, status, text, headers = {}) {
   if (res.headersSent) { try { res.end(); } catch {} return; }
@@ -2524,15 +2531,32 @@ function plain(res, status, text, headers = {}) {
   res.end(text);
 }
 
+// Security events from refused requests are written at most once every few seconds, so a
+// flood of bad requests cannot turn into a flood of full database writes.
+let eventSaveTimer = null;
 function noteEvent(event) {
-  try { const db = loadDb(); security.logEvent(db, event); saveDb(db); } catch (err) { console.error('[security event]', err.message); }
+  try {
+    const db = loadDb(); security.logEvent(db, event);
+    if (!EVENT_SAVE_DELAY_MS) return saveDb(db);
+    if (eventSaveTimer) return;
+    eventSaveTimer = setTimeout(() => {
+      eventSaveTimer = null;
+      security.serialize(async () => { try { saveDb(loadDb()); } catch (err) { console.error('[security event]', err.message); } });
+    }, EVENT_SAVE_DELAY_MS);
+    if (eventSaveTimer.unref) eventSaveTimer.unref();
+  } catch (err) { console.error('[security event]', err.message); }
 }
+// Tests can shorten the wait (never in production).
+const EVENT_SAVE_DELAY_MS = process.env.NODE_ENV !== 'production' && process.env.PF_EVENT_SAVE_MS !== undefined ? Math.max(0, Number(process.env.PF_EVENT_SAVE_MS) || 0) : 3000;
 
 function withIdempotency(req, res, run) {
   if (!/x-www-form-urlencoded/i.test(String(req.headers['content-type'] || '')) || !req.preReadBody?.length) return run();
   const key = String(querystring.parse(req.preReadBody.toString('utf8'))._idem || '');
   const token = parseCookies(req).pf_session;
   if (!token || !/^[A-Za-z0-9-]{8,64}$/.test(key)) return run();
+  // Remembered only for a signed-in session, and the list is capped.
+  if (!currentUser(req, loadDb()).user) return run();
+  if (idemSeen.size >= IDEM_MAX) idemSeen.delete(idemSeen.keys().next().value);
   const id = security.hashToken(token).slice(0, 24) + ':' + key;
   const seen = idemSeen.get(id);
   if (seen && Date.now() - seen.at < 10 * 60000 && seen.location) return redirect(res, seen.location);
@@ -2592,13 +2616,23 @@ async function frontDoor(req, res) {
   let max = isBot ? JSON_LIMIT_BYTES : FORM_LIMIT_BYTES;
   if (multipart) { try { max = Number(loadDb().settings.supportUploadMaxBytes || 15 * 1024 * 1024) + 1024 * 1024; } catch { max = 16 * 1024 * 1024; } }
   if (length > max) return plain(res, 413, 'This request is too large.', { Connection: 'close' });
+  // The one-at-a-time queue is bounded: a full queue, or one client with many requests already
+  // waiting, is told to retry instead of holding memory and everyone else's turn.
+  if (security.queueLength() >= POST_QUEUE_MAX) return plain(res, 503, 'TokenBlox is busy. Try again in a moment.', { 'Retry-After': '5' });
+  const clientKey = isBot ? 'bot:' + security.networkKey(ip) : postClientKey(req, ip);
+  if ((postsInFlight.get(clientKey) || 0) >= (multipart ? UPLOADS_PER_CLIENT : isBot ? BOT_POSTS_PER_CLIENT : POSTS_PER_CLIENT)) return plain(res, 429, 'Too many requests at once. Wait for the last one to finish.', { 'Retry-After': '5' });
+  // Uploads are only read for a signed-in player (support files, owner backgrounds).
+  if (multipart && !currentUser(req, loadDb()).user) return plain(res, 401, 'Sign in to upload files.', { Connection: 'close' });
   if (multipart && uploadsInFlight >= 4) return plain(res, 503, 'Too many uploads at once. Try again in a moment.', { 'Retry-After': '10', Connection: 'close' });
 
+  postsInFlight.set(clientKey, (postsInFlight.get(clientKey) || 0) + 1);
+  const releaseClient = () => { const n = (postsInFlight.get(clientKey) || 1) - 1; if (n > 0) postsInFlight.set(clientKey, n); else postsInFlight.delete(clientKey); };
   if (multipart) uploadsInFlight++;
   try {
     req.preReadBody = await security.readBody(req, max, multipart ? 120000 : 15000);
   } catch (err) {
     security.strike(ip, 1);
+    releaseClient();
     return plain(res, err.status || 400, err.status === 413 ? 'This request is too large.' : err.status === 408 ? 'The request took too long to arrive.' : 'The request could not be read.');
   } finally {
     if (multipart) uploadsInFlight--;
@@ -2611,7 +2645,14 @@ async function frontDoor(req, res) {
       require('./lib/store').discardUncommitted();
       throw err;
     }
-  });
+  }).finally(releaseClient);
+}
+const POST_QUEUE_MAX = 300, POSTS_PER_CLIENT = 10, BOT_POSTS_PER_CLIENT = 50, UPLOADS_PER_CLIENT = 2;
+const postsInFlight = new Map();
+// One key per player when signed in, otherwise per network (an IPv6 /64 counts as one).
+function postClientKey(req, ip) {
+  const token = parseCookies(req).pf_session;
+  return token ? 'session:' + security.hashToken(token).slice(0, 24) : 'net:' + security.networkKey(ip);
 }
 
 // The ledger key must be in place before anything loads the database: the first load seals
@@ -2676,6 +2717,8 @@ const server = http.createServer((req, res) => {
 server.headersTimeout = 15000;
 server.requestTimeout = 130000;
 server.keepAliveTimeout = 5000;
+// A connection that sends or reads nothing for a minute is closed (slow-read clients).
+server.timeout = 60000;
 server.maxRequestsPerSocket = 1000;
 server.maxConnections = 4000;
 server.on('connection', (socket) => security.trackConnection(socket, 80));
@@ -2786,6 +2829,8 @@ setInterval(() => {
     if (require('./lib/cash').markStale(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {
+    // Drop half-applied changes so the next save cannot write them out.
+    require('./lib/store').discardUncommitted();
     console.error('[v9 match deadlines]', err);
   }
 }, 5000).unref();

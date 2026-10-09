@@ -64,7 +64,9 @@ function readPending() { try { return JSON.parse(require('fs').readFileSync(pend
 function writePending(p) {
   const fs = require('fs'), file = pendingFile(), tmp = file + '.tmp';
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify(p)); fs.renameSync(tmp, file);
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try { fs.writeFileSync(fd, JSON.stringify(p)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, file);
 }
 function clearPending() { try { require('fs').unlinkSync(pendingFile()); } catch {} }
 // Ends the stuck worker and asks a fresh connection whether the commit happened.

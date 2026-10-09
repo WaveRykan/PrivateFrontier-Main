@@ -192,11 +192,18 @@ function compactMatchRow(db,m,user=null){
   return `<a class="compact-match" href="/matches/${esc(m?.id||'')}"><span class="mode-box">${esc(m?.mode||'Match')}</span><span><b>${label==='Waiting for opponent'?label:'vs '+label}</b><small>${esc(m?.region||'—')} · ${money(m?.entryCents||0)} / player</small></span><span class="status ${esc(status)}">${esc(status.toUpperCase())}</span></a>`;
 }
 
+// Built once per data version (lib/store.js memo + statsIndex): a busy leaderboard never scans
+// every match and ledger entry once per player.
 function leaderboardPlayerRows(db,metric='earned'){
+  const d0=new Date(),monthKey=d0.getUTCFullYear()+'-'+d0.getUTCMonth();
+  return require('./store').memo(db,'lb:'+metric+':'+monthKey,()=>buildLeaderboardRows(db,metric));
+}
+function buildLeaderboardRows(db,metric){
+  const idx=require('./store').statsIndex(db);
   const eligible=db.users.filter(u=>!u.isAdmin&&!u.leaderboardHiddenAt&&!u.profileHiddenAt&&!u.bannedAt);
   if(metric==='rating'){
     const prog=require('./progression');
-    const rows=eligible.filter(u=>Number(u.ratedMatches||0)>=prog.PLACEMENT_MATCHES).map(u=>({u,s:userStats(db,u.id),rating:prog.ratingOf(u),tier:prog.tierFor(u)})).sort((a,b)=>b.rating-a.rating||String(a.u.username).localeCompare(String(b.u.username)));
+    const rows=eligible.filter(u=>Number(u.ratedMatches||0)>=prog.PLACEMENT_MATCHES).map(u=>({u,s:userStats(db,u.id,idx),rating:prog.ratingOf(u),tier:prog.tierFor(u)})).sort((a,b)=>b.rating-a.rating||String(a.u.username).localeCompare(String(b.u.username)));
     return {rows,key:'rating'};
   }
   if(metric==='month'){
@@ -204,13 +211,13 @@ function leaderboardPlayerRows(db,metric='earned'){
     const d=new Date(),start=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1);
     const rows=eligible.map(u=>{
       let net=0,wins=0,losses=0;
-      for(const e of db.ledger||[])if(e.userId===u.id&&e.matchId&&['match_lock','match_refund','match_prize','decision_reversal'].includes(e.type)&&Date.parse(e.createdAt||0)>=start)net+=Number(e.amountCents||0);
-      for(const m of db.matches||[]){if(m.status!=='settled'||Date.parse(m.settledAt||0)<start||!matchPlayerIds(m).includes(u.id))continue;const won=(m.winnerPlayerIds||[m.winnerId]).includes(u.id);if(won)wins++;else losses++}
-      return {u,s:{...userStats(db,u.id),monthNetCents:net,monthWins:wins,monthLosses:losses}};
+      for(const e of idx.ledgerByUser.get(u.id)||[])if(e.userId===u.id&&e.matchId&&['match_lock','match_refund','match_prize','decision_reversal'].includes(e.type)&&Date.parse(e.createdAt||0)>=start)net+=Number(e.amountCents||0);
+      for(const m of idx.matchesByUser.get(u.id)||[]){if(m.status!=='settled'||Date.parse(m.settledAt||0)<start)continue;const won=(m.winnerPlayerIds||[m.winnerId]).includes(u.id);if(won)wins++;else losses++}
+      return {u,s:{...userStats(db,u.id,idx),monthNetCents:net,monthWins:wins,monthLosses:losses}};
     }).filter(r=>r.s.monthWins+r.s.monthLosses>0).sort((a,b)=>b.s.monthNetCents-a.s.monthNetCents||b.s.monthWins-a.s.monthWins);
     return {rows,key:'monthNetCents'};
   }
-  const rows=eligible.map(u=>({u,s:userStats(db,u.id)}));
+  const rows=eligible.map(u=>({u,s:userStats(db,u.id,idx)}));
   const key=metric==='wins'?'wins':metric==='profit'?'profitCents':'earnedCents';
   rows.sort((a,b)=>b.s[key]-a.s[key]||b.s.wins-a.s.wins||String(a.u.username).localeCompare(String(b.u.username)));
   return {rows,key};

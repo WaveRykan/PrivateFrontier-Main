@@ -35,6 +35,8 @@ for(const [type,list] of Object.entries(require('./shop').allCosmetics()))for(co
 const cosmeticField={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBorders',background:'ownedBackgrounds',sticker:'ownedStickers'};
 // Uploaded backgrounds are added after start-up, so they are checked against the live catalog.
 const knownCosmetic=(type,itemId)=>Boolean(cosmeticCatalog[type]&&cosmeticCatalog[type].has(itemId))||(type==='background'&&Boolean(require('./shop').findItem('background',itemId)));
+// Private matches: staff who handle matches (support, decisions, match control, tournaments).
+const staffSeesMatches=(db,user)=>['support','disputes','match_control','tournaments'].some(k=>require('./roles').can(db,user,k));
 const matchOfferTtlMs=5*60*1000;
 
 function markNotificationsRead(db,userId,test){
@@ -502,7 +504,8 @@ function owed(db,userId,cents,matchId,reason){
 function qualifyReferrals(db,userId){
   const referral=db.referrals.find(r=>r.referredUserId===userId&&r.status==='pending');
   if(!referral)return;
-  const completed=db.matches.filter(m=>m.status==='settled'&&participant(m,userId)).length;
+  // Only settled matches with an entry count: a free match costs nothing, so it never qualifies a referral.
+  const completed=db.matches.filter(m=>m.status==='settled'&&!m.free&&Number(m.entryCents||0)>0&&participant(m,userId)).length;
   const user=db.users.find(u=>u.id===userId);
   if(!user?.discordId||completed<1)return;
   referral.status='qualified';referral.qualifiedAt=now();
@@ -788,7 +791,7 @@ async function handle(ctx){
   if(req.method==='GET'&&ref){
     const owner=db.users.find(u=>String(u.referralCode||'').toUpperCase()===ref[1].toUpperCase());
     if(!owner)return redirect(res,'/login?message='+encodeURIComponent('Referral link is invalid.')),true;
-    const secure=process.env.NODE_ENV==='production'?'; Secure':'';
+    const secure=require('./auth').secureFlag();
     res.writeHead(303,{Location:'/login','Set-Cookie':`pf_referral=${encodeURIComponent(owner.referralCode)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`});res.end();return true;
   }
 
@@ -958,7 +961,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.streamerPreviewPage(db,auth.user)),true;
   }
   if(req.method==='POST'&&pathname==='/settings/sessions/signout-others'){
-    const auth=requireUser(req,res,db);if(!auth)return true;db.sessions=db.sessions.filter(s=>s.userId!==auth.user.id||s.token===auth.token);notify(db,auth.user.id,'security','Other sessions signed out','All other TokenBlox sessions were removed.','/settings');audit(db,{actorUserId:auth.user.id,action:'sessions_revoked',targetType:'user',targetId:auth.user.id});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Other sessions signed out.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;db.sessions=db.sessions.filter(s=>s.userId!==auth.user.id||s===auth.session||(auth.session&&s.tokenHash&&s.tokenHash===auth.session.tokenHash));notify(db,auth.user.id,'security','Other sessions signed out','All other TokenBlox sessions were removed.','/settings');audit(db,{actorUserId:auth.user.id,action:'sessions_revoked',targetType:'user',targetId:auth.user.id});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Other sessions signed out.')),true;
   }
 
   if(req.method==='GET'&&pathname==='/connections'){
@@ -1583,14 +1586,14 @@ async function handle(ctx){
 
   const matchView=pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
   if(req.method==='GET'&&matchView){
-    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;let changed=applyDeadlines(db,match);if(markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!auth.user.isAdmin)return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;let changed=applyDeadlines(db,match);if(markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!staffSeesMatches(db,auth.user))return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
   }
   const matchLive=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/live$/);
   if(req.method==='GET'&&matchLive){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const match=db.matches.find(m=>m.id===matchLive[1]);
     if(!match)return sendJson(res,404,{message:'Match not found'}),true;
-    if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!auth.user.isAdmin)return sendJson(res,403,{message:'Private match'}),true;
+    if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!staffSeesMatches(db,auth.user))return sendJson(res,403,{message:'Private match'}),true;
     let changed=applyDeadlines(db,match);
     if(participant(match,auth.user.id)&&markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;
     if(changed)saveDb(db);
@@ -2047,6 +2050,8 @@ async function handle(ctx){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===supportUnclaim[1]);
     if(!r||!['open','escalated'].includes(String(r.status))||!r.claimedByDiscordId)return redirect(res,'/admin/support'),true;
+    // Releasing someone else's ticket is a takeover: it needs that permission too.
+    if(String(r.claimedByDiscordId)!==String(auth.user.discordId||'')&&!require('./roles').can(db,auth.user,'ticket_takeover'))return redirect(res,'/admin/support?msg='+encodeURIComponent('Only the staff member who claimed this ticket (or someone with Take over tickets) can release it.')),true;
     const before=r.claimedByDiscordId;
     r.claimedByDiscordId=null;r.claimedAt=null;r.claimClockAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
     supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'@'+auth.user.username+' released this ticket back to the queue.'});
@@ -2184,6 +2189,13 @@ async function handle(ctx){
     for(const k of Object.keys(next))if(body[field[k]||k]===undefined||(!plat&&ruleKeys.includes(k)))next[k]=cur[k];}
     const bad=Object.entries(next).find(([,v])=>v===null);
     if(bad)return back('Check the value for '+bad[0].replace(/([A-Z])/g,' $1').toLowerCase()+'.');
+    // Staff other than the owner keep prices at least half the normal price and VIP at most
+    // twice its normal length, so Shop settings cannot be used to buy things almost free.
+    if(!require('./roles').isOwner(auth.user)){
+      const D=shop.SHOP_DEFAULTS,was=shop.shopSettings(db);
+      for(const k of ['vipCents','resetStatsCents','resetEarningsCents','resetAllCents','unlinkCents','streakShieldCents'])if(next[k]!==was[k]&&next[k]<Math.ceil(D[k]/2))return back('Only the owner can set a price below half its normal price ('+(Math.ceil(D[k]/2)/100)+' Tokens for '+k.replace(/Cents$/,'').replace(/([A-Z])/g,' $1').toLowerCase()+').');
+      if(next.vipDays!==was.vipDays&&next.vipDays>D.vipDays*2)return back('Only the owner can make VIP last longer than '+(D.vipDays*2)+' days.');
+    }
     if(next.vipMatchLimit<next.normalMatchLimit)return back('VIP players should be allowed at least as many matches as everyone else.');
     const before={...shop.shopSettings(db)};db.settings.shop={...(db.settings.shop||{}),...next};
     audit(db,{actorUserId:auth.user.id,action:'shop_settings_updated',targetType:'platform',targetId:'shop',before,after:next});
@@ -2205,6 +2217,7 @@ async function handle(ctx){
       if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(resetTime))return back('Enter the reset time as HH:MM.');
       const next={timezone,resetTime,everyDays:int('everyDays',1,30),featuredCount:int('featuredCount',0,8),featuredDiscountPercent:int('featuredDiscountPercent',0,90)};
       const bad=['everyDays','featuredCount','featuredDiscountPercent'].find(k=>next[k]===null);
+      if(!bad&&next.featuredDiscountPercent>50&&next.featuredDiscountPercent!==before.featuredDiscountPercent&&!require('./roles').isOwner(auth.user))return back('Only the owner can set a featured discount above 50%.');
       if(bad)return back('Check the value for '+String(bad).replace(/([A-Z])/g,' $1').toLowerCase()+'.');
       Object.assign(saved,next);delete saved.mode;delete saved.perType;
     }else if(pathname==='/admin/shop/shuffle'){
@@ -2216,7 +2229,7 @@ async function handle(ctx){
         const key=shop.itemKey(item),status=String(body['status:'+key]||'rotation'),raw=String(body['price:'+key]??'').trim();
         if(!['always','rotation','off'].includes(status))return back('Unknown choice for '+item.name+'.');
         let priceCents=null;
-        if(raw){priceCents=Math.round(Number(raw)*100);if(!Number.isInteger(priceCents)||priceCents<10||priceCents>100000)return back('The price for '+item.name+' must be between 0.1 and 1000 Tokens.');if(priceCents===item.priceCents)priceCents=null;}
+        if(raw){priceCents=Math.round(Number(raw)*100);if(!Number.isInteger(priceCents)||priceCents<10||priceCents>100000)return back('The price for '+item.name+' must be between 0.1 and 1000 Tokens.');if(!require('./roles').isOwner(auth.user)&&priceCents!==before.items[key]?.priceCents&&priceCents<Math.ceil(item.priceCents/2))return back('Only the owner can price '+item.name+' below half its normal price.');if(priceCents===item.priceCents)priceCents=null;}
         if(status!=='rotation'||priceCents)items[key]={status,priceCents};
       }
       const pins=featured.filter(k=>shop.ITEMS.some(x=>!x.hidden&&shop.itemKey(x)===k));

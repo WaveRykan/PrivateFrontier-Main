@@ -824,6 +824,9 @@ async function page(who, pathname, expected = 200, check = null) {
     // A form posted from another website is refused; the same form from TokenBlox works.
     const forged = await request('POST', '/settings/sessions/signout-others', { who: 'player', form: {}, headers: { origin: 'https://evil.example' } });
     if (forged.status !== 403) problems.push('a cross-site form must be refused (got ' + forged.status + ')');
+    // "Sign out other sessions" keeps the session that asked (sessions store only a hash).
+    await request('POST', '/settings/sessions/signout-others', { who: 'player', form: {}, headers: { origin } });
+    { const still = await request('GET', '/dashboard', { who: 'player' }); if (still.status !== 200) problems.push('signing out other sessions must keep the current one (got ' + still.status + ')'); }
     const sameSite = await request('POST', '/notifications/read-all', { who: 'player', form: {}, headers: { origin } });
     if (sameSite.status !== 303) problems.push('a same-site form must still work (got ' + sameSite.status + ')');
     const plainText = await request('POST', '/wallet/tip', { who: 'player', form: { username: 'x' }, headers: { 'content-type': 'text/plain' } });
@@ -844,6 +847,25 @@ async function page(who, pathname, expected = 200, check = null) {
       if (dl.status !== 200 || !/gzip/.test(dl.headers['content-type'] || '')) problems.push('backup download failed (' + dl.status + ')');
       const modDl = await request('GET', '/admin/security/backups/' + backupName, { who: 'mod' });
       if (modDl.status !== 403) problems.push('only the owner may download backups (got ' + modDl.status + ')');
+      // A link on another website cannot start the download (it holds the whole database).
+      const crossDl = await request('GET', '/admin/security/backups/' + backupName, { who: 'admin', headers: { 'sec-fetch-site': 'cross-site' } });
+      if (crossDl.status === 200) problems.push('a backup download started from another website must be refused');
+    }
+    // Same for the Xsolla diagnostic (it creates orders at Xsolla).
+    { const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8')); const before = (readLive().finance?.xsollaDiagnostics || []).length;
+      const crossDiag = await request('GET', '/admin/finance/xsolla/diagnose', { who: 'admin', headers: { referer: 'https://evil.example/' } });
+      if (crossDiag.status === 200 || (readLive().finance?.xsollaDiagnostics || []).length !== before) problems.push('the Xsolla diagnostic must not run from another website');
+    }
+    // Uploads are only read for a signed-in player.
+    { const anon = await request('POST', '/support', { headers: { origin, 'content-type': 'multipart/form-data; boundary=x', 'content-length': '20' } });
+      if (anon.status !== 401) problems.push('an upload without a session must be refused before it is read (got ' + anon.status + ')'); }
+    // Mods keep Shop settings but cannot price things almost free.
+    { const cheap = await request('POST', '/admin/platform/shop', { who: 'mod', form: { vipTokens: '1' } });
+      if (!/Only%20the%20owner/.test(cheap.headers.location || '')) problems.push('a Mod must not set VIP below half its normal price: ' + cheap.headers.location);
+      const bigSale = await request('POST', '/admin/shop/schedule', { who: 'mod', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', featuredCount: '3', featuredDiscountPercent: '80' } });
+      if (!/Only%20the%20owner/.test(bigSale.headers.location || '')) problems.push('a Mod must not set a featured discount above 50%: ' + bigSale.headers.location);
+      const ownerSale = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', featuredCount: '3', featuredDiscountPercent: '20' } });
+      if (!/schedule%20saved/.test(ownerSale.headers.location || '')) problems.push('the owner sets the schedule: ' + ownerSale.headers.location);
     }
     // A Mod cannot create more than the daily staff limit (3,000 Tokens after the save above).
     const bigCard = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1000', quantity: '4', maxRedemptions: '1', label: 'Too much' } });
@@ -962,6 +984,10 @@ async function page(who, pathname, expected = 200, check = null) {
     }
     const claimed = readLive().supportRequests.find((r) => r.status === 'open' && r.claimedByDiscordId && r.userId);
     if (claimed) {
+      // Releasing a ticket someone else claimed is a takeover: refused without that permission.
+      const claimer = readLive().users.find((u) => u.discordId === claimed.claimedByDiscordId);
+      const other = ['mod', 'helper'].find((k) => ids[k] && ids[k].id !== claimer?.id && sessions[k]);
+      if (other) { await request('POST', '/support/' + claimed.id + '/unclaim', { who: other, form: {} }); if (!readLive().supportRequests.find((r) => r.id === claimed.id).claimedByDiscordId) problems.push('staff must not release a ticket someone else claimed without Take over tickets'); }
       const owner = Object.keys(sessions).find((k) => ids[k] && ids[k].id === claimed.userId);
       if (owner) { await request('POST', '/support/' + claimed.id + '/cancel', { who: owner, form: {} }); if (readLive().supportRequests.find((r) => r.id === claimed.id).status !== 'open') problems.push('a claimed ticket must not be cancelled by the player'); }
     }

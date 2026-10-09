@@ -22,11 +22,12 @@
     "test:paydo": "node scripts/paydo-smoke.js",
     "test:xsolla": "node scripts/xsolla-smoke.js",
     "test:badwords": "node scripts/badwords-smoke.js",
-    "verify": "npm run check && npm run test:badwords && npm run test:finance && npm run test:economy && npm run test:paydo && npm run test:financepg && npm run test:v9 && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin && npm run test:progression && npm run test:security && npm run test:prefetch && npm run test:ledgerkey && npm run test:clientip && npm run test:site && npm run test:workflow && npm run test:xsolla",
+    "verify": "npm run check && npm run test:badwords && npm run test:finance && npm run test:economy && npm run test:paydo && npm run test:financepg && npm run test:v9 && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin && npm run test:progression && npm run test:security && npm run test:prefetch && npm run test:hardening && npm run test:ledgerkey && npm run test:clientip && npm run test:site && npm run test:workflow && npm run test:xsolla",
     "preview": "node preview/run.js",
     "test:homepage": "node scripts/homepage-smoke.js",
     "test:tournaments": "node scripts/tournament-smoke.js",
-    "test:prefetch": "node scripts/prefetch-smoke.js"
+    "test:prefetch": "node scripts/prefetch-smoke.js",
+    "test:hardening": "node scripts/hardening-smoke.js"
   },
   "engines": {
     "node": ">=20"

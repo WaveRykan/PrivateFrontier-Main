@@ -338,7 +338,10 @@ function writeLedgerHead(db) {
   if (!last?.seal) return;
   const prev = readLedgerHead();
   if (prev && prev.count === ledger.length && prev.seal === last.seal) return;
-  fs.writeFileSync(headFile(), JSON.stringify({ count: ledger.length, seal: last.seal, at: new Date().toISOString() }), { mode: 0o600 });
+  // Temp file + rename, so a cut-off write can never leave a head that silently disables the check.
+  const tmp = headFile() + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ count: ledger.length, seal: last.seal, at: new Date().toISOString() }), { mode: 0o600 });
+  fs.renameSync(tmp, headFile());
 }
 function ledgerHeadExists() { return Boolean(readLedgerHead()); }
 // The owner accepts the current ledger after checking it (Admin -> Security): every entry is
@@ -560,6 +563,16 @@ function staffMintCheck(db, staff, cents, what = 'this') {
 
 // ---------- Safe local links ----------
 // Only paths on this site: "/x", never "//other.site" or "/\\other.site".
+// A GET that changes something (a backup download, the Xsolla diagnostic) must come from a
+// TokenBlox page: browsers mark navigations started by another website (Sec-Fetch-Site), and
+// a Referer from another host counts too. No header at all (old browsers) is allowed.
+function crossSiteNavigation(req) {
+  const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (site === 'cross-site' || site === 'same-site') return true;
+  const ref = String(req.headers.referer || '');
+  if (!ref) return false;
+  try { return new URL(ref).host !== String(req.headers.host || ''); } catch { return true; }
+}
 function isLocalPath(value) {
   return typeof value === 'string' && value.length <= 500 && /^\/(?![\/\\])[^\s\x00-\x1f\\]*$/.test(value);
 }
@@ -592,7 +605,7 @@ function discordAccountCreatedAt(discordId) {
   try { return new Date(Number((BigInt(String(discordId)) >> 22n) + 1420070400000n)); } catch { return null; }
 }
 
-module.exports = {
+module.exports = { crossSiteNavigation,
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
   filterRequest, sameOriginRequest, readBody, serialize, queueLength, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
