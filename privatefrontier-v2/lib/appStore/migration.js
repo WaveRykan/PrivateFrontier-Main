@@ -27,8 +27,11 @@ function refuseLiveFile(file) {
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
 // Imports a whole database into an EMPTY app schema in one transaction (all or nothing).
+// The finance-data check runs before the schema is migrated, so a refused import creates no
+// database objects; it runs again inside the import transaction, under the lock.
 async function importDb(client, db, { note = null, allowFinanceData = false } = {}) {
   assertNotProduction();
+  if (!allowFinanceData) await assertNoFinanceData(client);
   await A.migrate(client);
   const sets = R.toRowSets(db); // refuses reserved keys before anything is written
   const counts = Object.fromEntries(Object.entries(A.digest(sets)).map(([k, v]) => [k, v.count]));

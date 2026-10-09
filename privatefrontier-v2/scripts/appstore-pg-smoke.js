@@ -119,8 +119,11 @@ const ok = (name, detail = {}) => { results.push({ name, ...detail }); console.l
       assert.equal(await A.rowCount(c2), 0, 'nothing written');
       const { c: c3 } = await newDb();
       await c3.query('CREATE TABLE public.fin_ledger (id text)'); await c3.query("INSERT INTO public.fin_ledger VALUES ('led_1')");
+      const objects = async () => (await c3.query("SELECT n.nspname || '.' || coalesce(cl.relname, '') AS name FROM pg_namespace n LEFT JOIN pg_class cl ON cl.relnamespace = n.oid WHERE n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' ORDER BY 1")).rows.map((r) => r.name);
+      const objectsBefore = await objects();
       await assert.rejects(M.importDb(c3, preview), (e) => e.code === 'FINANCE_DATA', 'a database holding finance records is refused');
-      assert.equal(await A.rowCount(c3), 0, 'nothing written');
+      assert.deepEqual(await objects(), objectsBefore, 'the refused import created no schema, table or index (the check runs before migrating)');
+      assert.equal((await c3.query("SELECT to_regnamespace('app') AS s")).rows[0].s, null, 'no app schema');
       const old = process.env.NODE_ENV; process.env.NODE_ENV = 'production';
       try { await assert.rejects(M.importDb(c2, preview), (e) => e.code === 'PRODUCTION', 'production is refused'); } finally { process.env.NODE_ENV = old; if (old === undefined) delete process.env.NODE_ENV; }
       assert.throws(() => M.refuseLiveFile(require('../lib/store').DB_FILE), (e) => e.code === 'LIVE_FILE');

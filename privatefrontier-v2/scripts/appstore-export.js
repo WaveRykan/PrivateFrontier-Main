@@ -4,7 +4,13 @@
 // (a db.json copy); the finance store adds anything newer from its own database at start-up.
 // Writes only to a NEW file: refuses to overwrite a file or to write the live data file.
 //
-//   APPSTORE_DATABASE_URL=postgres://... node scripts/appstore-export.js --out restored.json [--finance-from copy.json]
+// WITHOUT --finance-from the file holds application data only: no ledger, finance or gift cards,
+// and settings.finance / settings.countries are left out. That is NOT a recovery file (a site
+// started on it would show every balance as zero); the result line says "withFinance": false.
+// Use --finance-from for any file meant for rollback.
+//
+//   Recovery file:      APPSTORE_DATABASE_URL=postgres://... node scripts/appstore-export.js --out restored.json --finance-from copy.json
+//   Application data:   APPSTORE_DATABASE_URL=postgres://... node scripts/appstore-export.js --out app-data.json
 const fs = require('fs');
 const M = require('../lib/appStore/migration');
 const R = require('../lib/appStore/rows');
