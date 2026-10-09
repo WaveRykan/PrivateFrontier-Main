@@ -147,7 +147,9 @@ function strike(ip, weight = 1, nowMs = Date.now()) {
 function strikesFor(ip, nowMs = Date.now()) { const s = strikes.get(ip); return s && nowMs <= s.resetAt ? s.count : 0; }
 // Open connections per IP (slow-connection floods).
 const sockets = new Map();
+let connectionsSeen = 0;
 function trackConnection(socket, maxPerIp = 60) {
+  connectionsSeen++;
   const ip = normalizeIp(socket.remoteAddress || '');
   const n = (sockets.get(ip) || 0) + 1;
   sockets.set(ip, n);
@@ -212,7 +214,11 @@ let queue = Promise.resolve();
 let queued = 0;
 function serialize(fn, timeoutMs = 20000) {
   queued++;
-  const run = queue.then(() => new Promise((resolve, reject) => {
+  // Between two queued actions the server first handles waiting network work (new
+  // connections, request bodies, page views, timers). Without this a long queue ran back to back
+  // in one promise chain and the whole site stood still until it was empty (Release B). Actions
+  // still run strictly one at a time.
+  const run = queue.then(handleWaitingIo).then(() => new Promise((resolve, reject) => {
     // A stuck handler never holds everyone else up for more than timeoutMs.
     const timer = setTimeout(() => { console.error('[security] a request held the one-at-a-time lock for over ' + timeoutMs + ' ms; letting the next one run'); resolve(); }, timeoutMs);
     Promise.resolve().then(fn).then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
@@ -221,6 +227,19 @@ function serialize(fn, timeoutMs = 20000) {
   return run;
 }
 function queueLength() { return queued; }
+// Node takes in only one new connection per turn of its event loop, and while actions are queued
+// every turn also runs one action, so visitors arriving on a new connection (page views too)
+// waited in the system's connection queue behind every queued action (measured: ~1 connection
+// accepted per 170 ms action). Before each action the loop gets more turns, as long as each turn
+// brought a new connection in (at most 64). Costs two quick turns when nobody is waiting.
+function handleWaitingIo() {
+  return new Promise((resolve) => {
+    let turns = 0, seen = -1;
+    const step = () => { if (seen === connectionsSeen || turns++ >= 64) return resolve(); seen = connectionsSeen; setImmediate(step); };
+    setImmediate(step);
+  });
+}
+function connectionCount() { return connectionsSeen; }
 
 // ---------- Security events and alerts ----------
 const EVENT_LIMIT = 3000;
@@ -403,7 +422,7 @@ function integrityCheck(db, nowMs = Date.now()) {
     if (paidOut > lockedIn + 1) add('overpaid:' + matchId, 'high', 'Match ' + matchId + ' paid out ' + (paidOut - lockedIn) + ' cents more than was locked.');
   }
   // Matches: a captain may report once; everyone holding an entry lock must be in the match.
-  const { matchPlayerIds, userBalance } = require('./store');
+  const { matchPlayerIds, balanceOf } = require('./store');
   const matchById = new Map((db.matches || []).map((m) => [m.id, m]));
   for (const m of db.matches || []) {
     const reporters = (m.reports || []).map((r) => r.reporterId);
@@ -455,9 +474,9 @@ function integrityCheck(db, nowMs = Date.now()) {
   for (const issue of require('./financeStore').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
   for (const issue of require('./economy').backingIssues(db)) add(issue.key, issue.severity, issue.text);
   for (const issue of require('./economy').legacyIssues(db)) add(issue.key, issue.severity, issue.text);
-  // Wallets below zero.
+  // Wallets below zero (running totals: one pass over the ledger, not one per player).
   for (const u of db.users || []) {
-    const bal = userBalance(db, u.id);
+    const bal = balanceOf(db, u.id);
     if (bal < 0) add('negative_balance:' + u.id, 'medium', '@' + (u.username || u.id) + ' has a negative balance (' + (bal / 100) + ' Tokens).');
   }
   const prizesT = new Map();
@@ -607,7 +626,7 @@ function discordAccountCreatedAt(discordId) {
 
 module.exports = { crossSiteNavigation,
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
-  filterRequest, sameOriginRequest, readBody, serialize, queueLength, logEvent, sealLedger, verifyLedger, entrySeal,
+  filterRequest, sameOriginRequest, readBody, serialize, queueLength, connectionCount, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
   networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger, resealAllowed, derivedKey,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders

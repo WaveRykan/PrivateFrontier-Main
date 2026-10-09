@@ -482,7 +482,7 @@
   // No linked Roblox account: any action (except linking Roblox, setup, support, notifications
   // and signing out) shows the pop-up right away. The server refuses these actions as well.
   {
-    const free = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/)/;
+    const free = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/|guide\/dismiss$)/;
     window.addEventListener('submit', (e) => {
       if (document.body.dataset.needsRoblox !== '1') return;
       const f = e.target;

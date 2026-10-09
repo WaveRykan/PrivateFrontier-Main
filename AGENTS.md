@@ -62,7 +62,7 @@ tournament page and bracket, `tf-*` tournament settings form; 9C sidebar `nav-ic
 `app.js`, number/file/date inputs, red `danger` buttons, yellow → site blue; 10B hidden
 opponents, stickers, score row; 10D `role-tag`, staff nav and pages; 10C no-show box; 10E VIP
 names, shop tools, giveaways; 10F footer settings search), then **Piece 11** (hidden game badge,
-6-column match details, avatar borders with `!important`, header pill avatar, `sec-*` Security page), then **Piece 15** (`tb-buy-*` Buy Tokens shop, Rubik on placeholders/markers/dialogs, equal-width digits). Later layers win — add new
+6-column match details, avatar borders with `!important`, header pill avatar, `sec-*` Security page), then **Piece 15** (`tb-buy-*` Buy Tokens shop, Rubik on placeholders/markers/dialogs, equal-width digits), then **Release B** (`gs-*` getting-started guide, then the mobile/tablet fixes found by `npm run perf:mobile`). Later layers win — add new
 visual rules at the end of the file, not earlier. Keep grids symmetrical: pick column
 counts that divide the number of cards (e.g. 8 profile stats → 4 + 4, 6 leaderboard
 tabs → 6 / 3 + 3 / 2 + 2 + 2).
@@ -108,6 +108,37 @@ needs no network or database and never touches `data/db.json`.
 `loadDb()` returns one shared in-memory copy (reloaded only when the file changes) and
 `saveDb()` updates it, so concurrent requests never overwrite each other's changes. Do
 not clone the db object inside a request and save the clone.
+
+Release B performance rules (measurements and the scaling plan: `privatefrontier-v2/docs/performance/RELEASE_B.md`):
+- Never scan a whole list once per player or once per request. Use the lookups in `lib/store.js`:
+  `userById`, `balanceOf` (display only; money code keeps `userBalance` / `lib/finance.js`),
+  `notificationsOf`, `matchesOf`, `sessionByHash` (used by `findSession`), `openMatches` (unfinished
+  matches) and `statsIndex`. Each checks that it still matches its list (same array, length, last
+  item) and catches up or rebuilds, so additions made earlier in the same request are seen.
+- Site-wide figures (leaderboards, home page totals) go through `snapshot(db, key, maxAgeMs, build)`:
+  exact while nothing changed, rebuilt at most every `maxAgeMs` while the site is busy.
+- db.json is written without indentation. Every save still writes the whole file, so saves cost
+  more as the data grows; that limit and the plan to move off it are in RELEASE_B.md.
+- Small writes nobody waits for (notification read marks via `store.markNotificationsRead`, "last
+  seen", security events) use `saveSoon(delayMs)`: they ride on the next real
+  save, or one delayed save; `saveDb` cancels the pending one. Never `saveDb` just for a read mark.
+- Unfinished match statuses: `OPEN_STATUSES` in `lib/store.js`.
+- The action queue (`security.serialize`) lets waiting network work run between two actions; the
+  front door counts admitted POSTs (`postsAdmitted`, 503 beyond `POST_QUEUE_MAX`, or for player
+  actions when the queued wait would pass `POST_WAIT_MAX_MS`, from the recent time per action) and
+  skips a queued action whose player already disconnected.
+- Between queued actions `serialize` also lets Node take in waiting connections (`handleWaitingIo`,
+  counted by `trackConnection`); without it new connections waited behind the whole queue.
+- SIGTERM/SIGINT shut the server down gracefully (`shutdown()` in `server.js`, `SHUTDOWN_GRACE_MS`):
+  it listens until quiet, then stops with `net.Server` close (Node's http `server.close()` resets
+  connections whose request is not read yet), and refuses actions that cannot finish in time (503).
+- Versioned `/styles.css?v=` and `/app.js?v=` are cached for a year (ETag + gzip in `serveStatic`);
+  pages use `/brand/logo-256.png` (the 1254 px `logo.png` stays for outside links).
+- Load, concurrency and recovery tests: `scripts/perf/` (see RELEASE_B.md for how to run them).
+  After layout changes run `npm run perf:mobile` (Chromium at 360/390/820/1280 px): it must report
+  0 problems (nothing sideways, touch targets ≥ 32 px, text ≥ 11 px). The Release B mobile layer is
+  at the end of `styles.css`; small buttons get a bigger touch area with `::after` under
+  `@media(pointer:coarse)` instead of growing visibly.
 
 Admin pages live in `lib/adminhtml.js` and share `adminNav()` from `lib/html.js` (on wide screens the sections are a grid: one row up to 10, otherwise two even rows, `--nav-cols`; narrow screens get the drag/wheel/arrow bar from the `[data-scroller]` code in `public/app.js`, where a drag never opens a link); ticket
 stages are derived in `lib/support.js` (TokenBlox Bot only knows open / escalated /

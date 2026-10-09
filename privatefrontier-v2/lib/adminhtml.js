@@ -2,7 +2,7 @@
 // Every page shares base.adminNav so staff can move between areas without the back button.
 const { CSP_MARK, jsonForScript } = require('./csp');
 const base = require('./html');
-const { money, userBalance, userStats, matchPlayerIds } = require('./store');
+const { money, balanceOf, userStats, matchPlayerIds } = require('./store');
 const tournamentEngine = require('./tournaments');
 const support = require('./support');
 const moderation = require('./moderation');
@@ -395,7 +395,7 @@ function playersPage(db, user, message = '', filters = {}) {
     const open = filters.open === u.id || (all.length === 1 && q);
     return `<details class="player-row" ${open ? 'open' : ''} id="p-${esc(u.id)}"><summary>
       <span class="player-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)}${base.roleTag(u, true)}</b><small>${u.discordUsername ? 'Discord @' + esc(u.discordUsername) : 'No Discord'} · joined ${t(u.createdAt, 'date')}</small></span></span>
-      <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${roles.can(db, user, 'view_balances') ? money(userBalance(db, u.id)) : 'Balance hidden'}</small></span>
+      <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${roles.can(db, user, 'view_balances') ? money(balanceOf(db, u.id)) : 'Balance hidden'}</small></span>
       <span class="player-row-seen"><b>${u.lastSeenAt ? t(u.lastSeenAt, 'relative') : '—'}</b><small>last seen</small></span>
       <span class="player-row-flags">${playerFlags(u) || '<span class="flag ok">GOOD STANDING</span>'}</span>
       <span class="player-row-actions"><a class="button ghost small" href="/players/${encodeURIComponent(u.username)}">Profile</a><span class="button secondary small player-manage-toggle">Manage</span></span>

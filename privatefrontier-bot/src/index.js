@@ -219,11 +219,23 @@ class PlatformApi {
     return this.request('/api/bot/support/channel/' + encodeURIComponent(channelId));
   }
 
-  supportMessage(requestId, payload) {
-    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/messages', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    });
+  // Retried while the website is restarting or busy (no answer, 429, 502, 503, 504): up to 6
+  // tries over about a minute. The website stores each Discord message once (discordMessageId),
+  // so a retry after a lost answer never doubles it.
+  async supportMessage(requestId, payload) {
+    const waits = [1000, 3000, 7000, 15000, 30000];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/messages', {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        });
+      } catch (err) {
+        const retryable = err.code !== 'API_NOT_CONFIGURED' && (!err.status || [429, 502, 503, 504].includes(err.status));
+        if (!retryable || attempt >= waits.length) throw err;
+        await new Promise(resolve => setTimeout(resolve, waits[attempt]));
+      }
+    }
   }
 
   supportDelivered(messageId) {
@@ -1788,6 +1800,7 @@ client.on('messageCreate', async message => {
 
     const authorRole = request.discordUserId && request.discordUserId === message.author.id ? 'user' : 'staff';
     await api.supportMessage(request.id, {
+      discordMessageId: message.id,
       authorDiscordId: message.author.id,
       authorName: message.member?.displayName || message.author.globalName || message.author.username,
       authorRole,

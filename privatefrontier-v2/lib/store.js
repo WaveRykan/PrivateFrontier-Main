@@ -492,17 +492,65 @@ function loadDb() {
   return liveDb;
 }
 
+// How long saves take (whole-file writes grow with the data): read by the server's health job.
+const saveTimes = [];
+function saveStats() {
+  const list = saveTimes;
+  const avg = list.length ? list.reduce((s, x) => s + x, 0) / list.length : 0;
+  return { recent: list.length, avgMs: Math.round(avg), maxMs: Math.round(list.length ? Math.max(...list) : 0) };
+}
+
 function saveDb(db) {
+  const startedAt = process.hrtime.bigint();
   ensureDb();
   const data = normalizeDb(db);
   // With PostgreSQL switched on (FINANCE_DATABASE_URL), money changes are committed there
   // first; if the database refuses, nothing is written and the request's changes are dropped.
   try { require('./financeStore').commit(data); } catch (err) { discardUncommitted(); throw err; }
-  writeDbFile(JSON.stringify(data, null, 2));
+  // Written without indentation: the same JSON at about half the size and write time.
+  writeDbFile(JSON.stringify(data));
   liveDb = db;
   dataVersion++;
   liveDbMtimeMs = fs.statSync(DB_FILE).mtimeMs;
   try { require('./security').writeLedgerHead(db); } catch {}
+  // This save also wrote any small marks that were waiting (saveSoon).
+  if (saveSoonTimer) { clearTimeout(saveSoonTimer); saveSoonTimer = null; }
+  saveTimes.push(Number(process.hrtime.bigint() - startedAt) / 1e6);
+  if (saveTimes.length > 50) saveTimes.shift();
+}
+
+// Marks the player's notifications that pass `test` as read. Read marks are written with the
+// next save (saveSoon): opening a page or polling the match room never costs a whole-file save.
+function markNotificationsRead(db, userId, test = () => true) {
+  let changed = false;
+  for (const n of notificationsOf(db, userId)) if (!n.readAt && test(n)) { n.readAt = now(); changed = true; }
+  if (changed) saveSoon();
+  return changed;
+}
+
+// Small changes nobody waits for (notification read marks, "last seen", the list of addresses a
+// player signed in from, security events from refused requests) are not worth a whole-file save
+// each: they go out with the next save, or after delayMs in one save through the same
+// one-at-a-time queue as player actions. A crash in that window can only lose such marks, never
+// a match, result, ticket or Token change.
+const SAVE_SOON_MS = 10000;
+let saveSoonTimer = null, saveSoonDue = 0;
+function saveSoon(delayMs = SAVE_SOON_MS) {
+  const due = Date.now() + delayMs;
+  if (saveSoonTimer && saveSoonDue <= due) return;
+  if (saveSoonTimer) clearTimeout(saveSoonTimer);
+  saveSoonDue = due;
+  saveSoonTimer = setTimeout(flushSaveSoon, delayMs);
+  if (saveSoonTimer.unref) saveSoonTimer.unref();
+}
+function flushSaveSoon() {
+  if (!saveSoonTimer) return Promise.resolve();
+  clearTimeout(saveSoonTimer);
+  saveSoonTimer = null;
+  return require('./security').serialize(async () => {
+    if (!liveDb) return; // dropped after a failed request: the marks are gone too, which is fine
+    try { saveDb(liveDb); } catch (err) { console.error('[store] delayed save failed:', err.message); }
+  });
 }
 
 // A request that failed half way must not leave its half-made changes in memory for the next
@@ -588,7 +636,7 @@ function audit(db, { actorUserId = null, actorDiscordId = null, action, targetTy
 }
 function notify(db, userId, type, title, message = '', href = '') {
   if (!userId) return null;
-  const user = db.users.find((u) => u.id === userId);
+  const user = userById(db, userId);
   const prefs = user?.notificationPreferences || {};
   const value = String(type || '');
   let category = null;
@@ -656,10 +704,7 @@ function addMatchEvent(match, type, text, actorUserId = null, meta = null) {
 }
 function userMatches(db, userId, idx = null) { return idx ? (idx.matchesByUser.get(userId) || []) : db.matches.filter((m) => matchPlayerIds(m).includes(userId)); }
 
-// Read-only pages that show many players at once (leaderboard, dashboard, player search) use
-// one index of every player's matches and ledger entries instead of scanning everything once
-// per player. It is rebuilt after every save or reload (dataVersion), and request handlers that
-// change data never use it.
+// Bumped by every save, reload and dropped request; the caches below are keyed on it.
 let dataVersion = 0;
 // Per database object (tests and tools keep several) and per data version.
 const memoStore = new WeakMap();
@@ -673,20 +718,135 @@ function memo(db, key, build) {
   store.values.set(key, value);
   return value;
 }
-function statsIndex(db) {
-  return memo(db, 'statsIndex', () => {
-    const matchesByUser = new Map(), ledgerByUser = new Map();
-    for (const m of db.matches || []) for (const uid of matchPlayerIds(m)) { if (!matchesByUser.has(uid)) matchesByUser.set(uid, []); matchesByUser.get(uid).push(m); }
-    for (const e of db.ledger || []) { if (!e.userId) continue; if (!ledgerByUser.has(e.userId)) ledgerByUser.set(e.userId, []); ledgerByUser.get(e.userId).push(e); }
-    return { matchesByUser, ledgerByUser };
+// ---------- Fast lookups for every request (Release B) ----------
+// Each page used to scan the whole ledger (balance), notification list (bell), session list
+// (sign-in check), match list and player list once or more per request, which made every request
+// slower as the site grew. These lookups give the same answers. Two kinds:
+//  - growingIndex: for lists that only grow (ledger, notifications, players). New items are added
+//    on the next call; if the list was replaced or shortened, it is rebuilt.
+//  - savedIndex: for lists whose items change in place (players joining a match, a session's
+//    token being hashed during a save). Rebuilt after every save and whenever an item was added.
+// Either way an addition made earlier in the same request is seen.
+const listMark = (list) => (list.length ? list[list.length - 1] : null);
+const pushTo = (map, key, item) => { const list = map.get(key); if (list) list.push(item); else map.set(key, [item]); };
+function growingIndex(cache, list, init, add) {
+  let st = cache.get(list);
+  if (!st || st.n > list.length || (st.n && list[st.n - 1] !== st.last)) { st = { n: 0, last: null, value: init() }; cache.set(list, st); }
+  for (let i = st.n; i < list.length; i++) if (list[i]) add(st.value, list[i]);
+  st.n = list.length;
+  st.last = listMark(list);
+  return st.value;
+}
+function savedIndex(cache, list, build) {
+  let st = cache.get(list);
+  if (!st || st.version !== dataVersion || st.n !== list.length || st.last !== listMark(list)) {
+    st = { version: dataVersion, n: list.length, last: listMark(list), value: build(list) };
+    cache.set(list, st);
+  }
+  return st.value;
+}
+
+// A player's matches (same order as db.matches).
+const matchIndexes = new WeakMap();
+function matchesByUser(db) {
+  return savedIndex(matchIndexes, db.matches || [], (list) => {
+    const map = new Map();
+    for (const m of list) for (const uid of matchPlayerIds(m)) pushTo(map, uid, m);
+    return map;
   });
 }
+function matchesOf(db, userId) { return matchesByUser(db).get(userId) || []; }
+
+// A player's ledger entries (same order as db.ledger). The ledger is append-only and sealed.
+const ledgerIndexes = new WeakMap();
+function ledgerByUser(db) { return growingIndex(ledgerIndexes, db.ledger || [], () => new Map(), (map, e) => { if (e.userId) pushTo(map, e.userId, e); }); }
+
+// Read-only pages that show many players at once (leaderboard, dashboard, player search) use
+// one index of every player's matches and ledger entries instead of scanning everything once
+// per player.
+function statsIndex(db) { return { matchesByUser: matchesByUser(db), ledgerByUser: ledgerByUser(db) }; }
+
+// Player by id. Players are only ever added.
+const userIndexes = new WeakMap();
+function userById(db, userId) {
+  const u = growingIndex(userIndexes, db.users || [], () => new Map(), (map, x) => { if (x.id && !map.has(x.id)) map.set(x.id, x); }).get(userId);
+  return u && u.id === userId ? u : null;
+}
+
+// Token balance for showing it (header, wallet, shop, staff lists, the integrity check). A running
+// total per player equals userBalance(), because ledger entries are never edited. Money
+// operations themselves keep using userBalance() and lib/finance.js.
+const balanceIndexes = new WeakMap();
+function balanceOf(db, userId) {
+  return growingIndex(balanceIndexes, db.ledger || [], () => new Map(), (map, e) => { if (e.userId) map.set(e.userId, (map.get(e.userId) || 0) + Number(e.amountCents || 0)); }).get(userId) || 0;
+}
+
+// A player's notifications, oldest first (same order as db.notifications). Read marks are set on
+// the same objects, so they show at once.
+const notificationIndexes = new WeakMap();
+function notificationsOf(db, userId) {
+  return growingIndex(notificationIndexes, db.notifications || [], () => new Map(), (map, n) => { if (n.userId) pushTo(map, n.userId, n); }).get(userId) || [];
+}
+
+// Site-wide figures (leaderboards, the home page totals). Exact while the data stays the same;
+// after a change they are rebuilt, but while the site is busy at most once every maxAgeMs, so a
+// stream of saves cannot make every visitor rebuild them over all players and matches. A change
+// of `stamp` (for example the current minute) always rebuilds.
+const snapshots = new WeakMap();
+function snapshot(db, key, maxAgeMs, build, stamp = null) {
+  if (!db || typeof db !== 'object') return build();
+  let byKey = snapshots.get(db);
+  if (!byKey) { byKey = new Map(); snapshots.set(db, byKey); }
+  const hit = byKey.get(key), nowMs = Date.now();
+  if (hit && hit.stamp === stamp && (hit.version === dataVersion || nowMs - hit.at < maxAgeMs)) return hit.value;
+  const value = build();
+  if (byKey.size > 200) byKey.clear();
+  byKey.set(key, { version: dataVersion, at: nowMs, stamp, value });
+  return value;
+}
+
+// Matches that are not finished, in db.matches order, without scanning every finished match. New
+// matches are added at once; each call checks every candidate's current status, so one that
+// started or finished is never shown wrongly. Rebuilt after saves (at most every 15 s while busy)
+// to drop finished ones.
+const OPEN_STATUSES = new Set(['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review']);
+const openIndexes = new WeakMap();
+function openMatches(db) {
+  const list = db.matches || [];
+  let st = openIndexes.get(list), nowMs = Date.now();
+  if (st && st.n <= list.length && (!st.n || list[st.n - 1] === st.last) && (st.version === dataVersion || nowMs - st.at < 15000)) {
+    for (let i = st.n; i < list.length; i++) st.candidates.push(list[i]);
+  } else {
+    st = { version: dataVersion, at: nowMs, candidates: list.filter((m) => m && OPEN_STATUSES.has(m.status)) };
+    openIndexes.set(list, st);
+  }
+  st.n = list.length;
+  st.last = listMark(list);
+  return st.candidates.filter((m) => m && OPEN_STATUSES.has(m.status));
+}
+
+// Session by the hash of its cookie (or an old plain token). Old plain-token sessions are hashed
+// in place during a save, so this is rebuilt after every save.
+const sessionIndexes = new WeakMap();
+function sessionByHash(db, hash, token) {
+  const map = savedIndex(sessionIndexes, db.sessions || [], (list) => {
+    const m = new Map();
+    for (const s of list) { if (!s) continue; if (s.tokenHash) pushTo(m, 'h:' + s.tokenHash, s); if (s.token) pushTo(m, 't:' + s.token, s); }
+    return m;
+  });
+  const list = db.sessions || [];
+  const candidates = [...(map.get('h:' + hash) || []), ...(token ? map.get('t:' + token) || [] : [])];
+  // Same order as the list, so the first match is the one Array.find would return.
+  if (candidates.length > 1) candidates.sort((a, b) => list.indexOf(a) - list.indexOf(b));
+  return candidates;
+}
+
 // One win streak across every kind of match (1v1, 2v2 and tournament matches): each win adds
 // one, a loss resets it, refunds and no contests do not count. A loss covered by a Streak
 // Shield (user.streakProtectedMatchIds) neither adds nor resets. "Reset stats" in the Shop
 // starts the count again from user.statsResetAt.
 function streakOf(db, userId, idx = null) {
-  const user = (db.users || []).find((u) => u.id === userId);
+  const user = userById(db, userId);
   const protectedIds = new Set(user?.streakProtectedMatchIds || []);
   const since = Date.parse(user?.statsResetAt || 0) || 0;
   const settled = userMatches(db, userId, idx)
@@ -701,7 +861,7 @@ function streakOf(db, userId, idx = null) {
   return { current, best };
 }
 function userStats(db, userId, idx = null) {
-  const user = (db.users || []).find((u) => u.id === userId);
+  const user = userById(db, userId);
   const statsSince = Date.parse(user?.statsResetAt || 0) || 0;
   const earningsSince = Date.parse(user?.earningsResetAt || 0) || 0;
   const settled = userMatches(db, userId, idx).filter((m) => m.status === 'settled' && Date.parse(m.settledAt || m.createdAt || 0) >= statsSince);
@@ -742,4 +902,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { memo, statsIndex, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

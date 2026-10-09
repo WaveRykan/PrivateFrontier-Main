@@ -1,6 +1,6 @@
 // Player moderation: account standing with optional time limits, a per-player history of
 // staff actions, and the search/filter used by the admin Players page.
-const { id, now, audit, notify, userBalance } = require('./store');
+const { id, now, audit, notify, balanceOf } = require('./store');
 
 const STANDINGS = ['good', 'warning', 'restricted', 'suspended'];
 const STANDING_LABELS = { good: 'Good standing', warning: 'Warning', restricted: 'Restricted', suspended: 'Suspended' };
@@ -102,7 +102,7 @@ function searchPlayers(db, { q = '', filter = 'all', sort = 'recent', actor = nu
     recent: (a, b) => Date.parse(b.lastSeenAt || b.createdAt || 0) - Date.parse(a.lastSeenAt || a.createdAt || 0),
     newest: (a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0),
     name: (a, b) => String(a.username).localeCompare(String(b.username)),
-    balance: (a, b) => userBalance(db, b.id) - userBalance(db, a.id)
+    balance: (a, b) => balanceOf(db, b.id) - balanceOf(db, a.id)
   };
   return list.sort(sorters[sort] || sorters.recent);
 }

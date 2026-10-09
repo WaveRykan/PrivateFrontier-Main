@@ -39,13 +39,9 @@ const knownCosmetic=(type,itemId)=>Boolean(cosmeticCatalog[type]&&cosmeticCatalo
 const staffSeesMatches=(db,user)=>['support','disputes','match_control','tournaments'].some(k=>require('./roles').can(db,user,k));
 const matchOfferTtlMs=5*60*1000;
 
-function markNotificationsRead(db,userId,test){
-  let changed=false;
-  for(const n of db.notifications||[]){
-    if(n.userId===userId&&!n.readAt&&test(n)){n.readAt=now();changed=true}
-  }
-  return changed;
-}
+// Only this player's notifications, written with the next save (lib/store.js): the match room
+// calls this on every live poll.
+const markNotificationsRead=(db,userId,test)=>require('./store').markNotificationsRead(db,userId,test);
 function formValues(body,key){
   const value=body?.[key];
   if(Array.isArray(value))return value.map(String);
@@ -894,6 +890,12 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/settings/streamer'){
     const auth=requireUser(req,res,db);if(!auth)return true;return send(res,200,v.streamerSettingsPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
+  // "Getting started" guide on the home page (lib/guide.js): hidden for good with one click.
+  if(req.method==='POST'&&pathname==='/guide/dismiss'){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    if(!auth.user.guideDismissedAt){auth.user.guideDismissedAt=now();saveDb(db);}
+    return redirect(res,'/dashboard'),true;
+  }
   if(req.method==='POST'&&pathname==='/recent-opponents/clear'){
     const auth=requireUser(req,res,db);if(!auth)return true;
     auth.user.recentOpponentsClearedAt=now();saveDb(db);
@@ -1033,8 +1035,8 @@ async function handle(ctx){
   }
   if(req.method==='POST'&&pathname==='/notifications/read-all'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
-    let count=0;for(const n of db.notifications)if(n.userId===auth.user.id&&!n.readAt){n.readAt=now();count++}
-    if(count)saveDb(db);
+    // An explicit "mark all read" is saved at once.
+    if(markNotificationsRead(db,auth.user.id))saveDb(db);
     // From the bell drop-down, stay on the page the player was on (same site only).
     const back=String(body.returnTo||'');
     let referer='';try{const u=new URL(String(req.headers.referer||''));if(u.host===req.headers.host&&u.pathname.startsWith('/')&&!u.pathname.startsWith('//'))referer=u.pathname+u.search}catch{}
@@ -1586,7 +1588,7 @@ async function handle(ctx){
 
   const matchView=pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
   if(req.method==='GET'&&matchView){
-    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;let changed=applyDeadlines(db,match);if(markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!staffSeesMatches(db,auth.user))return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;const changed=applyDeadlines(db,match);markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!staffSeesMatches(db,auth.user))return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
   }
   const matchLive=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/live$/);
   if(req.method==='GET'&&matchLive){
@@ -1594,8 +1596,9 @@ async function handle(ctx){
     const match=db.matches.find(m=>m.id===matchLive[1]);
     if(!match)return sendJson(res,404,{message:'Match not found'}),true;
     if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!staffSeesMatches(db,auth.user))return sendJson(res,403,{message:'Private match'}),true;
-    let changed=applyDeadlines(db,match);
-    if(participant(match,auth.user.id)&&markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id))changed=true;
+    // Deadlines that moved the match are saved at once; read marks go out with the next save.
+    const changed=applyDeadlines(db,match);
+    if(participant(match,auth.user.id))markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);
     if(changed)saveDb(db);
     const identity=require('./identity'),viewer=auth.user,hid=identity.hiddenIds(db,match,viewer);
     return sendJson(res,200,{
@@ -1991,7 +1994,7 @@ async function handle(ctx){
 
   const supportThread=pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
   if(req.method==='GET'&&supportThread){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;if(markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id))saveDb(db);return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
   }
   const supportReply=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reply$/);
   if(req.method==='POST'&&supportReply){
@@ -2142,7 +2145,7 @@ async function handle(ctx){
   }
   const supportMessages=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
   if(req.method==='GET'&&supportMessages){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportMessages[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return sendJson(res,404,{message:'Not found'}),true;if(markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id))saveDb(db);return sendJson(res,200,{id:r.id,status:r.status,claimedByDiscordId:r.claimedByDiscordId||null,reopenStatus:r.reopenRequest?.status||null,resolutionCategory:r.resolutionCategory||null,resolutionReason:r.resolutionReason||null,discordConnected:Boolean(r.discordChannelId||r.discordThreadId),messages:(r.messages||[]).map(m=>({id:m.id,authorName:m.authorName,authorRole:m.authorRole,source:m.source,kind:m.kind,content:m.content,attachments:m.attachments||[],createdAt:m.createdAt,delivery:supportHelpers.deliveryState(r,m)}))}),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportMessages[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return sendJson(res,404,{message:'Not found'}),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return sendJson(res,200,{id:r.id,status:r.status,claimedByDiscordId:r.claimedByDiscordId||null,reopenStatus:r.reopenRequest?.status||null,resolutionCategory:r.resolutionCategory||null,resolutionReason:r.resolutionReason||null,discordConnected:Boolean(r.discordChannelId||r.discordThreadId),messages:(r.messages||[]).map(m=>({id:m.id,authorName:m.authorName,authorRole:m.authorRole,source:m.source,kind:m.kind,content:m.content,attachments:m.attachments||[],createdAt:m.createdAt,delivery:supportHelpers.deliveryState(r,m)}))}),true;
   }
 
   const teamRole=pathname.match(/^\/teams\/(team_[a-f0-9]+)\/role$/);
