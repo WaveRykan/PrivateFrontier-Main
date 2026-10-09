@@ -1256,6 +1256,23 @@ function fundPrize(db, tournament, actor) {
   tournament.prizeFundedCents = want; tournament.prizeFundedFrom = from; tournament.prizeFundedAt = now();
   return { ok: true };
 }
+// Owner: pays prizes that could not be paid because nothing had been set aside (tournaments
+// created before the backed economy), from available business funds, once each.
+function payUnpaidPrizes(db, tournament, actor) {
+  const list = (tournament.unpaidPrizes || []).filter((x) => !x.paidAt);
+  if (!list.length) return { error: 'No unpaid prizes.' };
+  if (!require('./roles').isOwner(actor)) return { error: 'Only the owner can fund old prizes.' };
+  const economy = require('./economy');
+  const key = 'tournament:' + tournament.id + ':late';
+  const r = economy.reserve(db, { key, amountCents: list.reduce((s, x) => s + x.amountCents, 0), from: 'business', actorUserId: actor.id, reason: 'Unpaid prizes: ' + tournament.title });
+  if (r.error) return r;
+  for (const x of list) {
+    const paid = economy.payFromReserve(db, key, { userId: x.userId, amountCents: x.amountCents, type: 'tournament_prize', fundingRef: 'tournament:' + tournament.id, idemKey: 'tournament:' + tournament.id + ':' + x.userId + ':' + x.label + ':late', note: 'Tournament prize (' + x.label + '): ' + tournament.title, actorUserId: actor.id, ledgerRefs: { tournamentId: tournament.id } });
+    if (paid.ok) { x.paidAt = now(); tournament.prizeTransactionIds.push(paid.transaction.id); notify(db, x.userId, 'tournament', 'Prize paid', 'Your prize from ' + tournament.title + ' was paid.', '/wallet'); }
+  }
+  economy.release(db, key, { actorUserId: actor.id, reason: 'Unpaid prizes settled' });
+  return { ok: true };
+}
 function releasePrize(db, tournament, reason) {
   require('./economy').release(db, 'tournament:' + tournament.id, { reason });
 }
@@ -1269,7 +1286,14 @@ function payEntrant(db, tournament, entrant, amountCents, label) {
     remaining -= amount;
     if (amount > 0) {
       const paid = require('./economy').payFromReserve(db, 'tournament:' + tournament.id, { userId: players[index], amountCents: amount, type: 'tournament_prize', fundingRef: 'tournament:' + tournament.id, idemKey: 'tournament:' + tournament.id + ':' + players[index] + ':' + label, note: 'Tournament prize (' + label + '): ' + tournament.title, ledgerRefs: { tournamentId: tournament.id } });
-      if (paid.error) { tournament.unpaidPrizes = [...(tournament.unpaidPrizes || []), { userId: players[index], amountCents: amount, label, reason: paid.error }]; continue; }
+      if (paid.error) {
+        // A prize promised before the backed economy (nothing set aside): never paid unbacked.
+        // The owner is told and can fund it (payUnpaidPrizes); the player sees it is waiting.
+        tournament.unpaidPrizes = [...(tournament.unpaidPrizes || []), { userId: players[index], amountCents: amount, label, reason: paid.error, at: now() }];
+        require('./security').logEvent(db, { type: 'prize_unfunded', severity: 'high', detail: 'Tournament "' + tournament.title + '": a ' + (amount / 100) + ' Token prize could not be paid because it was never funded. Fund it in the tournament page.' });
+        notify(db, players[index], 'tournament', 'Prize waiting', 'Your ' + (amount / 100) + ' Token prize from ' + tournament.title + ' is waiting for TokenBlox to fund it.', '/tournaments/' + tournament.id);
+        continue;
+      }
       tournament.prizeTransactionIds.push(paid.transaction.id);
     }
   }
@@ -2043,7 +2067,7 @@ function cancelTournament(db, tournament, reason, actorUserId = null) {
 }
 
 module.exports = {
-  fundPrize, prizeTotal, releasePrize,
+  fundPrize, prizeTotal, releasePrize, payUnpaidPrizes,
   FORMAT_LABELS,
   PRIZE_PRESETS,
   normalizePrizeSplit,

@@ -64,13 +64,35 @@ function draw(db, g, actor = null) {
   g.status = 'ended'; g.endedAt = now(); g.endedByUserId = actor?.id || null;
   for (const uid of g.winnerIds) {
     const paid = require('./economy').payFromReserve(db, 'giveaway:' + g.id, { userId: uid, amountCents: g.prizeCents, type: 'giveaway_prize', fundingRef: 'giveaway:' + g.id, idemKey: 'giveaway:' + g.id + ':' + uid, note: 'Giveaway: ' + g.title, actorUserId: actor?.id || null, ledgerRefs: { giveawayId: g.id } });
-    if (paid.error) { g.unpaidWinnerIds = [...(g.unpaidWinnerIds || []), uid]; continue; }
+    if (paid.error) {
+      g.unpaidWinnerIds = [...(g.unpaidWinnerIds || []), uid];
+      require('./security').logEvent(db, { type: 'prize_unfunded', severity: 'high', detail: 'Giveaway "' + g.title + '" was created before prizes had to be funded; a winner was not paid. Fund it from the giveaways page.' });
+      notify(db, uid, 'tip_received', 'You won a giveaway!', 'Your ' + money(g.prizeCents) + ' prize from "' + g.title + '" is waiting for TokenBlox to fund it.', '/giveaways');
+      continue;
+    }
     notify(db, uid, 'tip_received', 'You won a giveaway!', money(g.prizeCents) + ' from "' + g.title + '" was added to your balance.', '/giveaways');
   }
   for (const uid of g.entrantIds.filter((x) => !g.winnerIds.includes(x))) notify(db, uid, 'announcement', 'Giveaway ended', '"' + g.title + '" has ended. Better luck next time!', '/giveaways');
   require('./economy').release(db, 'giveaway:' + g.id, { actorUserId: actor?.id || null, reason: 'Giveaway ended: prize not won' });
   audit(db, { actorUserId: actor?.id || null, action: 'giveaway_drawn', targetType: 'giveaway', targetId: g.id, after: { winnerIds: g.winnerIds, entrants: g.entrantIds.length, prizeCents: g.prizeCents } });
   return { ok: true, winnerIds: g.winnerIds };
+}
+
+// Owner: pays giveaway winners that could not be paid because nothing had been set aside.
+function payUnpaid(db, g, actor) {
+  const list = (g.unpaidWinnerIds || []).filter((uid) => !(g.latePaidIds || []).includes(uid));
+  if (!list.length) return { error: 'No unpaid winners.' };
+  if (!require('./roles').isOwner(actor)) return { error: 'Only the owner can fund old prizes.' };
+  const economy = require('./economy');
+  const key = 'giveaway:' + g.id + ':late';
+  const r = economy.reserve(db, { key, amountCents: g.prizeCents * list.length, from: 'business', actorUserId: actor.id, reason: 'Unpaid giveaway prizes: ' + g.title });
+  if (r.error) return r;
+  for (const uid of list) {
+    const paid = economy.payFromReserve(db, key, { userId: uid, amountCents: g.prizeCents, type: 'giveaway_prize', fundingRef: 'giveaway:' + g.id, idemKey: 'giveaway:' + g.id + ':' + uid, note: 'Giveaway: ' + g.title, actorUserId: actor.id, ledgerRefs: { giveawayId: g.id } });
+    if (paid.ok) { g.latePaidIds = [...(g.latePaidIds || []), uid]; notify(db, uid, 'tip_received', 'Giveaway prize paid', money(g.prizeCents) + ' from "' + g.title + '" was added.', '/wallet'); }
+  }
+  economy.release(db, key, { actorUserId: actor.id, reason: 'Unpaid giveaway prizes settled' });
+  return { ok: true };
 }
 
 function cancel(db, g, actor) {
@@ -89,4 +111,4 @@ function syncGiveaways(db, nowMs = Date.now()) {
   return changed;
 }
 
-module.exports = { MAX_WINNERS, create, canEnter, enter, draw, cancel, syncGiveaways };
+module.exports = { MAX_WINNERS, create, canEnter, enter, draw, cancel, payUnpaid, syncGiveaways };

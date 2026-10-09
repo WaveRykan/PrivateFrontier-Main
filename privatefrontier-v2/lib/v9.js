@@ -1345,6 +1345,13 @@ async function handle(ctx){
     audit(db,{actorUserId:auth.user.id,action:'giveaway_deleted',targetType:'giveaway',targetId:g.id,before:{title:g.title,status:g.status}});
     saveDb(db);return redirect(res,'/giveaways?msg='+encodeURIComponent('Giveaway deleted.')),true;
   }
+  const giveawayLate=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/pay-unpaid$/);
+  if(req.method==='POST'&&giveawayLate){
+    const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayLate[1]);
+    const result=g?require('./giveaways').payUnpaid(db,g,auth.user):{error:'Giveaway not found.'};
+    if(!result.error)saveDb(db);
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Unpaid winners paid from business funds.')),true;
+  }
   const giveawayStaff=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/(draw|cancel)$/);
   if(req.method==='POST'&&giveawayStaff){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayStaff[1]);

@@ -2410,6 +2410,15 @@ async function handler(req, res) {
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament resumed.'));
   }
 
+  const payUnpaidTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/pay-unpaid$/);
+  if (req.method === 'POST' && payUnpaidTournament) {
+    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === payUnpaidTournament[1]);
+    if (!tournament) return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
+    const r = tournamentEngine.payUnpaidPrizes(db, tournament, auth.user);
+    if (!r.error) saveDb(db);
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(r.error || 'Unpaid prizes paid from business funds.') + '#staff');
+  }
   const finalizeTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/finalize$/);
   if (req.method === 'POST' && finalizeTournament) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
