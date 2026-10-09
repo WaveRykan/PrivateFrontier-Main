@@ -9,6 +9,7 @@
     discord: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.3 5.3A16.6 16.6 0 0 0 15.2 4l-.5 1a15 15 0 0 0-5.4 0l-.5-1a16.5 16.5 0 0 0-4.1 1.3C2.1 9.2 1.4 13 1.7 16.8a16.7 16.7 0 0 0 5 2.6l1.1-1.7a10.8 10.8 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11 0l.4.3c-.5.3-1.1.6-1.7.8l1.1 1.7a16.6 16.6 0 0 0 5-2.6c.4-4.4-.6-8.2-3-11.5zM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z"/></svg>',
     roblox: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5.2 2 2 18.8 18.8 22 22 5.2zm8.6 12.8-4.6-.9.9-4.6 4.6.9z"/></svg>',
     heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.4-9.3C1.2 8.2 3.4 4.5 7 4.5c2 0 3.3 1 5 2.8 1.7-1.8 3-2.8 5-2.8 3.6 0 5.8 3.7 4.4 7.2C19.5 16.4 12 21 12 21z"/></svg>',
+    trophy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4"/></svg>',
     chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
     trophy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM17 5h3a3 3 0 0 1-3 4M7 5H4a3 3 0 0 0 3 4"/></svg>',
     target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>',
@@ -59,8 +60,8 @@
 
   function renderCard(d) {
     const s = d.stats, lossPct = s.matches ? Math.round((s.losses / s.matches) * 100) : 0;
-    const rankChip = d.rank ? `<span class="tb-chip gold">${icons.chart} Rank #${d.rank}</span>` : `<span class="tb-chip">${esc(d.tier.name)}${d.tier.key === 'unranked' ? ' · ' + (d.tier.placement || 0) + '/' + (d.tier.needed || 5) + ' placement' : ''}</span>`;
-    const tierChip = d.rank ? `<span class="tb-chip">${esc(d.tier.name)} · ${esc(d.tier.rating)}</span>` : '';
+    const rankChip = d.rank ? `<span class="tb-chip gold">${icons.trophy} Rank #${d.rank}</span>` : `<span class="tb-chip">Unranked${d.tier.key === 'unranked' ? ' · ' + (d.tier.placement || 0) + '/' + (d.tier.needed || 5) + ' placement' : ''}</span>`;
+    const tierChip = d.rank ? `<span class="tb-chip">${esc(d.tier.rating)} rating</span>` : '';
     const links = `${d.discord ? `<button class="tb-icon discord" type="button" data-copy-discord="${esc(d.discord.id)}" title="Copy Discord ID">${icons.discord}</button>` : ''}${d.roblox ? `<a class="tb-icon roblox" href="${esc(d.roblox.profileUrl)}" target="_blank" rel="noopener" title="Roblox: ${esc(d.roblox.username)}">${icons.roblox}</a>` : ''}`;
     const actions = d.self ? `<a class="button secondary small no-card" href="/profile">Open your profile</a>`
       : `<button class="button secondary small" type="button" data-compare="${esc(d.username)}">${icons.chart} Compare</button>${window.TokenBloxTips ? `<button class="button tip small" type="button" data-tip="${esc(d.username)}">${coin} Tip</button>` : ''}`;

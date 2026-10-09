@@ -393,4 +393,14 @@ function playOneVsOne(db, a, b, winner) {
   assert.equal(shop.vipReminders(db), false, 'only one reminder per VIP period');
 })();
 
+// Rank = place on the rating leaderboard: same players and order as the leaderboard rows.
+{
+  const card = require('../lib/playercard');
+  const P = progression.PLACEMENT_MATCHES, mk = (id, rating, extra = {}) => ({ id, username: id, rating, ratedMatches: P, ...extra });
+  const db = { users: [mk('usr_a', 1300), mk('usr_b', 1500), mk('usr_c', 1200), mk('usr_hidden', 1400, { profileHiddenAt: new Date().toISOString() }), mk('usr_lbhidden', 1350, { leaderboardHiddenAt: new Date().toISOString() }), mk('usr_banned', 1600, { bannedAt: new Date().toISOString() }), mk('usr_staff', 1700, { isAdmin: true }), mk('usr_new', 2000, { ratedMatches: P - 1 }), mk('usr_tie', 1200)] };
+  const ranks = Object.fromEntries(db.users.map((u) => [u.id, card.rankPosition(db, u)]));
+  assert.deepEqual([ranks.usr_b, ranks.usr_a, ranks.usr_c, ranks.usr_tie], [1, 2, 3, 4], 'highest rating is #1; ties by username');
+  for (const id of ['usr_hidden', 'usr_lbhidden', 'usr_banned', 'usr_staff', 'usr_new']) assert.equal(ranks[id], null, id + ' has no rank');
+}
+
 console.log('TokenBlox progression + challenge smoke tests passed');

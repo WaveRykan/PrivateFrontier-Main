@@ -999,6 +999,8 @@ async function page(who, pathname, expected = 200, check = null) {
         assert.ok(r.body.includes('NEW SHOP IN'), 'shop countdown');
       });
     }
+    // Ranks are leaderboard places (Rank #N), not tier names.
+    await page('player', '/profile', 200, (r) => { assert.match(r.body, /class="rank-badge[^"]*"[^>]*>(Rank #\d+ · \d+|Unranked)</, 'the rank badge shows the leaderboard place'); assert.ok(!/class="rank-badge[^>]*>(Bronze|Silver|Gold|Platinum|Diamond|Champion)/.test(r.body), 'no tier names in the rank badge'); });
     await page('player', '/profile', 200, (r) => { assert.ok(!/Cyan Core|Scarlet Core|Violet Core|>Default</.test(r.body), 'the old plain avatars are gone'); assert.ok(r.body.includes('cosmetic-rarity'), 'locker cards show their rarity'); });
     await page('admin', '/admin/shop', 200, (r) => assert.ok(r.body.includes('Shop settings') && r.body.includes('Asia/Jerusalem') && r.body.includes('id="shop-settings"'), 'shop settings page'));
     const sched = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', mode: 'rotate', per_avatar: '6', per_title: '6', per_border: '6', per_background: '4', featuredCount: '3', featuredDiscountPercent: '20' } });
