@@ -496,6 +496,21 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   ok(url('http://www.roblox.com/games/123456?privateServerLinkCode=ABCDEFGH1234').error && url('https://evil.example/games/123456?privateServerLinkCode=ABCDEFGH1234').error, 'non-https and other sites refused');
 }
 
+// ---- 15b. Banned or suspended players can't join or check in from Discord (same rule as the website) ----
+{
+  const db = world(4);
+  const t = cup(db, { maxEntrants: 4 });
+  U(db, 1).bannedAt = iso(); U(db, 2).accountStanding = 'suspended'; U(db, 2).standingExpiresAt = iso(3600000);
+  ok(title(press(db, 1, 'tbx:tr:join:' + t.id)) === 'Account restricted' && !t.entrants.length, 'a banned player cannot register from Discord');
+  ok(title(press(db, 2, 'tbx:tr:join:' + t.id)) === 'Account restricted', 'a suspended player cannot register from Discord');
+  U(db, 2).standingExpiresAt = iso(-1000);
+  ok(title(press(db, 2, 'tbx:tr:join:' + t.id)) === '🏆 Registration Successful!', 'once the suspension has ended they can');
+  T.registerEntrant(db, t, U(db, 3));
+  t.checkInRequired = true; T.openCheckIn && T.openCheckIn(db, t, U(db, 99).id);
+  U(db, 3).accountStanding = 'suspended'; delete U(db, 3).standingExpiresAt;
+  ok(title(press(db, 3, 'tbx:tr:checkin:' + t.id)) === 'Account restricted' && !t.entrants.find((e) => e.id === U(db, 3).id)?.checkedInAt, 'a player suspended after registering cannot check in from Discord');
+}
+
 // ---- 16. Test → Live: private alert threads move to the live tournament channel by themselves ----
 {
   const db = world(6);
