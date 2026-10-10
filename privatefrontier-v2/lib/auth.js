@@ -21,20 +21,22 @@ const MAX_SESSIONS_PER_USER = 10;
 function hashToken(token) { return crypto.createHash('sha256').update(String(token || '')).digest('hex'); }
 
 // Session rules (owner decisions, October 2026):
-// - Players: for 12 hours after a Discord sign-in, coming back always works (refresh, reopen,
-//   reconnect). After that the session stays while the player is really there: page loads,
-//   actions, the heartbeat a visible tab sends while someone is using it (public/app.js), and the
-//   live updates of a match room while the player is in an unfinished match. Each of those renews
-//   the session (and its cookie), so an active player is never signed out because time passed:
-//   there is no fixed maximum. With no sign of the player for 15 minutes after the window, the
-//   session ends.
-// - Staff and above never get the 12-hour window: their session lives only while they are active
-//   (the same 15 minutes) and never longer than 7 days, so a copied cookie is useless soon after
-//   they leave. Every sign-in goes through Discord's authorization screen (prompt=consent).
-// - Logout, bans and staff revocation end a session at once (destroySession / requireUser).
-// A closed tab and a lost connection look the same to the server, so after the window a gap
-// longer than 15 minutes counts as leaving. Sessions never touch matches or money.
-const RECONNECT_WINDOW_MS = 12 * 3600000;
+// - Players stay signed in. Inactivity is never a reason to sign a player out: closing the tab or
+//   the browser, refreshing, losing the connection or not coming back for days or weeks keeps the
+//   session. Each visit renews it (renewSession, at most once a day) together with its cookie, so
+//   it only ends if the player does not open TokenBlox at all for longer than browsers keep a
+//   cookie (400 days, Chrome's maximum; the server keeps the same limit so an unused copied
+//   cookie also expires).
+// - A player's session ends only for a real reason: logout, "sign out other sessions", a ban or
+//   suspension (they remove the player's sessions), staff revocation, or the browser losing the
+//   cookie.
+// - Staff and above keep the strict rules: their session lives only while they are active
+//   (15 minutes without activity ends it) and never longer than 7 days, so a copied cookie is
+//   useless soon after they leave. Every sign-in goes through Discord's authorization screen
+//   (prompt=consent).
+// Sessions never touch matches or money.
+const PLAYER_SESSION_MS = 400 * 86400000;
+const PLAYER_RENEW_MS = 86400000; // the stored expiry and the cookie are renewed at most once a day
 const PRESENCE_GRACE_MS = 15 * 60000;
 const STAFF_MAX_MS = 7 * 86400000;
 const PRESENCE_WRITE_MS = 60000; // presence is written at most once a minute
@@ -59,8 +61,8 @@ function createSession(db, userId, meta = {}) {
     lastSeenAt: now(),
     presentAt: now(),
     createdAt: now(),
-    // Players: the reconnect window, then renewed by activity (markPresent). Staff: 7 days at most.
-    expiresAt: new Date(nowMs + (staff ? STAFF_MAX_MS : RECONNECT_WINDOW_MS)).toISOString()
+    // Players: renewed by every visit (renewSession). Staff: 7 days at most.
+    expiresAt: new Date(nowMs + (staff ? STAFF_MAX_MS : PLAYER_SESSION_MS)).toISOString()
   });
   return token;
 }
@@ -68,32 +70,36 @@ function createSession(db, userId, meta = {}) {
 // Whether a session may still be used at nowMs. The rules follow the player's current role, so
 // someone made staff mid-session moves to the staff rules at once.
 function sessionAlive(session, user, nowMs = Date.now()) {
+  if (nowMs >= Date.parse(session.expiresAt || 0)) return false;
+  if (!user?.isAdmin) return true; // players: never ended by inactivity
   const created = Date.parse(session.createdAt || session.lastSeenAt || 0) || 0;
   // presentAt only moves on what a person does. lastSeenAt also moves on background polls, so it
   // is used only for sessions made before presentAt existed.
   const present = Math.max(Date.parse(session.presentAt ? session.presentAt : session.lastSeenAt || 0) || 0, created);
-  const staff = Boolean(user?.isAdmin);
-  if (nowMs >= Date.parse(session.expiresAt || 0)) return false;
-  if (staff && nowMs - created >= STAFF_MAX_MS) return false;
-  if (!staff && nowMs - created < RECONNECT_WINDOW_MS) return true;
+  if (nowMs - created >= STAFF_MAX_MS) return false;
   return nowMs - present <= PRESENCE_GRACE_MS;
 }
 
-// The player did something (a page load, an action, the heartbeat of a tab in use, or a live
-// match room). It renews a player's session: the stored expiry moves forward with the activity,
-// so an active player is never signed out by the clock. It never revives an ended session (the
-// caller only has a session findSession accepted). Staff sessions keep their 7-day limit.
-// Returns true when the session record changed and should be saved (and, for a player, the
-// cookie renewed: server.js).
-function markPresent(session, nowMs = Date.now(), user = null) {
+// The person did something (a page load, an action, the heartbeat of a tab in use, or a live
+// match room). This keeps a staff session alive and tells dispute cases whether their owner is
+// still there (lib/disputes.js). Returns true when the session record changed and should be saved.
+function markPresent(session, nowMs = Date.now()) {
   if (!session) return false;
   const last = Date.parse(session.presentAt || 0) || 0;
   if (nowMs - last < PRESENCE_WRITE_MS) return false;
   session.presentAt = new Date(nowMs).toISOString();
-  if (!user?.isAdmin) {
-    const until = nowMs + Math.max(PRESENCE_GRACE_MS, (Date.parse(session.createdAt || 0) || 0) + RECONNECT_WINDOW_MS - nowMs);
-    if (until > (Date.parse(session.expiresAt || 0) || 0)) session.expiresAt = new Date(until).toISOString();
-  }
+  return true;
+}
+
+// Any use of a player's session renews it for another PLAYER_SESSION_MS (at most once a day).
+// It never revives an ended session (the caller only has a session findSession accepted). Staff
+// sessions are never renewed: they keep their 7-day limit. Returns true when the stored expiry
+// moved, so the caller saves it and renews the cookie (server.js).
+function renewSession(session, user, nowMs = Date.now()) {
+  if (!session || user?.isAdmin) return false;
+  const expires = Date.parse(session.expiresAt || 0) || 0;
+  if (expires - nowMs > PLAYER_SESSION_MS - PLAYER_RENEW_MS) return false;
+  session.expiresAt = new Date(nowMs + PLAYER_SESSION_MS).toISOString();
   return true;
 }
 
@@ -160,9 +166,9 @@ function secureFlag() {
   return https ? '; Secure' : '';
 }
 
-// A player's cookie lasts the reconnect window and is renewed whenever activity renews the
-// session (server.js); a staff cookie lasts at most 7 days. The server decides the rest.
-function sessionCookie(token, maxAgeSeconds = RECONNECT_WINDOW_MS / 1000) {
+// A player's cookie lasts as long as the session (400 days) and is renewed with it on a visit
+// (server.js); a staff cookie lasts at most 7 days. The server decides the rest.
+function sessionCookie(token, maxAgeSeconds = PLAYER_SESSION_MS / 1000) {
   return `pf_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureFlag()}`;
 }
 
@@ -171,11 +177,12 @@ function clearSessionCookie() {
 }
 
 module.exports = {
-  RECONNECT_WINDOW_MS,
+  PLAYER_SESSION_MS,
   PRESENCE_GRACE_MS,
   STAFF_MAX_MS,
   sessionAlive,
   markPresent,
+  renewSession,
   countsAsPresence,
   hashPassword,
   verifyPassword,

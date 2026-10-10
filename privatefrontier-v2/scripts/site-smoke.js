@@ -49,10 +49,21 @@ db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true
   jinx.connections.x = { connected: true, userId: '7002', username: 'JinxOnX', displayName: 'Jinx', profileUrl: 'https://x.com/JinxOnX', connectedAt: new Date().toISOString(), verifiedVia: 'oauth' };
 }
 
-// A player session past its 12-hour reconnect window, last active 10 minutes ago: activity must
-// renew it (and its cookie) instead of letting the clock sign the player out.
+// Players stay signed in (lib/auth.js): inactivity is never a reason to sign them out. A session
+// made under the old rules (a 24-hour expiry, signed in 30 hours ago, quiet for 10 minutes) and one
+// quiet for 30 days must both still work and be renewed for 400 days, with their cookie.
 const renewToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
 Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 30 * 3600000).toISOString(), presentAt: new Date(Date.now() - 10 * 60000).toISOString(), expiresAt: new Date(Date.now() + 5 * 60000).toISOString() });
+const idleToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
+Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 31 * 86400000).toISOString(), presentAt: new Date(Date.now() - 30 * 86400000).toISOString(), lastSeenAt: new Date(Date.now() - 30 * 86400000).toISOString(), expiresAt: new Date(Date.now() + 369 * 86400000).toISOString() });
+const logoutToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
+// Players a staff member will ban or suspend (their sessions must end at once).
+for (const [who, username, discordId] of [['banned', 'BanTarget', '100000000000009101'], ['suspended', 'SuspendTarget', '100000000000009102']]) {
+  const u = { id: 'usr_ba5e' + discordId.slice(-4), username, displayName: username, discordId, discordUsername: username.toLowerCase(), isAdmin: false, createdAt: new Date().toISOString(), onboarding: { completedAt: new Date().toISOString(), grandfatheredAt: new Date().toISOString() }, connections: {} };
+  db.users.push(u);
+  sessions[who] = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'smoke' });
+  ids[who] = u;
+}
 
 // Older versions saved per-request page values into player records on every visit (and shared
 // the maintenance settings object with them). A record written that way must be cleaned up.
@@ -241,10 +252,32 @@ async function page(who, pathname, expected = 200, check = null) {
     if (r.status !== 200) problems.push('the presence heartbeat works for a signed-in player: ' + r.status);
     const renew = await request('POST', '/session/presence', { headers: { cookie: 'pf_session=' + renewToken, accept: 'application/json' } });
     const cookie = String(renew.headers['set-cookie'] || '');
-    if (renew.status !== 200 || !/pf_session=/.test(cookie) || !/Max-Age=43200/.test(cookie) || !/HttpOnly/.test(cookie)) problems.push('activity after 30 hours renews the player session and its cookie: ' + renew.status + ' ' + cookie);
+    if (renew.status !== 200 || !/pf_session=/.test(cookie) || !/Max-Age=34560000/.test(cookie) || !/HttpOnly/.test(cookie) || !/SameSite=Lax/.test(cookie)) problems.push('a visit renews an old-rules player session and its cookie for 400 days: ' + renew.status + ' ' + cookie);
     const page30h = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + renewToken, accept: 'text/html' } });
-    if (page30h.status !== 200 || !/data-signed-in="1"/.test(page30h.body)) problems.push('a player active for 30 hours is still signed in: ' + page30h.status);
+    if (page30h.status !== 200 || !/data-signed-in="1"/.test(page30h.body)) problems.push('a player signed in 30 hours ago is still signed in: ' + page30h.status);
+    // Quiet for 30 days, then a plain page load (no heartbeat): still signed in, session and cookie renewed.
+    const idle = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + idleToken, accept: 'text/html' } });
+    const idleCookie = String(idle.headers['set-cookie'] || '');
+    if (idle.status !== 200 || !/data-signed-in="1"/.test(idle.body) || !/Max-Age=34560000/.test(idleCookie)) problems.push('a player away for 30 days is still signed in and renewed: ' + idle.status + ' ' + idleCookie);
+    let idleSaved = false;
+    for (let i = 0; i < 50 && !idleSaved; i++) {
+      const d = JSON.parse(fs.readFileSync(dbFile, 'utf8')), hash = require('crypto').createHash('sha256').update(idleToken).digest('hex');
+      const saved = d.sessions.find((x) => x.tokenHash === hash);
+      idleSaved = Boolean(saved && Date.parse(saved.expiresAt) > Date.now() + 399 * 86400000);
+      if (!idleSaved) await new Promise((r) => setTimeout(r, 200));
+    }
+    if (!idleSaved) problems.push('the renewed session expiry is saved');
+    // Logout ends the session at once and clears the cookie.
+    const out = await request('POST', '/logout', { headers: { cookie: 'pf_session=' + logoutToken } });
+    if (!/pf_session=;[^,]*Max-Age=0/.test(String(out.headers['set-cookie'] || ''))) problems.push('logout clears the session cookie: ' + out.headers['set-cookie']);
+    { const r3 = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + logoutToken, accept: 'text/html' } }); if (/data-signed-in="1"/.test(r3.body)) problems.push('logout must end the session'); }
     await page('player', '/matches', 200, (r2) => { assert.match(r2.body, /data-signed-in="1"/); assert.doesNotMatch(r2.body, /discord-login/); });
+    // A ban or a suspension ends the player's sessions at once.
+    for (const who of ['banned', 'suspended']) { const r3 = await request('GET', '/matches', { who, headers: { accept: 'text/html' } }); if (r3.status !== 200 || !/data-signed-in="1"/.test(r3.body)) problems.push(who + ' target starts signed in: ' + r3.status); }
+    await request('POST', '/admin/users/' + ids.banned.id + '/ban', { who: 'admin', form: { reason: 'Session test ban' } });
+    await request('POST', '/admin/users/' + ids.suspended.id + '/standing', { who: 'admin', form: { standing: 'suspended', reason: 'Session test suspension', durationHours: '24' } });
+    for (const who of ['banned', 'suspended']) { const r3 = await request('GET', '/matches', { who, headers: { accept: 'text/html' } }); if (/data-signed-in="1"/.test(r3.body)) problems.push('a ' + (who === 'banned' ? 'ban' : 'suspension') + ' must end the player session'); }
+    { const d = JSON.parse(fs.readFileSync(dbFile, 'utf8')); for (const who of ['banned', 'suspended']) if (d.sessions.some((x) => x.userId === ids[who].id)) problems.push('the ' + who + ' player has no stored sessions left'); }
   }
   // Tournament results in match history are display only: red -0.00 for a defeat, green + for a
   // victory, and nothing in the ledger changes.
@@ -927,6 +960,7 @@ async function page(who, pathname, expected = 200, check = null) {
     // "Sign out other sessions" keeps the session that asked (sessions store only a hash).
     await request('POST', '/settings/sessions/signout-others', { who: 'player', form: {}, headers: { origin } });
     { const still = await request('GET', '/matches', { who: 'player' }); if (still.status !== 200) problems.push('signing out other sessions must keep the current one (got ' + still.status + ')'); }
+    { const gone = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + idleToken, accept: 'text/html' } }); if (/data-signed-in="1"/.test(gone.body)) problems.push('signing out other sessions must end the player\'s other sessions'); }
     const sameSite = await request('POST', '/notifications/read-all', { who: 'player', form: {}, headers: { origin } });
     if (sameSite.status !== 303) problems.push('a same-site form must still work (got ' + sameSite.status + ')');
     const plainText = await request('POST', '/wallet/tip', { who: 'player', form: { username: 'x' }, headers: { 'content-type': 'text/plain' } });

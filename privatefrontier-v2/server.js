@@ -8,7 +8,7 @@ const querystring = require('querystring');
 
 const countries = require('./lib/countries');
 const { DATA_DIR, loadDb, saveDb, id, now, balanceOf, notificationsOf, matchesOf, userById, OPEN_STATUSES, appendLedger, userStats, audit, notify, snapshotSupportTranscript, featurePaused, enabledGames } = require('./lib/store');
-const { createSession, findSession, destroySession, parseCookies, sessionCookie, clearSessionCookie, secureFlag, markPresent, countsAsPresence, RECONNECT_WINDOW_MS, STAFF_MAX_MS } = require('./lib/auth');
+const { createSession, findSession, destroySession, parseCookies, sessionCookie, clearSessionCookie, secureFlag, markPresent, renewSession, countsAsPresence, PLAYER_SESSION_MS, STAFF_MAX_MS } = require('./lib/auth');
 const security = require('./lib/security');
 const csp = require('./lib/csp');
 const prefetch = require('./lib/prefetch');
@@ -191,10 +191,11 @@ function requireUser(req, res, db) {
       session.lastSeenAt = now();
       sessionChanged = true;
     }
-    // Only what a person does keeps a session alive after its reconnect window: page loads,
-    // actions and a live match room they play in. Other background polls (JSON) and prefetches
-    // do not (lib/auth.js). Activity renews a player's session, and its cookie with it.
-    if (countsAsPresence(req, auth.user, db) && markPresent(session, Date.now(), auth.user)) { sessionChanged = true; renewSessionCookie(res, auth); }
+    // Only what a person does counts as presence (page loads, actions, a live match room they
+    // play in), which keeps a staff session alive (lib/auth.js). Players are never signed out for
+    // inactivity: any visit renews their session, and its cookie with it (at most once a day).
+    if (countsAsPresence(req, auth.user, db) && markPresent(session)) sessionChanged = true;
+    if (renewSession(session, auth.user)) { sessionChanged = true; renewSessionCookie(res, auth); }
   }
   // A new sign-in address is saved at once (bans and shared-connection checks rely on it; it is
   // rare). "Last seen" only rides on the next save, at most a few seconds later (saveSoon).
@@ -203,11 +204,11 @@ function requireUser(req, res, db) {
   return auth;
 }
 
-// A player's activity renews the session cookie for another reconnect window (12 hours). A
-// response that sets its own session cookie (sign-in, logout) still wins: writeHead overrides.
+// A renewed player session gets a renewed cookie (400 days, like the session). A response that
+// sets its own session cookie (sign-in, logout) still wins: writeHead overrides.
 function renewSessionCookie(res, auth) {
   if (!auth?.token || auth.user?.isAdmin || res.headersSent) return;
-  res.setHeader('Set-Cookie', sessionCookie(auth.token, RECONNECT_WINDOW_MS / 1000));
+  res.setHeader('Set-Cookie', sessionCookie(auth.token, PLAYER_SESSION_MS / 1000));
 }
 
 // Pages anyone may see: signed-in players get the full checks of requireUser, guests get null.
@@ -1676,7 +1677,7 @@ async function handler(req, res) {
       const next = returnPath(parseCookies(req).pf_oauth_next);
       if (needsOnboarding && next) { user.onboarding = { ...(user.onboarding || {}), returnTo: next }; saveDb(db); }
       return redirect(res, needsOnboarding ? '/onboarding' : (next || (linked.created ? '/matches?msg=' + encodeURIComponent('Discord verified. TokenBlox account created.') : '/matches?msg=' + encodeURIComponent('Signed in with Discord.'))), {
-        'Set-Cookie': [sessionCookie(sessionToken, user.isAdmin ? STAFF_MAX_MS / 1000 : RECONNECT_WINDOW_MS / 1000), clearOauthStateCookie(), oauthNextCookie(''), clearReferralCookie()]
+        'Set-Cookie': [sessionCookie(sessionToken, user.isAdmin ? STAFF_MAX_MS / 1000 : PLAYER_SESSION_MS / 1000), clearOauthStateCookie(), oauthNextCookie(''), clearReferralCookie()]
       });
     } catch (err) {
       console.error('[discord oauth]', err?.status || '', err?.message || err);
@@ -1686,11 +1687,14 @@ async function handler(req, res) {
   }
 
   // Heartbeat from a visible tab that someone is using (public/app.js). It only keeps an
-  // existing session alive; it never brings back one that already ended.
+  // existing session alive (staff presence, a player's renewal); it never brings back one that
+  // already ended.
   if (req.method === 'POST' && pathname === '/session/presence') {
     const auth = currentUser(req, db), { session } = auth;
     if (!session) return sendJson(res, 401, { ok: false });
-    if (markPresent(session, Date.now(), auth.user)) { require('./lib/store').saveSoon(); renewSessionCookie(res, auth); }
+    const present = markPresent(session), renewed = renewSession(session, auth.user);
+    if (renewed) renewSessionCookie(res, auth);
+    if (present || renewed) require('./lib/store').saveSoon();
     return sendJson(res, 200, { ok: true });
   }
 

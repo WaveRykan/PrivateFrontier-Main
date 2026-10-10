@@ -125,64 +125,86 @@ function makeDb() {
   assert.equal(legacy.sessions.length, 0);
 })();
 
-// Owner rules (October 2026): a 12-hour reconnect window after a Discord sign-in, then the
-// session lives while the player is active (15 minutes after the last activity), renewed by that
-// activity with no fixed maximum. Staff: active only, at most 7 days.
-(function sessionsReconnectFor12HoursThenFollowActivity() {
+// Owner rules (October 2026): players stay signed in. Inactivity is never a reason to sign a player
+// out; only logout, revocation, a ban or suspension, or the browser losing the cookie end the
+// session (lib/auth.js). Staff keep the strict rules: active only, at most 7 days.
+(function playersStaySignedInStaffStayStrict() {
   const db = makeDb();
-  const H = 3600000, M = 60000, t0 = Date.now();
+  const H = 3600000, M = 60000, D = 24 * H, t0 = Date.now();
   const token = auth.createSession(db, 'usr_p1', {});
   const ses = db.sessions.find((s) => s.userId === 'usr_p1');
-  const at = (ms) => auth.findSession(db, token, t0 + ms)?.user?.id || null;
-  // 10:00 sign-in; the player closes the site at 10:05 and comes back at 21:30 (inside 12 hours).
-  ses.presentAt = new Date(t0 + 5 * M).toISOString();
-  assert.equal(at(11.5 * H), 'usr_p1', 'reconnects within 12 hours without Discord');
-  // Still using TokenBlox at 22:00 and on until 02:00: the session stays.
-  for (let ms = 11.5 * H; ms <= 16 * H; ms += 10 * M) { assert.equal(at(ms), 'usr_p1', 'active at +' + ms / H + 'h'); auth.markPresent(ses, t0 + ms); }
-  // Leaves at 02:00: 14 minutes later a refresh still works, 16 minutes later Discord is needed.
-  assert.equal(at(16 * H + 14 * M), 'usr_p1', 'a refresh or short drop is not leaving');
-  assert.equal(at(16 * H + 16 * M), null, 'gone for more than 15 minutes after the window: sign in again');
-  // Presence can never bring an ended session back.
-  assert.equal(auth.sessionAlive(ses, { isAdmin: false }, t0 + 16 * H + 16 * M), false);
-  // An active player is never signed out because time passed: activity renews the session
-  // (and its stored expiry) at 24 hours, 48 hours, 30 days...
+  const at = (ms, tok = token) => auth.findSession(db, tok, t0 + ms)?.user?.id || null;
+  // A visit: the session is found, presence is recorded and the session renewed (server.js).
+  const visit = (ms, tok = token) => { const f = auth.findSession(db, tok, t0 + ms); if (!f) return null; auth.markPresent(f.session, t0 + ms); auth.renewSession(f.session, f.user, t0 + ms); return f.user.id; };
+  assert.ok(Date.parse(ses.expiresAt) - t0 >= 399 * D, 'a new player session lasts 400 days (the longest a browser keeps a cookie)');
+  // 1. Refreshing and changing pages.
+  for (let ms = 0; ms <= 10 * M; ms += M) assert.equal(visit(ms), 'usr_p1', 'refresh or page change at +' + ms / M + ' min');
+  // 3–6. Not one request for 12 hours, 24 hours, 7 days, 30 days (and longer): still signed in.
+  for (const [label, ms] of [['15 minutes', 16 * M], ['12 hours', 12 * H + M], ['24 hours', 24 * H + M], ['7 days', 7 * D + M], ['30 days', 30 * D + M], ['90 days', 90 * D], ['a year', 365 * D]]) {
+    assert.equal(at(10 * M + ms), 'usr_p1', 'inactive for ' + label + ': still signed in');
+    assert.equal(auth.sessionAlive(ses, { isAdmin: false }, t0 + 10 * M + ms), true, 'the session tick keeps it too after ' + label);
+  }
+  // Coming back after 30 days renews the session for another 400 days.
+  assert.equal(visit(30 * D), 'usr_p1');
+  assert.ok(Date.parse(ses.expiresAt) >= t0 + 430 * D - M, 'a visit renews the session');
+  // The only time limit: 400 days without opening TokenBlox at all, when browsers drop the cookie too.
+  assert.equal(at(30 * D + 399 * D), 'usr_p1');
+  assert.equal(at(30 * D + 400 * D + M), null, '400 days without any visit ends it, like the browser cookie');
+  // Renewal (a database write and a new cookie) happens at most once a day.
   const t2 = auth.createSession(db, 'usr_p2', {});
   const s2 = db.sessions.find((s) => s.userId === 'usr_p2');
-  assert.equal(Date.parse(s2.expiresAt) - t0 <= 12 * H + M, true, 'a new player session lasts the 12-hour window until it is renewed');
-  for (let ms = 0; ms <= 49 * H; ms += 10 * M) { assert.equal(auth.findSession(db, t2, t0 + ms)?.user.id, 'usr_p2', 'active at +' + (ms / H).toFixed(1) + 'h'); auth.markPresent(s2, t0 + ms, { isAdmin: false }); }
-  assert.ok(Date.parse(s2.expiresAt) >= t0 + 49 * H + 14 * M, 'the stored expiry moved with the activity');
-  const long = db.sessions.find((s) => s.userId === 'usr_p2');
-  long.createdAt = new Date(t0 - 40 * 24 * H).toISOString(); long.presentAt = new Date(t0 + 49 * H).toISOString();
-  assert.equal(auth.findSession(db, t2, t0 + 49 * H + 5 * M)?.user.id, 'usr_p2', 'a player active for 40 days in a row is still signed in');
-  assert.equal(auth.findSession(db, t2, t0 + 49 * H + 16 * M), null, 'and is signed out 15 minutes after leaving');
-  // An ended session is never renewed by a late heartbeat (it is not found any more).
-  assert.equal(auth.sessionAlive(s2, { isAdmin: false }, t0 + 49 * H + 16 * M), false);
-  // A player session from before this change (a fixed 24-hour expiry) is renewed the same way.
+  const p2 = { id: 'usr_p2', isAdmin: false };
+  assert.equal(auth.renewSession(s2, p2, t0 + H), false, 'not renewed again within a day');
+  assert.equal(auth.renewSession(s2, p2, t0 + D + M), true, 'renewed after a day');
+  // 7. Prolonged continuous activity: 49 hours of page loads every 10 minutes, then 40 days.
+  for (let ms = 0; ms <= 49 * H; ms += 10 * M) assert.equal(visit(ms, t2), 'usr_p2', 'active at +' + (ms / H).toFixed(1) + 'h');
+  for (let ms = 49 * H; ms <= 40 * D; ms += 6 * H) assert.equal(visit(ms, t2), 'usr_p2', 'active on day ' + Math.floor(ms / D));
+  // 8. Losing the connection for a few hours in the middle of a session, then coming back.
+  assert.equal(at(40 * D + 3 * H, t2), 'usr_p2', 'back after 3 hours offline');
+  assert.equal(visit(40 * D + 3 * H, t2), 'usr_p2');
+  // Old sessions from the earlier rules (a fixed 24-hour expiry, quiet for more than 15 minutes
+  // after the 12-hour window) are kept and renewed on the next visit.
   const t4 = auth.createSession(db, 'usr_p1', {});
   const s4 = db.sessions.filter((s) => s.userId === 'usr_p1').at(-1);
-  s4.expiresAt = new Date(t0 + 24 * H).toISOString();
-  for (let ms = 12 * H; ms <= 30 * H; ms += 10 * M) auth.markPresent(s4, t0 + ms, { isAdmin: false });
-  assert.equal(auth.findSession(db, t4, t0 + 30 * H + M)?.user.id, 'usr_p1', 'old 24-hour sessions no longer end active players');
-  // Background polls (which only move lastSeenAt) never keep an old session alive.
-  const t3 = auth.createSession(db, 'usr_p2', {});
-  const s3 = db.sessions.filter((s) => s.userId === 'usr_p2').at(-1);
-  s3.lastSeenAt = new Date(t0 + 13 * H).toISOString();
-  assert.equal(auth.findSession(db, t3, t0 + 13 * H + M), null, 'a forgotten tab polling in the background does not extend the session');
-  // markPresent writes at most once a minute.
-  assert.equal(auth.markPresent(s2, Date.parse(s2.presentAt) + 30000), false);
-  // Staff: alive while active, gone after 15 quiet minutes even right after signing in.
-  const ts = auth.createSession(db, 'usr_a2', {});
-  const ss = db.sessions.filter((s) => s.userId === 'usr_a2').at(-1);
-  assert.equal(auth.findSession(db, ts, t0 + 14 * M)?.user.id, 'usr_a2');
-  assert.equal(auth.findSession(db, ts, t0 + 16 * M), null, 'staff never get the 12-hour reconnect window');
-  for (let ms = 0; ms < 30 * H; ms += 10 * M) auth.markPresent(ss, t0 + ms, { isAdmin: true });
-  assert.equal(auth.findSession(db, ts, t0 + 30 * H)?.user.id, 'usr_a2', 'active staff are not signed out after 12 or 24 hours');
-  // Staff keep the stricter rule: activity never stretches a staff session past 7 days.
-  for (let ms = 30 * H; ms <= 7 * 24 * H + H; ms += 10 * M) auth.markPresent(ss, t0 + ms, { isAdmin: true });
-  assert.equal(auth.findSession(db, ts, t0 + 7 * 24 * H + 2 * M), null, 'a staff session ends at 7 days even when active');
+  Object.assign(s4, { createdAt: new Date(t0 - 20 * H).toISOString(), presentAt: new Date(t0 - 3 * H).toISOString(), expiresAt: new Date(t0 + 4 * H).toISOString() });
+  assert.equal(visit(0, t4), 'usr_p1', 'an older session is not ended for inactivity');
+  assert.ok(Date.parse(s4.expiresAt) >= t0 + 399 * D, 'and is renewed to the full 400 days');
+  // A session that already ended is never brought back.
+  const t5 = auth.createSession(db, 'usr_p1', {});
+  const s5 = db.sessions.filter((s) => s.userId === 'usr_p1').at(-1);
+  s5.expiresAt = new Date(t0 - M).toISOString();
+  assert.equal(at(0, t5), null);
+  assert.equal(auth.sessionAlive(s5, { isAdmin: false }, t0), false);
   // Logout ends it at once.
   auth.destroySession(db, token);
-  assert.equal(auth.findSession(db, token, t0 + M), null);
+  assert.equal(at(M), null, 'logout ends the session');
+  // markPresent writes at most once a minute.
+  auth.markPresent(s2, t0);
+  assert.equal(auth.markPresent(s2, t0 + 30000), false);
+  // Staff keep the strict rules: alive only while active, gone after 15 quiet minutes even right
+  // after signing in, never renewed, and never longer than 7 days even when active.
+  const ts = auth.createSession(db, 'usr_a2', {});
+  const ss = db.sessions.filter((s) => s.userId === 'usr_a2').at(-1);
+  const staffExpiry = ss.expiresAt;
+  assert.equal(at(14 * M, ts), 'usr_a2');
+  assert.equal(at(16 * M, ts), null, 'staff are signed out after 15 minutes without activity');
+  for (let ms = 0; ms < 30 * H; ms += 10 * M) auth.markPresent(ss, t0 + ms);
+  assert.equal(at(30 * H, ts), 'usr_a2', 'active staff are not signed out after 12 or 24 hours');
+  assert.equal(auth.renewSession(ss, { id: 'usr_a2', isAdmin: true }, t0 + 30 * H), false, 'a staff session is never renewed');
+  assert.equal(ss.expiresAt, staffExpiry);
+  // Background polls (which only move lastSeenAt) never keep a staff session alive.
+  ss.lastSeenAt = new Date(t0 + 30 * H + 20 * M).toISOString();
+  assert.equal(at(30 * H + 20 * M, ts), null, 'a forgotten staff tab polling in the background does not keep the session');
+  ss.presentAt = new Date(t0 + 30 * H + 20 * M).toISOString();
+  for (let ms = 30 * H + 20 * M; ms <= 7 * D + H; ms += 10 * M) auth.markPresent(ss, t0 + ms);
+  assert.equal(at(7 * D + 2 * M, ts), null, 'a staff session ends at 7 days even when active');
+  // A player made staff moves to the staff rules at once.
+  const tp = auth.createSession(db, 'usr_p2', {});
+  const sp = db.sessions.filter((s) => s.userId === 'usr_p2').at(-1);
+  db.users.find((u) => u.id === 'usr_p2').isAdmin = true;
+  assert.equal(at(16 * M, tp), null, 'a promoted player follows the staff rules');
+  db.users.find((u) => u.id === 'usr_p2').isAdmin = false;
+  assert.equal(auth.renewSession(sp, { id: 'usr_p2', isAdmin: false }, t0), false);
   // What counts as the player being there.
   const req = (method, url, headers = {}) => ({ method, url, headers });
   const mdb = { matches: [{ id: 'mat_aa11', status: 'active', creatorId: 'usr_p1', joinerId: 'usr_p2', creatorPlayerIds: ['usr_p1'], joinerPlayerIds: ['usr_p2'] }, { id: 'mat_bb22', status: 'settled', creatorId: 'usr_p1', joinerId: 'usr_p2', creatorPlayerIds: ['usr_p1'], joinerPlayerIds: ['usr_p2'] }] };
@@ -194,7 +216,9 @@ function makeDb() {
   assert.equal(auth.countsAsPresence(req('GET', '/matches/mat_aa11/live', { accept: 'application/json' }), p1, mdb), true, 'the live room of a match the player is playing');
   assert.equal(auth.countsAsPresence(req('GET', '/matches/mat_aa11/live', { accept: 'application/json' }), { id: 'usr_x' }, mdb), false, 'a spectator');
   assert.equal(auth.countsAsPresence(req('GET', '/matches/mat_bb22/live', { accept: 'application/json' }), p1, mdb), false, 'a finished match');
-  assert.equal(auth.sessionCookie('abc').includes('Max-Age=43200'), true, 'a player cookie lasts the 12-hour window (renewed with activity)');
+  // 2. Closing and reopening the browser: the cookie is persistent (Max-Age), never a
+  // browser-session cookie, and lasts as long as the session.
+  assert.equal(auth.sessionCookie('abc').includes('Max-Age=34560000'), true, 'a player cookie lasts 400 days (renewed with the session)');
   assert.ok(/HttpOnly/.test(auth.sessionCookie('abc')) && /SameSite=Lax/.test(auth.sessionCookie('abc')));
 })();
 

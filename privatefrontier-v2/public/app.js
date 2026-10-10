@@ -1020,9 +1020,10 @@
   init(); document.addEventListener('pf:page', init);
 })();
 
-// Session presence (lib/auth.js): after the 12-hour reconnect window a session stays alive only
-// while someone is using TokenBlox. A visible tab with mouse, keyboard, touch or scroll activity in
-// the last 5 minutes tells the server every 2 minutes; a forgotten or hidden tab says nothing.
+// Session presence (lib/auth.js): a staff session stays alive only while someone is using
+// TokenBlox, and dispute cases check that their owner is still there. A visible tab with mouse,
+// keyboard, touch or scroll activity in the last 5 minutes tells the server every 2 minutes; a
+// forgotten or hidden tab says nothing. Players are never signed out for inactivity.
 (() => {
   if (document.body.dataset.signedIn !== '1') return;
   let lastInput = Date.now(), lastSent = 0;
