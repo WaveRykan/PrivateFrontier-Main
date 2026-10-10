@@ -30,6 +30,20 @@ db.settings.resultDelaySeconds = 1;
   db.settings.rolePermissions = { ...(db.settings.rolePermissions || {}) };
   for (const role of ['admin', 'mod']) db.settings.rolePermissions[role] = [...new Set([...roles.rolePermissions(db, role), 'match_control', 'support'])];
 }
+// Step I: only match tickets are opened on the website, with the link of a match the player
+// played. Synthetic match ids (mat_s…) are not real match ids, so the last 40 players each get
+// one of their matches under a real-format id (mat_e…, same digits, ledger rows follow).
+const TICKET_PLAYERS = Array.from({ length: 40 }, (_, k) => USERS - 1 - k);
+const ticketMatch = new Map();
+for (const i of TICKET_PLAYERS) {
+  const uid = synthId(i);
+  const m = db.matches.find((x) => x.id.startsWith('mat_s') && (x.creatorId === uid || x.joinerId === uid));
+  if (!m) continue;
+  const newId = 'mat_e' + m.id.slice(5);
+  for (const e of db.ledger) if (e.matchId === m.id) e.matchId = newId;
+  m.id = newId;
+  ticketMatch.set(i, newId);
+}
 fs.writeFileSync(box.dbFile, JSON.stringify(db));
 const tokenOf = (i) => tokens[i];
 let next = 0; // hands out unused synthetic players
@@ -251,13 +265,15 @@ async function makeLiveMatches(pairs) {
 
   // I. 40 players open a ticket at once; then two staff claim each one at the same moment.
   {
-    const players = take(40);
+    // Only match tickets are opened on the website: each player reports a match they played.
+    assert.ok(next <= USERS - TICKET_PLAYERS.length, 'the ticket players were not used by earlier steps');
+    const players = TICKET_PLAYERS.filter((i) => ticketMatch.has(i));
     const before = read().supportRequests.length;
-    const res = await Promise.all(players.map((i) => request('POST', '/support', tokenOf(i), { category: 'general', details: 'Concurrency test ticket from a synthetic player.' })));
+    const res = await Promise.all(players.map((i) => request('POST', '/support', tokenOf(i), { category: 'match_issue', matchLink: '/matches/' + ticketMatch.get(i), details: 'Concurrency test ticket from a synthetic player.' })));
     const after = read();
     const made = after.supportRequests.slice(before);
     assert.equal(made.length, res.filter((r) => [302, 303].includes(r.status) && /\/support\/sup_/.test(r.location)).length, 'one ticket per accepted request');
-    assert.ok(made.length >= players.length / 2, 'most tickets were accepted: ' + JSON.stringify(statusCount(res)));
+    assert.ok(made.length >= players.length / 2, 'most tickets were accepted: ' + JSON.stringify(statusCount(res)) + ' ' + ((res.find((r) => r.status === 400) || {}).body || '').match(/<div class="error">([^<]*)/)?.[1]);
     for (const i of players) assert.ok(made.filter((t) => t.userId === synthId(i)).length <= 1, 'one open ticket per player');
     const claims = await Promise.all(made.flatMap((t) => [request('POST', '/support/' + t.id + '/claim', sessions.mod, {}), request('POST', '/support/' + t.id + '/claim', sessions.helper, {})]));
     const after2 = read();

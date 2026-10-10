@@ -189,7 +189,8 @@ async function actionCooldowns() {
       assert.ok(!/Slow%20down/.test(first.headers.location || ''), 'the first message goes through: ' + first.headers.location);
       const second = await chat('player', 'spam');
       assert.match(second.headers.location || '', /^\/matches\/mat_[a-f0-9]+\?msg=Slow%20down/, 'a second message right away is refused (' + (env.NODE_ENV || 'development') + ')');
-      const ticket = (n) => send(port, 'POST', '/support', { cookie: 'pf_session=' + sessions.rival, host: '127.0.0.1:' + port, origin: 'http://127.0.0.1:' + port }, 'category=general&details=' + encodeURIComponent('Cooldown test ticket number ' + n));
+      // Only match tickets are opened on the website (the rest go to Discord): Jinx played the disputed match.
+      const ticket = (n) => send(port, 'POST', '/support', { cookie: 'pf_session=' + sessions.rival, host: '127.0.0.1:' + port, origin: 'http://127.0.0.1:' + port }, 'category=match_issue&matchLink=' + encodeURIComponent('/matches/' + ids.disputed) + '&details=' + encodeURIComponent('Cooldown test ticket number ' + n));
       await ticket(1);
       const again = await ticket(2);
       assert.equal(again.status, 400);
