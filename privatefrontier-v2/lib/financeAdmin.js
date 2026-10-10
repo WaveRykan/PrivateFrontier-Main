@@ -290,6 +290,26 @@ const KINDS = { funded_tokens: 'Backed Tokens', cash: 'Real Money' };
 
 // Backed Tokens or Real Money from available business funds. The money is set aside at once
 // (reserved:grant:<id>), so a waiting grant cannot be promised twice; cancelling returns it.
+// What the player is told about a grant, step by step. Only "added" says the money arrived, and
+// only after the credit is recorded (executeGrant). A grant made for a balance adjustment links
+// to the player's adjustment page.
+function grantValue(record) { return record.kind === 'cash' ? '$' + (record.valueCents / 100).toFixed(2) + ' Real Money' : money(record.amountCents); }
+function tellRecipient(db, record, step, extra = '') {
+  const adj = String(record.reference || '').match(/^adjustment:(adj_[a-f0-9]+)$/);
+  const href = adj ? '/wallet/adjustments/' + adj[1] : '/wallet';
+  const what = grantValue(record);
+  const texts = {
+    waiting: ['Credit pending', what + ' will be added after a waiting period (from ' + record.executeAfter + '). It has not been added yet; you will be told when it is.'],
+    waiting_approval: ['Credit waiting for approval', what + ' needs an independent approval and a waiting period (from ' + record.executeAfter + '). It has not been added yet; you will be told when it is.'],
+    approved: ['Credit approved', what + ' was approved and will be added from ' + record.executeAfter + '. It has not been added yet.'],
+    cancelled: ['Credit cancelled', 'The pending credit of ' + what + ' was cancelled and will not be added.' + extra],
+    failed: ['Credit not completed', 'The pending credit of ' + what + ' could not be completed, so nothing was added.' + extra]
+  };
+  const [title, message] = texts[step];
+  notify(db, record.recipientId, 'wallet', title, message, href);
+}
+function grantSettled(db, record) { try { require('./adjustments').grantChanged(db, record); } catch {} }
+
 function grant(db, owner, input, nowMs = Date.now()) {
   const roles = require('./roles'), economy = require('./economy');
   if (!roles.isOwner(owner)) return { error: 'Only the owner can make financial grants here. Staff grant from the budget the owner funded for them.' };
@@ -318,6 +338,7 @@ function grant(db, owner, input, nowMs = Date.now()) {
     fin.pendingActions.push({ id: id('pact'), kind: 'grant', grantId: record.id, createdAt: record.createdAt, executeAfter: record.executeAfter, status: 'waiting', byUserId: owner.id, needsApproval, approvedBy: null, approvedAt: null });
     audit(db, { actorUserId: owner.id, action: 'finance_grant_queued', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind, amountCents: amount, valueCents, executeAfter: record.executeAfter, fundingSource: 'business funds' }, reason });
     notify(db, owner.id, 'security', 'Big grant waiting', KINDS[kind] + ' for @' + recipient.username + ' runs at ' + record.executeAfter + ' unless you cancel it.', '/admin/finance#pending');
+    tellRecipient(db, record, needsApproval ? 'waiting_approval' : 'waiting');
     return { ok: true, grant: record, message: 'Grant waiting ' + s.delayHours + ' hours (it can be cancelled until then).' };
   }
   fin.grants.push(record);
@@ -328,7 +349,7 @@ function grant(db, owner, input, nowMs = Date.now()) {
 function executeGrant(db, record) {
   const economy = require('./economy');
   const recipient = (db.users || []).find((u) => u.id === record.recipientId);
-  if (!recipient) { record.status = 'failed'; record.failedReason = 'The player no longer exists.'; economy.release(db, 'grant:' + record.id, { reason: 'grant failed' }); return { error: record.failedReason }; }
+  if (!recipient) { record.status = 'failed'; record.failedReason = 'The player no longer exists.'; economy.release(db, 'grant:' + record.id, { reason: 'grant failed' }); grantSettled(db, record); return { error: record.failedReason }; }
   let txId = null;
   if (record.kind === 'cash') {
     const s = settings(db);
@@ -337,12 +358,14 @@ function executeGrant(db, record) {
     f.cashHolds.push({ id: id('chold'), userId: recipient.id, amountCents: record.valueCents, grantId: record.id, reason: 'Owner grant', releaseAt: new Date(Date.now() + s.winnerHoldDays * 86400000).toISOString(), releasedAt: null, review: false });
   } else {
     const paid = economy.payFromReserve(db, 'grant:' + record.id, { userId: recipient.id, amountCents: record.amountCents, type: 'funded_grant', fundingRef: 'grant:' + record.id + '|business', idemKey: 'grant:' + record.id, note: record.reason, actorUserId: record.byUserId });
-    if (paid.error) { record.status = 'failed'; record.failedReason = paid.error; return { error: paid.error }; }
+    if (paid.error) { record.status = 'failed'; record.failedReason = paid.error; grantSettled(db, record); tellRecipient(db, record, 'failed'); return { error: paid.error }; }
     txId = paid.transaction.id;
   }
   record.status = 'done'; record.doneAt = now(); if (txId) record.transactionIds.push(txId);
   audit(db, { actorUserId: record.byUserId, action: 'finance_grant', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind: record.kind, amountCents: record.amountCents, valueCents: record.valueCents, fundingSource: 'business funds', transactionId: txId }, reason: record.reason });
-  notify(db, recipient.id, 'wallet', record.kind === 'cash' ? 'You received Real Money' : 'You received Tokens', (record.kind === 'cash' ? '$' + (record.valueCents / 100).toFixed(2) : money(record.amountCents)) + ' · ' + record.reason, '/wallet');
+  grantSettled(db, record);
+  const adjRef = String(record.reference || '').match(/^adjustment:(adj_[a-f0-9]+)$/);
+  notify(db, recipient.id, 'wallet', record.kind === 'cash' ? 'You received Real Money' : 'You received Tokens', (record.kind === 'cash' ? '$' + (record.valueCents / 100).toFixed(2) : money(record.amountCents)) + ' · ' + record.reason, adjRef ? '/wallet/adjustments/' + adjRef[1] : '/wallet');
   return { ok: true, grant: record, message: 'Grant done.' };
 }
 
@@ -352,7 +375,7 @@ function cancelPending(db, owner, actionId, reason) {
   if (!a || a.status !== 'waiting') return { error: 'That action is not waiting any more.' };
   a.status = 'cancelled'; a.cancelledAt = now(); a.cancelledBy = owner.id;
   const g = fin.grants.find((x) => x.id === a.grantId);
-  if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; require('./economy').release(db, 'grant:' + g.id, { actorUserId: owner.id, reason: 'grant cancelled' }); }
+  if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; require('./economy').release(db, 'grant:' + g.id, { actorUserId: owner.id, reason: 'grant cancelled' }); grantSettled(db, g); tellRecipient(db, g, 'cancelled'); }
   audit(db, { actorUserId: owner.id, action: 'finance_pending_cancelled', targetType: 'finance_action', targetId: a.id, reason: String(reason || '').slice(0, 300) });
   return { ok: true };
 }
@@ -382,8 +405,9 @@ function decidePending(db, approver, actionId, approve, reason) {
   if (a.byUserId === approver.id) return { error: 'Nobody can approve their own action.' };
   const r = String(reason || '').trim();
   if (r.length < 5) return { error: 'Write a reason.' };
-  if (approve) { a.approvedBy = approver.id; a.approvedAt = now(); }
-  else { a.status = 'cancelled'; a.cancelledAt = now(); a.cancelledBy = approver.id; const g = fin.grants.find((x) => x.id === a.grantId); if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; require('./economy').release(db, 'grant:' + g.id, { actorUserId: approver.id, reason: 'grant rejected' }); } }
+  const g = fin.grants.find((x) => x.id === a.grantId);
+  if (approve) { a.approvedBy = approver.id; a.approvedAt = now(); if (g && g.status === 'waiting') tellRecipient(db, g, 'approved'); }
+  else { a.status = 'cancelled'; a.cancelledAt = now(); a.cancelledBy = approver.id; if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; require('./economy').release(db, 'grant:' + g.id, { actorUserId: approver.id, reason: 'grant rejected' }); grantSettled(db, g); tellRecipient(db, g, 'cancelled', ' It was not approved.'); } }
   audit(db, { actorUserId: approver.id, action: approve ? 'finance_pending_approved' : 'finance_pending_rejected', targetType: 'finance_action', targetId: a.id, reason: r });
   return { ok: true };
 }

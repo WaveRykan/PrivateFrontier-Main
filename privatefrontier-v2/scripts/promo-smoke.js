@@ -241,6 +241,90 @@ const tokenTotals = (db) => JSON.stringify(db.users.map((u) => finance.poolBalan
   ok(security.integrityCheck(db).filter((i) => i.severity === 'critical').length === 0, 'no critical integrity issue after all adjustments');
 }
 
+// ---- 6b. Reversal safety (independent review): validate first, change nothing on refusal ----
+{
+  const db = world();
+  const owner = U(db, 9), p = U(db, 1);
+  const state = () => JSON.stringify({ ledger: db.ledger, promo: db.promoLedger || [], fin: db.finance, audit: (db.auditLog || []).length, notes: (db.notifications || []).length, pools: finance.poolBalances(db, p.id) });
+  let n = 0;
+  const form = (extra) => ({ requestKey: 'k' + (++n), userId: p.id, balanceType: 'backed', direction: 'credit', amount: '10', reasonCode: 'incorrect_prize', reasonText: 'Missing prize from the Friday cup', evidence: 'trn_fri', confirm: adj.CONFIRM, ...extra });
+  // Insufficient balance: the credit was spent, so the reversal is refused before any change.
+  const c1 = adj.create(db, owner, form()).adjustment;
+  economy.sell(db, p, { sku: 'item:title:x', name: 'x', priceCents: 600, category: 'shop', payWith: 'tokens', deliver: () => {} });
+  let before = state();
+  const refused = adj.reverse(db, owner, c1.id, 'Grant was a mistake', 'rv-a');
+  ok(/has only 4 backed Tokens of the 10 backed Tokens/.test(refused.error || '') && /Nothing was changed/.test(refused.error), 'insufficient balance: refused with the amounts: ' + refused.error);
+  ok(state() === before, 'refused reversal: ledger, journal, receivables, grants, audit and notifications unchanged');
+  ok(!db.finance.receivables || !db.finance.receivables.some((r) => r.adjustmentId && r.adjustmentId !== c1.id && /Reversal/.test(r.reason)), 'no receivable from a refused reversal');
+  ok(c1.status === 'done' && !c1.reversedById, 'the original adjustment is untouched');
+  // Partial failure: the finance journal throws half way; everything written is put back.
+  const c2 = adj.create(db, owner, form()).adjustment;
+  const journalMod = require('../lib/journal'), realPost = journalMod.post;
+  journalMod.post = (dbx, e) => { if (e.kind === 'token_spend') throw new Error('simulated journal failure'); return realPost(dbx, e); };
+  before = state();
+  let r;
+  try { r = adj.reverse(db, owner, c2.id, 'Grant was a mistake', 'rv-b'); } finally { journalMod.post = realPost; }
+  ok(/nothing was changed/.test(r.error || '') && state() === before, 'a failure half way leaves no partial change: ' + r.error);
+  ok(c2.status === 'done' && !c2.reversedById && finance.poolBalances(db, p.id).funded === 1400, 'balances exactly as before (4 + 10)');
+  // Duplicate request (same form sent twice) and a second, concurrent reversal.
+  r = adj.reverse(db, owner, c2.id, 'Grant was a mistake', 'rv-c');
+  ok(r.ok && c2.status === 'reversed' && finance.poolBalances(db, p.id).funded === 400, 'the reversal applies once the failure is gone');
+  const dup = adj.reverse(db, owner, c2.id, 'Grant was a mistake', 'rv-c');
+  ok(dup.ok && dup.duplicate && dup.reversal.id === r.reversal.id && finance.poolBalances(db, p.id).funded === 400, 'duplicate request: same answer, applied once');
+  ok(/Already reversed/.test(adj.reverse(db, owner, c2.id, 'Another staff click', 'rv-d').error || ''), 'a second, different reversal is refused');
+  ok(adj.list(db).filter((x) => x.reversesId === c2.id).length === 1, 'exactly one reversal record');
+  ok(/Only the owner/.test(adj.reverse(db, U(db, 8), c1.id, 'Grant was a mistake', 'rv-e').error || ''), 'only the owner can reverse');
+  ok(economy.backingIssues(db).length === 0 && security.integrityCheck(db).filter((i) => i.severity === 'critical').length === 0, 'backing and integrity still check out');
+  // A debit where everything was owed: the reversal cancels the receivable.
+  const q = U(db, 2);
+  const d = adj.create(db, owner, { ...form({ userId: q.id, direction: 'debit', amount: '3', reasonCode: 'duplicate_credit', evidence: 'grt_x' }) }).adjustment;
+  ok(d.appliedCents === 0 && d.owedCents === 300, 'nothing to take: all recorded as owed');
+  ok(adj.reverse(db, owner, d.id, 'Debit was a mistake', 'rv-f').ok && db.finance.receivables.find((x) => x.adjustmentId === d.id).settledAt, 'reversing it cancels what was owed');
+  ok(Object.values(finance.poolBalances(db, q.id)).every((v) => v === 0), 'and creates no Tokens');
+}
+
+// ---- 6c. Grant notifications: the player is only told "added" once the credit is recorded ----
+{
+  const db = world();
+  const owner = U(db, 9), mod = U(db, 8), p = U(db, 1);
+  db.settings.finance = { ...(db.settings.finance || {}), delayThresholdCents: 500, delayHours: 24 };
+  const notesOf = () => db.notifications.filter((x) => x.userId === p.id).map((x) => x.title);
+  let n = 0;
+  const form = (extra) => ({ requestKey: 'g' + (++n), userId: p.id, balanceType: 'backed', direction: 'credit', amount: '10', reasonCode: 'incorrect_prize', reasonText: 'Missing prize from the Friday cup', evidence: 'trn_fri', confirm: adj.CONFIRM, ...extra });
+  // Requested + waiting (no approver chosen).
+  const a1 = adj.create(db, owner, form()).adjustment;
+  ok(a1.status === 'waiting' && a1.appliedCents === 0 && finance.poolBalances(db, p.id).funded === 0, 'big credit waits; nothing added');
+  ok(notesOf().join() === 'Credit pending' && !notesOf().some((t) => /received|credit$/i.test(t)), 'player told "pending", never "added"');
+  // Completed and credited (the waiting time passes).
+  fa.runDueActions(db, Date.now() + 25 * 3600000);
+  ok(a1.status === 'done' && a1.appliedCents === 1000 && finance.poolBalances(db, p.id).funded === 1000, 'credit recorded; adjustment completed');
+  ok(notesOf().slice(-1)[0] === 'You received Tokens' && db.notifications.slice(-1)[0].href === '/wallet/adjustments/' + a1.id, '"added" only after the credit is recorded, linking to the correction');
+  // Cancelled by the owner.
+  const a2 = adj.create(db, owner, form()).adjustment;
+  const pact2 = db.finance.pendingActions.find((x) => x.grantId === a2.refs.grantId);
+  ok(fa.cancelPending(db, owner, pact2.id, 'Entered by mistake').ok && a2.status === 'cancelled' && notesOf().slice(-1)[0] === 'Credit cancelled', 'cancelled: adjustment cancelled and the player told');
+  ok(economy.reservedLeft(db, 'grant:' + a2.refs.grantId) === 0 && finance.poolBalances(db, p.id).funded === 1000, 'reservation released, nothing added');
+  ok(/waiting|completed/.test(adj.reverse(db, owner, a2.id, 'Should not work here', 'x').error || ''), 'a cancelled credit cannot be reversed');
+  // Independent approver: waiting for approval → approved but pending → completed; or rejected.
+  db.settings.finance.secondApproverIds = [mod.id];
+  const a3 = adj.create(db, owner, form()).adjustment;
+  ok(notesOf().slice(-1)[0] === 'Credit waiting for approval', 'player told it waits for approval');
+  const pact3 = db.finance.pendingActions.find((x) => x.grantId === a3.refs.grantId);
+  fa.runDueActions(db, Date.now() + 25 * 3600000);
+  ok(a3.status === 'waiting' && finance.poolBalances(db, p.id).funded === 1000, 'without approval nothing runs, even after the wait');
+  ok(fa.decidePending(db, mod, pact3.id, true, 'Checked the evidence').ok && notesOf().slice(-1)[0] === 'Credit approved' && a3.status === 'waiting', 'approved but still pending: player told, nothing added');
+  fa.runDueActions(db, Date.now() + 25 * 3600000);
+  ok(a3.status === 'done' && finance.poolBalances(db, p.id).funded === 2000 && notesOf().slice(-1)[0] === 'You received Tokens', 'then completed and credited');
+  const a4 = adj.create(db, owner, form()).adjustment;
+  const pact4 = db.finance.pendingActions.find((x) => x.grantId === a4.refs.grantId);
+  ok(fa.decidePending(db, mod, pact4.id, false, 'Evidence does not match').ok && a4.status === 'cancelled' && notesOf().slice(-1)[0] === 'Credit cancelled' && /not approved/.test(db.notifications.slice(-1)[0].message), 'rejected: adjustment cancelled and the player told');
+  ok(finance.poolBalances(db, p.id).funded === 2000, 'nothing added for the rejected credit');
+  // Small credits are immediate: one "received" notice, no extra "added" notice from the adjustment.
+  const before = db.notifications.length;
+  const a5 = adj.create(db, owner, form({ amount: '2' })).adjustment;
+  ok(a5.status === 'done' && db.notifications.length === before + 1 && notesOf().slice(-1)[0] === 'You received Tokens', 'immediate credit: exactly one notice, after the credit');
+}
+
 // ---- 7. HTTP: owner-only pages, the two-step code, the player's view ----
 (async () => {
   const harness = require('./perf/harness');
@@ -287,6 +371,13 @@ const tokenTotals = (db) => JSON.stringify(db.users.map((u) => finance.poolBalan
     ok(/BONUS TOKENS/.test(wallet.body) && /switched off on your account/.test(wallet.body), 'the wallet shows Bonus Tokens and why they cannot be spent');
     const rev = await req('POST', '/admin/finance/adjustments/' + a.id + '/reverse', s.owner, { reason: 'Prize was not missing', requestKey: 'rv-http' });
     ok(/reversed/.test(msg(rev)), 'reversed over HTTP');
+    // Two reversals of the same adjustment at the same moment (two tabs): exactly one applies.
+    await req('POST', '/admin/finance/adjustments', s.owner, { ...form, requestKey: 'http-rk-3', amount: '3' });
+    const a3 = JSON.parse(fs.readFileSync(box.dbFile, 'utf8')).finance.adjustments.find((x) => x.requestKey === 'http-rk-3');
+    const both = await Promise.all(['rv-x', 'rv-y'].map((k) => req('POST', '/admin/finance/adjustments/' + a3.id + '/reverse', s.owner, { reason: 'Clicked in two tabs', requestKey: k })));
+    const after = JSON.parse(fs.readFileSync(box.dbFile, 'utf8'));
+    ok(after.finance.adjustments.filter((x) => x.reversesId === a3.id).length === 1 && both.filter((x) => /reversed/.test(msg(x)) && !/Already/.test(msg(x))).length === 1, 'concurrent reversals: exactly one applies, the other is refused');
+    ok(after.promoLedger.filter((e) => e.userId === p.id).reduce((t, e) => t + e.amountCents, 0) === 0, 'Bonus balance back to zero, never negative');
     // Staff two-step page (staff grant, legacy removal and decision changes need it).
     ok((await req('GET', '/admin/finance/two-step', s.mod)).status === 200, 'a Mod reaches the two-step page');
     ok((await req('GET', '/admin/finance/two-step', s.p)).status === 403, 'a player does not');
