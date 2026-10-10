@@ -48,7 +48,7 @@ function defaultDb() {
       resultDelaySeconds: 120,
       resultSubmissionTimeoutSeconds: 600,
       readyTimeoutSeconds: 600,
-      disputeEvidenceSeconds: 180,
+      disputeEvidenceSeconds: 300,
       teamInviteExpiryHours: 72,
       privateMatchExpiryMinutes: 60,
       openMatchExpiryMinutes: 20,

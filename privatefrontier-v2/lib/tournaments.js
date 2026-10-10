@@ -472,7 +472,7 @@ function createTournamentMatch(db, tournament, stage, bracketMatch, opts = {}) {
       status: 'active', autoStarted: true, lateJoin: Boolean(opts.autoStart), startedAt: createdAt,
       readyUserIds: [...aIds, ...bIds], readyExpiresAt: null,
       resultAvailableAt: new Date(resultAt).toISOString(),
-      resultSubmissionDeadlineAt: new Date(resultAt + Number(db.settings.resultSubmissionTimeoutSeconds || 600) * 1000).toISOString(),
+      resultSubmissionDeadlineAt: null,
       disputeDeadlineAt: null, disputePausedAt: null, evidenceRound: 0
     });
   }

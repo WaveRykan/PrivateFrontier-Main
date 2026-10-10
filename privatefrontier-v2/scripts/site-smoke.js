@@ -820,7 +820,7 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('helper', '/leaderboard', 200, (r) => assert.ok(!/Roles and permissions/.test(r.body), 'an Admin cannot find owner-only settings'));
 
   flowsRun++; // ---- Flow: VIP perks, stickers, Profile tools, gifts, giveaways and their prices
-  await page('player', '/vip', 200, (r) => { const text = visibleText(r.body); for (const perk of ['Tip and Gift', 'Shiny golden username', 'Customise Display Name', 'Quicker Submission Time', 'Giveaways', 'Priority Support', 'Multiple Matches at the Same Time']) assert.ok(text.includes(perk), 'perk listed: ' + perk); });
+  await page('player', '/vip', 200, (r) => { const text = visibleText(r.body); for (const perk of ['Tip and Gift', 'Shiny golden username', 'Customise Display Name', 'Faster Result Deadline', 'Giveaways', 'Priority Support', 'Multiple Matches at the Same Time']) assert.ok(text.includes(perk), 'perk listed: ' + perk); });
   await page('player', '/shop?tab=vip', 200, (r) => assert.match(r.body, /href="\/vip"/, 'the VIP tab has View perks'));
   await page('player', '/shop?tab=stickers', 200, (r) => assert.match(visibleText(r.body), /only be used in\s+match chat/));
   const stickerBuy = await request('POST', '/shop/sticker', { who: 'player', form: { stickerId: 'gg' } });
@@ -1024,7 +1024,7 @@ async function page(who, pathname, expected = 200, check = null) {
     await page('player', '/tournaments', 200, (r) => assert.ok(!r.body.includes(pastTrn.id), 'a deleted tournament is not listed'));
     if (readLive().ledger.length < ledgerBefore) problems.push('deleting must never remove ledger entries');
     // The staff section bar can show every section: arrows, drag and wheel (public/app.js).
-    await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:7"/.test(r.body), 'the owner\'s 14 sections show as two rows of 7'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
+    await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:5"/.test(r.body), 'the owner\'s 15 sections show as three rows of 5'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
     await page('player', '/wallet', 200, (r) => assert.ok(!/Tokens? Tokens/.test(visibleText(r.body)), 'no doubled "Tokens" in Get Tokens'));
     // /healthz: details for the platform's own checks only; a visitor through a proxy gets just ok.
     { const inside = await request('GET', '/healthz'); const outside = await request('GET', '/healthz', { headers: { 'x-forwarded-for': '203.0.113.5' } });

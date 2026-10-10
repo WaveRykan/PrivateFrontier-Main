@@ -102,6 +102,8 @@ function liveControls(db, match, viewer) {
     covered: Object.keys(match.coveredBy || {}).length,
     staffCallOpen: Boolean(call),
     staffUserId: call?.staffUserId || null,
+    // The staff case (lib/disputes.js): status, owner, proof sent this round and rematch votes.
+    case: match.case ? { status: match.case.status, owner: Boolean(match.case.ownerId), proof: (match.case.evidence || []).filter((e) => Number(e.round || 1) === round).map((e) => e.side).sort().join(','), votes: match.case.rematch ? Object.keys(match.case.rematch.votes || {}).sort().join(',') + (match.case.rematch.closedAt ? ':closed' : '') : '', rematchRound: Number(match.rematchRound || 0) } : null,
     noShowClaim: match.noShowClaim ? { by: maskId(db, match, viewer, match.noShowClaim.byUserId), at: match.noShowClaim.at, answeredAt: match.noShowClaim.answeredAt || null } : null
   };
 }

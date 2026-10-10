@@ -442,7 +442,8 @@ function teamRosterLock(db, team) {
   return '';
 }
 
-const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket_resolved', 'team_invite', 'staff_call', 'tip_received', 'security_alert']);
+// Match cases: new cases, IMPORTANT / unavailable-staff alerts and Moderator requests go to Discord too.
+const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket_resolved', 'team_invite', 'staff_call', 'tip_received', 'security_alert', 'staff_dispute_urgent', 'staff_dispute_mod', 'match_dispute']);
 function dmWorthy(n) {
   if (DM_TYPES.has(String(n.type || ''))) return true;
   if (n.type === 'security' && n.title === 'New sign-in') return true;

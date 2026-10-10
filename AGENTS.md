@@ -63,7 +63,7 @@ tournament page and bracket, `tf-*` tournament settings form; 9C sidebar `nav-ic
 `app.js`, number/file/date inputs, red `danger` buttons, yellow → site blue; 10B hidden
 opponents, stickers, score row; 10D `role-tag`, staff nav and pages; 10C no-show box; 10E VIP
 names, shop tools, giveaways; 10F footer settings search), then **Piece 11** (hidden game badge,
-6-column match details, avatar borders with `!important`, header pill avatar, `sec-*` Security page), then **Piece 15** (`tb-buy-*` Buy Tokens shop, Rubik on placeholders/markers/dialogs, equal-width digits), then **Release B** (`gs-*` getting-started guide, then the mobile/tablet fixes found by `npm run perf:mobile`), then **Piece 16** (Wallet pop-up `token-pop`, two-column Wallet `wallet-cols`, gift card store `gc-*`), then **Piece 17** (guest top bar and `discord-login`, `guest-home`, `roblox-banner`, `ob-intro`, the wide match room without the sidebar and its independent scrolling). Later layers win — add new
+6-column match details, avatar borders with `!important`, header pill avatar, `sec-*` Security page), then **Piece 15** (`tb-buy-*` Buy Tokens shop, Rubik on placeholders/markers/dialogs, equal-width digits), then **Release B** (`gs-*` getting-started guide, then the mobile/tablet fixes found by `npm run perf:mobile`), then **Piece 16** (Wallet pop-up `token-pop`, two-column Wallet `wallet-cols`, gift card store `gc-*`), then **Piece 17** (guest top bar and `discord-login`, `guest-home`, `roblox-banner`, `ob-intro`, the wide match room without the sidebar and its independent scrolling), then **Piece 18** (Match Disputes: role colours, `mr-result-*` Victory/Defeat, `mr-reported`, `mr-attach` and `chat-files`, `dsp-*` Admin → Match Disputes). Later layers win — add new
 visual rules at the end of the file, not earlier. Keep grids symmetrical: pick column
 counts that divide the number of cards (e.g. 8 profile stats → 4 + 4, 6 leaderboard
 tabs → 6 / 3 + 3 / 2 + 2 + 2).
@@ -99,7 +99,7 @@ docker compose -f docker-compose.base44.yml exec -T web npm run verify   # node 
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/login
 ```
 
-`npm run verify` covers syntax checks, the V9 store, tournament, gift card, admin and
+`npm run verify` covers syntax checks, the V9 store, match disputes, tournament, gift card, admin and
 progression smoke tests, and `scripts/site-smoke.js`, which boots the real server on the
 preview dummy data in a temporary folder and opens every major page as a guest, a
 player (Vortex), a second player (`rival`, Jinx) and an admin, then runs end-to-end
@@ -311,9 +311,36 @@ Piece 17 (guest access, sessions, match room):
 - **Tournament rows in match history** (`tournamentRowResult` in `lib/v9html.js`): display only. A defeat shows a red `-0.00`, a victory a green `+` with the tournament prize the player really received (`tournament_prize` ledger entries, shown on their last match of that tournament), otherwise `+0.00`. Balances and the ledger are untouched.
 - Tests: the session rules in `npm run test:security`; guests, Login Required, Connect Now / Later, the banner, return paths, social links and tournament rows in `scripts/site-smoke.js`; OAuth `next` in `npm run test:clientip`.
 
+Piece 18 Match Results & Dispute Management (`lib/disputes.js` rules, `lib/disputeshtml.js` pages, tests `npm run test:disputes`):
+- Roles keep their stored keys (`admin`, `mod`, `owner`) but are shown as **Staff** (teal), **Moderator** (navy) and **Admin** (orange/gold); match chat uses the short badges STAFF / MOD / ADMIN (`roles.CHAT_BADGES`, `base.roleTag(user, small, true)`).
+- Results: each team's host (captain) presses **Victory** (pop-up: By Score / By Time) or **Defeat** (confirm pop-up). Both unlock 2 minutes after the start for everyone (no VIP head start). By Time is accepted only 7 minutes after the start (`disputes.JOIN_MS`). Reports store `result` and `method`; old forms that post `winnerId` still work. Players cannot change a result.
+- After the first report the other host has 5 minutes, 3 when anyone in the match has VIP (`disputes.resultWaitMs`); then that report counts (`applyDeadlines`, `settledBy: 'no-response'`), unless staff were called (then a `staff_call` case). Victory + Defeat settles at once. Both Victory → `disputed`, a `dispute` case and a 5-minute proof time (`PROOF_MS`); when it ends staff review the match. **Nothing awards a match automatically.** Both Defeat → `staff_review` and a `both_defeat` case.
+- One case per match (`match.case`, reused, never duplicated). `disputes.tick` (run by `applyDeadlines`) does the following:
+  - opens a `no_result` case 25 minutes after the start when nobody has reported (the match keeps going and a later result still counts);
+  - marks a case nobody claimed for 5 minutes as IMPORTANT — MUST REVIEW (`claimDeadlineAt`);
+  - releases an owner who has been gone 10 minutes or lost the permission;
+  - ends proof time and rematch votes;
+  - gives older `disputed` / `staff_review` matches a case.
+
+  All timers are timestamps on the match. `settle` and `refund` call `disputes.reconcile`, so a decided match closes its case once.
+- Ownership: one decision owner (`claim`). Moderators/Admins `join` as helpers, or `takeOver` when they rank higher (the old owner stays a participant). `release` gives the case back. `ensureDecider` runs before every staff decision. Staff never handle a match they play in, or one with a player of their rank or higher. Permission: `disputes` (Match decisions).
+- Admin → Match Disputes is `/admin/disputes`. Its actions are `/admin/disputes/:matchId/(claim|release|join|takeover|request-mod|quick|rematch|resolve|penalty)`; proof timer actions still go through `/admin/matches/:id/v9-action` (`staffMatchAction`). The tools:
+  - Quick messages (`disputes.QUICK`). Moderator Investigation Required also sets `mod_required` and alerts the Moderators.
+  - Require rematch: the two hosts get a 5-minute Continue/Refuse vote at `/matches/:id/rematch-vote`. Both Continue restarts the same match with no new entry. Continue + Refuse means the Continue side wins By Time. Both Refuse, or no vote, goes back to staff; silence never counts as Refuse.
+  - Resolve (a reason is required).
+  - False-claim penalties through `moderation.setStanding`: a warning needs `chat_restrict`, a 24-hour restriction needs `suspend_ban`.
+
+  Every step goes into `case.log`. Changing a finished decision stays owner only (`changeMatchDecision`), and the case logs it as an override.
+- Evidence goes in the match chat:
+  - Links (Streamable and others).
+  - Uploads from the chat's attach button: PNG/JPG/WebP/GIF up to 5 MB, and MP4/WebM up to `supportUploadMaxBytes`. Files are checked by magic bytes and stored in `DATA_DIR/uploads` (gitignored). Only the match's players and staff can open them, at `/match-files/:matchId/:fileId`.
+
+  `disputes.recordEvidence` saves each item on the case. Evidence never decides a match by itself.
+- VIP: the "Quicker Submission Time" perk and the auto-win / VIP report-delay Shop settings are gone. The perk "Faster Result Deadline" (3 minutes when anyone in the match has VIP) replaces "Faster Unanswered Wins". The 10-minute result window (`resultSubmissionDeadlineAt`) is no longer set or used.
+
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 
-Piece 10 modules: `lib/roles.js` (Admin < Mod < Owner, permission keys, `can`, `canActOn`,
+Piece 10 modules: `lib/roles.js` (roles stored as admin < mod < owner, shown as Staff < Moderator < Admin, permission keys, `can`, `canActOn`,
 `staffWith`; staff routes use `requirePermission(req,res,db,key)`, and `user.isAdmin` still
 means "any staff"), `lib/staffhtml.js` (Roles page, Owner window, staff search),
 `lib/identity.js` (hidden opponents until both are ready), `lib/score.js` (first to N and

@@ -14,6 +14,9 @@ const onboarding=require('./onboarding');
 const progression=require('./progression');
 const playerCard=require('./playercard');
 const shop=require('./shop');
+const disputes=require('./disputes');
+// The case engine (lib/disputes.js) uses these helpers; they are function declarations, so they exist already.
+disputes.use({addSystem,message:messageForMatch,settle,refund,matchPlayerIds,sideIds});
 
 const activeStatuses=new Set(['waiting','ready','active','confirming','disputed','staff_review']);
 const DISPLAY_NAME_COOLDOWN_MS=7*24*60*60*1000;
@@ -49,13 +52,6 @@ function formValues(body,key){
 }
 function generatePrivateCode(){
   return crypto.randomBytes(4).toString('hex').toUpperCase();
-}
-function validProofUrl(value=''){
-  if(!value)return false;
-  try{
-    const u=new URL(String(value));
-    return u.protocol==='https:' && (u.hostname==='streamable.com'||u.hostname.endsWith('.streamable.com'));
-  }catch{return false}
 }
 function messageForMatch(match,userId,text,staff=false){
   match.chat=Array.isArray(match.chat)?match.chat:[];
@@ -446,6 +442,8 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
     }
     for(const uid of players)qualifyReferrals(db,uid);
   }
+  // Any decided match closes its staff case at once (results, staff, owner or tournament tools).
+  disputes.reconcile(db,match);
   return true;
 }
 // Blocks playing against an account on the same current internet connection, the usual way
@@ -489,6 +487,7 @@ function refund(db,match,reason='Match cancelled',status='cancelled'){
   addSystem(match,reason+'. Locked Tokens were returned to every player who had committed an entry.',status,null);
   audit(db,{action:'match_refund',targetType:'match',targetId:match.id,after:{reason,status,refundedPlayerIds:refunded}});
   for(const uid of players)notify(db,uid,'match_cancelled','Match cancelled',reason+(refunded.includes(uid)?' Your locked entry was refunded.':' No Token entry had been locked from your account.'),'/matches/'+match.id);
+  disputes.reconcile(db,match);
   return true;
 }
 // Tokens a player owes after an owner decision change took back a prize they had already
@@ -582,30 +581,53 @@ function applyDeadlines(db,match){
     claim.resolvedAt=now();
     changed=settle(db,match,winner,'no-show','The opponent did not answer the no-show claim in time')||changed;
   }
-  // Only one captain reported and the other never answered: the report stands. If staff
-  // were called in the meantime, staff decide instead.
+  // Only one team host reported and the other never answered by the result deadline (5 minutes,
+  // 3 when anyone in the match has VIP): the report stands, whether it was Victory or Defeat. If
+  // staff were called in the meantime, staff decide instead (a case in Admin → Match Disputes).
   if(match.status==='confirming'&&(match.reports||[]).length===1&&match.reportAnswerBy&&Date.now()>Date.parse(match.reportAnswerBy)){
-    if(match.staffCall&&match.staffCall.open){match.status='staff_review';addSystem(match,'The other captain did not report in time, but staff were called, so staff decide this match.','staff_review');changed=true;}
+    if(match.staffCall&&match.staffCall.open){match.status='staff_review';addSystem(match,'The other team host did not report in time, but staff were called, so staff decide this match.','staff_review');disputes.openCase(db,match,'staff_call');changed=true;}
     else{const rep=match.reports[0],reporter=db.users.find(u=>u.id===rep.reporterId);match.finalScore=rep.score||null;
-      changed=settle(db,match,rep.winnerId,'no-response','@'+(reporter?.username||'The captain')+' reported and the other captain did not answer in time')||changed;}
+      changed=settle(db,match,rep.winnerId,'no-response','@'+(reporter?.username||'The team host')+' reported '+(rep.result==='defeat'?'Defeat':'Victory')+' and the other team host did not answer in time')||changed;}
   }
-  if(['active','confirming'].includes(match.status)&&!(match.reportAnswerBy&&(match.reports||[]).length===1)&&match.resultSubmissionDeadlineAt&&Date.now()>new Date(match.resultSubmissionDeadlineAt).getTime()){
-    if((match.reports||[]).length<2){
-      match.status='staff_review';addSystem(match,'Result submission window expired. Match moved to staff review.','staff_review');changed=true;
-    }
-  }
-  if(match.status==='disputed'&&!match.disputePausedAt&&match.disputeDeadlineAt&&Date.now()>new Date(match.disputeDeadlineAt).getTime()){
-    const round=Number(match.evidenceRound||1);
-    const evidence=(match.evidence||[]).filter(e=>Number(e.round||1)===round);
-    const a=evidence.find(e=>e.userId===match.creatorId),b=evidence.find(e=>e.userId===match.joinerId);
-    if(Boolean(a)!==Boolean(b)){
-      const winner=a?match.creatorId:match.joinerId;
-      changed=settle(db,match,winner,'evidence-timeout','Only one player supplied proof before the three-minute deadline')||changed;
-    }else{
-      match.status='staff_review';addSystem(match,evidence.length?'Both players submitted proof. Staff review required.':'Neither player submitted proof. Staff review required.','staff_review');changed=true;
-    }
-  }
+  // Nothing else ends a match by itself: no result after 25 minutes, the proof time after a
+  // dispute, unclaimed cases, inactive staff and rematch votes are all handled as staff cases.
+  if(disputes.tick(db,match))changed=true;
   return changed;
+}
+// Staff tools for a match being reviewed (match room and Admin → Match Disputes). Staff never
+// decide a match they play in or one with a player of their rank or higher; when the match has an
+// open case, only its decision owner acts (an unowned case is claimed first, and a higher-ranked
+// Moderator or Admin takes it over). Decisions go through disputes.resolve.
+function staffMatchAction(db,actor,m,action,reason,{extendMinutes=3}={}){
+  const roles=require('./roles');
+  if(!['extend','pause','resume','request_evidence','award_creator','award_joiner','no_contest'].includes(action))return {error:'Invalid staff action.'};
+  if(matchPlayerIds(m).includes(actor.id)&&!roles.isOwner(actor))return {error:'You cannot make staff decisions in a match you play in.'};
+  if(matchPlayerIds(m).some(uid=>uid!==actor.id&&!roles.canActOn(actor,db.users.find(u=>u.id===uid))))return {error:'A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.'};
+  if(['settled','cancelled','no_contest'].includes(m.status))return {error:'This match is already decided. The owner can change it in the Owner window.'};
+  if(['award_creator','award_joiner','no_contest'].includes(action)){
+    if(['waiting','ready'].includes(m.status))return {error:'This match has not started yet, so there is nothing to decide.'};
+    const r=disputes.resolve(db,actor,m,action,reason);
+    return r.error?r:{ok:true,message:'Decision saved.'};
+  }
+  if(disputes.OPEN(m.case)){const who=disputes.ensureDecider(db,actor,m);if(who.error)return who;}
+  const before={status:m.status,deadline:m.disputeDeadlineAt},c=disputes.OPEN(m.case)?m.case:null,who='@'+actor.username;
+  if(['extend','pause','resume'].includes(action)&&m.status!=='disputed')return {error:'There is no proof timer running in this match.'};
+  if(action==='extend'){const minutes=Math.max(1,Math.min(3,Number(extendMinutes||3)));m.disputeDeadlineAt=new Date(Math.max(Date.now(),new Date(m.disputeDeadlineAt||0).getTime())+minutes*60000).toISOString();addSystem(m,'Staff extended the proof time by '+minutes+' minute'+(minutes===1?'':'s')+'.','staff_action',actor.id);if(c)disputes.log(c,'proof_extended',who+' extended the proof time by '+minutes+' min: '+reason,actor.id);}
+  else if(action==='pause'){if(!m.disputePausedAt)m.disputePausedAt=now();addSystem(m,'Staff paused the proof timer.','staff_action',actor.id);if(c)disputes.log(c,'proof_paused',who+' paused the proof timer: '+reason,actor.id);}
+  else if(action==='resume'){if(m.disputePausedAt){const paused=Date.now()-new Date(m.disputePausedAt).getTime();m.disputeDeadlineAt=new Date(new Date(m.disputeDeadlineAt||Date.now()).getTime()+paused).toISOString();m.disputePausedAt=null}addSystem(m,'Staff resumed the proof timer.','staff_action',actor.id);if(c)disputes.log(c,'proof_resumed',who+' resumed the proof timer.',actor.id);}
+  else if(action==='request_evidence'){
+    if(['waiting','ready'].includes(m.status))return {error:'This match has not started yet.'};
+    if(c&&c.status==='rematch'&&c.rematch&&!c.rematch.closedAt)return {error:'A rematch vote is open. Wait for it to finish.'};
+    const cs=c||disputes.openCase(db,m,'dispute',actor.id);
+    if(!cs.ownerId){const who2=disputes.ensureDecider(db,actor,m);if(who2.error)return who2;}
+    m.status='disputed';m.disputePausedAt=null;m.evidenceRound=Number(m.evidenceRound||1)+1;m.disputeDeadlineAt=new Date(Date.now()+disputes.PROOF_MS).toISOString();
+    cs.kinds=[...new Set([...(cs.kinds||[cs.kind]),'dispute'])];
+    addSystem(m,'Staff asked for more proof. Send it in this chat within 5 minutes.','staff_action',actor.id);
+    disputes.log(cs,'evidence_requested',who+' asked for more proof (round '+m.evidenceRound+'): '+reason,actor.id);
+    for(const uid of matchPlayerIds(m))notify(db,uid,'match_dispute','More proof requested',reason,'/matches/'+m.id);
+  }
+  audit(db,{actorUserId:actor.id,action:'staff_match_'+action,targetType:'match',targetId:m.id,before,after:{status:m.status,deadline:m.disputeDeadlineAt,reason}});
+  return {ok:true};
 }
 function createMatch(db,user,raw={},opts={}){
   // opts.testCash (code only, never from a request): lets the unit tests open cash matches while real money is off.
@@ -758,6 +780,36 @@ function saveSupportAttachments(parts,requestId){
   }
   return out;
 }
+// Match chat proof: images (5 MB) and short MP4/WebM videos (up to the support upload limit,
+// 15 MB by default). Longer videos go in as a Streamable link. Files are checked by their content.
+const MATCH_IMAGE_MAX=5*1024*1024;
+function matchUploadLimit(db){return Math.max(MATCH_IMAGE_MAX,Number(db.settings.supportUploadMaxBytes||15*1024*1024));}
+function videoLooksSafe(mime,data){
+  if(mime==='video/mp4')return data.length>=12&&data.subarray(4,8).toString('ascii')==='ftyp';
+  if(mime==='video/webm')return data.length>=4&&data[0]===0x1a&&data[1]===0x45&&data[2]===0xdf&&data[3]===0xa3;
+  return false;
+}
+function saveMatchAttachments(db,parts,matchId){
+  const files=parts.filter(x=>x.name==='files'&&x.filename&&x.data.length);
+  if(files.length>3)throw new Error('Send at most 3 files at once.');
+  const types={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/webm':'webm'};
+  const checked=files.map(file=>{
+    const mime=String(file.mime||'').toLowerCase(),ext=types[mime],video=mime.startsWith('video/');
+    if(!ext||!(video?videoLooksSafe(mime,file.data):attachmentContentLooksSafe(mime,file.data)))throw new Error('Send pictures (PNG, JPG, WebP, GIF) or short videos (MP4, WebM). For long videos, send a Streamable link.');
+    if(!video&&file.data.length>MATCH_IMAGE_MAX)throw new Error('Pictures can be up to 5 MB.');
+    if(video&&file.data.length>matchUploadLimit(db))throw new Error('This video is too big. Upload it to Streamable and send the link.');
+    return {file,mime,ext,video};
+  });
+  const out=[],dir=path.join(DATA_DIR,'uploads');if(checked.length)fs.mkdirSync(dir,{recursive:true});
+  for(const {file,mime,ext,video} of checked){
+    const attachmentId=id('mfile'),storageName=crypto.randomBytes(18).toString('hex')+'.'+ext;
+    fs.writeFileSync(path.join(dir,storageName),file.data);
+    out.push({id:attachmentId,name:path.basename(file.filename).slice(0,120),mime,size:file.data.length,kind:video?'video':'image',url:'/match-files/'+matchId+'/'+attachmentId,storageName,createdAt:now()});
+  }
+  return out;
+}
+// What a viewer gets of a chat message's files (players in the match and staff only; never the stored name).
+function publicAttachments(list){return (Array.isArray(list)?list:[]).map(a=>({id:a.id,name:a.name,kind:a.kind,mime:a.mime,size:a.size,url:a.url}));}
 function fieldFromParts(parts,name){const x=parts.find(p=>p.name===name&&!p.filename);return x?x.data.toString('utf8'):'';}
 
 async function handle(ctx){
@@ -778,6 +830,18 @@ async function handle(ctx){
     }
     if(!found||!request){res.writeHead(404);res.end();return true}
     if(!botAuthorized&&!require('./roles').can(db,auth.user,'support')&&request.userId!==auth.user.id){res.writeHead(404);res.end();return true}
+    const file=path.join(DATA_DIR,'uploads',path.basename(found.storageName));
+    if(!fs.existsSync(file)){res.writeHead(404);res.end();return true}
+    res.writeHead(200,require('./security').attachmentHeaders(found,fs.statSync(file).size));fs.createReadStream(file).pipe(res);return true;
+  }
+
+  // Match chat files: only the players of that match and staff who handle matches.
+  const matchFile=pathname.match(/^\/match-files\/(mat_[a-f0-9]+)\/(mfile_[a-f0-9]+)$/);
+  if(req.method==='GET'&&matchFile){
+    const auth=requireUser(req,res,db);if(!auth)return true;
+    const m=db.matches.find(x=>x.id===matchFile[1]);
+    const found=m&&(participant(m,auth.user.id)||staffSeesMatches(db,auth.user))?(m.chat||[]).flatMap(x=>x.attachments||[]).find(a=>a.id===matchFile[2]&&a.storageName):null;
+    if(!found){res.writeHead(404);res.end();return true}
     const file=path.join(DATA_DIR,'uploads',path.basename(found.storageName));
     if(!fs.existsSync(file)){res.writeHead(404);res.end();return true}
     res.writeHead(200,require('./security').attachmentHeaders(found,fs.statSync(file).size));fs.createReadStream(file).pipe(res);return true;
@@ -1600,12 +1664,12 @@ async function handle(ctx){
     const changed=applyDeadlines(db,match);
     if(participant(match,auth.user.id))markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);
     if(changed)saveDb(db);
-    const identity=require('./identity'),viewer=auth.user,hid=identity.hiddenIds(db,match,viewer);
+    const identity=require('./identity'),viewer=auth.user,hid=identity.hiddenIds(db,match,viewer),fileViewer=participant(match,viewer.id)||staffSeesMatches(db,viewer);
     return sendJson(res,200,{
       id:match.id,
       controls:identity.liveControls(db,match,viewer),
       events:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:identity.maskText(db,match,viewer,e.text),createdAt:e.createdAt})),
-      chat:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(db.users.find(u=>u.id===m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(db.users.find(u=>u.id===m.userId)):null,content:identity.maskText(db,match,viewer,m.content),sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
+      chat:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(db.users.find(u=>u.id===m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(db.users.find(u=>u.id===m.userId)):null,content:identity.maskText(db,match,viewer,m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
     }),true;
   }
 
@@ -1700,9 +1764,9 @@ async function handle(ctx){
     }
     const required=matchPlayerIds(m);
     if(required.length>=2&&required.every(uid=>m.readyUserIds.includes(uid))){
-      m.status='active';m.startedAt=now();m.resultAvailableAt=new Date(Date.now()+Number(db.settings.resultDelaySeconds||120)*1000).toISOString();m.resultSubmissionDeadlineAt=new Date(new Date(m.resultAvailableAt).getTime()+Number(db.settings.resultSubmissionTimeoutSeconds||600)*1000).toISOString();
+      m.status='active';m.startedAt=now();m.resultAvailableAt=new Date(Date.now()+Number(db.settings.resultDelaySeconds||120)*1000).toISOString();m.resultSubmissionDeadlineAt=null;
       addSystem(m,'Every rostered player is ready. Match started. Results unlock in 2 minutes.','started');
-      for(const uid of required)notify(db,uid,'match_started','Match started','Result reporting unlocks after 2 minutes. Captains submit the final result.','/matches/'+m.id);
+      for(const uid of required)notify(db,uid,'match_started','Match started','Victory and Defeat unlock after 2 minutes. Each team host reports the result.','/matches/'+m.id);
     }
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='active'?'Everyone ready. Match started.':'Ready submitted.')),true;
   }
@@ -1717,12 +1781,21 @@ async function handle(ctx){
     const roles=require('./roles'),staffHere=!isPlayer&&(roles.can(db,auth.user,'support')||roles.can(db,auth.user,'disputes'));
     if(!staffHere&&!(isPlayer&&(activeStatuses.has(m.status)||staffOpen)))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Chat is closed for this match.')),true;
     if(!staffHere&&auth.user.chatRestrictedUntil&&Date.parse(auth.user.chatRestrictedUntil)>Date.now())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Your chat is restricted right now.')),true;
-    const body=await parseBody(req),text=String(body.message||'').trim();
-    if(!text||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;
+    // Text, or proof files (screenshots and short videos) sent from the chat's attach button.
+    let text='',attachments=[];
+    if(String(req.headers['content-type']||'').startsWith('multipart/form-data')){
+      try{const parts=await parseMultipart(req,matchUploadLimit(db)+1024*1024);text=fieldFromParts(parts,'message').trim();attachments=saveMatchAttachments(db,parts,m.id);}
+      catch(err){return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(String(err.message||'The file could not be sent.'))),true;}
+    }else{const body=await parseBody(req);text=String(body.message||'').trim();}
+    if((!text&&!attachments.length)||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;
     const recent=(m.chat||[]).filter(x=>x.userId===auth.user.id&&Date.now()-new Date(x.createdAt).getTime()<10000);
     if(recent.length>=6)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Slow down for a moment.')),true;
     const asStaff=staffHere;
-    messageForMatch(m,auth.user.id,text,asStaff);
+    const sent=messageForMatch(m,auth.user.id,text,asStaff);
+    if(attachments.length)sent.attachments=attachments;
+    // A player's file or link in a match staff are handling is saved as evidence (never decides anything).
+    if(isPlayer)disputes.recordEvidence(db,m,auth.user,sent);
+    if(asStaff)disputes.touch(m,auth.user);
     if(asStaff&&staffOpen&&!m.staffCall.staffUserId&&roles.can(db,auth.user,'support')){m.staffCall.staffUserId=auth.user.id;addSystem(m,'Staff member @'+auth.user.username+' joined the chat.','staff_join',auth.user.id);}
     for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_chat',asStaff?'Staff replied in your match':'New match message',(asStaff?'@'+auth.user.username+' (staff)':nameFor(db,m,uid,auth.user))+' sent a message.','/matches/'+m.id);
     if(!asStaff&&staffOpen){const helper=m.staffCall.staffUserId;for(const admin of require('./roles').staffWith(db,'support').filter(u=>!helper||u.id===helper))notify(db,admin.id,'match_chat','Player replied in a staff call','@'+auth.user.username+' replied in the match chat.','/matches/'+m.id);}
@@ -1750,9 +1823,6 @@ async function handle(ctx){
       const openAt=Date.parse(m.startedAt||0)+tourn.NO_SHOW_CLAIM_MINUTES*60000;
       if(Date.now()<openAt)return back('You can claim a no-show '+tourn.NO_SHOW_CLAIM_MINUTES+' minutes after the start.'),true;
       m.noShowClaim={byUserId:auth.user.id,at:now(),answerBy:new Date(Date.now()+NO_SHOW_ANSWER_MINUTES*60000).toISOString(),answeredAt:null,resolvedAt:null};
-      // Keep the result window open until the claim can run out, so it is decided by the claim, not by staff review.
-      const claimEnds=Date.now()+(NO_SHOW_ANSWER_MINUTES+1)*60000;
-      if(Date.parse(m.resultSubmissionDeadlineAt||0)<claimEnds)m.resultSubmissionDeadlineAt=new Date(claimEnds).toISOString();
       addSystem(m,'@'+auth.user.username+' says the other side did not show up. They have '+NO_SHOW_ANSWER_MINUTES+' minutes to press "I\'m here", or they lose this match.','no_show_claim',auth.user.id);
       for(const uid of sideIds(m,side==='creator'?'joiner':'creator'))notify(db,uid,'match_started','Are you there?','Your opponent says you did not show up. Press "I\'m here" within '+NO_SHOW_ANSWER_MINUTES+' minutes or you lose the match.','/matches/'+m.id);
       saveDb(db);return back('No-show claimed. If they do not answer in '+NO_SHOW_ANSWER_MINUTES+' minutes, you win.'),true;
@@ -1845,67 +1915,83 @@ async function handle(ctx){
   if(req.method==='POST'&&report){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===report[1]);if(!m)return redirect(res,'/matches'),true;
     if(applyDeadlines(db,m)){saveDb(db)}
-    if(!isCaptain(m,auth.user.id)||!['active','confirming'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Only team captains can submit the match result.')),true;
-    // VIP perk: VIP captains can report sooner (Admin → Platform → Shop & VIP).
-    const opensAt=shop.reportOpensAt(db,m,auth.user);
-    if(Date.now()<opensAt)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Reporting opens in '+Math.ceil((opensAt-Date.now())/1000)+' seconds.')),true;
-    if(m.resultSubmissionDeadlineAt&&Date.now()>new Date(m.resultSubmissionDeadlineAt).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The result response window expired and staff review is required.')),true;
-    if((m.reports||[]).some(x=>x.reporterId===auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Result already submitted.')),true;
-    const body=await parseBody(req),winnerId=String(body.winnerId||''),reason=String(body.disputeReason||'different_winner');
-    // Checked again after reading the form: one report per captain, whatever arrives at once.
-    if((m.reports||[]).some(x=>x.reporterId===auth.user.id)||!['active','confirming'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Result already submitted.')),true;
-    if(![m.creatorId,m.joinerId].includes(winnerId))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Invalid result.')),true;
-    // The final score is checked against the First to rules (3+2 = first to 3, win by 2).
-    let score=null;
-    if(String(body.ourScore??'').trim()!==''||String(body.theirScore??'').trim()!==''){
-      const ours=Number(body.ourScore),theirs=Number(body.theirScore),mySide=auth.user.id===m.creatorId?'creator':'joiner';
-      const weWon=winnerId===(mySide==='creator'?m.creatorId:m.joinerId);
-      const problem=require('./score').checkScore(m,weWon?ours:theirs,weWon?theirs:ours);
-      if(problem)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent((weWon&&ours<theirs)||(!weWon&&theirs<ours)?'You picked "'+(weWon?'We won':'They won')+'" but the score says the other side won. Check the score.':problem)),true;
-      score=mySide==='creator'?{creator:ours,joiner:theirs}:{creator:theirs,joiner:ours};
+    const back=(msg)=>(redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(msg)),true);
+    if(!isCaptain(m,auth.user.id))return back('Only each team\'s host can report the result.');
+    if(!['active','confirming'].includes(m.status))return back(m.status==='disputed'||m.status==='staff_review'?'Staff are handling this match now. Talk to them in the match chat.':'This match is not waiting for a result.');
+    // Victory and Defeat unlock 2 minutes after the start, the same for everyone.
+    const opensAt=Date.parse(m.resultAvailableAt||0)||(Date.parse(m.startedAt||0)+Number(db.settings.resultDelaySeconds||120)*1000);
+    if(Date.now()<opensAt)return back('Victory and Defeat unlock in '+Math.ceil((opensAt-Date.now())/1000)+' seconds.');
+    if((m.reports||[]).some(x=>x.reporterId===auth.user.id))return back('You already reported. Results cannot be changed; open a support ticket if this was a mistake.');
+    const body=await parseBody(req);
+    // Checked again after reading the form: one report per team host, whatever arrives at once.
+    if((m.reports||[]).some(x=>x.reporterId===auth.user.id)||!['active','confirming'].includes(m.status))return back('You already reported. Results cannot be changed; open a support ticket if this was a mistake.');
+    const mySide=auth.user.id===m.creatorId?'creator':'joiner',myHost=auth.user.id,otherHost=mySide==='creator'?m.joinerId:m.creatorId;
+    if(!otherHost)return back('This match has no opponent.');
+    // Victory (By Score or By Time) or Defeat. Older pages sent winnerId; it means the same.
+    let result=String(body.result||'').toLowerCase(),method=String(body.method||'score').toLowerCase();
+    if(!result&&body.winnerId)result=String(body.winnerId)===myHost?'victory':String(body.winnerId)===otherHost?'defeat':'';
+    if(!['victory','defeat'].includes(result))return back('Choose Victory or Defeat.');
+    if(result==='victory'&&!['score','time'].includes(method))return back('Choose how you won: By Score or By Time.');
+    if(result==='defeat')method=null;
+    // By Time: the other team did not join the host server within the join time (7 minutes).
+    if(method==='time'){
+      const joinEnds=Date.parse(m.startedAt||0)+disputes.JOIN_MS;
+      if(Date.now()<joinEnds)return back('By Time is for an opponent who did not join in time. It can be chosen '+Math.ceil((joinEnds-Date.now())/60000)+' more minute'+(Math.ceil((joinEnds-Date.now())/60000)===1?'':'s')+' from now.');
     }
+    const winnerId=result==='victory'?myHost:otherHost;
     // Reporting a result also answers a no-show claim against your side: you were clearly there.
     const openClaim=m.noShowClaim&&!m.noShowClaim.answeredAt&&!m.noShowClaim.resolvedAt?m.noShowClaim:null;
-    if(openClaim&&!sideIds(m,auth.user.id===m.creatorId?'creator':'joiner').includes(openClaim.byUserId)){openClaim.answeredAt=now();openClaim.answeredByUserId=auth.user.id;addSystem(m,'@'+auth.user.username+' reported a result, which answers the no-show claim.','no_show_answered',auth.user.id);}
-    m.reports.push({reporterId:auth.user.id,winnerId,score,disputeReason:reason,createdAt:now()});addSystem(m,'Captain @'+auth.user.username+' submitted a match result.','result_submitted',auth.user.id);
-    const other=opponentId(m,auth.user.id);
+    if(openClaim&&!sideIds(m,mySide).includes(openClaim.byUserId)){openClaim.answeredAt=now();openClaim.answeredByUserId=auth.user.id;addSystem(m,'@'+auth.user.username+' reported a result, which answers the no-show claim.','no_show_answered',auth.user.id);}
+    m.reports=Array.isArray(m.reports)?m.reports:[];
+    m.reports.push({reporterId:auth.user.id,winnerId,result,method,score:null,createdAt:now()});
+    const teamName=mySide==='creator'?'Team A':'Team B',label=result==='victory'?'Victory'+(method==='time'?' (By Time)':' (By Score)'):'Defeat';
+    addSystem(m,teamName+' host @'+auth.user.username+' reported '+label+'.','result_submitted',auth.user.id,{result,method});
+    if(m.case&&disputes.OPEN(m.case))disputes.log(m.case,'result',teamName+' host @'+auth.user.username+' reported '+label+'.',auth.user.id);
+    let msg='Result submitted.';
     if(m.reports.length===1){
-      // The other captain now has a fixed time to answer; after that this report wins.
-      const wait=shop.autoWinMs(db,auth.user);m.reportAnswerBy=new Date(Date.now()+wait).toISOString();
-      if(Date.parse(m.resultSubmissionDeadlineAt||0)<Date.parse(m.reportAnswerBy))m.resultSubmissionDeadlineAt=m.reportAnswerBy;
-      if(other)notify(db,other,'match_result','Report your result','Your opponent reported '+(winnerId===auth.user.id?'a win':'a loss')+'. Report within '+Math.round(wait/60000)+' minutes, or their report counts.','/matches/'+m.id);
-    }else if(other)notify(db,other,'match_result','Opponent submitted a result','Captain @'+auth.user.username+' submitted their result.','/matches/'+m.id);
-    m.status='confirming';
-    if(m.reports.length>=2){
-      const bothCaptains=new Set(m.reports.map(r=>r.reporterId)).size===m.reports.length&&[m.creatorId,m.joinerId].every(id=>m.reports.some(r=>r.reporterId===id));
-      if(!bothCaptains){m.reports=m.reports.filter((r,i,all)=>all.findIndex(x=>x.reporterId===r.reporterId)===i);saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Result already submitted.')),true}
-      if(m.reports[0].winnerId===m.reports[1].winnerId){
-        const [s1,s2]=[m.reports[0].score,m.reports[1].score];
-        m.finalScore=s1&&s2&&(s1.creator!==s2.creator||s1.joiner!==s2.joiner)?null:(s1||s2||null);
-        if(s1&&s2&&!m.finalScore)addSystem(m,'Both captains picked the same winner but typed different scores ('+s1.creator+'-'+s1.joiner+' and '+s2.creator+'-'+s2.joiner+'). The winner counts; no score is recorded.','score_mismatch');
-        settle(db,m,winnerId,'players','Both captain reports matched');
-      }
-      else{
-        m.status='disputed';m.disputeReason=reason;m.evidenceRound=1;m.disputeDeadlineAt=new Date(Date.now()+Number(db.settings.disputeEvidenceSeconds||180)*1000).toISOString();addSystem(m,'Captain reports conflict. Three-minute proof window started.','disputed');
-        for(const uid of [m.creatorId,m.joinerId])notify(db,uid,'match_dispute','Proof required','Results conflict. Captains must submit proof within 3 minutes.','/matches/'+m.id);
+      // The other host has 5 minutes to report (3 when anyone in the match has VIP); after that this report counts.
+      const wait=disputes.resultWaitMs(db,m);m.reportAnswerBy=new Date(Date.now()+wait).toISOString();m.status='confirming';
+      notify(db,otherHost,'match_result','Report your result','The other team reported '+(result==='victory'?'Victory':'Defeat')+'. Report within '+Math.round(wait/60000)+' minutes, or their result counts.','/matches/'+m.id);
+      msg='Result submitted. If the other team does not report within '+Math.round(wait/60000)+' minutes, your result counts.';
+    }else{
+      const [r1,r2]=m.reports;
+      if(new Set(m.reports.map(r=>r.reporterId)).size!==2){m.reports=m.reports.filter((r,i,all)=>all.findIndex(x=>x.reporterId===r.reporterId)===i);saveDb(db);return back('You already reported.');}
+      m.reportAnswerBy=null;
+      if(r1.winnerId===r2.winnerId){
+        settle(db,m,r1.winnerId,'players','Both team hosts reported the same result');
+        msg='Both teams agree. The match is settled.';
+      }else if(r1.result==='victory'&&r2.result==='victory'){
+        // Both say they won: a dispute. Prize, rankings and the bracket wait; proof goes in the chat.
+        m.status='disputed';m.disputeReason='both_victory';m.evidenceRound=Math.max(1,Number(m.evidenceRound||0));m.disputePausedAt=null;
+        m.disputeDeadlineAt=new Date(Date.now()+disputes.PROOF_MS).toISOString();
+        disputes.openCase(db,m,'dispute');
+        addSystem(m,'Both teams reported Victory. Dispute opened: send your proof in this chat within 5 minutes (screenshots, videos or a Streamable link). Staff decide the match.','disputed');
+        for(const uid of matchPlayerIds(m))notify(db,uid,'match_dispute','Dispute: send your proof','Both teams reported Victory. Send proof in the match chat within 5 minutes.','/matches/'+m.id);
+        msg='Both teams reported Victory. Send your proof in the match chat within 5 minutes.';
+      }else{
+        // Both say they lost: staff decide.
+        m.status='staff_review';
+        disputes.openCase(db,m,'both_defeat');
+        addSystem(m,'Both teams reported Defeat. Staff have been notified and will decide the match.','staff_review');
+        for(const uid of matchPlayerIds(m))notify(db,uid,'match_dispute','Staff will decide your match','Both teams reported Defeat. Staff will decide the match.','/matches/'+m.id);
+        msg='Both teams reported Defeat. Staff will decide the match.';
       }
     }
-    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='disputed'?'Results conflict. Captains must submit proof within 3 minutes.':'Result submitted.')),true;
+    saveDb(db);return back(msg);
   }
 
+  // Older pages posted a proof link here. Proof now goes in the match chat, so a link sent here is
+  // posted in the chat and saved as evidence the same way.
   const evidence=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/evidence$/);
   if(req.method==='POST'&&evidence){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===evidence[1]);if(!m)return redirect(res,'/matches'),true;
     if(applyDeadlines(db,m)){saveDb(db)}
-    if(m.status!=='disputed'||!isCaptain(m,auth.user.id))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Only captains can submit proof while the proof window is active.')),true;
-    if(!m.disputePausedAt&&m.disputeDeadlineAt&&Date.now()>new Date(m.disputeDeadlineAt).getTime())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('The proof deadline has expired.')),true;
-    const round=Number(m.evidenceRound||1);
-    if((m.evidence||[]).some(x=>x.userId===auth.user.id&&Number(x.round||1)===round))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof already submitted for this evidence round.')),true;
-    const body=await parseBody(req),proofUrl=String(body.proofUrl||'').trim(),notes=String(body.notes||'').trim().slice(0,1000);
-    if(!validProofUrl(proofUrl))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof must be a valid Streamable link.')),true;
-    m.evidence.push({id:id('ev'),userId:auth.user.id,round,url:proofUrl,notes,createdAt:now()});addSystem(m,'Captain @'+auth.user.username+' submitted proof.','evidence_submitted',auth.user.id);
-    const other=opponentId(m,auth.user.id);if(other)notify(db,other,'match_dispute','Opponent submitted proof','The proof status changed. Your opponent cannot see your private evidence content.','/matches/'+m.id);
-    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof submitted.')),true;
+    if(!participant(m,auth.user.id)||!disputes.OPEN(m.case))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof can only be sent while staff are handling this match.')),true;
+    const body=await parseBody(req),proofUrl=String(body.proofUrl||'').trim(),notes=String(body.notes||'').trim();
+    if(!/^https:\/\/\S+$/i.test(proofUrl)||proofUrl.length>400)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Send a full https link (for example a Streamable link).')),true;
+    const msg=messageForMatch(m,auth.user.id,(notes?notes.slice(0,90)+' ':'')+proofUrl);
+    disputes.recordEvidence(db,m,auth.user,msg);
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Proof sent in the match chat.')),true;
   }
 
   const regen=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/regenerate-code$/);
@@ -1992,23 +2078,56 @@ async function handle(ctx){
   }
   const adminMatch=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/v9-action$/);
   if(req.method==='POST'&&adminMatch){
-    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;const m=db.matches.find(x=>x.id===adminMatch[1]);if(!m)return redirect(res,'/admin'),true;const body=await parseBody(req),action=String(body.action||''),reason=String(body.reason||'').trim();if(reason.length<5)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff reason is required.')),true;const before={status:m.status,deadline:m.disputeDeadlineAt};
-    // Staff never decide a match they play in or one with a player of their rank or higher
-    // (the owner can, and can change any decision later in the Owner window).
-    {const roles=require('./roles'),back=(msg)=>(redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(msg)),true);
-    if(matchPlayerIds(m).includes(auth.user.id)&&!roles.isOwner(auth.user))return back('You cannot make staff decisions in a match you play in.');
-    if(matchPlayerIds(m).some(uid=>uid!==auth.user.id&&!roles.canActOn(auth.user,db.users.find(u=>u.id===uid))))return back('A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.');
-    if(['settled','cancelled','no_contest'].includes(m.status))return back('This match is already decided. The owner can change it in the Owner window.');
-    if(['award_creator','award_joiner','no_contest'].includes(action)&&['waiting','ready'].includes(m.status))return back('This match has not started yet, so there is nothing to decide.');}
-    if(action==='extend'){const minutes=Math.max(1,Math.min(3,Number(body.extendMinutes||3)));m.disputeDeadlineAt=new Date(Math.max(Date.now(),new Date(m.disputeDeadlineAt||0).getTime())+minutes*60000).toISOString();addSystem(m,'Staff extended the proof deadline by '+minutes+' minute'+(minutes===1?'':'s')+'.','staff_action',auth.user.id)}
-    else if(action==='pause'){if(!m.disputePausedAt)m.disputePausedAt=now();addSystem(m,'Staff paused the proof timer.','staff_action',auth.user.id)}
-    else if(action==='resume'){if(m.disputePausedAt){const paused=Date.now()-new Date(m.disputePausedAt).getTime();m.disputeDeadlineAt=new Date(new Date(m.disputeDeadlineAt||Date.now()).getTime()+paused).toISOString();m.disputePausedAt=null}addSystem(m,'Staff resumed the proof timer.','staff_action',auth.user.id)}
-    else if(action==='request_evidence'){m.status='disputed';m.disputePausedAt=null;m.evidenceRound=Number(m.evidenceRound||1)+1;m.disputeDeadlineAt=new Date(Date.now()+180000).toISOString();addSystem(m,'Staff requested additional evidence. Evidence round '+m.evidenceRound+' is open for 3 minutes.','staff_action',auth.user.id);for(const uid of [m.creatorId,m.joinerId])notify(db,uid,'match_dispute','More evidence requested',reason,'/matches/'+m.id)}
-    else if(action==='award_creator')settle(db,m,m.creatorId,'staff',reason);
-    else if(action==='award_joiner')settle(db,m,m.joinerId,'staff',reason);
-    else if(action==='no_contest')refund(db,m,'No contest: '+reason,'no_contest');
-    else return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Invalid staff action.')),true;
-    audit(db,{actorUserId:auth.user.id,action:'staff_match_'+action,targetType:'match',targetId:m.id,before,after:{status:m.status,deadline:m.disputeDeadlineAt,reason}});saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff action applied.')),true;
+    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;const m=db.matches.find(x=>x.id===adminMatch[1]);if(!m)return redirect(res,'/admin'),true;const body=await parseBody(req),action=String(body.action||''),reason=String(body.reason||'').trim();
+    const back=(msg)=>(redirect(res,(String(body.back||'')==='case'?'/admin/disputes/':'/matches/')+m.id+'?msg='+encodeURIComponent(msg)),true);
+    if(reason.length<5)return back('Staff reason is required.');
+    const r=staffMatchAction(db,auth.user,m,action,reason,{extendMinutes:body.extendMinutes});
+    if(r.error)return back(r.error);
+    saveDb(db);return back(r.message||'Staff action applied.');
+  }
+
+  // Admin → Match Disputes: every case (no result, both Victory, both Defeat, staff decisions).
+  if(req.method==='GET'&&pathname==='/admin/disputes'){
+    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    let changed=false;for(const m of db.matches)if(m.case&&disputes.OPEN(m.case)&&applyDeadlines(db,m))changed=true;if(changed)saveDb(db);
+    return send(res,200,require('./disputeshtml').listPage(db,auth.user,{tab:url.searchParams.get('tab')||'',message:url.searchParams.get('msg')||''})),true;
+  }
+  const disputeView=pathname.match(/^\/admin\/disputes\/(mat_[a-f0-9]+)$/);
+  if(req.method==='GET'&&disputeView){
+    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    const m=db.matches.find(x=>x.id===disputeView[1]);
+    if(!m||!m.case)return redirect(res,'/admin/disputes?msg='+encodeURIComponent('This match has no case.')),true;
+    if(applyDeadlines(db,m))saveDb(db);
+    markNotificationsRead(db,auth.user.id,n=>n.href==='/admin/disputes/'+m.id);
+    return send(res,200,require('./disputeshtml').casePage(db,auth.user,m,url.searchParams.get('msg')||'')),true;
+  }
+  const disputeAction=pathname.match(/^\/admin\/disputes\/(mat_[a-f0-9]+)\/(claim|release|join|takeover|request-mod|quick|rematch|resolve|penalty)$/);
+  if(req.method==='POST'&&disputeAction){
+    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    const m=db.matches.find(x=>x.id===disputeAction[1]);
+    if(!m||!m.case)return redirect(res,'/admin/disputes?msg='+encodeURIComponent('This match has no case.')),true;
+    applyDeadlines(db,m);
+    const body=await parseBody(req),reason=String(body.reason||'').trim(),act=disputeAction[2];
+    const r=act==='claim'?disputes.claim(db,auth.user,m)
+      :act==='release'?disputes.release(db,auth.user,m)
+      :act==='join'?disputes.join(db,auth.user,m)
+      :act==='takeover'?disputes.takeOver(db,auth.user,m)
+      :act==='request-mod'?disputes.requestModerator(db,auth.user,m)
+      :act==='quick'?disputes.quickMessage(db,auth.user,m,String(body.key||''))
+      :act==='rematch'?disputes.requireRematch(db,auth.user,m,reason)
+      :act==='resolve'?disputes.resolve(db,auth.user,m,String(body.outcome||''),reason)
+      :disputes.penalize(db,auth.user,m,String(body.userId||''),String(body.kind||''),reason);
+    if(r.error){saveDb(db);return redirect(res,'/admin/disputes/'+m.id+'?msg='+encodeURIComponent(r.error)),true;}
+    const done={claim:'You now handle this case.',release:'Case released.',join:'You joined the investigation.',takeover:'You took over the decision.','request-mod':'A Moderator was requested.',quick:'Message sent.',rematch:'Rematch required. Both team hosts vote now.',resolve:'Decision saved.',penalty:'Penalty issued.'}[act];
+    saveDb(db);return redirect(res,'/admin/disputes/'+m.id+'?msg='+encodeURIComponent(r.already?'Already done.':done)),true;
+  }
+  // Rematch Required: each team host votes Continue or Refuse (5 minutes).
+  const rematchVote=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/rematch-vote$/);
+  if(req.method==='POST'&&rematchVote){
+    const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===rematchVote[1]);if(!m)return redirect(res,'/matches'),true;
+    applyDeadlines(db,m);
+    const body=await parseBody(req),r=disputes.voteRematch(db,auth.user,m,String(body.vote||''));
+    saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(r.error||'Vote saved.')),true;
   }
 
   const supportThread=pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
@@ -2211,13 +2330,12 @@ async function handle(ctx){
     const back=(msg)=>(redirect(res,'/admin/shop?msg='+encodeURIComponent(msg)+'#shop-settings'),true);
     const cents=(k,min,max)=>{const n=Math.round(Number(body[k])*100);return Number.isFinite(n)&&n>=min&&n<=max?n:null;};
     const int=(k,min,max)=>{const n=Number(body[k]);return Number.isInteger(n)&&n>=min&&n<=max?n:null;};
-    const next={vipCents:cents('vipTokens',50,1000000),vipDays:int('vipDays',1,365),vipMatchLimit:int('vipMatchLimit',1,10),normalMatchLimit:int('normalMatchLimit',1,10),vipReportDelaySeconds:int('vipReportDelaySeconds',0,600),
+    const next={vipCents:cents('vipTokens',50,1000000),vipDays:int('vipDays',1,365),vipMatchLimit:int('vipMatchLimit',1,10),normalMatchLimit:int('normalMatchLimit',1,10),
       resetStatsCents:cents('resetStatsTokens',0,1000000),resetEarningsCents:cents('resetEarningsTokens',0,1000000),resetAllCents:cents('resetAllTokens',0,1000000),unlinkCents:cents('unlinkTokens',0,1000000),resetCooldownDays:int('resetCooldownDays',0,365),
-      streakShieldCents:cents('streakShieldTokens',0,1000000),streakShieldMax:int('streakShieldMax',1,20),stickerSendSeconds:int('stickerSendSeconds',0,120),
-      autoWinMinutes:body.autoWinMinutes===undefined?shop.shopSettings(db).autoWinMinutes:int('autoWinMinutes',1,60),vipAutoWinMinutes:body.vipAutoWinMinutes===undefined?shop.shopSettings(db).vipAutoWinMinutes:int('vipAutoWinMinutes',1,60)};
+      streakShieldCents:cents('streakShieldTokens',0,1000000),streakShieldMax:int('streakShieldMax',1,20),stickerSendSeconds:int('stickerSendSeconds',0,120)};
     // Fields left out keep their value; match rules in these settings need Platform settings.
     {const cur=shop.shopSettings(db),field={vipCents:'vipTokens',resetStatsCents:'resetStatsTokens',resetEarningsCents:'resetEarningsTokens',resetAllCents:'resetAllTokens',unlinkCents:'unlinkTokens',streakShieldCents:'streakShieldTokens'};
-    const plat=require('./roles').can(db,auth.user,'platform'),ruleKeys=['vipMatchLimit','normalMatchLimit','vipReportDelaySeconds','stickerSendSeconds','autoWinMinutes','vipAutoWinMinutes'];
+    const plat=require('./roles').can(db,auth.user,'platform'),ruleKeys=['vipMatchLimit','normalMatchLimit','stickerSendSeconds'];
     for(const k of Object.keys(next))if(body[field[k]||k]===undefined||(!plat&&ruleKeys.includes(k)))next[k]=cur[k];}
     const bad=Object.entries(next).find(([,v])=>v===null);
     if(bad)return back('Check the value for '+bad[0].replace(/([A-Z])/g,' $1').toLowerCase()+'.');
@@ -2292,12 +2410,12 @@ async function handle(ctx){
   }
   if(req.method==='POST'&&pathname==='/admin/platform/timers'){
     const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
-    const ready=Math.round(Number(body.readyTimeoutMinutes)*60),result=Math.round(Number(body.resultTimeoutMinutes)*60),openMinutes=Math.round(Number(body.openMatchExpiryMinutes||db.settings.openMatchExpiryMinutes||20));
+    const ready=Math.round(Number(body.readyTimeoutMinutes)*60),result=body.resultTimeoutMinutes===undefined?Number(db.settings.resultSubmissionTimeoutSeconds||600):Math.round(Number(body.resultTimeoutMinutes)*60),openMinutes=Math.round(Number(body.openMatchExpiryMinutes||db.settings.openMatchExpiryMinutes||20));
     if(!Number.isInteger(ready)||!Number.isInteger(result)||ready<120||ready>1800||result<120||result>3600||!Number.isInteger(openMinutes)||openMinutes<5||openMinutes>1440)return redirect(res,'/admin/platform?msg='+encodeURIComponent('Invalid timeout values.')),true;
     const before={freeMatches:db.settings.freeMatches!==false,readyTimeoutSeconds:db.settings.readyTimeoutSeconds,resultSubmissionTimeoutSeconds:db.settings.resultSubmissionTimeoutSeconds,openMatchExpiryMinutes:db.settings.openMatchExpiryMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches};
-    db.settings.readyTimeoutSeconds=ready;db.settings.resultSubmissionTimeoutSeconds=result;db.settings.resultDelaySeconds=120;db.settings.disputeEvidenceSeconds=180;
+    db.settings.readyTimeoutSeconds=ready;db.settings.resultSubmissionTimeoutSeconds=result;db.settings.resultDelaySeconds=120;db.settings.disputeEvidenceSeconds=300;
     db.settings.openMatchExpiryMinutes=openMinutes;db.settings.blockSameNetworkMatches=body.blockSameNetworkMatches==='1';db.settings.requireRobloxForMatches=body.requireRobloxForMatches==='1';db.settings.freeMatches=body.freeMatches==='1';
-    audit(db,{actorUserId:auth.user.id,action:'match_timeouts_updated',targetType:'platform',targetId:'match_timers',before,after:{readyTimeoutSeconds:ready,resultSubmissionTimeoutSeconds:result,resultDelaySeconds:120,disputeEvidenceSeconds:180,openMatchExpiryMinutes:openMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches,freeMatches:db.settings.freeMatches}});
+    audit(db,{actorUserId:auth.user.id,action:'match_timeouts_updated',targetType:'platform',targetId:'match_timers',before,after:{readyTimeoutSeconds:ready,resultSubmissionTimeoutSeconds:result,resultDelaySeconds:120,disputeEvidenceSeconds:300,openMatchExpiryMinutes:openMinutes,blockSameNetworkMatches:db.settings.blockSameNetworkMatches,freeMatches:db.settings.freeMatches}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Match timeout rules updated.')),true;
   }
 
@@ -2550,11 +2668,13 @@ function staffDecideMatch(db,staff,m,outcome,reason){
     const r=changeMatchDecision(db,staff,m,outcome==='cancel'?'no_contest':outcome,reason);
     if(r.error)return r;
   }else if(outcome==='cancel'){
+    if(disputes.OPEN(m.case))m.case.decision={outcome:'no_contest',reason,byUserId:staff.id,at:now()};
     refund(db,m,'Cancelled by staff: '+reason,['waiting','ready'].includes(m.status)?'cancelled':'no_contest');
   }else{
     if(!m.joinerId)return {error:'Nobody joined this match yet. You can only cancel it.'};
     if(matchPlayerIds(m).some(uid=>!entryPaid(db,m,uid)))return {error:'Not every player has paid an entry yet (the ready check is not done). You can only cancel it.'};
-    if(!settle(db,m,outcome==='award_creator'?m.creatorId:m.joinerId,'staff',reason))return {error:'This match could not be settled.'};
+    const open=disputes.OPEN(m.case);if(open)m.case.decision={outcome,reason,byUserId:staff.id,at:now()};
+    if(!settle(db,m,outcome==='award_creator'?m.creatorId:m.joinerId,'staff',reason)){if(open)delete m.case.decision;return {error:'This match could not be settled.'};}
   }
   addSystem(m,'Staff decision: '+(outcome==='cancel'?'cancelled and refunded':'win given to the '+(outcome==='award_creator'?'creating':'joining')+' side')+'. Reason: '+reason,'staff_action',staff.id);
   audit(db,{actorUserId:staff.id,action:'staff_match_decision',targetType:'match',targetId:m.id,before,after:{status:m.status,winnerId:m.winnerId||null,outcome,reason}});
@@ -2573,6 +2693,9 @@ function changeMatchDecision(db,owner,match,outcome,reason){
   if(!['settled','no_contest','cancelled','staff_review','disputed','confirming','active'].includes(match.status))return {error:'This match has not reached a decision yet.'};
   if(newWinner&&matchPlayerIds(match).some(uid=>!entryPaid(db,match,uid)))return {error:'Not every player had paid an entry (the match never started), so it can only stay refunded.'};
   const before={status:match.status,winnerId:match.winnerId||null};
+  // An open case records this as its decision; a closed one records it as an override.
+  const caseWasOpen=disputes.OPEN(match.case);
+  if(caseWasOpen)match.case.decision={outcome,reason,byUserId:owner.id,at:now()};
   if(match.status==='settled'){
     for(const pay of (match.winnerPayouts||[]).filter(x=>Number(x.amountCents||0)>0)){
       const taken=require('./finance').reversePayout(db,{matchId:match.id,userId:pay.userId,amountCents:Number(pay.amountCents||0),pools:pay.pools||null,note:'The owner changed the result of this match',actorUserId:owner.id});
@@ -2601,6 +2724,12 @@ function changeMatchDecision(db,owner,match,outcome,reason){
     match.status='no_contest';match.cancelledAt=now();match.cancelReason='Owner decision: '+reason;
     addSystem(match,'The owner changed the result to no contest. Every locked entry was refunded.','no_contest',owner.id);
     for(const uid of matchPlayerIds(match))notify(db,uid,'match_cancelled','Match result changed','The owner changed this match to no contest: '+reason,'/matches/'+match.id);
+  }
+  // The match's case keeps the change in its activity log (a closed case records it as an override).
+  if(match.case){
+    const c=match.case,text=outcome==='no_contest'?'No contest':outcome==='award_creator'?'Team A wins':'Team B wins';
+    if(caseWasOpen)disputes.reconcile(db,match);
+    else{c.overrides=[...(c.overrides||[]),{outcome,reason,byUserId:owner.id,at:now(),before}];c.decision={outcome,reason:'Override: '+reason,byUserId:owner.id,at:now()};disputes.log(c,'override','@'+owner.username+' changed the final decision: '+text+'. Reason: '+reason,owner.id);}
   }
   return {ok:true,before,after:{status:match.status,winnerId:match.winnerId||null},message:'Match decision changed.'};
 }
@@ -2700,4 +2829,4 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
 }
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={parseMultipart,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

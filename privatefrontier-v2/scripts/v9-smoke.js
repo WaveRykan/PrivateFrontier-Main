@@ -636,12 +636,14 @@ function seed() {
 })();
 (function testPiece11UnansweredReportWins() {
   const db=seed(),[a,b]=db.users,{applyDeadlines}=require('../lib/v9');
-  const shop=require('../lib/shop');
-  assert.equal(shop.autoWinMs(db,a),10*60000,'10 minutes without VIP');
-  a.vipUntil=new Date(Date.now()+86400000).toISOString();
-  assert.equal(shop.autoWinMs(db,a),5*60000,'5 minutes for a VIP reporter');
+  // The other host has 5 minutes; 3 when anyone in the match has VIP (October 2026 rules).
+  const disputes=require('../lib/disputes');
   const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100}).match;
-  m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='confirming';m.startedAt=new Date(Date.now()-900000).toISOString();
+  m.joinerId=b.id;m.joinerPlayerIds=[b.id];
+  assert.equal(disputes.resultWaitMs(db,m),5*60000,'5 minutes without VIP');
+  b.vipUntil=new Date(Date.now()+86400000).toISOString();
+  assert.equal(disputes.resultWaitMs(db,m),3*60000,'3 minutes when anyone in the match has VIP');
+  m.status='confirming';m.startedAt=new Date(Date.now()-900000).toISOString();
   appendLedger(db, { legacySeed: true, userId:b.id,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
   m.reports=[{reporterId:a.id,winnerId:a.id,createdAt:new Date().toISOString()}];
   m.reportAnswerBy=new Date(Date.now()+60000).toISOString();
