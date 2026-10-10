@@ -1,6 +1,6 @@
 # Discord, tournament and owner-finance project: audit and design (Phase 1)
 
-Status: **design only, awaiting the owner's answers** (section 12).
+Status: **design approved with changes.** The owner's decisions are in `PROGRESS.md` and override this file where they differ (notably: host failure alerts staff only; alert threads live in the tournament channel and each alert deletes itself after 15 minutes; Bonus Tokens cannot buy VIP; website tournament sign-up needs Roblox).
 Progress log: `docs/discord/PROGRESS.md`.
 
 The owner's rules for this project apply throughout:

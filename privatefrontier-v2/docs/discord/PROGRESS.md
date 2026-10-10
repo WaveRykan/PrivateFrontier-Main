@@ -12,16 +12,38 @@ The owner's standing rules:
 
 | Phase | State | PR | Notes |
 |---|---|---|---|
-| 1 Audit and design | **Done, waiting for the owner's answers** | A (docs) | `DESIGN.md` |
-| 2 Discord infrastructure | Not started | B | Blocked on questions 6, 10, 17 |
-| 3 Giveaways (4 prize types) | Not started | B | Blocked on questions 14, 15, 16 |
+| 1 Audit and design | **Done, owner answered every question (2026-10-10)** | A (docs, #74) | `DESIGN.md`, decisions below |
+| 2 Discord infrastructure | Not started | B | Unblocked |
+| 3 Giveaways (4 prize types) | Not started | B | Unblocked |
 | 4 Tournaments (announce, register, check-in) | Not started | C | |
-| 5 Host, links, My Match, alert threads | Not started | C | Blocked on questions 4, 5, 6 |
-| 6 Warnings, next round, replacement | Not started | C | Blocked on questions 1, 2, 3 |
-| 7 Bonus ledger, switches, dashboard, adjustments | Not started | D | Blocked on questions 11, 12, 13 |
+| 5 Host, links, My Match, alert threads | Not started | C | Unblocked |
+| 6 Warnings, next round, replacement | Not started | C | Unblocked |
+| 7 Bonus ledger, switches, dashboard, adjustments | Not started | D | Unblocked |
 | 8 Verification | Not started | E | |
 
-## Open questions (sent to the owner on 2026-10-10)
+## Owner decisions (2026-10-10, answered in chat; these override DESIGN.md where they differ)
+
+| # | Decision |
+|---|---|
+| 1 | No valid replacement: pause the pairing for staff for up to 5 minutes, then today's forfeit applies (the ready side wins). |
+| 2 | Replacement rules approved as in DESIGN §6.3, **including the new reserve list** (single elimination round 1 only). |
+| 3 | A replaced no-show is out of the tournament (`no_show`, no prize). |
+| 4 | **Host posts no link: alert staff only** (after 3 minutes). The host never changes. |
+| 5 | Only Roblox private-server links, and the place ID must match the game's place ID once one is set in Admin → Games. |
+| 6 | Private alert threads go **in the tournament channel `1558381305996124212`** (owner confirmed it is a normal text channel). **Each alert shows a live "disappears" timer and is deleted 15 minutes after it is sent**; the thread itself stays and is reused. |
+| 7 | Stop **all** tournament DMs; tournament reminders go to the alert thread (and the website). |
+| 8 | Stop giveaway-winner DMs. |
+| 9 | **Website tournament sign-up also requires a linked Roblox account** (change to existing behaviour, approved). |
+| 10 | When Discord posting is switched on, open giveaways and tournaments are posted too. |
+| 11 | Bonus Tokens: shown as "Bonus Tokens"; separate ledger; players follow the global switch (global starts OFF); **allowed: cosmetics, stickers, profile tools (NOT VIP)**; player picks "Pay with Bonus Tokens", never mixed; owner-only Bonus prizes with an optional monthly cap. |
+| 12 | Bonus matches: later, not in this project. |
+| 13 | Backed-Token debit takes what is there, the rest is recorded as owed (no negative balance). 30-day appeals via a support ticket. Real-Money debits built but locked off. The 3 routes get a two-step code. |
+| 14 | Gift card giveaways: no Token reservation, website entry only, up to 5 cards per winner. |
+| 15 | Real-Money giveaways: build, funded up front, normal winner hold, website entry only, locked while real money is off. |
+| 16 | Real Token giveaways stay staff + budget; Bonus, Real Money and Gift Card giveaways are owner only. |
+| 17 | The bot runs as a Railway service. First live posts go to a **private test channel** the owner makes, only after approval. |
+
+## Original questions (kept for reference)
 
 Each question has a recommended answer. The owner may reply "use your recommendations" or answer by number.
 
@@ -95,3 +117,4 @@ Each question has a recommended answer. The owner may reply "use your recommenda
 
 ## Log
 - 2026-10-10: Phase 1 audit (bot, giveaways, gift store, tournaments, finance) and design written. No code changes.
+- 2026-10-10: Owner answered all 17 questions (table above). Phase 2 starts next.
