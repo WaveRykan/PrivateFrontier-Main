@@ -90,7 +90,7 @@ function giveawayMessage(db, g) {
     { name: 'Status', value: status, inline: true }
   ];
   if (type === 'bonus') fields.push({ name: 'About Bonus Tokens', value: 'Promotional Tokens: they cannot be withdrawn or cashed out.', inline: false });
-  if (G.WEBSITE_ONLY.has(type) && open) fields.push({ name: 'How to enter', value: 'This prize needs your verified location, so enter on TokenBlox.', inline: false });
+  if (G.LOCATION_CHECKED.has(type) && open) fields.push({ name: 'How to enter', value: 'Press Participate. This prize is limited by country: TokenBlox uses the location verified on your recent TokenBlox visits. If it is missing or out of date, you finish the entry on TokenBlox.', inline: false });
   if (g.status === 'ended') {
     const unpaid = new Set(g.unpaidWinnerIds || []), late = new Set(g.latePaidIds || []);
     const winners = g.winnerIds.map((uid) => nameOf(db, uid) + (unpaid.has(uid) && !late.has(uid) ? ' (prize pending)' : '')).join(', ');
@@ -240,11 +240,13 @@ function giveawayInteract(db, user, g) {
     vip: ['👑 VIP only', ['**' + g.title + '** is for VIP members. Get VIP on TokenBlox to enter VIP giveaways.']],
     restricted: ['Account restricted', ['Your TokenBlox account can\'t enter giveaways right now. Contact support if you think this is a mistake.']],
     staff: ['Staff can\'t enter', ['Staff accounts can\'t enter giveaways.']],
-    website: ['Enter on TokenBlox', ['This prize needs your verified location, which only the website can check. Enter **' + g.title + '** on TokenBlox.']],
+    website: ['📍 Complete your entry on TokenBlox', ['**' + g.title + '** is limited by country, and we couldn\'t confirm yours from Discord (' + ({ stale: 'your last verified TokenBlox visit is more than a day old', changed: 'your country changed recently', mismatch: 'your detected country differs from your country of residence' }[r.reason] || 'we have no verified location for you yet') + ').', 'Open TokenBlox, where your location is checked, and finish the entry there. You are **not** entered yet.']],
+    country: ['🌍 Not available in your country', [r.error || 'This prize is not available where you are.']],
+    closed: ['Not available', [r.error || 'This giveaway can\'t take entries right now.']],
     missing: ['Giveaway not found', ['This giveaway no longer exists.']]
   };
   const [title, lines] = answers[r.code] || ['Couldn\'t enter', [r.error || 'Please try again.']];
-  const buttons = r.code === 'vip' ? [linkButton('Get VIP', siteUrl('/vip'), '👑'), view] : [view];
+  const buttons = r.code === 'vip' ? [linkButton('Get VIP', siteUrl('/vip'), '👑'), view] : r.code === 'website' ? [linkButton('Complete Entry on TokenBlox', siteUrl('/giveaways#' + g.id), '📍')] : [view];
   return reply(title, lines, { color: r.code === 'already' ? COLORS.info : COLORS.warn, buttons });
 }
 

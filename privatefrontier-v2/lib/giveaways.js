@@ -17,9 +17,11 @@ const MAX_CARDS_PER_WINNER = 5;
 const PRIZE_TYPES = ['tokens', 'bonus', 'cash', 'giftcard'];
 const PRIZE_LABEL = { tokens: 'Real Tokens', bonus: 'Bonus Tokens', cash: 'Real Money (USD)', giftcard: 'Gift Card' };
 const DEFAULT_SWITCHES = { tokens: true, bonus: false, cash: false, giftcard: false };
-// Prize types players must enter on the website: their checks need the player's verified
-// location, which only a website visit can give (never the bot's own address).
-const WEBSITE_ONLY = new Set(['cash', 'giftcard']);
+// Prize types whose entry checks the player's verified location: on the website from the
+// request; from Discord from what recent website visits verified (location.checkStored), never
+// the bot's own address. When that is missing or too old, the player completes the entry on
+// the website (owner decision 3, final).
+const LOCATION_CHECKED = new Set(['cash', 'giftcard']);
 const typeOf = (g) => (PRIZE_TYPES.includes(g?.prizeType) ? g.prizeType : 'tokens');
 const bonusReady = () => { try { return typeof require('./promo').credit === 'function'; } catch { return false; } };
 const realMoneyOn = (db) => { try { return require('./financeAdmin').realMoneyActive(db); } catch { return false; } };
@@ -121,23 +123,27 @@ function entryProblem(user, g, nowMs = Date.now()) {
 }
 function canEnter(user, g, nowMs = Date.now()) { return entryProblem(user, g, nowMs)?.message || ''; }
 
-// via 'website' (with the request, for location checks) or 'discord' (no location: Real-Money
-// and gift card giveaways answer "enter on TokenBlox").
-function enter(db, user, g, { via = 'website', req = null } = {}) {
-  const problem = entryProblem(user, g);
+// via 'website' (with the request, for location checks) or 'discord' (the authenticated Discord
+// user; location from what the player's recent website visits verified). Both add the entry
+// here, to the same list, once.
+function enter(db, user, g, { via = 'website', req = null, nowMs = Date.now() } = {}) {
+  const problem = entryProblem(user, g, nowMs);
   if (problem) return { error: problem.message, code: problem.code, vip: problem.code === 'vip' };
   const t = typeOf(g);
-  if (WEBSITE_ONLY.has(t)) {
-    if (via !== 'website') return { error: 'Enter this giveaway on TokenBlox: it needs your verified location.', code: 'website' };
-    if (t === 'cash') {
-      if (!realMoneyOn(db)) return { error: 'Real-Money giveaways are not available right now.', code: 'closed' };
-      const block = require('./countries').blockMessage(db, req, user, 'giveaway_cash');
-      if (block) return { error: block, code: 'country' };
-    } else {
-      const gs = require('./giftshop'), card = gs.cardById(db, g.giftCardId);
-      const block = card ? gs.regionBlock(db, user, card, req) : '';
-      if (block) return { error: block, code: 'country' };
-    }
+  if (LOCATION_CHECKED.has(t)) {
+    if (t === 'cash' && !realMoneyOn(db)) return { error: 'Real-Money giveaways are not available right now.', code: 'closed' };
+    const gs = require('./giftshop'), card = t === 'giftcard' ? gs.cardById(db, g.giftCardId) : null;
+    if (t === 'giftcard' && !card) return { error: 'This gift card is no longer available.', code: 'closed' };
+    // Does this entry need a country at all? Real Money always (sandbox test money skips country
+    // rules, as on the website); a gift card only when it is limited to some countries.
+    const needsCountry = t === 'cash' ? !require('./sandbox').on() : gs.restricted(db, card);
+    // From Discord: only a location TokenBlox verified on the player's own recent visits counts.
+    const stored = via === 'website' || !needsCountry ? null : require('./location').checkStored(user, nowMs);
+    if (stored && stored.status !== 'verified') return { error: 'Complete this entry on TokenBlox: we need to confirm your location on the website first.', code: 'website', reason: stored.reason };
+    const block = t === 'cash'
+      ? require('./countries').blockMessage(db, req, user, 'giveaway_cash', stored ? { storedCountry: stored.country } : {})
+      : needsCountry ? gs.regionBlock(db, user, card, req, stored) : '';
+    if (block) return { error: block, code: 'country' };
   }
   g.entrantIds.push(user.id);
   audit(db, { actorUserId: user.id, action: 'giveaway_entered', targetType: 'giveaway', targetId: g.id, meta: { via } });
@@ -248,4 +254,4 @@ function syncGiveaways(db, nowMs = Date.now()) {
   return changed;
 }
 
-module.exports = { bonusReady, MAX_WINNERS, MAX_CARDS_PER_WINNER, PRIZE_TYPES, PRIZE_LABEL, WEBSITE_ONLY, typeOf, prizeTypes, savedSwitches, setPrizeTypes, prizeText, valueText, create, entryProblem, canEnter, enter, draw, cancel, payUnpaid, syncGiveaways };
+module.exports = { bonusReady, MAX_WINNERS, MAX_CARDS_PER_WINNER, PRIZE_TYPES, PRIZE_LABEL, LOCATION_CHECKED, typeOf, prizeTypes, savedSwitches, setPrizeTypes, prizeText, valueText, create, entryProblem, canEnter, enter, draw, cancel, payUnpaid, syncGiveaways };

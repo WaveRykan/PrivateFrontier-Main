@@ -62,6 +62,28 @@ function check(user, req, nowMs = Date.now()) {
   return out;
 }
 
+// The same check without a request, from what TokenBlox already verified on the player's own
+// recent website visits (used for Discord button presses: the bot's address never counts).
+// Verified only when the recorded country is fresh (seen within STORED_MAX_AGE_MS), belongs to
+// the Roblox account linked now, has not changed in the last 7 days and matches the declared
+// country. Otherwise the player completes the step on the website.
+const STORED_MAX_AGE_MS = DAY;
+function checkStored(user, nowMs = Date.now()) {
+  const declared = countries.residence(user), loc = user?.location || null;
+  const ov = activeOverride(user);
+  if (ov) return { status: 'verified', country: ov.country, detected: null, declared, reason: 'override', until: null, stored: true };
+  const out = { status: 'unverified', country: null, detected: null, declared, reason: 'unknown', until: null, stored: true };
+  if (!loc || !countries.NAME.has(String(loc.country || ''))) return out;
+  if (loc.robloxUserId !== robloxId(user)) return out;
+  if (nowMs - (Date.parse(loc.lastSeenAt || 0) || 0) > STORED_MAX_AGE_MS) { out.reason = 'stale'; return out; }
+  out.country = loc.country; out.detected = loc.country;
+  const recent = (Array.isArray(loc.changes) ? loc.changes : []).filter((c) => nowMs - (Date.parse(c.at) || 0) < CHANGE_HOLD_MS);
+  if (recent.length) { out.reason = 'changed'; out.until = new Date(Date.parse(recent[recent.length - 1].at) + CHANGE_HOLD_MS).toISOString(); return out; }
+  if (declared && declared !== loc.country) { out.reason = 'mismatch'; return out; }
+  out.status = 'verified'; out.reason = '';
+  return out;
+}
+
 function activeOverride(user) {
   const ov = user?.locationOverride;
   return ov && countries.NAME.has(ov.country) && ov.robloxUserId === robloxId(user) ? ov : null;
@@ -87,4 +109,4 @@ function setOverride(db, actor, user, country, reason) {
   return { ok: true };
 }
 
-module.exports = { CHANGE_HOLD_MS, observe, check, activeOverride, setOverride };
+module.exports = { CHANGE_HOLD_MS, STORED_MAX_AGE_MS, observe, check, checkStored, activeOverride, setOverride };

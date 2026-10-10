@@ -53,6 +53,18 @@ function makeApi(p) {
     const g2 = G.create(db, owner, { title: 'Quick drop', prizeTokens: 1, winners: 1, vipOnly: false, minutes: 60 }).giveaway;
     g2.endsAt = new Date(Date.now() + 20000).toISOString(); // ends during the test
     db.settings.discord = { mode: 'test', testChannelId: TEST_CHANNEL, changedAt: new Date().toISOString(), changedBy: owner.id };
+    // A US-only gift card giveaway (owner decision 3: direct Discord entry when the player's
+    // location was verified on recent TokenBlox visits).
+    const gs = require(path.join(WEB, 'lib', 'giftshop.js'));
+    G.setPrizeTypes(db, owner, { tokens: '1', giftcard: '1' });
+    const card = gs.state(db).cards[0];
+    gs.confirmRegion(db, owner, card.id, 'US');
+    gs.addCodes(db, owner, card.id, 'CODE-E2E-0001');
+    const g3 = G.create(db, owner, { title: 'US card drop', prizeType: 'giftcard', giftCardId: card.id, winners: 1, vipOnly: false, minutes: 60 }).giveaway;
+    const p5 = db.users.find((x) => x.id === 'usr_0005');
+    p5.residency = { code: 'US', setAt: new Date().toISOString() };
+    p5.location = { country: 'US', firstSeenAt: new Date(Date.now() - 30 * 86400000).toISOString(), lastSeenAt: new Date(Date.now() - 600000).toISOString(), robloxUserId: '8005', changes: [] };
+    const session5 = require(path.join(WEB, 'lib', 'auth.js')).createSession(db, p5.id, { ip: '127.0.0.1' });
     fs.writeFileSync(box.dbFile, JSON.stringify(db));
     const env = { PF_TEST_DISCORD_EDIT_GAP_MS: '0', PF_TEST_DISCORD_LEASE_MS: '1000', PF_TEST_NO_COOLDOWNS: '1' };
     server = await harness.startServer(box.dir, port, env);
@@ -69,7 +81,7 @@ function makeApi(p) {
 
     // ---- 1. announcements appear once ----
     let r = await poll();
-    ok(r.posted === 2, 'both open giveaways are posted');
+    ok(r.posted === 3, 'all three open giveaways are posted');
     ok(announcementOf(g1.id).length === 1 && announcementOf(g2.id).length === 1, 'one announcement each');
     r = await poll();
     ok(r.posted === 0 && r.edited === 0, 'a second poll posts nothing');
@@ -89,6 +101,19 @@ function makeApi(p) {
     // Simultaneous presses by the same and another player.
     const burst = await Promise.all([1, 2, 2, 2, 2].map((n) => click(g1.id, '920000000000000' + n)));
     ok(burst.filter((x) => x.reply.embeds[0].title === '🎉 You\'re entered!').length === 1, 'concurrent presses enter player 2 exactly once');
+
+    // ---- 2b. location-checked prize: direct entry, concurrent with the website, no duplicates ----
+    const web = harness.client(port);
+    const mixed = await Promise.all([
+      ...[1, 2, 3, 4].map(() => click(g3.id, '9200000000000005')),
+      ...[1, 2].map(() => web('POST', '/giveaways/' + g3.id + '/enter', session5, {}))
+    ]);
+    const live = JSON.parse(fs.readFileSync(box.dbFile, 'utf8'));
+    ok(live.giveaways.find((x) => x.id === g3.id).entrantIds.filter((x) => x === 'usr_0005').length === 1, 'Discord presses and website posts at once: exactly one entry');
+    ok(mixed.slice(0, 4).filter((x) => x.reply.embeds[0].title === '🎉 You\'re entered!').length <= 1, 'at most one "entered" answer');
+    i = await click(g3.id, '9200000000000006');
+    ok(i.reply.embeds[0].title === '📍 Complete your entry on TokenBlox' && i.reply.components[0].components[0].label === 'Complete Entry on TokenBlox', 'no verified location: private Complete Entry on TokenBlox');
+    ok(!JSON.parse(fs.readFileSync(box.dbFile, 'utf8')).giveaways.find((x) => x.id === g3.id).entrantIds.includes('usr_0006'), 'and not entered');
 
     // ---- 3. the announcement follows the website ----
     r = await poll();
