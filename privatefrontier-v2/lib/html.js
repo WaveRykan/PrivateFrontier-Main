@@ -561,7 +561,7 @@ function rulesTabs(db,gameId,{title='Rules',more=true,extraRules=[],replace=fals
   const gName=require('./store').gameName(db,gameId);
   const extra=(extraRules||[]).filter(Boolean);
   if(replace&&extra.length)return `<div class="rules-tabs"><div class="rules-tabs-head">${title?`<h3>${esc(title)}</h3>`:''}<span class="rules-only-tag">${esc(extraLabel)} rules only</span></div>${list(extra)}</div>`;
-  const tabs=[...(extra.length?[['event',extraLabel,extra]]:[]),['game',gName,matchRules.gameRules(db,gameId)],['general','General',matchRules.generalRules(db)]];
+  const tabs=[...(extra.length?[['event',extraLabel,extra]]:[]),['game',enabledGames(db).length>1?gName:'Game',matchRules.gameRules(db,gameId)],['general','General',matchRules.generalRules(db)]];
   return `<div class="rules-tabs" data-tabset><div class="rules-tabs-head">${title?`<h3>${esc(title)}</h3>`:''}<div class="pill-tabs" role="tablist">${tabs.map(([k,l],i)=>`<button type="button"${i?'':' class="active"'} data-tab="${k}" role="tab" aria-selected="${i?'false':'true'}">${esc(l)}</button>`).join('')}</div></div>${tabs.map(([k,,items],i)=>`<div data-tab-panel="${k}"${i?' hidden':''}>${list(items)}</div>`).join('')}${more?'<a class="rules-tabs-more" href="/rules">See all rules →</a>':''}</div>`;
 }
 function rulesPage(db,user){
@@ -581,7 +581,7 @@ function rulesPage(db,user){
     <header class="legal-head"><div class="eyebrow">RULES</div><h1>Match rules</h1><p class="muted">These rules apply to every match and tournament. They are also shown inside each match.</p><nav class="legal-tabs" aria-label="Legal pages">${tabs}</nav></header>
     <div class="rules-columns">
       <section class="panel rules-card"><div class="panel-head"><h3>General rules</h3><span>Every game</span></div>${list(matchRules.generalRules(db))}</section>
-      ${games.map(g=>`<section class="panel rules-card"><div class="panel-head"><h3>${esc(g.name)} rules</h3><span>${esc(g.platform||'Roblox')}</span></div>${list(matchRules.gameRules(db,g.id))}</section>`).join('')}
+      ${games.map(g=>`<section class="panel rules-card"><div class="panel-head"><h3>Game rules</h3><span>${games.length>1?esc(g.name)+' · ':''}${esc(g.platform||'Roblox')}</span></div>${list(matchRules.gameRules(db,g.id))}</section>`).join('')}
     </div>
     <section class="panel rules-card"><div class="panel-head"><h3>How TokenBlox works</h3></div><div class="rules-list">${platform.map(([t,b],i)=>`<article><b>${String(i+1).padStart(2,'0')}</b><div><h3>${esc(t)}</h3><p>${esc(b)}</p></div></article>`).join('')}</div></section>
   </main>`}); }
@@ -668,7 +668,7 @@ function dashboardPage(db,user,flash=''){
         <div class="home-game-heading">Select Your Game</div>
         <div class="home-game-list">${enabledGames(db).map(g=>`<a class="home-game-card" href="/matches${enabledGames(db).length>1?'?game='+encodeURIComponent(g.id):''}" aria-label="Play ${esc(g.platform)} ${esc(g.name)}">
           <span class="home-roblox-mark" aria-hidden="true"><i></i></span>
-          <span class="home-game-copy"><b>${esc(String(g.platform||'Roblox').toUpperCase())}</b><small>${esc(g.name)}</small></span>
+          <span class="home-game-copy"><b>${esc(String(g.platform||'Roblox').toUpperCase())}</b>${enabledGames(db).length>1?`<small>${esc(g.name)}</small>`:''}</span>
           <span class="home-game-arrow">→</span>
         </a>`).join('')}</div>
 

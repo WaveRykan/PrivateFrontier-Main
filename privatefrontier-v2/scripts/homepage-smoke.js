@@ -107,4 +107,29 @@ const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'pu
 const emptyRules = [...css.matchAll(/\.home-tournament-empty\{([^}]*)\}/g)].map((m) => m[1]).filter((body) => /position:/.test(body));
 assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the last .home-tournament-empty position rule must be static');
 
+// Owner request (October 2026): no game name under ROBLOX on the home card while there is one game;
+// the Rules page says "Game rules"; the rule lists are the current ones, and a stored copy of an
+// older shipped list moves to them while a list staff edited stays as it is.
+{
+  const html = require('../lib/html');
+  const rules = require('../lib/rules');
+  const d = defaultDb(); normalizeDb(d);
+  const home = html.dashboardPage(d, null);
+  assert.ok(/<span class="home-game-copy"><b>ROBLOX<\/b><\/span>/.test(home), 'no game name under ROBLOX with one game');
+  const page = html.rulesPage(d, null);
+  assert.ok(page.includes('<h3>Game rules</h3>') && !/Frontier rules/.test(page), 'the rules card is called Game rules');
+  assert.equal(rules.generalRules(d).length, 9, 'nine general rules');
+  assert.equal(rules.gameRules(d, 'frontier').length, 8, 'eight game rules');
+  assert.ok(/TokenBlox randomly selects the host/.test(rules.gameRules(d, 'frontier')[0]) && !/always the host/.test(page), 'the host rule matches random tournament hosts');
+  assert.ok(!/you forfeit\./.test(rules.generalRules(d)[0]) && /7 minutes/.test(rules.generalRules(d)[0]), 'rule 1 matches what the system does (staff review, no automatic forfeit)');
+  const old = defaultDb();
+  old.settings.generalRules = rules.PREVIOUS_DEFAULTS.general[0].slice();
+  old.settings.games[0].rules = rules.PREVIOUS_DEFAULTS.frontier[0].slice();
+  normalizeDb(old);
+  assert.equal(rules.generalRules(old).length, 9, 'a stored copy of the old general rules moves to the new list');
+  assert.equal(rules.gameRules(old, 'frontier').length, 8, 'a stored copy of the old game rules moves to the new list');
+  const edited = defaultDb(); edited.settings.games[0].rules = ['Our own rule']; normalizeDb(edited);
+  assert.deepEqual(rules.gameRules(edited, 'frontier'), ['Our own rule'], 'a list staff edited is never replaced');
+}
+
 console.log('TokenBlox homepage smoke test passed');

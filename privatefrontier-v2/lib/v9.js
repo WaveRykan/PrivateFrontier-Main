@@ -545,6 +545,23 @@ function expireUnclaimedTickets(db,nowMs=Date.now()){
 }
 
 const isTournamentMatch=(m)=>Boolean(m&&(m.tournamentId||m.source==='tournament'));
+// Regular matches (the creator hosts): no Roblox server link 7 minutes after the start alerts staff
+// once (owner decision, October 2026). Nothing else changes: no forfeit, no new host, no timer.
+// Tournament matches have their own alert (lib/tournaments.js hostLinkWatch).
+const HOST_LINK_STAFF_MS=7*60000;
+function regularHostLinkWatch(db,nowMs=Date.now()){
+  let changed=false;
+  for(const m of db.matches||[]){
+    if(isTournamentMatch(m)||m.hostServerUrl||m.hostLinkAlertAt||m.status!=='active'||!m.startedAt)continue;
+    if(nowMs-Date.parse(m.startedAt)<HOST_LINK_STAFF_MS)continue;
+    m.hostLinkAlertAt=new Date(nowMs).toISOString();
+    const host=db.users.find(u=>u.id===(m.hostUserId||m.creatorId));
+    addSystem(m,'The host has not posted the Roblox server link 7 minutes after the start. Staff were alerted.','host_link_missing');
+    for(const s of require('./roles').staffWith(db,'support'))notify(db,s.id,'staff_call','Host link missing','@'+(host?.username||'The host')+' has not posted the Roblox server link 7 minutes after the start of a '+(m.mode||'')+' match.','/matches/'+m.id);
+    changed=true;
+  }
+  return changed;
+}
 function applyDeadlines(db,match){
   let changed=false;
   if(match.visibility==='private'&&match.status==='waiting'&&match.privateExpiresAt&&Date.now()>new Date(match.privateExpiresAt).getTime()){
@@ -2857,4 +2874,4 @@ function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(au
 const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={regularHostLinkWatch,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

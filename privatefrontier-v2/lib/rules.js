@@ -2,18 +2,56 @@
 // every game; each game in settings.games can carry its own list. Staff can edit both in
 // Admin → Platform → Games (one rule per line).
 const GENERAL_RULES = [
-  'You have 7 minutes from the start of the match to join the lobby. If you are not ready in time, you forfeit.',
+  'Join the host\'s Roblox server within 7 minutes of the match start. If a player has not joined in time, the other side can call staff (or use the no-show claim where the match offers one). Staff review it and may award the match to the side that was present.',
   'If a player goes AFK or disconnects mid-game, the game can be paused for up to 6 minutes. After that, the game must continue or the missing player forfeits.',
-  'If a player linked a game account with the wrong platform or name, they have 5 minutes to fix it from the moment a staff member arrives.'
+  'If a player linked a game account with the wrong platform or name, they have 5 minutes to fix it from the moment a staff member arrives.',
+  'Cheating, exploiting, unauthorized scripts, and any software providing an unfair competitive advantage are strictly prohibited.',
+  'Players must record sufficient match evidence when requested by staff. Fake, edited, or misleading evidence is prohibited.',
+  'Intentionally delaying matches, refusing to cooperate, or abusing the reporting system may result in a forfeit or penalty.',
+  'Account sharing, impersonating another player, or using an unapproved substitute during a match is prohibited.',
+  'Match fixing, intentionally losing, and cooperating with opponents to manipulate results or prizes are prohibited.',
+  'Players must report their results accurately and within the platform\'s reporting deadline. Disputed results are reviewed by staff.'
 ];
 
 const GAME_RULES = {
   frontier: [
+    'Players must play on the designated host\'s Roblox private server. For regular matches, the creator hosts. For tournaments, TokenBlox randomly selects the host. Refusing to join the designated server may result in a forfeit after staff review.',
+    'If a player leaves after a round has started, the round must continue. Do not leave the match.',
+    'Respawning during an active round forfeits that round.',
+    'Exploiting map glitches, leaving playable boundaries, or abusing unintended game mechanics is prohibited.',
+    'Players may not intentionally restart rounds, disrupt the game, or manipulate match progress to gain an advantage.',
+    'Players must use the approved match settings and play the agreed game mode.',
+    'Players must not use spectators, outside players, or third-party assistance to gain information or interfere with opponents.',
+    'If a server becomes unplayable due to technical problems, players must preserve evidence and contact staff before restarting or abandoning the match.'
+  ]
+};
+
+// The lists shipped before October 2026. A stored list that is exactly one of these was never
+// edited by staff (saving a game's settings also saves its rules), so it moves to the current
+// defaults; a list staff changed is never touched.
+const PREVIOUS_DEFAULTS = {
+  general: [[
+    'You have 7 minutes from the start of the match to join the lobby. If you are not ready in time, you forfeit.',
+    'If a player goes AFK or disconnects mid-game, the game can be paused for up to 6 minutes. After that, the game must continue or the missing player forfeits.',
+    'If a player linked a game account with the wrong platform or name, they have 5 minutes to fix it from the moment a staff member arrives.'
+  ]],
+  frontier: [[
     'You must play on the host\'s server. The match creator is always the host. Refusing to play on it, or not joining within 7 minutes, results in a warning.',
     'If a player leaves after a round has started, the round must continue. Do not leave the match.',
     'Respawning during an active round forfeits that round.'
-  ]
+  ]]
 };
+const sameList = (a, b) => Array.isArray(a) && a.length === b.length && a.every((x, i) => String(x).trim() === b[i]);
+function upgradeStoredRules(db) {
+  let changed = false;
+  const st = db?.settings;
+  if (!st) return false;
+  if (PREVIOUS_DEFAULTS.general.some((old) => sameList(st.generalRules, old))) { st.generalRules = null; changed = true; }
+  for (const g of st.games || []) {
+    if ((PREVIOUS_DEFAULTS[g.id] || []).some((old) => sameList(g.rules, old))) { g.rules = null; changed = true; }
+  }
+  return changed;
+}
 
 function cleanList(list) {
   return (Array.isArray(list) ? list : []).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 20).map((x) => x.slice(0, 400));
@@ -35,4 +73,4 @@ function parseRulesText(text) {
   return cleanList(String(text || '').split(/\r?\n/).map((line) => line.replace(/^\s*(\d+[.)]|[-*•])\s*/, '')));
 }
 
-module.exports = { GENERAL_RULES, GAME_RULES, generalRules, gameRules, parseRulesText };
+module.exports = { GENERAL_RULES, GAME_RULES, PREVIOUS_DEFAULTS, generalRules, gameRules, parseRulesText, upgradeStoredRules };

@@ -3133,6 +3133,7 @@ setInterval(() => {
     if (moderation.expireStandings(db)) changed = true;
     if (tournamentEngine.syncAllTournaments(db)) changed = true;
     if (tournamentEngine.hostLinkWatch(db)) changed = true;
+    if (v9.regularHostLinkWatch(db)) changed = true;
     if (require('./lib/discordTournaments').scanAlerts(db)) changed = true;
     if (shop.vipReminders(db)) changed = true;
     if (require('./lib/giveaways').syncGiveaways(db)) changed = true;

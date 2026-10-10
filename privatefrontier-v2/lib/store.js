@@ -422,6 +422,8 @@ function normalizeDb(db) {
   // Every match and tournament belongs to a game; Frontier is the first and default one.
   if (!Array.isArray(db.settings.games) || !db.settings.games.length) db.settings.games = base.settings.games.map((g) => ({ ...g }));
   for (const g of db.settings.games) { g.id = String(g.id || '').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'game'; g.name = String(g.name || g.id); g.platform = String(g.platform || 'Roblox'); g.enabled = g.enabled !== false; }
+  // Rules lists still equal to an older shipped default follow the current defaults (lib/rules.js).
+  require('./rules').upgradeStoredRules(db);
   const defaultGameId = (db.settings.games.find((g) => g.enabled) || db.settings.games[0]).id;
   for (const match of db.matches) if (!match.gameId) match.gameId = defaultGameId;
   for (const t of db.tournaments) if (!t.gameId) t.gameId = defaultGameId;

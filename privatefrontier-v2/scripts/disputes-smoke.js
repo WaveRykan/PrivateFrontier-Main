@@ -464,6 +464,25 @@ test('an unanswered no-show claim: ordinary matches keep the automatic win, tour
   assert.ok(notes(db2, 'usr_9', 'staff_dispute').length >= 1 && notes(db2, 'usr_2').some((n) => /Staff will decide/.test(n.message)), 'staff and players are told');
 });
 
+test('a regular match whose host posts no server link for 7 minutes alerts staff once, and nothing else changes', async () => {
+  const alerts = (db) => (db.notifications || []).filter((n) => n.title === 'Host link missing');
+  const dbEarly = seed(); live(dbEarly, { startedAgo: 6 * MIN });
+  assert.equal(v9.regularHostLinkWatch(dbEarly), false, 'not before 7 minutes');
+  const dbLink = seed(); live(dbLink, { startedAgo: 9 * MIN }).hostServerUrl = 'https://www.roblox.com/share?code=abc123&type=Server';
+  assert.equal(v9.regularHostLinkWatch(dbLink), false, 'not when the link is posted');
+  const dbTrn = seed(); Object.assign(live(dbTrn, { startedAgo: 9 * MIN }), { tournamentId: 'trn_x', source: 'tournament' });
+  assert.equal(v9.regularHostLinkWatch(dbTrn), false, 'tournament matches have their own alert');
+  const db = seed(); const m = live(db, { startedAgo: 7 * MIN + 5000 });
+  const before = { status: m.status, creatorId: m.creatorId, startedAt: m.startedAt };
+  assert.equal(v9.regularHostLinkWatch(db), true);
+  assert.ok(alerts(db).length >= 1 && alerts(db).every((n) => n.href === '/matches/' + m.id && /@Alpha/.test(n.message)), 'staff alerted, naming the host (the creator)');
+  assert.ok(notes(db, 'usr_7').some((n) => n.title === 'Host link missing'), 'support staff are told');
+  assert.ok((m.events || []).some((e) => e.type === 'host_link_missing'), 'the players see it in the match');
+  const count = alerts(db).length;
+  assert.equal(v9.regularHostLinkWatch(db), false); assert.equal(alerts(db).length, count, 'only once');
+  assert.deepEqual({ status: m.status, creatorId: m.creatorId, startedAt: m.startedAt }, before, 'no forfeit, no new host, no timer change');
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of tests) {

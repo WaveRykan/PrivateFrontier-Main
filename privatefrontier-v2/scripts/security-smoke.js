@@ -112,8 +112,10 @@ function makeDb() {
   assert.equal(auth.getSessionUser(db, token + 'x'), null);
   const staffToken = auth.createSession(db, 'usr_a2', {});
   const staffSes = db.sessions.find((s) => s.userId === 'usr_a2');
-  staffSes.createdAt = staffSes.presentAt = staffSes.lastSeenAt = new Date(Date.now() - 16 * 60000).toISOString();
-  assert.equal(auth.getSessionUser(db, staffToken), null, 'staff sessions end after 15 minutes without activity (no reconnect window)');
+  staffSes.createdAt = staffSes.presentAt = staffSes.lastSeenAt = new Date(Date.now() - 2 * 86400000).toISOString();
+  assert.equal(auth.getSessionUser(db, staffToken).id, 'usr_a2', 'a staff session survives 2 quiet days');
+  staffSes.createdAt = staffSes.presentAt = staffSes.lastSeenAt = new Date(Date.now() - 3 * 86400000 - 60000).toISOString();
+  assert.equal(auth.getSessionUser(db, staffToken), null, 'staff sessions end after 3 days without recorded activity');
   for (let i = 0; i < 12; i++) auth.createSession(db, 'usr_p2', {});
   assert.equal(db.sessions.filter((s) => s.userId === 'usr_p2').length, 10, 'at most 10 sessions per player');
   const legacy = makeDb();
@@ -181,28 +183,34 @@ function makeDb() {
   // markPresent writes at most once a minute.
   auth.markPresent(s2, t0);
   assert.equal(auth.markPresent(s2, t0 + 30000), false);
-  // Staff keep the strict rules: alive only while active, gone after 15 quiet minutes even right
-  // after signing in, never renewed, and never longer than 7 days even when active.
+  // Staff, Moderators and the Owner (owner decision, October 2026): signed out after 3 days
+  // without recorded activity, kept alive by the heartbeat while they use the site, never
+  // renewed, and never longer than 7 days from sign-in even when active.
   const ts = auth.createSession(db, 'usr_a2', {});
   const ss = db.sessions.filter((s) => s.userId === 'usr_a2').at(-1);
   const staffExpiry = ss.expiresAt;
-  assert.equal(at(14 * M, ts), 'usr_a2');
-  assert.equal(at(16 * M, ts), null, 'staff are signed out after 15 minutes without activity');
-  for (let ms = 0; ms < 30 * H; ms += 10 * M) auth.markPresent(ss, t0 + ms);
-  assert.equal(at(30 * H, ts), 'usr_a2', 'active staff are not signed out after 12 or 24 hours');
-  assert.equal(auth.renewSession(ss, { id: 'usr_a2', isAdmin: true }, t0 + 30 * H), false, 'a staff session is never renewed');
+  assert.equal(at(16 * M, ts), 'usr_a2', 'staff are no longer signed out after 15 quiet minutes');
+  assert.equal(at(3 * D - M, ts), 'usr_a2', 'still signed in just before 3 quiet days');
+  assert.equal(at(3 * D + M, ts), null, 'staff are signed out after 3 days without recorded activity');
+  ss.presentAt = new Date(t0).toISOString();
+  for (let ms = 0; ms <= 4 * D; ms += 2 * H) auth.markPresent(ss, t0 + ms); // the heartbeat of a tab in use
+  assert.equal(at(4 * D + M, ts), 'usr_a2', 'active staff stay signed in past 3 days');
+  assert.equal(auth.renewSession(ss, { id: 'usr_a2', isAdmin: true }, t0 + 4 * D), false, 'a staff session is never renewed');
   assert.equal(ss.expiresAt, staffExpiry);
-  // Background polls (which only move lastSeenAt) never keep a staff session alive.
-  ss.lastSeenAt = new Date(t0 + 30 * H + 20 * M).toISOString();
-  assert.equal(at(30 * H + 20 * M, ts), null, 'a forgotten staff tab polling in the background does not keep the session');
-  ss.presentAt = new Date(t0 + 30 * H + 20 * M).toISOString();
-  for (let ms = 30 * H + 20 * M; ms <= 7 * D + H; ms += 10 * M) auth.markPresent(ss, t0 + ms);
+  for (let ms = 4 * D; ms <= 7 * D + H; ms += 2 * H) auth.markPresent(ss, t0 + ms);
+  assert.equal(at(7 * D - M, ts), 'usr_a2', 'active staff are still signed in before day 7');
   assert.equal(at(7 * D + 2 * M, ts), null, 'a staff session ends at 7 days even when active');
+  // Background polls (which only move lastSeenAt) never count as activity.
+  const tf = auth.createSession(db, 'usr_a2', {});
+  const sf = db.sessions.filter((s) => s.userId === 'usr_a2').at(-1);
+  sf.createdAt = sf.presentAt = new Date(t0).toISOString();
+  sf.lastSeenAt = new Date(t0 + 3 * D + 2 * H).toISOString();
+  assert.equal(at(3 * D + H, tf), null, 'a forgotten staff tab polling in the background does not keep the session past 3 days');
   // A player made staff moves to the staff rules at once.
   const tp = auth.createSession(db, 'usr_p2', {});
   const sp = db.sessions.filter((s) => s.userId === 'usr_p2').at(-1);
   db.users.find((u) => u.id === 'usr_p2').isAdmin = true;
-  assert.equal(at(16 * M, tp), null, 'a promoted player follows the staff rules');
+  assert.equal(at(3 * D + M, tp), null, 'a promoted player follows the staff rules');
   db.users.find((u) => u.id === 'usr_p2').isAdmin = false;
   assert.equal(auth.renewSession(sp, { id: 'usr_p2', isAdmin: false }, t0), false);
   // What counts as the player being there.
