@@ -390,7 +390,7 @@ Discord / tournament / owner-finance project (started October 2026):
 - Tournaments in Discord (`lib/discordTournaments.js`): announcement + private answers; alerts are `db.discordAlerts` records (keys `match:` / `link:` / `warn<min>:` / `ntf:`) created by `scanAlerts` on the tick and re-checked by `stillValid` before delivery; each alert @mentions the player in their private thread (`user.discordAlerts`: requested → active, thread made by the bot as a private, non-invitable thread in the tournament or test channel) and is deleted after 15 minutes. Tournament notices are never DMs (`dmWorthy`). Test knob: `PF_TEST_DISCORD_ALERT_TTL_MS`.
 - Tournament matches get a random host (`match.hostUserId`, `hostSide`, set once in `createTournamentMatch`); only the host may post the server link. A ready-check no-show is replaced where fair (`replaceMissingSide`: SE round-1 reserve list, DE/Swiss bye holder, ladder re-queue) or waits for staff with no time limit (`node.status = 'staff_review'`, `reviewOpenedAt`, `reviewForfeitWinnerId`; owner decision, final): nothing is decided automatically, and staff decide with Record result (`forceBracketWinner`) or Disqualify on the tournament page. Reserves live in `tournament.reserves`, never in `entrants` until promoted.
 - Bonus Tokens (`lib/promo.js`):
-  - Promotional Tokens with their own sealed ledger, `db.promoLedger` (kept in the JSON data, not in PostgreSQL). They are never added to Tokens, pools, the journal, revenue or Real Money, and never withdrawn, transferred or mixed.
+  - Promotional Tokens with their own sealed ledger, `db.promoLedger` (kept in the JSON data, not in PostgreSQL; the PostgreSQL plan awaiting approval is `privatefrontier-v2/docs/discord/BONUS_LEDGER_POSTGRES_PLAN.md`). They are never added to Tokens, pools, the journal, revenue or Real Money, and never withdrawn, transferred or mixed.
   - Owner rules live in `settings.finance.promotional`: the spending switch (off by default), the categories (cosmetics / stickers / tools) and the monthly cap (paid in the last 30 days plus open promises).
   - Each player has a switch, `user.promoSpending.mode`.
   - Spending goes only through `economy.sell(..., { payWith: 'bonus' })`, and `promo.categoryOf(sku)` decides what is allowed. VIP, gifts and gift cards are never allowed.
@@ -401,7 +401,9 @@ Discord / tournament / owner-finance project (started October 2026):
   - Bonus Tokens can be credited or debited.
   - Backed Tokens: a credit is an owner grant; a debit takes what is left and records the rest in `finance.receivables` (never a negative balance).
   - Real Money: a credit is a cash grant; a debit is locked.
-  - `reverse` writes the opposite adjustment. The player sees `/wallet/adjustments/:id` and appeals with a support ticket for 30 days.
+  - `reverse` writes the opposite adjustment. It checks everything first (a refused reversal changes nothing); the writes of `create` and `reverse` run in `atomically()`, which puts everything back if one throws half way. One reversal per adjustment; a resent `requestKey` gets the first answer.
+  - Backed and Real-Money credits are grants. Only `executeGrant` tells the player "received"; before that the player is told pending / waiting for approval / approved / cancelled (`tellRecipient` in `lib/financeAdmin.js`), and `adjustments.grantChanged` keeps the adjustment's status in step.
+  - The player sees `/wallet/adjustments/:id` and appeals with a support ticket for 30 days.
   - Owner pages: Admin → Finance → Players (`lib/playerFinancehtml.js`). Tests: `npm run test:promo`.
 - Two-step codes are not only for Finance:
   - Any staff member uses `/admin/finance/mfa/*` and the page `/admin/finance/two-step`.

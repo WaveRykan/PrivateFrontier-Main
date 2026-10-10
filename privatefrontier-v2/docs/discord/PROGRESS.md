@@ -180,3 +180,12 @@ Each question has a recommended answer. The owner may reply "use your recommenda
     - Gift cards that work everywhere need no location, as on the website.
   - Fixed: a gift card giveaway whose card was deleted no longer accepts entries.
   - Tests: `discord-giveaways-smoke` (113 checks) and bot `discord-e2e` (30 checks). They cover direct entry, failed eligibility, missing, stale, changed and mismatched locations, overrides, real money off, and concurrent Discord + website entries.
+- 2026-10-10: Independent review fixes (PR D part):
+  - Reversal bug: reversing a backed credit could write the debit, a receivable, audit rows and a notice before refusing. Now:
+    - `adjustments.reverse` validates everything first;
+    - writes run in `atomically()`, which restores all of them if anything throws;
+    - duplicate and concurrent reversals apply once.
+  - Notices: waiting or approval-needing credits no longer say "added". Players are told pending, waiting for approval, approved, added (after the credit is recorded), cancelled or not approved.
+  - Decision 6: `BONUS_LEDGER_POSTGRES_PLAN.md` holds the risk review and the migration plan. **Plan only, awaiting approval.**
+  - Tests: `promo-smoke` (151 checks).
+
