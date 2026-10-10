@@ -361,4 +361,18 @@ function makeDb() {
   assert.equal(security.discordAccountCreatedAt('175928847299117063').toISOString(), '2016-04-30T11:18:25.796Z');
 })();
 
+// Bot API wrong-key alerts (October 2026): a burst from several addresses gives the owner one
+// alert; every request is still its own row in Admin -> Security.
+(() => {
+  const db = makeDb();
+  const alerts = () => db.notifications.filter((n) => n.userId === 'usr_a1' && n.type === 'security_alert' && /bot api auth failed/.test(n.title)).length;
+  const before = alerts();
+  for (const ip of ['203.0.113.7', '203.0.113.8', '198.51.100.9']) security.logEvent(db, { type: 'bot_api_auth_failed', severity: 'high', ip, detail: 'A request to the TokenBlox Bot API had no key (GET /api/bot/support/outbox, client: curl/8.5.0).' });
+  assert.equal(alerts() - before, 1, 'one alert for the burst');
+  assert.equal(db.securityEvents.filter((e) => e.type === 'bot_api_auth_failed').length, 3, 'every address is still recorded');
+  security.logEvent(db, { type: 'ip_blocked', severity: 'high', ip: '203.0.113.7', detail: 'x' });
+  security.logEvent(db, { type: 'ip_blocked', severity: 'high', ip: '203.0.113.8', detail: 'y' });
+  assert.equal(db.notifications.filter((n) => n.userId === 'usr_a1' && /ip blocked/.test(n.title)).length >= 2, true, 'other alert types still alert per address');
+})();
+
 console.log('TokenBlox security smoke tests passed');

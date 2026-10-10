@@ -399,7 +399,10 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('helper', '/support/' + ids.supportOpen, 404);
   await page('helper', '/admin/support', 403);
   await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
-  await page('helper', '/support/' + ids.supportOpen, 200);
+  await page('helper', '/admin/support', 200);
+  // The open sample ticket is claimed by the owner account: other staff no longer see it (owner
+  // decision, October 2026: after a claim only the player, the claimer and the owner).
+  await page('helper', '/support/' + ids.supportOpen, 404);
   // 1 Token = $1: nobody can type Tokens into an account any more.
   const give = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'mod', form: { amountTokens: '7', reason: 'Smoke test bonus', returnTo: '/admin/players' } });
   if (!/can%20no%20longer%20be%20added/.test(give.headers.location || '')) problems.push('a Mod must not be able to add Tokens: ' + give.headers.location);
@@ -734,14 +737,22 @@ async function page(who, pathname, expected = 200, check = null) {
     const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     const staffDiscord = readLive().users.find((u) => u.id === ids.admin.id)?.discordId || '200000000000000002';
     const owners = { fresh: ids.fresh.id, mod: ids.mod.id, helper: ids.helper.id };
+    // Discord-only tickets (everything except matchmaking) are opened through TokenBlox Bot.
+    const openDiscordTicket = async (who, category, details) => {
+      const discordId = readLive().users.find((u) => u.id === owners[who])?.discordId;
+      const made = await request('POST', '/api/bot/support/create', { headers: auth, json: { discordId, discordUsername: who, category, details, requestKey: 'test:' + who + ':' + category } });
+      const t = readLive().supportRequests.find((r) => r.id === (JSON.parse(made.body).request || {}).id);
+      if (!t || !t.discordOnly) throw new Error('could not open a Discord-only ' + category + ' ticket as ' + who + ': ' + made.status + ' ' + made.body.slice(0, 200));
+      return t;
+    };
     const openTicket = async (who, category, details) => {
-      const made = await request('POST', '/support', { who, form: { category, details, matchLink: category === 'rules' ? ids.settled : '' } });
+      const made = await request('POST', '/support', { who, form: { category, details, matchLink: require('../lib/support').syncedCategory(category) ? '/matches/' + ids.settled : '' } });
       const t = readLive().supportRequests.filter((r) => r.userId === owners[who] && r.status === 'open' && !r.claimedByDiscordId && r.details === details).pop();
       if (!t) throw new Error('could not open a ' + category + ' ticket as ' + who + ': ' + decodeURIComponent(made.headers.location || ''));
       return t;
     };
     try {
-    const t1 = await openTicket('fresh', 'general', 'Queue flow test: please ignore this one.');
+    const t1 = await openDiscordTicket('fresh', 'general', 'Queue flow test: please ignore this one.');
     let box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
     const card = (box.queue || []).find((t) => t.id === t1?.id);
     if (!card || card.group !== 'system' || !card.closesAt) problems.push('a new ticket should wait as a card in the System queue room with a closing time');
@@ -766,7 +777,7 @@ async function page(who, pathname, expected = 200, check = null) {
     box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
     if (!(box.queueUpdates || []).some((x) => x.request.id === t1.id && x.remove)) problems.push('a closed ticket\'s card must be removed');
     // Claiming moves the ticket out of the queue into a private room (player + the claimer).
-    const t2 = await openTicket('mod', 'tournament', 'Queue flow test: claim this one.');
+    const t2 = await openDiscordTicket('mod', 'tournament', 'Queue flow test: claim this one.');
     await request('POST', '/api/bot/support/' + t2.id + '/queue-link', { headers: auth, json: { channelId: '1557704728857546873', messageId: '300000000000000002' } });
     const t2card = JSON.parse((await request('GET', '/api/bot/support/by-id/' + t2.id, { headers: auth })).body).request;
     if (t2card.group !== 'tournament') problems.push('Tournament Issue belongs to the Tournament queue room');
@@ -808,7 +819,7 @@ async function page(who, pathname, expected = 200, check = null) {
       if ((await post('/emergency-warning', { discordId: staffDiscord })).status !== 200) problems.push('staff can issue a misuse warning');
     }
     // The same tools on the website.
-    const t3 = await openTicket('helper', 'account', 'Queue flow test: website tools.');
+    const t3 = await openTicket('helper', 'match_issue', 'Queue flow test: website tools.');
     await page('admin', '/support/' + t3.id, 200, (r) => { assert.match(r.body, /Put on hold/); assert.match(r.body, /Close without claiming/); });
     await request('POST', '/support/' + t3.id + '/hold', { who: 'admin', form: {} });
     if (!readLive().supportRequests.find((r) => r.id === t3.id).onHoldAt) problems.push('staff could not put a ticket on hold on the website');
@@ -998,6 +1009,13 @@ async function page(who, pathname, expected = 200, check = null) {
     }
     const forged = await request('POST', '/api/bot/discord/interact', { json: { discordId: '1', customId: 'tbx:gw:enter:gvw_00' } });
     if (forged.status !== 401) problems.push('Discord button presses need the bot key');
+    const lastBotFail = () => (JSON.parse(fs.readFileSync(dbFile, 'utf8')).securityEvents || []).filter((e) => e.type === 'bot_api_auth_failed').pop();
+    if (!/had no key \(POST \/api\/bot\/discord\/interact, client: /.test(lastBotFail()?.detail || '')) problems.push('a request without the bot key is recorded as "no key": ' + (lastBotFail()?.detail || 'none'));
+    const wrongKey = await request('POST', '/api/bot/support/sup_0000/claim', { headers: { authorization: 'Bearer not-the-key' }, json: { discordId: '1' } });
+    if (wrongKey.status !== 401) problems.push('a wrong bot key must be refused: ' + wrongKey.status);
+    if (!/had a wrong key \(POST \/api\/bot\/support\/sup_0000\/claim/.test(lastBotFail()?.detail || '')) problems.push('a wrong bot key is recorded as "wrong key": ' + (lastBotFail()?.detail || 'none'));
+    const rightKey = await request('GET', '/api/bot/support/outbox', { headers: auth });
+    if (rightKey.status !== 200) problems.push('the real bot key still works: ' + rightKey.status);
   }
   const shopSettings = await request('POST', '/admin/platform/shop', { who: 'admin', form: { vipTokens: '4', vipDays: '30', vipMatchLimit: '6', normalMatchLimit: '1', vipReportDelaySeconds: '60', resetStatsTokens: '2', resetEarningsTokens: '3', resetAllTokens: '4', unlinkTokens: '2', resetCooldownDays: '30', streakShieldTokens: '1.5', streakShieldMax: '3', stickerSendSeconds: '8' } });
   if (!/Shop%20%26%20VIP%20settings%20saved/.test(shopSettings.headers.location || '')) problems.push('staff could not save Shop & VIP prices: ' + shopSettings.headers.location);

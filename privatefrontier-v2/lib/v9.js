@@ -876,7 +876,7 @@ async function handle(ctx){
       if(found)break;
     }
     if(!found||!request){res.writeHead(404);res.end();return true}
-    if(!botAuthorized&&!require('./roles').can(db,auth.user,'support')&&request.userId!==auth.user.id){res.writeHead(404);res.end();return true}
+    if(!botAuthorized&&!supportHelpers.websiteAccess(db,auth.user,request)){res.writeHead(404);res.end();return true}
     const file=path.join(DATA_DIR,'uploads',path.basename(found.storageName));
     if(!fs.existsSync(file)){res.writeHead(404);res.end();return true}
     res.writeHead(200,require('./security').attachmentHeaders(found,fs.statSync(file).size));fs.createReadStream(file).pipe(res);return true;
@@ -2192,11 +2192,11 @@ async function handle(ctx){
 
   const supportThread=pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
   if(req.method==='GET'&&supportThread){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
   }
   const supportReply=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reply$/);
   if(req.method==='POST'&&supportReply){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportReply[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;if(!['open','escalated'].includes(String(r.status)))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('This ticket is resolved.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportReply[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;if(!['open','escalated'].includes(String(r.status)))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('This ticket is resolved.')),true;
     let content='',attachments=[],parts=null;
     try{
       if(String(req.headers['content-type']||'').startsWith('multipart/form-data')){
@@ -2221,7 +2221,7 @@ async function handle(ctx){
   if(req.method==='POST'&&supportClaim){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===supportClaim[1]);
-    if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
+    if(!r||supportHelpers.discordOnly(r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
     const previousClaim=r.claimedByDiscordId||null;
     if(previousClaim&&previousClaim!==(auth.user.discordId||('web:'+auth.user.id))&&!require('./roles').can(db,auth.user,'ticket_takeover'))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Another staff member already claimed this ticket. Taking it over needs the Take over tickets permission.')),true;
     r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);
@@ -2237,7 +2237,7 @@ async function handle(ctx){
   const supportQueueAction=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/(hold|unhold|close-unclaimed)$/);
   if(req.method==='POST'&&supportQueueAction){
     const auth=requirePermission(req,res,db,'ticket_tools');if(!auth)return true;
-    const r=db.supportRequests.find(x=>x.id===supportQueueAction[1]);if(!r)return redirect(res,'/admin/support'),true;
+    const r=db.supportRequests.find(x=>x.id===supportQueueAction[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return redirect(res,'/admin/support'),true;
     const body=await parseBody(req),who={actorUserId:auth.user.id,actorDiscordId:auth.user.discordId||null,actorName:'@'+auth.user.username};
     const action=supportQueueAction[2];
     const result=action==='close-unclaimed'?closeUnclaimedTicket(db,r,{...who,reason:body.reason}):holdTicket(db,r,{...who,hold:action==='hold'});
@@ -2250,7 +2250,7 @@ async function handle(ctx){
   if(req.method==='POST'&&supportUnclaim){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===supportUnclaim[1]);
-    if(!r||!['open','escalated'].includes(String(r.status))||!r.claimedByDiscordId)return redirect(res,'/admin/support'),true;
+    if(!r||!supportHelpers.websiteAccess(db,auth.user,r)||!['open','escalated'].includes(String(r.status))||!r.claimedByDiscordId)return redirect(res,'/admin/support'),true;
     // Releasing someone else's ticket is a takeover: it needs that permission too.
     if(String(r.claimedByDiscordId)!==String(auth.user.discordId||'')&&!require('./roles').can(db,auth.user,'ticket_takeover'))return redirect(res,'/admin/support?msg='+encodeURIComponent('Only the staff member who claimed this ticket (or someone with Take over tickets) can release it.')),true;
     const before=r.claimedByDiscordId;
@@ -2263,7 +2263,7 @@ async function handle(ctx){
   const supportEmergency=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/emergency$/);
   if(req.method==='POST'&&supportEmergency){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    const r=db.supportRequests.find(x=>x.id===supportEmergency[1]&&x.userId===auth.user.id);
+    const r=db.supportRequests.find(x=>x.id===supportEmergency[1]&&x.userId===auth.user.id&&!x.discordOnly);
     if(!r||!['resolved','closed'].includes(String(r.status||'').toLowerCase()))return redirect(res,'/support?msg='+encodeURIComponent('Emergency escalation is unavailable.')),true;
     const resolvedAt=new Date(r.resolvedAt||0).getTime();
     if(!Number.isFinite(resolvedAt)||resolvedAt<=0||Date.now()>resolvedAt+30000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('The 30-second Emergency Escalation window has expired. Use Request Reopen for normal follow-up.')),true;
@@ -2278,7 +2278,7 @@ async function handle(ctx){
   const supportCancel=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/cancel$/);
   if(req.method==='POST'&&supportCancel){
     const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportCancel[1]);
-    if(!r||r.userId!==auth.user.id)return redirect(res,'/support'),true;
+    if(!r||r.userId!==auth.user.id||supportHelpers.discordOnly(r))return redirect(res,'/support'),true;
     if(String(r.status)!=='open'||r.claimedByDiscordId)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A staff member already took this ticket, so it cannot be cancelled. Reply to them instead.')),true;
     r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory='Cancelled by player';r.resolutionReason='The player cancelled this ticket before staff claimed it.';r.cancelledByPlayerAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
     supportMessage(r,{user:auth.user,role:'user',kind:'system',content:'Ticket cancelled by the player before it was claimed.'});
@@ -2288,13 +2288,13 @@ async function handle(ctx){
   }
   const supportResolve=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
   if(req.method==='POST'&&supportResolve){
-    const auth=requirePermission(req,res,db,'support');if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),rawCategory=String(body.resolutionCategory||'').trim(),category=supportResolutionCategories.find(x=>x.toLowerCase()===rawCategory.toLowerCase()),reason=String(body.resolutionReason||'').trim();if(!category)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Choose a valid resolution category.')),true;if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});snapshotSupportTranscript(db,r);saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
+    const auth=requirePermission(req,res,db,'support');if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),rawCategory=String(body.resolutionCategory||'').trim(),category=supportResolutionCategories.find(x=>x.toLowerCase()===rawCategory.toLowerCase()),reason=String(body.resolutionReason||'').trim();if(!category)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Choose a valid resolution category.')),true;if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});snapshotSupportTranscript(db,r);saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
   }
   const transcript=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/transcript$/);
   if(req.method==='GET'&&transcript){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===transcript[1]);
-    if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id)){res.writeHead(404);res.end();return true}
+    if(!r||!supportHelpers.websiteAccess(db,auth.user,r)){res.writeHead(404);res.end();return true}
     const snapshotMode=String(url.searchParams.get('snapshot')||'').toLowerCase();
     const snapshots=Array.isArray(r.transcriptSnapshots)?r.transcriptSnapshots:[];
     const snapshot=snapshotMode==='latest'&&snapshots.length?snapshots[snapshots.length-1]:snapshots.find(x=>x.id===snapshotMode);
@@ -2339,11 +2339,11 @@ async function handle(ctx){
 
   const feedback=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/feedback$/);
   if(req.method==='POST'&&feedback){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===feedback[1]&&x.userId===auth.user.id);if(!r||!['resolved','closed'].includes(String(r.status))||r.feedback)return redirect(res,'/support'),true;const body=await parseBody(req);r.feedback={resolved:String(body.resolved)==='yes',rating:[1,2,3,4,5].includes(Number(body.rating))?Number(body.rating):null,createdAt:now()};audit(db,{actorUserId:auth.user.id,action:'support_feedback',targetType:'support',targetId:r.id,after:r.feedback});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Thanks for the feedback.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===feedback[1]&&x.userId===auth.user.id&&!x.discordOnly);if(!r||!['resolved','closed'].includes(String(r.status))||r.feedback)return redirect(res,'/support'),true;const body=await parseBody(req);r.feedback={resolved:String(body.resolved)==='yes',rating:[1,2,3,4,5].includes(Number(body.rating))?Number(body.rating):null,createdAt:now()};audit(db,{actorUserId:auth.user.id,action:'support_feedback',targetType:'support',targetId:r.id,after:r.feedback});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Thanks for the feedback.')),true;
   }
   const supportMessages=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
   if(req.method==='GET'&&supportMessages){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportMessages[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return sendJson(res,404,{message:'Not found'}),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return sendJson(res,200,{id:r.id,status:r.status,claimedByDiscordId:r.claimedByDiscordId||null,reopenStatus:r.reopenRequest?.status||null,resolutionCategory:r.resolutionCategory||null,resolutionReason:r.resolutionReason||null,discordConnected:Boolean(r.discordChannelId||r.discordThreadId),messages:(r.messages||[]).map(m=>({id:m.id,authorName:m.authorName,authorRole:m.authorRole,source:m.source,kind:m.kind,content:m.content,attachments:m.attachments||[],createdAt:m.createdAt,delivery:supportHelpers.deliveryState(r,m)}))}),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportMessages[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return sendJson(res,404,{message:'Not found'}),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return sendJson(res,200,{id:r.id,status:r.status,claimedByDiscordId:r.claimedByDiscordId||null,reopenStatus:r.reopenRequest?.status||null,resolutionCategory:r.resolutionCategory||null,resolutionReason:r.resolutionReason||null,discordConnected:Boolean(r.discordChannelId||r.discordThreadId),messages:(r.messages||[]).map(m=>({id:m.id,authorName:m.authorName,authorRole:m.authorRole,source:m.source,kind:m.kind,content:m.content,attachments:m.attachments||[],createdAt:m.createdAt,delivery:supportHelpers.deliveryState(r,m)}))}),true;
   }
 
   const teamRole=pathname.match(/^\/teams\/(team_[a-f0-9]+)\/role$/);
@@ -2916,4 +2916,4 @@ function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(au
 const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={regularHostLinkWatch,removeJoiners,readyTimerEnded,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={safeSupportTypes,regularHostLinkWatch,removeJoiners,readyTimerEnded,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

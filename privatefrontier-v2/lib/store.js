@@ -265,6 +265,12 @@ function normalizeDb(db) {
 
   for (const request of db.supportRequests) {
     if (!Array.isArray(request.messages)) request.messages = [];
+    // Owner decision (October 2026): tickets opened in Discord that are not matchmaking tickets
+    // are Discord-only and never shown on the website (lib/support.js discordOnly).
+    if (request.discordOnly === undefined) {
+      const initial = request.messages.find((m) => m.kind === 'initial');
+      request.discordOnly = Boolean(initial && initial.source === 'discord' && !require('./support').syncedCategory(request.category));
+    }
     if (!request.status) request.status = 'open';
     if (request.status === 'closed') request.status = 'resolved';
     if (!request.discordChannelId && request.discordThreadId) request.discordChannelId = request.discordThreadId;
