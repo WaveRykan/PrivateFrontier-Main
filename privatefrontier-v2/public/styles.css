@@ -6799,3 +6799,5 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 .sp-discord-only .button{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
 .sp-discord-only .button svg{width:18px;height:18px}
 .sp-discord-only.is-focus{border-color:var(--neon-line);background:var(--neon-soft)}
+/* Support: the website offers the four match types only, so the category cards sit 2 + 2. */
+.sp-form .support-category-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
