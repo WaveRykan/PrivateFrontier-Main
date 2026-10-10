@@ -61,7 +61,7 @@ Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 31 * 864000
 Object.assign(db.users.find((u) => u.id === ids.jinx.id), { ownedAvatars: ['myth_phoenix', 'blox_king', 'gold_core', 'blox_classic', 'starter_cap', 'blox_pirate'], ownedBorders: ['galaxy', 'myth_storm', 'steel', 'aurora'] });
 const logoutToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
 // Players a staff member will ban or suspend (their sessions must end at once).
-for (const [who, username, discordId] of [['banned', 'BanTarget', '100000000000009101'], ['suspended', 'SuspendTarget', '100000000000009102']]) {
+for (const [who, username, discordId] of [['banned', 'BanTarget', '100000000000009101'], ['suspended', 'SuspendTarget', '100000000000009102'], ['later', 'LaterLinker', '100000000000009103']]) {
   const u = { id: 'usr_ba5e' + discordId.slice(-4), username, displayName: username, discordId, discordUsername: username.toLowerCase(), isAdmin: false, createdAt: new Date().toISOString(), onboarding: { completedAt: new Date().toISOString(), grandfatheredAt: new Date().toISOString() }, connections: {} };
   db.users.push(u);
   sessions[who] = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'smoke' });
@@ -321,22 +321,26 @@ async function page(who, pathname, expected = 200, check = null) {
     '/settings', '/settings/streamer', '/search?q=vortex', '/rules', '/history', '/history?tab=won'
   ];
   for (const p of playerPages) await page('player', p);
-  // No Home page for signed-in players: /dashboard goes to Matches, keeping its message.
+  // Signed-in players have a Home page at /dashboard (/ goes there, keeping its message); the logo
+  // opens it. The sidebar lists Home only until Roblox is linked.
   {
     const d = await request('GET', '/dashboard?msg=Hi', { who: 'player' });
-    if (d.status !== 303 || d.headers.location !== '/matches?msg=Hi') problems.push('signed-in Home goes to Matches: ' + d.status + ' ' + d.headers.location);
-    const root = await request('GET', '/', { who: 'player' });
-    if (root.headers.location !== '/matches') problems.push('signed-in / goes to Matches: ' + root.headers.location);
+    if (d.status !== 200 || !/class="home-dashboard"/.test(d.body) || !d.body.includes('Hi')) problems.push('signed-in Home opens with its message: ' + d.status);
+    const root = await request('GET', '/?msg=Hi', { who: 'player' });
+    if (root.headers.location !== '/dashboard?msg=Hi') problems.push('signed-in / goes to Home: ' + root.headers.location);
+    const later = await request('GET', '/matches', { who: 'later' });
+    const laterNav = later.body.slice(later.body.indexOf('<nav class="sidebar-nav"'), later.body.indexOf('</nav>', later.body.indexOf('<nav class="sidebar-nav"')));
+    if (!laterNav.includes('href="/dashboard"')) problems.push('a player without Roblox linked sees Home in the sidebar');
   }
   await page('player', '/matches', 200, (r) => {
-    assert.ok(!r.body.includes('href="/dashboard"'), 'no link to a Home page for signed-in players');
+    assert.match(r.body, /class="sidebar-brand" href="\/dashboard"/, 'the logo opens Home');
     for (const href of ['/matches', '/tournaments', '/leaderboard', '/teams', '/referrals', '/wallet', '/notifications', '/profile', '/settings', '/support']) {
       assert.ok(r.body.includes(`href="${href}"`), 'navigation links to ' + href);
     }
     assert.ok(!r.body.includes('href="/matchmaking"'), 'no Matchmaking links anywhere in the shell');
     assert.ok(r.body.includes('class="notif-menu"'), 'bell drop-down is present');
     const sidebar = r.body.slice(r.body.indexOf('<nav class="sidebar-nav"'), r.body.indexOf('</nav>', r.body.indexOf('<nav class="sidebar-nav"')));
-    for (const gone of ['/dashboard', '/notifications', '/settings']) assert.ok(!sidebar.includes(`href="${gone}"`), 'sidebar no longer lists ' + gone);
+    for (const gone of ['/dashboard', '/notifications', '/settings']) assert.ok(!sidebar.includes(`href="${gone}"`), 'sidebar does not list ' + gone + ' once Roblox is linked');
     assert.equal((sidebar.match(/class="nav-item/g) || []).length, (sidebar.match(/class="nav-icon"><svg/g) || []).length, 'every sidebar item has an icon');
     assert.ok(/class="nav-category"/.test(sidebar) && sidebar.includes('nav-tone-play'), 'coloured category names');
     assert.ok(/class="notif-settings" href="\/notifications"/.test(r.body), 'gear inside the notifications drop-down opens the inbox');
@@ -888,6 +892,17 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('player', '/vip', 200, (r) => { const text = visibleText(r.body); for (const perk of ['Tip and Gift', 'Shiny golden username', 'Customise Display Name', 'Faster Result Deadline', 'Giveaways', 'Priority Support', 'Multiple Matches at the Same Time']) assert.ok(text.includes(perk), 'perk listed: ' + perk); });
   await page('player', '/shop?tab=vip', 200, (r) => assert.match(r.body, /href="\/vip"/, 'the VIP tab has View perks'));
   await page('player', '/shop?tab=stickers', 200, (r) => assert.match(visibleText(r.body), /only be used in\s+match chat/));
+  // Buying opens the purchase preview first (card now → with the item, for me / gift, price,
+  // no-refund tick box); the item's own form still buys directly without JavaScript.
+  await page('player', '/shop?tab=borders', 200, (r) => {
+    assert.match(r.body, /<dialog class="token-pop buy-pop" id="buyPop"/, 'the shop has the purchase preview');
+    assert.match(r.body, /name="ackNoRefund" value="1" required data-required-msg=/, 'the preview asks to confirm no refunds');
+    assert.match(r.body, /<form class="buy-pop-form" method="post" action="\/shop\/buy"[^>]*><input type="hidden" name="type"[\s\S]*?name="requestKey" value="[a-f0-9]{24}"/, 'the preview form has its own one-time request key');
+    assert.match(r.body, /data-buy-card data-buy-kind="border"[^>]*data-buy-price="\d+"/, 'item cards carry what the preview shows');
+    assert.match(r.body, /<template class="buy-after"><div class="buy-look/, 'item cards carry the after look');
+    assert.ok(!/action="\/shop\/buy" data-confirm=/.test(r.body), 'shop items no longer use the plain confirm');
+  });
+  await page('player', '/shop?tab=vip', 200, (r) => assert.ok(!r.body.includes('id="buyPop"'), 'the VIP tab has no item preview'));
   const stickerBuy = await request('POST', '/shop/sticker', { who: 'player', form: { stickerId: 'gg' } });
   if (!/sticker%20is%20yours/.test(stickerBuy.headers.location || '')) problems.push('buying a sticker failed: ' + stickerBuy.headers.location);
   await page('player', '/matches/' + ids.live1v1, 200, (r) => assert.match(r.body, /class="sticker-choice"/, 'owned stickers appear next to Send'));
@@ -1369,14 +1384,19 @@ async function page(who, pathname, expected = 200, check = null) {
   flowsRun++; // ---- Flow: Finance F4 (purchases closed while real money is off, signed webhooks only)
   {
     const crypto = require('crypto');
-    await page('player', '/wallet/buy', 200, (r) => {
-      assert.ok(r.body.includes('Not on sale yet'), 'the shop says purchases are not open yet');
-      assert.ok(/class="tb-buy-pkg"/.test(r.body) && /\$\d+\.\d\d/.test(r.body), 'packages and prices are visible while closed');
-      assert.ok(/class="primary big tb-buy-submit" type="submit" disabled/.test(r.body), 'the buy button is disabled while closed');
-      assert.ok(/<li>PayPal<\/li>/.test(r.body), 'payment methods are listed');
+    // Tokens are bought in the Wallet pop-up; the old full page only opens it now.
+    { const old = await request('GET', '/wallet/buy?package=pkg_10', { who: 'player' }); if (old.status !== 303 || old.headers.location !== '/wallet?buy=1&package=pkg_10') problems.push('the old Buy Tokens page opens the Wallet pop-up: ' + old.status + ' ' + old.headers.location); }
+    await page('player', '/wallet', 200, (r) => {
+      const pop = r.body.slice(r.body.indexOf('id="tokenPop"'), r.body.indexOf('</dialog>', r.body.indexOf('id="tokenPop"')));
+      assert.ok(pop.includes('Not on sale yet'), 'the pop-up says purchases are not open yet');
+      assert.ok(/class="token-pack"/.test(pop) && /\$\d+\.\d\d/.test(pop), 'packages and prices are visible while closed');
+      assert.ok(/type="submit" data-busy-label="[^"]+" disabled/.test(pop), 'the buy button is disabled while closed');
+      assert.ok(/name="kind" value="tokens" checked/.test(pop) && /name="kind" value="giftcard"/.test(pop), 'buy for my wallet or as a gift card code');
+      assert.ok(/data-required-msg="Accept the payment and wallet terms to continue."/.test(pop), 'the terms box has the site\'s own message');
+      assert.ok(!/href="\/wallet\/buy"/.test(r.body), 'nothing links to the old Buy Tokens page');
     });
     const buy = await request('POST', '/wallet/buy', { who: 'player', form: { packageId: 'pkg_any', provider: 'testpay', acceptTerms: '1' } });
-    if (!/not available yet/.test(decodeURIComponent(buy.headers.location || ''))) problems.push('a purchase must be refused while real money is off: ' + buy.headers.location);
+    if (!/^\/wallet\?buy=1&msg=/.test(buy.headers.location || '') || !/not available yet/.test(decodeURIComponent(buy.headers.location || ''))) problems.push('a purchase must be refused while real money is off, back in the pop-up: ' + buy.headers.location);
     const hook = (raw, sig) => new Promise((resolve, reject) => {
       const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/api/payments/webhook/testpay', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(raw), ...(sig ? { 'x-testpay-signature': sig } : {}) } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, body: d })); });
       req.on('error', reject); req.end(raw);

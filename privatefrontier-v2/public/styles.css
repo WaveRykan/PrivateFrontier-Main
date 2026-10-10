@@ -6346,3 +6346,121 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
   .profile-customize-form>footer .customize-footer-right{display:flex;gap:6px}
   .profile-customize-form>footer button{height:40px;min-width:0;padding:0 10px;font-size:12.5px;white-space:nowrap}
 }
+
+/* Wallet pop-up: it never scrolls sideways (the hidden radio buttons were positioned outside the
+   pop-up and made it wider than itself), and on a normal screen it fits without scrolling. */
+.token-pop{overflow:hidden}
+.token-pop-body{overflow-x:hidden;overscroll-behavior:contain}
+.token-pack{position:relative}
+.token-pack{padding:8px 14px}
+.token-pack-coin .pf-token-icon{--coin:30px}
+.token-pop-for{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:10px;background:#1e1e24}
+.token-pop-for .seg-opt{position:relative;display:flex}
+.token-pop-for .seg-opt input{position:absolute;opacity:0;pointer-events:none}
+.token-pop-for .seg-opt span{flex:1;display:flex;align-items:center;justify-content:center;height:34px;border-radius:7px;color:var(--ink-3);font-size:13px;font-weight:700;cursor:pointer}
+.token-pop-for .seg-opt input:checked+span{background:#070b14;color:var(--ink);box-shadow:inset 0 0 0 1px rgba(0,229,255,.35)}
+.token-pop-for .seg-opt input:focus-visible+span{outline:2px solid var(--neon);outline-offset:1px}
+.token-pop-error{margin:0;padding:10px 12px;border-radius:9px;border:1px solid rgba(255,77,94,.4);background:rgba(255,77,94,.09);color:#ffd6db;font-size:13px;line-height:1.45}
+.token-pop-buy button.is-busy{cursor:progress}
+
+/* Form checks in the site's style (public/app.js) instead of the browser's bubble. */
+.pf-field-error{margin:6px 0 0;padding:7px 10px;border-radius:8px;border:1px solid rgba(255,77,94,.4);background:rgba(255,77,94,.09);color:#ffd6db;font-size:12.5px;font-weight:600;line-height:1.4}
+.pf-invalid .switch,.pf-invalid input[type=checkbox]+span::before,.pf-invalid>input:not([type=checkbox]){border-color:rgba(255,77,94,.7)!important}
+
+/* Footer: always at the bottom of the screen (short pages included) and as wide as the page
+   area, never stopping in the middle. The page content takes the space above it. */
+.main-wrap{min-height:100vh;min-height:100dvh}
+.main-wrap>main{flex:1 0 auto}
+.main-wrap>.site-footer{flex:none;width:auto;margin:28px 0 0;padding:20px 32px 26px}
+@media(max-width:760px){.main-wrap>.site-footer{padding:18px 16px 22px}}
+.settings-primary-grid{grid-template-columns:1fr}
+
+/* Referrals: the site's own look (cyan accent), a prize ladder at 5 / 10 / 20 / 30 friends. */
+.ref-page{display:flex;flex-direction:column;gap:16px}
+.ref-hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;align-items:center;padding:28px;border:1px solid var(--hairline);border-radius:14px;background:radial-gradient(120% 140% at 100% 0,rgba(0,229,255,.12),transparent 55%),#0f1013}
+.ref-hero h1{margin:6px 0 10px;font-size:clamp(28px,3.4vw,44px);line-height:1.05;text-transform:none;letter-spacing:-.01em}
+.ref-hero h1 span{color:var(--neon)}
+.ref-hero p{margin:0;color:var(--ink-2);max-width:52ch}
+.ref-link-card{display:flex;flex-direction:column;gap:8px;padding:16px;border:1px solid rgba(0,229,255,.25);border-radius:12px;background:rgba(0,229,255,.05)}
+.ref-link-card small{font-size:11px;font-weight:800;letter-spacing:.12em;color:var(--ink-3)}
+.ref-link-card .copy-field{display:flex;gap:8px}
+.ref-link-card .copy-field input{flex:1;min-width:0}
+.ref-stats{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.ref-stats>div{display:flex;flex-direction:column;align-items:center;gap:2px;padding:16px;border:1px solid var(--hairline);border-radius:12px;background:#0f1013}
+.ref-stats b{font-size:28px;font-weight:800;font-variant-numeric:tabular-nums}
+.ref-stats small{font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+.ref-count{font-weight:800;color:var(--neon);font-variant-numeric:tabular-nums}
+.ref-track{margin:18px 22px 0;height:6px;border-radius:99px;background:#1d1f25;overflow:hidden}
+.ref-track i{display:block;height:100%;width:var(--p);background:linear-gradient(90deg,var(--neon),#7dd3fc);border-radius:inherit}
+.ref-tiers{list-style:none;margin:0;padding:18px 22px 24px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.ref-tier{display:flex;flex-direction:column;align-items:center;gap:4px;padding:16px 10px;border:1px solid var(--hairline);border-radius:12px;background:#121317;text-align:center}
+.ref-tier.done{border-color:rgba(0,229,255,.45);background:rgba(0,229,255,.06)}
+.ref-tier-art{position:relative;display:grid;place-items:center;width:72px;height:72px;margin-bottom:6px}
+.ref-tier:not(.done) .ref-tier-art>:not(.ref-lock){filter:grayscale(.85) brightness(.75)}
+.ref-lock{position:absolute;right:2px;top:2px;width:20px;height:20px;border-radius:50%;background:#1d1f25 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a9b0b8' stroke-width='2.4'%3E%3Crect x='5' y='11' width='14' height='9' rx='2'/%3E%3Cpath d='M8 11V8a4 4 0 0 1 8 0v3'/%3E%3C/svg%3E") center/12px no-repeat;border:1px solid var(--hairline)}
+.ref-tier small{font-size:11px;font-weight:800;letter-spacing:.1em;color:var(--ink-3)}
+.ref-tier b{font-size:15px}
+.ref-tier span{font-size:12px;font-weight:700;color:var(--ink-3)}
+.ref-tier.done span{color:var(--neon)}
+.ref-prize-title .pf-title{font-size:13px}
+.ref-list .ref-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:12px 20px;border-top:1px solid var(--hairline)}
+.ref-row-name{display:flex;flex-direction:column;min-width:0}
+.ref-row-name small{color:var(--ink-3);font-size:12px}
+.ref-checks{display:flex;gap:8px;flex-wrap:wrap}
+.ref-checks em{font-style:normal;font-size:12px;font-weight:700;padding:3px 9px;border-radius:99px;border:1px solid var(--hairline);color:var(--ink-3)}
+.ref-checks em.ok{color:#7ff0b8;border-color:rgba(34,194,122,.45)}
+.ref-status{font-size:12.5px;color:var(--ink-3)}
+.ref-status.ok{color:var(--neon)}
+.ref-list .empty-state{padding:20px}
+.avatar.avatar-border-recruiter{box-shadow:0 0 0 2px #00e5ff,0 0 0 5px #120f2b,0 0 0 7px #7b5cff,0 0 22px rgba(0,229,255,.35)!important}
+@media(max-width:900px){.ref-hero{grid-template-columns:1fr}.ref-tiers{grid-template-columns:repeat(2,minmax(0,1fr))}.ref-list .ref-row{grid-template-columns:1fr}}
+.ref-tier-art .avatar.md{width:60px;height:60px;min-width:60px}
+.ref-tier-art .vip-crown{width:60px;height:60px;font-size:30px}
+
+/* Shop purchase preview (#buyPop): the player's card now → with the item, who it is for, the
+   price and what is left, a no-refund tick box. Same shell as the Wallet pop-up. */
+.buy-pop{width:min(520px,calc(100vw - 32px))}
+.buy-pop .token-pop-head .eyebrow{font-size:11px;letter-spacing:.14em;color:var(--neon)}
+.buy-pop .token-pop-head h2{font-size:21px;line-height:1.15;overflow-wrap:anywhere}
+.buy-pop-rarity{align-self:flex-start;padding:2px 9px;border-radius:99px;border:1px solid color-mix(in srgb,var(--rc) 55%,transparent);background:color-mix(in srgb,var(--rc) 14%,transparent);color:var(--rc);font-size:12px;font-style:normal;font-weight:700;text-transform:capitalize}
+.buy-pop-stage{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px}
+.buy-pop-stage figure{margin:0;display:flex;flex-direction:column;gap:6px;min-width:0}
+.buy-pop-stage figcaption{font-size:12px;font-weight:700;color:var(--ink-3);text-align:center}
+.buy-pop-after figcaption{color:var(--buy-rc,var(--neon))}
+.buy-pop-arrow{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#1e1e24;color:var(--ink-2);font-weight:800}
+.buy-look{position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;height:170px;padding:12px 10px;border-radius:12px;border:1px solid rgba(255,255,255,.1);background:#141418;text-align:center}
+.buy-pop-after .buy-look{border-color:color-mix(in srgb,var(--buy-rc,#00e5ff) 70%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--buy-rc,#00e5ff) 25%,transparent),0 0 24px color-mix(in srgb,var(--buy-rc,#00e5ff) 18%,transparent)}
+.buy-look .pf-bg-layer{position:absolute;inset:0;z-index:-1;background-size:cover!important;background-position:center!important}
+.buy-look.has-bg::after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(180deg,rgba(0,0,0,.05),rgba(0,0,0,.55))}
+.buy-look .avatar.xl{width:72px;height:72px;font-size:20px}
+.buy-look>b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#fff;font-size:14px}
+.buy-look .pf-title{font-size:12px}
+.buy-look.sticker-look svg,.buy-look.sticker-look img{width:110px;height:110px}
+.buy-pop.single .buy-pop-now,.buy-pop.single .buy-pop-arrow{display:none}
+.buy-pop.single .buy-pop-stage{grid-template-columns:1fr}
+.buy-pop-for .seg-opt.locked span{opacity:.55;cursor:not-allowed}
+.buy-pop-gift{display:flex;flex-direction:column;gap:6px}
+.buy-pop-gift[hidden]{display:none}
+.buy-pop .pay-with{width:100%}
+.buy-pop-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0}
+.buy-pop-sum>div{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:#18181d;min-width:0}
+.buy-pop-sum dt{font-size:12px;font-weight:600;color:var(--ink-3)}
+.buy-pop-sum dd{margin:0;display:flex;align-items:center;gap:5px;font-size:15px;font-weight:800;color:var(--ink);white-space:nowrap}
+.buy-pop-sum s{font-size:12px;font-weight:600;color:var(--ink-3)}
+.buy-pop-neg{display:inline-flex;align-items:center;gap:5px;color:#ff8a96}
+.buy-pop-short{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;padding:9px 12px;border-radius:9px;border:1px solid rgba(239,179,65,.35);background:rgba(239,179,65,.08);font-size:13px;color:var(--ink-2)}
+.buy-pop-short[hidden]{display:none}
+.buy-pop-terms.check-inline{align-items:flex-start;white-space:normal;line-height:1.45}
+.buy-pop-terms input{margin-top:2px;flex:none}
+.buy-pop-go{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%}
+.buy-pop-go:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:480px){.buy-look{height:140px}.buy-look .avatar.xl{width:58px;height:58px}.buy-pop-sum dd{font-size:14px}.buy-pop-stage{gap:6px}.buy-pop-arrow{width:24px;height:24px}}
+.buy-pop-terms a{color:var(--neon);text-decoration:underline;text-underline-offset:2px}
+.buy-pop.single .buy-pop-after .buy-look{max-width:280px;margin:0 auto;width:100%}
+/* Settings → Identity: the fields line up at the top (their notes differ in length), and the Save
+   button sits level with the inputs. */
+.identity-settings .identity-fields{align-items:start}
+.identity-settings .identity-fields>button{align-self:start;margin-top:24px}
+@media(max-width:760px){.identity-settings .identity-fields>button{margin-top:0}}
+/* The top bar and banners never shrink when a page fits one screen (Wallet): only the page area does. */
+.main-wrap>.topbar,.main-wrap>.sandbox-banner,.main-wrap>.flash,.main-wrap>.maintenance-banner,.main-wrap>.roblox-banner{flex-shrink:0}

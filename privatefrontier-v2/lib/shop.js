@@ -127,13 +127,15 @@ function titleHtml(titleId, label) {
 }
 // What a locker item is, for the label under it: a shop rarity, or Starter / Achievement for
 // the free and earned ones.
-const BASE_TITLE_KIND = { newbie: 'starter', competitor: 'achievement', challenger: 'achievement', veteran: 'achievement', champion: 'achievement', elite: 'achievement' };
+const BASE_TITLE_KIND = { newbie: 'starter', competitor: 'achievement', challenger: 'achievement', veteran: 'achievement', champion: 'achievement', elite: 'achievement', recruiter: 'achievement' };
 function rarityLabel(type, itemId) {
   const item = findItem(type, itemId);
   if (item) return { key: item.rarity, name: RARITIES[item.rarity].name };
   if (type === 'avatar' && STARTER_AVATARS.some((x) => x.id === itemId)) return { key: 'starter', name: 'Starter' };
   if (type === 'title' && BASE_TITLE_KIND[itemId] === 'starter') return { key: 'starter', name: 'Starter' };
   if (itemId === 'none') return { key: 'none', name: 'Nothing equipped' };
+  // Referral prizes (lib/referrals.js) are earned like achievements and sorted with them.
+  if (itemId === 'recruiter') return { key: 'achievement', name: 'Referral' };
   return { key: 'achievement', name: 'Achievement' };
 }
 // Locker order in Customize: from the lowest rarity to the highest (nothing equipped first,
@@ -171,7 +173,7 @@ function rarityOf(type, itemId) { return findItem(type, itemId)?.rarity || null;
 // ---------- Avatar artwork (64x64 SVG, drawn here so nothing is copied) ----------
 const RARITY_BG = { common: ['#3a4250', '#1d222b'], uncommon: ['#1f6b52', '#0f2f25'], rare: ['#1d5fa8', '#0c2442'], epic: ['#6b34b8', '#2a1248'], legendary: ['#c98a00', '#4a2f00'], mythical: ['#a3123a', '#1c0010'] };
 // Mythical avatars bring their own backdrop colours.
-const AVATAR_BG = { myth_storm_titan: ['#18306b', '#030817'], myth_phoenix: ['#7a1600', '#170300'], myth_void_walker: ['#3b0f6b', '#06010f'], myth_frost_monarch: ['#1d6a99', '#03111e'], myth_celestial: ['#4a3a8f', '#120a2c'] };
+const AVATAR_BG = { recruiter: ['#2a1f6b', '#0a0820'], myth_storm_titan: ['#18306b', '#030817'], myth_phoenix: ['#7a1600', '#170300'], myth_void_walker: ['#3b0f6b', '#06010f'], myth_frost_monarch: ['#1d6a99', '#03111e'], myth_celestial: ['#4a3a8f', '#120a2c'] };
 function face(eyes = '#1b1b1f', mouth = 'smile') {
   const m = mouth === 'flat' ? '<path d="M27 35h10" stroke="#1b1b1f" stroke-width="2.4" stroke-linecap="round"/>'
     : mouth === 'none' ? '' : '<path d="M27 33.5q5 4.5 10 0" stroke="#1b1b1f" stroke-width="2.4" fill="none" stroke-linecap="round"/>';
@@ -180,6 +182,8 @@ function face(eyes = '#1b1b1f', mouth = 'smile') {
 const head = (skin) => `<rect x="18" y="13" width="28" height="28" rx="6.5" fill="${skin}"/>`;
 const torso = (shirt, extra = '') => `<rect x="12" y="45" width="40" height="24" rx="6" fill="${shirt}"/>${extra}`;
 const AVATAR_ART = {
+  // Referral prize (20 friends): a blocky player with a cyan headset and a gold star on the shirt.
+  recruiter: () => torso('#5b3fd6', '<path d="M32 49l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.5-4.8 2.5.9-5.4-3.9-3.8 5.4-.8z" fill="#ffd34d"/>') + head('#f0c29a') + face() + '<path d="M16 26c0-10 7-15 16-15s16 5 16 15" stroke="#00e5ff" stroke-width="3" fill="none"/><rect x="13" y="24" width="6" height="10" rx="3" fill="#00e5ff"/><rect x="45" y="24" width="6" height="10" rx="3" fill="#00e5ff"/>',
   blox_classic: () => torso('#2b7bd8') + head('#f5cd3b') + face(),
   blox_bacon: () => torso('#3a9b4f') + head('#f0c29a') + face() + '<path d="M16.5 22c0-7 6-11 15.5-11S47.5 15 47.5 22c-2 1.6-4 .4-5-1-1.6 2-4 2-5.5.3-1.6 1.9-4 1.9-5.5.2-1.6 1.7-4 1.7-5.4 0-1.4 1.6-3.6 1.6-5-.2-1 1.2-3 1.8-4.6.7z" fill="#7a4523"/>',
   blox_builder: () => torso('#f08a1c', '<rect x="23" y="45" width="5" height="24" fill="#ffe14d" opacity=".9"/><rect x="36" y="45" width="5" height="24" fill="#ffe14d" opacity=".9"/>') + head('#e2b386') + face() + '<path d="M18.5 21c0-8.5 6-12.5 13.5-12.5S45.5 12.5 45.5 21z" fill="#ffc21a"/><rect x="14" y="19.5" width="36" height="4" rx="2" fill="#e8a400"/><rect x="30.5" y="9" width="3" height="11" fill="#e8a400"/>',
@@ -215,9 +219,9 @@ function randomStarterAvatar() { return STARTER_AVATARS[require('crypto').random
 // Every avatar, title, border and sticker that exists, with a readable name. Used for the
 // owner's locker, staff gifting and checks on what may be equipped.
 const BASE_COSMETICS = {
-  avatar: [['gold', 'Gold'], ['emerald', 'Emerald']],
-  title: [['newbie', 'Newbie'], ['challenger', 'Challenger'], ['veteran', 'Veteran'], ['champion', 'Champion'], ['elite', 'Elite']],
-  border: [['cyan', 'Cyan'], ['scarlet', 'Scarlet'], ['gold', 'Gold'], ['diamond', 'Diamond']]
+  avatar: [['gold', 'Gold'], ['emerald', 'Emerald'], ['recruiter', 'Recruiter']],
+  title: [['newbie', 'Newbie'], ['challenger', 'Challenger'], ['veteran', 'Veteran'], ['champion', 'Champion'], ['elite', 'Elite'], ['recruiter', 'Recruiter']],
+  border: [['cyan', 'Cyan'], ['scarlet', 'Scarlet'], ['gold', 'Gold'], ['diamond', 'Diamond'], ['recruiter', 'Recruiter']]
 };
 function allCosmetics() {
   const out = { avatar: [...BASE_COSMETICS.avatar, ...STARTER_AVATARS.map((x) => [x.id, x.name + ' (starter)'])], title: [...BASE_COSMETICS.title], border: [...BASE_COSMETICS.border], background: [], sticker: [] };

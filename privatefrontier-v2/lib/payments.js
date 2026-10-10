@@ -170,7 +170,7 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   const f = fin(db);
   // Card-testing protection: at most 5 unpaid orders in an hour.
   const hourAgo = Date.now() - 3600000;
-  if (f.orders.filter((o) => o.userId === user.id && o.status === 'created' && Date.parse(o.createdAt) > hourAgo).length >= 5) return { error: 'Too many unfinished payments. Wait an hour or finish the ones you started.' };
+  if (f.orders.filter((o) => o.userId === user.id && o.status === 'created' && Date.parse(o.createdAt) > hourAgo).length >= 5) return { error: 'You started 5 payments in the last hour that were not finished. Nothing was charged for them. Wait an hour and try again, or contact Support.' };
   const fee = economy.purchaseFee(db, user, providerName, base);
   const surcharge = kind === 'capital' ? 0 : fee.surchargeCents;
   // A fee TokenBlox absorbs must be paid from money it really has, so the Tokens stay fully backed.

@@ -118,13 +118,13 @@ function seed() {
   assert.equal(m.prizeCents,90,'winner receives 0.90 Token from two 0.5 entries');
 })();
 
-(function testPersonalEntryLimit() {
+(function testPersonalEntryLimitRemoved() {
+  // Match preferences were removed (owner decision): an old saved personal maximum no longer
+  // blocks anyone, and only the platform maximum applies.
   const db=seed(),a=db.users.find(u=>u.id==='usr_1'),mate=db.users.find(u=>u.id==='usr_2');
   mate.maxEntryCents=75;
-  const blocked=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'});
-  assert.match(blocked.error,/personal maximum/i);
-  const allowed=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:50,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'});
-  assert.ok(allowed.match);
+  const allowed=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1',rosterChoice:'team_a|usr_2'});
+  assert.ok(allowed.match, allowed.error);
 })();
 
 (function testRematchAndDoubleOffers() {

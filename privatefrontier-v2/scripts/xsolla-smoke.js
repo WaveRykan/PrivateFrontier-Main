@@ -125,7 +125,7 @@ function request(method, pathname, { who = null, form = null, raw = null, header
   return new Promise((resolve, reject) => {
     const body = form ? new URLSearchParams(form).toString() : raw;
     const req = http.request({ host: '127.0.0.1', port: PORT, method, path: pathname, headers: { ...(who ? { cookie: 'pf_session=' + sessions[who] } : {}), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}), ...(body ? { 'content-length': Buffer.byteLength(body) } : {}), ...headers } }, (res) => {
-      let data = ''; res.setEncoding('utf8'); res.on('data', (c) => { data += c; }); res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location || '', body: data }));
+      let data = ''; res.setEncoding('utf8'); res.on('data', (c) => { data += c; }); res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location || '', headers: res.headers, body: data }));
     });
     req.on('error', reject); if (body) req.write(body); req.end();
   });
@@ -289,7 +289,7 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     const before = tokenCalls.length;
     const tryPay = async (pkg) => { const id = await buy('bravo', pkg); const r = await get('bravo', '/wallet/orders/' + id + '/pay'); return { id, r }; };
     let x = await tryPay('pkg_9');
-    assert.match(msgOf(x.r), /could not be opened/);
+    assert.match(msgOf(x.r), /This package cannot be bought right now\. Nothing was charged\./, 'a package missing from the catalog says so');
     assert.match(order(live(), x.id).xsollaError.reason, /no catalog item with SKU "tokenblox_pkg_9"/);
     x = await tryPay('pkg_3');
     assert.match(order(live(), x.id).xsollaError.reason, /no enabled USD price of \$30\.00 \(it has 40 USD\)/);
@@ -528,8 +528,11 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     const admin = (await get('owner', '/admin/finance')).body;
     for (const [, price, sku] of OWNER_PACKAGES) assert.ok(admin.includes('value="' + price + '"') && admin.includes('value="' + sku + '"'), 'Admin → Finance shows ' + price + ' / ' + sku + ' after a reload');
     assert.match(msgOf(await post('owner', '/admin/finance/packages', form)), /Packages saved/, 'saving the reloaded form again works');
-    const shopPage = (await get('golf', '/wallet/buy')).body;
-    for (const [, price] of OWNER_PACKAGES) assert.ok(shopPage.includes('$' + price), 'the website shows $' + price);
+    const walletPage = await get('golf', '/wallet');
+    const shopPage = walletPage.body.slice(walletPage.body.indexOf('id="tokenPop"'));
+    for (const [, price] of OWNER_PACKAGES) assert.ok(shopPage.includes('$' + price), 'the Wallet pop-up shows $' + price);
+    // The checkout form ends on Xsolla's Pay Station, so the security policy must allow it there.
+    assert.match(String(walletPage.headers['content-security-policy'] || ''), /form-action [^;]*https:\/\/sandbox-secure\.xsolla\.com/, 'checkout may continue to Xsolla');
     const before = journal.balance(live(), 'revenue:token_markup');
     const orders = {};
     for (const [i, [t, price, sku]] of OWNER_PACKAGES.entries()) {

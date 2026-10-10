@@ -160,7 +160,7 @@ function resolveRosterChoice(db,user,value){
 function eligibleCompetitiveUser(user,entryCents,db){
   if(!user||user.bannedAt||['restricted','suspended'].includes(String(user.accountStanding||'good')))return false;
   const globalMax=Number(db.settings.maximumEntryCents||100000);
-  const personalMax=Number(user.maxEntryCents||globalMax);
+  const personalMax=globalMax; // personal maximum entries were removed with Match preferences (owner decision)
   return Number(entryCents)<=Math.min(globalMax,personalMax)&&entryBalance(db,user.id,backedMatchesNow(db))>=Number(entryCents);
 }
 function queuePlatformCompatible(a,b){
@@ -496,26 +496,8 @@ function owed(db,userId,cents,matchId,reason){
   const f=require('./financeAdmin').ensure(db);f.receivables=Array.isArray(f.receivables)?f.receivables:[];
   f.receivables.push({id:id('rcv'),userId,amountCents:cents,matchId,reason,createdAt:now(),settledAt:null});
 }
-function qualifyReferrals(db,userId){
-  const referral=db.referrals.find(r=>r.referredUserId===userId&&r.status==='pending');
-  if(!referral)return;
-  // Only settled matches with an entry count: a free match costs nothing, so it never qualifies a referral.
-  const completed=db.matches.filter(m=>m.status==='settled'&&!m.free&&Number(m.entryCents||0)>0&&participant(m,userId)).length;
-  const user=db.users.find(u=>u.id===userId);
-  if(!user?.discordId||completed<1)return;
-  referral.status='qualified';referral.qualifiedAt=now();
-  referral.rewardCents=Math.max(0,Number(db.settings.referralRewardCents||0));
-  if(referral.rewardCents>0){
-    // A referral reward is a backed grant from business funds. When TokenBlox cannot back it,
-    // it is recorded as not paid (never as unbacked Tokens).
-    const economy=require('./economy');
-    const held=economy.reserve(db,{key:'referral:'+referral.id,amountCents:referral.rewardCents,from:'business',reason:'Referral reward'});
-    if(held.error){referral.rewardStatus='unfunded';referral.rewardNote=held.error;referral.rewardCents=0;}
-    else{const paid=economy.payFromReserve(db,'referral:'+referral.id,{userId:referral.referrerUserId,amountCents:referral.rewardCents,type:'referral_reward',fundingRef:'referral:'+referral.id,idemKey:'referral:'+referral.id,note:'Qualified referral reward',ledgerRefs:{referralId:referral.id}});referral.rewardStatus=paid.ok?'paid':'unfunded';}
-  }
-  notify(db,referral.referrerUserId,'referral','Referral qualified',referral.rewardCents>0?('You earned '+money(referral.rewardCents)+' for a qualified referral.'):'A referred player completed legitimate verified activity.','/referrals');
-  audit(db,{actorUserId:userId,action:'referral_qualified',targetType:'referral',targetId:referral.id,after:{rewardCents:referral.rewardCents}});
-}
+// Referrals qualify after a Roblox link and 3 finished matches; prizes at 5/10/20/30 friends (lib/referrals.js).
+function qualifyReferrals(db,userId){return require('./referrals').qualify(db,userId);}
 // Tickets nobody claimed within 30 minutes close by themselves (TokenBlox Bot closes the
 // Discord room as for any resolved ticket). Returns true when something changed.
 // Staff tools for a ticket waiting in the queue (website and TokenBlox Bot share them).
@@ -678,7 +660,7 @@ function createMatch(db,user,raw={},opts={}){
     if(problem)return {error:problem};
   }
   const min=Number(db.settings.minimumEntryCents||50),globalMax=Number(db.settings.maximumEntryCents||100000);
-  const rosterMax=Math.min(...creatorPlayerIds.map(uid=>{const u=db.users.find(x=>x.id===uid);return Number(u?.maxEntryCents||globalMax)}),globalMax);
+  const rosterMax=globalMax;
   const max=Math.min(globalMax,rosterMax);
   const invalid=!db.settings.modes.includes(mode)?'Invalid mode.'
     :!db.settings.regions.includes(region)?'Invalid region.'
@@ -687,7 +669,6 @@ function createMatch(db,user,raw={},opts={}){
     :free?''
     :!Number.isInteger(entryCents)||entryCents<min?'Minimum entry is '+money(min)+'.'
     :entryCents>globalMax?'Entry exceeds the platform maximum.'
-    :entryCents>max?'Entry exceeds a roster member’s personal maximum entry setting.'
     :coverMate&&bal(user.id)<entryCents*2?'To cover your teammate you need '+money(entryCents*2)+' available (both entries).'
     :!coverMate&&creatorPlayerIds.some(uid=>bal(uid)<entryCents)?'Every player on your roster needs at least '+money(entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.'
     :'';
@@ -994,16 +975,8 @@ async function handle(ctx){
     notify(db,auth.user.id,'security','Display name changed','Your TokenBlox display name changed from '+before+' to '+displayName+'.','/settings');
     saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Display name saved.')),true;
   }
-  if(req.method==='POST'&&pathname==='/settings/preferences'){
-    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req),platform=String(body.platform||''),region=String(body.region||'');
-    if(!['pc','mobile','both'].includes(platform)||!db.settings.regions.includes(region))return redirect(res,'/settings?msg='+encodeURIComponent('Invalid preferences.')),true;
-    const rawMax=String(body.maxEntryTokens||'').trim();
-    const maxEntryCents=rawMax===''?null:Math.round(Number(rawMax)*100);
-    if(maxEntryCents!==null&&(!Number.isInteger(maxEntryCents)||maxEntryCents<Number(db.settings.minimumEntryCents||50)||maxEntryCents>Number(db.settings.maximumEntryCents||100000)))return redirect(res,'/settings?msg='+encodeURIComponent('Personal maximum entry must be within the platform entry limits.')),true;
-    const before={platformPreference:auth.user.platformPreference,mainRegion:auth.user.mainRegion,acceptableRegions:auth.user.acceptableRegions,maxEntryCents:auth.user.maxEntryCents};
-    auth.user.platformPreference=platform;auth.user.mainRegion=region;auth.user.acceptableRegions=formValues(body,'acceptableRegion').filter(x=>db.settings.regions.includes(x));auth.user.maxEntryCents=maxEntryCents;
-    audit(db,{actorUserId:auth.user.id,action:'preferences_updated',targetType:'user',targetId:auth.user.id,before,after:{platformPreference:platform,mainRegion:region,acceptableRegions:auth.user.acceptableRegions,maxEntryCents}});saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Preferences saved.')),true;
-  }
+  // Match preferences (platform, regions, personal maximum entry) were removed from Settings
+  // (owner decision, October 2026); saved values stay in the record but nothing uses them.
   if(req.method==='POST'&&pathname==='/settings/notifications'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
     auth.user.notificationPreferences={
@@ -1428,7 +1401,7 @@ async function handle(ctx){
   // Stickers, Profile tools and gifts (VIP) in the Shop.
   if(req.method==='POST'&&['/shop/sticker','/shop/tool','/shop/gift'].includes(pathname)){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
-    const back=pathname==='/shop/sticker'?'/shop?tab=stickers':pathname==='/shop/tool'?'/shop?tab=tools':'/shop?tab='+({avatar:'avatars',title:'titles',border:'borders',sticker:'stickers'}[String(body.kind)]||'avatars');
+    const back=pathname==='/shop/sticker'?'/shop?tab=stickers':pathname==='/shop/tool'?'/shop?tab=tools':'/shop?tab='+({avatar:'avatars',title:'titles',border:'borders',background:'backgrounds',sticker:'stickers'}[String(body.kind)]||'avatars');
     const go=(msg,extra='')=>redirect(res,back+'&msg='+encodeURIComponent(msg)+extra);
     if(featurePaused(db,'shop'))return go('The shop is paused for maintenance.'),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return go('Your account cannot buy items right now.'),true;
@@ -1695,7 +1668,6 @@ async function handle(ctx){
     }
     const joinLimit=matchLimitBlock(db,joinerPlayerIds,match.id);
     if(joinLimit)return redirect(res,'/matches/'+match.id+'?'+matchLimitQuery(joinLimit,auth.user.id)),true;
-    if(joinerPlayerIds.some(uid=>{const u=db.users.find(x=>x.id===uid);return u?.maxEntryCents&&Number(match.entryCents)>Number(u.maxEntryCents)}))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('This entry exceeds a roster member’s personal maximum entry setting.')),true;
     const coverMate=match.mode==='2v2'&&String(body.teammateEntry||'')==='cover'&&joinerTeammate;
     if(isCashMatch(match)){const problem=require('./cash').stakeProblem(db,auth.user,Number(match.entryCents)*(coverMate?2:1),{req,testOverride:Boolean(match.cashTest)});if(problem)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(problem)),true;}
     if(coverMate&&entryBalance(db,auth.user.id,isCashMatch(match))<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
@@ -1754,7 +1726,6 @@ async function handle(ctx){
       if(m.source==='tournament'||m.tournamentId){
         addSystem(m,'@'+auth.user.username+' is ready for the tournament match.','ready',auth.user.id);
       }else if(!hasEntryLock(db,m.id,auth.user.id)&&!coveredBy(m,auth.user.id)){
-        if(auth.user.maxEntryCents&&Number(m.entryCents)>Number(auth.user.maxEntryCents))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This entry is above your personal maximum entry setting. Change it in Settings if you still want to play.')),true;
         if(entryBalance(db,auth.user.id,isCashMatch(m))<Number(m.entryCents||0))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You need '+money(m.entryCents)+' available before you can Ready.')),true;
         {const r=lockEntry(db,m,auth.user,Number(m.entryCents||0),'Entry locked on Ready',{req});if(r.error)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(r.error)),true;}
         addSystem(m,'@'+auth.user.username+(isFreeMatch(m)?' is ready.':' committed '+money(m.entryCents)+' and is ready.'),'ready',auth.user.id);

@@ -14,6 +14,17 @@ function applyNonce(html, nonce) {
   return String(html).split(CSP_MARK).join(nonce);
 }
 
+// Payment pages a checkout form ends on. "Continue to secure payment" posts to /wallet/buy, which
+// redirects to /wallet/orders/:id/pay and from there to the provider's payment page; browsers
+// apply form-action to every step of that chain, so without these the payment page never opens.
+// Only providers that are switched on (their credentials set) are listed.
+function checkoutOrigins() {
+  const out = [];
+  try { if (require('./xsolla').configured()) out.push('https://secure.xsolla.com', 'https://sandbox-secure.xsolla.com'); } catch {}
+  try { const paydo = require('./paydo'); if (paydo.configured()) out.push(new URL(paydo.config().checkoutBase).origin); } catch {}
+  return out;
+}
+
 function policy(nonce) {
   return [
     "default-src 'self'",
@@ -25,7 +36,7 @@ function policy(nonce) {
     "media-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'none'",
-    "form-action 'self' https://discord.com https://apis.roblox.com https://authorize.roblox.com https://id.twitch.tv https://x.com https://twitter.com",
+    ["form-action 'self' https://discord.com https://apis.roblox.com https://authorize.roblox.com https://id.twitch.tv https://x.com https://twitter.com", ...checkoutOrigins()].join(' '),
     "frame-ancestors 'self'"
   ].join('; ');
 }
@@ -37,4 +48,4 @@ function jsonForScript(value) {
     .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 }
 
-module.exports = { CSP_MARK, newNonce, applyNonce, policy, jsonForScript };
+module.exports = { CSP_MARK, newNonce, applyNonce, policy, checkoutOrigins, jsonForScript };

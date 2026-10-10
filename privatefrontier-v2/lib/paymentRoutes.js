@@ -1,6 +1,6 @@
 // Player payment routes and the provider webhook (phase F4).
 //   POST /api/payments/webhook/:provider   signed provider events (no session, no browser)
-//   GET  /wallet/buy                       packages (only while real money is on)
+//   GET  /wallet/buy                       opens the Wallet pop-up (the old page is gone)
 //   POST /wallet/buy                       creates an order and sends the player to the provider
 //   GET  /wallet/orders/:id                the player's own order (and a bought gift card code)
 //   GET  /wallet/orders/:id/pay            PayDo: creates the invoice and opens PayDo's checkout
@@ -40,16 +40,19 @@ async function handle(ctx) {
   if (pathname === '/wallet/buy') {
     const auth = requireUser(req, res, db); if (!auth) return true;
     const open = fa.tokenSalesActive(db);
-    if (req.method === 'GET') return send(res, 200, views.buyPage(db, auth.user, open, url.searchParams.get('msg') || '')), true;
+    // Buying happens in the Wallet pop-up only: the old full page is gone, and its address (old
+    // links, the Shop's Tokens tab, PayDo's product link) opens the pop-up on the Wallet page.
+    const popup = (msg, pkg) => '/wallet?buy=1' + (pkg ? '&package=' + encodeURIComponent(pkg) : '') + (msg ? '&msg=' + encodeURIComponent(msg) : '');
+    if (req.method === 'GET') return redirect(res, popup('', /^pkg_[A-Za-z0-9_]{1,40}$/.test(url.searchParams.get('package') || '') ? url.searchParams.get('package') : '')), true;
     if (req.method !== 'POST') return false;
     const body = await parseBody(req);
-    if (!open) return redirect(res, '/wallet/buy?msg=' + encodeURIComponent('Buying Tokens is not available yet.')), true;
+    if (!open) return redirect(res, popup('Buying Tokens is not available yet. Nothing was charged.')), true;
     const blocked = countryBlock(db, req, auth.user, body.kind === 'giftcard' ? 'giftcard_purchase' : 'token_purchase');
-    if (blocked) return redirect(res, '/wallet/buy?msg=' + encodeURIComponent(blocked)), true;
-    if (body.acceptTerms !== '1') return redirect(res, '/wallet/buy?msg=' + encodeURIComponent('Accept the payment terms first.')), true;
+    if (blocked) return redirect(res, popup(blocked)), true;
+    if (body.acceptTerms !== '1') return redirect(res, popup('Accept the payment and wallet terms to continue.')), true;
     const version = require('./terms').accept(db, auth.user, 'payments', req);
     const r = payments.createOrder(db, auth.user, { packageId: String(body.packageId || ''), kind: body.kind === 'giftcard' ? 'giftcard' : 'tokens', providerName: String(body.provider || ''), termsVersion: version });
-    if (r.error) return redirect(res, '/wallet/buy?msg=' + encodeURIComponent(r.error)), true;
+    if (r.error) return redirect(res, popup(r.error)), true;
     saveDb(db);
     return redirect(res, r.url), true;
   }
@@ -110,7 +113,7 @@ async function handle(ctx) {
         // Xsolla support; the player sees a plain message.
         console.error('[xsolla] checkout for ' + order.id + ' failed:', JSON.stringify(r.detail || r.error));
         await require('./security').serialize(async () => { const { live, o } = fresh(); if (!o) return; o.xsollaError = { at: new Date().toISOString(), message: r.error, ...(r.detail || {}) }; saveDb(live); });
-        return back(/residence/.test(r.error) ? r.error : 'The payment page could not be opened. Try again in a minute.');
+        return back(xsolla.playerMessage(r, order.id));
       }
       await require('./security').serialize(async () => { const { live, o } = fresh(); if (!o) return; o.xsollaToken = r.token; o.xsollaTokenAt = new Date().toISOString(); delete o.xsollaError; if (r.orderId && !o.xsollaOrderId) o.xsollaOrderId = r.orderId; saveDb(live); });
       return redirect(res, r.url), true;
@@ -121,7 +124,7 @@ async function handle(ctx) {
     invoiceInFlight.add(order.id);
     let r;
     try { r = await paydo.createInvoice(order); } finally { invoiceInFlight.delete(order.id); }
-    if (r.error) { console.error('[paydo]', r.error); return back('The payment page could not be opened. Try again in a minute.'); }
+    if (r.error) { console.error('[paydo]', r.error); return back('The payment page could not be opened. Nothing was charged. Try again in a minute, or contact Support if it keeps happening.'); }
     const invoiceId = await require('./security').serialize(async () => {
       const { live, o } = fresh(); if (!o) return r.invoiceId;
       if (!o.providerInvoiceId) { o.providerInvoiceId = r.invoiceId; o.invoiceCreatedAt = new Date().toISOString(); saveDb(live); }
