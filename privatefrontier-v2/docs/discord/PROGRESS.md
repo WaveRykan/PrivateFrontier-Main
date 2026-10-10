@@ -187,7 +187,7 @@ Each question has a recommended answer. The owner may reply "use your recommenda
     - writes run in `atomically()`, which restores all of them if anything throws;
     - duplicate and concurrent reversals apply once.
   - Notices: waiting or approval-needing credits no longer say "added". Players are told pending, waiting for approval, approved, added (after the credit is recorded), cancelled or not approved.
-  - Decision 6: `BONUS_LEDGER_POSTGRES_PLAN.md` holds the risk review and the migration plan. **Plan only, awaiting approval.**
+  - Decision 6: `BONUS_LEDGER_POSTGRES_PLAN.md` holds the risk review and the migration plan. **Plan only.** Approved in principle on 2026-10-10 with synthetic data only; the rollback plan was strengthened (section 4a) and must be reviewed before implementation or any production migration.
   - Tests: `promo-smoke` (151 checks).
 - 2026-10-10: Fixes after the independent review and the Discord verification sweep (PR B and PR C parts):
   - CI failure (`match-ready alert mentions the player`): a notice from before the alert opt-in was sent when registration, opt-in and thread creation fell in the same millisecond. Fixed with `discordAlerts.noticeFloorId`; the test forces the same-millisecond case.
