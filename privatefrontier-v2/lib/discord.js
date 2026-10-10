@@ -90,6 +90,7 @@ function giveawayMessage(db, g) {
     { name: 'Status', value: status, inline: true }
   ];
   if (type === 'bonus') fields.push({ name: 'About Bonus Tokens', value: 'Promotional Tokens: they cannot be withdrawn or cashed out.', inline: false });
+  if (open) fields.push({ name: 'Checked at the draw', value: G.drawRuleText(g), inline: false });
   if (G.LOCATION_CHECKED.has(type) && open) fields.push({ name: 'How to enter', value: 'Press Participate. This prize is limited by country: TokenBlox uses the location verified on your recent TokenBlox visits. If it is missing or out of date, you finish the entry on TokenBlox.', inline: false });
   if (g.status === 'ended') {
     const unpaid = new Set(g.unpaidWinnerIds || []), late = new Set(g.latePaidIds || []);
@@ -221,7 +222,7 @@ function giveawayInteract(db, user, g) {
   if (!user) return noAccount();
   if (!require('./onboarding').robloxConnected(user)) return needsRoblox('participate');
   const r = G.enter(db, user, g, { via: 'discord' });
-  if (r.ok) return { changed: true, ...reply('🎉 You\'re entered!', ['You\'ve successfully joined **' + g.title + '**!', 'Good luck! Winners will be announced when the giveaway ends.'], { color: COLORS.ended, buttons: [view] }) };
+  if (r.ok) return { changed: true, ...reply('🎉 You\'re entered!', ['You\'ve successfully joined **' + g.title + '**!', 'Good luck! Winners will be announced when the giveaway ends.', G.drawRuleText(g)], { color: COLORS.ended, buttons: [view] }) };
   const answers = {
     already: ['✅ Already participating', ['You\'re already entered in **' + g.title + '**. Good luck!']],
     ended: ['⌛ Giveaway ended', ['**' + g.title + '** has already ended, so it can\'t take new entries.']],
