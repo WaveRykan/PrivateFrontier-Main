@@ -559,26 +559,37 @@ function regularHostLinkWatch(db,nowMs=Date.now()){
   }
   return changed;
 }
-// Ready timer of a regular match (owner decision, October 2026: 4 minutes). When the side
-// that joined has not pressed Ready in time, that side is removed: their locked entries go back
-// and the match is open again for a new opponent (the host can also cancel). Matches with no open
-// slot to give back (challenges, Rematch / Double, cash-prize matches) are cancelled and refunded
-// as before; so is a match whose joining side is ready but whose host side is not.
-function removeUnreadyJoiners(db,match){
-  const ready=new Set(match.readyUserIds||[]),joiners=sideIds(match,'joiner');
-  const joinersReady=joiners.length>0&&joiners.every(uid=>ready.has(uid));
-  if(joinersReady||match.invitedUserId||match.challenge||match.rematchOf||isCashMatch(match))return refund(db,match,'Ready check expired before both players confirmed');
-  for(const uid of joiners)if(entryHeld(db,match.id,uid)>0)require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:'Removed: did not press Ready in time'});
+// Regular match before the start (owner decisions, October 2026). The host's match lives until
+// its open-match time runs out (openMatchExpiryMs, counted from creation; players joining or
+// leaving do not change it). The side that joins has 4 minutes (readyTimeoutSeconds) to press
+// Ready; if it has not, it is removed. It can also leave by itself at any time before the start.
+// Either way its locked entries go back and the host's match is open again. Matches with no open
+// slot to give back (challenges, Rematch / Double, cash-prize matches) keep the old behaviour:
+// cancelled and refunded when the ready timer ends.
+const NO_OPEN_SLOT=(match)=>Boolean(match.invitedUserId||match.challenge||match.rematchOf||isCashMatch(match));
+function removeJoiners(db,match,{left=false,actor=null}={}){
+  const joiners=sideIds(match,'joiner');
+  if(match.status!=='ready'||!joiners.length)return false;
+  for(const uid of joiners)if(entryHeld(db,match.id,uid)>0)require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:left?'Left the match before the start':'Removed: did not press Ready in time'});
   if(match.coveredBy)for(const uid of joiners)delete match.coveredBy[uid];
-  match.readyKicks=[...(match.readyKicks||[]),{userIds:joiners,at:now()}];
+  if(!left)match.readyKicks=[...(match.readyKicks||[]),{userIds:joiners,at:now()}];
   match.joinerId=null;match.joinerPlayerIds=[];match.joinerTeamId=null;match.status='waiting';match.readyExpiresAt=null;
   match.readyUserIds=(match.readyUserIds||[]).filter(uid=>!joiners.includes(uid));
-  match.openExpiresAt=new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings?.openMatchExpiryMinutes||20)))*60000).toISOString();
-  addSystem(match,'The opponent did not press Ready in time and was removed. Their entry was returned and the match is open for a new opponent.','ready_kick');
-  for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined','Opponent removed','Your opponent did not press Ready in time and was removed. The match is open again; you can wait for a new opponent or cancel it.','/matches/'+match.id);
-  for(const uid of joiners)notify(db,uid,'match_joined','Removed from the match','You did not press Ready in time, so you were removed from the match. Your entry was returned.','/matches');
-  audit(db,{actorUserId:null,action:'match_ready_kick',targetType:'match',targetId:match.id,after:{removed:joiners}});
+  addSystem(match,left?'The opponent left before the start. Their entry was returned and the match is open for a new opponent.':'The opponent did not press Ready in time and was removed. Their entry was returned and the match is open for a new opponent.',left?'opponent_left':'ready_kick');
+  for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined',left?'Opponent left':'Opponent removed',(left?'Your opponent left before the start.':'Your opponent did not press Ready in time and was removed.')+' The match stays open until its time runs out; you can wait for a new opponent or cancel it.','/matches/'+match.id);
+  for(const uid of joiners)notify(db,uid,'match_joined',left?'You left the match':'Removed from the match',left?'You left the match before the start. Your entry was returned.':'You did not press Ready in time, so you were removed from the match. Your entry was returned.','/matches');
+  audit(db,{actorUserId:actor,action:left?'match_left_before_start':'match_ready_kick',targetType:'match',targetId:match.id,after:{removed:joiners}});
   return true;
+}
+function readyTimerEnded(db,match){
+  const ready=new Set(match.readyUserIds||[]),joiners=sideIds(match,'joiner');
+  const allReady=matchPlayerIds(match).every(uid=>ready.has(uid));
+  if(allReady)return false;
+  if(NO_OPEN_SLOT(match))return refund(db,match,'Ready check expired before both players confirmed');
+  // The joining side is ready and only the host is not: nothing happens; the opponent can leave,
+  // and the match ends when its open-match time runs out.
+  if(joiners.length&&joiners.every(uid=>ready.has(uid)))return false;
+  return removeJoiners(db,match);
 }
 function applyDeadlines(db,match){
   let changed=false;
@@ -589,11 +600,16 @@ function applyDeadlines(db,match){
   if(match.visibility!=='private'&&match.status==='waiting'&&!match.tournamentId&&Date.now()>openMatchExpiryMs(db,match)){
     changed=refund(db,match,'Nobody joined in time, so the match expired')||changed;
   }
+  // The host's match time also runs while someone sits in the ready check: a match that has not
+  // started when its time runs out ends, and everyone gets their entry back.
+  if(match.visibility!=='private'&&match.status==='ready'&&!match.tournamentId&&!NO_OPEN_SLOT(match)&&Date.now()>openMatchExpiryMs(db,match)){
+    changed=refund(db,match,'The match did not start before its time ran out')||changed;
+  }
   if(match.status==='ready'&&match.readyExpiresAt&&Date.now()>new Date(match.readyExpiresAt).getTime()){
-    // Regular matches remove a joining side that did not Ready (removeUnreadyJoiners); tournament
+    // Regular matches remove a joining side that did not Ready (readyTimerEnded); tournament
     // matches keep their own no-show flow (the tournament engine reads the refund reason).
     if(isTournamentMatch(match))changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
-    else changed=removeUnreadyJoiners(db,match)||changed;
+    else changed=readyTimerEnded(db,match)||changed;
   }
   // No-show claim (matches that started without a ready check): if the other side does not
   // press "I'm here" in time, the side that claimed wins. Tournament matches (owner answer,
@@ -1775,6 +1791,11 @@ async function handle(ctx){
     if(!m||!participant(m,auth.user.id)||!['waiting','ready'].includes(m.status))return redirect(res,'/matches?msg='+encodeURIComponent('This match can no longer be cancelled before start.')),true;
     if(m.source==='tournament'||m.tournamentId)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Tournament matches cannot be cancelled by players. Staff can resolve a no-show or forfeit.')),true;
     if(m.status==='waiting'&&m.creatorId!==auth.user.id)return redirect(res,'/matches/'+m.id),true;
+    // The side that joined leaves (entry back, the host's match stays open); the host cancels.
+    if(m.status==='ready'&&sideIds(m,'joiner').includes(auth.user.id)&&!NO_OPEN_SLOT(m)){
+      removeJoiners(db,m,{left:true,actor:auth.user.id});saveDb(db);
+      return redirect(res,'/matches?msg='+encodeURIComponent('You left the match. Your entry was returned.')),true;
+    }
     refund(db,m,m.status==='waiting'?'Host cancelled before an opponent joined':'A player cancelled during the ready check');
     audit(db,{actorUserId:auth.user.id,action:'match_cancelled_before_start',targetType:'match',targetId:m.id});
     saveDb(db);
@@ -2895,4 +2916,4 @@ function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(au
 const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={regularHostLinkWatch,removeUnreadyJoiners,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={regularHostLinkWatch,removeJoiners,readyTimerEnded,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

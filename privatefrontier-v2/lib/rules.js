@@ -11,7 +11,7 @@ const GENERAL_RULES = [
   'Account sharing, impersonating another player, or using an unapproved substitute during a match is prohibited.',
   'Match fixing, intentionally losing, and cooperating with opponents to manipulate results or prizes are prohibited.',
   'Players must report their results accurately and within the platform\'s reporting deadline. Disputed results are reviewed by staff.',
-  'A player who joins a match must press Ready within 4 minutes, or they are removed from the match and their entry is returned. The host can cancel the match before it starts.',
+  'A player who joins a match must press Ready within 4 minutes, or they are removed from the match and their entry is returned. Before the match starts, the player who joined can leave and the host can cancel. A match that has not started when its time runs out ends, and everyone gets their entry back.',
   'Record your matches. Without a recording, staff can still review a dispute, but it may not be decided in your favour.',
   'Harassment, slurs and threats are prohibited in match chat, in game and anywhere on TokenBlox.',
   'Alternate accounts are prohibited, and so is using a VPN or similar tool to get around a ban or a country restriction.'

@@ -119,7 +119,7 @@ assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the la
   const page = html.rulesPage(d, null);
   assert.ok(page.includes('<h3>Game rules</h3>') && !/Frontier rules/.test(page), 'the rules card is called Game rules');
   assert.equal(rules.generalRules(d).length, 13, 'thirteen general rules');
-  assert.ok(/press Ready within 4 minutes, or they are removed from the match/.test(rules.generalRules(d)[9]), 'the ready rule matches the system (removed after 4 minutes)');
+  assert.ok(/press Ready within 4 minutes, or they are removed from the match[\s\S]*the player who joined can leave and the host can cancel/.test(rules.generalRules(d)[9]), 'the ready rule matches the system (removed after 4 minutes)');
   assert.equal(rules.gameRules(d, 'frontier').length, 11, 'eleven game rules');
   assert.ok(/may use a public server[\s\S]*unless both sides agree otherwise in the match chat/.test(rules.gameRules(d, 'frontier')[10]), 'the public server rule');
   assert.ok(/TokenBlox randomly selects the host/.test(rules.gameRules(d, 'frontier')[0]) && !/always the host/.test(page), 'the host rule matches random tournament hosts');
