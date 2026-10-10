@@ -6656,3 +6656,28 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
   .sp-form .support-category small{display:none}
   .sp-recent{display:none}
 }
+
+/* ---- Discord project: giveaway prize types (gw-*) and the owner's Discord panel (dc-*) ---- */
+.gw-type{font-style:normal;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(47,123,255,.14);color:var(--ink-2,#cfd6e4)}
+.gw-type-cash{background:rgba(38,194,129,.16);color:#7be0b0}
+.gw-type-giftcard{background:rgba(245,165,36,.16);color:#f5c76a}
+.gw-type-bonus{background:rgba(160,110,255,.18);color:#c9b0ff}
+.gw-top{flex-wrap:wrap;gap:6px}
+.gw-desc{margin:4px 0 8px;font-size:13px;color:var(--ink-3);line-height:1.45}
+.gw-cond{margin:6px 0 0;font-size:12px;color:var(--ink-3);line-height:1.4}
+.gw-usd,.gw-card-ico{font-size:20px;font-weight:800;color:var(--gold)}
+.gw-desc-field{grid-column:1/-1}
+.gw-desc-field textarea{min-height:56px;resize:vertical}
+.gw-total{margin:0 16px 12px;font-size:13px;color:var(--ink-3)}
+.gw-switch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:0 16px 12px}
+@media(max-width:700px){.gw-switch-grid{grid-template-columns:1fr}}
+.gw-switches,#gw-prizes{margin-top:14px}
+.gw-manual{display:flex;gap:6px;margin-top:6px}
+.gw-manual input{min-width:0;flex:1}
+.dc-status{display:grid;gap:6px}
+.dc-item{display:flex;flex-direction:column;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.04)}
+.dc-item small{font-size:12px;color:var(--ink-3)}
+.gw-switches>button{margin:0 16px 16px}
+.gw-prize-gift{flex-wrap:wrap;row-gap:2px}
+.gw-prize-gift b{font-size:17px;line-height:1.25}
+.gw-prize-gift small{flex-basis:100%;padding-left:30px}

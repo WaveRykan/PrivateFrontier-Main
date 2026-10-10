@@ -13,8 +13,8 @@ The owner's standing rules:
 | Phase | State | PR | Notes |
 |---|---|---|---|
 | 1 Audit and design | **Done, owner answered every question (2026-10-10)** | A (docs, #74) | `DESIGN.md`, decisions below |
-| 2 Discord infrastructure | Not started | B | Unblocked |
-| 3 Giveaways (4 prize types) | Not started | B | Unblocked |
+| 2 Discord infrastructure | **Built, tests pass, waiting for review** | B | `lib/discord.js`, bot `src/sync/*` |
+| 3 Giveaways (4 prize types) | **Built, tests pass, waiting for review** (Bonus type waits for Phase 7) | B | `lib/giveaways.js`, `lib/giftshop.js` |
 | 4 Tournaments (announce, register, check-in) | Not started | C | |
 | 5 Host, links, My Match, alert threads | Not started | C | Unblocked |
 | 6 Warnings, next round, replacement | Not started | C | Unblocked |
@@ -118,3 +118,9 @@ Each question has a recommended answer. The owner may reply "use your recommenda
 ## Log
 - 2026-10-10: Phase 1 audit (bot, giveaways, gift store, tournaments, finance) and design written. No code changes.
 - 2026-10-10: Owner answered all 17 questions (table above). Phase 2 starts next.
+- 2026-10-10: Phases 2 + 3 built (PR B):
+  - Website: `lib/discord.js` (settings Off/Test/Live, giveaway embed, outbox with lease + hash + 10 s debounce, link/edited/missing/failed, private button answers), bot API routes in `server.js` (`/api/bot/discord/*`, Discord block on the support outbox poll), owner panel Admin → Platform → Discord.
+  - Giveaways: prize types tokens/bonus/cash/giftcard with owner switches (`settings.giveaways.prizeTypes`), staff mint limit check, Real Money via `reserved:giveaway:<id>` → winner cash hold, gift cards via code reservations (`giftshop.reserveCodes/releaseCodes/giveReservedCode`, owner swap / fulfil by hand), winner notices are `giveaway_won` (no DM), website entry for cash/gift card checks location, new country feature `giveaway_cash` (blocked by default).
+  - Bot: `src/sync/announcements.js`, `src/sync/interactions.js`, wired in `src/index.js`; tests `privatefrontier-bot/test/discord-e2e.js` with `test/mock-discord.js`.
+  - Tests: `npm run test:discord` (94 checks), `npm run test:discord-e2e` (26 checks, real server + mock Discord).
+  - Bonus Token giveaways stay locked until the Bonus ledger (`lib/promo.js`, Phase 7) exists: `giveaways.bonusReady()`.

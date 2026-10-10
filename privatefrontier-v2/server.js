@@ -16,6 +16,7 @@ const views = require('./lib/html');
 const v9 = require('./lib/v9');
 const tournamentEngine = require('./lib/tournaments');
 const runtime = require('./lib/runtime');
+const discordSync = require('./lib/discord');
 const moderation = require('./lib/moderation');
 const progression = require('./lib/progression');
 const shop = require('./lib/shop');
@@ -1044,7 +1045,33 @@ async function handler(req, res) {
         .slice(0, 50)
         .map((r) => ({ version: Number(r.discordQueueVersion || 0), remove: !supportLib.inQueue(r), request: supportBotView(db, r) }));
 
-      return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests });
+      // Discord announcements ride on this same poll, so the integration adds no new polling loop.
+      const discordBox = discordSync.outbox(db);
+      if (discordBox.changed) saveDb(db);
+      return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests, discord: { mode: discordBox.mode, posts: discordBox.posts, edits: discordBox.edits } });
+    }
+
+    // ---- Discord giveaway / tournament announcements and buttons (lib/discord.js) ----
+    if (req.method === 'GET' && pathname === '/api/bot/discord/outbox') {
+      const box = discordSync.outbox(db);
+      if (box.changed) saveDb(db);
+      return sendJson(res, 200, { mode: box.mode, posts: box.posts, edits: box.edits });
+    }
+    const discordAnnounce = pathname.match(/^\/api\/bot\/discord\/announce\/(giveaway|tournament)\/((?:gvw|trn)_[a-f0-9]+)\/(link|edited|missing|failed)$/);
+    if (req.method === 'POST' && discordAnnounce) {
+      const body = await parseJsonBody(req);
+      const [, kind, itemId, step] = discordAnnounce;
+      const result = step === 'link' ? discordSync.linked(db, kind, itemId, body) : step === 'edited' ? discordSync.edited(db, kind, itemId, body) : step === 'missing' ? discordSync.missing(db, kind, itemId, body) : discordSync.failed(db, kind, itemId, body);
+      if (result.ok) saveDb(db);
+      return sendJson(res, result.status || 200, result);
+    }
+    if (req.method === 'POST' && pathname === '/api/bot/discord/interact') {
+      const body = await parseJsonBody(req);
+      const wait = rateLimitWait('discord-press:' + String(body.discordId || ''), 20, 10000);
+      if (wait) return sendJson(res, 200, { reply: discordSync.reply('Slow down', ['You pressed buttons very quickly. Try again in a few seconds.']) });
+      const out = discordSync.interact(db, body);
+      if (out.changed) saveDb(db);
+      return sendJson(res, out.status, out.body);
     }
 
     // Queue cards: where the bot posted a ticket's card, and when it changed or removed it.

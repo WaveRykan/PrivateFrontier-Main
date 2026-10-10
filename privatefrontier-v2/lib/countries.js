@@ -26,7 +26,8 @@ const FEATURES = [
   ['cash_match', 'Cash-prize matches', true, false],
   ['withdrawal', 'Withdrawals', true, false],
   ['tournaments', 'Tournaments', false, true],
-  ['tips', 'Tips', false, true]
+  ['tips', 'Tips', false, true],
+  ['giveaway_cash', 'Real-Money giveaways', true, false]
 ];
 const FEATURE_KEYS = FEATURES.map(([k]) => k);
 const MONEY = new Set(FEATURES.filter(([, , money]) => money).map(([k]) => k));

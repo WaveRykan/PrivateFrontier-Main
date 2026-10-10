@@ -949,6 +949,32 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/Winners%20drawn/.test(drawn.headers.location || '')) problems.push('drawing the giveaway failed: ' + drawn.headers.location);
     await page('player', '/transactions', 200, (r) => assert.match(visibleText(r.body), /Giveaway: Smoke drop/, 'the prize is in the winner\'s transactions'));
   }
+  // Discord project: giveaway prize types (owner switches) and the Discord panel (ships Off).
+  {
+    const auth = { authorization: 'Bearer ' + BOT_KEY };
+    await page('admin', '/giveaways', 200, (r) => { assert.match(r.body, /id="gw-prize-types"/, 'owner sees the prize type switches'); assert.match(r.body, /data-gw-type/, 'the create form has a prize type picker'); });
+    await page('mod', '/giveaways', 200, (r) => assert.ok(!r.body.includes('id="gw-prize-types"'), 'staff do not see the owner switches'));
+    const modSwitch = await request('POST', '/admin/giveaways/prize-types', { who: 'mod', form: { tokens: '1', giftcard: '1' } });
+    if (!/Only%20the%20owner/.test(modSwitch.headers.location || '')) problems.push('only the owner may switch giveaway prize types: ' + modSwitch.headers.location);
+    const ownSwitch = await request('POST', '/admin/giveaways/prize-types', { who: 'admin', form: { tokens: '1', giftcard: '1' } });
+    if (!/Prize%20types%20saved/.test(ownSwitch.headers.location || '')) problems.push('owner could not switch gift card giveaways on: ' + ownSwitch.headers.location);
+    await page('admin', '/admin/platform', 200, (r) => assert.match(r.body, /id="discord"[\s\S]*Off · nothing is posted/, 'owner sees the Discord panel, Off'));
+    const box = await request('GET', '/api/bot/discord/outbox', { headers: auth });
+    if (box.status !== 200 || JSON.parse(box.body).posts.length !== 0) problems.push('Discord is off by default: nothing may be posted');
+    const modDiscord = await request('POST', '/admin/platform/discord', { who: 'mod', form: { mode: 'live' } });
+    if (modDiscord.status === 302 && /saved/.test(modDiscord.headers.location || '') || (JSON.parse(fs.readFileSync(dbFile, 'utf8')).settings.discord || {}).mode === 'live') problems.push('only the owner may turn Discord on');
+    const noTest = await request('POST', '/admin/platform/discord', { who: 'admin', form: { mode: 'test' } });
+    if (!/test%20channel/.test(noTest.headers.location || '')) problems.push('test mode needs a test channel');
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const players = live.users.filter((u) => u.discordId && !u.isAdmin);
+    const openGw = (live.giveaways || []).find((g) => g.status === 'open');
+    if (openGw && players[0]) {
+      const pressed = await request('POST', '/api/bot/discord/interact', { headers: auth, json: { discordId: players[0].discordId, guildId: GUILD_ID, customId: 'tbx:gw:enter:' + openGw.id } });
+      if (pressed.status !== 200 || !JSON.parse(pressed.body).reply) problems.push('Discord Participate must answer privately: ' + pressed.status + ' ' + pressed.body.slice(0, 200));
+    }
+    const forged = await request('POST', '/api/bot/discord/interact', { json: { discordId: '1', customId: 'tbx:gw:enter:gvw_00' } });
+    if (forged.status !== 401) problems.push('Discord button presses need the bot key');
+  }
   const shopSettings = await request('POST', '/admin/platform/shop', { who: 'admin', form: { vipTokens: '4', vipDays: '30', vipMatchLimit: '6', normalMatchLimit: '1', vipReportDelaySeconds: '60', resetStatsTokens: '2', resetEarningsTokens: '3', resetAllTokens: '4', unlinkTokens: '2', resetCooldownDays: '30', streakShieldTokens: '1.5', streakShieldMax: '3', stickerSendSeconds: '8' } });
   if (!/Shop%20%26%20VIP%20settings%20saved/.test(shopSettings.headers.location || '')) problems.push('staff could not save Shop & VIP prices: ' + shopSettings.headers.location);
   await page('player', '/vip', 200, (r) => assert.match(visibleText(r.body), /4 Tokens for 30 days|Extend/, 'the VIP page uses the saved price'));

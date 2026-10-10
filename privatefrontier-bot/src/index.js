@@ -357,6 +357,10 @@ class PlatformApi {
 }
 
 const api = new PlatformApi();
+const { createAnnouncer } = require('./sync/announcements');
+const { createInteractions } = require('./sync/interactions');
+const tbxButtons = createInteractions({ api });
+let announcer = null; // created once the Discord client exists
 const cooldowns = new Map();
 const pendingTicketOpens = new Map();
 const supportSyncFailureNotices = new Set();
@@ -1321,6 +1325,11 @@ async function syncSupportOutbox() {
   supportSyncBusy = true;
   try {
     const outbox = await api.supportOutbox();
+    // Giveaway / tournament announcements ride on the same poll (no extra polling loop).
+    if (outbox.discord && outbox.discord.mode !== 'off') {
+      announcer = announcer || createAnnouncer({ client, api });
+      await announcer.run(outbox.discord).catch((err) => console.error('[discord announce] round failed', err?.message || err));
+    }
 
     for (const ticket of outbox.queue || []) {
       await postQueueCard(ticket).catch((err) => console.error('[support queue] card failed for', ticket.id, err?.message || err));
@@ -1816,6 +1825,7 @@ client.on('messageCreate', async message => {
 
 client.on('interactionCreate', async interaction => {
   try {
+    if (tbxButtons.isTbx(interaction)) return await tbxButtons.handle(interaction);
     if (interaction.isButton() && interaction.customId.startsWith('ticketopen:')) {
       const [, action, token] = interaction.customId.split(':');
       const pending = pendingTicketOpens.get(token);
