@@ -15,10 +15,10 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const SUITES = process.argv.slice(2).length ? process.argv.slice(2) : ['site-smoke', 'workflow-smoke'];
-// Known and harmless: server.js copies settings.maintenance onto the signed-in player
-// (user.platformMaintenance) on every request. It is a real stored write (listed for B2-1 in
-// RELEASE_B2_PLAN.md), and both records are marked. Any other shared object fails the run.
-const known = (a) => a.keys.join(',').startsWith('enabled,message') && a.records.every((k) => k === 'meta/settings' || k.startsWith('users/'));
+// No shared object between records is allowed. (The one known case, settings.maintenance copied
+// onto the signed-in player as user.platformMaintenance, is now a per-request value that is never
+// stored: server.js requestOnly.)
+const known = () => false;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-shadow-'));
 const report = path.join(dir, 'report.jsonl');
 let failed = false;

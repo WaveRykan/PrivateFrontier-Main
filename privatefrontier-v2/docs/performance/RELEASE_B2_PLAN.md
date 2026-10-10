@@ -473,11 +473,12 @@ Proxied reads fail the 10 % gate, so B2-1 uses **tracked writes, plain reads** (
 
 ### 17.5 Must be fixed before B2-1 is switched on
 
-- `server.js` line 173 writes `auth.user.platformMaintenance = db.settings.maintenance` into the
-  stored player record on every request, so the maintenance settings object is shared between
-  `settings` and each visiting player (and saved inside their record). The shadow run allows only
-  this one known alias today. B2-1 must make it a per-request value (non-enumerable, like
-  `user._db`) so a player row never changes just because they loaded a page.
+- **Done (October 2026):** `requireUser` in `server.js` used to write `platformMaintenance` (the
+  live `settings.maintenance` object, so shared with every visiting player), `balanceCents` and
+  four unread counts into the stored player record on every request. They are now per-request,
+  non-enumerable values (`requestOnly`, like `user._db`), `platformMaintenance` is a copy, and
+  `normalizeDb` removes copies older versions saved (`store.REQUEST_ONLY_USER_FIELDS`). The shadow
+  run no longer allows any shared object; `site-smoke` checks that no record stores these values.
 - Moved to B2-1 from the original B2-0 list: splitting `normalizeDb` into per-record normalizers
   (with its equivalence test), and the shadow mode over `perf:concurrency` (at 2 000 synthetic
   players a full shadow diff per save is too slow for that harness's time limits).
