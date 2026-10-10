@@ -509,6 +509,19 @@
       if (a) a.href = '/connections/roblox?from=settings&next=' + encodeURIComponent(here());
     }, true);
   }
+  // Match room Copy link (Join Server box): the clipboard first, then the older copy command,
+  // and if the browser blocks both, the link is shown selected so it can be copied by hand.
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest && e.target.closest('[data-server-copy]');
+    if (!b) return;
+    const box = b.closest('.mr-join'), field = box && box.querySelector('.mr-join-field'), msg = box && box.querySelector('.mr-join-msg');
+    let ok = false;
+    try { await navigator.clipboard.writeText(b.dataset.serverCopy); ok = true; } catch {}
+    if (!ok && field) { field.hidden = false; field.focus(); field.select(); try { ok = document.execCommand('copy'); } catch {} }
+    if (field) field.hidden = ok;
+    if (msg) msg.textContent = ok ? 'Link copied. Paste it into your browser to open the server in Roblox.' : 'Your browser blocked copying. Press and hold (or select) the link below to copy it.';
+    if (ok) { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy link'; }, 1500); }
+  });
   // Guests: anything that needs an account shows "Login Required" instead of leaving the page.
   // The server refuses these as well (requireUser), so this only saves a round trip.
   {

@@ -774,6 +774,25 @@ const MR_ICONS={
   server:mrIcon('<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>'),
   mode:mrIcon('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/>')
 };
+// Join Server (owner request, October 2026): the match's own saved server link, checked again
+// before it is shown. Only a https link on Roblox's own domains is ever offered; anything else
+// shows the red "no valid link" state. Opening it is left to the browser and the operating system
+// (on phones a roblox.com link can open the Roblox app; that depends on the device).
+const JOIN_HOSTS=new Set(['www.roblox.com','roblox.com','web.roblox.com','ro.blox.com']);
+function joinableServerLink(value){
+  try{const u=new URL(String(value||'').trim());return u.protocol==='https:'&&JOIN_HOSTS.has(u.hostname)&&!u.username&&!u.password&&!u.port?u.toString():''}catch{return ''}
+}
+function joinServerBox(m,{isHost=false,hostLabel='the host'}={}){
+  const link=joinableServerLink(m.hostServerUrl);
+  const icon=MR_ICONS.server;
+  if(!link){
+    const why=m.hostServerUrl
+      ?'The saved server link is not a valid Roblox link, so it cannot be opened. '+(isHost?'Post your Roblox private server link again in the Host server tab.':'The host needs to post it again.')
+      :isHost?'You are the host: post your Roblox private server link in the Host server tab.':'Waiting for '+hostLabel+' to post the server link.';
+    return `<div class="mr-join is-missing" role="status"><div class="mr-join-buttons"><button class="button primary mr-join-btn" type="button" disabled aria-disabled="true">${icon} Join Server</button></div><p class="mr-join-why"><b>${m.hostServerUrl?'No valid server link':'No server link yet'}</b> ${esc(why)}</p></div>`;
+  }
+  return `<div class="mr-join"><div class="mr-join-buttons"><a class="button primary mr-join-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${icon} Join Server</a><button class="button secondary mr-join-copy" type="button" data-server-copy="${esc(link)}">Copy link</button></div><p class="mr-join-help">Join Server opens Roblox through your browser. If Roblox does not open, tap Copy link and paste it into your browser, or open it on a device with Roblox installed.</p><p class="mr-join-msg" aria-live="polite"></p><input class="mr-join-field" type="text" value="${esc(link)}" readonly aria-label="Server link" hidden></div>`;
+}
 function matchPage(db,user,m,message=''){
   const matchRules=require('./rules');
   const creatorIds=sideIds(m,'creator'),joinerIds=sideIds(m,'joiner'),allIds=matchPlayerIds(m);
@@ -879,8 +898,7 @@ function matchPage(db,user,m,message=''){
     const done=ready.filter(uid=>allIds.includes(uid)).length;
     headline='Ready check';
     explain=`Join the host's server, then press <b>Ready</b>. ${done}/${allIds.length} ready.`+(m.readyExpiresAt?(tournamentMatch?` Ready deadline: ${base.countdown(m.readyExpiresAt,'a moment')}. A player who is not ready by then is out: TokenBlox brings in a replacement where the format allows it, otherwise staff decide and the ready player goes through.`:(m.readyStaffAlertAt?' The ready timer ended, so staff were called and will decide this match. You can still press Ready: the match starts once everyone is ready.':` If someone is not ready in ${base.countdown(m.readyExpiresAt,'a moment')}, staff are called and decide the match.`)):'');
-    const joinServer=participant&&m.hostServerUrl&&(!tournamentMatch||m.hostUserId)?`<a class="button secondary" href="${esc(m.hostServerUrl)}" target="_blank" rel="noopener">${MR_ICONS.server} Join host server</a>`:'';
-    if(participant)actions=`<div class="match-action-row">${joinServer}${selfReady?`<div class="success">You are ready. Waiting for the others.</div>`:`<form method="post" action="/matches/${esc(m.id)}/ready"><button class="primary big" type="submit">I'm ready</button></form>`}${tournamentMatch?'':`<form method="post" action="/matches/${esc(m.id)}/cancel-before-start" data-confirm="Leave this ready check? The match is cancelled and every player gets their locked entry back." data-confirm-tone="danger"><button class="danger-outline" type="submit">Cancel before start</button></form>`}</div>${tournamentMatch?'<p class="muted">Tournament match: opening the host link does not mark you ready. Press I\'m ready before the deadline.</p>':''}`;
+    if(participant)actions=`<div class="match-action-row">${selfReady?`<div class="success">You are ready. Waiting for the others.</div>`:`<form method="post" action="/matches/${esc(m.id)}/ready"><button class="primary big" type="submit">I'm ready</button></form>`}${tournamentMatch?'':`<form method="post" action="/matches/${esc(m.id)}/cancel-before-start" data-confirm="Leave this ready check? The match is cancelled and every player gets their locked entry back." data-confirm-tone="danger"><button class="danger-outline" type="submit">Cancel before start</button></form>`}</div>${tournamentMatch?'<p class="muted">Tournament match: opening the host link does not mark you ready. Press I\'m ready before the deadline.</p>':''}`;
   }else if(['active','confirming'].includes(status)){
     headline=status==='confirming'?'Waiting for the other team':'Match is live';
     const sc=require('./score');
@@ -963,10 +981,12 @@ function matchPage(db,user,m,message=''){
   </div>`;
 
   // ---------- Host server (the match creator always hosts) ----------
+  // Join Server: players of this match only, once someone joined and until the match ends.
+  const showJoin=participant&&!finished&&status!=='waiting'&&(!tournamentMatch||Boolean(m.hostUserId));
   const joinBy=m.startedAt?new Date(Date.parse(m.startedAt)+7*60000).toISOString():null;
   const hostServer=tournamentMatch&&!m.hostUserId?'':`<div class="mr-host"><div class="mr-host-head"><b>${hid.has(host?.id)?'Host: your opponent':'Host: @'+esc(host?.username||'creator')}</b>${joinBy&&!finished?`<span class="mr-join-timer">${Date.now()<Date.parse(joinBy)?'Join within '+base.countdown(joinBy,'time is up'):'Join time is up'}</span>`:''}</div>
     ${!seesServer?'<p class="muted">The server link is only visible to the players in this match.</p>'
-      :m.hostServerUrl?`<div class="mr-host-link"><a class="button primary" href="${esc(m.hostServerUrl)}" target="_blank" rel="noopener">${MR_ICONS.server} Join host server</a><button class="secondary" type="button" data-copy="${esc(m.hostServerUrl)}">Copy link</button><small class="muted">Posted ${base.localTime(m.hostServerSetAt||m.createdAt,'time')}${hostRbx&&!hid.has(host?.id)?' · host plays as '+esc(hostRbx.username):''}</small></div>`
+      :m.hostServerUrl?`<div class="mr-host-link">${participant?'':`<a class="button primary" href="${esc(m.hostServerUrl)}" target="_blank" rel="noopener">${MR_ICONS.server} Join host server</a><button class="secondary" type="button" data-copy="${esc(m.hostServerUrl)}">Copy link</button>`}<small class="muted">${showJoin?'Use Join Server in the match panel. ':''}Posted ${base.localTime(m.hostServerSetAt||m.createdAt,'time')}${hostRbx&&!hid.has(host?.id)?' · host plays as '+esc(hostRbx.username):''}</small></div>`
       :`<p class="muted">${user.id===hostId?'You are the host. Paste your Roblox private server link so everyone can join.':hid.has(host?.id)?'Waiting for the host to post the private server link.':'Waiting for @'+esc(host?.username||'the host')+' to post the private server link.'}</p>`}
     ${user.id===hostId&&!finished?`<form class="mr-host-form" method="post" action="/matches/${esc(m.id)}/host-server"><input name="link" type="url" inputmode="url" placeholder="${tournamentMatch?'https://www.roblox.com/games/…?privateServerLinkCode=…':'https://www.roblox.com/share?code=…'}" value="${esc(m.hostServerUrl||'')}" required aria-label="Roblox private server link"><button class="${m.hostServerUrl?'secondary':'primary'}" type="submit">${m.hostServerUrl?'Update link':'Post link'}</button></form>`:''}
     ${m.hostUserId?'<p class="mr-host-rule">TokenBlox picked the host at random. Only the host can post or change the link. Opening the link does not mark you ready.</p>':''}
@@ -987,6 +1007,7 @@ function matchPage(db,user,m,message=''){
   const staffPanels=`${user.isAdmin&&(m.evidence||[]).length?`<section class="staff-proof-panel"><div class="mr-dock-sub"><h4>Evidence review</h4><span>Proof is private from the opposing side</span></div><div class="staff-proof-list">${(m.evidence||[]).map(ev=>{const who=p(db,ev.userId);return `<div><span><b>@${esc(who?.username||'Captain')}</b><small>Round ${Number(ev.round||1)} · ${base.localTime(ev.createdAt,'short')}</small></span><a class="button secondary small" href="${esc(ev.url)}" target="_blank" rel="noopener">Open proof</a>${ev.notes?`<p>${esc(ev.notes)}</p>`:''}</div>`}).join('')}</div></section>`:''}
       ${require('./roles').can(db,user,'disputes')&&['disputed','staff_review'].includes(status)?`<section class="staff-match-controls"><div class="mr-dock-sub"><h4>Dispute controls</h4><span>Every decision needs a reason the players can see${m.case?` · <a href="/admin/disputes/${esc(m.id)}">Open the case</a>`:''}</span></div><form method="post" action="/admin/matches/${esc(m.id)}/v9-action" class="staff-control-grid"><select name="action" data-pf-select aria-label="Staff action" data-decision-select><option value="extend">Extend evidence timer</option><option value="pause">Pause evidence timer</option><option value="resume">Resume evidence timer</option><option value="request_evidence">Request more proof · new 5 min</option><option value="award_creator">Team A wins (creator)</option><option value="award_joiner">Team B wins (joiner)</option><option value="no_contest">No contest + refund all</option></select><select name="extendMinutes" title="Evidence extension length" data-pf-select aria-label="Extension length"><option value="1">+1 min</option><option value="2">+2 min</option><option value="3" selected>+3 min</option></select><input name="reason" minlength="5" maxlength="500" placeholder="Required staff reason" required><button class="primary" type="submit">Apply action</button></form></section>`:''}`;
 
+  const joinBox=showJoin?joinServerBox(m,{isHost:user.id===hostId,hostLabel:hid.has(host?.id)?'the host':'@'+(host?.username||'the host')}):'';
   const liveKey=JSON.stringify(identity.liveControls(db,m,user));
   // Host server, rules and staff tools share one tabbed panel at the bottom of the room, so the
   // whole room fits on one screen; each tab scrolls inside itself when it is long.
@@ -1006,7 +1027,7 @@ function matchPage(db,user,m,message=''){
       <div class="mr-body">
         <div class="mr-left">
       <section class="mr-teams">${renderSide('creator')}<span class="mr-vs" aria-hidden="true">VS</span>${renderSide('joiner')}</section>
-      <section class="panel mr-next" id="match-controls"><div class="mr-next-text"><h2>${headline}</h2><p class="match-explain">${explain}</p>${participant&&!finished?base.recordTip('match'):''}</div><div class="mr-next-actions">${actions}${cancelVote}</div></section>
+      <section class="panel mr-next" id="match-controls"><div class="mr-next-text"><h2>${headline}</h2><p class="match-explain">${explain}</p>${participant&&!finished?base.recordTip('match'):''}</div><div class="mr-next-actions">${joinBox}${actions}${cancelVote}</div></section>
         </div>
         <div class="mr-right">${dock}</div>
       </div>
@@ -1425,4 +1446,4 @@ function shopAdminPage(db,user,message=''){
   </main>`});
 }
 
-module.exports={tournamentRowResult,tokenPopup,HISTORY_KEEP_MS,historyClearAgainMs,TX_LABELS,matchOutcomeFor,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};
+module.exports={joinableServerLink,joinServerBox,tournamentRowResult,tokenPopup,HISTORY_KEEP_MS,historyClearAgainMs,TX_LABELS,matchOutcomeFor,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};

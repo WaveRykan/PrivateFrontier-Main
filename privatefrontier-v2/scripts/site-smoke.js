@@ -842,7 +842,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/Roblox%20private%20server%20link/.test(badLink.headers.location || '')) problems.push('non-Roblox server links must be refused: ' + badLink.headers.location);
   const goodLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://www.roblox.com/share?code=abc123&type=Server' } });
   if (!/Server%20link%20saved/.test(goodLink.headers.location || '')) problems.push('host could not post the server link: ' + goodLink.headers.location);
-  await page('player', liveMatch, 200, (r) => { assert.match(r.body, /Join host server/); assert.match(r.body, /Playing as/); assert.ok(!/Ruleset|Standard rules/.test(visibleText(r.body)), 'no ruleset in the match room'); });
+  await page('player', liveMatch, 200, (r) => { assert.match(r.body, /<a class="button primary mr-join-btn" href="https:\/\/www\.roblox\.com\/share\?code=abc123&amp;type=Server" target="_blank" rel="noopener noreferrer">[\s\S]*?Join Server<\/a><button class="button secondary mr-join-copy" type="button" data-server-copy="https:\/\/www\.roblox\.com\/share\?code=abc123&amp;type=Server">Copy link<\/button>/, 'Join Server opens this match\'s link, Copy link is secondary'); assert.match(r.body, /Playing as/); assert.ok(!/Ruleset|Standard rules/.test(visibleText(r.body)), 'no ruleset in the match room'); });
 
   flowsRun++; // ---- Flow: call staff into the match chat; staff reply there and close the call.
   const call = await request('POST', liveMatch + '/call-staff', { who: 'player', form: { reason: 'cheating', details: 'Opponent is flying around the map.' } });

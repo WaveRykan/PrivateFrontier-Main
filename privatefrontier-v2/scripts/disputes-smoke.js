@@ -518,6 +518,44 @@ test('a regular match whose ready timer ends calls staff instead of cancelling; 
   assert.equal(m3.status, 'cancelled', 'tournament ready expiry is unchanged'); assert.ok(!m3.staffCall, 'no staff call for it here');
 });
 
+test('Join Server: this match\'s own valid link for its players; red and disabled without one', async () => {
+  const room = async (db, m, who) => (await call(db, U(db, who), 'GET', '/matches/' + m.id)).body;
+  const joinBox = (html) => (/<div class="mr-join[\s\S]*?(?:<\/p><\/div>|hidden><\/div>)/.exec(html) || [''])[0];
+  // No link yet: red, disabled, says who it is waiting for (the host is told to post it).
+  const db = seed(); const m = live(db);
+  let box = joinBox(await room(db, m, 'usr_2'));
+  assert.ok(/class="mr-join is-missing"/.test(box) && /<button class="button primary mr-join-btn" type="button" disabled aria-disabled="true">/.test(box) && /Waiting for @Alpha to post the server link/.test(box) && !/href=/.test(box), 'no link: disabled and explained');
+  assert.ok(/You are the host: post your Roblox private server link/.test(joinBox(await room(db, m, 'usr_1'))), 'the host is told to post it');
+  // A valid link: Join Server opens exactly this match's link; Copy link is secondary.
+  m.hostServerUrl = 'https://www.roblox.com/games/1001?privateServerLinkCode=MATCHONE01';
+  const other = live(seed()); other.hostServerUrl = 'https://www.roblox.com/games/1001?privateServerLinkCode=MATCHTWO02';
+  db.matches.push(other); other.creatorId = 'usr_3'; other.creatorPlayerIds = ['usr_3']; other.joinerId = 'usr_4'; other.joinerPlayerIds = ['usr_4'];
+  const html = await room(db, m, 'usr_2'); box = joinBox(html);
+  assert.ok(/<a class="button primary mr-join-btn" href="https:\/\/www\.roblox\.com\/games\/1001\?privateServerLinkCode=MATCHONE01" target="_blank" rel="noopener noreferrer">/.test(box), 'Join Server is this match\'s link');
+  assert.ok(/data-server-copy="https:\/\/www\.roblox\.com\/games\/1001\?privateServerLinkCode=MATCHONE01"/.test(box) && /button secondary mr-join-copy/.test(box), 'Copy link is secondary');
+  assert.ok(!html.includes('MATCHTWO02'), 'never another match\'s server');
+  assert.equal((html.match(/mr-join-btn/g) || []).length, 1, 'one Join Server button (the Host server tab no longer repeats it for players)');
+  // A stored link that is not a Roblox https link is never offered.
+  for (const bad of ['javascript:alert(1)', 'https://evil.example.com/games/1', 'http://www.roblox.com/games/1', 'https://user:pw@www.roblox.com/games/1', 'not a link']) {
+    m.hostServerUrl = bad; box = joinBox(await room(db, m, 'usr_2'));
+    assert.ok(/is-missing/.test(box) && /No valid server link/.test(box) && !/href=/.test(box), 'invalid link refused: ' + bad);
+  }
+  m.hostServerUrl = 'https://www.roblox.com/share?code=abc123&type=Server';
+  // Only the players: staff watching keep the link in the Host server tab, others see nothing.
+  const staffView = await room(db, m, 'usr_7');
+  assert.ok(!/class="mr-join[ "]/.test(staffView) && !/mr-join-btn/.test(staffView) && /Join host server/.test(staffView), 'staff: no Join Server box, link still in the Host server tab');
+  // Not before an opponent joined, not after the match ended, not for a tournament match without a host.
+  m.status = 'waiting'; { const w = await room(db, m, 'usr_1'); assert.ok(!/class="mr-join[ "]/.test(w) && !/Use Join Server/.test(w), 'not while waiting for an opponent'); }
+  m.status = 'settled'; assert.ok(!/class="mr-join[ "]/.test(await room(db, m, 'usr_2')), 'not after the match');
+  m.status = 'active'; assert.ok(/class="mr-join"/.test(await room(db, m, 'usr_2')), 'shown while live');
+  Object.assign(m, { tournamentId: 'trn_x', source: 'tournament', hostUserId: null });
+  assert.ok(!/class="mr-join[ "]/.test(await room(db, m, 'usr_2')), 'not for a tournament match without a picked host');
+  Object.assign(m, { hostUserId: 'usr_1', hostServerUrl: 'https://www.roblox.com/games/1001?privateServerLinkCode=TRNHOST01' });
+  assert.ok(/class="mr-join"[\s\S]*href="https:\/\/www\.roblox\.com\/games\/1001\?privateServerLinkCode=TRNHOST01"/.test(await room(db, m, 'usr_2')), 'a tournament match with its picked host and link');
+  delete m.tournamentId; delete m.source; delete m.hostUserId;
+  assert.equal(m.status, 'active', 'rendering changes nothing');
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of tests) {
