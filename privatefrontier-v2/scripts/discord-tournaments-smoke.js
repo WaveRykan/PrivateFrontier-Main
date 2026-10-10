@@ -174,6 +174,11 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   ok(discord.outbox(db).threads.length === 0, 'thread creation is leased (no duplicate rooms)');
   ok(DT.threadCreated(db, U(db, 1).id, { threadId: '622222222222222222', parentId: '511111111111111111' }).ok && U(db, 1).discordAlerts.status === 'active', 'thread recorded');
   ok(title(press(db, 1, 'tbx:alerts:setup:' + t.id)) === '🔔 Private alerts are on', 'setup again reuses the same thread');
+  // A fast machine registers, opts in and gets the thread in the same millisecond: the
+  // registration notice from before the opt-in must still not reach the thread.
+  const reg = db.notifications.find((n) => n.userId === U(db, 1).id && /registration confirmed/i.test(n.title));
+  ok(reg && U(db, 1).discordAlerts.noticeFloorId, 'the opt-in point is recorded');
+  U(db, 1).discordAlerts.createdAt = reg.createdAt;
   T.startTournament(db, t);
   const m = liveOf(db, t, 1);
   DT.scanAlerts(db);
@@ -181,6 +186,7 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   ok(box.alerts.length === 1 && /YOUR TOURNAMENT MATCH/.test(box.alerts[0].message.embeds[0].title) && box.alerts[0].message.content === '<@' + U(db, 1).discordId + '>', 'match-ready alert mentions the player');
   ok(/disappears <t:\d+:R>/.test(box.alerts[0].message.embeds[0].description), 'alert shows its 15-minute timer');
   ok(!box.alerts.some((a) => a.discordUserId === U(db, 2).discordId), 'players without alerts get none');
+  ok(!db.discordAlerts.some((a) => a.notificationId === reg.id), 'a notice from before the opt-in is never sent, even in the same millisecond');
   DT.alertSent(db, box.alerts[0].id, { messageId: '733333333333333333', deleteAt: box.alerts[0].deleteAt });
   DT.scanAlerts(db); ok(discord.outbox(db).alerts.length === 0, 'no duplicate match alert');
   // Warnings: 4.5 min left → 5-minute warning; ready → none; deadline passed → none.
