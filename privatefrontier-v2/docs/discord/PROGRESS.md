@@ -15,9 +15,9 @@ The owner's standing rules:
 | 1 Audit and design | **Done, owner answered every question (2026-10-10)** | A (docs, #74) | `DESIGN.md`, decisions below |
 | 2 Discord infrastructure | **Built, tests pass, waiting for review** | B | `lib/discord.js`, bot `src/sync/*` |
 | 3 Giveaways (4 prize types) | **Built, tests pass, waiting for review** (Bonus type waits for Phase 7) | B | `lib/giveaways.js`, `lib/giftshop.js` |
-| 4 Tournaments (announce, register, check-in) | Not started | C | |
-| 5 Host, links, My Match, alert threads | Not started | C | Unblocked |
-| 6 Warnings, next round, replacement | Not started | C | Unblocked |
+| 4 Tournaments (announce, register, check-in) | **Built, tests pass, waiting for review** | C | `lib/discordTournaments.js` |
+| 5 Host, links, My Match, alert threads | **Built, tests pass, waiting for review** | C | random host in `createTournamentMatch`, bot `src/sync/alerts.js` |
+| 6 Warnings, next round, replacement | **Built, tests pass, waiting for review** | C | `replaceMissingSide`, `scanAlerts` |
 | 7 Bonus ledger, switches, dashboard, adjustments | Not started | D | Unblocked |
 | 8 Verification | Not started | E | |
 
@@ -124,3 +124,10 @@ Each question has a recommended answer. The owner may reply "use your recommenda
   - Bot: `src/sync/announcements.js`, `src/sync/interactions.js`, wired in `src/index.js`; tests `privatefrontier-bot/test/discord-e2e.js` with `test/mock-discord.js`.
   - Tests: `npm run test:discord` (94 checks), `npm run test:discord-e2e` (26 checks, real server + mock Discord).
   - Bonus Token giveaways stay locked until the Bonus ledger (`lib/promo.js`, Phase 7) exists: `giveaways.bonusReady()`.
+- 2026-10-10: Phases 4–6 built (PR C):
+  - Random host: `createTournamentMatch` stores `hostSide` / `hostUserId` / `hostSelectedAt` (crypto.randomInt, never re-picked; creatorId and bracket order unchanged). Host-server route accepts `m.hostUserId || m.creatorId`; tournament links must be private-server links (`tournamentServerUrl` in `lib/v9.js`) and match the game's `robloxPlaceId` (Admin → Platform → Games) when set. Match room shows the host box for tournament matches with a host. `hostLinkWatch` (tick) alerts staff once after 3 minutes without a link (decision 4).
+  - Replacement (decisions 1–3) in `lib/tournaments.js`: reserve list (`tournament.reserves`, `joinReserve` / `leaveReserve`, check-in through `checkInEntrant`, max 8, single elimination only, released after round 1), `replacementFor` / `replaceMissingSide` (SE round 1 reserve, DE bye holder, Swiss bye holder with bye points removed), ladder no-show re-queues the ready side (`pairLadderFront`); otherwise `staff_review` for 5 minutes (`REPLACEMENT_REVIEW_MS`) then the old forfeit. The missing side becomes `no_show`. Routes `/tournaments/:id/reserve(/leave)`.
+  - Roblox required for every tournament player when Roblox linking is on (`robloxMissing`, decision 9).
+  - Discord: `lib/discordTournaments.js` (announcement, Join / team picker / reserve / Check In / My Tournament Match / Refresh / alerts setup+off answers), `KINDS.tournament` in `lib/discord.js`. Alerts: `db.discordAlerts` records made by `scanAlerts` (tick) — match ready / next round, Roblox link posted, 5/2/1 warnings (only the newest after an outage), tournament notices — checked again by `stillValid`, delivered to the player's private thread with an @mention, deleted 15 minutes later (`alertDeletes`). `dmWorthy` in `server.js` no longer DMs tournament notices or anything about a tournament match (decisions 7, 8).
+  - Bot: `src/sync/alerts.js` (private thread create/delete, alerts send/delete); tests `test/discord-tournament-e2e.js`.
+  - Tests: `npm run test:discord-tournaments` (83 checks), `npm run test:discord-e2e` (26 + 18 checks). `scripts/tournament-smoke.js` updated for the 5-minute staff pause.

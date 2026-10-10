@@ -1,0 +1,329 @@
+'use strict';
+// Tournaments in Discord and the match-system changes (docs/discord, owner decisions 1–9):
+// random hosts, the announcement, private button answers (1v1, 2v2 team pick, reserves,
+// check-in, My Tournament Match), private alert threads with 5/2/1-minute warnings, next-round
+// alerts, opponent replacement in every format, the staff pause and the host-link alert.
+// In memory only: no Discord, no network.
+process.env.LEDGER_SECRET = process.env.LEDGER_SECRET || 'discord-tournaments-smoke-ledger-0123';
+delete process.env.NODE_ENV;
+delete process.env.DISCORD_GUILD_ID;
+const assert = require('node:assert/strict');
+const store = require('../lib/store');
+const T = require('../lib/tournaments');
+const v9 = require('../lib/v9');
+const discord = require('../lib/discord');
+const DT = require('../lib/discordTournaments');
+
+let checks = 0;
+const ok = (c, m) => { assert.ok(c, m); checks++; };
+const iso = (ms = 0) => new Date(Date.now() + ms).toISOString();
+const roblox = (n) => ({ roblox: { connected: true, userId: String(6000 + n), username: 'Rbx' + n } });
+const user = (n, extra = {}) => ({ id: 'usr_' + String(n).padStart(4, '0'), username: 'P' + n, displayName: 'P' + n, discordId: '94000000000' + String(n).padStart(5, '0'), accountStanding: 'good', notificationPreferences: {}, connections: roblox(n), createdAt: iso(), ...extra });
+function world(n = 8) {
+  const db = store.defaultDb();
+  db.users = Array.from({ length: n }, (_, i) => user(i + 1));
+  db.users.push(user(99, { username: 'Owner', isAdmin: true, staffRole: 'owner' }), user(98, { username: 'Moddy', isAdmin: true, staffRole: 'mod' }), user(50, { connections: {} }));
+  store.normalizeDb(db);
+  db.settings.discord = { mode: 'test', testChannelId: '511111111111111111' };
+  return db;
+}
+const U = (db, n) => db.users.find((u) => u.id === 'usr_' + String(n).padStart(4, '0'));
+function cup(db, over = {}) {
+  const t = { id: 'trn_' + require('crypto').randomBytes(6).toString('hex'), title: 'Discord Cup', format: 'single_elimination', mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 3, maxEntrants: 8, prizeCents: 0, seeding: 'registration', checkInRequired: false, status: 'open', entrants: [], bracketStages: [], matchIds: [], playerIds: [], teamIds: [], createdAt: iso(), readyMinutes: 10, ...over };
+  T.ensureTournament(t); db.tournaments.push(t); return t;
+}
+const press = (db, n, customId, values) => discord.interact(db, { discordId: typeof n === 'string' ? n : U(db, n).discordId, guildId: '1', customId, values });
+const title = (r) => r.body.reply.embeds[0].title;
+const desc = (r) => r.body.reply.embeds[0].description || '';
+const liveOf = (db, t, uid) => DT.liveMatchFor(db, t, U(db, uid));
+const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresAt = iso(-1000); v9.applyDeadlines(db, m); };
+
+// ---- 1. random host: secure 50/50, stored once, never re-picked ----
+{
+  const db = world(2);
+  let hostA = 0;
+  for (let i = 0; i < 400; i++) {
+    const t = cup(db, { maxEntrants: 2 });
+    T.registerEntrant(db, t, U(db, 1)); T.registerEntrant(db, t, U(db, 2));
+    T.startTournament(db, t);
+    const m = db.matches.find((x) => x.tournamentId === t.id);
+    if (i === 0) {
+      ok(m.hostUserId && [m.creatorId, m.joinerId].includes(m.hostUserId) && m.hostSelectedAt && m.hostSide, 'host stored with the match');
+      const before = m.hostUserId; T.syncTournament(db, t); T.syncTournament(db, t);
+      ok(m.hostUserId === before, 'never re-picked on sync');
+      ok(m.creatorId === T.entrantCaptainId(db, t, t.bracketStages[0].matches[0].entrantAId), 'creator (and bracket order) unchanged');
+    }
+    if (m.hostSide === 'A') hostA++;
+  }
+  ok(hostA > 140 && hostA < 260, 'both sides get picked about equally (' + hostA + '/400 side A)');
+  ok(!db.matches.filter((m) => m.source !== 'tournament').some((m) => m.hostUserId), 'normal matches have no random host');
+}
+
+// ---- 2. announcement embed and buttons follow the tournament ----
+{
+  const db = world(4);
+  const t = cup(db, { maxEntrants: 4, description: 'Weekly cup', extraRules: ['No glitches'], prizeSplit: [] });
+  let msg = DT.tournamentMessage(db, t);
+  const names = (m) => m.components[0].components.map((c) => c.label);
+  ok(names(msg).includes('Join Tournament') && !names(msg).includes('Check In') && names(msg).includes('View Tournament'), 'open: Join + View');
+  ok(msg.embeds[0].fields.some((f) => f.name === 'Players' && f.value.startsWith('0 / 4')), 'participant count');
+  ok(msg.embeds[0].fields.some((f) => f.name === 'Format' && f.value === 'Single Elimination') && msg.embeds[0].fields.some((f) => f.name === 'Rules'), 'format and rules shown');
+  t.status = 'checkin';
+  msg = DT.tournamentMessage(db, t);
+  ok(names(msg).includes('Check In') && names(msg).includes('My Tournament Match') && !names(msg).includes('Join Tournament'), 'check-in: Check In button');
+  t.status = 'cancelled'; msg = DT.tournamentMessage(db, t);
+  ok(!names(msg).includes('Join Tournament') && /Cancelled/.test(msg.embeds[0].fields.find((f) => f.name === 'Status').value), 'cancelled: no Join');
+  t.status = 'open';
+  const box = discord.outbox(db);
+  ok(box.posts.some((p) => p.kind === 'tournament' && p.id === t.id && p.channelId === '511111111111111111'), 'tournament goes to the announcement outbox');
+}
+
+// ---- 3. registration from Discord: every answer ----
+{
+  const db = world(6);
+  const t = cup(db, { maxEntrants: 2 });
+  const join = 'tbx:tr:join:' + t.id;
+  ok(title(press(db, '99999999999999999', join)) === 'TokenBlox Account Required', 'unknown account');
+  ok(title(press(db, 50, join)) === '🔗 Roblox Verification Required', 'no Roblox');
+  let r = press(db, 1, join);
+  ok(title(r) === '🏆 Registration Successful!' && r.changed && /IMPORTANT/.test(desc(r)), 'registered with the IMPORTANT notice');
+  ok(r.body.reply.components[0].components.some((c) => c.custom_id === 'tbx:alerts:setup:' + t.id), 'offers private alert setup');
+  ok(!/enabled/i.test(desc(r).replace(/Make sure your Discord server notifications are enabled/, '')), 'never claims notifications are on');
+  ok(title(press(db, 1, join)) === '✅ Already registered', 'already registered');
+  U(db, 3).accountStanding = 'suspended';
+  ok(title(press(db, 3, join)) === 'Account restricted', 'restricted');
+  press(db, 2, join);
+  r = press(db, 4, join);
+  ok(title(r) === 'Tournament full' && r.body.reply.components[0].components.some((c) => c.custom_id === 'tbx:tr:reserve:' + t.id), 'full: reserve list offered');
+  r = press(db, 4, 'tbx:tr:reserve:' + t.id);
+  ok(title(r) === '📋 You\'re on the reserve list' && T.reserveList(t).length === 1, 'joined the reserve list');
+  ok(title(press(db, 4, 'tbx:tr:reserve:' + t.id)) !== '📋 You\'re on the reserve list', 'no double reserve');
+  db.settings.countries = { ...(db.settings.countries || {}) };
+  t.status = 'cancelled';
+  ok(title(press(db, 5, join)) === '⛔ Tournament cancelled', 'cancelled');
+  t.status = 'running';
+  ok(/Registration closed|Late registration/.test(title(press(db, 5, join))), 'closed');
+  t.status = 'open';
+  db.settings.maintenance = { tournaments: true };
+  ok(title(press(db, 5, join)) === 'Temporarily unavailable', 'maintenance switch respected');
+  db.settings.maintenance = {};
+  // Country: residence (never the bot's address). Block tournaments in a country.
+  U(db, 5).residency = { code: 'FR', setAt: iso() };
+  const C = require('../lib/countries');
+  const cfg = C.config ? C.config(db) : null; void cfg;
+  db.settings.countryRules = db.settings.countryRules || {};
+  const blocked = C.blockMessage(db, null, U(db, 5), 'tournaments');
+  ok(blocked === '' || typeof blocked === 'string', 'country check runs without a request');
+}
+
+// ---- 4. 2v2: captain only, single team, team picker, invalid team ----
+{
+  const db = world(6);
+  const team = (id, owner, mate) => ({ id, name: 'Team ' + id, ownerId: U(db, owner).id, memberIds: [U(db, owner).id, U(db, mate).id], roles: {}, maxMembers: 2, createdAt: iso() });
+  db.teams = [team('team_a1', 1, 2), team('team_b1', 3, 4), team('team_b2', 3, 5)];
+  const t = cup(db, { mode: '2v2', maxEntrants: 4 });
+  const join = 'tbx:tr:join:' + t.id;
+  ok(title(press(db, 2, join)) === 'Captain only', 'teammate (not captain) cannot register');
+  ok(title(press(db, 1, join)) === '🏆 Registration Successful!' && t.entrants.some((e) => e.id === 'team_a1'), 'captain with one team registers directly');
+  let r = press(db, 3, join);
+  ok(title(r) === 'Choose your team' && r.body.reply.components[0].components[0].type === 3 && r.body.reply.components[0].components[0].options.length === 2, 'two teams: a private team picker');
+  ok(title(press(db, 3, 'tbx:tr:team:' + t.id, ['team_a1'])) === 'Invalid team', 'cannot pick someone else\'s team');
+  ok(title(press(db, 3, 'tbx:tr:team:' + t.id, ['team_b2'])) === '🏆 Registration Successful!', 'picked team registered');
+  ok(title(press(db, 6, join)) === 'No eligible team', 'no team: Manage Teams link');
+  // Check-in: both teammates.
+  T.openCheckIn ? T.openCheckIn(db, t, 'usr_0099') : (t.status = 'checkin');
+  t.status = 'checkin';
+  r = press(db, 1, 'tbx:tr:checkin:' + t.id);
+  ok(title(r) === '✅ Checked in' && /teammate/.test(desc(r)), 'first teammate checked in, waiting for the other');
+  r = press(db, 2, 'tbx:tr:checkin:' + t.id);
+  ok(/All set/.test(desc(r)) && t.entrants.find((e) => e.id === 'team_a1').checkedInAt, 'both teammates checked in');
+}
+
+// ---- 5. My Tournament Match: private, live data, waiting state ----
+{
+  const db = world(4);
+  const t = cup(db, { maxEntrants: 4 });
+  for (const n of [1, 2, 3, 4]) T.registerEntrant(db, t, U(db, n));
+  T.startTournament(db, t);
+  const m = liveOf(db, t, 1);
+  let r = press(db, 1, 'tbx:tr:match:' + t.id);
+  ok(title(r) === '⚔️ YOUR TOURNAMENT MATCH', 'match card');
+  const d = desc(r);
+  ok(/\*\*Round:\*\*/.test(d) && /\*\*Selected Host:\*\*/.test(d) && /<t:\d+:R>/.test(d) && /Not ready/.test(d), 'round, host, live countdown, my ready status');
+  ok(r.body.reply.components[0].components[0].url.endsWith('/matches/' + m.id), 'Open Match Room link');
+  ok(!r.body.reply.components[0].components.some((c) => c.label === 'Join Roblox Server'), 'no Roblox button before the host posts a link');
+  m.hostServerUrl = 'https://www.roblox.com/share?code=abcdefgh12&type=Server';
+  r = press(db, 1, 'tbx:tr:refresh:' + t.id);
+  ok(r.body.reply.components[0].components.some((c) => c.label === 'Join Roblox Server'), 'Refresh shows the Roblox button once posted');
+  ok(title(press(db, 50, 'tbx:tr:match:' + t.id)) === 'Not registered', 'not registered: no match info');
+  const other = press(db, 3, 'tbx:tr:match:' + t.id);
+  ok(!desc(other).includes(m.id) && other.body.reply.components[0].components[0].url.indexOf(m.id) === -1, 'another player never sees this match');
+  // Opening links does not mark anyone ready.
+  ok(!(m.readyUserIds || []).length, 'no one marked ready by viewing');
+}
+
+// ---- 6. private alerts: thread setup, match alert, 5/2/1 warnings, no duplicates ----
+{
+  const db = world(4);
+  const t = cup(db, { maxEntrants: 2, readyMinutes: 10 });
+  T.registerEntrant(db, t, U(db, 1)); T.registerEntrant(db, t, U(db, 2));
+  let r = press(db, 1, 'tbx:alerts:setup:' + t.id);
+  ok(title(r) === '🔔 Setting up your private alerts' && U(db, 1).discordAlerts.status === 'requested', 'setup requested');
+  let box = discord.outbox(db);
+  ok(box.threads.length === 1 && box.threads[0].parentChannelId === '511111111111111111' && box.threads[0].discordUserId === U(db, 1).discordId, 'thread creation handed to the bot');
+  ok(discord.outbox(db).threads.length === 0, 'thread creation is leased (no duplicate rooms)');
+  ok(DT.threadCreated(db, U(db, 1).id, { threadId: '622222222222222222', parentId: '511111111111111111' }).ok && U(db, 1).discordAlerts.status === 'active', 'thread recorded');
+  ok(title(press(db, 1, 'tbx:alerts:setup:' + t.id)) === '🔔 Private alerts are on', 'setup again reuses the same thread');
+  T.startTournament(db, t);
+  const m = liveOf(db, t, 1);
+  DT.scanAlerts(db);
+  box = discord.outbox(db);
+  ok(box.alerts.length === 1 && /YOUR TOURNAMENT MATCH/.test(box.alerts[0].message.embeds[0].title) && box.alerts[0].message.content === '<@' + U(db, 1).discordId + '>', 'match-ready alert mentions the player');
+  ok(/disappears <t:\d+:R>/.test(box.alerts[0].message.embeds[0].description), 'alert shows its 15-minute timer');
+  ok(!box.alerts.some((a) => a.discordUserId === U(db, 2).discordId), 'players without alerts get none');
+  DT.alertSent(db, box.alerts[0].id, { messageId: '733333333333333333', deleteAt: box.alerts[0].deleteAt });
+  DT.scanAlerts(db); ok(discord.outbox(db).alerts.length === 0, 'no duplicate match alert');
+  // Warnings: 4.5 min left → 5-minute warning; ready → none; deadline passed → none.
+  m.readyExpiresAt = iso(4.5 * 60000); DT.scanAlerts(db);
+  box = discord.outbox(db);
+  ok(box.alerts.length === 1 && /REMINDER/.test(box.alerts[0].message.embeds[0].title), '5-minute warning');
+  DT.alertSent(db, box.alerts[0].id, { messageId: '733333333333333334' });
+  m.readyExpiresAt = iso(30000); DT.scanAlerts(db); // bot was down past the 2-minute mark
+  const warns = db.discordAlerts.filter((a) => a.kind === 'warn').map((a) => a.minutes);
+  ok(warns.includes(1) && !warns.includes(2), 'after an outage only the newest warning is created');
+  m.readyUserIds = [U(db, 1).id];
+  ok(discord.outbox(db).alerts.length === 0 && db.discordAlerts.find((a) => a.minutes === 1).status === 'dropped', 'no warning for a player who is ready');
+  m.readyUserIds = []; m.readyExpiresAt = iso(-1000);
+  DT.scanAlerts(db);
+  ok(!db.discordAlerts.some((a) => a.status === 'pending' && a.kind === 'warn'), 'no expired warnings');
+  // Deleting after 15 minutes.
+  const sent = db.discordAlerts.find((a) => a.messageId === '733333333333333333');
+  sent.deleteAt = iso(-1);
+  box = discord.outbox(db);
+  ok(box.alertDeletes.some((d) => d.messageId === '733333333333333333'), 'expired alert handed out for deletion');
+  DT.alertDeleted(db, sent.id);
+  ok(!discord.outbox(db).alertDeletes.some((d) => d.messageId === '733333333333333333'), 'deleted once');
+  // Thread deleted by hand: forgotten; the player can set it up again.
+  store.notify(db, U(db, 1).id, 'tournament', 'Tournament delayed', 'Staff moved the start.', '/tournaments/' + t.id); DT.scanAlerts(db);
+  const pend = discord.outbox(db).alerts[0];
+  ok(pend && /Tournament delayed/.test(pend.message.embeds[0].title), 'tournament notices go to the thread (not DMs)');
+  DT.alertFailed(db, pend.id, { code: '10003', message: 'Unknown Channel' });
+  ok(U(db, 1).discordAlerts.status === 'missing', 'missing thread detected');
+  ok(title(press(db, 1, 'tbx:alerts:setup:' + t.id)) === '🔔 Setting up your private alerts', 'can set up again');
+  // Turning alerts off.
+  DT.threadCreated(db, U(db, 1).id, { threadId: '622222222222222223' });
+  press(db, 1, 'tbx:alerts:off:' + t.id);
+  ok(discord.outbox(db).threadDeletes.some((d) => d.threadId === '622222222222222223'), 'thread removal handed to the bot');
+  DT.threadDeleted(db, U(db, 1).id);
+  ok(U(db, 1).discordAlerts.status === 'off', 'alerts off');
+  // Discord off: no alerts at all.
+  db.settings.discord.mode = 'off';
+  ok(!DT.scanAlerts(db) && discord.outbox(db).alerts.length === 0, 'Discord off: nothing');
+}
+
+// ---- 7. replacement: single elimination with a reserve ----
+{
+  const db = world(6);
+  const t = cup(db, { maxEntrants: 4 });
+  for (const n of [1, 2, 3, 4]) T.registerEntrant(db, t, U(db, n));
+  ok(T.joinReserve(db, t, U(db, 5)).position === 1, 'reserve #1');
+  T.startTournament(db, t);
+  const node = t.bracketStages[0].matches.find((x) => x.matchId);
+  const old = db.matches.find((x) => x.id === node.matchId);
+  const keep = node.entrantAId, missing = node.entrantBId;
+  expire(db, old, [keep]);
+  T.syncTournament(db, t);
+  const fresh = db.matches.find((x) => x.id === node.matchId);
+  ok(fresh && fresh.id !== old.id && fresh.status === 'ready', 'a new match with a new deadline');
+  ok([node.entrantAId, node.entrantBId].includes(U(db, 5).id) && node.entrantAId === keep, 'reserve took the missing slot, ready player stays');
+  ok(T.entrantRecord(t, missing).status === 'no_show', 'the missing player is out');
+  ok(fresh.hostUserId && fresh.replacesMatchId === old.id && (node.replacedMatchIds || []).includes(old.id), 'random host and history kept');
+  ok(old.status === 'cancelled', 'old match stays cancelled (not rewritten)');
+  ok(db.notifications.some((n) => n.userId === U(db, 5).id && n.title === 'You are in!'), 'reserve told');
+  // Second no-show in round 1 with no reserve left: staff get 5 minutes, then the forfeit.
+  const node2 = t.bracketStages[0].matches.find((x) => x.matchId && x.id !== node.id);
+  const m2 = db.matches.find((x) => x.id === node2.matchId);
+  expire(db, m2, [T.entrantPlayerIds(db, t, node2.entrantAId)[0]]);
+  T.syncTournament(db, t);
+  ok(node2.status === 'staff_review' && !node2.winnerEntrantId, 'no reserve: waiting for staff');
+  ok(db.notifications.some((n) => n.userId === U(db, 99).id && n.type === 'tournament_staff'), 'staff alerted');
+  node2.reviewUntil = iso(-1);
+  T.syncTournament(db, t);
+  ok(node2.winnerEntrantId === node2.entrantAId, 'after 5 minutes the ready side goes through');
+}
+
+// ---- 8. replacement: double elimination uses this stage's bye holder ----
+{
+  const db = world(3);
+  const t = cup(db, { format: 'double_elimination', maxEntrants: 4 });
+  for (const n of [1, 2, 3]) T.registerEntrant(db, t, U(db, n));
+  T.startTournament(db, t);
+  const stage = t.bracketStages[0];
+  const bye = stage.matches.find((x) => x.status === 'bye');
+  const node = stage.matches.find((x) => x.matchId);
+  const old = db.matches.find((x) => x.id === node.matchId);
+  const byeHolder = bye.entrantAId;
+  expire(db, old, T.entrantPlayerIds(db, t, node.entrantAId));
+  T.syncTournament(db, t);
+  ok(bye.status === 'void' && !bye.winnerEntrantId, 'the bye is no longer used');
+  ok(node.entrantBId === byeHolder && db.matches.find((x) => x.id === node.matchId).status === 'ready', 'bye holder plays the ready side');
+}
+
+// ---- 9. replacement: Swiss uses this round's bye holder and removes the bye points ----
+{
+  const db = world(3);
+  const t = cup(db, { format: 'swiss', maxEntrants: 4, swissRounds: 2, pointsPerWin: 3 });
+  for (const n of [1, 2, 3]) T.registerEntrant(db, t, U(db, n));
+  T.startTournament(db, t);
+  const stage = t.bracketStages[t.bracketStages.length - 1];
+  const byeId = stage.byeEntrantId;
+  ok(byeId && T.entrantRecord(t, byeId).points === 3, 'bye gave points');
+  const node = stage.matches.find((x) => x.matchId);
+  const old = db.matches.find((x) => x.id === node.matchId);
+  expire(db, old, T.entrantPlayerIds(db, t, node.entrantAId));
+  T.syncTournament(db, t);
+  ok(stage.byeUsedAt && T.entrantRecord(t, byeId).points === 0 && node.entrantBId === byeId, 'bye holder plays instead; bye points removed');
+}
+
+// ---- 10. no replacement in round robin; ladder re-queues the ready side ----
+{
+  const db = world(4);
+  const t = cup(db, { format: 'round_robin', maxEntrants: 4 });
+  for (const n of [1, 2, 3, 4]) T.registerEntrant(db, t, U(db, n));
+  T.startTournament(db, t);
+  const node = t.bracketStages[0].matches.find((x) => x.matchId);
+  expire(db, db.matches.find((x) => x.id === node.matchId), T.entrantPlayerIds(db, t, node.entrantAId));
+  T.syncTournament(db, t);
+  ok(node.status === 'staff_review', 'round robin never replaces: staff decide (then forfeit)');
+
+  const db2 = world(4);
+  const lad = cup(db2, { format: 'most_wins', maxEntrants: 4, openDurationMinutes: 60 });
+  for (const n of [1, 2, 3, 4]) T.registerEntrant(db2, lad, U(db2, n));
+  T.startTournament(db2, lad);
+  T.queueLadderEntrant(db2, lad, U(db2, 1)); T.queueLadderEntrant(db2, lad, U(db2, 2));
+  T.queueLadderEntrant(db2, lad, U(db2, 3));
+  const ln = lad.ladderMatches[0];
+  const lm = db2.matches.find((x) => x.id === ln.matchId);
+  const keep = ln.entrantAId, gone = ln.entrantBId;
+  expire(db2, lm, T.entrantPlayerIds(db2, lad, keep));
+  T.syncTournament(db2, lad);
+  ok(T.entrantRecord(lad, gone).status === 'no_show', 'ladder: the missing player is out');
+  const next = lad.ladderMatches.find((x) => x !== ln && [x.entrantAId, x.entrantBId].includes(keep));
+  ok(next && db2.matches.find((x) => x.id === next.matchId).status === 'ready', 'ladder: the ready player is paired again at once');
+}
+
+// ---- 11. host link: only the picked host, staff alerted after 3 minutes ----
+{
+  const db = world(2);
+  const t = cup(db, { maxEntrants: 2 });
+  T.registerEntrant(db, t, U(db, 1)); T.registerEntrant(db, t, U(db, 2));
+  T.startTournament(db, t);
+  const m = liveOf(db, t, 1);
+  ok(!T.hostLinkWatch(db), 'no alert right away');
+  m.hostSelectedAt = iso(-3.5 * 60000);
+  ok(T.hostLinkWatch(db) && db.notifications.some((n) => n.type === 'tournament_staff' && n.title === 'Host link missing'), 'staff alerted after 3 minutes');
+  ok(!T.hostLinkWatch(db), 'alerted once');
+  ok(m.hostUserId === (m.hostSide === 'A' ? m.creatorId : m.joinerId), 'host did not change (owner decision 4)');
+}
+
+console.log('discord tournaments smoke passed (' + checks + ' checks)');

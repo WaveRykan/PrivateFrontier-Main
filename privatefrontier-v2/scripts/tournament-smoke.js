@@ -592,6 +592,15 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.equal(v9.applyDeadlines(db,match),true);
   assert.equal(match.status,'cancelled');
   tournaments.syncTournament(db,t);
+  // Owner decision (October 2026): with no fair replacement (single elimination, no reserve
+  // list) staff get 5 minutes to decide before the forfeit applies.
+  const node=t.bracketStages[0].matches.find(n=>n.matchId===match.id);
+  assert.equal(node.status,'staff_review','no replacement: the pairing waits for staff first');
+  assert.equal(t.status,'running');
+  tournaments.syncTournament(db,t);
+  assert.equal(t.status,'running','still waiting inside the 5 minutes');
+  node.reviewUntil=new Date(Date.now()-1000).toISOString();
+  tournaments.syncTournament(db,t);
   assert.equal(t.status,'completed','the ready player goes through on a no-show forfeit');
   assert.equal(t.championEntrantId,match.joinerId);
 

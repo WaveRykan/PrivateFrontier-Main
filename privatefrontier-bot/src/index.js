@@ -359,6 +359,8 @@ class PlatformApi {
 const api = new PlatformApi();
 const { createAnnouncer } = require('./sync/announcements');
 const { createInteractions } = require('./sync/interactions');
+const { createAlertSender } = require('./sync/alerts');
+let alertSender = null;
 const tbxButtons = createInteractions({ api });
 let announcer = null; // created once the Discord client exists
 const cooldowns = new Map();
@@ -1329,6 +1331,8 @@ async function syncSupportOutbox() {
     if (outbox.discord && outbox.discord.mode !== 'off') {
       announcer = announcer || createAnnouncer({ client, api });
       await announcer.run(outbox.discord).catch((err) => console.error('[discord announce] round failed', err?.message || err));
+      alertSender = alertSender || createAlertSender({ client, api });
+      await alertSender.run(outbox.discord).catch((err) => console.error('[discord alerts] round failed', err?.message || err));
     }
 
     for (const ticket of outbox.queue || []) {

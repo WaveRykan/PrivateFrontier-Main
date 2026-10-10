@@ -284,6 +284,14 @@ function registeredPlayerIds(db, tournament) {
   return [...new Set(tournament.entrants.flatMap((entrant) => entrantPlayerIds(db, tournament, entrant.id)))];
 }
 
+// Owner decision (October 2026): tournament sign-up needs a linked Roblox account for every
+// player, on the website and in Discord (whenever Roblox linking is switched on).
+function robloxMissing(db, userIds) {
+  if (!require('./connections').configured('roblox')) return null;
+  const onboarding = require('./onboarding');
+  return userIds.map((uid) => (db.users || []).find((u) => u.id === uid)).find((u) => u && !onboarding.robloxConnected(u)) || null;
+}
+
 function eligibleTeamForRegistration(db, tournament, user, teamId) {
   const team = (db.teams || []).find((item) => item.id === teamId);
   if (!team) return { error: 'Choose a valid 2v2 team.' };
@@ -294,6 +302,8 @@ function eligibleTeamForRegistration(db, tournament, user, teamId) {
   if (users.length !== 2 || users.some((candidate) => candidate.bannedAt || ['restricted','suspended'].includes(String(candidate.accountStanding || 'good')))) {
     return { error: 'Every teammate must be eligible for competitive play.' };
   }
+  const noRoblox = robloxMissing(db, members);
+  if (noRoblox) return { error: noRoblox.id === user.id ? 'Link your Roblox account before registering.' : '@' + noRoblox.username + ' must link their Roblox account before your team can register.', code: 'roblox' };
   const alreadyUsed = tournament.entrants.some((entrant) => entrant.type === 'team' && entrantPlayerIds(db, tournament, entrant.id).some((uid) => members.includes(uid)));
   if (alreadyUsed) return { error: 'One of these players is already registered in this tournament.' };
   return { team, members };
@@ -329,6 +339,7 @@ function registerEntrant(db, tournament, user, teamId = '') {
     tournament.playerIds = [...new Set([...tournament.playerIds, ...check.members])];
   } else {
     if (tournament.entrants.some((item) => item.id === user.id)) return { error: 'You are already registered.' };
+    if (robloxMissing(db, [user.id])) return { error: 'Link your Roblox account before registering.', code: 'roblox' };
     entrant = {
       id: user.id,
       type: 'user',
@@ -365,6 +376,7 @@ function checkInEntrant(db, tournament, user) {
   ensureTournament(tournament);
   if (tournament.status !== 'checkin') return { error: 'Tournament check-in is not open.' };
   const entrant = tournament.entrants.find((candidate) => entrantPlayerIds(db, tournament, candidate.id).includes(user.id));
+  if (!entrant) { const r = reserveCheckIn(db, tournament, user); if (r) return r; }
   if (!entrant || !['registered','checked_in'].includes(String(entrant.status))) return { error: 'You are not registered for this tournament.' };
   if (!entrant.checkedInUserIds.includes(user.id)) entrant.checkedInUserIds.push(user.id);
   const required = entrantPlayerIds(db, tournament, entrant.id);
@@ -483,6 +495,14 @@ function createTournamentMatch(db, tournament, stage, bracketMatch, opts = {}) {
     bracketMatchId: bracketMatch.id,
     stageNumber: stage.number
   });
+  // The host is picked at random (secure randomness, each side 50/50), stored with the match
+  // and never picked again: not the higher seed, not the first entrant. Only the host can post
+  // the Roblox server link. creatorId stays as it was, so results and seeding are unchanged.
+  const hostSide = crypto.randomInt(2) === 0 ? 'A' : 'B';
+  match.hostSide = hostSide;
+  match.hostUserId = hostSide === 'A' ? creatorId : joinerId;
+  match.hostSelectedAt = createdAt;
+  addMatchEvent(match, 'host_selected', 'TokenBlox picked the host at random.', null, { hostSide });
   db.matches.push(match);
   bracketMatch.matchId = match.id;
   bracketMatch.status = 'active';
@@ -942,6 +962,17 @@ function queueLadderEntrant(db, tournament, user) {
   return { queued: false, matched: true, entrant, node };
 }
 
+// Pairs the entrant at the front of the queue with the first fair opponent waiting.
+function pairLadderFront(db, tournament) {
+  const first = tournament.ladderQueue[0];
+  if (!first || tournament.pausedAt || (tournament.endsAt && Date.parse(tournament.endsAt) <= Date.now())) return null;
+  if (entrantHasActiveTournamentMatch(db, tournament, first)) return null;
+  const opponentId = tournament.ladderQueue.find((c) => c !== first && scheduledEntrantAvailable(tournament, c) && !entrantHasActiveTournamentMatch(db, tournament, c) && canPairLadderEntrants(tournament, first, c));
+  if (!opponentId) return null;
+  tournament.ladderQueue = tournament.ladderQueue.filter((c) => c !== first && c !== opponentId);
+  return createLadderMatch(db, tournament, first, opponentId);
+}
+
 function leaveLadderQueue(db, tournament, user) {
   ensureTournament(tournament);
   const entrant = tournament.entrants.find((candidate) => entrantPlayerIds(db, tournament, candidate.id).includes(user.id));
@@ -1017,6 +1048,7 @@ function lateJoinEntrant(db, tournament, user, teamId = '') {
   } else {
     entrantId = user.id;
     if (tournament.entrants.some((item) => item.id === entrantId)) return { error: 'You are already registered.' };
+    if (robloxMissing(db, [user.id])) return { error: 'Link your Roblox account before registering.', code: 'roblox' };
     tournament.playerIds.push(user.id);
   }
   // The waiting player with the lowest seed meets the newcomer, so top seeds keep their bye longest.
@@ -1400,6 +1432,143 @@ function noShowWinner(db, tournament, node, match) {
   return null;
 }
 
+// ---------- Opponent replacement (owner decisions, docs/discord/PROGRESS.md 1-3) ----------
+// When one side was fully ready and the other missed the ready deadline, a fair substitute
+// replaces the missing side where the format allows it:
+//   - Single elimination, round 1 only: the first checked-in player from the reserve list.
+//   - Double elimination: the player who has a bye in this stage with the same record.
+//   - Swiss: the player who has this round's bye, if they have not met the ready side yet.
+//   - Ladders: the ready side goes back to the front of the queue (see syncLadderMatches).
+// Round robin, groups and later bracket rounds never replace. Without a substitute the pairing
+// waits up to 5 minutes for staff, then the usual no-show forfeit applies. The missing side is
+// out of the tournament (no_show). Completed results are never changed.
+const REPLACEMENT_REVIEW_MS = 5 * 60000;
+const MAX_RESERVES = 8;
+const LIVE_MATCH = new Set(['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review']);
+function busyPlayerIds(db) {
+  const busy = new Set();
+  for (const m of db.matches || []) if (LIVE_MATCH.has(String(m.status))) for (const uid of [...(m.creatorPlayerIds || [m.creatorId]), ...(m.joinerPlayerIds || [m.joinerId])]) if (uid) busy.add(uid);
+  return busy;
+}
+function reserveList(tournament) { if (!Array.isArray(tournament.reserves)) tournament.reserves = []; return tournament.reserves; }
+function reservesAllowed(tournament) { return tournament.format === 'single_elimination'; }
+function reservePlayerIds(db, reserve) {
+  if (reserve.type === 'team') { const team = (db.teams || []).find((t) => t.id === reserve.id); return team ? [...new Set((team.memberIds || []).filter(Boolean))] : []; }
+  return [reserve.id];
+}
+// Joining the reserve list of a full single-elimination tournament (before it starts).
+function joinReserve(db, tournament, user, teamId = '') {
+  ensureTournament(tournament);
+  if (!reservesAllowed(tournament)) return { error: 'This tournament format has no reserve list.' };
+  if (!['open', 'full'].includes(String(tournament.status))) return { error: 'Registration is closed.' };
+  if (tournament.entrants.length < tournament.maxEntrants) return { error: 'There is still room: register normally.' };
+  if (user.bannedAt || ['restricted', 'suspended'].includes(String(user.accountStanding || 'good'))) return { error: 'This account cannot register for competitive events.' };
+  const list = reserveList(tournament).filter((r) => ['reserve', 'checked_in'].includes(r.status));
+  if (list.length >= MAX_RESERVES) return { error: 'The reserve list is full too.' };
+  let reserve;
+  if (tournament.mode === '2v2') {
+    const check = eligibleTeamForRegistration(db, tournament, user, teamId);
+    if (check.error) return check;
+    if (tournament.entrants.some((e) => e.id === check.team.id) || list.some((r) => r.id === check.team.id)) return { error: 'This team is already registered.' };
+    if (list.some((r) => reservePlayerIds(db, r).some((uid) => check.members.includes(uid)))) return { error: 'One of these players is already on the reserve list.' };
+    reserve = { id: check.team.id, type: 'team' };
+  } else {
+    if (tournament.entrants.some((e) => e.id === user.id)) return { error: 'You are already registered.' };
+    if (list.some((r) => reservePlayerIds(db, r).includes(user.id))) return { error: 'You are already on the reserve list.' };
+    reserve = { id: user.id, type: 'user' };
+  }
+  Object.assign(reserve, { registeredAt: now(), checkedInUserIds: [], checkedInAt: null, status: 'reserve' });
+  reserveList(tournament).push(reserve);
+  for (const uid of reservePlayerIds(db, reserve)) notify(db, uid, 'tournament', 'On the reserve list', 'You are reserve #' + (list.length + 1) + ' for ' + tournament.title + '. If a player misses their round 1 match, a checked-in reserve takes their place.', '/tournaments/' + tournament.id);
+  audit(db, { actorUserId: user.id, action: 'tournament_reserve_joined', targetType: 'tournament', targetId: tournament.id, after: { reserveId: reserve.id, position: list.length + 1 } });
+  return { reserve, position: list.length + 1 };
+}
+function leaveReserve(db, tournament, user) {
+  const r = reserveList(tournament).find((x) => ['reserve', 'checked_in'].includes(x.status) && reservePlayerIds(db, x).includes(user.id));
+  if (!r) return { error: 'You are not on the reserve list.' };
+  if (r.type === 'team' && (db.teams || []).find((t) => t.id === r.id)?.ownerId !== user.id) return { error: 'Only the team owner can leave the reserve list.' };
+  if (tournament.status === 'running') return { error: 'The tournament has started.' };
+  r.status = 'left'; r.leftAt = now();
+  audit(db, { actorUserId: user.id, action: 'tournament_reserve_left', targetType: 'tournament', targetId: tournament.id, after: { reserveId: r.id } });
+  return { ok: true };
+}
+function reserveCheckIn(db, tournament, user) {
+  const r = reserveList(tournament).find((x) => ['reserve', 'checked_in'].includes(x.status) && reservePlayerIds(db, x).includes(user.id));
+  if (!r) return null;
+  if (!r.checkedInUserIds.includes(user.id)) r.checkedInUserIds.push(user.id);
+  if (reservePlayerIds(db, r).every((uid) => r.checkedInUserIds.includes(uid))) { r.checkedInAt = now(); r.status = 'checked_in'; }
+  audit(db, { actorUserId: user.id, action: 'tournament_reserve_checkin', targetType: 'tournament', targetId: tournament.id, after: { reserveId: r.id, fullyCheckedIn: Boolean(r.checkedInAt) } });
+  return { reserve: r };
+}
+
+function replacementFor(db, tournament, stage, node, keepId) {
+  const busy = busyPlayerIds(db);
+  const free = (ids) => ids.length > 0 && ids.every((uid) => !busy.has(uid));
+  if (tournament.format === 'single_elimination' && (stage?.kind || 'elimination') === 'elimination' && Number(stage.bracketRound || 1) === 1 && eliminationStages(tournament).length === 1) {
+    const entrantPlayers = new Set(registeredPlayerIds(db, tournament));
+    const reserve = reserveList(tournament).find((r) => (r.status === 'checked_in' || (r.status === 'reserve' && !tournament.checkInRequired)) && free(reservePlayerIds(db, r)) && reservePlayerIds(db, r).every((uid) => !entrantPlayers.has(uid) && db.users.some((u) => u.id === uid && !u.bannedAt)));
+    return reserve ? { kind: 'reserve', reserve } : null;
+  }
+  if (tournament.format === 'double_elimination' && (stage?.kind || 'elimination') === 'elimination') {
+    const byeNode = stage.matches.find((n) => n.status === 'bye' && n.reason === 'Bye' && !n.matchId && n.lossGroup === node.lossGroup && n.entrantAId && n.entrantAId !== keepId && scheduledEntrantAvailable(tournament, n.entrantAId) && free(entrantPlayerIds(db, tournament, n.entrantAId)));
+    return byeNode ? { kind: 'bye', byeNode } : null;
+  }
+  if (tournament.format === 'swiss' && stage?.kind === 'swiss' && stage.byeEntrantId && !stage.byeUsedAt) {
+    const byeId = stage.byeEntrantId;
+    if (byeId !== keepId && scheduledEntrantAvailable(tournament, byeId) && free(entrantPlayerIds(db, tournament, byeId)) && pairHistory(tournament, keepId, byeId).length === 0) return { kind: 'swissBye', entrantId: byeId };
+  }
+  return null;
+}
+
+// Puts the substitute in the missing side's place and starts a fresh match (new deadline, new
+// random host). Returns the new match, or null when no substitute exists.
+function replaceMissingSide(db, tournament, stage, node, match, keepId) {
+  const missingId = keepId === node.entrantAId ? node.entrantBId : node.entrantAId;
+  const found = replacementFor(db, tournament, stage, node, keepId);
+  if (!found) return null;
+  let newId;
+  if (found.kind === 'reserve') {
+    const r = found.reserve, missing = entrantRecord(tournament, missingId);
+    const entrant = { id: r.id, type: r.type, registeredAt: r.registeredAt, registrationIndex: tournament.entrants.length, checkedInUserIds: r.checkedInUserIds.slice(), checkedInAt: r.checkedInAt || now(), seed: missing?.seed || null, losses: 0, wins: 0, status: 'checked_in', eliminatedAt: null, eliminatedStage: null, fromReserve: true };
+    tournament.entrants.push(entrant);
+    if (r.type === 'team') { tournament.teamIds.push(r.id); tournament.playerIds = [...new Set([...tournament.playerIds, ...reservePlayerIds(db, r)])]; } else tournament.playerIds.push(r.id);
+    r.status = 'promoted'; r.promotedAt = now(); r.replacedEntrantId = missingId;
+    newId = r.id;
+  } else if (found.kind === 'bye') {
+    // The bye holder plays instead; their bye (an automatic advance, no stats) is no longer used.
+    Object.assign(found.byeNode, { status: 'void', winnerEntrantId: null, reason: 'Bye used: replaced a player who did not show up' });
+    newId = found.byeNode.entrantAId;
+  } else {
+    // Swiss: the bye's points come back off, because the player now plays this round.
+    const e = entrantRecord(tournament, found.entrantId);
+    e.points = Number(e.points || 0) - Number(tournament.pointsPerWin || 0);
+    e.swissByes = Math.max(0, Number(e.swissByes || 0) - 1);
+    stage.byeUsedAt = now(); stage.byeUsedForNodeId = node.id;
+    newId = found.entrantId;
+  }
+  const out = entrantRecord(tournament, missingId);
+  if (out) { out.status = 'no_show'; out.eliminatedAt = now(); out.eliminatedStage = stage?.number || null; }
+  node.replacedMatchIds = [...(node.replacedMatchIds || []), match.id];
+  node.replacements = [...(node.replacements || []), { at: now(), missingEntrantId: missingId, newEntrantId: newId, kind: found.kind, oldMatchId: match.id }];
+  if (node.entrantAId === missingId) node.entrantAId = newId; else node.entrantBId = newId;
+  Object.assign(node, { matchId: null, status: 'pending', reviewUntil: null, reviewForfeitWinnerId: null, issue: null });
+  const fresh = createTournamentMatch(db, tournament, stage, node);
+  addMatchEvent(match, 'tournament_replaced', entrantName(db, tournament, missingId) + ' did not ready up in time and was replaced. ' + (fresh ? 'A new match was created.' : ''), null, { tournamentId: tournament.id, newMatchId: fresh?.id || null });
+  if (fresh) fresh.replacesMatchId = match.id;
+  const href = fresh ? '/matches/' + fresh.id : '/tournaments/' + tournament.id;
+  for (const uid of entrantPlayerIds(db, tournament, missingId)) notify(db, uid, 'tournament', 'You were replaced', 'You did not ready up in time for your ' + tournament.title + ' match, so another player took your place.', '/tournaments/' + tournament.id);
+  for (const uid of entrantPlayerIds(db, tournament, keepId)) notify(db, uid, 'tournament', 'New opponent', 'Your opponent did not show up. TokenBlox found a replacement: a new match is ready.', href);
+  for (const uid of entrantPlayerIds(db, tournament, newId)) notify(db, uid, 'tournament', 'You are in!', 'You replace a player who did not show up in ' + tournament.title + '. Your match is ready.', href);
+  audit(db, { action: 'tournament_opponent_replaced', targetType: 'tournament', targetId: tournament.id, after: { nodeId: node.id, missingEntrantId: missingId, newEntrantId: newId, kind: found.kind, oldMatchId: match.id, newMatchId: fresh?.id || null } });
+  return fresh || node;
+}
+
+// Staff are told once when a pairing is waiting for them.
+function askStaffAboutNoShow(db, tournament, node, keepId) {
+  const roles = require('./roles');
+  for (const s of roles.staffWith(db, 'tournaments')) notify(db, s.id, 'tournament_staff', 'No-show needs a decision', tournament.title + ': ' + entrantName(db, tournament, keepId) + ' was ready but the opponent did not show up and no fair replacement exists. Decide within 5 minutes, otherwise ' + entrantName(db, tournament, keepId) + ' goes through.', '/tournaments/' + tournament.id);
+}
+
 function resolveStageNodeFromMatch(db, tournament, stage, node, match) {
   if (!match || node.winnerEntrantId) return false;
   if (match.status === 'settled') {
@@ -1418,6 +1587,18 @@ function resolveStageNodeFromMatch(db, tournament, stage, node, match) {
   if (['cancelled','no_contest'].includes(String(match.status)) && node.status !== 'needs_admin') {
     const forfeitWinner = noShowWinner(db, tournament, node, match);
     if (forfeitWinner) {
+      // First time: try a fair replacement; otherwise wait up to 5 minutes for staff.
+      if (!node.reviewUntil) {
+        if (replaceMissingSide(db, tournament, stage, node, match, forfeitWinner)) return true;
+        node.status = 'staff_review';
+        node.reviewUntil = new Date(Date.now() + REPLACEMENT_REVIEW_MS).toISOString();
+        node.reviewForfeitWinnerId = forfeitWinner;
+        node.issue = 'No-show and no fair replacement: decide within 5 minutes, otherwise ' + entrantName(db, tournament, forfeitWinner) + ' goes through.';
+        addMatchEvent(match, 'tournament_review', 'No fair replacement is available. Staff have 5 minutes to decide; otherwise ' + entrantName(db, tournament, forfeitWinner) + ' goes through.', null, { tournamentId: tournament.id });
+        askStaffAboutNoShow(db, tournament, node, forfeitWinner);
+        return true;
+      }
+      if (Date.now() < Date.parse(node.reviewUntil)) return false;
       const reason = 'No-show forfeit: ' + entrantName(db, tournament, forfeitWinner === node.entrantAId ? node.entrantBId : node.entrantAId) + ' did not ready up in time';
       addMatchEvent(match, 'tournament_forfeit', reason + '. ' + entrantName(db, tournament, forfeitWinner) + ' goes through.', null, { tournamentId: tournament.id });
       if ((stage?.kind || 'elimination') === 'elimination') return markBracketResult(db, tournament, stage, node, forfeitWinner, reason);
@@ -1451,6 +1632,13 @@ function syncStageMatches(db, tournament) {
     if (!stage.completedAt && stageComplete(stage)) {
       stage.completedAt = now();
       changed = true;
+      // Round 1 is over: reserves who were not needed are told and released.
+      if (tournament.format === 'single_elimination' && Number(stage.bracketRound || 1) === 1) {
+        for (const r of reserveList(tournament).filter((x) => ['reserve', 'checked_in'].includes(x.status))) {
+          r.status = 'unused'; r.releasedAt = now();
+          for (const uid of reservePlayerIds(db, r)) notify(db, uid, 'tournament', 'Reserve list closed', 'Round 1 of ' + tournament.title + ' is over and every player showed up. Thanks for waiting!', '/tournaments/' + tournament.id);
+        }
+      }
     }
   }
   return changed;
@@ -1480,6 +1668,19 @@ function syncLadderMatches(db, tournament) {
       node.settledAt = now();
       node.reason = 'Match void';
       changed = true;
+      // Ready side present, other side missed the ready check: the missing side is out and the
+      // ready side goes straight back to the front of the queue (no penalty).
+      const keepId = noShowWinner(db, tournament, node, match);
+      if (keepId) {
+        const missingId = keepId === node.entrantAId ? node.entrantBId : node.entrantAId;
+        const out = entrantRecord(tournament, missingId);
+        if (out) { out.status = 'no_show'; out.eliminatedAt = now(); }
+        node.reason = 'No-show: ' + entrantName(db, tournament, missingId) + ' did not ready up';
+        tournament.ladderQueue = [keepId, ...tournament.ladderQueue.filter((x) => x !== keepId && x !== missingId)];
+        for (const uid of entrantPlayerIds(db, tournament, missingId)) notify(db, uid, 'tournament', 'Removed for a no-show', 'You did not ready up in time in ' + tournament.title + ', so you are out of this event.', '/tournaments/' + tournament.id);
+        for (const uid of entrantPlayerIds(db, tournament, keepId)) notify(db, uid, 'tournament', 'Back in the queue', 'Your opponent did not show up. You are first in the queue for your next opponent.', '/tournaments/' + tournament.id);
+        pairLadderFront(db, tournament);
+      }
     }
   }
   return changed;
@@ -2066,7 +2267,29 @@ function cancelTournament(db, tournament, reason, actorUserId = null) {
   return { tournament };
 }
 
+// Staff are alerted once when a randomly picked host has not posted the Roblox server link
+// 3 minutes after the match was created (owner decision 4: the host never changes).
+const HOST_LINK_ALERT_MS = 3 * 60000;
+function hostLinkWatch(db, nowMs = Date.now()) {
+  let changed = false;
+  for (const t of db.tournaments || []) {
+    if (!['running', 'paused'].includes(String(t.status))) continue;
+    for (const matchId of t.matchIds || []) {
+      const m = (db.matches || []).find((x) => x.id === matchId);
+      if (!m || !m.hostUserId || m.hostServerUrl || m.hostLinkAlertAt || !['ready', 'active'].includes(String(m.status))) continue;
+      if (nowMs - Date.parse(m.hostSelectedAt || m.createdAt) < HOST_LINK_ALERT_MS) continue;
+      m.hostLinkAlertAt = new Date(nowMs).toISOString();
+      const host = (db.users || []).find((u) => u.id === m.hostUserId);
+      addMatchEvent(m, 'host_link_missing', 'The host has not posted the Roblox server link yet. Staff were alerted.', null, { tournamentId: t.id });
+      for (const s of require('./roles').staffWith(db, 'tournaments')) notify(db, s.id, 'tournament_staff', 'Host link missing', t.title + ': @' + (host?.username || 'the host') + ' has not posted the Roblox server link for 3 minutes.', '/matches/' + m.id);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 module.exports = {
+  REPLACEMENT_REVIEW_MS, MAX_RESERVES, eligibleTeamForRegistration, joinReserve, leaveReserve, reserveList, reservePlayerIds, reservesAllowed, replacementFor, hostLinkWatch, busyPlayerIds,
   fundPrize, prizeTotal, releasePrize, payUnpaidPrizes,
   FORMAT_LABELS,
   PRIZE_PRESETS,

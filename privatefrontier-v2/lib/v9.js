@@ -92,6 +92,22 @@ function callStaff(db,match,user,{reason='other',details=''}={}){
   return {ok:true};
 }
 // Roblox private server links only.
+// Tournament host links (stricter): only a Roblox private server link, either
+// roblox.com/games/<placeId>/…?privateServerLinkCode=<code> or roblox.com/share?code=<code>&type=Server,
+// and the place must be the tournament's game once the owner set its Roblox place ID.
+function tournamentServerUrl(db,m,value){
+  let u;try{u=new URL(String(value||'').trim())}catch{return {error:'Paste a Roblox private server link.'}}
+  if(u.protocol!=='https:'||!['www.roblox.com','roblox.com'].includes(u.hostname))return {error:'Paste a Roblox private server link (it starts with https://www.roblox.com/).'};
+  const game=(db.settings.games||[]).find(g=>g.id===(m.gameId||'frontier'));
+  const games=u.pathname.match(/^\/games\/(\d{1,20})(?:\/|$)/);
+  if(games){
+    if(!/^[A-Za-z0-9_-]{8,100}$/.test(u.searchParams.get('privateServerLinkCode')||''))return {error:'That is a game link, not a private server link. Copy the link of your private server.'};
+    if(game&&game.robloxPlaceId&&games[1]!==String(game.robloxPlaceId))return {error:'That private server is for a different Roblox game than '+game.name+'.'};
+    return {url:u.toString()};
+  }
+  if(u.pathname==='/share'&&/^[A-Za-z0-9_-]{8,100}$/.test(u.searchParams.get('code')||'')&&(u.searchParams.get('type')||'').toLowerCase()==='server')return {url:u.toString()};
+  return {error:'Paste a Roblox private server link (roblox.com/share?code=…&type=Server or a link with privateServerLinkCode).'};
+}
 function validHostServerUrl(value){
   try{const u=new URL(String(value||'').trim());return u.protocol==='https:'&&(u.hostname==='www.roblox.com'||u.hostname==='roblox.com'||u.hostname==='ro.blox.com')?u.toString():''}catch{return ''}
 }
@@ -1847,10 +1863,10 @@ async function handle(ctx){
   const hostServer=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/host-server$/);
   if(req.method==='POST'&&hostServer){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===hostServer[1]);
-    if(!m||m.creatorId!==auth.user.id)return redirect(res,m?'/matches/'+m.id+'?msg='+encodeURIComponent('Only the host (the match creator) can post the server link.'):'/matches'),true;
+    if(!m||(m.hostUserId||m.creatorId)!==auth.user.id)return redirect(res,m?'/matches/'+m.id+'?msg='+encodeURIComponent(m.hostUserId?'Only the host TokenBlox picked for this match can post the server link.':'Only the host (the match creator) can post the server link.'):'/matches'),true;
     if(['settled','cancelled','no_contest'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This match has ended.')),true;
-    const body=await parseBody(req),link=validHostServerUrl(body.link);
-    if(!link)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Paste a Roblox private server link (it starts with https://www.roblox.com/).')),true;
+    const body=await parseBody(req),checked=m.source==='tournament'?tournamentServerUrl(db,m,body.link):{url:validHostServerUrl(body.link),error:'Paste a Roblox private server link (it starts with https://www.roblox.com/).'},link=checked.url;
+    if(!link)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(checked.error)),true;
     const first=!m.hostServerUrl;m.hostServerUrl=link;m.hostServerSetAt=now();
     addSystem(m,first?'The host posted the private server link.':'The host updated the private server link.','host_server',auth.user.id);
     for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_found','Host server is ready',(nameFor(db,m,uid,auth.user)==='Your opponent'?'The host':'@'+auth.user.username)+' posted the private server link. Join within 7 minutes of the start.','/matches/'+m.id);
@@ -2434,6 +2450,8 @@ async function handle(ctx){
     const before={...game};
     game.name=String(body.name||game.name).trim().slice(0,40)||game.name;game.platform=String(body.platform||game.platform).trim().slice(0,30)||game.platform;game.enabled=enabled;
     if(body.rules!==undefined)game.rules=require('./rules').parseRulesText(body.rules);
+    // Tournament host links must point at this Roblox place once it is set (blank = any game).
+    if(body.robloxPlaceId!==undefined){const pid=String(body.robloxPlaceId||'').trim();if(pid&&!/^\d{1,20}$/.test(pid))return redirect(res,'/admin/platform?msg='+encodeURIComponent('The Roblox place ID is the number in the game\'s Roblox link.')+'#games'),true;game.robloxPlaceId=pid||null;}
     audit(db,{actorUserId:auth.user.id,action:'game_updated',targetType:'game',targetId:game.id,before,after:{...game}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent(game.name+' saved.')+'#games'),true;
   }
