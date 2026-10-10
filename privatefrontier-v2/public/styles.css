@@ -6502,3 +6502,81 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
    straight line across the screen. */
 .sidebar{padding-top:0}
 .sidebar-brand{flex:none;box-sizing:border-box;height:60px;padding:0 20px;margin-bottom:20px}
+
+/* Support (owner's pick: layout 4). The big title and the category boxes stay; the link fields
+   with a quick checklist sit beside the message box; a right column from the top holds your
+   request and player tips that rotate every few seconds (public/app.js [data-tips]). */
+.app-shell.sp-page{width:min(100% - 48px,1560px);max-width:none;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px 24px;align-items:start;padding-top:28px}
+.sp-main{display:flex;flex-direction:column;gap:16px;min-width:0}
+.sp-main>.support-head{margin-bottom:0}
+.support-layout.sp-form{grid-template-columns:1fr}
+.sp-fields{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 18px;align-items:stretch}
+.sp-col{display:flex;flex-direction:column;gap:9px;min-width:0}
+.sp-message textarea{flex:1;min-height:240px;resize:vertical}
+.sp-message .primary.big{margin-top:auto}
+.sp-checklist{display:flex;flex-direction:column;margin-top:6px;padding:12px 14px;border:1px solid var(--hairline);border-radius:12px;background:rgba(255,255,255,.02)}
+.sp-checklist>small,.sp-card-head>small,.sp-recent>small{font-size:11px;font-weight:700;letter-spacing:.12em;color:var(--ink-3)}
+.sp-check{display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:center;gap:10px;padding:9px 0;border-top:1px solid rgba(255,255,255,.06)}
+.sp-checklist>small+.sp-check{border-top:0}
+.sp-check b{display:block;font-size:13.5px;color:var(--ink)}
+.sp-check small{display:block;font-size:12px;line-height:1.4;color:var(--ink-3)}
+.sp-ic{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;font-size:16px;background:rgba(0,229,255,.08);border:1px solid rgba(0,229,255,.35)}
+.sp-ic.p{background:rgba(155,123,255,.1);border-color:rgba(155,123,255,.45)}
+.sp-ic.v{background:rgba(255,196,0,.08);border-color:rgba(255,196,0,.45)}
+.sp-mini{padding:3px 10px;border-radius:99px;border:1px solid rgba(0,229,255,.4);color:var(--neon);font-size:12px;font-weight:700;white-space:nowrap;text-decoration:none}
+.sp-mini:hover{background:rgba(0,229,255,.08)}
+.sp-side{position:sticky;top:76px;display:flex;flex-direction:column;gap:14px;min-width:0;max-height:calc(100vh - 92px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.sp-card{display:flex;flex-direction:column;gap:10px;padding:16px;border:1px solid var(--hairline);border-radius:14px;background:var(--surface-solid)}
+.sp-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sp-count{padding:2px 10px;border-radius:99px;border:1px solid rgba(255,255,255,.14);font-size:12px;font-weight:700;color:var(--ink-3)}
+.sp-count.on{border-color:rgba(0,229,255,.45);color:var(--neon)}
+.sp-meter{height:4px;border-radius:99px;background:#1d2026;overflow:hidden}
+.sp-meter i{display:block;height:100%;background:var(--neon);transition:width .3s}
+.sp-ticket{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid rgba(255,255,255,.08);border-radius:10px;background:rgba(255,255,255,.02);text-decoration:none;color:var(--ink)}
+.sp-ticket:hover{border-color:rgba(0,229,255,.35)}
+.sp-ticket b{display:block;font-size:14px}
+.sp-ticket small{display:block;font-size:12px;color:var(--ink-3);overflow-wrap:anywhere}
+.sp-ticket-actions{display:flex;gap:8px}
+.sp-ticket-actions>.button{flex:1}
+.sp-ticket-actions form{display:contents}
+.sp-none{display:flex;align-items:center;gap:8px;margin:0;padding:10px 12px;border-radius:10px;background:rgba(52,199,123,.07);border:1px solid rgba(52,199,123,.3);font-size:13px;color:var(--ink-2)}
+.sp-dot{width:8px;height:8px;border-radius:50%;background:var(--success,#34c77b);flex:none}
+.sp-recent{display:flex;flex-direction:column;gap:2px}
+.sp-recent a{display:flex;justify-content:space-between;gap:8px;padding:6px 2px;font-size:12.5px;color:var(--ink-2);text-decoration:none;border-top:1px solid rgba(255,255,255,.05)}
+.sp-recent a span{color:var(--ink-3);text-transform:capitalize;white-space:nowrap}
+.sp-note{margin:0;font-size:12px;line-height:1.45;color:var(--ink-3)}
+.sp-tip-nav{display:flex;gap:4px}
+.sp-tip-nav .icon-btn{width:28px;height:28px;font-size:16px;line-height:1}
+.sp-tip-stage{display:grid;min-height:132px}
+.sp-tip{grid-area:1/1;display:flex;flex-direction:column;gap:6px}
+.sp-tip[hidden]{display:none}
+.sp-tip-icon{display:grid;place-items:center;width:40px;height:40px;border-radius:11px;font-size:19px;background:rgba(0,229,255,.08);border:1px solid rgba(0,229,255,.35)}
+.sp-tip b{font-size:15px;color:var(--ink)}
+.sp-tip p{margin:0;font-size:13px;line-height:1.5;color:var(--ink-2)}
+@media (prefers-reduced-motion:no-preference){.sp-tip.on{animation:spTipIn .35s ease}}
+@keyframes spTipIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.sp-tip-dots{display:flex;gap:6px}
+.sp-tip-dots button{width:8px;height:8px;padding:0;border:0;border-radius:99px;background:#2a2e36;cursor:pointer;transition:width .2s,background .2s}
+.sp-tip-dots button.on{width:22px;background:var(--neon)}
+.sp-tip-dots button:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
+.sp-tip-more{font-size:12.5px;font-weight:600}
+@media(max-width:1100px){.app-shell.sp-page{grid-template-columns:minmax(0,1fr) 280px}}
+@media(max-width:980px){.app-shell.sp-page{grid-template-columns:1fr;width:min(100% - 32px,1560px)}.sp-side{position:static;max-height:none;overflow:visible}.sp-fields{grid-template-columns:1fr}.sp-message textarea{min-height:180px}}
+.sp-tips .sp-tip-dots button{appearance:none;flex:none;min-width:0;min-height:0;height:8px;line-height:0;box-shadow:none}
+.sp-recent a b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+/* Support on phones: title, then your request, then the form, then the tips; categories in two columns. */
+@media(max-width:980px){
+  .sp-main,.sp-side{display:contents}
+  .sp-main>*{order:3}
+  .sp-main>.support-head{order:1}
+  .sp-request{order:2}
+  .sp-tips{order:4}
+}
+@media(max-width:760px){
+  .sp-form .support-category-grid{grid-template-columns:1fr 1fr;gap:8px;padding:12px}
+  .sp-form .support-category>span{padding:10px!important}
+  .sp-form .support-category b{font-size:13.5px!important}
+  .sp-form .support-category small{font-size:12px!important;line-height:1.35}
+  .sp-form .support-category em{font-size:11px!important}
+  .sp-form .support-category:last-child:nth-child(odd){grid-column:1/-1}
+}

@@ -608,6 +608,18 @@ async function page(who, pathname, expected = 200, check = null) {
     const blockedJson = await request('GET', '/api/search/players?q=a', { who: 'rookie', headers: { accept: 'application/json' } });
     if (blockedJson.status !== 403 || !/complete your account setup/.test(blockedJson.body)) problems.push('JSON calls during setup should get a clear 403: ' + blockedJson.status);
     await page('rookie', '/support', 200);
+    // Support (owner's layout 4): your request + rotating player tips in a right column; the real
+    // limit is one open request (the old "up to 5" text is gone).
+    await page('player', '/support', 200, (r) => {
+      assert.ok(r.body.indexOf('class="sp-main"') < r.body.indexOf('<aside class="sp-side">'), 'the right column comes after the form');
+      assert.match(r.body, /<section class="sp-card sp-tips" data-tips/, 'the tips box rotates');
+      assert.equal((r.body.match(/<article class="sp-tip/g) || []).length, 8, 'eight player tips');
+      assert.equal((r.body.match(/<article class="sp-tip[^"]*"(?! hidden)>/g) || []).length, 1, 'one tip shows at a time');
+      assert.equal((r.body.match(/data-tip-dot="/g) || []).length, 8, 'a dot for every tip');
+      assert.match(r.body, /of 1 open/, 'the request card shows the one-request limit');
+      assert.ok(!/up to 5 open/.test(r.body), 'the wrong 5-request text is gone');
+      assert.match(r.body, /class="sp-checklist"/, 'the quick checklist sits with the link fields');
+    });
     await page('rookie', '/rules', 200);
     // After Discord: one screen, Connect Your Roblox Account, with Connect Now (recommended) or Later.
     // No platform or region choice any more.
