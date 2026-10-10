@@ -1,0 +1,120 @@
+# Discord / tournament / owner-finance project: progress log
+
+This file is for any Claude session that continues the work. The design is in `DESIGN.md`.
+
+The owner's standing rules:
+- No merge, deploy, production setting change, live balance change or live Discord message without explicit approval.
+- No DMs for tournament matches.
+- No unbacked cash obligations.
+- No second engine.
+- Identity comes from Discord IDs.
+- Questions go at the end of a message.
+
+| Phase | State | PR | Notes |
+|---|---|---|---|
+| 1 Audit and design | **Done, owner answered every question (2026-10-10)** | A (docs, #74) | `DESIGN.md`, decisions below |
+| 2 Discord infrastructure | Not started | B | Unblocked |
+| 3 Giveaways (4 prize types) | Not started | B | Unblocked |
+| 4 Tournaments (announce, register, check-in) | Not started | C | |
+| 5 Host, links, My Match, alert threads | Not started | C | Unblocked |
+| 6 Warnings, next round, replacement | Not started | C | Unblocked |
+| 7 Bonus ledger, switches, dashboard, adjustments | Not started | D | Unblocked |
+| 8 Verification | Not started | E | |
+
+## Owner decisions (2026-10-10, answered in chat; these override DESIGN.md where they differ)
+
+| # | Decision |
+|---|---|
+| 1 | No valid replacement: pause the pairing for staff for up to 5 minutes, then today's forfeit applies (the ready side wins). |
+| 2 | Replacement rules approved as in DESIGN §6.3, **including the new reserve list** (single elimination round 1 only). |
+| 3 | A replaced no-show is out of the tournament (`no_show`, no prize). |
+| 4 | **Host posts no link: alert staff only** (after 3 minutes). The host never changes. |
+| 5 | Only Roblox private-server links, and the place ID must match the game's place ID once one is set in Admin → Games. |
+| 6 | Private alert threads go **in the tournament channel `1558381305996124212`** (owner confirmed it is a normal text channel). **Each alert shows a live "disappears" timer and is deleted 15 minutes after it is sent**; the thread itself stays and is reused. |
+| 7 | Stop **all** tournament DMs; tournament reminders go to the alert thread (and the website). |
+| 8 | Stop giveaway-winner DMs. |
+| 9 | **Website tournament sign-up also requires a linked Roblox account** (change to existing behaviour, approved). |
+| 10 | When Discord posting is switched on, open giveaways and tournaments are posted too. |
+| 11 | Bonus Tokens: shown as "Bonus Tokens"; separate ledger; players follow the global switch (global starts OFF); **allowed: cosmetics, stickers, profile tools (NOT VIP)**; player picks "Pay with Bonus Tokens", never mixed; owner-only Bonus prizes with an optional monthly cap. |
+| 12 | Bonus matches: later, not in this project. |
+| 13 | Backed-Token debit takes what is there, the rest is recorded as owed (no negative balance). 30-day appeals via a support ticket. Real-Money debits built but locked off. The 3 routes get a two-step code. |
+| 14 | Gift card giveaways: no Token reservation, website entry only, up to 5 cards per winner. |
+| 15 | Real-Money giveaways: build, funded up front, normal winner hold, website entry only, locked while real money is off. |
+| 16 | Real Token giveaways stay staff + budget; Bonus, Real Money and Gift Card giveaways are owner only. |
+| 17 | The bot runs as a Railway service. First live posts go to a **private test channel** the owner makes, only after approval. |
+
+## Original questions (kept for reference)
+
+Each question has a recommended answer. The owner may reply "use your recommendations" or answer by number.
+
+**Tournaments**
+1. **No legitimate replacement:** pause the pairing for staff, or keep today's automatic forfeit (the ready side wins)?
+   *Recommended:* pause for staff for up to 5 minutes. If no staff member acts, apply today's forfeit, so a tournament never stalls.
+2. **Replacement rules per format** (`DESIGN.md` §6.3):
+   - single elimination: round 1 from a new reserve list only;
+   - double elimination / Swiss: this stage's bye holder only;
+   - round robin / groups / playoff bracket: no replacement;
+   - ladder: re-queue the ready player at the front.
+
+   *Recommended:* approve as written, including the new **reserve list** (players who register after the event is full and check in).
+3. **The replaced no-show:** out of the event (`no_show`, no prize). *Recommended:* yes.
+4. **Host posts no Roblox link:** *Recommended:* after 3 minutes without a link, hosting passes once to the other side (shown everywhere); after 3 more minutes, staff are alerted. The ready deadline itself never changes.
+5. **Link check:** accept only Roblox private-server links (`/games/<id>?privateServerLinkCode=` or `/share?code=…&type=Server`). Should each game's Roblox place ID be required to match? *Recommended:* yes. You add the place ID per game in Admin → Platform → Games; until then any game is accepted.
+
+**Discord**
+
+6. **Private alerts:** one private thread per player, opt-in, reused, auto-archived after 7 days, @mention in every alert. Staff with Manage Threads can also see them.
+   - Which parent channel? *Recommended:* a new text channel **#match-alerts**. The tournament channel stays clean, and if it is an Announcement channel Discord does not allow private threads there.
+   - The bot needs these permissions there: Create Private Threads, Send Messages in Threads, Manage Threads.
+7. **Tournament DMs:** today "starting soon / check-in open / started / delayed" go out as DMs. *Recommended:* stop all tournament DMs and send them to the alert thread instead. Website notifications stay.
+8. **Giveaway winner DMs:** today they are DMs (`tip_received`). *Recommended:* stop them; winners see the result on the website and in the edited announcement (and in their alert thread if they set one up).
+9. **Roblox check:** a verified Roblox account is required for Discord entry and registration only; the website rules are unchanged. The spec says this. *Confirm:* should tournaments on the **website** now require Roblox too? *Recommended:* yes, for consistency (it's a change, so it's your call).
+10. **Go-live:** the code ships with Discord posting **OFF**. When you turn it on, should open giveaways and tournaments that already exist be posted? *Recommended:* yes, open ones only.
+
+**Bonus Tokens (promotional)**
+
+11. Design in `DESIGN.md` §7:
+    - (a) players see the name **"Bonus Tokens"**;
+    - (b) a separate ledger, never added to the Token or cash totals;
+    - (c) the per-player default **follows the global switch**, and the global switch starts OFF;
+    - (d) permitted categories: cosmetics, stickers, profile tools, VIP. Never gift cards, tips, cash, withdrawals or match stakes;
+    - (e) the player picks "Pay with Bonus Tokens" explicitly, and a purchase is never part Bonus and part Tokens;
+    - (f) only the owner can create Bonus-prize giveaways and tournaments;
+    - (g) a monthly issuance cap that the owner sets (blank = no cap).
+
+    *Recommended:* approve (a) to (g).
+12. **"Bonus matches"** (entry and prize both in Bonus Tokens): build now or later? *Recommended:* later; not needed for the rest.
+
+**Adjustments**
+
+13. **Backed-Token debit when the player has already spent the Tokens:** take what is there and record the rest as owed (never a negative balance). Appeals go through a support ticket linked to the adjustment and are open for 30 days. Real-Money debits are built but locked off.
+    - Also: add a fresh two-step code to the staff grant, legacy removal and decision reversal routes.
+
+    *Recommended:* approve both.
+
+**Giveaway prize types**
+
+14. **Gift-card giveaways:**
+    - (a) The code is inventory the business already owns, so no Tokens are reserved; analytics records the face value given away.
+    - (b) Entry happens on the website, because the card's regions need a verified location. The Discord Participate button answers "Enter this one on TokenBlox".
+    - (c) Up to 5 cards per winner.
+
+    *Recommended:* approve.
+15. **Real-Money giveaways:**
+    - funded from business funds before opening;
+    - winnings go to the normal winner hold;
+    - entry on the website only, with a new country feature blocked everywhere by default;
+    - the switch cannot be turned on while real money is off.
+
+    *Recommended:* approve (it stays dormant until you enable real money).
+16. **Who can create each prize type:** Real Tokens as today (`giveaways` permission, staff use their budget); Bonus, Real Money and Gift Card are owner only. *Recommended:* approve.
+
+**Setup**
+
+17. **Bot hosting and first run:**
+    - Where does the bot run in production (a Railway service?).
+    - Do you have a private test channel or server where we can do the first supervised live post? Nothing will be posted until you say so.
+
+## Log
+- 2026-10-10: Phase 1 audit (bot, giveaways, gift store, tournaments, finance) and design written. No code changes.
+- 2026-10-10: Owner answered all 17 questions (table above). Phase 2 starts next.
