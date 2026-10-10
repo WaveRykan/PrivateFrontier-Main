@@ -2959,7 +2959,7 @@ client.on('interactionCreate', async interaction => {
       if (announcements) config.announcementsChannelId = announcements.id;
       if (staffRole) config.staffRoleId = staffRole.id;
       if (higherUpsRole) config.higherUpsRoleId = higherUpsRole.id;
-      saveState(state);
+      saveState(state, { setupGuildId: interaction.guildId });
       return interaction.reply({ embeds: [embed('Setup updated', 'TokenBlox Bot server configuration has been saved.', COLORS.green)], ephemeral: true });
     }
 

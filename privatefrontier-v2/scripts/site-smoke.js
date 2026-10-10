@@ -780,11 +780,43 @@ async function page(who, pathname, expected = 200, check = null) {
     await request('POST', '/api/bot/support/' + t2.id + '/queue-link', { headers: auth, json: { channelId: '1557704728857546873', messageId: '300000000000000002' } });
     const t2card = JSON.parse((await request('GET', '/api/bot/support/by-id/' + t2.id, { headers: auth })).body).request;
     if (t2card.group !== 'tournament') problems.push('Tournament Issue belongs to the Tournament queue room');
+    const roleOnly = await request('POST', '/api/bot/support/' + t2.id + '/claim', { headers: auth, json: { discordId: ids.jinx.discordId } });
+    if (roleOnly.status !== 403 || readLive().supportRequests.find((r) => r.id === t2.id).claimedByDiscordId) problems.push('a first claim by a Discord member without a TokenBlox staff account must be refused: ' + roleOnly.status);
     await request('POST', '/api/bot/support/' + t2.id + '/claim', { headers: auth, json: { discordId: staffDiscord } });
     box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
     const roomTicket = (box.tickets || []).find((t) => t.id === t2.id);
     if (!roomTicket || roomTicket.claimedByDiscordId !== staffDiscord) problems.push('a claimed ticket should get a private room for the claimer');
     if (!(box.queueUpdates || []).some((x) => x.request.id === t2.id && x.remove)) problems.push('a claimed ticket\'s card must disappear');
+    // Discord roles never act for the website: a Discord member without a TokenBlox staff account
+    // (here a player's Discord ID, as if they had the Staff WS role) is refused by the website
+    // itself, whatever the bot claims; the ticket owner and real staff still work.
+    {
+      const outsider = ids.jinx.discordId, ownerDiscord = readLive().users.find((u) => u.id === owners.mod)?.discordId;
+      const post = (path, json) => request('POST', '/api/bot/support/' + t2.id + path, { headers: auth, json });
+      const t2now = () => readLive().supportRequests.find((r) => r.id === t2.id);
+      if ((await post('/claim', { discordId: outsider, takeover: true })).status !== 403 || t2now().claimedByDiscordId !== staffDiscord) problems.push('a Discord member without a TokenBlox staff account must not claim tickets');
+      if ((await post('/status', { status: 'resolved', actorDiscordId: outsider, actorRole: 'staff', resolutionCategory: 'Other', resolutionReason: 'Closing this ticket now.' })).status !== 403) problems.push('a staff resolve from a non-staff Discord ID must be refused');
+      if ((await post('/status', { status: 'resolved', actorDiscordId: outsider, actorRole: 'user' })).status !== 403) problems.push('only the ticket owner may resolve as the player');
+      if ((await post('/status', { status: 'open', actorDiscordId: outsider })).status !== 403) problems.push('reopening by status needs staff');
+      if (t2now().status !== 'open') problems.push('refused status changes must change nothing');
+      const n0 = readLive().notifications.length;
+      await post('/messages', { discordMessageId: '1300000000000000077', authorDiscordId: outsider, authorName: 'Pretender', authorRole: 'staff', content: 'I am staff, trust me.' });
+      const fake = (t2now().messages || []).find((m) => m.discordMessageId === '1300000000000000077');
+      if (!fake || fake.authorRole !== 'user' || !/not TokenBlox staff/.test(fake.authorName)) problems.push('a message from a non-staff Discord member must not be labelled staff: ' + JSON.stringify(fake && { role: fake.authorRole, name: fake.authorName }));
+      if (readLive().notifications.slice(n0).some((n) => n.type === 'ticket_reply')) problems.push('nobody is told "staff replied" for a non-staff message');
+      await post('/messages', { discordMessageId: '1300000000000000078', authorDiscordId: staffDiscord, authorName: 'Admin', authorRole: 'staff', content: 'Real staff reply.' });
+      if ((t2now().messages || []).find((m) => m.discordMessageId === '1300000000000000078')?.authorRole !== 'staff') problems.push('a real staff member\'s message is still staff');
+      if ((await post('/status', { status: 'resolved', actorDiscordId: ownerDiscord, actorRole: 'user' })).status !== 200) problems.push('the ticket owner can still resolve their own ticket');
+      if ((await post('/reopen-request', { requestedByDiscordId: outsider, reason: 'Please reopen this for me.', whatChanged: 'Nothing really.' })).status !== 403) problems.push('only the ticket owner may ask to reopen');
+      if ((await post('/reopen-request', { requestedByDiscordId: ownerDiscord, reason: 'The problem came back again.', whatChanged: 'It happened again today.' })).status !== 201) problems.push('the owner can ask to reopen');
+      if ((await post('/reopen-decision', { decision: 'approved', reviewerDiscordId: outsider })).status !== 403 || t2now().reopenRequest.status !== 'pending') problems.push('a non-staff Discord member must not decide reopen requests');
+      if ((await post('/reopen-decision', { decision: 'approved', reviewerDiscordId: staffDiscord })).status !== 200) problems.push('staff can decide reopen requests');
+      await post('/status', { status: 'resolved', actorDiscordId: ownerDiscord, actorRole: 'user' });
+      if ((await post('/status', { status: 'escalated', actorDiscordId: outsider })).status !== 403) problems.push('only the owner can escalate');
+      if ((await post('/status', { status: 'escalated', actorDiscordId: ownerDiscord })).status !== 200) problems.push('the owner can escalate within 30 seconds');
+      if ((await post('/emergency-warning', { discordId: outsider })).status !== 403 || t2now().emergencyMisuseWarningAt) problems.push('a non-staff Discord member must not issue misuse warnings');
+      if ((await post('/emergency-warning', { discordId: staffDiscord })).status !== 200) problems.push('staff can issue a misuse warning');
+    }
     // The same tools on the website.
     const t3 = await openTicket('helper', 'account', 'Queue flow test: website tools.');
     await page('admin', '/support/' + t3.id, 200, (r) => { assert.match(r.body, /Put on hold/); assert.match(r.body, /Close without claiming/); });
