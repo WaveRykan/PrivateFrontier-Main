@@ -55,7 +55,7 @@ function tournamentMessage(db, t) {
   const split = rows.length ? rows.map((r) => r.label + ': ' + money(r.amountCents) + (r.places > 1 ? ' each' : '')).join(' · ') : '—';
   const rules = [...(t.extraRules || [])].slice(0, 4).map((r) => '• ' + r).join('\n');
   const fields = [
-    { name: 'Game', value: clip(game ? game.name : 'TokenBlox', 100), inline: true },
+    { name: 'Game', value: clip((game && require('./store').playerGameName(db, game.id)) || (game && game.platform) || 'Roblox', 100), inline: true },
     { name: 'Mode', value: t.mode || '1v1', inline: true },
     { name: 'Format', value: engine.formatLabel(t.format), inline: true },
     { name: 'Region', value: String(t.region || '—'), inline: true },

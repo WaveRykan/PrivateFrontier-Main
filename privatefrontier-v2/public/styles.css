@@ -6303,24 +6303,22 @@ button.sidebar-tokens:hover{background:rgba(0,229,255,.14);border-color:rgba(0,2
 button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
 .sidebar-footer{padding:14px 16px}
 
-/* Wallet: fits one screen on a desktop. The six totals sit in a 2 × 3 grid, and only the
+/* Wallet: the six totals sit in a 2 × 3 grid, and only the
    transactions list scrolls, inside its own panel. */
 .cash-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0;border-top:0}
 .cash-grid>div{flex-direction:column;justify-content:center;gap:2px;padding:9px 12px;border:1px solid rgba(255,255,255,.07);border-radius:10px;background:rgba(255,255,255,.025);font-size:12.5px}
 .cash-grid dd{font-size:16px}
 .cash-grid>.cash-avail{border-color:rgba(52,199,123,.35);background:rgba(52,199,123,.07)}
 .cash-grid>.cash-avail dd{font-size:22px;color:#e8fff2}
-@media (min-width:1001px) and (min-height:640px){
-  html:has(.wallet-v2),body:has(.wallet-v2){height:100%;overflow:hidden}
-  .app-body:has(.wallet-v2) .main-wrap{height:100vh;height:100dvh;min-height:0;overflow:hidden}
-  .app-body:has(.wallet-v2) .site-footer{display:none!important}
-  .app-shell.wallet-v2{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding-bottom:16px}
+@media (min-width:1001px){
   .wallet-v2 .page-head{margin-bottom:12px}
   .wallet-v2>.notice-bar{margin-bottom:12px}
-  .wallet-v2 .wallet-cols{flex:1 1 auto;min-height:0;align-items:stretch}
-  .wallet-v2 .wallet-cols>.panel{min-height:0;max-height:100%;display:flex;flex-direction:column}
-  .wallet-v2 .cash-panel>.panel-body{flex:1 1 auto;min-height:0;overflow-y:auto;gap:10px;padding-top:14px;padding-bottom:14px}
+  .wallet-v2 .wallet-cols{align-items:stretch}
+  .wallet-v2 .cash-panel>.panel-body{gap:10px;padding-top:14px;padding-bottom:14px}
   .wallet-v2 .cash-panel .cash-note{font-size:12px;line-height:1.45}
+  /* Real Money never scrolls inside (owner request): it sets the row's height, and the
+     transactions list is as tall as Real Money and scrolls inside its own panel. */
+  .wallet-v2 .wallet-tx{height:0;min-height:100%;display:flex;flex-direction:column}
   .wallet-v2 .wallet-tx>.transaction-table{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 }
 
@@ -6889,3 +6887,31 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
   .home-game-copy b{font-size:22px}
   .hw-band{margin-top:8px;padding-top:8px;gap:6px}
 }
+
+/* Wallet pop-up, Buy: Choose payment method (card or crypto through Xsolla, or Kinguin), shown
+   after the package and terms are picked (public/app.js). Footer links light up on hover. */
+.token-pop-buy.is-choosing>:not(.pay-choose):not(.token-pop-error){display:none!important}
+.pay-choose{display:flex;flex-direction:column;gap:10px}
+.pay-choose[hidden]{display:none}
+.pay-choose-head{display:flex;flex-direction:column;gap:2px}
+.pay-choose-head .eyebrow{font-size:11px;letter-spacing:.14em;color:var(--neon)}
+.pay-choose-head h3{margin:0;font-size:18px;font-weight:800}
+.pay-option{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;width:100%;min-height:62px;padding:10px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.09);background:#18181d;color:var(--ink);font:inherit;text-align:left;text-decoration:none;cursor:pointer;transition:border-color .15s,background .15s}
+.pay-option:hover,.pay-option:focus-visible{border-color:var(--neon);background:rgba(0,229,255,.07);color:var(--ink);text-decoration:none}
+.pay-option:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
+.pay-option-icon{display:grid;place-items:center;width:38px;height:38px;border-radius:9px;background:rgba(0,229,255,.1);color:var(--neon)}
+.pay-option-icon svg{width:20px;height:20px}
+.pay-option-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pay-option-text b{font-size:14.5px;font-weight:700}
+.pay-option-text small{font-size:12.5px;color:var(--ink-3)}
+.pay-option-arrow{font-size:22px;line-height:1;color:var(--ink-3)}
+.pay-option:hover .pay-option-arrow{color:var(--neon)}
+.pay-option.is-off{cursor:default;opacity:.6}
+.pay-option.is-off:hover{border-color:rgba(255,255,255,.09);background:#18181d}
+.pay-option.is-busy{cursor:progress}
+.pay-choose-back{align-self:center;padding:6px 14px;border:0;background:transparent;color:var(--ink-3);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.pay-choose-back:hover,.pay-choose-back:focus-visible{color:var(--ink);text-decoration:underline}
+.token-pop-foot a{color:var(--ink-2);transition:background .15s,color .15s}
+.token-pop-foot a:hover,.token-pop-foot a:focus-visible{background:rgba(0,229,255,.08);color:var(--neon);text-decoration:underline;text-underline-offset:3px}
+.token-pop-foot a:focus-visible{outline:2px solid var(--neon);outline-offset:-2px}
+.tip-final span{font-size:13px}

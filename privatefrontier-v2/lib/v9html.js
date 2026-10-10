@@ -303,21 +303,27 @@ function tokenPopup(db,user){
   const streamer=Boolean(user.streamerMode?.enabled)&&user.streamerMode?.hideBalance;
   const m=db.settings?.maintenance||{},redeemPaused=Boolean(m.enabled||m.transactions||m.giftCards);
   const vip=shop.isVip(user),tipsPaused=featurePausedView(db,'tips');
-  const provider=providers.length>1?`<div class="seg token-pop-providers">${providers.map(([k,p],i)=>`<label class="seg-opt"><input type="radio" name="provider" value="${esc(k)}"${i===0?' checked':''}${off}><span>${esc(p.label)}</span></label>`).join('')}</div>`:providers.length===1?`<input type="hidden" name="provider" value="${esc(providers[0][0])}">`:'';
+  const card=providers.find(([k])=>k==='xsolla')||providers[0]||null,kinguin=require('./social').kinguinUrl(db);
+  const BRAND={xsolla:'Xsolla',paydo:'PayDo',testpay:'Test provider'};
+  const payStep=`<div class="pay-choose" data-pay-choose hidden><div class="pay-choose-head"><small class="eyebrow">PURCHASE TOKENS</small><h3>Choose payment method</h3></div>
+        ${card?`<button class="pay-option" type="submit" name="provider" value="${esc(card[0])}" data-busy-label="Opening secure payment…"${off}><span class="pay-option-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/></svg></span><span class="pay-option-text"><b>Card or crypto payment</b><small>${esc(BRAND[card[0]]||card[1].label)}</small></span><span class="pay-option-arrow" aria-hidden="true">›</span></button>`:''}
+        ${kinguin?`<a class="pay-option" href="${esc(kinguin)}" target="_blank" rel="noopener"><span class="pay-option-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12V8H6a2 2 0 0 1 0-4h12v4"/><path d="M4 6v12a2 2 0 0 0 2 2h14v-4"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></svg></span><span class="pay-option-text"><b>Additional payment options</b><small>Kinguin · TokenBlox gift cards</small></span><span class="pay-option-arrow" aria-hidden="true">›</span></a>`:`<div class="pay-option is-off" aria-disabled="true"><span class="pay-option-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12V8H6a2 2 0 0 1 0-4h12v4"/><path d="M4 6v12a2 2 0 0 0 2 2h14v-4"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></svg></span><span class="pay-option-text"><b>Additional payment options</b><small>Kinguin · Coming soon</small></span></div>`}
+        <button type="button" class="pay-choose-back" data-pay-back>Cancel</button></div>`;
   const buy=`<form method="post" action="/wallet/buy" class="token-pop-buy" data-checkout><p class="token-pop-error" role="alert" hidden></p>
       ${open?'':'<div class="token-pop-closed" role="status"><b>Not on sale yet</b><span>Buying Tokens opens as soon as our payment provider activates TokenBlox. Nothing can be charged until then.</span></div>'}
       <div class="token-packs" role="radiogroup" aria-label="Token package">${pkgs.map((p,i)=>`<label class="token-pack"><input type="radio" name="packageId" value="${esc(p.id)}"${i===0?' checked':''}${off}><span class="token-pack-coin">${base.tokenIcon('large')}</span><span class="token-pack-amount"><b>${esc(money(p.tokens))}</b>${p.bonusTokens?`<small>+ ${esc(money(p.bonusTokens))} bonus</small>`:''}</span><span class="token-pack-price">${usd(p.priceCents)}${require('./payments').packageFeeCents(db,p)?`<small>incl. ${usd(require('./payments').packageFeeCents(db,p))} fee</small>`:''}</span></label>`).join('')||'<p class="muted">No packages are on sale.</p>'}</div>
-      <div class="seg token-pop-for" role="radiogroup" aria-label="Buy for"><label class="seg-opt"><input type="radio" name="kind" value="tokens" checked${off}><span>For my wallet</span></label><label class="seg-opt"><input type="radio" name="kind" value="giftcard"${off}><span>As a gift card code</span></label></div>
-      ${provider}
+      <input type="hidden" name="kind" value="tokens">
       <label class="check-inline"><input type="checkbox" name="acceptTerms" value="1" required data-required-msg="Accept the payment and wallet terms to continue."${off}><span>I accept the <a href="/terms/money/payments">payment and wallet terms</a>.</span></label>
-      <button class="primary big" type="submit" data-busy-label="Opening secure payment…"${off||(pkgs.length?'':' disabled')}>${open?'Continue to secure payment':'Not on sale yet'}</button>
-      <small class="token-pop-note">1 Token = $1 of value. A price above the Tokens' value includes TokenBlox's fee, shown on each package; any tax for your country is shown by the payment provider before you pay. Tokens are added when the payment provider confirms the payment, and can't be withdrawn. A gift card code is sent to you to keep or give away; whoever redeems it gets the Tokens.</small>
+      <button class="primary big" type="button" data-pay-step${off||(pkgs.length&&card?'':' disabled')}>${open?'Continue to secure payment':'Not on sale yet'}</button>
+      <small class="token-pop-note">1 Token = $1 of value. A price above the Tokens' value includes TokenBlox's fee, shown on each package; any tax for your country is shown by the payment provider before you pay. Tokens are added when the payment provider confirms the payment, and can't be withdrawn.</small>
+      ${payStep}
     </form>`;
   const tip=tipsPaused?'<div class="error">Tips are paused for maintenance right now.</div>':!vip?`<div class="vip-required"><span class="vip-crown" aria-hidden="true">♛</span><div><b>VIP membership is required to send tips.</b><small>VIP costs ${money(shop.shopSettings(db).vipCents)} for ${shop.shopSettings(db).vipDays} days and also gives you a gold username.</small></div><a class="button vip small" href="/vip">View perks</a></div>`:`<form method="post" action="/wallet/tip" class="tip-form" id="tipForm" data-confirm-title="Are you sure?" data-confirm-label="Tip"><input type="hidden" name="requestKey" value="${require('crypto').randomBytes(12).toString('hex')}">
           <label class="field"><span>Player</span><input name="username" maxlength="20" placeholder="@username" required autocomplete="off"></label>
           <div class="field"><span>Amount</span><div class="seg">${[50,100,200,500].map((c,i)=>`<label class="seg-opt"><input type="radio" name="amountPreset" value="${c}" ${i===1?'checked':''}><span>${base.tokenIcon('tiny')}${tokenNumber(c)}</span></label>`).join('')}<label class="seg-opt"><input type="radio" name="amountPreset" value="custom"><span>Custom</span></label></div></div>
           <label class="field" id="tipCustom" hidden><span>Custom amount</span><div class="input-with-coin">${base.tokenIcon('small')}<input type="number" name="amountTokens" min="0.5" step="0.01" placeholder="e.g. 3.5"></div></label>
-          <small class="muted">Smallest tip ${money(shop.TIP_MIN_CENTS)} · up to ${money(shop.TIP_DAILY_LIMIT_CENTS)} a day · tips cannot be undone.</small>
+          <small class="muted">Smallest tip ${money(shop.TIP_MIN_CENTS)} · up to ${money(shop.TIP_DAILY_LIMIT_CENTS)} a day.</small>
+          <label class="check-inline tip-final"><input type="checkbox" name="acceptFinal" value="1" required data-required-msg="Agree that tips are final before sending."><span>I understand tips are final and can't be refunded.</span></label>
           <button class="primary" type="submit">Send tip</button>
         </form>
         <script nonce="${CSP_MARK}" data-soft>(()=>{const f=document.getElementById('tipForm');if(!f)return;const upd=()=>{const c=f.querySelector('input[name=amountPreset]:checked')?.value;document.getElementById('tipCustom').hidden=c!=='custom';const amt=c==='custom'?Number(f.amountTokens.value||0):Number(c)/100;const who=String(f.username.value||'').replace(/^@/,'');f.dataset.confirm='Send '+(amt||0)+' Token'+(amt===1?'':'s')+' to @'+(who||'player')+'? Tips cannot be undone.'};f.addEventListener('input',upd);f.addEventListener('change',upd);upd()})()</script>`;
@@ -488,7 +494,7 @@ function walletPage(db,user,message='',filter='all'){
   // Real Money on the left and the transactions on the right.
   return base.layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell wallet-shell wallet-v2">${notice(message)}
   <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Wallet</h1></div><div class="wallet-head-actions"><button class="button primary" type="button" data-open-dialog="tokenPop">${base.tokenIcon('small')} Buy Tokens</button></div></section>
-  ${require('./sandbox').on()?'<div class="notice-bar"><b>SANDBOX</b><span>Test money only. Payments and payouts go through the test provider; nothing real is charged or paid.</span></div>':require('./financeAdmin').realMoneyActive(db)?'':'<div class="notice-bar"><b>TEST MODE</b><span>Nothing here charges real money yet. Buying Tokens and cash prizes open when payments are connected.</span></div>'}
+  ${require('./sandbox').on()?'<div class="notice-bar"><b>SANDBOX</b><span>Test money only. Payments and payouts go through the test provider; nothing real is charged or paid.</span></div>':''}
   ${(()=>{const v=require('./promo').walletView(db,user);if(!v.balanceCents)return '';return `<div class="notice-bar bonus-bar" id="bonus-tokens"><b>BONUS TOKENS · ${hideBalance?'••••':esc((v.balanceCents/100).toLocaleString('en-US',{maximumFractionDigits:2}))}</b><span>Promotional: they can't be withdrawn, cashed out or transferred, and they are not part of your Tokens. ${esc(v.line)}</span></div>`;})()}
   <div class="wallet-cols">
   ${(()=>{const cash=require('./cash'),fa=require('./financeAdmin'),st=fa.settings(db),c=cash.cashBalances(db,user.id),o=cash.open(db),usd=v=>hideBalance?'$ ••••':'$'+(Number(v||0)/100).toFixed(2);
@@ -826,7 +832,7 @@ function matchPage(db,user,m,message=''){
   const canCallStaff=participant&&!staffCall&&!staffCallUsed&&['active','confirming','disputed','staff_review'].includes(status);
   // Tournament matches have a host picked at random (m.hostUserId); other matches: the creator hosts.
   const hostId=m.hostUserId||m.creatorId,host=m.hostUserId?p(db,m.hostUserId):a,hostRbx=robloxAccount(host),seesServer=participant||user.isAdmin;
-  const gName=gameName(db,m.gameId);
+  const gName=require('./store').playerGameName(db,m.gameId);
   const feed=[...(m.events||[]).map(x=>({...x,feedType:'event'})),...(m.chat||[]).map(x=>({...x,feedType:'chat'}))].sort((x,y)=>new Date(x.createdAt)-new Date(y.createdAt));
   // Hidden opponents (lib/identity.js): who this viewer may not see yet.
   const hid=identity.hiddenIds(db,m,user),mask=(t)=>identity.maskText(db,m,user,t);
@@ -907,7 +913,7 @@ function matchPage(db,user,m,message=''){
   }else if(['active','confirming'].includes(status)){
     headline=status==='confirming'?'Waiting for the other team':'Match is live';
     const sc=require('./score');
-    explain=(m.autoStarted?'This match started right away (no ready check). Find your opponent and play now. ':'')+`Play ${esc(sc.describe(m).replace(/^First/,'first'))} in ${esc(gName)}${m.autoStarted?'':' on the host\'s server'}.`;
+    explain=(m.autoStarted?'This match started right away (no ready check). Find your opponent and play now. ':'')+`Play ${esc(sc.describe(m).replace(/^First/,'first'))}${gName?' in '+esc(gName):''}${m.autoStarted?'':' on the host\'s server'}.`;
     // The first host's result and when it counts (5 minutes, 3 when anyone in the match has VIP).
     const reps=m.reports||[],first=reps[0]||null,answerBy=m.reportAnswerBy&&reps.length===1?m.reportAnswerBy:null;
     const winSide=first?(first.winnerId===m.creatorId?'creator':'joiner'):null,repSide=first?(first.reporterId===m.creatorId?'creator':'joiner'):null;
@@ -1026,7 +1032,7 @@ function matchPage(db,user,m,message=''){
   return base.layout({title:`${matchTitle(m)} · ${m.region}`,user,active:'matches',body:`<main class="app-shell mr mr-fit">${notice(message)}
   <div class="mr-grid">
     <div class="mr-main">
-      <header class="mr-top mr-hero"><a class="mr-back" href="${tournamentMatch?'/tournaments/'+esc(m.tournamentId):'/matches'}" title="${tournamentMatch?'Back to the tournament':'Back to Matches'}" aria-label="${tournamentMatch?'Back to the tournament':'Back to Matches'}">←</a><div class="mr-hero-center"><span class="mr-created"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Created ${base.localTime(m.createdAt,'datetime')}</span><h1>${esc(matchTitle(m))}</h1><div class="mr-hero-tags"><span class="mr-chip">${esc(gName)}</span><span class="mr-chip">${esc(m.region)}</span><span class="mr-chip">${kind}${tournamentMatch?` · <a href="/tournaments/${esc(m.tournamentId)}">${esc(tournament?.title||'Tournament')}</a>`:''}</span></div></div><span class="match-state state-${esc(status)}">${esc(MATCH_STATE_LABELS[status]||status)}</span><span class="match-id">ID <code>${esc(shownMatchId)}</code>${hideMatch?'':`<button class="ghost small" type="button" data-copy="${esc(m.id)}">Copy</button>`}</span></header>
+      <header class="mr-top mr-hero"><a class="mr-back" href="${tournamentMatch?'/tournaments/'+esc(m.tournamentId):'/matches'}" title="${tournamentMatch?'Back to the tournament':'Back to Matches'}" aria-label="${tournamentMatch?'Back to the tournament':'Back to Matches'}">←</a><div class="mr-hero-center"><span class="mr-created"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Created ${base.localTime(m.createdAt,'datetime')}</span><h1>${esc(matchTitle(m))}</h1><div class="mr-hero-tags">${gName?`<span class="mr-chip">${esc(gName)}</span>`:''}<span class="mr-chip">${esc(m.region)}</span><span class="mr-chip">${kind}${tournamentMatch?` · <a href="/tournaments/${esc(m.tournamentId)}">${esc(tournament?.title||'Tournament')}</a>`:''}</span></div></div><span class="match-state state-${esc(status)}">${esc(MATCH_STATE_LABELS[status]||status)}</span><span class="match-id">ID <code>${esc(shownMatchId)}</code>${hideMatch?'':`<button class="ghost small" type="button" data-copy="${esc(m.id)}">Copy</button>`}</span></header>
       ${details}
       ${steps}
       <div class="mr-body">
@@ -1107,7 +1113,9 @@ function adminPlatformPage(db,user,message=''){
         <div class="panel-head"><h3>Social links</h3><span>Shown next to Login and the profile controls</span></div>
         <p class="muted">Only links you save here are shown. Leave a field empty to hide that icon. Full https:// links only.</p>
         ${require('./social').NETWORKS.map(([k,label])=>`<label>${esc(label)}</label><input name="${k}" type="url" maxlength="300" placeholder="https://" value="${esc((db.settings.socialLinks||{})[k]||'')}">`).join('')}
-        <button class="primary" type="submit">Save social links</button>
+        <label>Kinguin page</label><input name="kinguin" type="url" maxlength="300" placeholder="https://www.kinguin.net/…" value="${esc(db.settings.kinguinStoreUrl||'')}">
+        <small class="muted">Opened by Wallet → Buy → Additional payment options. Empty shows it as Coming soon.</small>
+        <button class="primary" type="submit">Save links</button>
       </form>`:''}
       ${require('./roles').isOwner(user)?discordPanel(db):''}
       <form class="panel stack" method="post" action="/admin/platform/maintenance">

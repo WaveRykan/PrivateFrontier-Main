@@ -1570,6 +1570,9 @@ async function handle(ctx){
     const recipient=db.users.find(u=>u.username.toLowerCase()===String(body.username||'').trim().replace(/^@/,'').toLowerCase());
     const preset=String(body.amountPreset||'');
     const cents=preset&&preset!=='custom'?Number(preset):Math.round(Number(body.amountTokens||0)*100);
+    // Owner decision (October 2026): a tip is sent only after the player agrees that tips are
+    // final and never refunded (the box in the Wallet pop-up).
+    if(shop.isVip(auth.user)&&String(body.acceptFinal||'')!=='1')return reply(false,'Tick "I understand tips are final and can\'t be refunded" to send a tip.',400),true;
     const sameNet=Boolean(recipient&&!auth.user.allowSharedNetwork&&!recipient.allowSharedNetwork&&auth.user.lastIp&&!require('./security').isPrivateAddress(String(auth.user.lastIp))&&auth.user.lastIp===recipient.lastIp);
     const result=shop.sendTip(db,auth.user,recipient,cents,{sharedNetwork:sameNet,requestKey:String(body.requestKey||'').slice(0,80)||null});
     if(result.error)return reply(false,result.error,result.code==='vip'?403:400),true;
@@ -2112,7 +2115,7 @@ async function handle(ctx){
     if(pathname==='/history/download.csv'){
       name='match-history';
       const mine=matchesOf(db,me.id).filter(m=>matchPlayerIds(m).includes(me.id)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0));
-      rows=[['created_utc','ended_utc','match_id','game','mode','region','result','details','tokens_net','status'],...mine.map(m=>{const o=v.matchOutcomeFor(db,m,me.id);return [m.createdAt||'',m.settledAt||m.cancelledAt||'',m.id,gameName(db,m.game),m.mode||'',m.region||'',o.tag,o.label,o.finished?tokens(o.net):'',m.status||'']})];
+      rows=[['created_utc','ended_utc','match_id','game','mode','region','result','details','tokens_net','status'],...mine.map(m=>{const o=v.matchOutcomeFor(db,m,me.id);return [m.createdAt||'',m.settledAt||m.cancelledAt||'',m.id,(require('./store').playerGameName(db,m.game||m.gameId)||'Roblox'),m.mode||'',m.region||'',o.tag,o.label,o.finished?tokens(o.net):'',m.status||'']})];
     }else{
       name='transactions';
       const mine=(db.ledger||[]).filter(e=>e.userId===me.id).slice().reverse();
@@ -2360,8 +2363,8 @@ async function handle(ctx){
     if(!require('./roles').isOwner(auth.user))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Only the owner can change the social links.')),true;
     const body=await parseBody(req),r=require('./social').parse(body);
     if(r.error)return redirect(res,'/admin/platform?msg='+encodeURIComponent(r.error)+'#social-links'),true;
-    const before=db.settings.socialLinks||{};db.settings.socialLinks=r.links;
-    audit(db,{actorUserId:auth.user.id,action:'social_links_updated',targetType:'platform',targetId:'social_links',before,after:r.links});
+    const before={...(db.settings.socialLinks||{}),kinguin:db.settings.kinguinStoreUrl||''};db.settings.socialLinks=r.links;db.settings.kinguinStoreUrl=r.kinguin;
+    audit(db,{actorUserId:auth.user.id,action:'social_links_updated',targetType:'platform',targetId:'social_links',before,after:{...r.links,kinguin:r.kinguin}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Social links saved.')+'#social-links'),true;
   }
   // Owner: Discord announcements mode and channels (audited). Ships Off.

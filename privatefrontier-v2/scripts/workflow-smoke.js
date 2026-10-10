@@ -359,10 +359,10 @@ async function step(name, fn) {
     assert.ok(vipTwice.some((r) => /VIP is active/.test(msgOf(r))), vipTwice.map(msgOf).join(' | '));
     d = live();
     assert.equal(d.finance.shopOrders.filter((s) => s.userId === U.charlie.id && s.sku === 'vip').length, 1, 'one VIP sale');
-    const notVip = await request('POST', '/wallet/tip', { who: 'bravo', form: { username: U.alpha.username, amountPreset: 'custom', amountTokens: '1', requestKey: 'tip_b1' }, headers: { accept: 'application/json' } });
+    const notVip = await request('POST', '/wallet/tip', { who: 'bravo', form: { acceptFinal: '1', username: U.alpha.username, amountPreset: 'custom', amountTokens: '1', requestKey: 'tip_b1' }, headers: { accept: 'application/json' } });
     assert.equal(notVip.status, 403, 'only VIP players can tip');
     const before = live();
-    const tip = () => request('POST', '/wallet/tip', { who: 'charlie', form: { username: U.alpha.username, amountPreset: 'custom', amountTokens: '2', requestKey: 'tip_c1' }, headers: { accept: 'application/json' } });
+    const tip = () => request('POST', '/wallet/tip', { who: 'charlie', form: { acceptFinal: '1', username: U.alpha.username, amountPreset: 'custom', amountTokens: '2', requestKey: 'tip_c1' }, headers: { accept: 'application/json' } });
     const tips = await Promise.all([tip(), tip()]);
     assert.ok(tips.every((t) => t.status === 200), tips.map((t) => t.body).join(' | '));
     d = live();
@@ -444,7 +444,7 @@ async function step(name, fn) {
     assert.ok(d.finance.holds.some((h) => h.userId === U.charlie.id && !h.releasedAt), 'the account is on hold');
     assert.ok((d.securityEvents || []).some((e) => /chargeback/.test(e.type)), 'an alert is raised');
     assert.ok(d.finance.exposures.length > before.finance.exposures.length || pools(d, 'charlie').funded < pools(before, 'charlie').funded, 'Tokens taken back or the shortfall recorded');
-    const tip = await request('POST', '/wallet/tip', { who: 'charlie', form: { username: U.alpha.username, amountPreset: 'custom', amountTokens: '1', requestKey: 'tip_c2' }, headers: { accept: 'application/json' } });
+    const tip = await request('POST', '/wallet/tip', { who: 'charlie', form: { acceptFinal: '1', username: U.alpha.username, amountPreset: 'custom', amountTokens: '1', requestKey: 'tip_c2' }, headers: { accept: 'application/json' } });
     assert.notEqual(tip.status, 200, 'a held account cannot pass Tokens on');
     const rid = await buy('delta', 'pkg_5');
     await pay('delta', rid);

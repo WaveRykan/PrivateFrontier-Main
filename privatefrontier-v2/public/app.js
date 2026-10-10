@@ -1111,18 +1111,44 @@
 // the browser is still on TokenBlox after a while (no connection, or the page was blocked), the
 // button comes back and the pop-up says so, so a player never wonders whether anything happened.
 (() => {
+  // The pay step (Choose payment method) opens after the package and the terms are picked. A
+  // submit that did not come from a payment option (Enter in the form) opens the step instead.
+  const choose = (form, on) => {
+    const step = form.querySelector('[data-pay-choose]');
+    if (!step) return;
+    form.classList.toggle('is-choosing', on); step.hidden = !on;
+    if (on) step.querySelector('.pay-option:not(.is-off)')?.focus();
+  };
   const reset = (form) => {
     const b = form.querySelector('button[type=submit][data-busy-label]');
-    if (b && b.dataset.label) { b.textContent = b.dataset.label; b.disabled = false; b.classList.remove('is-busy'); }
+    const label = b && b.querySelector('.pay-option-text b');
+    if (b && b.dataset.label) { (label || b).textContent = b.dataset.label; b.disabled = false; b.classList.remove('is-busy'); }
     clearTimeout(form._pfCheckoutTimer);
   };
+  document.addEventListener('click', (e) => {
+    const next = e.target.closest('[data-pay-step]'), back = e.target.closest('[data-pay-back]');
+    const form = (next || back)?.form;
+    if (!form) return;
+    if (back) { choose(form, false); form.querySelector('[data-pay-step]')?.focus(); return; }
+    if (form.reportValidity()) choose(form, true);
+  });
+  document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches('[data-checkout]') || !form.querySelector('[data-pay-choose]')) return;
+    // Enter in a field submits through the first payment option even while the step is hidden.
+    if (form.classList.contains('is-choosing') && e.submitter && e.submitter.closest('[data-pay-choose]')) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (form.reportValidity()) choose(form, true);
+  }, true);
+  document.addEventListener('close', (e) => { e.target.querySelectorAll?.('form[data-checkout]').forEach((f) => choose(f, false)); }, true);
   document.addEventListener('submit', (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement) || !form.matches('[data-checkout]') || e.defaultPrevented) return;
     const b = form.querySelector('button[type=submit][data-busy-label]');
+    const label = b && b.querySelector('.pay-option-text b');
     const box = form.querySelector('.token-pop-error');
     if (box) box.hidden = true;
-    if (b) { b.dataset.label = b.dataset.label || b.textContent; b.textContent = b.dataset.busyLabel; b.classList.add('is-busy'); }
+    if (b) { b.dataset.label = b.dataset.label || (label || b).textContent; (label || b).textContent = b.dataset.busyLabel; b.classList.add('is-busy'); }
     clearTimeout(form._pfCheckoutTimer);
     form._pfCheckoutTimer = setTimeout(() => {
       reset(form);

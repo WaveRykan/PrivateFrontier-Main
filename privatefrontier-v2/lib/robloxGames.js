@@ -131,11 +131,12 @@ function checkTournamentLink(db, match, value) {
   if (!CODE.test(code)) return { error: 'That is a game link, not a private server link: it has no privateServerLinkCode. ' + STANDARD_HELP };
   const game = (db.settings.games || []).find((g) => g.id === (match.gameId || 'frontier'));
   const st = status(game);
-  const gameName = game?.name || 'this game';
+  // Players see no game name while only one game is on (owner decision, October 2026).
+  const gameName = (game && require('./store').playerGameName(db, game.id)) || 'this game';
   if (st.state === 'unconfigured') return { error: 'TokenBlox cannot check links for ' + gameName + ' yet: staff must add its Roblox Universe ID in Admin → Platform → Games.', code: 'unconfigured' };
   if (st.state === 'pending') return { error: 'TokenBlox is still confirming ' + gameName + ' with Roblox. Try again in a minute.', code: 'pending' };
   if (st.state === 'failed') return { error: 'Roblox could not confirm ' + gameName + '\'s identity, so links cannot be checked. Ask staff to look at Admin → Platform → Games.', code: 'failed' };
-  if (!st.places.includes(games[1])) return { error: 'That private server is for a different Roblox game than ' + gameName + '.', code: 'other_game' };
+  if (!st.places.includes(games[1])) return { error: (gameName === 'this game' ? 'That private server is for a different Roblox game.' : 'That private server is for a different Roblox game than ' + gameName + '.'), code: 'other_game' };
   return { url: 'https://www.roblox.com/games/' + games[1] + '?privateServerLinkCode=' + encodeURIComponent(code), placeId: games[1] };
 }
 
