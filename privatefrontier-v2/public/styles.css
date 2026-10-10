@@ -6580,3 +6580,79 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
   .sp-form .support-category em{font-size:11px!important}
   .sp-form .support-category:last-child:nth-child(odd){grid-column:1/-1}
 }
+
+/* Support fits one desktop screen (owner: no page scrolling). Like the Wallet: the footer is
+   hidden here, the category boxes are short (one-line description), the checklist is compact,
+   and the message box takes the space that is left. On a very short screen only the form
+   panel scrolls inside itself. */
+@media (min-width:1001px) and (min-height:600px){
+  html:has(.sp-page),body:has(.sp-page){height:100%;overflow:hidden}
+  .app-body:has(.sp-page) .main-wrap{height:100vh;height:100dvh;min-height:0;overflow:hidden}
+  .app-body:has(.sp-page) .site-footer{display:none!important}
+  .app-shell.sp-page{flex:1 1 auto;min-height:0;padding:16px 0 14px;grid-template-rows:minmax(0,1fr);align-items:stretch}
+  .sp-main{min-height:0;gap:10px}
+  .sp-main>.support-head{padding:0}
+  .sp-main>.support-head h1{font-size:30px;margin:2px 0}
+  .sp-main>.support-head p{margin:0}
+  .sp-main>.vip-support-banner,.sp-main>.success,.sp-main>.error{flex:none;margin:0}
+  .support-layout.sp-form{flex:1 1 auto;min-height:0;display:flex}
+  .sp-form>.support-form-panel{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+  .sp-form .panel-head{flex:none;padding:10px 16px}
+  .sp-form .panel-head h3{font-size:15px}
+  .sp-form .support-category-grid{flex:none;padding:10px 16px;gap:8px;grid-auto-rows:auto}
+  .sp-form .support-category>span{padding:9px 12px!important;gap:2px!important;min-height:0!important}
+  .sp-form .support-category b{font-size:14px!important}
+  .sp-form .support-category small{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;font-size:12px!important}
+  .sp-form .support-category em{margin-top:2px!important;font-size:11px!important}
+  .sp-fields{flex:1 1 auto;min-height:0;padding:0 16px 14px!important;gap:8px 16px}
+  .sp-col{gap:7px;min-height:0}
+  .sp-fields label{font-size:13.5px}
+  .sp-fields input{min-height:40px;height:40px}
+  .support-link-row .secondary{min-height:40px;height:40px}
+  .sp-message textarea{flex:1 1 auto;min-height:90px;height:auto}
+  .sp-message .primary.big{flex:none;min-height:46px;height:46px}
+  .sp-checklist{margin-top:2px;padding:8px 12px}
+  .sp-checklist>small{margin-bottom:2px}
+  .sp-check{grid-template-columns:28px minmax(0,1fr) auto;gap:8px;padding:5px 0}
+  .sp-ic{width:28px;height:28px;font-size:14px;border-radius:8px}
+  .sp-check b{font-size:13px}
+  .sp-check small{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sp-side{position:static;height:100%;max-height:none;min-height:0;overflow-y:auto;gap:12px}
+  .sp-card{padding:14px;gap:8px}
+  .sp-tip-stage{min-height:118px}
+}
+@media (min-width:1001px) and (min-height:600px){
+  .sp-checklist{display:grid;grid-template-columns:1fr 1fr;column-gap:14px}
+  .sp-checklist>small{grid-column:1/-1}
+  .sp-check{grid-template-columns:28px minmax(0,1fr);border-top:0;align-content:center}
+  .sp-check>.sp-mini{grid-column:2;justify-self:start;padding:1px 8px;font-size:11px}
+  .sp-check small{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+}
+@media (min-width:1001px) and (min-height:600px){
+  .sp-form .support-category-grid{grid-auto-rows:auto!important}
+  .sp-form .support-category{height:auto!important;min-height:0!important;align-self:stretch}
+  .sp-form .support-category>span{height:100%!important;min-height:0!important}
+  .sp-form .support-category>span em{margin-top:3px!important}
+  .sp-form .panel-head>div{display:flex;align-items:baseline;gap:10px}
+  .sp-check small{display:none}
+  .sp-check{grid-template-columns:28px minmax(0,1fr) auto;align-items:center}
+  .sp-check>.sp-mini{grid-column:auto;justify-self:end}
+  .sp-check b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+/* Narrower desktops: the link box sits above its button, and the checklist (the same four
+   points are in the rotating tips) is left out so nothing is squeezed. */
+@media (min-width:1001px) and (max-width:1400px){
+  .sp-page .support-link-row{grid-template-columns:1fr}
+  .sp-fields label{flex-wrap:wrap}
+}
+@media (min-width:1001px) and (max-width:1599px),(min-width:1001px) and (max-height:820px){
+  .sp-page .sp-checklist{display:none}
+}
+/* Short screens (laptops around 720 px tall): the checklist drops its second lines. */
+@media (min-width:1001px) and (min-height:600px) and (max-height:800px){
+  .sp-main>.support-head p{display:none}
+  .sp-check small{display:none}
+  .sp-check{padding:4px 0}
+  .sp-form .support-category small{display:none}
+  .sp-recent{display:none}
+}
