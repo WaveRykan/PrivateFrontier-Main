@@ -1282,17 +1282,23 @@ async function page(who, pathname, expected = 200, check = null) {
     // The mod has only legacy (frozen) Tokens: no gift cards. (Jinx is stopped earlier: no Roblox yet.)
     const poor = await request('POST', '/gift-cards/' + steam.id + '/buy', { who: 'mod', form: { requestKey: 'site-smoke-steam-2' } });
     if (!/unlocked/.test(decodeURIComponent(poor.headers.location || ''))) problems.push('legacy Tokens must not buy gift cards: ' + poor.headers.location);
+    // A starter card whose region staff have not confirmed: not for sale, and no codes can be added.
     const out = store().cards.find((c) => c.name === 'Fortnite V-Bucks (2,800)');
-    if (!/out%20of%20stock/.test((await request('POST', '/gift-cards/' + out.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-oos' } })).headers.location || '')) problems.push('a card without codes is out of stock');
+    if (out.where.length || out.regionConfirmedAt) problems.push('starter cards do not claim a region nobody checked');
+    if (!/not%20on%20sale%20until%20staff%20confirm/.test((await request('POST', '/gift-cards/' + out.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-unconfirmed' } })).headers.location || '')) problems.push('a card with an unconfirmed region is not for sale');
+    const early = await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-EARLY-0001' } });
+    if (!/Confirm%20where/.test(early.headers.location || '') || store().cards.find((c) => c.id === out.id).codes.length) problems.push('codes cannot be added before the region is confirmed: ' + early.headers.location);
     // Countries: only Cloudflare's country through our edge counts. A card for SEA only.
     const edge = (cc) => ({ 'x-tokenblox-edge': EDGE_SECRET, 'cf-ipcountry': cc });
-    const regionCard = (who, fields) => new Promise((resolve, reject) => {
+    const regionCard = (who, fields, path = '/admin/gift-store/cards') => new Promise((resolve, reject) => {
       const b = '----rg' + Date.now();
       const body = Buffer.concat([...Object.entries(fields).map(([k, v]) => Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n')), Buffer.from('--' + b + '--\r\n')]);
-      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/admin/gift-store/cards', headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
+      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path, headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
       req.on('error', reject); req.end(body);
     });
-    await regionCard('admin', { brand: 'Garena', name: 'Garena Shells (SEA)', category: 'gaming', where: 'R:sea', description: 'SEA only', priceTokens: '2', color: '#ff5500' });
+    const unticked = await regionCard('admin', { brand: 'Garena', name: 'Garena Shells (SEA)', category: 'gaming', where: 'R:sea', description: 'SEA only', priceTokens: '2', color: '#ff5500' });
+    if (!/Tick%20the%20box/.test(unticked.headers.location || '') || store().cards.some((c) => c.name === 'Garena Shells (SEA)')) problems.push('saving a card needs the region confirmation tick');
+    await regionCard('admin', { brand: 'Garena', name: 'Garena Shells (SEA)', category: 'gaming', where: 'R:sea', description: 'SEA only', priceTokens: '2', color: '#ff5500', confirmRegion: '1' });
     const sea = store().cards.find((c) => c.name === 'Garena Shells (SEA)');
     if (!sea || sea.where.join() !== 'R:sea') problems.push('the owner can choose a region for a card');
     else {
@@ -1322,10 +1328,27 @@ async function page(who, pathname, expected = 200, check = null) {
       const regions = await request('POST', '/admin/gift-store/regions', { who: 'admin', form: { r0_key: '', r0_name: 'Nordics', r0_countries: 'NO, SE, DK' } });
       if (!/still%20used/.test(regions.headers.location || '')) problems.push('saving regions without SEA (still used) must be refused: ' + regions.headers.location);
       if ((await request('POST', '/admin/gift-store/rules', { who: 'mod', form: { all_block: 'US' } })).status !== 403 || store().rules.all.block.length) problems.push('a mod without the permission cannot change the rules');
+      // Staff country override: after the change above Vortex is Unverified; staff confirm Singapore.
+      const ovPath = '/admin/users/' + ids.vortex.id + '/country', liveUser = () => readLive().users.find((u) => u.id === ids.vortex.id);
+      if ((await request('POST', ovPath, { who: 'mod', form: { country: 'SG', reason: 'Checked ID', returnTo: '/admin/players' } })).status !== 403 || liveUser().locationOverride) problems.push('the country override needs its permission');
+      const noReason = await request('POST', ovPath, { who: 'admin', form: { country: 'SG', reason: '', returnTo: '/admin/players' } });
+      if (!/reason/.test(decodeURIComponent(noReason.headers.location || '')) || liveUser().locationOverride) problems.push('the country override needs a reason');
+      await request('POST', ovPath, { who: 'admin', form: { country: 'SG', reason: 'Checked a Singapore bill in ticket 12', returnTo: '/admin/players' } });
+      const ov = liveUser().locationOverride;
+      if (ov?.country !== 'SG' || ov.byUserId !== ids.admin.id || !readLive().auditLog.some((a) => a.action === 'country_override_set' && a.targetId === ids.vortex.id && /Singapore bill/.test(a.reason || ''))) problems.push('the override is saved and audited with its reason');
+      const afterOv = await request('GET', '/gift-cards', { who: 'player', headers: edge('US') });
+      if (!afterOv.body.includes('Singapore · Verified') || !afterOv.body.includes('Confirmed by staff')) problems.push('the store shows the staff-confirmed country');
+      if (!/You%20bought/.test((await seaBuy(edge('US'), 'sea-override')).headers.location || '')) problems.push('a staff-confirmed SEA player can buy the SEA card');
+      await page('admin', '/admin/players?q=' + encodeURIComponent(ids.vortex.username), 200, (r) => assert.ok(r.body.includes('/admin/users/' + ids.vortex.id + '/country') && r.body.includes('confirmed by staff'), 'the player page shows the country card'));
+      await request('POST', ovPath, { who: 'admin', form: { action: 'remove', reason: 'Smoke test cleanup', returnTo: '/admin/players' } });
+      if (liveUser().locationOverride || !readLive().auditLog.some((a) => a.action === 'country_override_removed')) problems.push('the override can be removed (audited)');
     }
     // Staff: the owner manages the store; a mod (no gift_store permission) cannot.
     await page('admin', '/admin/gift-store', 200, (r) => assert.ok(r.body.includes('All gift cards') && r.body.includes('Add gift card'), 'the owner sees the store admin'));
     await page('mod', '/admin/gift-store', 403);
+    await regionCard('admin', { brand: 'Fortnite', name: 'Fortnite V-Bucks (2,800)', category: 'gaming', where: 'GLOBAL', description: 'V-Bucks for Fortnite.', priceTokens: '23', color: '#6d28d9', confirmRegion: '1' }, '/admin/gift-store/cards/' + out.id);
+    if (store().cards.find((c) => c.id === out.id).regionConfirmedBy !== ids.admin.id) problems.push('the owner confirms a card region by saving the card');
+    if (!/out%20of%20stock/.test((await request('POST', '/gift-cards/' + out.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-oos' } })).headers.location || '')) problems.push('a confirmed card without codes is out of stock');
     await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'mod', form: { codes: 'MOD-CODE-0001' } });
     if (store().cards.find((c) => c.id === out.id).codes.length) problems.push('a mod without the permission must not add codes');
     const add = await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-0001\nVBUCKS-0002\nVBUCKS-0001\nPREVIEW-STEAM-0002' } });
@@ -1342,7 +1365,7 @@ async function page(who, pathname, expected = 200, check = null) {
       const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/admin/gift-store/cards', headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
       req.on('error', reject); req.end(body);
     });
-    const fields = { brand: 'Valve', name: 'Steam Deck voucher', category: 'technology', where: 'GLOBAL', description: 'Smoke test card', priceTokens: '5', color: '#123456' };
+    const fields = { brand: 'Valve', name: 'Steam Deck voucher', category: 'technology', where: 'GLOBAL', confirmRegion: '1', description: 'Smoke test card', priceTokens: '5', color: '#123456' };
     const fakeImg = await card('admin', fields, Buffer.from('<html><script>alert(1)</script></html>'));
     if (!/Only%20PNG/.test(fakeImg.headers.location || '')) problems.push('a fake card picture must be refused: ' + fakeImg.headers.location);
     await card('admin', fields, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));

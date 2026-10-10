@@ -11,6 +11,11 @@
 //   user.location = { country, firstSeenAt, lastSeenAt, robloxUserId, changes: [{ from, to, at }] }
 // The declared country is the existing country of residence (Settings, lib/countries.js). It
 // is only ever a claim: it never verifies a location on its own.
+//
+// Staff override (permission country_override, after reviewing evidence, with a reason, audited):
+//   user.locationOverride = { country, reason, byUserId, at, robloxUserId }
+// It verifies that country for the Roblox account it was made for; linking a different Roblox
+// account ends it.
 const countries = require('./countries');
 
 const DAY = 86400000;
@@ -45,6 +50,8 @@ function observe(user, req, nowMs = Date.now()) {
 // `country` is what to show; only a verified one may unlock country-restricted products.
 function check(user, req, nowMs = Date.now()) {
   const net = countries.networkCountry(req), declared = countries.residence(user), loc = user?.location || null;
+  const ov = activeOverride(user);
+  if (ov) return { status: 'verified', country: ov.country, detected: net, declared, reason: 'override', until: null };
   const out = { status: 'unverified', country: net || declared || null, detected: net, declared, reason: '', until: null };
   if (!net) { out.reason = 'unknown'; return out; }
   if (loc && loc.country && loc.country !== net) { out.reason = 'changed'; return out; }
@@ -55,4 +62,29 @@ function check(user, req, nowMs = Date.now()) {
   return out;
 }
 
-module.exports = { CHANGE_HOLD_MS, observe, check };
+function activeOverride(user) {
+  const ov = user?.locationOverride;
+  return ov && countries.NAME.has(ov.country) && ov.robloxUserId === robloxId(user) ? ov : null;
+}
+// Staff set (country) or remove (country empty) the override. A reason is always required.
+function setOverride(db, actor, user, country, reason) {
+  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300);
+  if (why.length < 5) return { error: 'Write the reason and the evidence you checked (5 characters or more).' };
+  const code = String(country || '').toUpperCase();
+  const before = user.locationOverride || null;
+  const store = require('./store');
+  if (!code) {
+    if (!before) return { error: 'This player has no country override.' };
+    delete user.locationOverride;
+    store.audit(db, { actorUserId: actor.id, action: 'country_override_removed', targetType: 'user', targetId: user.id, before, reason: why });
+    return { ok: true, removed: true };
+  }
+  if (!countries.NAME.has(code)) return { error: 'Choose a country.' };
+  if (!robloxId(user)) return { error: 'The player has no linked Roblox account to confirm a country for.' };
+  user.locationOverride = { country: code, reason: why, byUserId: actor.id, at: new Date().toISOString(), robloxUserId: robloxId(user) };
+  store.audit(db, { actorUserId: actor.id, action: 'country_override_set', targetType: 'user', targetId: user.id, before, after: user.locationOverride, reason: why });
+  store.notify(db, user.id, 'security', 'Country confirmed by staff', 'Staff confirmed your country as ' + countries.NAME.get(code) + '.', '/gift-cards');
+  return { ok: true };
+}
+
+module.exports = { CHANGE_HOLD_MS, observe, check, activeOverride, setOverride };

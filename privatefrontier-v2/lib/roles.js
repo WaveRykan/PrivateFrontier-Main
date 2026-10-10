@@ -34,6 +34,7 @@ const PERMISSIONS = [
   ['delete_content', 'Delete old content', 'Delete finished giveaways and past tournaments from the lists.'],
   ['view_ips', 'See IP addresses', 'See players\' IP addresses in Admin → Players.'],
   ['view_balances', 'See Token balances', 'See players\' Token balances in Admin → Players.'],
+  ['country_override', 'Country override', 'Admin → Players: confirm or correct a player\'s country after checking evidence (reason required, audited).'],
   ['gift_store', 'Gift card store', 'Admin → Gift card store: add and edit store gift cards, pictures and codes.'],
   ['finance_view', 'Finance (view)', 'Open Admin → Finance to read settings, grants and the launch checklist. Changes stay owner only.'],
   ['finance_withdrawal_review', 'Review withdrawals', 'Approve, hold or reject withdrawals waiting for review. Never marks a payout as paid.'],

@@ -364,6 +364,7 @@ function playerManage(db, u, returnTo, viewer) {
       ${activeBlocks.length ? `<div class="conn-admin-unblock">${activeBlocks.map((k) => `<form method="post" action="/admin/users/${u.id}/connections/unblock">${ret}<input type="hidden" name="provider" value="${k}"><button class="secondary small" type="submit">Remove ${esc(label(k))} block</button></form>`).join('')}</div>` : ''}
     </div>`);
   }
+  if (can('country_override')) cards.push(require('./giftshophtml').countryAdminCard(db, u, ret));
   if (!cards.length) cards.push('<div class="mod-card mod-locked"><h4>View only</h4><p class="muted">Your staff role cannot change player accounts. The owner can add permissions on Admin → Roles.</p></div>');
   return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }

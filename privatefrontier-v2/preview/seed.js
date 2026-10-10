@@ -425,8 +425,11 @@ module.exports = function buildPreviewDb(appDir) {
   // same one the sandbox server loads.
   require(path.join(appDir, 'lib', 'security.js')).useKeyFile();
   const giftshop = require(path.join(appDir, 'lib', 'giftshop.js'));
+  // Preview only: the dummy codes "work" where listed here (real cards: wherever the supplier says).
+  const previewWhere = { 'Steam Wallet ($20)': 'GLOBAL', 'Discord Nitro (1 month)': 'GLOBAL', 'Netflix ($25)': 'US', 'Binance USDT ($25)': 'R:eu', 'Amazon.com ($25)': 'US', 'Uber Eats ($25)': 'US', 'Apple Gift Card ($25)': 'US', 'Airbnb ($50)': 'US' };
   for (const [name, n] of [['Steam Wallet ($20)', 3], ['Discord Nitro (1 month)', 5], ['Netflix ($25)', 2], ['Binance USDT ($25)', 2], ['Amazon.com ($25)', 2], ['Uber Eats ($25)', 1], ['Apple Gift Card ($25)', 1], ['Airbnb ($50)', 1]]) {
     const card = giftshop.state(db).cards.find((c) => c.name === name);
+    giftshop.confirmRegion(db, admin, card.id, previewWhere[name]);
     giftshop.addCodes(db, admin, card.id, Array.from({ length: n }, (_, i) => 'PREVIEW-' + card.brand.replace(/\W/g, '').toUpperCase() + '-' + String(i + 1).padStart(4, '0')).join('\n'));
   }
   require(path.join(appDir, 'lib', 'finance.js')).creditBacked(db, { userId: U.Vortex.id, amountCents: 6000, type: 'funded_grant', fromAccount: 'provider:preview:settled', fundingRef: 'preview_dummy_backed', note: 'Preview dummy backed Tokens' });

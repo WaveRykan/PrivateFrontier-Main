@@ -32,6 +32,7 @@ function art(db, card, { isNew = false } = {}) {
 function cardHtml(db, card, { newIds, stop, user, loc }) {
   const stock = gs.stockOf(card), blocked = gs.regionBlock(db, user, card, null, loc);
   const buy = stop ? '<span class="gc-out">Paused</span>'
+    : !card.regionConfirmedAt ? '<button class="secondary small" type="button" disabled>Out of stock</button>'
     : blocked === gs.NOT_AVAILABLE ? `<span class="gc-out">${esc(gs.NOT_AVAILABLE)}</span>`
     : blocked ? '<span class="gc-out">Needs a confirmed country</span>'
     : !stock ? '<button class="secondary small" type="button" disabled>Out of stock</button>'
@@ -46,7 +47,7 @@ function section(title, icon, cards, ctx, { note = '', viewAll = '' } = {}) {
 // anything: one country selector (the existing country of residence) and a support link.
 function countryBox(user, loc) {
   const name = (c) => esc(countries.NAME.get(c) || c);
-  if (loc.status === 'verified') return `<div class="gc-country ok"><small>YOUR COUNTRY</small><b>${name(loc.country)} · Verified</b><span>From where you connect. Wrong? <a href="/support">Contact support</a>.</span></div>`;
+  if (loc.status === 'verified') return `<div class="gc-country ok"><small>YOUR COUNTRY</small><b>${name(loc.country)} · Verified</b><span>${loc.reason === 'override' ? 'Confirmed by staff.' : 'From where you connect.'} Wrong? <a href="/support">Contact support</a>.</span></div>`;
   const why = loc.reason === 'changed' ? 'Your country changed recently, so cards limited to certain countries are paused' + (loc.until ? ' until ' + base.localTime(loc.until, 'date') : '') + '.'
     : loc.reason === 'mismatch' ? 'The country you chose (' + name(loc.declared) + ') does not match where you connect from (' + name(loc.detected) + ').'
     : 'We cannot confirm where you connect from (unknown location, a VPN or Tor).';
@@ -116,7 +117,7 @@ function placeOptions(db) {
 }
 
 // Admin → Gift card store. `edit` is the card being edited (with its codes), or null.
-function adminPage(db, user, { message = '', ok = false, edit = null, placesFirst = false } = {}) {
+function adminPage(db, user, { message = '', ok = false, edit = null, placesFirst = false, detection = null } = {}) {
   const s = gs.state(db);
   const field = (label, html, wide = false) => `<label class="field${wide ? ' gc-wide' : ''}"><span>${label}</span>${html}</label>`;
   const form = (c, action, submit) => `<form class="panel gc-admin-form" method="post" action="${action}" enctype="multipart/form-data"><div class="panel-head"><div><h3>${c ? 'Edit ' + esc(c.name) : 'Add a gift card'}</h3><span>${c ? 'Changes show in the store at once.' : 'New cards show first in Newly added. Stock them with codes below once added.'}</span></div></div><div class="gc-admin-grid">
@@ -126,7 +127,8 @@ function adminPage(db, user, { message = '', ok = false, edit = null, placesFirs
       ${field('Price (Tokens)', `<input type="number" name="priceTokens" min="1" max="10000" step="0.01" required value="${c ? c.priceCents / 100 : ''}">`)}
       ${field('Card colour', `<input type="color" name="color" value="${esc(c?.color || '#1e40af')}">`)}
       ${field('Description', `<input name="description" maxlength="200" value="${esc(c?.description || '')}" placeholder="What the code is for">`)}
-      <div class="field gc-wide"><span>Where the code works: Global, a country, a region or several countries. Choose Global only for codes that really redeem worldwide.</span>${picker('where', c?.where || ['GLOBAL'], { label: 'Where the code works', empty: 'Not set' })}</div>
+      <div class="field gc-wide"><span>Where the code works: Global, a country, a region or several countries, exactly as the supplier lists the codes. Choose Global only for codes that really redeem worldwide.</span>${picker('where', c ? c.where : [], { label: 'Where the code works', empty: 'Not set' })}</div>
+      <label class="check-inline gc-wide"><input type="checkbox" name="confirmRegion" value="1" required><span>I checked with the supplier: these codes work exactly where shown above.</span></label>
       ${field('Picture (PNG, JPG or WebP, up to 2 MB, 600 × 360 looks best)', '<input type="file" name="image" accept="image/png,image/jpeg,image/webp">', true)}
       ${c?.image ? '<label class="check-inline gc-wide"><input type="checkbox" name="removeImage" value="1"><span>Remove the picture (the card is drawn in its colour)</span></label>' : ''}
     </div><div class="gc-admin-form-actions"><button class="primary" type="submit">${submit}</button>${c ? '<a class="button secondary" href="/admin/gift-store">Done</a>' : ''}</div></form>`;
@@ -141,10 +143,11 @@ function adminPage(db, user, { message = '', ok = false, edit = null, placesFirs
       <form method="post" action="/admin/gift-store/rules" class="gc-rules">${ruleRow('all', 'All gift cards')}${gs.CATEGORIES.map((c) => ruleRow(c.key, c.name)).join('')}<div class="gc-admin-form-actions"><button class="primary" type="submit">Save</button></div></form></section>
     <section class="panel gc-places"><div class="panel-head"><div><h3>Regions</h3><span>The countries each region means, for cards and for the rules above. A region still in use cannot be removed.</span></div></div>
       <form method="post" action="/admin/gift-store/regions" class="gc-rules">${[...s.regions, { key: '', name: '', countries: [] }].map((r, i) => `<div class="gc-rule-row gc-region-row"><div class="field"><span>${r.key ? 'Region' : 'New region'}</span><input type="hidden" name="r${i}_key" value="${esc(r.key)}"><input name="r${i}_name" maxlength="40" value="${esc(r.name)}" placeholder="Region name" aria-label="Region name"></div><div class="field"><span>Countries</span>${picker('r' + i + '_countries', r.countries, { kinds: 'c', label: (r.name || 'New region') + ': countries', empty: 'No countries' })}</div>${r.key ? `<label class="check-inline"><input type="checkbox" name="r${i}_remove" value="1"><span>Remove</span></label>` : '<span></span>'}</div>`).join('')}<div class="gc-admin-form-actions"><button class="primary" type="submit">Save</button></div></form></section>`;
-  const rows = s.cards.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map((c) => `<tr${c.hidden ? ' class="muted"' : ''}><td><span class="gc-thumb">${art(db, c)}</span></td><td><b>${esc(c.name)}</b><small class="gc-sub">${esc(gs.CATEGORY_NAME[c.category] || '')} · ${esc(gs.whereLabel(db, c))}${c.hidden ? ' · hidden' : ''}</small></td><td>${tokens(c.priceCents)}</td><td>${gs.stockOf(c)}</td><td>${c.soldCount || 0}</td><td class="gc-actions"><a class="button secondary small" href="/admin/gift-store?edit=${esc(c.id)}#edit">Edit &amp; codes</a><form method="post" action="/admin/gift-store/cards/${esc(c.id)}/${c.hidden ? 'show' : 'hide'}"><button class="secondary small" type="submit">${c.hidden ? 'Show' : 'Hide'}</button></form>${c.soldCount ? '' : `<form method="post" action="/admin/gift-store/cards/${esc(c.id)}/delete" data-confirm="Delete ${esc(c.name)}${gs.stockOf(c) ? ' and its ' + gs.stockOf(c) + ' unsold code' + (gs.stockOf(c) === 1 ? '' : 's') : ''}?" data-confirm-tone="danger"><button class="danger-outline small" type="submit">Delete</button></form>`}</td></tr>`).join('');
+  const rows = s.cards.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map((c) => `<tr${c.hidden ? ' class="muted"' : ''}><td><span class="gc-thumb">${art(db, c)}</span></td><td><b>${esc(c.name)}</b><small class="gc-sub">${esc(gs.CATEGORY_NAME[c.category] || '')} · ${esc(gs.whereLabel(db, c))}${c.regionConfirmedAt ? '' : ' · <b class="gc-unconfirmed">region not confirmed</b>'}${c.hidden ? ' · hidden' : ''}</small></td><td>${tokens(c.priceCents)}</td><td>${gs.stockOf(c)}</td><td>${c.soldCount || 0}</td><td class="gc-actions"><a class="button secondary small" href="/admin/gift-store?edit=${esc(c.id)}#edit">Edit &amp; codes</a><form method="post" action="/admin/gift-store/cards/${esc(c.id)}/${c.hidden ? 'show' : 'hide'}"><button class="secondary small" type="submit">${c.hidden ? 'Show' : 'Hide'}</button></form>${c.soldCount ? '' : `<form method="post" action="/admin/gift-store/cards/${esc(c.id)}/delete" data-confirm="Delete ${esc(c.name)}${gs.stockOf(c) ? ' and its ' + gs.stockOf(c) + ' unsold code' + (gs.stockOf(c) === 1 ? '' : 's') : ''}?" data-confirm-tone="danger"><button class="danger-outline small" type="submit">Delete</button></form>`}</td></tr>`).join('');
   const list = `<section class="panel"><div class="panel-head"><div><h3>All gift cards (${s.cards.length})</h3><span>Hidden cards are not in the store; buyers keep their codes. A card that sold can only be hidden.</span></div></div><div class="table-wrap"><table class="sec-table gc-admin-table"><thead><tr><th></th><th>Gift card</th><th>Price</th><th>In stock</th><th>Sold</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
   return base.layout({ title: 'Gift card store', user, active: 'admin', body: `<main class="app-shell admin-shell gc-admin">${base.adminNav('giftstore', db, user)}${notice(message, ok)}
     <section class="page-head"><div><div class="eyebrow">STAFF</div><h1>Gift card store</h1><p class="muted">Real gift cards players buy with unlocked (backed, cleared) Tokens. Add cards, set where they work and who can buy them, upload pictures and paste the codes you bought. Refunds are in Admin → Finance → Sales.</p></div><div class="gc-admin-head-actions"><a class="button secondary small" href="#places">Regions &amp; countries</a><a class="button secondary small" href="/gift-cards">Open the store</a></div></section>
+    ${detection ? `<div class="notice-bar gc-detect${detection.country ? ' ok' : ''}"><b>COUNTRY DETECTION</b><span>${detection.country ? 'Working: Cloudflare says this request comes from ' + esc(countries.NAME.get(detection.country) || detection.country) + '.' : detection.secretSet ? 'Not working for this request: the Cloudflare edge header or country is missing. Players stay Unverified.' : 'Off: CF_EDGE_SECRET is not set on the server. Every player is Unverified, so only cards open to every country can be sold.'}</span></div>` : ''}
     ${placesFirst ? places : ''}
     <div id="edit">${editPanel}</div>
     ${edit ? '' : form(null, '/admin/gift-store/cards', 'Add gift card')}
@@ -154,4 +157,22 @@ function adminPage(db, user, { message = '', ok = false, edit = null, placesFirs
   </main>` });
 }
 
-module.exports = { storePage, myCardsPage, adminPage, art, REVEAL_TEXT };
+// Admin → Players: the player's country (staff with country_override). Shows what TokenBlox
+// recorded and lets staff confirm or correct the country after checking evidence.
+function countryAdminCard(db, u, ret) {
+  const location = require('./location'), name = (c) => esc(countries.NAME.get(c) || c);
+  const loc = u.location || null, ov = location.activeOverride(u), changes = (loc?.changes || []).slice(-3).reverse();
+  const by = ov ? db.users.find((x) => x.id === ov.byUserId) : null;
+  return `<div class="mod-card country-admin-card">
+      <h4>Country</h4>
+      <p class="muted">${ov ? `<b>${name(ov.country)}</b> · confirmed by staff (@${esc(by?.username || 'staff')}, ${base.localTime(ov.at, 'short')}): ${esc(ov.reason)}<br>` : ''}Detected: ${loc?.country ? name(loc.country) + ' · last seen ' + base.localTime(loc.lastSeenAt, 'short') : 'never (no trusted country yet)'}${changes.length ? '<br>Recent changes: ' + changes.map((c) => name(c.from) + ' → ' + name(c.to) + ' (' + base.localTime(c.at, 'short') + ')').join(', ') : ''}<br>Declared: ${u.residency?.code ? name(u.residency.code) : 'none'}</p>
+      <form class="mod-inline-stack" method="post" action="/admin/users/${u.id}/country" data-confirm="Confirm this country for @${esc(u.username)}? It unlocks gift cards limited to that country, and it is recorded in the audit log.">${ret}
+        <label class="field"><span>Confirm country</span><select name="country" aria-label="Country" required><option value="">Choose a country</option>${countries.COUNTRIES.map((c) => `<option value="${c.code}"${ov?.country === c.code ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+        <input name="reason" placeholder="Reason and evidence checked" minlength="5" maxlength="300" required>
+        <button class="primary small" type="submit">Save</button>
+      </form>
+      ${ov ? `<form class="mod-inline-stack" method="post" action="/admin/users/${u.id}/country" data-confirm="Remove the staff-confirmed country for @${esc(u.username)}?" data-confirm-tone="danger">${ret}<input type="hidden" name="action" value="remove"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required><button class="danger-outline small" type="submit">Remove override</button></form>` : ''}
+    </div>`;
+}
+
+module.exports = { storePage, myCardsPage, adminPage, art, REVEAL_TEXT, countryAdminCard };

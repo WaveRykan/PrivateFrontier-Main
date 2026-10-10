@@ -6066,3 +6066,7 @@ button.sidebar-tokens{background:none;border:0;padding:0;font:inherit;font-size:
 .pp-opt.active,.pp-opt:hover{background:rgba(0,229,255,.1);color:var(--ink)}
 @media(max-width:900px){.gc-rule-row,.gc-region-row{grid-template-columns:1fr}.gc-rule-row>b,.gc-region-row .check-inline{padding-top:0}}
 @media(max-width:760px){.gc-side{max-width:none;width:100%}.gc-out{max-width:none}}
+.gc-unconfirmed{color:var(--warning);font-weight:700}
+.gc-detect.ok{border-color:rgba(52,199,123,.4);background:rgba(52,199,123,.08)}
+.gc-detect.ok b{color:var(--success)}
+.gc-detect.ok span{color:var(--ink-2)}

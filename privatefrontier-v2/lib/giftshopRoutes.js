@@ -68,12 +68,27 @@ async function handle(ctx) {
     return go('/gift-cards/mine', 'Code revealed.', true);
   }
 
+  // Staff country override (Admin → Players): after checking evidence, with a reason, audited.
+  const override = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/country$/);
+  if (req.method === 'POST' && override) {
+    const auth = requirePermission(req, res, db, 'country_override'); if (!auth) return true;
+    const moderation = require('./moderation');
+    const body = await parseBody(req), back = moderation.adminReturn(body);
+    const target = db.users.find((u) => u.id === override[1]);
+    if (!target) return redirect(res, moderation.withMsg(back, 'Player not found.')), true;
+    if (target.id !== auth.user.id && !require('./roles').canActOn(auth.user, target)) return redirect(res, moderation.withMsg(back, 'You can only manage players ranked below you.')), true;
+    if (target.id === auth.user.id && !require('./roles').isOwner(auth.user)) return redirect(res, moderation.withMsg(back, 'Ask another staff member to confirm your own country.')), true;
+    const r = location.setOverride(db, auth.user, target, body.action === 'remove' ? '' : body.country, body.reason);
+    if (!r.error) saveDb(db);
+    return redirect(res, moderation.withMsg(back, r.error || (r.removed ? 'Country override removed for @' + target.username + '.' : 'Country confirmed for @' + target.username + '.'))), true;
+  }
+
   if (!pathname.startsWith('/admin/gift-store')) return false;
   const auth = requirePermission(req, res, db, 'gift_store'); if (!auth) return true;
   const admin = '/admin/gift-store';
   if (req.method === 'GET' && pathname === admin) {
     const edit = url.searchParams.get('edit') ? gs.cardById(db, url.searchParams.get('edit')) : null;
-    return send(res, 200, views.adminPage(db, auth.user, { ...msgOf(), edit, placesFirst: url.searchParams.get('tab') === 'places' })), true;
+    return send(res, 200, views.adminPage(db, auth.user, { ...msgOf(), edit, placesFirst: url.searchParams.get('tab') === 'places', detection: { secretSet: Boolean(require('./security').edgeSecret()), country: require('./countries').networkCountry(req) } })), true;
   }
   if (req.method !== 'POST') return false;
 

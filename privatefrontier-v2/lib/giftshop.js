@@ -40,33 +40,36 @@ const MAX_PRICE_CENTS = 1000000; // 10 000 Tokens
 
 // The starter catalog, added once. Every card starts with no codes ("Out of stock") until the
 // owner stocks it, and every field can be changed or the card hidden in Admin.
-// [brand, name, category, where it works (place), price in Tokens, colour, description]
+// [brand, name, category, where it works, price in Tokens, colour, description]
+// Where a code works depends on the supplier the codes come from, so the starter regions are
+// only a cautious guess from the currency ($ United States, € EU/Germany, £ United Kingdom) or
+// empty when unsure. No code can be stocked until staff confirm the region (see confirmRegion).
 const STARTER = [
-  ['Steam', 'Steam Wallet ($20)', 'gaming', 'GLOBAL', 20, '#1b2838', 'Steam Wallet credit for games, DLC and in-game items.'],
-  ['Steam', 'Steam Wallet ($50)', 'gaming', 'GLOBAL', 50, '#1b2838', 'Steam Wallet credit for games, DLC and in-game items.'],
+  ['Steam', 'Steam Wallet ($20)', 'gaming', 'US', 20, '#1b2838', 'Steam Wallet credit for games, DLC and in-game items.'],
+  ['Steam', 'Steam Wallet ($50)', 'gaming', 'US', 50, '#1b2838', 'Steam Wallet credit for games, DLC and in-game items.'],
   ['Xbox', 'Xbox Gift Card ($25)', 'gaming', 'US', 25, '#107c10', 'Credit for games, add-ons and Game Pass on Xbox and Windows.'],
   ['Xbox', 'Xbox Game Pass Ultimate (1 month)', 'gaming', 'US', 20, '#107c10', 'One month of Xbox Game Pass Ultimate.'],
   ['PlayStation', 'PlayStation Store ($20)', 'gaming', 'US', 20, '#0b3c91', 'PlayStation Store credit for games and add-ons.'],
   ['Nintendo', 'Nintendo eShop ($20)', 'gaming', 'US', 20, '#c81e1e', 'Nintendo eShop credit for Switch games.'],
-  ['Battle.net', 'Battle.net Balance ($20)', 'gaming', 'GLOBAL', 20, '#0e86d4', 'Balance for Blizzard games: World of Warcraft, Overwatch, Diablo and more.'],
-  ['Roblox', 'Roblox Gift Card ($25)', 'gaming', 'GLOBAL', 25, '#2b2d31', 'Robux or Roblox Premium.'],
-  ['Minecraft', 'Minecraft: Java & Bedrock Edition', 'gaming', 'GLOBAL', 30, '#5b8c32', 'The full game for PC (Java and Bedrock).'],
-  ['ARC Raiders', 'ARC Raiders (game key)', 'gaming', 'GLOBAL', 40, '#c2410c', 'A game key for ARC Raiders.'],
+  ['Battle.net', 'Battle.net Balance ($20)', 'gaming', 'US', 20, '#0e86d4', 'Balance for Blizzard games: World of Warcraft, Overwatch, Diablo and more.'],
+  ['Roblox', 'Roblox Gift Card ($25)', 'gaming', 'US', 25, '#2b2d31', 'Robux or Roblox Premium.'],
+  ['Minecraft', 'Minecraft: Java & Bedrock Edition', 'gaming', '', 30, '#5b8c32', 'The full game for PC (Java and Bedrock).'],
+  ['ARC Raiders', 'ARC Raiders (game key)', 'gaming', '', 40, '#c2410c', 'A game key for ARC Raiders.'],
   ['Valorant', 'Valorant Points ($25)', 'gaming', 'US', 25, '#be123c', 'Valorant Points for skins and the battle pass.'],
-  ['Fortnite', 'Fortnite V-Bucks (2,800)', 'gaming', 'GLOBAL', 23, '#6d28d9', 'V-Bucks for Fortnite.'],
-  ['Binance', 'Binance USDT ($25)', 'finance', 'GLOBAL', 25, '#b7791f', 'A Binance gift card paid out in USDT.'],
-  ['Binance', 'Binance BTC ($50)', 'finance', 'GLOBAL', 50, '#b7791f', 'A Binance gift card paid out in Bitcoin.'],
-  ['Crypto Voucher', 'Crypto Voucher (BTC €25)', 'finance', 'GLOBAL', 28, '#0891b2', 'Redeem for Bitcoin.'],
-  ['Crypto Voucher', 'Crypto Voucher (BTC €50)', 'finance', 'GLOBAL', 55, '#be123c', 'Redeem for Bitcoin.'],
-  ['Bitrefill', 'Bitrefill Gift Card ($25)', 'finance', 'GLOBAL', 25, '#1d4ed8', 'Credit at Bitrefill.'],
+  ['Fortnite', 'Fortnite V-Bucks (2,800)', 'gaming', '', 23, '#6d28d9', 'V-Bucks for Fortnite.'],
+  ['Binance', 'Binance USDT ($25)', 'finance', '', 25, '#b7791f', 'A Binance gift card paid out in USDT.'],
+  ['Binance', 'Binance BTC ($50)', 'finance', '', 50, '#b7791f', 'A Binance gift card paid out in Bitcoin.'],
+  ['Crypto Voucher', 'Crypto Voucher (BTC €25)', 'finance', 'R:eu', 28, '#0891b2', 'Redeem for Bitcoin.'],
+  ['Crypto Voucher', 'Crypto Voucher (BTC €50)', 'finance', 'R:eu', 55, '#be123c', 'Redeem for Bitcoin.'],
+  ['Bitrefill', 'Bitrefill Gift Card ($25)', 'finance', '', 25, '#1d4ed8', 'Credit at Bitrefill.'],
   ['Netflix', 'Netflix ($25)', 'entertainment', 'US', 25, '#b91c1c', 'Netflix subscription credit.'],
-  ['Spotify', 'Spotify Premium (3 months)', 'entertainment', 'GLOBAL', 30, '#15803d', 'Three months of Spotify Premium.'],
+  ['Spotify', 'Spotify Premium (3 months)', 'entertainment', '', 30, '#15803d', 'Three months of Spotify Premium.'],
   ['Disney+', 'Disney+ ($25)', 'entertainment', 'US', 25, '#1e3a8a', 'Disney+ subscription credit.'],
-  ['YouTube', 'YouTube Premium (1 month)', 'entertainment', 'GLOBAL', 14, '#dc2626', 'One month of YouTube Premium.'],
+  ['YouTube', 'YouTube Premium (1 month)', 'entertainment', '', 14, '#dc2626', 'One month of YouTube Premium.'],
   ['Twitch', 'Twitch Gift Card ($25)', 'entertainment', 'US', 25, '#7c3aed', 'Credit for subs, Bits and Turbo.'],
   ['Amazon', 'Amazon.com ($25)', 'shopping', 'US', 25, '#1f2937', 'Amazon.com balance.'],
   ['Amazon', 'Amazon.de (€25)', 'shopping', 'DE', 28, '#1f2937', 'Amazon.de balance.'],
-  ['Zalando', 'Zalando (€25)', 'shopping', 'R:eu', 28, '#ea580c', 'Zalando fashion credit.'],
+  ['Zalando', 'Zalando (€25)', 'shopping', '', 28, '#ea580c', 'Zalando fashion credit.'],
   ['eBay', 'eBay ($25)', 'shopping', 'US', 25, '#0369a1', 'eBay credit.'],
   ['Uber Eats', 'Uber Eats ($25)', 'food', 'US', 25, '#065f46', 'Uber Eats balance for food delivery.'],
   ['DoorDash', 'DoorDash ($25)', 'food', 'US', 25, '#c2410c', 'DoorDash credit.'],
@@ -74,13 +77,13 @@ const STARTER = [
   ['Deliveroo', 'Deliveroo (£20)', 'food', 'GB', 26, '#0d9488', 'Deliveroo credit.'],
   ['Apple', 'Apple Gift Card ($25)', 'technology', 'US', 25, '#374151', 'For apps, games, iCloud and Apple devices.'],
   ['Google Play', 'Google Play ($25)', 'technology', 'US', 25, '#0f766e', 'For apps, games and subscriptions on Android.'],
-  ['Razer Gold', 'Razer Gold ($20)', 'technology', 'GLOBAL', 20, '#15803d', 'Razer Gold for games and in-game items.'],
+  ['Razer Gold', 'Razer Gold ($20)', 'technology', '', 20, '#15803d', 'Razer Gold for games and in-game items.'],
   ['Airbnb', 'Airbnb ($50)', 'travel', 'US', 50, '#e11d48', 'Airbnb credit for stays and experiences.'],
   ['Uber', 'Uber ($25)', 'travel', 'US', 25, '#111827', 'Uber ride credit.'],
-  ['Booking.com', 'Booking.com (€50)', 'travel', 'R:eu', 55, '#1e40af', 'Booking.com credit for hotels.'],
-  ['Discord', 'Discord Nitro (1 month)', 'social', 'GLOBAL', 10, '#5865f2', 'One month of Discord Nitro.'],
-  ['Discord', 'Discord Nitro (1 year)', 'social', 'GLOBAL', 100, '#5865f2', 'One year of Discord Nitro.'],
-  ['X', 'X Premium (1 month)', 'social', 'GLOBAL', 8, '#0f172a', 'One month of X Premium.']
+  ['Booking.com', 'Booking.com (€50)', 'travel', '', 55, '#1e40af', 'Booking.com credit for hotels.'],
+  ['Discord', 'Discord Nitro (1 month)', 'social', '', 10, '#5865f2', 'One month of Discord Nitro.'],
+  ['Discord', 'Discord Nitro (1 year)', 'social', '', 100, '#5865f2', 'One year of Discord Nitro.'],
+  ['X', 'X Premium (1 month)', 'social', '', 8, '#0f172a', 'One month of X Premium.']
 ];
 
 // Regions staff can edit (Admin → Gift card store → Regions).
@@ -95,6 +98,7 @@ const DEFAULT_REGIONS = [
 // Cards stocked before regions existed had a free-text region.
 const OLD_REGION_TEXT = { 'global': 'GLOBAL', 'united states': 'US', 'germany': 'DE', 'united kingdom': 'GB', 'eu (all eu countries)': 'R:eu' };
 const NOT_AVAILABLE = 'This gift card is not available in your region.';
+const NOT_CONFIRMED = 'This gift card is not on sale until staff confirm where its codes work.';
 const NEEDS_COUNTRY = 'We could not confirm your country, so this gift card is not available to you yet. Confirm your country on the Gift Cards page, or contact support.';
 
 // ---------------- state ----------------
@@ -109,7 +113,7 @@ function state(db) {
   s.rules.byType = s.rules.byType && typeof s.rules.byType === 'object' ? s.rules.byType : {};
   if (!s.seededAt) {
     const t = Date.parse(now());
-    STARTER.forEach((c, i) => s.cards.push(newCard({ brand: c[0], name: c[1], category: c[2], where: [c[3]], priceCents: c[4] * 100, color: c[5], description: c[6] }, new Date(t - (STARTER.length - i) * 1000).toISOString())));
+    STARTER.forEach((c, i) => s.cards.push(newCard({ brand: c[0], name: c[1], category: c[2], where: c[3] ? [c[3]] : [], priceCents: c[4] * 100, color: c[5], description: c[6] }, new Date(t - (STARTER.length - i) * 1000).toISOString())));
     s.seededAt = now();
   }
   for (const c of s.cards) if (!Array.isArray(c.where)) {
@@ -252,6 +256,7 @@ function buy(db, user, cardId, { requestKey = null, req = null } = {}) {
     if (done) { const d = s.deliveries.find((x) => x.orderId === done.id); return d ? { ok: true, duplicate: true, delivery: d } : { error: 'This purchase was already handled.' }; }
   }
   if (!requestKey) return { error: 'Reload the page and try again.' };
+  if (!card.regionConfirmedAt) return { error: NOT_CONFIRMED };
   const blocked = regionBlock(db, user, card, req);
   if (blocked) return { error: blocked };
   if (!stockOf(card)) return { error: card.name + ' is out of stock right now.' };
@@ -317,6 +322,7 @@ function cleanCard(db, body) {
   if (f.name.length < 2) return { error: 'Write the gift card name (2 to 60 characters).' };
   if (!CATEGORY_NAME[f.category]) return { error: 'Choose a category.' };
   if (!f.where.length) return { error: 'Choose where the card works: Global, a country, a region or several countries.' };
+  if (String(body.confirmRegion || '') !== '1') return { error: 'Tick the box to confirm you checked where these codes work (the supplier\'s region).' };
   if (!/^#[0-9a-f]{6}$/.test(f.color)) return { error: 'Choose a colour.' };
   if (!Number.isSafeInteger(f.priceCents) || f.priceCents < 100 || f.priceCents > MAX_PRICE_CENTS) return { error: 'The price must be between 1 and 10 000 Tokens.' };
   const badwords = require('./badwords');
@@ -327,6 +333,7 @@ function addCard(db, actor, body, image = null) {
   const c = cleanCard(db, body); if (c.error) return c;
   const card = newCard(c.fields);
   if (image) card.image = image;
+  Object.assign(card, { regionConfirmedAt: now(), regionConfirmedBy: actor.id });
   state(db).cards.push(card);
   require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_card_added', targetType: 'gift_store', targetId: card.id, after: { ...c.fields, image: Boolean(image) } });
   return { ok: true, card };
@@ -336,7 +343,7 @@ function updateCard(db, actor, cardId, body, image = null) {
   const card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
   const c = cleanCard(db, body); if (c.error) return c;
   const before = { brand: card.brand, name: card.name, category: card.category, where: card.where, description: card.description, color: card.color, priceCents: card.priceCents, image: card.image };
-  Object.assign(card, c.fields, image ? { image } : image === false ? { image: null } : {}, { updatedAt: now() });
+  Object.assign(card, c.fields, image ? { image } : image === false ? { image: null } : {}, { updatedAt: now(), regionConfirmedAt: now(), regionConfirmedBy: actor.id });
   require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_card_changed', targetType: 'gift_store', targetId: card.id, before, after: { ...c.fields, image: card.image } });
   return { ok: true, card };
 }
@@ -360,6 +367,7 @@ function deleteCard(db, actor, cardId) {
 function addCodes(db, actor, cardId, text) {
   const card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
   if (!keys().enc) return { error: 'Codes cannot be stored safely: the ledger key is missing.' };
+  if (!card.regionConfirmedAt) return { error: 'Confirm where this card\'s codes work first: check the region above, tick the box and save.' };
   const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!lines.length) return { error: 'Paste at least one code (one per line).' };
   if (lines.length > MAX_CODES_PER_BATCH) return { error: 'Add at most ' + MAX_CODES_PER_BATCH + ' codes at a time.' };
@@ -388,6 +396,17 @@ function removeCode(db, actor, cardId, codeId) {
   return { ok: true };
 }
 
+// Sets where a card's codes work and records that staff confirmed it (used by the preview seed
+// and tests; the admin form does the same through updateCard).
+function confirmRegion(db, actor, cardId, whereText) {
+  const card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
+  const w = parsePlaces(db, whereText, { global: true }); if (w.error) return w;
+  if (!w.places.length) return { error: 'Choose where the card works.' };
+  const before = card.where;
+  Object.assign(card, { where: w.places, regionConfirmedAt: now(), regionConfirmedBy: actor.id, updatedAt: now() });
+  require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_region_confirmed', targetType: 'gift_store', targetId: card.id, before: { where: before }, after: { where: card.where } });
+  return { ok: true, card };
+}
 // Staff edit the regions: rows of { key (empty for a new one), name, countries, remove }.
 // A region still used by a card or a buying rule cannot be removed.
 function saveRegions(db, actor, rows) {
@@ -438,4 +457,4 @@ function saveRules(db, actor, body) {
   return { ok: true };
 }
 
-module.exports = { CATEGORIES, CATEGORY_NAME, IMAGE_FILE, MAX_CODES_PER_BATCH, NOT_AVAILABLE, NEEDS_COUNTRY, state, cardById, stockOf, placeLabel, whereLabel, parsePlaces, ruleOf, restricted, availableIn, regionBlock, reveal, saveRegions, saveRules, newest, mostPurchased, inCategory, search, visible, unlockedBalance, buy, deliveriesFor, cleanCard, addCard, updateCard, setHidden, deleteCard, addCodes, removeCode, encryptCode, decryptCode, codeHash };
+module.exports = { CATEGORIES, CATEGORY_NAME, IMAGE_FILE, MAX_CODES_PER_BATCH, NOT_AVAILABLE, NEEDS_COUNTRY, NOT_CONFIRMED, confirmRegion, state, cardById, stockOf, placeLabel, whereLabel, parsePlaces, ruleOf, restricted, availableIn, regionBlock, reveal, saveRegions, saveRules, newest, mostPurchased, inCategory, search, visible, unlockedBalance, buy, deliveriesFor, cleanCard, addCard, updateCard, setHidden, deleteCard, addCodes, removeCode, encryptCode, decryptCode, codeHash };
