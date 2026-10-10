@@ -84,6 +84,9 @@ function defaultDb() {
   };
 }
 
+// Per-request values server.js requireUser() puts on the signed-in player for the page layout.
+// They are never part of the stored player record.
+const REQUEST_ONLY_USER_FIELDS = ['balanceCents', 'unreadNotificationsCount', 'unreadMatchCount', 'unreadSupportCount', 'unreadTeamCount', 'platformMaintenance'];
 function normalizeDb(db) {
   const base = defaultDb();
   const oldSchema = Number(db.schemaVersion || 0);
@@ -176,6 +179,9 @@ function normalizeDb(db) {
   require('./roles').normalizeRoles(db);
 
   for (const user of db.users) {
+    // Copies saved by older versions (they were written on every page visit) are removed. The
+    // request's own non-enumerable values (server.js requestOnly) are left alone.
+    for (const key of REQUEST_ONLY_USER_FIELDS) if (Object.prototype.propertyIsEnumerable.call(user, key)) delete user[key];
     if (user.displayName === undefined) user.displayName = (user.discordGlobalName && !require('./badwords').badName(user.discordGlobalName) ? user.discordGlobalName : '') || user.username || 'Player';
     require('./connections').useRobloxName(db, user); // shown by Roblox username once linked
     if (!user.accountStanding) user.accountStanding = user.bannedAt ? 'suspended' : 'good';
@@ -958,4 +964,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

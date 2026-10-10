@@ -54,6 +54,10 @@ db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true
 const renewToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
 Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 30 * 3600000).toISOString(), presentAt: new Date(Date.now() - 10 * 60000).toISOString(), expiresAt: new Date(Date.now() + 5 * 60000).toISOString() });
 
+// Older versions saved per-request page values into player records on every visit (and shared
+// the maintenance settings object with them). A record written that way must be cleaned up.
+Object.assign(db.users.find((u) => u.id === ids.vortex.id), { balanceCents: 999999, unreadNotificationsCount: 7, unreadMatchCount: 3, unreadSupportCount: 2, unreadTeamCount: 1, platformMaintenance: { enabled: false, message: 'stale copy' } });
+
 // New players who have not finished account setup yet (mandatory setup is already live, so
 // they are not grandfathered). Rookie is verified with Bloxlink, Fresh is not, and Bloxlink
 // fails for Stormy.
@@ -1533,6 +1537,19 @@ async function page(who, pathname, expected = 200, check = null) {
     await page('player', '/wallet', 200, (r) => assert.ok(r.body.includes('data-withdraw-quote') && r.body.includes('name="quotedPayoutCents"'), 'the withdraw form previews the fee and confirms the payout the server will use'));
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     if (Number(live.settings.startingTestBalanceCents) !== 0) problems.push('new accounts must start with 0 Tokens');
+  }
+
+  flowsRun++; // ---- Flow: page visits never change the stored player record
+  {
+    await page('player', '/matches', 200, (r) => assert.match(r.body, /class="[^"]*\btopbar\b/, 'the top bar still renders'));
+    await page('player', '/wallet', 200);
+    await page('player', '/notifications', 200);
+    await request('POST', '/notifications/read-all', { who: 'player', form: { returnTo: '/notifications' } }); // saves the whole file
+    const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    for (const u of live.users) {
+      const stored = store.REQUEST_ONLY_USER_FIELDS.filter((k) => Object.prototype.hasOwnProperty.call(u, k));
+      if (stored.length) problems.push('player record ' + u.username + ' stores page-only values: ' + stored.join(', '));
+    }
   }
 
   if (/Error|TypeError|ReferenceError/.test(serverErrors)) problems.push('server logged errors:\n' + serverErrors.slice(0, 2000));
