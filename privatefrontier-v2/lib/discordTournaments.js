@@ -11,6 +11,8 @@ const { id, now, audit } = require('./store');
 
 // An alert message lives 15 minutes in Discord (tests may shorten it outside production).
 const ALERT_TTL_MS = process.env.NODE_ENV !== 'production' && /^\d+$/.test(process.env.PF_TEST_DISCORD_ALERT_TTL_MS || '') ? Number(process.env.PF_TEST_DISCORD_ALERT_TTL_MS) : 15 * 60000;
+const THREAD_LEASE_MS = process.env.NODE_ENV !== 'production' && /^\d+$/.test(process.env.PF_TEST_DISCORD_LEASE_MS || '') ? Number(process.env.PF_TEST_DISCORD_LEASE_MS) : 60000; // thread create / delete requests
+const MOVE_RETRY_MS = process.env.NODE_ENV !== 'production' && /^\d+$/.test(process.env.PF_TEST_DISCORD_MOVE_RETRY_MS || '') ? Number(process.env.PF_TEST_DISCORD_MOVE_RETRY_MS) : 60000; // first retry of a thread move (doubles, at most 30×)
 const ALERT_LEASE_MS = process.env.NODE_ENV !== 'production' && /^\d+$/.test(process.env.PF_TEST_DISCORD_LEASE_MS || '') ? Number(process.env.PF_TEST_DISCORD_LEASE_MS) : 30000; // a handed-out alert waits 30 s for the bot's answer
 const WARN_AT = [5, 2, 1];                // minutes before the ready deadline
 const LIVE = new Set(['ready', 'active', 'confirming', 'disputed', 'staff_review']);
@@ -135,6 +137,10 @@ function teamPicker(t, teams, action) {
 // Common checks before any registration step. Returns a reply when the player cannot go on.
 function gate(db, user, t) {
   if (!user) return noAccount();
+  // The same account rule as signing in on the website: banned or suspended players can't join or
+  // check in from Discord either (a suspension that just ended is lifted first).
+  if (user.standingExpiresAt) require('./moderation').expireStandings({ ...db, users: [user] });
+  if (user.bannedAt || user.accountStanding === 'suspended') return reply('Account restricted', ['Your TokenBlox account can\'t take part in tournaments right now. Contact support if you think this is a mistake.'], { color: COLORS.warn });
   if (!require('./onboarding').robloxConnected(user)) return needsRoblox();
   if (!t || t.deletedAt) return reply('Tournament not found', ['This tournament no longer exists.'], { color: COLORS.error });
   if (t.status === 'cancelled') return reply('⛔ Tournament cancelled', ['**' + t.title + '** was cancelled.'], { color: COLORS.warn, buttons: [viewBtn(t)] });
@@ -384,6 +390,12 @@ function alertMessage(db, a, user, deleteAt) {
   const isNew = m.replacesMatchId ? '🔁 NEW OPPONENT' : '⚔️ YOUR TOURNAMENT MATCH';
   return { content: mention, allowedMentions: { users: [user.discordId] }, ...matchCard(db, t, m, user, { title: isNew, deleteAt }) };
 }
+const MOVE_TRIES = 8;
+const retiredOf = (u) => (Array.isArray(u.discordAlertsRetired) ? u.discordAlertsRetired : []);
+function retire(u, threadId, parentId, nowMs) {
+  if (retiredOf(u).some((r) => r.threadId === threadId)) return;
+  u.discordAlertsRetired = [...retiredOf(u), { threadId, parentId: parentId || '', since: new Date(nowMs).toISOString() }];
+}
 // Part of the Discord outbox: threads to create or remove, alerts to send, alerts to delete.
 function outboxPart(db, nowMs = Date.now()) {
   const s = D().settings(db);
@@ -392,15 +404,31 @@ function outboxPart(db, nowMs = Date.now()) {
   let changed = false;
   if (!parentChannelId) return { ...out, changed };
   for (const u of db.users || []) {
-    const a = u.discordAlerts;
-    if (!a || !u.discordId) continue;
-    if (a.status === 'requested' && !(a.leaseUntil && Date.parse(a.leaseUntil) > nowMs) && out.threads.length < 10) {
-      a.leaseUntil = new Date(nowMs + 60000).toISOString(); changed = true;
-      out.threads.push({ userId: u.id, discordUserId: u.discordId, parentChannelId, name: clip('alerts-' + String(u.username || 'player').toLowerCase().replace(/[^a-z0-9_-]+/g, ''), 90) });
+    let a = u.discordAlerts;
+    if (!u.discordId) continue;
+    // Test → Live: a working thread outside the live tournament channel moves there by itself.
+    // The player keeps alerts on (no new setup), and the old thread is removed, never reopened.
+    if (a && s.mode === 'live' && a.status === 'active' && a.threadId && a.parentId && a.parentId !== parentChannelId) {
+      retire(u, a.threadId, a.parentId, nowMs);
+      u.discordAlerts = a = { status: 'requested', requestedAt: new Date(nowMs).toISOString(), threadId: null, moving: { fromThreadId: a.threadId, fromParentId: a.parentId, startedAt: new Date(nowMs).toISOString(), attempts: 0 }, keep: { createdAt: a.createdAt || null, noticeFloorId: a.noticeFloorId || null } };
+      audit(db, { action: 'discord_alerts_moving', targetType: 'user', targetId: u.id, before: { threadId: u.discordAlerts.moving.fromThreadId, parentId: u.discordAlerts.moving.fromParentId }, after: { parentId: parentChannelId } });
+      changed = true;
+    }
+    // Old threads to remove (a test-channel thread after the move to Live), leased like other deletes.
+    for (const r of retiredOf(u)) {
+      if (!(r.deleteLeaseUntil && Date.parse(r.deleteLeaseUntil) > nowMs) && out.threadDeletes.length < 10) {
+        r.deleteLeaseUntil = new Date(nowMs + THREAD_LEASE_MS).toISOString(); changed = true;
+        out.threadDeletes.push({ userId: u.id, threadId: r.threadId, reason: 'TokenBlox alerts moved to the live tournament channel' });
+      }
+    }
+    if (!a) continue;
+    if (a.status === 'requested' && !(a.leaseUntil && Date.parse(a.leaseUntil) > nowMs) && !(a.retryAt && Date.parse(a.retryAt) > nowMs) && out.threads.length < 10) {
+      a.leaseUntil = new Date(nowMs + THREAD_LEASE_MS).toISOString(); changed = true;
+      out.threads.push({ userId: u.id, discordUserId: u.discordId, parentChannelId, name: clip('alerts-' + String(u.username || 'player').toLowerCase().replace(/[^a-z0-9_-]+/g, ''), 90), ...(a.moving ? { moved: true } : {}) });
     }
     // Leased like thread creation, so a failing delete (missing permission) is not retried every poll.
     if (a.status === 'off_requested' && a.threadId && !(a.deleteLeaseUntil && Date.parse(a.deleteLeaseUntil) > nowMs) && out.threadDeletes.length < 10) {
-      a.deleteLeaseUntil = new Date(nowMs + 60000).toISOString(); changed = true;
+      a.deleteLeaseUntil = new Date(nowMs + THREAD_LEASE_MS).toISOString(); changed = true;
       out.threadDeletes.push({ userId: u.id, threadId: a.threadId });
     }
   }
@@ -410,10 +438,12 @@ function outboxPart(db, nowMs = Date.now()) {
     if (a.status !== 'pending') continue;
     if ((a.leaseUntil && Date.parse(a.leaseUntil) > nowMs) || (a.retryAt && Date.parse(a.retryAt) > nowMs)) continue;
     const user = userOf(db, a.userId);
+    // While the thread moves to the live channel, alerts wait for the new thread (not dropped).
+    if (user && user.discordAlerts && user.discordAlerts.status === 'requested' && user.discordAlerts.moving && stillValid(db, a, nowMs)) continue;
     if (!user || !user.discordAlerts || user.discordAlerts.status !== 'active' || !stillValid(db, a, nowMs)) { a.status = 'dropped'; a.droppedAt = new Date(nowMs).toISOString(); changed = true; continue; }
     if (out.alerts.length >= 25) continue;
     const deleteAt = new Date(nowMs + ALERT_TTL_MS).toISOString();
-    a.leaseUntil = new Date(nowMs + ALERT_LEASE_MS).toISOString(); changed = true;
+    a.leaseUntil = new Date(nowMs + ALERT_LEASE_MS).toISOString(); a.threadId = user.discordAlerts.threadId; changed = true;
     // The alert id goes in the footer so the bot can find its own copy after a lost confirmation.
     const message = alertMessage(db, a, user, deleteAt);
     if (message.embeds && message.embeds[0]) message.embeds[0] = { ...message.embeds[0], footer: { text: 'TokenBlox alert · ' + a.id } };
@@ -432,18 +462,38 @@ function threadCreated(db, userId, { threadId, parentId }) {
   // noticeFloorId: the newest notification that already existed when the thread was made. Only
   // notices after it are sent; a timestamp alone is not enough (same millisecond).
   const notes = db.notifications || [];
-  u.discordAlerts = { status: 'active', threadId: String(threadId), parentId: String(parentId || ''), createdAt: now(), requestedAt: u.discordAlerts.requestedAt || null, noticeFloorId: notes.length ? notes[notes.length - 1].id : null };
-  audit(db, { action: 'discord_alerts_thread_created', targetType: 'user', targetId: u.id, after: { threadId: String(threadId) } });
+  const moved = u.discordAlerts.moving ? u.discordAlerts : null;
+  // A moved thread keeps the player's original opt-in point, so notices from the move are still
+  // sent once and nothing already sent is sent again.
+  u.discordAlerts = { status: 'active', threadId: String(threadId), parentId: String(parentId || ''), createdAt: moved?.keep?.createdAt || now(), requestedAt: u.discordAlerts.requestedAt || null, noticeFloorId: moved ? (moved.keep?.noticeFloorId || null) : (notes.length ? notes[notes.length - 1].id : null), ...(moved ? { movedAt: now(), movedFrom: moved.moving.fromParentId } : {}) };
+  audit(db, { action: moved ? 'discord_alerts_thread_moved' : 'discord_alerts_thread_created', targetType: 'user', targetId: u.id, after: { threadId: String(threadId), parentId: String(parentId || '') } });
   return { ok: true };
 }
 function threadFailed(db, userId, { code, message }) {
   const u = userOf(db, userId); if (!u || !u.discordAlerts) return { status: 404, error: 'Not found.' };
   if (u.discordAlerts.status !== 'requested') return { ok: true, ignored: true }; // an unwanted extra thread was removed
-  u.discordAlerts = { status: 'failed', failedAt: now(), lastError: { code: String(code || ''), message: clip(message, 200) } };
+  const lastError = { code: String(code || ''), message: clip(message, 200) };
+  // A move to the live channel is retried by itself (1, 2, 4 … 30 minutes); the player never has
+  // to set alerts up again unless Discord keeps refusing for hours.
+  const mv = u.discordAlerts.moving;
+  if (mv && mv.attempts + 1 < MOVE_TRIES) {
+    mv.attempts += 1;
+    u.discordAlerts = { ...u.discordAlerts, leaseUntil: null, retryAt: new Date(Date.now() + Math.min(30, 2 ** (mv.attempts - 1)) * MOVE_RETRY_MS).toISOString(), lastError };
+    return { ok: true, retry: true };
+  }
+  if (mv) audit(db, { action: 'discord_alerts_move_failed', targetType: 'user', targetId: u.id, after: lastError });
+  u.discordAlerts = { status: 'failed', failedAt: now(), lastError };
   return { ok: true };
 }
 function threadDeleted(db, userId, { threadId = null } = {}) {
   const u = userOf(db, userId); if (!u) return { status: 404, error: 'Not found.' };
+  // A retired (moved) thread: forget it and the alerts that were in it; nothing else changes.
+  if (threadId && retiredOf(u).some((r) => r.threadId === String(threadId))) {
+    u.discordAlertsRetired = retiredOf(u).filter((r) => r.threadId !== String(threadId));
+    if (!u.discordAlertsRetired.length) delete u.discordAlertsRetired;
+    for (const x of alertList(db)) if (x.userId === userId && x.threadId === String(threadId) && !x.deletedAt) x.deletedAt = now();
+    return { ok: true, retired: true };
+  }
   const a = u.discordAlerts || {};
   if (threadId && a.threadId && String(threadId) !== a.threadId) return { ok: true, ignored: true }; // an older thread
   // Turned back on while the delete was running: make a new thread.
@@ -456,7 +506,7 @@ function alertSent(db, alertId, { messageId, deleteAt }) {
   const a = alertList(db).find((x) => x.id === alertId); if (!a) return { status: 404, error: 'Not found.' };
   if (a.status === 'sent') return { ok: true, already: true };
   const u = userOf(db, a.userId);
-  Object.assign(a, { status: 'sent', sentAt: now(), messageId: String(messageId || ''), threadId: u?.discordAlerts?.threadId || null, deleteAt: deleteAt && Number.isFinite(Date.parse(deleteAt)) ? deleteAt : new Date(Date.now() + ALERT_TTL_MS).toISOString(), leaseUntil: null });
+  Object.assign(a, { status: 'sent', sentAt: now(), messageId: String(messageId || ''), threadId: a.threadId || u?.discordAlerts?.threadId || null, deleteAt: deleteAt && Number.isFinite(Date.parse(deleteAt)) ? deleteAt : new Date(Date.now() + ALERT_TTL_MS).toISOString(), leaseUntil: null });
   return { ok: true };
 }
 function alertFailed(db, alertId, { code, message }) {

@@ -476,7 +476,7 @@ function createTournamentMatch(db, tournament, stage, bracketMatch, opts = {}) {
   };
   // A late joiner's match, or every match when staff switched the ready check off, starts
   // straight away: the result can be reported after the usual delay, and a player whose
-  // opponent never shows up can claim the win (see the no-show claim in lib/v9.js).
+  // opponent never shows up can claim a no-show; unanswered claims go to staff (see the no-show claim in lib/v9.js).
   const autoStart = Boolean(opts.autoStart || tournament.autoStartMatches);
   if (autoStart) {
     const resultAt = Date.now() + Number(db.settings.resultDelaySeconds || 120) * 1000;
@@ -489,7 +489,7 @@ function createTournamentMatch(db, tournament, stage, bracketMatch, opts = {}) {
     });
   }
   addMatchEvent(match, autoStart ? 'started' : 'tournament_match_created', autoStart
-    ? 'Tournament match for ' + tournament.title + ' started right away. Join your opponent now; if they do not show up within ' + NO_SHOW_CLAIM_MINUTES + ' minutes you can claim the win.'
+    ? 'Tournament match for ' + tournament.title + ' started right away. Join your opponent now; if they do not show up within ' + NO_SHOW_CLAIM_MINUTES + ' minutes you can claim a no-show, and staff decide the match if they do not answer.'
     : 'Tournament match created for ' + tournament.title + '. Complete the ready check.', null, {
     tournamentId: tournament.id,
     bracketMatchId: bracketMatch.id,

@@ -443,9 +443,22 @@ function settleAllActiveAsCreator(db, tournament) {
   // No-show claim: the waiting player says the newcomer never came; nobody answers in time.
   const lm=sixth.match;
   lm.noShowClaim={byUserId:opp,at:new Date(Date.now()-240000).toISOString(),answerBy:new Date(Date.now()-1000).toISOString(),answeredAt:null,resolvedAt:null};
-  require('../lib/v9').applyDeadlines(db,lm);
-  assert.equal(lm.status,'settled','an unanswered no-show claim settles the match');
-  assert.equal(lm.winnerId,opp,'the side that claimed wins');
+  const v9=require('../lib/v9');
+  const staffer={...user('usr_staff1','StaffMod'),isAdmin:true,staffRole:'mod'};db.users.push(staffer);
+  const staffNotes=db.notifications.length;
+  v9.applyDeadlines(db,lm);
+  // Owner answer (October 2026): a tournament match is never awarded automatically; it waits for staff.
+  assert.equal(lm.status,'staff_review','an unanswered tournament no-show claim goes to staff review');
+  assert.ok(!lm.winnerId&&lm.noShowClaim.outcome==='staff_review'&&lm.noShowClaim.resolvedAt,'nobody was awarded the win');
+  assert.equal(lm.case&&lm.case.kind,'no_show','a staff case is opened');
+  assert.ok(db.notifications.slice(staffNotes).some(n=>n.type==='staff_dispute'&&n.userId==='usr_staff1'),'staff are notified');
+  for(let i=0;i<3;i++){v9.applyDeadlines(db,lm);tournaments.syncTournament(db,t);}
+  assert.equal(lm.status,'staff_review','it stays with staff however long it waits');
+  const side=lm.creatorId===opp?'award_creator':'award_joiner';
+  const decided=v9.staffMatchAction(db,staffer,lm,side,'Opponent never joined; checked the chat');
+  assert.ok(decided.ok,decided.error);
+  assert.equal(lm.status,'settled','the staff decision settles the match');
+  assert.equal(lm.winnerId,opp,'staff gave the win to the side that claimed');
   tournaments.closeLateJoins(db,t,{id:'usr_admin'});
   assert.ok(!tournaments.lateJoinOpen(t));
   assert.match(tournaments.registerEntrant(db,t,db.users[6]).error,/closed/i);

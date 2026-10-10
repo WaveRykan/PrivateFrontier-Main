@@ -6718,3 +6718,8 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 .pfd-appeal{display:flex;flex-direction:column;gap:10px}
 .pfd-appeal>button{align-self:flex-start}
 .td-review-tag{justify-self:start;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(245,165,36,.16);color:#f5c76a}
+
+/* Roblox game identity (Admin → Platform → Games): Universe ID + Place IDs, then Roblox's answer. */
+.game-row:not(.add){grid-template-columns:minmax(0,1.1fr) minmax(0,.8fr) minmax(0,1fr) minmax(0,1.3fr) auto auto auto}
+.game-row .game-roblox-status{grid-column:1/-1;margin:0;font-size:13px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+@media(max-width:760px){.game-row:not(.add){grid-template-columns:1fr}}

@@ -122,6 +122,22 @@ function entryProblem(user, g, nowMs = Date.now()) {
   return null;
 }
 function canEnter(user, g, nowMs = Date.now()) { return entryProblem(user, g, nowMs)?.message || ''; }
+// Owner decision (October 2026): the conditions are checked again when the giveaway ends, and
+// entrants who no longer meet them are left out before the random draw. A Roblox account is
+// required whenever Roblox linking is switched on (the same rule as every website action).
+const robloxRequired = () => { try { return require('./connections').configured('roblox'); } catch { return false; } };
+function drawProblem(user, g, nowMs = Date.now()) {
+  if (!user || user.bannedAt || ['restricted', 'suspended'].includes(String(user.accountStanding || 'good'))) return 'restricted';
+  if (user.isAdmin) return 'staff';
+  if (g.vipOnly && !shop.isVip(user, nowMs)) return 'vip';
+  if (robloxRequired() && !user.connections?.roblox?.connected) return 'roblox';
+  return '';
+}
+// What every entrant is told before entering (website card, Discord announcement and reply).
+function drawRuleText(g) {
+  const need = [g.vipOnly ? 'an active VIP membership' : '', robloxRequired() ? 'a linked Roblox account' : '', 'an account in good standing'].filter(Boolean);
+  return 'Checked again when the giveaway ends: ' + need.join(', ').replace(/, ([^,]*)$/, ' and $1') + '. Entrants who no longer qualify are left out before the random draw.';
+}
 
 // via 'website' (with the request, for location checks) or 'discord' (the authenticated Discord
 // user; location from what the player's recent website visits verified). Both add the entry
@@ -199,8 +215,10 @@ function releaseLeftover(db, g, actor, reason) {
 function draw(db, g, actor = null) {
   if (g.status !== 'open') return { error: 'This giveaway is already finished.' };
   const users = new Map((db.users || []).map((u) => [u.id, u]));
-  // Entrants whose account was banned, restricted or suspended since they entered cannot win.
-  const pool = g.entrantIds.filter((uid) => { const u = users.get(uid); return u && !u.bannedAt && !u.isAdmin && !['restricted', 'suspended'].includes(String(u.accountStanding || 'good')); });
+  // Entrants who no longer meet the conditions (VIP lapsed, Roblox unlinked, banned, restricted,
+  // suspended or made staff since they entered) are left out before the shuffle.
+  const nowMs = Date.now(), excluded = {};
+  const pool = g.entrantIds.filter((uid) => { const why = drawProblem(users.get(uid), g, nowMs); if (why) excluded[uid] = why; return !why; });
   for (let i = pool.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [pool[i], pool[j]] = [pool[j], pool[i]]; }
   g.winnerIds = pool.slice(0, g.winnerCount);
   g.status = 'ended'; g.endedAt = now(); g.endedByUserId = actor?.id || null;
@@ -215,9 +233,11 @@ function draw(db, g, actor = null) {
     }
     notify(db, uid, 'giveaway_won', 'You won a giveaway!', wonText(g), href);
   }
-  for (const uid of g.entrantIds.filter((x) => !g.winnerIds.includes(x))) notify(db, uid, 'announcement', 'Giveaway ended', '"' + g.title + '" has ended. Better luck next time!', '/giveaways');
+  const leftOut = { vip: 'your VIP membership had ended', roblox: 'your Roblox account was no longer linked', restricted: 'your account could not take part', staff: 'staff cannot win giveaways' };
+  for (const uid of g.entrantIds.filter((x) => !g.winnerIds.includes(x))) notify(db, uid, 'announcement', 'Giveaway ended', '"' + g.title + '" has ended. ' + (excluded[uid] ? 'You were not in the draw because ' + leftOut[excluded[uid]] + ' when it ended.' : 'Better luck next time!'), '/giveaways');
+  if (Object.keys(excluded).length) g.drawExcluded = Object.entries(excluded).map(([userId, reason]) => ({ userId, reason }));
   releaseLeftover(db, g, actor, 'Giveaway ended: prize not won');
-  audit(db, { actorUserId: actor?.id || null, action: 'giveaway_drawn', targetType: 'giveaway', targetId: g.id, after: { winnerIds: g.winnerIds, entrants: g.entrantIds.length, prizeType: typeOf(g), prizeCents: g.prizeCents } });
+  audit(db, { actorUserId: actor?.id || null, action: 'giveaway_drawn', targetType: 'giveaway', targetId: g.id, after: { winnerIds: g.winnerIds, entrants: g.entrantIds.length, excluded: Object.keys(excluded).length, prizeType: typeOf(g), prizeCents: g.prizeCents } });
   return { ok: true, winnerIds: g.winnerIds };
 }
 
@@ -255,4 +275,4 @@ function syncGiveaways(db, nowMs = Date.now()) {
   return changed;
 }
 
-module.exports = { bonusReady, MAX_WINNERS, MAX_CARDS_PER_WINNER, PRIZE_TYPES, PRIZE_LABEL, LOCATION_CHECKED, typeOf, prizeTypes, savedSwitches, setPrizeTypes, prizeText, valueText, create, entryProblem, canEnter, enter, draw, cancel, payUnpaid, syncGiveaways };
+module.exports = { bonusReady, MAX_WINNERS, MAX_CARDS_PER_WINNER, PRIZE_TYPES, PRIZE_LABEL, LOCATION_CHECKED, typeOf, prizeTypes, savedSwitches, setPrizeTypes, prizeText, valueText, create, entryProblem, canEnter, drawProblem, drawRuleText, enter, draw, cancel, payUnpaid, syncGiveaways };

@@ -309,6 +309,44 @@ const ok = (cond, msg) => { assert.ok(cond, msg); checks++; };
   ok(discord.saveSettings(db, owner, { mode: 'live', giveawayChannelId: 'abc' }).error, 'bad channel ids refused');
 }
 
+// ---- 5b. Draw-time eligibility (owner answer 4): VIP and Roblox are checked again at the draw,
+// the rule is shown before entering, and ineligible entrants are left out before the shuffle. ----
+{
+  const db = world();
+  const owner = U(db, 9);
+  const vipSoon = new Date(Date.now() + 86400000).toISOString();
+  for (const n of [1, 2]) U(db, n).vipUntil = vipSoon;
+  const g = G.create(db, owner, { title: 'VIP drop', prizeTokens: 1, winners: 3, vipOnly: true, minutes: 30 }).giveaway;
+  // Disclosure before entry: website card, Discord announcement and the Discord "entered" answer.
+  ok(/Checked again when the giveaway ends: an active VIP membership/.test(G.drawRuleText(g)) && /left out before the random draw/.test(G.drawRuleText(g)), 'the draw rule names VIP and says ineligible entrants are left out');
+  live(db);
+  const msg = discord.giveawayMessage(db, g);
+  ok(msg.embeds[0].fields.some((f) => f.name === 'Checked at the draw' && f.value === G.drawRuleText(g)), 'the Discord announcement shows the draw rule');
+  const r1 = press(db, 1, g);
+  ok(title(r1) === '🎉 You\'re entered!' && r1.body.reply.embeds[0].description.includes(G.drawRuleText(g)), 'the Discord entry answer repeats the draw rule');
+  ok(G.enter(db, U(db, 2), g).ok && G.enter(db, U(db, 4), g).ok, 'two more VIP entrants on the website');
+  // Roblox is required at the draw whenever Roblox linking is switched on.
+  process.env.BLOXLINK_API_KEY = 'test-only-key'; process.env.DISCORD_GUILD_ID = '600000000000000001';
+  ok(/a linked Roblox account/.test(G.drawRuleText(g)), 'with Roblox linking on, the rule names the Roblox account');
+  U(db, 1).vipUntil = new Date(Date.now() - 1000).toISOString(); // VIP lapsed after entering
+  U(db, 2).connections = { roblox: { connected: false } };        // Roblox unlinked after entering
+  const notesBefore = db.notifications.length;
+  // The shuffle never sees the two ineligible entrants: with 3 winners, only player 4 can win.
+  G.draw(db, g, owner);
+  ok(g.winnerIds.length === 1 && g.winnerIds[0] === U(db, 4).id, 'only the still-eligible entrant can win (3 places, 1 eligible)');
+  ok(g.drawExcluded.length === 2 && g.drawExcluded.find((x) => x.userId === U(db, 1).id).reason === 'vip' && g.drawExcluded.find((x) => x.userId === U(db, 2).id).reason === 'roblox', 'the excluded entrants and reasons are recorded');
+  const told = db.notifications.slice(notesBefore);
+  ok(told.some((n) => n.userId === U(db, 1).id && /VIP membership had ended/.test(n.message)) && told.some((n) => n.userId === U(db, 2).id && /Roblox account was no longer linked/.test(n.message)), 'left-out entrants are told why');
+  ok(db.ledger.filter((e) => e.type === 'giveaway_prize' && JSON.stringify(e).includes(g.id)).length === 1 && economy.reservedLeft(db, 'giveaway:' + g.id) === 0, 'one prize paid, the two unused places released');
+  // With Roblox linking off, nobody can link, so it is not required (the same rule as the website).
+  delete process.env.BLOXLINK_API_KEY; delete process.env.DISCORD_GUILD_ID;
+  const g2 = G.create(db, owner, { title: 'Open drop', prizeTokens: 1, winners: 1, vipOnly: false, minutes: 30 }).giveaway;
+  G.enter(db, U(db, 2), g2);
+  G.draw(db, g2, owner);
+  ok(g2.winnerIds[0] === U(db, 2).id && !/Roblox/.test(G.drawRuleText(g2)), 'Roblox linking off: not required and not mentioned');
+  ok(G.drawProblem(U(db, 9), g2) === 'staff' && G.drawProblem(null, g2) === 'restricted', 'staff and missing accounts are never drawn');
+}
+
 // ---- 6. Concurrency: many presses at once never double-enter ----
 {
   const db = world();

@@ -122,6 +122,52 @@ const api = {
     const before = discord.log.filter((x) => x[0] === 'send').length;
     r = await poll();
     ok(r.posted === 0 && r.alerts === 0 && discord.log.filter((x) => x[0] === 'send').length === before, 'restart: no duplicate posts or alerts');
+    // 9. Test → Live. Player 2 also has alerts in the test channel; the owner switches to Live
+    // while the website is down (restart in the middle), Discord first refuses the new threads,
+    // then a "thread created" answer is lost; in the end each player has exactly one private
+    // thread in the live tournament channel, without setting anything up again.
+    const LIVE = '1558381305996124212';
+    i = await click('tbx:alerts:setup:' + t.id, 2);
+    await poll();
+    const oldThreads = [...discord.channels.values()].filter((c) => c.parentId === CH && !c.deleted);
+    ok(oldThreads.length === 2, 'two private threads in the test channel');
+    const testThreadsMade = discord.log.filter((x) => x[0] === 'thread' && x[1] === CH).length;
+    await harness.stopServer(server);
+    const saved = JSON.parse(fs.readFileSync(box.dbFile, 'utf8'));
+    saved.settings.discord = { ...saved.settings.discord, mode: 'live' };
+    fs.writeFileSync(box.dbFile, JSON.stringify(saved));
+    server = await harness.startServer(box.dir, port, { ...env, PF_TEST_DISCORD_MOVE_RETRY_MS: '300' });
+    const live = discord.addChannel(LIVE);
+    live.failThreads = discord.apiError(50013, 'Missing Permissions');
+    r = await poll();
+    ok(r.threads === 0 && r.removed === 2 && oldThreads.every((c) => c.deleted), 'Discord refused the new threads; the old test threads are removed (not left open)');
+
+    live.failThreads = null;
+    await wait(1500); // the retry wait (0.3 s) and the request lease (1 s) pass
+    let lose = true;
+    const lossy = { enabled: true, async request(p, o) { if (lose && /\/threads\/[^/]+\/created$/.test(p)) { const e = new Error('lost answer'); e.status = 502; throw e; } return api.request(p, o); } };
+    const crashy = await createAlertSender({ client: discord.client, api: lossy, log: quiet }).run((await api.request('/api/bot/support/outbox')).discord);
+    ok(crashy.threads === 0 && [...discord.channels.values()].filter((c) => c.parentId === LIVE && !c.deleted).length === 0, 'unconfirmed threads are removed, never left behind');
+    lose = false;
+    await wait(1200);
+    alerts = createAlertSender({ client: discord.client, api, log: quiet }); // bot restart
+    r = await poll();
+    const liveThreads = [...discord.channels.values()].filter((c) => c.parentId === LIVE && !c.deleted);
+    ok(r.threads === 2 && liveThreads.length === 2, 'one new thread per player in the live tournament channel');
+    for (const th of liveThreads) {
+      ok(th.type === PRIVATE_THREAD && th.invitable === false && th.memberIds.size === 1, 'live thread is private, non-invitable, with only the player');
+      const welcome = [...th.msgs.values()];
+      ok(welcome.length === 1 && /moved to the official tournament channel/.test(welcome[0].payload.embeds[0].description) && (welcome[0].payload.content.match(/<@/g) || []).length === 1, 'one welcome message, one mention, saying the alerts moved');
+    }
+    ok(new Set(liveThreads.map((c) => [...c.memberIds][0])).size === 2, 'each player has their own thread');
+    ok(discord.log.filter((x) => x[0] === 'thread' && x[1] === CH).length === testThreadsMade, 'no thread made in the test channel after the switch');
+    for (let k = 0; k < 3; k++) { await wait(1100); r = await poll(); ok(r.threads === 0 && r.removed === 0, 'later polls change nothing (' + (k + 1) + ')'); }
+    ok(discord.messagesIn(LIVE).filter((m) => m.components.some((row) => row.components.some((c) => (c.customId || '').endsWith(':' + t.id)))).length === 1, 'the open tournament is announced once in the live channel');
+    const after = JSON.parse(fs.readFileSync(box.dbFile, 'utf8'));
+    const states = after.users.filter((x) => x.discordAlerts && x.discordAlerts.status === 'active');
+    ok(states.length === 2 && states.every((x) => x.discordAlerts.parentId === LIVE && liveThreads.some((c) => c.id === x.discordAlerts.threadId) && !x.discordAlertsRetired), 'stored references point at the live threads; nothing left to retire');
+    i = await click('tbx:alerts:setup:' + t.id, 1);
+    ok(titleOf(i) === '🔔 Private alerts are on' && liveThreads.some((c) => i.reply.components[0].components[0].url.endsWith('/' + c.id)), 'the player\'s alerts button links to the new live thread');
     console.log('discord tournament e2e passed (' + checks + ' checks)');
   } finally {
     await harness.stopServer(server).catch(() => {});

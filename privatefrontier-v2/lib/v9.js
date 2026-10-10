@@ -91,23 +91,9 @@ function callStaff(db,match,user,{reason='other',details=''}={}){
   audit(db,{actorUserId:user.id,action:'match_staff_called',targetType:'match',targetId:match.id,after:{reason:key}});
   return {ok:true};
 }
-// Roblox private server links only.
-// Tournament host links (stricter): only a Roblox private server link, either
-// roblox.com/games/<placeId>/…?privateServerLinkCode=<code> or roblox.com/share?code=<code>&type=Server,
-// and the place must be the tournament's game once the owner set its Roblox place ID.
-function tournamentServerUrl(db,m,value){
-  let u;try{u=new URL(String(value||'').trim())}catch{return {error:'Paste a Roblox private server link.'}}
-  if(u.protocol!=='https:'||!['www.roblox.com','roblox.com'].includes(u.hostname))return {error:'Paste a Roblox private server link (it starts with https://www.roblox.com/).'};
-  const game=(db.settings.games||[]).find(g=>g.id===(m.gameId||'frontier'));
-  const games=u.pathname.match(/^\/games\/(\d{1,20})(?:\/|$)/);
-  if(games){
-    if(!/^[A-Za-z0-9_-]{8,100}$/.test(u.searchParams.get('privateServerLinkCode')||''))return {error:'That is a game link, not a private server link. Copy the link of your private server.'};
-    if(game&&game.robloxPlaceId&&games[1]!==String(game.robloxPlaceId))return {error:'That private server is for a different Roblox game than '+game.name+'.'};
-    return {url:u.toString()};
-  }
-  if(u.pathname==='/share'&&/^[A-Za-z0-9_-]{8,100}$/.test(u.searchParams.get('code')||'')&&(u.searchParams.get('type')||'').toLowerCase()==='server')return {url:u.toString()};
-  return {error:'Paste a Roblox private server link (roblox.com/share?code=…&type=Server or a link with privateServerLinkCode).'};
-}
+// Tournament host links: only a standard Roblox private server link for a place Roblox confirmed
+// belongs to the tournament's game (lib/robloxGames.js). Share links are refused.
+function tournamentServerUrl(db,m,value){return require('./robloxGames').checkTournamentLink(db,m,value);}
 function validHostServerUrl(value){
   try{const u=new URL(String(value||'').trim());return u.protocol==='https:'&&(u.hostname==='www.roblox.com'||u.hostname==='roblox.com'||u.hostname==='ro.blox.com')?u.toString():''}catch{return ''}
 }
@@ -558,6 +544,7 @@ function expireUnclaimedTickets(db,nowMs=Date.now()){
   return changed;
 }
 
+const isTournamentMatch=(m)=>Boolean(m&&(m.tournamentId||m.source==='tournament'));
 function applyDeadlines(db,match){
   let changed=false;
   if(match.visibility==='private'&&match.status==='waiting'&&match.privateExpiresAt&&Date.now()>new Date(match.privateExpiresAt).getTime()){
@@ -571,13 +558,22 @@ function applyDeadlines(db,match){
     changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
   }
   // No-show claim (matches that started without a ready check): if the other side does not
-  // press "I'm here" in time, the side that claimed wins.
+  // press "I'm here" in time, the side that claimed wins. Tournament matches (owner answer,
+  // October 2026) are never awarded automatically: the match waits for a staff decision.
   const claim=match.noShowClaim;
   if(['active','confirming'].includes(match.status)&&claim&&!claim.answeredAt&&!claim.resolvedAt&&Date.now()>Date.parse(claim.answerBy||0)){
     const claimSide=sideIds(match,'creator').includes(claim.byUserId)?'creator':'joiner';
     const winner=claimSide==='creator'?match.creatorId:match.joinerId;
     claim.resolvedAt=now();
-    changed=settle(db,match,winner,'no-show','The opponent did not answer the no-show claim in time')||changed;
+    if(isTournamentMatch(match)){
+      claim.outcome='staff_review';
+      match.status='staff_review';
+      addSystem(match,'The other side did not answer the no-show claim in time. Tournament matches are decided by staff, so nothing was awarded automatically. Stay in this chat: staff will decide.','staff_review');
+      disputes.openCase(db,match,'no_show');
+      for(const uid of matchPlayerIds(match))notify(db,uid,'match_started','Waiting for staff','The no-show claim was not answered in time. Staff will decide this tournament match.','/matches/'+match.id);
+      changed=true;
+    }
+    else changed=settle(db,match,winner,'no-show','The opponent did not answer the no-show claim in time')||changed;
   }
   // Only one team host reported and the other never answered by the result deadline (5 minutes,
   // 3 when anyone in the match has VIP): the report stands, whether it was Victory or Defeat. If
@@ -1444,7 +1440,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayEnter[1]);
     const result=g&&!g.deletedAt?require('./giveaways').enter(db,auth.user,g,{via:'website',req}):{error:'Giveaway not found.'};
     if(!result.error)saveDb(db);
-    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'You are entered. Good luck!')+(result.vip?'&popup=vip_only':'')),true;
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'You are entered. Good luck! Stay eligible until it ends: the conditions are checked again at the draw.')+(result.vip?'&popup=vip_only':'')),true;
   }
   if(req.method==='POST'&&pathname==='/admin/giveaways'){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);
@@ -1826,9 +1822,10 @@ async function handle(ctx){
       const openAt=Date.parse(m.startedAt||0)+tourn.NO_SHOW_CLAIM_MINUTES*60000;
       if(Date.now()<openAt)return back('You can claim a no-show '+tourn.NO_SHOW_CLAIM_MINUTES+' minutes after the start.'),true;
       m.noShowClaim={byUserId:auth.user.id,at:now(),answerBy:new Date(Date.now()+NO_SHOW_ANSWER_MINUTES*60000).toISOString(),answeredAt:null,resolvedAt:null};
-      addSystem(m,'@'+auth.user.username+' says the other side did not show up. They have '+NO_SHOW_ANSWER_MINUTES+' minutes to press "I\'m here", or they lose this match.','no_show_claim',auth.user.id);
-      for(const uid of sideIds(m,side==='creator'?'joiner':'creator'))notify(db,uid,'match_started','Are you there?','Your opponent says you did not show up. Press "I\'m here" within '+NO_SHOW_ANSWER_MINUTES+' minutes or you lose the match.','/matches/'+m.id);
-      saveDb(db);return back('No-show claimed. If they do not answer in '+NO_SHOW_ANSWER_MINUTES+' minutes, you win.'),true;
+      const staffDecide=isTournamentMatch(m);
+      addSystem(m,'@'+auth.user.username+' says the other side did not show up. They have '+NO_SHOW_ANSWER_MINUTES+' minutes to press "I\'m here"'+(staffDecide?', or staff decide this match.':', or they lose this match.'),'no_show_claim',auth.user.id);
+      for(const uid of sideIds(m,side==='creator'?'joiner':'creator'))notify(db,uid,'match_started','Are you there?','Your opponent says you did not show up. Press "I\'m here" within '+NO_SHOW_ANSWER_MINUTES+' minutes'+(staffDecide?' or staff decide the match.':' or you lose the match.'),'/matches/'+m.id);
+      saveDb(db);return back('No-show claimed. If they do not answer in '+NO_SHOW_ANSWER_MINUTES+' minutes, '+(staffDecide?'staff decide the match.':'you win.')),true;
     }
     const c=m.noShowClaim;
     if(!c||c.answeredAt||c.resolvedAt)return back('There is no open no-show claim.'),true;
@@ -1867,7 +1864,7 @@ async function handle(ctx){
     if(['settled','cancelled','no_contest'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This match has ended.')),true;
     const body=await parseBody(req),checked=m.source==='tournament'?tournamentServerUrl(db,m,body.link):{url:validHostServerUrl(body.link),error:'Paste a Roblox private server link (it starts with https://www.roblox.com/).'},link=checked.url;
     if(!link)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(checked.error)),true;
-    const first=!m.hostServerUrl;m.hostServerUrl=link;m.hostServerSetAt=now();
+    const first=!m.hostServerUrl;m.hostServerUrl=link;m.hostServerSetAt=now();if(checked.placeId)m.hostServerPlaceId=checked.placeId;
     addSystem(m,first?'The host posted the private server link.':'The host updated the private server link.','host_server',auth.user.id);
     for(const uid of matchPlayerIds(m).filter(uid=>uid!==auth.user.id))notify(db,uid,'match_found','Host server is ready',(nameFor(db,m,uid,auth.user)==='Your opponent'?'The host':'@'+auth.user.username)+' posted the private server link. Join within 7 minutes of the start.','/matches/'+m.id);
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Server link saved. Everyone in the match can now join.')),true;
@@ -2451,10 +2448,20 @@ async function handle(ctx){
     const before={...game};
     game.name=String(body.name||game.name).trim().slice(0,40)||game.name;game.platform=String(body.platform||game.platform).trim().slice(0,30)||game.platform;game.enabled=enabled;
     if(body.rules!==undefined)game.rules=require('./rules').parseRulesText(body.rules);
-    // Tournament host links must point at this Roblox place once it is set (blank = any game).
-    if(body.robloxPlaceId!==undefined){const pid=String(body.robloxPlaceId||'').trim();if(pid&&!/^\d{1,20}$/.test(pid))return redirect(res,'/admin/platform?msg='+encodeURIComponent('The Roblox place ID is the number in the game\'s Roblox link.')+'#games'),true;game.robloxPlaceId=pid||null;}
+    // Roblox identity (lib/robloxGames.js): tournament host links must be for this experience.
+    // Saving only stores it; Roblox is asked by the server tick, never inside this request.
+    let robloxChanged=false;
+    if(body.robloxUniverseId!==undefined||body.robloxPlaceIds!==undefined){const rg=require('./robloxGames'),input=rg.parseInput(body);if(input.error)return redirect(res,'/admin/platform?msg='+encodeURIComponent(input.error)+'#games'),true;robloxChanged=rg.setIdentity(game,input);}
     audit(db,{actorUserId:auth.user.id,action:'game_updated',targetType:'game',targetId:game.id,before,after:{...game}});
-    saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent(game.name+' saved.')+'#games'),true;
+    saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent(game.name+' saved.'+(robloxChanged&&game.robloxUniverseId?' TokenBlox is checking its Roblox IDs with Roblox: refresh in a minute.':''))+'#games'),true;
+  }
+  const gameCheck=pathname.match(/^\/admin\/games\/([a-z0-9-]+)\/roblox-check$/);
+  if(req.method==='POST'&&gameCheck){
+    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;
+    const game=db.settings.games.find(g=>g.id===gameCheck[1]);
+    if(!game||!require('./robloxGames').requestCheck(game))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Enter the game\'s Roblox Universe ID first.')+'#games'),true;
+    audit(db,{actorUserId:auth.user.id,action:'game_roblox_check',targetType:'game',targetId:game.id});
+    saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Checking '+game.name+' with Roblox: refresh in a minute.')+'#games'),true;
   }
 
   if(req.method==='POST'&&pathname==='/admin/rules/general'){
