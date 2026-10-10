@@ -40,6 +40,7 @@ The owner's standing rules:
 | 13 | Backed-Token debit takes what is there, the rest is recorded as owed (no negative balance). 30-day appeals via a support ticket. Real-Money debits built but locked off. The 3 routes get a two-step code. |
 | 14 | Gift card giveaways: no Token reservation, up to 5 cards per winner. **Final (changed 2026-10-10):** direct Discord entry when every check passes from verified account data; otherwise a private Complete Entry on TokenBlox answer. (Earlier answer: website entry only.) |
 | 15 | Real-Money giveaways: build, funded up front, normal winner hold, locked while real money is off. **Final (changed 2026-10-10):** direct Discord entry under the same rule as decision 14, with every residence/country/real-money check. (Earlier answer: website entry only.) |
+| 15b | Giveaway draw (answered 2026-10-10): VIP and a linked Roblox account are checked again at the draw, the rule is shown before entering, and ineligible entrants are left out before the random selection. Stored location: 24-hour freshness and 7-day country-change rules approved; every other real-money eligibility and residence check stays. |
 | 16 | Real Token giveaways stay staff + budget; Bonus, Real Money and Gift Card giveaways are owner only. |
 | 17 | The bot runs as a Railway service. First live posts go to a **private test channel** the owner makes, only after approval. |
 

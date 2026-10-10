@@ -1444,7 +1444,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayEnter[1]);
     const result=g&&!g.deletedAt?require('./giveaways').enter(db,auth.user,g,{via:'website',req}):{error:'Giveaway not found.'};
     if(!result.error)saveDb(db);
-    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'You are entered. Good luck!')+(result.vip?'&popup=vip_only':'')),true;
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'You are entered. Good luck! Stay eligible until it ends: the conditions are checked again at the draw.')+(result.vip?'&popup=vip_only':'')),true;
   }
   if(req.method==='POST'&&pathname==='/admin/giveaways'){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);
