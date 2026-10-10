@@ -90,14 +90,14 @@ function canMove(order, to) { return (TRANSITIONS[order.status] || []).includes(
 
 // ---------------- packages and orders ----------------
 // Packages live in settings.finance.packages: { id, tokens, priceCents, bonusTokens, active }.
-// 1 Token = $1 of redeemable value. Owner decisions: the smallest package is 5 Tokens, and
-// 5 Tokens cost $7.29. A price may be above the Tokens' value: $1 per Token is the backing the
-// player is owed (never profit); the rest is TokenBlox's margin before fees and taxes. A price
-// below the Tokens' value is refused. A bonus is only given when TokenBlox can back it from
+// 1 Token = $1 of redeemable value. Owner decisions: the smallest package is 5 Tokens, and the
+// owner sets every price in Admin → Finance (October 2026: 5 for $5.99, 10 for $12.99, 20 for
+// $23.99, 50 for $56.99, 100 for $110.99). A price may be above the Tokens' value: $1 per Token
+// is the backing the player is owed (never profit); the rest is TokenBlox's margin before fees
+// and taxes. A price below the Tokens' value is refused. A bonus is only given when TokenBlox can back it from
 // available business funds at the moment of payment (otherwise it is skipped and the order says
 // so); it is never unbacked.
 const MIN_PACKAGE_TOKENS = 500;       // 5 Tokens (Tokens are stored in 1/100 units)
-const FIVE_TOKEN_PRICE_CENTS = 729;   // $7.29 for 5 Tokens
 function packages(db) { return (db.settings?.finance?.packages || []).filter((p) => p && p.active !== false); }
 // What players can buy: active packages that pass every rule (an old package that breaks a
 // rule stays listed for the owner in Admin → Finance, but is not sold).
@@ -106,7 +106,6 @@ function validatePackage(db, p) {
   if (!Number.isSafeInteger(p.priceCents) || p.priceCents < 100 || p.priceCents > 100000) return 'Package prices are $1 to $1,000.';
   if (!Number.isSafeInteger(p.tokens) || p.tokens < MIN_PACKAGE_TOKENS) return 'The smallest package is 5 Tokens.';
   if (p.priceCents < require('./finance').backingOf(db, p.tokens)) return 'A package cannot cost less than the value of its Tokens (1 Token = $1).';
-  if (p.tokens === MIN_PACKAGE_TOKENS && p.priceCents !== FIVE_TOKEN_PRICE_CENTS) return '5 Tokens cost $7.29.';
   if (!Number.isSafeInteger(p.bonusTokens || 0) || (p.bonusTokens || 0) < 0) return 'The bonus must be 0 or more.';
   return '';
 }
@@ -504,4 +503,4 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, FIVE_TOKEN_PRICE_CENTS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };
+module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };

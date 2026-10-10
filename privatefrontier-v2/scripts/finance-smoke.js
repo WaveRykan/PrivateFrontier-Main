@@ -393,10 +393,11 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
 
 (function packagesMustMatchThePrice() {
   const db = shopDb();
-  // Owner pricing (October 2026): 1 Token = $1 of value, at least 5 Tokens, 5 Tokens cost $7.29.
+  // Owner pricing (October 2026): 1 Token = $1 of value, at least 5 Tokens, any price at or above the Tokens' value.
   assert.ok(/cannot cost less/.test(payments.setPackages(db, owner(db), [{ price: '10', tokens: '11' }]).error), 'a package cannot hide unbacked Tokens as purchased');
   assert.ok(/smallest package is 5 Tokens/.test(payments.setPackages(db, owner(db), [{ price: '4', tokens: '4' }]).error), 'fewer than 5 Tokens is refused');
-  assert.ok(/5 Tokens cost \$7\.29/.test(payments.setPackages(db, owner(db), [{ price: '5', tokens: '5' }]).error), '5 Tokens must cost $7.29');
+  assert.ok(/cannot cost less/.test(payments.setPackages(db, owner(db), [{ price: '4.99', tokens: '5' }]).error), '5 Tokens cannot cost less than $5');
+  assert.ok(payments.setPackages(db, owner(db), [{ price: '5.99', tokens: '5' }]).ok, 'the owner sets the price of 5 Tokens (no fixed price)');
   assert.ok(payments.setPackages(db, owner(db), [{ price: '7.29', tokens: '5', bonus: '1' }, { price: '10', tokens: '10' }]).ok);
   assert.equal(payments.packageFeeCents(db, payments.packages(db)[0]), 229, 'the $2.29 above the Tokens value is shown as the fee');
   // An old package that breaks the rules stays listed for the owner but is never sold.
@@ -407,6 +408,55 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
   assert.ok(/not on sale/.test(payments.createOrder(db, db.users[0], { packageId: 'pkg_nope', providerName: 'testpay', termsVersion: 't' }).error));
   assert.ok(/terms/.test(payments.createOrder(db, db.users[0], { packageId: payments.packages(db)[0].id, providerName: 'testpay' }).error));
   assert.ok(/not available/.test(payments.createOrder(db, db.users[0], { packageId: payments.packages(db)[0].id, providerName: 'paypal', termsVersion: 't' }).error), 'an unknown provider is refused');
+})();
+
+// The owner's five packages (October 2026): each saves, reloads, sells for its own price, backs
+// exactly $1 per Token, books the rest as markup, and refunds and chargebacks reverse both.
+const OWNER_PACKAGES = [[5, '5.99', 'tokenblox_5'], [10, '12.99', 'tokenblox_10'], [20, '23.99', 'tokenblox_20'], [50, '56.99', 'tokenblox_50'], [100, '110.99', 'tokenblox_100']];
+(function ownerFivePackages() {
+  const db = shopDb();
+  const r = payments.setPackages(db, owner(db), OWNER_PACKAGES.map(([tokens, price, sku]) => ({ id: 'pkg_' + tokens, price, tokens: String(tokens), bonus: '0', active: true, xsollaSku: sku })));
+  assert.ok(r.ok, 'all five packages save: ' + r.error);
+  const saved = JSON.parse(JSON.stringify(db.settings.finance.packages)); // as stored in db.json
+  assert.deepEqual(saved.map((p) => [p.tokens, p.priceCents, p.xsollaSku, p.active]), [[500, 599, 'tokenblox_5', true], [1000, 1299, 'tokenblox_10', true], [2000, 2399, 'tokenblox_20', true], [5000, 5699, 'tokenblox_50', true], [10000, 11099, 'tokenblox_100', true]], 'saved exactly');
+  // Saving the same rows again (what the Admin form sends after a reload) changes nothing.
+  assert.ok(payments.setPackages(db, owner(db), saved.map((p) => ({ id: p.id, price: String(p.priceCents / 100), tokens: String(p.tokens / 100), bonus: '0', active: true, xsollaSku: p.xsollaSku }))).ok);
+  assert.deepEqual(db.settings.finance.packages, saved, 'a reload and save keeps every value');
+  assert.equal(payments.forSale(db).length, 5, 'all five are on sale');
+  assert.deepEqual(payments.forSale(db).map((p) => require('../lib/xsolla').skuForPackage(p)), OWNER_PACKAGES.map((x) => x[2]), 'each package uses its own Xsolla SKU');
+  const buyers = ['usr_01', 'usr_02', 'usr_03', 'usr_08', 'usr_01'];
+  const orders = OWNER_PACKAGES.map(([tokens, price], i) => {
+    const before = finance.poolBalances(db, buyers[i]);
+    const o = order(db, buyers[i], 'pkg_' + tokens);
+    assert.equal(o.priceCents, Math.round(Number(price) * 100), tokens + ' Tokens cost $' + price);
+    assert.equal(o.tokens, tokens * 100);
+    ok200(webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_pkg_' + tokens, amountCents: o.totalCents }));
+    const after = finance.poolBalances(db, buyers[i]);
+    assert.equal(after.funded + after.funded_pending - before.funded - before.funded_pending, tokens * 100, tokens + ' Tokens credited, once');
+    const stored = db.finance.orders.find((x) => x.id === o.id);
+    assert.equal(stored.backingCents, tokens * 100, '$1 per Token backs the ' + tokens + ' Tokens');
+    assert.equal(stored.markupCents, o.priceCents - tokens * 100, 'the rest of the ' + tokens + '-Token price is markup');
+    ok200(webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_pkg_' + tokens, amountCents: o.totalCents })); // retry
+    return stored;
+  });
+  assert.equal(journalLib.balance(db, 'revenue:token_markup'), -(99 + 299 + 399 + 699 + 1099), 'markup: $0.99 + $2.99 + $3.99 + $6.99 + $10.99');
+  assert.equal(orders.reduce((t, o) => t + o.backingCents, 0), 18500, '185 Tokens, $185 of backing');
+  const before20 = finance.poolBalances(db, 'usr_03').funded + finance.poolBalances(db, 'usr_03').funded_pending;
+  webhook(db, { type: 'captured', orderId: orders[2].id, txnId: 'tx_pkg_20_other', amountCents: 2000 }); // a different payment at the bare Token value
+  assert.equal(finance.poolBalances(db, 'usr_03').funded + finance.poolBalances(db, 'usr_03').funded_pending, before20, 'a second or wrong payment never credits again');
+  // Refund the 10-Token order and charge back the 50-Token order: Tokens, backing and markup go back.
+  ok200(webhook(db, { type: 'refunded', orderId: orders[1].id, amountCents: orders[1].totalCents }));
+  ok200(webhook(db, { type: 'chargeback', orderId: orders[3].id, amountCents: orders[3].totalCents, feeCents: 1500 }));
+  ok200(webhook(db, { type: 'refunded', orderId: orders[1].id, amountCents: orders[1].totalCents })); // retry
+  assert.equal(db.finance.orders.find((x) => x.id === orders[1].id).status, 'refunded');
+  assert.equal(db.finance.orders.find((x) => x.id === orders[3].id).status, 'charged_back');
+  assert.equal(journalLib.balance(db, 'revenue:token_markup'), -(99 + 399 + 1099), 'the refunded and charged-back markup is reversed');
+  assert.equal(finance.poolBalances(db, 'usr_02').funded + finance.poolBalances(db, 'usr_02').funded_pending, 0, 'refunded Tokens are taken back');
+  assert.equal(finance.poolBalances(db, 'usr_08').funded + finance.poolBalances(db, 'usr_08').funded_pending, 0, 'charged-back Tokens are taken back');
+  assert.equal(journalLib.balance(db, 'expense:chargebacks'), 1500, 'the chargeback fee is TokenBlox\'s cost');
+  assert.deepEqual(require('../lib/economy').backingIssues(db), [], 'every remaining Token is backed');
+  assert.deepEqual(journalLib.verify(db), []);
+  assert.deepEqual(finIssues(db), []);
 })();
 
 (function forgedAndReplayedWebhooksDoNothing() {
@@ -898,17 +948,16 @@ const A = require('../lib/analytics');
 (function ownerExampleAtOneTokenPerDollar() {
   const db = ownerSeed();
   for (const u of db.users) u.createdAt = new Date(Date.now() - 30 * 86400000).toISOString();
-  db.settings.finance = { packages: [{ id: 'pkg_5', priceCents: 729, tokens: 500, bonusTokens: 0, active: true }] };
+  db.settings.finance = { packages: [{ id: 'pkg_5', priceCents: 599, tokens: 500, bonusTokens: 0, active: true, xsollaSku: 'tokenblox_5' }] };
   const s = fa.settings(db);
   assert.deepEqual([s.tokensPerUsd, s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.newAccountWaitDays, s.destinationCooldownHours, s.clearingDays, s.winnerHoldDays, s.cashFeePercent, s.withdrawFeeFixedCents, s.withdrawFeePercent, s.reserveMinPercent, s.chargebackReservePercent, s.delayThresholdCents, s.delayHours],
     [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 7, 72, 0, 3, 10, 200, 5, 120, 10, 10000, 24], 'every setting matches the owner decisions');
-  assert.ok(/5 Tokens cost \$7\.29/.test(payments.setPackages(db, owner(db), [{ price: '5', tokens: '5' }]).error), '5 Tokens cost $7.29');
-  // Player A and B each buy 5 Tokens for $7.29: $5 backs the Tokens, $2.29 is TokenBlox's.
+  // Player A and B each buy 5 Tokens for $5.99: $5 backs the Tokens, $0.99 is TokenBlox's.
 
   for (const uid of ['usr_01', 'usr_02']) {
     const o = payments.createOrder(db, db.users.find((u) => u.id === uid), { packageId: 'pkg_5', providerName: 'testpay', termsVersion: 't' }).order;
-    webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_one_' + uid, amountCents: 729 });
-    webhook(db, { type: 'settled', orderId: o.id, amountCents: 729 });
+    webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_one_' + uid, amountCents: 599 });
+    webhook(db, { type: 'settled', orderId: o.id, amountCents: 599 });
   }
   payments.clearDue(db, Date.now() + 8 * 86400000);
   assert.equal(finance.poolBalances(db, 'usr_01').funded, 500, '5 purchased Tokens');
@@ -919,10 +968,10 @@ const A = require('../lib/analytics');
   assert.equal(cash.cashBalances(db, 'usr_01').hold, 900, 'winner: $9 Real Money, on hold first');
   assert.equal(journalLib.balance(db, 'revenue:match_fees'), -100, 'TokenBlox: $1 fee');
   const r = cash.reserves(db);
-  assert.equal(r.assets, 1458, 'exactly the 2 × $7.29 that was paid in');
+  assert.equal(r.assets, 1198, 'exactly the 2 × $5.99 that was paid in');
   assert.equal(r.liabilities, 900, 'and $9 owed: no money was made up');
-  assert.equal(journalLib.balance(db, 'revenue:token_markup'), -458, 'the $2.29 per purchase above the Tokens value is revenue');
-  assert.ok(db.finance.orders.every((o) => o.backingCents === 500 && o.markupCents === 229 && o.margin && o.margin.marginCents === 229), 'each order records its backing, markup and margin');
+  assert.equal(journalLib.balance(db, 'revenue:token_markup'), -198, 'the $0.99 per purchase above the Tokens value is revenue');
+  assert.ok(db.finance.orders.every((o) => o.backingCents === 500 && o.markupCents === 99 && o.margin && o.margin.marginCents === 99), 'each order records its backing, markup and margin');
   assert.deepEqual(issueKeys(db).filter((k) => !k.startsWith('fast_gain')), []);
 })();
 

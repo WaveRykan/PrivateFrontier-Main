@@ -44,7 +44,7 @@ const DAY = 86400000;
 const iso = (ago) => new Date(Date.now() - ago).toISOString();
 const db = store.defaultDb();
 const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String(n).padStart(2, '0'), username, displayName: username, discordId: '92000000000000' + String(n).padStart(4, '0'), platformPreference: 'both', mainRegion: 'EU', accountStanding: 'good', connections: { roblox: { connected: true, userId: String(88000 + n), username: username + 'RBX', connectedAt: iso(30 * DAY) } }, onboarding: { completedAt: iso(30 * DAY) }, createdAt: iso(40 * DAY), ...extra });
-const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta'), echo: person(15, 'Echo'), foxtrot: person(16, 'Foxtrot') };
+const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta'), echo: person(15, 'Echo'), foxtrot: person(16, 'Foxtrot'), golf: person(17, 'Golf') };
 db.users.push(...Object.values(U));
 store.normalizeDb(db);
 db.settings.finance = { ...(db.settings.finance || {}), packages: [
@@ -64,7 +64,9 @@ fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 const tokens = new Map();          // token → { body, orderId }
 const tokenCalls = [];             // every token request (body + X-User-Ip)
 const item = (sku, usd) => ({ sku, name: { en: sku }, type: 'virtual_good', is_enabled: true, is_show_in_store: true, prices: [{ currency: 'USD', amount: usd, is_default: true, is_enabled: true }] });
-const CATALOG = { tokenblox_pkg_5: item('tokenblox_pkg_5', 7.29), tokenblox_pkg_20: item('tokenblox_pkg_20', 20), TB_1_TOKEN: item('TB_1_TOKEN', 10), tokenblox_pkg_3: item('tokenblox_pkg_3', 40), tokenblox_broken: item('tokenblox_broken', 7) };
+// The owner's five catalog items (October 2026), with the same USD prices as the website.
+const OWNER_PACKAGES = [[5, '5.99', 'tokenblox_5'], [10, '12.99', 'tokenblox_10'], [20, '23.99', 'tokenblox_20'], [50, '56.99', 'tokenblox_50'], [100, '110.99', 'tokenblox_100']];
+const CATALOG = { ...Object.fromEntries(OWNER_PACKAGES.map(([, price, sku]) => [sku, item(sku, Number(price))])), tokenblox_pkg_5: item('tokenblox_pkg_5', 7.29), tokenblox_pkg_20: item('tokenblox_pkg_20', 20), TB_1_TOKEN: item('TB_1_TOKEN', 10), tokenblox_pkg_3: item('tokenblox_pkg_3', 40), tokenblox_broken: item('tokenblox_broken', 7) };
 const refundCalls = [];
 const details = new Map();         // transaction id → Get transaction answer
 let paidPayoutRefs = [];           // references the payout report lists as paid
@@ -516,6 +518,50 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.equal(after.find((p) => p.id === 'pkg_1').xsollaSku, 'TB_1_TOKEN');
     form.sku0 = 'bad sku!';
     assert.match(msgOf(await post('owner', '/admin/finance/packages', form)), /SKU may only use/);
+  });
+
+  await step('the owner\'s five packages: saved, reloaded, sold with their own SKU and price, refunded, charged back', async () => {
+    const form = {};
+    OWNER_PACKAGES.forEach(([t, price, sku], i) => { form['id' + i] = 'pkg_' + t; form['price' + i] = price; form['tokens' + i] = String(t); form['bonus' + i] = '0'; form['active' + i] = '1'; form['sku' + i] = sku; });
+    assert.match(msgOf(await post('owner', '/admin/finance/packages', form)), /Packages saved/, 'all five save in Admin → Finance');
+    assert.deepEqual(live().settings.finance.packages.map((p) => [p.id, p.tokens, p.priceCents, p.xsollaSku, p.active]), OWNER_PACKAGES.map(([t, price, sku]) => ['pkg_' + t, t * 100, Math.round(Number(price) * 100), sku, true]), 'stored exactly');
+    const admin = (await get('owner', '/admin/finance')).body;
+    for (const [, price, sku] of OWNER_PACKAGES) assert.ok(admin.includes('value="' + price + '"') && admin.includes('value="' + sku + '"'), 'Admin → Finance shows ' + price + ' / ' + sku + ' after a reload');
+    assert.match(msgOf(await post('owner', '/admin/finance/packages', form)), /Packages saved/, 'saving the reloaded form again works');
+    const shopPage = (await get('golf', '/wallet/buy')).body;
+    for (const [, price] of OWNER_PACKAGES) assert.ok(shopPage.includes('$' + price), 'the website shows $' + price);
+    const before = journal.balance(live(), 'revenue:token_markup');
+    const orders = {};
+    for (const [i, [t, price, sku]] of OWNER_PACKAGES.entries()) {
+      const had = pools(live(), 'golf').funded + pools(live(), 'golf').funded_pending;
+      const id = await buy('golf', 'pkg_' + t);
+      const tok = await openCheckout('golf', id);
+      assert.equal(tok.body.purchase.items[0].sku, sku, t + ' Tokens check out as ' + sku);
+      let o = order(live(), id);
+      assert.equal(o.xsollaSku, sku);
+      assert.equal(o.totalCents, Math.round(Number(price) * 100), 'Xsolla is asked for exactly $' + price);
+      const paid = orderPaid(o, { txid: 990001 + i }); paid.items[0].sku = sku;
+      assert.equal((await webhook(paid)).status, 204);
+      assert.equal((await webhook(paid)).status, 204, 'a repeated webhook is fine');
+      o = order(live(), id);
+      assert.equal(o.status, 'captured');
+      assert.equal(pools(live(), 'golf').funded + pools(live(), 'golf').funded_pending - had, t * 100, t + ' Tokens credited once');
+      assert.equal(o.backingCents, t * 100, '$1 per Token is backing');
+      assert.equal(o.markupCents, o.priceCents - t * 100, 'the rest is markup');
+      orders[t] = o;
+    }
+    assert.equal(journal.balance(live(), 'revenue:token_markup') - before, -(99 + 299 + 399 + 699 + 1099), 'markup of all five');
+    // Refund the 10-Token purchase and charge back the 50-Token purchase (out of order, then resent).
+    assert.equal((await webhook(orderCanceled(orders[50], { txid: 990004 }, 2))).status, 204);
+    assert.equal((await webhook(orderCanceled(orders[10], { txid: 990002 }, 1))).status, 204);
+    assert.equal((await webhook(orderCanceled(orders[50], { txid: 990004 }, 2))).status, 204);
+    const d = live();
+    assert.equal(order(d, orders[10].id).status, 'refunded');
+    assert.equal(order(d, orders[50].id).status, 'charged_back');
+    assert.equal(pools(d, 'golf').funded + pools(d, 'golf').funded_pending, (5 + 20 + 100) * 100, 'only the refunded and charged-back Tokens were taken back');
+    assert.equal(journal.balance(d, 'revenue:token_markup') - before, -(99 + 399 + 1099), 'their markup is reversed');
+    assert.deepEqual(economy.backingIssues(d), [], 'every Token is backed');
+    assert.deepEqual(journal.verify(d), []);
   });
 
   await step('restart: records intact and consistent', async () => {

@@ -564,7 +564,7 @@ These replace the earlier decisions where they differ. Earlier sections are kept
 | Area | Decision | Where |
 |---|---|---|
 | Token value | 1 Token = $1 of redeemable value (unchanged) | `finance.backingOf` |
-| Packages | At least 5 Tokens; 5 Tokens cost **$7.29**; no package below its Tokens' value; other prices only by the owner | `payments.validatePackage`, `forSale` |
+| Packages | At least 5 Tokens; no package below its Tokens' value; prices only by the owner (October 2026: 5 for **$5.99**, 10 for **$12.99**, 20 for **$23.99**, 50 for **$56.99**, 100 for **$110.99**, Xsolla SKUs `tokenblox_5` … `tokenblox_100`) | `payments.validatePackage`, `forSale` |
 | Booking a sale | $1 per Token is backing owed to the player (never profit); the rest is `revenue:token_markup`, shown to buyers as the package fee | `payments.backingCents`, `markupCents`, `packageFeeCents` |
 | Withdrawals | Minimum $20 (floor); fee **$2 + 5%** of the amount, rounded half up ($20 → $3 fee, $17 paid); shown live before confirming; the server refuses a payout that differs from what the player confirmed | `economy.withdrawalQuote`, `/wallet/withdraw` (`quotedPayoutCents`) |
 | Payout provider cost | Paid by TokenBlox from the fee (`expense:provider_fees`); a payout that costs more than its fee alerts the owner | `cash.applyPayoutResult` (`feeModel: 'platform_v1'`) |
