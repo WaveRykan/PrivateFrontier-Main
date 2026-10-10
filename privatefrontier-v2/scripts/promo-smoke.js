@@ -325,6 +325,21 @@ const tokenTotals = (db) => JSON.stringify(db.users.map((u) => finance.poolBalan
   ok(a5.status === 'done' && db.notifications.length === before + 1 && notesOf().slice(-1)[0] === 'You received Tokens', 'immediate credit: exactly one notice, after the credit');
 }
 
+// ---- 6d. Bonus Tokens never become withdrawable money or backed Tokens (owner rule) ----
+{
+  const db = world();
+  const owner = U(db, 9), p = U(db, 1), cash = require('../lib/cash');
+  promo.saveSettings(db, owner, RULES); // spending switched ON
+  promo.setPlayerMode(db, owner, p, 'enabled', 'Trusted player');
+  promo.credit(db, { userId: p.id, amountCents: 5000, type: 'giveaway_prize', idemKey: 'big' });
+  ok(cash.cashBalances(db, p.id).available === 0 && cash.cashBalances(db, p.id).hold === 0, 'Bonus Tokens are not Real Money');
+  ok(/You have \$0\.00 available/.test(cash.withdrawalProblem(db, p, 2000, { testOverride: true }) || ''), 'a withdrawal is refused even with spending on ($0.00 withdrawable)');
+  ok(/You need .*Promotional Tokens can’t be used/.test(cash.stakeProblem(db, p, 100, { testOverride: true })), 'a cash-match stake cannot use Bonus Tokens (refused for the balance)');
+  ok(Object.values(finance.poolBalances(db, p.id)).every((v) => v === 0) && finance.spendable(db, p.id) === 0, 'never counted as Tokens or backed Tokens');
+  ok(!journal.journal(db).some((e) => JSON.stringify(e).includes(p.id)), 'nothing in the money journal for this player');
+  ok(/can't be used/.test(sell(db, p, 'service:unlink:roblox', 100, { category: 'services' }).error || ''), 'paid services outside the allowed categories are refused');
+}
+
 // ---- 7. HTTP: owner-only pages, the two-step code, the player's view ----
 (async () => {
   const harness = require('./perf/harness');
