@@ -63,13 +63,13 @@ function applyRating(db, match) {
 function reliability(db, userId) {
   let finished = 0, noShows = 0, staffLosses = 0;
   for (const m of db.matches || []) {
+    // Removed for not pressing Ready in time (lib/v9.js removeUnreadyJoiners): a no-show.
+    noShows += (m.readyKicks || []).filter((k) => (k.userIds || []).includes(userId)).length;
     if (!matchPlayerIds(m).includes(userId)) continue;
     if (m.status === 'settled') {
       finished++;
       if (['staff', 'evidence-timeout'].includes(String(m.settledBy || '')) && !winnersOf(m).includes(userId)) staffLosses++;
-    } else if (m.status === 'cancelled' && (/ready check expired/i.test(String(m.cancelReason || '')) || m.readyStaffAlertAt) && !(m.readyUserIds || []).includes(userId)) {
-      // A regular match whose ready timer ended now waits for staff (readyStaffAlertAt) instead
-      // of cancelling itself; when it is cancelled afterwards, players who never readied missed it.
+    } else if (m.status === 'cancelled' && /ready check expired/i.test(String(m.cancelReason || '')) && !(m.readyUserIds || []).includes(userId)) {
       noShows++;
     }
   }

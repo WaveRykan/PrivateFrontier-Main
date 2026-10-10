@@ -483,39 +483,42 @@ test('a regular match whose host posts no server link for 7 minutes alerts staff
   assert.deepEqual({ status: m.status, creatorId: m.creatorId, startedAt: m.startedAt }, before, 'no forfeit, no new host, no timer change');
 });
 
-test('a regular match whose ready timer ends calls staff instead of cancelling; Ready or Cancel still work', async () => {
-  const readyMatch = (db) => {
+test('ready timer (4 minutes): an unready joining side is removed, refunded and the match reopens', async () => {
+  const readyMatch = (db, readyIds) => {
     const a = U(db, 'usr_1'), b = U(db, 'usr_2');
     const m = _test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 500 }).match;
-    m.joinerId = b.id; m.joinerPlayerIds = [b.id]; m.status = 'ready'; m.readyUserIds = [a.id]; m.readyExpiresAt = ago(1000);
+    m.joinerId = b.id; m.joinerPlayerIds = [b.id]; m.status = 'ready'; m.readyUserIds = readyIds; m.readyExpiresAt = ago(1000);
+    appendLedger(db, { legacySeed: true, userId: b.id, amountCents: -500, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
     return m;
   };
-  const db = seed(); const m = readyMatch(db);
-  const refunds = db.ledger.length;
+  assert.equal(defaultDb().settings.readyTimeoutSeconds, 240, '4 minutes by default');
+  const old = defaultDb(); old.settings.readyTimeoutSeconds = 600; normalizeDb(old); assert.equal(old.settings.readyTimeoutSeconds, 240, 'the old 10-minute default moves to 4');
+  const kept = defaultDb(); kept.settings.readyTimeoutSeconds = 300; normalizeDb(kept); assert.equal(kept.settings.readyTimeoutSeconds, 300, 'a value staff chose stays');
+  // The joiner never pressed Ready: removed, entry back, match open again for someone else.
+  const db = seed(); const m = readyMatch(db, ['usr_1']);
+  const bravoBefore = require('../lib/store').userBalance(db, 'usr_2');
   assert.equal(applyDeadlines(db, m), true);
-  assert.equal(m.status, 'ready', 'nothing is cancelled'); assert.equal(db.ledger.length, refunds, 'no refund');
-  assert.ok(m.staffCall && m.staffCall.open && m.staffCall.reason === 'ready_timeout' && !m.staffCall.byUserId, 'an open staff call from TokenBlox');
-  assert.ok(notes(db, 'usr_7').some((n) => n.title === 'Ready timer ended' && n.href === '/matches/' + m.id), 'support staff are told');
-  assert.ok(notes(db, 'usr_2').some((n) => /Staff will decide/.test(n.message)), 'players are told');
-  const count = (db.notifications || []).length;
-  assert.equal(applyDeadlines(db, m), false); assert.equal((db.notifications || []).length, count, 'only once');
-  assert.deepEqual(m.staffCallUsedBy || [], [], 'players keep their own Call staff');
-  let room = await call(db, U(db, 'usr_2'), 'GET', '/matches/' + m.id);
-  assert.ok(room.body.includes('Ready timer ended · by TokenBlox') && room.body.includes('staff were called'), 'the match room shows the call');
-  await call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/ready');
-  assert.equal(m.status, 'active', 'a late Ready still starts the match');
-  assert.equal(m.staffCall.open, false, 'and closes the ready-timer call');
-  // Cancel before start after the timer: refunded, call closed.
-  const db2 = seed(); const m2 = readyMatch(db2);
-  applyDeadlines(db2, m2);
-  await call(db2, U(db2, 'usr_1'), 'POST', '/matches/' + m2.id + '/cancel-before-start');
-  assert.equal(m2.status, 'cancelled'); assert.equal(m2.staffCall.open, false, 'cancelling closes the call');
-  assert.equal(require('../lib/progression').reliability(db2, 'usr_2').noShows, 1, 'the player who never readied still counts a no-show');
-  assert.equal(require('../lib/progression').reliability(db2, 'usr_1').noShows, 0, 'the ready player does not');
-  // Tournament matches keep their own no-show flow.
-  const db3 = seed(); const m3 = readyMatch(db3); m3.tournamentId = 'trn_x'; m3.source = 'tournament';
-  applyDeadlines(db3, m3);
-  assert.equal(m3.status, 'cancelled', 'tournament ready expiry is unchanged'); assert.ok(!m3.staffCall, 'no staff call for it here');
+  assert.equal(m.status, 'waiting', 'the match is open again'); assert.ok(!m.joinerId && !m.joinerPlayerIds.length && !m.readyExpiresAt, 'the joiner is removed');
+  assert.equal(require('../lib/store').userBalance(db, 'usr_2'), bravoBefore + 500, 'the removed player gets their entry back');
+  assert.ok(ledgerOf(db, m, 'match_lock').some((e) => e.userId === 'usr_1') && !ledgerOf(db, m, 'match_refund').some((e) => e.userId === 'usr_1'), 'the host\'s entry stays locked');
+  assert.ok(Date.parse(m.openExpiresAt) > Date.now(), 'the open match gets a fresh expiry');
+  assert.ok(!m.staffCall, 'no staff call');
+  assert.ok(notes(db, 'usr_1').some((n) => n.title === 'Opponent removed') && notes(db, 'usr_2').some((n) => n.title === 'Removed from the match'), 'both are told');
+  assert.ok(!(m.events || []).some((e) => /Bravo/.test(e.text || '')), 'the removed player is not named to the host');
+  assert.equal(require('../lib/progression').reliability(db, 'usr_2').noShows, 1, 'counts as a no-show');
+  assert.equal(applyDeadlines(db, m), false, 'nothing more happens');
+  // A new opponent can join; the host can still cancel before the start.
+  const join = await call(db, U(db, 'usr_3'), 'POST', '/matches/' + m.id + '/join');
+  assert.equal(m.joinerId, 'usr_3', 'someone else can join: ' + (join.msg || ''));
+  // The joining side was ready but the host side was not: cancelled and refunded, as before.
+  const db2 = seed(); const m2 = readyMatch(db2, ['usr_2']);
+  applyDeadlines(db2, m2); assert.equal(m2.status, 'cancelled');
+  // A challenge has no open slot: cancelled and refunded, as before.
+  const db3 = seed(); const m3 = readyMatch(db3, ['usr_1']); m3.invitedUserId = 'usr_2'; m3.challenge = true;
+  applyDeadlines(db3, m3); assert.equal(m3.status, 'cancelled');
+  // Tournament matches keep their own flow.
+  const db4 = seed(); const m4 = readyMatch(db4, ['usr_1']); m4.tournamentId = 'trn_x'; m4.source = 'tournament';
+  applyDeadlines(db4, m4); assert.equal(m4.status, 'cancelled', 'tournament ready expiry is unchanged');
 });
 
 test('Join Server: this match\'s own valid link for its players; red and disabled without one', async () => {
@@ -562,11 +565,7 @@ test('Join Server: this match\'s own valid link for its players; red and disable
   assert.equal(m.status, 'active', 'rendering changes nothing');
 });
 
-test('review fixes: a decided match closes the ready-timer call; an invalid saved link still alerts', async () => {
-  const db = seed(); const m = live(db);
-  m.staffCall = { open: true, reason: 'ready_timeout', byUserId: null, at: new Date().toISOString(), staffUserId: null };
-  assert.equal(_test.settle(db, m, 'usr_1', 'staff', 'Staff decision'), true);
-  assert.equal(m.staffCall.open, false, 'the automatic call closes when the match is decided');
+test('review fixes: an invalid saved link still alerts; How it works opens like the other Legal tabs', async () => {
   const db2 = seed(); const m2 = live(db2, { startedAgo: 8 * MIN }); m2.hostServerUrl = 'https://ro.blox.com/Ebh5?af_dp=x';
   assert.equal(v9.regularHostLinkWatch(db2), true, 'a saved link that is not a valid server link counts as missing');
   const onboarding = require('../lib/onboarding'), countries = require('../lib/countries');

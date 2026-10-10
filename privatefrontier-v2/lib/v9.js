@@ -264,7 +264,7 @@ function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryC
     platformPreference:old.platformPreference||'both',strictPlatformLock:Boolean(old.strictPlatformLock),
     visibility:'private',spectatorVisible:old.spectatorVisible!==false,
     privateCode:null,privateExpiresAt:null,
-    readyExpiresAt:new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString(),
+    readyExpiresAt:new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||240)*1000).toISOString(),
     resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,
     createdAt:now(),joinedAt:now()
   };
@@ -417,7 +417,6 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
     if(!isFreeMatch(match))appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% TokenBlox platform fee'});
   }
   match.status='settled';match.winnerId=winnerId;match.winnerPlayerIds=[...winners];match.winnerPayouts=winnerPayouts;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
-  closeReadyTimerCall(match,'decided');
   const label=match.mode==='2v2'?'Winning team':'Winner';
   addSystem(match,tournamentMatch
     ?'Tournament match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. The bracket will advance automatically.'
@@ -471,7 +470,6 @@ function openMatchExpiryMs(db,match){
 }
 function refund(db,match,reason='Match cancelled',status='cancelled'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
-  closeReadyTimerCall(match,'cancelled');
   const players=matchPlayerIds(match),refunded=[];
   if(match.prizeCurrency==='USD'){require('./cash').refundCash(db,match);refunded.push(...Object.keys(match.cashStakes||{}));}
   for(const uid of players){
@@ -561,23 +559,25 @@ function regularHostLinkWatch(db,nowMs=Date.now()){
   }
   return changed;
 }
-// The ready timer of a regular match ended before everyone pressed Ready: staff are called once
-// (an open staff call, so the match shows under Admin → Overview and staff can join the chat).
-function readyTimerStaffCall(db,match){
-  const missing=matchPlayerIds(match).filter(uid=>!(match.readyUserIds||[]).includes(uid));
-  match.readyStaffAlertAt=now();
-  if(!(match.staffCall&&match.staffCall.open))match.staffCall={open:true,reason:'ready_timeout',byUserId:null,at:now(),staffUserId:null};
-  addSystem(match,'The ready timer ended before everyone was ready. Staff were called and will decide this match.','staff_call');
-  for(const s of require('./roles').staffWith(db,'support'))notify(db,s.id,'staff_call','Ready timer ended',missing.length+' player'+(missing.length===1?'':'s')+' did not press Ready in time in a '+(match.mode||'')+' match.','/matches/'+match.id);
-  for(const uid of matchPlayerIds(match))notify(db,uid,'match_chat','Staff were called','The ready timer ended before everyone was ready. Staff will decide this match.','/matches/'+match.id);
-  audit(db,{actorUserId:null,action:'match_ready_timer_staff_call',targetType:'match',targetId:match.id,after:{missing}});
-  return true;
-}
-// The automatic ready-timer call ends by itself once the ready check is over (everyone ready,
-// or the match cancelled), so it never turns a later one-sided report into a staff case.
-function closeReadyTimerCall(match,why){
-  if(!(match.staffCall&&match.staffCall.open&&match.staffCall.reason==='ready_timeout'))return false;
-  match.staffCall.open=false;match.staffCall.closedAt=now();match.staffCall.closedByUserId=null;match.staffCall.closedReason=why;
+// Ready timer of a regular match (owner decision, October 2026: 4 minutes). When the side
+// that joined has not pressed Ready in time, that side is removed: their locked entries go back
+// and the match is open again for a new opponent (the host can also cancel). Matches with no open
+// slot to give back (challenges, Rematch / Double, cash-prize matches) are cancelled and refunded
+// as before; so is a match whose joining side is ready but whose host side is not.
+function removeUnreadyJoiners(db,match){
+  const ready=new Set(match.readyUserIds||[]),joiners=sideIds(match,'joiner');
+  const joinersReady=joiners.length>0&&joiners.every(uid=>ready.has(uid));
+  if(joinersReady||match.invitedUserId||match.challenge||match.rematchOf||isCashMatch(match))return refund(db,match,'Ready check expired before both players confirmed');
+  for(const uid of joiners)if(entryHeld(db,match.id,uid)>0)require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:'Removed: did not press Ready in time'});
+  if(match.coveredBy)for(const uid of joiners)delete match.coveredBy[uid];
+  match.readyKicks=[...(match.readyKicks||[]),{userIds:joiners,at:now()}];
+  match.joinerId=null;match.joinerPlayerIds=[];match.joinerTeamId=null;match.status='waiting';match.readyExpiresAt=null;
+  match.readyUserIds=(match.readyUserIds||[]).filter(uid=>!joiners.includes(uid));
+  match.openExpiresAt=new Date(Date.now()+Math.max(5,Math.min(1440,Number(db.settings?.openMatchExpiryMinutes||20)))*60000).toISOString();
+  addSystem(match,'The opponent did not press Ready in time and was removed. Their entry was returned and the match is open for a new opponent.','ready_kick');
+  for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined','Opponent removed','Your opponent did not press Ready in time and was removed. The match is open again; you can wait for a new opponent or cancel it.','/matches/'+match.id);
+  for(const uid of joiners)notify(db,uid,'match_joined','Removed from the match','You did not press Ready in time, so you were removed from the match. Your entry was returned.','/matches');
+  audit(db,{actorUserId:null,action:'match_ready_kick',targetType:'match',targetId:match.id,after:{removed:joiners}});
   return true;
 }
 function applyDeadlines(db,match){
@@ -590,11 +590,10 @@ function applyDeadlines(db,match){
     changed=refund(db,match,'Nobody joined in time, so the match expired')||changed;
   }
   if(match.status==='ready'&&match.readyExpiresAt&&Date.now()>new Date(match.readyExpiresAt).getTime()){
-    // Regular matches (owner decision, October 2026): staff are called when the ready timer
-    // ends; nothing is cancelled automatically. Players can still press Ready (the match then
-    // starts as usual) or Cancel before start. Tournament matches keep their own no-show flow.
+    // Regular matches remove a joining side that did not Ready (removeUnreadyJoiners); tournament
+    // matches keep their own no-show flow (the tournament engine reads the refund reason).
     if(isTournamentMatch(match))changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
-    else if(!match.readyStaffAlertAt)changed=readyTimerStaffCall(db,match)||changed;
+    else changed=removeUnreadyJoiners(db,match)||changed;
   }
   // No-show claim (matches that started without a ready check): if the other side does not
   // press "I'm here" in time, the side that claimed wins. Tournament matches (owner answer,
@@ -1747,7 +1746,7 @@ async function handle(ctx){
       return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('You cannot join a match against a player on the same internet connection. If this is a mistake (for example family members), ask staff to allow it.')),true;
     }
     if(match.status!=='waiting'||match.joinerId)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Someone else joined this match first.')),true;
-    match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
+    match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||240)*1000).toISOString();
     {const r=lockEntry(db,match,auth.user,Number(match.entryCents),'Entry locked',{req,source:body.stakeSource});if(r.error){match.joinerId=null;match.joinerPlayerIds=[];match.joinerTeamId=null;match.status='waiting';return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(r.error)),true;}}
     addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'joined',auth.user.id);
     // If the cover fails after the join (rare: both entries were checked above), the teammate
@@ -1802,7 +1801,6 @@ async function handle(ctx){
     }
     const required=matchPlayerIds(m);
     if(required.length>=2&&required.every(uid=>m.readyUserIds.includes(uid))){
-      if(closeReadyTimerCall(m,'everyone_ready'))addSystem(m,'Everyone is ready now, so the staff call for the ready timer was closed.','staff_call');
       m.status='active';m.startedAt=now();m.resultAvailableAt=new Date(Date.now()+Number(db.settings.resultDelaySeconds||120)*1000).toISOString();m.resultSubmissionDeadlineAt=null;
       addSystem(m,'Every rostered player is ready. Match started. Results unlock in 2 minutes.','started');
       for(const uid of required)notify(db,uid,'match_started','Match started','Victory and Defeat unlock after 2 minutes. Each team host reports the result.','/matches/'+m.id);
@@ -2897,4 +2895,4 @@ function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(au
 const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={regularHostLinkWatch,readyTimerStaffCall,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={regularHostLinkWatch,removeUnreadyJoiners,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

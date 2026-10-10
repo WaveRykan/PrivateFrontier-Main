@@ -66,7 +66,7 @@ function attentionItems(db, nowMs = Date.now()) {
   const bot = runtime.botStatus(nowMs);
   // Players called staff into a match chat. These come first: someone is waiting right now.
   for (const m of (db.matches || []).filter((x) => x.staffCall && x.staffCall.open)) {
-    const by = m.staffCall.reason === 'ready_timeout' ? 'ready timer ended' : '@' + (player(db, m.staffCall.byUserId)?.username || 'player');
+    const by = '@' + (player(db, m.staffCall.byUserId)?.username || 'player');
     const helper = m.staffCall.staffUserId ? ' · @' + (player(db, m.staffCall.staffUserId)?.username || 'staff') + ' helping' : ' · nobody has joined yet';
     items.push({ tone: m.staffCall.staffUserId ? 'warn' : 'bad', title: 'Staff called into a match', text: `${m.mode} · ${m.region} · ${by} ${ago(m.staffCall.at, nowMs)}${helper}`, href: '/matches/' + m.id, action: 'Join chat' });
   }
