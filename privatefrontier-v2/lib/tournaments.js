@@ -2283,8 +2283,9 @@ function cancelTournament(db, tournament, reason, actorUserId = null) {
 }
 
 // Staff are alerted once when a randomly picked host has not posted the Roblox server link
-// 3 minutes after the match was created (owner decision 4: the host never changes).
-const HOST_LINK_ALERT_MS = 3 * 60000;
+// 7 minutes after the match was created, the same as regular matches (owner decision, October
+// 2026; owner decision 4: the host never changes).
+const HOST_LINK_ALERT_MS = 7 * 60000;
 function hostLinkWatch(db, nowMs = Date.now()) {
   let changed = false;
   for (const t of db.tournaments || []) {
@@ -2296,7 +2297,7 @@ function hostLinkWatch(db, nowMs = Date.now()) {
       m.hostLinkAlertAt = new Date(nowMs).toISOString();
       const host = (db.users || []).find((u) => u.id === m.hostUserId);
       addMatchEvent(m, 'host_link_missing', 'The host has not posted the Roblox server link yet. Staff were alerted.', null, { tournamentId: t.id });
-      for (const s of require('./roles').staffWith(db, 'tournaments')) notify(db, s.id, 'tournament_staff', 'Host link missing', t.title + ': @' + (host?.username || 'the host') + ' has not posted the Roblox server link for 3 minutes.', '/matches/' + m.id);
+      for (const s of require('./roles').staffWith(db, 'tournaments')) notify(db, s.id, 'tournament_staff', 'Host link missing', t.title + ': @' + (host?.username || 'the host') + ' has not posted the Roblox server link for 7 minutes.', '/matches/' + m.id);
       changed = true;
     }
   }

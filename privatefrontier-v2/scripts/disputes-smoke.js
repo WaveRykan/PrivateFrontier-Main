@@ -483,6 +483,41 @@ test('a regular match whose host posts no server link for 7 minutes alerts staff
   assert.deepEqual({ status: m.status, creatorId: m.creatorId, startedAt: m.startedAt }, before, 'no forfeit, no new host, no timer change');
 });
 
+test('a regular match whose ready timer ends calls staff instead of cancelling; Ready or Cancel still work', async () => {
+  const readyMatch = (db) => {
+    const a = U(db, 'usr_1'), b = U(db, 'usr_2');
+    const m = _test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 500 }).match;
+    m.joinerId = b.id; m.joinerPlayerIds = [b.id]; m.status = 'ready'; m.readyUserIds = [a.id]; m.readyExpiresAt = ago(1000);
+    return m;
+  };
+  const db = seed(); const m = readyMatch(db);
+  const refunds = db.ledger.length;
+  assert.equal(applyDeadlines(db, m), true);
+  assert.equal(m.status, 'ready', 'nothing is cancelled'); assert.equal(db.ledger.length, refunds, 'no refund');
+  assert.ok(m.staffCall && m.staffCall.open && m.staffCall.reason === 'ready_timeout' && !m.staffCall.byUserId, 'an open staff call from TokenBlox');
+  assert.ok(notes(db, 'usr_7').some((n) => n.title === 'Ready timer ended' && n.href === '/matches/' + m.id), 'support staff are told');
+  assert.ok(notes(db, 'usr_2').some((n) => /Staff will decide/.test(n.message)), 'players are told');
+  const count = (db.notifications || []).length;
+  assert.equal(applyDeadlines(db, m), false); assert.equal((db.notifications || []).length, count, 'only once');
+  assert.deepEqual(m.staffCallUsedBy || [], [], 'players keep their own Call staff');
+  let room = await call(db, U(db, 'usr_2'), 'GET', '/matches/' + m.id);
+  assert.ok(room.body.includes('Ready timer ended · by TokenBlox') && room.body.includes('staff were called'), 'the match room shows the call');
+  await call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/ready');
+  assert.equal(m.status, 'active', 'a late Ready still starts the match');
+  assert.equal(m.staffCall.open, false, 'and closes the ready-timer call');
+  // Cancel before start after the timer: refunded, call closed.
+  const db2 = seed(); const m2 = readyMatch(db2);
+  applyDeadlines(db2, m2);
+  await call(db2, U(db2, 'usr_1'), 'POST', '/matches/' + m2.id + '/cancel-before-start');
+  assert.equal(m2.status, 'cancelled'); assert.equal(m2.staffCall.open, false, 'cancelling closes the call');
+  assert.equal(require('../lib/progression').reliability(db2, 'usr_2').noShows, 1, 'the player who never readied still counts a no-show');
+  assert.equal(require('../lib/progression').reliability(db2, 'usr_1').noShows, 0, 'the ready player does not');
+  // Tournament matches keep their own no-show flow.
+  const db3 = seed(); const m3 = readyMatch(db3); m3.tournamentId = 'trn_x'; m3.source = 'tournament';
+  applyDeadlines(db3, m3);
+  assert.equal(m3.status, 'cancelled', 'tournament ready expiry is unchanged'); assert.ok(!m3.staffCall, 'no staff call for it here');
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of tests) {

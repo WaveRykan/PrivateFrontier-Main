@@ -344,7 +344,7 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   ok(next && db2.matches.find((x) => x.id === next.matchId).status === 'ready', 'ladder: the ready player is paired again at once');
 }
 
-// ---- 11. host link: only the picked host, staff alerted after 3 minutes ----
+// ---- 11. host link: only the picked host, staff alerted after 7 minutes ----
 {
   const db = world(2);
   const t = cup(db, { maxEntrants: 2 });
@@ -352,9 +352,11 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   T.startTournament(db, t);
   const m = liveOf(db, t, 1);
   ok(!T.hostLinkWatch(db), 'no alert right away');
-  m.hostSelectedAt = iso(-3.5 * 60000);
+  m.hostSelectedAt = iso(-6.5 * 60000);
+  ok(!T.hostLinkWatch(db), 'no alert before 7 minutes');
+  m.hostSelectedAt = iso(-7.5 * 60000);
   const before = { host: m.hostUserId, side: m.hostSide, deadline: m.readyExpiresAt, status: m.status, creator: m.creatorId, joiner: m.joinerId, matches: db.matches.length, node: JSON.stringify(t.bracketStages[0].matches) };
-  ok(T.hostLinkWatch(db) && db.notifications.some((n) => n.type === 'tournament_staff' && n.title === 'Host link missing'), 'staff alerted after 3 minutes');
+  ok(T.hostLinkWatch(db) && db.notifications.some((n) => n.type === 'tournament_staff' && n.title === 'Host link missing'), 'staff alerted after 7 minutes');
   ok(!T.hostLinkWatch(db), 'alerted once');
   for (let i = 0; i < 3; i++) { T.syncTournament(db, t); T.hostLinkWatch(db); }
   ok(m.hostUserId === before.host && m.hostSide === before.side, 'host kept: no transfer to the other side, no re-roll');

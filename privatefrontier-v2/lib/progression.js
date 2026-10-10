@@ -67,7 +67,9 @@ function reliability(db, userId) {
     if (m.status === 'settled') {
       finished++;
       if (['staff', 'evidence-timeout'].includes(String(m.settledBy || '')) && !winnersOf(m).includes(userId)) staffLosses++;
-    } else if (m.status === 'cancelled' && /ready check expired/i.test(String(m.cancelReason || '')) && !(m.readyUserIds || []).includes(userId)) {
+    } else if (m.status === 'cancelled' && (/ready check expired/i.test(String(m.cancelReason || '')) || m.readyStaffAlertAt) && !(m.readyUserIds || []).includes(userId)) {
+      // A regular match whose ready timer ended now waits for staff (readyStaffAlertAt) instead
+      // of cancelling itself; when it is cancelled afterwards, players who never readied missed it.
       noShows++;
     }
   }

@@ -473,6 +473,7 @@ function openMatchExpiryMs(db,match){
 }
 function refund(db,match,reason='Match cancelled',status='cancelled'){
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
+  closeReadyTimerCall(match,'cancelled');
   const players=matchPlayerIds(match),refunded=[];
   if(match.prizeCurrency==='USD'){require('./cash').refundCash(db,match);refunded.push(...Object.keys(match.cashStakes||{}));}
   for(const uid of players){
@@ -562,6 +563,25 @@ function regularHostLinkWatch(db,nowMs=Date.now()){
   }
   return changed;
 }
+// The ready timer of a regular match ended before everyone pressed Ready: staff are called once
+// (an open staff call, so the match shows under Admin → Overview and staff can join the chat).
+function readyTimerStaffCall(db,match){
+  const missing=matchPlayerIds(match).filter(uid=>!(match.readyUserIds||[]).includes(uid));
+  match.readyStaffAlertAt=now();
+  if(!(match.staffCall&&match.staffCall.open))match.staffCall={open:true,reason:'ready_timeout',byUserId:null,at:now(),staffUserId:null};
+  addSystem(match,'The ready timer ended before everyone was ready. Staff were called and will decide this match.','staff_call');
+  for(const s of require('./roles').staffWith(db,'support'))notify(db,s.id,'staff_call','Ready timer ended',missing.length+' player'+(missing.length===1?'':'s')+' did not press Ready in time in a '+(match.mode||'')+' match.','/matches/'+match.id);
+  for(const uid of matchPlayerIds(match))notify(db,uid,'match_chat','Staff were called','The ready timer ended before everyone was ready. Staff will decide this match.','/matches/'+match.id);
+  audit(db,{actorUserId:null,action:'match_ready_timer_staff_call',targetType:'match',targetId:match.id,after:{missing}});
+  return true;
+}
+// The automatic ready-timer call ends by itself once the ready check is over (everyone ready,
+// or the match cancelled), so it never turns a later one-sided report into a staff case.
+function closeReadyTimerCall(match,why){
+  if(!(match.staffCall&&match.staffCall.open&&match.staffCall.reason==='ready_timeout'))return false;
+  match.staffCall.open=false;match.staffCall.closedAt=now();match.staffCall.closedByUserId=null;match.staffCall.closedReason=why;
+  return true;
+}
 function applyDeadlines(db,match){
   let changed=false;
   if(match.visibility==='private'&&match.status==='waiting'&&match.privateExpiresAt&&Date.now()>new Date(match.privateExpiresAt).getTime()){
@@ -572,7 +592,11 @@ function applyDeadlines(db,match){
     changed=refund(db,match,'Nobody joined in time, so the match expired')||changed;
   }
   if(match.status==='ready'&&match.readyExpiresAt&&Date.now()>new Date(match.readyExpiresAt).getTime()){
-    changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
+    // Regular matches (owner decision, October 2026): staff are called when the ready timer
+    // ends; nothing is cancelled automatically. Players can still press Ready (the match then
+    // starts as usual) or Cancel before start. Tournament matches keep their own no-show flow.
+    if(isTournamentMatch(match))changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
+    else if(!match.readyStaffAlertAt)changed=readyTimerStaffCall(db,match)||changed;
   }
   // No-show claim (matches that started without a ready check): if the other side does not
   // press "I'm here" in time, the side that claimed wins. Tournament matches (owner answer,
@@ -1780,6 +1804,7 @@ async function handle(ctx){
     }
     const required=matchPlayerIds(m);
     if(required.length>=2&&required.every(uid=>m.readyUserIds.includes(uid))){
+      if(closeReadyTimerCall(m,'everyone_ready'))addSystem(m,'Everyone is ready now, so the staff call for the ready timer was closed.','staff_call');
       m.status='active';m.startedAt=now();m.resultAvailableAt=new Date(Date.now()+Number(db.settings.resultDelaySeconds||120)*1000).toISOString();m.resultSubmissionDeadlineAt=null;
       addSystem(m,'Every rostered player is ready. Match started. Results unlock in 2 minutes.','started');
       for(const uid of required)notify(db,uid,'match_started','Match started','Victory and Defeat unlock after 2 minutes. Each team host reports the result.','/matches/'+m.id);
@@ -2874,4 +2899,4 @@ function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(au
 const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={regularHostLinkWatch,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={regularHostLinkWatch,readyTimerStaffCall,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
