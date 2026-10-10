@@ -388,4 +388,106 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   ok(sides.A > 10 && sides.B > 10, '2v2: both teams get picked (' + sides.A + '/' + sides.B + ')');
 }
 
+// ---- 13. alert threads: turned off during setup, set up again during a delete ----
+{
+  const db = world(3);
+  const t = cup(db, { maxEntrants: 4 });
+  const P = '511111111111111111';
+  // Turned off while the bot is still making the thread: the late thread is refused (the bot
+  // deletes it) and alerts stay off.
+  press(db, 1, 'tbx:alerts:setup:' + t.id);
+  ok(discord.outbox(db).threads.length === 1, 'thread creation handed out');
+  press(db, 1, 'tbx:alerts:off:' + t.id);
+  ok(U(db, 1).discordAlerts.status === 'off', 'turned off before the thread exists');
+  const late = DT.threadCreated(db, U(db, 1).id, { threadId: '622222222222220001', parentId: P });
+  ok(late.status === 409 && U(db, 1).discordAlerts.status === 'off', 'a late thread is refused; alerts stay off');
+  ok(DT.threadFailed(db, U(db, 1).id, { code: '409', message: 'deleted' }).ignored && U(db, 1).discordAlerts.status === 'off', 'the bot reporting the removal changes nothing');
+  // Turned off, then set up again before the bot deleted the thread: the same thread is kept.
+  press(db, 2, 'tbx:alerts:setup:' + t.id); discord.outbox(db);
+  DT.threadCreated(db, U(db, 2).id, { threadId: '622222222222220002', parentId: P });
+  press(db, 2, 'tbx:alerts:off:' + t.id);
+  ok(discord.outbox(db).threadDeletes.length === 1, 'thread delete handed out');
+  ok(discord.outbox(db).threadDeletes.length === 0, 'thread delete is leased (a failing delete is not retried every poll)');
+  const again = press(db, 2, 'tbx:alerts:setup:' + t.id);
+  ok(title(again) === '🔔 Private alerts are on' && U(db, 2).discordAlerts.status === 'active' && U(db, 2).discordAlerts.threadId === '622222222222220002', 'set up again during a pending delete: the same thread is kept');
+  ok(DT.threadDeleted(db, U(db, 2).id, { threadId: '622222222222229999' }).ignored, 'a report about an older thread is ignored');
+  ok(DT.threadDeleted(db, U(db, 2).id, { threadId: '622222222222220002' }).recreate && U(db, 2).discordAlerts.status === 'requested' && !U(db, 2).discordAlerts.threadId, 'the delete went through anyway: a fresh thread is requested, never two');
+}
+
+// ---- 14. alerts after a replacement, next round and completion; the alert id is in the footer ----
+{
+  const db = world(5);
+  const P = '511111111111111111';
+  const optIn = (n, th) => { press(db, n, 'tbx:alerts:setup:' + 'trn_0'); discord.outbox(db); DT.threadCreated(db, U(db, n).id, { threadId: th, parentId: P }); };
+  // Replacement: one alert each for the ready player and the promoted reserve.
+  const t = cup(db, { maxEntrants: 2, readyMinutes: 10 });
+  T.registerEntrant(db, t, U(db, 1)); T.registerEntrant(db, t, U(db, 2));
+  T.joinReserve(db, t, U(db, 3));
+  optIn(1, '622222222222230001'); optIn(3, '622222222222230003');
+  T.startTournament(db, t);
+  DT.scanAlerts(db);
+  let box = discord.outbox(db);
+  for (const a of box.alerts) DT.alertSent(db, a.id, { messageId: '7333333333' + a.id.slice(-8).replace(/[^0-9]/g, '1').padEnd(8, '1') });
+  ok(box.alerts.length >= 1 && box.alerts.every((a) => a.message.embeds[0].footer.text.endsWith(' · ' + a.id)), 'each alert carries its id in the footer');
+  const node = t.bracketStages[0].matches.find((x) => x.matchId);
+  const old = db.matches.find((x) => x.id === node.matchId);
+  const keepId = U(db, 1).id;
+  expire(db, old, [keepId]);
+  T.syncTournament(db, t);
+  const fresh = db.matches.find((x) => x.id === node.matchId);
+  ok(fresh && fresh.id !== old.id && [node.entrantAId, node.entrantBId].includes(U(db, 3).id), 'reserve replaced the no-show');
+  DT.scanAlerts(db);
+  box = discord.outbox(db);
+  const forUser = (n) => box.alerts.filter((a) => a.discordUserId === U(db, n).discordId);
+  ok(forUser(1).length === 1 && /NEW OPPONENT/.test(forUser(1)[0].message.embeds[0].title), 'ready player: exactly one alert (new opponent), no repeated notice');
+  ok(forUser(3).length === 1 && /NEW OPPONENT|YOUR TOURNAMENT MATCH/.test(forUser(3)[0].message.embeds[0].title), 'promoted reserve: exactly one alert');
+  ok(!db.discordAlerts.some((a) => a.matchId === old.id && a.status === 'pending'), 'no pending alert for the replaced match');
+  for (const a of box.alerts) DT.alertSent(db, a.id, { messageId: '7444444444' + String(Math.floor(Math.random() * 1e8)).padStart(8, '0') });
+  // The final is played: completion and result reach the thread.
+  Object.assign(fresh, { status: 'settled', winnerId: keepId, settledAt: iso() });
+  T.syncTournament(db, t);
+  ok(t.status === 'completed', 'tournament completed');
+  DT.scanAlerts(db);
+  box = discord.outbox(db);
+  ok(forUser(1).some((a) => /completed|won|champion/i.test(a.message.embeds[0].title + ' ' + (a.message.embeds[0].description || ''))), 'completion and result alert in the player\'s thread');
+  ok(box.alerts.every((a) => a.message.content === '<@' + (db.users.find((u) => u.discordId === a.discordUserId) || {}).discordId + '>'), 'each alert mentions only its own player');
+  // Next round: a 4-player bracket moves to the final.
+  const db2 = world(4);
+  const t2 = cup(db2, { maxEntrants: 4, readyMinutes: 10 });
+  for (const n of [1, 2, 3, 4]) T.registerEntrant(db2, t2, U(db2, n));
+  press(db2, 1, 'tbx:alerts:setup:trn_0'); discord.outbox(db2); DT.threadCreated(db2, U(db2, 1).id, { threadId: '622222222222240001', parentId: P });
+  T.startTournament(db2, t2);
+  DT.scanAlerts(db2); for (const a of discord.outbox(db2).alerts) DT.alertSent(db2, a.id, { messageId: '7555555555' + String(Math.floor(Math.random() * 1e8)).padStart(8, '0') });
+  for (const n of t2.bracketStages[0].matches.filter((x) => x.matchId)) {
+    const m = db2.matches.find((x) => x.id === n.matchId);
+    Object.assign(m, { status: 'settled', winnerId: T.entrantCaptainId(db2, t2, n.entrantAId), settledAt: iso() });
+  }
+  T.syncTournament(db2, t2);
+  DT.scanAlerts(db2);
+  const next = discord.outbox(db2).alerts.filter((a) => a.discordUserId === U(db2, 1).discordId);
+  const inFinal = db2.matches.some((m) => m.tournamentId === t2.id && !['settled', 'cancelled'].includes(m.status) && [m.creatorId, m.joinerId].includes(U(db2, 1).id));
+  const matchAlerts = next.filter((a) => /YOUR TOURNAMENT MATCH/.test(a.message.embeds[0].title));
+  ok(inFinal && matchAlerts.length === 1 && /\*\*Round:\*\* Final/.test(matchAlerts[0].message.embeds[0].description), 'next round: exactly one new match alert, for the final');
+  ok(next.some((a) => /match won/i.test(a.message.embeds[0].title)) && next.length === 2, 'plus the result of the previous match, nothing else');
+}
+
+// ---- 15. live channel and Roblox private-server links ----
+{
+  const db = world(2);
+  const owner = U(db, 99);
+  ok(discord.saveSettings(db, owner, { mode: 'live' }).ok, 'owner switches to live (in memory only)');
+  const t = cup(db, { maxEntrants: 2 });
+  const post = discord.outbox(db).posts.find((p) => p.kind === 'tournament' && p.id === t.id);
+  ok(post && post.channelId === '1558381305996124212', 'live tournament announcements go to 1558381305996124212');
+  const gw = discord.outbox(db).posts.find((p) => p.kind === 'giveaway');
+  ok(!gw || gw.channelId === '1558381352829591592', 'live giveaway announcements go to 1558381352829591592');
+  const url = (v, place) => { db.settings.games = (db.settings.games || []).map((g) => g.id === 'frontier' ? { ...g, robloxPlaceId: place } : g); return v9._test.tournamentServerUrl(db, { gameId: 'frontier' }, v); };
+  ok(url('https://www.roblox.com/share?code=abcdefgh12&type=Server').url, 'share link with type=Server accepted');
+  ok(url('https://www.roblox.com/games/123456/Frontier?privateServerLinkCode=ABCDEFGH1234', '123456').url, 'private server link for the right game accepted');
+  ok(/different Roblox game/.test(url('https://www.roblox.com/games/999/Other?privateServerLinkCode=ABCDEFGH1234', '123456').error || ''), 'another game\'s private server refused');
+  ok(url('https://www.roblox.com/games/123456/Frontier').error, 'a public game link is refused');
+  ok(url('http://www.roblox.com/share?code=abcdefgh12&type=Server').error && url('https://evil.example/share?code=abcdefgh12&type=Server').error, 'non-https and other sites refused');
+  ok(url('https://www.roblox.com/share?code=abcdefgh12&type=ExperienceDetails').error, 'a share link that is not a server is refused');
+}
+
 console.log('discord tournaments smoke passed (' + checks + ' checks)');

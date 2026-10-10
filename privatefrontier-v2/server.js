@@ -1052,8 +1052,9 @@ async function handler(req, res) {
         .map((r) => ({ version: Number(r.discordQueueVersion || 0), remove: !supportLib.inQueue(r), request: supportBotView(db, r) }));
 
       // Discord announcements ride on this same poll, so the integration adds no new polling loop.
-      const discordBox = discordSync.outbox(db);
-      if (discordBox.changed) saveDb(db);
+      // A problem in the Discord part never stops support ticket sync.
+      let discordBox = { mode: 'off', posts: [], edits: [] };
+      try { discordBox = discordSync.outbox(db); if (discordBox.changed) saveDb(db); } catch (err) { console.error('[discord outbox]', err?.message || err); }
       const { changed: _discordChanged, ...discordOut } = discordBox;
       return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests, discord: discordOut });
     }
@@ -1077,7 +1078,7 @@ async function handler(req, res) {
     const discordThread = pathname.match(/^\/api\/bot\/discord\/threads\/(usr_[a-z0-9_]+)\/(created|failed|deleted)$/);
     if (req.method === 'POST' && discordThread) {
       const body = await parseJsonBody(req), dt = require('./lib/discordTournaments');
-      const result = discordThread[2] === 'created' ? dt.threadCreated(db, discordThread[1], body) : discordThread[2] === 'failed' ? dt.threadFailed(db, discordThread[1], body) : dt.threadDeleted(db, discordThread[1]);
+      const result = discordThread[2] === 'created' ? dt.threadCreated(db, discordThread[1], body) : discordThread[2] === 'failed' ? dt.threadFailed(db, discordThread[1], body) : dt.threadDeleted(db, discordThread[1], body);
       if (result.ok) saveDb(db);
       return sendJson(res, result.status || 200, result);
     }
