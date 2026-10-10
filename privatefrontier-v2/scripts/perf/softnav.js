@@ -92,6 +92,9 @@ function edge(port, target, inject) {
           const barMax = await page.evaluate(() => { const m = window.__pfBarMax; window.__pfBarMax = 0; return m; });
           if (barMax > 0) problems.push(`${label} (${who}): the loading bar flashed on ${route[i - 1]} → ${to} (opacity ${barMax.toFixed(2)})`);
           if (state.path !== to) problems.push(`${label} (${who}): ${to} did not open (at ${state.path})`);
+          // The sidebar's logo row and the top bar end on the same line (desktop).
+          const edges = await page.evaluate(() => { const b = document.querySelector('.sidebar-brand'), t = document.querySelector('.topbar'); return b && t && getComputedStyle(b).display !== 'none' ? [Math.round(b.getBoundingClientRect().bottom), Math.round(t.getBoundingClientRect().bottom)] : null; });
+          if (edges && edges[0] !== edges[1]) problems.push(`${label} (${who}): on ${to} the sidebar logo row ends at ${edges[0]}px but the top bar at ${edges[1]}px`);
           if (docs.length || !state.stayed) problems.push(`${label} (${who}): ${route[i - 1]} → ${to} reloaded the whole page`);
         }
         if (errors.length) problems.push(`${label} (${who}): page errors: ${errors.join('; ')}`);

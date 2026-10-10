@@ -6497,3 +6497,8 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
   .gc-catlink{flex:none;grid-template-columns:auto auto auto;padding:7px 10px;border:1px solid rgba(255,255,255,.08)}
 }
 @media(max-width:520px){.gc-layout .gc-side{grid-template-columns:1fr}}
+
+/* The sidebar's logo row is exactly as tall as the top bar, so their bottom lines meet in one
+   straight line across the screen. */
+.sidebar{padding-top:0}
+.sidebar-brand{flex:none;box-sizing:border-box;height:60px;padding:0 20px;margin-bottom:20px}
