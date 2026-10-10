@@ -794,7 +794,7 @@ async function page(who, pathname, expected = 200, check = null) {
   const byDiscordId = JSON.parse((await request('GET', '/api/search/players?q=' + ids.jinx.discordId, { who: 'player' })).body).players || [];
   if (byDiscordId[0]?.username !== ids.jinx.username || byDiscordId[0]?.matchedOn !== 'Discord ID') problems.push('search by Discord ID should find the player');
   await page('player', '/search?q=' + ids.jinx.discordId, 200, (r) => assert.match(r.body, /matched on Discord ID/));
-  await page('player', '/matches', 200, (r) => assert.match(r.body, /<script src="\/app\.js\?v=\d+" defer>/, 'the shared script loads on signed-in pages'));
+  await page('player', '/matches', 200, (r) => assert.match(r.body, /<script src="\/app\.js\?v=\d+" defer data-pf-asset>/, 'the shared script loads on signed-in pages'));
   await page('player', '/app.js', 200, (r) => assert.equal(r.headers['content-type'], 'text/javascript; charset=utf-8'));
 
   flowsRun++; // ---- Flow: shop, VIP and tips.
