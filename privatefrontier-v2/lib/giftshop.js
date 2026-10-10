@@ -128,7 +128,9 @@ function newCard(f, at = now()) {
   return { id: 'gcd_' + crypto.randomBytes(8).toString('hex'), brand: f.brand, name: f.name, category: f.category, where: f.where, description: f.description || '', priceCents: f.priceCents, color: f.color, image: null, hidden: false, codes: [], soldCount: 0, createdAt: at, updatedAt: at };
 }
 const cardById = (db, cardId) => state(db).cards.find((c) => c.id === cardId) || null;
-const stockOf = (card) => (card.codes || []).filter((c) => !c.soldAt).length;
+// A code is free (for sale or for a giveaway) until it is sold, given away or reserved.
+const isFree = (c) => !c.soldAt && !c.reservedFor;
+const stockOf = (card) => (card.codes || []).filter(isFree).length;
 
 // ---------------- places, regions and buying rules ----------------
 const cleanRule = (r) => ({ allow: Array.isArray(r?.allow) ? r.allow : [], block: Array.isArray(r?.block) ? r.block : [] });
@@ -267,7 +269,7 @@ function buy(db, user, cardId, { requestKey = null, req = null } = {}) {
     sku: 'giftcard:' + card.id, name: card.name, priceCents: card.priceCents, category: 'giftcards', requestKey,
     type: 'gift_card_purchase', note: 'Gift card: ' + card.name, order: ['funded'],
     deliver: (order) => {
-      const code = card.codes.find((c) => !c.soldAt);
+      const code = card.codes.find(isFree);
       if (!code) throw new Error('out of stock');
       if (decryptCode(code.enc) === null) throw new Error('code unreadable');
       code.soldAt = order.createdAt; code.orderId = order.id; code.userId = user.id;
@@ -298,6 +300,7 @@ function reveal(db, user, deliveryId, { req = null } = {}) {
   const d = state(db).deliveries.find((x) => x.id === String(deliveryId || '') && x.userId === user.id);
   if (!d) return { error: 'Gift card not found.' };
   if (require('./economy').sales(db).find((o) => o.id === d.orderId)?.status === 'refunded') return { error: 'This purchase was refunded, so its code is no longer yours.' };
+  if (d.manualAt) return { error: 'The TokenBlox team sent this prize to you directly: ' + d.manualNote };
   if (d.revealedAt) return { ok: true, already: true, delivery: d };
   const card = cardById(db, d.cardId);
   if (card && restricted(db, card)) {
@@ -358,6 +361,7 @@ function setHidden(db, actor, cardId, hidden) {
 function deleteCard(db, actor, cardId) {
   const s = state(db), card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
   if (card.codes.some((c) => c.soldAt) || s.deliveries.some((d) => d.cardId === card.id)) return { error: 'This card was already bought, so it can only be hidden.' };
+  if (card.codes.some((c) => c.reservedFor)) return { error: 'Codes of this card are reserved for a giveaway, so it cannot be deleted.' };
   s.cards = s.cards.filter((c) => c.id !== card.id);
   require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_card_deleted', targetType: 'gift_store', targetId: card.id, before: { name: card.name, unsoldCodes: stockOf(card) } });
   return { ok: true, card };
@@ -391,6 +395,7 @@ function removeCode(db, actor, cardId, codeId) {
   const code = card.codes.find((c) => c.id === codeId);
   if (!code) return { error: 'Code not found.' };
   if (code.soldAt) return { error: 'A sold code cannot be removed.' };
+  if (code.reservedFor) return { error: 'This code is reserved for a giveaway. Cancel the giveaway to free it.' };
   card.codes = card.codes.filter((c) => c.id !== codeId);
   require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_code_removed', targetType: 'gift_store', targetId: card.id, before: { last4: code.last4 } });
   return { ok: true };
@@ -457,4 +462,84 @@ function saveRules(db, actor, body) {
   return { ok: true };
 }
 
-module.exports = { CATEGORIES, CATEGORY_NAME, IMAGE_FILE, MAX_CODES_PER_BATCH, NOT_AVAILABLE, NEEDS_COUNTRY, NOT_CONFIRMED, confirmRegion, state, cardById, stockOf, placeLabel, whereLabel, parsePlaces, ruleOf, restricted, availableIn, regionBlock, reveal, saveRegions, saveRules, newest, mostPurchased, inCategory, search, visible, unlockedBalance, buy, deliveriesFor, cleanCard, addCard, updateCard, setHidden, deleteCard, addCodes, removeCode, encryptCode, decryptCode, codeHash };
+// ---------------- giveaway prizes ----------------
+// A gift card giveaway reserves real, readable codes from the store when it opens, so no
+// purchase can take them and no other giveaway can reserve them. Winners get a normal
+// delivery (source 'giveaway', no order) and reveal it through the same reveal flow; the
+// code never leaves the website. Codes that are not won go back to stock.
+function freeCodes(card) { return (card?.codes || []).filter((c) => isFree(c) && decryptCode(c.enc) !== null); }
+function reserveCodes(db, cardId, count, key, actor) {
+  const card = cardById(db, cardId);
+  if (!card || card.hidden) return { error: 'Choose a gift card that is in the store.' };
+  if (!card.regionConfirmedAt) return { error: NOT_CONFIRMED };
+  if (!keys().enc) return { error: 'Gift card codes cannot be read right now (the ledger key is missing).' };
+  const free = freeCodes(card);
+  if (free.length < count) return { error: 'Only ' + free.length + ' unreserved ' + card.name + ' code' + (free.length === 1 ? ' is' : 's are') + ' in stock; this giveaway needs ' + count + '.' };
+  const at = now();
+  for (const c of free.slice(0, count)) { c.reservedFor = key; c.reservedAt = at; c.reservedBy = actor?.id || null; }
+  card.updatedAt = at;
+  require('./store').audit(db, { actorUserId: actor?.id || null, action: 'gift_store_codes_reserved', targetType: 'gift_store', targetId: card.id, after: { key, count, inStock: stockOf(card) } });
+  return { ok: true, card, count };
+}
+function reservedCodes(db, key) { const out = []; for (const card of state(db).cards) for (const c of card.codes) if (c.reservedFor === key) out.push({ card, code: c }); return out; }
+// Puts every code still reserved under `key` back in stock.
+function releaseCodes(db, key, actor = null) {
+  const list = reservedCodes(db, key);
+  for (const { code } of list) { delete code.reservedFor; delete code.reservedAt; delete code.reservedBy; }
+  if (list.length) require('./store').audit(db, { actorUserId: actor?.id || null, action: 'gift_store_codes_released', targetType: 'gift_store', targetId: list[0].card.id, after: { key, count: list.length } });
+  return { ok: true, released: list.length };
+}
+// Gives one reserved code to a winner. Idempotent per (key, user, slot): a repeat returns the
+// delivery that already exists, so a retry never hands out a second code.
+function giveReservedCode(db, key, userId, { giveawayId, slot = 0, title = '' } = {}) {
+  const s = state(db), dedupe = key + ':' + userId + ':' + slot;
+  const done = s.deliveries.find((d) => d.giftKey === dedupe);
+  if (done) return { ok: true, duplicate: true, delivery: done };
+  const hit = reservedCodes(db, key).find(({ code }) => decryptCode(code.enc) !== null);
+  if (!hit) return { error: 'No reserved code is left for this prize.' };
+  const { card, code } = hit, at = now();
+  delete code.reservedFor; delete code.reservedAt; delete code.reservedBy;
+  code.soldAt = at; code.givenAt = at; code.giveawayId = giveawayId || null; code.orderId = null; code.userId = userId;
+  const delivery = { id: 'gcp_' + crypto.randomBytes(8).toString('hex'), orderId: null, source: 'giveaway', giveawayId: giveawayId || null, giftKey: dedupe, userId, cardId: card.id, codeId: code.id, name: card.name, brand: card.brand, priceCents: card.priceCents, createdAt: at, note: title ? 'Won in "' + title + '"' : 'Won in a giveaway' };
+  s.deliveries.push(delivery);
+  return { ok: true, delivery, card };
+}
+// Owner tools for a giveaway gift card the winner could not use (for example a region the
+// code does not work in). Only unrevealed codes can move: nobody has seen them yet.
+function giveawayDeliveries(db) { return state(db).deliveries.filter((d) => d.source === 'giveaway'); }
+function swapGiveawayCode(db, actor, deliveryId, newCardId) {
+  if (!require('./roles').isOwner(actor)) return { error: 'Only the owner can change a giveaway prize.' };
+  const s = state(db), d = s.deliveries.find((x) => x.id === deliveryId && x.source === 'giveaway');
+  if (!d) return { error: 'Prize not found.' };
+  if (d.revealedAt) return { error: 'The winner already revealed this code, so it cannot be changed.' };
+  if (d.manualAt) return { error: 'This prize was already fulfilled by hand.' };
+  const card = cardById(db, newCardId || d.cardId);
+  const next = freeCodes(card)[0];
+  if (!next) return { error: 'No unreserved code of that card is in stock.' };
+  const oldCard = cardById(db, d.cardId), old = oldCard?.codes.find((c) => c.id === d.codeId);
+  if (old) { old.soldAt = null; old.givenAt = null; old.giveawayId = null; old.userId = null; }
+  const at = now();
+  next.soldAt = at; next.givenAt = at; next.giveawayId = d.giveawayId; next.userId = d.userId; next.orderId = null;
+  const before = { cardId: d.cardId, last4: old?.last4 || null };
+  d.cardId = card.id; d.codeId = next.id; d.name = card.name; d.brand = card.brand; d.priceCents = card.priceCents; d.swappedAt = at;
+  require('./store').audit(db, { actorUserId: actor.id, action: 'giveaway_giftcard_swapped', targetType: 'gift_store', targetId: d.id, before, after: { cardId: card.id, last4: next.last4 } });
+  notify(db, d.userId, 'wallet', 'Your gift card prize was updated', card.name + ': reveal it in My gift cards.', '/gift-cards/mine');
+  return { ok: true, delivery: d };
+}
+function fulfilGiveawayByHand(db, actor, deliveryId, note) {
+  if (!require('./roles').isOwner(actor)) return { error: 'Only the owner can fulfil a prize by hand.' };
+  const why = String(note || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300);
+  if (why.length < 5) return { error: 'Write what you sent the winner (5 characters or more).' };
+  const d = state(db).deliveries.find((x) => x.id === deliveryId && x.source === 'giveaway');
+  if (!d) return { error: 'Prize not found.' };
+  if (d.revealedAt) return { error: 'The winner already revealed this code.' };
+  if (d.manualAt) return { error: 'Already fulfilled by hand.' };
+  const card = cardById(db, d.cardId), code = card?.codes.find((c) => c.id === d.codeId);
+  if (code) { code.soldAt = null; code.givenAt = null; code.giveawayId = null; code.userId = null; }
+  d.manualAt = now(); d.manualBy = actor.id; d.manualNote = why;
+  require('./store').audit(db, { actorUserId: actor.id, action: 'giveaway_giftcard_manual', targetType: 'gift_store', targetId: d.id, after: { note: why, codeBackInStock: Boolean(code) } });
+  notify(db, d.userId, 'wallet', 'Your gift card prize was sent by the TokenBlox team', why, '/gift-cards/mine');
+  return { ok: true };
+}
+
+module.exports = { isFree, freeCodes, reserveCodes, reservedCodes, releaseCodes, giveReservedCode, giveawayDeliveries, swapGiveawayCode, fulfilGiveawayByHand, CATEGORIES, CATEGORY_NAME, IMAGE_FILE, MAX_CODES_PER_BATCH, NOT_AVAILABLE, NEEDS_COUNTRY, NOT_CONFIRMED, confirmRegion, state, cardById, stockOf, placeLabel, whereLabel, parsePlaces, ruleOf, restricted, availableIn, regionBlock, reveal, saveRegions, saveRules, newest, mostPurchased, inCategory, search, visible, unlockedBalance, buy, deliveriesFor, cleanCard, addCard, updateCard, setHidden, deleteCard, addCodes, removeCode, encryptCode, decryptCode, codeHash };

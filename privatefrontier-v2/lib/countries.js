@@ -26,7 +26,8 @@ const FEATURES = [
   ['cash_match', 'Cash-prize matches', true, false],
   ['withdrawal', 'Withdrawals', true, false],
   ['tournaments', 'Tournaments', false, true],
-  ['tips', 'Tips', false, true]
+  ['tips', 'Tips', false, true],
+  ['giveaway_cash', 'Real-Money giveaways', true, false]
 ];
 const FEATURE_KEYS = FEATURES.map(([k]) => k);
 const MONEY = new Set(FEATURES.filter(([, , money]) => money).map(([k]) => k));
@@ -58,9 +59,12 @@ function networkCountry(req) {
 function residence(user) { const c = String(user?.residency?.code || ''); return NAME.has(c) ? c : null; }
 
 // '' when allowed, otherwise the message to show. Records a risk signal on a mismatch.
-function blockMessage(db, req, user, feature) {
+// opts.storedCountry: for requests that do not come from the player's browser (Discord buttons),
+// the country TokenBlox verified on the player's recent visits (location.checkStored) stands in
+// for the connection's country. Every other rule stays the same.
+function blockMessage(db, req, user, feature, opts = {}) {
   const label = (FEATURES.find(([k]) => k === feature) || [feature, feature])[1];
-  const net = networkCountry(req);
+  const net = opts.storedCountry !== undefined ? (NAME.has(String(opts.storedCountry || '')) ? opts.storedCountry : null) : networkCountry(req);
   if (MONEY.has(feature)) {
     if (require('./sandbox').on()) return ''; // test money in development: country rules apply only to real money
     const home = residence(user);

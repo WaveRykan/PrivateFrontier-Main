@@ -140,8 +140,10 @@ const same = (a, b, msg) => assert.deepEqual(a.map((x) => x.id), b.map((x) => x.
 {
   const guide = require('../lib/guide');
   const db = world(5);
-  const u = db.users[1];
-  u.createdAt = iso(DAY);
+  // A player of their own: world() gives random players random settled matches, and about 1 run
+  // in 100 the borrowed player already had 3, which (correctly) hides the guide.
+  const u = { id: 'usr_guide', username: 'GuideNew', discordId: '700000000000009999', createdAt: iso(DAY) };
+  db.users.push(u);
   assert.equal(guide.shouldShow(db, u), true);
   assert.match(guide.card(db, u), /Getting started/);
   assert.equal(guide.shouldShow(db, { ...u, isAdmin: true }), false, 'not for staff');

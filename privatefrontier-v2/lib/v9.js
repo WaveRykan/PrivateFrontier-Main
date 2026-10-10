@@ -1426,15 +1426,31 @@ async function handle(ctx){
   const giveawayEnter=pathname.match(/^\/giveaways\/(gvw_[a-f0-9]+)\/enter$/);
   if(req.method==='POST'&&giveawayEnter){
     const auth=requireUser(req,res,db);if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayEnter[1]);
-    const result=g?require('./giveaways').enter(db,auth.user,g):{error:'Giveaway not found.'};
+    const result=g&&!g.deletedAt?require('./giveaways').enter(db,auth.user,g,{via:'website',req}):{error:'Giveaway not found.'};
     if(!result.error)saveDb(db);
-    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'You are entered. Good luck!')+(result.vip?'&popup=vip_only':'')),true;
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'You are entered. Good luck! Stay eligible until it ends: the conditions are checked again at the draw.')+(result.vip?'&popup=vip_only':'')),true;
   }
   if(req.method==='POST'&&pathname==='/admin/giveaways'){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);
-    const result=require('./giveaways').create(db,auth.user,{title:body.title,prizeTokens:body.prizeTokens,winners:body.winners,vipOnly:String(body.vipOnly||'1')==='1',minutes:body.minutes});
+    const result=require('./giveaways').create(db,auth.user,{title:body.title,description:body.description,prizeType:body.prizeType||'tokens',prizeTokens:body.prizeTokens,prizeUsd:body.prizeUsd,giftCardId:body.giftCardId,cardsPerWinner:body.cardsPerWinner,winners:body.winners,vipOnly:String(body.vipOnly||'1')==='1',minutes:body.minutes});
     if(!result.error)saveDb(db);
     return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Giveaway started.')),true;
+  }
+  // Owner: which prize types staff may use for new giveaways (audited).
+  if(req.method==='POST'&&pathname==='/admin/giveaways/prize-types'){
+    const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);
+    const result=require('./giveaways').setPrizeTypes(db,auth.user,body);
+    if(!result.error)saveDb(db);
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Prize types saved.')+'#gw-prize-types'),true;
+  }
+  // Owner: a gift card prize the winner could not use (wrong region …): swap the code for
+  // another one in stock, or record that it was fulfilled by hand. Only unrevealed codes.
+  const giveawayPrizeFix=pathname.match(/^\/admin\/giveaways\/prizes\/(gcp_[a-f0-9]+)\/(swap|manual)$/);
+  if(req.method==='POST'&&giveawayPrizeFix){
+    const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);const gs=require('./giftshop');
+    const result=giveawayPrizeFix[2]==='swap'?gs.swapGiveawayCode(db,auth.user,giveawayPrizeFix[1],String(body.cardId||'')):gs.fulfilGiveawayByHand(db,auth.user,giveawayPrizeFix[1],body.note);
+    if(!result.error)saveDb(db);
+    return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||(giveawayPrizeFix[2]==='swap'?'Code swapped. The winner was told.':'Marked as fulfilled by hand. The code went back to stock.'))+'#gw-prizes'),true;
   }
   // Delete a finished or cancelled giveaway from the list. It is only hidden: prizes already
   // paid and their ledger entries stay exactly as they are.
@@ -2274,6 +2290,13 @@ async function handle(ctx){
     const before=db.settings.socialLinks||{};db.settings.socialLinks=r.links;
     audit(db,{actorUserId:auth.user.id,action:'social_links_updated',targetType:'platform',targetId:'social_links',before,after:r.links});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Social links saved.')+'#social-links'),true;
+  }
+  // Owner: Discord announcements mode and channels (audited). Ships Off.
+  if(req.method==='POST'&&pathname==='/admin/platform/discord'){
+    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
+    const result=require('./discord').saveSettings(db,auth.user,body);
+    if(!result.error)saveDb(db);
+    return redirect(res,'/admin/platform?msg='+encodeURIComponent(result.error||'Discord settings saved.')+'#discord'),true;
   }
   if(req.method==='POST'&&pathname==='/admin/platform/maintenance'){
     const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);
