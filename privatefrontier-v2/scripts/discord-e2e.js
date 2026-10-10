@@ -5,4 +5,5 @@ const fs = require('fs');
 const path = require('path');
 const file = path.join(__dirname, '..', '..', 'privatefrontier-bot', 'test', 'discord-e2e.js');
 if (!fs.existsSync(file)) { console.log('privatefrontier-bot not found next to the website: Discord e2e skipped'); process.exit(0); }
+require(path.join(path.dirname(file), 'storage-smoke.js'));
 require(file);

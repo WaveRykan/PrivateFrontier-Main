@@ -3,8 +3,11 @@
 const fs = require('fs');
 const path = require('path');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+// TOKENBLOX_BOT_DATA_DIR lets tests use a temporary folder; the bot always uses data/.
+const DATA_DIR = process.env.TOKENBLOX_BOT_DATA_DIR || path.join(__dirname, '..', 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
+// Set only by /setup set (staff_role = staff roles, higher_ups_role = escalations).
+const SETUP_FIELDS = ['supportChannelId', 'logsChannelId', 'staffRoleId', 'higherUpsRoleId', 'announcementsChannelId'];
 
 function defaultState() {
   return {
@@ -37,19 +40,51 @@ function normalizeState(state) {
   return { ...base, ...state };
 }
 
-function loadState() {
-  ensureState();
-  try {
-    return normalizeState(JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')));
-  } catch {
-    return defaultState();
+// A damaged state file is kept as a copy and never overwritten, so the server setup (support
+// channel, staff role, higher-ups role) can be restored instead of being silently wiped.
+function readDisk() {
+  if (!fs.existsSync(STATE_FILE)) return null;
+  const raw = fs.readFileSync(STATE_FILE, 'utf8');
+  try { return JSON.parse(raw); }
+  catch (err) {
+    const copy = `${STATE_FILE}.damaged-${Date.now()}`;
+    try { fs.copyFileSync(STATE_FILE, copy); } catch {}
+    const e = new Error('TokenBlox Bot state file is damaged; a copy was saved as ' + path.basename(copy) + '. Not overwriting it: restore it or fix it by hand.');
+    e.code = 'STATE_DAMAGED';
+    throw e;
   }
 }
 
-function saveState(state) {
+function loadState() {
   ensureState();
+  try {
+    return normalizeState(readDisk());
+  } catch (err) {
+    console.error('[storage]', err.message);
+    return { ...defaultState(), damaged: true };
+  }
+}
+
+// Handlers load the state, wait for Discord or the website, then save. The server setup is
+// therefore always taken from the file as it is now, so a save from an older copy can never undo
+// a newer /setup set (for example put back an old staff role). Only /setup set replaces the
+// configuration of its own server (`setupGuildId`).
+function saveState(state, { setupGuildId = null } = {}) {
+  ensureState();
+  const disk = readDisk(); // throws on a damaged file: nothing is written
+  if (state.damaged) throw Object.assign(new Error('TokenBlox Bot state could not be read at start; not saving over it.'), { code: 'STATE_DAMAGED' });
+  const next = normalizeState({ ...state });
+  delete next.damaged;
+  const guilds = { ...((disk && disk.guilds) || {}) };
+  for (const [gid, cfg] of Object.entries(next.guilds || {})) {
+    if (gid === setupGuildId || !guilds[gid]) { guilds[gid] = cfg; continue; }
+    const kept = {};
+    for (const key of SETUP_FIELDS) if (key in guilds[gid]) kept[key] = guilds[gid][key];
+    guilds[gid] = { ...guilds[gid], ...cfg, ...kept }; // other fields (e.g. the reopen room) as before
+  }
+  next.guilds = guilds;
   const temp = `${STATE_FILE}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify(normalizeState(state), null, 2));
+  fs.writeFileSync(temp, JSON.stringify(next, null, 2));
   fs.renameSync(temp, STATE_FILE);
 }
 

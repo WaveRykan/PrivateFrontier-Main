@@ -513,6 +513,15 @@ function supportBotView(db, request) {
   };
 }
 
+// Discord actions that change website data are authorised here, from the TokenBlox account
+// linked to that Discord ID and its website staff permissions. A Discord role (Staff WS, Mod WS,
+// Manage Server …) never counts on its own; it only decides what the bot shows.
+function botStaff(db, discordId, permission) {
+  if (!/^\d{10,30}$/.test(String(discordId || ''))) return null;
+  const u = (db.users || []).find((x) => x.discordId === String(discordId));
+  return u && !u.bannedAt && roles.can(db, u, permission) ? u : null;
+}
+const BOT_STAFF_ONLY = 'This needs a TokenBlox staff account with the Support permission, linked to this Discord account. Discord roles alone do not give website permissions.';
 function createSupportMessage(request, data = {}) {
   request.messages = Array.isArray(request.messages) ? request.messages : [];
   const message = {
@@ -1171,22 +1180,31 @@ async function handler(req, res) {
         source: 'discord'
       })).filter((a) => /^https:\/\/(cdn\.discordapp\.com|media\.discordapp\.net)\//i.test(a.url)) : [];
       if ((!content && !attachments.length) || content.length > 2000) return sendJson(res, 400, { message: 'Message must contain text or an attachment, with text limited to 2000 characters.' });
+      // Labelled "staff" only for website staff with Support; the ticket owner is the player;
+      // anyone else in the Discord room is stored as a non-staff message (no "staff replied").
+      const authorDiscordId = /^\d{10,30}$/.test(String(body.authorDiscordId || '')) ? String(body.authorDiscordId) : '';
+      const authorStaff = botStaff(db, authorDiscordId, 'support');
+      const authorIsOwner = Boolean(authorDiscordId && authorDiscordId === String(request.discordUserId || ''));
+      const verifiedStaff = Boolean(authorStaff && !authorIsOwner);
       const message = createSupportMessage(request, {
-        authorDiscordId: /^\d{10,30}$/.test(String(body.authorDiscordId || '')) ? String(body.authorDiscordId) : '',
-        authorName: cleanText(body.authorName || 'Staff', 80) || 'Staff',
-        authorRole: body.authorRole === 'user' ? 'user' : 'staff',
+        authorUserId: authorStaff?.id || null,
+        authorDiscordId,
+        authorName: (cleanText(body.authorName || (verifiedStaff ? 'Staff' : 'Discord member'), 80) || 'Staff') + (!verifiedStaff && !authorIsOwner ? ' (not TokenBlox staff)' : ''),
+        authorRole: verifiedStaff ? 'staff' : 'user',
         source: 'discord',
         content,
         attachments,
         discordDeliveredAt: now(),
         discordMessageId
       });
-      if (message.authorRole === 'staff') {
+      if (!verifiedStaff && !authorIsOwner) {
+        // Not staff and not the player: kept in the transcript, nobody is told staff replied.
+      } else if (message.authorRole === 'staff') {
         notify(db, request.userId, 'ticket_reply', 'New support reply', (message.authorName || 'Staff') + ' replied to ' + request.id + '.', '/support/' + request.id);
       } else {
         for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_reply', 'Player replied to support', '@' + (message.authorName || 'Player') + ' replied to ' + request.id + '.', '/support/' + request.id);
       }
-      audit(db, { actorDiscordId: message.authorDiscordId || null, action: 'support_discord_message', targetType: 'support', targetId: request.id, meta: { authorRole: message.authorRole, attachmentCount: attachments.length } });
+      audit(db, { actorUserId: authorStaff?.id || null, actorDiscordId: message.authorDiscordId || null, action: 'support_discord_message', targetType: 'support', targetId: request.id, meta: { authorRole: message.authorRole, verifiedStaff, attachmentCount: attachments.length } });
       saveDb(db);
       return sendJson(res, 201, { message: { id: message.id } });
     }
@@ -1298,6 +1316,8 @@ async function handler(req, res) {
       const discordId = String(body.discordId || '').trim();
       const takeover = body.takeover === true;
       if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
+      const claimer = botStaff(db, discordId, 'support');
+      if (!claimer) return sendJson(res, 403, { message: BOT_STAFF_ONLY });
       const previousClaim = request.claimedByDiscordId || null;
       if (previousClaim && previousClaim !== discordId && !takeover) {
         return sendJson(res, 409, { message: 'This ticket is already claimed.' });
@@ -1312,7 +1332,7 @@ async function handler(req, res) {
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
       notify(db, request.userId, 'ticket_claimed', takeover && previousClaim !== discordId ? 'Ticket taken over' : 'Ticket claimed', 'Support staff is handling ' + request.id + '.', '/support/' + request.id);
-      audit(db, { actorDiscordId: discordId, action: takeover && previousClaim !== discordId ? 'support_claim_takeover' : 'support_claimed', targetType: 'support', targetId: request.id, before: { claimedByDiscordId: previousClaim }, after: { claimedByDiscordId: discordId } });
+      audit(db, { actorUserId: claimer.id, actorDiscordId: discordId, action: takeover && previousClaim !== discordId ? 'support_claim_takeover' : 'support_claimed', targetType: 'support', targetId: request.id, before: { claimedByDiscordId: previousClaim }, after: { claimedByDiscordId: discordId } });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
@@ -1331,6 +1351,13 @@ async function handler(req, res) {
       const rawResolutionCategory = String(body.resolutionCategory || '').trim().slice(0, 60);
       const resolutionCategory = SUPPORT_RESOLUTION_CATEGORIES.find((x) => x.toLowerCase() === rawResolutionCategory.toLowerCase()) || null;
       const resolutionReason = String(body.resolutionReason || '').trim().slice(0, 1500);
+      // Who may do this is decided here: the ticket owner (their own resolve and the 30-second
+      // emergency escalation) or website staff with Support; the role the bot sends is not trusted.
+      const isOwner = Boolean(actorDiscordId && actorDiscordId === String(request.discordUserId || ''));
+      const staffActor = botStaff(db, actorDiscordId, 'support');
+      if (actorRole === 'staff' || status === 'open' ? !staffActor : status === 'escalated' ? !isOwner : !(isOwner || staffActor)) {
+        return sendJson(res, 403, { message: status === 'escalated' ? 'Only the ticket owner can escalate this ticket.' : actorRole === 'staff' || status === 'open' ? BOT_STAFF_ONLY : 'Only the ticket owner or TokenBlox support staff can resolve this ticket.' });
+      }
 
       if (status === 'resolved') {
         if (actorRole === 'staff' && !resolutionCategory) {
@@ -1378,7 +1405,7 @@ async function handler(req, res) {
       request.updatedAt = now();
       if (status === 'resolved' && actorRole === 'staff') notify(db, request.userId, 'ticket_resolved', 'Support ticket resolved', (request.resolutionCategory || 'Resolved') + ': ' + (request.resolutionReason || ''), '/support/' + request.id);
       if (status === 'escalated') for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_emergency', 'Emergency support escalation', request.id + ' needs higher-level review.', '/support/' + request.id);
-      audit(db, { actorDiscordId, action: 'support_status_' + status, targetType: 'support', targetId: request.id, after: { status, resolutionCategory: request.resolutionCategory, resolutionReason: request.resolutionReason } });
+      audit(db, { actorUserId: staffActor?.id || null, actorDiscordId, action: 'support_status_' + status, targetType: 'support', targetId: request.id, after: { status, resolutionCategory: request.resolutionCategory, resolutionReason: request.resolutionReason } });
       if (status === 'resolved') snapshotSupportTranscript(db, request);
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
@@ -1393,12 +1420,14 @@ async function handler(req, res) {
       const body = await parseJsonBody(req);
       const discordId = String(body.discordId || '').trim();
       if (!/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord moderator ID required.' });
+      const warner = botStaff(db, discordId, 'support');
+      if (!warner) return sendJson(res, 403, { message: BOT_STAFF_ONLY });
       request.emergencyMisuseWarningAt = now();
       request.emergencyMisuseWarningByDiscordId = discordId;
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
       notify(db, request.userId, 'moderation', 'Support warning issued', 'Staff reviewed your Emergency Escalation and recorded a misuse warning.', '/support/' + request.id);
-      audit(db, { actorDiscordId: discordId, action: 'support_emergency_misuse_warning', targetType: 'support', targetId: request.id });
+      audit(db, { actorUserId: warner.id, actorDiscordId: discordId, action: 'support_emergency_misuse_warning', targetType: 'support', targetId: request.id });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
@@ -1416,6 +1445,7 @@ async function handler(req, res) {
 
       const body = await parseJsonBody(req);
       const requestedByDiscordId = String(body.requestedByDiscordId || '').trim() || request.discordUserId || null;
+      if (request.discordUserId && requestedByDiscordId !== String(request.discordUserId)) return sendJson(res, 403, { message: 'Only the ticket owner can ask to reopen this ticket.' });
       const reason = String(body.reason || '').trim();
       const whatChanged = String(body.whatChanged || '').trim();
       const evidenceUrl = String(body.evidenceUrl || '').trim();
@@ -1469,6 +1499,8 @@ async function handler(req, res) {
 
       if (!['approved', 'denied'].includes(decision)) return sendJson(res, 400, { message: 'Invalid reopen decision.' });
       if (!/^\d{10,30}$/.test(reviewerDiscordId)) return sendJson(res, 400, { message: 'Valid reviewer Discord ID required.' });
+      const reviewer = botStaff(db, reviewerDiscordId, 'support');
+      if (!reviewer) return sendJson(res, 403, { message: BOT_STAFF_ONLY });
       if (decision === 'denied' && note.length < 5) return sendJson(res, 400, { message: 'Please provide a short reason when denying a reopen request.' });
       if (note.length > 1000) return sendJson(res, 400, { message: 'Review note is too long.' });
 
@@ -1491,7 +1523,7 @@ async function handler(req, res) {
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
       notify(db, request.userId, 'ticket_reopen', decision === 'approved' ? 'Reopen approved' : 'Reopen denied', decision === 'approved' ? 'Your support ticket has been reopened.' : ('Your reopen request was denied' + (note ? ': ' + note : '.')), '/support/' + request.id);
-      audit(db, { actorDiscordId: reviewerDiscordId, action: 'support_reopen_' + decision, targetType: 'support', targetId: request.id, after: { note } });
+      audit(db, { actorUserId: reviewer.id, actorDiscordId: reviewerDiscordId, action: 'support_reopen_' + decision, targetType: 'support', targetId: request.id, after: { note } });
       saveDb(db);
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
