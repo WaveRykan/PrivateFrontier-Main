@@ -81,6 +81,11 @@ function maskId(db, match, viewer, userId) {
 
 // What the match room compares to decide whether to reload. Built in one place so the page
 // and the /live endpoint always produce the same key, with hidden players' IDs masked.
+function canSeeServerLink(match, viewer) {
+  if (!viewer) return false;
+  if (viewer.isAdmin) return true;
+  return [match.creatorId, match.joinerId, ...(match.creatorPlayerIds || []), ...(match.joinerPlayerIds || [])].includes(viewer.id);
+}
 function liveControls(db, match, viewer) {
   const round = Number(match.evidenceRound || 1);
   const ids = (list) => [...(list || [])].map((uid) => maskId(db, match, viewer, uid)).sort();
@@ -96,7 +101,10 @@ function liveControls(db, match, viewer) {
     resultAvailableAt: match.resultAvailableAt || null,
     disputeDeadlineAt: match.disputeDeadlineAt || null,
     disputePausedAt: match.disputePausedAt || null,
-    hostServerUrl: match.hostServerUrl || null,
+    // The private server link (its invitation code) only for the match's players and staff;
+    // anyone else allowed to watch only learns that a link exists.
+    hostServerUrl: canSeeServerLink(match, viewer) ? match.hostServerUrl || null : null,
+    hostServerPosted: match.hostServerUrl ? String(match.hostServerSetAt || 'yes') : null,
     nextVotes: match.nextVotes ? { rematch: ids(match.nextVotes.rematch), double: ids(match.nextVotes.double) } : null,
     nextMatchId: match.nextMatchId || null,
     covered: Object.keys(match.coveredBy || {}).length,
@@ -108,4 +116,4 @@ function liveControls(db, match, viewer) {
   };
 }
 
-module.exports = { liveControls, hidingEnabled, hiddenMatch, hiddenIds, isHidden, alias, maskText, maskId, sidePlayers };
+module.exports = { liveControls, canSeeServerLink, hidingEnabled, hiddenMatch, hiddenIds, isHidden, alias, maskText, maskId, sidePlayers };

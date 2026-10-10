@@ -29,7 +29,7 @@ The owner's standing rules:
 | 2 | Replacement rules approved as in DESIGN §6.3, **including the new reserve list** (single elimination round 1 only). |
 | 3 | A replaced no-show is out of the tournament (`no_show`, no prize). |
 | 4 | **Host posts no link: alert staff only** (after 3 minutes). The host never changes. |
-| 5 | Only Roblox private-server links, and the place ID must match the game's place ID once one is set in Admin → Games. |
+| 5 | Only Roblox private-server links, and the place ID must match the game's place ID once one is set in Admin → Games. **Final (changed 2026-10-10):** each game has a Roblox Universe ID and Place IDs (Admin → Platform → Games) that Roblox itself confirms (public place → universe lookup, run by the server tick). A tournament host link is accepted only as `roblox.com/games/<placeId>…?privateServerLinkCode=<code>` for a confirmed place; every host's own code works. Share links (`/share?code=…&type=Server`) are refused with instructions, because Roblox resolves them only for a signed-in Roblox account. Nothing is accepted until the game is confirmed. |
 | 6 | Private alert threads go **in the tournament channel `1558381305996124212`** (owner confirmed it is a normal text channel). **Each alert shows a live "disappears" timer and is deleted 15 minutes after it is sent**; the thread itself stays and is reused. |
 | 7 | Stop **all** tournament DMs; tournament reminders go to the alert thread (and the website). |
 | 8 | Stop giveaway-winner DMs. |
@@ -159,6 +159,6 @@ Each question has a recommended answer. The owner may reply "use your recommenda
     - `discord-tournament-e2e` (21).
 - **Open, needs owner decision (not changed):**
   - Auto-start tournament matches and late joiners can still be won by an unanswered no-show claim (`applyDeadlines` in `lib/v9.js`). This is the existing Piece 10C rule, which is player-started, with an "I'm here" answer window. It is a different case from the replacement fallback.
-  - Roblox `/share?code=…&type=Server` links cannot be checked against the game's place ID without calling Roblox; `/games/<id>` links are checked.
+  - ~~Roblox `/share?code=…&type=Server` links cannot be checked~~ Resolved 2026-10-10: share links are refused for tournaments (Roblox's resolve endpoint needs a signed-in Roblox account); `/games/<id>` links are checked against the Roblox-confirmed places (`lib/robloxGames.js`).
   - A private alert thread made in test mode stays under the test channel after switching to live. Players who can't see that channel would need to set up alerts again.
 

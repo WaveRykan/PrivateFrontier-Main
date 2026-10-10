@@ -481,13 +481,19 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   ok(post && post.channelId === '1558381305996124212', 'live tournament announcements go to 1558381305996124212');
   const gw = discord.outbox(db).posts.find((p) => p.kind === 'giveaway');
   ok(!gw || gw.channelId === '1558381352829591592', 'live giveaway announcements go to 1558381352829591592');
-  const url = (v, place) => { db.settings.games = (db.settings.games || []).map((g) => g.id === 'frontier' ? { ...g, robloxPlaceId: place } : g); return v9._test.tournamentServerUrl(db, { gameId: 'frontier' }, v); };
-  ok(url('https://www.roblox.com/share?code=abcdefgh12&type=Server').url, 'share link with type=Server accepted');
-  ok(url('https://www.roblox.com/games/123456/Frontier?privateServerLinkCode=ABCDEFGH1234', '123456').url, 'private server link for the right game accepted');
-  ok(/different Roblox game/.test(url('https://www.roblox.com/games/999/Other?privateServerLinkCode=ABCDEFGH1234', '123456').error || ''), 'another game\'s private server refused');
+  // Host links (full cases in scripts/roblox-links-smoke.js): the game's Roblox identity is
+  // confirmed by Roblox first; share links are never accepted for tournaments.
+  const rg = require('../lib/robloxGames');
+  const game = db.settings.games.find((g) => g.id === 'frontier');
+  rg.setIdentity(game, { universeId: '777', placeIds: ['123456'] });
+  const url = (v) => v9._test.tournamentServerUrl(db, { gameId: 'frontier' }, v);
+  ok(url('https://www.roblox.com/games/123456/Frontier?privateServerLinkCode=ABCDEFGH1234').code === 'pending', 'nothing is accepted until Roblox confirmed the game');
+  game.robloxCheck = { status: 'verified', key: rg.identity(game).key, name: 'Frontier', rootPlaceId: '123456', places: { 123456: { status: 'verified', universeId: '777' } }, checkedAt: iso() };
+  ok(url('https://www.roblox.com/games/123456/Frontier?privateServerLinkCode=ABCDEFGH1234').url, 'private server link for the confirmed game accepted');
+  ok(url('https://www.roblox.com/share?code=abcdefgh12&type=Server').code === 'share', 'share links are refused for tournaments');
+  ok(/different Roblox game/.test(url('https://www.roblox.com/games/999/Other?privateServerLinkCode=ABCDEFGH1234').error || ''), 'another game\'s private server refused');
   ok(url('https://www.roblox.com/games/123456/Frontier').error, 'a public game link is refused');
-  ok(url('http://www.roblox.com/share?code=abcdefgh12&type=Server').error && url('https://evil.example/share?code=abcdefgh12&type=Server').error, 'non-https and other sites refused');
-  ok(url('https://www.roblox.com/share?code=abcdefgh12&type=ExperienceDetails').error, 'a share link that is not a server is refused');
+  ok(url('http://www.roblox.com/games/123456?privateServerLinkCode=ABCDEFGH1234').error && url('https://evil.example/games/123456?privateServerLinkCode=ABCDEFGH1234').error, 'non-https and other sites refused');
 }
 
 console.log('discord tournaments smoke passed (' + checks + ' checks)');

@@ -3071,6 +3071,8 @@ setInterval(() => {
   require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
   // Xsolla: send owner refunds (applied when Xsolla's signed refund webhook arrives).
   require('./lib/xsolla').sync(loadDb, saveDb).catch((err) => console.error('[xsolla]', err));
+  // Roblox game identity (Admin → Platform → Games): confirm Universe and Place IDs with Roblox.
+  require('./lib/robloxGames').sync(loadDb, saveDb).catch((err) => console.error('[roblox games]', err));
   // Finance database: after a failed start, a lost connection or an unconfirmed money change,
   // try again (one at a time with requests). Money stays paused until it succeeds.
   const financeStore = require('./lib/financeStore');
