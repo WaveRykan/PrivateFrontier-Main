@@ -117,6 +117,12 @@ function currentUser(req, db) {
   return { token, user: found?.user || null, session: found?.session || null };
 }
 
+// A value for this request's page only (like user._db): non-enumerable, so it is never written
+// into db.json and a page visit never changes the stored player record.
+function requestOnly(obj, key, value) {
+  Object.defineProperty(obj, key, { value, enumerable: false, configurable: true, writable: true });
+}
+
 function requireUser(req, res, db) {
   const auth = currentUser(req, db);
   if (!auth.user) {
@@ -149,17 +155,18 @@ function requireUser(req, res, db) {
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
   // Per-player lookups (lib/store.js) instead of scanning the whole ledger, notification list
-  // and match list on every request.
-  auth.user.balanceCents = balanceOf(db, auth.user.id);
+  // and match list on every request. These are for this request's page only: they are set as
+  // non-enumerable, so they are never saved into the player's record (store.REQUEST_ONLY_USER_FIELDS).
+  requestOnly(auth.user, 'balanceCents', balanceOf(db, auth.user.id));
   const mine = notificationsOf(db, auth.user.id);
   const unread = mine.filter((n) => !n.readAt);
-  auth.user.unreadNotificationsCount = unread.length;
+  requestOnly(auth.user, 'unreadNotificationsCount', unread.length);
   // For the bell drop-down. Non-enumerable so it is never written back into db.json.
   Object.defineProperty(auth.user, 'recentNotifications', {
     value: mine.slice().sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0)).slice(0, 6),
     enumerable: false, configurable: true, writable: true
   });
-  auth.user.unreadMatchCount = unread.filter((n) => String(n.type || '').startsWith('match')).length;
+  requestOnly(auth.user, 'unreadMatchCount', unread.filter((n) => String(n.type || '').startsWith('match')).length);
   // Unfinished matches show as "1v1" / "2v2" shortcuts under Matches in the sidebar.
   // Not saved: lets the page layout check the viewer's staff permissions (footer settings search).
   Object.defineProperty(auth.user, '_db', { value: db, enumerable: false, configurable: true, writable: true });
@@ -168,9 +175,11 @@ function requireUser(req, res, db) {
       .slice(-3).map((m) => ({ id: m.id, mode: m.mode + (m.tournamentId || m.source === 'tournament' ? ' Tournament' : ''), status: m.status })),
     enumerable: false, configurable: true, writable: true
   });
-  auth.user.unreadSupportCount = unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length;
-  auth.user.unreadTeamCount = unread.filter((n) => String(n.type || '').startsWith('team')).length;
-  auth.user.platformMaintenance = db.settings?.maintenance || null;
+  requestOnly(auth.user, 'unreadSupportCount', unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length);
+  requestOnly(auth.user, 'unreadTeamCount', unread.filter((n) => String(n.type || '').startsWith('team')).length);
+  // A copy: the player record never shares an object with the platform settings.
+  const maintenance = db.settings?.maintenance;
+  requestOnly(auth.user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance } : null);
   const session = auth.session;
   let sessionChanged = false;
   if (session) {
