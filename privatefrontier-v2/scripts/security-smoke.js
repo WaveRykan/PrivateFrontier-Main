@@ -126,7 +126,8 @@ function makeDb() {
 })();
 
 // Owner rules (October 2026): a 12-hour reconnect window after a Discord sign-in, then the
-// session lives only while the player is active (15 minutes), never past 24 hours. Staff: active only.
+// session lives while the player is active (15 minutes after the last activity), renewed by that
+// activity with no fixed maximum. Staff: active only, at most 7 days.
 (function sessionsReconnectFor12HoursThenFollowActivity() {
   const db = makeDb();
   const H = 3600000, M = 60000, t0 = Date.now();
@@ -143,12 +144,25 @@ function makeDb() {
   assert.equal(at(16 * H + 16 * M), null, 'gone for more than 15 minutes after the window: sign in again');
   // Presence can never bring an ended session back.
   assert.equal(auth.sessionAlive(ses, { isAdmin: false }, t0 + 16 * H + 16 * M), false);
-  // A tab that keeps reporting activity still ends at 24 hours.
+  // An active player is never signed out because time passed: activity renews the session
+  // (and its stored expiry) at 24 hours, 48 hours, 30 days...
   const t2 = auth.createSession(db, 'usr_p2', {});
   const s2 = db.sessions.find((s) => s.userId === 'usr_p2');
-  for (let ms = 0; ms < 24 * H; ms += 10 * M) auth.markPresent(s2, t0 + ms);
-  assert.equal(auth.findSession(db, t2, t0 + 23.9 * H)?.user.id, 'usr_p2');
-  assert.equal(auth.findSession(db, t2, t0 + 24 * H + M), null, 'no session lasts past 24 hours');
+  assert.equal(Date.parse(s2.expiresAt) - t0 <= 12 * H + M, true, 'a new player session lasts the 12-hour window until it is renewed');
+  for (let ms = 0; ms <= 49 * H; ms += 10 * M) { assert.equal(auth.findSession(db, t2, t0 + ms)?.user.id, 'usr_p2', 'active at +' + (ms / H).toFixed(1) + 'h'); auth.markPresent(s2, t0 + ms, { isAdmin: false }); }
+  assert.ok(Date.parse(s2.expiresAt) >= t0 + 49 * H + 14 * M, 'the stored expiry moved with the activity');
+  const long = db.sessions.find((s) => s.userId === 'usr_p2');
+  long.createdAt = new Date(t0 - 40 * 24 * H).toISOString(); long.presentAt = new Date(t0 + 49 * H).toISOString();
+  assert.equal(auth.findSession(db, t2, t0 + 49 * H + 5 * M)?.user.id, 'usr_p2', 'a player active for 40 days in a row is still signed in');
+  assert.equal(auth.findSession(db, t2, t0 + 49 * H + 16 * M), null, 'and is signed out 15 minutes after leaving');
+  // An ended session is never renewed by a late heartbeat (it is not found any more).
+  assert.equal(auth.sessionAlive(s2, { isAdmin: false }, t0 + 49 * H + 16 * M), false);
+  // A player session from before this change (a fixed 24-hour expiry) is renewed the same way.
+  const t4 = auth.createSession(db, 'usr_p1', {});
+  const s4 = db.sessions.filter((s) => s.userId === 'usr_p1').at(-1);
+  s4.expiresAt = new Date(t0 + 24 * H).toISOString();
+  for (let ms = 12 * H; ms <= 30 * H; ms += 10 * M) auth.markPresent(s4, t0 + ms, { isAdmin: false });
+  assert.equal(auth.findSession(db, t4, t0 + 30 * H + M)?.user.id, 'usr_p1', 'old 24-hour sessions no longer end active players');
   // Background polls (which only move lastSeenAt) never keep an old session alive.
   const t3 = auth.createSession(db, 'usr_p2', {});
   const s3 = db.sessions.filter((s) => s.userId === 'usr_p2').at(-1);
@@ -161,11 +175,27 @@ function makeDb() {
   const ss = db.sessions.filter((s) => s.userId === 'usr_a2').at(-1);
   assert.equal(auth.findSession(db, ts, t0 + 14 * M)?.user.id, 'usr_a2');
   assert.equal(auth.findSession(db, ts, t0 + 16 * M), null, 'staff never get the 12-hour reconnect window');
-  for (let ms = 0; ms < 30 * H; ms += 10 * M) auth.markPresent(ss, t0 + ms);
+  for (let ms = 0; ms < 30 * H; ms += 10 * M) auth.markPresent(ss, t0 + ms, { isAdmin: true });
   assert.equal(auth.findSession(db, ts, t0 + 30 * H)?.user.id, 'usr_a2', 'active staff are not signed out after 12 or 24 hours');
+  // Staff keep the stricter rule: activity never stretches a staff session past 7 days.
+  for (let ms = 30 * H; ms <= 7 * 24 * H + H; ms += 10 * M) auth.markPresent(ss, t0 + ms, { isAdmin: true });
+  assert.equal(auth.findSession(db, ts, t0 + 7 * 24 * H + 2 * M), null, 'a staff session ends at 7 days even when active');
   // Logout ends it at once.
   auth.destroySession(db, token);
   assert.equal(auth.findSession(db, token, t0 + M), null);
+  // What counts as the player being there.
+  const req = (method, url, headers = {}) => ({ method, url, headers });
+  const mdb = { matches: [{ id: 'mat_aa11', status: 'active', creatorId: 'usr_p1', joinerId: 'usr_p2', creatorPlayerIds: ['usr_p1'], joinerPlayerIds: ['usr_p2'] }, { id: 'mat_bb22', status: 'settled', creatorId: 'usr_p1', joinerId: 'usr_p2', creatorPlayerIds: ['usr_p1'], joinerPlayerIds: ['usr_p2'] }] };
+  const p1 = { id: 'usr_p1', isAdmin: false };
+  assert.equal(auth.countsAsPresence(req('GET', '/matches', { accept: 'text/html' }), p1, mdb), true, 'a page load');
+  assert.equal(auth.countsAsPresence(req('POST', '/matches/create'), p1, mdb), true, 'an action');
+  assert.equal(auth.countsAsPresence(req('GET', '/notifications/live', { accept: 'application/json' }), p1, mdb), false, 'a background poll');
+  assert.equal(auth.countsAsPresence(req('GET', '/shop', { accept: 'text/html', 'x-pf-prefetch': '1' }), p1, mdb), false, 'a hover prefetch');
+  assert.equal(auth.countsAsPresence(req('GET', '/matches/mat_aa11/live', { accept: 'application/json' }), p1, mdb), true, 'the live room of a match the player is playing');
+  assert.equal(auth.countsAsPresence(req('GET', '/matches/mat_aa11/live', { accept: 'application/json' }), { id: 'usr_x' }, mdb), false, 'a spectator');
+  assert.equal(auth.countsAsPresence(req('GET', '/matches/mat_bb22/live', { accept: 'application/json' }), p1, mdb), false, 'a finished match');
+  assert.equal(auth.sessionCookie('abc').includes('Max-Age=43200'), true, 'a player cookie lasts the 12-hour window (renewed with activity)');
+  assert.ok(/HttpOnly/.test(auth.sessionCookie('abc')) && /SameSite=Lax/.test(auth.sessionCookie('abc')));
 })();
 
 (function cookiesNeverCrash() {

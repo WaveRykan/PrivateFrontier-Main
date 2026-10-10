@@ -20,19 +20,22 @@ function verifyPassword(password, stored) {
 const MAX_SESSIONS_PER_USER = 10;
 function hashToken(token) { return crypto.createHash('sha256').update(String(token || '')).digest('hex'); }
 
-// Session rules (owner decision, October 2026):
+// Session rules (owner decisions, October 2026):
 // - Players: for 12 hours after a Discord sign-in, coming back always works (refresh, reopen,
-//   reconnect). After that the session stays only while the player is really there: page loads,
-//   actions, or the heartbeat a visible tab sends while someone is using it (public/app.js). With
-//   no sign of the player for 15 minutes, the session ends. Nothing lasts more than 24 hours.
+//   reconnect). After that the session stays while the player is really there: page loads,
+//   actions, the heartbeat a visible tab sends while someone is using it (public/app.js), and the
+//   live updates of a match room while the player is in an unfinished match. Each of those renews
+//   the session (and its cookie), so an active player is never signed out because time passed:
+//   there is no fixed maximum. With no sign of the player for 15 minutes after the window, the
+//   session ends.
 // - Staff and above never get the 12-hour window: their session lives only while they are active
-//   (the same 15 minutes), so a copied cookie is useless soon after they leave. Every sign-in goes
-//   through Discord's authorization screen (prompt=consent).
+//   (the same 15 minutes) and never longer than 7 days, so a copied cookie is useless soon after
+//   they leave. Every sign-in goes through Discord's authorization screen (prompt=consent).
+// - Logout, bans and staff revocation end a session at once (destroySession / requireUser).
 // A closed tab and a lost connection look the same to the server, so after the window a gap
 // longer than 15 minutes counts as leaving. Sessions never touch matches or money.
 const RECONNECT_WINDOW_MS = 12 * 3600000;
 const PRESENCE_GRACE_MS = 15 * 60000;
-const PLAYER_MAX_MS = 24 * 3600000;
 const STAFF_MAX_MS = 7 * 86400000;
 const PRESENCE_WRITE_MS = 60000; // presence is written at most once a minute
 
@@ -56,7 +59,8 @@ function createSession(db, userId, meta = {}) {
     lastSeenAt: now(),
     presentAt: now(),
     createdAt: now(),
-    expiresAt: new Date(nowMs + (staff ? STAFF_MAX_MS : PLAYER_MAX_MS)).toISOString()
+    // Players: the reconnect window, then renewed by activity (markPresent). Staff: 7 days at most.
+    expiresAt: new Date(nowMs + (staff ? STAFF_MAX_MS : RECONNECT_WINDOW_MS)).toISOString()
   });
   return token;
 }
@@ -70,19 +74,42 @@ function sessionAlive(session, user, nowMs = Date.now()) {
   const present = Math.max(Date.parse(session.presentAt ? session.presentAt : session.lastSeenAt || 0) || 0, created);
   const staff = Boolean(user?.isAdmin);
   if (nowMs >= Date.parse(session.expiresAt || 0)) return false;
-  if (nowMs - created >= (staff ? STAFF_MAX_MS : PLAYER_MAX_MS)) return false;
+  if (staff && nowMs - created >= STAFF_MAX_MS) return false;
   if (!staff && nowMs - created < RECONNECT_WINDOW_MS) return true;
   return nowMs - present <= PRESENCE_GRACE_MS;
 }
 
-// The player did something (a page load, an action, or the heartbeat of a tab in use).
-// Returns true when the session record changed and should be saved.
-function markPresent(session, nowMs = Date.now()) {
+// The player did something (a page load, an action, the heartbeat of a tab in use, or a live
+// match room). It renews a player's session: the stored expiry moves forward with the activity,
+// so an active player is never signed out by the clock. It never revives an ended session (the
+// caller only has a session findSession accepted). Staff sessions keep their 7-day limit.
+// Returns true when the session record changed and should be saved (and, for a player, the
+// cookie renewed: server.js).
+function markPresent(session, nowMs = Date.now(), user = null) {
   if (!session) return false;
   const last = Date.parse(session.presentAt || 0) || 0;
   if (nowMs - last < PRESENCE_WRITE_MS) return false;
   session.presentAt = new Date(nowMs).toISOString();
+  if (!user?.isAdmin) {
+    const until = nowMs + Math.max(PRESENCE_GRACE_MS, (Date.parse(session.createdAt || 0) || 0) + RECONNECT_WINDOW_MS - nowMs);
+    if (until > (Date.parse(session.expiresAt || 0) || 0)) session.expiresAt = new Date(until).toISOString();
+  }
   return true;
+}
+
+// Which requests count as the person being there: page loads and actions, and the live updates
+// of a match room while the viewer plays in that unfinished match (the room only polls while its
+// tab is visible). Other background polls (JSON) and prefetches never count.
+function countsAsPresence(req, user, db) {
+  if (req.method === 'POST') return true;
+  if (req.method !== 'GET') return false;
+  if (req.headers['x-pf-prefetch'] || /prefetch|prerender/i.test(String(req.headers['sec-purpose'] || req.headers.purpose || ''))) return false;
+  if (/text\/html/i.test(String(req.headers.accept || ''))) return true;
+  const live = /^\/matches\/(mat_[a-f0-9]+)\/live$/.exec(String(req.url || '').split('?')[0]);
+  if (!live || !user || !db) return false;
+  const store = require('./store');
+  const m = (db.matches || []).find((x) => x.id === live[1]);
+  return Boolean(m && store.OPEN_STATUSES.has(m.status) && store.matchPlayerIds(m).includes(user.id));
 }
 
 function findSession(db, token, nowMs = Date.now()) {
@@ -133,8 +160,9 @@ function secureFlag() {
   return https ? '; Secure' : '';
 }
 
-// The cookie lives as long as the longest possible session; the server decides the rest.
-function sessionCookie(token, maxAgeSeconds = PLAYER_MAX_MS / 1000) {
+// A player's cookie lasts the reconnect window and is renewed whenever activity renews the
+// session (server.js); a staff cookie lasts at most 7 days. The server decides the rest.
+function sessionCookie(token, maxAgeSeconds = RECONNECT_WINDOW_MS / 1000) {
   return `pf_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureFlag()}`;
 }
 
@@ -145,10 +173,10 @@ function clearSessionCookie() {
 module.exports = {
   RECONNECT_WINDOW_MS,
   PRESENCE_GRACE_MS,
-  PLAYER_MAX_MS,
   STAFF_MAX_MS,
   sessionAlive,
   markPresent,
+  countsAsPresence,
   hashPassword,
   verifyPassword,
   createSession,

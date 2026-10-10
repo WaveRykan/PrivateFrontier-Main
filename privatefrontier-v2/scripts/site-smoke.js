@@ -49,6 +49,11 @@ db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true
   jinx.connections.x = { connected: true, userId: '7002', username: 'JinxOnX', displayName: 'Jinx', profileUrl: 'https://x.com/JinxOnX', connectedAt: new Date().toISOString(), verifiedVia: 'oauth' };
 }
 
+// A player session past its 12-hour reconnect window, last active 10 minutes ago: activity must
+// renew it (and its cookie) instead of letting the clock sign the player out.
+const renewToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
+Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 30 * 3600000).toISOString(), presentAt: new Date(Date.now() - 10 * 60000).toISOString(), expiresAt: new Date(Date.now() + 5 * 60000).toISOString() });
+
 // New players who have not finished account setup yet (mandatory setup is already live, so
 // they are not grandfathered). Rookie is verified with Bloxlink, Fresh is not, and Bloxlink
 // fails for Stormy.
@@ -230,6 +235,11 @@ async function page(who, pathname, expected = 200, check = null) {
   {
     const r = await request('POST', '/session/presence', { who: 'player', headers: { accept: 'application/json' } });
     if (r.status !== 200) problems.push('the presence heartbeat works for a signed-in player: ' + r.status);
+    const renew = await request('POST', '/session/presence', { headers: { cookie: 'pf_session=' + renewToken, accept: 'application/json' } });
+    const cookie = String(renew.headers['set-cookie'] || '');
+    if (renew.status !== 200 || !/pf_session=/.test(cookie) || !/Max-Age=43200/.test(cookie) || !/HttpOnly/.test(cookie)) problems.push('activity after 30 hours renews the player session and its cookie: ' + renew.status + ' ' + cookie);
+    const page30h = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + renewToken, accept: 'text/html' } });
+    if (page30h.status !== 200 || !/data-signed-in="1"/.test(page30h.body)) problems.push('a player active for 30 hours is still signed in: ' + page30h.status);
     await page('player', '/matches', 200, (r2) => { assert.match(r2.body, /data-signed-in="1"/); assert.doesNotMatch(r2.body, /discord-login/); });
   }
   // Tournament results in match history are display only: red -0.00 for a defeat, green + for a
