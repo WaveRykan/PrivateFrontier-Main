@@ -718,6 +718,10 @@
 // Page scripts run only when the server marked them (CSP nonce of that response) and they are
 // written to clean up when the page is left (data-soft, 'pf:leave'); any other page, a new
 // site version, a download, sign-in/out or anything off-site loads the normal way.
+// Only TokenBlox's own scripts and files count: the server marks every page script it writes
+// (data-soft, data-page or data-layout) and its stylesheet and app.js (data-pf-asset). Anything
+// added on the way (Cloudflare's JavaScript Detections script, which carries the page's nonce
+// and loads /cdn-cgi/... files) is left alone, so it no longer forces every click to reload.
 (() => {
   if (!window.fetch || !window.DOMParser || !history.pushState || !document.body.classList.contains('app-body')) return;
   const SKIP = /^\/(logout|auth\/|connections(\/|$)|onboarding(\/|$)|wallet\/orders\/|__preview|ref\/|support-files\/|bg\/|fonts\/|brand\/|api\/|matches\/mat_|support\/sup_|admin\/security\/backups|terms\/money\/)|\.(csv|json|png|jpe?g|webp|svg|pdf|zip)$/i;
@@ -725,11 +729,12 @@
   const VIEW_KEYS = new Set(['tab', 'mode', 'type', 'page', 'filter', 'sort', 'stage', 'range', 'period', 'view', 'status', 'region', 'game', 'q']);
   const MAX_AGE = 30000;
   const nonce = () => document.querySelector('script[nonce]')?.nonce || '';
-  const assets = (doc) => [...doc.querySelectorAll('link[rel=stylesheet],script[src]')].map((el) => el.getAttribute('href') || el.getAttribute('src')).join('|');
+  const assets = (doc) => [...doc.querySelectorAll('link[rel=stylesheet][data-pf-asset],script[src][data-pf-asset]')].map((el) => el.getAttribute('href') || el.getAttribute('src')).join('|');
   const runnable = (s) => !s.src && (!s.type || /^(text|application)\/javascript$|^module$/i.test(s.type));
   // Inline scripts that do not carry the server's nonce never run (the CSP blocks them, for
-  // example anything a proxy or extension injects), so only the server's own scripts count.
-  const pageScripts = (root, pageNonce) => [...root.querySelectorAll('script')].filter((s) => runnable(s) && !s.hasAttribute('data-layout') && pageNonce && (s.nonce || s.getAttribute('nonce')) === pageNonce);
+  // example anything a proxy or extension injects), and of those only the ones the server
+  // marked as its page scripts count (data-soft: cleans up; data-page: needs a normal load).
+  const pageScripts = (root, pageNonce) => [...root.querySelectorAll('script')].filter((s) => runnable(s) && !s.hasAttribute('data-layout') && (s.hasAttribute('data-soft') || s.hasAttribute('data-page')) && pageNonce && (s.nonce || s.getAttribute('nonce')) === pageNonce);
   let shown = location.pathname + location.search;
   const siteVersion = assets(document); // the swapped body no longer holds the app.js tag
   // A page opened the normal way whose scripts do not clean up is left the normal way too.
@@ -754,7 +759,7 @@
   // Pages loaded ahead (hover), kept 30 seconds.
   const ahead = new Map();
   const load = (href, prefetch) => fetch(href, { credentials: 'same-origin', headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
-    .then(async (res) => ({ ok: !prefetch || res.ok, url: res.url || href, type: res.headers.get('content-type') || '', csp: res.headers.get('content-security-policy') || '', html: await res.text() }));
+    .then(async (res) => ({ ok: !prefetch || res.ok, url: res.url || href, type: res.headers.get('content-type') || '', csp: res.headers.get('content-security-policy') || '', challenge: /challenge/i.test(res.headers.get('cf-mitigated') || ''), html: await res.text() }));
   const loadAhead = (url) => {
     if (!AHEAD.test(url.pathname) || [...url.searchParams.keys()].some((k) => !VIEW_KEYS.has(k))) return;
     const hit = ahead.get(url.href);
@@ -787,6 +792,8 @@
     let page = null;
     try { page = (method === 'link' && await takeAhead(href)) || await load(href, false); } catch { return full(href); }
     if (mine !== seq) return;
+    // A Cloudflare challenge can only be solved by a normal page load.
+    if (page.challenge) return full(href);
     const url = new URL(page.url, location.href);
     if (url.origin !== location.origin || !/text\/html/i.test(page.type)) return full(url.href);
     const doc = new DOMParser().parseFromString(page.html, 'text/html');
