@@ -170,6 +170,8 @@ function normalizeDb(db) {
 
   // Uploaded profile backgrounds join the Shop catalog (lib/shop.js).
   require('./shop').registerCustomBackgrounds(db);
+  // Gift card store (lib/giftshop.js): adds the starter catalog once.
+  require('./giftshop').state(db);
   // Staff roles (Admin < Mod < Owner). Keeps user.isAdmin as "is any kind of staff".
   require('./roles').normalizeRoles(db);
 
@@ -938,6 +940,7 @@ const MAINTENANCE_FEATURES = {
   transactions: { label: 'Token transactions', help: 'Sensitive account changes such as connection fees, Token requests and gift cards.' },
   tokenRequests: { label: 'Token requests', help: 'The Purchase Tokens request form only.' },
   giftCards: { label: 'Gift card redemption', help: 'Players keep their codes and can redeem later.' },
+  giftStore: { label: 'Gift card store', help: 'Buying gift cards from the store. Bought codes stay visible.' },
   profileEdits: { label: 'Profile edits', help: 'Display name, bio and identity changes.' },
   shop: { label: 'Shop & VIP', help: 'Buying profile items and VIP. Owned items keep working.' },
   tips: { label: 'Tips', help: 'Sending Tokens to other players.' }

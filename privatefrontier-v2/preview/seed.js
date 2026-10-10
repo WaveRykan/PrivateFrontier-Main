@@ -420,6 +420,18 @@ module.exports = function buildPreviewDb(appDir) {
   const leaked = giftCards.createGiftCards(db, admin, { amountTokens: 50, label: 'Leaked test code' }).cards[0];
   giftCards.setGiftCardDisabled(db, admin, leaked.id, true, 'Posted publicly');
 
+  // ---------- Gift card store (preview only: dummy codes and dummy backed Tokens) ----------
+  // Codes are stored encrypted, so the seed uses the sandbox's own key file (data/ledger.key), the
+  // same one the sandbox server loads.
+  require(path.join(appDir, 'lib', 'security.js')).useKeyFile();
+  const giftshop = require(path.join(appDir, 'lib', 'giftshop.js'));
+  for (const [name, n] of [['Steam Wallet ($20)', 3], ['Discord Nitro (1 month)', 5], ['Netflix ($25)', 2], ['Binance USDT ($25)', 2], ['Amazon.com ($25)', 2], ['Uber Eats ($25)', 1], ['Apple Gift Card ($25)', 1], ['Airbnb ($50)', 1]]) {
+    const card = giftshop.state(db).cards.find((c) => c.name === name);
+    giftshop.addCodes(db, admin, card.id, Array.from({ length: n }, (_, i) => 'PREVIEW-' + card.brand.replace(/\W/g, '').toUpperCase() + '-' + String(i + 1).padStart(4, '0')).join('\n'));
+  }
+  require(path.join(appDir, 'lib', 'finance.js')).creditBacked(db, { userId: U.Vortex.id, amountCents: 6000, type: 'funded_grant', fromAccount: 'provider:preview:settled', fundingRef: 'preview_dummy_backed', note: 'Preview dummy backed Tokens' });
+  giftshop.buy(db, U.Vortex, giftshop.state(db).cards.find((c) => c.name === 'Discord Nitro (1 month)').id, { requestKey: 'preview-seed-nitro' });
+
   db.settings.shop = shopBeforeSeed;
   db.settings.finance = financeBeforeSeed;
   // Dummy Token packages so the Buy Tokens page shows a real shop (sandbox prices, 1 Token = $1).
@@ -430,6 +442,9 @@ module.exports = function buildPreviewDb(appDir) {
   // match. Drop them: the server seals the whole dummy ledger on its first load.
   for (const e of db.ledger) delete e.seal;
   delete db.ledgerSeal;
+  // Journal entries written after the gift card store's key was loaded are sealed; drop those
+  // too, so the server seals the whole dummy journal in one chain on its first load.
+  for (const e of db.finance?.journal || []) delete e.seal;
 
   // ---------- Sessions (preview personas only) ----------
   const meta = { ip: '127.0.0.1', userAgent: 'TokenBlox preview' };

@@ -110,13 +110,15 @@ function seed() {
   assert.equal(totals.outstandingCents, 1000 + 200);
 
   const wallet = v9html.walletPage(db, alpha, '', 'giftcards');
-  assert.ok(wallet.includes('id="redeem"'), 'wallet has the redeem panel');
-  assert.ok(wallet.includes('action="/wallet/redeem"'));
-  assert.ok(!wallet.includes('name="referralCode"'), 'the old referral-code box is gone');
+  // Redeeming lives in the Wallet pop-up (top bar balance), on every signed-in page.
+  const pop = v9html.tokenPopup(db, alpha);
+  assert.ok(pop.includes('data-tab-panel="redeem"'), 'the Wallet pop-up has the Redeem tab');
+  assert.ok(pop.includes('action="/wallet/redeem"'));
+  assert.ok(!wallet.includes('name="referralCode"') && !pop.includes('name="referralCode"'), 'the old referral-code box is gone');
   assert.ok(wallet.includes('Gift card'), 'gift card transactions are labelled');
 
   db.settings.maintenance.giftCards = true;
-  assert.ok(v9html.walletPage(db, alpha, '', 'all').includes('paused for maintenance'), 'maintenance pauses the redeem form');
+  assert.ok(v9html.tokenPopup(db, alpha).includes('paused for maintenance'), 'maintenance pauses the redeem form');
 
   const page = v9html.adminGiftCardsPage(db, admin, '', { status: 'active', created: a.id });
   assert.ok(page.includes('class="admin-nav admin-nav-grid"'), 'admin pages share the admin tab bar');

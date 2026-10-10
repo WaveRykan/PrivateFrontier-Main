@@ -282,7 +282,7 @@ const TX_LABELS={
   test_credit:'Old starting balance (no longer given)',test_purchase_credit:'Approved Token request',gift_card_redeem:'Gift card',
   shop_purchase:'Shop purchase',vip_purchase:'VIP membership',tip_sent:'Tip sent',tip_received:'Tip received',
   shop_tool:'Profile tool',shop_gift:'Gift sent',giveaway_prize:'Giveaway prize',decision_reversal:'Prize taken back (result changed)',
-  promo_grant:'Promotional Tokens (legacy)',funded_grant:'Grant from TokenBlox (backed)',staff_grant:'Staff grant (backed)',purchase_bonus:'Purchase bonus (backed)',transfer_in:'Transfer received',transfer_out:'Transfer sent',legacy_restore:'Legacy Tokens restored',shop_refund:'Shop refund',shop_gift:'Gift bought',shop_tool:'Profile tool',payment_credit:'Token purchase'
+  promo_grant:'Promotional Tokens (legacy)',funded_grant:'Grant from TokenBlox (backed)',staff_grant:'Staff grant (backed)',purchase_bonus:'Purchase bonus (backed)',transfer_in:'Transfer received',transfer_out:'Transfer sent',legacy_restore:'Legacy Tokens restored',shop_refund:'Shop refund',shop_gift:'Gift bought',shop_tool:'Profile tool',payment_credit:'Token purchase',gift_card_purchase:'Gift card bought'
 };
 // Token requests (test credit approved by staff). Used by Shop -> Tokens.
 function tokenPurchasePanel(db,user){
@@ -298,23 +298,37 @@ function tokenPurchasePanel(db,user){
       ${requests.length?`<details class="token-request-history"><summary>Earlier Token requests (${requests.length})</summary><div>${requests.map(r=>`<span><b>${money(r.amountCents)}</b><small>${esc(String(r.status).toUpperCase())} · ${base.localTime(r.createdAt,'short')}${r.decisionReason?' · '+esc(r.decisionReason):''}</small></span>`).join('')}</div></details>`:''}
     </section>`;
 }
-// Send a tip (VIP only). The confirm dialog asks "Are you sure?" with Cancel / Tip.
-function tipPanel(db,user){
-  const vip=shop.isVip(user),paused=featurePausedView(db,'tips');
-  const left=Math.max(0,shop.TIP_DAILY_LIMIT_CENTS-shop.tipsSentToday(db,user.id));
-  return `<section class="panel wallet-tip-panel" id="tip">
-      <div class="panel-head"><div><small class="eyebrow">TIPS</small><h3>Send a tip</h3></div><span>${vip?money(left)+' left today':'VIP only'}</span></div>
-      <div class="panel-body">
-        ${paused?'<div class="error">Tips are paused for maintenance right now.</div>':!vip?`<div class="vip-required"><span class="vip-crown" aria-hidden="true">♛</span><div><b>VIP membership is required to send tips.</b><small>VIP costs ${money(shop.shopSettings(db).vipCents)} for ${shop.shopSettings(db).vipDays} days and also gives you a gold username.</small></div><a class="button vip small" href="/vip">View perks</a></div>`:`<form method="post" action="/wallet/tip" class="tip-form" id="tipForm" data-confirm-title="Are you sure?" data-confirm-label="Tip"><input type="hidden" name="requestKey" value="${require('crypto').randomBytes(12).toString('hex')}">
+// The Wallet pop-up (top bar balance, sidebar Get Tokens, Wallet → Buy Tokens): Buy, Tip and
+// Redeem in one dialog, rendered by layout() on every signed-in page. Only cheap lookups here:
+// it is built for every page view.
+function tokenPopup(db,user){
+  const pkgs=require('./payments').packages(db),open=require('./financeAdmin').tokenSalesActive(db),off=open?'':' disabled';
+  const providers=Object.entries(require('./payments').PROVIDERS).filter(([,p])=>p.enabled()&&(p.live||process.env.NODE_ENV!=='production'));
+  const streamer=Boolean(user.streamerMode?.enabled)&&user.streamerMode?.hideBalance;
+  const m=db.settings?.maintenance||{},redeemPaused=Boolean(m.enabled||m.transactions||m.giftCards);
+  const vip=shop.isVip(user),tipsPaused=featurePausedView(db,'tips');
+  const provider=providers.length>1?`<div class="seg token-pop-providers">${providers.map(([k,p],i)=>`<label class="seg-opt"><input type="radio" name="provider" value="${esc(k)}"${i===0?' checked':''}${off}><span>${esc(p.label)}</span></label>`).join('')}</div>`:providers.length===1?`<input type="hidden" name="provider" value="${esc(providers[0][0])}">`:'';
+  const buy=`<form method="post" action="/wallet/buy" class="token-pop-buy"><input type="hidden" name="kind" value="tokens">
+      ${open?'':'<div class="token-pop-closed" role="status"><b>Not on sale yet</b><span>Buying Tokens opens as soon as our payment provider activates TokenBlox. Nothing can be charged until then.</span></div>'}
+      <div class="token-packs" role="radiogroup" aria-label="Token package">${pkgs.map((p,i)=>`<label class="token-pack"><input type="radio" name="packageId" value="${esc(p.id)}"${i===0?' checked':''}${off}><span class="token-pack-coin">${base.tokenIcon('large')}</span><span class="token-pack-amount"><b>${esc(money(p.tokens))}</b>${p.bonusTokens?`<small>+ ${esc(money(p.bonusTokens))} bonus</small>`:''}</span><span class="token-pack-price">${usd(p.priceCents)}</span></label>`).join('')||'<p class="muted">No packages are on sale.</p>'}</div>
+      ${provider}
+      <label class="check-inline"><input type="checkbox" name="acceptTerms" value="1" required${off}><span>I accept the <a href="/terms/money/payments">payment and wallet terms</a>.</span></label>
+      <button class="primary big" type="submit"${off||(pkgs.length?'':' disabled')}>${open?'Continue to secure payment':'Not on sale yet'}</button>
+      <small class="token-pop-note">1 Token = $1. Tokens are added when the payment provider confirms the payment, and can't be withdrawn. <a href="/wallet/buy">More options</a></small>
+    </form>`;
+  const tip=tipsPaused?'<div class="error">Tips are paused for maintenance right now.</div>':!vip?`<div class="vip-required"><span class="vip-crown" aria-hidden="true">♛</span><div><b>VIP membership is required to send tips.</b><small>VIP costs ${money(shop.shopSettings(db).vipCents)} for ${shop.shopSettings(db).vipDays} days and also gives you a gold username.</small></div><a class="button vip small" href="/vip">View perks</a></div>`:`<form method="post" action="/wallet/tip" class="tip-form" id="tipForm" data-confirm-title="Are you sure?" data-confirm-label="Tip"><input type="hidden" name="requestKey" value="${require('crypto').randomBytes(12).toString('hex')}">
           <label class="field"><span>Player</span><input name="username" maxlength="20" placeholder="@username" required autocomplete="off"></label>
           <div class="field"><span>Amount</span><div class="seg">${[50,100,200,500].map((c,i)=>`<label class="seg-opt"><input type="radio" name="amountPreset" value="${c}" ${i===1?'checked':''}><span>${base.tokenIcon('tiny')}${tokenNumber(c)}</span></label>`).join('')}<label class="seg-opt"><input type="radio" name="amountPreset" value="custom"><span>Custom</span></label></div></div>
           <label class="field" id="tipCustom" hidden><span>Custom amount</span><div class="input-with-coin">${base.tokenIcon('small')}<input type="number" name="amountTokens" min="0.5" step="0.01" placeholder="e.g. 3.5"></div></label>
           <small class="muted">Smallest tip ${money(shop.TIP_MIN_CENTS)} · up to ${money(shop.TIP_DAILY_LIMIT_CENTS)} a day · tips cannot be undone.</small>
           <button class="primary" type="submit">Send tip</button>
         </form>
-        <script nonce="${CSP_MARK}" data-soft>(()=>{const f=document.getElementById('tipForm');if(!f)return;const upd=()=>{const c=f.querySelector('input[name=amountPreset]:checked')?.value;document.getElementById('tipCustom').hidden=c!=='custom';const amt=c==='custom'?Number(f.amountTokens.value||0):Number(c)/100;const who=String(f.username.value||'').replace(/^@/,'');f.dataset.confirm='Send '+(amt||0)+' Token'+(amt===1?'':'s')+' to @'+(who||'player')+'? Tips cannot be undone.'};f.addEventListener('input',upd);f.addEventListener('change',upd);upd()})()</script>`}
-      </div>
-    </section>`;
+        <script nonce="${CSP_MARK}" data-soft>(()=>{const f=document.getElementById('tipForm');if(!f)return;const upd=()=>{const c=f.querySelector('input[name=amountPreset]:checked')?.value;document.getElementById('tipCustom').hidden=c!=='custom';const amt=c==='custom'?Number(f.amountTokens.value||0):Number(c)/100;const who=String(f.username.value||'').replace(/^@/,'');f.dataset.confirm='Send '+(amt||0)+' Token'+(amt===1?'':'s')+' to @'+(who||'player')+'? Tips cannot be undone.'};f.addEventListener('input',upd);f.addEventListener('change',upd);upd()})()</script>`;
+  const redeem=redeemPaused?'<div class="error">Gift card redemption is paused for maintenance. Your code will still work later.</div>':`<form method="post" action="/wallet/redeem" class="token-pop-redeem" autocomplete="off"><label class="field"><span>TokenBlox gift card code</span><input name="code" maxlength="40" placeholder="TB-XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" required></label><button class="primary" type="submit">Redeem</button></form><ul class="wallet-redeem-rules"><li>Codes are not case sensitive and dashes are optional.</li><li>Each code works once per account.</li><li>After 5 wrong codes, redeeming pauses for 15 minutes.</li></ul>`;
+  return `<dialog class="token-pop" id="tokenPop" aria-labelledby="tokenPopTitle"><div class="token-pop-head"><div><h2 id="tokenPopTitle">Wallet</h2><span>${base.tokenIcon('small')}${streamer?'•••• Tokens':esc(money(user.balanceCents||0))}</span></div><button type="button" class="icon-btn token-pop-close" data-close-dialog="tokenPop" aria-label="Close">×</button></div>
+    <div class="token-pop-body" data-tabset><div class="token-pop-tabs" role="tablist"><button type="button" role="tab" data-tab="buy" class="active" aria-selected="true">Buy</button><button type="button" role="tab" data-tab="tip" aria-selected="false">Tip</button><button type="button" role="tab" data-tab="redeem" aria-selected="false">Redeem</button></div>
+    <div data-tab-panel="buy">${buy}</div><div data-tab-panel="tip" hidden>${tip}</div><div data-tab-panel="redeem" hidden>${redeem}</div></div>
+    <div class="token-pop-foot"><a href="/wallet">Wallet & transactions</a><a href="/gift-cards">Gift card store</a></div></dialog>`;
 }
 const featurePausedView=(db,key)=>Boolean(db.settings?.maintenance?.enabled||db.settings?.maintenance?.[key]);
 const SHOP_TABS=[['avatars','Avatars','avatar'],['titles','Titles','title'],['borders','Borders','border'],['backgrounds','Backgrounds','background'],['stickers','Stickers',null],['tools','Profile tools',null],['vip','VIP',null],['tokens','Tokens',null]];
@@ -399,15 +413,13 @@ function shopPage(db,user,tabKey='avatars',message=''){
   </main>`}),db,user);
 }
 function walletPage(db,user,message='',filter='all'){
-  const available=balanceOf(db,user.id), locked=userLockedBalance(db,user.id), total=available+locked;
   const streamer=Boolean(user.streamerMode?.enabled),hideBalance=streamer&&user.streamerMode?.hideBalance,hideAmounts=hideBalance||(streamer&&user.streamerMode?.hideEarnings);
-  const shown=(cents)=>hideBalance?'•••• Tokens':money(cents);
   const groups={
     matches:new Set(['match_lock','match_prize','decision_reversal']),
     refunds:new Set(['match_refund']),
     referrals:new Set(['referral_reward']),
     tournaments:new Set(['tournament_prize']),
-    giftcards:new Set(['gift_card_redeem']),
+    giftcards:new Set(['gift_card_redeem','gift_card_purchase']),
     shop:new Set(['shop_purchase','vip_purchase','shop_tool','shop_gift']),
     tips:new Set(['tip_sent','tip_received']),
     account:new Set(['roblox_unlink','admin_adjustment','admin_credit','test_credit','test_purchase_credit','promo_grant','funded_grant','payment_credit'])
@@ -419,47 +431,32 @@ function walletPage(db,user,message='',filter='all'){
   const count=(key)=>key==='all'?recent.length:recent.filter(e=>groups[key].has(e.type)).length;
   const tab=(key,label)=>`<a class="${valid===key?'active':''}" href="/transactions?type=${key}#transactions"${valid===key?' aria-current="page"':''}>${label}<span class="tab-count">${count(key)}</span></a>`;
   const related=(t)=>t.matchId?`<a href="/matches/${esc(t.matchId)}">Match</a>`:t.referralId?`<a href="/referrals">Referral</a>`:t.tournamentId?`<a href="/tournaments/${esc(t.tournamentId)}">Tournament</a>`:t.supportId?`<a href="/support/${esc(t.supportId)}">Support ticket</a>`:'';
-  const requests=(db.tokenPurchaseRequests||[]).filter(x=>x.userId===user.id).slice().reverse().slice(0,6);
-  const pending=requests.find(x=>x.status==='pending');
-  const amounts=[5,10,20,50,100];
-  const m=db.settings.maintenance||{};
-  const redeemPaused=Boolean(m.enabled||m.transactions||m.giftCards);
-  const recentGifts=all.filter(e=>e.type==='gift_card_redeem').slice(0,3);
-  return base.layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell wallet-shell">${notice(message)}
-  <section class="wallet-hero"><div><div class="eyebrow">TOKEN WALLET</div><h1>${base.tokenIcon('large')}${shown(available)}</h1><p>Available · ${shown(locked)} locked in matches · ${shown(total)} total</p></div><div class="wallet-actions"><a class="button secondary" href="#redeem">Redeem gift card</a><a class="button token-buy-open" href="/shop?tab=tokens">Get Tokens</a><a class="button secondary" href="#tip">Send a tip</a><a class="button secondary" href="#real-money">Withdraw</a></div></section>
+  // Tokens are bought, tipped and redeemed in the Wallet pop-up (top bar balance); this page is
+  // Real Money on the left and the transactions on the right.
+  return base.layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell wallet-shell wallet-v2">${notice(message)}
+  <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Wallet</h1></div><div class="wallet-head-actions"><button class="button primary" type="button" data-open-dialog="tokenPop">${base.tokenIcon('small')} Buy Tokens</button></div></section>
   ${require('./sandbox').on()?'<div class="notice-bar"><b>SANDBOX</b><span>Test money only. Payments and payouts go through the test provider; nothing real is charged or paid.</span></div>':require('./financeAdmin').realMoneyActive(db)?'':'<div class="notice-bar"><b>TEST MODE</b><span>Nothing here charges real money yet. Buying Tokens and cash prizes open when payments are connected.</span></div>'}
-  ${(()=>{const w=require('./finance').walletBreakdown(db,user.id);return `<section class="wallet-pools" aria-label="Where your Tokens came from"><div><small>BACKED · CLEARING</small><b>${shown(w.funded_pending)}</b><span>Bought, waiting for the payment to clear</span></div><div><small>BACKED</small><b>${shown(w.funded)}</b><span>1 Token = $1 held for you</span></div><div><small>LEGACY (UNBACKED)</small><b>${shown(w.promo)}</b><span>From before backing; ${require('./finance').legacyUsable(db)?'cosmetics, VIP and legacy matches only':'frozen'}</span></div><div><small>LOCKED</small><b>${shown(locked)}</b><span>In unfinished matches</span></div><p>Tokens can't be withdrawn or exchanged for money. Legacy Tokens are spent first, so your backed Tokens last longest.</p></section>`})()}
+  <div class="wallet-cols">
   ${(()=>{const cash=require('./cash'),fa=require('./financeAdmin'),st=fa.settings(db),c=cash.cashBalances(db,user.id),o=cash.open(db),usd=v=>hideBalance?'$ ••••':'$'+(Number(v||0)/100).toFixed(2);
     const mine=(db.finance?.withdrawals||[]).filter(w=>w.userId===user.id).slice().reverse().slice(0,10);
     const key=require('crypto').randomBytes(12).toString('hex');
     const short=Math.max(0,st.withdrawMinCents-c.available);
     return `<section class="panel cash-panel" id="real-money"><div class="panel-head"><div><small class="eyebrow">REAL MONEY</small><h3>Winnings you can withdraw</h3></div><span>${o.ok?'Withdrawals open':'Not available yet'}</span></div><div class="panel-body">
-      <div class="cash-tiles"><div><small>TOTAL WON</small><b>${usd(c.totalWon)}</b></div><div><small>AVAILABLE TO WITHDRAW</small><b>${usd(c.available)}</b></div><div><small>LOCKED IN MATCHES</small><b>${usd(c.locked)}</b></div><div><small>ON HOLD</small><b>${usd(c.hold)}</b></div><div><small>PENDING WITHDRAWAL</small><b>${usd(c.withdrawal)}</b></div><div><small>TOTAL WITHDRAWN</small><b>${usd(c.withdrawn)}</b></div></div>
-      <p class="muted">Only Real Money won in funded cash-prize matches can be withdrawn: ${usd(st.withdrawMinCents)} minimum and ${usd(st.withdrawMaxCents)} maximum per withdrawal. Tokens are never withdrawable. TokenBlox charges no withdrawal fee; the payout provider's fee and any tax withholding are shown below before you confirm.${(()=>{const q=require('./economy').withdrawalQuote(db,user,Math.max(st.withdrawMinCents,Math.min(c.available,st.withdrawMaxCents)));return ' For '+usd(q.requestedCents)+': provider fee '+usd(q.providerFeeCents)+', TokenBlox fee $0.00, withholding '+usd(q.withholdingCents)+', taken from your wallet '+usd(q.walletDeductionCents)+', you receive '+usd(q.payoutCents)+'.'})()}${o.ok&&short>0?' You need '+usd(short)+' more to reach the minimum.':''}</p>
+      <div class="cash-available"><small>Available to withdraw</small><b>${usd(c.available)}</b></div>
+      <form method="post" action="/wallet/withdraw" class="cash-withdraw" data-confirm="Withdraw this amount? It is reserved at once and can't be used in matches while it is processed."><input type="hidden" name="requestKey" value="${key}"><input type="number" name="amount" min="${st.withdrawMinCents/100}" max="${st.withdrawMaxCents/100}" step="0.01" placeholder="Amount in $" aria-label="Amount in dollars" required${o.ok?'':' disabled'}>${require('./terms').accepted(db,user,'withdrawals')?'':'<label class="check-inline"><input type="checkbox" name="acceptWithdrawTerms" value="1" required><span>I accept the <a href="/terms/money/withdrawals" target="_blank" rel="noopener">withdrawal terms</a> (asked once).</span></label>'}<div class="cash-withdraw-actions"><button class="primary" type="submit"${o.ok?'':' disabled title="'+esc(o.error||'')+'"'}>Withdraw</button><a class="button secondary" href="/gift-cards">Gift cards</a></div></form>
+      <dl class="cash-rows"><div><dt>On hold</dt><dd>${usd(c.hold)}</dd></div><div><dt>Pending withdrawal</dt><dd>${usd(c.withdrawal)}</dd></div><div><dt>Locked in matches</dt><dd>${usd(c.locked)}</dd></div><div><dt>Total won</dt><dd>${usd(c.totalWon)}</dd></div><div><dt>Total withdrawn</dt><dd>${usd(c.withdrawn)}</dd></div></dl>
+      <p class="muted cash-note">Only Real Money won in funded cash-prize matches can be withdrawn: ${usd(st.withdrawMinCents)} minimum and ${usd(st.withdrawMaxCents)} maximum per withdrawal. New winnings are held for a few days first. Tokens are never withdrawable. TokenBlox charges no withdrawal fee; the payout provider's fee and any tax withholding are shown before you confirm.${(()=>{const q=require('./economy').withdrawalQuote(db,user,Math.max(st.withdrawMinCents,Math.min(c.available,st.withdrawMaxCents)));return ' For '+usd(q.requestedCents)+': provider fee '+usd(q.providerFeeCents)+', TokenBlox fee $0.00, withholding '+usd(q.withholdingCents)+', taken from your wallet '+usd(q.walletDeductionCents)+', you receive '+usd(q.payoutCents)+'.'})()}${o.ok&&short>0?' You need '+usd(short)+' more to reach the minimum.':''}</p>
       ${(()=>{const kycOn=require('./payments').kycProviderConfigured(),verified=user.kyc?.status==='verified',po=cash.payoutProvider(),dest=(user.payoutDestinations||[]).find(d=>!d.removedAt);
         // Asked once, only when the player first withdraws; a verified status is reused.
         return `<div class="cash-setup"><div><small>IDENTITY</small>${verified?'<b class="fin-ok">Verified</b>':kycOn?'<form method="post" action="/wallet/verify"><button class="secondary small" type="submit">Verify my identity</button></form>':'<span class="muted">Identity checks are not connected yet.</span>'}</div>
         <div><small>PAYOUT METHOD</small>${dest?`<b>${esc(dest.label)} · ${esc(dest.accountHint)}</b>${dest.verifiedAt?'':' <span class="muted">(waiting for the provider to verify it)</span>'}`:'<span class="muted">None yet</span>'}${po?`<form method="post" action="/wallet/payout-method" class="fin-inline"${dest?' data-confirm="Change your payout method? For your safety, withdrawals pause for '+esc(st.destinationCooldownHours)+' hours after a change."':''}><input name="label" maxlength="40" placeholder="Name (e.g. My bank)" aria-label="Payout method name"><input name="account" maxlength="120" placeholder="${esc(po[0]==='testpayout'?'Test account (any text)':'Account')}" aria-label="Payout account" required><button class="secondary small" type="submit">${dest?'Change':'Add'}</button></form>`:'<span class="muted"> Payout methods are not connected yet.</span>'}</div></div>`;})()}
-      <form method="post" action="/wallet/withdraw" class="fin-inline" data-confirm="Withdraw this amount? It is reserved at once and can't be used in matches while it is processed."><input type="hidden" name="requestKey" value="${key}"><input type="number" name="amount" min="${st.withdrawMinCents/100}" max="${st.withdrawMaxCents/100}" step="0.01" placeholder="Amount in $" aria-label="Amount in dollars" required${o.ok?'':' disabled'}>${require('./terms').accepted(db,user,'withdrawals')?'':'<label class="check-inline"><input type="checkbox" name="acceptWithdrawTerms" value="1" required><span>I accept the <a href="/terms/money/withdrawals" target="_blank" rel="noopener">withdrawal terms</a> (asked once).</span></label>'}<button class="primary" type="submit"${o.ok?'':' disabled title="'+esc(o.error||'')+'"'}>Withdraw</button></form>
       ${mine.length?`<div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${mine.map(w=>`<tr><td>${base.localTime(w.createdAt,'short')}</td><td>${usd(w.amountCents)}</td><td>${esc(w.status.replace(/_/g,' '))}</td><td>${['requested','pending_review','approved'].includes(w.status)?`<form method="post" action="/wallet/withdrawals/${esc(w.id)}/cancel"><button class="secondary small" type="submit">Cancel</button></form>`:''}</td></tr>`).join('')}</tbody></table></div>`:''}
     </div></section>`;})()}
-
-  <section class="wallet-action-grid">
-    <section class="panel wallet-redeem-panel" id="redeem">
-      <div class="panel-head"><div><small class="eyebrow">GIFT CARD</small><h3>Redeem a gift card</h3></div><span>${redeemPaused?'Temporarily paused':'Tokens are added instantly'}</span></div>
-      <div class="panel-body">
-        ${redeemPaused?`<div class="error">Gift card redemption is paused for maintenance. Your code will still work later.</div>`:`<form method="post" action="/wallet/redeem" class="wallet-redeem-form" autocomplete="off"><label for="giftCardCode">Gift card code</label><div class="wallet-redeem-row"><input id="giftCardCode" name="code" maxlength="40" placeholder="TB-XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" required><button class="primary" type="submit">Redeem</button></div></form>`}
-        <ul class="wallet-redeem-rules"><li>Codes are not case sensitive and dashes are optional.</li><li>Each code works once per account.</li><li>After 5 wrong codes, redeeming pauses for 15 minutes.</li></ul>
-        <div class="wallet-redeem-history"><small>RECENT GIFT CARDS</small>${recentGifts.length?recentGifts.map(t=>`<span><b>${hideAmounts?'••••':'+'+money(t.amountCents)}</b><em>${base.localTime(t.createdAt,'short')}</em></span>`).join(''):'<span class="muted">No gift cards redeemed yet.</span>'}</div>
-      </div>
-    </section>
-
-    ${tipPanel(db,user)}
+  <section class="panel wallet-tx" id="transactions"><div class="panel-head"><div><h3>Transactions</h3><span>The last 24 hours. Download all your transactions any time.</span></div>${downloadButton('/transactions/download.csv','transactions')}</div>
+    <nav class="tab-row transaction-tabs" aria-label="Transaction type">${tab('all','All')}${tab('matches','Matches')}${tab('refunds','Refunds')}${tab('tournaments','Tournaments')}${tab('giftcards','Gift cards')}${tab('shop','Shop')}${tab('tips','Tips')}${tab('referrals','Referrals')}${tab('account','Account')}</nav>
+    <div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><span class="tx-dot ${t.amountCents>=0?'in':'out'}" aria-hidden="true"></span><span><b>${esc(t.note||TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}${t.pool&&t.pool!=='promo'?` <em class="tx-pool tx-pool-${esc(t.pool)}">${esc(require('./finance').POOL_LABELS[t.pool]||t.pool)}</em>`:''}</b><small>${base.localTime(t.createdAt,'short')} · ${esc(TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}${related(t)?' · '+related(t):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${hideAmounts?'••••':((t.amountCents>=0?'+':'')+money(t.amountCents))}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}" title="Copy the transaction ID ${esc(t.id)}">Copy ID</button></div>`).join('')||`<div class="empty-state"><b>No transactions in the last 24 hours.</b><span>${all.length?'Older transactions are in your download.':'Entries appear as soon as Tokens move in or out of your wallet.'}</span></div>`}</div>
   </section>
-
-  <div class="section-title compact" id="transactions"><div><div class="eyebrow">HISTORY</div><h2>Transactions</h2><p class="muted">The last 24 hours. Download all your transactions any time.</p></div>${downloadButton('/transactions/download.csv','transactions')}</div>
-  <nav class="tab-row transaction-tabs" aria-label="Transaction type">${tab('all','All')}${tab('matches','Matches')}${tab('refunds','Refunds')}${tab('tournaments','Tournaments')}${tab('giftcards','Gift cards')}${tab('shop','Shop')}${tab('tips','Tips')}${tab('referrals','Referrals')}${tab('account','Account')}</nav>
-  <section class="panel"><div class="transaction-table">${tx.map(t=>`<div class="transaction-row"><code title="Transaction ID">${esc(t.id)}</code><span><b>${esc(t.note||TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}${t.pool&&t.pool!=='promo'?` <em class="tx-pool tx-pool-${esc(t.pool)}">${esc(require('./finance').POOL_LABELS[t.pool]||t.pool)}</em>`:''}</b><small>${base.localTime(t.createdAt,'short')} · ${esc(TX_LABELS[t.type]||String(t.type).replaceAll('_',' '))}${related(t)?' · '+related(t):''}</small></span><strong class="${t.amountCents>=0?'positive':'negative'}">${hideAmounts?'••••':((t.amountCents>=0?'+':'')+money(t.amountCents))}</strong><button type="button" class="ghost small" data-copy="${esc(t.id)}">Copy ID</button></div>`).join('')||`<div class="empty-state"><b>No transactions in the last 24 hours.</b><span>${all.length?'Older transactions are in your download.':valid==='giftcards'?'Redeem a gift card above and it will show up here.':'Entries appear as soon as Tokens move in or out of your wallet.'}</span></div>`}</div></section>
+  </div>
   </main>`});
 }
 function profilePage(db,user,target=user,message=''){
@@ -1279,4 +1276,4 @@ function shopAdminPage(db,user,message=''){
   </main>`});
 }
 
-module.exports={HISTORY_KEEP_MS,historyClearAgainMs,TX_LABELS,matchOutcomeFor,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};
+module.exports={tokenPopup,HISTORY_KEEP_MS,historyClearAgainMs,TX_LABELS,matchOutcomeFor,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};

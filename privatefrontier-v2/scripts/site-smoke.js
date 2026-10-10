@@ -1251,6 +1251,64 @@ async function page(who, pathname, expected = 200, check = null) {
     if ((live.ledger || []).some((e) => e.type === 'payment_credit')) problems.push('no purchase credit may exist');
   }
 
+  flowsRun++; // ---- Flow: gift card store (unlocked Tokens only, one code per purchase, codes only for the buyer, owner tools)
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const store = () => readLive().giftShop;
+    const steam = store().cards.find((c) => c.name === 'Steam Wallet ($20)');
+    await page('player', '/gift-cards', 200, (r) => { assert.ok(r.body.includes('UNLOCKED BALANCE') && r.body.includes('Newly added') && r.body.includes('Most purchased') && r.body.includes('View all'), 'the store shows the balance and rows'); });
+    await page('player', '/gift-cards?category=gaming', 200, (r) => assert.ok(r.body.includes('Steam Wallet ($50)') && !r.body.includes('Netflix ($25)') && r.body.includes('/gift-cards/' + steam.id + '/buy'), 'one category lists only its cards, stocked ones with Buy'));
+    await page('player', '/gift-cards?q=bitcoin', 200, (r) => assert.ok(r.body.includes('Binance BTC') && !r.body.includes('Steam Wallet'), 'search reads descriptions'));
+    await page('player', '/gift-cards?category=all', 200, (r) => assert.ok(r.body.includes('Discord Nitro (1 year)') && r.body.includes('Airbnb ($50)'), 'view all lists every card'));
+    const before = readLive().ledger.filter((e) => e.userId === ids.vortex.id).reduce((s, e) => s + e.amountCents, 0);
+    const buy = await request('POST', '/gift-cards/' + steam.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-steam-1' } });
+    if (!/\/gift-cards\/mine\?msg=You%20bought/.test(buy.headers.location || '')) problems.push('buying a stocked card should hand out a code: ' + buy.headers.location);
+    const again = await request('POST', '/gift-cards/' + steam.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-steam-1' } });
+    const after = readLive().ledger.filter((e) => e.userId === ids.vortex.id).reduce((s, e) => s + e.amountCents, 0);
+    if (before - after !== 2000) problems.push('one gift card purchase must charge its price once (charged ' + (before - after) + ', retry → ' + again.headers.location + ')');
+    if (store().cards.find((c) => c.id === steam.id).codes.filter((c) => c.soldAt).length !== 1) problems.push('a retried purchase must not hand out a second code');
+    await page('player', '/gift-cards/mine', 200, (r) => assert.ok(r.body.includes('PREVIEW-STEAM-0001'), 'the buyer sees the code'));
+    await page('rival', '/gift-cards/mine', 200, (r) => assert.ok(!r.body.includes('PREVIEW-STEAM-0001'), 'nobody else sees the code'));
+    if (JSON.stringify(readLive()).includes('PREVIEW-STEAM-0002')) problems.push('gift card codes must be stored encrypted');
+    // The mod has only legacy (frozen) Tokens: no gift cards. (Jinx is stopped earlier: no Roblox yet.)
+    const poor = await request('POST', '/gift-cards/' + steam.id + '/buy', { who: 'mod', form: { requestKey: 'site-smoke-steam-2' } });
+    if (!/unlocked/.test(decodeURIComponent(poor.headers.location || ''))) problems.push('legacy Tokens must not buy gift cards: ' + poor.headers.location);
+    const out = store().cards.find((c) => c.name === 'Fortnite V-Bucks (2,800)');
+    if (!/out%20of%20stock/.test((await request('POST', '/gift-cards/' + out.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-oos' } })).headers.location || '')) problems.push('a card without codes is out of stock');
+    // Staff: the owner manages the store; a mod (no gift_store permission) cannot.
+    await page('admin', '/admin/gift-store', 200, (r) => assert.ok(r.body.includes('All gift cards') && r.body.includes('Add gift card'), 'the owner sees the store admin'));
+    await page('mod', '/admin/gift-store', 403);
+    await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'mod', form: { codes: 'MOD-CODE-0001' } });
+    if (store().cards.find((c) => c.id === out.id).codes.length) problems.push('a mod without the permission must not add codes');
+    const add = await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-0001\nVBUCKS-0002\nVBUCKS-0001\nPREVIEW-STEAM-0002' } });
+    if (!/2%20codes%20added%2C%202%20skipped/.test(add.headers.location || '')) problems.push('codes are added once and duplicates skipped: ' + add.headers.location);
+    const card = (who, fields, file) => new Promise((resolve, reject) => {
+      const b = '----gc' + Date.now();
+      const part = (n, v) => Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + n + '"\r\n\r\n' + v + '\r\n');
+      const body = Buffer.concat([...Object.entries(fields).map(([k, v]) => part(k, v)), ...(file ? [Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="image"; filename="x.png"\r\nContent-Type: image/png\r\n\r\n'), file, Buffer.from('\r\n')] : []), Buffer.from('--' + b + '--\r\n')]);
+      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/admin/gift-store/cards', headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
+      req.on('error', reject); req.end(body);
+    });
+    const fields = { brand: 'Valve', name: 'Steam Deck voucher', category: 'technology', region: 'Global', description: 'Smoke test card', priceTokens: '5', color: '#123456' };
+    const fakeImg = await card('admin', fields, Buffer.from('<html><script>alert(1)</script></html>'));
+    if (!/Only%20PNG/.test(fakeImg.headers.location || '')) problems.push('a fake card picture must be refused: ' + fakeImg.headers.location);
+    await card('admin', fields, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+    const added = store().cards.find((c) => c.name === 'Steam Deck voucher');
+    if (!added || !/^gci_[a-f0-9]{16}\.png$/.test(added.image || '')) problems.push('the owner can add a card with a picture');
+    else {
+      const img = await request('GET', '/gc-img/' + added.image);
+      if (img.status !== 200 || img.headers['x-content-type-options'] !== 'nosniff') problems.push('card pictures are served safely');
+      if ((await request('GET', '/gc-img/..%2Fdb.json')).status === 200) problems.push('the picture route must not read other files');
+      await page('player', '/gift-cards', 200, (r) => assert.ok(r.body.indexOf('Steam Deck voucher') < r.body.indexOf('Discord Nitro'), 'a new card is first in Newly added'));
+      await request('POST', '/admin/gift-store/cards/' + added.id + '/hide', { who: 'admin', form: {} });
+      await page('player', '/gift-cards?category=all', 200, (r) => assert.ok(!r.body.includes('Steam Deck voucher'), 'hidden cards leave the store'));
+      await request('POST', '/admin/gift-store/cards/' + added.id + '/delete', { who: 'admin', form: {} });
+      if (store().cards.some((c) => c.id === added.id)) problems.push('an unsold card can be deleted');
+    }
+    if ((await request('POST', '/admin/gift-store/cards/' + steam.id + '/delete', { who: 'admin', form: {} })) && !store().cards.some((c) => c.id === steam.id)) problems.push('a sold card can only be hidden');
+    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Transactions') && !r.body.includes('TOKEN WALLET'), 'the wallet is Real Money and transactions'); assert.ok(r.body.includes('id="tokenPop"') && r.body.includes('data-tab="redeem"'), 'the Wallet pop-up is on the page'); });
+  }
+
   flowsRun++; // ---- Flow: Finance F5 (Real Money shown separately, closed while real money is off)
   {
     await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Not available yet'), 'the wallet shows Real Money separately'); assert.ok(/Tokens are never withdrawable/.test(r.body)); assert.ok(/TokenBlox fee \$0\.00/.test(r.body), 'the withdrawal fees are shown before confirming'); });

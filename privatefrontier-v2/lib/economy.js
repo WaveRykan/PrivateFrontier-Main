@@ -140,7 +140,9 @@ const REVENUE = { shop: 'revenue:shop', vip: 'revenue:vip', services: 'revenue:s
 function sales(db) { const f = fin(db); f.shopOrders = Array.isArray(f.shopOrders) ? f.shopOrders : []; return f.shopOrders; }
 function cashAvailable(db, userId) { return 0 - journal.balance(db, 'player:' + userId + ':cash:available'); }
 
-function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, deliver, type = 'shop_purchase', note = '', recipientId = null, testOverride = false }, nowMs = Date.now()) {
+// `order` limits which Token pools may pay (default: the usual spending order). The gift card
+// store passes ['funded'] so only backed, cleared Tokens buy real-world goods.
+function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, deliver, type = 'shop_purchase', note = '', recipientId = null, testOverride = false, order: poolOrder = null }, nowMs = Date.now()) {
   const finance = require('./finance');
   const price = Math.round(Number(priceCents));
   if (!Number.isSafeInteger(price) || price <= 0) return { error: 'This item has no price.' };
@@ -160,8 +162,9 @@ function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 't
     journal.post(db, { kind: 'cash_spend', idemKey: 'sale:' + order.id + ':pay', refs: { orderId: order.id, userId: user.id }, lines: [{ account: 'player:' + user.id + ':cash:available', currency: 'USD', amount: price }, { account: deferred, currency: 'USD', amount: -price }] });
     order.paidCashCents = price;
   } else {
-    if (finance.spendable(db, user.id) < price) return { error: 'You need ' + money(price) + (finance.legacyUsable(db) ? '' : ' of backed Tokens (legacy Tokens are frozen)') + '.' };
-    spent = finance.spend(db, { userId: user.id, amountCents: price, type, toAccount: deferred, note: note || name, refs: { orderId: order.id } });
+    const pools = poolOrder || finance.SPEND_ORDER;
+    if (finance.spendable(db, user.id, pools) < price) return { error: 'You need ' + money(price) + (poolOrder ? ' of backed Tokens' : finance.legacyUsable(db) ? '' : ' of backed Tokens (legacy Tokens are frozen)') + '.' };
+    spent = finance.spend(db, { userId: user.id, amountCents: price, type, toAccount: deferred, order: pools, note: note || name, refs: { orderId: order.id } });
     order.paidBackedCents = spent.backedCents; order.paidLegacyCents = spent.legacyCents; order.ledgerGroupId = spent.groupId; order.transactionIds = spent.entries.map((e) => e.id);
   }
   sales(db).push(order);

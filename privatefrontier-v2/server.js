@@ -1727,6 +1727,10 @@ async function handler(req, res) {
     req, res, url, pathname, db, saveDb, send, redirect, parseBody, requirePermission, audit, logEvent: security.logEvent
   })) return;
 
+  if (await require('./lib/giftshopRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, parseMultipart: v9.parseMultipart, attachmentContentLooksSafe: v9.attachmentContentLooksSafe
+  })) return;
+
   if (await v9.handle({
     req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin, requirePermission, botApiAuthorized
   })) return;

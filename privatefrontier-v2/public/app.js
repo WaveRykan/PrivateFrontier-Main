@@ -573,6 +573,13 @@
       if (field) navigator.clipboard?.writeText(location.origin + field.value).then(() => { ref.textContent = 'Copied!'; });
     }
   });
+  // /wallet#tokens-tip (settings search, links) opens the Wallet pop-up on that tab.
+  const openTokenPop = () => {
+    const m = /^#tokens-(buy|tip|redeem)$/.exec(location.hash), dlg = m && document.getElementById('tokenPop');
+    if (!dlg || dlg.open) return;
+    dlg.showModal(); dlg.querySelector('[data-tab="' + m[1] + '"]')?.click();
+  };
+  openTokenPop(); document.addEventListener('pf:page', openTokenPop); window.addEventListener('hashchange', openTokenPop);
   document.addEventListener('change', (e) => {
     const auto = e.target.closest('[data-autosubmit]');
     if (auto && auto.form) { auto.form.requestSubmit ? auto.form.requestSubmit() : auto.form.submit(); return; }
