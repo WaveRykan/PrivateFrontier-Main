@@ -460,12 +460,10 @@ function vipReminders(db, nowMs = Date.now()) {
 
 // ---------- Prices and VIP limits (Admin → Platform → Shop & VIP) ----------
 const SHOP_DEFAULTS = {
-  vipCents: 300, vipDays: 30, vipMatchLimit: 3, normalMatchLimit: 1, vipReportDelaySeconds: 60,
+  vipCents: 300, vipDays: 30, vipMatchLimit: 3, normalMatchLimit: 1,
   streakShieldCents: 150, streakShieldMax: 3,
   resetStatsCents: 200, resetEarningsCents: 300, resetAllCents: 400, unlinkCents: 300, resetCooldownDays: 30,
-  stickerSendSeconds: 8,
-  // When only one captain reports, that report wins after this long (VIP reporters sooner).
-  autoWinMinutes: 10, vipAutoWinMinutes: 5
+  stickerSendSeconds: 8
 };
 function shopSettings(db) {
   const saved = db?.settings?.shop || {};
@@ -483,16 +481,10 @@ function vipNameStyle(user) {
   const key = String(user?.vipNameStyle || 'gold');
   return VIP_NAME_STYLES.some(([k]) => k === key) ? key : 'gold';
 }
-// VIP perk: VIP captains can report a result sooner after the start.
-// How long the other captain has to report after the first report, before it wins.
-function autoWinMs(db, reporter, nowMs = Date.now()) {
-  const s = shopSettings(db);
-  return Math.max(1, isVip(reporter, nowMs) ? s.vipAutoWinMinutes : s.autoWinMinutes) * 60000;
-}
-function reportOpensAt(db, match, user, nowMs = Date.now()) {
-  const normal = Date.parse(match.resultAvailableAt || 0) || 0;
-  if (!normal || !isVip(user, nowMs) || !match.startedAt) return normal;
-  return Math.min(normal, Date.parse(match.startedAt) + shopSettings(db).vipReportDelaySeconds * 1000);
+// Victory and Defeat unlock 2 minutes after the start for everyone (no VIP head start). The result
+// deadline after the first report (5 minutes, 3 when anyone in the match has VIP) is in lib/disputes.js.
+function reportOpensAt(db, match) {
+  return Date.parse(match.resultAvailableAt || 0) || 0;
 }
 // Everything VIP gives, in the order the perks page shows it.
 function vipPerks(db) {
@@ -501,10 +493,9 @@ function vipPerks(db) {
     ['tips', 'Tip and Gift', 'Send Tokens to other players (up to ' + money(TIP_DAILY_LIMIT_CENTS) + ' a day) and buy Shop items or stickers as gifts for them.'],
     ['name', 'Shiny golden username', 'Your username shines in gold everywhere on TokenBlox: matches, chat, leaderboards and your profile.'],
     ['display', 'Customise Display Name', 'Change your display name whenever you like (no 7-day wait) and pick a name style: Gold shine, Ice, Flame or Aurora.'],
-    ['report', 'Quicker Submission Time', 'Report your match result after ' + Math.round(s.vipReportDelaySeconds) + ' seconds instead of ' + Math.round(Number(db?.settings?.resultDelaySeconds || 120)) + '.'],
     ['giveaways', 'Giveaways', 'Enter VIP giveaways for free Tokens. Winners are drawn automatically when a giveaway ends.'],
     ['support', 'Priority Support', 'Your support tickets go to the top of the staff queue and are marked VIP, on the website and in Discord.'],
-    ['autowin', 'Faster Unanswered Wins', 'If you report a result and the other side never answers, the win is yours after ' + s.vipAutoWinMinutes + ' minutes instead of ' + s.autoWinMinutes + '.'],
+    ['autowin', 'Faster Result Deadline', 'When anyone in your match has VIP, the other team has 3 minutes to report the result instead of 5. After that, the reported result counts.'],
     ['matches', 'Multiple Matches at the Same Time', 'Have up to ' + s.vipMatchLimit + ' unfinished matches at once. Without VIP it is ' + s.normalMatchLimit + '.']
   ];
 }
@@ -648,5 +639,5 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
 module.exports = { SHOP_SLOTS, catalog, LEGACY_AVATARS, fxClass, backgroundFx, titleHtml, rarityLabel, ROTATION_TYPES, ROTATION_DEFAULTS, rotationSettings, rotationWindow, lineup, onSale, basePrice, itemKey, itemStatus, validTimeZone, dayKey, extendVip, setVipAutoRenew, renewVips, deliverSku, revokeSku, giveItem, BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
   RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
   findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip,
-  SHOP_DEFAULTS, shopSettings, matchLimitFor, autoWinMs, STARTER_AVATARS, randomStarterAvatar, allCosmetics, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool
+  SHOP_DEFAULTS, shopSettings, matchLimitFor, STARTER_AVATARS, randomStarterAvatar, allCosmetics, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool
 };

@@ -1,16 +1,19 @@
-// Staff roles and permissions. Three roles, lowest to highest: Admin < Mod < Owner.
+// Staff roles and permissions. Three roles, lowest to highest: Staff < Moderator < Admin
+// (stored as 'admin', 'mod' and 'owner'; only the names shown to people changed in October 2026).
 // The owner has every permission. What Admins and Mods may do is set by the owner per role
 // (settings.rolePermissions) and can be changed per person (user.permissionOverrides).
 
 const ROLES = ['admin', 'mod', 'owner'];
 const RANK = { admin: 1, mod: 2, owner: 3 };
-const ROLE_LABELS = { admin: 'Admin', mod: 'Mod', owner: 'Owner' };
+const ROLE_LABELS = { admin: 'Staff', mod: 'Moderator', owner: 'Admin' };
+// Short badges in match chat: [STAFF] teal, [MOD] navy, [ADMIN] orange/gold.
+const CHAT_BADGES = { admin: 'STAFF', mod: 'MOD', owner: 'ADMIN' };
 
 // [key, label, what it allows]
 const PERMISSIONS = [
   ['admin_panel', 'Staff panel', 'Open the staff overview, the players list and staff search.'],
   ['support', 'Support tickets', 'Reply to, claim and resolve support tickets, and answer Call staff in matches.'],
-  ['disputes', 'Match decisions', 'Pause or extend evidence, award a side, or refund a disputed match.'],
+  ['disputes', 'Match decisions', 'Admin → Match Disputes: claim cases, review proof, require rematches, award a side or refund a disputed match.'],
   ['chat_restrict', 'Warnings and chat', 'Restrict match chat, write staff notes and warn players.'],
   ['suspend_ban', 'Suspend and ban', 'Restrict, suspend, block and unblock accounts, and hide profiles.'],
   ['tokens', 'Give or remove Tokens', 'Add or remove Tokens from a player\'s balance.'],
@@ -27,13 +30,15 @@ const PERMISSIONS = [
   ['platform', 'Platform settings', 'Fees, limits, timers, games, rules, prices and maintenance.'],
   ['shop', 'Shop settings', 'Shop rotation (reset time, what is on sale, featured items, item prices) and Shop & VIP prices.'],
   ['audit', 'Audit log', 'Read the audit log of every staff action.'],
-  // Added later: off for Admin and Mod until the owner switches them on (Roles page).
+  // Added later: off for Staff and Moderator until the owner switches them on (Roles page).
   ['match_control', 'Match control', 'Admin → Matches: cancel any match or give the win to a side (with a reason).'],
   ['ticket_tools', 'Ticket queue tools', 'Put unclaimed tickets on hold and close them without claiming (with a reason).'],
   ['ticket_takeover', 'Take over tickets', 'Take over a ticket another staff member already claimed.'],
   ['delete_content', 'Delete old content', 'Delete finished giveaways and past tournaments from the lists.'],
   ['view_ips', 'See IP addresses', 'See players\' IP addresses in Admin → Players.'],
   ['view_balances', 'See Token balances', 'See players\' Token balances in Admin → Players.'],
+  ['country_override', 'Country override', 'Admin → Players: confirm or correct a player\'s country after checking evidence (reason required, audited).'],
+  ['gift_store', 'Gift card store', 'Admin → Gift card store: add and edit store gift cards, pictures and codes.'],
   ['finance_view', 'Finance (view)', 'Open Admin → Finance to read settings, grants and the launch checklist. Changes stay owner only.'],
   ['finance_withdrawal_review', 'Review withdrawals', 'Approve, hold or reject withdrawals waiting for review. Never marks a payout as paid.'],
   ['finance_risk', 'Risk holds', 'Clear review holds on cash winnings after checking them.'],
@@ -155,4 +160,4 @@ function setRole(user, role) {
   return user;
 }
 
-module.exports = { staffWith, setRole, ROLES, RANK, ROLE_LABELS, PERMISSIONS, PERMISSION_KEYS, OWNER_ONLY, DEFAULT_ROLE_PERMISSIONS, roleOf, rankOf, isStaff, isOwner, rolePermissions, permissionsOf, can, canActOn, normalizeRoles };
+module.exports = { staffWith, setRole, ROLES, RANK, ROLE_LABELS, CHAT_BADGES, PERMISSIONS, PERMISSION_KEYS, OWNER_ONLY, DEFAULT_ROLE_PERMISSIONS, roleOf, rankOf, isStaff, isOwner, rolePermissions, permissionsOf, can, canActOn, normalizeRoles };

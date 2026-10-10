@@ -29,6 +29,8 @@ async function handle(ctx) {
     const body = await parseBody(req);
     const r = countries.setResidence(db, auth.user, body.country);
     if (!r.error) saveDb(db);
+    // The gift card store asks for the country when it cannot be confirmed, and returns there.
+    if (body.back === 'gift-cards') return redirect(res, '/gift-cards?msg=' + encodeURIComponent(r.error || 'Country saved. It stays unverified until where you connect from confirms it.') + (r.error ? '' : '&ok=1')), true;
     return redirect(res, '/settings?msg=' + encodeURIComponent(r.error || 'Country of residence saved.') + '#identity'), true;
   }
 

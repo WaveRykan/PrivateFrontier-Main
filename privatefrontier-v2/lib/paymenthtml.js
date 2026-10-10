@@ -18,7 +18,7 @@ const STATUS = { created: 'Waiting for payment', captured: 'Paid, clearing', set
 const METHODS = ['Visa', 'Mastercard', 'PayPal', 'Apple Pay', 'Google Pay', 'Local methods'];
 function gridCols(n) { return n <= 4 ? Math.max(1, n) : n % 4 === 0 ? 4 : n % 3 === 0 ? 3 : n === 5 ? 5 : 4; }
 function buyPage(db, user, open, message = '') {
-  const pkgs = payments.packages(db);
+  const pkgs = payments.forSale(db);
   const providers = Object.entries(payments.PROVIDERS).filter(([, p]) => p.enabled() && (p.live || process.env.NODE_ENV !== 'production'));
   const paused = Boolean(require('./financeAdmin').settings(db).emergencyPause);
   const off = open ? '' : ' disabled';
@@ -26,16 +26,16 @@ function buyPage(db, user, open, message = '') {
     ? 'Purchases are paused for a moment. Nothing is charged while they are paused.'
     : 'Token purchases open as soon as our payment provider activates TokenBlox. Nothing can be charged until then.';
   const cols = gridCols(pkgs.length);
-  const cards = pkgs.map((p, i) => `<label class="tb-buy-pkg"><input type="radio" name="packageId" value="${esc(p.id)}"${i === 0 ? ' checked' : ''}${off}><span class="tb-buy-pkg-coin">${base.tokenIcon('xl')}</span><b class="tb-buy-pkg-tokens">${esc(money(p.tokens))}</b>${p.bonusTokens ? `<em>+ ${esc(money(p.bonusTokens))} bonus</em>` : '<em class="tb-buy-pkg-none">&nbsp;</em>'}<span class="tb-buy-pkg-price">${usd(p.priceCents)}</span></label>`).join('');
+  const cards = pkgs.map((p, i) => `<label class="tb-buy-pkg"><input type="radio" name="packageId" value="${esc(p.id)}"${i === 0 ? ' checked' : ''}${off}><span class="tb-buy-pkg-coin">${base.tokenIcon('xl')}</span><b class="tb-buy-pkg-tokens">${esc(money(p.tokens))}</b>${p.bonusTokens ? `<em>+ ${esc(money(p.bonusTokens))} bonus</em>` : '<em class="tb-buy-pkg-none">&nbsp;</em>'}<span class="tb-buy-pkg-price">${usd(p.priceCents)}${payments.packageFeeCents(db, p) ? `<small>incl. ${usd(payments.packageFeeCents(db, p))} fee</small>` : ''}</span></label>`).join('');
   const payWith = providers.length > 1
     ? `<div class="tb-buy-choice">${providers.map(([k, p], i) => `<label class="seg-opt"><input type="radio" name="provider" value="${esc(k)}"${i === 0 ? ' checked' : ''}${off}><span>${esc(p.label)}</span></label>`).join('')}</div>`
     : providers.length === 1 ? `<input type="hidden" name="provider" value="${esc(providers[0][0])}"><p class="tb-buy-line">${esc(providers[0][1].label)}</p>` : '<p class="tb-buy-line">Secure checkout by Xsolla</p>';
   const body = `<form class="panel tb-buy" method="post" action="/wallet/buy"><div class="panel-body">
       ${reason ? `<div class="tb-buy-closed" role="status"><b>Not on sale yet</b><span>${esc(reason)}</span></div>` : ''}
-      <section class="tb-buy-step"><h3>1. Choose a package</h3><div class="tb-buy-grid" style="--cols:${cols}">${cards || '<p class="muted">No packages are on sale.</p>'}</div><p class="tb-buy-rate">1 Token = $1 USD</p></section>
+      <section class="tb-buy-step"><h3>1. Choose a package</h3><div class="tb-buy-grid" style="--cols:${cols}">${cards || '<p class="muted">No packages are on sale.</p>'}</div><p class="tb-buy-rate">1 Token = $1 USD of value. The fee on each package is what you pay above the Tokens' value.</p></section>
       <section class="tb-buy-step"><h3>2. For</h3><div class="tb-buy-choice"><label class="seg-opt"><input type="radio" name="kind" value="tokens" checked${off}><span>My wallet</span></label><label class="seg-opt"><input type="radio" name="kind" value="giftcard"${off}><span>A gift card code</span></label></div></section>
       <section class="tb-buy-step"><h3>3. Pay</h3>${payWith}<ul class="tb-buy-methods" aria-label="Payment methods">${METHODS.map((m) => `<li>${esc(m)}</li>`).join('')}</ul><p class="tb-buy-note">The secure payment page shows the methods available in your country. Card details never reach TokenBlox.</p></section>
-      <ul class="tb-buy-rules"><li>Tokens are added only after the payment provider confirms the payment to TokenBlox.</li><li>Tokens are used on TokenBlox only and can't be withdrawn or exchanged for money.</li><li>Any payment fee or tax is shown before you pay.</li></ul>
+      <ul class="tb-buy-rules"><li>Tokens are added only after the payment provider confirms the payment to TokenBlox.</li><li>Tokens are used on TokenBlox only and can't be withdrawn or exchanged for money.</li><li>Any payment fee or tax is shown before you pay. Where the payment provider charges VAT or sales tax, it shows it at checkout and it is never added twice.</li></ul>
       <label class="check-inline"><input type="checkbox" name="acceptTerms" value="1" required${off}><span>I accept the <a href="/terms/money/payments">payment and wallet terms</a>.</span></label>
       <button class="primary big tb-buy-submit" type="submit"${off}>${open ? 'Continue to secure payment' : 'Not on sale yet'}</button>
     </div></form>`;

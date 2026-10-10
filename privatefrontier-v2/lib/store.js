@@ -48,7 +48,7 @@ function defaultDb() {
       resultDelaySeconds: 120,
       resultSubmissionTimeoutSeconds: 600,
       readyTimeoutSeconds: 600,
-      disputeEvidenceSeconds: 180,
+      disputeEvidenceSeconds: 300,
       teamInviteExpiryHours: 72,
       privateMatchExpiryMinutes: 60,
       openMatchExpiryMinutes: 20,
@@ -173,6 +173,8 @@ function normalizeDb(db) {
 
   // Uploaded profile backgrounds join the Shop catalog (lib/shop.js).
   require('./shop').registerCustomBackgrounds(db);
+  // Gift card store (lib/giftshop.js): adds the starter catalog once.
+  require('./giftshop').state(db);
   // Staff roles (Admin < Mod < Owner). Keeps user.isAdmin as "is any kind of staff".
   require('./roles').normalizeRoles(db);
 
@@ -678,6 +680,20 @@ function audit(db, { actorUserId = null, actorDiscordId = null, action, targetTy
   db.auditLog.push(event);
   return event;
 }
+// Notifications are deleted for good 24 hours after they were sent (owner decision). Run from the
+// server tick, at most once a minute. Discord DMs only go out for the last 30 minutes, so this
+// never drops one that is still waiting.
+const NOTIFICATION_KEEP_MS = 24 * 3600000;
+let lastNotificationPrune = 0;
+function pruneNotifications(db, nowMs = Date.now()) {
+  if (nowMs - lastNotificationPrune < 60000) return false;
+  lastNotificationPrune = nowMs;
+  const list = db.notifications || [], cut = nowMs - NOTIFICATION_KEEP_MS;
+  const kept = list.filter((n) => Date.parse(n.createdAt || 0) >= cut);
+  if (kept.length === list.length) return false;
+  db.notifications = kept;
+  return true;
+}
 function notify(db, userId, type, title, message = '', href = '') {
   if (!userId) return null;
   const user = userById(db, userId);
@@ -930,6 +946,7 @@ const MAINTENANCE_FEATURES = {
   transactions: { label: 'Token transactions', help: 'Sensitive account changes such as connection fees, Token requests and gift cards.' },
   tokenRequests: { label: 'Token requests', help: 'The Purchase Tokens request form only.' },
   giftCards: { label: 'Gift card redemption', help: 'Players keep their codes and can redeem later.' },
+  giftStore: { label: 'Gift card store', help: 'Buying gift cards from the store. Bought codes stay visible.' },
   profileEdits: { label: 'Profile edits', help: 'Display name, bio and identity changes.' },
   shop: { label: 'Shop & VIP', help: 'Buying profile items and VIP. Owned items keep working.' },
   tips: { label: 'Tips', help: 'Sending Tokens to other players.' }
@@ -947,4 +964,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { REQUEST_ONLY_USER_FIELDS, markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

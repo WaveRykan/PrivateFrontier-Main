@@ -420,16 +420,34 @@ module.exports = function buildPreviewDb(appDir) {
   const leaked = giftCards.createGiftCards(db, admin, { amountTokens: 50, label: 'Leaked test code' }).cards[0];
   giftCards.setGiftCardDisabled(db, admin, leaked.id, true, 'Posted publicly');
 
+  // ---------- Gift card store (preview only: dummy codes and dummy backed Tokens) ----------
+  // Codes are stored encrypted, so the seed uses the sandbox's own key file (data/ledger.key), the
+  // same one the sandbox server loads.
+  require(path.join(appDir, 'lib', 'security.js')).useKeyFile();
+  const giftshop = require(path.join(appDir, 'lib', 'giftshop.js'));
+  // Preview only: the dummy codes "work" where listed here (real cards: wherever the supplier says).
+  const previewWhere = { 'Steam Wallet ($20)': 'GLOBAL', 'Discord Nitro (1 month)': 'GLOBAL', 'Netflix ($25)': 'US', 'Binance USDT ($25)': 'R:eu', 'Amazon.com ($25)': 'US', 'Uber Eats ($25)': 'US', 'Apple Gift Card ($25)': 'US', 'Airbnb ($50)': 'US' };
+  for (const [name, n] of [['Steam Wallet ($20)', 3], ['Discord Nitro (1 month)', 5], ['Netflix ($25)', 2], ['Binance USDT ($25)', 2], ['Amazon.com ($25)', 2], ['Uber Eats ($25)', 1], ['Apple Gift Card ($25)', 1], ['Airbnb ($50)', 1]]) {
+    const card = giftshop.state(db).cards.find((c) => c.name === name);
+    giftshop.confirmRegion(db, admin, card.id, previewWhere[name]);
+    giftshop.addCodes(db, admin, card.id, Array.from({ length: n }, (_, i) => 'PREVIEW-' + card.brand.replace(/\W/g, '').toUpperCase() + '-' + String(i + 1).padStart(4, '0')).join('\n'));
+  }
+  require(path.join(appDir, 'lib', 'finance.js')).creditBacked(db, { userId: U.Vortex.id, amountCents: 6000, type: 'funded_grant', fromAccount: 'provider:preview:settled', fundingRef: 'preview_dummy_backed', note: 'Preview dummy backed Tokens' });
+  giftshop.buy(db, U.Vortex, giftshop.state(db).cards.find((c) => c.name === 'Discord Nitro (1 month)').id, { requestKey: 'preview-seed-nitro' });
+
   db.settings.shop = shopBeforeSeed;
   db.settings.finance = financeBeforeSeed;
-  // Dummy Token packages so the Buy Tokens page shows a real shop (sandbox prices, 1 Token = $1).
-  db.settings.finance = { ...(db.settings.finance || {}), packages: [5, 10, 25, 50].map((n) => ({ id: 'pkg_' + n, tokens: n * 100, priceCents: n * 100, bonusTokens: 0, active: true })) };
+  // The owner's Token packages (October 2026), so the Buy Tokens page shows the real shop.
+  db.settings.finance = { ...(db.settings.finance || {}), packages: [[5, 599], [10, 1299], [20, 2399], [50, 5699], [100, 11099]].map(([n, cents]) => ({ id: 'pkg_' + n, tokens: n * 100, priceCents: cents, bonusTokens: 0, active: true, xsollaSku: 'tokenblox_' + n })) };
   if (db.settings.shop === undefined) delete db.settings.shop;
 
   // The seed moves dates and match ids after writing ledger entries, so their seals no longer
   // match. Drop them: the server seals the whole dummy ledger on its first load.
   for (const e of db.ledger) delete e.seal;
   delete db.ledgerSeal;
+  // Journal entries written after the gift card store's key was loaded are sealed; drop those
+  // too, so the server seals the whole dummy journal in one chain on its first load.
+  for (const e of db.finance?.journal || []) delete e.seal;
 
   // ---------- Sessions (preview personas only) ----------
   const meta = { ip: '127.0.0.1', userAgent: 'TokenBlox preview' };

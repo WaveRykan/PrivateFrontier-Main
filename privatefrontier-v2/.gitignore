@@ -13,3 +13,6 @@ data/backups/
 data/backgrounds/
 data/*.broken-*
 data/*.before-restore-*
+
+# Uploaded files (support tickets, match chat proof) are player data, never committed
+data/uploads/

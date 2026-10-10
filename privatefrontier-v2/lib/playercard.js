@@ -1,6 +1,6 @@
 // Player card (the pop-up you get when clicking a username), Compare, and player search.
 // Everything is computed from settled matches and the Token ledger, so it is always current.
-const { matchPlayerIds, streakOf } = require('./store');
+const { matchPlayerIds, streakOf, memo } = require('./store');
 const progression = require('./progression');
 const shop = require('./shop');
 
@@ -78,13 +78,16 @@ function playerStats(db, userId, period = 'all', idx = null) {
 }
 
 // Position on the Rating leaderboard among ranked players (null while still in placement).
+// A player's rank is their place on the rating leaderboard (#1 = highest rating). Players still
+// in their placement matches, staff, banned and hidden players have no rank (null). Same players
+// and order as the rating leaderboard (lib/html.js buildLeaderboardRows), so #N matches its row.
 function rankPosition(db, user) {
-  const tier = progression.tierFor(user);
-  if (tier.key === 'unranked') return null;
-  const ranked = (db.users || []).filter((u) => !u.isAdmin && !u.bannedAt && !u.leaderboardHiddenAt && progression.tierFor(u).key !== 'unranked');
-  ranked.sort((a, b) => progression.ratingOf(b) - progression.ratingOf(a) || String(a.username).localeCompare(String(b.username)));
-  const index = ranked.findIndex((u) => u.id === user.id);
-  return index < 0 ? null : index + 1;
+  const order = memo(db, 'rankPositions', () => {
+    const ranked = (db.users || []).filter((u) => !u.isAdmin && !u.bannedAt && !u.leaderboardHiddenAt && !u.profileHiddenAt && progression.tierFor(u).key !== 'unranked');
+    ranked.sort((a, b) => progression.ratingOf(b) - progression.ratingOf(a) || String(a.username).localeCompare(String(b.username)));
+    return new Map(ranked.map((u, i) => [u.id, i + 1]));
+  });
+  return order.get(user?.id) || null;
 }
 
 // Head-to-head between the viewer and another player (opposite sides only).

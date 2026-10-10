@@ -85,7 +85,7 @@ function nodeBox(db, t, node, user) {
     const name = tournamentEngine.entrantName(db, t, id);
     const won = node?.winnerEntrantId === id && node.status !== 'bye';
     const lost = node?.loserEntrantId === id;
-    const mine = tournamentEngine.entrantPlayerIds(db, t, id).includes(user.id);
+    const mine = Boolean(user) && tournamentEngine.entrantPlayerIds(db, t, id).includes(user.id);
     return `<div class="td-slot${won ? ' won' : ''}${lost ? ' lost' : ''}${mine ? ' mine' : ''}" data-name="${esc(name.toLowerCase())}"><span class="td-av">${esc(name.slice(0, 1).toUpperCase())}</span><b>${esc(name)}</b>${won ? `<i class="td-win" title="Winner">${ICONS.trophy}</i>` : ''}</div>`;
   };
   if (!node) return `<div class="td-node td-node-empty">${side(null)}${side(null)}</div>`;
@@ -279,8 +279,8 @@ function settingsForm(db, t = null, { action = '/admin/tournaments', submit = 'C
 function tournamentDetailPage(db, user, t, flash = '') {
   const B = base();
   tournamentEngine.ensureTournament(t);
-  const entrant = t.entrants.find((item) => tournamentEngine.entrantPlayerIds(db, t, item.id).includes(user.id)) || null;
-  const ownedTeams = (db.teams || []).filter((team) => team.ownerId === user.id && (team.memberIds || []).length === 2);
+  const entrant = user ? t.entrants.find((item) => tournamentEngine.entrantPlayerIds(db, t, item.id).includes(user.id)) || null : null;
+  const ownedTeams = user ? (db.teams || []).filter((team) => team.ownerId === user.id && (team.memberIds || []).length === 2) : [];
   const max = t.maxEntrants || t.maxPlayers || 0;
   const registered = t.entrants.filter((e) => !['withdrawn'].includes(String(e.status))).length;
   const ladder = tournamentEngine.isLadderFormat(t);
@@ -382,7 +382,7 @@ function tournamentDetailPage(db, user, t, flash = '') {
   const body = `<main class="app-shell td">${head}${stats}${action}${['completed', 'cancelled'].includes(String(t.status)) ? '' : B.recordTip('tournament')}
     <section class="td-tabs-wrap" data-tabset="hash"><nav class="td-tabs" role="tablist">${tabs.map(([k, l], i) => `<button type="button" role="tab" data-tab="${k}" class="${i === 0 ? 'active' : ''}" aria-selected="${i === 0}">${esc(l)}${k === 'staff' && (t.needsAdmin || (t.scheduleMissedAt && preStart)) ? ' <i class="td-alert" title="Needs staff"></i>' : ''}</button>`).join('')}</nav>${tabs.map(([k, , html], i) => `<div class="td-panel" data-tab-panel="${k}"${i === 0 ? '' : ' hidden'}>${html}</div>`).join('')}</section>
     <script nonce="${CSP_MARK}" data-soft>(()=>{document.querySelectorAll('[data-td-search]').forEach(input=>input.addEventListener('input',()=>{const q=input.value.trim().toLowerCase();const scope=input.closest('.td-card')||document;scope.querySelectorAll('[data-name]').forEach(el=>{const hit=q&&el.dataset.name.includes(q);el.classList.toggle('td-hit',Boolean(hit));el.classList.toggle('td-dim',Boolean(q)&&!hit)});const first=scope.querySelector('.td-hit');if(first)first.scrollIntoView({block:'nearest',inline:'center',behavior:'smooth'})}))})()</script></main>`;
-  return B.layout({ title: t.title, user, active: 'tournaments', flash, body });
+  return B.layout({ title: t.title, user, active: 'tournaments', flash, body, guest: true });
 }
 
 // ---------- Staff tab ----------

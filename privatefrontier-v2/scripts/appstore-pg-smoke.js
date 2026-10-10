@@ -287,11 +287,11 @@ const ok = (name, detail = {}) => { results.push({ name, ...detail }); console.l
         const server = await H.startServer(site.dir, port, { LEDGER_SECRET: process.env.LEDGER_SECRET, TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: 'apg-testpay-secret-0123456789' });
         const request = H.client(port);
         const login = await request('GET', '/login');
-        const dash = await request('GET', '/dashboard', seed.sessions.player);
+        const dash = await request('GET', '/matches', seed.sessions.player);
         const admin2 = await request('GET', '/admin', seed.sessions.admin);
         const { stopServer } = H; await stopServer(server);
         assert.equal(login.status, 200, 'sign-in page');
-        assert.equal(dash.status, 200, 'a player\'s home page');
+        assert.equal(dash.status, 200, 'a player\'s Matches page');
         assert.equal(admin2.status, 200, 'the admin overview');
         const security = require(path.join(site.dir, 'lib', 'security.js'));
         const issues = H.seriousIssues(security, JSON.parse(fs.readFileSync(site.dbFile, 'utf8')));

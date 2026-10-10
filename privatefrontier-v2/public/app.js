@@ -9,6 +9,7 @@
     discord: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.3 5.3A16.6 16.6 0 0 0 15.2 4l-.5 1a15 15 0 0 0-5.4 0l-.5-1a16.5 16.5 0 0 0-4.1 1.3C2.1 9.2 1.4 13 1.7 16.8a16.7 16.7 0 0 0 5 2.6l1.1-1.7a10.8 10.8 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11 0l.4.3c-.5.3-1.1.6-1.7.8l1.1 1.7a16.6 16.6 0 0 0 5-2.6c.4-4.4-.6-8.2-3-11.5zM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z"/></svg>',
     roblox: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5.2 2 2 18.8 18.8 22 22 5.2zm8.6 12.8-4.6-.9.9-4.6 4.6.9z"/></svg>',
     heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.4-9.3C1.2 8.2 3.4 4.5 7 4.5c2 0 3.3 1 5 2.8 1.7-1.8 3-2.8 5-2.8 3.6 0 5.8 3.7 4.4 7.2C19.5 16.4 12 21 12 21z"/></svg>',
+    trophy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4"/></svg>',
     chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
     trophy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM17 5h3a3 3 0 0 1-3 4M7 5H4a3 3 0 0 0 3 4"/></svg>',
     target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>',
@@ -59,8 +60,8 @@
 
   function renderCard(d) {
     const s = d.stats, lossPct = s.matches ? Math.round((s.losses / s.matches) * 100) : 0;
-    const rankChip = d.rank ? `<span class="tb-chip gold">${icons.chart} Rank #${d.rank}</span>` : `<span class="tb-chip">${esc(d.tier.name)}${d.tier.key === 'unranked' ? ' · ' + (d.tier.placement || 0) + '/' + (d.tier.needed || 5) + ' placement' : ''}</span>`;
-    const tierChip = d.rank ? `<span class="tb-chip">${esc(d.tier.name)} · ${esc(d.tier.rating)}</span>` : '';
+    const rankChip = d.rank ? `<span class="tb-chip gold">${icons.trophy} Rank #${d.rank}</span>` : `<span class="tb-chip">Unranked${d.tier.key === 'unranked' ? ' · ' + (d.tier.placement || 0) + '/' + (d.tier.needed || 5) + ' placement' : ''}</span>`;
+    const tierChip = d.rank ? `<span class="tb-chip">${esc(d.tier.rating)} rating</span>` : '';
     const links = `${d.discord ? `<button class="tb-icon discord" type="button" data-copy-discord="${esc(d.discord.id)}" title="Copy Discord ID">${icons.discord}</button>` : ''}${d.roblox ? `<a class="tb-icon roblox" href="${esc(d.roblox.profileUrl)}" target="_blank" rel="noopener" title="Roblox: ${esc(d.roblox.username)}">${icons.roblox}</a>` : ''}`;
     const actions = d.self ? `<a class="button secondary small no-card" href="/profile">Open your profile</a>`
       : `<button class="button secondary small" type="button" data-compare="${esc(d.username)}">${icons.chart} Compare</button>${window.TokenBloxTips ? `<button class="button tip small" type="button" data-tip="${esc(d.username)}">${coin} Tip</button>` : ''}`;
@@ -422,9 +423,14 @@
       actions: [['Open the Shop', '/shop?tab=stickers', 'primary']]
     },
     roblox_required: {
-      tone: 'warn', title: 'Verify your Roblox account first',
-      text: 'You need a linked Roblox account to play, join matches, buy in the Shop, use teams and everything else on TokenBlox. It takes a minute with Bloxlink.',
-      actions: [['Verify Roblox', '/connections/roblox', 'primary']]
+      tone: 'warn', title: 'Connect Roblox Account',
+      text: 'Connect your Roblox account to continue.',
+      actions: [['Connect', 'roblox', 'primary']]
+    },
+    login_required: {
+      tone: 'info', title: 'Login Required',
+      text: 'Log in with Discord to continue.',
+      actions: [['Login with Discord', 'login', 'primary discord-login']]
     },
     bad_name: {
       tone: 'warn', title: 'That name cannot be used',
@@ -452,7 +458,10 @@
   const close = document.createElement('button'); close.type = 'submit'; close.className = 'secondary';
   row.appendChild(close);
   for (const [label, href, cls] of def.actions) {
-    const target = href === 'ref' ? safeRef : href;
+    // 'login' and 'roblox' go to the existing Discord sign-in / Roblox verification and come
+    // back to the page the player wanted (ref) afterwards.
+    const back = safeRef || here();
+    const target = href === 'ref' ? safeRef : href === 'login' ? '/auth/discord?next=' + encodeURIComponent(back) : href === 'roblox' ? '/connections/roblox?from=settings&next=' + encodeURIComponent(back) : href;
     if (!target) continue;
     const a = document.createElement('a'); a.className = 'button ' + cls; a.href = target; a.textContent = label;
     row.appendChild(a);
@@ -466,6 +475,7 @@
   dlg.showModal();
   }
   window.pfShowPopup = show;
+  function here() { return location.pathname + location.search; }
   const fromAddress = () => {
     const params = new URLSearchParams(location.search);
     const key = params.get('popup');
@@ -482,7 +492,7 @@
   // No linked Roblox account: any action (except linking Roblox, setup, support, notifications
   // and signing out) shows the pop-up right away. The server refuses these actions as well.
   {
-    const free = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/|guide\/dismiss$)/;
+    const free = new RegExp(document.body.dataset.robloxFree || '^$');
     window.addEventListener('submit', (e) => {
       if (document.body.dataset.needsRoblox !== '1') return;
       const f = e.target;
@@ -491,7 +501,35 @@
       try { path = new URL((e.submitter && e.submitter.getAttribute('formaction')) || f.getAttribute('action') || location.pathname, location.href).pathname; } catch {}
       if (free.test(path)) return;
       e.preventDefault(); e.stopImmediatePropagation();
-      show('roblox_required');
+      show('roblox_required', here());
+    }, true);
+    // The Connect link in the warning banner comes back to this page after verifying.
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest('a[data-roblox-connect]');
+      if (a) a.href = '/connections/roblox?from=settings&next=' + encodeURIComponent(here());
+    }, true);
+  }
+  // Guests: anything that needs an account shows "Login Required" instead of leaving the page.
+  // The server refuses these as well (requireUser), so this only saves a round trip.
+  {
+    const guest = () => document.body.dataset.guest === '1';
+    document.addEventListener('click', (e) => {
+      if (!guest()) return;
+      const login = e.target.closest('a[data-login-link]');
+      if (login) { login.href = '/auth/discord?next=' + encodeURIComponent(here()); return; }
+      const el = e.target.closest('[data-login-required]');
+      if (!el) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      let ref = here();
+      try { const u = new URL(el.getAttribute('href') || '', location.href); if (u.origin === location.origin && el.getAttribute('href')) ref = u.pathname + u.search; } catch {}
+      show('login_required', ref);
+    }, true);
+    window.addEventListener('submit', (e) => {
+      if (!guest()) return;
+      const f = e.target;
+      if (!(f instanceof HTMLFormElement) || String(f.method).toLowerCase() !== 'post') return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      show('login_required', here());
     }, true);
   }
 })();
@@ -572,6 +610,13 @@
       if (field) navigator.clipboard?.writeText(location.origin + field.value).then(() => { ref.textContent = 'Copied!'; });
     }
   });
+  // /wallet#tokens-tip (settings search, links) opens the Wallet pop-up on that tab.
+  const openTokenPop = () => {
+    const m = /^#tokens-(buy|tip|redeem)$/.exec(location.hash), dlg = m && document.getElementById('tokenPop');
+    if (!dlg || dlg.open) return;
+    dlg.showModal(); dlg.querySelector('[data-tab="' + m[1] + '"]')?.click();
+  };
+  openTokenPop(); document.addEventListener('pf:page', openTokenPop); window.addEventListener('hashchange', openTokenPop);
   document.addEventListener('change', (e) => {
     const auto = e.target.closest('[data-autosubmit]');
     if (auto && auto.form) { auto.form.requestSubmit ? auto.form.requestSubmit() : auto.form.submit(); return; }
@@ -881,4 +926,117 @@
   mark();
   addEventListener('hashchange', mark);
   document.addEventListener('pf:page', mark);
+})();
+
+// Place picker ([data-place-picker], Admin → Gift card store): one searchable field for Global,
+// regions and countries. The real value stays in the form field inside (codes separated by
+// commas), so the form still works without this script and the server checks every code.
+(() => {
+  const setup = (box) => {
+    const src = document.getElementById('placeOptions'), input = box.querySelector('.pp-value');
+    if (!src || !input || box.dataset.ready) return;
+    let all; try { all = JSON.parse(src.textContent); } catch { return; }
+    box.dataset.ready = '1';
+    const kinds = String(box.dataset.kinds || 'g,r,c').split(','), opts = all.filter((o) => kinds.includes(o.k));
+    const byValue = new Map(all.map((o) => [o.v, o]));
+    input.type = 'hidden';
+    const chips = document.createElement('div'), search = document.createElement('input'), list = document.createElement('div');
+    chips.className = 'pp-chips';
+    search.type = 'search'; search.className = 'pp-search'; search.autocomplete = 'off';
+    search.placeholder = 'Search countries' + (kinds.includes('r') ? ' and regions' : '');
+    search.setAttribute('aria-label', input.getAttribute('aria-label') || 'Search');
+    list.className = 'pp-list'; list.setAttribute('role', 'listbox'); list.hidden = true;
+    box.append(chips, search, list);
+    const values = () => input.value.split(',').map((x) => x.trim()).filter(Boolean);
+    let shown = [], active = 0;
+    const draw = () => {
+      const v = values();
+      chips.replaceChildren(...(v.length ? v.map((code) => {
+        const o = byValue.get(code), b = document.createElement('button');
+        b.type = 'button'; b.className = 'pp-chip' + (o?.k === 'r' ? ' region' : o?.k === 'g' ? ' global' : '');
+        b.textContent = (o ? o.l : code) + ' ×'; b.title = 'Remove';
+        b.addEventListener('click', () => { input.value = values().filter((x) => x !== code).join(', '); draw(); });
+        return b;
+      }) : [Object.assign(document.createElement('span'), { className: 'pp-empty', textContent: box.dataset.empty || 'None' })]));
+    };
+    const show = () => {
+      const q = search.value.trim().toLowerCase(), have = new Set(values());
+      shown = opts.filter((o) => !have.has(o.v) && (!q || o.l.toLowerCase().includes(q) || o.v.toLowerCase() === q)).slice(0, 8);
+      active = 0;
+      list.replaceChildren(...shown.map((o, i) => {
+        const d = document.createElement('div');
+        d.className = 'pp-opt' + (i === 0 ? ' active' : ''); d.setAttribute('role', 'option'); d.textContent = o.l;
+        d.addEventListener('mousedown', (e) => { e.preventDefault(); pick(o); });
+        return d;
+      }));
+      list.hidden = !shown.length || document.activeElement !== search;
+    };
+    // Global means every country, so it replaces the other places (and the other way round).
+    const pick = (o) => {
+      input.value = (o.v === 'GLOBAL' ? ['GLOBAL'] : values().filter((x) => x !== 'GLOBAL').concat(o.v)).join(', ');
+      search.value = ''; draw(); show();
+    };
+    search.addEventListener('input', show);
+    search.addEventListener('focus', show);
+    search.addEventListener('blur', () => { list.hidden = true; });
+    search.addEventListener('keydown', (e) => {
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && shown.length) {
+        e.preventDefault();
+        active = (active + (e.key === 'ArrowDown' ? 1 : shown.length - 1)) % shown.length;
+        [...list.children].forEach((c, i) => c.classList.toggle('active', i === active));
+      } else if (e.key === 'Enter' && shown.length && !list.hidden) { e.preventDefault(); pick(shown[active]); }
+      else if (e.key === 'Backspace' && !search.value && values().length) { input.value = values().slice(0, -1).join(', '); draw(); }
+    });
+    draw();
+  };
+  const init = () => document.querySelectorAll('[data-place-picker]').forEach(setup);
+  init(); document.addEventListener('pf:page', init);
+})();
+
+// Withdraw form: the fee and the payout, worked out the same way as the server
+// (economy.withdrawalQuote: fee = fixed + percent of the amount, rounded half up, in cents).
+// The payout shown is sent back and the server refuses the withdrawal if its own figure differs.
+(() => {
+  const usd = (c) => '$' + (c / 100).toFixed(2);
+  const setup = (form) => {
+    if (form.dataset.quoteReady) return; form.dataset.quoteReady = '1';
+    const amount = form.querySelector('input[name="amount"]'), line = form.querySelector('[data-quote-line]'), quoted = form.querySelector('input[name="quotedPayoutCents"]');
+    const fixed = Number(form.dataset.feeFixed) || 0, pct = Number(form.dataset.feePercent) || 0, wBps = Number(form.dataset.withholdingBps) || 0;
+    const update = () => {
+      const cents = Math.round(Number(amount.value) * 100);
+      if (!Number.isSafeInteger(cents) || cents <= 0) { quoted.value = ''; form.dataset.confirm = 'Enter an amount to see the fee and what you receive.'; return; }
+      const fee = Math.min(cents, fixed + Math.floor((cents * pct * 100 + 5000) / 10000));
+      const withheld = Math.min(cents - fee, Math.round(cents * wBps / 10000));
+      const payout = cents - fee - withheld;
+      quoted.value = String(payout);
+      const text = 'Withdraw ' + usd(cents) + ': fee ' + usd(fee) + (withheld ? ', tax withholding ' + usd(withheld) : '') + ', you receive ' + usd(payout) + '.';
+      if (line) line.textContent = text;
+      form.dataset.confirmTitle = 'Confirm withdrawal';
+      form.dataset.confirm = text + ' The amount is reserved at once and can\'t be used in matches while it is processed.';
+    };
+    amount.addEventListener('input', update); update();
+  };
+  const init = () => document.querySelectorAll('form[data-withdraw-quote]').forEach(setup);
+  init(); document.addEventListener('pf:page', init);
+})();
+
+// Session presence (lib/auth.js): a staff session stays alive only while someone is using
+// TokenBlox, and dispute cases check that their owner is still there. A visible tab with mouse,
+// keyboard, touch or scroll activity in the last 5 minutes tells the server every 2 minutes; a
+// forgotten or hidden tab says nothing. Players are never signed out for inactivity.
+(() => {
+  if (document.body.dataset.signedIn !== '1') return;
+  let lastInput = Date.now(), lastSent = 0;
+  const INPUT_FRESH = 5 * 60000, EVERY = 2 * 60000;
+  const ping = () => {
+    if (document.visibilityState !== 'visible' || Date.now() - lastInput > INPUT_FRESH || Date.now() - lastSent < EVERY) return;
+    lastSent = Date.now();
+    fetch('/session/presence', { method: 'POST', credentials: 'same-origin', headers: { accept: 'application/json' }, keepalive: true }).catch(() => {});
+  };
+  const seen = () => { lastInput = Date.now(); if (Date.now() - lastSent >= EVERY) ping(); };
+  for (const type of ['pointerdown', 'keydown', 'touchstart', 'wheel', 'scroll']) window.addEventListener(type, seen, { passive: true, capture: true });
+  let moved = 0;
+  window.addEventListener('pointermove', () => { if (Date.now() - moved > 20000) { moved = Date.now(); seen(); } }, { passive: true });
+  document.addEventListener('visibilitychange', ping);
+  setInterval(ping, 60000);
 })();

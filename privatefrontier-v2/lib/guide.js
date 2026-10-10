@@ -20,7 +20,6 @@ function steps(db, user) {
   const mine = matchesOf(db, user.id);
   const started = mine.some((m) => m.startedAt || ['active', 'confirming', 'disputed', 'staff_review', 'settled'].includes(m.status));
   const finished = mine.some((m) => m.status === 'settled');
-  const tiers = progression.TIERS.filter((t) => t.min > 0).map((t) => t.name + ' ' + t.min).join(', ');
   const tier = progression.tierFor(user);
   return [
     { title: 'Sign in with Discord', text: 'Done. TokenBlox uses your Discord account; no password to remember.', done: true },
@@ -29,7 +28,7 @@ function steps(db, user) {
     { title: 'Find or create a match', text: 'Join an open match on Matches, or create your own with the rules you want.', done: mine.length > 0, href: '/matches', cta: 'Matches' },
     { title: 'Join and press Ready', text: 'When both sides press Ready the match starts and the opponent is shown.', done: started, href: '/matches', cta: 'Open' },
     { title: 'Play and report the result', text: 'Record your game, then both captains report the winner. Disagreements go to staff.', done: finished, href: '/history', cta: 'History' },
-    { title: 'Ranks and progression', text: 'Your first ' + progression.PLACEMENT_MATCHES + ' matches place you; then wins raise your rating (' + tiers + ').' + (tier.key === 'unranked' ? '' : ' You are ' + tier.name + '.'), done: tier.key !== 'unranked', href: '/leaderboard?metric=rating', cta: 'Leaderboard' },
+    { title: 'Ranks and progression', text: 'Your first ' + progression.PLACEMENT_MATCHES + ' matches place you; then wins raise your rating and your rank on the leaderboard.' + (tier.key === 'unranked' ? '' : (() => { const pos = require('./playercard').rankPosition(db, user); return pos ? ' You are rank #' + pos + '.' : ''; })()), done: tier.key !== 'unranked', href: '/leaderboard?metric=rating', cta: 'Leaderboard' },
     { title: 'Need help?', text: 'Open a ticket any time: staff answer on the website and in Discord.', done: false, href: '/support', cta: 'Support', info: true }
   ];
 }

@@ -601,7 +601,7 @@ function isLocalPath(value) {
 // name is encoded so any language works (non-Latin names used to crash the response).
 function attachmentHeaders(file, size) {
   const mime = String(file.mime || 'application/octet-stream');
-  const inline = /^image\/(png|jpeg|gif|webp)$/.test(mime);
+  const inline = /^(image\/(png|jpeg|gif|webp)|video\/(mp4|webm))$/.test(mime);
   const name = String(file.name || 'attachment').replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 120) || 'attachment';
   const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
   return {

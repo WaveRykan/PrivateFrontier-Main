@@ -33,7 +33,7 @@ function rolesPage(db, user, message = '') {
   }).join('')).join('');
   const staffRow = (u) => {
     const role = roles.roleOf(u);
-    if (role === 'owner') return `<div class="staff-row"><span class="staff-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)} ${base.roleTag(u, true)}</b><small>Has every permission. There is only one owner.</small></span></span></div>`;
+    if (role === 'owner') return `<div class="staff-row"><span class="staff-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)} ${base.roleTag(u, true)}</b><small>Has every permission. There is only one Admin (the owner).</small></span></span></div>`;
     const own = roles.permissionsOf(db, u);
     const o = u.permissionOverrides || { grant: [], deny: [] };
     const overrides = roles.PERMISSIONS.filter(([k]) => !roles.OWNER_ONLY.has(k)).map(([key, label]) => {
@@ -44,7 +44,7 @@ function rolesPage(db, user, message = '') {
     return `<details class="staff-row"><summary><span class="staff-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)} ${base.roleTag(u, true)}</b><small>${own.size} permission${own.size === 1 ? '' : 's'}${own.has('tokens') ? ' · can give money' : ''} · last seen ${u.lastSeenAt ? t(u.lastSeenAt, 'relative') : 'never'}</small></span></span><span class="button secondary small">Edit</span></summary>
       <div class="staff-row-body">
         <form class="staff-role-form" method="post" action="/admin/roles/${esc(u.id)}/role" data-confirm="Change @${esc(u.username)}'s staff role?" data-confirm-tone="danger">
-          <label><span>Role</span><select name="role"><option value="admin" ${role === 'admin' ? 'selected' : ''}>Admin</option><option value="mod" ${role === 'mod' ? 'selected' : ''}>Mod</option><option value="none">Remove from staff</option></select></label>
+          <label><span>Role</span><select name="role"><option value="admin" ${role === 'admin' ? 'selected' : ''}>Staff</option><option value="mod" ${role === 'mod' ? 'selected' : ''}>Moderator</option><option value="none">Remove from staff</option></select></label>
           <button class="danger small" type="submit">Save role</button>
         </form>
         <form method="post" action="/admin/roles/${esc(u.id)}/role" data-confirm="Remove @${esc(u.username)} from staff? They lose every staff permission right away." data-confirm-tone="danger" data-confirm-title="Remove the role?"><input type="hidden" name="role" value="none"><button class="danger-outline small" type="submit">Remove role</button></form>
@@ -52,15 +52,15 @@ function rolesPage(db, user, message = '') {
       </div></details>`;
   };
   return base.layout({ title: 'Roles · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell roles-page">${notice(message)}
-    ${head(user, 'Roles and permissions', 'Staff ranks, lowest to highest: <b>Admin</b> &lt; <b>Mod</b> &lt; <b>Owner</b>. Staff can only act on players ranked below them. You decide what each role may do, and can change it for single people.')}
+    ${head(user, 'Roles and permissions', 'Staff ranks, lowest to highest: <b>Staff</b> &lt; <b>Moderator</b> &lt; <b>Admin</b>. Staff can only act on players ranked below them. You decide what each role may do, and can change it for single people.')}
     ${base.adminNav('roles', db, user)}
     <section class="panel roles-add"><div class="panel-head"><div><h3>Give someone a role</h3><span>They get the role's permissions right away and a notification.</span></div></div>
-      <form class="roles-add-form" method="post" action="/admin/roles/assign" data-confirm="Give this player a staff role? They will be able to use the staff pages their role allows." data-confirm-tone="danger"><label><span>Username</span><input name="username" maxlength="20" placeholder="e.g. Vortex" required autocomplete="off" data-role-lookup></label><input type="hidden" name="userId" value=""><label><span>Role</span><select name="role"><option value="admin">Admin</option><option value="mod">Mod</option></select></label><button class="danger" type="submit" data-role-submit disabled>Give role</button></form>
+      <form class="roles-add-form" method="post" action="/admin/roles/assign" data-confirm="Give this player a staff role? They will be able to use the staff pages their role allows." data-confirm-tone="danger"><label><span>Username</span><input name="username" maxlength="20" placeholder="e.g. Vortex" required autocomplete="off" data-role-lookup></label><input type="hidden" name="userId" value=""><label><span>Role</span><select name="role"><option value="admin">Staff</option><option value="mod">Moderator</option></select></label><button class="danger" type="submit" data-role-submit disabled>Give role</button></form>
       <div class="role-lookup" id="roleLookup" aria-live="polite"><p class="muted">Type a username to see the player before you give the role.</p></div>
     </section>
     <section class="panel"><div class="panel-head"><div><h3>Staff (${staff.length})</h3><span>Open a person to change their role or their own permissions.</span></div></div><div class="staff-list">${staff.map(staffRow).join('') || '<p class="muted">No staff yet.</p>'}</div></section>
-    <form class="panel roles-matrix" method="post" action="/admin/roles/permissions" data-confirm="Save what Admins and Mods may do? It applies to everyone with that role right away.">
-      <div class="panel-head"><div><h3>What each role may do</h3><span>The owner always has everything. Roles and the Owner window are owner-only.</span></div><button class="primary small" type="submit">Save role permissions</button></div>
+    <form class="panel roles-matrix" method="post" action="/admin/roles/permissions" data-confirm="Save what Staff and Moderators may do? It applies to everyone with that role right away.">
+      <div class="panel-head"><div><h3>What each role may do</h3><span>The Admin (owner) always has everything. Roles and the Owner window are for the Admin only.</span></div><button class="primary small" type="submit">Save role permissions</button></div>
       <div class="table-wrap"><table class="perm-table"><thead><tr><th>Permission</th><th>${base.roleTag({ staffRole: 'admin' }, true)}</th><th>${base.roleTag({ staffRole: 'mod' }, true)}</th></tr></thead><tbody>${matrix}</tbody></table></div>
     </form>
   </main>` });

@@ -5,6 +5,9 @@ const mfa = require('./mfa');
 const roles = require('./roles');
 const views = require('./financehtml');
 
+// Prices are never changed automatically: the owner is told when a package would lose money.
+const profitNote = (est) => est.losing.length ? ' Warning: ' + est.losing.length + ' package/country combination' + (est.losing.length === 1 ? '' : 's') + ' would lose money at these prices (see Margins).' : '';
+
 async function handle(ctx) {
   const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, requirePermission } = ctx;
   if (!pathname.startsWith('/admin/finance')) return false;
@@ -100,8 +103,9 @@ async function handle(ctx) {
 
   if (pathname === '/admin/finance/settings') {
     const r = fa.saveSettings(db, auth.user, body);
+    const lossNote = r.error ? '' : profitNote(require('./economy').checkPriceProfitability(db));
     if (!r.error) saveDb(db);
-    return back(r.error || 'Financial settings saved.', '#settings');
+    return back(r.error || 'Financial settings saved.' + lossNote, '#settings');
   }
   if (pathname === '/admin/finance/switch') {
     const r = fa.saveSettings(db, auth.user, { realMoneyEnabled: body.realMoneyEnabled === '1' ? '1' : '0' });
@@ -117,16 +121,6 @@ async function handle(ctx) {
     const r = fa.saveSettings(db, auth.user, { tokenSalesEnabled: body.tokenSalesEnabled === '1' ? '1' : '0' });
     if (!r.error) saveDb(db);
     return back(r.error || (body.tokenSalesEnabled === '1' ? 'Token sales switched on.' : 'Token sales switched off.'), '#token-sales');
-  }
-  if (pathname === '/admin/finance/provider-approval') {
-    const r = fa.recordProviderApproval(db, auth.user, body.note);
-    if (!r.error) saveDb(db);
-    return back(r.error || 'Provider approval recorded.', '#token-sales');
-  }
-  if (pathname === '/admin/finance/legal') {
-    const r = fa.recordLegalApproval(db, auth.user, body.note);
-    if (!r.error) saveDb(db);
-    return back(r.error || 'Legal approval recorded.', '#launch');
   }
   if (pathname === '/admin/finance/pause') {
     const r = fa.setEmergencyPause(db, auth.user, body.paused === '1', body.reason);
@@ -164,9 +158,13 @@ async function handle(ctx) {
     if (!/^[A-Z]{2}$/.test(cc) || !kind || !(pct > 0 && pct <= 50)) return back('A tax rule needs a 2-letter country, a type and a rate above 0% and up to 50%.', '#taxes');
     if (kind !== 'withholding' && !applies.length) return back('Choose what the tax applies to.', '#taxes');
     const before = fa.settings(db).taxRules;
-    const next = [...before.filter((r) => !(r.country === cc && r.kind === kind)), { country: cc, kind, basisPoints: Math.round(pct * 100), appliesTo: kind === 'withholding' ? [] : applies, source: String(body.source || '').slice(0, 200), addedAt: new Date().toISOString(), addedBy: auth.user.id }];
+    // Who collects it: the provider inside the price (VAT kept by Xsolla as merchant of record), the
+    // provider on top at checkout, or TokenBlox on top at checkout (never with Xsolla).
+    const collection = kind === 'withholding' ? null : ['provider_included', 'provider_added', 'tokenblox_added'].includes(body.collection) ? body.collection : 'tokenblox_added';
+    const next = [...before.filter((r) => !(r.country === cc && r.kind === kind)), { country: cc, kind, basisPoints: Math.round(pct * 100), appliesTo: kind === 'withholding' ? [] : applies, ...(collection ? { collection } : {}), source: String(body.source || '').slice(0, 200), addedAt: new Date().toISOString(), addedBy: auth.user.id }];
     db.settings.finance = { ...(db.settings.finance || {}), taxRules: next };
     ctx.audit(db, { actorUserId: auth.user.id, action: 'finance_tax_rule_saved', targetType: 'settings', targetId: 'taxes', before, after: next });
+    require('./economy').checkPriceProfitability(db);
     saveDb(db);
     return back('Tax rule saved for ' + cc + '.', '#taxes');
   }
@@ -227,8 +225,9 @@ async function handle(ctx) {
       rows.push({ id: body['id' + i], price: body['price' + i], tokens: body['tokens' + i], bonus: body['bonus' + i] || 0, active: body['active' + i] === '1', xsollaSku: body['sku' + i] || '' });
     }
     const r = require('./payments').setPackages(db, auth.user, rows);
+    const lossNote = r.error ? '' : profitNote(require('./economy').checkPriceProfitability(db));
     if (!r.error) saveDb(db);
-    return back(r.error || 'Packages saved.', '#packages');
+    return back(r.error || 'Packages saved.' + lossNote, '#packages');
   }
   const extra = pathname.match(/^\/admin\/finance\/giftcards\/(gft_[a-f0-9]+)\/extra$/);
   if (extra) {

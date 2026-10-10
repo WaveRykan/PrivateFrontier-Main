@@ -140,7 +140,9 @@ const REVENUE = { shop: 'revenue:shop', vip: 'revenue:vip', services: 'revenue:s
 function sales(db) { const f = fin(db); f.shopOrders = Array.isArray(f.shopOrders) ? f.shopOrders : []; return f.shopOrders; }
 function cashAvailable(db, userId) { return 0 - journal.balance(db, 'player:' + userId + ':cash:available'); }
 
-function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, deliver, type = 'shop_purchase', note = '', recipientId = null, testOverride = false }, nowMs = Date.now()) {
+// `order` limits which Token pools may pay (default: the usual spending order). The gift card
+// store passes ['funded'] so only backed, cleared Tokens buy real-world goods.
+function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, deliver, type = 'shop_purchase', note = '', recipientId = null, testOverride = false, order: poolOrder = null }, nowMs = Date.now()) {
   const finance = require('./finance');
   const price = Math.round(Number(priceCents));
   if (!Number.isSafeInteger(price) || price <= 0) return { error: 'This item has no price.' };
@@ -160,8 +162,9 @@ function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 't
     journal.post(db, { kind: 'cash_spend', idemKey: 'sale:' + order.id + ':pay', refs: { orderId: order.id, userId: user.id }, lines: [{ account: 'player:' + user.id + ':cash:available', currency: 'USD', amount: price }, { account: deferred, currency: 'USD', amount: -price }] });
     order.paidCashCents = price;
   } else {
-    if (finance.spendable(db, user.id) < price) return { error: 'You need ' + money(price) + (finance.legacyUsable(db) ? '' : ' of backed Tokens (legacy Tokens are frozen)') + '.' };
-    spent = finance.spend(db, { userId: user.id, amountCents: price, type, toAccount: deferred, note: note || name, refs: { orderId: order.id } });
+    const pools = poolOrder || finance.SPEND_ORDER;
+    if (finance.spendable(db, user.id, pools) < price) return { error: 'You need ' + money(price) + (poolOrder ? ' of backed Tokens' : finance.legacyUsable(db) ? '' : ' of backed Tokens (legacy Tokens are frozen)') + '.' };
+    spent = finance.spend(db, { userId: user.id, amountCents: price, type, toAccount: deferred, order: pools, note: note || name, refs: { orderId: order.id } });
     order.paidBackedCents = spent.backedCents; order.paidLegacyCents = spent.legacyCents; order.ledgerGroupId = spent.groupId; order.transactionIds = spent.entries.map((e) => e.id);
   }
   sales(db).push(order);
@@ -232,7 +235,8 @@ function refundSale(db, actor, orderId, reason, revokeFn = null) {
 function taxRules(db) { return Array.isArray(db.settings?.finance?.taxRules) ? db.settings.finance.taxRules : []; }
 function taxFor(db, user, baseCents, appliesTo) {
   const cc = (require('./countries').residence(user) || '');
-  const rule = taxRules(db).find((r) => r.country === cc && (r.appliesTo || []).includes(appliesTo) && r.kind !== 'withholding');
+  // A tax the payment provider collects (Xsolla as merchant of record) is never added again here.
+  const rule = taxRules(db).find((r) => r.country === cc && (r.appliesTo || []).includes(appliesTo) && r.kind !== 'withholding' && !PROVIDER_COLLECTS.has(r.collection));
   if (!rule) return { cents: 0, rule: null, country: cc || null };
   return { cents: Math.round(baseCents * Number(rule.basisPoints || 0) / 10000), rule, country: cc };
 }
@@ -254,12 +258,20 @@ function purchaseFee(db, user, provider, baseCents) {
   const surcharge = s.purchaseFeeMode === 'surcharge' && !(s.surchargeBlockedCountries || []).includes(cc);
   return { estimateCents: est, surchargeCents: surcharge ? est : 0, absorbedCents: surcharge ? 0 : est };
 }
+// Exact integer rounding (half up) of a share of an amount in cents: bps / 10000.
+function shareOf(cents, bps) { return Math.floor((cents * bps + 5000) / 10000); }
+// What a withdrawal costs and pays. Owner decision: TokenBlox's fee is $2 + 5% of the amount
+// (settings withdrawFeeFixedCents / withdrawFeePercent), shown before the player confirms. The
+// payout provider's own cost is TokenBlox's (providerCostCents, an estimate until the provider
+// reports it); it never reduces the player's payout. Tax withholding applies only where the
+// owner entered a rule.
 function withdrawalQuote(db, user, cents, provider = null) {
   const s = fa().settings(db);
-  const providerFee = feeEstimate(s.payoutFees?.[provider || 'default'] || s.payoutFees?.default, cents);
-  const tokenbloxFee = 0; // owner decision: no TokenBlox withdrawal fee
-  const withholding = withholdingFor(db, user, cents).cents;
-  return { requestedCents: cents, providerFeeCents: providerFee, tokenbloxFeeCents: tokenbloxFee, withholdingCents: withholding, walletDeductionCents: cents, payoutCents: Math.max(0, cents - providerFee - tokenbloxFee - withholding) };
+  const amount = Math.max(0, Math.round(Number(cents)) || 0);
+  const tokenbloxFee = Math.min(amount, s.withdrawFeeFixedCents + shareOf(amount, s.withdrawFeePercent * 100));
+  const withholding = Math.min(amount - tokenbloxFee, withholdingFor(db, user, amount).cents);
+  const providerCost = feeEstimate(s.payoutFees?.[provider || 'default'] || s.payoutFees?.default, amount);
+  return { requestedCents: amount, tokenbloxFeeCents: tokenbloxFee, providerFeeCents: 0, providerCostCents: providerCost, withholdingCents: withholding, walletDeductionCents: amount, payoutCents: amount - tokenbloxFee - withholding, netFeeCents: tokenbloxFee - providerCost };
 }
 
 // ---------------- integrity: backed Tokens and their backing must match ----------------
@@ -307,4 +319,87 @@ function legacyIssues(db) {
   return t > base.totalCents ? [{ key: 'legacy_supply_grew', severity: 'critical', text: 'Legacy (unbacked) Tokens grew from ' + money(base.totalCents) + ' to ' + money(t) + ': something created Tokens without backing.' }] : [];
 }
 
-module.exports = { recognizeSale: recognize, OBLIGATIONS, position, fundingProblem, reservedLeft, reserve, release, payFromReserve, sales, sell, recognizeDue, refundSale, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };
+// ---------------- purchase margins and profitability ----------------
+// Margin = actual settlement (what the provider pays TokenBlox after its fees and the taxes it
+// keeps) − the Tokens' backing ($1 per Token, owed to the player, never profit) − other costs.
+// The owner is told when a price loses money; prices are never changed automatically.
+const PROVIDER_COLLECTS = new Set(['provider_included', 'provider_added']);
+// Tax inside a tax-inclusive price: price − price / (1 + rate), exact integer, half up.
+function includedTax(cents, bps) { const d = 10000 + bps; return cents - Math.floor((cents * 20000 + d) / (2 * d)); }
+function alertOwners(db, type, title, text) {
+  require('./security').logEvent(db, { type, severity: 'high', detail: text });
+  for (const u of db.users || []) if (require('./roles').isOwner(u)) notify(db, u.id, 'security', title, text, '/admin/finance#margins');
+}
+// Records the real margin of a Token or gift card order once the settlement is known.
+function recordOrderMargin(db, order, { settlementCents, source }) {
+  if (!['tokens', 'giftcard'].includes(order.kind)) return null;
+  const settled = Math.round(Number(settlementCents));
+  if (!Number.isSafeInteger(settled)) return null;
+  const backing = require('./payments').backingCents(db, order);
+  order.margin = { settlementCents: settled, backingCents: backing, marginCents: settled - backing, source, country: order.xsollaDetails?.country || order.buyerCountry || null, at: now() };
+  if (order.margin.marginCents < 0 && !order.marginAlertAt) {
+    order.marginAlertAt = now();
+    alertOwners(db, 'finance_negative_margin', 'A Token sale lost money', 'Order ' + order.id + ' (' + usd(order.priceCents) + ' for ' + money(order.tokens) + (order.margin.country ? ', ' + order.margin.country : '') + '): ' + usd(settled) + ' settled, ' + usd(backing) + ' owed to the player as backing, margin ' + usd(order.margin.marginCents) + '.');
+  }
+  return order.margin;
+}
+// Estimated margin of every package in every country where Tokens can be bought (or, before
+// any country sells Tokens, in every country with a tax rule plus all the others together).
+function marginEstimates(db) {
+  const s = fa().settings(db), payments = require('./payments'), countries = require('./countries'), finance = require('./finance');
+  const pf = s.providerFees?.xsolla || null;
+  const selling = countries.COUNTRIES.filter((c) => countries.allowed(db, c.code, 'token_purchase')).map((c) => c.code);
+  const rules = taxRules(db).filter((r) => r.kind !== 'withholding' && (r.appliesTo || []).includes('tokens'));
+  const groups = rules.filter((r) => !selling.length || selling.includes(r.country)).map((r) => ({ label: countries.NAME.get(r.country) || r.country, countries: [r.country], rule: r }));
+  const others = selling.filter((c) => !rules.some((r) => r.country === c));
+  if (!selling.length || others.length) groups.push({ label: selling.length ? others.length + ' other countr' + (others.length === 1 ? 'y' : 'ies') + ' (no tax rule entered)' : 'Countries without a tax rule', countries: others, rule: null });
+  const missing = [];
+  if (!pf) missing.push('Xsolla fees (Admin → Finance → Fees, provider "xsolla")');
+  if (!s.refundLossBps) missing.push('expected refunds and chargebacks');
+  if (!s.businessTaxBps) missing.push('business tax');
+  // No tax rule is never read as "no VAT": those countries are shown without tax and listed here.
+  if (!selling.length || others.length) missing.push('VAT / sales tax for ' + (selling.length ? others.length + ' selling countr' + (others.length === 1 ? 'y' : 'ies') : 'countries') + ' without a tax rule (shown as if no tax)');
+  const rows = [];
+  for (const pkg of payments.packages(db)) for (const g of groups) {
+    const price = pkg.priceCents, backing = finance.backingOf(db, pkg.tokens);
+    const tax = g.rule && g.rule.collection === 'provider_included' ? includedTax(price, Number(g.rule.basisPoints || 0)) : 0;
+    const providerFee = pf ? shareOf(price, Number(pf.percentBps || 0)) + Number(pf.fixedCents || 0) : 0;
+    const methodFee = pf ? shareOf(price, Number(pf.methodBps || 0)) : 0;
+    const fxFee = pf ? shareOf(price, Number(pf.fxBps || 0)) : 0;
+    const settlementFee = pf ? Number(pf.settlementCents || 0) : 0;
+    const settlement = price - tax - providerFee - methodFee - fxFee - settlementFee;
+    const refunds = shareOf(price, s.refundLossBps);
+    const beforeTax = settlement - backing - refunds;
+    const businessTax = beforeTax > 0 ? shareOf(beforeTax, s.businessTaxBps) : 0;
+    const margin = beforeTax - businessTax;
+    rows.push({ packageId: pkg.id, tokens: pkg.tokens, priceCents: price, group: g.label, countries: g.countries, taxCents: tax, taxNote: g.rule ? (g.rule.collection === 'provider_included' ? 'included, kept by the provider' : g.rule.collection === 'provider_added' ? 'added at checkout by the provider' : 'added at checkout by TokenBlox') : 'no rule entered', providerFeeCents: providerFee, methodFeeCents: methodFee, fxFeeCents: fxFee, settlementFeeCents: settlementFee, settlementCents: settlement, backingCents: backing, refundsCents: refunds, businessTaxCents: businessTax, marginCents: margin, loses: margin <= 0 });
+  }
+  return { rows, missing, sellingCountries: selling.length, losing: rows.filter((r) => r.loses) };
+}
+// Real margins from settled orders, by country, and what withdrawals earned after provider costs.
+function actualMargins(db) {
+  const byCountry = new Map();
+  for (const o of fin(db).orders || []) {
+    if (!o.margin || ['refunded', 'charged_back'].includes(o.status)) continue;
+    const k = o.margin.country || '??', g = byCountry.get(k) || { country: k, orders: 0, settlementCents: 0, backingCents: 0, marginCents: 0, losses: 0 };
+    g.orders++; g.settlementCents += o.margin.settlementCents; g.backingCents += o.margin.backingCents; g.marginCents += o.margin.marginCents; if (o.margin.marginCents < 0) g.losses++;
+    byCountry.set(k, g);
+  }
+  const done = (fin(db).withdrawals || []).filter((w) => w.status === 'completed' && w.feeModel === 'platform_v1');
+  const withdrawals = { count: done.length, feesCents: done.reduce((a, w) => a + Number(w.tokenbloxFeeCents || 0), 0), providerCostsCents: done.reduce((a, w) => a + Number(w.actualFeeCents || 0), 0) };
+  withdrawals.netCents = withdrawals.feesCents - withdrawals.providerCostsCents;
+  return { countries: [...byCountry.values()].sort((a, b) => b.orders - a.orders), withdrawals };
+}
+// After the owner changes prices, fees or taxes: tell the owner (once per situation) when a
+// package would lose money anywhere Tokens are sold. Nothing is changed automatically.
+function checkPriceProfitability(db) {
+  const est = marginEstimates(db);
+  const sig = est.losing.map((r) => r.packageId + '@' + r.group).sort().join('|');
+  const f = fin(db);
+  if (sig === (f.lastPriceAlertSig || '')) return est;
+  f.lastPriceAlertSig = sig;
+  if (est.losing.length) alertOwners(db, 'finance_unprofitable_price', 'A Token price loses money', est.losing.length + ' package/country combination' + (est.losing.length === 1 ? '' : 's') + ' would lose money, for example ' + money(est.losing[0].tokens) + ' for ' + usd(est.losing[0].priceCents) + ' in ' + est.losing[0].group + ' (estimated margin ' + usd(est.losing[0].marginCents) + '). Prices were not changed.');
+  return est;
+}
+
+module.exports = { shareOf, recordOrderMargin, marginEstimates, actualMargins, alertOwners, checkPriceProfitability, recognizeSale: recognize, OBLIGATIONS, position, fundingProblem, reservedLeft, reserve, release, payFromReserve, sales, sell, recognizeDue, refundSale, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };

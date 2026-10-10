@@ -70,7 +70,16 @@ function attentionItems(db, nowMs = Date.now()) {
     const helper = m.staffCall.staffUserId ? ' · @' + (player(db, m.staffCall.staffUserId)?.username || 'staff') + ' helping' : ' · nobody has joined yet';
     items.push({ tone: m.staffCall.staffUserId ? 'warn' : 'bad', title: 'Staff called into a match', text: `${m.mode} · ${m.region} · ${by} ${ago(m.staffCall.at, nowMs)}${helper}`, href: '/matches/' + m.id, action: 'Join chat' });
   }
-  for (const m of (db.matches || []).filter((x) => ['disputed', 'staff_review'].includes(x.status))) {
+  // Every open match case (Admin → Match Disputes), IMPORTANT ones first; matches waiting for
+  // staff without a case get one on the next tick.
+  const disputes = require('./disputes');
+  const cases = (db.matches || []).filter((x) => disputes.OPEN(x.case)).sort((a, b) => Number(Boolean(b.case.important)) - Number(Boolean(a.case.important)));
+  for (const m of cases) {
+    const names = matchPlayerIds(m).map((id) => '@' + (player(db, id)?.username || '?'));
+    const c = m.case, who = c.ownerId ? ' · @' + (player(db, c.ownerId)?.username || 'staff') + ' handling' : ' · not claimed';
+    items.push({ tone: c.important || !c.ownerId ? 'bad' : 'warn', title: (c.important ? 'IMPORTANT — MUST REVIEW: ' : '') + (disputes.KIND_LABELS[c.kind] || 'Match case'), text: `${disputes.STATUS_LABELS[c.status] || c.status} · ${m.mode} · ${m.free ? 'Free' : money(m.entryCents)} · ${names.join(' vs ')}${who}`, href: '/admin/disputes/' + m.id, action: c.ownerId ? 'Open' : 'Claim' });
+  }
+  for (const m of (db.matches || []).filter((x) => ['disputed', 'staff_review'].includes(x.status) && !disputes.OPEN(x.case))) {
     const names = matchPlayerIds(m).map((id) => '@' + (player(db, id)?.username || '?'));
     items.push({ tone: 'bad', title: m.status === 'disputed' ? 'Match dispute' : 'Match needs a staff decision', text: `${m.mode} · ${m.region} · ${m.free ? 'Free' : money(m.entryCents)} · ${names.join(' vs ')}`, href: '/matches/' + m.id, action: 'Review' });
   }
@@ -364,6 +373,7 @@ function playerManage(db, u, returnTo, viewer) {
       ${activeBlocks.length ? `<div class="conn-admin-unblock">${activeBlocks.map((k) => `<form method="post" action="/admin/users/${u.id}/connections/unblock">${ret}<input type="hidden" name="provider" value="${k}"><button class="secondary small" type="submit">Remove ${esc(label(k))} block</button></form>`).join('')}</div>` : ''}
     </div>`);
   }
+  if (can('country_override')) cards.push(require('./giftshophtml').countryAdminCard(db, u, ret));
   if (!cards.length) cards.push('<div class="mod-card mod-locked"><h4>View only</h4><p class="muted">Your staff role cannot change player accounts. The owner can add permissions on Admin → Roles.</p></div>');
   return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }

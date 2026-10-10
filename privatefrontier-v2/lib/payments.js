@@ -90,18 +90,33 @@ function canMove(order, to) { return (TRANSITIONS[order.status] || []).includes(
 
 // ---------------- packages and orders ----------------
 // Packages live in settings.finance.packages: { id, tokens, priceCents, bonusTokens, active }.
-// 1 Token = $1: purchased Tokens equal the price exactly. A bonus is only given when TokenBlox
-// can back it from available business funds at the moment of payment (otherwise it is skipped
-// and the order says so); it is never unbacked.
+// 1 Token = $1 of redeemable value. Owner decisions: the smallest package is 5 Tokens, and the
+// owner sets every price in Admin → Finance (October 2026: 5 for $5.99, 10 for $12.99, 20 for
+// $23.99, 50 for $56.99, 100 for $110.99). A price may be above the Tokens' value: $1 per Token
+// is the backing the player is owed (never profit); the rest is TokenBlox's margin before fees
+// and taxes. A price below the Tokens' value is refused. A bonus is only given when TokenBlox can back it from
+// available business funds at the moment of payment (otherwise it is skipped and the order says
+// so); it is never unbacked.
+const MIN_PACKAGE_TOKENS = 500;       // 5 Tokens (Tokens are stored in 1/100 units)
 function packages(db) { return (db.settings?.finance?.packages || []).filter((p) => p && p.active !== false); }
+// What players can buy: active packages that pass every rule (an old package that breaks a
+// rule stays listed for the owner in Admin → Finance, but is not sold).
+function forSale(db) { return packages(db).filter((p) => !validatePackage(db, p)); }
 function validatePackage(db, p) {
-  const rate = Number(require('./financeAdmin').settings(db).tokensPerUsd);
   if (!Number.isSafeInteger(p.priceCents) || p.priceCents < 100 || p.priceCents > 100000) return 'Package prices are $1 to $1,000.';
-  // tokens are in 1/100 units: $1 = rate Tokens = rate*100 units.
-  if (p.tokens !== p.priceCents * rate) return 'A package gives exactly ' + rate + ' Token' + (rate === 1 ? '' : 's') + ' per $1 (add any extra as a funded bonus).';
+  if (!Number.isSafeInteger(p.tokens) || p.tokens < MIN_PACKAGE_TOKENS) return 'The smallest package is 5 Tokens.';
+  if (p.priceCents < require('./finance').backingOf(db, p.tokens)) return 'A package cannot cost less than the value of its Tokens (1 Token = $1).';
   if (!Number.isSafeInteger(p.bonusTokens || 0) || (p.bonusTokens || 0) < 0) return 'The bonus must be 0 or more.';
   return '';
 }
+// The part of an order's price that backs its Tokens (owed to the player, never profit) and the
+// part that is TokenBlox's margin before fees and taxes. Other orders back their whole price.
+function backingCents(db, order) {
+  return order.kind === 'tokens' || order.kind === 'giftcard' ? Math.min(order.priceCents, require('./finance').backingOf(db, order.tokens)) : order.priceCents;
+}
+function markupCents(db, order) { return order.priceCents - backingCents(db, order); }
+// What a package costs above its Tokens' $1 value (shown to the buyer as TokenBlox's fee).
+function packageFeeCents(db, pkg) { return Math.max(0, pkg.priceCents - require('./finance').backingOf(db, pkg.tokens)); }
 function setPackages(db, owner, list) {
   const clean = [];
   for (const raw of list) {
@@ -163,7 +178,7 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   const tax = kind === 'capital' ? { cents: 0, country: null } : economy.taxFor(db, user, base, kind === 'giftcard' ? 'giftcards' : kind === 'product' ? 'products' : 'tokens');
   if (providerName === 'xsolla') { const p = require('./xsolla').orderProblem({ kind, packageId: pkg?.id || null, surchargeCents: surcharge, taxCents: tax.cents }); if (p) return { error: p }; }
   const xsollaSku = providerName === 'xsolla' ? require('./xsolla').skuForPackage(pkg) : null;
-  const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, ...(xsollaSku ? { xsollaSku } : {}), status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
+  const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, buyerCountry: require('./countries').residence(user) || null, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, ...(xsollaSku ? { xsollaSku } : {}), status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
   f.orders.push(order);
   audit(db, { actorUserId: user.id, action: 'order_created', targetType: 'order', targetId: order.id, after: { kind: order.kind, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, totalCents: order.totalCents, tokens: order.tokens, sku: order.sku, provider: providerName } });
   return { order, url: PROVIDERS[providerName].checkoutUrl(order) };
@@ -264,7 +279,11 @@ function applyEvent(db, ev, nowMs = Date.now()) {
     // owner capital), the tax owed to the authority and the fee surcharge, each on its own line.
     let saleId = null;
     const target = order.kind === 'capital' ? 'equity:owner_capital' : order.kind === 'product' ? 'deferred:sale:' + (saleId = id('sho')) : backing;
-    const lines = [{ account: prov + ':clearing', currency: 'USD', amount: totalOf(order) }, { account: target, currency: 'USD', amount: -order.priceCents }];
+    // Tokens and gift cards: $1 per Token backs the player's Tokens; anything above is margin.
+    const backed = backingCents(db, order), markup = order.priceCents - backed;
+    const lines = [{ account: prov + ':clearing', currency: 'USD', amount: totalOf(order) }, { account: target, currency: 'USD', amount: -backed }];
+    if (markup) lines.push({ account: 'revenue:token_markup', currency: 'USD', amount: -markup });
+    order.backingCents = backed; order.markupCents = markup;
     if (order.taxCents) lines.push({ account: 'tax:payable:' + (order.taxCountry || 'XX'), currency: 'USD', amount: -order.taxCents });
     if (order.surchargeCents) lines.push({ account: 'revenue:purchase_fees', currency: 'USD', amount: -order.surchargeCents });
     journal.post(db, { kind: 'payment_captured', idemKey: 'order:' + order.id + ':captured', refs: { orderId: order.id, provider: order.provider, txnId: ev.txnId }, lines });
@@ -278,6 +297,7 @@ function applyEvent(db, ev, nowMs = Date.now()) {
     journal.post(db, { kind: 'payment_settled', idemKey: 'order:' + order.id + ':settled', refs: { orderId: order.id }, lines });
     order.settledAt = new Date(nowMs).toISOString();
     order.feeCents = fee;
+    require('./economy').recordOrderMargin(db, order, { settlementCents: totalOf(order) - fee - Number(order.taxCents || 0), source: 'settled' });
   } else if (ev.type === 'dispute_opened') {
     order.statusBeforeDispute = order.status;
     hold(db, order.userId, 'Payment dispute on order ' + order.id, order.id);
@@ -377,7 +397,7 @@ function reverseOrder(db, order, label, fee, nowMs) {
     const card = (db.giftCards || []).find((c) => c.id === order.giftCardId);
     if (card && !card.disabledAt) { card.disabledAt = new Date(nowMs).toISOString(); card.disabledReason = label + ' on the payment'; }
     if (card && !card.refundedAt) card.refundedAt = new Date(nowMs).toISOString();
-    lines.push({ account: 'giftcard:' + order.id + ':backing', currency: 'USD', amount: order.priceCents });
+    lines.push({ account: 'giftcard:' + order.id + ':backing', currency: 'USD', amount: backingCents(db, order) });
   } else if (order.creditedUserId) {
     const uid = order.creditedUserId;
     const have = finance.poolBalances(db, uid);
@@ -393,16 +413,19 @@ function reverseOrder(db, order, label, fee, nowMs) {
       bonusTaken = Math.min(order.bonusGiven, Math.max(0, after.funded));
       if (bonusTaken) appendLedger(db, { userId: uid, amountCents: -bonusTaken, type: 'payment_reversal', pool: 'funded', groupId, idemKey: 'order:' + order.id + ':reverse:bonus', note: label + ': purchase bonus' });
     }
-    const released = Math.floor(order.priceCents * (order.tokens - shortfall) / order.tokens);
+    const backed = backingCents(db, order);
+    const released = Math.floor(backed * (order.tokens - shortfall) / order.tokens);
     if (released) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: released });
-    if (order.priceCents - released) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: order.priceCents - released });
+    if (backed - released) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: backed - released });
     if (bonusTaken) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: finance.backingOf(db, bonusTaken) }, { account: 'expense:purchase_bonus', currency: 'USD', amount: -finance.backingOf(db, bonusTaken) });
     hold(db, uid, label + ' on order ' + order.id, order.id);
   }
+  // The margin earned on the purchase goes back with the money.
+  if ((order.kind === 'tokens' || order.kind === 'giftcard') && markupCents(db, order) > 0) lines.push({ account: 'revenue:token_markup', currency: 'USD', amount: markupCents(db, order) });
   if (label === 'Chargeback' && fee) lines.push({ account: 'expense:chargebacks', currency: 'USD', amount: fee }, { account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -fee });
   journal.post(db, { kind: label === 'Chargeback' ? 'payment_chargeback' : 'payment_refunded', idemKey: 'order:' + order.id + ':reversed', refs: { orderId: order.id }, lines });
   if (shortfall > 0) {
-    const exposure = { id: id('exp'), userId: order.creditedUserId, orderId: order.id, tokens: shortfall, usdCents: order.priceCents - Math.floor(order.priceCents * (order.tokens - shortfall) / order.tokens), reason: label + ' after the Tokens were spent', createdAt: new Date(nowMs).toISOString(), resolvedAt: null };
+    const exposure = { id: id('exp'), userId: order.creditedUserId, orderId: order.id, tokens: shortfall, usdCents: backingCents(db, order) - Math.floor(backingCents(db, order) * (order.tokens - shortfall) / order.tokens), reason: label + ' after the Tokens were spent', createdAt: new Date(nowMs).toISOString(), resolvedAt: null };
     f.exposures.push(exposure);
     flag(db, order.creditedUserId, 'chargeback_exposure', label + ' of ' + order.id + ' with ' + money(shortfall) + ' already spent');
   }
@@ -480,4 +503,4 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };
+module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };

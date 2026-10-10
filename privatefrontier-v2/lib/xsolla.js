@@ -296,6 +296,9 @@ const reply = (status, code = null, message = '') => ({ status, body: code ? { e
 const toCents = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n * 100) : NaN; };
 const usdCents = (o) => (o && String(o.currency || '').toUpperCase() === 'USD' ? toCents(o.amount) : null);
 
+// The buyer's country as Xsolla reports it (for the margin report only; it never unlocks anything).
+const countryOf = (u) => { const c = String((u?.country && typeof u.country === 'object' ? u.country.value : u?.country) || '').toUpperCase(); return /^[A-Z]{2}$/.test(c) ? c : null; };
+
 // One shape for both formats. Returns null for messages that carry no payment.
 function normalize(body) {
   const type = String(body?.notification_type || '');
@@ -309,7 +312,7 @@ function normalize(body) {
       projectId: b.settings?.project_id, tx: b.transaction || {}, refund: b.refund_details || null, paymentDetails: b.payment_details || {},
       amount: { cents: toCents(body.order?.amount), currency: String(body.order?.currency || '').toUpperCase(), type: body.order?.currency_type || null },
       xsollaOrderId: body.order?.id != null ? String(body.order.id) : null, mode: body.order?.mode || null, userId: body.user?.external_id != null ? String(body.user.external_id) : null,
-      customOrderId: body.custom_parameters?.order_id || null
+      customOrderId: body.custom_parameters?.order_id || null, country: countryOf(body.user)
     };
   }
   if (['payment', 'refund', 'partial_refund', 'afs_reject', 'dispute'].includes(type)) {
@@ -317,7 +320,7 @@ function normalize(body) {
     return {
       format: 'separate', type, inner: type, projectId: body.settings?.project_id, tx: body.transaction || {}, refund: body.refund_details || null, paymentDetails: body.payment_details || {},
       amount: { cents: toCents(a.amount), currency: String(a.currency || '').toUpperCase(), type: null }, xsollaOrderId: null, mode: null,
-      userId: body.user?.id != null ? String(body.user.id) : null, customOrderId: body.custom_parameters?.order_id || null, dispute: body.dispute || null, action: body.action || null
+      userId: body.user?.id != null ? String(body.user.id) : null, customOrderId: body.custom_parameters?.order_id || null, dispute: body.dispute || null, action: body.action || null, country: countryOf(body.user)
     };
   }
   return null;
@@ -374,7 +377,9 @@ function handleWebhook(db, raw, headers, ip, nowMs = Date.now()) {
     ev = { ...base, eventId: 'xsolla:' + txnId + ':payment', type: 'captured', amountCents: n.amount.cents, currency: n.amount.currency };
     // Xsolla's own numbers, kept for reconciliation (the payout amount is checked again later).
     const pd = n.paymentDetails || {};
-    order.xsollaDetails = { paidCents: usdCents(pd.payment), payoutCents: usdCents(pd.payout), xsollaFeeCents: usdCents(pd.xsolla_fee), methodFeeCents: usdCents(pd.payment_method_fee), format: n.format };
+    // VAT / sales tax: Xsolla is the merchant of record and pays them itself, so TokenBlox never
+    // charges them again; they are kept here only to show where the money went.
+    order.xsollaDetails = { paidCents: usdCents(pd.payment), payoutCents: usdCents(pd.payout), xsollaFeeCents: usdCents(pd.xsolla_fee), methodFeeCents: usdCents(pd.payment_method_fee), vatCents: usdCents(pd.vat), salesTaxCents: usdCents(pd.sales_tax), directWhtCents: usdCents(pd.direct_wht), repatriationCents: usdCents(pd.repatriation_commission), payoutCurrencyRate: Number.isFinite(Number(pd.payout_currency_rate)) ? Number(pd.payout_currency_rate) : null, country: n.country || null, format: n.format };
   } else if (n.inner === 'refund') {
     const code = Number(n.refund?.code);
     order.refundReason = (REFUND_CODES[code] || ('code ' + (Number.isFinite(code) ? code : '?'))) + (n.refund?.reason ? ': ' + String(n.refund.reason).slice(0, 80) : '');
@@ -393,6 +398,8 @@ function handleWebhook(db, raw, headers, ip, nowMs = Date.now()) {
     else ev = { ...base, eventId: 'xsolla:' + txnId + ':dispute:' + (status || 'opened').slice(0, 20), type: 'dispute_opened' };
   } else return reply(204);
   const r = payments.applyVerified(db, 'xsolla', ev, nowMs);
+  // Xsolla's reported payout gives the margin early; the verified settlement replaces it later.
+  if (r.applied && ev.type === 'captured' && Number.isSafeInteger(order.xsollaDetails?.payoutCents) && !order.settledAt) require('./economy').recordOrderMargin(db, order, { settlementCents: order.xsollaDetails.payoutCents, source: 'xsolla_reported' });
   if (r.refused) return reply(400, 'INVALID_PARAMETER', 'Refused before.');
   if (r.duplicate || r.applied) return reply(204);
   return refuse(String(r.error || 'refused').slice(0, 120));

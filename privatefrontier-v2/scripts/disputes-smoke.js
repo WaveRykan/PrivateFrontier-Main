@@ -1,0 +1,457 @@
+// Match Results & Dispute Management (October 2026 rules): every result combination, the result
+// deadline (5 minutes, 3 with VIP), the 25-minute no-result case, IMPORTANT after 5 unclaimed
+// minutes, claims / joins / take-overs / releases, the 5-minute proof time (no automatic award),
+// rematch votes, chat evidence (links and uploads), penalties, the owner override, tournaments,
+// payouts that happen once, and timers that survive a restart. Routes run through the real
+// lib/v9.js handler with a small fake request, so no server, network or database is needed.
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { defaultDb, normalizeDb, appendLedger, userBalance, DATA_DIR } = require('../lib/store');
+// Uploaded test files land in DATA_DIR/uploads; the test deletes every file it created.
+const createdFiles = [];
+const v9 = require('../lib/v9');
+const { _test, applyDeadlines } = v9;
+const disputes = require('../lib/disputes');
+const roles = require('../lib/roles');
+const html = require('../lib/html');
+
+const MIN = 60000;
+const ago = (ms) => new Date(Date.now() - ms).toISOString();
+const ahead = (ms) => new Date(Date.now() + ms).toISOString();
+function user(id, username, extra = {}) {
+  return { id, username, displayName: username, discordId: '2000000000000000' + id.replace(/\D/g, '').padStart(2, '0'), platformPreference: 'both', mainRegion: 'EU', acceptableRegions: [], accountStanding: 'good', connections: {}, streamerMode: {}, notificationPreferences: {}, ...extra };
+}
+function seed() {
+  const db = defaultDb();
+  db.users = [user('usr_1', 'Alpha'), user('usr_2', 'Bravo'), user('usr_3', 'Charlie'), user('usr_4', 'Delta'), user('usr_5', 'Echo'),
+    user('usr_7', 'StaffSam', { isAdmin: true, staffRole: 'admin' }), user('usr_6', 'StaffTia', { isAdmin: true, staffRole: 'admin' }),
+    user('usr_8', 'ModMia', { isAdmin: true, staffRole: 'mod' }), user('usr_9', 'Boss', { isAdmin: true, staffRole: 'owner' })];
+  db.teams = [
+    { id: 'team_a', name: 'Alpha Team', ownerId: 'usr_1', memberIds: ['usr_1', 'usr_2'], roles: { usr_1: 'owner', usr_2: 'member' }, activity: [], maxMembers: 5 },
+    { id: 'team_b', name: 'Charlie Team', ownerId: 'usr_3', memberIds: ['usr_3', 'usr_4'], roles: { usr_3: 'owner', usr_4: 'member' }, activity: [], maxMembers: 5 }
+  ];
+  for (const u of db.users) appendLedger(db, { legacySeed: true, userId: u.id, amountCents: 10000, type: 'test_credit', note: 'Dispute smoke seed' });
+  normalizeDb(db); db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true };
+  return db;
+}
+const U = (db, id) => db.users.find((u) => u.id === id);
+// A 1v1 (or 2v2) Token match that is live, with both entries locked, started `startedAgo` ago.
+function live(db, { mode = '1v1', entry = 500, startedAgo = 3 * MIN } = {}) {
+  const a = U(db, 'usr_1'), c = U(db, mode === '2v2' ? 'usr_3' : 'usr_2');
+  const m = _test.createMatch(db, a, { mode, region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: entry, ...(mode === '2v2' ? { rosterChoice: 'team_a|usr_2', teammateEntry: 'split' } : {}) }).match;
+  assert.ok(m, 'match created');
+  m.joinerId = c.id; m.joinerPlayerIds = mode === '2v2' ? ['usr_3', 'usr_4'] : [c.id];
+  for (const uid of mode === '2v2' ? ['usr_2', 'usr_3', 'usr_4'] : [c.id]) appendLedger(db, { legacySeed: true, userId: uid, amountCents: -entry, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+  m.status = 'active'; m.startedAt = ago(startedAgo); m.resultAvailableAt = ago(startedAgo - 2 * MIN); m.readyUserIds = [...new Set([...(m.creatorPlayerIds || []), ...m.joinerPlayerIds])];
+  return m;
+}
+const ledgerOf = (db, m, type) => db.ledger.filter((e) => e.matchId === m.id && e.type === type);
+const notes = (db, uid, type) => (db.notifications || []).filter((n) => n.userId === uid && (!type || n.type === type));
+
+// The real route handler with a fake request: returns { location, msg, status, body }.
+async function call(db, actor, method, pathname, body = {}, { multipart = null } = {}) {
+  const out = {};
+  const req = { method, headers: multipart ? { 'content-type': 'multipart/form-data; boundary=' + multipart.boundary } : {}, preReadBody: multipart ? multipart.body : null, socket: {} };
+  const res = new (require('stream').PassThrough)();
+  res.writeHead = (st, h) => { out.status = st; out.headers = h; }; res.resume();
+  const ctx = {
+    req, res, url: new URL('http://x' + pathname), pathname, db,
+    saveDb() {}, send(r, status, b) { out.status = status; out.body = b; }, sendJson(r, status, b) { out.status = status; out.json = b; },
+    redirect(r, loc) { out.location = loc; out.msg = decodeURIComponent((String(loc).match(/msg=([^&]*)/) || [])[1] || ''); },
+    parseBody: async () => body,
+    requireUser: () => actor ? { user: actor } : null,
+    requireAdmin: () => actor && actor.isAdmin ? { user: actor } : null,
+    requirePermission: (rq, rs, d, key) => actor && roles.can(d, actor, key) ? { user: actor } : (out.status = 403, null),
+    botApiAuthorized: () => false
+  };
+  const handled = await v9.handle(ctx);
+  assert.ok(handled, 'route handled: ' + method + ' ' + pathname);
+  if (out.headers && !res.writableEnded) await new Promise((done) => res.on('finish', done));
+  return out;
+}
+const report = (db, who, m, result, method) => call(db, U(db, who), 'POST', '/matches/' + m.id + '/report', { result, ...(method ? { method } : {}) });
+function multipartBody(fields, files) {
+  const boundary = 'pfTestBoundary' + Date.now();
+  const parts = [];
+  for (const [k, v] of Object.entries(fields)) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+  for (const f of files) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${f.name}"\r\nContent-Type: ${f.mime}\r\n\r\n`), f.data, Buffer.from('\r\n'));
+  parts.push(Buffer.from(`--${boundary}--\r\n`));
+  return { boundary, body: Buffer.concat(parts) };
+}
+const PNG = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(64, 1)]);
+const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(64, 2)]);
+
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+
+test('roles are called Staff, Moderator and Admin, with short chat badges', () => {
+  assert.deepEqual(roles.ROLE_LABELS, { admin: 'Staff', mod: 'Moderator', owner: 'Admin' });
+  assert.match(html.roleTag({ staffRole: 'admin' }, true, true), /role-admin[^>]*>STAFF</);
+  assert.match(html.roleTag({ staffRole: 'mod' }, true, true), />MOD</);
+  assert.match(html.roleTag({ staffRole: 'owner' }, true, true), />ADMIN</);
+  assert.match(html.roleTag({ staffRole: 'owner' }), />Admin</);
+});
+
+test('Victory and Defeat unlock after 2 minutes for everyone (VIP too) and only team hosts report', async () => {
+  const db = seed(); const m = live(db, { mode: '2v2', startedAgo: 30000 }); m.resultAvailableAt = ahead(90000);
+  U(db, 'usr_1').vipUntil = ahead(86400000);
+  let r = await report(db, 'usr_1', m, 'victory', 'score');
+  assert.match(r.msg, /unlock in/); assert.equal((m.reports || []).length, 0);
+  m.resultAvailableAt = ago(1000);
+  r = await report(db, 'usr_2', m, 'victory', 'score');
+  assert.match(r.msg, /host/); assert.equal((m.reports || []).length, 0, 'a teammate cannot report');
+});
+
+test('Victory + Defeat settles at once for the Victory side, paid once', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score');
+  assert.equal(m.status, 'confirming');
+  await report(db, 'usr_2', m, 'defeat');
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_1'); assert.equal(m.settledBy, 'players');
+  assert.equal(ledgerOf(db, m, 'match_prize').length >= 1, true);
+  const paid = ledgerOf(db, m, 'match_prize').length;
+  assert.equal(_test.settle(db, m, 'usr_2', 'staff', 'again'), false, 'a settled match is never paid twice');
+  applyDeadlines(db, m); applyDeadlines(db, m);
+  assert.equal(ledgerOf(db, m, 'match_prize').length, paid);
+  assert.ok(!m.case, 'agreeing results open no case');
+});
+
+test('Defeat + Victory: the other side wins; results cannot be changed', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'defeat');
+  const again = await report(db, 'usr_1', m, 'victory', 'score');
+  assert.match(again.msg, /cannot be changed/); assert.equal(m.reports.length, 1);
+  await report(db, 'usr_2', m, 'victory', 'score');
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_2');
+});
+
+test('Victory + no response: the reporter wins after 5 minutes (3 when anyone has VIP)', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score');
+  const wait = Date.parse(m.reportAnswerBy) - Date.now();
+  assert.ok(wait > 4.9 * MIN && wait <= 5 * MIN, '5 minutes without VIP');
+  applyDeadlines(db, m); assert.equal(m.status, 'confirming', 'still waiting before the deadline');
+  m.reportAnswerBy = ago(1000); applyDeadlines(db, m);
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_1'); assert.equal(m.settledBy, 'no-response');
+  const db2 = seed(); U(db2, 'usr_2').vipUntil = ahead(86400000); const m2 = live(db2);
+  await report(db2, 'usr_1', m2, 'victory', 'score');
+  const wait2 = Date.parse(m2.reportAnswerBy) - Date.now();
+  assert.ok(wait2 > 2.9 * MIN && wait2 <= 3 * MIN, '3 minutes when the OTHER player has VIP');
+});
+
+test('Defeat + no response: the opponent wins at the deadline', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_2', m, 'defeat');
+  m.reportAnswerBy = ago(1000); applyDeadlines(db, m);
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_1');
+});
+
+test('By Time only after the 7-minute join time', async () => {
+  const db = seed(); const m = live(db, { startedAgo: 4 * MIN });
+  let r = await report(db, 'usr_1', m, 'victory', 'time');
+  assert.match(r.msg, /By Time/); assert.equal((m.reports || []).length, 0);
+  m.startedAt = ago(8 * MIN);
+  r = await report(db, 'usr_1', m, 'victory', 'time');
+  assert.equal(m.reports[0].method, 'time'); assert.equal(m.reports[0].result, 'victory');
+});
+
+test('older pages that send winnerId still work', async () => {
+  const db = seed(); const m = live(db);
+  await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/report', { winnerId: 'usr_1' });
+  await call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/report', { winnerId: 'usr_1' });
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_1');
+});
+
+test('both Victory: dispute, 5-minute proof time, staff notified, prize frozen, no automatic award', async () => {
+  const db = seed(); const m = live(db);
+  const before1 = userBalance(db, 'usr_1');
+  await report(db, 'usr_1', m, 'victory', 'score');
+  await report(db, 'usr_2', m, 'victory', 'score');
+  assert.equal(m.status, 'disputed'); assert.ok(m.case && m.case.kind === 'dispute' && m.case.status === 'pending');
+  const proof = Date.parse(m.disputeDeadlineAt) - Date.now();
+  assert.ok(proof > 4.9 * MIN && proof <= 5 * MIN, '5-minute proof time');
+  assert.equal(ledgerOf(db, m, 'match_prize').length, 0, 'nothing paid during a dispute');
+  assert.equal(userBalance(db, 'usr_1'), before1, 'only this match entry stays locked; the rest of the wallet is untouched');
+  for (const s of ['usr_7', 'usr_8', 'usr_9']) assert.ok(notes(db, s, 'staff_dispute').length >= 1, 'staff notified: ' + s);
+  // Only Team A sends proof (a link in the chat); the proof time ends: staff review, no winner.
+  await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/chat', { message: 'proof https://streamable.com/abc123' });
+  assert.equal(m.case.evidence.length, 1); assert.equal(m.case.evidence[0].kind, 'streamable'); assert.equal(m.case.evidence[0].side, 'creator');
+  m.disputeDeadlineAt = ago(1000); applyDeadlines(db, m);
+  assert.equal(m.status, 'staff_review'); assert.ok(!m.winnerId);
+  assert.ok(m.case.log.some((l) => l.type === 'proof_expired' && /Only Team A/.test(l.text)));
+  applyDeadlines(db, m);
+  assert.equal(m.case.log.filter((l) => l.type === 'proof_expired').length, 1, 'the proof expiry is handled once');
+});
+
+test('both Victory and nobody sends proof: rematch review, still no award', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'victory', 'score');
+  m.disputeDeadlineAt = ago(1000); applyDeadlines(db, m);
+  assert.equal(m.status, 'staff_review'); assert.equal(m.case.rematchReview, true); assert.ok(!m.winnerId);
+});
+
+test('both Defeat: a staff case, nothing paid', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'defeat'); await report(db, 'usr_2', m, 'defeat');
+  assert.equal(m.status, 'staff_review'); assert.equal(m.case.kind, 'both_defeat');
+  assert.equal(ledgerOf(db, m, 'match_prize').length, 0);
+});
+
+test('no result after 25 minutes: one case, IMPORTANT after 5 unclaimed minutes, a late result still counts', async () => {
+  const db = seed(); const m = live(db, { startedAgo: 24 * MIN });
+  applyDeadlines(db, m); assert.ok(!m.case, 'nothing before 25 minutes');
+  m.startedAt = ago(26 * MIN); applyDeadlines(db, m);
+  assert.equal(m.case.kind, 'no_result'); assert.equal(m.case.status, 'pending'); assert.equal(m.status, 'active', 'the match keeps going');
+  const caseId = m.case.id, staffNotes = notes(db, 'usr_7', 'staff_dispute').length;
+  applyDeadlines(db, m); applyDeadlines(db, m);
+  assert.equal(m.case.id, caseId); assert.equal(notes(db, 'usr_7', 'staff_dispute').length, staffNotes, 'no duplicate case or notification');
+  m.case.claimDeadlineAt = ago(1000); applyDeadlines(db, m);
+  assert.equal(m.case.important, true);
+  assert.equal(notes(db, 'usr_8', 'staff_dispute_urgent').length, 1, 'urgent notice to Moderators too');
+  applyDeadlines(db, m);
+  assert.equal(notes(db, 'usr_8', 'staff_dispute_urgent').length, 1, 'IMPORTANT is announced once');
+  assert.equal(disputes.list(db).counts.important, 1);
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'defeat');
+  assert.equal(m.status, 'settled'); assert.equal(m.case.status, 'resolved'); assert.equal(m.case.important, false);
+  assert.match(m.case.decision.reason, /matching team results/);
+});
+
+test('claims: one owner; Moderators join or take over; release; inactive staff released', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'defeat'); await report(db, 'usr_2', m, 'defeat');
+  const sam = U(db, 'usr_7'), tia = U(db, 'usr_6'), mia = U(db, 'usr_8');
+  assert.ok(disputes.claim(db, sam, m).ok); assert.equal(m.case.ownerId, sam.id); assert.equal(m.case.status, 'active');
+  assert.match(disputes.claim(db, tia, m).error, /already claimed/, 'no second owner');
+  assert.match(disputes.join(db, tia, m).error, /Moderators and Admins/);
+  assert.ok(disputes.join(db, mia, m).ok); assert.equal(m.case.ownerId, sam.id, 'joining keeps the owner');
+  assert.match(disputes.takeOver(db, tia, m).error, /higher-ranked/);
+  assert.ok(disputes.takeOver(db, mia, m).ok); assert.equal(m.case.ownerId, mia.id); assert.ok(m.case.participants.includes(sam.id), 'Staff stays in the case');
+  assert.match(disputes.resolve(db, sam, m, 'award_creator', 'clear proof').error, /handled by/, 'only the decision owner decides');
+  assert.match(disputes.release(db, sam, m).error, /Only the owner/);
+  assert.ok(disputes.release(db, mia, m).ok); assert.equal(m.case.status, 'pending'); assert.equal(m.case.ownerId, null);
+  assert.ok(disputes.claim(db, tia, m).ok);
+  m.case.ownerLastActiveAt = ago(11 * MIN); m.case.ownerAssignedAt = ago(11 * MIN);
+  applyDeadlines(db, m);
+  assert.equal(m.case.ownerId, null, 'an inactive owner is released');
+  assert.ok(m.case.log.some((l) => l.type === 'staff_unavailable'));
+  assert.ok(notes(db, 'usr_7', 'staff_dispute_urgent').length >= 1, 'everyone is told urgently');
+  assert.ok(m.case.log.length > 5 && m.case.log.every((l) => l.at), 'history is kept with times');
+});
+
+test('staff never handle their own match, and a player in the match is never the decider', async () => {
+  const db = seed(); const sam = U(db, 'usr_7');
+  const m = _test.createMatch(db, sam, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100 }).match;
+  m.joinerId = 'usr_2'; m.joinerPlayerIds = ['usr_2']; m.status = 'staff_review';
+  disputes.openCase(db, m, 'both_defeat');
+  assert.match(disputes.claim(db, sam, m).error, /play in/);
+  const mia = U(db, 'usr_8');
+  assert.match(disputes.claim(db, U(db, 'usr_6'), m).error, /ranked the same/, 'Staff cannot act on another Staff member');
+  assert.ok(disputes.claim(db, mia, m).ok);
+});
+
+test('decision: the owner of the case resolves with a reason; prize released once; tournament-safe reconcile', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'victory', 'score');
+  const sam = U(db, 'usr_7');
+  assert.match(disputes.resolve(db, sam, m, 'award_joiner', 'no').error, /reason/);
+  assert.ok(disputes.resolve(db, sam, m, 'award_joiner', 'Bravo showed the final screen').ok, 'an unowned case is claimed by the decider');
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_2'); assert.equal(m.settledBy, 'staff');
+  assert.equal(m.case.status, 'resolved'); assert.equal(m.case.decision.byUserId, sam.id);
+  assert.ok(m.case.log.some((l) => l.type === 'prize_released'));
+  assert.ok((db.auditLog || []).some((a) => a.action === 'dispute_resolved' && a.targetId === m.id));
+  assert.match(disputes.resolve(db, sam, m, 'award_creator', 'changed my mind').error, /already decided/, 'staff cannot change a final decision');
+  // Owner-only override afterwards, recorded on the case.
+  const boss = U(db, 'usr_9');
+  assert.ok(_test.changeMatchDecision(db, boss, m, 'award_creator', 'New video proof').ok);
+  assert.equal(m.winnerId, 'usr_1'); assert.ok(m.case.log.some((l) => l.type === 'override'));
+  assert.match(_test.staffDecideMatch(db, sam, m, 'award_joiner', 'again please').error || '', /Only the owner|ranked|not/);
+});
+
+test('no contest returns exactly the locked entries', async () => {
+  const db = seed(); const m = live(db, { entry: 700 });
+  const b1 = userBalance(db, 'usr_1'), b2 = userBalance(db, 'usr_2');
+  await report(db, 'usr_1', m, 'defeat'); await report(db, 'usr_2', m, 'defeat');
+  assert.ok(disputes.resolve(db, U(db, 'usr_8'), m, 'no_contest', 'Nobody can prove the result').ok);
+  assert.equal(m.status, 'no_contest');
+  assert.equal(userBalance(db, 'usr_1'), b1 + 700); assert.equal(userBalance(db, 'usr_2'), b2 + 700);
+  assert.equal(_test.refund(db, m, 'again'), false, 'never refunded twice');
+});
+
+test('rematch: both Continue restarts the same match with no new entry and the prize pool kept', async () => {
+  const db = seed(); const m = live(db, { entry: 400 });
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'victory', 'score');
+  const locks = ledgerOf(db, m, 'match_lock').length, sam = U(db, 'usr_7');
+  assert.match(disputes.requireRematch(db, sam, m, 'x').error, /reason/);
+  assert.ok(disputes.requireRematch(db, sam, m, 'Proof does not show the end').ok);
+  assert.equal(m.case.status, 'rematch'); assert.equal(m.status, 'staff_review');
+  let r = await call(db, U(db, 'usr_5'), 'POST', '/matches/' + m.id + '/rematch-vote', { vote: 'continue' });
+  assert.match(r.msg, /Only team hosts/);
+  await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/rematch-vote', { vote: 'continue' });
+  r = await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/rematch-vote', { vote: 'refuse' });
+  assert.match(r.msg, /already voted/);
+  await call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/rematch-vote', { vote: 'continue' });
+  assert.equal(m.status, 'active'); assert.equal(m.reports.length, 0); assert.equal(m.rematchRound, 1);
+  assert.equal(ledgerOf(db, m, 'match_lock').length, locks, 'no new entry fee');
+  assert.equal(m.case.status, 'active', 'the case stays open with its owner');
+  m.resultAvailableAt = ago(1000);
+  await report(db, 'usr_1', m, 'defeat'); await report(db, 'usr_2', m, 'victory', 'score');
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_2'); assert.equal(m.prizeCents, 720, 'the original 800 pool minus the 10% fee');
+  assert.equal(m.case.status, 'resolved'); assert.ok(m.case.rematch.outcome === 'rematch');
+});
+
+test('rematch: Continue + Refuse gives the Continue side the win By Time', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'defeat'); await report(db, 'usr_2', m, 'defeat');
+  disputes.requireRematch(db, U(db, 'usr_8'), m, 'Both said they lost');
+  await call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/rematch-vote', { vote: 'continue' });
+  await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/rematch-vote', { vote: 'refuse' });
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_2'); assert.equal(m.settledBy, 'rematch-refused');
+  assert.equal(m.case.status, 'resolved'); assert.equal(m.case.decision.method, 'time');
+});
+
+test('rematch: both Refuse, or silence, goes back to staff (silence is never Refuse)', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'defeat'); await report(db, 'usr_2', m, 'defeat');
+  disputes.requireRematch(db, U(db, 'usr_7'), m, 'Unclear proof');
+  await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/rematch-vote', { vote: 'refuse' });
+  await call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/rematch-vote', { vote: 'refuse' });
+  assert.notEqual(m.status, 'settled'); assert.equal(m.case.rematch.outcome, 'both_refused'); assert.equal(m.case.status, 'active');
+  const db2 = seed(); const m2 = live(db2);
+  await report(db2, 'usr_1', m2, 'defeat'); await report(db2, 'usr_2', m2, 'defeat');
+  disputes.requireRematch(db2, U(db2, 'usr_7'), m2, 'Unclear proof');
+  await call(db2, U(db2, 'usr_1'), 'POST', '/matches/' + m2.id + '/rematch-vote', { vote: 'continue' });
+  m2.case.rematch.deadlineAt = ago(1000); applyDeadlines(db2, m2);
+  assert.notEqual(m2.status, 'settled', 'one silent host does not lose the match');
+  assert.equal(m2.case.rematch.outcome, 'no_vote');
+  assert.ok(notes(db2, 'usr_7', 'staff_dispute_urgent').length >= 1, 'staff told');
+  const late = await call(db2, U(db2, 'usr_2'), 'POST', '/matches/' + m2.id + '/rematch-vote', { vote: 'continue' });
+  assert.match(late.msg, /no rematch vote/);
+});
+
+test('quick messages: Moderator Investigation Required marks the case and alerts every Moderator', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'defeat'); await report(db, 'usr_2', m, 'defeat');
+  const r = await call(db, U(db, 'usr_7'), 'POST', '/admin/disputes/' + m.id + '/quick', { key: 'mod_required' });
+  assert.match(r.msg, /Message sent/);
+  assert.equal(m.case.status, 'mod_required');
+  assert.ok(m.chat.some((x) => x.staff && /Moderator Investigation Required/.test(x.content)));
+  assert.equal(notes(db, 'usr_8', 'staff_dispute_mod').length, 1);
+  await call(db, U(db, 'usr_8'), 'POST', '/admin/disputes/' + m.id + '/join');
+  assert.equal(m.case.ownerId, 'usr_8', 'with nobody owning it, joining claims it');
+  for (const key of Object.keys(disputes.QUICK)) assert.ok(disputes.quickMessage(db, U(db, 'usr_8'), m, key).ok);
+  assert.match(disputes.quickMessage(db, U(db, 'usr_1'), m, 'resolved').error, /Only staff/);
+});
+
+test('chat evidence: pictures and videos are checked, saved, private to players and staff', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'victory', 'score');
+  const up = await call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/chat', {}, { multipart: multipartBody({ message: 'here' }, [{ name: 'end.png', mime: 'image/png', data: PNG }, { name: 'clip.mp4', mime: 'video/mp4', data: MP4 }]) });
+  assert.ok(!up.msg, 'upload accepted: ' + up.msg);
+  const msg = m.chat[m.chat.length - 1];
+  assert.equal(msg.attachments.length, 2); assert.deepEqual(msg.attachments.map((a) => a.kind), ['image', 'video']);
+  for (const a of msg.attachments) createdFiles.push(path.join(DATA_DIR, 'uploads', a.storageName));
+  assert.ok(createdFiles.every((f) => fs.existsSync(f)), 'files saved');
+  assert.deepEqual(m.case.evidence.map((e) => e.kind).sort(), ['image', 'video']);
+  const bad = await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/chat', {}, { multipart: multipartBody({}, [{ name: 'x.png', mime: 'image/png', data: Buffer.from('<script>') }]) });
+  assert.match(bad.msg, /pictures|videos/i, 'a fake picture is refused');
+  const big = await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/chat', {}, { multipart: multipartBody({}, [{ name: 'big.png', mime: 'image/png', data: Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)]) }]) });
+  assert.match(big.msg, /5 MB/);
+  const url = msg.attachments[0].url;
+  const spectator = await call(db, U(db, 'usr_5'), 'GET', url);
+  assert.equal(spectator.status, 404, 'spectators cannot open proof files');
+  const staff = await call(db, U(db, 'usr_7'), 'GET', url);
+  assert.equal(staff.status, 200);
+  const live1 = await call(db, U(db, 'usr_5'), 'GET', '/matches/' + m.id + '/live');
+  const seen = live1.json?.chat?.find((x) => x.id === msg.id);
+  assert.ok(!seen || !seen.attachments.some((a) => a.url), 'spectators never get file links');
+  // Staff can ask for more proof (a new 5-minute round) through the case page.
+  const more = await call(db, U(db, 'usr_7'), 'POST', '/admin/matches/' + m.id + '/v9-action', { action: 'request_evidence', reason: 'Send the full round', back: 'case' });
+  assert.match(more.location, /^\/admin\/disputes\//);
+  assert.equal(m.status, 'disputed'); assert.equal(m.evidenceRound, 2); assert.equal(m.case.ownerId, 'usr_7');
+});
+
+test('penalties for false claims use the existing standings and permissions', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'victory', 'score');
+  const r = await call(db, U(db, 'usr_7'), 'POST', '/admin/disputes/' + m.id + '/penalty', { userId: 'usr_2', kind: 'warning', reason: 'Claimed a win the video disproves' });
+  assert.match(r.msg, /Penalty issued/);
+  assert.equal(U(db, 'usr_2').accountStanding, 'warning'); assert.equal(m.case.penalties.length, 1);
+  const r2 = await call(db, U(db, 'usr_7'), 'POST', '/admin/disputes/' + m.id + '/penalty', { userId: 'usr_2', kind: 'restricted', reason: 'Second false claim today' });
+  assert.match(r2.msg, /does not include/, 'Staff without Suspend and ban cannot restrict');
+  const r3 = await call(db, U(db, 'usr_8'), 'POST', '/admin/disputes/' + m.id + '/penalty', { userId: 'usr_2', kind: 'restricted', reason: 'Second false claim today' });
+  assert.match(r3.msg, /Penalty issued/); assert.equal(U(db, 'usr_2').accountStanding, 'restricted');
+});
+
+test('a staff call open at the result deadline becomes a staff case instead of a win', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score');
+  v9.callStaff(db, m, U(db, 'usr_2'), { reason: 'cheating', details: 'They used exploits' });
+  m.reportAnswerBy = ago(1000); applyDeadlines(db, m);
+  assert.equal(m.status, 'staff_review'); assert.equal(m.case.kind, 'staff_call'); assert.ok(!m.winnerId);
+});
+
+test('timers are stored timestamps and survive a restart', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'victory', 'score');
+  m.disputeDeadlineAt = ago(1000); m.case.claimDeadlineAt = ago(1000);
+  const restarted = JSON.parse(JSON.stringify(db)); const m2 = restarted.matches.find((x) => x.id === m.id);
+  applyDeadlines(restarted, m2);
+  assert.equal(m2.status, 'staff_review'); assert.equal(m2.case.important, true);
+});
+
+test('matches already waiting for staff get a case; a case closes whoever decides the match', async () => {
+  const db = seed(); const m = live(db); m.status = 'staff_review';
+  applyDeadlines(db, m); assert.equal(m.case.kind, 'review');
+  const boss = U(db, 'usr_9');
+  assert.ok(_test.staffDecideMatch(db, boss, m, 'award_creator', 'Checked the replay').ok);
+  assert.equal(m.case.status, 'resolved'); assert.equal(m.case.decision.byUserId, boss.id);
+});
+
+test('tournament matches: a dispute holds the bracket; only the decision moves it', async () => {
+  const db = seed(); const m = live(db);
+  m.tournamentId = 'trn_test'; m.source = 'tournament';
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'victory', 'score');
+  assert.equal(m.status, 'disputed'); assert.ok(!m.ratingApplied, 'no rating change while disputed');
+  m.disputeDeadlineAt = ago(1000); applyDeadlines(db, m);
+  assert.equal(m.status, 'staff_review', 'no automatic winner in a tournament either');
+  assert.ok(disputes.resolve(db, U(db, 'usr_8'), m, 'award_creator', 'Clear final screenshot').ok);
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_1');
+});
+
+test('Admin → Match Disputes pages draw categories, IMPORTANT highlight and the case details', async () => {
+  const db = seed(); const m = live(db, { startedAgo: 26 * MIN });
+  applyDeadlines(db, m); m.case.claimDeadlineAt = ago(1000); applyDeadlines(db, m);
+  const list = await call(db, U(db, 'usr_7'), 'GET', '/admin/disputes');
+  assert.equal(list.status, 200);
+  for (const text of ['Pending', 'Active', 'Moderator Required', 'Rematch Required', 'Resolved', 'IMPORTANT — MUST REVIEW', 'is-important', 'Claim']) assert.ok(list.body.includes(text), 'list shows ' + text);
+  const page = await call(db, U(db, 'usr_7'), 'GET', '/admin/disputes/' + m.id);
+  for (const text of ['Activity log', 'Evidence', 'Match chat', 'Submitted results', 'Request Moderator', 'Quick messages', 'Require rematch', 'Resolve']) assert.ok(page.body.includes(text), 'case page shows ' + text);
+  const player = await call(db, U(db, 'usr_1'), 'GET', '/admin/disputes');
+  assert.equal(player.status, 403, 'players cannot open the staff pages');
+  const claim = await call(db, U(db, 'usr_7'), 'POST', '/admin/disputes/' + m.id + '/claim');
+  assert.match(claim.msg, /You now handle/); assert.equal(m.case.important, false, 'claiming stops the escalation');
+});
+
+test('the match room shows Victory/Defeat pop-ups, the reported winner and the dispute state', async () => {
+  const db = seed(); const m = live(db);
+  let room = await call(db, U(db, 'usr_1'), 'GET', '/matches/' + m.id);
+  for (const text of ['data-open-dialog="victoryDialog"', 'How did you win?', 'By Score', 'By Time', 'Confirm Defeat?', 'Your opponent will win. This cannot be undone. If this was a mistake, open a support ticket.', 'Confirm Defeat']) assert.ok(room.body.includes(text), 'room shows ' + text);
+  assert.ok(!room.body.includes('We won') && !room.body.includes('They won'), 'old buttons are gone');
+  await report(db, 'usr_1', m, 'victory', 'score');
+  room = await call(db, U(db, 'usr_2'), 'GET', '/matches/' + m.id);
+  assert.ok(room.body.includes('REPORTED WINNER') && room.body.includes('The other team'), 'the reported winner is shown while waiting');
+  await report(db, 'usr_2', m, 'victory', 'score');
+  room = await call(db, U(db, 'usr_2'), 'GET', '/matches/' + m.id);
+  assert.ok(room.body.includes('Dispute · send your proof') && room.body.includes('mr-attach'), 'proof instructions and the attach button');
+});
+
+(async () => {
+  let failed = 0;
+  for (const [name, fn] of tests) {
+    try { await fn(); } catch (err) { failed++; console.error('✗ ' + name + '\n  ' + (err.stack || err.message).split('\n').slice(0, 9).join('\n  ')); }
+  }
+  for (const f of createdFiles) fs.rmSync(f, { force: true });
+  if (failed) { console.error(failed + ' of ' + tests.length + ' dispute tests failed'); process.exit(1); }
+  console.log('TokenBlox match results & disputes smoke tests passed (' + tests.length + ' tests)');
+})();

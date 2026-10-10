@@ -219,11 +219,14 @@ function playOneVsOne(db, a, b, winner) {
   // What stays open during setup.
   for (const p of ['/onboarding', '/onboarding/roblox/confirm', '/support', '/support/sup_1', '/rules', '/terms', '/privacy', '/logout']) assert.ok(ob.setupAllowed(p), p + ' stays open');
   for (const p of ['/dashboard', '/matches', '/wallet', '/shop', '/settings', '/admin', '/onboardingX', '/supportive']) assert.ok(!ob.setupAllowed(p), p + ' waits for setup');
-  // Steps and completion.
-  assert.equal(ob.step(newcomer), 2);
-  newcomer.onboarding.preferencesAt = new Date().toISOString();
+  // Steps and completion: no platform & region step any more, only Roblox (now or Later).
   assert.equal(ob.step(newcomer), 3);
   assert.equal(ob.maybeComplete(old, newcomer, new Date().toISOString()), false, 'Roblox is still missing');
+  const later = { ...newcomer, onboarding: { robloxDeferredAt: new Date().toISOString() } };
+  assert.equal(ob.maybeComplete(old, later, new Date().toISOString()), true, 'Later finishes setup');
+  assert.ok(!later.connections?.roblox?.connected && ob.ROBLOX_FREE_ACTIONS.test('/settings/identity') && !ob.ROBLOX_FREE_ACTIONS.test('/matches/create') && !ob.ROBLOX_FREE_ACTIONS.test('/tournaments/trn_1/join') && !ob.ROBLOX_FREE_ACTIONS.test('/wallet/buy'), 'Later players can change settings but not play, join tournaments or buy');
+  assert.equal(ob.safeReturn('/matches/create'), '/matches/create');
+  for (const bad of ['//evil.example', 'https://evil.example', '/auth/discord', '/onboarding', '/logout']) assert.equal(ob.safeReturn(bad), '', bad + ' is never a return path');
   newcomer.connections.roblox = { connected: true, userId: '1', username: 'NewRBX' };
   assert.equal(ob.maybeComplete(old, newcomer, new Date().toISOString()), true);
   assert.ok(!ob.needsSetup(newcomer));
@@ -240,7 +243,7 @@ function playOneVsOne(db, a, b, winner) {
     const nv = await ob.lookup(old, other, env, fakeFor(null));
     assert.equal(nv.state, 'not_verified');
     other.onboarding.roblox = nv;
-    assert.equal(ob.canDefer(other), false, 'not verified is not an error: verify first');
+    assert.equal(ob.canDefer(other), true, 'Later is always offered (owner decision)');
     const failed = await ob.lookup(old, other, env, async () => answer(503, {}));
     assert.equal(failed.state, 'error');
     other.onboarding.roblox = failed;
@@ -391,6 +394,31 @@ function playOneVsOne(db, a, b, winner) {
   a.vipUntil = new Date(Date.now() + 2 * 86400000).toISOString();
   assert.equal(shop.vipReminders(db), true);
   assert.equal(shop.vipReminders(db), false, 'only one reminder per VIP period');
+})();
+
+// Rank = place on the rating leaderboard: same players and order as the leaderboard rows.
+{
+  const card = require('../lib/playercard');
+  const P = progression.PLACEMENT_MATCHES, mk = (id, rating, extra = {}) => ({ id, username: id, rating, ratedMatches: P, ...extra });
+  const db = { users: [mk('usr_a', 1300), mk('usr_b', 1500), mk('usr_c', 1200), mk('usr_hidden', 1400, { profileHiddenAt: new Date().toISOString() }), mk('usr_lbhidden', 1350, { leaderboardHiddenAt: new Date().toISOString() }), mk('usr_banned', 1600, { bannedAt: new Date().toISOString() }), mk('usr_staff', 1700, { isAdmin: true }), mk('usr_new', 2000, { ratedMatches: P - 1 }), mk('usr_tie', 1200)] };
+  const ranks = Object.fromEntries(db.users.map((u) => [u.id, card.rankPosition(db, u)]));
+  assert.deepEqual([ranks.usr_b, ranks.usr_a, ranks.usr_c, ranks.usr_tie], [1, 2, 3, 4], 'highest rating is #1; ties by username');
+  for (const id of ['usr_hidden', 'usr_lbhidden', 'usr_banned', 'usr_staff', 'usr_new']) assert.equal(ranks[id], null, id + ' has no rank');
+}
+
+// Tournament results in match history: display only (red -0.00 for a defeat, green + the real
+// prize on the player's last match of a tournament they won, +0.00 otherwise). Never the ledger.
+(function tournamentHistoryRows() {
+  const v = require('../lib/v9html');
+  const t0 = Date.now();
+  const m = (id, winner, mins) => ({ id, tournamentId: 'trn_t', source: 'tournament', status: 'settled', mode: '1v1', creatorId: 'usr_a', joinerId: 'usr_b', creatorPlayerIds: ['usr_a'], joinerPlayerIds: ['usr_b'], winnerPlayerIds: [winner], winnerId: winner, settledAt: new Date(t0 + mins * 60000).toISOString() });
+  const db = { matches: [m('mat_1', 'usr_a', 1), m('mat_2', 'usr_a', 2)], ledger: [{ userId: 'usr_a', tournamentId: 'trn_t', type: 'tournament_prize', amountCents: 1250 }, { userId: 'usr_b', tournamentId: 'trn_t', type: 'tournament_prize', amountCents: 300 }] };
+  const before = JSON.stringify(db.ledger);
+  assert.deepEqual(v.tournamentRowResult(db, db.matches[1], 'usr_a', { key: 'won' }), { tag: 'Victory', amount: '+12.50', cls: 'up' }, 'the real prize on the winning last match');
+  assert.deepEqual(v.tournamentRowResult(db, db.matches[0], 'usr_a', { key: 'won' }), { tag: 'Victory', amount: '+0.00', cls: 'up' }, 'no invented winnings on earlier wins');
+  assert.deepEqual(v.tournamentRowResult(db, db.matches[1], 'usr_b', { key: 'lost' }), { tag: 'Defeat', amount: '-0.00', cls: 'down' }, 'a defeat is a red -0.00 even when a prize was won');
+  assert.equal(v.tournamentRowResult(db, { ...db.matches[0], tournamentId: null, source: 'challenge' }, 'usr_a', { key: 'won' }), null, 'normal matches keep their real amounts');
+  assert.equal(JSON.stringify(db.ledger), before, 'the ledger is never touched');
 })();
 
 console.log('TokenBlox progression + challenge smoke tests passed');

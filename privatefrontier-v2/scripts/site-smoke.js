@@ -17,6 +17,7 @@ const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-site-smoke-'));
 const PORT = 3900 + Math.floor(Math.random() * 900);
 const BOT_KEY = 'site-smoke-bot-key';
 const LEDGER_SECRET = 'site-smoke-ledger-secret-' + Date.now();
+const EDGE_SECRET = 'site-smoke-edge-secret-' + Date.now(); // stands in for Cloudflare (country checks)
 process.env.LEDGER_SECRET = LEDGER_SECRET; // same seal key as the server, for the ledger check
 let child = null;
 
@@ -46,6 +47,22 @@ db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true
   jinx.connections = jinx.connections || {};
   jinx.connections.twitch = { connected: true, userId: '7001', username: 'jinx_streams', displayName: 'Jinx', profileUrl: 'https://twitch.tv/jinx_streams', connectedAt: new Date().toISOString(), verifiedVia: 'oauth' };
   jinx.connections.x = { connected: true, userId: '7002', username: 'JinxOnX', displayName: 'Jinx', profileUrl: 'https://x.com/JinxOnX', connectedAt: new Date().toISOString(), verifiedVia: 'oauth' };
+}
+
+// Players stay signed in (lib/auth.js): inactivity is never a reason to sign them out. A session
+// made under the old rules (a 24-hour expiry, signed in 30 hours ago, quiet for 10 minutes) and one
+// quiet for 30 days must both still work and be renewed for 400 days, with their cookie.
+const renewToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
+Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 30 * 3600000).toISOString(), presentAt: new Date(Date.now() - 10 * 60000).toISOString(), expiresAt: new Date(Date.now() + 5 * 60000).toISOString() });
+const idleToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
+Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 31 * 86400000).toISOString(), presentAt: new Date(Date.now() - 30 * 86400000).toISOString(), lastSeenAt: new Date(Date.now() - 30 * 86400000).toISOString(), expiresAt: new Date(Date.now() + 369 * 86400000).toISOString() });
+const logoutToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
+// Players a staff member will ban or suspend (their sessions must end at once).
+for (const [who, username, discordId] of [['banned', 'BanTarget', '100000000000009101'], ['suspended', 'SuspendTarget', '100000000000009102']]) {
+  const u = { id: 'usr_ba5e' + discordId.slice(-4), username, displayName: username, discordId, discordUsername: username.toLowerCase(), isAdmin: false, createdAt: new Date().toISOString(), onboarding: { completedAt: new Date().toISOString(), grandfatheredAt: new Date().toISOString() }, connections: {} };
+  db.users.push(u);
+  sessions[who] = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, u.id, { ip: '127.0.0.1', userAgent: 'smoke' });
+  ids[who] = u;
 }
 
 // Older versions saved per-request page values into player records on every visit (and shared
@@ -183,7 +200,7 @@ async function page(who, pathname, expected = 200, check = null) {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
     env: {
-      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TESTPAY_WEBHOOK_SECRET: 'site-smoke-testpay-secret-0001',
+      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', CF_EDGE_SECRET: EDGE_SECRET, TESTPAY_WEBHOOK_SECRET: 'site-smoke-testpay-secret-0001',
       PUBLIC_URL: 'http://127.0.0.1:' + PORT,
       X_CLIENT_ID: 'site-smoke-x', X_CLIENT_SECRET: 'site-smoke-x-secret',
       TWITCH_CLIENT_ID: 'site-smoke-twitch', TWITCH_CLIENT_SECRET: 'site-smoke-twitch-secret',
@@ -202,15 +219,96 @@ async function page(who, pathname, expected = 200, check = null) {
   await page(null, '/login', 200, (r) => assert.doesNotMatch(r.body, /system online|sys-pill/i));
   await page(null, '/dashboard', 303);
   await page(null, '/admin', 303);
+  // No sign-in wall: guests see the site at once, with one Login button (Discord) in the top bar,
+  // and can browse tournaments and the leaderboard. Everything else asks them to log in.
+  await page(null, '/', 200, (r) => { assert.match(r.body, /class="button discord-login"[^>]*href="\/auth\/discord"/); assert.equal((r.body.match(/<span>Login<\/span>/g) || []).length, 1, 'one Login button in the top bar'); assert.match(r.body, /data-guest="1"/); assert.doesNotMatch(r.body, /data-signed-in/); assert.match(r.body, /href="\/tournaments"/); assert.match(r.body, /\/app\.js\?v=/); assert.doesNotMatch(r.body, /topbar-social/, 'no social icons until the owner adds real links'); });
+  await page(null, '/tournaments', 200, (r) => assert.match(r.body, /data-guest="1"/));
+  await page(null, '/tournaments?tab=past', 200);
+  await page(null, '/tournaments/' + ids.tournament, 200, (r) => assert.doesNotMatch(r.body, /YOU ARE REGISTERED|Leave tournament/));
+  await page(null, '/leaderboard', 200);
+  for (const p of ['/matches', '/matches/create', '/wallet', '/profile', '/settings', '/history', '/players/' + ids.vortex.username, '/matches/' + ids.live1v1, '/admin/finance']) {
+    const r = await request('GET', p);
+    if (r.status !== 303 || !String(r.headers.location || '').startsWith('/?popup=login_required&popupRef=' + encodeURIComponent(p))) problems.push('guest ' + p + ' must stay restricted and show Login Required: ' + r.status + ' ' + r.headers.location);
+  }
+  {
+    const fromLb = await request('GET', '/matches/create', { headers: { referer: 'http://127.0.0.1:' + PORT + '/leaderboard' } });
+    if (fromLb.headers.location !== '/leaderboard?popup=login_required&popupRef=%2Fmatches%2Fcreate') problems.push('the Login Required pop-up opens on the page the guest was on: ' + fromLb.headers.location);
+    const guestJoin = await request('POST', '/tournaments/' + ids.tournament + '/join', { form: {}, headers: { referer: 'http://127.0.0.1:' + PORT + '/tournaments/' + ids.tournament } });
+    if (!String(guestJoin.headers.location || '').startsWith('/tournaments/' + ids.tournament + '?popup=login_required')) problems.push('guests cannot join tournaments: ' + guestJoin.headers.location);
+    const guestApi = await request('GET', '/api/search/players?q=a', { headers: { accept: 'application/json' } });
+    if (guestApi.status !== 401 || !/login_required/.test(guestApi.body)) problems.push('guest API calls get 401 Login Required: ' + guestApi.status);
+    const guestPresence = await request('POST', '/session/presence', { headers: { accept: 'application/json' } });
+    if (guestPresence.status !== 401) problems.push('presence never creates a session: ' + guestPresence.status);
+  }
   await page(null, '/this-page-does-not-exist', 404, (r) => assert.match(r.body, /Page not found/));
   // Legal pages and rules are linked from every footer and readable without signing in.
   await page(null, '/terms', 200, (r) => { assert.match(r.body, /law of England and Wales/); assert.match(r.body, /18 years old/); });
   await page(null, '/privacy', 200, (r) => assert.match(r.body, /tokenbloxcontact@gmail\.com/));
   await page(null, '/rules', 200, (r) => assert.match(r.body, /host&#039;s server/));
 
+  // Session presence: a tab someone is using keeps the session alive (lib/auth.js).
+  {
+    const r = await request('POST', '/session/presence', { who: 'player', headers: { accept: 'application/json' } });
+    if (r.status !== 200) problems.push('the presence heartbeat works for a signed-in player: ' + r.status);
+    const renew = await request('POST', '/session/presence', { headers: { cookie: 'pf_session=' + renewToken, accept: 'application/json' } });
+    const cookie = String(renew.headers['set-cookie'] || '');
+    if (renew.status !== 200 || !/pf_session=/.test(cookie) || !/Max-Age=34560000/.test(cookie) || !/HttpOnly/.test(cookie) || !/SameSite=Lax/.test(cookie)) problems.push('a visit renews an old-rules player session and its cookie for 400 days: ' + renew.status + ' ' + cookie);
+    const page30h = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + renewToken, accept: 'text/html' } });
+    if (page30h.status !== 200 || !/data-signed-in="1"/.test(page30h.body)) problems.push('a player signed in 30 hours ago is still signed in: ' + page30h.status);
+    // Quiet for 30 days, then a plain page load (no heartbeat): still signed in, session and cookie renewed.
+    const idle = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + idleToken, accept: 'text/html' } });
+    const idleCookie = String(idle.headers['set-cookie'] || '');
+    if (idle.status !== 200 || !/data-signed-in="1"/.test(idle.body) || !/Max-Age=34560000/.test(idleCookie)) problems.push('a player away for 30 days is still signed in and renewed: ' + idle.status + ' ' + idleCookie);
+    let idleSaved = false;
+    for (let i = 0; i < 50 && !idleSaved; i++) {
+      const d = JSON.parse(fs.readFileSync(dbFile, 'utf8')), hash = require('crypto').createHash('sha256').update(idleToken).digest('hex');
+      const saved = d.sessions.find((x) => x.tokenHash === hash);
+      idleSaved = Boolean(saved && Date.parse(saved.expiresAt) > Date.now() + 399 * 86400000);
+      if (!idleSaved) await new Promise((r) => setTimeout(r, 200));
+    }
+    if (!idleSaved) problems.push('the renewed session expiry is saved');
+    // Logout ends the session at once and clears the cookie.
+    const out = await request('POST', '/logout', { headers: { cookie: 'pf_session=' + logoutToken } });
+    if (!/pf_session=;[^,]*Max-Age=0/.test(String(out.headers['set-cookie'] || ''))) problems.push('logout clears the session cookie: ' + out.headers['set-cookie']);
+    { const r3 = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + logoutToken, accept: 'text/html' } }); if (/data-signed-in="1"/.test(r3.body)) problems.push('logout must end the session'); }
+    await page('player', '/matches', 200, (r2) => { assert.match(r2.body, /data-signed-in="1"/); assert.doesNotMatch(r2.body, /discord-login/); });
+    // A ban or a suspension ends the player's sessions at once.
+    for (const who of ['banned', 'suspended']) { const r3 = await request('GET', '/matches', { who, headers: { accept: 'text/html' } }); if (r3.status !== 200 || !/data-signed-in="1"/.test(r3.body)) problems.push(who + ' target starts signed in: ' + r3.status); }
+    await request('POST', '/admin/users/' + ids.banned.id + '/ban', { who: 'admin', form: { reason: 'Session test ban' } });
+    await request('POST', '/admin/users/' + ids.suspended.id + '/standing', { who: 'admin', form: { standing: 'suspended', reason: 'Session test suspension', durationHours: '24' } });
+    for (const who of ['banned', 'suspended']) { const r3 = await request('GET', '/matches', { who, headers: { accept: 'text/html' } }); if (/data-signed-in="1"/.test(r3.body)) problems.push('a ' + (who === 'banned' ? 'ban' : 'suspension') + ' must end the player session'); }
+    { const d = JSON.parse(fs.readFileSync(dbFile, 'utf8')); for (const who of ['banned', 'suspended']) if (d.sessions.some((x) => x.userId === ids[who].id)) problems.push('the ' + who + ' player has no stored sessions left'); }
+  }
+  // Tournament results in match history are display only: red -0.00 for a defeat, green + for a
+  // victory, and nothing in the ledger changes.
+  {
+    const ledgerBefore = JSON.stringify(JSON.parse(fs.readFileSync(dbFile, 'utf8')).ledger);
+    const d0 = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const mine = d0.matches.filter((m) => (m.tournamentId || m.source === 'tournament') && m.status === 'settled' && Date.now() - Date.parse(m.settledAt || m.createdAt || 0) < 86400000 && [m.creatorId, m.joinerId, ...(m.creatorPlayerIds || []), ...(m.joinerPlayerIds || [])].includes(ids.vortex.id));
+    const wonAny = mine.some((m) => (m.winnerPlayerIds || [m.winnerId]).includes(ids.vortex.id)), lostAny = mine.some((m) => !(m.winnerPlayerIds || [m.winnerId]).includes(ids.vortex.id));
+    if (!mine.length) problems.push('the test data should include tournament matches for the player');
+    await page('player', '/history', 200, (r) => {
+      if (lostAny) assert.match(r.body, /<span class="match-row-tag lost">Defeat<\/span><span class="match-row-net down">-0\.00<\/span>/, 'tournament defeat: red -0.00');
+      if (wonAny) assert.match(r.body, /<span class="match-row-tag won">Victory<\/span><span class="match-row-net up">\+\d+\.\d\d<\/span>/, 'tournament victory: green +winnings');
+    });
+    if (JSON.stringify(JSON.parse(fs.readFileSync(dbFile, 'utf8')).ledger) !== ledgerBefore) problems.push('the match history display must never change the ledger');
+  }
+  // Social links: nothing until the owner saves a real https link; then an icon next to Login.
+  {
+    const smsg = (r) => decodeURIComponent(String(r.headers.location || '').replace(/^[^?]*\?msg=/, '').replace(/#.*$/, ''));
+    const bad = await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'javascript:alert(1)' } });
+    if (!/full https:\/\/ link/.test(smsg(bad))) problems.push('only https social links are accepted: ' + smsg(bad));
+    const mod = await request('POST', '/admin/platform/social', { who: 'mod', form: { discord: 'https://discord.gg/example' } });
+    if (mod.status === 303 && /saved/.test(smsg(mod))) problems.push('only the owner can change the social links');
+    const ok = await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'https://discord.gg/tokenblox', x: '' } });
+    if (!/saved/.test(smsg(ok))) problems.push('the owner can save social links: ' + smsg(ok));
+    await page(null, '/', 200, (r) => { assert.match(r.body, /topbar-social[\s\S]*href="https:\/\/discord\.gg\/tokenblox"[^>]*rel="noopener noreferrer"/); assert.doesNotMatch(r.body, /social-x/); });
+    await page('player', '/matches', 200, (r) => assert.match(r.body, /topbar-social/, 'next to the profile controls too'));
+  }
+
   // ---- Player: every page in the navigation and the main detail pages
   const playerPages = [
-    '/dashboard', '/matches', '/matches?tab=ongoing', '/matches/create', '/matches/code',
+    '/matches', '/matches?tab=ongoing', '/matches/create', '/matches/code',
     '/matches/' + ids.live1v1, '/matches/' + ids.ready2v2, '/matches/' + ids.settled,
     '/wallet', '/transactions?type=giftcards', '/leaderboard', '/referrals',
     '/profile', '/players/' + ids.vortex.username, '/players', '/teams', '/teams/create',
@@ -220,8 +318,16 @@ async function page(who, pathname, expected = 200, check = null) {
     '/settings', '/settings/streamer', '/search?q=vortex', '/rules', '/history', '/history?tab=won'
   ];
   for (const p of playerPages) await page('player', p);
-  await page('player', '/dashboard', 200, (r) => {
-    for (const href of ['/dashboard', '/matches', '/tournaments', '/leaderboard', '/teams', '/referrals', '/wallet', '/notifications', '/profile', '/settings', '/support']) {
+  // No Home page for signed-in players: /dashboard goes to Matches, keeping its message.
+  {
+    const d = await request('GET', '/dashboard?msg=Hi', { who: 'player' });
+    if (d.status !== 303 || d.headers.location !== '/matches?msg=Hi') problems.push('signed-in Home goes to Matches: ' + d.status + ' ' + d.headers.location);
+    const root = await request('GET', '/', { who: 'player' });
+    if (root.headers.location !== '/matches') problems.push('signed-in / goes to Matches: ' + root.headers.location);
+  }
+  await page('player', '/matches', 200, (r) => {
+    assert.ok(!r.body.includes('href="/dashboard"'), 'no link to a Home page for signed-in players');
+    for (const href of ['/matches', '/tournaments', '/leaderboard', '/teams', '/referrals', '/wallet', '/notifications', '/profile', '/settings', '/support']) {
       assert.ok(r.body.includes(`href="${href}"`), 'navigation links to ' + href);
     }
     assert.ok(!r.body.includes('href="/matchmaking"'), 'no Matchmaking links anywhere in the shell');
@@ -481,22 +587,21 @@ async function page(who, pathname, expected = 200, check = null) {
     if (blockedJson.status !== 403 || !/complete your account setup/.test(blockedJson.body)) problems.push('JSON calls during setup should get a clear 403: ' + blockedJson.status);
     await page('rookie', '/support', 200);
     await page('rookie', '/rules', 200);
-    await page('rookie', '/onboarding', 200, (r) => { assert.match(r.body, /Platform &amp; region|Platform & region/); assert.match(r.body, /Step 2 of 4/); assert.match(r.body, /Contact support/); assert.match(r.body, /Sign out/); });
-    const prefs = await request('POST', '/onboarding', { who: 'rookie', form: { platform: 'pc', region: 'EU' } });
-    if (prefs.headers.location !== '/onboarding') problems.push('saving platform and region should continue setup: ' + prefs.headers.location);
-    await page('rookie', '/onboarding', 200, (r) => { assert.match(r.body, /Step 3 of 4/); assert.match(r.body, /@RookieRBX/); assert.match(r.body, /Is this the Roblox account you want to connect/); });
-    await page('rookie', '/onboarding', 200, (r) => { assert.doesNotMatch(r.body, /Step 2 of 4/, 'a refresh keeps the saved progress'); assert.match(r.body, /@RookieRBX/); });
+    // After Discord: one screen, Connect Your Roblox Account, with Connect Now (recommended) or Later.
+    // No platform or region choice any more.
+    await page('rookie', '/onboarding', 200, (r) => { assert.match(r.body, /Connect Your Roblox Account/); assert.match(r.body, /Connect your Roblox account to unlock all features\./); assert.match(r.body, /Connect Now <span class="ob-rec">Recommended/); assert.match(r.body, />Later</); assert.doesNotMatch(r.body, /Platform &amp; region|name="platform"|name="region"/); assert.match(r.body, /Contact support/); assert.match(r.body, /Sign out/); assert.doesNotMatch(r.body, /class="roblox-banner"/, 'no banner on the Roblox step itself'); });
+    if ((await request('POST', '/onboarding', { who: 'rookie', form: { platform: 'pc', region: 'EU' } })).status !== 404) problems.push('the platform & region step is gone');
+    await page('rookie', '/onboarding?connect=1&next=%2Ftournaments', 200, (r) => { assert.match(r.body, /@RookieRBX/); assert.match(r.body, /Is this the Roblox account you want to connect/); });
+    await page('rookie', '/onboarding?connect=1', 200, (r) => assert.match(r.body, /@RookieRBX/, 'a refresh keeps the saved progress'));
     const stillGated = await request('GET', '/dashboard', { who: 'rookie' });
-    if (stillGated.status !== 303) problems.push('setup is not finished before Roblox is confirmed');
+    if (stillGated.status !== 303) problems.push('setup is not finished before Roblox is confirmed or Later chosen');
     const wrong = await request('POST', '/onboarding/roblox/confirm', { who: 'rookie', form: { robloxId: '12345', from: 'setup' } });
     if (!/check your Roblox account again/.test(msgOf(wrong))) problems.push('confirming an account Bloxlink did not return must fail: ' + msgOf(wrong));
-    const noSkip = await request('POST', '/onboarding/roblox/later', { who: 'rookie', form: {} });
-    if (!/Verify your Roblox account with Bloxlink/.test(msgOf(noSkip))) problems.push('a working Bloxlink must not be skippable: ' + msgOf(noSkip));
     const balance = (d, id) => d.ledger.filter((e) => e.userId === id).reduce((t, e) => t + e.amountCents, 0);
     const before = balance(JSON.parse(fs.readFileSync(dbFile, 'utf8')), ids.rookie.id);
     const done = await request('POST', '/onboarding/roblox/confirm', { who: 'rookie', form: { robloxId: '66601', from: 'setup' } });
-    if (!/^\/dashboard\?msg=/.test(done.headers.location || '') || !/Setup complete/.test(msgOf(done))) problems.push('confirming Roblox should finish setup: ' + done.headers.location);
-    await page('rookie', '/dashboard', 200);
+    if (!/^\/tournaments\?msg=/.test(done.headers.location || '') || !/connected/.test(msgOf(done))) problems.push('confirming Roblox should finish setup and return to where the player was going: ' + done.headers.location);
+    await page('rookie', '/matches', 200);
     let live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     let me = live.users.find((u) => u.id === ids.rookie.id);
     if (!(me.onboarding.completedAt && me.connections.roblox.connected && me.connections.roblox.userId === '66601')) problems.push('setup was not saved: ' + JSON.stringify(me.onboarding));
@@ -510,21 +615,35 @@ async function page(who, pathname, expected = 200, check = null) {
     if (balance(live, ids.rookie.id) !== before - 300) problems.push('the unlink fee should be exactly 3 Tokens');
     if (!(Date.parse(me.connections.roblox.relinkAvailableAt) > Date.now())) problems.push('the 24-hour relink wait must stay');
     if (!me.onboarding.completedAt) problems.push('disconnecting later does not undo finished setup');
-    // Not verified with Bloxlink: instructions and Check Again, no way to skip.
-    await request('POST', '/onboarding', { who: 'fresh', form: { platform: 'both', region: 'EU' } });
-    await page('fresh', '/onboarding', 200, (r) => { assert.match(r.body, /Verify your Roblox account with Bloxlink/); assert.match(r.body, /blox\.link\/verify/); assert.match(r.body, /Check Again/); assert.doesNotMatch(r.body, /Continue for now/); });
-    const freshSkip = await request('POST', '/onboarding/roblox/later', { who: 'fresh', form: {} });
-    if (!/Verify your Roblox account/.test(msgOf(freshSkip))) problems.push('an unverified player cannot skip Roblox: ' + msgOf(freshSkip));
+    // Not verified with Bloxlink: instructions and Check Again, and Later is always offered.
+    await page('fresh', '/onboarding?connect=1', 200, (r) => { assert.match(r.body, /Verify your Roblox account with Bloxlink/); assert.match(r.body, /blox\.link\/verify/); assert.match(r.body, /Check Again/); assert.match(r.body, />Later</); });
     const tooFast = await request('GET', '/onboarding?check=1', { who: 'fresh' });
     if (!/Wait a few seconds/.test(msgOf(tooFast))) problems.push('Check Again is limited to once every few seconds: ' + msgOf(tooFast));
-    // Bloxlink failing: the player is never stuck and can continue for now.
-    await request('POST', '/onboarding', { who: 'stormy', form: { platform: 'mobile', region: 'EU' } });
-    await page('stormy', '/onboarding', 200, (r) => { assert.match(r.body, /couldn&#039;t check Bloxlink|couldn't check Bloxlink/); assert.match(r.body, /Continue for now/); assert.match(r.body, /Check Again/); });
+    const freshLater = await request('POST', '/onboarding/roblox/later', { who: 'fresh', form: {} });
+    if (!/Setup complete/.test(msgOf(freshLater))) problems.push('Later finishes setup: ' + msgOf(freshLater));
+    // Later: browse, profile and settings work; a slim banner asks to connect; playing waits for Roblox.
+    await page('fresh', '/matches', 200, (r) => { assert.match(r.body, /class="roblox-banner"/); assert.match(r.body, /Roblox Account Not Connected/); assert.match(r.body, /data-roblox-connect/); });
+    for (const p of ['/tournaments', '/leaderboard', '/profile', '/settings']) await page('fresh', p, 200, (r) => assert.match(r.body, /Roblox Account Not Connected/, p + ' shows the banner'));
+    const laterCreate = await request('POST', '/matches/create', { who: 'fresh', form: { mode: '1v1' }, headers: { referer: 'http://127.0.0.1:' + PORT + '/matches/create' } });
+    if (!/^\/matches\/create\?popup=roblox_required&popupRef=%2Fmatches%2Fcreate$/.test(laterCreate.headers.location || '')) problems.push('Create match without Roblox shows Connect Roblox Account and comes back after: ' + laterCreate.status + ' ' + laterCreate.headers.location + ' ' + laterCreate.body.slice(0, 200));
+    const laterJoin = await request('POST', '/tournaments/' + ids.tournament + '/join', { who: 'fresh', form: {} });
+    if (!/popup=roblox_required/.test(laterJoin.headers.location || '')) problems.push('tournaments wait for Roblox: ' + laterJoin.headers.location);
+    const laterJson = await request('POST', '/wallet/buy', { who: 'fresh', form: {}, headers: { accept: 'application/json' } });
+    if (laterJson.status !== 403 || !/roblox_required/.test(laterJson.body)) problems.push('money features wait for Roblox (JSON): ' + laterJson.status);
+    const laterSettings = await request('POST', '/settings/notifications', { who: 'fresh', form: {} });
+    if (/popup=roblox_required/.test(laterSettings.headers.location || '')) problems.push('settings stay open without Roblox');
+    // Connect from the banner remembers the page; after verifying, the player goes back there.
+    await page('fresh', '/connections/roblox?from=settings&next=%2Fmatches%2Fcreate', 200);
+    if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.fresh.id).onboarding.returnTo !== '/matches/create') problems.push('the intended page is remembered for after the Roblox step');
+    await page('fresh', '/connections/roblox?from=settings&next=%2F%2Fevil.example', 200);
+    if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.fresh.id).onboarding.returnTo !== '/matches/create') problems.push('an address on another site is never remembered');
+    // Bloxlink failing: the player is never stuck and can choose Later.
+    await page('stormy', '/onboarding?connect=1', 200, (r) => { assert.match(r.body, /couldn&#039;t check Bloxlink|couldn't check Bloxlink/); assert.match(r.body, />Later</); assert.match(r.body, /Check Again/); });
     const stormyLater = await request('POST', '/onboarding/roblox/later', { who: 'stormy', form: {} });
     if (!/Setup complete/.test(msgOf(stormyLater))) problems.push('when Bloxlink fails the player can finish setup: ' + msgOf(stormyLater));
-    await page('stormy', '/dashboard', 200);
+    await page('stormy', '/matches', 200);
     // Players from before mandatory setup and staff are never held back.
-    await page('player', '/dashboard', 200);
+    await page('player', '/matches', 200);
   }
 
   flowsRun++; // ---- Flow: notifications mark-all-read returns to the inbox
@@ -699,7 +818,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/Chat%20is%20closed|popup=roblox_required/.test(spectatorChat.headers.location || '')) problems.push('a spectator must not be able to chat: ' + spectatorChat.headers.location);
   if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).matches.find((m) => m.id === ids.live1v1).chat.some((c) => /Spectator trying/.test(c.content || ''))) problems.push('a spectator message was saved');
   await page('rival', liveMatch, 200, (r) => { assert.ok(!r.body.includes('class="match-chat-form"'), 'spectators get no chat box'); assert.match(r.body, /id="matchFeed"/, 'spectators can still read the chat'); });
-  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="nav-live-match/, 'unfinished matches show in the sidebar'));
+  await page('player', '/matches', 200, (r) => assert.match(r.body, /class="nav-live-match/, 'unfinished matches show in the sidebar'));
 
   flowsRun++; // ---- Flow: player card, compare and search (JSON used by the click-a-username pop-up).
   const cardRes = await request('GET', '/api/players/' + ids.jinx.username + '/card?period=month', { who: 'player' });
@@ -712,7 +831,7 @@ async function page(who, pathname, expected = 200, check = null) {
   const byDiscordId = JSON.parse((await request('GET', '/api/search/players?q=' + ids.jinx.discordId, { who: 'player' })).body).players || [];
   if (byDiscordId[0]?.username !== ids.jinx.username || byDiscordId[0]?.matchedOn !== 'Discord ID') problems.push('search by Discord ID should find the player');
   await page('player', '/search?q=' + ids.jinx.discordId, 200, (r) => assert.match(r.body, /matched on Discord ID/));
-  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /<script src="\/app\.js\?v=\d+" defer data-pf-asset>/, 'the shared script loads on signed-in pages'));
+  await page('player', '/matches', 200, (r) => assert.match(r.body, /<script src="\/app\.js\?v=\d+" defer data-pf-asset>/, 'the shared script loads on signed-in pages'));
   await page('player', '/app.js', 200, (r) => assert.equal(r.headers['content-type'], 'text/javascript; charset=utf-8'));
 
   flowsRun++; // ---- Flow: shop, VIP and tips.
@@ -720,7 +839,7 @@ async function page(who, pathname, expected = 200, check = null) {
   // The flows below buy these two, so staff keep them on sale every day (Shop settings).
   const keep = await request('POST', '/admin/shop/items', { who: 'admin', form: { 'status:title:grinder': 'always', 'status:background:bg_forest': 'always' } });
   if (!/Shop%20items%20saved/.test(keep.headers.location || '')) problems.push('staff could not keep items on sale: ' + keep.headers.location);
-  await page('player', '/dashboard', 200, (r) => assert.ok(r.body.includes('href="/shop"'), 'Shop is in the sidebar'));
+  await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('href="/shop"'), 'Shop is in the sidebar'));
   const buy = await request('POST', '/shop/buy', { who: 'player', form: { type: 'title', itemId: 'grinder' } });
   if (!/is%20yours/.test(buy.headers.location || '')) problems.push('buying a shop item failed: ' + buy.headers.location);
   const buyAgain = await request('POST', '/shop/buy', { who: 'player', form: { type: 'title', itemId: 'grinder' } });
@@ -729,11 +848,11 @@ async function page(who, pathname, expected = 200, check = null) {
   if (tipNoVip.status !== 403 || !/VIP membership is required/.test(tipNoVip.body)) problems.push('tips without VIP must be refused: ' + tipNoVip.status);
   const vipBuy = await request('POST', '/shop/vip', { who: 'player', form: {} });
   if (!/VIP%20is%20active/.test(vipBuy.headers.location || '')) problems.push('buying VIP failed: ' + vipBuy.headers.location);
-  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="vip-name vip-style-/, 'VIP username is gold in the top bar'));
+  await page('player', '/matches', 200, (r) => assert.match(r.body, /class="vip-name vip-style-/, 'VIP username is gold in the top bar'));
   // Both players arrive from one public address (the proxy in front names it), so the
   // same-connection rule blocks the tip first. (127.0.0.1 itself never counts as a connection.)
-  await request('GET', '/dashboard', { who: 'player', headers: { 'x-forwarded-for': '203.0.113.77' } });
-  await request('GET', '/dashboard', { who: 'rival', headers: { 'x-forwarded-for': '203.0.113.77' } });
+  await request('GET', '/matches', { who: 'player', headers: { 'x-forwarded-for': '203.0.113.77' } });
+  await request('GET', '/matches', { who: 'rival', headers: { 'x-forwarded-for': '203.0.113.77' } });
   const tipSameNet = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipSameNet.status !== 400 || !/same internet connection/.test(tipSameNet.body)) problems.push('tips between accounts on one connection must be refused: ' + tipSameNet.body.slice(0, 120));
   await request('POST', '/admin/users/' + ids.jinx.id + '/shared-network/allow', { who: 'admin', form: { reason: 'Family', returnTo: '/admin/players' } });
@@ -748,7 +867,7 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('helper', '/leaderboard', 200, (r) => assert.ok(!/Roles and permissions/.test(r.body), 'an Admin cannot find owner-only settings'));
 
   flowsRun++; // ---- Flow: VIP perks, stickers, Profile tools, gifts, giveaways and their prices
-  await page('player', '/vip', 200, (r) => { const text = visibleText(r.body); for (const perk of ['Tip and Gift', 'Shiny golden username', 'Customise Display Name', 'Quicker Submission Time', 'Giveaways', 'Priority Support', 'Multiple Matches at the Same Time']) assert.ok(text.includes(perk), 'perk listed: ' + perk); });
+  await page('player', '/vip', 200, (r) => { const text = visibleText(r.body); for (const perk of ['Tip and Gift', 'Shiny golden username', 'Customise Display Name', 'Faster Result Deadline', 'Giveaways', 'Priority Support', 'Multiple Matches at the Same Time']) assert.ok(text.includes(perk), 'perk listed: ' + perk); });
   await page('player', '/shop?tab=vip', 200, (r) => assert.match(r.body, /href="\/vip"/, 'the VIP tab has View perks'));
   await page('player', '/shop?tab=stickers', 200, (r) => assert.match(visibleText(r.body), /only be used in\s+match chat/));
   const stickerBuy = await request('POST', '/shop/sticker', { who: 'player', form: { stickerId: 'gg' } });
@@ -840,7 +959,8 @@ async function page(who, pathname, expected = 200, check = null) {
     if (forged.status !== 403) problems.push('a cross-site form must be refused (got ' + forged.status + ')');
     // "Sign out other sessions" keeps the session that asked (sessions store only a hash).
     await request('POST', '/settings/sessions/signout-others', { who: 'player', form: {}, headers: { origin } });
-    { const still = await request('GET', '/dashboard', { who: 'player' }); if (still.status !== 200) problems.push('signing out other sessions must keep the current one (got ' + still.status + ')'); }
+    { const still = await request('GET', '/matches', { who: 'player' }); if (still.status !== 200) problems.push('signing out other sessions must keep the current one (got ' + still.status + ')'); }
+    { const gone = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + idleToken, accept: 'text/html' } }); if (/data-signed-in="1"/.test(gone.body)) problems.push('signing out other sessions must end the player\'s other sessions'); }
     const sameSite = await request('POST', '/notifications/read-all', { who: 'player', form: {}, headers: { origin } });
     if (sameSite.status !== 303) problems.push('a same-site form must still work (got ' + sameSite.status + ')');
     const plainText = await request('POST', '/wallet/tip', { who: 'player', form: { username: 'x' }, headers: { 'content-type': 'text/plain' } });
@@ -851,7 +971,7 @@ async function page(who, pathname, expected = 200, check = null) {
     // Owner-only Security page.
     await page('admin', '/admin/security', 200, (r) => { assert.match(r.body, /Token and wallet security/); assert.match(r.body, /Cross-site form blocked/, 'the CSRF refusal shows as an event'); assert.match(r.body, /Bot API wrong key/); });
     await page('mod', '/admin/security', 403);
-    const saved = await request('POST', '/admin/security/settings', { who: 'admin', form: { minDiscordAgeDays: '5', maxNewAccountsPerIpPerDay: '2', staffIdleHours: '8', playerIdleDays: '7', staffDailyMintTokens: '3000', gainAlertTokens: '400', autoPauseOnTamper: '1' } });
+    const saved = await request('POST', '/admin/security/settings', { who: 'admin', form: { minDiscordAgeDays: '5', maxNewAccountsPerIpPerDay: '2', staffDailyMintTokens: '3000', gainAlertTokens: '400', autoPauseOnTamper: '1' } });
     if (!/Security%20settings%20saved/.test(saved.headers.location || '')) problems.push('security settings did not save: ' + saved.headers.location);
     const backup = await request('POST', '/admin/security/backup', { who: 'admin', form: {} });
     const backupName = decodeURIComponent((backup.headers.location || '').match(/Backup%20saved%3A%20([^.%]+\.json\.gz)/)?.[1] || '');
@@ -952,7 +1072,7 @@ async function page(who, pathname, expected = 200, check = null) {
     await page('player', '/tournaments', 200, (r) => assert.ok(!r.body.includes(pastTrn.id), 'a deleted tournament is not listed'));
     if (readLive().ledger.length < ledgerBefore) problems.push('deleting must never remove ledger entries');
     // The staff section bar can show every section: arrows, drag and wheel (public/app.js).
-    await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:7"/.test(r.body), 'the owner\'s 14 sections show as two rows of 7'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
+    await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:5"/.test(r.body), 'the owner\'s 15 sections show as three rows of 5'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
     await page('player', '/wallet', 200, (r) => assert.ok(!/Tokens? Tokens/.test(visibleText(r.body)), 'no doubled "Tokens" in Get Tokens'));
     // /healthz: details for the platform's own checks only; a visitor through a proxy gets just ok.
     { const inside = await request('GET', '/healthz'); const outside = await request('GET', '/healthz', { headers: { 'x-forwarded-for': '203.0.113.5' } });
@@ -976,15 +1096,15 @@ async function page(who, pathname, expected = 200, check = null) {
       if (/immutable/.test(plain.headers['cache-control'] || '') || plain.headers['content-encoding']) problems.push('an unversioned script keeps the short cache and plain body');
       const logo = await request('GET', '/brand/logo-256.png');
       if (logo.status !== 200 || Number(logo.headers['content-length']) > 120000) problems.push('the small logo is served: ' + logo.status + ' ' + logo.headers['content-length']);
-      await page('player', '/dashboard', 200, (r) => assert.ok(r.body.includes('/brand/logo-256.png') && !r.body.includes('/brand/logo.png"'), 'pages use the small logo'));
+      await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('/brand/logo-256.png') && !r.body.includes('/brand/logo.png"'), 'pages use the small logo'));
     }
     // Release B: the getting-started guide is for new players and is hidden with one click.
     {
-      const show = await request('GET', '/dashboard', { who: 'admin' });
+      const show = await request('GET', '/matches', { who: 'admin' });
       if (/gs-card/.test(show.body)) problems.push('staff never see the getting-started guide');
       const hide = await request('POST', '/guide/dismiss', { who: 'rival', form: {} });
       if (hide.status !== 303 || !JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((x) => x.id === ids.jinx.id).guideDismissedAt) problems.push('hiding the guide is saved: ' + hide.status);
-      const after = await request('GET', '/dashboard', { who: 'rival' });
+      const after = await request('GET', '/matches', { who: 'rival' });
       if (/gs-card/.test(after.body)) problems.push('a hidden guide stays hidden');
     }
     // In-place page loads (public/app.js): every page script either cleans up after itself
@@ -1003,6 +1123,8 @@ async function page(who, pathname, expected = 200, check = null) {
         assert.ok(r.body.includes('NEW SHOP IN'), 'shop countdown');
       });
     }
+    // Ranks are leaderboard places (Rank #N), not tier names.
+    await page('player', '/profile', 200, (r) => { assert.match(r.body, /class="rank-badge[^"]*"[^>]*>(Rank #\d+ · \d+|Unranked)</, 'the rank badge shows the leaderboard place'); assert.ok(!/class="rank-badge[^>]*>(Bronze|Silver|Gold|Platinum|Diamond|Champion)/.test(r.body), 'no tier names in the rank badge'); });
     await page('player', '/profile', 200, (r) => { assert.ok(!/Cyan Core|Scarlet Core|Violet Core|>Default</.test(r.body), 'the old plain avatars are gone'); assert.ok(r.body.includes('cosmetic-rarity'), 'locker cards show their rarity'); });
     await page('admin', '/admin/shop', 200, (r) => assert.ok(r.body.includes('Shop settings') && r.body.includes('Asia/Jerusalem') && r.body.includes('id="shop-settings"'), 'shop settings page'));
     const sched = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', mode: 'rotate', per_avatar: '6', per_title: '6', per_border: '6', per_background: '4', featuredCount: '3', featuredDiscountPercent: '20' } });
@@ -1052,7 +1174,7 @@ async function page(who, pathname, expected = 200, check = null) {
     // linking Roblox, support, notifications and signing out.
     await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'admin', form: { provider: 'roblox', reason: 'Smoke: test the Roblox gate' } });
     if (readLive().users.find((u) => u.id === ids.jinx.id).connections?.roblox?.connected) problems.push('could not unlink Roblox for the gate test');
-    await page('rival', '/dashboard', 200, (r) => assert.match(r.body, /data-needs-roblox="1"/, 'pages tell the browser to show the pop-up'));
+    await page('rival', '/matches', 200, (r) => assert.match(r.body, /data-needs-roblox="1"/, 'pages tell the browser to show the pop-up'));
     for (const [path, form] of [['/matches/create', { mode: '1v1', entryPreset: '100' }], ['/teams/create', { name: 'Gate Team' }], ['/shop/buy', { itemId: 'x' }], ['/wallet/tip', { username: ids.vortex.username, amountTokens: '1' }], ['/tournaments/' + ids.tournament + '/join', {}]]) {
       const r = await request('POST', path, { who: 'rival', form });
       if (!/popup=roblox_required/.test(r.headers.location || '')) problems.push('without Roblox ' + path + ' must show the Verify Roblox pop-up: ' + r.status + ' ' + r.headers.location);
@@ -1061,7 +1183,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (json.status !== 403 || !/roblox_required/.test(json.body)) problems.push('JSON actions without Roblox must be refused with the pop-up key: ' + json.status + ' ' + json.body.slice(0, 200));
     const help = await request('POST', '/support', { who: 'rival', form: { category: 'account', details: 'I cannot verify my Roblox account, please help.' } });
     if (/popup=roblox_required/.test(help.headers.location || '')) problems.push('a player without Roblox must still be able to ask support for help');
-    await page('player', '/dashboard', 200, (r) => assert.ok(!r.body.includes('data-needs-roblox'), 'linked players are not gated'));
+    await page('player', '/matches', 200, (r) => assert.ok(!r.body.includes('data-needs-roblox'), 'linked players are not gated'));
     // Roles: the player is shown before a role is given; the new permissions start switched off.
     const look = JSON.parse((await request('GET', '/admin/roles/lookup?q=' + encodeURIComponent(ids.vortex.username), { who: 'admin', headers: { accept: 'application/json' } })).body);
     if (!look.exact || look.exact.id !== ids.vortex.id || !/View profile/.test(look.exact.html)) problems.push('the role preview should show the exact player');
@@ -1074,15 +1196,44 @@ async function page(who, pathname, expected = 200, check = null) {
     const modRow = readLive();
     if ((modRow.settings.rolePermissions.mod || []).some((k) => ['match_control', 'ticket_tools', 'ticket_takeover', 'delete_content', 'view_ips', 'view_balances'].includes(k))) problems.push('the new permissions must start switched off');
     await page('admin', '/admin/roles', 200, (r) => { for (const label of ['Match control', 'Ticket queue tools', 'Take over tickets', 'Delete old content', 'See IP addresses', 'See Token balances']) assert.ok(r.body.includes(label), label + ' is on the Roles page'); });
-    // Match history: only finished matches older than 3 days can be deleted from your list.
-    const rowsBefore = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
-    const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });
-    if (!/older%20than%203%20days/.test(cleared.headers.location || '')) problems.push('clearing match history failed: ' + cleared.headers.location);
-    const me = readLive().users.find((u) => u.id === ids.vortex.id);
-    if (!me.matchHistoryClearedBefore || Date.now() - Date.parse(me.matchHistoryClearedBefore) < 3 * 86400000 - 60000) problems.push('only matches older than 3 days may be cleared');
-    const rowsAfter = ((await request('GET', '/history', { who: 'player' })).body.match(/class="match-row /g) || []).length;
-    if (rowsAfter > rowsBefore) problems.push('clearing history must not add rows');
-    if (readLive().ledger.length < ledgerBefore) problems.push('clearing history must never remove ledger entries');
+    // Match history and transactions: the pages show the last 24 hours; the CSV downloads hold
+    // everything the player ever had (and nobody else's); nothing is deleted.
+    {
+      const live = readLive(), day = 24 * 3600000, mine = (m) => [m.creatorId, m.joinerId, ...(m.creatorPlayerIds || []), ...(m.joinerPlayerIds || [])].includes(ids.vortex.id);
+      const ended = (m) => Date.parse(m.settledAt || m.cancelledAt || m.createdAt || 0);
+      const oldMatch = live.matches.find((m) => mine(m) && ['settled', 'cancelled', 'no_contest'].includes(m.status) && Date.now() - ended(m) > day);
+      const myLedger = live.ledger.filter((e) => e.userId === ids.vortex.id), oldTx = myLedger.find((e) => Date.now() - Date.parse(e.createdAt || 0) > day);
+      const otherTx = live.ledger.find((e) => e.userId && e.userId !== ids.vortex.id);
+      if (!oldMatch || !oldTx || !otherTx) problems.push('the preview data needs an old match, an old transaction and another player\'s transaction');
+      await page('player', '/history', 200, (r) => { assert.ok(!oldMatch || !r.body.includes('/matches/' + oldMatch.id + '"'), 'a match that ended over 24 hours ago is not listed'); assert.ok(/action="\/history\/download\.csv" data-no-soft data-confirm="Are you sure you want to download your match history data\?"/.test(r.body), 'match history download button with a confirm pop-up'); });
+      await page('player', '/transactions', 200, (r) => { assert.ok(!oldTx || !r.body.includes(oldTx.id), 'a transaction older than 24 hours is not listed'); assert.ok(/action="\/transactions\/download\.csv" data-no-soft data-confirm="Are you sure you want to download your transactions data\?"/.test(r.body), 'transactions download button with a confirm pop-up'); });
+      const hist = await request('GET', '/history/download.csv', { who: 'player' });
+      if (hist.status !== 200 || !/text\/csv/.test(hist.headers['content-type'] || '') || !/attachment; filename="tokenblox-match-history-/.test(hist.headers['content-disposition'] || '')) problems.push('match history download: ' + hist.status);
+      if (!hist.body.startsWith('created_utc,ended_utc,match_id,')) problems.push('match history CSV header');
+      const myMatchIds = live.matches.filter(mine).map((m) => m.id);
+      if (myMatchIds.some((id) => !hist.body.includes(id))) problems.push('the match history download must include every match of the player, old ones too');
+      if (live.matches.some((m) => !mine(m) && hist.body.includes(m.id))) problems.push('the match history download must not include other players\' matches');
+      const txs = await request('GET', '/transactions/download.csv', { who: 'player' });
+      if (txs.status !== 200 || !txs.body.startsWith('time_utc,transaction_id,')) problems.push('transactions download: ' + txs.status);
+      if (myLedger.some((e) => !txs.body.includes(e.id))) problems.push('the transactions download must include every transaction of the player');
+      if (otherTx && txs.body.includes(otherTx.id)) problems.push('the transactions download must not include other players\' transactions');
+      for (const path of ['/history/download.csv', '/transactions/download.csv']) if ((await request('GET', path)).status === 200) problems.push(path + ' must need a signed-in player');
+      // Delete old matches: hides the finished matches still listed, once every 24 hours.
+      const listed = (body, kind) => (body.match(new RegExp('class="match-row outcome-(' + kind + ')"', 'g')) || []).length;
+      const before = (await request('GET', '/history', { who: 'player' })).body;
+      if (!listed(before, 'won|lost|refunded')) problems.push('the preview data needs a finished match from the last 24 hours');
+      const cleared = await request('POST', '/history/clear', { who: 'player', form: {} });
+      if (!/were%20deleted/.test(cleared.headers.location || '')) problems.push('Delete old matches failed: ' + cleared.headers.location);
+      const after = (await request('GET', '/history', { who: 'player' })).body;
+      if (listed(after, 'won|lost|refunded')) problems.push('Delete old matches must hide the finished matches');
+      if (listed(after, 'live') !== listed(before, 'live')) problems.push('Delete old matches must keep matches in progress');
+      if (!/You can delete old matches again in/.test(after) || !/<button class="danger-outline" type="submit" disabled[^>]*>Delete old matches/.test(after)) problems.push('after deleting, the button waits 24 hours');
+      const again = await request('POST', '/history/clear', { who: 'player', form: {} });
+      if (!/again%2024%20hours/.test(again.headers.location || '')) problems.push('a second Delete old matches within 24 hours must be refused: ' + again.headers.location);
+      const histAfter = await request('GET', '/history/download.csv', { who: 'player' });
+      if (myMatchIds.some((id) => !histAfter.body.includes(id))) problems.push('the download must still hold every match after deleting old matches');
+    }
+    if (readLive().ledger.length < ledgerBefore) problems.push('hiding old history must never remove ledger entries');
   }
 
   flowsRun++; // ---- Flow: Piece 14 (backgrounds, removing items and roles, recent opponents, bad names)
@@ -1224,14 +1375,154 @@ async function page(who, pathname, expected = 200, check = null) {
     if ((live.ledger || []).some((e) => e.type === 'payment_credit')) problems.push('no purchase credit may exist');
   }
 
+  flowsRun++; // ---- Flow: gift card store (unlocked Tokens only, one code per purchase, codes only for the buyer, owner tools)
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const store = () => readLive().giftShop;
+    const steam = store().cards.find((c) => c.name === 'Steam Wallet ($20)');
+    await page('player', '/gift-cards', 200, (r) => { assert.ok(r.body.includes('UNLOCKED BALANCE') && r.body.includes('Newly added') && r.body.includes('Most purchased') && r.body.includes('View all'), 'the store shows the balance and rows'); });
+    await page('player', '/gift-cards?category=gaming', 200, (r) => assert.ok(r.body.includes('Steam Wallet ($50)') && !r.body.includes('Netflix ($25)') && r.body.includes('/gift-cards/' + steam.id + '/buy'), 'one category lists only its cards, stocked ones with Buy'));
+    await page('player', '/gift-cards?q=bitcoin', 200, (r) => assert.ok(r.body.includes('Binance BTC') && !r.body.includes('Steam Wallet'), 'search reads descriptions'));
+    await page('player', '/gift-cards?category=all', 200, (r) => assert.ok(r.body.includes('Discord Nitro (1 year)') && r.body.includes('Airbnb ($50)'), 'view all lists every card'));
+    const before = readLive().ledger.filter((e) => e.userId === ids.vortex.id).reduce((s, e) => s + e.amountCents, 0);
+    const buy = await request('POST', '/gift-cards/' + steam.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-steam-1' } });
+    if (!/\/gift-cards\/mine\?msg=You%20bought/.test(buy.headers.location || '')) problems.push('buying a stocked card should hand out a code: ' + buy.headers.location);
+    const again = await request('POST', '/gift-cards/' + steam.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-steam-1' } });
+    const after = readLive().ledger.filter((e) => e.userId === ids.vortex.id).reduce((s, e) => s + e.amountCents, 0);
+    if (before - after !== 2000) problems.push('one gift card purchase must charge its price once (charged ' + (before - after) + ', retry → ' + again.headers.location + ')');
+    if (store().cards.find((c) => c.id === steam.id).codes.filter((c) => c.soldAt).length !== 1) problems.push('a retried purchase must not hand out a second code');
+    // The code stays hidden until its buyer confirms the reveal; nobody else can reveal it.
+    const steamBuy = store().deliveries.find((d) => d.userId === ids.vortex.id && d.cardId === steam.id);
+    await page('player', '/gift-cards/mine', 200, (r) => { assert.ok(!r.body.includes('PREVIEW-STEAM-0001'), 'the code is hidden before the reveal'); assert.ok(r.body.includes('data-confirm-title="Reveal Gift Card?"') && r.body.includes('Invalid-code disputes and legally required refunds remain protected.') && r.body.includes('data-confirm-label="Reveal Code"'), 'one confirmation before the reveal'); });
+    const stolen = await request('POST', '/gift-cards/mine/' + steamBuy.id + '/reveal', { who: 'mod', form: {} });
+    if (!/not%20found/.test(stolen.headers.location || '') || store().deliveries.find((d) => d.id === steamBuy.id).revealedAt) problems.push('only the buyer can reveal a code: ' + stolen.headers.location);
+    await request('POST', '/gift-cards/mine/' + steamBuy.id + '/reveal', { who: 'player', form: {} });
+    const revealed = store().deliveries.find((d) => d.id === steamBuy.id);
+    if (revealed.revealedBy !== ids.vortex.id || !revealed.revealedAt) problems.push('the reveal is recorded with who and when');
+    await page('player', '/gift-cards/mine', 200, (r) => assert.ok(r.body.includes('PREVIEW-STEAM-0001'), 'the buyer sees the code after the reveal'));
+    await page('rival', '/gift-cards/mine', 200, (r) => assert.ok(!r.body.includes('PREVIEW-STEAM-0001'), 'nobody else sees the code'));
+    if (JSON.stringify(readLive()).includes('PREVIEW-STEAM-0002')) problems.push('gift card codes must be stored encrypted');
+    // The mod has only legacy (frozen) Tokens: no gift cards. (Jinx is stopped earlier: no Roblox yet.)
+    const poor = await request('POST', '/gift-cards/' + steam.id + '/buy', { who: 'mod', form: { requestKey: 'site-smoke-steam-2' } });
+    if (!/unlocked/.test(decodeURIComponent(poor.headers.location || ''))) problems.push('legacy Tokens must not buy gift cards: ' + poor.headers.location);
+    // A starter card whose region staff have not confirmed: not for sale, and no codes can be added.
+    const out = store().cards.find((c) => c.name === 'Fortnite V-Bucks (2,800)');
+    if (out.where.length || out.regionConfirmedAt) problems.push('starter cards do not claim a region nobody checked');
+    if (!/not%20on%20sale%20until%20staff%20confirm/.test((await request('POST', '/gift-cards/' + out.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-unconfirmed' } })).headers.location || '')) problems.push('a card with an unconfirmed region is not for sale');
+    const early = await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-EARLY-0001' } });
+    if (!/Confirm%20where/.test(early.headers.location || '') || store().cards.find((c) => c.id === out.id).codes.length) problems.push('codes cannot be added before the region is confirmed: ' + early.headers.location);
+    // Countries: only Cloudflare's country through our edge counts. A card for SEA only.
+    const edge = (cc) => ({ 'x-tokenblox-edge': EDGE_SECRET, 'cf-ipcountry': cc });
+    const regionCard = (who, fields, path = '/admin/gift-store/cards') => new Promise((resolve, reject) => {
+      const b = '----rg' + Date.now();
+      const body = Buffer.concat([...Object.entries(fields).map(([k, v]) => Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n')), Buffer.from('--' + b + '--\r\n')]);
+      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path, headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
+      req.on('error', reject); req.end(body);
+    });
+    const unticked = await regionCard('admin', { brand: 'Garena', name: 'Garena Shells (SEA)', category: 'gaming', where: 'R:sea', description: 'SEA only', priceTokens: '2', color: '#ff5500' });
+    if (!/Tick%20the%20box/.test(unticked.headers.location || '') || store().cards.some((c) => c.name === 'Garena Shells (SEA)')) problems.push('saving a card needs the region confirmation tick');
+    await regionCard('admin', { brand: 'Garena', name: 'Garena Shells (SEA)', category: 'gaming', where: 'R:sea', description: 'SEA only', priceTokens: '2', color: '#ff5500', confirmRegion: '1' });
+    const sea = store().cards.find((c) => c.name === 'Garena Shells (SEA)');
+    if (!sea || sea.where.join() !== 'R:sea') problems.push('the owner can choose a region for a card');
+    else {
+      await request('POST', '/admin/gift-store/cards/' + sea.id + '/codes', { who: 'admin', form: { codes: 'GARENA-0001\nGARENA-0002' } });
+      const seaBuy = (headers, key) => request('POST', '/gift-cards/' + sea.id + '/buy', { who: 'player', form: { requestKey: key }, headers });
+      const forged = await seaBuy({ 'cf-ipcountry': 'SG' }, 'sea-forged');
+      if (!/could%20not%20confirm%20your%20country/.test(forged.headers.location || '')) problems.push('a country header without our edge secret must not count: ' + forged.headers.location);
+      const bodyCountry = await request('POST', '/gift-cards/' + sea.id + '/buy', { who: 'player', form: { requestKey: 'sea-body', country: 'SG', cf_ipcountry: 'SG' } });
+      if (!/could%20not%20confirm/.test(bodyCountry.headers.location || '')) problems.push('a country sent in the form must not count');
+      await page('player', '/gift-cards', 200, (r) => assert.ok(r.body.includes('Unverified') && r.body.includes('name="back" value="gift-cards"') && r.body.includes('Needs a confirmed country'), 'an unknown location shows Unverified and the country selector'));
+      const sg = await request('GET', '/gift-cards', { who: 'player', headers: edge('SG') });
+      if (!sg.body.includes('Singapore · Verified') || !sg.body.includes('/gift-cards/' + sea.id + '/buy')) problems.push('a verified SEA player sees the SEA card for sale');
+      const okBuy = await seaBuy(edge('SG'), 'sea-ok');
+      if (!/You%20bought/.test(okBuy.headers.location || '')) problems.push('a verified SEA player can buy the SEA card: ' + okBuy.headers.location);
+      // Switching to the US (VPN or travel) makes the location unverified for 7 days.
+      const us = await request('GET', '/gift-cards', { who: 'player', headers: edge('US') });
+      if (!us.body.includes('Your country changed recently')) problems.push('a change of country is shown as unverified');
+      const usBuy = await seaBuy(edge('US'), 'sea-us');
+      if (!/could%20not%20confirm/.test(usBuy.headers.location || '')) problems.push('a recent country change must not unlock restricted cards: ' + usBuy.headers.location);
+      // Admin rules: product type Gaming blocked in Singapore.
+      const rules = await request('POST', '/admin/gift-store/rules', { who: 'admin', form: { all_allow: '', all_block: '', gaming_allow: '', gaming_block: 'Singapore, R:mena' } });
+      if (!/saved/.test(rules.headers.location || '') || store().rules.byType.gaming?.block.join() !== 'SG,R:mena') problems.push('the owner can block countries and regions per product type: ' + rules.headers.location);
+      const badRule = await request('POST', '/admin/gift-store/rules', { who: 'admin', form: { all_allow: 'Atlantis' } });
+      if (!/Unknown%20country/.test(badRule.headers.location || '')) problems.push('an unknown place in a rule is refused');
+      await request('POST', '/admin/gift-store/rules', { who: 'admin', form: {} });
+      await page('admin', '/admin/gift-store?tab=places', 200, (r) => assert.ok(r.body.includes('data-place-picker') && r.body.includes('id="placeOptions"') && r.body.includes('SEA (Southeast Asia)'), 'the owner edits places with one picker'));
+      const regions = await request('POST', '/admin/gift-store/regions', { who: 'admin', form: { r0_key: '', r0_name: 'Nordics', r0_countries: 'NO, SE, DK' } });
+      if (!/still%20used/.test(regions.headers.location || '')) problems.push('saving regions without SEA (still used) must be refused: ' + regions.headers.location);
+      if ((await request('POST', '/admin/gift-store/rules', { who: 'mod', form: { all_block: 'US' } })).status !== 403 || store().rules.all.block.length) problems.push('a mod without the permission cannot change the rules');
+      // Staff country override: after the change above Vortex is Unverified; staff confirm Singapore.
+      const ovPath = '/admin/users/' + ids.vortex.id + '/country', liveUser = () => readLive().users.find((u) => u.id === ids.vortex.id);
+      if ((await request('POST', ovPath, { who: 'mod', form: { country: 'SG', reason: 'Checked ID', returnTo: '/admin/players' } })).status !== 403 || liveUser().locationOverride) problems.push('the country override needs its permission');
+      const noReason = await request('POST', ovPath, { who: 'admin', form: { country: 'SG', reason: '', returnTo: '/admin/players' } });
+      if (!/reason/.test(decodeURIComponent(noReason.headers.location || '')) || liveUser().locationOverride) problems.push('the country override needs a reason');
+      await request('POST', ovPath, { who: 'admin', form: { country: 'SG', reason: 'Checked a Singapore bill in ticket 12', returnTo: '/admin/players' } });
+      const ov = liveUser().locationOverride;
+      if (ov?.country !== 'SG' || ov.byUserId !== ids.admin.id || !readLive().auditLog.some((a) => a.action === 'country_override_set' && a.targetId === ids.vortex.id && /Singapore bill/.test(a.reason || ''))) problems.push('the override is saved and audited with its reason');
+      const afterOv = await request('GET', '/gift-cards', { who: 'player', headers: edge('US') });
+      if (!afterOv.body.includes('Singapore · Verified') || !afterOv.body.includes('Confirmed by staff')) problems.push('the store shows the staff-confirmed country');
+      if (!/You%20bought/.test((await seaBuy(edge('US'), 'sea-override')).headers.location || '')) problems.push('a staff-confirmed SEA player can buy the SEA card');
+      await page('admin', '/admin/players?q=' + encodeURIComponent(ids.vortex.username), 200, (r) => assert.ok(r.body.includes('/admin/users/' + ids.vortex.id + '/country') && r.body.includes('confirmed by staff'), 'the player page shows the country card'));
+      await request('POST', ovPath, { who: 'admin', form: { action: 'remove', reason: 'Smoke test cleanup', returnTo: '/admin/players' } });
+      if (liveUser().locationOverride || !readLive().auditLog.some((a) => a.action === 'country_override_removed')) problems.push('the override can be removed (audited)');
+    }
+    // Staff: the owner manages the store; a mod (no gift_store permission) cannot.
+    await page('admin', '/admin/gift-store', 200, (r) => assert.ok(r.body.includes('All gift cards') && r.body.includes('Add gift card'), 'the owner sees the store admin'));
+    await page('mod', '/admin/gift-store', 403);
+    await regionCard('admin', { brand: 'Fortnite', name: 'Fortnite V-Bucks (2,800)', category: 'gaming', where: 'GLOBAL', description: 'V-Bucks for Fortnite.', priceTokens: '23', color: '#6d28d9', confirmRegion: '1' }, '/admin/gift-store/cards/' + out.id);
+    if (store().cards.find((c) => c.id === out.id).regionConfirmedBy !== ids.admin.id) problems.push('the owner confirms a card region by saving the card');
+    if (!/out%20of%20stock/.test((await request('POST', '/gift-cards/' + out.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-oos' } })).headers.location || '')) problems.push('a confirmed card without codes is out of stock');
+    await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'mod', form: { codes: 'MOD-CODE-0001' } });
+    if (store().cards.find((c) => c.id === out.id).codes.length) problems.push('a mod without the permission must not add codes');
+    const add = await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-0001\nVBUCKS-0002\nVBUCKS-0001\nPREVIEW-STEAM-0002' } });
+    if (!/2%20codes%20added.%202%20skipped%3A%20this%20gift%20card%20has%20already%20been%20submitted/.test(add.headers.location || '')) problems.push('codes are added once and duplicates skipped: ' + add.headers.location);
+    const dup = await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-0002' } });
+    if (decodeURIComponent(dup.headers.location || '').indexOf('This gift card has already been submitted.') < 0) problems.push('a duplicate code shows the duplicate message: ' + dup.headers.location);
+    // The same new code sent twice at the same moment is stocked once.
+    await Promise.all([1, 2, 3].map(() => request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-RACE-0001' } })));
+    if (store().cards.find((c) => c.id === out.id).codes.filter((c) => c.last4 === '0001').length !== 2) problems.push('simultaneous duplicate submissions must be stocked once');
+    const card = (who, fields, file) => new Promise((resolve, reject) => {
+      const b = '----gc' + Date.now();
+      const part = (n, v) => Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + n + '"\r\n\r\n' + v + '\r\n');
+      const body = Buffer.concat([...Object.entries(fields).map(([k, v]) => part(k, v)), ...(file ? [Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="image"; filename="x.png"\r\nContent-Type: image/png\r\n\r\n'), file, Buffer.from('\r\n')] : []), Buffer.from('--' + b + '--\r\n')]);
+      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/admin/gift-store/cards', headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
+      req.on('error', reject); req.end(body);
+    });
+    const fields = { brand: 'Valve', name: 'Steam Deck voucher', category: 'technology', where: 'GLOBAL', confirmRegion: '1', description: 'Smoke test card', priceTokens: '5', color: '#123456' };
+    const fakeImg = await card('admin', fields, Buffer.from('<html><script>alert(1)</script></html>'));
+    if (!/Only%20PNG/.test(fakeImg.headers.location || '')) problems.push('a fake card picture must be refused: ' + fakeImg.headers.location);
+    await card('admin', fields, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+    const added = store().cards.find((c) => c.name === 'Steam Deck voucher');
+    if (!added || !/^gci_[a-f0-9]{16}\.png$/.test(added.image || '')) problems.push('the owner can add a card with a picture');
+    else {
+      const img = await request('GET', '/gc-img/' + added.image);
+      if (img.status !== 200 || img.headers['x-content-type-options'] !== 'nosniff') problems.push('card pictures are served safely');
+      if ((await request('GET', '/gc-img/..%2Fdb.json')).status === 200) problems.push('the picture route must not read other files');
+      await page('player', '/gift-cards', 200, (r) => assert.ok(r.body.indexOf('Steam Deck voucher') < r.body.indexOf('Discord Nitro'), 'a new card is first in Newly added'));
+      await request('POST', '/admin/gift-store/cards/' + added.id + '/hide', { who: 'admin', form: {} });
+      await page('player', '/gift-cards?category=all', 200, (r) => assert.ok(!r.body.includes('Steam Deck voucher'), 'hidden cards leave the store'));
+      await request('POST', '/admin/gift-store/cards/' + added.id + '/delete', { who: 'admin', form: {} });
+      if (store().cards.some((c) => c.id === added.id)) problems.push('an unsold card can be deleted');
+    }
+    if ((await request('POST', '/admin/gift-store/cards/' + steam.id + '/delete', { who: 'admin', form: {} })) && !store().cards.some((c) => c.id === steam.id)) problems.push('a sold card can only be hidden');
+    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Transactions') && !r.body.includes('TOKEN WALLET'), 'the wallet is Real Money and transactions'); assert.ok(r.body.includes('id="tokenPop"') && r.body.includes('data-tab="redeem"'), 'the Wallet pop-up is on the page'); });
+  }
+
   flowsRun++; // ---- Flow: Finance F5 (Real Money shown separately, closed while real money is off)
   {
-    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Not available yet'), 'the wallet shows Real Money separately'); assert.ok(/Tokens are never withdrawable/.test(r.body)); assert.ok(/TokenBlox fee \$0\.00/.test(r.body), 'the withdrawal fees are shown before confirming'); });
+    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Not available yet'), 'the wallet shows Real Money separately'); assert.ok(/Tokens are never withdrawable/.test(r.body)); assert.ok(/Withdrawal fee: \$2\.00 \+ 5% of the amount/.test(r.body) && /fee \$3\.00, you receive \$17\.00/.test(r.body), 'the withdrawal fee and payout are shown before confirming'); assert.ok(!/IDENTITY|Verify my identity/.test(r.body), 'no identity check'); });
     const w = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '25', requestKey: 'abc' } });
     if (!/not available/.test(decodeURIComponent(w.headers.location || ''))) problems.push('withdrawals must be refused while real money is off: ' + w.headers.location);
     const forced = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '-500' } });
     if (!/not available/.test(decodeURIComponent(forced.headers.location || ''))) problems.push('a forced negative withdrawal must be refused');
     await page('admin', '/admin/finance', 200, (r) => assert.ok(r.body.includes('COVERAGE') && r.body.includes('Withdrawals'), 'the owner sees reserves and withdrawals'));
+    await page('admin', '/admin/finance', 200, (r) => {
+      assert.ok(r.body.includes('id="margins"') && /Estimates are incomplete/.test(r.body), 'the owner sees the margin report and what is missing from it');
+      assert.ok(r.body.includes('name="collection"') && r.body.includes('provider_included'), 'tax rules say who charges the tax');
+      assert.ok(!/provider-approval|finance\/legal|Record the lawyer|written approval/i.test(r.body), 'no manual lawyer or provider approval buttons');
+      assert.ok(!/Identity and sanctions checks are connected/.test(r.body), 'identity checks are not a launch condition');
+      assert.ok(/A payment provider is connected with live credentials/.test(r.body), 'a live provider is still required');
+    });
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     if ((live.finance?.withdrawals || []).length) problems.push('no withdrawal may exist');
   }
@@ -1277,7 +1568,7 @@ async function page(who, pathname, expected = 200, check = null) {
     await page('admin', '/admin/analytics/giftcards?range=all', 200, (r) => assert.ok(r.body.includes('Issued or bought') && r.body.includes('Redemptions')));
     await page('admin', '/admin/analytics/players?page=1', 200, (r) => assert.ok(/\d+ players/.test(r.body), 'all players are listed'));
     await page('admin', '/admin/countries', 200, (r) => assert.ok(r.body.includes('Country Restrictions') && r.body.includes('Change history') && r.body.includes('Website access: blocked'), 'country rule changes have a history'));
-    await page('player', '/wallet', 200, (r) => assert.ok(r.body.includes('TokenBlox charges no withdrawal fee'), 'the 0% withdrawal fee is disclosed'));
+    await page('player', '/wallet', 200, (r) => assert.ok(r.body.includes('data-withdraw-quote') && r.body.includes('name="quotedPayoutCents"'), 'the withdraw form previews the fee and confirms the payout the server will use'));
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     if (Number(live.settings.startingTestBalanceCents) !== 0) problems.push('new accounts must start with 0 Tokens');
   }
