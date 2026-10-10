@@ -25,7 +25,7 @@ The owner's standing rules:
 
 | # | Decision |
 |---|---|
-| 1 | No valid replacement: pause the pairing for staff for up to 5 minutes, then today's forfeit applies (the ready side wins). |
+| 1 | **Final (changed 2026-10-10 after the independent review):** no valid replacement → the pairing stays in **manual staff review** with no time limit. Nothing is decided automatically and no deadline restarts; staff decide on the tournament page. (Earlier answer was 5 minutes, then the forfeit.) |
 | 2 | Replacement rules approved as in DESIGN §6.3, **including the new reserve list** (single elimination round 1 only). |
 | 3 | A replaced no-show is out of the tournament (`no_show`, no prize). |
 | 4 | **Host posts no link: alert staff only** (after 3 minutes). The host never changes. |
@@ -38,8 +38,8 @@ The owner's standing rules:
 | 11 | Bonus Tokens: shown as "Bonus Tokens"; separate ledger; players follow the global switch (global starts OFF); **allowed: cosmetics, stickers, profile tools (NOT VIP)**; player picks "Pay with Bonus Tokens", never mixed; owner-only Bonus prizes with an optional monthly cap. |
 | 12 | Bonus matches: later, not in this project. |
 | 13 | Backed-Token debit takes what is there, the rest is recorded as owed (no negative balance). 30-day appeals via a support ticket. Real-Money debits built but locked off. The 3 routes get a two-step code. |
-| 14 | Gift card giveaways: no Token reservation, website entry only, up to 5 cards per winner. |
-| 15 | Real-Money giveaways: build, funded up front, normal winner hold, website entry only, locked while real money is off. |
+| 14 | Gift card giveaways: no Token reservation, up to 5 cards per winner. **Final (changed 2026-10-10):** direct Discord entry when every check passes from verified account data; otherwise a private Complete Entry on TokenBlox answer. (Earlier answer: website entry only.) |
+| 15 | Real-Money giveaways: build, funded up front, normal winner hold, locked while real money is off. **Final (changed 2026-10-10):** direct Discord entry under the same rule as decision 14, with every residence/country/real-money check. (Earlier answer: website entry only.) |
 | 16 | Real Token giveaways stay staff + budget; Bonus, Real Money and Gift Card giveaways are owner only. |
 | 17 | The bot runs as a Railway service. First live posts go to a **private test channel** the owner makes, only after approval. |
 
@@ -126,7 +126,7 @@ Each question has a recommended answer. The owner may reply "use your recommenda
   - Bonus Token giveaways stay locked until the Bonus ledger (`lib/promo.js`, Phase 7) exists: `giveaways.bonusReady()`.
 - 2026-10-10: Phases 4–6 built (PR C):
   - Random host: `createTournamentMatch` stores `hostSide` / `hostUserId` / `hostSelectedAt` (crypto.randomInt, never re-picked; creatorId and bracket order unchanged). Host-server route accepts `m.hostUserId || m.creatorId`; tournament links must be private-server links (`tournamentServerUrl` in `lib/v9.js`) and match the game's `robloxPlaceId` (Admin → Platform → Games) when set. Match room shows the host box for tournament matches with a host. `hostLinkWatch` (tick) alerts staff once after 3 minutes without a link (decision 4).
-  - Replacement (decisions 1–3) in `lib/tournaments.js`: reserve list (`tournament.reserves`, `joinReserve` / `leaveReserve`, check-in through `checkInEntrant`, max 8, single elimination only, released after round 1), `replacementFor` / `replaceMissingSide` (SE round 1 reserve, DE bye holder, Swiss bye holder with bye points removed), ladder no-show re-queues the ready side (`pairLadderFront`); otherwise `staff_review` for 5 minutes (`REPLACEMENT_REVIEW_MS`) then the old forfeit. The missing side becomes `no_show`. Routes `/tournaments/:id/reserve(/leave)`.
+  - Replacement (decisions 1–3) in `lib/tournaments.js`: reserve list (`tournament.reserves`, `joinReserve` / `leaveReserve`, check-in through `checkInEntrant`, max 8, single elimination only, released after round 1), `replacementFor` / `replaceMissingSide` (SE round 1 reserve, DE bye holder, Swiss bye holder with bye points removed), ladder no-show re-queues the ready side (`pairLadderFront`); otherwise `staff_review` (originally 5 minutes then the forfeit; replaced by the final decision: manual review with no time limit). The missing side becomes `no_show`. Routes `/tournaments/:id/reserve(/leave)`.
   - Roblox required for every tournament player when Roblox linking is on (`robloxMissing`, decision 9).
   - Discord: `lib/discordTournaments.js` (announcement, Join / team picker / reserve / Check In / My Tournament Match / Refresh / alerts setup+off answers), `KINDS.tournament` in `lib/discord.js`. Alerts: `db.discordAlerts` records made by `scanAlerts` (tick) — match ready / next round, Roblox link posted, 5/2/1 warnings (only the newest after an outage), tournament notices — checked again by `stillValid`, delivered to the player's private thread with an @mention, deleted 15 minutes later (`alertDeletes`). `dmWorthy` in `server.js` no longer DMs tournament notices or anything about a tournament match (decisions 7, 8).
   - Bot: `src/sync/alerts.js` (private thread create/delete, alerts send/delete); tests `test/discord-tournament-e2e.js`.
@@ -171,3 +171,12 @@ Each question has a recommended answer. The owner may reply "use your recommenda
   - **Tests:**
     - `npm run test:promo` (120 checks, including HTTP).
     - `site-smoke`, `workflow-smoke` and `ledger-key-smoke` were updated so the owner or Mod sets up a two-step code before those actions.
+- 2026-10-10: Owner's final decisions after the independent review (PR B part):
+  - Decision 3: gift card and Real-Money giveaways can be entered from Discord.
+    - `location.checkStored` gives the country TokenBlox verified on the player's own website visits.
+    - It counts only if it was seen in the last 24 h (`STORED_MAX_AGE_MS`, **needs owner approval**), belongs to the linked Roblox account, has not changed in 7 days and matches the declared residence; a staff override also counts.
+    - `countries.blockMessage(..., { storedCountry })` applies the unchanged money rules to that country.
+    - Otherwise Discord answers privately with **Complete Entry on TokenBlox**, and the player is not entered.
+    - Gift cards that work everywhere need no location, as on the website.
+  - Fixed: a gift card giveaway whose card was deleted no longer accepts entries.
+  - Tests: `discord-giveaways-smoke` (113 checks) and bot `discord-e2e` (30 checks). They cover direct entry, failed eligibility, missing, stale, changed and mismatched locations, overrides, real money off, and concurrent Discord + website entries.

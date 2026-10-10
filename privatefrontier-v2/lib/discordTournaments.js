@@ -329,14 +329,17 @@ function scanAlerts(db, nowMs = Date.now()) {
   // Tournament notices (starting soon, check-in open, replaced …) go to the thread too; they
   // used to be Discord DMs. "Match ready/started" notices are covered by the match alert.
   const notes = db.notifications || [];
+  const floors = new Map(); for (const [uid, u] of users) if (u.discordAlerts.noticeFloorId) floors.set(u.discordAlerts.noticeFloorId, [...(floors.get(u.discordAlerts.noticeFloorId) || []), uid]);
+  const beforeOptIn = new Set(); // users whose opt-in point is already behind us (newest → oldest)
   for (let i = notes.length - 1; i >= 0; i--) {
     const n = notes[i];
+    for (const uid of floors.get(n.id) || []) beforeOptIn.add(uid);
     if (nowMs - Date.parse(n.createdAt || 0) > NOTICE_WINDOW_MS) break;
     if (n.type !== 'tournament' || !users.has(n.userId) || /^Tournament match (ready|started)$/i.test(n.title || '')) continue;
     // "Tournament started" adds nothing when the player's first match alert is already there.
     if (/^Tournament started$/i.test(n.title || '') && list.some((x) => x.userId === n.userId && x.kind === 'match' && nowMs - Date.parse(x.createdAt) < NOTICE_WINDOW_MS)) continue;
     // Only notices from after the player turned alerts on.
-    if (Date.parse(n.createdAt || 0) < Date.parse(users.get(n.userId).discordAlerts.createdAt || 0)) continue;
+    if (beforeOptIn.has(n.userId) || Date.parse(n.createdAt || 0) < Date.parse(users.get(n.userId).discordAlerts.createdAt || 0)) continue;
     add(n.userId, 'notice', 'ntf:' + n.id, { notificationId: n.id });
   }
   return changed;
@@ -406,7 +409,10 @@ function outboxPart(db, nowMs = Date.now()) {
 function threadCreated(db, userId, { threadId, parentId }) {
   const u = userOf(db, userId); if (!u || !u.discordAlerts) return { status: 404, error: 'Not found.' };
   if (!/^\d{15,25}$/.test(String(threadId || ''))) return { status: 400, error: 'Bad thread id.' };
-  u.discordAlerts = { status: 'active', threadId: String(threadId), parentId: String(parentId || ''), createdAt: now(), requestedAt: u.discordAlerts.requestedAt || null };
+  // noticeFloorId: the newest notification that already existed when the thread was made. Only
+  // notices after it are sent; a timestamp alone is not enough (same millisecond).
+  const notes = db.notifications || [];
+  u.discordAlerts = { status: 'active', threadId: String(threadId), parentId: String(parentId || ''), createdAt: now(), requestedAt: u.discordAlerts.requestedAt || null, noticeFloorId: notes.length ? notes[notes.length - 1].id : null };
   audit(db, { action: 'discord_alerts_thread_created', targetType: 'user', targetId: u.id, after: { threadId: String(threadId) } });
   return { ok: true };
 }

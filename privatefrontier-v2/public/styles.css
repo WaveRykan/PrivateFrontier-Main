@@ -6717,3 +6717,4 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 @media(max-width:520px){.pfd-grid,.pfd-adjust,.pfd-row{grid-template-columns:1fr}.pfd-search{flex-direction:column}}
 .pfd-appeal{display:flex;flex-direction:column;gap:10px}
 .pfd-appeal>button{align-self:flex-start}
+.td-review-tag{justify-self:start;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(245,165,36,.16);color:#f5c76a}
