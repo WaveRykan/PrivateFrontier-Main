@@ -43,8 +43,8 @@ function createMockDiscord() {
   }
   function message(channelId, payload) {
     const m = {
-      id: nextId(), channelId, author: { id: BOT_ID }, payload, components: toComponents(payload), edits: 0,
-      async edit(p) { if (!channels.get(channelId).msgs.has(m.id)) throw apiError(10008, 'Unknown Message'); m.payload = p; m.components = toComponents(p); m.edits++; log.push(['edit', channelId, m.id]); return m; },
+      id: nextId(), channelId, author: { id: BOT_ID }, payload, components: toComponents(payload), embeds: payload.embeds || [], edits: 0,
+      async edit(p) { if (!channels.get(channelId).msgs.has(m.id)) throw apiError(10008, 'Unknown Message'); m.payload = p; m.components = toComponents(p); m.embeds = p.embeds || []; m.edits++; log.push(['edit', channelId, m.id]); return m; },
       async delete() { channels.get(channelId).msgs.delete(m.id); log.push(['delete', channelId, m.id]); }
     };
     return m;

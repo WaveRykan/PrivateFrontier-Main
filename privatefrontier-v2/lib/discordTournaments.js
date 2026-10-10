@@ -11,7 +11,7 @@ const { id, now, audit } = require('./store');
 
 // An alert message lives 15 minutes in Discord (tests may shorten it outside production).
 const ALERT_TTL_MS = process.env.NODE_ENV !== 'production' && /^\d+$/.test(process.env.PF_TEST_DISCORD_ALERT_TTL_MS || '') ? Number(process.env.PF_TEST_DISCORD_ALERT_TTL_MS) : 15 * 60000;
-const ALERT_LEASE_MS = 30000;             // a handed-out alert waits 30 s for the bot's answer
+const ALERT_LEASE_MS = process.env.NODE_ENV !== 'production' && /^\d+$/.test(process.env.PF_TEST_DISCORD_LEASE_MS || '') ? Number(process.env.PF_TEST_DISCORD_LEASE_MS) : 30000; // a handed-out alert waits 30 s for the bot's answer
 const WARN_AT = [5, 2, 1];                // minutes before the ready deadline
 const LIVE = new Set(['ready', 'active', 'confirming', 'disputed', 'staff_review']);
 const NOTICE_WINDOW_MS = 10 * 60000;      // tournament notices older than this are not sent
@@ -250,6 +250,12 @@ function alertsSetupPress(db, user, t) {
   const a = user.discordAlerts || {};
   if (a.status === 'active' && a.threadId) return { reply: reply('🔔 Private alerts are on', ['Your private alert thread is ready. Only you and TokenBlox staff can see it.', 'Alerts mention you and disappear 15 minutes after they are sent.'], { color: COLORS.ok, buttons: [linkButton('Open my private alerts', CHANNELS_URL(guildId(), a.threadId), '🔔'), button('Turn alerts off', 'tbx:alerts:off:' + (t?.id || 'trn_0'), { style: 4 })] }) };
   if (D().settings(db).mode === 'off') return { reply: reply('Private alerts are not available yet', ['TokenBlox will switch them on soon. Your match info is always available with ⚔️ My Tournament Match.'], { color: COLORS.warn }) };
+  // Turned off a moment ago and the thread is not deleted yet: keep using that same thread.
+  if (a.status === 'off_requested' && a.threadId) {
+    user.discordAlerts = { ...a, status: 'active', offRequestedAt: null, deleteLeaseUntil: null };
+    audit(db, { actorUserId: user.id, action: 'discord_alerts_resumed', targetType: 'user', targetId: user.id });
+    return { changed: true, reply: reply('🔔 Private alerts are on', ['Your private alert thread is kept. Only you and TokenBlox staff can see it.'], { color: COLORS.ok, buttons: [linkButton('Open my private alerts', CHANNELS_URL(guildId(), a.threadId), '🔔')] }) };
+  }
   user.discordAlerts = { status: 'requested', requestedAt: now(), threadId: null };
   audit(db, { actorUserId: user.id, action: 'discord_alerts_requested', targetType: 'user', targetId: user.id });
   return { changed: true, reply: reply('🔔 Setting up your private alerts', ['TokenBlox Bot is creating a private thread for you in this channel. Only you and TokenBlox staff can see it.', 'It appears in a few seconds. Alerts there mention you; whether Discord shows a notification depends on your own Discord notification settings.', 'Each alert disappears 15 minutes after it is sent. You can turn alerts off at any time.'], { color: COLORS.info }) };
@@ -338,6 +344,10 @@ function scanAlerts(db, nowMs = Date.now()) {
     if (n.type !== 'tournament' || !users.has(n.userId) || /^Tournament match (ready|started)$/i.test(n.title || '')) continue;
     // "Tournament started" adds nothing when the player's first match alert is already there.
     if (/^Tournament started$/i.test(n.title || '') && list.some((x) => x.userId === n.userId && x.kind === 'match' && nowMs - Date.parse(x.createdAt) < NOTICE_WINDOW_MS)) continue;
+    // A notice about a match the player already has a match alert for ("New opponent", "You are
+    // in!" after a replacement, next round …) would only repeat it.
+    const about = String(n.href || '').match(/^\/matches\/(mat_[a-f0-9]+)$/);
+    if (about && keys.has('match:' + about[1] + ':' + n.userId)) continue;
     // Only notices from after the player turned alerts on.
     if (beforeOptIn.has(n.userId) || Date.parse(n.createdAt || 0) < Date.parse(users.get(n.userId).discordAlerts.createdAt || 0)) continue;
     add(n.userId, 'notice', 'ntf:' + n.id, { notificationId: n.id });
@@ -388,7 +398,11 @@ function outboxPart(db, nowMs = Date.now()) {
       a.leaseUntil = new Date(nowMs + 60000).toISOString(); changed = true;
       out.threads.push({ userId: u.id, discordUserId: u.discordId, parentChannelId, name: clip('alerts-' + String(u.username || 'player').toLowerCase().replace(/[^a-z0-9_-]+/g, ''), 90) });
     }
-    if (a.status === 'off_requested' && a.threadId && out.threadDeletes.length < 10) out.threadDeletes.push({ userId: u.id, threadId: a.threadId });
+    // Leased like thread creation, so a failing delete (missing permission) is not retried every poll.
+    if (a.status === 'off_requested' && a.threadId && !(a.deleteLeaseUntil && Date.parse(a.deleteLeaseUntil) > nowMs) && out.threadDeletes.length < 10) {
+      a.deleteLeaseUntil = new Date(nowMs + 60000).toISOString(); changed = true;
+      out.threadDeletes.push({ userId: u.id, threadId: a.threadId });
+    }
   }
   const list = alertList(db);
   for (const a of list) {
@@ -400,7 +414,10 @@ function outboxPart(db, nowMs = Date.now()) {
     if (out.alerts.length >= 25) continue;
     const deleteAt = new Date(nowMs + ALERT_TTL_MS).toISOString();
     a.leaseUntil = new Date(nowMs + ALERT_LEASE_MS).toISOString(); changed = true;
-    out.alerts.push({ id: a.id, threadId: user.discordAlerts.threadId, discordUserId: user.discordId, deleteAt, message: alertMessage(db, a, user, deleteAt) });
+    // The alert id goes in the footer so the bot can find its own copy after a lost confirmation.
+    const message = alertMessage(db, a, user, deleteAt);
+    if (message.embeds && message.embeds[0]) message.embeds[0] = { ...message.embeds[0], footer: { text: 'TokenBlox alert · ' + a.id } };
+    out.alerts.push({ id: a.id, threadId: user.discordAlerts.threadId, discordUserId: user.discordId, deleteAt, message });
   }
   return { ...out, changed };
 }
@@ -409,6 +426,9 @@ function outboxPart(db, nowMs = Date.now()) {
 function threadCreated(db, userId, { threadId, parentId }) {
   const u = userOf(db, userId); if (!u || !u.discordAlerts) return { status: 404, error: 'Not found.' };
   if (!/^\d{15,25}$/.test(String(threadId || ''))) return { status: 400, error: 'Bad thread id.' };
+  // Only a thread that is still wanted is kept: if the player turned alerts off meanwhile (or a
+  // second copy was made after a crash), the answer is 409 and the bot deletes this thread.
+  if (u.discordAlerts.status !== 'requested') return { status: 409, error: 'This thread is not needed any more; delete it.' };
   // noticeFloorId: the newest notification that already existed when the thread was made. Only
   // notices after it are sent; a timestamp alone is not enough (same millisecond).
   const notes = db.notifications || [];
@@ -418,11 +438,16 @@ function threadCreated(db, userId, { threadId, parentId }) {
 }
 function threadFailed(db, userId, { code, message }) {
   const u = userOf(db, userId); if (!u || !u.discordAlerts) return { status: 404, error: 'Not found.' };
+  if (u.discordAlerts.status !== 'requested') return { ok: true, ignored: true }; // an unwanted extra thread was removed
   u.discordAlerts = { status: 'failed', failedAt: now(), lastError: { code: String(code || ''), message: clip(message, 200) } };
   return { ok: true };
 }
-function threadDeleted(db, userId) {
+function threadDeleted(db, userId, { threadId = null } = {}) {
   const u = userOf(db, userId); if (!u) return { status: 404, error: 'Not found.' };
+  const a = u.discordAlerts || {};
+  if (threadId && a.threadId && String(threadId) !== a.threadId) return { ok: true, ignored: true }; // an older thread
+  // Turned back on while the delete was running: make a new thread.
+  if (a.status === 'active') { u.discordAlerts = { status: 'requested', requestedAt: now(), threadId: null }; return { ok: true, recreate: true }; }
   u.discordAlerts = { status: 'off', offAt: now() };
   for (const a of alertList(db)) if (a.userId === userId && a.status === 'pending') a.status = 'dropped';
   return { ok: true };

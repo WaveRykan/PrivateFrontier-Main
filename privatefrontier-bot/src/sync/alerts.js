@@ -32,20 +32,39 @@ function createAlertSender({ client, api, log = console }) {
       const thread = await client.channels.fetch(d.threadId);
       await thread.delete('Player turned TokenBlox alerts off');
     } catch (err) { if (!gone(err)) { log.error('[discord alerts] could not delete thread', d.threadId, err?.message || err); return { ok: false }; } }
-    await send('/api/bot/discord/threads/' + encodeURIComponent(d.userId) + '/deleted', {}).catch(() => {});
+    await send('/api/bot/discord/threads/' + encodeURIComponent(d.userId) + '/deleted', { threadId: d.threadId }).catch(() => {});
     return { ok: true };
   }
+  // Each alert carries its id in the embed footer ("… · dal_…"). If the website never heard that
+  // an alert was sent (lost answer, crash, restart), the next try finds the bot's own copy in the
+  // thread instead of posting a second one that would never be deleted.
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const carries = (m, id) => (m.embeds || m.payload?.embeds || []).some((e) => String(e?.footer?.text || e?.footer || '').endsWith(' · ' + id));
+  async function findOwnAlert(thread, id) {
+    const recent = await thread.messages.fetch({ limit: 50 }).catch(() => null);
+    if (!recent) return null;
+    const me = client.user?.id;
+    for (const m of recent.values()) if ((!me || m.author?.id === me) && carries(m, id)) return m;
+    return null;
+  }
   async function sendAlert(a) {
+    let msg = null;
     try {
       const thread = await client.channels.fetch(a.threadId);
       if (thread.archived && thread.setArchived) await thread.setArchived(false, 'New TokenBlox alert');
-      const msg = await thread.send(a.message);
-      await send('/api/bot/discord/alerts/' + encodeURIComponent(a.id) + '/sent', { messageId: msg.id, deleteAt: a.deleteAt });
-      return { ok: true };
+      msg = await findOwnAlert(thread, a.id) || await thread.send(a.message);
     } catch (err) {
       log.error('[discord alerts] alert failed', a.id, err?.message || err);
       await send('/api/bot/discord/alerts/' + encodeURIComponent(a.id) + '/failed', info(err)).catch(() => {});
       return { ok: false };
+    }
+    // Posted: confirm it (a few tries). Never report a failure for an alert that is in the thread.
+    for (let attempt = 1; ; attempt++) {
+      try { await send('/api/bot/discord/alerts/' + encodeURIComponent(a.id) + '/sent', { messageId: msg.id, deleteAt: a.deleteAt }); return { ok: true }; }
+      catch (err) {
+        if (attempt >= 3) { log.error('[discord alerts] posted but not confirmed yet', a.id, err?.message || err); return { ok: false, unconfirmed: true }; }
+        await wait(250 * attempt);
+      }
     }
   }
   async function deleteAlert(d) {

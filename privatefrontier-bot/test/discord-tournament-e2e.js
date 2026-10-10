@@ -86,7 +86,19 @@ const api = {
     ok(titleOf(i) === '🔔 Private alerts are on' && i.reply.components[0].components[0].url.endsWith('/' + thread.id), 'setup again links to the same thread');
     // 4. the tournament starts by itself; match alert + 2-minute reminder in the thread.
     await wait(Math.max(0, Date.parse(t.startsAt) - Date.now()) + 6000);
+    // The first delivery posts the alerts but every "sent" answer is lost (website restart, 502):
+    // the retry after the lease must find the bot's own copies, never post a second one.
+    let loseSent = true;
+    const flaky = { enabled: true, async request(p, o) { if (loseSent && /\/alerts\/[^/]+\/sent$/.test(p)) { const e = new Error('lost answer'); e.status = 502; throw e; } return api.request(p, o); } };
+    const firstTry = await createAlertSender({ client: discord.client, api: flaky, log: quiet }).run((await api.request('/api/bot/support/outbox')).discord);
+    ok(firstTry.alerts === 0 && thread.msgs.size >= 2, 'alerts posted but not confirmed');
+    loseSent = false;
+    await wait(1200); // the alert lease (1 s in this test) runs out
     r = await poll();
+    const footers = [...thread.msgs.values()].map((m) => m.payload.embeds?.[0]?.footer?.text).filter(Boolean);
+    ok(footers.length >= 1 && new Set(footers).size === footers.length, 'after a lost confirmation: each alert is in the thread exactly once');
+    const box2 = await api.request('/api/bot/discord/outbox');
+    ok(!box2.alerts.length, 'and every alert is now confirmed');
     const msgs = [...thread.msgs.values()];
     const matchAlert = msgs.find((m) => /YOUR TOURNAMENT MATCH/.test(m.payload.embeds?.[0]?.title || ''));
     ok(matchAlert && matchAlert.payload.content === '<@9300000000000001>', 'match alert in the private thread, mentioning the player');

@@ -1077,7 +1077,7 @@ async function handler(req, res) {
     const discordThread = pathname.match(/^\/api\/bot\/discord\/threads\/(usr_[a-z0-9_]+)\/(created|failed|deleted)$/);
     if (req.method === 'POST' && discordThread) {
       const body = await parseJsonBody(req), dt = require('./lib/discordTournaments');
-      const result = discordThread[2] === 'created' ? dt.threadCreated(db, discordThread[1], body) : discordThread[2] === 'failed' ? dt.threadFailed(db, discordThread[1], body) : dt.threadDeleted(db, discordThread[1]);
+      const result = discordThread[2] === 'created' ? dt.threadCreated(db, discordThread[1], body) : discordThread[2] === 'failed' ? dt.threadFailed(db, discordThread[1], body) : dt.threadDeleted(db, discordThread[1], body);
       if (result.ok) saveDb(db);
       return sendJson(res, result.status || 200, result);
     }
