@@ -446,6 +446,24 @@ test('the match room shows Victory/Defeat pop-ups, the reported winner and the d
   assert.ok(room.body.includes('Dispute · send your proof') && room.body.includes('mr-attach'), 'proof instructions and the attach button');
 });
 
+test('an unanswered no-show claim: ordinary matches keep the automatic win, tournament matches wait for staff', async () => {
+  // Ordinary (non-tournament) match: unchanged behaviour.
+  const db = seed(); const m = live(db);
+  m.autoStarted = true;
+  m.noShowClaim = { byUserId: 'usr_1', at: ago(4 * MIN), answerBy: ago(1000), answeredAt: null, resolvedAt: null };
+  applyDeadlines(db, m);
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_1', 'the claiming side wins an ordinary match');
+  // The same claim in a tournament match goes to a staff case and nobody is paid or advanced.
+  const db2 = seed(); const t = live(db2);
+  t.autoStarted = true; t.tournamentId = 'trn_x'; t.source = 'tournament';
+  t.noShowClaim = { byUserId: 'usr_1', at: ago(4 * MIN), answerBy: ago(1000), answeredAt: null, resolvedAt: null };
+  const payouts = ledgerOf(db2, t, 'match_payout').length;
+  applyDeadlines(db2, t); applyDeadlines(db2, t);
+  assert.equal(t.status, 'staff_review'); assert.ok(!t.winnerId);
+  assert.equal(t.case.kind, 'no_show'); assert.equal(ledgerOf(db2, t, 'match_payout').length, payouts, 'nothing paid');
+  assert.ok(notes(db2, 'usr_9', 'staff_dispute').length >= 1 && notes(db2, 'usr_2').some((n) => /Staff will decide/.test(n.message)), 'staff and players are told');
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of tests) {

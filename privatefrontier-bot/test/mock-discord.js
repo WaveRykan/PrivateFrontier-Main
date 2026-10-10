@@ -11,10 +11,22 @@ function createMockDiscord() {
   function toComponents(payload) {
     return (payload.components || []).map((r) => ({ components: (r.components || []).map((c) => ({ customId: c.custom_id || null, url: c.url || null, disabled: Boolean(c.disabled), label: c.label })) }));
   }
-  function addChannel(id) {
+  function addChannel(id, extra = {}) {
     const msgs = new Map();
     const ch = {
-      id, msgs, failSend: null,
+      id, msgs, failSend: null, archived: false, deleted: false, ...extra,
+      threads: {
+        async create(opts) {
+          if (ch.failThreads) throw ch.failThreads;
+          const th = addChannel(nextId(), { parentId: id, name: opts.name, type: opts.type, invitable: opts.invitable, autoArchiveDuration: opts.autoArchiveDuration });
+          log.push(['thread', id, th.id]);
+          return th;
+        }
+      },
+      members: Object.assign(new Set(), { async add(userId) { ch.memberIds.add(userId); } }),
+      memberIds: new Set(),
+      async setArchived(v) { ch.archived = Boolean(v); },
+      async delete() { channels.delete(id); ch.deleted = true; log.push(['delete-channel', id]); },
       async send(payload) {
         if (ch.failSend) { const e = ch.failSend; ch.failSend = null; throw e; }
         const m = message(id, payload); msgs.set(m.id, m); log.push(['send', id, m.id]); return m;
@@ -31,8 +43,8 @@ function createMockDiscord() {
   }
   function message(channelId, payload) {
     const m = {
-      id: nextId(), channelId, author: { id: BOT_ID }, payload, components: toComponents(payload), edits: 0,
-      async edit(p) { if (!channels.get(channelId).msgs.has(m.id)) throw apiError(10008, 'Unknown Message'); m.payload = p; m.components = toComponents(p); m.edits++; log.push(['edit', channelId, m.id]); return m; },
+      id: nextId(), channelId, author: { id: BOT_ID }, payload, components: toComponents(payload), embeds: payload.embeds || [], edits: 0,
+      async edit(p) { if (!channels.get(channelId).msgs.has(m.id)) throw apiError(10008, 'Unknown Message'); m.payload = p; m.components = toComponents(p); m.embeds = p.embeds || []; m.edits++; log.push(['edit', channelId, m.id]); return m; },
       async delete() { channels.get(channelId).msgs.delete(m.id); log.push(['delete', channelId, m.id]); }
     };
     return m;

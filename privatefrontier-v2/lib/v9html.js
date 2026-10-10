@@ -712,14 +712,33 @@ function noShowBlock(m,user,mySide){
   const open=c&&!c.answeredAt&&!c.resolvedAt;
   if(open){
     const mine=sideIds(m,mySide).includes(c.byUserId);
-    return mine?`<div class="noshow-box wait"><b>No-show claimed</b><span>If they do not press "I'm here" in ${base.countdown(c.answerBy,'a moment')}, you win this match.</span></div>`
-      :`<form class="noshow-box alert" method="post" action="/matches/${esc(m.id)}/here"><b>Your opponent says you are not here</b><span>Press the button within ${base.countdown(c.answerBy,'a moment')} or you lose this match.</span><button class="primary big" type="submit">I'm here</button></form>`;
+    const tour=Boolean(m.tournamentId||m.source==='tournament');
+    return mine?`<div class="noshow-box wait"><b>No-show claimed</b><span>If they do not press "I'm here" in ${base.countdown(c.answerBy,'a moment')}, ${tour?'staff decide this match.':'you win this match.'}</span></div>`
+      :`<form class="noshow-box alert" method="post" action="/matches/${esc(m.id)}/here"><b>Your opponent says you are not here</b><span>Press the button within ${base.countdown(c.answerBy,'a moment')} or ${tour?'staff decide this match.':'you lose this match.'}</span><button class="primary big" type="submit">I'm here</button></form>`;
   }
   if(!captain)return '';
   if(Date.now()<Date.parse(openAt))return `<div class="noshow-box"><span>Opponent not here? You can claim a no-show in ${base.countdown(openAt,'now')}.</span></div>`;
   if(c&&c.answeredAt)return '<div class="noshow-box"><span>The no-show claim was answered. If someone still does not play, press Call staff.</span></div>';
   if(m.status!=='active'||(m.reports||[]).length)return '';
-  return `<form class="noshow-box" method="post" action="/matches/${esc(m.id)}/no-show" data-confirm="Claim that your opponent did not show up? They get 3 minutes to answer. If they do not, you win." data-confirm-tone="danger" data-confirm-title="Opponent did not show up?"><span>Opponent still not here?</span><button class="danger small" type="submit">Opponent didn't show</button></form>`;
+  return `<form class="noshow-box" method="post" action="/matches/${esc(m.id)}/no-show" data-confirm="Claim that your opponent did not show up? They get 3 minutes to answer. If they do not, ${m.tournamentId||m.source==='tournament'?'staff decide the match':'you win'}." data-confirm-tone="danger" data-confirm-title="Opponent did not show up?"><span>Opponent still not here?</span><button class="danger small" type="submit">Opponent didn't show</button></form>`;
+}
+// Admin → Platform → Games: the game's Roblox identity (lib/robloxGames.js) and what Roblox confirmed.
+function robloxIdentityFields(g){
+  const id=require('./robloxGames').identity(g);
+  return `<label class="field"><span>Roblox Universe ID</span><input name="robloxUniverseId" inputmode="numeric" maxlength="20" pattern="\\d{1,20}" value="${esc(id.universeId)}" placeholder="Experience ID"></label><label class="field"><span>Roblox Place IDs</span><input name="robloxPlaceIds" maxlength="440" value="${esc(id.placeIds.join(', '))}" placeholder="Optional · comma separated"></label>`;
+}
+function robloxStatusLine(g){
+  const rg=require('./robloxGames'),id=rg.identity(g),st=rg.status(g);
+  const check=id.universeId?`<button class="ghost small" type="submit" formaction="/admin/games/${esc(g.id)}/roblox-check" formnovalidate>Check with Roblox again</button>`:'';
+  let text;
+  if(st.state==='unconfigured')text='<b>Not set up.</b> Tournament host links for this game are refused until its Roblox Universe ID is saved and confirmed.';
+  else if(st.state==='pending')text='<b>Checking with Roblox…</b> Refresh in a minute.'+(g.robloxCheck&&g.robloxCheck.lastError?' Last try: '+esc(g.robloxCheck.lastError):'');
+  else if(st.state==='failed')text='<b>Not confirmed:</b> '+esc(st.error);
+  else{
+    const bad=Object.entries(st.detail).filter(([,v])=>v.status!=='verified').map(([p,v])=>esc(p)+(v.status==='not_found'?' (not found on Roblox)':' (belongs to universe '+esc(v.universeId)+')'));
+    text=`<b>Confirmed by Roblox:</b> ${esc(st.name||'experience')} · universe ${esc(id.universeId)} · accepted places ${st.places.map(esc).join(', ')}${st.rootPlaceId?' (start place '+esc(st.rootPlaceId)+' from Roblox)':''}${bad.length?' · <b>refused:</b> '+bad.join(', '):''} · checked ${base.localTime(st.checkedAt,'short')}`;
+  }
+  return `<p class="game-roblox-status muted">${text} ${check}</p>`;
 }
 // "1v1 Tournament" for tournament matches, otherwise just the mode.
 function matchTitle(m){return String(m.mode||'1v1')+(m.tournamentId||m.source==='tournament'?' Tournament':'');}
@@ -777,7 +796,8 @@ function matchPage(db,user,m,message=''){
   // Call staff: only while the match is being played, once per player.
   const staffCallUsed=(Array.isArray(m.staffCallUsedBy)?m.staffCallUsedBy:(m.staffCall?.byUserId?[m.staffCall.byUserId]:[])).includes(user.id);
   const canCallStaff=participant&&!staffCall&&!staffCallUsed&&['active','confirming','disputed','staff_review'].includes(status);
-  const host=a,hostRbx=robloxAccount(host),seesServer=participant||user.isAdmin;
+  // Tournament matches have a host picked at random (m.hostUserId); other matches: the creator hosts.
+  const hostId=m.hostUserId||m.creatorId,host=m.hostUserId?p(db,m.hostUserId):a,hostRbx=robloxAccount(host),seesServer=participant||user.isAdmin;
   const gName=gameName(db,m.gameId);
   const feed=[...(m.events||[]).map(x=>({...x,feedType:'event'})),...(m.chat||[]).map(x=>({...x,feedType:'chat'}))].sort((x,y)=>new Date(x.createdAt)-new Date(y.createdAt));
   // Hidden opponents (lib/identity.js): who this viewer may not see yet.
@@ -795,13 +815,13 @@ function matchPage(db,user,m,message=''){
     if(hid.has(uid)){
       const isCapH=uid===(side==='creator'?m.creatorId:m.joinerId),isReadyH=ready.includes(uid);
       const stateH=finished?'':`<span class="mr-ready ${isReadyH?'is-ready':''}">${isReadyH?'✓ Ready':status==='waiting'?'Joined':'Not ready'}</span>`;
-      return `<div class="mr-player mr-player-hidden"><span class="avatar md mr-hidden-avatar" aria-hidden="true"><span>?</span></span><div class="mr-player-text"><div class="mr-player-name"><b>${esc(identity.alias(m,uid,user))}</b></div><div class="mr-tags">${isCapH?tag('Captain','captain'):''}${m.creatorId===uid&&!tournamentMatch?tag('Host','host'):''}</div></div>${stateH}<div class="mr-playing-as"><span class="mr-no-roblox">Name shown when both sides are ready</span></div></div>`;
+      return `<div class="mr-player mr-player-hidden"><span class="avatar md mr-hidden-avatar" aria-hidden="true"><span>?</span></span><div class="mr-player-text"><div class="mr-player-name"><b>${esc(identity.alias(m,uid,user))}</b></div><div class="mr-tags">${isCapH?tag('Captain','captain'):''}${(m.hostUserId?m.hostUserId===uid:m.creatorId===uid&&!tournamentMatch)?tag('Host','host'):''}</div></div>${stateH}<div class="mr-playing-as"><span class="mr-no-roblox">Name shown when both sides are ready</span></div></div>`;
     }
     const pl=p(db,uid),isCap=uid===(side==='creator'?m.creatorId:m.joinerId),isOpp=participant&&oppIds.includes(uid),mark=isOpp?markerFor(db,user.id,uid):null,isReady=ready.includes(uid);
     const rbx=robloxAccount(pl),paid=(m.winnerPayouts||[]).find(x=>x.userId===uid&&Number(x.amountCents)>0);
     const state=status==='settled'?(paid?`<span class="mr-paid" title="Received ${esc(money(paid.amountCents))}">${base.tokenIcon('small')}<b>+${tokenNumber(paid.amountCents)}</b></span>`:'')
       :finished?'':`<span class="mr-ready ${isReady?'is-ready':''}">${isReady?'✓ Ready':status==='waiting'?'Joined':'Not ready'}</span>`;
-    const tags=[uid===user.id?tag('You','you'):'',isCap?tag('Captain','captain'):'',m.creatorId===uid&&!tournamentMatch?tag('Host','host'):'',mark?tag('★ Marked','marked'):''].join('');
+    const tags=[uid===user.id?tag('You','you'):'',isCap?tag('Captain','captain'):'',(m.hostUserId?m.hostUserId===uid:m.creatorId===uid&&!tournamentMatch)?tag('Host','host'):'',mark?tag('★ Marked','marked'):''].join('');
     // Teammate cover (2v2): who paid whose entry, and the Cover button for the captain.
     const coverer=m.coveredBy&&m.coveredBy[uid],covering=Object.entries(m.coveredBy||{}).filter(([,c])=>c===uid).map(([mid])=>p(db,mid)?.username||'teammate');
     const coverTags=(coverer?`<em class="mr-tag cover" title="Entry paid by @${esc(p(db,coverer)?.username||'captain')}">${base.tokenIcon('small')} Covered</em>`:'')+(covering.length?`<em class="mr-tag cover" title="Paid the entry for @${esc(covering.join(', @'))}">${base.tokenIcon('small')} Covers @${esc(covering.join(', @'))}</em>`:'');
@@ -849,9 +869,9 @@ function matchPage(db,user,m,message=''){
   }else if(status==='ready'){
     const done=ready.filter(uid=>allIds.includes(uid)).length;
     headline='Ready check';
-    explain=`Join the host's server, then press <b>Ready</b>. ${done}/${allIds.length} ready.`+(m.readyExpiresAt?` If someone is not ready in ${base.countdown(m.readyExpiresAt,'a moment')}, the match is cancelled and everyone gets their entry back.`:'');
-    const joinServer=participant&&m.hostServerUrl&&!tournamentMatch?`<a class="button secondary" href="${esc(m.hostServerUrl)}" target="_blank" rel="noopener">${MR_ICONS.server} Join host server</a>`:'';
-    if(participant)actions=`<div class="match-action-row">${joinServer}${selfReady?`<div class="success">You are ready. Waiting for the others.</div>`:`<form method="post" action="/matches/${esc(m.id)}/ready"><button class="primary big" type="submit">I'm ready</button></form>`}${tournamentMatch?'':`<form method="post" action="/matches/${esc(m.id)}/cancel-before-start" data-confirm="Leave this ready check? The match is cancelled and every player gets their locked entry back." data-confirm-tone="danger"><button class="danger-outline" type="submit">Cancel before start</button></form>`}</div>${tournamentMatch?'<p class="muted">Tournament match: staff handle no-shows and forfeits.</p>':''}`;
+    explain=`Join the host's server, then press <b>Ready</b>. ${done}/${allIds.length} ready.`+(m.readyExpiresAt?(tournamentMatch?` Ready deadline: ${base.countdown(m.readyExpiresAt,'a moment')}. A player who is not ready by then is out: TokenBlox brings in a replacement where the format allows it, otherwise staff decide and the ready player goes through.`:` If someone is not ready in ${base.countdown(m.readyExpiresAt,'a moment')}, the match is cancelled and everyone gets their entry back.`):'');
+    const joinServer=participant&&m.hostServerUrl&&(!tournamentMatch||m.hostUserId)?`<a class="button secondary" href="${esc(m.hostServerUrl)}" target="_blank" rel="noopener">${MR_ICONS.server} Join host server</a>`:'';
+    if(participant)actions=`<div class="match-action-row">${joinServer}${selfReady?`<div class="success">You are ready. Waiting for the others.</div>`:`<form method="post" action="/matches/${esc(m.id)}/ready"><button class="primary big" type="submit">I'm ready</button></form>`}${tournamentMatch?'':`<form method="post" action="/matches/${esc(m.id)}/cancel-before-start" data-confirm="Leave this ready check? The match is cancelled and every player gets their locked entry back." data-confirm-tone="danger"><button class="danger-outline" type="submit">Cancel before start</button></form>`}</div>${tournamentMatch?'<p class="muted">Tournament match: opening the host link does not mark you ready. Press I\'m ready before the deadline.</p>':''}`;
   }else if(['active','confirming'].includes(status)){
     headline=status==='confirming'?'Waiting for the other team':'Match is live';
     const sc=require('./score');
@@ -935,11 +955,12 @@ function matchPage(db,user,m,message=''){
 
   // ---------- Host server (the match creator always hosts) ----------
   const joinBy=m.startedAt?new Date(Date.parse(m.startedAt)+7*60000).toISOString():null;
-  const hostServer=tournamentMatch?'':`<div class="mr-host"><div class="mr-host-head"><b>${hid.has(host?.id)?'Host: your opponent':'Host: @'+esc(host?.username||'creator')}</b>${joinBy&&!finished?`<span class="mr-join-timer">${Date.now()<Date.parse(joinBy)?'Join within '+base.countdown(joinBy,'time is up'):'Join time is up'}</span>`:''}</div>
+  const hostServer=tournamentMatch&&!m.hostUserId?'':`<div class="mr-host"><div class="mr-host-head"><b>${hid.has(host?.id)?'Host: your opponent':'Host: @'+esc(host?.username||'creator')}</b>${joinBy&&!finished?`<span class="mr-join-timer">${Date.now()<Date.parse(joinBy)?'Join within '+base.countdown(joinBy,'time is up'):'Join time is up'}</span>`:''}</div>
     ${!seesServer?'<p class="muted">The server link is only visible to the players in this match.</p>'
       :m.hostServerUrl?`<div class="mr-host-link"><a class="button primary" href="${esc(m.hostServerUrl)}" target="_blank" rel="noopener">${MR_ICONS.server} Join host server</a><button class="secondary" type="button" data-copy="${esc(m.hostServerUrl)}">Copy link</button><small class="muted">Posted ${base.localTime(m.hostServerSetAt||m.createdAt,'time')}${hostRbx&&!hid.has(host?.id)?' · host plays as '+esc(hostRbx.username):''}</small></div>`
-      :`<p class="muted">${user.id===m.creatorId?'You are the host. Paste your Roblox private server link so everyone can join.':hid.has(host?.id)?'Waiting for the host to post the private server link.':'Waiting for @'+esc(host?.username||'the host')+' to post the private server link.'}</p>`}
-    ${user.id===m.creatorId&&!finished?`<form class="mr-host-form" method="post" action="/matches/${esc(m.id)}/host-server"><input name="link" type="url" inputmode="url" placeholder="https://www.roblox.com/share?code=…" value="${esc(m.hostServerUrl||'')}" required aria-label="Roblox private server link"><button class="${m.hostServerUrl?'secondary':'primary'}" type="submit">${m.hostServerUrl?'Update link':'Post link'}</button></form>`:''}
+      :`<p class="muted">${user.id===hostId?'You are the host. Paste your Roblox private server link so everyone can join.':hid.has(host?.id)?'Waiting for the host to post the private server link.':'Waiting for @'+esc(host?.username||'the host')+' to post the private server link.'}</p>`}
+    ${user.id===hostId&&!finished?`<form class="mr-host-form" method="post" action="/matches/${esc(m.id)}/host-server"><input name="link" type="url" inputmode="url" placeholder="${tournamentMatch?'https://www.roblox.com/games/…?privateServerLinkCode=…':'https://www.roblox.com/share?code=…'}" value="${esc(m.hostServerUrl||'')}" required aria-label="Roblox private server link"><button class="${m.hostServerUrl?'secondary':'primary'}" type="submit">${m.hostServerUrl?'Update link':'Post link'}</button></form>`:''}
+    ${m.hostUserId?'<p class="mr-host-rule">TokenBlox picked the host at random. Only the host can post or change the link. Opening the link does not mark you ready.</p>':''}
     <p class="mr-host-rule">Everyone has <b>7 minutes</b> from the start of the match to join the host's server.</p>
   </div>`;
 
@@ -1104,7 +1125,7 @@ function adminPlatformPage(db,user,message=''){
       ${list.length?`<div class="bg-admin-list">${list.map(b=>`<article class="bg-admin-item${b.enabled===false?' off':''}"><span class="bg-preview" style="background:${esc(shop.backgroundCss(b.id))}"><span>${esc(b.name)}</span></span><small>${esc(money(b.priceCents))} · ${esc(shop.RARITIES[b.rarity]?.name||'Rare')} · ${b.enabled===false?'hidden from the Shop':'in the Shop'}</small><form method="post" action="/admin/shop/backgrounds/${esc(b.id)}/${b.enabled===false?'enable':'disable'}"><button class="secondary small" type="submit">${b.enabled===false?'Show in Shop':'Hide from Shop'}</button></form></article>`).join('')}</div>`:''}
     </section>`})():''}
     <section class="panel games-panel" id="games"><div class="panel-head"><div><h3>Games</h3><span>Matches and tournaments belong to a game. Players only see the game picker when more than one game is on.</span></div></div>
-      <div class="games-list">${(db.settings.games||[]).map(g=>{const count=(db.matches||[]).filter(m=>(m.gameId||'frontier')===g.id).length;return `<form class="game-row" method="post" action="/admin/games/${esc(g.id)}"><label class="field"><span>Name</span><input name="name" maxlength="40" value="${esc(g.name)}" required></label><label class="field"><span>Platform</span><input name="platform" maxlength="30" value="${esc(g.platform||'Roblox')}"></label><label class="check-inline"><input type="checkbox" name="enabled" value="1" ${g.enabled!==false?'checked':''}> Switched on</label><small class="muted">${count} match${count===1?'':'es'} · id ${esc(g.id)}</small><button class="secondary small" type="submit">Save</button><label class="field game-rules"><span>${esc(g.name)} rules · one per line · shown in every match</span><textarea name="rules" rows="4" maxlength="6000">${esc(require('./rules').gameRules(db,g.id).join('\n'))}</textarea></label></form>`}).join('')}</div>
+      <div class="games-list">${(db.settings.games||[]).map(g=>{const count=(db.matches||[]).filter(m=>(m.gameId||'frontier')===g.id).length;return `<form class="game-row" method="post" action="/admin/games/${esc(g.id)}"><label class="field"><span>Name</span><input name="name" maxlength="40" value="${esc(g.name)}" required></label><label class="field"><span>Platform</span><input name="platform" maxlength="30" value="${esc(g.platform||'Roblox')}"></label>${robloxIdentityFields(g)}<label class="check-inline"><input type="checkbox" name="enabled" value="1" ${g.enabled!==false?'checked':''}> Switched on</label><small class="muted">${count} match${count===1?'':'es'} · id ${esc(g.id)}</small><button class="secondary small" type="submit">Save</button>${robloxStatusLine(g)}<label class="field game-rules"><span>${esc(g.name)} rules · one per line · shown in every match</span><textarea name="rules" rows="4" maxlength="6000">${esc(require('./rules').gameRules(db,g.id).join('\n'))}</textarea></label></form>`}).join('')}</div>
       <form class="game-row general-rules" method="post" action="/admin/rules/general"><label class="field game-rules"><span>General rules · one per line · every game</span><textarea name="rules" rows="4" maxlength="6000">${esc(require('./rules').generalRules(db).join('\n'))}</textarea></label><button class="secondary small" type="submit">Save general rules</button></form>
       <form class="game-row add" method="post" action="/admin/games"><label class="field"><span>Add a game</span><input name="name" maxlength="40" placeholder="e.g. Rivals" required></label><label class="field"><span>Platform</span><input name="platform" maxlength="30" value="Roblox"></label><button class="primary small" type="submit">Add game</button></form>
     </section>

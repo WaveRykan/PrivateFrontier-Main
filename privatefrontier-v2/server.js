@@ -458,10 +458,16 @@ function teamRosterLock(db, team) {
 
 // Match cases: new cases, IMPORTANT / unavailable-staff alerts and Moderator requests go to Discord too.
 const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket_resolved', 'team_invite', 'staff_call', 'tip_received', 'security_alert', 'staff_dispute_urgent', 'staff_dispute_mod', 'match_dispute']);
-function dmWorthy(n) {
+// Tournament notices are never Discord DMs (owner decision, October 2026): players who opt in
+// get them in their private alert thread instead (lib/discordTournaments.js), and notices about
+// a tournament match (host link, joined, dispute) are skipped too.
+function dmWorthy(n, db = null) {
+  if (n.type === 'tournament' || n.type === 'tournament_staff') return false;
+  const matchId = (String(n.href || '').match(/^\/matches\/(mat_[a-f0-9]+)/) || [])[1];
+  if (matchId && db && (db.matches || []).some((m) => m.id === matchId && m.source === 'tournament')) return false;
   if (DM_TYPES.has(String(n.type || ''))) return true;
   if (n.type === 'security' && n.title === 'New sign-in') return true;
-  return n.type === 'tournament' && /starting soon|check-in open|Tournament started|did not start|delayed/i.test(String(n.title || ''));
+  return false;
 }
 
 function supportRequestForUser(db, requestId, user) {
@@ -1058,20 +1064,37 @@ async function handler(req, res) {
       // A problem in the Discord part never stops support ticket sync.
       let discordBox = { mode: 'off', posts: [], edits: [] };
       try { discordBox = discordSync.outbox(db); if (discordBox.changed) saveDb(db); } catch (err) { console.error('[discord outbox]', err?.message || err); }
-      return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests, discord: { mode: discordBox.mode, posts: discordBox.posts, edits: discordBox.edits } });
+      const { changed: _discordChanged, ...discordOut } = discordBox;
+      return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests, discord: discordOut });
     }
 
     // ---- Discord giveaway / tournament announcements and buttons (lib/discord.js) ----
     if (req.method === 'GET' && pathname === '/api/bot/discord/outbox') {
       const box = discordSync.outbox(db);
       if (box.changed) saveDb(db);
-      return sendJson(res, 200, { mode: box.mode, posts: box.posts, edits: box.edits });
+      const { changed: _changed, ...out } = box;
+      return sendJson(res, 200, out);
     }
     const discordAnnounce = pathname.match(/^\/api\/bot\/discord\/announce\/(giveaway|tournament)\/((?:gvw|trn)_[a-f0-9]+)\/(link|edited|missing|failed)$/);
     if (req.method === 'POST' && discordAnnounce) {
       const body = await parseJsonBody(req);
       const [, kind, itemId, step] = discordAnnounce;
       const result = step === 'link' ? discordSync.linked(db, kind, itemId, body) : step === 'edited' ? discordSync.edited(db, kind, itemId, body) : step === 'missing' ? discordSync.missing(db, kind, itemId, body) : discordSync.failed(db, kind, itemId, body);
+      if (result.ok) saveDb(db);
+      return sendJson(res, result.status || 200, result);
+    }
+    // Private alert threads and alerts: the bot reports what happened in Discord.
+    const discordThread = pathname.match(/^\/api\/bot\/discord\/threads\/(usr_[a-z0-9_]+)\/(created|failed|deleted)$/);
+    if (req.method === 'POST' && discordThread) {
+      const body = await parseJsonBody(req), dt = require('./lib/discordTournaments');
+      const result = discordThread[2] === 'created' ? dt.threadCreated(db, discordThread[1], body) : discordThread[2] === 'failed' ? dt.threadFailed(db, discordThread[1], body) : dt.threadDeleted(db, discordThread[1], body);
+      if (result.ok) saveDb(db);
+      return sendJson(res, result.status || 200, result);
+    }
+    const discordAlert = pathname.match(/^\/api\/bot\/discord\/alerts\/(dal_[a-f0-9]+)\/(sent|failed|deleted)$/);
+    if (req.method === 'POST' && discordAlert) {
+      const body = await parseJsonBody(req), dt = require('./lib/discordTournaments');
+      const result = discordAlert[2] === 'sent' ? dt.alertSent(db, discordAlert[1], body) : discordAlert[2] === 'failed' ? dt.alertFailed(db, discordAlert[1], body) : dt.alertDeleted(db, discordAlert[1]);
       if (result.ok) saveDb(db);
       return sendJson(res, result.status || 200, result);
     }
@@ -1222,7 +1245,7 @@ async function handler(req, res) {
       for (let i = from; i < list.length; i++) {
         const n = list[i];
         if (items.length >= 25) break;
-        if (n.dmDeliveredAt || n.dmFailedAt || Date.parse(n.createdAt || 0) < since || !dmWorthy(n)) continue;
+        if (n.dmDeliveredAt || n.dmFailedAt || Date.parse(n.createdAt || 0) < since || !dmWorthy(n, db)) continue;
         const u = userById(db, n.userId);
         if (!u?.discordId || u.bannedAt || u.notificationPreferences?.discordDms === false) continue;
         items.push({ id: n.id, discordUserId: u.discordId, title: n.title, message: n.message || '', href: n.href || '/notifications' });
@@ -2098,6 +2121,24 @@ async function handler(req, res) {
     return send(res, 200, views.tournamentDetailPage(db, auth.user, tournament, url.searchParams.get('msg') || ''));
   }
 
+  // Reserve list (single elimination): join or leave before the start.
+  const reserveTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/reserve(\/leave)?$/);
+  if (req.method === 'POST' && reserveTournament) {
+    const auth = requireUser(req, res, db); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === reserveTournament[1]);
+    if (!tournament) return redirect(res, '/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    if (featurePaused(db, 'tournaments')) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament registration and check-in are temporarily unavailable.'));
+    const body = await parseBody(req);
+    let result;
+    if (reserveTournament[2]) result = tournamentEngine.leaveReserve(db, tournament, auth.user);
+    else {
+      const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments');
+      if (trnBlock) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(trnBlock));
+      result = tournamentEngine.joinReserve(db, tournament, auth.user, String(body.teamId || ''));
+    }
+    if (!result.error) saveDb(db);
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error || (reserveTournament[2] ? 'You left the reserve list.' : 'You are reserve #' + result.position + '.')));
+  }
   const joinTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/join$/);
   if (req.method === 'POST' && joinTournament) {
     const auth = requireUser(req, res, db); if (!auth) return;
@@ -3062,6 +3103,8 @@ setInterval(() => {
   require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
   // Xsolla: send owner refunds (applied when Xsolla's signed refund webhook arrives).
   require('./lib/xsolla').sync(loadDb, saveDb).catch((err) => console.error('[xsolla]', err));
+  // Roblox game identity (Admin → Platform → Games): confirm Universe and Place IDs with Roblox.
+  require('./lib/robloxGames').sync(loadDb, saveDb).catch((err) => console.error('[roblox games]', err));
   // Finance database: after a failed start, a lost connection or an unconfirmed money change,
   // try again (one at a time with requests). Money stays paused until it succeeds.
   const financeStore = require('./lib/financeStore');
@@ -3089,10 +3132,13 @@ setInterval(() => {
     if ((db.matchmakingQueue || []).length) { db.matchmakingQueue = []; changed = true; }
     if (moderation.expireStandings(db)) changed = true;
     if (tournamentEngine.syncAllTournaments(db)) changed = true;
+    if (tournamentEngine.hostLinkWatch(db)) changed = true;
+    if (require('./lib/discordTournaments').scanAlerts(db)) changed = true;
     if (shop.vipReminders(db)) changed = true;
     if (require('./lib/giveaways').syncGiveaways(db)) changed = true;
     if (v9.expireUnclaimedTickets(db)) changed = true;
     if (require('./lib/store').pruneNotifications(db)) changed = true;
+    if (Array.isArray(db.discordAlerts) && db.discordAlerts.length > 200 && require('./lib/discordTournaments').pruneAlerts(db)) changed = true;
     if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
     if (require('./lib/payments').clearDue(db)) changed = true;
     if (require('./lib/economy').recognizeDue(db)) changed = true;

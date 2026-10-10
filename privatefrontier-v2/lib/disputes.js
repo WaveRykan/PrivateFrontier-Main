@@ -32,7 +32,7 @@ const STAFF_AWAY_MS = 10 * MIN;      // the decision owner is gone this long →
 const JOIN_MS = 7 * MIN;             // the existing join time on the host server ("By Time")
 
 const OPEN = (c) => Boolean(c && c.status !== 'resolved');
-const KIND_LABELS = { no_result: 'No result after 25 minutes', dispute: 'Both teams reported Victory', both_defeat: 'Both teams reported Defeat', staff_call: 'Staff were called before the result deadline', review: 'Waiting for a staff decision' };
+const KIND_LABELS = { no_result: 'No result after 25 minutes', dispute: 'Both teams reported Victory', both_defeat: 'Both teams reported Defeat', staff_call: 'Staff were called before the result deadline', review: 'Waiting for a staff decision', no_show: 'Tournament no-show claim not answered' };
 const STATUS_LABELS = { pending: 'Pending', active: 'Active', mod_required: 'Moderator Required', rematch: 'Rematch Required', resolved: 'Resolved' };
 const QUICK = {
   submit_proof: ['Submit Proof', 'Submit Proof: send your proof here (screenshots, videos or a Streamable link).'],
@@ -97,7 +97,7 @@ function openCase(db, m, kind, byUserId = null, nowMs = Date.now()) {
   }
   if (c.ownerId) c.status = ['pending', 'rematch'].includes(c.status) ? 'active' : c.status;
   else { c.status = 'pending'; c.claimDeadlineAt = iso(nowMs + CLAIM_MS); c.important = false; }
-  const title = kind === 'dispute' ? 'Match dispute: both reported Victory' : kind === 'both_defeat' ? 'Both teams reported Defeat' : kind === 'no_result' ? 'No result after 25 minutes' : 'Match needs a staff decision';
+  const title = kind === 'dispute' ? 'Match dispute: both reported Victory' : kind === 'both_defeat' ? 'Both teams reported Defeat' : kind === 'no_result' ? 'No result after 25 minutes' : kind === 'no_show' ? 'Tournament no-show claim needs a decision' : 'Match needs a staff decision';
   if (c.ownerId) tell(db, caseTeam(db, c), 'staff_dispute', title, 'Match ' + m.id + ': ' + KIND_LABELS[kind] + '.', caseHref(m), byUserId);
   else tell(db, caseStaff(db), 'staff_dispute', title, 'Match ' + m.id + ' needs staff. Claim it in Admin → Match Disputes.', caseHref(m), byUserId);
   audit(db, { actorUserId: byUserId, action: 'dispute_case_opened', targetType: 'match', targetId: m.id, after: { caseId: c.id, kind } });

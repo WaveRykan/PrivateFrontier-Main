@@ -15,9 +15,9 @@ The owner's standing rules:
 | 1 Audit and design | **Done, owner answered every question (2026-10-10)** | A (docs, #74) | `DESIGN.md`, decisions below |
 | 2 Discord infrastructure | **Built, tests pass, waiting for review** | B | `lib/discord.js`, bot `src/sync/*` |
 | 3 Giveaways (4 prize types) | **Built, tests pass, waiting for review** (Bonus type waits for Phase 7) | B | `lib/giveaways.js`, `lib/giftshop.js` |
-| 4 Tournaments (announce, register, check-in) | Not started | C | |
-| 5 Host, links, My Match, alert threads | Not started | C | Unblocked |
-| 6 Warnings, next round, replacement | Not started | C | Unblocked |
+| 4 Tournaments (announce, register, check-in) | **Built, tests pass, waiting for review** | C | `lib/discordTournaments.js` |
+| 5 Host, links, My Match, alert threads | **Built, tests pass, waiting for review** | C | random host in `createTournamentMatch`, bot `src/sync/alerts.js` |
+| 6 Warnings, next round, replacement | **Built, tests pass, waiting for review** | C | `replaceMissingSide`, `scanAlerts` |
 | 7 Bonus ledger, switches, dashboard, adjustments | Not started | D | Unblocked |
 | 8 Verification | Not started | E | |
 
@@ -25,11 +25,11 @@ The owner's standing rules:
 
 | # | Decision |
 |---|---|
-| 1 | No valid replacement: pause the pairing for staff for up to 5 minutes, then today's forfeit applies (the ready side wins). |
+| 1 | **Final (changed 2026-10-10 after the independent review):** no valid replacement → the pairing stays in **manual staff review** with no time limit. Nothing is decided automatically and no deadline restarts; staff decide on the tournament page. (Earlier answer was 5 minutes, then the forfeit.) |
 | 2 | Replacement rules approved as in DESIGN §6.3, **including the new reserve list** (single elimination round 1 only). |
 | 3 | A replaced no-show is out of the tournament (`no_show`, no prize). |
 | 4 | **Host posts no link: alert staff only** (after 3 minutes). The host never changes. |
-| 5 | Only Roblox private-server links, and the place ID must match the game's place ID once one is set in Admin → Games. |
+| 5 | Only Roblox private-server links, and the place ID must match the game's place ID once one is set in Admin → Games. **Final (changed 2026-10-10):** each game has a Roblox Universe ID and Place IDs (Admin → Platform → Games) that Roblox itself confirms (public place → universe lookup, run by the server tick). A tournament host link is accepted only as `roblox.com/games/<placeId>…?privateServerLinkCode=<code>` for a confirmed place; every host's own code works. Share links (`/share?code=…&type=Server`) are refused with instructions, because Roblox resolves them only for a signed-in Roblox account. Nothing is accepted until the game is confirmed. |
 | 6 | Private alert threads go **in the tournament channel `1558381305996124212`** (owner confirmed it is a normal text channel). **Each alert shows a live "disappears" timer and is deleted 15 minutes after it is sent**; the thread itself stays and is reused. |
 | 7 | Stop **all** tournament DMs; tournament reminders go to the alert thread (and the website). |
 | 8 | Stop giveaway-winner DMs. |
@@ -125,6 +125,13 @@ Each question has a recommended answer. The owner may reply "use your recommenda
   - Bot: `src/sync/announcements.js`, `src/sync/interactions.js`, wired in `src/index.js`; tests `privatefrontier-bot/test/discord-e2e.js` with `test/mock-discord.js`.
   - Tests: `npm run test:discord` (94 checks), `npm run test:discord-e2e` (26 checks, real server + mock Discord).
   - Bonus Token giveaways stay locked until the Bonus ledger (`lib/promo.js`, Phase 7) exists: `giveaways.bonusReady()`.
+- 2026-10-10: Phases 4–6 built (PR C):
+  - Random host: `createTournamentMatch` stores `hostSide` / `hostUserId` / `hostSelectedAt` (crypto.randomInt, never re-picked; creatorId and bracket order unchanged). Host-server route accepts `m.hostUserId || m.creatorId`; tournament links must be private-server links (`tournamentServerUrl` in `lib/v9.js`) and match the game's `robloxPlaceId` (Admin → Platform → Games) when set. Match room shows the host box for tournament matches with a host. `hostLinkWatch` (tick) alerts staff once after 3 minutes without a link (decision 4).
+  - Replacement (decisions 1–3) in `lib/tournaments.js`: reserve list (`tournament.reserves`, `joinReserve` / `leaveReserve`, check-in through `checkInEntrant`, max 8, single elimination only, released after round 1), `replacementFor` / `replaceMissingSide` (SE round 1 reserve, DE bye holder, Swiss bye holder with bye points removed), ladder no-show re-queues the ready side (`pairLadderFront`); otherwise `staff_review` (originally 5 minutes then the forfeit; replaced by the final decision: manual review with no time limit). The missing side becomes `no_show`. Routes `/tournaments/:id/reserve(/leave)`.
+  - Roblox required for every tournament player when Roblox linking is on (`robloxMissing`, decision 9).
+  - Discord: `lib/discordTournaments.js` (announcement, Join / team picker / reserve / Check In / My Tournament Match / Refresh / alerts setup+off answers), `KINDS.tournament` in `lib/discord.js`. Alerts: `db.discordAlerts` records made by `scanAlerts` (tick) — match ready / next round, Roblox link posted, 5/2/1 warnings (only the newest after an outage), tournament notices — checked again by `stillValid`, delivered to the player's private thread with an @mention, deleted 15 minutes later (`alertDeletes`). `dmWorthy` in `server.js` no longer DMs tournament notices or anything about a tournament match (decisions 7, 8).
+  - Bot: `src/sync/alerts.js` (private thread create/delete, alerts send/delete); tests `test/discord-tournament-e2e.js`.
+  - Tests: `npm run test:discord-tournaments` (83 checks), `npm run test:discord-e2e` (26 + 18 checks). `scripts/tournament-smoke.js` updated for the 5-minute staff pause.
 - 2026-10-10: Owner's final decisions after the independent review (PR B part):
   - Decision 3: gift card and Real-Money giveaways can be entered from Discord.
     - `location.checkStored` gives the country TokenBlox verified on the player's own website visits.
@@ -134,3 +141,25 @@ Each question has a recommended answer. The owner may reply "use your recommenda
     - Gift cards that work everywhere need no location, as on the website.
   - Fixed: a gift card giveaway whose card was deleted no longer accepts entries.
   - Tests: `discord-giveaways-smoke` (113 checks) and bot `discord-e2e` (30 checks). They cover direct entry, failed eligibility, missing, stale, changed and mismatched locations, overrides, real money off, and concurrent Discord + website entries.
+- 2026-10-10: Fixes after the independent review and the Discord verification sweep (PR B and PR C parts):
+  - CI failure (`match-ready alert mentions the player`): a notice from before the alert opt-in was sent when registration, opt-in and thread creation fell in the same millisecond. Fixed with `discordAlerts.noticeFloorId`; the test forces the same-millisecond case.
+  - Decision 4 (final): no replacement → `staff_review` with no time limit. No automatic forfeit, no deadline restart. The pending case is flagged and tagged on the tournament page.
+  - Decision 5: tests prove the missing-link alert keeps the host, deadline, status and bracket, and that a 2v2 host is the picked team's captain.
+  - Alerts:
+    - lost "sent" confirmations no longer cause duplicate or never-deleted alerts (alert id in the footer, the bot finds its own copy);
+    - a replacement gives one alert, not two;
+    - turning alerts off during thread setup stays off;
+    - setting up during a pending delete keeps one thread;
+    - thread deletes are leased.
+  - Giveaways: a player restricted after entering is not drawn. A Discord outbox error never stops support sync.
+  - Tests:
+    - `discord-tournaments-smoke` (131 checks);
+    - `discord-giveaways-smoke` (114);
+    - bot `discord-e2e` (30);
+    - `discord-tournament-e2e` (21).
+- **Open, needs owner decision (not changed):**
+  - Auto-start tournament matches and late joiners can still be won by an unanswered no-show claim (`applyDeadlines` in `lib/v9.js`). This is the existing Piece 10C rule, which is player-started, with an "I'm here" answer window. It is a different case from the replacement fallback.
+  - ~~Threads made in Test mode stay under the test channel after going Live~~ Resolved 2026-10-10: they move to the live tournament channel by themselves (no new setup, old thread deleted, no repeated notices or mentions); tested in `discord-tournaments-smoke` §16 and the bot e2e §9 (restart, refusals, lost confirmations).
+  - ~~Roblox `/share?code=…&type=Server` links cannot be checked~~ Resolved 2026-10-10: share links are refused for tournaments (Roblox's resolve endpoint needs a signed-in Roblox account); `/games/<id>` links are checked against the Roblox-confirmed places (`lib/robloxGames.js`).
+  - A private alert thread made in test mode stays under the test channel after switching to live. Players who can't see that channel would need to set up alerts again.
+

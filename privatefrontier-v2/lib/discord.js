@@ -115,6 +115,15 @@ const KINDS = {
     editable: (g, nowMs) => g.status === 'open' || nowMs - Date.parse(g.endedAt || g.endsAt || 0) < KEEP_EDITING_MS,
     message: giveawayMessage,
     final: (g) => g.status !== 'open'
+  },
+  tournament: {
+    list: (db) => db.tournaments || [],
+    // Posted from registration until the end; tournaments that exist when Discord is switched
+    // on are posted too while they are still upcoming or live.
+    postable: (t) => !t.deletedAt && ['open', 'full', 'checkin', 'running'].includes(String(t.status)),
+    editable: (t, nowMs) => !['completed', 'cancelled'].includes(String(t.status)) || nowMs - Date.parse(t.completedAt || t.cancelledAt || t.updatedAt || 0) < KEEP_EDITING_MS,
+    message: (db, t) => require('./discordTournaments').tournamentMessage(db, t),
+    final: (t) => ['completed', 'cancelled'].includes(String(t.status))
   }
 };
 const find = (db, kind, itemId) => (KINDS[kind] ? KINDS[kind].list(db).find((x) => x.id === itemId) : null) || null;
@@ -149,7 +158,9 @@ function outbox(db, nowMs = Date.now()) {
       edits.push({ kind, id: item.id, channelId, messageId: d.messageId, message, hash, final: Boolean(k.final(item)) });
     }
   }
-  return { mode: settings(db).mode, posts, edits, changed };
+  // Private alert threads and alerts (lib/discordTournaments.js).
+  const part = require('./discordTournaments').outboxPart(db, nowMs);
+  return { mode: settings(db).mode, posts, edits, threads: part.threads, threadDeletes: part.threadDeletes, alerts: part.alerts, alertDeletes: part.alertDeletes, changed: changed || part.changed };
 }
 
 // The bot posted an announcement. Only the holder of the current lease may link it; any
@@ -241,7 +252,7 @@ function giveawayInteract(db, user, g) {
 }
 
 // customId: tbx:<area>:<action>:<id>. Returns { status, body } for the bot API route.
-function interact(db, { discordId, guildId, customId }) {
+function interact(db, { discordId, guildId, customId, values }) {
   const expectedGuild = process.env.DISCORD_GUILD_ID || '';
   if (!/^\d{10,30}$/.test(String(discordId || ''))) return { status: 400, body: { message: 'Bad Discord user id.' } };
   if (expectedGuild && String(guildId || '') !== expectedGuild) return { status: 403, body: { message: 'Wrong server.' } };
@@ -253,6 +264,10 @@ function interact(db, { discordId, guildId, customId }) {
     const out = giveawayInteract(db, user, g);
     const { changed, ...message } = out;
     return { status: 200, body: { reply: message }, changed: Boolean(changed) };
+  }
+  if (m[1] === 'tr' || m[1] === 'alerts') {
+    const out = require('./discordTournaments').interact(db, user, m[1], m[2], m[3], Array.isArray(values) ? values.map(String).slice(0, 5) : []);
+    if (out) return { status: 200, body: { reply: out.reply }, changed: Boolean(out.changed) };
   }
   return { status: 400, body: { message: 'Unknown button.' } };
 }
