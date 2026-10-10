@@ -39,11 +39,16 @@ if (!sandboxDb.startsWith(SANDBOX + path.sep) || sandboxDb === REAL_DB) {
 const { db, sessions, ids } = require('./seed')(SANDBOX);
 fs.writeFileSync(sandboxDb, JSON.stringify(db, null, 2));
 
+// The preview stands in for Cloudflare: it tells the app which country the visitor connects
+// from (PREVIEW_COUNTRY, default US) through the edge secret, like Cloudflare does in
+// production, so country-restricted gift cards can be reviewed.
+const EDGE_SECRET = require('crypto').randomBytes(24).toString('hex');
+const PREVIEW_COUNTRY = /^[A-Z]{2}$/.test(String(process.env.PREVIEW_COUNTRY || '')) ? process.env.PREVIEW_COUNTRY : 'US';
 const child = spawn(process.execPath, ['server.js'], {
   cwd: SANDBOX,
   stdio: 'inherit',
   // Sandbox money mode: test payments and payouts through signed test webhooks (see lib/sandbox.js).
-  env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'development', PORT: String(INTERNAL_PORT), TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: require('crypto').randomBytes(24).toString('hex') }
+  env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'development', PORT: String(INTERNAL_PORT), TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: require('crypto').randomBytes(24).toString('hex'), CF_EDGE_SECRET: EDGE_SECRET }
 });
 child.on('exit', (code) => { console.log('[preview] App exited with code', code); process.exit(code || 0); });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { child.kill(sig); process.exit(0); });
@@ -105,7 +110,7 @@ const proxy = http.createServer((req, res) => {
   // visitor address here (anything the visitor sent sits to its left and is ignored).
   const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
   const forwarded = req.headers['x-forwarded-for'] ? req.headers['x-forwarded-for'] + ', ' + remote : remote;
-  const upstream = http.request({ host: '127.0.0.1', port: INTERNAL_PORT, method: req.method, path: req.url, headers: { ...req.headers, 'x-forwarded-for': forwarded } }, (up) => {
+  const upstream = http.request({ host: '127.0.0.1', port: INTERNAL_PORT, method: req.method, path: req.url, headers: { ...req.headers, 'x-forwarded-for': forwarded, 'x-tokenblox-edge': EDGE_SECRET, 'cf-ipcountry': PREVIEW_COUNTRY } }, (up) => {
     const headers = { ...up.headers };
     // The review harness is opened inside the Base44/v0 preview iframe, so allow framing here only.
     delete headers['x-frame-options'];

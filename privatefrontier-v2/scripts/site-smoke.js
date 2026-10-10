@@ -17,6 +17,7 @@ const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-site-smoke-'));
 const PORT = 3900 + Math.floor(Math.random() * 900);
 const BOT_KEY = 'site-smoke-bot-key';
 const LEDGER_SECRET = 'site-smoke-ledger-secret-' + Date.now();
+const EDGE_SECRET = 'site-smoke-edge-secret-' + Date.now(); // stands in for Cloudflare (country checks)
 process.env.LEDGER_SECRET = LEDGER_SECRET; // same seal key as the server, for the ledger check
 let child = null;
 
@@ -179,7 +180,7 @@ async function page(who, pathname, expected = 200, check = null) {
     cwd: SANDBOX,
     stdio: ['ignore', 'ignore', 'pipe'],
     env: {
-      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TESTPAY_WEBHOOK_SECRET: 'site-smoke-testpay-secret-0001',
+      PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), BOT_API_KEY: BOT_KEY, LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', CF_EDGE_SECRET: EDGE_SECRET, TESTPAY_WEBHOOK_SECRET: 'site-smoke-testpay-secret-0001',
       PUBLIC_URL: 'http://127.0.0.1:' + PORT,
       X_CLIENT_ID: 'site-smoke-x', X_CLIENT_SECRET: 'site-smoke-x-secret',
       TWITCH_CLIENT_ID: 'site-smoke-twitch', TWITCH_CLIENT_SECRET: 'site-smoke-twitch-secret',
@@ -1267,7 +1268,15 @@ async function page(who, pathname, expected = 200, check = null) {
     const after = readLive().ledger.filter((e) => e.userId === ids.vortex.id).reduce((s, e) => s + e.amountCents, 0);
     if (before - after !== 2000) problems.push('one gift card purchase must charge its price once (charged ' + (before - after) + ', retry → ' + again.headers.location + ')');
     if (store().cards.find((c) => c.id === steam.id).codes.filter((c) => c.soldAt).length !== 1) problems.push('a retried purchase must not hand out a second code');
-    await page('player', '/gift-cards/mine', 200, (r) => assert.ok(r.body.includes('PREVIEW-STEAM-0001'), 'the buyer sees the code'));
+    // The code stays hidden until its buyer confirms the reveal; nobody else can reveal it.
+    const steamBuy = store().deliveries.find((d) => d.userId === ids.vortex.id && d.cardId === steam.id);
+    await page('player', '/gift-cards/mine', 200, (r) => { assert.ok(!r.body.includes('PREVIEW-STEAM-0001'), 'the code is hidden before the reveal'); assert.ok(r.body.includes('data-confirm-title="Reveal Gift Card?"') && r.body.includes('Invalid-code disputes and legally required refunds remain protected.') && r.body.includes('data-confirm-label="Reveal Code"'), 'one confirmation before the reveal'); });
+    const stolen = await request('POST', '/gift-cards/mine/' + steamBuy.id + '/reveal', { who: 'mod', form: {} });
+    if (!/not%20found/.test(stolen.headers.location || '') || store().deliveries.find((d) => d.id === steamBuy.id).revealedAt) problems.push('only the buyer can reveal a code: ' + stolen.headers.location);
+    await request('POST', '/gift-cards/mine/' + steamBuy.id + '/reveal', { who: 'player', form: {} });
+    const revealed = store().deliveries.find((d) => d.id === steamBuy.id);
+    if (revealed.revealedBy !== ids.vortex.id || !revealed.revealedAt) problems.push('the reveal is recorded with who and when');
+    await page('player', '/gift-cards/mine', 200, (r) => assert.ok(r.body.includes('PREVIEW-STEAM-0001'), 'the buyer sees the code after the reveal'));
     await page('rival', '/gift-cards/mine', 200, (r) => assert.ok(!r.body.includes('PREVIEW-STEAM-0001'), 'nobody else sees the code'));
     if (JSON.stringify(readLive()).includes('PREVIEW-STEAM-0002')) problems.push('gift card codes must be stored encrypted');
     // The mod has only legacy (frozen) Tokens: no gift cards. (Jinx is stopped earlier: no Roblox yet.)
@@ -1275,13 +1284,57 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/unlocked/.test(decodeURIComponent(poor.headers.location || ''))) problems.push('legacy Tokens must not buy gift cards: ' + poor.headers.location);
     const out = store().cards.find((c) => c.name === 'Fortnite V-Bucks (2,800)');
     if (!/out%20of%20stock/.test((await request('POST', '/gift-cards/' + out.id + '/buy', { who: 'player', form: { requestKey: 'site-smoke-oos' } })).headers.location || '')) problems.push('a card without codes is out of stock');
+    // Countries: only Cloudflare's country through our edge counts. A card for SEA only.
+    const edge = (cc) => ({ 'x-tokenblox-edge': EDGE_SECRET, 'cf-ipcountry': cc });
+    const regionCard = (who, fields) => new Promise((resolve, reject) => {
+      const b = '----rg' + Date.now();
+      const body = Buffer.concat([...Object.entries(fields).map(([k, v]) => Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n')), Buffer.from('--' + b + '--\r\n')]);
+      const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/admin/gift-store/cards', headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
+      req.on('error', reject); req.end(body);
+    });
+    await regionCard('admin', { brand: 'Garena', name: 'Garena Shells (SEA)', category: 'gaming', where: 'R:sea', description: 'SEA only', priceTokens: '2', color: '#ff5500' });
+    const sea = store().cards.find((c) => c.name === 'Garena Shells (SEA)');
+    if (!sea || sea.where.join() !== 'R:sea') problems.push('the owner can choose a region for a card');
+    else {
+      await request('POST', '/admin/gift-store/cards/' + sea.id + '/codes', { who: 'admin', form: { codes: 'GARENA-0001\nGARENA-0002' } });
+      const seaBuy = (headers, key) => request('POST', '/gift-cards/' + sea.id + '/buy', { who: 'player', form: { requestKey: key }, headers });
+      const forged = await seaBuy({ 'cf-ipcountry': 'SG' }, 'sea-forged');
+      if (!/could%20not%20confirm%20your%20country/.test(forged.headers.location || '')) problems.push('a country header without our edge secret must not count: ' + forged.headers.location);
+      const bodyCountry = await request('POST', '/gift-cards/' + sea.id + '/buy', { who: 'player', form: { requestKey: 'sea-body', country: 'SG', cf_ipcountry: 'SG' } });
+      if (!/could%20not%20confirm/.test(bodyCountry.headers.location || '')) problems.push('a country sent in the form must not count');
+      await page('player', '/gift-cards', 200, (r) => assert.ok(r.body.includes('Unverified') && r.body.includes('name="back" value="gift-cards"') && r.body.includes('Needs a confirmed country'), 'an unknown location shows Unverified and the country selector'));
+      const sg = await request('GET', '/gift-cards', { who: 'player', headers: edge('SG') });
+      if (!sg.body.includes('Singapore · Verified') || !sg.body.includes('/gift-cards/' + sea.id + '/buy')) problems.push('a verified SEA player sees the SEA card for sale');
+      const okBuy = await seaBuy(edge('SG'), 'sea-ok');
+      if (!/You%20bought/.test(okBuy.headers.location || '')) problems.push('a verified SEA player can buy the SEA card: ' + okBuy.headers.location);
+      // Switching to the US (VPN or travel) makes the location unverified for 7 days.
+      const us = await request('GET', '/gift-cards', { who: 'player', headers: edge('US') });
+      if (!us.body.includes('Your country changed recently')) problems.push('a change of country is shown as unverified');
+      const usBuy = await seaBuy(edge('US'), 'sea-us');
+      if (!/could%20not%20confirm/.test(usBuy.headers.location || '')) problems.push('a recent country change must not unlock restricted cards: ' + usBuy.headers.location);
+      // Admin rules: product type Gaming blocked in Singapore.
+      const rules = await request('POST', '/admin/gift-store/rules', { who: 'admin', form: { all_allow: '', all_block: '', gaming_allow: '', gaming_block: 'Singapore, R:mena' } });
+      if (!/saved/.test(rules.headers.location || '') || store().rules.byType.gaming?.block.join() !== 'SG,R:mena') problems.push('the owner can block countries and regions per product type: ' + rules.headers.location);
+      const badRule = await request('POST', '/admin/gift-store/rules', { who: 'admin', form: { all_allow: 'Atlantis' } });
+      if (!/Unknown%20country/.test(badRule.headers.location || '')) problems.push('an unknown place in a rule is refused');
+      await request('POST', '/admin/gift-store/rules', { who: 'admin', form: {} });
+      await page('admin', '/admin/gift-store?tab=places', 200, (r) => assert.ok(r.body.includes('data-place-picker') && r.body.includes('id="placeOptions"') && r.body.includes('SEA (Southeast Asia)'), 'the owner edits places with one picker'));
+      const regions = await request('POST', '/admin/gift-store/regions', { who: 'admin', form: { r0_key: '', r0_name: 'Nordics', r0_countries: 'NO, SE, DK' } });
+      if (!/still%20used/.test(regions.headers.location || '')) problems.push('saving regions without SEA (still used) must be refused: ' + regions.headers.location);
+      if ((await request('POST', '/admin/gift-store/rules', { who: 'mod', form: { all_block: 'US' } })).status !== 403 || store().rules.all.block.length) problems.push('a mod without the permission cannot change the rules');
+    }
     // Staff: the owner manages the store; a mod (no gift_store permission) cannot.
     await page('admin', '/admin/gift-store', 200, (r) => assert.ok(r.body.includes('All gift cards') && r.body.includes('Add gift card'), 'the owner sees the store admin'));
     await page('mod', '/admin/gift-store', 403);
     await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'mod', form: { codes: 'MOD-CODE-0001' } });
     if (store().cards.find((c) => c.id === out.id).codes.length) problems.push('a mod without the permission must not add codes');
     const add = await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-0001\nVBUCKS-0002\nVBUCKS-0001\nPREVIEW-STEAM-0002' } });
-    if (!/2%20codes%20added%2C%202%20skipped/.test(add.headers.location || '')) problems.push('codes are added once and duplicates skipped: ' + add.headers.location);
+    if (!/2%20codes%20added.%202%20skipped%3A%20this%20gift%20card%20has%20already%20been%20submitted/.test(add.headers.location || '')) problems.push('codes are added once and duplicates skipped: ' + add.headers.location);
+    const dup = await request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-0002' } });
+    if (decodeURIComponent(dup.headers.location || '').indexOf('This gift card has already been submitted.') < 0) problems.push('a duplicate code shows the duplicate message: ' + dup.headers.location);
+    // The same new code sent twice at the same moment is stocked once.
+    await Promise.all([1, 2, 3].map(() => request('POST', '/admin/gift-store/cards/' + out.id + '/codes', { who: 'admin', form: { codes: 'VBUCKS-RACE-0001' } })));
+    if (store().cards.find((c) => c.id === out.id).codes.filter((c) => c.last4 === '0001').length !== 2) problems.push('simultaneous duplicate submissions must be stocked once');
     const card = (who, fields, file) => new Promise((resolve, reject) => {
       const b = '----gc' + Date.now();
       const part = (n, v) => Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + n + '"\r\n\r\n' + v + '\r\n');
@@ -1289,7 +1342,7 @@ async function page(who, pathname, expected = 200, check = null) {
       const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/admin/gift-store/cards', headers: { cookie: 'pf_session=' + sessions[who], 'content-type': 'multipart/form-data; boundary=' + b, 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers })); });
       req.on('error', reject); req.end(body);
     });
-    const fields = { brand: 'Valve', name: 'Steam Deck voucher', category: 'technology', region: 'Global', description: 'Smoke test card', priceTokens: '5', color: '#123456' };
+    const fields = { brand: 'Valve', name: 'Steam Deck voucher', category: 'technology', where: 'GLOBAL', description: 'Smoke test card', priceTokens: '5', color: '#123456' };
     const fakeImg = await card('admin', fields, Buffer.from('<html><script>alert(1)</script></html>'));
     if (!/Only%20PNG/.test(fakeImg.headers.location || '')) problems.push('a fake card picture must be refused: ' + fakeImg.headers.location);
     await card('admin', fields, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));

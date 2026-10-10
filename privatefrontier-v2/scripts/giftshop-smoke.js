@@ -1,6 +1,7 @@
 // Gift card store (lib/giftshop.js): stocked codes, purchases paid only with backed, cleared
 // Tokens, one purchase per request key, refunds and the owner tools. In memory only.
 process.env.LEDGER_SECRET = process.env.LEDGER_SECRET || 'giftshop-smoke-test-key-0123456789abc';
+process.env.CF_EDGE_SECRET = 'giftshop-smoke-edge-secret-0123456789';
 const assert = require('node:assert/strict');
 const { defaultDb, normalizeDb, appendLedger } = require('../lib/store');
 const finance = require('../lib/finance');
@@ -8,6 +9,9 @@ const economy = require('../lib/economy');
 const journal = require('../lib/journal');
 const security = require('../lib/security');
 const gs = require('../lib/giftshop');
+const location = require('../lib/location');
+// A request that came through our Cloudflare from country `cc` (or a forged one without the edge secret).
+const from = (cc, edge = true) => ({ headers: { 'cf-ipcountry': cc, ...(edge ? { 'x-tokenblox-edge': process.env.CF_EDGE_SECRET } : {}) } });
 
 function user(id, username, extra = {}) {
   return { id, username, displayName: username, discordId: '5000000000000000' + id.slice(-2), platformPreference: 'both', mainRegion: 'EU', acceptableRegions: [], accountStanding: 'good', connections: {}, streamerMode: {}, notificationPreferences: {}, ...extra };
@@ -42,7 +46,7 @@ const card = (db, name) => gs.state(db).cards.find((c) => c.name === name);
   assert.equal(gs.state(db).cards.map((c) => c.id).join(), ids, 'never seeded twice');
   // Newest four: a card added later always comes first and pushes the oldest of the four out.
   const before = gs.newest(db).map((c) => c.id);
-  const added = gs.addCard(db, U(db, 'usr_09'), { brand: 'Test', name: 'Brand new card', category: 'gaming', region: 'Global', color: '#123456', priceTokens: '5' });
+  const added = gs.addCard(db, U(db, 'usr_09'), { brand: 'Test', name: 'Brand new card', category: 'gaming', where: 'Global', color: '#123456', priceTokens: '5' });
   assert.ok(added.ok);
   assert.deepEqual(gs.newest(db).map((c) => c.id), [added.card.id, ...before.slice(0, 3)]);
   // Search matches every word across name, brand, description, region and category.
@@ -83,7 +87,9 @@ const card = (db, name) => gs.state(db).cards.find((c) => c.name === name);
   assert.equal(steam.soldCount, 1);
   const mine = gs.deliveriesFor(db, alpha.id);
   assert.equal(mine.length, 1);
-  assert.equal(mine[0].code, 'AAAA-1111-BBBB', 'first code in, first code out');
+  assert.equal(mine[0].code, null, 'the code stays hidden until it is revealed');
+  assert.ok(gs.reveal(db, alpha, mine[0].id).ok);
+  assert.equal(gs.deliveriesFor(db, alpha.id)[0].code, 'AAAA-1111-BBBB', 'first code in, first code out');
   assert.equal(gs.deliveriesFor(db, 'usr_02').length, 0, 'codes are only shown to the buyer');
   const order = economy.sales(db).find((o) => o.id === r.delivery.orderId);
   assert.equal(order.status, 'delivered');
@@ -145,10 +151,135 @@ const card = (db, name) => gs.state(db).cards.find((c) => c.name === name);
   assert.equal(gs.stockOf(nitro), 0);
   assert.ok(gs.deleteCard(db, boss, card(db, 'X Premium (1 month)').id).ok);
   // Field checks.
-  assert.match(gs.addCard(db, boss, { brand: 'A', name: 'Ok name', category: 'nope', region: 'Global', color: '#000000', priceTokens: 5 }).error, /category/);
-  assert.match(gs.addCard(db, boss, { brand: 'A', name: 'Ok name', category: 'gaming', region: 'Global', color: 'red', priceTokens: 5 }).error, /colour/);
-  assert.match(gs.addCard(db, boss, { brand: 'A', name: 'Ok name', category: 'gaming', region: 'Global', color: '#000000', priceTokens: 0.5 }).error, /price/);
-  assert.match(gs.addCard(db, boss, { brand: 'A', name: 'Ok name', category: 'gaming', region: 'Global', color: '#000000', priceTokens: 'abc' }).error, /price/);
+  assert.match(gs.addCard(db, boss, { brand: 'A', name: 'Ok name', category: 'nope', where: 'Global', color: '#000000', priceTokens: 5 }).error, /category/);
+  assert.match(gs.addCard(db, boss, { brand: 'A', name: 'Ok name', category: 'gaming', where: 'Global', color: 'red', priceTokens: 5 }).error, /colour/);
+  assert.match(gs.addCard(db, boss, { brand: 'A', name: 'Ok name', category: 'gaming', where: 'Global', color: '#000000', priceTokens: 0.5 }).error, /price/);
+  assert.match(gs.addCard(db, boss, { brand: 'A', name: 'Ok name', category: 'gaming', where: 'Global', color: '#000000', priceTokens: 'abc' }).error, /price/);
+}
+
+// Regions, where cards work, where players may buy, and the player's location.
+{
+  const db = world(), alpha = U(db, 'usr_01'), boss = U(db, 'usr_09');
+  alpha.connections = { roblox: { connected: true, userId: '111', username: 'AlphaRBX' } };
+  cleared(db, alpha.id, 100000);
+  const card = (name, where, category = 'gaming') => { const r = gs.addCard(db, boss, { brand: 'Test', name, category, where, color: '#123456', priceTokens: '1' }); assert.ok(r.ok, JSON.stringify(r)); gs.addCodes(db, boss, r.card.id, Array.from({ length: 6 }, (_, i) => name.replace(/\W/g, '') + '-CODE-' + i).join('\n')); return r.card; };
+  // Places: codes or names, Global alone, unknown places refused.
+  assert.deepEqual(gs.parsePlaces(db, 'US, R:sea, Canada, R:eu, SEA (Southeast Asia)', { global: true }).places, ['US', 'R:sea', 'CA', 'R:eu']);
+  assert.match(gs.parsePlaces(db, 'GLOBAL, US', { global: true }).error, /Global/);
+  assert.match(gs.parsePlaces(db, 'GLOBAL').error, /Unknown/, 'rules cannot use Global');
+  assert.match(gs.parsePlaces(db, 'Atlantis').error, /Unknown country or region: Atlantis/);
+  // Old free-text regions are read once; one we cannot read works nowhere.
+  const old = gs.state(db).cards.find((c) => c.name === 'Amazon.de (€25)');
+  assert.deepEqual(old.where, ['DE']);
+  assert.equal(gs.state(db).cards.find((c) => c.name === 'Zalando (€25)').where[0], 'R:eu');
+
+  const A = card('Product A', 'Global'), B = card('Product B', 'R:sea'), C = card('Product C', 'United States'), M = card('Multi', 'US, CA');
+  const D = card('Product D', 'GLOBAL', 'social');
+  assert.ok(gs.saveRules(db, boss, { social_block: 'RU, R:mena' }).ok);
+  assert.equal(gs.whereLabel(db, A), 'Global');
+  assert.equal(gs.whereLabel(db, B), 'SEA (Southeast Asia)');
+  assert.equal(gs.whereLabel(db, C), 'United States');
+  assert.equal(gs.whereLabel(db, M), 'US, CA');
+  assert.ok(!gs.restricted(db, A) && gs.restricted(db, B) && gs.restricted(db, C) && gs.restricted(db, D));
+  let k = 0;
+  const tryBuy = (c, req) => gs.buy(db, alpha, c.id, { requestKey: 'r' + (++k), req });
+  const reset = (cc) => { alpha.location = null; delete alpha.residency; location.observe(alpha, from(cc)); };
+
+  // Unknown location: only cards for every country.
+  reset('SG');
+  assert.ok(tryBuy(A, null).ok, 'Product A sells without a confirmed country');
+  for (const c of [B, C, D]) assert.equal(tryBuy(c, null).error, gs.NEEDS_COUNTRY);
+  // A country header without our edge secret, Tor and unknown are not a country.
+  for (const req of [from('SG', false), from('T1'), from('XX')]) { assert.equal(location.check(alpha, req).status, 'unverified'); assert.equal(tryBuy(B, req).error, gs.NEEDS_COUNTRY); }
+  // Verified SEA: Product B yes, C no; D yes.
+  assert.equal(location.check(alpha, from('SG')).status, 'verified');
+  assert.ok(tryBuy(B, from('SG')).ok);
+  assert.equal(tryBuy(C, from('SG')).error, gs.NOT_AVAILABLE);
+  assert.equal(tryBuy(M, from('SG')).error, gs.NOT_AVAILABLE);
+  assert.ok(tryBuy(D, from('SG')).ok);
+  // Verified United States: C and Multi yes, B no.
+  reset('US');
+  assert.ok(tryBuy(C, from('US')).ok && tryBuy(M, from('US')).ok);
+  assert.equal(tryBuy(B, from('US')).error, gs.NOT_AVAILABLE);
+  // Canada: Multi yes, C no.
+  reset('CA');
+  assert.ok(tryBuy(M, from('CA')).ok);
+  assert.equal(tryBuy(C, from('CA')).error, gs.NOT_AVAILABLE);
+  // Product D: everywhere except Russia and MENA.
+  for (const cc of ['RU', 'AE', 'EG']) { reset(cc); assert.equal(tryBuy(D, from(cc)).error, gs.NOT_AVAILABLE, cc); }
+  reset('DE'); assert.ok(tryBuy(D, from('DE')).ok);
+  // Rules for all cards and per product type: allowed regions plus blocked countries.
+  assert.ok(gs.saveRules(db, boss, { all_block: 'KP', finance_allow: 'R:eu', finance_block: 'FR' }).ok);
+  const F = card('Crypto test', 'GLOBAL', 'finance');
+  reset('DE'); assert.ok(tryBuy(F, from('DE')).ok);
+  reset('FR'); assert.equal(tryBuy(F, from('FR')).error, gs.NOT_AVAILABLE, 'blocked inside an allowed region');
+  reset('US'); assert.equal(tryBuy(F, from('US')).error, gs.NOT_AVAILABLE, 'outside the allowed region');
+  reset('KP'); assert.equal(tryBuy(A, from('KP')).error, gs.NOT_AVAILABLE, 'a rule for all cards makes Global cards restricted too');
+  assert.equal(tryBuy(A, null).error, gs.NEEDS_COUNTRY);
+  assert.ok(gs.saveRules(db, boss, {}).ok);
+  assert.ok(!gs.restricted(db, A), 'empty rules: Product A is open to everyone again');
+
+  // Inconsistent location: a country change keeps it unverified for 7 days.
+  reset('SG');
+  location.observe(alpha, from('US'));
+  const changed = location.check(alpha, from('US'));
+  assert.equal(changed.status, 'unverified'); assert.equal(changed.reason, 'changed'); assert.ok(changed.until);
+  assert.equal(tryBuy(C, from('US')).error, gs.NEEDS_COUNTRY, 'a VPN switch does not unlock a country');
+  assert.equal(location.check(alpha, from('US'), Date.now() + location.CHANGE_HOLD_MS + 1000).status, 'verified');
+  // A declared country that differs from the detected one is a conflict; a matching one is fine.
+  reset('SG'); alpha.residency = { code: 'US', setAt: new Date().toISOString() };
+  assert.equal(location.check(alpha, from('SG')).reason, 'mismatch');
+  assert.equal(tryBuy(B, from('SG')).error, gs.NEEDS_COUNTRY);
+  alpha.residency = { code: 'SG', setAt: new Date().toISOString() };
+  assert.equal(location.check(alpha, from('SG')).status, 'verified');
+  // The declared country alone never verifies anything.
+  assert.equal(location.check(alpha, null).status, 'unverified');
+  assert.equal(location.check(alpha, null).country, 'SG');
+  // The record follows the linked Roblox account.
+  alpha.connections.roblox.userId = '222';
+  location.observe(alpha, from('SG'));
+  assert.equal(alpha.location.robloxUserId, '222');
+  assert.ok(!JSON.stringify(alpha.location).match(/\d+\.\d+\.\d+\.\d+/), 'no addresses are stored');
+
+  // Reveal: hidden until the buyer confirms, recorded, only for the buyer.
+  delete alpha.residency; reset('SG');
+  const bought = tryBuy(B, from('SG'));
+  assert.ok(bought.ok);
+  let mine = gs.deliveriesFor(db, alpha.id).find((d) => d.id === bought.delivery.id);
+  assert.equal(mine.code, null); assert.equal(mine.revealed, false);
+  assert.equal(gs.reveal(db, U(db, 'usr_02'), bought.delivery.id, { req: from('SG') }).error, 'Gift card not found.', 'another player cannot reveal it');
+  assert.equal(gs.reveal(db, alpha, 'gcp_0000000000000000', { req: from('SG') }).error, 'Gift card not found.');
+  const rv = gs.reveal(db, alpha, bought.delivery.id, { req: from('SG') });
+  assert.ok(rv.ok && !rv.already);
+  mine = gs.deliveriesFor(db, alpha.id).find((d) => d.id === bought.delivery.id);
+  assert.ok(mine.code && mine.code.startsWith('ProductB-CODE-') && mine.revealedBy === alpha.id && mine.revealedAt);
+  assert.ok(db.auditLog.some((a) => a.action === 'gift_store_code_revealed' && a.targetId === bought.delivery.id && a.actorUserId === alpha.id));
+  assert.ok(gs.reveal(db, alpha, bought.delivery.id, { req: from('SG') }).already, 'revealing again changes nothing');
+  // A revealed code can still be refunded by the owner (for example an invalid code).
+  const sale = economy.sales(db).find((o) => o.id === bought.delivery.orderId);
+  assert.ok(economy.refundSale(db, boss, sale.id, 'Code was invalid').ok);
+  assert.equal(gs.deliveriesFor(db, alpha.id).find((d) => d.id === bought.delivery.id).code, null);
+  // A card that does not work in the buyer's verified country is not revealed (support/refund instead).
+  const other = tryBuy(B, from('SG'));
+  reset('US');
+  assert.match(gs.reveal(db, alpha, other.delivery.id, { req: from('US') }).error, /not available in your region\. Contact support/);
+  assert.ok(!gs.state(db).deliveries.find((d) => d.id === other.delivery.id).revealedAt);
+  // ...but an unconfirmed location never traps a buyer.
+  assert.ok(gs.reveal(db, alpha, other.delivery.id, { req: null }).ok);
+
+  // Regions: edit, add, and a region in use cannot be removed.
+  const rows = gs.state(db).regions.map((r) => ({ key: r.key, name: r.name, countries: r.countries.join(', ') }));
+  rows.push({ key: '', name: 'Nordics', countries: 'Norway, SE, Denmark, FI, IS' });
+  assert.ok(gs.saveRegions(db, boss, rows).ok);
+  assert.deepEqual(gs.state(db).regions.find((r) => r.name === 'Nordics').countries, ['NO', 'SE', 'DK', 'FI', 'IS']);
+  const removeSea = gs.state(db).regions.map((r) => ({ key: r.key, name: r.name, countries: r.countries.join(', '), remove: r.key === 'sea' }));
+  assert.match(gs.saveRegions(db, boss, removeSea).error, /still used/);
+  assert.match(gs.saveRegions(db, boss, removeSea.filter((r) => r.key !== 'sea')).error, /still used/, 'a region left out of the form is not silently dropped');
+  assert.ok(gs.state(db).regions.some((r) => r.key === 'sea'));
+  assert.match(gs.saveRegions(db, boss, [{ key: '', name: 'Bad', countries: 'Narnia' }]).error, /Unknown country/);
+  assert.match(gs.saveRegions(db, boss, [{ key: '', name: 'X', countries: 'US' }]).error, /name/);
+  // Duplicate codes are refused on every card, whoever adds them.
+  assert.equal(gs.addCodes(db, boss, C.id, 'ProductB-CODE-5').duplicates, 1);
 }
 
 console.log('giftshop smoke test passed');

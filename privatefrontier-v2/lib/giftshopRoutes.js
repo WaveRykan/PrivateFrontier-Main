@@ -4,6 +4,7 @@
 //   GET  /gift-cards                  the store (?q= search, ?category= one category or "all")
 //   GET  /gift-cards/mine             the player's own codes
 //   POST /gift-cards/:id/buy          requestKey; pays with unlocked Tokens, hands out the next code
+//   POST /gift-cards/mine/:id/reveal  shows the bought code (after one confirmation), recorded
 //   GET  /gc-img/gci_<16 hex>.<ext>   a card picture uploaded by staff
 // Staff with the gift_store permission (off for Admin and Mod until the owner switches it on):
 //   GET  /admin/gift-store            ?edit=<card id>
@@ -12,11 +13,14 @@
 //   POST /admin/gift-store/cards/:id/(hide|show|delete)
 //   POST /admin/gift-store/cards/:id/codes            codes, one per line
 //   POST /admin/gift-store/cards/:id/codes/:code/remove
+//   POST /admin/gift-store/regions                    region names and their countries
+//   POST /admin/gift-store/rules                      where players may buy (all / per product type)
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const gs = require('./giftshop');
 const views = require('./giftshophtml');
+const location = require('./location');
 const { DATA_DIR } = require('./store');
 
 const IMAGE_DIR = path.join(DATA_DIR, 'giftcard-images');
@@ -39,20 +43,29 @@ async function handle(ctx) {
 
   if (req.method === 'GET' && pathname === '/gift-cards') {
     const auth = requireUser(req, res, db); if (!auth) return true;
-    return send(res, 200, views.storePage(db, auth.user, { q: url.searchParams.get('q') || '', category: url.searchParams.get('category') || '', ...msgOf() })), true;
+    return send(res, 200, views.storePage(db, auth.user, { q: url.searchParams.get('q') || '', category: url.searchParams.get('category') || '', loc: location.check(auth.user, req), ...msgOf() })), true;
   }
   if (req.method === 'GET' && pathname === '/gift-cards/mine') {
     const auth = requireUser(req, res, db); if (!auth) return true;
-    return send(res, 200, views.myCardsPage(db, auth.user, msgOf())), true;
+    return send(res, 200, views.myCardsPage(db, auth.user, { loc: location.check(auth.user, req), ...msgOf() })), true;
   }
   const buy = pathname.match(new RegExp('^/gift-cards/(' + CARD + ')/buy$'));
   if (req.method === 'POST' && buy) {
     const auth = requireUser(req, res, db); if (!auth) return true;
     const body = await parseBody(req);
-    const r = gs.buy(db, auth.user, buy[1], { requestKey: String(body.requestKey || '').slice(0, 80) || null });
+    const r = gs.buy(db, auth.user, buy[1], { requestKey: String(body.requestKey || '').slice(0, 80) || null, req });
     if (r.error) return go('/gift-cards', r.error);
     if (!r.duplicate) saveDb(db);
-    return go('/gift-cards/mine', 'You bought ' + r.delivery.name + '. Your code is below.', true);
+    return go('/gift-cards/mine', 'You bought ' + r.delivery.name + '. Reveal the code below when you are ready to use it.', true);
+  }
+  const reveal = pathname.match(/^\/gift-cards\/mine\/(gcp_[a-f0-9]{16})\/reveal$/);
+  if (req.method === 'POST' && reveal) {
+    const auth = requireUser(req, res, db); if (!auth) return true;
+    await parseBody(req);
+    const r = gs.reveal(db, auth.user, reveal[1], { req });
+    if (r.error) return go('/gift-cards/mine', r.error);
+    if (!r.already) saveDb(db);
+    return go('/gift-cards/mine', 'Code revealed.', true);
   }
 
   if (!pathname.startsWith('/admin/gift-store')) return false;
@@ -60,7 +73,7 @@ async function handle(ctx) {
   const admin = '/admin/gift-store';
   if (req.method === 'GET' && pathname === admin) {
     const edit = url.searchParams.get('edit') ? gs.cardById(db, url.searchParams.get('edit')) : null;
-    return send(res, 200, views.adminPage(db, auth.user, { ...msgOf(), edit })), true;
+    return send(res, 200, views.adminPage(db, auth.user, { ...msgOf(), edit, placesFirst: url.searchParams.get('tab') === 'places' })), true;
   }
   if (req.method !== 'POST') return false;
 
@@ -77,7 +90,7 @@ async function handle(ctx) {
       if (file.data.length > MAX_IMAGE_BYTES) return go(back.replace('#edit', ''), 'The picture is too big. Use one up to 2 MB.');
       const type = Object.keys(TYPES).find((t) => attachmentContentLooksSafe(t, file.data));
       if (!type) return go(back.replace('#edit', ''), 'Only PNG, JPG or WebP pictures can be used.');
-      const checked = gs.cleanCard(body); if (checked.error) return go(back.replace('#edit', ''), checked.error);
+      const checked = gs.cleanCard(db, body); if (checked.error) return go(back.replace('#edit', ''), checked.error);
       image = 'gci_' + crypto.randomBytes(8).toString('hex') + '.' + TYPES[type];
       fs.mkdirSync(IMAGE_DIR, { recursive: true });
       fs.writeFileSync(path.join(IMAGE_DIR, image), file.data, { flag: 'wx' });
@@ -87,6 +100,18 @@ async function handle(ctx) {
     saveDb(db);
     return edit[1] ? go(admin + '?edit=' + r.card.id, 'Saved.', true) : go(admin + '?edit=' + r.card.id, r.card.name + ' added. Paste its codes below to put it on sale.', true);
   }
+  if (pathname === admin + '/regions' || pathname === admin + '/rules') {
+    const body = await parseBody(req);
+    let r;
+    if (pathname.endsWith('/regions')) {
+      const rows = [];
+      for (let i = 0; i < 60; i++) if (body['r' + i + '_name'] !== undefined) rows.push({ key: body['r' + i + '_key'], name: body['r' + i + '_name'], countries: body['r' + i + '_countries'], remove: body['r' + i + '_remove'] === '1' });
+      r = gs.saveRegions(db, auth.user, rows);
+    } else r = gs.saveRules(db, auth.user, body);
+    if (r.error) return go(admin + '?tab=places', r.error);
+    saveDb(db);
+    return go(admin + '?tab=places', pathname.endsWith('/regions') ? 'Regions saved.' : 'Where players can buy is saved.', true);
+  }
   const act = pathname.match(new RegExp('^/admin/gift-store/cards/(' + CARD + ')/(hide|show|delete|codes)$'));
   if (act) {
     const [, cardId, what] = act;
@@ -95,7 +120,8 @@ async function handle(ctx) {
     if (what === 'codes') {
       r = gs.addCodes(db, auth.user, cardId, body.codes);
       if (r.error) return go(admin + '?edit=' + cardId, r.error);
-      msg = r.added + ' code' + (r.added === 1 ? '' : 's') + ' added' + (r.duplicates ? ', ' + r.duplicates + ' skipped (already stocked)' : '') + (r.invalid ? ', ' + r.invalid + ' skipped (4 to 200 characters, no line breaks)' : '') + '. In stock: ' + r.inStock + '.';
+      msg = !r.added && r.duplicates && !r.invalid ? 'This gift card has already been submitted.'
+        : r.added + ' code' + (r.added === 1 ? '' : 's') + ' added' + (r.duplicates ? '. ' + r.duplicates + ' skipped: this gift card has already been submitted' : '') + (r.invalid ? '. ' + r.invalid + ' skipped: 4 to 200 characters, one per line' : '') + '. In stock: ' + r.inStock + '.';
       saveDb(db);
       return go(admin + '?edit=' + cardId, msg, r.added > 0);
     }

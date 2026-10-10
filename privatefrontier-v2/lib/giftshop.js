@@ -10,9 +10,18 @@
 // - Codes are stored encrypted (AES-256-GCM, key derived from the ledger key) with an HMAC
 //   fingerprint for duplicate checks, and are shown only to the player who bought them.
 //
-// Data: db.giftShop = { cards: [...], deliveries: [...], seededAt }.
+// - Where a card works (`card.where`) and where it may be bought (`rules`, per product type)
+//   are places: 'GLOBAL', a country code ('US') or a region ('R:sea', countries set by staff).
+//   A product that is not available everywhere needs a verified player country
+//   (lib/location.js); the check is made on the server for every purchase and reveal.
+// - A bought code stays hidden until the buyer reveals it (one confirmation); the reveal is
+//   recorded and never undone. Refunds and disputes stay available after a reveal.
+//
+// Data: db.giftShop = { cards: [...], deliveries: [...], regions: [...], rules, seededAt }.
 const crypto = require('crypto');
 const { now, money, notify, featurePaused } = require('./store');
+const countries = require('./countries');
+const location = require('./location');
 
 const CATEGORIES = [
   { key: 'gaming', name: 'Gaming' },
@@ -31,48 +40,62 @@ const MAX_PRICE_CENTS = 1000000; // 10 000 Tokens
 
 // The starter catalog, added once. Every card starts with no codes ("Out of stock") until the
 // owner stocks it, and every field can be changed or the card hidden in Admin.
-// [brand, name, category, region, price in Tokens, colour, description]
+// [brand, name, category, where it works (place), price in Tokens, colour, description]
 const STARTER = [
-  ['Steam', 'Steam Wallet ($20)', 'gaming', 'Global', 20, '#1b2838', 'Steam Wallet credit for games, DLC and in-game items.'],
-  ['Steam', 'Steam Wallet ($50)', 'gaming', 'Global', 50, '#1b2838', 'Steam Wallet credit for games, DLC and in-game items.'],
-  ['Xbox', 'Xbox Gift Card ($25)', 'gaming', 'United States', 25, '#107c10', 'Credit for games, add-ons and Game Pass on Xbox and Windows.'],
-  ['Xbox', 'Xbox Game Pass Ultimate (1 month)', 'gaming', 'United States', 20, '#107c10', 'One month of Xbox Game Pass Ultimate.'],
-  ['PlayStation', 'PlayStation Store ($20)', 'gaming', 'United States', 20, '#0b3c91', 'PlayStation Store credit for games and add-ons.'],
-  ['Nintendo', 'Nintendo eShop ($20)', 'gaming', 'United States', 20, '#c81e1e', 'Nintendo eShop credit for Switch games.'],
-  ['Battle.net', 'Battle.net Balance ($20)', 'gaming', 'Global', 20, '#0e86d4', 'Balance for Blizzard games: World of Warcraft, Overwatch, Diablo and more.'],
-  ['Roblox', 'Roblox Gift Card ($25)', 'gaming', 'Global', 25, '#2b2d31', 'Robux or Roblox Premium.'],
-  ['Minecraft', 'Minecraft: Java & Bedrock Edition', 'gaming', 'Global', 30, '#5b8c32', 'The full game for PC (Java and Bedrock).'],
-  ['ARC Raiders', 'ARC Raiders (game key)', 'gaming', 'Global', 40, '#c2410c', 'A game key for ARC Raiders.'],
-  ['Valorant', 'Valorant Points ($25)', 'gaming', 'United States', 25, '#be123c', 'Valorant Points for skins and the battle pass.'],
-  ['Fortnite', 'Fortnite V-Bucks (2,800)', 'gaming', 'Global', 23, '#6d28d9', 'V-Bucks for Fortnite.'],
-  ['Binance', 'Binance USDT ($25)', 'finance', 'Global', 25, '#b7791f', 'A Binance gift card paid out in USDT.'],
-  ['Binance', 'Binance BTC ($50)', 'finance', 'Global', 50, '#b7791f', 'A Binance gift card paid out in Bitcoin.'],
-  ['Crypto Voucher', 'Crypto Voucher (BTC €25)', 'finance', 'Global', 28, '#0891b2', 'Redeem for Bitcoin.'],
-  ['Crypto Voucher', 'Crypto Voucher (BTC €50)', 'finance', 'Global', 55, '#be123c', 'Redeem for Bitcoin.'],
-  ['Bitrefill', 'Bitrefill Gift Card ($25)', 'finance', 'Global', 25, '#1d4ed8', 'Credit at Bitrefill.'],
-  ['Netflix', 'Netflix ($25)', 'entertainment', 'United States', 25, '#b91c1c', 'Netflix subscription credit.'],
-  ['Spotify', 'Spotify Premium (3 months)', 'entertainment', 'Global', 30, '#15803d', 'Three months of Spotify Premium.'],
-  ['Disney+', 'Disney+ ($25)', 'entertainment', 'United States', 25, '#1e3a8a', 'Disney+ subscription credit.'],
-  ['YouTube', 'YouTube Premium (1 month)', 'entertainment', 'Global', 14, '#dc2626', 'One month of YouTube Premium.'],
-  ['Twitch', 'Twitch Gift Card ($25)', 'entertainment', 'United States', 25, '#7c3aed', 'Credit for subs, Bits and Turbo.'],
-  ['Amazon', 'Amazon.com ($25)', 'shopping', 'United States', 25, '#1f2937', 'Amazon.com balance.'],
-  ['Amazon', 'Amazon.de (€25)', 'shopping', 'Germany', 28, '#1f2937', 'Amazon.de balance.'],
-  ['Zalando', 'Zalando (€25)', 'shopping', 'EU (all EU countries)', 28, '#ea580c', 'Zalando fashion credit.'],
-  ['eBay', 'eBay ($25)', 'shopping', 'United States', 25, '#0369a1', 'eBay credit.'],
-  ['Uber Eats', 'Uber Eats ($25)', 'food', 'United States', 25, '#065f46', 'Uber Eats balance for food delivery.'],
-  ['DoorDash', 'DoorDash ($25)', 'food', 'United States', 25, '#c2410c', 'DoorDash credit.'],
-  ['Starbucks', 'Starbucks ($15)', 'food', 'United States', 15, '#166534', 'Starbucks card credit.'],
-  ['Deliveroo', 'Deliveroo (£20)', 'food', 'United Kingdom', 26, '#0d9488', 'Deliveroo credit.'],
-  ['Apple', 'Apple Gift Card ($25)', 'technology', 'United States', 25, '#374151', 'For apps, games, iCloud and Apple devices.'],
-  ['Google Play', 'Google Play ($25)', 'technology', 'United States', 25, '#0f766e', 'For apps, games and subscriptions on Android.'],
-  ['Razer Gold', 'Razer Gold ($20)', 'technology', 'Global', 20, '#15803d', 'Razer Gold for games and in-game items.'],
-  ['Airbnb', 'Airbnb ($50)', 'travel', 'United States', 50, '#e11d48', 'Airbnb credit for stays and experiences.'],
-  ['Uber', 'Uber ($25)', 'travel', 'United States', 25, '#111827', 'Uber ride credit.'],
-  ['Booking.com', 'Booking.com (€50)', 'travel', 'EU (all EU countries)', 55, '#1e40af', 'Booking.com credit for hotels.'],
-  ['Discord', 'Discord Nitro (1 month)', 'social', 'Global', 10, '#5865f2', 'One month of Discord Nitro.'],
-  ['Discord', 'Discord Nitro (1 year)', 'social', 'Global', 100, '#5865f2', 'One year of Discord Nitro.'],
-  ['X', 'X Premium (1 month)', 'social', 'Global', 8, '#0f172a', 'One month of X Premium.']
+  ['Steam', 'Steam Wallet ($20)', 'gaming', 'GLOBAL', 20, '#1b2838', 'Steam Wallet credit for games, DLC and in-game items.'],
+  ['Steam', 'Steam Wallet ($50)', 'gaming', 'GLOBAL', 50, '#1b2838', 'Steam Wallet credit for games, DLC and in-game items.'],
+  ['Xbox', 'Xbox Gift Card ($25)', 'gaming', 'US', 25, '#107c10', 'Credit for games, add-ons and Game Pass on Xbox and Windows.'],
+  ['Xbox', 'Xbox Game Pass Ultimate (1 month)', 'gaming', 'US', 20, '#107c10', 'One month of Xbox Game Pass Ultimate.'],
+  ['PlayStation', 'PlayStation Store ($20)', 'gaming', 'US', 20, '#0b3c91', 'PlayStation Store credit for games and add-ons.'],
+  ['Nintendo', 'Nintendo eShop ($20)', 'gaming', 'US', 20, '#c81e1e', 'Nintendo eShop credit for Switch games.'],
+  ['Battle.net', 'Battle.net Balance ($20)', 'gaming', 'GLOBAL', 20, '#0e86d4', 'Balance for Blizzard games: World of Warcraft, Overwatch, Diablo and more.'],
+  ['Roblox', 'Roblox Gift Card ($25)', 'gaming', 'GLOBAL', 25, '#2b2d31', 'Robux or Roblox Premium.'],
+  ['Minecraft', 'Minecraft: Java & Bedrock Edition', 'gaming', 'GLOBAL', 30, '#5b8c32', 'The full game for PC (Java and Bedrock).'],
+  ['ARC Raiders', 'ARC Raiders (game key)', 'gaming', 'GLOBAL', 40, '#c2410c', 'A game key for ARC Raiders.'],
+  ['Valorant', 'Valorant Points ($25)', 'gaming', 'US', 25, '#be123c', 'Valorant Points for skins and the battle pass.'],
+  ['Fortnite', 'Fortnite V-Bucks (2,800)', 'gaming', 'GLOBAL', 23, '#6d28d9', 'V-Bucks for Fortnite.'],
+  ['Binance', 'Binance USDT ($25)', 'finance', 'GLOBAL', 25, '#b7791f', 'A Binance gift card paid out in USDT.'],
+  ['Binance', 'Binance BTC ($50)', 'finance', 'GLOBAL', 50, '#b7791f', 'A Binance gift card paid out in Bitcoin.'],
+  ['Crypto Voucher', 'Crypto Voucher (BTC €25)', 'finance', 'GLOBAL', 28, '#0891b2', 'Redeem for Bitcoin.'],
+  ['Crypto Voucher', 'Crypto Voucher (BTC €50)', 'finance', 'GLOBAL', 55, '#be123c', 'Redeem for Bitcoin.'],
+  ['Bitrefill', 'Bitrefill Gift Card ($25)', 'finance', 'GLOBAL', 25, '#1d4ed8', 'Credit at Bitrefill.'],
+  ['Netflix', 'Netflix ($25)', 'entertainment', 'US', 25, '#b91c1c', 'Netflix subscription credit.'],
+  ['Spotify', 'Spotify Premium (3 months)', 'entertainment', 'GLOBAL', 30, '#15803d', 'Three months of Spotify Premium.'],
+  ['Disney+', 'Disney+ ($25)', 'entertainment', 'US', 25, '#1e3a8a', 'Disney+ subscription credit.'],
+  ['YouTube', 'YouTube Premium (1 month)', 'entertainment', 'GLOBAL', 14, '#dc2626', 'One month of YouTube Premium.'],
+  ['Twitch', 'Twitch Gift Card ($25)', 'entertainment', 'US', 25, '#7c3aed', 'Credit for subs, Bits and Turbo.'],
+  ['Amazon', 'Amazon.com ($25)', 'shopping', 'US', 25, '#1f2937', 'Amazon.com balance.'],
+  ['Amazon', 'Amazon.de (€25)', 'shopping', 'DE', 28, '#1f2937', 'Amazon.de balance.'],
+  ['Zalando', 'Zalando (€25)', 'shopping', 'R:eu', 28, '#ea580c', 'Zalando fashion credit.'],
+  ['eBay', 'eBay ($25)', 'shopping', 'US', 25, '#0369a1', 'eBay credit.'],
+  ['Uber Eats', 'Uber Eats ($25)', 'food', 'US', 25, '#065f46', 'Uber Eats balance for food delivery.'],
+  ['DoorDash', 'DoorDash ($25)', 'food', 'US', 25, '#c2410c', 'DoorDash credit.'],
+  ['Starbucks', 'Starbucks ($15)', 'food', 'US', 15, '#166534', 'Starbucks card credit.'],
+  ['Deliveroo', 'Deliveroo (£20)', 'food', 'GB', 26, '#0d9488', 'Deliveroo credit.'],
+  ['Apple', 'Apple Gift Card ($25)', 'technology', 'US', 25, '#374151', 'For apps, games, iCloud and Apple devices.'],
+  ['Google Play', 'Google Play ($25)', 'technology', 'US', 25, '#0f766e', 'For apps, games and subscriptions on Android.'],
+  ['Razer Gold', 'Razer Gold ($20)', 'technology', 'GLOBAL', 20, '#15803d', 'Razer Gold for games and in-game items.'],
+  ['Airbnb', 'Airbnb ($50)', 'travel', 'US', 50, '#e11d48', 'Airbnb credit for stays and experiences.'],
+  ['Uber', 'Uber ($25)', 'travel', 'US', 25, '#111827', 'Uber ride credit.'],
+  ['Booking.com', 'Booking.com (€50)', 'travel', 'R:eu', 55, '#1e40af', 'Booking.com credit for hotels.'],
+  ['Discord', 'Discord Nitro (1 month)', 'social', 'GLOBAL', 10, '#5865f2', 'One month of Discord Nitro.'],
+  ['Discord', 'Discord Nitro (1 year)', 'social', 'GLOBAL', 100, '#5865f2', 'One year of Discord Nitro.'],
+  ['X', 'X Premium (1 month)', 'social', 'GLOBAL', 8, '#0f172a', 'One month of X Premium.']
 ];
+
+// Regions staff can edit (Admin → Gift card store → Regions).
+const DEFAULT_REGIONS = [
+  { key: 'sea', name: 'SEA (Southeast Asia)', countries: ['BN', 'KH', 'ID', 'LA', 'MY', 'MM', 'PH', 'SG', 'TH', 'TL', 'VN'] },
+  { key: 'eu', name: 'EU (European Union)', countries: ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE'] },
+  { key: 'na', name: 'North America', countries: ['US', 'CA'] },
+  { key: 'latam', name: 'Latin America', countries: ['AR', 'BO', 'BR', 'CL', 'CO', 'CR', 'DO', 'EC', 'SV', 'GT', 'HN', 'MX', 'NI', 'PA', 'PY', 'PE', 'UY', 'VE'] },
+  { key: 'mena', name: 'Middle East & North Africa', countries: ['AE', 'BH', 'DZ', 'EG', 'IL', 'IQ', 'JO', 'KW', 'LB', 'LY', 'MA', 'OM', 'PS', 'QA', 'SA', 'TN', 'YE'] },
+  { key: 'oceania', name: 'Oceania', countries: ['AU', 'NZ'] }
+];
+// Cards stocked before regions existed had a free-text region.
+const OLD_REGION_TEXT = { 'global': 'GLOBAL', 'united states': 'US', 'germany': 'DE', 'united kingdom': 'GB', 'eu (all eu countries)': 'R:eu' };
+const NOT_AVAILABLE = 'This gift card is not available in your region.';
+const NEEDS_COUNTRY = 'We could not confirm your country, so this gift card is not available to you yet. Confirm your country on the Gift Cards page, or contact support.';
 
 // ---------------- state ----------------
 function state(db) {
@@ -80,18 +103,99 @@ function state(db) {
   const s = db.giftShop;
   if (!Array.isArray(s.cards)) s.cards = [];
   if (!Array.isArray(s.deliveries)) s.deliveries = [];
+  if (!Array.isArray(s.regions)) s.regions = DEFAULT_REGIONS.map((r) => ({ ...r, countries: r.countries.slice() }));
+  if (!s.rules || typeof s.rules !== 'object') s.rules = {};
+  s.rules.all = cleanRule(s.rules.all);
+  s.rules.byType = s.rules.byType && typeof s.rules.byType === 'object' ? s.rules.byType : {};
   if (!s.seededAt) {
     const t = Date.parse(now());
-    STARTER.forEach((c, i) => s.cards.push(newCard({ brand: c[0], name: c[1], category: c[2], region: c[3], priceCents: c[4] * 100, color: c[5], description: c[6] }, new Date(t - (STARTER.length - i) * 1000).toISOString())));
+    STARTER.forEach((c, i) => s.cards.push(newCard({ brand: c[0], name: c[1], category: c[2], where: [c[3]], priceCents: c[4] * 100, color: c[5], description: c[6] }, new Date(t - (STARTER.length - i) * 1000).toISOString())));
     s.seededAt = now();
+  }
+  for (const c of s.cards) if (!Array.isArray(c.where)) {
+    // An old free-text region we cannot read works nowhere until staff choose its places.
+    const p = OLD_REGION_TEXT[String(c.region || '').trim().toLowerCase()] || countryCode(c.region);
+    c.where = p ? [p] : [];
+    delete c.region;
   }
   return s;
 }
 function newCard(f, at = now()) {
-  return { id: 'gcd_' + crypto.randomBytes(8).toString('hex'), brand: f.brand, name: f.name, category: f.category, region: f.region, description: f.description || '', priceCents: f.priceCents, color: f.color, image: null, hidden: false, codes: [], soldCount: 0, createdAt: at, updatedAt: at };
+  return { id: 'gcd_' + crypto.randomBytes(8).toString('hex'), brand: f.brand, name: f.name, category: f.category, where: f.where, description: f.description || '', priceCents: f.priceCents, color: f.color, image: null, hidden: false, codes: [], soldCount: 0, createdAt: at, updatedAt: at };
 }
 const cardById = (db, cardId) => state(db).cards.find((c) => c.id === cardId) || null;
 const stockOf = (card) => (card.codes || []).filter((c) => !c.soldAt).length;
+
+// ---------------- places, regions and buying rules ----------------
+const cleanRule = (r) => ({ allow: Array.isArray(r?.allow) ? r.allow : [], block: Array.isArray(r?.block) ? r.block : [] });
+function countryCode(text) {
+  const t = String(text || '').trim();
+  if (countries.NAME.has(t.toUpperCase())) return t.toUpperCase();
+  const hit = countries.COUNTRIES.find((c) => c.name.toLowerCase() === t.toLowerCase());
+  return hit ? hit.code : null;
+}
+const regionByKey = (db, key) => state(db).regions.find((r) => r.key === key) || null;
+function placeLabel(db, p) {
+  if (p === 'GLOBAL') return 'Global';
+  if (String(p).startsWith('R:')) return regionByKey(db, p.slice(2))?.name || 'Unknown region';
+  return countries.NAME.get(p) || p;
+}
+// The countries a list of places covers. A region that no longer exists covers nothing.
+function expand(db, places) {
+  const out = new Set();
+  for (const p of places || []) {
+    if (String(p).startsWith('R:')) for (const c of regionByKey(db, p.slice(2))?.countries || []) out.add(c);
+    else if (countries.NAME.has(p)) out.add(p);
+  }
+  return out;
+}
+const isGlobal = (card) => Array.isArray(card.where) && card.where.length === 1 && card.where[0] === 'GLOBAL';
+// What players see on the card: Global, a country, a region, or the countries listed.
+function whereLabel(db, card) {
+  const w = Array.isArray(card.where) ? card.where : [];
+  if (!w.length) return 'Not set';
+  if (isGlobal(card)) return 'Global';
+  if (w.length === 1) return placeLabel(db, w[0]);
+  return w.length <= 3 ? w.map((p) => (String(p).startsWith('R:') ? placeLabel(db, p) : p)).join(', ') : w.length + ' places';
+}
+// Reads a list of places typed or picked by staff: codes ('US', 'R:sea', 'GLOBAL') or names.
+function parsePlaces(db, text, { global = false } = {}) {
+  const out = [];
+  for (const raw of String(text || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 300)) {
+    let p = null;
+    if (raw.toUpperCase() === 'GLOBAL') p = global ? 'GLOBAL' : null;
+    else if (/^R:/i.test(raw)) p = regionByKey(db, raw.slice(2).toLowerCase()) ? 'R:' + raw.slice(2).toLowerCase() : null;
+    else p = countryCode(raw) || (state(db).regions.find((r) => r.name.toLowerCase() === raw.toLowerCase()) ? 'R:' + state(db).regions.find((r) => r.name.toLowerCase() === raw.toLowerCase()).key : null);
+    if (!p) return { error: 'Unknown country or region: ' + raw.slice(0, 40) + '.' };
+    if (!out.includes(p)) out.push(p);
+  }
+  if (out.includes('GLOBAL') && out.length > 1) return { error: 'Global already means every country: remove the other places.' };
+  return { places: out };
+}
+const ruleOf = (db, key) => (key === 'all' ? state(db).rules.all : cleanRule(state(db).rules.byType[key]));
+function ruleAllows(db, rule, cc) {
+  if (rule.allow.length && !expand(db, rule.allow).has(cc)) return false;
+  return !expand(db, rule.block).has(cc);
+}
+// Is this card for sale everywhere, with no rule limiting it? Then any player may buy it.
+function restricted(db, card) {
+  const empty = (r) => !r.allow.length && !r.block.length;
+  return !isGlobal(card) || !empty(ruleOf(db, 'all')) || !empty(ruleOf(db, card.category));
+}
+// Can a player in country `cc` use (redeem) and buy this card?
+function availableIn(db, card, cc) {
+  if (!cc || !countries.NAME.has(cc)) return false;
+  if (!isGlobal(card) && !expand(db, card.where).has(cc)) return false;
+  return ruleAllows(db, ruleOf(db, 'all'), cc) && ruleAllows(db, ruleOf(db, card.category), cc);
+}
+// '' when this player may buy the card from this request, otherwise the reason. The country
+// comes only from lib/location.js (trusted network country), never from the browser.
+function regionBlock(db, user, card, req, loc = null) {
+  if (!restricted(db, card)) return '';
+  const l = loc || location.check(user, req);
+  if (l.status !== 'verified') return NEEDS_COUNTRY;
+  return availableIn(db, card, l.country) ? '' : NOT_AVAILABLE;
+}
 
 // ---------------- codes ----------------
 function keys() {
@@ -131,13 +235,13 @@ function inCategory(db, category) { return visible(db).filter((c) => c.category 
 function search(db, q) {
   const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
   if (!words.length) return [];
-  return visible(db).filter((c) => { const text = [c.name, c.brand, c.description, c.region, CATEGORY_NAME[c.category]].join(' ').toLowerCase(); return words.every((w) => text.includes(w)); });
+  return visible(db).filter((c) => { const text = [c.name, c.brand, c.description, whereLabel(db, c), ...(c.where || []).map((p) => placeLabel(db, p)), CATEGORY_NAME[c.category]].join(' ').toLowerCase(); return words.every((w) => text.includes(w)); });
 }
 // What a player can spend on gift cards: backed Tokens that have cleared.
 function unlockedBalance(db, userId) { return require('./finance').spendable(db, userId, ['funded']); }
 
 // ---------------- buying ----------------
-function buy(db, user, cardId, { requestKey = null } = {}) {
+function buy(db, user, cardId, { requestKey = null, req = null } = {}) {
   if (featurePaused(db, 'giftStore')) return { error: 'The gift card store is paused for maintenance. Try again soon.' };
   const card = cardById(db, cardId);
   if (!card || card.hidden) return { error: 'This gift card is not available.' };
@@ -148,6 +252,8 @@ function buy(db, user, cardId, { requestKey = null } = {}) {
     if (done) { const d = s.deliveries.find((x) => x.orderId === done.id); return d ? { ok: true, duplicate: true, delivery: d } : { error: 'This purchase was already handled.' }; }
   }
   if (!requestKey) return { error: 'Reload the page and try again.' };
+  const blocked = regionBlock(db, user, card, req);
+  if (blocked) return { error: blocked };
   if (!stockOf(card)) return { error: card.name + ' is out of stock right now.' };
   if (unlockedBalance(db, user.id) < card.priceCents) return { error: 'You need ' + money(card.priceCents) + ' unlocked to buy this. Tokens still clearing and legacy Tokens cannot buy gift cards.' };
   if (!keys().enc) return { error: 'The gift card store is not ready. Please contact support.' };
@@ -166,29 +272,51 @@ function buy(db, user, cardId, { requestKey = null } = {}) {
     }
   });
   if (r.error) return r;
-  notify(db, user.id, 'wallet', 'Gift card ready', card.name + ': your code is in My gift cards.', '/gift-cards/mine');
+  notify(db, user.id, 'wallet', 'Gift card ready', card.name + ': reveal your code in My gift cards when you need it.', '/gift-cards/mine');
   return { ok: true, delivery };
 }
-// The player's own gift cards, newest first, with the code (only ever for its owner).
+// The player's own gift cards, newest first. The code is only included once its buyer has
+// revealed it (and never after a refund).
 function deliveriesFor(db, userId) {
   const sales = require('./economy').sales(db);
   return state(db).deliveries.filter((d) => d.userId === userId).slice().reverse().map((d) => {
     const card = cardById(db, d.cardId), code = card?.codes.find((c) => c.id === d.codeId);
     const sale = sales.find((o) => o.id === d.orderId);
     const refunded = sale?.status === 'refunded';
-    return { ...d, code: code && !refunded ? decryptCode(code.enc) : null, refunded, image: card?.image || null, color: card?.color || '#1e1e24' };
+    return { ...d, code: code && d.revealedAt && !refunded ? decryptCode(code.enc) : null, refunded, revealed: Boolean(d.revealedAt), image: card?.image || null, color: card?.color || '#1e1e24' };
   });
+}
+// The buyer reveals their code (after one confirmation). Recorded for good: who and when.
+// Another player's purchase answers exactly like a missing one. A card that does not work in
+// the buyer's verified country is not revealed, so it can still be refunded through support.
+function reveal(db, user, deliveryId, { req = null } = {}) {
+  const d = state(db).deliveries.find((x) => x.id === String(deliveryId || '') && x.userId === user.id);
+  if (!d) return { error: 'Gift card not found.' };
+  if (require('./economy').sales(db).find((o) => o.id === d.orderId)?.status === 'refunded') return { error: 'This purchase was refunded, so its code is no longer yours.' };
+  if (d.revealedAt) return { ok: true, already: true, delivery: d };
+  const card = cardById(db, d.cardId);
+  if (card && restricted(db, card)) {
+    const l = location.check(user, req);
+    if (l.status === 'verified' && !availableIn(db, card, l.country)) return { error: NOT_AVAILABLE + ' Contact support about a refund.' };
+  }
+  const code = card?.codes.find((c) => c.id === d.codeId);
+  if (!code || decryptCode(code.enc) === null) return { error: 'The code could not be read. Contact support.' };
+  d.revealedAt = now(); d.revealedBy = user.id;
+  require('./store').audit(db, { actorUserId: user.id, action: 'gift_store_code_revealed', targetType: 'gift_store', targetId: d.id, after: { cardId: d.cardId, orderId: d.orderId, revealedAt: d.revealedAt } });
+  return { ok: true, delivery: d };
 }
 
 // ---------------- owner tools ----------------
 // Checks the card fields from the admin form. Returns { card fields } or { error }.
-function cleanCard(body) {
+function cleanCard(db, body) {
   const t = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
-  const f = { brand: t(body.brand, 30), name: t(body.name, 60), category: t(body.category, 20), region: t(body.region, 30), description: t(body.description, 200), color: t(body.color, 7).toLowerCase(), priceCents: Math.round(Number(body.priceTokens) * 100) };
+  const where = parsePlaces(db, body.where, { global: true });
+  if (where.error) return where;
+  const f = { brand: t(body.brand, 30), name: t(body.name, 60), category: t(body.category, 20), where: where.places, description: t(body.description, 200), color: t(body.color, 7).toLowerCase(), priceCents: Math.round(Number(body.priceTokens) * 100) };
   if (f.brand.length < 1) return { error: 'Write the brand (for example Steam).' };
   if (f.name.length < 2) return { error: 'Write the gift card name (2 to 60 characters).' };
   if (!CATEGORY_NAME[f.category]) return { error: 'Choose a category.' };
-  if (f.region.length < 2) return { error: 'Write where the card works (for example Global or United States).' };
+  if (!f.where.length) return { error: 'Choose where the card works: Global, a country, a region or several countries.' };
   if (!/^#[0-9a-f]{6}$/.test(f.color)) return { error: 'Choose a colour.' };
   if (!Number.isSafeInteger(f.priceCents) || f.priceCents < 100 || f.priceCents > MAX_PRICE_CENTS) return { error: 'The price must be between 1 and 10 000 Tokens.' };
   const badwords = require('./badwords');
@@ -196,7 +324,7 @@ function cleanCard(body) {
   return { fields: f };
 }
 function addCard(db, actor, body, image = null) {
-  const c = cleanCard(body); if (c.error) return c;
+  const c = cleanCard(db, body); if (c.error) return c;
   const card = newCard(c.fields);
   if (image) card.image = image;
   state(db).cards.push(card);
@@ -206,8 +334,8 @@ function addCard(db, actor, body, image = null) {
 // `image`: a new picture's file name, false to remove the picture, or null to keep it.
 function updateCard(db, actor, cardId, body, image = null) {
   const card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
-  const c = cleanCard(body); if (c.error) return c;
-  const before = { brand: card.brand, name: card.name, category: card.category, region: card.region, description: card.description, color: card.color, priceCents: card.priceCents, image: card.image };
+  const c = cleanCard(db, body); if (c.error) return c;
+  const before = { brand: card.brand, name: card.name, category: card.category, where: card.where, description: card.description, color: card.color, priceCents: card.priceCents, image: card.image };
   Object.assign(card, c.fields, image ? { image } : image === false ? { image: null } : {}, { updatedAt: now() });
   require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_card_changed', targetType: 'gift_store', targetId: card.id, before, after: { ...c.fields, image: card.image } });
   return { ok: true, card };
@@ -260,4 +388,54 @@ function removeCode(db, actor, cardId, codeId) {
   return { ok: true };
 }
 
-module.exports = { CATEGORIES, CATEGORY_NAME, IMAGE_FILE, MAX_CODES_PER_BATCH, state, cardById, stockOf, newest, mostPurchased, inCategory, search, visible, unlockedBalance, buy, deliveriesFor, cleanCard, addCard, updateCard, setHidden, deleteCard, addCodes, removeCode, encryptCode, decryptCode, codeHash };
+// Staff edit the regions: rows of { key (empty for a new one), name, countries, remove }.
+// A region still used by a card or a buying rule cannot be removed.
+function saveRegions(db, actor, rows) {
+  const s = state(db), next = [], seen = new Set();
+  for (const row of rows) {
+    const key = String(row.key || ''), name = String(row.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 40);
+    const old = key ? s.regions.find((r) => r.key === key) : null;
+    if (key && !old) return { error: 'Region not found. Reload the page.' };
+    if (old && row.remove) continue; // checked below with every other region that is left out
+    if (!key && !name && !String(row.countries || '').trim()) continue; // the empty "new region" row
+    if (name.length < 2) return { error: 'Give every region a name (2 to 40 characters).' };
+    if (seen.has(name.toLowerCase())) return { error: 'Two regions are called ' + name + '.' };
+    seen.add(name.toLowerCase());
+    const list = [];
+    for (const raw of String(row.countries || '').split(',').map((x) => x.trim()).filter(Boolean)) {
+      const c = countryCode(raw);
+      if (!c) return { error: 'Unknown country in ' + name + ': ' + raw.slice(0, 40) + '.' };
+      if (!list.includes(c)) list.push(c);
+    }
+    if (!list.length) return { error: 'Add at least one country to ' + name + '.' };
+    let k = old?.key || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'region';
+    if (!old) { const base = k; let i = 2; while (s.regions.some((r) => r.key === k) || next.some((r) => r.key === k)) k = base + '-' + i++; }
+    next.push({ key: k, name, countries: list });
+  }
+  // A region that is removed (or missing from the form) must not be in use.
+  for (const old of s.regions.filter((r) => !next.some((n) => n.key === r.key))) {
+    const tag = 'R:' + old.key, uses = s.cards.filter((c) => (c.where || []).includes(tag)).length + [s.rules.all, ...Object.values(s.rules.byType)].filter((r) => [...(r?.allow || []), ...(r?.block || [])].includes(tag)).length;
+    if (uses) return { error: old.name + ' is still used by ' + uses + ' card' + (uses === 1 ? '' : 's') + ' or rule' + (uses === 1 ? '' : 's') + '. Change those first.' };
+  }
+  const before = s.regions;
+  s.regions = next;
+  require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_regions_changed', targetType: 'gift_store', targetId: 'regions', before, after: next });
+  return { ok: true, count: next.length };
+}
+// Staff set where players may buy: body fields all_allow, all_block, <type>_allow, <type>_block
+// (places separated by commas; an empty Allowed list means every country).
+function saveRules(db, actor, body) {
+  const s = state(db), next = { all: null, byType: {} };
+  for (const key of ['all', ...CATEGORIES.map((c) => c.key)]) {
+    const allow = parsePlaces(db, body[key + '_allow']), block = parsePlaces(db, body[key + '_block']);
+    if (allow.error || block.error) return { error: (key === 'all' ? 'All gift cards' : CATEGORY_NAME[key]) + ': ' + (allow.error || block.error) };
+    const rule = { allow: allow.places, block: block.places };
+    if (key === 'all') next.all = rule; else if (rule.allow.length || rule.block.length) next.byType[key] = rule;
+  }
+  const before = s.rules;
+  s.rules = next;
+  require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_rules_changed', targetType: 'gift_store', targetId: 'rules', before, after: next });
+  return { ok: true };
+}
+
+module.exports = { CATEGORIES, CATEGORY_NAME, IMAGE_FILE, MAX_CODES_PER_BATCH, NOT_AVAILABLE, NEEDS_COUNTRY, state, cardById, stockOf, placeLabel, whereLabel, parsePlaces, ruleOf, restricted, availableIn, regionBlock, reveal, saveRegions, saveRules, newest, mostPurchased, inCategory, search, visible, unlockedBalance, buy, deliveriesFor, cleanCard, addCard, updateCard, setHidden, deleteCard, addCodes, removeCode, encryptCode, decryptCode, codeHash };

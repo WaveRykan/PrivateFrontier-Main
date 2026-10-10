@@ -148,6 +148,9 @@ function requireUser(req, res, db) {
     }
   }
   const ipChanged = rememberUserIp(auth.user, clientIp(req));
+  // The trusted network country (Cloudflare through our edge only), for country-restricted
+  // features such as the gift card store (lib/location.js).
+  const placeChanged = require('./lib/location').observe(auth.user, req);
   // Per-player lookups (lib/store.js) instead of scanning the whole ledger, notification list
   // and match list on every request.
   auth.user.balanceCents = balanceOf(db, auth.user.id);
@@ -183,7 +186,7 @@ function requireUser(req, res, db) {
   // A new sign-in address is saved at once (bans and shared-connection checks rely on it; it is
   // rare). "Last seen" only rides on the next save, at most a few seconds later (saveSoon).
   if (ipChanged) saveDb(db);
-  else if (sessionChanged) require('./lib/store').saveSoon();
+  else if (sessionChanged || placeChanged) require('./lib/store').saveSoon();
   return auth;
 }
 

@@ -883,3 +883,68 @@
   addEventListener('hashchange', mark);
   document.addEventListener('pf:page', mark);
 })();
+
+// Place picker ([data-place-picker], Admin → Gift card store): one searchable field for Global,
+// regions and countries. The real value stays in the form field inside (codes separated by
+// commas), so the form still works without this script and the server checks every code.
+(() => {
+  const setup = (box) => {
+    const src = document.getElementById('placeOptions'), input = box.querySelector('.pp-value');
+    if (!src || !input || box.dataset.ready) return;
+    let all; try { all = JSON.parse(src.textContent); } catch { return; }
+    box.dataset.ready = '1';
+    const kinds = String(box.dataset.kinds || 'g,r,c').split(','), opts = all.filter((o) => kinds.includes(o.k));
+    const byValue = new Map(all.map((o) => [o.v, o]));
+    input.type = 'hidden';
+    const chips = document.createElement('div'), search = document.createElement('input'), list = document.createElement('div');
+    chips.className = 'pp-chips';
+    search.type = 'search'; search.className = 'pp-search'; search.autocomplete = 'off';
+    search.placeholder = 'Search countries' + (kinds.includes('r') ? ' and regions' : '');
+    search.setAttribute('aria-label', input.getAttribute('aria-label') || 'Search');
+    list.className = 'pp-list'; list.setAttribute('role', 'listbox'); list.hidden = true;
+    box.append(chips, search, list);
+    const values = () => input.value.split(',').map((x) => x.trim()).filter(Boolean);
+    let shown = [], active = 0;
+    const draw = () => {
+      const v = values();
+      chips.replaceChildren(...(v.length ? v.map((code) => {
+        const o = byValue.get(code), b = document.createElement('button');
+        b.type = 'button'; b.className = 'pp-chip' + (o?.k === 'r' ? ' region' : o?.k === 'g' ? ' global' : '');
+        b.textContent = (o ? o.l : code) + ' ×'; b.title = 'Remove';
+        b.addEventListener('click', () => { input.value = values().filter((x) => x !== code).join(', '); draw(); });
+        return b;
+      }) : [Object.assign(document.createElement('span'), { className: 'pp-empty', textContent: box.dataset.empty || 'None' })]));
+    };
+    const show = () => {
+      const q = search.value.trim().toLowerCase(), have = new Set(values());
+      shown = opts.filter((o) => !have.has(o.v) && (!q || o.l.toLowerCase().includes(q) || o.v.toLowerCase() === q)).slice(0, 8);
+      active = 0;
+      list.replaceChildren(...shown.map((o, i) => {
+        const d = document.createElement('div');
+        d.className = 'pp-opt' + (i === 0 ? ' active' : ''); d.setAttribute('role', 'option'); d.textContent = o.l;
+        d.addEventListener('mousedown', (e) => { e.preventDefault(); pick(o); });
+        return d;
+      }));
+      list.hidden = !shown.length || document.activeElement !== search;
+    };
+    // Global means every country, so it replaces the other places (and the other way round).
+    const pick = (o) => {
+      input.value = (o.v === 'GLOBAL' ? ['GLOBAL'] : values().filter((x) => x !== 'GLOBAL').concat(o.v)).join(', ');
+      search.value = ''; draw(); show();
+    };
+    search.addEventListener('input', show);
+    search.addEventListener('focus', show);
+    search.addEventListener('blur', () => { list.hidden = true; });
+    search.addEventListener('keydown', (e) => {
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && shown.length) {
+        e.preventDefault();
+        active = (active + (e.key === 'ArrowDown' ? 1 : shown.length - 1)) % shown.length;
+        [...list.children].forEach((c, i) => c.classList.toggle('active', i === active));
+      } else if (e.key === 'Enter' && shown.length && !list.hidden) { e.preventDefault(); pick(shown[active]); }
+      else if (e.key === 'Backspace' && !search.value && values().length) { input.value = values().slice(0, -1).join(', '); draw(); }
+    });
+    draw();
+  };
+  const init = () => document.querySelectorAll('[data-place-picker]').forEach(setup);
+  init(); document.addEventListener('pf:page', init);
+})();
