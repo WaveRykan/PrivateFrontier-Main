@@ -140,3 +140,24 @@ Each question has a recommended answer. The owner may reply "use your recommenda
     - Gift cards that work everywhere need no location, as on the website.
   - Fixed: a gift card giveaway whose card was deleted no longer accepts entries.
   - Tests: `discord-giveaways-smoke` (113 checks) and bot `discord-e2e` (30 checks). They cover direct entry, failed eligibility, missing, stale, changed and mismatched locations, overrides, real money off, and concurrent Discord + website entries.
+- 2026-10-10: Fixes after the independent review and the Discord verification sweep (PR B and PR C parts):
+  - CI failure (`match-ready alert mentions the player`): a notice from before the alert opt-in was sent when registration, opt-in and thread creation fell in the same millisecond. Fixed with `discordAlerts.noticeFloorId`; the test forces the same-millisecond case.
+  - Decision 4 (final): no replacement → `staff_review` with no time limit. No automatic forfeit, no deadline restart. The pending case is flagged and tagged on the tournament page.
+  - Decision 5: tests prove the missing-link alert keeps the host, deadline, status and bracket, and that a 2v2 host is the picked team's captain.
+  - Alerts:
+    - lost "sent" confirmations no longer cause duplicate or never-deleted alerts (alert id in the footer, the bot finds its own copy);
+    - a replacement gives one alert, not two;
+    - turning alerts off during thread setup stays off;
+    - setting up during a pending delete keeps one thread;
+    - thread deletes are leased.
+  - Giveaways: a player restricted after entering is not drawn. A Discord outbox error never stops support sync.
+  - Tests:
+    - `discord-tournaments-smoke` (131 checks);
+    - `discord-giveaways-smoke` (114);
+    - bot `discord-e2e` (30);
+    - `discord-tournament-e2e` (21).
+- **Open, needs owner decision (not changed):**
+  - Auto-start tournament matches and late joiners can still be won by an unanswered no-show claim (`applyDeadlines` in `lib/v9.js`). This is the existing Piece 10C rule, which is player-started, with an "I'm here" answer window. It is a different case from the replacement fallback.
+  - Roblox `/share?code=…&type=Server` links cannot be checked against the game's place ID without calling Roblox; `/games/<id>` links are checked.
+  - A private alert thread made in test mode stays under the test channel after switching to live. Players who can't see that channel would need to set up alerts again.
+
