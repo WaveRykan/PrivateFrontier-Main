@@ -38,8 +38,8 @@ The owner's standing rules:
 | 11 | Bonus Tokens: shown as "Bonus Tokens"; separate ledger; players follow the global switch (global starts OFF); **allowed: cosmetics, stickers, profile tools (NOT VIP)**; player picks "Pay with Bonus Tokens", never mixed; owner-only Bonus prizes with an optional monthly cap. |
 | 12 | Bonus matches: later, not in this project. |
 | 13 | Backed-Token debit takes what is there, the rest is recorded as owed (no negative balance). 30-day appeals via a support ticket. Real-Money debits built but locked off. The 3 routes get a two-step code. |
-| 14 | Gift card giveaways: no Token reservation, website entry only, up to 5 cards per winner. |
-| 15 | Real-Money giveaways: build, funded up front, normal winner hold, website entry only, locked while real money is off. |
+| 14 | Gift card giveaways: no Token reservation, up to 5 cards per winner. **Final (changed 2026-10-10):** direct Discord entry when every check passes from verified account data; otherwise a private Complete Entry on TokenBlox answer. (Earlier answer: website entry only.) |
+| 15 | Real-Money giveaways: build, funded up front, normal winner hold, locked while real money is off. **Final (changed 2026-10-10):** direct Discord entry under the same rule as decision 14, with every residence/country/real-money check. (Earlier answer: website entry only.) |
 | 16 | Real Token giveaways stay staff + budget; Bonus, Real Money and Gift Card giveaways are owner only. |
 | 17 | The bot runs as a Railway service. First live posts go to a **private test channel** the owner makes, only after approval. |
 
@@ -124,3 +124,12 @@ Each question has a recommended answer. The owner may reply "use your recommenda
   - Bot: `src/sync/announcements.js`, `src/sync/interactions.js`, wired in `src/index.js`; tests `privatefrontier-bot/test/discord-e2e.js` with `test/mock-discord.js`.
   - Tests: `npm run test:discord` (94 checks), `npm run test:discord-e2e` (26 checks, real server + mock Discord).
   - Bonus Token giveaways stay locked until the Bonus ledger (`lib/promo.js`, Phase 7) exists: `giveaways.bonusReady()`.
+- 2026-10-10: Owner's final decisions after the independent review (PR B part):
+  - Decision 3: gift card and Real-Money giveaways can be entered from Discord.
+    - `location.checkStored` gives the country TokenBlox verified on the player's own website visits.
+    - It counts only if it was seen in the last 24 h (`STORED_MAX_AGE_MS`, **needs owner approval**), belongs to the linked Roblox account, has not changed in 7 days and matches the declared residence; a staff override also counts.
+    - `countries.blockMessage(..., { storedCountry })` applies the unchanged money rules to that country.
+    - Otherwise Discord answers privately with **Complete Entry on TokenBlox**, and the player is not entered.
+    - Gift cards that work everywhere need no location, as on the website.
+  - Fixed: a gift card giveaway whose card was deleted no longer accepts entries.
+  - Tests: `discord-giveaways-smoke` (113 checks) and bot `discord-e2e` (30 checks). They cover direct entry, failed eligibility, missing, stale, changed and mismatched locations, overrides, real money off, and concurrent Discord + website entries.

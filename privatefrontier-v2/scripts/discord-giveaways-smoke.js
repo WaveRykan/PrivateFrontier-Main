@@ -94,9 +94,10 @@ const ok = (cond, msg) => { assert.ok(cond, msg); checks++; };
   ok(free.length === 1 && !free[0].reservedFor, 'buy() only sees the unreserved code');
   ok(gs.removeCode(db, owner, card.id, [...keysA][0]).error, 'a reserved code cannot be removed');
   ok(gs.deleteCard(db, owner, card.id).error, 'a card with reserved codes cannot be deleted');
-  // Discord entry is refused (needs verified location); the website entry checks the region.
-  ok(press(db, 1, a).body.reply.embeds[0].title === 'Enter on TokenBlox', 'Discord answers "enter on TokenBlox" for gift cards');
-  ok(G.enter(db, U(db, 1), a, { via: 'website', req: from('US') }).ok, 'website entry works');
+  // A card that works everywhere needs no location: Discord enters directly, once, into the same
+  // list the website uses (owner decision 3, final).
+  ok(title(press(db, 1, a)) === '🎉 You\'re entered!' && a.entrantIds.filter((x) => x === U(db, 1).id).length === 1, 'Discord enters a global gift card giveaway directly');
+  ok(G.enter(db, U(db, 1), a, { via: 'website', req: from('US') }).code === 'already', 'the website sees the same entry (no duplicate)');
   // Only one entrant for 3 winners: two codes go back to stock.
   G.draw(db, a, null);
   ok(a.winnerIds.length === 1 && gs.stockOf(card) === 3, 'unused codes released after the draw');
@@ -132,14 +133,82 @@ const ok = (cond, msg) => { assert.ok(cond, msg); checks++; };
   ok(G.setPrizeTypes(db, owner, { tokens: '1', cash: '1' }).ok, 'cash switch can be on while (sandbox) real money is on');
   const r = G.create(db, owner, { title: 'Cash drop', prizeType: 'cash', prizeUsd: 10, winners: 1, minutes: 30, vipOnly: false });
   ok(r.giveaway && r.giveaway.prizeCurrency === 'USD' && economy.reservedLeft(db, 'giveaway:' + r.giveaway.id) === 1000, '$10 reserved before opening');
-  ok(press(db, 1, r.giveaway).body.reply.embeds[0].title === 'Enter on TokenBlox', 'Discord sends players to the website');
-  ok(G.enter(db, U(db, 1), r.giveaway, { via: 'website', req: from('US') }).ok, 'entry from the website (sandbox ignores country rules)');
+  ok(title(press(db, 1, r.giveaway)) === '🎉 You\'re entered!', 'sandbox (country rules off, as on the website): Discord enters directly');
+  ok(G.enter(db, U(db, 1), r.giveaway, { via: 'website', req: from('US') }).code === 'already', 'no second entry from the website');
   G.draw(db, r.giveaway, null);
   const hold = journal.balance(db, 'player:' + U(db, 1).id + ':cash:hold');
   ok(hold === -1000, 'winner gets $10 on hold (journal)');
   ok((db.finance.cashHolds || []).some((h) => h.giveawayId === r.giveaway.id && h.userId === U(db, 1).id), 'a winner hold record exists');
   ok(economy.reservedLeft(db, 'giveaway:' + r.giveaway.id) === 0, 'reservation used up');
   ok(/funded/.test(G.create(db, owner, { title: 'Huge', prizeType: 'cash', prizeUsd: 10000, winners: 10, minutes: 30 }).error || ''), 'never unfunded: refused without enough business funds');
+}
+
+// ---- 3b. Direct Discord entry with real country rules (owner decision 3, final) ----
+// Real money stays switched off in production; here the switch is forced on in memory only, to
+// prove every check that would apply. Country comes only from what the player's own website
+// visits verified (user.location) or a staff override; never the bot.
+{
+  const fa = require('../lib/financeAdmin'), location = require('../lib/location'), countries = require('../lib/countries');
+  const realActive = fa.realMoneyActive, sandboxEnv = process.env.TOKENBLOX_SANDBOX;
+  const db = world();
+  const owner = U(db, 9);
+  G.setPrizeTypes(db, owner, { tokens: '1', cash: '1', giftcard: '1' });
+  const cashG = G.create(db, owner, { title: 'Cash drop 2', prizeType: 'cash', prizeUsd: 5, winners: 1, minutes: 30, vipOnly: false }).giveaway;
+  const card = gs.state(db).cards[0];
+  gs.confirmRegion(db, owner, card.id, 'US');
+  gs.addCodes(db, owner, card.id, 'CODE-BBBB-0001\nCODE-BBBB-0002');
+  const cardG = G.create(db, owner, { title: 'US card drop', prizeType: 'giftcard', giftCardId: card.id, winners: 1, minutes: 30, vipOnly: false }).giveaway;
+  ok(cashG && cardG && gs.restricted(db, card), 'cash and US-only gift card giveaways open');
+  delete process.env.TOKENBLOX_SANDBOX;
+  try {
+    const seen = (u, cc, ago = 3600000, extra = {}) => { u.location = { country: cc, firstSeenAt: new Date(Date.now() - 30 * 86400000).toISOString(), lastSeenAt: new Date(Date.now() - ago).toISOString(), robloxUserId: String(u.connections.roblox.userId), changes: [], ...extra }; };
+    const p1 = U(db, 1), p2 = U(db, 2), p4 = U(db, 4);
+    // Real money switched off: closed, from Discord and website alike.
+    fa.realMoneyActive = () => false;
+    ok(title(press(db, 1, cashG)) === 'Not available' && !cashG.entrantIds.length, 'real money off: Real-Money giveaways closed');
+    fa.realMoneyActive = () => true;
+    // No verified location yet → private answer with Complete Entry on TokenBlox, not entered.
+    let r = press(db, 1, cashG);
+    ok(title(r) === '📍 Complete your entry on TokenBlox' && /not\*\* entered yet/.test(r.body.reply.embeds[0].description) && r.body.reply.components[0].components[0].label === 'Complete Entry on TokenBlox' && r.body.reply.components[0].components[0].url.endsWith('/giveaways#' + cashG.id), 'unavailable location → Complete Entry on TokenBlox');
+    ok(!cashG.entrantIds.length && !r.changed, 'nothing saved');
+    // Verified recent visit but no declared residence → the money rule asks for it.
+    seen(p1, 'US');
+    ok(/country of residence/.test(G.enter(db, p1, cashG, { via: 'discord' }).error), 'Real Money needs a country of residence');
+    p1.residency = { code: 'US', setAt: new Date().toISOString() };
+    ok(/not available in United States/.test(G.enter(db, p1, cashG, { via: 'discord' }).error), 'Real-Money giveaways blocked by default in every country');
+    countries.setRules(db, owner, ['US'], 'giveaway_cash', true);
+    r = press(db, 1, cashG);
+    ok(title(r) === '🎉 You\'re entered!' && cashG.entrantIds.length === 1, 'every check passed → entered directly from Discord');
+    ok(title(press(db, 1, cashG)) === '✅ Already participating' && G.enter(db, p1, cashG, { via: 'website', req: from('US') }).code === 'already', 'no duplicate from Discord or the website');
+    // Stale, changed, mismatched or other-Roblox locations are not trusted.
+    p2.residency = { code: 'US', setAt: new Date().toISOString() };
+    seen(p2, 'US', 2 * 86400000);
+    ok(G.enter(db, p2, cashG, { via: 'discord' }).reason === 'stale', 'a location older than a day → website');
+    seen(p2, 'US', 3600000, { changes: [{ from: 'GB', to: 'US', at: new Date(Date.now() - 86400000).toISOString() }] });
+    ok(G.enter(db, p2, cashG, { via: 'discord' }).reason === 'changed', 'a recent country change → website');
+    seen(p2, 'GB');
+    ok(G.enter(db, p2, cashG, { via: 'discord' }).reason === 'mismatch', 'detected country differs from residence → website');
+    seen(p2, 'US', 3600000, { robloxUserId: '1' });
+    ok(G.enter(db, p2, cashG, { via: 'discord' }).code === 'website', 'a location recorded for another Roblox account → website');
+    p2.location = null; p2.locationOverride = { country: 'US', reason: 'Checked documents', byUserId: owner.id, at: new Date().toISOString(), robloxUserId: String(p2.connections.roblox.userId) };
+    ok(G.enter(db, p2, cashG, { via: 'discord' }).ok, 'a staff location override counts as verified');
+    // Restricted gift card: US only.
+    seen(p4, 'GB'); p4.residency = { code: 'GB', setAt: new Date().toISOString() };
+    r = press(db, 4, cardG);
+    ok(title(r) === '🌍 Not available in your country' && !cardG.entrantIds.length, 'gift card region check from the stored location (GB refused)');
+    ok(title(press(db, 3, cardG)) === '🔗 Roblox Verification Required', 'Roblox still required');
+    seen(p1, 'US');
+    ok(title(press(db, 1, cardG)) === '🎉 You\'re entered!', 'US player enters the US-only card directly');
+    const vipCard = G.create(db, owner, { title: 'US VIP card', prizeType: 'giftcard', giftCardId: card.id, winners: 1, minutes: 30, vipOnly: true }).giveaway;
+    ok(title(press(db, 1, vipCard)) === '👑 VIP only', 'VIP requirement checked before the location');
+    // Discord announcement explains how entry works.
+    const msg = discord.giveawayMessage(db, cardG);
+    ok(msg.embeds[0].fields.some((f) => f.name === 'How to enter' && /verified on your recent TokenBlox visits/.test(f.value)), 'announcement explains the location rule');
+    ok(location.STORED_MAX_AGE_MS === 86400000, 'stored location is trusted for one day');
+  } finally {
+    fa.realMoneyActive = realActive;
+    if (sandboxEnv !== undefined) process.env.TOKENBLOX_SANDBOX = sandboxEnv;
+  }
 }
 
 // ---- 4. Discord buttons: account states and every private answer ----
