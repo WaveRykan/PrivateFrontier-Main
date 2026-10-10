@@ -56,6 +56,9 @@ const renewToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(d
 Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 30 * 3600000).toISOString(), presentAt: new Date(Date.now() - 10 * 60000).toISOString(), expiresAt: new Date(Date.now() + 5 * 60000).toISOString() });
 const idleToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
 Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 31 * 86400000).toISOString(), presentAt: new Date(Date.now() - 30 * 86400000).toISOString(), lastSeenAt: new Date(Date.now() - 30 * 86400000).toISOString(), expiresAt: new Date(Date.now() + 369 * 86400000).toISOString() });
+// Jinx's locker holds items of every rarity, out of order: Customize must list them from the
+// lowest rarity to the highest.
+Object.assign(db.users.find((u) => u.id === ids.jinx.id), { ownedAvatars: ['myth_phoenix', 'blox_king', 'gold_core', 'blox_classic', 'starter_cap', 'blox_pirate'], ownedBorders: ['galaxy', 'myth_storm', 'steel', 'aurora'] });
 const logoutToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
 // Players a staff member will ban or suspend (their sessions must end at once).
 for (const [who, username, discordId] of [['banned', 'BanTarget', '100000000000009101'], ['suspended', 'SuspendTarget', '100000000000009102']]) {
@@ -342,6 +345,21 @@ async function page(who, pathname, expected = 200, check = null) {
   await page(null, '/terms', 200, (r) => assert.ok(!/Last updated/.test(r.body), 'no "Last updated" line'));
   await page('player', '/profile', 200, (r) => { assert.ok(r.body.includes('data-customize-random'), 'Randomize button in Customize'); assert.ok(!/value="competitor"/.test(r.body), 'the old free Competitor title is gone'); });
   await page('player', '/matches', 200, (r) => assert.ok(!/>Matchmaking</.test(r.body), 'no Matchmaking button on the Matches page'));
+  // Customize lists every locker from the lowest rarity to the highest.
+  await page('rival', '/profile', 200, (r) => {
+    const order = ['nothing equipped', 'starter', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythical', 'achievement'];
+    for (const tab of ['avatars', 'borders']) {
+      const part = r.body.split('data-customize-panel="' + tab + '"')[1].split('data-customize-panel=')[0];
+      const ranks = [...part.matchAll(/class="cosmetic-rarity">([^<]+)</g)].map((x) => order.indexOf(x[1].toLowerCase()));
+      assert.ok(ranks.length >= 4 && !ranks.includes(-1), tab + ': rarities found');
+      assert.deepEqual(ranks, ranks.slice().sort((a, b) => a - b), tab + ' are sorted from the lowest rarity to the highest');
+    }
+  });
+  // The match room keeps the left sidebar (no quick links in the top bar), and the Wallet shows
+  // its six totals in one grid.
+  await page('player', '/matches/' + ids.live1v1, 200, (r) => { assert.match(r.body, /<aside class="sidebar">/); assert.doesNotMatch(r.body, /topbar-quick/); });
+  { const css = fs.readFileSync(path.join(APP, 'public', 'styles.css'), 'utf8'); assert.doesNotMatch(css, /:has\(\.mr-fit\)\s*>\s*\.sidebar\s*\{\s*display:\s*none/, 'the match room must not hide the sidebar'); }
+  await page('player', '/wallet', 200, (r) => { const grid = r.body.split('class="cash-rows cash-grid"')[1].split('</dl>')[0]; assert.equal((grid.match(/<dt>/g) || []).length, 6, 'six totals in the Wallet grid'); assert.match(grid, /Available to withdraw/); });
   await page('player', '/matchmaking', 303, (r) => assert.equal(r.headers.location, '/matches'));
   await page('player', '/admin', 403, (r) => assert.match(r.body, /staff only/));
   await page('player', '/matches/mat_ffffffffffffffff', 404, (r) => assert.match(r.body, /Match not found/));

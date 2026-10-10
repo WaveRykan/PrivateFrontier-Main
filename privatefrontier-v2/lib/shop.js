@@ -136,6 +136,14 @@ function rarityLabel(type, itemId) {
   if (itemId === 'none') return { key: 'none', name: 'Nothing equipped' };
   return { key: 'achievement', name: 'Achievement' };
 }
+// Locker order in Customize: from the lowest rarity to the highest (nothing equipped first,
+// then Starter, Common ... Mythical, then items earned with achievements), cheaper first
+// within a rarity, then by name.
+const LOCKER_ORDER = { none: 0, starter: 1, common: 2, uncommon: 3, rare: 4, epic: 5, legendary: 6, mythical: 7, achievement: 8 };
+function sortLocker(type, ids) {
+  const key = (itemId) => { const item = findItem(type, itemId); return [LOCKER_ORDER[rarityLabel(type, itemId).key] ?? 9, item ? item.priceCents || 0 : 0, String(item?.name || itemId).toLowerCase()]; };
+  return ids.slice().sort((a, b) => { const x = key(a), y = key(b); return x[0] - y[0] || x[1] - y[1] || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0); });
+}
 // Uploaded backgrounds (owner) live in settings.shop.customBackgrounds and are added to the
 // catalog here, so buying, gifting and equipping work exactly like the built-in ones.
 const CUSTOM_BG_FILE = /^bgc_[a-f0-9]{16}\.(png|jpg|webp)$/;
@@ -636,7 +644,7 @@ function sendTip(db, sender, recipient, amountCents, { sharedNetwork = false, no
   return { ok: true, amountCents: cents, at: now() };
 }
 
-module.exports = { SHOP_SLOTS, catalog, LEGACY_AVATARS, fxClass, backgroundFx, titleHtml, rarityLabel, ROTATION_TYPES, ROTATION_DEFAULTS, rotationSettings, rotationWindow, lineup, onSale, basePrice, itemKey, itemStatus, validTimeZone, dayKey, extendVip, setVipAutoRenew, renewVips, deliverSku, revokeSku, giveItem, BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
+module.exports = { sortLocker, LOCKER_ORDER, SHOP_SLOTS, catalog, LEGACY_AVATARS, fxClass, backgroundFx, titleHtml, rarityLabel, ROTATION_TYPES, ROTATION_DEFAULTS, rotationSettings, rotationWindow, lineup, onSale, basePrice, itemKey, itemStatus, validTimeZone, dayKey, extendVip, setVipAutoRenew, renewVips, deliverSku, revokeSku, giveItem, BACKGROUND_CSS, CUSTOM_BG_FILE, registerCustomBackgrounds, backgroundCss,
   RARITIES, ITEMS, VIP_PRICE_CENTS, VIP_DAYS, TIP_MIN_CENTS, TIP_DAILY_LIMIT_CENTS, TIP_MIN_ACCOUNT_AGE_DAYS, FEATURED_DISCOUNT_PERCENT, LOCKER_FIELD,
   findItem, rarityOf, avatarArt, featuredItems, priceFor, nextResetIso, isVip, owns, buyItem, buyVip, vipReminders, tipsSentToday, sendTip,
   SHOP_DEFAULTS, shopSettings, matchLimitFor, STARTER_AVATARS, randomStarterAvatar, allCosmetics, VIP_NAME_STYLES, vipNameStyle, reportOpensAt, vipPerks, STICKERS, ownsSticker, ownedStickers, buySticker, giftItem, TOOLS, toolPrice, resetWaitMs, useTool

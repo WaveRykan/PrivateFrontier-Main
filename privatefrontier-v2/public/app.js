@@ -789,9 +789,13 @@
   bar.className = 'pf-progress';
   bar.dataset.keep = '1';
   document.body.appendChild(bar);
-  let barTimer = 0;
-  const barStart = () => { clearTimeout(barTimer); barTimer = setTimeout(() => bar.classList.add('on'), 90); };
-  const barDone = () => { clearTimeout(barTimer); if (bar.classList.contains('on')) { bar.classList.add('done'); setTimeout(() => bar.classList.remove('on', 'done'), 260); } };
+  // The loading bar shows only when a page is really slow to arrive (BAR_DELAY). A normal switch
+  // finishes before that, so nothing flashes; a slow one shows the bar and fades it out where it
+  // is (styles.css), never jumping to full width.
+  const BAR_DELAY = 450;
+  let barTimer = 0, barHide = 0;
+  const barStart = () => { clearTimeout(barTimer); clearTimeout(barHide); bar.classList.remove('done'); barTimer = setTimeout(() => bar.classList.add('on'), BAR_DELAY); };
+  const barDone = () => { clearTimeout(barTimer); if (bar.classList.contains('on')) { bar.classList.add('done'); clearTimeout(barHide); barHide = setTimeout(() => bar.classList.remove('on', 'done'), 300); } };
 
   const eligible = (url) => url.origin === location.origin && !SKIP.test(url.pathname);
   const fromLink = (a) => {

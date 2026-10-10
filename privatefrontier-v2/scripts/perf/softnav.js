@@ -73,6 +73,8 @@ function edge(port, target, inject) {
         }
         // The sidebar and top bar must be the same elements after every move (not rebuilt by a reload).
         await page.evaluate(() => { window.__pfStay = 'still-here'; });
+        // How visible the loading bar ever got (sampled every frame): a normal switch never shows it.
+        await page.evaluate(() => { window.__pfBarMax = 0; const tick = () => { const b = document.querySelector('.pf-progress'); if (b) window.__pfBarMax = Math.max(window.__pfBarMax, +getComputedStyle(b).opacity); requestAnimationFrame(tick); }; requestAnimationFrame(tick); });
         const moves = [];
         for (let i = 1; i < route.length; i++) {
           const to = route[i];
@@ -87,6 +89,8 @@ function edge(port, target, inject) {
           await page.waitForTimeout(200);
           const state = await page.evaluate(() => ({ path: location.pathname, stayed: window.__pfStay === 'still-here', title: document.title }));
           moves.push(`${route[i - 1]} → ${to}: ${docs.length ? 'FULL LOAD' : 'in place'}`);
+          const barMax = await page.evaluate(() => { const m = window.__pfBarMax; window.__pfBarMax = 0; return m; });
+          if (barMax > 0) problems.push(`${label} (${who}): the loading bar flashed on ${route[i - 1]} → ${to} (opacity ${barMax.toFixed(2)})`);
           if (state.path !== to) problems.push(`${label} (${who}): ${to} did not open (at ${state.path})`);
           if (docs.length || !state.stayed) problems.push(`${label} (${who}): ${route[i - 1]} → ${to} reloaded the whole page`);
         }
@@ -94,6 +98,28 @@ function edge(port, target, inject) {
         console.log(`${label}, ${who}:\n  ` + moves.join('\n  '));
 
         if (who === 'player') {
+          // The loading bar: a typical live-site delay (250 ms) and quick consecutive clicks never
+          // show it; a really slow page (1.5 s) does, and it is gone once the page is in.
+          let delay = 250;
+          await page.route('**/*', async (r) => { if (r.request().resourceType() === 'fetch') await new Promise((ok) => setTimeout(ok, delay)); r.continue(); });
+          await page.evaluate(() => { window.__pfBarMax = 0; });
+          for (const to of ['/history', '/tournaments', '/shop', '/wallet']) { await page.evaluate((to) => window.pfGo(to), to); await page.waitForFunction((to) => location.pathname === to, to, { timeout: 15000 }).catch(() => {}); await page.waitForTimeout(150); }
+          await page.evaluate(() => ['/profile', '/support', '/settings', '/matches'].forEach((to, i) => setTimeout(() => window.pfGo(to), i * 80)));
+          await page.waitForTimeout(1500);
+          const quick = await page.evaluate(() => ({ max: window.__pfBarMax, at: location.pathname }));
+          if (quick.max > 0) problems.push(`${label}: the loading bar flashed on 250 ms page switches (opacity ${quick.max.toFixed(2)})`);
+          if (quick.at !== '/matches') problems.push(`${label}: quick consecutive clicks ended on ${quick.at}, not the last one clicked`);
+          delay = 1500;
+          await page.evaluate(() => { window.__pfBarMax = 0; window.pfGo('/history'); });
+          await page.waitForTimeout(1200);
+          const during = await page.evaluate(() => window.__pfBarMax);
+          await page.waitForFunction(() => location.pathname === '/history', null, { timeout: 15000 }).catch(() => {});
+          await page.waitForTimeout(800);
+          const after = await page.evaluate(() => +getComputedStyle(document.querySelector('.pf-progress')).opacity);
+          console.log(`  loading bar: 250 ms switches and quick clicks → never shown; 1.5 s page → shown (${during.toFixed(2)}), then ${after === 0 ? 'hidden' : 'STILL SHOWN'}`);
+          if (!(during > 0.5)) problems.push(label + ': a really slow page must still show the loading bar');
+          if (after !== 0) problems.push(label + ': the loading bar must be gone once the page is in');
+          await page.unroute('**/*');
           // Exceptions that must stay normal loads.
           docs = [];
           await page.evaluate(() => window.pfGo('/leaderboard?cf-challenge=1'));
