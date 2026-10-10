@@ -94,9 +94,6 @@ function callStaff(db,match,user,{reason='other',details=''}={}){
 // Tournament host links: only a standard Roblox private server link for a place Roblox confirmed
 // belongs to the tournament's game (lib/robloxGames.js). Share links are refused.
 function tournamentServerUrl(db,m,value){return require('./robloxGames').checkTournamentLink(db,m,value);}
-function validHostServerUrl(value){
-  try{const u=new URL(String(value||'').trim());return u.protocol==='https:'&&(u.hostname==='www.roblox.com'||u.hostname==='roblox.com'||u.hostname==='ro.blox.com')?u.toString():''}catch{return ''}
-}
 function sideIds(match,side){
   const key=side==='creator'?'creatorPlayerIds':'joinerPlayerIds';
   const captain=side==='creator'?match.creatorId:match.joinerId;
@@ -420,6 +417,7 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
     if(!isFreeMatch(match))appendLedger(db,{userId:null,amountCents:fee,type:'platform_fee',matchId:match.id,note:'10% TokenBlox platform fee'});
   }
   match.status='settled';match.winnerId=winnerId;match.winnerPlayerIds=[...winners];match.winnerPayouts=winnerPayouts;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
+  closeReadyTimerCall(match,'decided');
   const label=match.mode==='2v2'?'Winning team':'Winner';
   addSystem(match,tournamentMatch
     ?'Tournament match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. The bracket will advance automatically.'
@@ -553,7 +551,7 @@ const HOST_LINK_STAFF_MS=7*60000;
 function regularHostLinkWatch(db,nowMs=Date.now()){
   let changed=false;
   for(const m of db.matches||[]){
-    if(isTournamentMatch(m)||m.hostServerUrl||m.hostLinkAlertAt||m.status!=='active'||!m.startedAt)continue;
+    if(isTournamentMatch(m)||(m.hostServerUrl&&require('./robloxGames').regularServerLink(m.hostServerUrl).url)||m.hostLinkAlertAt||m.status!=='active'||!m.startedAt)continue;
     if(nowMs-Date.parse(m.startedAt)<HOST_LINK_STAFF_MS)continue;
     m.hostLinkAlertAt=new Date(nowMs).toISOString();
     const host=db.users.find(u=>u.id===(m.hostUserId||m.creatorId));
@@ -1904,7 +1902,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===hostServer[1]);
     if(!m||(m.hostUserId||m.creatorId)!==auth.user.id)return redirect(res,m?'/matches/'+m.id+'?msg='+encodeURIComponent(m.hostUserId?'Only the host TokenBlox picked for this match can post the server link.':'Only the host (the match creator) can post the server link.'):'/matches'),true;
     if(['settled','cancelled','no_contest'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This match has ended.')),true;
-    const body=await parseBody(req),checked=m.source==='tournament'?tournamentServerUrl(db,m,body.link):{url:validHostServerUrl(body.link),error:'Paste a Roblox private server link (it starts with https://www.roblox.com/).'},link=checked.url;
+    const body=await parseBody(req),checked=m.source==='tournament'?tournamentServerUrl(db,m,body.link):require('./robloxGames').regularServerLink(body.link),link=checked.url;
     if(!link)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(checked.error)),true;
     const first=!m.hostServerUrl;m.hostServerUrl=link;m.hostServerSetAt=now();if(checked.placeId)m.hostServerPlaceId=checked.placeId;
     addSystem(m,first?'The host posted the private server link.':'The host updated the private server link.','host_server',auth.user.id);
@@ -2899,4 +2897,4 @@ function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(au
 const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={regularHostLinkWatch,readyTimerStaffCall,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={regularHostLinkWatch,readyTimerStaffCall,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

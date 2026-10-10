@@ -159,5 +159,19 @@ const link = (db, v) => rg.checkTournamentLink(db, { gameId: 'frontier' }, v);
   ok(!page.includes('HOSTCODE'), 'the spectator\'s match page has no invitation code');
   ok(require('../lib/v9html').matchPage(db, U(db, otherN), m, '').includes('HOSTCODE0002'), 'the opponent\'s match page has it');
 
+  // ---- Regular match host links (owner decision, October 2026): any server of a game ----
+  {
+    const r = rg.regularServerLink;
+    ok(r('https://www.roblox.com/share?code=0123456789abcdef&type=Server&utm=x').url === 'https://www.roblox.com/share?code=0123456789abcdef&type=Server', 'a private server share link (extras dropped)');
+    ok(r('https://www.roblox.com/share?code=abc&type=ExperienceDetails').url === 'https://www.roblox.com/share?code=abc&type=ExperienceDetails', 'a game share link (public servers)');
+    ok(r('https://www.roblox.com/games/1001/Frontier?privateServerLinkCode=HOSTCODE0001&x=1').url === 'https://www.roblox.com/games/1001?privateServerLinkCode=HOSTCODE0001', 'a private server game link, rebuilt');
+    ok(r('https://roblox.com/games/1001/Frontier').url === 'https://www.roblox.com/games/1001' && r('https://roblox.com/games/1001').kind === 'public', 'the game page (public server)');
+    for (const bad of ['https://www.roblox.com/users/123/profile', 'https://www.roblox.com/catalog/1/Hat', 'https://www.roblox.com/groups/5', 'https://www.roblox.com/share?code=abc&type=Profile', 'https://www.roblox.com/share?type=Server', 'https://ro.blox.com/Ebh5?af_dp=x', 'http://www.roblox.com/games/1', 'https://evil.example.com/games/1', 'https://user:pw@www.roblox.com/games/1', 'https://www.roblox.com:444/games/1', 'https://www.roblox.com/games/1?privateServerLinkCode=a"b', 'javascript:alert(1)', 'not a link', ''])
+      ok(!r(bad).url && r(bad).error, 'refused: ' + bad);
+    ok(rg.appLink('https://www.roblox.com/games/1001?privateServerLinkCode=HOSTCODE0001') === 'roblox://placeId=1001&linkCode=HOSTCODE0001', 'app link for a private server');
+    ok(rg.appLink('https://www.roblox.com/games/1001') === 'roblox://placeId=1001', 'app link for a public server');
+    ok(rg.appLink('https://www.roblox.com/share?code=abc&type=Server') === '' && rg.appLink('https://evil.example.com/games/1') === '', 'no app link for share links or anything invalid');
+  }
+
   console.log('roblox links smoke passed (' + checks + ' checks)');
 })().catch((err) => { console.error(err); process.exit(1); });

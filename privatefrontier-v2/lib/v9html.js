@@ -775,13 +775,11 @@ const MR_ICONS={
   mode:mrIcon('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/>')
 };
 // Join Server (owner request, October 2026): the match's own saved server link, checked again
-// before it is shown. Only a https link on Roblox's own domains is ever offered; anything else
-// shows the red "no valid link" state. Opening it is left to the browser and the operating system
-// (on phones a roblox.com link can open the Roblox app; that depends on the device).
-const JOIN_HOSTS=new Set(['www.roblox.com','roblox.com','web.roblox.com','ro.blox.com']);
-function joinableServerLink(value){
-  try{const u=new URL(String(value||'').trim());return u.protocol==='https:'&&JOIN_HOSTS.has(u.hostname)&&!u.username&&!u.password&&!u.port?u.toString():''}catch{return ''}
-}
+// before it is shown with the same rules as posting one (lib/robloxGames.js regularServerLink:
+// a Roblox server or game link only, rebuilt from its checked parts). Anything else shows the
+// red "no valid link" state. Opening it is left to the browser and the operating system (on
+// phones a roblox.com link can open the Roblox app; that depends on the device).
+function joinableServerLink(value){return require('./robloxGames').regularServerLink(value).url||''}
 function joinServerBox(m,{isHost=false,hostLabel='the host'}={}){
   const link=joinableServerLink(m.hostServerUrl);
   const icon=MR_ICONS.server;
@@ -791,7 +789,9 @@ function joinServerBox(m,{isHost=false,hostLabel='the host'}={}){
       :isHost?'You are the host: post your Roblox private server link in the Host server tab.':'Waiting for '+hostLabel+' to post the server link.';
     return `<div class="mr-join is-missing" role="status"><div class="mr-join-buttons"><button class="button primary mr-join-btn" type="button" disabled aria-disabled="true">${icon} Join Server</button></div><p class="mr-join-why"><b>${m.hostServerUrl?'No valid server link':'No server link yet'}</b> ${esc(why)}</p></div>`;
   }
-  return `<div class="mr-join"><div class="mr-join-buttons"><a class="button primary mr-join-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${icon} Join Server</a><button class="button secondary mr-join-copy" type="button" data-server-copy="${esc(link)}">Copy link</button></div><p class="mr-join-help">Join Server opens Roblox through your browser. If Roblox does not open, tap Copy link and paste it into your browser, or open it on a device with Roblox installed.</p><p class="mr-join-msg" aria-live="polite"></p><input class="mr-join-field" type="text" value="${esc(link)}" readonly aria-label="Server link" hidden></div>`;
+  // The Roblox app link (roblox://placeId=…&linkCode=…) exists only for /games/<place> links.
+  const app=require('./robloxGames').appLink(link);
+  return `<div class="mr-join"><div class="mr-join-buttons"><a class="button primary mr-join-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${icon} Join Server</a><button class="button secondary mr-join-copy" type="button" data-server-copy="${esc(link)}">Copy link</button></div>${app?`<p class="mr-join-app"><a href="${esc(app)}">Open in the Roblox app</a> <span>Opens the Roblox app directly when it is installed. If nothing happens, use Join Server.</span></p>`:''}<p class="mr-join-help">Join Server opens Roblox through your browser. If Roblox does not open, tap Copy link and paste it into your browser, or open it on a device with Roblox installed.</p><p class="mr-join-msg" aria-live="polite"></p><input class="mr-join-field" type="text" value="${esc(link)}" readonly aria-label="Server link" hidden></div>`;
 }
 function matchPage(db,user,m,message=''){
   const matchRules=require('./rules');

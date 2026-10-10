@@ -918,6 +918,8 @@
     document.dispatchEvent(new CustomEvent('pf:page'));
     barDone();
   }
+  // A later #section link on the same page moves the browser's own :target; drop the hand mark.
+  addEventListener('hashchange', () => document.querySelectorAll('.is-target').forEach((el) => el.classList.remove('is-target')));
   window.pfGo = (href) => { let url; try { url = new URL(href, location.href); } catch { return location.assign(href); } return eligible(url) ? go(url.href) : location.assign(url.href); };
 
   document.addEventListener('click', (e) => {

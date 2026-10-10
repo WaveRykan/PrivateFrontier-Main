@@ -534,12 +534,18 @@ test('Join Server: this match\'s own valid link for its players; red and disable
   assert.ok(/<a class="button primary mr-join-btn" href="https:\/\/www\.roblox\.com\/games\/1001\?privateServerLinkCode=MATCHONE01" target="_blank" rel="noopener noreferrer">/.test(box), 'Join Server is this match\'s link');
   assert.ok(/data-server-copy="https:\/\/www\.roblox\.com\/games\/1001\?privateServerLinkCode=MATCHONE01"/.test(box) && /button secondary mr-join-copy/.test(box), 'Copy link is secondary');
   assert.ok(!html.includes('MATCHTWO02'), 'never another match\'s server');
+  assert.ok(/<a href="roblox:\/\/placeId=1001&amp;linkCode=MATCHONE01">Open in the Roblox app<\/a>/.test(box), 'Roblox app link for this match\'s private server');
   assert.equal((html.match(/mr-join-btn/g) || []).length, 1, 'one Join Server button (the Host server tab no longer repeats it for players)');
   // A stored link that is not a Roblox https link is never offered.
   for (const bad of ['javascript:alert(1)', 'https://evil.example.com/games/1', 'http://www.roblox.com/games/1', 'https://user:pw@www.roblox.com/games/1', 'not a link']) {
     m.hostServerUrl = bad; box = joinBox(await room(db, m, 'usr_2'));
     assert.ok(/is-missing/.test(box) && /No valid server link/.test(box) && !/href=/.test(box), 'invalid link refused: ' + bad);
   }
+  m.hostServerUrl = 'https://www.roblox.com/share?code=abc123&type=Server';
+  box = joinBox(await room(db, m, 'usr_2'));
+  assert.ok(/href="https:\/\/www\.roblox\.com\/share\?code=abc123&amp;type=Server"/.test(box) && !/roblox:\/\//.test(box), 'share link: Join Server, no app link');
+  m.hostServerUrl = 'https://www.roblox.com/users/1/profile';
+  assert.ok(/is-missing/.test(joinBox(await room(db, m, 'usr_2'))), 'a saved Roblox page that is not a server is not offered');
   m.hostServerUrl = 'https://www.roblox.com/share?code=abc123&type=Server';
   // Only the players: staff watching keep the link in the Host server tab, others see nothing.
   const staffView = await room(db, m, 'usr_7');
@@ -554,6 +560,17 @@ test('Join Server: this match\'s own valid link for its players; red and disable
   assert.ok(/class="mr-join"[\s\S]*href="https:\/\/www\.roblox\.com\/games\/1001\?privateServerLinkCode=TRNHOST01"/.test(await room(db, m, 'usr_2')), 'a tournament match with its picked host and link');
   delete m.tournamentId; delete m.source; delete m.hostUserId;
   assert.equal(m.status, 'active', 'rendering changes nothing');
+});
+
+test('review fixes: a decided match closes the ready-timer call; an invalid saved link still alerts', async () => {
+  const db = seed(); const m = live(db);
+  m.staffCall = { open: true, reason: 'ready_timeout', byUserId: null, at: new Date().toISOString(), staffUserId: null };
+  assert.equal(_test.settle(db, m, 'usr_1', 'staff', 'Staff decision'), true);
+  assert.equal(m.staffCall.open, false, 'the automatic call closes when the match is decided');
+  const db2 = seed(); const m2 = live(db2, { startedAgo: 8 * MIN }); m2.hostServerUrl = 'https://ro.blox.com/Ebh5?af_dp=x';
+  assert.equal(v9.regularHostLinkWatch(db2), true, 'a saved link that is not a valid server link counts as missing');
+  const onboarding = require('../lib/onboarding'), countries = require('../lib/countries');
+  assert.ok(onboarding.setupAllowed('/how-it-works') && countries.siteAllowedPath('/how-it-works'), 'How it works opens like the other Legal tabs');
 });
 
 (async () => {

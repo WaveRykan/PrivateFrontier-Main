@@ -839,7 +839,9 @@ async function page(who, pathname, expected = 200, check = null) {
   const notHost = await request('POST', liveMatch + '/host-server', { who: 'rival', form: { link: 'https://www.roblox.com/share?code=abc&type=Server' } });
   if (!/Only%20the%20host|popup=roblox_required/.test(notHost.headers.location || '')) problems.push('only the host may post the server link: ' + notHost.headers.location);
   const badLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://evil.example.com/roblox' } });
-  if (!/Roblox%20private%20server%20link/.test(badLink.headers.location || '')) problems.push('non-Roblox server links must be refused: ' + badLink.headers.location);
+  if (!/Roblox%20server%20link/.test(badLink.headers.location || '')) problems.push('non-Roblox server links must be refused: ' + badLink.headers.location);
+  const profileLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://www.roblox.com/users/123/profile' } });
+  if (!/not%20a%20Roblox%20game%20or%20server%20link/.test(profileLink.headers.location || '')) problems.push('a Roblox page that is not a game or server must be refused: ' + profileLink.headers.location);
   const goodLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://www.roblox.com/share?code=abc123&type=Server' } });
   if (!/Server%20link%20saved/.test(goodLink.headers.location || '')) problems.push('host could not post the server link: ' + goodLink.headers.location);
   await page('player', liveMatch, 200, (r) => { assert.match(r.body, /<a class="button primary mr-join-btn" href="https:\/\/www\.roblox\.com\/share\?code=abc123&amp;type=Server" target="_blank" rel="noopener noreferrer">[\s\S]*?Join Server<\/a><button class="button secondary mr-join-copy" type="button" data-server-copy="https:\/\/www\.roblox\.com\/share\?code=abc123&amp;type=Server">Copy link<\/button>/, 'Join Server opens this match\'s link, Copy link is secondary'); assert.match(r.body, /Playing as/); assert.ok(!/Ruleset|Standard rules/.test(visibleText(r.body)), 'no ruleset in the match room'); });

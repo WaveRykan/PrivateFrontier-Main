@@ -641,7 +641,7 @@ function dashboardPage(db,user,flash=''){
       .reduce((sum,e)=>sum+Math.max(0,Number(e.amountCents||0)),0)
   }),Math.floor(nowMs/60000));
   const liveTournaments=(db.tournaments||[])
-    .filter(t=>t.status!=='completed')
+    .filter(t=>!t.deletedAt&&!['completed','cancelled'].includes(t.status))
     .slice()
     .reverse()
     .slice(0,3);

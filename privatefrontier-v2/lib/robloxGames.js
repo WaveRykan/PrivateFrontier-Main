@@ -139,4 +139,37 @@ function checkTournamentLink(db, match, value) {
   return { url: 'https://www.roblox.com/games/' + games[1] + '?privateServerLinkCode=' + encodeURIComponent(code), placeId: games[1] };
 }
 
-module.exports = { identity, parseInput, setIdentity, requestCheck, status, checkIdentity, sync, checkTournamentLink, MAX_PLACES };
+// Regular match host link (owner decision, October 2026): any server of a game is fine, so a
+// private server link, a Roblox share link to a server or a game, or a game's own page (public
+// servers). Pages that are not a game or a server (profiles, catalog, groups) and links Roblox's
+// share service cannot be read from (ro.blox.com) are refused. The link is rebuilt from the parts
+// that were checked, so nothing else from the pasted text is kept.
+const SHARE_TYPES = new Set(['Server', 'ExperienceDetails']);
+const SHARE_CODE = /^[A-Za-z0-9_-]{1,100}$/;
+const REGULAR_HELP = 'Post your private server link (roblox.com/share?code=…&type=Server or roblox.com/games/<number>?privateServerLinkCode=…), or the game\'s page if you play on a public server.';
+function regularServerLink(value) {
+  let u; try { u = new URL(String(value || '').trim()); } catch { return { error: 'Paste a Roblox server link. ' + REGULAR_HELP }; }
+  if (u.protocol !== 'https:' || !ROBLOX_HOSTS.has(u.hostname) || u.username || u.password || u.port) return { error: 'Paste a Roblox server link (it starts with https://www.roblox.com/). ' + REGULAR_HELP };
+  const path = u.pathname.replace(/\/+$/, '') || '/';
+  if (SHARE_PATHS.has(path)) {
+    const code = u.searchParams.get('code') || '', type = u.searchParams.get('type') || '';
+    if (!SHARE_CODE.test(code) || !SHARE_TYPES.has(type)) return { error: 'That share link is not for a game or a server. ' + REGULAR_HELP };
+    return { url: 'https://www.roblox.com/share?code=' + encodeURIComponent(code) + '&type=' + type, kind: type === 'Server' ? 'share_server' : 'share_game' };
+  }
+  const games = path.match(/^\/games\/(\d{1,20})(?:\/[^/]*)?$/);
+  if (!games) return { error: 'That is not a Roblox game or server link. ' + REGULAR_HELP };
+  const code = u.searchParams.get('privateServerLinkCode');
+  if (code === null || code === '') return { url: 'https://www.roblox.com/games/' + games[1], placeId: games[1], kind: 'public' };
+  if (!CODE.test(code)) return { error: 'That private server link is not complete: copy the whole link again. ' + REGULAR_HELP };
+  return { url: 'https://www.roblox.com/games/' + games[1] + '?privateServerLinkCode=' + encodeURIComponent(code), placeId: games[1], linkCode: code, kind: 'private' };
+}
+// The documented "direct to app" deep link (Roblox creator docs, Deep links: roblox://placeId=…
+// with linkCode for a private server). Only for /games/<place> links; a share link's code is not
+// a private server link code, so share links have no app link. Opening it needs the Roblox app.
+function appLink(value) {
+  const r = regularServerLink(value);
+  if (!r.url || !r.placeId) return '';
+  return 'roblox://placeId=' + r.placeId + (r.linkCode ? '&linkCode=' + encodeURIComponent(r.linkCode) : '');
+}
+
+module.exports = { identity, parseInput, setIdentity, requestCheck, status, checkIdentity, sync, checkTournamentLink, regularServerLink, appLink, MAX_PLACES };

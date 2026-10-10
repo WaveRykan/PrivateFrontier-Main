@@ -120,7 +120,8 @@ assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the la
   assert.ok(page.includes('<h3>Game rules</h3>') && !/Frontier rules/.test(page), 'the rules card is called Game rules');
   assert.equal(rules.generalRules(d).length, 13, 'thirteen general rules');
   assert.ok(/staff are called/.test(rules.generalRules(d)[9]) && !/cancelled/.test(rules.generalRules(d)[9]), 'the ready rule matches the system (staff are called, nothing cancelled)');
-  assert.equal(rules.gameRules(d, 'frontier').length, 10, 'ten game rules');
+  assert.equal(rules.gameRules(d, 'frontier').length, 11, 'eleven game rules');
+  assert.ok(/may use a public server[\s\S]*unless both sides agree otherwise in the match chat/.test(rules.gameRules(d, 'frontier')[10]), 'the public server rule');
   assert.ok(/TokenBlox randomly selects the host/.test(rules.gameRules(d, 'frontier')[0]) && !/always the host/.test(page), 'the host rule matches random tournament hosts');
   assert.ok(!/paused|6 minutes/.test(rules.generalRules(d).join(' ')) && /no pause or extra time/.test(rules.generalRules(d)[1]), 'no AFK pause: a started match must be finished');
   assert.ok(!/you forfeit\./.test(rules.generalRules(d)[0]) && /7 minutes/.test(rules.generalRules(d)[0]), 'rule 1 matches what the system does (staff review, no automatic forfeit)');
@@ -129,7 +130,7 @@ assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the la
   old.settings.games[0].rules = rules.PREVIOUS_DEFAULTS.frontier[0].slice();
   normalizeDb(old);
   assert.equal(rules.generalRules(old).length, 13, 'a stored copy of the old general rules moves to the new list');
-  assert.equal(rules.gameRules(old, 'frontier').length, 10, 'a stored copy of the old game rules moves to the new list');
+  assert.equal(rules.gameRules(old, 'frontier').length, 11, 'a stored copy of the old game rules moves to the new list');
   const edited = defaultDb(); edited.settings.games[0].rules = ['Our own rule']; normalizeDb(edited);
   assert.deepEqual(rules.gameRules(edited, 'frontier'), ['Our own rule'], 'a list staff edited is never replaced');
 }
@@ -140,7 +141,9 @@ assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the la
   const html = require('../lib/html');
   const legal = require('../lib/legal');
   const d = defaultDb(); normalizeDb(d);
+  d.tournaments = [{ id: 'trn_live', title: 'Live Cup', status: 'open', playerIds: [] }, { id: 'trn_cxl', title: 'Cancelled Cup', status: 'cancelled', playerIds: [] }, { id: 'trn_del', title: 'Deleted Cup', status: 'open', deletedAt: now, playerIds: [] }];
   const guest = html.dashboardPage(d, null);
+  assert.ok(guest.includes('Live Cup') && !guest.includes('Cancelled Cup') && !guest.includes('Deleted Cup'), 'no cancelled or deleted tournaments on Home');
   assert.ok(/data-guest="1"/.test(guest), 'guests get the same Home, as a guest page');
   assert.equal((guest.match(/class="home-stat-tiles"/g) || []).length, 1);
   for (const label of ['Players Online', 'Matches Played', 'Tokens Won', 'Active Matches']) assert.ok(guest.includes('<small>' + label + '</small>'), label + ' tile');

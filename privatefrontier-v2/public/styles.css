@@ -6787,3 +6787,5 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 .mr-join.is-missing .mr-join-why{color:#ffb3bb}
 .mr-join.is-missing .mr-join-why b{color:#ff6b78}
 @media(max-width:520px){.mr-join-buttons{grid-template-columns:1fr}.mr-join-btn,.mr-join-copy{min-height:48px!important;width:100%}}
+.mr-join-app{margin:0;font-size:12.5px;color:var(--ink-3);line-height:1.45}
+.mr-join-app a{display:inline-flex;align-items:center;min-height:32px;margin-right:6px;color:var(--neon);font-weight:700;text-decoration:underline;text-underline-offset:3px}

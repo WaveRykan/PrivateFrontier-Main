@@ -28,7 +28,8 @@ const GAME_RULES = {
     'Players must not use spectators, outside players, or third-party assistance to gain information or interfere with opponents.',
     'If a server becomes unplayable due to technical problems, players must preserve evidence and contact staff before restarting or abandoning the match.',
     'The host must post the Roblox private server link in the match room.',
-    'If a player disconnects mid-match, the opponent is awarded the point for the round being played.'
+    'If a player disconnects mid-match, the opponent is awarded the point for the round being played.',
+    'If the game needs a paid private server and nobody in the match has one, the host may use a public server. The opponent must still join the host\'s server, even if the opponent has a private server, unless both sides agree otherwise in the match chat.'
   ]
 };
 
