@@ -246,16 +246,42 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   ok(fresh.hostUserId && fresh.replacesMatchId === old.id && (node.replacedMatchIds || []).includes(old.id), 'random host and history kept');
   ok(old.status === 'cancelled', 'old match stays cancelled (not rewritten)');
   ok(db.notifications.some((n) => n.userId === U(db, 5).id && n.title === 'You are in!'), 'reserve told');
-  // Second no-show in round 1 with no reserve left: staff get 5 minutes, then the forfeit.
+  // Second no-show in round 1 with no reserve left: the pairing waits for staff with no time
+  // limit (owner decision, final). Nothing is decided automatically.
   const node2 = t.bracketStages[0].matches.find((x) => x.matchId && x.id !== node.id);
   const m2 = db.matches.find((x) => x.id === node2.matchId);
   expire(db, m2, [T.entrantPlayerIds(db, t, node2.entrantAId)[0]]);
   T.syncTournament(db, t);
-  ok(node2.status === 'staff_review' && !node2.winnerEntrantId, 'no reserve: waiting for staff');
-  ok(db.notifications.some((n) => n.userId === U(db, 99).id && n.type === 'tournament_staff'), 'staff alerted');
-  node2.reviewUntil = iso(-1);
+  ok(node2.status === 'staff_review' && !node2.winnerEntrantId && node2.reviewForfeitWinnerId === node2.entrantAId && !node2.reviewUntil, 'no reserve: waiting for staff, no deadline');
+  ok(t.needsAdmin === true, 'the tournament shows that it needs staff');
+  const staffNotes = () => db.notifications.filter((n) => n.userId === U(db, 99).id && n.type === 'tournament_staff' && n.title === 'No-show needs a decision').length;
+  ok(staffNotes() === 1, 'staff alerted once');
+  ok(db.notifications.some((n) => T.entrantPlayerIds(db, t, node2.entrantAId).includes(n.userId) && n.title === 'Waiting for staff'), 'the ready player is told it waits for staff');
+  // Long review: hours later (and an old 5-minute deadline from before the change) still nothing.
+  node2.reviewOpenedAt = iso(-6 * 3600000); node2.reviewUntil = iso(-6 * 3600000);
+  const matchesBefore = db.matches.length;
+  for (let i = 0; i < 5; i++) T.syncTournament(db, t);
+  ok(node2.status === 'staff_review' && !node2.winnerEntrantId && node2.matchId === m2.id && db.matches.length === matchesBefore, 'hours later: no winner, no new match, no restarted deadline');
+  ok(staffNotes() === 1 && t.needsAdmin === true, 'no repeated staff alerts; still flagged');
+  // Restart: the saved data reloaded behaves the same.
+  const reloaded = JSON.parse(JSON.stringify(db)); store.normalizeDb(reloaded);
+  const t2 = reloaded.tournaments.find((x) => x.id === t.id), n2 = t2.bracketStages[0].matches.find((x) => x.id === node2.id);
+  T.syncTournament(reloaded, t2); T.syncTournament(reloaded, t2);
+  ok(n2.status === 'staff_review' && !n2.winnerEntrantId, 'after a restart the pairing still waits for staff');
+  // Other matches go on meanwhile (bracket integrity): the first pairing's new match finishes.
+  const otherNode = t.bracketStages[0].matches.find((x) => x.id === node.id);
+  const otherMatch = db.matches.find((x) => x.id === otherNode.matchId);
+  Object.assign(otherMatch, { status: 'settled', winnerId: T.entrantCaptainId(db, t, otherNode.entrantAId), settledAt: iso() });
   T.syncTournament(db, t);
-  ok(node2.winnerEntrantId === node2.entrantAId, 'after 5 minutes the ready side goes through');
+  ok(otherNode.winnerEntrantId === otherNode.entrantAId && node2.status === 'staff_review', 'other results are recorded while the review waits');
+  // Staff decide (the tournament page's Record result); a second decision is refused.
+  const html = require('../lib/tournamenthtml').tournamentDetailPage(db, U(db, 99), t);
+  ok(/Awaiting staff review/.test(html) && html.includes('/bracket/' + node2.id + '/winner'), 'the staff page shows the pending case and its decision form');
+  ok(T.forceBracketWinner(db, t, node2.id, node2.entrantAId, 'no', U(db, 99).id).error, 'a reason is required');
+  ok(T.forceBracketWinner(db, t, node2.id, node2.entrantAId, 'Opponent did not show up', U(db, 99).id).ok !== false && node2.winnerEntrantId === node2.entrantAId, 'staff decision recorded');
+  ok(/already has a winner/.test(T.forceBracketWinner(db, t, node2.id, node2.entrantBId, 'Changed my mind', U(db, 98).id).error || ''), 'a second, concurrent decision is refused');
+  T.syncTournament(db, t);
+  ok(node2.winnerEntrantId === node2.entrantAId && db.auditLog.some((a) => a.action === 'tournament_bracket_force_result' && a.targetId === t.id), 'the decision stays and is audited');
 }
 
 // ---- 8. replacement: double elimination uses this stage's bye holder ----
@@ -327,9 +353,39 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   const m = liveOf(db, t, 1);
   ok(!T.hostLinkWatch(db), 'no alert right away');
   m.hostSelectedAt = iso(-3.5 * 60000);
+  const before = { host: m.hostUserId, side: m.hostSide, deadline: m.readyExpiresAt, status: m.status, creator: m.creatorId, joiner: m.joinerId, matches: db.matches.length, node: JSON.stringify(t.bracketStages[0].matches) };
   ok(T.hostLinkWatch(db) && db.notifications.some((n) => n.type === 'tournament_staff' && n.title === 'Host link missing'), 'staff alerted after 3 minutes');
   ok(!T.hostLinkWatch(db), 'alerted once');
-  ok(m.hostUserId === (m.hostSide === 'A' ? m.creatorId : m.joinerId), 'host did not change (owner decision 4)');
+  for (let i = 0; i < 3; i++) { T.syncTournament(db, t); T.hostLinkWatch(db); }
+  ok(m.hostUserId === before.host && m.hostSide === before.side, 'host kept: no transfer to the other side, no re-roll');
+  ok(m.readyExpiresAt === before.deadline && m.status === before.status, 'the official match timer is not restarted');
+  ok(m.creatorId === before.creator && m.joinerId === before.joiner && db.matches.length === before.matches && JSON.stringify(t.bracketStages[0].matches) === before.node, 'bracket order and match unchanged');
+  ok(!db.notifications.some((n) => n.title === 'Host link missing' && n.type !== 'tournament_staff'), 'only staff get the missing-link alert');
+}
+
+// ---- 12. 2v2 random host: one team picked at random, that team's captain hosts, stable ----
+{
+  const db = world(4);
+  const team = (id, owner, mate) => ({ id, name: 'Team ' + id, ownerId: U(db, owner).id, memberIds: [U(db, owner).id, U(db, mate).id], roles: {}, maxMembers: 2, createdAt: iso() });
+  db.teams = [team('team_h1', 1, 2), team('team_h2', 3, 4)];
+  const sides = { A: 0, B: 0 };
+  for (let i = 0; i < 60; i++) {
+    const t = cup(db, { mode: '2v2', maxEntrants: 2 });
+    T.registerEntrant(db, t, U(db, 1), 'team_h1'); T.registerEntrant(db, t, U(db, 3), 'team_h2');
+    if (i === 0) ok(t.entrants.map((e) => e.id).join() === 'team_h1,team_h2', 'both teams registered');
+    T.startTournament(db, t);
+    const m = db.matches.find((x) => x.tournamentId === t.id);
+    const node = t.bracketStages[0].matches.find((x) => x.matchId === m.id);
+    const captainOf = (entrantId) => T.entrantCaptainId(db, t, entrantId);
+    const expected = captainOf(m.hostSide === 'A' ? node.entrantAId : node.entrantBId);
+    if (i === 0) {
+      ok(m.hostUserId === expected && [U(db, 1).id, U(db, 3).id].includes(m.hostUserId), 'the picked team\'s captain (designated host) hosts');
+      ok(![U(db, 2).id, U(db, 4).id].includes(m.hostUserId), 'never a non-captain teammate');
+      const h = m.hostUserId; T.syncTournament(db, t); ok(m.hostUserId === h, 'stable for the match');
+    }
+    sides[m.hostSide]++;
+  }
+  ok(sides.A > 10 && sides.B > 10, '2v2: both teams get picked (' + sides.A + '/' + sides.B + ')');
 }
 
 console.log('discord tournaments smoke passed (' + checks + ' checks)');

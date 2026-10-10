@@ -6681,3 +6681,4 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 .gw-prize-gift{flex-wrap:wrap;row-gap:2px}
 .gw-prize-gift b{font-size:17px;line-height:1.25}
 .gw-prize-gift small{flex-basis:100%;padding-left:30px}
+.td-review-tag{justify-self:start;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(245,165,36,.16);color:#f5c76a}

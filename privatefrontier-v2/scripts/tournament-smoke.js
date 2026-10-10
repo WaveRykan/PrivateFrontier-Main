@@ -592,16 +592,18 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.equal(v9.applyDeadlines(db,match),true);
   assert.equal(match.status,'cancelled');
   tournaments.syncTournament(db,t);
-  // Owner decision (October 2026): with no fair replacement (single elimination, no reserve
-  // list) staff get 5 minutes to decide before the forfeit applies.
+  // Owner decision (final): with no fair replacement (single elimination, no reserve list) the
+  // pairing waits for a staff decision with no time limit; nothing is decided automatically.
   const node=t.bracketStages[0].matches.find(n=>n.matchId===match.id);
-  assert.equal(node.status,'staff_review','no replacement: the pairing waits for staff first');
+  assert.equal(node.status,'staff_review','no replacement: the pairing waits for staff');
   assert.equal(t.status,'running');
+  node.reviewOpenedAt=new Date(Date.now()-86400000).toISOString();
+  tournaments.syncTournament(db,t);tournaments.syncTournament(db,t);
+  assert.equal(t.status,'running','a day later it still waits for staff');
+  assert.ok(!node.winnerEntrantId);
+  assert.ok(!tournaments.forceBracketWinner(db,t,node.id,match.joinerId,'Opponent did not show up','usr_admin').error);
   tournaments.syncTournament(db,t);
-  assert.equal(t.status,'running','still waiting inside the 5 minutes');
-  node.reviewUntil=new Date(Date.now()-1000).toISOString();
-  tournaments.syncTournament(db,t);
-  assert.equal(t.status,'completed','the ready player goes through on a no-show forfeit');
+  assert.equal(t.status,'completed','staff decided: the ready player goes through');
   assert.equal(t.championEntrantId,match.joinerId);
 
   const db2=seed();

@@ -1440,9 +1440,9 @@ function noShowWinner(db, tournament, node, match) {
 //   - Swiss: the player who has this round's bye, if they have not met the ready side yet.
 //   - Ladders: the ready side goes back to the front of the queue (see syncLadderMatches).
 // Round robin, groups and later bracket rounds never replace. Without a substitute the pairing
-// waits up to 5 minutes for staff, then the usual no-show forfeit applies. The missing side is
-// out of the tournament (no_show). Completed results are never changed.
-const REPLACEMENT_REVIEW_MS = 5 * 60000;
+// waits for staff with no time limit (owner decision, final): nothing is decided automatically
+// and no deadline restarts; staff record the result (or disqualify) on the tournament page. A
+// replaced missing side is out of the tournament (no_show). Completed results are never changed.
 const MAX_RESERVES = 8;
 const LIVE_MATCH = new Set(['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review']);
 function busyPlayerIds(db) {
@@ -1551,7 +1551,7 @@ function replaceMissingSide(db, tournament, stage, node, match, keepId) {
   node.replacedMatchIds = [...(node.replacedMatchIds || []), match.id];
   node.replacements = [...(node.replacements || []), { at: now(), missingEntrantId: missingId, newEntrantId: newId, kind: found.kind, oldMatchId: match.id }];
   if (node.entrantAId === missingId) node.entrantAId = newId; else node.entrantBId = newId;
-  Object.assign(node, { matchId: null, status: 'pending', reviewUntil: null, reviewForfeitWinnerId: null, issue: null });
+  Object.assign(node, { matchId: null, status: 'pending', reviewUntil: null, reviewOpenedAt: null, reviewForfeitWinnerId: null, issue: null });
   const fresh = createTournamentMatch(db, tournament, stage, node);
   addMatchEvent(match, 'tournament_replaced', entrantName(db, tournament, missingId) + ' did not ready up in time and was replaced. ' + (fresh ? 'A new match was created.' : ''), null, { tournamentId: tournament.id, newMatchId: fresh?.id || null });
   if (fresh) fresh.replacesMatchId = match.id;
@@ -1563,10 +1563,12 @@ function replaceMissingSide(db, tournament, stage, node, match, keepId) {
   return fresh || node;
 }
 
-// Staff are told once when a pairing is waiting for them.
+// Staff are told once when a pairing is waiting for them; the players are told it waits.
 function askStaffAboutNoShow(db, tournament, node, keepId) {
   const roles = require('./roles');
-  for (const s of roles.staffWith(db, 'tournaments')) notify(db, s.id, 'tournament_staff', 'No-show needs a decision', tournament.title + ': ' + entrantName(db, tournament, keepId) + ' was ready but the opponent did not show up and no fair replacement exists. Decide within 5 minutes, otherwise ' + entrantName(db, tournament, keepId) + ' goes through.', '/tournaments/' + tournament.id);
+  const missingId = keepId === node.entrantAId ? node.entrantBId : node.entrantAId;
+  for (const s of roles.staffWith(db, 'tournaments')) notify(db, s.id, 'tournament_staff', 'No-show needs a decision', tournament.title + ': ' + entrantName(db, tournament, keepId) + ' was ready but ' + entrantName(db, tournament, missingId) + ' did not ready up and no fair replacement exists. The pairing waits for a staff decision.', '/tournaments/' + tournament.id);
+  for (const uid of entrantPlayerIds(db, tournament, keepId)) notify(db, uid, 'tournament', 'Waiting for staff', 'Your opponent in ' + tournament.title + ' did not ready up and no replacement is available. Staff will decide this match; you do not need to do anything.', '/tournaments/' + tournament.id);
 }
 
 function resolveStageNodeFromMatch(db, tournament, stage, node, match) {
@@ -1587,22 +1589,18 @@ function resolveStageNodeFromMatch(db, tournament, stage, node, match) {
   if (['cancelled','no_contest'].includes(String(match.status)) && node.status !== 'needs_admin') {
     const forfeitWinner = noShowWinner(db, tournament, node, match);
     if (forfeitWinner) {
-      // First time: try a fair replacement; otherwise wait up to 5 minutes for staff.
-      if (!node.reviewUntil) {
-        if (replaceMissingSide(db, tournament, stage, node, match, forfeitWinner)) return true;
-        node.status = 'staff_review';
-        node.reviewUntil = new Date(Date.now() + REPLACEMENT_REVIEW_MS).toISOString();
-        node.reviewForfeitWinnerId = forfeitWinner;
-        node.issue = 'No-show and no fair replacement: decide within 5 minutes, otherwise ' + entrantName(db, tournament, forfeitWinner) + ' goes through.';
-        addMatchEvent(match, 'tournament_review', 'No fair replacement is available. Staff have 5 minutes to decide; otherwise ' + entrantName(db, tournament, forfeitWinner) + ' goes through.', null, { tournamentId: tournament.id });
-        askStaffAboutNoShow(db, tournament, node, forfeitWinner);
-        return true;
-      }
-      if (Date.now() < Date.parse(node.reviewUntil)) return false;
-      const reason = 'No-show forfeit: ' + entrantName(db, tournament, forfeitWinner === node.entrantAId ? node.entrantBId : node.entrantAId) + ' did not ready up in time';
-      addMatchEvent(match, 'tournament_forfeit', reason + '. ' + entrantName(db, tournament, forfeitWinner) + ' goes through.', null, { tournamentId: tournament.id });
-      if ((stage?.kind || 'elimination') === 'elimination') return markBracketResult(db, tournament, stage, node, forfeitWinner, reason);
-      return recordStandingResult(db, tournament, stage, node, forfeitWinner, reason);
+      // First time: try a fair replacement; otherwise the pairing waits for staff (no timeout:
+      // only a staff decision through forceBracketWinner or a disqualification moves it on).
+      if (node.status === 'staff_review' || node.reviewOpenedAt) return false;
+      if (replaceMissingSide(db, tournament, stage, node, match, forfeitWinner)) return true;
+      node.status = 'staff_review';
+      node.reviewOpenedAt = now();
+      node.reviewForfeitWinnerId = forfeitWinner;
+      node.issue = 'No-show and no fair replacement: ' + entrantName(db, tournament, forfeitWinner) + ' was ready. Waiting for a staff decision.';
+      tournament.needsAdmin = true;
+      addMatchEvent(match, 'tournament_review', 'No fair replacement is available. Staff will decide this match.', null, { tournamentId: tournament.id });
+      askStaffAboutNoShow(db, tournament, node, forfeitWinner);
+      return true;
     }
     node.status = 'needs_admin';
     node.issue = 'Match ended without a winner.';
@@ -1687,7 +1685,7 @@ function syncLadderMatches(db, tournament) {
 }
 
 function refreshTournamentNeedsAdmin(tournament) {
-  const stageIssue = (tournament.bracketStages || []).some((stage) => (stage.matches || []).some((node) => node.status === 'needs_admin'));
+  const stageIssue = (tournament.bracketStages || []).some((stage) => (stage.matches || []).some((node) => node.status === 'needs_admin' || (node.status === 'staff_review' && !node.winnerEntrantId)));
   const ladderIssue = (tournament.ladderMatches || []).some((node) => node.status === 'needs_admin');
   tournament.needsAdmin = Boolean(stageIssue || ladderIssue || tournament.phaseIssue);
   return tournament.needsAdmin;
@@ -2289,7 +2287,7 @@ function hostLinkWatch(db, nowMs = Date.now()) {
 }
 
 module.exports = {
-  REPLACEMENT_REVIEW_MS, MAX_RESERVES, eligibleTeamForRegistration, joinReserve, leaveReserve, reserveList, reservePlayerIds, reservesAllowed, replacementFor, hostLinkWatch, busyPlayerIds,
+  MAX_RESERVES, eligibleTeamForRegistration, joinReserve, leaveReserve, reserveList, reservePlayerIds, reservesAllowed, replacementFor, hostLinkWatch, busyPlayerIds,
   fundPrize, prizeTotal, releasePrize, payUnpaidPrizes,
   FORMAT_LABELS,
   PRIZE_PRESETS,
