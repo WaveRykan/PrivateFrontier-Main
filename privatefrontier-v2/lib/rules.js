@@ -3,7 +3,7 @@
 // Admin → Platform → Games (one rule per line).
 const GENERAL_RULES = [
   'Join the host\'s Roblox server within 7 minutes of the match start. If a player has not joined in time, the other side can call staff (or use the no-show claim where the match offers one). Staff review it and may award the match to the side that was present.',
-  'If a player goes AFK or disconnects mid-game, the game can be paused for up to 6 minutes. After that, the game must continue or the missing player forfeits.',
+  'Once a match starts, players must finish it. There is no pause or extra time for a player who goes AFK or disconnects: the match continues, and that player is responsible for any rounds or points lost.',
   'If a player linked a game account with the wrong platform or name, they have 5 minutes to fix it from the moment a staff member arrives.',
   'Cheating, exploiting, unauthorized scripts, and any software providing an unfair competitive advantage are strictly prohibited.',
   'Players must record sufficient match evidence when requested by staff. Fake, edited, or misleading evidence is prohibited.',

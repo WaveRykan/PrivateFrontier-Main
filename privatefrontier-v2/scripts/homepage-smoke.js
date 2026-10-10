@@ -122,6 +122,7 @@ assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the la
   assert.ok(/staff are called/.test(rules.generalRules(d)[9]) && !/cancelled/.test(rules.generalRules(d)[9]), 'the ready rule matches the system (staff are called, nothing cancelled)');
   assert.equal(rules.gameRules(d, 'frontier').length, 10, 'ten game rules');
   assert.ok(/TokenBlox randomly selects the host/.test(rules.gameRules(d, 'frontier')[0]) && !/always the host/.test(page), 'the host rule matches random tournament hosts');
+  assert.ok(!/paused|6 minutes/.test(rules.generalRules(d).join(' ')) && /no pause or extra time/.test(rules.generalRules(d)[1]), 'no AFK pause: a started match must be finished');
   assert.ok(!/you forfeit\./.test(rules.generalRules(d)[0]) && /7 minutes/.test(rules.generalRules(d)[0]), 'rule 1 matches what the system does (staff review, no automatic forfeit)');
   const old = defaultDb();
   old.settings.generalRules = rules.PREVIOUS_DEFAULTS.general[0].slice();
@@ -131,6 +132,35 @@ assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the la
   assert.equal(rules.gameRules(old, 'frontier').length, 10, 'a stored copy of the old game rules moves to the new list');
   const edited = defaultDb(); edited.settings.games[0].rules = ['Our own rule']; normalizeDb(edited);
   assert.deepEqual(rules.gameRules(edited, 'frontier'), ['Our own rule'], 'a list staff edited is never replaced');
+}
+
+// Owner pick F1 (S1 stat tiles + H1 steps + W2 features), October 2026: every card opens the How it
+// works tab inside Legal; step 1 links to Roblox verification (guests are asked to log in first).
+{
+  const html = require('../lib/html');
+  const legal = require('../lib/legal');
+  const d = defaultDb(); normalizeDb(d);
+  const guest = html.dashboardPage(d, null);
+  assert.ok(/data-guest="1"/.test(guest), 'guests get the same Home, as a guest page');
+  assert.equal((guest.match(/class="home-stat-tiles"/g) || []).length, 1);
+  for (const label of ['Players Online', 'Matches Played', 'Tokens Won', 'Active Matches']) assert.ok(guest.includes('<small>' + label + '</small>'), label + ' tile');
+  assert.equal((guest.match(/class="hw-step /g) || []).length, 3, 'three steps');
+  assert.equal((guest.match(/class="hw-feature /g) || []).length, 4, 'four feature cards');
+  const links = [...guest.matchAll(/class="hw-(?:more|feature[^"]*)" href="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(links.length === 7 && links.every((h) => /^\/how-it-works#(verify|play|tokens|disputes)$/.test(h)), 'every card opens the How it works tab: ' + links.join(' '));
+  assert.ok(/<a class="hw-verify" href="\/connections\/roblox" data-login-required>Verify now<\/a>/.test(guest), 'guests: Verify now asks them to log in');
+  assert.ok(/class="home-primary-button" href="\/matches" data-login-required/.test(guest), 'guests: Play Now asks them to log in');
+  const player = { id: 'usr_p', username: 'Pl', displayName: 'Pl', discordId: '1', connections: {}, streamerMode: {}, notificationPreferences: {} };
+  const signed = html.dashboardPage(d, player);
+  assert.ok(/<a class="hw-verify" href="\/connections\/roblox">Verify now<\/a>/.test(signed) && !/data-login-required/.test(signed), 'signed in without Roblox: Verify now opens verification');
+  const linked = html.dashboardPage(d, { ...player, connections: { roblox: { connected: true } } });
+  assert.ok(/class="hw-verified"/.test(linked) && !/hw-verify"/.test(linked), 'already verified: no button');
+  assert.ok(!/how-it-works/.test(linked.replace(/<main[\s\S]*<\/main>/, '')), 'How it works is not in the menu, sidebar or footer');
+  const page = legal.howItWorksPage(null);
+  for (const id of ['verify', 'play', 'tokens', 'fair', 'disputes', 'about']) assert.ok(page.includes('<section class="legal-section" id="' + id + '">'), 'section ' + id);
+  assert.ok(/class="active" href="\/how-it-works" aria-current="page">How it works</.test(page), 'fourth Legal tab, active');
+  assert.ok(/href="\/how-it-works">How it works</.test(legal.termsPage(null)) && /href="\/how-it-works"[^>]*>How it works</.test(html.rulesPage(d, null)), 'the tab is on Terms and Rules too');
+  assert.ok(/binding documents/.test(page), 'says the Terms, Privacy Policy and Rules are binding');
 }
 
 console.log('TokenBlox homepage smoke test passed');

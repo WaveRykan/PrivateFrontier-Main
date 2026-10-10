@@ -7,9 +7,10 @@ const { esc } = base;
 const CONTACT = 'tokenbloxcontact@gmail.com';
 
 function legalLayout({ user, title, eyebrow, intro, sections, active }) {
-  const toc = sections.map((s, i) => `<a href="#s${i + 1}">${i + 1}. ${esc(s.title)}</a>`).join('');
-  const body = sections.map((s, i) => `<section class="legal-section" id="s${i + 1}"><h2><span>${i + 1}.</span> ${esc(s.title)}</h2>${s.html}</section>`).join('');
-  const tabs = [['terms', '/terms', 'Terms of Service'], ['privacy', '/privacy', 'Privacy Policy'], ['rules', '/rules', 'Rules']]
+  const anchor = (s, i) => s.id || 's' + (i + 1);
+  const toc = sections.map((s, i) => `<a href="#${anchor(s, i)}">${i + 1}. ${esc(s.title)}</a>`).join('');
+  const body = sections.map((s, i) => `<section class="legal-section" id="${anchor(s, i)}"><h2><span>${i + 1}.</span> ${esc(s.title)}</h2>${s.html}</section>`).join('');
+  const tabs = [['terms', '/terms', 'Terms of Service'], ['privacy', '/privacy', 'Privacy Policy'], ['rules', '/rules', 'Rules'], ['how', '/how-it-works', 'How it works']]
     .map(([key, href, label]) => `<a class="${active === key ? 'active' : ''}" href="${href}"${active === key ? ' aria-current="page"' : ''}>${label}</a>`).join('');
   return base.layout({ title, user, body: `<main class="${user ? 'app-shell' : 'access-shell legal-guest'} legal-shell">
     <header class="legal-head"><div class="eyebrow">${esc(eyebrow)}</div><h1>${esc(title)}</h1><nav class="legal-tabs" aria-label="Legal pages">${tabs}</nav>${intro ? `<p class="legal-intro">${intro}</p>` : ''}</header>
@@ -169,4 +170,40 @@ function privacyPage(user) {
     intro: 'Plain-English summary: we use your Discord and linked-account details to run TokenBlox and keep it fair. We never sell your data, and you can ask to see or delete it any time.' });
 }
 
-module.exports = { termsPage, privacyPage, legalLayout, CONTACT };
+// How it works: the fourth Legal tab, opened from the Home cards (owner request, October 2026:
+// reachable inside Legal only, never from the menu, sidebar or footer). A plain overview that
+// only states what the Terms and Rules already say; they stay the binding documents.
+function howItWorksPage(user) {
+  return legalLayout({ user, title: 'How TokenBlox works', eyebrow: 'Legal', active: 'how',
+    intro: 'A short overview of how TokenBlox works. The <a href="/terms">Terms of Service</a>, <a href="/privacy">Privacy Policy</a> and <a href="/rules">Rules</a> are the binding documents; where this page differs, they apply.',
+    sections: [
+      { id: 'verify', title: 'Getting verified', html: ul([
+        'TokenBlox is for players aged 18 or older.',
+        'You sign in with your Discord account and must be a member of the TokenBlox Discord server.',
+        'Before you can play, you link your Roblox account through Bloxlink. Your TokenBlox username follows your Roblox username.',
+        'Each person may have one TokenBlox account. Accounts may not be shared.',
+        'TokenBlox may ask you to confirm your age or identity at any time.']) },
+      { id: 'play', title: 'Matches and tournaments', html: ul([
+        'You can create or join 1v1 and 2v2 matches, and register for tournaments while registration is open.',
+        'Matches are played on the host\'s Roblox private server. The match room shows who the host is.',
+        'Each side reports the result in the match room. Disputed results are reviewed by staff.',
+        'The <a href="/rules">Rules</a> apply to every match and tournament.']) },
+      { id: 'tokens', title: 'Tokens and prizes', html: ul([
+        'Tokens are added to your balance after a match or tournament result is confirmed.',
+        'Staff may hold, review or correct a result while a match is disputed or under review.',
+        'Tokens are for use on TokenBlox and are governed by the <a href="/terms">Terms of Service</a>.',
+        'Some features depend on your location and may not be available everywhere.']) },
+      { id: 'fair', title: 'Fair play', html: ul([
+        'Cheating, exploiting, match fixing and account sharing are not allowed. The full list is in the <a href="/rules">Rules</a>.',
+        'TokenBlox reviews matches and accounts and may act under the Rules and the Terms of Service, including reversing results or restricting accounts.']) },
+      { id: 'disputes', title: 'Disputes and support', html: ul([
+        'If something goes wrong in a match, press Call staff in the match room.',
+        'Staff review the evidence and decide the match. Keep your recording until the match is settled.',
+        'For anything else, open a ticket on the Support page.']) },
+      { id: 'about', title: 'About this page', html: ul([
+        'This page is a general overview. The Terms of Service, Privacy Policy and Rules are the binding documents; where this page differs, they apply.',
+        'TokenBlox may update this page at any time.']) }
+    ] });
+}
+
+module.exports = { termsPage, privacyPage, howItWorksPage, legalLayout, CONTACT };

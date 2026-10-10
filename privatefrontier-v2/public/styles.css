@@ -6723,3 +6723,49 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 .game-row:not(.add){grid-template-columns:minmax(0,1.1fr) minmax(0,.8fr) minmax(0,1fr) minmax(0,1.3fr) auto auto auto}
 .game-row .game-roblox-status{grid-column:1/-1;margin:0;font-size:13px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
 @media(max-width:760px){.game-row:not(.add){grid-template-columns:1fr}}
+
+/* Home: stat tiles, How it works steps and feature cards (owner pick F1 = S1 + H1 + W2, October
+   2026). Every card opens the How it works tab inside Legal. 4 tiles → 4 / 2 + 2; 3 steps → 3 / 1;
+   4 features → 4 / 2 + 2 / 1. */
+.home-dashboard .tone-green{--t:var(--home-green,#38d87f);--ts:rgba(56,216,127,.1)}
+.home-dashboard .tone-cyan{--t:var(--neon);--ts:rgba(0,229,255,.09)}
+.home-dashboard .tone-gold{--t:var(--home-gold,#ffc400);--ts:rgba(255,196,0,.1)}
+.home-dashboard .tone-purple{--t:#a67bff;--ts:rgba(166,123,255,.12)}
+.hw-badge{width:44px;height:44px;display:grid;place-items:center;flex:none;border-radius:12px;background:var(--ts);color:var(--t);border:1px solid color-mix(in srgb,var(--t) 35%,transparent)}
+.hw-badge svg{width:22px;height:22px}
+.hw-badge .pf-token-icon{width:24px;height:24px}
+.home-stat-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;width:100%;max-width:880px;margin:24px 0 18px}
+.home-stat-tiles>div{display:grid;grid-template-columns:44px minmax(0,1fr);align-items:center;gap:12px;padding:14px 16px;border-radius:14px;border:1px solid var(--hairline,rgba(255,255,255,.08));background:#16171c;text-align:left}
+.home-stat-tiles b{display:flex;align-items:center;gap:7px;color:#fff;font-size:20px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.home-stat-tiles small{display:block;color:#8f909a;font-size:12px}
+.hw-live{width:7px;height:7px;border-radius:50%;background:var(--home-green,#38d87f);box-shadow:0 0 8px var(--home-green,#38d87f)}
+.hw-band{width:100%;margin-top:28px;padding-top:24px;border-top:1px solid var(--hairline,rgba(255,255,255,.08));display:grid;gap:16px;text-align:left}
+.hw-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.hw-head h3{margin:0;color:#fff;font-size:20px;font-weight:800}
+.hw-head span{color:#8f909a;font-size:13px}
+.hw-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:30px;align-items:stretch}
+.hw-step{position:relative;display:grid;align-content:start;gap:10px;padding:18px;border-radius:14px;border:1px solid color-mix(in srgb,var(--t) 30%,transparent);background:linear-gradient(160deg,var(--ts),rgba(255,255,255,.02));transition:transform .18s,border-color .18s}
+.hw-step:hover{transform:translateY(-2px);border-color:var(--t)}
+.hw-step:not(:last-child)::before{content:"›";position:absolute;right:-22px;top:50%;transform:translateY(-50%);color:var(--neon);font-size:26px;font-weight:700;pointer-events:none}
+.hw-num{position:absolute;top:14px;right:16px;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--t);color:var(--t);font-weight:800;font-size:12px}
+.hw-step h4,.hw-feature h4{margin:0;color:#fff;font-size:16px;font-weight:700}
+.hw-step p,.hw-feature p{margin:0;color:#a3a5ac;font-size:13px;line-height:1.5}
+.hw-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:auto}
+.hw-more{display:inline-flex;align-items:center;gap:6px;color:var(--neon);font-size:13px;font-weight:700}
+/* The whole step card opens its Legal section; Verify now sits above that link. */
+.hw-step .hw-more::after{content:"";position:absolute;inset:0;border-radius:14px}
+.hw-verify,.hw-verified{position:relative;z-index:1;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 14px;border-radius:999px;font-size:13px;font-weight:700}
+.hw-verify{background:var(--t);color:#04140b}
+.hw-verify:hover{filter:brightness(1.08)}
+.hw-verified{border:1px solid color-mix(in srgb,var(--t) 45%,transparent);color:var(--t)}
+.hw-verified svg{width:16px;height:16px}
+.hw-features{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.hw-feature{display:grid;align-content:start;gap:10px;padding:18px;border-radius:14px;background:#16171c;border:1px solid var(--hairline,rgba(255,255,255,.08));transition:border-color .18s}
+.hw-feature:hover{border-color:var(--t)}
+.hw-feature .hw-more{margin-top:auto}
+@media(max-width:900px){.hw-features,.home-stat-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.hw-steps{grid-template-columns:1fr;gap:12px}.hw-step:not(:last-child)::before{content:none}}
+@media(max-width:520px){.hw-features{grid-template-columns:1fr}.home-stat-tiles>div{grid-template-columns:36px minmax(0,1fr);gap:10px;padding:12px}.home-stat-tiles .hw-badge{width:36px;height:36px;border-radius:10px}.home-stat-tiles b{font-size:17px}}
+@media (prefers-reduced-motion:reduce){.hw-step{transition:none}.hw-step:hover{transform:none}}
+/* How it works (Legal): the section a Home card opened is highlighted. */
+.legal-section:target,.legal-section.is-target{margin:0 -14px;padding:18px 14px;border-radius:12px;background:var(--neon-soft);box-shadow:inset 0 0 0 1px var(--neon-line)}

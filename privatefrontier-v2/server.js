@@ -222,7 +222,7 @@ function viewerOrGuest(req, res, db) {
 // Signed-out visitors who open something that needs an account are never sent to Discord on
 // their own: they stay on a public page and see the "Login Required" pop-up (public/app.js),
 // whose Login button remembers what they wanted (?next=).
-const GUEST_PAGES = /^\/(tournaments(\/trn_[a-f0-9]+)?|leaderboard|rules|terms|privacy)?$/;
+const GUEST_PAGES = /^\/(tournaments(\/trn_[a-f0-9]+)?|leaderboard|rules|terms|privacy|how-it-works)?$/;
 function returnPath(value) {
   const v = String(value || '');
   if (!security.isLocalPath(v) || /^\/(auth\/|logout|login|session\/|api\/)/.test(v)) return '';
@@ -1623,7 +1623,7 @@ async function handler(req, res) {
   if (req.method === 'GET' && pathname === '/') {
     const auth = currentUser(req, db);
     if (auth.user) return redirect(res, '/dashboard' + url.search);
-    return send(res, 200, views.guestHomePage(db, url.searchParams.get('msg') || ''));
+    return send(res, 200, views.dashboardPage(db, null, url.searchParams.get('msg') || ''));
   }
 
   if (req.method === 'GET' && ['/access', '/register'].includes(pathname)) {
@@ -2368,16 +2368,17 @@ async function handler(req, res) {
     return redirect(res, '/support/' + request.id + '?msg=' + encodeURIComponent('Reopen request submitted for staff review.'));
   }
 
-  // Rules, Terms and Privacy are linked from every footer, so anyone can read them. A
-  // signed-in player in good standing still gets the normal sidebar around them.
-  if (req.method === 'GET' && ['/rules', '/terms', '/privacy'].includes(pathname)) {
+  // Rules, Terms and Privacy are linked from every footer, so anyone can read them; How it works
+  // is the fourth Legal tab (reached from the Home cards and the Legal tabs only). A signed-in
+  // player in good standing still gets the normal sidebar around them.
+  if (req.method === 'GET' && ['/rules', '/terms', '/privacy', '/how-it-works'].includes(pathname)) {
     const viewer = currentUser(req, db).user;
     let user = null;
     if (viewer && viewer.discordId && !viewer.bannedAt && viewer.accountStanding !== 'suspended') {
       const auth = requireUser(req, res, db); if (!auth) return;
       user = auth.user;
     }
-    const page = pathname === '/terms' ? legal.termsPage(user) : pathname === '/privacy' ? legal.privacyPage(user) : views.rulesPage(db, user);
+    const page = pathname === '/terms' ? legal.termsPage(user) : pathname === '/privacy' ? legal.privacyPage(user) : pathname === '/how-it-works' ? legal.howItWorksPage(user) : views.rulesPage(db, user);
     return send(res, 200, page);
   }
 

@@ -859,6 +859,8 @@
     // A Cloudflare challenge can only be solved by a normal page load.
     if (page.challenge) return full(href);
     const url = new URL(page.url, location.href);
+    // The response address never carries the link's #section; keep it (How it works cards).
+    if (!url.hash) url.hash = new URL(href, location.href).hash;
     if (url.origin !== location.origin || !/text\/html/i.test(page.type)) return full(url.href);
     const doc = new DOMParser().parseFromString(page.html, 'text/html');
     const pageNonce = (/'nonce-([^']+)'/.exec(page.csp) || [])[1] || '';
@@ -898,7 +900,8 @@
       old.replaceWith(s);
     });
     const target = url.hash && document.getElementById(decodeURIComponent(url.hash.slice(1)));
-    if (target) target.scrollIntoView(); else window.scrollTo(0, scroll || 0);
+    // pushState does not update CSS :target, so the opened section is marked by hand.
+    if (target) { target.classList.add('is-target'); target.scrollIntoView(); } else window.scrollTo(0, scroll || 0);
     document.dispatchEvent(new CustomEvent('pf:page'));
     barDone();
   }
