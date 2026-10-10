@@ -6915,3 +6915,44 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 .token-pop-foot a:hover,.token-pop-foot a:focus-visible{background:rgba(0,229,255,.08);color:var(--neon);text-decoration:underline;text-underline-offset:3px}
 .token-pop-foot a:focus-visible{outline:2px solid var(--neon);outline-offset:-2px}
 .tip-final span{font-size:13px}
+
+/* Token coin (owner pick, October 2026: design 3 with "TB"): a solid gold face with a light
+   inner ring and dark stamped "TB". span.pf-token-icon.pf-token-icon outranks the older
+   per-size and per-page coin rules above. */
+span.pf-token-icon.pf-token-icon{background:linear-gradient(135deg,#fff1a8 0%,#f2b92b 35%,#c8860a 70%,#7a4c00 100%)!important;box-shadow:0 1px 3px rgba(0,0,0,.45),inset 0 0 0 1px rgba(122,76,0,.55)!important;color:#5a3700!important;font-weight:900!important;font-size:calc(var(--coin) * .4)!important;letter-spacing:-.05em!important;text-shadow:0 1px 0 rgba(255,231,160,.6)!important}
+span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);background:none;box-shadow:inset 0 0 0 max(1px,calc(var(--coin) * .025)) rgba(255,241,168,.75)}
+
+/* Wallet pop-up, Buy: everything fits without scrolling on a normal laptop screen. */
+.token-pop-body{gap:12px;padding-bottom:14px}
+.token-packs{gap:6px}
+.token-pack{padding:6px 14px;min-height:50px}
+.token-pack-coin .pf-token-icon{--coin:28px}
+.token-pop-buy{gap:10px}
+.token-pop-note{line-height:1.45}
+
+/* Wallet, layout C (owner pick, October 2026): Tokens beside Buy Tokens, the six Real Money
+   totals in one row, then Withdraw | Transactions. Real Money never scrolls inside. */
+.wallet-head-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wallet-head-bal{display:inline-flex;align-items:center;gap:8px;height:42px;padding:0 14px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:#121218;font-size:15px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.wallet-head-bal .pf-token-icon{--coin:22px}
+.wallet-v2 .wallet-totals{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:0 0 16px;padding:0;border:0}
+.wallet-v2 .wallet-totals>div{display:flex;flex-direction:column;justify-content:center;gap:4px;min-width:0;padding:12px 14px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:#121218}
+.wallet-v2 .wallet-totals dt{font-size:12px;font-weight:600;color:var(--ink-3)}
+.wallet-v2 .wallet-totals dd{margin:0;font-size:20px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.wallet-v2 .wallet-totals>.cash-avail{border-color:rgba(52,199,123,.4);background:rgba(52,199,123,.07)}
+.wallet-v2 .wallet-totals>.cash-avail dd{font-size:20px;color:#e8fff2}
+@media (min-width:1001px){.wallet-cols{grid-template-columns:minmax(0,380px) minmax(0,1fr)}}
+.cash-how{border:1px solid rgba(255,255,255,.08);border-radius:10px;background:rgba(255,255,255,.02)}
+.cash-how summary{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;font-size:13px;font-weight:600;color:var(--ink-2);cursor:pointer;list-style:none}
+.cash-how summary::-webkit-details-marker{display:none}
+.cash-how summary::after{content:"+";font-size:16px;color:var(--ink-3)}
+.cash-how[open] summary::after{content:"−"}
+.cash-how summary:hover,.cash-how summary:focus-visible{color:var(--ink)}
+.cash-how summary:focus-visible{outline:2px solid var(--neon);outline-offset:2px;border-radius:10px}
+.cash-how .cash-note{margin:0;padding:0 12px 12px;font-size:12px;line-height:1.5}
+.wallet-tx .panel-head{align-items:center}
+.wallet-tx-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wallet-tx-filter{margin:0}
+.wallet-tx-filter select{min-width:210px}
+@media (max-width:1200px){.wallet-v2 .wallet-totals{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:560px){.wallet-v2 .wallet-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.wallet-v2 .wallet-totals dd{font-size:17px}.wallet-head-actions{width:100%}.wallet-head-actions .button{flex:1}.wallet-tx-actions,.wallet-tx-filter,.wallet-tx-filter select{width:100%}}
