@@ -82,11 +82,18 @@ async function cloudflareOnly() {
     const host = { host: 'tokenblox.example' };
     const signIn = await send(port, 'GET', '/auth/discord', edge('203.0.113.12', host));
     assert.equal(signIn.status, 303); assert.match(signIn.headers.location, /^https:\/\/discord\.com\/oauth2\/authorize\?/, 'Discord sign-in starts');
+    // Login keeps where the guest was going (Create match, a tournament...), only as a path on this site.
+    const withNext = await send(port, 'GET', '/auth/discord?next=%2Fmatches%2Fcreate', edge('203.0.113.12', host));
+    assert.match([].concat(withNext.headers['set-cookie'] || []).join(' | '), /pf_oauth_next=%2Fmatches%2Fcreate; HttpOnly/, 'Login remembers the intended page');
+    for (const bad of ['%2F%2Fevil.example', 'https%3A%2F%2Fevil.example', '%2Flogout']) {
+      const r = await send(port, 'GET', '/auth/discord?next=' + bad, edge('203.0.113.12', host));
+      assert.match([].concat(r.headers['set-cookie'] || []).join(' | '), /pf_oauth_next=; /, 'Login never returns to ' + decodeURIComponent(bad));
+    }
     const discordBack = await send(port, 'GET', '/auth/discord/callback?code=abc&state=nope', edge('203.0.113.12', host));
     assert.equal(discordBack.status, 303); assert.match(decodeURIComponent(discordBack.headers.location), /^\/login\?message=Discord sign-in expired/, 'the Discord callback is handled by the app (not refused)');
     for (const cb of ['/connections/twitch/callback?code=a&state=b', '/connections/x/callback?code=a&state=b']) {
       const r = await send(port, 'GET', cb, edge('203.0.113.12', host));
-      assert.equal(r.status, 303); assert.equal(r.headers.location, '/login', cb + ' reaches the app');
+      assert.equal(r.status, 303); assert.match(r.headers.location, /^\/\?popup=login_required&popupRef=/, cb + ' reaches the app (guests see Login Required, never a forced sign-in)');
     }
     const loggedInCb = await send(port, 'GET', '/connections/twitch/callback?code=a&state=b', edge('203.0.113.12', { ...host, cookie: 'pf_session=' + sessions.player }));
     assert.match(decodeURIComponent(loggedInCb.headers.location || ''), /That Twitch sign-in expired/, 'a signed-in Twitch callback is handled');
@@ -102,7 +109,7 @@ async function cloudflareOnly() {
     assert.equal(csrf.status, 403);
     let db = readDb(dbFile);
     assert.ok(db.securityEvents.some((e) => e.type === 'csrf_blocked' && e.ip === '203.0.113.10'), 'events record the real visitor address');
-    const page = await send(port, 'GET', '/dashboard', edge('203.0.113.11', { host: 'tokenblox.example', cookie: 'pf_session=' + sessions.player }));
+    const page = await send(port, 'GET', '/matches', edge('203.0.113.11', { host: 'tokenblox.example', cookie: 'pf_session=' + sessions.player }));
     assert.equal(page.status, 200);
     db = readDb(dbFile);
     const vortex = db.users.find((u) => u.id === ids.vortex.id);
@@ -142,10 +149,10 @@ async function cloudflareWithoutLock() {
     assert.equal(last.status, 429);
     assert.notEqual((await send(port, 'GET', '/auth/discord', edge('203.0.113.51'))).status, 429, 'another visitor is not limited by the first one');
     // Bans: an old ban on Railway's internal address blocks nobody; a real address ban works.
-    assert.equal((await send(port, 'GET', '/dashboard', edge('198.51.100.41', { cookie: 'pf_session=' + sessions.player }))).status, 200);
-    assert.equal((await send(port, 'GET', '/dashboard', edge('198.51.100.40', { cookie: 'pf_session=' + sessions.player }))).status, 403, 'a banned real address stays banned');
-    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.player, 'x-real-ip': '198.51.100.40' })).status, 200, 'forging a banned address does nothing');
-    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.rival })).status, 200, 'internal traffic is never caught by an internal-address ban');
+    assert.equal((await send(port, 'GET', '/matches', edge('198.51.100.41', { cookie: 'pf_session=' + sessions.player }))).status, 200);
+    assert.equal((await send(port, 'GET', '/matches', edge('198.51.100.40', { cookie: 'pf_session=' + sessions.player }))).status, 403, 'a banned real address stays banned');
+    assert.equal((await send(port, 'GET', '/matches', { cookie: 'pf_session=' + sessions.player, 'x-real-ip': '198.51.100.40' })).status, 200, 'forging a banned address does nothing');
+    assert.equal((await send(port, 'GET', '/matches', { cookie: 'pf_session=' + sessions.rival })).status, 200, 'internal traffic is never caught by an internal-address ban');
     void ids;
   } finally { stop(child); }
 }
@@ -161,7 +168,7 @@ async function sharedProxyAddress() {
     let last;
     for (let i = 0; i < 601; i++) last = await send(port, 'GET', '/no-such-page', { cookie: 'pf_session=' + sessions.player });
     assert.equal(last.status, 429, 'one player still has a page budget');
-    assert.equal((await send(port, 'GET', '/dashboard', { cookie: 'pf_session=' + sessions.rival })).status, 200, 'another player on the same proxy address is not limited');
+    assert.equal((await send(port, 'GET', '/matches', { cookie: 'pf_session=' + sessions.rival })).status, 200, 'another player on the same proxy address is not limited');
     assert.equal((await send(port, 'GET', '/login')).status, 200, 'guests on the same proxy address are not limited');
     for (let i = 0; i < 30; i++) await send(port, 'GET', '/no-such-page', { cookie: 'pf_session=' + sessions.player });
     assert.equal((await send(port, 'GET', '/login')).status, 200, 'repeated limits never block the shared address');

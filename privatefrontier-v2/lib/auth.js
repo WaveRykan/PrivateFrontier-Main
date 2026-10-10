@@ -20,6 +20,22 @@ function verifyPassword(password, stored) {
 const MAX_SESSIONS_PER_USER = 10;
 function hashToken(token) { return crypto.createHash('sha256').update(String(token || '')).digest('hex'); }
 
+// Session rules (owner decision, October 2026):
+// - Players: for 12 hours after a Discord sign-in, coming back always works (refresh, reopen,
+//   reconnect). After that the session stays only while the player is really there: page loads,
+//   actions, or the heartbeat a visible tab sends while someone is using it (public/app.js). With
+//   no sign of the player for 15 minutes, the session ends. Nothing lasts more than 24 hours.
+// - Staff and above never get the 12-hour window: their session lives only while they are active
+//   (the same 15 minutes), so a copied cookie is useless soon after they leave. Every sign-in goes
+//   through Discord's authorization screen (prompt=consent).
+// A closed tab and a lost connection look the same to the server, so after the window a gap
+// longer than 15 minutes counts as leaving. Sessions never touch matches or money.
+const RECONNECT_WINDOW_MS = 12 * 3600000;
+const PRESENCE_GRACE_MS = 15 * 60000;
+const PLAYER_MAX_MS = 24 * 3600000;
+const STAFF_MAX_MS = 7 * 86400000;
+const PRESENCE_WRITE_MS = 60000; // presence is written at most once a minute
+
 function createSession(db, userId, meta = {}) {
   const token = crypto.randomBytes(32).toString('hex');
   const nowMs = Date.now();
@@ -30,6 +46,7 @@ function createSession(db, userId, meta = {}) {
     const drop = new Set(mine.slice(0, mine.length - MAX_SESSIONS_PER_USER + 1).map((s) => s.id));
     db.sessions = db.sessions.filter((s) => !drop.has(s.id));
   }
+  const staff = Boolean(userById(db, userId)?.isAdmin);
   db.sessions.push({
     id: id('ses'),
     tokenHash: hashToken(token),
@@ -37,31 +54,46 @@ function createSession(db, userId, meta = {}) {
     ip: String(meta.ip || '').slice(0, 120) || null,
     userAgent: String(meta.userAgent || '').slice(0, 300) || null,
     lastSeenAt: now(),
+    presentAt: now(),
     createdAt: now(),
-    expiresAt: new Date(nowMs + 1000 * 60 * 60 * 24 * 7).toISOString()
+    expiresAt: new Date(nowMs + (staff ? STAFF_MAX_MS : PLAYER_MAX_MS)).toISOString()
   });
   return token;
 }
 
-// Staff sessions end after a quiet spell (default 12 hours, Admin -> Security); player
-// sessions after 3 quiet days. Both also end 7 days after sign-in.
-function sessionIdleLimitMs(db, user) {
-  const sec = db?.settings?.security || {};
-  if (user?.isAdmin) return Math.max(1, Number(sec.staffIdleHours || 12)) * 3600000;
-  return Math.max(1, Number(sec.playerIdleDays || 3)) * 86400000;
+// Whether a session may still be used at nowMs. The rules follow the player's current role, so
+// someone made staff mid-session moves to the staff rules at once.
+function sessionAlive(session, user, nowMs = Date.now()) {
+  const created = Date.parse(session.createdAt || session.lastSeenAt || 0) || 0;
+  // presentAt only moves on what a person does. lastSeenAt also moves on background polls, so it
+  // is used only for sessions made before presentAt existed.
+  const present = Math.max(Date.parse(session.presentAt ? session.presentAt : session.lastSeenAt || 0) || 0, created);
+  const staff = Boolean(user?.isAdmin);
+  if (nowMs >= Date.parse(session.expiresAt || 0)) return false;
+  if (nowMs - created >= (staff ? STAFF_MAX_MS : PLAYER_MAX_MS)) return false;
+  if (!staff && nowMs - created < RECONNECT_WINDOW_MS) return true;
+  return nowMs - present <= PRESENCE_GRACE_MS;
 }
 
-function findSession(db, token) {
+// The player did something (a page load, an action, or the heartbeat of a tab in use).
+// Returns true when the session record changed and should be saved.
+function markPresent(session, nowMs = Date.now()) {
+  if (!session) return false;
+  const last = Date.parse(session.presentAt || 0) || 0;
+  if (nowMs - last < PRESENCE_WRITE_MS) return false;
+  session.presentAt = new Date(nowMs).toISOString();
+  return true;
+}
+
+function findSession(db, token, nowMs = Date.now()) {
   if (!token || typeof token !== 'string' || token.length > 200) return null;
   const hash = hashToken(token);
-  const nowMs = Date.now();
   // Looked up by hash instead of scanning every session (same rules as before).
   const session = sessionByHash(db, hash, token).find((s) => (s.tokenHash === hash || (s.token && s.token === token)) && new Date(s.expiresAt).getTime() > nowMs);
   if (!session) return null;
   const user = userById(db, session.userId);
   if (!user) return null;
-  const last = Date.parse(session.lastSeenAt || session.createdAt || 0);
-  if (Number.isFinite(last) && nowMs - last > sessionIdleLimitMs(db, user)) return null;
+  if (!sessionAlive(session, user, nowMs)) return null;
   return { session, user };
 }
 
@@ -101,8 +133,9 @@ function secureFlag() {
   return https ? '; Secure' : '';
 }
 
-function sessionCookie(token) {
-  return `pf_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secureFlag()}`;
+// The cookie lives as long as the longest possible session; the server decides the rest.
+function sessionCookie(token, maxAgeSeconds = PLAYER_MAX_MS / 1000) {
+  return `pf_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureFlag()}`;
 }
 
 function clearSessionCookie() {
@@ -110,6 +143,12 @@ function clearSessionCookie() {
 }
 
 module.exports = {
+  RECONNECT_WINDOW_MS,
+  PRESENCE_GRACE_MS,
+  PLAYER_MAX_MS,
+  STAFF_MAX_MS,
+  sessionAlive,
+  markPresent,
   hashPassword,
   verifyPassword,
   createSession,

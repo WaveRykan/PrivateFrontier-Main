@@ -1,5 +1,9 @@
-// Account setup (onboarding). New players finish setup before using the rest of TokenBlox:
-// 1 Discord (done at sign-in), 2 platform & region, 3 Roblox through Bloxlink, 4 done.
+// Account setup (onboarding). After the Discord sign-in, new players see one step: Connect
+// Your Roblox Account, with Connect Now (the Bloxlink verification below) or Later. Platform and
+// region are no longer asked here (owner decision, October 2026); players set them in Settings,
+// and country detection and regional rules work as before. Choosing Later finishes setup: the
+// player can browse, see their profile and change settings, but cannot play, join, enter
+// tournaments or use money features until Roblox is verified (ROBLOX_FREE_ACTIONS).
 // Progress is saved on the player (user.onboarding), so a refresh never starts over.
 //
 // Roblox is looked up server-side through Bloxlink with the player's signed-in Discord ID.
@@ -38,15 +42,13 @@ function robloxDone(user) {
   return robloxConnected(user) || Boolean(user?.onboarding?.robloxDeferredAt);
 }
 function step(user) {
-  if (!preferencesDone(user)) return 2;
-  if (!robloxDone(user)) return 3;
-  return 4;
+  return robloxDone(user) ? 4 : 3;
 }
 
 // Marks setup complete once every step is done. Returns true when it just completed.
 function maybeComplete(db, user, nowIso, audit) {
   const o = user.onboarding = user.onboarding || {};
-  if (o.completedAt || !preferencesDone(user) || !robloxDone(user)) return false;
+  if (o.completedAt || !robloxDone(user)) return false;
   o.completedAt = nowIso;
   if (audit) audit(db, { actorUserId: user.id, action: 'onboarding_completed', targetType: 'user', targetId: user.id, after: { roblox: robloxConnected(user) ? user.connections.roblox.username : null, robloxDeferred: Boolean(o.robloxDeferredAt) } });
   return true;
@@ -87,13 +89,21 @@ async function lookup(db, user, env = process.env, fetchImpl = fetch) {
   }
 }
 
-// Who may skip Roblox for now: only when Bloxlink is not available (not switched on, or the
-// last check failed with an error). Players who simply are not verified must verify.
-function canDefer(user, env = process.env) {
-  if (!linked.configured('roblox', env)) return true;
-  if (linked.activeBlock(user, 'roblox')) return true; // staff blocked Roblox: never stuck in setup
-  const r = storedResult(user);
-  return Boolean(r && r.fresh && r.state === 'error');
+// Every player may choose Later (owner decision): the actions that need Roblox stay closed.
+function canDefer() { return true; }
+
+// What a signed-in player without a verified Roblox account may still do: the Roblox step
+// itself, support, notifications, settings, their profile look, signing out and staff pages.
+// Everything else (matches, tournaments, teams, Shop, wallet and every money feature) waits for
+// Roblox. The same list is sent to the browser (layout() data-roblox-free) for the pop-up.
+const ROBLOX_FREE_ACTIONS = /^\/(session\/presence$|onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/|profile\/customize$|admin\/|guide\/dismiss$)/;
+
+// A same-site path to come back to after the Roblox step (never another site or a sign-in URL).
+function safeReturn(value) {
+  const v = String(value || '');
+  if (!/^\/(?![\/\\])[^\s\x00-\x1f\\]*$/.test(v) || v.length > 300) return '';
+  if (/^\/(auth\/|logout|login|onboarding|connections\/roblox|session\/|api\/)/.test(v)) return '';
+  return v;
 }
 
-module.exports = { SETUP_MESSAGE, CHECK_COOLDOWN_MS, RESULT_FRESH_MS, needsSetup, setupAllowed, preferencesDone, robloxConnected, robloxDone, step, maybeComplete, storedResult, checkAllowed, lookup, canDefer };
+module.exports = { ROBLOX_FREE_ACTIONS, safeReturn, SETUP_MESSAGE, CHECK_COOLDOWN_MS, RESULT_FRESH_MS, needsSetup, setupAllowed, preferencesDone, robloxConnected, robloxDone, step, maybeComplete, storedResult, checkAllowed, lookup, canDefer };

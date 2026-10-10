@@ -199,15 +199,69 @@ async function page(who, pathname, expected = 200, check = null) {
   await page(null, '/login', 200, (r) => assert.doesNotMatch(r.body, /system online|sys-pill/i));
   await page(null, '/dashboard', 303);
   await page(null, '/admin', 303);
+  // No sign-in wall: guests see the site at once, with one Login button (Discord) in the top bar,
+  // and can browse tournaments and the leaderboard. Everything else asks them to log in.
+  await page(null, '/', 200, (r) => { assert.match(r.body, /class="button discord-login"[^>]*href="\/auth\/discord"/); assert.equal((r.body.match(/<span>Login<\/span>/g) || []).length, 1, 'one Login button in the top bar'); assert.match(r.body, /data-guest="1"/); assert.doesNotMatch(r.body, /data-signed-in/); assert.match(r.body, /href="\/tournaments"/); assert.match(r.body, /\/app\.js\?v=/); assert.doesNotMatch(r.body, /topbar-social/, 'no social icons until the owner adds real links'); });
+  await page(null, '/tournaments', 200, (r) => assert.match(r.body, /data-guest="1"/));
+  await page(null, '/tournaments?tab=past', 200);
+  await page(null, '/tournaments/' + ids.tournament, 200, (r) => assert.doesNotMatch(r.body, /YOU ARE REGISTERED|Leave tournament/));
+  await page(null, '/leaderboard', 200);
+  for (const p of ['/matches', '/matches/create', '/wallet', '/profile', '/settings', '/history', '/players/' + ids.vortex.username, '/matches/' + ids.live1v1, '/admin/finance']) {
+    const r = await request('GET', p);
+    if (r.status !== 303 || !String(r.headers.location || '').startsWith('/?popup=login_required&popupRef=' + encodeURIComponent(p))) problems.push('guest ' + p + ' must stay restricted and show Login Required: ' + r.status + ' ' + r.headers.location);
+  }
+  {
+    const fromLb = await request('GET', '/matches/create', { headers: { referer: 'http://127.0.0.1:' + PORT + '/leaderboard' } });
+    if (fromLb.headers.location !== '/leaderboard?popup=login_required&popupRef=%2Fmatches%2Fcreate') problems.push('the Login Required pop-up opens on the page the guest was on: ' + fromLb.headers.location);
+    const guestJoin = await request('POST', '/tournaments/' + ids.tournament + '/join', { form: {}, headers: { referer: 'http://127.0.0.1:' + PORT + '/tournaments/' + ids.tournament } });
+    if (!String(guestJoin.headers.location || '').startsWith('/tournaments/' + ids.tournament + '?popup=login_required')) problems.push('guests cannot join tournaments: ' + guestJoin.headers.location);
+    const guestApi = await request('GET', '/api/search/players?q=a', { headers: { accept: 'application/json' } });
+    if (guestApi.status !== 401 || !/login_required/.test(guestApi.body)) problems.push('guest API calls get 401 Login Required: ' + guestApi.status);
+    const guestPresence = await request('POST', '/session/presence', { headers: { accept: 'application/json' } });
+    if (guestPresence.status !== 401) problems.push('presence never creates a session: ' + guestPresence.status);
+  }
   await page(null, '/this-page-does-not-exist', 404, (r) => assert.match(r.body, /Page not found/));
   // Legal pages and rules are linked from every footer and readable without signing in.
   await page(null, '/terms', 200, (r) => { assert.match(r.body, /law of England and Wales/); assert.match(r.body, /18 years old/); });
   await page(null, '/privacy', 200, (r) => assert.match(r.body, /tokenbloxcontact@gmail\.com/));
   await page(null, '/rules', 200, (r) => assert.match(r.body, /host&#039;s server/));
 
+  // Session presence: a tab someone is using keeps the session alive (lib/auth.js).
+  {
+    const r = await request('POST', '/session/presence', { who: 'player', headers: { accept: 'application/json' } });
+    if (r.status !== 200) problems.push('the presence heartbeat works for a signed-in player: ' + r.status);
+    await page('player', '/matches', 200, (r2) => { assert.match(r2.body, /data-signed-in="1"/); assert.doesNotMatch(r2.body, /discord-login/); });
+  }
+  // Tournament results in match history are display only: red -0.00 for a defeat, green + for a
+  // victory, and nothing in the ledger changes.
+  {
+    const ledgerBefore = JSON.stringify(JSON.parse(fs.readFileSync(dbFile, 'utf8')).ledger);
+    const d0 = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const mine = d0.matches.filter((m) => (m.tournamentId || m.source === 'tournament') && m.status === 'settled' && Date.now() - Date.parse(m.settledAt || m.createdAt || 0) < 86400000 && [m.creatorId, m.joinerId, ...(m.creatorPlayerIds || []), ...(m.joinerPlayerIds || [])].includes(ids.vortex.id));
+    const wonAny = mine.some((m) => (m.winnerPlayerIds || [m.winnerId]).includes(ids.vortex.id)), lostAny = mine.some((m) => !(m.winnerPlayerIds || [m.winnerId]).includes(ids.vortex.id));
+    if (!mine.length) problems.push('the test data should include tournament matches for the player');
+    await page('player', '/history', 200, (r) => {
+      if (lostAny) assert.match(r.body, /<span class="match-row-tag lost">Defeat<\/span><span class="match-row-net down">-0\.00<\/span>/, 'tournament defeat: red -0.00');
+      if (wonAny) assert.match(r.body, /<span class="match-row-tag won">Victory<\/span><span class="match-row-net up">\+\d+\.\d\d<\/span>/, 'tournament victory: green +winnings');
+    });
+    if (JSON.stringify(JSON.parse(fs.readFileSync(dbFile, 'utf8')).ledger) !== ledgerBefore) problems.push('the match history display must never change the ledger');
+  }
+  // Social links: nothing until the owner saves a real https link; then an icon next to Login.
+  {
+    const smsg = (r) => decodeURIComponent(String(r.headers.location || '').replace(/^[^?]*\?msg=/, '').replace(/#.*$/, ''));
+    const bad = await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'javascript:alert(1)' } });
+    if (!/full https:\/\/ link/.test(smsg(bad))) problems.push('only https social links are accepted: ' + smsg(bad));
+    const mod = await request('POST', '/admin/platform/social', { who: 'mod', form: { discord: 'https://discord.gg/example' } });
+    if (mod.status === 303 && /saved/.test(smsg(mod))) problems.push('only the owner can change the social links');
+    const ok = await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'https://discord.gg/tokenblox', x: '' } });
+    if (!/saved/.test(smsg(ok))) problems.push('the owner can save social links: ' + smsg(ok));
+    await page(null, '/', 200, (r) => { assert.match(r.body, /topbar-social[\s\S]*href="https:\/\/discord\.gg\/tokenblox"[^>]*rel="noopener noreferrer"/); assert.doesNotMatch(r.body, /social-x/); });
+    await page('player', '/matches', 200, (r) => assert.match(r.body, /topbar-social/, 'next to the profile controls too'));
+  }
+
   // ---- Player: every page in the navigation and the main detail pages
   const playerPages = [
-    '/dashboard', '/matches', '/matches?tab=ongoing', '/matches/create', '/matches/code',
+    '/matches', '/matches?tab=ongoing', '/matches/create', '/matches/code',
     '/matches/' + ids.live1v1, '/matches/' + ids.ready2v2, '/matches/' + ids.settled,
     '/wallet', '/transactions?type=giftcards', '/leaderboard', '/referrals',
     '/profile', '/players/' + ids.vortex.username, '/players', '/teams', '/teams/create',
@@ -217,8 +271,16 @@ async function page(who, pathname, expected = 200, check = null) {
     '/settings', '/settings/streamer', '/search?q=vortex', '/rules', '/history', '/history?tab=won'
   ];
   for (const p of playerPages) await page('player', p);
-  await page('player', '/dashboard', 200, (r) => {
-    for (const href of ['/dashboard', '/matches', '/tournaments', '/leaderboard', '/teams', '/referrals', '/wallet', '/notifications', '/profile', '/settings', '/support']) {
+  // No Home page for signed-in players: /dashboard goes to Matches, keeping its message.
+  {
+    const d = await request('GET', '/dashboard?msg=Hi', { who: 'player' });
+    if (d.status !== 303 || d.headers.location !== '/matches?msg=Hi') problems.push('signed-in Home goes to Matches: ' + d.status + ' ' + d.headers.location);
+    const root = await request('GET', '/', { who: 'player' });
+    if (root.headers.location !== '/matches') problems.push('signed-in / goes to Matches: ' + root.headers.location);
+  }
+  await page('player', '/matches', 200, (r) => {
+    assert.ok(!r.body.includes('href="/dashboard"'), 'no link to a Home page for signed-in players');
+    for (const href of ['/matches', '/tournaments', '/leaderboard', '/teams', '/referrals', '/wallet', '/notifications', '/profile', '/settings', '/support']) {
       assert.ok(r.body.includes(`href="${href}"`), 'navigation links to ' + href);
     }
     assert.ok(!r.body.includes('href="/matchmaking"'), 'no Matchmaking links anywhere in the shell');
@@ -478,22 +540,21 @@ async function page(who, pathname, expected = 200, check = null) {
     if (blockedJson.status !== 403 || !/complete your account setup/.test(blockedJson.body)) problems.push('JSON calls during setup should get a clear 403: ' + blockedJson.status);
     await page('rookie', '/support', 200);
     await page('rookie', '/rules', 200);
-    await page('rookie', '/onboarding', 200, (r) => { assert.match(r.body, /Platform &amp; region|Platform & region/); assert.match(r.body, /Step 2 of 4/); assert.match(r.body, /Contact support/); assert.match(r.body, /Sign out/); });
-    const prefs = await request('POST', '/onboarding', { who: 'rookie', form: { platform: 'pc', region: 'EU' } });
-    if (prefs.headers.location !== '/onboarding') problems.push('saving platform and region should continue setup: ' + prefs.headers.location);
-    await page('rookie', '/onboarding', 200, (r) => { assert.match(r.body, /Step 3 of 4/); assert.match(r.body, /@RookieRBX/); assert.match(r.body, /Is this the Roblox account you want to connect/); });
-    await page('rookie', '/onboarding', 200, (r) => { assert.doesNotMatch(r.body, /Step 2 of 4/, 'a refresh keeps the saved progress'); assert.match(r.body, /@RookieRBX/); });
+    // After Discord: one screen, Connect Your Roblox Account, with Connect Now (recommended) or Later.
+    // No platform or region choice any more.
+    await page('rookie', '/onboarding', 200, (r) => { assert.match(r.body, /Connect Your Roblox Account/); assert.match(r.body, /Connect your Roblox account to unlock all features\./); assert.match(r.body, /Connect Now <span class="ob-rec">Recommended/); assert.match(r.body, />Later</); assert.doesNotMatch(r.body, /Platform &amp; region|name="platform"|name="region"/); assert.match(r.body, /Contact support/); assert.match(r.body, /Sign out/); assert.doesNotMatch(r.body, /class="roblox-banner"/, 'no banner on the Roblox step itself'); });
+    if ((await request('POST', '/onboarding', { who: 'rookie', form: { platform: 'pc', region: 'EU' } })).status !== 404) problems.push('the platform & region step is gone');
+    await page('rookie', '/onboarding?connect=1&next=%2Ftournaments', 200, (r) => { assert.match(r.body, /@RookieRBX/); assert.match(r.body, /Is this the Roblox account you want to connect/); });
+    await page('rookie', '/onboarding?connect=1', 200, (r) => assert.match(r.body, /@RookieRBX/, 'a refresh keeps the saved progress'));
     const stillGated = await request('GET', '/dashboard', { who: 'rookie' });
-    if (stillGated.status !== 303) problems.push('setup is not finished before Roblox is confirmed');
+    if (stillGated.status !== 303) problems.push('setup is not finished before Roblox is confirmed or Later chosen');
     const wrong = await request('POST', '/onboarding/roblox/confirm', { who: 'rookie', form: { robloxId: '12345', from: 'setup' } });
     if (!/check your Roblox account again/.test(msgOf(wrong))) problems.push('confirming an account Bloxlink did not return must fail: ' + msgOf(wrong));
-    const noSkip = await request('POST', '/onboarding/roblox/later', { who: 'rookie', form: {} });
-    if (!/Verify your Roblox account with Bloxlink/.test(msgOf(noSkip))) problems.push('a working Bloxlink must not be skippable: ' + msgOf(noSkip));
     const balance = (d, id) => d.ledger.filter((e) => e.userId === id).reduce((t, e) => t + e.amountCents, 0);
     const before = balance(JSON.parse(fs.readFileSync(dbFile, 'utf8')), ids.rookie.id);
     const done = await request('POST', '/onboarding/roblox/confirm', { who: 'rookie', form: { robloxId: '66601', from: 'setup' } });
-    if (!/^\/dashboard\?msg=/.test(done.headers.location || '') || !/Setup complete/.test(msgOf(done))) problems.push('confirming Roblox should finish setup: ' + done.headers.location);
-    await page('rookie', '/dashboard', 200);
+    if (!/^\/tournaments\?msg=/.test(done.headers.location || '') || !/connected/.test(msgOf(done))) problems.push('confirming Roblox should finish setup and return to where the player was going: ' + done.headers.location);
+    await page('rookie', '/matches', 200);
     let live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     let me = live.users.find((u) => u.id === ids.rookie.id);
     if (!(me.onboarding.completedAt && me.connections.roblox.connected && me.connections.roblox.userId === '66601')) problems.push('setup was not saved: ' + JSON.stringify(me.onboarding));
@@ -507,21 +568,35 @@ async function page(who, pathname, expected = 200, check = null) {
     if (balance(live, ids.rookie.id) !== before - 300) problems.push('the unlink fee should be exactly 3 Tokens');
     if (!(Date.parse(me.connections.roblox.relinkAvailableAt) > Date.now())) problems.push('the 24-hour relink wait must stay');
     if (!me.onboarding.completedAt) problems.push('disconnecting later does not undo finished setup');
-    // Not verified with Bloxlink: instructions and Check Again, no way to skip.
-    await request('POST', '/onboarding', { who: 'fresh', form: { platform: 'both', region: 'EU' } });
-    await page('fresh', '/onboarding', 200, (r) => { assert.match(r.body, /Verify your Roblox account with Bloxlink/); assert.match(r.body, /blox\.link\/verify/); assert.match(r.body, /Check Again/); assert.doesNotMatch(r.body, /Continue for now/); });
-    const freshSkip = await request('POST', '/onboarding/roblox/later', { who: 'fresh', form: {} });
-    if (!/Verify your Roblox account/.test(msgOf(freshSkip))) problems.push('an unverified player cannot skip Roblox: ' + msgOf(freshSkip));
+    // Not verified with Bloxlink: instructions and Check Again, and Later is always offered.
+    await page('fresh', '/onboarding?connect=1', 200, (r) => { assert.match(r.body, /Verify your Roblox account with Bloxlink/); assert.match(r.body, /blox\.link\/verify/); assert.match(r.body, /Check Again/); assert.match(r.body, />Later</); });
     const tooFast = await request('GET', '/onboarding?check=1', { who: 'fresh' });
     if (!/Wait a few seconds/.test(msgOf(tooFast))) problems.push('Check Again is limited to once every few seconds: ' + msgOf(tooFast));
-    // Bloxlink failing: the player is never stuck and can continue for now.
-    await request('POST', '/onboarding', { who: 'stormy', form: { platform: 'mobile', region: 'EU' } });
-    await page('stormy', '/onboarding', 200, (r) => { assert.match(r.body, /couldn&#039;t check Bloxlink|couldn't check Bloxlink/); assert.match(r.body, /Continue for now/); assert.match(r.body, /Check Again/); });
+    const freshLater = await request('POST', '/onboarding/roblox/later', { who: 'fresh', form: {} });
+    if (!/Setup complete/.test(msgOf(freshLater))) problems.push('Later finishes setup: ' + msgOf(freshLater));
+    // Later: browse, profile and settings work; a slim banner asks to connect; playing waits for Roblox.
+    await page('fresh', '/matches', 200, (r) => { assert.match(r.body, /class="roblox-banner"/); assert.match(r.body, /Roblox Account Not Connected/); assert.match(r.body, /data-roblox-connect/); });
+    for (const p of ['/tournaments', '/leaderboard', '/profile', '/settings']) await page('fresh', p, 200, (r) => assert.match(r.body, /Roblox Account Not Connected/, p + ' shows the banner'));
+    const laterCreate = await request('POST', '/matches/create', { who: 'fresh', form: { mode: '1v1' }, headers: { referer: 'http://127.0.0.1:' + PORT + '/matches/create' } });
+    if (!/^\/matches\/create\?popup=roblox_required&popupRef=%2Fmatches%2Fcreate$/.test(laterCreate.headers.location || '')) problems.push('Create match without Roblox shows Connect Roblox Account and comes back after: ' + laterCreate.status + ' ' + laterCreate.headers.location + ' ' + laterCreate.body.slice(0, 200));
+    const laterJoin = await request('POST', '/tournaments/' + ids.tournament + '/join', { who: 'fresh', form: {} });
+    if (!/popup=roblox_required/.test(laterJoin.headers.location || '')) problems.push('tournaments wait for Roblox: ' + laterJoin.headers.location);
+    const laterJson = await request('POST', '/wallet/buy', { who: 'fresh', form: {}, headers: { accept: 'application/json' } });
+    if (laterJson.status !== 403 || !/roblox_required/.test(laterJson.body)) problems.push('money features wait for Roblox (JSON): ' + laterJson.status);
+    const laterSettings = await request('POST', '/settings/notifications', { who: 'fresh', form: {} });
+    if (/popup=roblox_required/.test(laterSettings.headers.location || '')) problems.push('settings stay open without Roblox');
+    // Connect from the banner remembers the page; after verifying, the player goes back there.
+    await page('fresh', '/connections/roblox?from=settings&next=%2Fmatches%2Fcreate', 200);
+    if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.fresh.id).onboarding.returnTo !== '/matches/create') problems.push('the intended page is remembered for after the Roblox step');
+    await page('fresh', '/connections/roblox?from=settings&next=%2F%2Fevil.example', 200);
+    if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.fresh.id).onboarding.returnTo !== '/matches/create') problems.push('an address on another site is never remembered');
+    // Bloxlink failing: the player is never stuck and can choose Later.
+    await page('stormy', '/onboarding?connect=1', 200, (r) => { assert.match(r.body, /couldn&#039;t check Bloxlink|couldn't check Bloxlink/); assert.match(r.body, />Later</); assert.match(r.body, /Check Again/); });
     const stormyLater = await request('POST', '/onboarding/roblox/later', { who: 'stormy', form: {} });
     if (!/Setup complete/.test(msgOf(stormyLater))) problems.push('when Bloxlink fails the player can finish setup: ' + msgOf(stormyLater));
-    await page('stormy', '/dashboard', 200);
+    await page('stormy', '/matches', 200);
     // Players from before mandatory setup and staff are never held back.
-    await page('player', '/dashboard', 200);
+    await page('player', '/matches', 200);
   }
 
   flowsRun++; // ---- Flow: notifications mark-all-read returns to the inbox
@@ -696,7 +771,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/Chat%20is%20closed|popup=roblox_required/.test(spectatorChat.headers.location || '')) problems.push('a spectator must not be able to chat: ' + spectatorChat.headers.location);
   if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).matches.find((m) => m.id === ids.live1v1).chat.some((c) => /Spectator trying/.test(c.content || ''))) problems.push('a spectator message was saved');
   await page('rival', liveMatch, 200, (r) => { assert.ok(!r.body.includes('class="match-chat-form"'), 'spectators get no chat box'); assert.match(r.body, /id="matchFeed"/, 'spectators can still read the chat'); });
-  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="nav-live-match/, 'unfinished matches show in the sidebar'));
+  await page('player', '/matches', 200, (r) => assert.match(r.body, /class="nav-live-match/, 'unfinished matches show in the sidebar'));
 
   flowsRun++; // ---- Flow: player card, compare and search (JSON used by the click-a-username pop-up).
   const cardRes = await request('GET', '/api/players/' + ids.jinx.username + '/card?period=month', { who: 'player' });
@@ -709,7 +784,7 @@ async function page(who, pathname, expected = 200, check = null) {
   const byDiscordId = JSON.parse((await request('GET', '/api/search/players?q=' + ids.jinx.discordId, { who: 'player' })).body).players || [];
   if (byDiscordId[0]?.username !== ids.jinx.username || byDiscordId[0]?.matchedOn !== 'Discord ID') problems.push('search by Discord ID should find the player');
   await page('player', '/search?q=' + ids.jinx.discordId, 200, (r) => assert.match(r.body, /matched on Discord ID/));
-  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /<script src="\/app\.js\?v=\d+" defer>/, 'the shared script loads on signed-in pages'));
+  await page('player', '/matches', 200, (r) => assert.match(r.body, /<script src="\/app\.js\?v=\d+" defer>/, 'the shared script loads on signed-in pages'));
   await page('player', '/app.js', 200, (r) => assert.equal(r.headers['content-type'], 'text/javascript; charset=utf-8'));
 
   flowsRun++; // ---- Flow: shop, VIP and tips.
@@ -717,7 +792,7 @@ async function page(who, pathname, expected = 200, check = null) {
   // The flows below buy these two, so staff keep them on sale every day (Shop settings).
   const keep = await request('POST', '/admin/shop/items', { who: 'admin', form: { 'status:title:grinder': 'always', 'status:background:bg_forest': 'always' } });
   if (!/Shop%20items%20saved/.test(keep.headers.location || '')) problems.push('staff could not keep items on sale: ' + keep.headers.location);
-  await page('player', '/dashboard', 200, (r) => assert.ok(r.body.includes('href="/shop"'), 'Shop is in the sidebar'));
+  await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('href="/shop"'), 'Shop is in the sidebar'));
   const buy = await request('POST', '/shop/buy', { who: 'player', form: { type: 'title', itemId: 'grinder' } });
   if (!/is%20yours/.test(buy.headers.location || '')) problems.push('buying a shop item failed: ' + buy.headers.location);
   const buyAgain = await request('POST', '/shop/buy', { who: 'player', form: { type: 'title', itemId: 'grinder' } });
@@ -726,11 +801,11 @@ async function page(who, pathname, expected = 200, check = null) {
   if (tipNoVip.status !== 403 || !/VIP membership is required/.test(tipNoVip.body)) problems.push('tips without VIP must be refused: ' + tipNoVip.status);
   const vipBuy = await request('POST', '/shop/vip', { who: 'player', form: {} });
   if (!/VIP%20is%20active/.test(vipBuy.headers.location || '')) problems.push('buying VIP failed: ' + vipBuy.headers.location);
-  await page('player', '/dashboard', 200, (r) => assert.match(r.body, /class="vip-name vip-style-/, 'VIP username is gold in the top bar'));
+  await page('player', '/matches', 200, (r) => assert.match(r.body, /class="vip-name vip-style-/, 'VIP username is gold in the top bar'));
   // Both players arrive from one public address (the proxy in front names it), so the
   // same-connection rule blocks the tip first. (127.0.0.1 itself never counts as a connection.)
-  await request('GET', '/dashboard', { who: 'player', headers: { 'x-forwarded-for': '203.0.113.77' } });
-  await request('GET', '/dashboard', { who: 'rival', headers: { 'x-forwarded-for': '203.0.113.77' } });
+  await request('GET', '/matches', { who: 'player', headers: { 'x-forwarded-for': '203.0.113.77' } });
+  await request('GET', '/matches', { who: 'rival', headers: { 'x-forwarded-for': '203.0.113.77' } });
   const tipSameNet = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipSameNet.status !== 400 || !/same internet connection/.test(tipSameNet.body)) problems.push('tips between accounts on one connection must be refused: ' + tipSameNet.body.slice(0, 120));
   await request('POST', '/admin/users/' + ids.jinx.id + '/shared-network/allow', { who: 'admin', form: { reason: 'Family', returnTo: '/admin/players' } });
@@ -837,7 +912,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (forged.status !== 403) problems.push('a cross-site form must be refused (got ' + forged.status + ')');
     // "Sign out other sessions" keeps the session that asked (sessions store only a hash).
     await request('POST', '/settings/sessions/signout-others', { who: 'player', form: {}, headers: { origin } });
-    { const still = await request('GET', '/dashboard', { who: 'player' }); if (still.status !== 200) problems.push('signing out other sessions must keep the current one (got ' + still.status + ')'); }
+    { const still = await request('GET', '/matches', { who: 'player' }); if (still.status !== 200) problems.push('signing out other sessions must keep the current one (got ' + still.status + ')'); }
     const sameSite = await request('POST', '/notifications/read-all', { who: 'player', form: {}, headers: { origin } });
     if (sameSite.status !== 303) problems.push('a same-site form must still work (got ' + sameSite.status + ')');
     const plainText = await request('POST', '/wallet/tip', { who: 'player', form: { username: 'x' }, headers: { 'content-type': 'text/plain' } });
@@ -848,7 +923,7 @@ async function page(who, pathname, expected = 200, check = null) {
     // Owner-only Security page.
     await page('admin', '/admin/security', 200, (r) => { assert.match(r.body, /Token and wallet security/); assert.match(r.body, /Cross-site form blocked/, 'the CSRF refusal shows as an event'); assert.match(r.body, /Bot API wrong key/); });
     await page('mod', '/admin/security', 403);
-    const saved = await request('POST', '/admin/security/settings', { who: 'admin', form: { minDiscordAgeDays: '5', maxNewAccountsPerIpPerDay: '2', staffIdleHours: '8', playerIdleDays: '7', staffDailyMintTokens: '3000', gainAlertTokens: '400', autoPauseOnTamper: '1' } });
+    const saved = await request('POST', '/admin/security/settings', { who: 'admin', form: { minDiscordAgeDays: '5', maxNewAccountsPerIpPerDay: '2', staffDailyMintTokens: '3000', gainAlertTokens: '400', autoPauseOnTamper: '1' } });
     if (!/Security%20settings%20saved/.test(saved.headers.location || '')) problems.push('security settings did not save: ' + saved.headers.location);
     const backup = await request('POST', '/admin/security/backup', { who: 'admin', form: {} });
     const backupName = decodeURIComponent((backup.headers.location || '').match(/Backup%20saved%3A%20([^.%]+\.json\.gz)/)?.[1] || '');
@@ -973,15 +1048,15 @@ async function page(who, pathname, expected = 200, check = null) {
       if (/immutable/.test(plain.headers['cache-control'] || '') || plain.headers['content-encoding']) problems.push('an unversioned script keeps the short cache and plain body');
       const logo = await request('GET', '/brand/logo-256.png');
       if (logo.status !== 200 || Number(logo.headers['content-length']) > 120000) problems.push('the small logo is served: ' + logo.status + ' ' + logo.headers['content-length']);
-      await page('player', '/dashboard', 200, (r) => assert.ok(r.body.includes('/brand/logo-256.png') && !r.body.includes('/brand/logo.png"'), 'pages use the small logo'));
+      await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('/brand/logo-256.png') && !r.body.includes('/brand/logo.png"'), 'pages use the small logo'));
     }
     // Release B: the getting-started guide is for new players and is hidden with one click.
     {
-      const show = await request('GET', '/dashboard', { who: 'admin' });
+      const show = await request('GET', '/matches', { who: 'admin' });
       if (/gs-card/.test(show.body)) problems.push('staff never see the getting-started guide');
       const hide = await request('POST', '/guide/dismiss', { who: 'rival', form: {} });
       if (hide.status !== 303 || !JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((x) => x.id === ids.jinx.id).guideDismissedAt) problems.push('hiding the guide is saved: ' + hide.status);
-      const after = await request('GET', '/dashboard', { who: 'rival' });
+      const after = await request('GET', '/matches', { who: 'rival' });
       if (/gs-card/.test(after.body)) problems.push('a hidden guide stays hidden');
     }
     // In-place page loads (public/app.js): every page script either cleans up after itself
@@ -1051,7 +1126,7 @@ async function page(who, pathname, expected = 200, check = null) {
     // linking Roblox, support, notifications and signing out.
     await request('POST', '/admin/users/' + ids.jinx.id + '/connections/disconnect', { who: 'admin', form: { provider: 'roblox', reason: 'Smoke: test the Roblox gate' } });
     if (readLive().users.find((u) => u.id === ids.jinx.id).connections?.roblox?.connected) problems.push('could not unlink Roblox for the gate test');
-    await page('rival', '/dashboard', 200, (r) => assert.match(r.body, /data-needs-roblox="1"/, 'pages tell the browser to show the pop-up'));
+    await page('rival', '/matches', 200, (r) => assert.match(r.body, /data-needs-roblox="1"/, 'pages tell the browser to show the pop-up'));
     for (const [path, form] of [['/matches/create', { mode: '1v1', entryPreset: '100' }], ['/teams/create', { name: 'Gate Team' }], ['/shop/buy', { itemId: 'x' }], ['/wallet/tip', { username: ids.vortex.username, amountTokens: '1' }], ['/tournaments/' + ids.tournament + '/join', {}]]) {
       const r = await request('POST', path, { who: 'rival', form });
       if (!/popup=roblox_required/.test(r.headers.location || '')) problems.push('without Roblox ' + path + ' must show the Verify Roblox pop-up: ' + r.status + ' ' + r.headers.location);
@@ -1060,7 +1135,7 @@ async function page(who, pathname, expected = 200, check = null) {
     if (json.status !== 403 || !/roblox_required/.test(json.body)) problems.push('JSON actions without Roblox must be refused with the pop-up key: ' + json.status + ' ' + json.body.slice(0, 200));
     const help = await request('POST', '/support', { who: 'rival', form: { category: 'account', details: 'I cannot verify my Roblox account, please help.' } });
     if (/popup=roblox_required/.test(help.headers.location || '')) problems.push('a player without Roblox must still be able to ask support for help');
-    await page('player', '/dashboard', 200, (r) => assert.ok(!r.body.includes('data-needs-roblox'), 'linked players are not gated'));
+    await page('player', '/matches', 200, (r) => assert.ok(!r.body.includes('data-needs-roblox'), 'linked players are not gated'));
     // Roles: the player is shown before a role is given; the new permissions start switched off.
     const look = JSON.parse((await request('GET', '/admin/roles/lookup?q=' + encodeURIComponent(ids.vortex.username), { who: 'admin', headers: { accept: 'application/json' } })).body);
     if (!look.exact || look.exact.id !== ids.vortex.id || !/View profile/.test(look.exact.html)) problems.push('the role preview should show the exact player');

@@ -6076,3 +6076,96 @@ button.sidebar-tokens{background:none;border:0;padding:0;font:inherit;font-size:
 .sec-table tr.fin-loss td{background:rgba(255,77,109,.08)}
 .sec-table tr.fin-loss td:last-child small{color:#ff8fa3}
 .token-pack-price small,.tb-buy-pkg-price small{display:block;font-size:12px;font-weight:500;opacity:.75}
+
+/* ===== Piece 15: guest access, Login, Roblox banner, match room layout and scrolling ===== */
+/* Top bar: Login with Discord, social icons, brand (shown where the sidebar is hidden) */
+.topbar .topbar-brand,.topbar .topbar-quick{display:none}
+.topbar-brand{align-items:center;gap:8px;color:var(--ink);text-decoration:none;flex:none}
+.topbar-brand .brand-logo{width:30px;height:30px}
+.topbar-brand .brand-word{font-weight:800;letter-spacing:.06em;font-size:15px}
+.topbar-social{display:flex;align-items:center;gap:4px}
+.topbar-social .icon-btn{color:var(--ink-2)}
+.topbar-social .icon-btn:hover{color:var(--neon)}
+.button.discord-login{display:inline-flex;align-items:center;gap:8px;background:#5865f2;border-color:#5865f2;color:#fff;font-weight:700}
+.button.discord-login:hover{background:#4752c4;border-color:#4752c4;color:#fff}
+.button.discord-login svg{width:18px;height:18px}
+.guest-topbar{justify-content:space-between}
+.guest-topbar .topbar-right{margin-left:auto}
+@media(max-width:760px){.guest-topbar .topbar-brand{display:inline-flex}.topbar-social{display:none}}
+.nav-item.locked .nav-label::after{content:'';display:inline-block;width:10px;height:10px;margin-left:6px;opacity:.6;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 10V7a6 6 0 1 1 12 0v3h1a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1zm2 0h8V7a4 4 0 1 0-8 0z'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 10V7a6 6 0 1 1 12 0v3h1a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1zm2 0h8V7a4 4 0 1 0-8 0z'/%3E%3C/svg%3E") center/contain no-repeat}
+
+/* Guest home */
+.guest-home{display:flex;flex-direction:column;gap:20px}
+.guest-hero{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:24px;padding:28px!important;align-items:center}
+.guest-hero h1{margin:6px 0 10px;font-size:34px;line-height:1.1}
+.guest-hero p{margin:0 0 18px;color:var(--ink-2);font-size:15px}
+.guest-hero-actions{display:flex;flex-wrap:wrap;gap:10px}
+.guest-hero-links{display:grid;gap:12px}
+.guest-tile{display:flex;flex-direction:column;gap:4px;padding:16px 18px;border:1px solid var(--hairline-2);border-radius:14px;background:var(--surface-solid,#0f1318);color:var(--ink);text-decoration:none}
+.guest-tile:hover{border-color:var(--neon-line);color:var(--ink)}
+.guest-tile b{font-size:17px}
+.guest-tile span{color:var(--ink-3);font-size:13px}
+.guest-section-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px}
+.guest-section-head h2{margin:0;font-size:20px}
+@media(max-width:860px){.guest-hero{grid-template-columns:1fr;padding:20px!important}.guest-hero h1{font-size:27px}}
+
+/* Roblox not connected: one slim banner under the top bar, never a repeated pop-up */
+.roblox-banner{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;padding:7px 16px;background:linear-gradient(90deg,rgba(255,59,92,.18),rgba(255,59,92,.10));border-bottom:1px solid rgba(255,77,109,.45);color:#ffd9df;font-size:13px}
+.roblox-banner-text{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.roblox-banner b{color:#ff8fa3;font-weight:800}
+.roblox-banner .roblox-banner-cta{min-height:30px!important;padding:4px 14px!important;background:#ff4d6d;border-color:#ff4d6d;color:#fff;font-weight:700}
+.roblox-banner .roblox-banner-cta:hover{background:#e63e5c;border-color:#e63e5c}
+@media(max-width:560px){.roblox-banner{justify-content:space-between;text-align:left;padding:8px 12px}}
+
+/* Onboarding: Connect Now / Later */
+.ob-intro h2{margin:0 0 6px}
+.ob-intro-actions{display:flex;flex-wrap:wrap;gap:10px}
+.ob-intro-actions .button,.ob-intro-actions button{min-width:180px}
+.ob-rec{margin-left:8px;padding:2px 8px;border-radius:99px;background:rgba(0,0,0,.22);font-size:11px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+
+/* Pop-up actions: Close first, the action on the right */
+.pf-popup .pf-confirm-actions .button.discord-login{background:#5865f2;border-color:#5865f2}
+
+/* Match room: wide, compact top navigation instead of the big sidebar (desktop) */
+@media (min-width:1100px){
+  .app-body:has(.mr-fit)>.sidebar{display:none}
+  .app-body:has(.mr-fit) .topbar .topbar-brand{display:inline-flex}
+  .app-body:has(.mr-fit) .topbar .topbar-quick{display:flex;align-items:center;gap:2px;margin:0 12px;flex:none}
+  .app-body:has(.mr-fit) .topbar-quick a{padding:6px 10px;border-radius:8px;color:var(--ink-2);text-decoration:none;font-size:13.5px;font-weight:600}
+  .app-body:has(.mr-fit) .topbar-quick a:hover,.app-body:has(.mr-fit) .topbar-quick a.active{color:var(--neon);background:rgba(0,229,255,.08)}
+  .app-body:has(.mr-fit) .topbar-search{max-width:280px}
+  .app-body:has(.mr-fit) .mobile-nav{display:block}
+}
+@media (min-width:1100px) and (max-width:1360px){.app-body:has(.mr-fit) .topbar-quick a:nth-child(n+4){display:none}}
+/* Desktop: the page itself never scrolls; chat, rules and the main column scroll inside */
+@media (min-width:1100px) and (min-height:600px){
+  html:has(.mr-fit),body:has(.mr-fit){height:100%;overflow:hidden}
+  .app-body:has(.mr-fit) .main-wrap{height:100vh;height:100dvh;min-height:0;overflow:hidden}
+  .app-shell.mr-fit{width:min(100% - 32px,1800px)!important;height:auto!important;flex:1 1 auto;min-height:0}
+  .mr-fit>.mr-grid{grid-template-columns:minmax(0,1fr) clamp(300px,24vw,400px)!important}
+  .mr-fit .mr-main{overscroll-behavior:contain}
+  .mr-fit .mr-details>.mr-tile{max-width:none}
+  .mr-fit .mr-progress{padding:0 4%}
+  .mr-body{grid-template-columns:minmax(0,1fr) minmax(300px,380px)}
+  .mr-right .mr-dock{max-height:none}
+  .mr-fit .mr-body{flex:1 1 auto;min-height:260px}
+  .mr-fit .mr-right{min-height:0}
+  .mr-fit .mr-right .mr-dock{flex:1 1 0;min-height:0}
+}
+@media (min-width:1100px) and (max-width:1300px){.mr-body{grid-template-columns:1fr}.mr-fit .mr-right .mr-dock{min-height:240px}}
+/* Chat and rules scroll inside their own panels without dragging the page along */
+.mr-chat{display:flex;flex-direction:column;min-height:0}
+.mr-chat .match-feed{overscroll-behavior:contain;min-height:0}
+.mr-chat .match-chat-form{flex:none}
+.mr-dock-body{overscroll-behavior:contain}
+.match-feed .match-chat-message,.match-feed .match-system-event{overflow-wrap:anywhere;word-break:break-word;min-width:0}
+.match-feed img,.match-feed video{max-width:100%;height:auto}
+@media (max-width:1099px){
+  .mr-chat{height:min(540px,75dvh)}
+  .mr-dock-body{max-height:60dvh}
+}
+@media(max-width:760px){
+  .mr-fit .mr-details{display:grid!important;grid-template-columns:1fr 1fr;gap:8px}
+  .mr-fit .mr-details>.mr-tile{max-width:none}
+  .mr-fit .mr-details>.mr-invite{grid-column:1/-1}
+}

@@ -423,9 +423,14 @@
       actions: [['Open the Shop', '/shop?tab=stickers', 'primary']]
     },
     roblox_required: {
-      tone: 'warn', title: 'Verify your Roblox account first',
-      text: 'You need a linked Roblox account to play, join matches, buy in the Shop, use teams and everything else on TokenBlox. It takes a minute with Bloxlink.',
-      actions: [['Verify Roblox', '/connections/roblox', 'primary']]
+      tone: 'warn', title: 'Connect Roblox Account',
+      text: 'Connect your Roblox account to continue.',
+      actions: [['Connect', 'roblox', 'primary']]
+    },
+    login_required: {
+      tone: 'info', title: 'Login Required',
+      text: 'Log in with Discord to continue.',
+      actions: [['Login with Discord', 'login', 'primary discord-login']]
     },
     bad_name: {
       tone: 'warn', title: 'That name cannot be used',
@@ -453,7 +458,10 @@
   const close = document.createElement('button'); close.type = 'submit'; close.className = 'secondary';
   row.appendChild(close);
   for (const [label, href, cls] of def.actions) {
-    const target = href === 'ref' ? safeRef : href;
+    // 'login' and 'roblox' go to the existing Discord sign-in / Roblox verification and come
+    // back to the page the player wanted (ref) afterwards.
+    const back = safeRef || here();
+    const target = href === 'ref' ? safeRef : href === 'login' ? '/auth/discord?next=' + encodeURIComponent(back) : href === 'roblox' ? '/connections/roblox?from=settings&next=' + encodeURIComponent(back) : href;
     if (!target) continue;
     const a = document.createElement('a'); a.className = 'button ' + cls; a.href = target; a.textContent = label;
     row.appendChild(a);
@@ -467,6 +475,7 @@
   dlg.showModal();
   }
   window.pfShowPopup = show;
+  function here() { return location.pathname + location.search; }
   const fromAddress = () => {
     const params = new URLSearchParams(location.search);
     const key = params.get('popup');
@@ -483,7 +492,7 @@
   // No linked Roblox account: any action (except linking Roblox, setup, support, notifications
   // and signing out) shows the pop-up right away. The server refuses these actions as well.
   {
-    const free = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/|guide\/dismiss$)/;
+    const free = new RegExp(document.body.dataset.robloxFree || '^$');
     window.addEventListener('submit', (e) => {
       if (document.body.dataset.needsRoblox !== '1') return;
       const f = e.target;
@@ -492,7 +501,35 @@
       try { path = new URL((e.submitter && e.submitter.getAttribute('formaction')) || f.getAttribute('action') || location.pathname, location.href).pathname; } catch {}
       if (free.test(path)) return;
       e.preventDefault(); e.stopImmediatePropagation();
-      show('roblox_required');
+      show('roblox_required', here());
+    }, true);
+    // The Connect link in the warning banner comes back to this page after verifying.
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest('a[data-roblox-connect]');
+      if (a) a.href = '/connections/roblox?from=settings&next=' + encodeURIComponent(here());
+    }, true);
+  }
+  // Guests: anything that needs an account shows "Login Required" instead of leaving the page.
+  // The server refuses these as well (requireUser), so this only saves a round trip.
+  {
+    const guest = () => document.body.dataset.guest === '1';
+    document.addEventListener('click', (e) => {
+      if (!guest()) return;
+      const login = e.target.closest('a[data-login-link]');
+      if (login) { login.href = '/auth/discord?next=' + encodeURIComponent(here()); return; }
+      const el = e.target.closest('[data-login-required]');
+      if (!el) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      let ref = here();
+      try { const u = new URL(el.getAttribute('href') || '', location.href); if (u.origin === location.origin && el.getAttribute('href')) ref = u.pathname + u.search; } catch {}
+      show('login_required', ref);
+    }, true);
+    window.addEventListener('submit', (e) => {
+      if (!guest()) return;
+      const f = e.target;
+      if (!(f instanceof HTMLFormElement) || String(f.method).toLowerCase() !== 'post') return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      show('login_required', here());
     }, true);
   }
 })();
@@ -974,4 +1011,24 @@
   };
   const init = () => document.querySelectorAll('form[data-withdraw-quote]').forEach(setup);
   init(); document.addEventListener('pf:page', init);
+})();
+
+// Session presence (lib/auth.js): after the 12-hour reconnect window a session stays alive only
+// while someone is using TokenBlox. A visible tab with mouse, keyboard, touch or scroll activity in
+// the last 5 minutes tells the server every 2 minutes; a forgotten or hidden tab says nothing.
+(() => {
+  if (document.body.dataset.signedIn !== '1') return;
+  let lastInput = Date.now(), lastSent = 0;
+  const INPUT_FRESH = 5 * 60000, EVERY = 2 * 60000;
+  const ping = () => {
+    if (document.visibilityState !== 'visible' || Date.now() - lastInput > INPUT_FRESH || Date.now() - lastSent < EVERY) return;
+    lastSent = Date.now();
+    fetch('/session/presence', { method: 'POST', credentials: 'same-origin', headers: { accept: 'application/json' }, keepalive: true }).catch(() => {});
+  };
+  const seen = () => { lastInput = Date.now(); if (Date.now() - lastSent >= EVERY) ping(); };
+  for (const type of ['pointerdown', 'keydown', 'touchstart', 'wheel', 'scroll']) window.addEventListener(type, seen, { passive: true, capture: true });
+  let moved = 0;
+  window.addEventListener('pointermove', () => { if (Date.now() - moved > 20000) { moved = Date.now(); seen(); } }, { passive: true });
+  document.addEventListener('visibilitychange', ping);
+  setInterval(ping, 60000);
 })();

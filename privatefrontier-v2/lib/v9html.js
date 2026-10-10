@@ -69,28 +69,18 @@ function notice(message=''){
 function onboardingPage(db,user,opts={}){
   const ob=require('./onboarding');
   const from=opts.from||'setup',setup=from==='setup',message=opts.message||'',fee=money(Number(opts.unlinkCents??300));
-  const home=setup?'/onboarding':'/connections/roblox?from='+from,checkHref=home+(home.includes('?')?'&':'?')+'check=1';
+  const home=setup?'/onboarding?connect=1':'/connections/roblox?from='+from,checkHref=home+(home.includes('?')?'&':'?')+'check=1';
   const stepNow=setup?ob.step(user):3;
-  const progress=setup?`<ol class="ob-steps" aria-label="Setup progress">${[['Discord','Verified at sign-in'],['Platform & region','Your matches'],['Roblox account','Through Bloxlink'],['Ready','Start playing']].map(([t,sub],i)=>{const n=i+1,state=n<stepNow||n===1?'done':n===stepNow?'current':'todo';return `<li class="ob-step ${state}"${state==='current'?' aria-current="step"':''}><span class="ob-step-num" aria-hidden="true">${state==='done'?'✓':n}</span><span><b>${t}</b><small>${sub}</small></span></li>`}).join('')}</ol>`:'';
+  const progress=setup?`<ol class="ob-steps" aria-label="Setup progress">${[['Discord','Verified at sign-in'],['Roblox account','Connect now or later'],['Ready','Start playing']].map(([t,sub],i)=>{const n=i+1,state=n===1||(n===2&&stepNow>3)?'done':n===2||(n===3&&stepNow>3)?'current':'todo';return `<li class="ob-step ${state}"${state==='current'?' aria-current="step"':''}><span class="ob-step-num" aria-hidden="true">${state==='done'?'✓':n}</span><span><b>${t}</b><small>${sub}</small></span></li>`}).join('')}</ol>`:'';
   const help=`<div class="ob-help">Need help? <a href="/support">Contact support</a>${setup?' · <form method="post" action="/logout" class="ob-inline-form"><button class="link-button" type="submit">Sign out</button></form>':''}</div>`;
-  const preferences=`<form method="post" action="/onboarding" class="panel form-panel stack ob-card">
-      <div class="ob-card-head"><span class="ob-badge">Step 2 of 4</span><h2>Platform & region</h2><p class="muted">These choices help us show you the right matches. You can change them later in Settings.</p></div>
-      <label>Your main platform</label>
-      <div class="radio-grid three">
-        ${['pc','mobile','both'].map(v=>`<label class="choice compact-choice"><input type="radio" name="platform" value="${v}" ${String(user.platformPreference||'both')===v?'checked':''}><span>${v==='pc'?'PC':v==='mobile'?'Mobile':'Both'}</span></label>`).join('')}
-      </div>
-      <label>Main region</label>
-      <div class="radio-grid three">
-        ${db.settings.regions.map(v=>`<label class="choice compact-choice"><input type="radio" name="region" value="${esc(v)}" ${user.mainRegion===v?'checked':''}><span>${esc(v)}</span></label>`).join('')}
-      </div>
-      <label>Also willing to play <span class="field-note">Optional</span></label>
-      <div class="check-grid">${db.settings.regions.map(v=>`<label><input type="checkbox" name="acceptableRegion" value="${esc(v)}" ${(user.acceptableRegions||[]).includes(v)?'checked':''}> ${esc(v)}</label>`).join('')}</div>
-      <button class="primary big" type="submit">Save and continue</button>
-    </form>`;
+  // The first thing a new player sees after Discord: connect Roblox now (recommended) or later.
+  const intro=`<section class="panel ob-card ob-intro"><h2>Connect Your Roblox Account</h2><p class="muted">Connect your Roblox account to unlock all features.</p>
+      <div class="ob-actions ob-intro-actions"><a class="button primary big" href="/onboarding?connect=1">Connect Now <span class="ob-rec">Recommended</span></a><form method="post" action="/onboarding/roblox/later" class="ob-inline-form"><button class="secondary big" type="submit">Later</button></form></div>
+      <p class="ob-note">With Later you can browse tournaments and the leaderboard, see your profile and change settings. Playing, joining matches, tournaments and money features need a connected Roblox account.</p></section>`;
   const r=ob.storedResult(user),acct=r?.account;
   const accountCard=(a)=>`<div class="ob-account">${a.avatarUrl?`<img class="ob-avatar" src="${esc(a.avatarUrl)}" alt="" width="84" height="84" referrerpolicy="no-referrer">`:`<span class="ob-avatar ob-avatar-empty" aria-hidden="true">${esc(String(a.username||'R').slice(0,1).toUpperCase())}</span>`}<div class="ob-account-text"><small>Found through Bloxlink</small><b>${esc(a.displayName||a.username)}</b><span>@${esc(a.username)}</span><a href="${esc(a.profileUrl)}" target="_blank" rel="noopener noreferrer">View Roblox profile ↗</a></div></div>`;
-  const stepBadge=setup?'<span class="ob-badge">Step 3 of 4</span>':'<span class="ob-badge">Roblox</span>';
-  const later=setup&&ob.canDefer(user)?`<form method="post" action="/onboarding/roblox/later" class="ob-inline-form"><button class="secondary" type="submit">Continue for now</button></form>`:'';
+  const stepBadge='<span class="ob-badge">Roblox account</span>';
+  const later=setup?`<form method="post" action="/onboarding/roblox/later" class="ob-inline-form"><button class="secondary" type="submit">Later</button></form>`:'';
   let roblox='';
   const blockedNow=require('./connections').activeBlock(user,'roblox');
   if(blockedNow){
@@ -99,12 +89,12 @@ function onboardingPage(db,user,opts={}){
       <div class="ob-actions">${later||'<a class="button secondary" href="/settings#connections">Back to Settings</a>'}<a class="button secondary" href="/support">Contact support</a></div>
     </section>`;
   }else if(!r||r.state==='unchecked'){
-    roblox=`<section class="panel ob-card">${stepBadge}<h2>Connect your Roblox account</h2><p class="muted">We look up the Roblox account you verified with Bloxlink in our Discord server.</p><div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Bloxlink</a></div></section>`;
+    roblox=`<section class="panel ob-card">${stepBadge}<h2>Connect your Roblox account</h2><p class="muted">We look up the Roblox account you verified with Bloxlink in our Discord server.</p><div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Bloxlink</a>${later}</div></section>`;
   }else if(r.state==='found'&&acct){
     roblox=`<section class="panel ob-card ob-found">${stepBadge}<h2>We found your Roblox account</h2>
       ${accountCard(acct)}
       <p class="ob-question">Is this the Roblox account you want to connect to your TokenBlox profile?</p>
-      <div class="ob-actions"><button class="primary" type="button" data-open-dialog="obConfirm">Confirm Account</button><a class="button secondary" href="${esc(checkHref)}">Try Again</a></div>
+      <div class="ob-actions"><button class="primary" type="button" data-open-dialog="obConfirm">Confirm Account</button><a class="button secondary" href="${esc(checkHref)}">Try Again</a>${later}</div>
       <p class="ob-note">Not the right account? Run <b>/verify</b> again in our Discord server to change it with Bloxlink, then press Try Again.</p>
     </section>
     <dialog class="ob-dialog" id="obConfirm" aria-labelledby="obConfirmTitle"><form method="post" action="/onboarding/roblox/confirm">
@@ -118,7 +108,7 @@ function onboardingPage(db,user,opts={}){
     roblox=`<section class="panel ob-card ob-warn">${stepBadge}<h2>This Roblox account is already in use</h2>
       ${accountCard(acct)}
       <p class="ob-note">This Roblox account is already connected to another TokenBlox player, so it can't be connected again. Verify a different Roblox account with Bloxlink (<b>/verify</b> in our Discord server), then press Check Again. If this is your account, contact support.</p>
-      <div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Again</a><a class="button secondary" href="/support">Contact support</a></div>
+      <div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Again</a><a class="button secondary" href="/support">Contact support</a>${later}</div>
     </section>`;
   }else if(r.state==='not_verified'){
     roblox=`<section class="panel ob-card">${stepBadge}<h2>Verify your Roblox account with Bloxlink</h2>
@@ -128,13 +118,13 @@ function onboardingPage(db,user,opts={}){
         <li><b>Run <code>/verify</code></b> in any channel (Bloxlink), or open <a href="https://blox.link/verify" target="_blank" rel="noopener noreferrer">blox.link/verify ↗</a>, and sign in with the Roblox account you play on.</li>
         <li><b>Come back here and press Check Again.</b> We'll find your account automatically.</li>
       </ol>
-      <div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Again</a></div>
+      <div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Again</a>${later}</div>
     </section>`;
   }else if(r.state==='error'){
     roblox=`<section class="panel ob-card ob-warn">${stepBadge}<h2>We couldn't check Bloxlink right now</h2>
       <p class="muted">${esc(r.message||'Bloxlink could not be reached.')}</p>
       <div class="ob-actions"><a class="button primary" href="${esc(checkHref)}">Check Again</a>${later}</div>
-      ${later?'<p class="ob-note">If this keeps happening you can finish setup now and connect Roblox later in Settings → Connections.</p>':''}
+      ${later?'<p class="ob-note">If this keeps happening, choose Later and connect Roblox any time from the banner or Settings → Connections.</p>':''}
     </section>`;
   }else{
     roblox=`<section class="panel ob-card">${stepBadge}<h2>Roblox verification isn't switched on yet</h2>
@@ -142,12 +132,12 @@ function onboardingPage(db,user,opts={}){
       <div class="ob-actions">${later||'<a class="button secondary" href="/settings#connections">Back to Settings</a>'}</div>
     </section>`;
   }
-  const title=setup?'Set up your account':'Connect your Roblox account';
-  return base.layout({title,user,active:'settings',body:`<main class="app-shell narrow ob-shell">
-    <section class="page-head"><div><div class="eyebrow">${setup?'WELCOME TO TOKENBLOX':'CONNECTIONS'}</div><h1>${title}</h1><p class="muted">${setup?'A few quick steps and you are ready to play. Your progress is saved as you go.':'Connect the Roblox account you verified with Bloxlink in our Discord server.'}</p></div></section>
+  const title=setup?'Welcome to TokenBlox':'Connect your Roblox account';
+  return base.layout({title,user,active:'settings',hideRobloxBanner:true,body:`<main class="app-shell narrow ob-shell">
+    <section class="page-head"><div><div class="eyebrow">${setup?'ACCOUNT SETUP':'CONNECTIONS'}</div><h1>${title}</h1><p class="muted">${setup?'Your Discord account is verified. One more step and you are ready.':'Connect the Roblox account you verified with Bloxlink in our Discord server.'}</p></div></section>
     ${notice(message)}
     ${progress}
-    ${setup&&stepNow===2?preferences:roblox}
+    ${setup&&opts.intro?intro:roblox}
     ${help}
   </main>`});
 }
@@ -566,7 +556,7 @@ function matchesPage(db,user,message='',filters={}){
     return `<a class="mcard mc-simple" href="/matches/${esc(m.id)}"><div class="mc-head"><b class="mc-title">${esc(matchTitle(m))}</b>${mismatch?`<span class="mc-warn" title="The creator prefers ${esc(m.platformPreference==='pc'?'PC':'mobile')} players">${m.strictPlatformLock?'Not your platform':'Platform warning'}</span>`:''}</div><div class="mc-tags">${enabledGames(db).length>1?`<span>${esc(gameName(db,m.gameId))}</span>`:''}<span>${esc(m.region)}</span><span>${esc(plat)}</span></div><div class="mc-tiles"><div class="mc-tile"><small>FIRST TO</small><b>${MR_ICONS.flag}${esc(m.firstToLabel||String(Number(m.firstTo||5)))}</b></div>${timeTile}</div><div class="mc-money">${m.free?`<span><small>ENTRY FEE</small><b>Free</b></span><span class="mc-arrow" aria-hidden="true">→</span><span class="mc-prize"><small>PRIZE</small><b>Rank only</b></span>`:`<span><small>ENTRY FEE</small><b>${base.tokenIcon('small')}${tokenNumber(m.entryCents)}</b></span><span class="mc-arrow" aria-hidden="true">→</span><span class="mc-prize"><small>PRIZE</small><b>${crown}${tokenNumber(win)}</b></span>`}</div><span class="mc-join">${cta}</span></a>`;
   };
   const tabHref=(next)=>`/matches?tab=${next}${mode?'&mode='+encodeURIComponent(mode):''}${region?'&region='+encodeURIComponent(region):''}${platform?'&platform='+encodeURIComponent(platform):''}${entry?'&entry='+encodeURIComponent(entry):''}`;
-  return base.layout({title:'Matches',user,active:'matches',body:`<main class="app-shell live-matches-shell">${notice(message)}
+  return base.layout({title:'Matches',user,active:'matches',body:`<main class="app-shell live-matches-shell">${notice(message)}${require('./guide').card(db,user)}
     <section class="page-head matches-page-head"><div><div class="eyebrow">PLAY NOW</div><h1>Live Matches</h1><p class="muted">Browse open challenges or follow public matches already underway.</p></div><div class="page-head-actions"><form method="post" action="/matches/quick"><button class="secondary" type="submit">Quick Match</button></form><a class="button secondary" href="/matches/code">Join by code</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
     <div class="live-match-tabs"><a class="${tab==='available'?'active':''}" href="${tabHref('available')}">Available <span>${availableAll.length}</span></a><a class="${tab==='ongoing'?'active':''}" href="${tabHref('ongoing')}">Ongoing <span>${ongoingAll.length}</span></a></div>
     <form class="filter-bar" method="get" action="/matches"><input type="hidden" name="tab" value="${tab}">${enabledGames(db).length>1?`<select name="game" aria-label="Game"><option value="">All games</option>${enabledGames(db).map(g=>`<option value="${esc(g.id)}" ${game===g.id?'selected':''}>${esc(g.name)}</option>`).join('')}</select>`:''}<select name="mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option value="${esc(x)}" ${mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option value="${esc(x)}" ${region===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="platform"><option value="">All platforms</option><option value="pc" ${platform==='pc'?'selected':''}>PC</option><option value="mobile" ${platform==='mobile'?'selected':''}>Mobile</option><option value="both" ${platform==='both'?'selected':''}>Both</option></select><select name="entry" aria-label="Entry size"><option value="">Any entry</option><option value="low" ${entry==='low'?'selected':''}>Up to 1 Token</option><option value="mid" ${entry==='mid'?'selected':''}>1 – 5 Tokens</option><option value="high" ${entry==='high'?'selected':''}>More than 5 Tokens</option></select><button class="secondary" type="submit">Save & apply</button><a class="filter-clear" href="/matches?reset=1&tab=${tab}">Reset</a></form>
@@ -689,7 +679,8 @@ const MR_ICONS={
   platform:mrIcon('<rect x="2" y="6" width="20" height="12" rx="4"/><path d="M7 12h4M9 10v4M15.5 11h.01M18 13h.01"/>'),
   flag:mrIcon('<path d="M4 21V4M4 4h12l-2 4 2 4H4"/>'),
   link:mrIcon('<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>'),
-  server:mrIcon('<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>')
+  server:mrIcon('<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>'),
+  mode:mrIcon('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/>')
 };
 function matchPage(db,user,m,message=''){
   const matchRules=require('./rules');
@@ -842,7 +833,9 @@ function matchPage(db,user,m,message=''){
 
   // ---------- Details strip ----------
   const tile=(icon,label,value,cls='')=>`<div class="mr-tile ${cls}"><span class="mr-tile-icon">${icon}</span><span><small>${label}</small><b>${value}</b></span></div>`;
+  // One row: mode, region, platform, first to, entry, prize and invite (only what applies).
   const details=`<div class="mr-details">
+    ${tile(MR_ICONS.mode,'MODE',esc(String(m.mode||'1v1'))+(tournamentMatch?' Tournament':''))}
     ${tile(MR_ICONS.region,'REGION',esc(m.region))}
     ${tile(MR_ICONS.platform,'PLATFORM',esc(platformValue))}
     ${tile(MR_ICONS.flag,'FIRST TO',esc(m.firstToLabel||String(Number(m.firstTo||5))))}
@@ -947,6 +940,12 @@ function adminPlatformPage(db,user,message=''){
     <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Platform controls</h1><p class="muted">Maintenance switches and announcements are audited. Disabling one feature does not require taking the whole site offline.</p></div></section>
     ${base.adminNav('platform',db,user)}
     <div class="settings-grid">
+      ${require('./roles').isOwner(user)?`<form class="panel stack" method="post" action="/admin/platform/social" id="social-links">
+        <div class="panel-head"><h3>Social links</h3><span>Shown next to Login and the profile controls</span></div>
+        <p class="muted">Only links you save here are shown. Leave a field empty to hide that icon. Full https:// links only.</p>
+        ${require('./social').NETWORKS.map(([k,label])=>`<label>${esc(label)}</label><input name="${k}" type="url" maxlength="300" placeholder="https://" value="${esc((db.settings.socialLinks||{})[k]||'')}">`).join('')}
+        <button class="primary" type="submit">Save social links</button>
+      </form>`:''}
       <form class="panel stack" method="post" action="/admin/platform/maintenance">
         <div class="panel-head"><h3>Maintenance</h3><span>Feature-specific</span></div>
         <label class="toggle-row global-toggle"><span><b>Global maintenance</b><small>Pauses every feature below at once and shows the banner to all players.</small></span><input type="checkbox" name="enabled" value="1" ${m.enabled?'checked':''}></label>
@@ -1121,10 +1120,24 @@ function matchOutcomeFor(db,m,userId){
   if(status==='waiting')return {key:'live',label:'Open · waiting for an opponent',tag:'Open',net,finished:false};
   return {key:'live',label:({ready:'Ready check',active:'Live',confirming:'Confirming',disputed:'Dispute',staff_review:'Staff review'}[status]||'In progress')+(oppNames?' vs '+oppNames:''),tag:({ready:'Ready check',active:'Live',confirming:'Confirming',disputed:'Dispute',staff_review:'Staff review'}[status]||'Live'),net,finished:false};
 }
+// Tournament results in match history (display only; balances and the ledger are untouched):
+// a defeat shows a red -0.00, a victory a green + with the prize the player really received from
+// that tournament (shown on their last match of it), otherwise +0.00. Prizes are never invented.
+function tournamentRowResult(db,m,userId,o){
+  if(!(m.tournamentId||m.source==='tournament')||String(m.status)!=='settled')return null;
+  if(o.key!=='won')return {tag:'Defeat',amount:'-0.00',cls:'down'};
+  const tid=m.tournamentId;
+  const mine=(db.matches||[]).filter(x=>x.tournamentId===tid&&String(x.status)==='settled'&&matchPlayerIds(x).includes(userId)).sort((a,b)=>Date.parse(a.settledAt||a.createdAt||0)-Date.parse(b.settledAt||b.createdAt||0));
+  const last=mine.length&&mine[mine.length-1].id===m.id;
+  const prize=last&&tid?(db.ledger||[]).filter(e=>e.userId===userId&&e.tournamentId===tid&&e.type==='tournament_prize').reduce((s,e)=>s+Number(e.amountCents||0),0):0;
+  return {tag:'Victory',amount:'+'+(Math.max(0,prize)/100).toFixed(2),cls:'up'};
+}
 function matchRow(db,m,user){
   const o=matchOutcomeFor(db,m,user.id);
-  const amount=o.finished?(o.net>0?'+'+money(o.net):o.net<0?'−'+money(-o.net):'±0'):(o.net<0?money(-o.net)+' locked':'');
-  return `<a class="match-row outcome-${o.key}" href="/matches/${esc(m.id)}"><span class="match-row-mode">${esc(String(m.mode||'1v1'))}${m.tournamentId||m.source==='tournament'?'<small>Tournament</small>':''}</span><span class="match-row-main"><b>${esc(o.label)}</b><small>${esc(m.region)} · ${money(m.entryCents)} entry · ${base.localTime(m.settledAt||m.cancelledAt||m.createdAt,'short')}</small></span><span class="match-row-tag ${o.key}">${esc(o.tag)}</span><span class="match-row-net ${o.net>0&&o.finished?'up':o.net<0&&o.finished?'down':''}">${amount}</span></a>`;
+  const t=tournamentRowResult(db,m,user.id,o);
+  const amount=t?t.amount:o.finished?(o.net>0?'+'+money(o.net):o.net<0?'−'+money(-o.net):'±0'):(o.net<0?money(-o.net)+' locked':'');
+  const netCls=t?t.cls:o.net>0&&o.finished?'up':o.net<0&&o.finished?'down':'';
+  return `<a class="match-row outcome-${o.key}" href="/matches/${esc(m.id)}"><span class="match-row-mode">${esc(String(m.mode||'1v1'))}${m.tournamentId||m.source==='tournament'?'<small>Tournament</small>':''}</span><span class="match-row-main"><b>${esc(o.label)}</b><small>${esc(m.region)} · ${money(m.entryCents)} entry · ${base.localTime(m.settledAt||m.cancelledAt||m.createdAt,'short')}</small></span><span class="match-row-tag ${o.key}">${esc(t?t.tag:o.tag)}</span><span class="match-row-net ${netCls}">${amount}</span></a>`;
 }
 function matchHistoryPage(db,user,filters={}){
   const tab=['all','won','lost','refunded','live'].includes(filters.tab)?filters.tab:'all';
@@ -1276,4 +1289,4 @@ function shopAdminPage(db,user,message=''){
   </main>`});
 }
 
-module.exports={tokenPopup,HISTORY_KEEP_MS,historyClearAgainMs,TX_LABELS,matchOutcomeFor,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};
+module.exports={tournamentRowResult,tokenPopup,HISTORY_KEEP_MS,historyClearAgainMs,TX_LABELS,matchOutcomeFor,shopAdminPage,vipPage,giveawaysPage,matchTitle,joinCodePage,shopPage,onboardingPage,settingsPage,streamerSettingsPage,streamerPreviewPage,connectionsPage,notificationsPage,referralsPage,walletPage,profilePage,matchesPage,createMatchPage,matchPage,supportThreadPage,adminPlatformPage,auditPage,searchPage,adminGiftCardsPage,matchHistoryPage,matchOutcomeFor};

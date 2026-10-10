@@ -786,14 +786,16 @@ async function handle(ctx){
   const ref=pathname.match(/^\/r\/([A-Z0-9]{6,32})$/i);
   if(req.method==='GET'&&ref){
     const owner=db.users.find(u=>String(u.referralCode||'').toUpperCase()===ref[1].toUpperCase());
-    if(!owner)return redirect(res,'/login?message='+encodeURIComponent('Referral link is invalid.')),true;
+    if(!owner)return redirect(res,'/?msg='+encodeURIComponent('Referral link is invalid.')),true;
     const secure=require('./auth').secureFlag();
-    res.writeHead(303,{Location:'/login','Set-Cookie':`pf_referral=${encodeURIComponent(owner.referralCode)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`});res.end();return true;
+    res.writeHead(303,{Location:'/','Set-Cookie':`pf_referral=${encodeURIComponent(owner.referralCode)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${secure}`});res.end();return true;
   }
 
   // ---------- Account setup and the Roblox (Bloxlink) confirmation ----------
   // Page for each place the Roblox step can be opened from.
-  const robloxHome=(from)=>from==='setup'?'/onboarding':'/connections/roblox?from='+from;
+  const robloxHome=(from)=>from==='setup'?'/onboarding?connect=1':'/connections/roblox?from='+from;
+  // Where the player was going before the Roblox step (Create match, a tournament...); used once.
+  const takeReturn=(user)=>{const r=onboarding.safeReturn(user.onboarding?.returnTo);if(user.onboarding)delete user.onboarding.returnTo;return r;};
   const robloxFrom=(value)=>['setup','settings','profile'].includes(String(value))?String(value):'settings';
   // Runs the Bloxlink check (a GET, so it may wait on Bloxlink) and stores the result on the
   // player. The database is read again after the network call, before anything is changed.
@@ -806,20 +808,25 @@ async function handle(ctx){
     if(result.state==='error'&&result.errorKind==='auth')require('./security').logEvent(live,{type:'bloxlink_key_refused',severity:'high',userId:me.id,detail:'Bloxlink refused the BLOXLINK_API_KEY (check the key and that it belongs to the TokenBlox server).'});
     saveDb(live);return '';
   };
-  const robloxPage=async(auth,from,message)=>{
+  const robloxPage=async(auth,from,message,extra={})=>{
     const live=require('./store').loadDb(),me=live.users.find(u=>u.id===auth.user.id)||auth.user;
     Object.defineProperty(me,'_db',{value:live,enumerable:false,configurable:true,writable:true});
-    return send(res,200,v.onboardingPage(live,me,{from,message,unlinkCents:shop.shopSettings(live).unlinkCents})),true;
+    return send(res,200,v.onboardingPage(live,me,{from,message,unlinkCents:shop.shopSettings(live).unlinkCents,...extra})),true;
   };
 
   if(req.method==='GET'&&(pathname==='/onboarding'||pathname==='/connections/roblox')){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const from=pathname==='/onboarding'?'setup':(url.searchParams.get('from')==='profile'?'profile':'settings');
-    if(from==='setup'&&!onboarding.needsSetup(auth.user)&&auth.user.onboarding?.completedAt)return redirect(res,'/dashboard'),true;
-    if(from!=='setup'&&onboarding.robloxConnected(auth.user))return redirect(res,(from==='profile'?'/profile':'/settings')+'?msg='+encodeURIComponent('Your Roblox account is already connected.')+'#connections'),true;
+    // Remember where to go back to once Roblox is connected (or Later is chosen).
+    const nextParam=onboarding.safeReturn(url.searchParams.get('next'));
+    if(nextParam&&auth.user.onboarding?.returnTo!==nextParam){auth.user.onboarding={...(auth.user.onboarding||{}),returnTo:nextParam};saveDb(db)}
+    if(from==='setup'&&!onboarding.needsSetup(auth.user)&&auth.user.onboarding?.completedAt){const back=takeReturn(auth.user);if(back)saveDb(db);return redirect(res,back||'/dashboard'),true}
+    if(from!=='setup'&&onboarding.robloxConnected(auth.user)){const back=takeReturn(auth.user);if(back){saveDb(db);return redirect(res,back),true}return redirect(res,(from==='profile'?'/profile':'/settings')+'?msg='+encodeURIComponent('Your Roblox account is already connected.')+'#connections'),true}
     let message=url.searchParams.get('msg')||'';
-    // Finished every step already (for example Roblox was connected before): complete setup.
-    if(from==='setup'&&onboarding.maybeComplete(db,auth.user,now(),audit)){saveDb(db);return redirect(res,'/dashboard?msg='+encodeURIComponent('Setup complete. Welcome to TokenBlox!')),true}
+    // A Roblox account verified before is remembered: setup completes without asking again.
+    if(from==='setup'&&onboarding.maybeComplete(db,auth.user,now(),audit)){const back=takeReturn(auth.user);saveDb(db);return redirect(res,back||'/dashboard?msg='+encodeURIComponent('Setup complete. Welcome to TokenBlox!')),true}
+    // First visit after Discord: Connect Now (recommended) or Later, before any Bloxlink check.
+    if(from==='setup'&&url.searchParams.get('connect')!=='1'&&!url.searchParams.has('checked')&&url.searchParams.get('check')!=='1')return robloxPage(auth,from,message,{intro:true});
     const wantsRoblox=(from!=='setup'||onboarding.step(auth.user)===3)&&!linkedAccounts.activeBlock(auth.user,'roblox');
     if(wantsRoblox){
       const stored=onboarding.storedResult(auth.user);
@@ -830,17 +837,6 @@ async function handle(ctx){
       if(!stored||!stored.fresh){const wait=await runRobloxCheck(auth);if(wait&&!message)message=wait}
     }
     return robloxPage(auth,from,message);
-  }
-
-  if(req.method==='POST'&&pathname==='/onboarding'){
-    const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
-    const platform=String(body.platform||''),region=String(body.region||'');
-    if(!['pc','mobile','both'].includes(platform)||!db.settings.regions.includes(region))return send(res,400,v.onboardingPage(db,auth.user,{from:'setup',message:'Choose a valid platform and region.',unlinkCents:shop.shopSettings(db).unlinkCents})),true;
-    auth.user.platformPreference=platform;auth.user.mainRegion=region;auth.user.acceptableRegions=formValues(body,'acceptableRegion').filter(x=>db.settings.regions.includes(x));
-    auth.user.onboarding={...(auth.user.onboarding||{}),platform,region,preferencesAt:auth.user.onboarding?.preferencesAt||now()};
-    audit(db,{actorUserId:auth.user.id,action:'onboarding_preferences_saved',targetType:'user',targetId:auth.user.id,after:{platform,region}});
-    if(onboarding.maybeComplete(db,auth.user,now(),audit)){saveDb(db);return redirect(res,'/dashboard?msg='+encodeURIComponent('Setup complete. Welcome to TokenBlox!')),true}
-    saveDb(db);return redirect(res,'/onboarding'),true;
   }
 
   // Confirm & Connect. Uses only the account Bloxlink returned to the server for this player's
@@ -869,18 +865,22 @@ async function handle(ctx){
     const finished=onboarding.maybeComplete(db,auth.user,now(),audit);
     saveDb(db);
     const msg='Roblox account @'+stored.account.username+' connected.';
-    if(from==='setup')return redirect(res,finished?'/dashboard?msg='+encodeURIComponent('Setup complete. '+msg+' Welcome to TokenBlox!'):'/onboarding?msg='+encodeURIComponent(msg)),true;
+    // Back to what the player was trying to do before verifying, when there is one.
+    const goBack=takeReturn(auth.user);if(goBack){saveDb(db);return redirect(res,goBack+(goBack.includes('?')?'&':'?')+'msg='+encodeURIComponent(msg)),true}
+    if(from==='setup')return redirect(res,finished?'/dashboard?msg='+encodeURIComponent('Setup complete. '+msg+' Welcome to TokenBlox!'):'/onboarding?connect=1&msg='+encodeURIComponent(msg)),true;
     return redirect(res,(from==='profile'?'/profile':'/settings')+'?msg='+encodeURIComponent(msg)+'#connections'),true;
   }
 
-  // Continue without Roblox, only while Bloxlink is unavailable, so nobody is stuck in setup.
+  // Later: setup is finished without Roblox. The player can browse, see their profile and change
+  // settings; playing, joining, tournaments and money features stay closed until Roblox is
+  // verified (ROBLOX_FREE_ACTIONS), and a warning banner offers Connect on every page.
   if(req.method==='POST'&&pathname==='/onboarding/roblox/later'){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    if(!onboarding.canDefer(auth.user))return redirect(res,'/onboarding?msg='+encodeURIComponent('Verify your Roblox account with Bloxlink to finish setup.')),true;
-    auth.user.onboarding={...(auth.user.onboarding||{}),robloxDeferredAt:now()};
-    audit(db,{actorUserId:auth.user.id,action:'onboarding_roblox_deferred',targetType:'user',targetId:auth.user.id,after:{reason:onboarding.storedResult(auth.user)?.state||'unavailable'}});
-    const finished=onboarding.maybeComplete(db,auth.user,now(),audit);saveDb(db);
-    return redirect(res,finished?'/dashboard?msg='+encodeURIComponent('Setup complete. Connect your Roblox account later in Settings → Connections.'):'/onboarding'),true;
+    if(onboarding.robloxConnected(auth.user))return redirect(res,'/dashboard'),true;
+    auth.user.onboarding={...(auth.user.onboarding||{}),robloxDeferredAt:auth.user.onboarding?.robloxDeferredAt||now()};
+    audit(db,{actorUserId:auth.user.id,action:'onboarding_roblox_deferred',targetType:'user',targetId:auth.user.id,after:{reason:'later'}});
+    const finished=onboarding.maybeComplete(db,auth.user,now(),audit);const back=takeReturn(auth.user);saveDb(db);
+    return redirect(res,back||(finished?'/dashboard?msg='+encodeURIComponent('Setup complete. Connect your Roblox account any time from the banner at the top.'):'/onboarding')),true;
   }
 
 
@@ -2174,6 +2174,16 @@ async function handle(ctx){
 
   if(req.method==='GET'&&pathname==='/admin/platform'){
     const auth=requireAdmin(req,res,db);if(!auth)return true;const roles=require('./roles');if(!roles.can(db,auth.user,'platform')&&!roles.can(db,auth.user,'announcements'))return requirePermission(req,res,db,'platform'),true;return send(res,200,v.adminPlatformPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+  }
+  // Social links (owner only, audited). Nothing is shown until a real https link is saved.
+  if(req.method==='POST'&&pathname==='/admin/platform/social'){
+    const auth=requirePermission(req,res,db,'platform');if(!auth)return true;
+    if(!require('./roles').isOwner(auth.user))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Only the owner can change the social links.')),true;
+    const body=await parseBody(req),r=require('./social').parse(body);
+    if(r.error)return redirect(res,'/admin/platform?msg='+encodeURIComponent(r.error)+'#social-links'),true;
+    const before=db.settings.socialLinks||{};db.settings.socialLinks=r.links;
+    audit(db,{actorUserId:auth.user.id,action:'social_links_updated',targetType:'platform',targetId:'social_links',before,after:r.links});
+    saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Social links saved.')+'#social-links'),true;
   }
   if(req.method==='POST'&&pathname==='/admin/platform/maintenance'){
     const auth=requirePermission(req,res,db,'platform');if(!auth)return true;const body=await parseBody(req);

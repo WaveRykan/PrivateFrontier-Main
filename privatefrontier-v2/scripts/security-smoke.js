@@ -111,8 +111,9 @@ function makeDb() {
   assert.equal(auth.getSessionUser(db, token).id, 'usr_p1');
   assert.equal(auth.getSessionUser(db, token + 'x'), null);
   const staffToken = auth.createSession(db, 'usr_a2', {});
-  db.sessions.find((s) => s.userId === 'usr_a2').lastSeenAt = new Date(Date.now() - 13 * 3600000).toISOString();
-  assert.equal(auth.getSessionUser(db, staffToken), null, 'staff sessions end after 12 quiet hours');
+  const staffSes = db.sessions.find((s) => s.userId === 'usr_a2');
+  staffSes.createdAt = staffSes.presentAt = staffSes.lastSeenAt = new Date(Date.now() - 16 * 60000).toISOString();
+  assert.equal(auth.getSessionUser(db, staffToken), null, 'staff sessions end after 15 minutes without activity (no reconnect window)');
   for (let i = 0; i < 12; i++) auth.createSession(db, 'usr_p2', {});
   assert.equal(db.sessions.filter((s) => s.userId === 'usr_p2').length, 10, 'at most 10 sessions per player');
   const legacy = makeDb();
@@ -122,6 +123,49 @@ function makeDb() {
   assert.equal(auth.getSessionUser(legacy, 'legacy-token').id, 'usr_p1', 'and still work');
   auth.destroySession(legacy, 'legacy-token');
   assert.equal(legacy.sessions.length, 0);
+})();
+
+// Owner rules (October 2026): a 12-hour reconnect window after a Discord sign-in, then the
+// session lives only while the player is active (15 minutes), never past 24 hours. Staff: active only.
+(function sessionsReconnectFor12HoursThenFollowActivity() {
+  const db = makeDb();
+  const H = 3600000, M = 60000, t0 = Date.now();
+  const token = auth.createSession(db, 'usr_p1', {});
+  const ses = db.sessions.find((s) => s.userId === 'usr_p1');
+  const at = (ms) => auth.findSession(db, token, t0 + ms)?.user?.id || null;
+  // 10:00 sign-in; the player closes the site at 10:05 and comes back at 21:30 (inside 12 hours).
+  ses.presentAt = new Date(t0 + 5 * M).toISOString();
+  assert.equal(at(11.5 * H), 'usr_p1', 'reconnects within 12 hours without Discord');
+  // Still using TokenBlox at 22:00 and on until 02:00: the session stays.
+  for (let ms = 11.5 * H; ms <= 16 * H; ms += 10 * M) { assert.equal(at(ms), 'usr_p1', 'active at +' + ms / H + 'h'); auth.markPresent(ses, t0 + ms); }
+  // Leaves at 02:00: 14 minutes later a refresh still works, 16 minutes later Discord is needed.
+  assert.equal(at(16 * H + 14 * M), 'usr_p1', 'a refresh or short drop is not leaving');
+  assert.equal(at(16 * H + 16 * M), null, 'gone for more than 15 minutes after the window: sign in again');
+  // Presence can never bring an ended session back.
+  assert.equal(auth.sessionAlive(ses, { isAdmin: false }, t0 + 16 * H + 16 * M), false);
+  // A tab that keeps reporting activity still ends at 24 hours.
+  const t2 = auth.createSession(db, 'usr_p2', {});
+  const s2 = db.sessions.find((s) => s.userId === 'usr_p2');
+  for (let ms = 0; ms < 24 * H; ms += 10 * M) auth.markPresent(s2, t0 + ms);
+  assert.equal(auth.findSession(db, t2, t0 + 23.9 * H)?.user.id, 'usr_p2');
+  assert.equal(auth.findSession(db, t2, t0 + 24 * H + M), null, 'no session lasts past 24 hours');
+  // Background polls (which only move lastSeenAt) never keep an old session alive.
+  const t3 = auth.createSession(db, 'usr_p2', {});
+  const s3 = db.sessions.filter((s) => s.userId === 'usr_p2').at(-1);
+  s3.lastSeenAt = new Date(t0 + 13 * H).toISOString();
+  assert.equal(auth.findSession(db, t3, t0 + 13 * H + M), null, 'a forgotten tab polling in the background does not extend the session');
+  // markPresent writes at most once a minute.
+  assert.equal(auth.markPresent(s2, Date.parse(s2.presentAt) + 30000), false);
+  // Staff: alive while active, gone after 15 quiet minutes even right after signing in.
+  const ts = auth.createSession(db, 'usr_a2', {});
+  const ss = db.sessions.filter((s) => s.userId === 'usr_a2').at(-1);
+  assert.equal(auth.findSession(db, ts, t0 + 14 * M)?.user.id, 'usr_a2');
+  assert.equal(auth.findSession(db, ts, t0 + 16 * M), null, 'staff never get the 12-hour reconnect window');
+  for (let ms = 0; ms < 30 * H; ms += 10 * M) auth.markPresent(ss, t0 + ms);
+  assert.equal(auth.findSession(db, ts, t0 + 30 * H)?.user.id, 'usr_a2', 'active staff are not signed out after 12 or 24 hours');
+  // Logout ends it at once.
+  auth.destroySession(db, token);
+  assert.equal(auth.findSession(db, token, t0 + M), null);
 })();
 
 (function cookiesNeverCrash() {

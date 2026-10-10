@@ -8,7 +8,7 @@ const querystring = require('querystring');
 
 const countries = require('./lib/countries');
 const { DATA_DIR, loadDb, saveDb, id, now, balanceOf, notificationsOf, matchesOf, userById, OPEN_STATUSES, appendLedger, userStats, audit, notify, snapshotSupportTranscript, featurePaused, enabledGames } = require('./lib/store');
-const { createSession, findSession, destroySession, parseCookies, sessionCookie, clearSessionCookie, secureFlag } = require('./lib/auth');
+const { createSession, findSession, destroySession, parseCookies, sessionCookie, clearSessionCookie, secureFlag, markPresent, PLAYER_MAX_MS, STAFF_MAX_MS } = require('./lib/auth');
 const security = require('./lib/security');
 const csp = require('./lib/csp');
 const prefetch = require('./lib/prefetch');
@@ -120,7 +120,7 @@ function currentUser(req, db) {
 function requireUser(req, res, db) {
   const auth = currentUser(req, db);
   if (!auth.user) {
-    redirect(res, '/login');
+    guestBlocked(req, res);
     return null;
   }
   if (!auth.user.discordId) {
@@ -182,12 +182,45 @@ function requireUser(req, res, db) {
       session.lastSeenAt = now();
       sessionChanged = true;
     }
+    // Only what a person does keeps a session alive after its reconnect window: page loads and
+    // actions. Background polls (JSON) and prefetches do not (lib/auth.js).
+    if (userDriven(req) && markPresent(session)) sessionChanged = true;
   }
   // A new sign-in address is saved at once (bans and shared-connection checks rely on it; it is
   // rare). "Last seen" only rides on the next save, at most a few seconds later (saveSoon).
   if (ipChanged) saveDb(db);
   else if (sessionChanged || placeChanged) require('./lib/store').saveSoon();
   return auth;
+}
+
+function userDriven(req) {
+  if (req.method === 'POST') return true;
+  if (req.method !== 'GET') return false;
+  if (req.headers['x-pf-prefetch'] || /prefetch|prerender/i.test(String(req.headers['sec-purpose'] || req.headers.purpose || ''))) return false;
+  return /text\/html/i.test(String(req.headers.accept || ''));
+}
+
+// Pages anyone may see: signed-in players get the full checks of requireUser, guests get null.
+function viewerOrGuest(req, res, db) {
+  if (!currentUser(req, db).user) return { user: null, guest: true };
+  return requireUser(req, res, db);
+}
+// Signed-out visitors who open something that needs an account are never sent to Discord on
+// their own: they stay on a public page and see the "Login Required" pop-up (public/app.js),
+// whose Login button remembers what they wanted (?next=).
+const GUEST_PAGES = /^\/(tournaments(\/trn_[a-f0-9]+)?|leaderboard|rules|terms|privacy)?$/;
+function returnPath(value) {
+  const v = String(value || '');
+  if (!security.isLocalPath(v) || /^\/(auth\/|logout|login|session\/|api\/)/.test(v)) return '';
+  return v.slice(0, 300);
+}
+function guestBlocked(req, res) {
+  const wanted = req.method === 'GET' ? returnPath(String(req.url || '/')) : '';
+  let back = '/';
+  try { const ref = new URL(String(req.headers.referer || ''), 'http://x'); if (ref.host === String(req.headers.host || '') && GUEST_PAGES.test(ref.pathname)) back = ref.pathname + ref.search.replace(/[?&](popup|popupRef)=[^&]*/g, '').replace(/^&/, '?'); } catch {}
+  const ref = wanted || returnPath(back) || '/';
+  if (String(req.url || '').startsWith('/api/') || /json/i.test(String(req.headers.accept || ''))) return sendJson(res, 401, { message: 'Log in with Discord to continue.', popup: 'login_required', login: '/auth/discord?next=' + encodeURIComponent(ref) });
+  return redirect(res, back + (back.includes('?') ? '&' : '?') + 'popup=login_required&popupRef=' + encodeURIComponent(ref));
 }
 
 function requireAdmin(req, res, db) {
@@ -298,6 +331,10 @@ function botApiAuthorized(req) {
 
 function oauthStateCookie(value, maxAge = 600) {
   return `pf_oauth_state=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secureFlag()}`;
+}
+
+function oauthNextCookie(value, maxAge = 600) {
+  return `pf_oauth_next=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${value ? maxAge : 0}${secureFlag()}`;
 }
 
 function clearOauthStateCookie() {
@@ -498,9 +535,8 @@ function rateLimitWait(key, limit, windowMs) {
   while (rateBuckets.size > 50000) rateBuckets.delete(rateBuckets.keys().next().value);
   return bucket.count > limit ? Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000)) : 0;
 }
-// What a player without a linked Roblox account may still do: link Roblox, finish setup, ask
-// support for help, read notifications and sign out.
-const ROBLOX_FREE_ACTIONS = /^\/(onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/sessions\/|admin\/|guide\/dismiss$)/;
+// What a player without a linked Roblox account may still do (lib/onboarding.js).
+const ROBLOX_FREE_ACTIONS = onboarding.ROBLOX_FREE_ACTIONS;
 // Minimum wait between repeats of one action by the same player: [path, ms, what they can do].
 const ACTION_COOLDOWNS = [
   [/^\/support\/[^/]+\/(reopen-request|emergency)$/, 60000, 'do that again'],
@@ -1453,11 +1489,12 @@ async function handler(req, res) {
   // gated, and nothing is gated while Roblox linking itself is switched off.
   if (req.method === 'POST' && preAuth.user && !preAuth.user.isAdmin && !preAuth.user.connections?.roblox?.connected
       && !ROBLOX_FREE_ACTIONS.test(pathname) && !onboarding.needsSetup(preAuth.user) && require('./lib/connections').configured('roblox')) {
-    const text = 'Verify your Roblox account first. Until it is linked you cannot play, join, buy or use teams.';
+    const text = 'Connect your Roblox account to continue.';
     if (/json/i.test(String(req.headers.accept || '')) || pathname.startsWith('/api/')) return sendJson(res, 403, { message: text, popup: 'roblox_required' });
     let back = '/dashboard';
     try { const ref = new URL(String(req.headers.referer || ''), 'http://x'); if (ref.host === String(req.headers.host || '') && security.isLocalPath(ref.pathname)) back = ref.pathname; } catch {}
-    return redirect(res, back + '?popup=roblox_required&msg=' + encodeURIComponent(text));
+    // Connect (in the pop-up) comes back to this page after a successful verification.
+    return redirect(res, back + '?popup=roblox_required&popupRef=' + encodeURIComponent(back));
   }
 
   // Anti-spam: a minimum wait between repeats of the same action by one player (on top of the
@@ -1485,10 +1522,11 @@ async function handler(req, res) {
     return redirect(res, DISCORD_INVITE_URL || (/^\d{5,25}$/.test(DISCORD_GUILD_ID) ? 'https://discord.com/channels/' + DISCORD_GUILD_ID : '/support'));
   }
 
+  // No sign-in wall: visitors see TokenBlox at once and log in from the top bar when they want.
   if (req.method === 'GET' && pathname === '/') {
     const auth = currentUser(req, db);
-    if (auth.user) return redirect(res, '/dashboard');
-    return redirect(res, '/login');
+    if (auth.user) return redirect(res, '/matches' + url.search);
+    return send(res, 200, views.guestHomePage(db, url.searchParams.get('msg') || ''));
   }
 
   if (req.method === 'GET' && ['/access', '/register'].includes(pathname)) {
@@ -1497,7 +1535,7 @@ async function handler(req, res) {
 
   if (req.method === 'GET' && pathname === '/login') {
     const auth = currentUser(req, db);
-    if (auth.user) return redirect(res, '/dashboard');
+    if (auth.user) return redirect(res, '/matches');
     return send(res, 200, views.discordLoginPage({
       message: url.searchParams.get('message') || '',
       inviteUrl: DISCORD_INVITE_URL,
@@ -1517,7 +1555,9 @@ async function handler(req, res) {
     authorize.searchParams.set('state', state);
     authorize.searchParams.set('redirect_uri', DISCORD_REDIRECT_URI);
     authorize.searchParams.set('prompt', 'consent');
-    return redirect(res, authorize.toString(), { 'Set-Cookie': oauthStateCookie(state) });
+    // Where to go back to after signing in (only a path on this site, never an address elsewhere).
+    const next = returnPath(url.searchParams.get('next'));
+    return redirect(res, authorize.toString(), { 'Set-Cookie': [oauthStateCookie(state), oauthNextCookie(next || '')] });
   }
 
   if (req.method === 'GET' && pathname === '/auth/discord/callback') {
@@ -1618,15 +1658,29 @@ async function handler(req, res) {
       }
       if (user.isAdmin) security.logEvent(db, { type: knownDevice ? 'staff_signin' : 'staff_signin_new_device', severity: knownDevice ? 'info' : 'medium', ip: requestIp, userId: user.id, detail: '@' + user.username + ' (' + (roles.ROLE_LABELS[roles.roleOf(user)] || 'Staff') + ') signed in' + (knownDevice ? '.' : ' from a new device or network.') });
       saveDb(db);
+      // A Roblox account verified before is remembered: such players skip the Roblox step.
+      if (onboarding.needsSetup(user) && onboarding.maybeComplete(db, user, now(), audit)) saveDb(db);
       const needsOnboarding = onboarding.needsSetup(user);
-      return redirect(res, needsOnboarding ? '/onboarding' : (linked.created ? '/dashboard?msg=' + encodeURIComponent('Discord verified. TokenBlox account created.') : '/dashboard?msg=' + encodeURIComponent('Signed in with Discord.')), {
-        'Set-Cookie': [sessionCookie(sessionToken), clearOauthStateCookie(), clearReferralCookie()]
+      // Back to what the player wanted before signing in (Create match, a tournament...).
+      const next = returnPath(parseCookies(req).pf_oauth_next);
+      if (needsOnboarding && next) { user.onboarding = { ...(user.onboarding || {}), returnTo: next }; saveDb(db); }
+      return redirect(res, needsOnboarding ? '/onboarding' : (next || (linked.created ? '/matches?msg=' + encodeURIComponent('Discord verified. TokenBlox account created.') : '/matches?msg=' + encodeURIComponent('Signed in with Discord.'))), {
+        'Set-Cookie': [sessionCookie(sessionToken, user.isAdmin ? STAFF_MAX_MS / 1000 : PLAYER_MAX_MS / 1000), clearOauthStateCookie(), oauthNextCookie(''), clearReferralCookie()]
       });
     } catch (err) {
       console.error('[discord oauth]', err?.status || '', err?.message || err);
       security.strike(requestIp, 1);
       return redirect(res, '/login?message=' + encodeURIComponent('Discord sign-in failed. Please try again.'), { 'Set-Cookie': clearOauthStateCookie() });
     }
+  }
+
+  // Heartbeat from a visible tab that someone is using (public/app.js). It only keeps an
+  // existing session alive; it never brings back one that already ended.
+  if (req.method === 'POST' && pathname === '/session/presence') {
+    const { session } = currentUser(req, db);
+    if (!session) return sendJson(res, 401, { ok: false });
+    if (markPresent(session)) require('./lib/store').saveSoon();
+    return sendJson(res, 200, { ok: true });
   }
 
   if (req.method === 'POST' && pathname === '/logout') {
@@ -1696,7 +1750,6 @@ async function handler(req, res) {
       const int = (v, min, max) => { const n = Math.floor(Number(v)); return Number.isInteger(n) && n >= min && n <= max ? n : null; };
       const next = {
         minDiscordAgeDays: int(body.minDiscordAgeDays, 0, 365), maxNewAccountsPerIpPerDay: int(body.maxNewAccountsPerIpPerDay, 0, 100),
-        staffIdleHours: int(body.staffIdleHours, 1, 168), playerIdleDays: int(body.playerIdleDays, 1, 7),
         staffDailyMintCents: int(body.staffDailyMintTokens, 0, 10000000), gainAlertCents: int(body.gainAlertTokens, 1, 10000000)
       };
       if (Object.values(next).some((v) => v === null)) return back('Every setting must be a whole number in its range. Nothing was saved.');
@@ -1738,9 +1791,12 @@ async function handler(req, res) {
     req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin, requirePermission, botApiAuthorized
   })) return;
 
+  // Signed-in players have no Home page (owner decision): /dashboard (old links, sign-in
+  // messages, pop-ups) goes to Matches with the same message and pop-up. Guests keep the public
+  // Home page at /.
   if (req.method === 'GET' && pathname === '/dashboard') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return send(res, 200, views.dashboardPage(db, auth.user, url.searchParams.get('msg') || ''));
+    return redirect(res, '/matches' + url.search);
   }
 
   if (req.method === 'GET' && pathname === '/players') {
@@ -1750,7 +1806,7 @@ async function handler(req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/leaderboard') {
-    const auth = requireUser(req, res, db); if (!auth) return;
+    const auth = viewerOrGuest(req, res, db); if (!auth) return;
     return send(res, 200, views.leaderboardPage(db, auth.user, url.searchParams.get('metric') || 'month'));
   }
 
@@ -1949,7 +2005,7 @@ async function handler(req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/tournaments') {
-    const auth = requireUser(req, res, db); if (!auth) return;
+    const auth = viewerOrGuest(req, res, db); if (!auth) return;
     return send(res, 200, views.tournamentsPage(db, auth.user, url.searchParams.get('msg') || '', {
       tab: url.searchParams.get('tab'),
       region: url.searchParams.get('region'),
@@ -1959,7 +2015,7 @@ async function handler(req, res) {
 
   const tournamentDetail = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)$/);
   if (req.method === 'GET' && tournamentDetail) {
-    const auth = requireUser(req, res, db); if (!auth) return;
+    const auth = viewerOrGuest(req, res, db); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === tournamentDetail[1] && !item.deletedAt);
     if (!tournament) return redirect(res, '/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     tournamentEngine.ensureTournament(tournament);
@@ -2875,7 +2931,7 @@ function runProtectionJobs(nowMs = Date.now()) {
     sweepRateBuckets(nowMs);
     for (const [k, v] of idemSeen) if (nowMs - v.at > 10 * 60000) idemSeen.delete(k);
     const before = db.sessions.length;
-    db.sessions = db.sessions.filter((x) => new Date(x.expiresAt).getTime() > nowMs);
+    db.sessions = db.sessions.filter((x) => new Date(x.expiresAt).getTime() > nowMs && require('./lib/auth').sessionAlive(x, require('./lib/store').userById(db, x.userId), nowMs));
     if (db.sessions.length !== before) changed = true;
   }
   if (db.securityState?.restoredFrom && !db.securityState.restoredFrom.reportedAt) {
