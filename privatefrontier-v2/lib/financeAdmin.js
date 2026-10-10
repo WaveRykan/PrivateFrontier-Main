@@ -23,7 +23,7 @@ const DEFAULTS = {
   taxRules: [],                // [{ country, kind: vat|sales|withholding, basisPoints, appliesTo: [tokens, giftcards, products] }] — legal review needed
   staffGrantMaxCents: 10000,   // largest single staff grant from a funded budget ($100)
   rateLockedAt: null,
-  withdrawMinCents: 2000,
+  withdrawMinCents: 2000,        // owner decision: 20 Tokens ($20) minimum
   withdrawMaxCents: 10000,
   withdrawPerDayCount: 1,
   withdrawPerDayCents: 10000,
@@ -39,27 +39,32 @@ const DEFAULTS = {
   cashFeePercent: 10,
   delayThresholdCents: 10000,  // $100 of paid or Real Money value
   delayHours: 24,
-  withdrawFeeCents: 0,          // TokenBlox's own withdrawal fee (owner decision: 0%)
+  // TokenBlox's withdrawal fee (owner decision): $2 + 5% of the amount, taken before payout
+  // ($20 → $3 fee, $17 paid). The payout provider's own cost is paid by TokenBlox from it.
+  withdrawFeeFixedCents: 200,
+  withdrawFeePercent: 5,
+  // Profitability estimates (Admin → Finance → Purchase margins). Entered by the owner from the
+  // provider's contract and the accountant; 0 until then, and the report says so.
+  refundLossBps: 0,             // expected refunds and chargebacks, % of the price
+  businessTaxBps: 0,            // business tax on the margin
   secondApproverIds: [],        // optional independent approvers (none chosen yet)
   mfaWindowMinutes: 30,
   promoGrantMaxCents: 1000000, // 10,000 Tokens per owner promo grant
   staffBudgets: {},
-  legalApprovedAt: null,
-  legalApprovedBy: null,
-  legalNote: '',
-  // Token sales (buying Tokens and paid gift cards) open on their own, before cash play:
-  // they need a live provider that approved TokenBlox, not payouts, KYC or the gaming lawyer.
+  // Token sales (buying Tokens and paid gift cards) open on their own, before cash play: they
+  // need a live payment provider, not payouts. (Owner decision: the lawyer's approval, the
+  // provider's written approval and identity checks are no longer manual launch blockers; the
+  // provider's own requirements still apply, because only a live, approved project takes money.)
   tokenSalesEnabled: false,
-  xsollaRequestProfile: 'full', // lib/xsolla.js REQUEST_PROFILES; chosen after the checkout diagnostic
-  providerApprovedAt: null,
-  providerApprovedBy: null,
-  providerApprovalNote: ''
+  xsollaRequestProfile: 'full' // lib/xsolla.js REQUEST_PROFILES; chosen after the checkout diagnostic
 };
 
 // [key, label, min, max, unit] for the numeric settings form. Money is entered in dollars or
 // Tokens and stored in cents.
 const NUMERIC = [
-  ['withdrawMinCents', 'Minimum withdrawal', 100, 100000, 'usd'],
+  ['withdrawMinCents', 'Minimum withdrawal', 2000, 100000, 'usd'],
+  ['withdrawFeeFixedCents', 'Withdrawal fee: fixed part', 0, 10000, 'usd'],
+  ['withdrawFeePercent', 'Withdrawal fee: percent of the amount', 0, 30, 'percent'],
   ['withdrawMaxCents', 'Maximum per withdrawal', 100, 1000000, 'usd'],
   ['withdrawPerDayCount', 'Withdrawals per 24 hours', 1, 50, 'count'],
   ['withdrawPerDayCents', 'Withdrawal total per day', 100, 10000000, 'usd'],
@@ -86,7 +91,7 @@ function ensure(db) {
 }
 // Settings with the defaults filled in. The owner's minimums (and the fixed Token price) are
 // enforced here too, so a lower value can never take effect even if one were saved.
-const FLOORS = { clearingDays: 0, winnerHoldDays: 3, newAccountWaitDays: 7, destinationCooldownHours: 72, reserveMinPercent: 120, delayHours: 24 };
+const FLOORS = { withdrawMinCents: 2000, clearingDays: 0, winnerHoldDays: 3, newAccountWaitDays: 7, destinationCooldownHours: 72, reserveMinPercent: 120, delayHours: 24 };
 function settings(db) {
   const s = { ...DEFAULTS, ...(db.settings?.finance || {}), staffBudgets: { ...(db.settings?.finance?.staffBudgets || {}) } };
   for (const [k, min] of Object.entries(FLOORS)) s[k] = Math.max(min, Number(s[k]) || 0);
@@ -94,7 +99,7 @@ function settings(db) {
   s.purchaseFeeMode = s.purchaseFeeMode === 'absorb' ? 'absorb' : 'surcharge';
   for (const k of ['surchargeBlockedCountries', 'taxRules']) s[k] = Array.isArray(s[k]) ? s[k] : [];
   for (const k of ['providerFees', 'payoutFees']) s[k] = s[k] && typeof s[k] === 'object' ? s[k] : {};
-  s.withdrawFeeCents = 0; // a TokenBlox withdrawal fee needs a separate owner decision
+  for (const k of ['withdrawFeeFixedCents', 'withdrawFeePercent', 'refundLossBps', 'businessTaxBps']) s[k] = Number.isSafeInteger(Number(s[k])) && Number(s[k]) >= 0 ? Number(s[k]) : DEFAULTS[k];
   s.secondApproverIds = Array.isArray(s.secondApproverIds) ? s.secondApproverIds : [];
   return s;
 }
@@ -105,12 +110,10 @@ function launchChecklist(db) {
   const s = settings(db);
   const providers = require('./payments');
   return [
-    ['legal', 'A lawyer approved real-money play for the allowed countries (owner records the approval)', Boolean(s.legalApprovedAt)],
     ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
     ['reserves', 'Settled money covers every obligation plus the reserve', require('./economy').position(db).healthy],
-    ['payments', 'A payment provider approved TokenBlox in writing and is connected', providers.liveProviderConfigured()],
+    ['payments', 'A payment provider is connected with live credentials', providers.liveProviderConfigured()],
     ['payouts', 'A payout provider is connected (withdrawals)', providers.payoutProviderConfigured()],
-    ['kyc', 'Identity and sanctions checks are connected', providers.kycProviderConfigured()],
     ['countries', 'At least one country allows cash play (Admin → Countries)', anyCashCountry(db)],
     ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
     ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
@@ -126,7 +129,6 @@ function tokenSalesChecklist(db) {
   const providers = require('./payments'), security = require('./security');
   return [
     ['provider', 'A payment provider is connected with LIVE credentials (not sandbox)', providers.liveProviderConfigured()],
-    ['approval', 'The payment provider approved TokenBlox in writing: agreement signed, project live (owner records it)', Boolean(s.providerApprovedAt)],
     ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
     ['countries', 'At least one country allows buying Tokens (Admin → Countries)', (() => { try { return require('./countries').anyCountryFor(db, 'token_purchase'); } catch { return false; } })()],
     ['edge', 'Buyer countries come from Cloudflare (TRUST_PROXY=cloudflare and CF_EDGE_SECRET)', String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && Boolean(security.edgeSecret())],
@@ -141,13 +143,6 @@ function tokenSalesActive(db) {
   if (s.emergencyPause) return false;
   if (realMoneyActive(db)) return true;
   return Boolean(s.tokenSalesEnabled && tokenSalesChecklist(db).every((c) => c.ok));
-}
-function recordProviderApproval(db, owner, note) {
-  const n = String(note || '').trim().slice(0, 500);
-  if (n.length < 20) return { error: 'Describe the approval (provider, what they approved, reference or date): at least 20 characters.' };
-  db.settings.finance = { ...(db.settings.finance || {}), providerApprovedAt: now(), providerApprovedBy: owner.id, providerApprovalNote: n };
-  audit(db, { actorUserId: owner.id, action: 'finance_provider_approval_recorded', targetType: 'settings', targetId: 'finance', after: { note: n } });
-  return { ok: true };
 }
 
 function realMoneyActive(db) {
@@ -173,7 +168,23 @@ function parseSettings(db, body) {
   if (body.legacyTokensUsable !== undefined) next.legacyTokensUsable = body.legacyTokensUsable === '1';
   if (body.purchaseFeeMode !== undefined) next.purchaseFeeMode = body.purchaseFeeMode === 'absorb' ? 'absorb' : 'surcharge';
   if (body.surchargeBlockedCountries !== undefined) next.surchargeBlockedCountries = String(body.surchargeBlockedCountries).toUpperCase().split(/[^A-Z]+/).filter((c) => /^[A-Z]{2}$/.test(c));
-  const fee = (pfx) => { const pct = Number(body[pfx + 'Percent'] || 0), fixed = Math.round(Number(body[pfx + 'Fixed'] || 0) * 100); if (!(pct >= 0 && pct <= 20) || !(fixed >= 0 && fixed <= 2000)) { errors.push('Fees must be 0–20% plus $0–$20.'); return null; } return { percentBps: Math.round(pct * 100), fixedCents: fixed }; };
+  // Percentages with up to two decimals, stored as basis points (exact integers).
+  const bpsField = (key, label, max) => { if (body[key] === undefined || body[key] === '') return; const v = Math.round(Number(body[key]) * 100); if (!Number.isSafeInteger(v) || v < 0 || v > max * 100) errors.push(label + ' must be between 0% and ' + max + '%.'); else next[key.replace(/Percent$/, 'Bps')] = v; };
+  bpsField('refundLossPercent', 'Expected refunds and chargebacks', 50);
+  bpsField('businessTaxPercent', 'Business tax', 60);
+  const fee = (pfx) => {
+    const pct = Number(body[pfx + 'Percent'] || 0), fixed = Math.round(Number(body[pfx + 'Fixed'] || 0) * 100);
+    if (!(pct >= 0 && pct <= 20) || !(fixed >= 0 && fixed <= 2000)) { errors.push('Fees must be 0–20% plus $0–$20.'); return null; }
+    const out = { percentBps: Math.round(pct * 100), fixedCents: fixed };
+    // Purchase costs beyond the provider's own fee (payment method, currency conversion, settlement).
+    if (pfx === 'providerFee') {
+      const method = Number(body.providerMethodPercent || 0), fx = Number(body.providerFxPercent || 0), settle = Math.round(Number(body.providerSettlementFixed || 0) * 100);
+      if (!(method >= 0 && method <= 20) || !(fx >= 0 && fx <= 20) || !(settle >= 0 && settle <= 2000)) { errors.push('Payment method and conversion fees must be 0–20%, settlement $0–$20.'); return null; }
+      const extra = { methodBps: Math.round(method * 100), fxBps: Math.round(fx * 100), settlementCents: settle };
+      for (const [k, v] of Object.entries(extra)) if (v) out[k] = v;
+    }
+    return out;
+  };
   if (body.providerFeeName) { const f = fee('providerFee'); if (f) next.providerFees = { ...s.providerFees, [String(body.providerFeeName).toLowerCase().replace(/[^a-z0-9_]/g, '')]: f }; }
   if (body.payoutFeeName) { const f = fee('payoutFee'); if (f) next.payoutFees = { ...s.payoutFees, [String(body.payoutFeeName).toLowerCase().replace(/[^a-z0-9_]/g, '') || 'default']: f }; }
   return { errors, next };
@@ -212,13 +223,6 @@ function setEmergencyPause(db, owner, paused, reason) {
   return { ok: true };
 }
 
-function recordLegalApproval(db, owner, note) {
-  const n = String(note || '').trim().slice(0, 500);
-  if (n.length < 20) return { error: 'Describe the legal approval (who approved it, for which countries, date): at least 20 characters.' };
-  db.settings.finance = { ...(db.settings.finance || {}), legalApprovedAt: now(), legalApprovedBy: owner.id, legalNote: n };
-  audit(db, { actorUserId: owner.id, action: 'finance_legal_recorded', targetType: 'settings', targetId: 'finance', after: { note: n } });
-  return { ok: true };
-}
 
 // ---- funding sources: verified owner deposits (capital orders, lib/payments.js) ----
 // Kept for traceability; what can be spent is the available business funds (lib/economy.js).
@@ -400,4 +404,4 @@ function runDueActions(db, nowMs = Date.now()) {
   return changed;
 }
 
-module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, tokenSalesChecklist, tokenSalesActive, recordProviderApproval, paidTokensExist, saveSettings, setEmergencyPause, recordLegalApproval, fundingSources, fundingLeft, setStaffBudget, staffBudget, fundStaffBudget, defundStaffBudget, staffGrant, grant, executeGrant, cancelPending, runDueActions };
+module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, tokenSalesChecklist, tokenSalesActive, paidTokensExist, saveSettings, setEmergencyPause, fundingSources, fundingLeft, setStaffBudget, staffBudget, fundStaffBudget, defundStaffBudget, staffGrant, grant, executeGrant, cancelPending, runDueActions };

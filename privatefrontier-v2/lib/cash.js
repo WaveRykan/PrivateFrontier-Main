@@ -260,7 +260,8 @@ function withdrawalProblem(db, user, cents, { req = null, testOverride = false, 
   if (!testOverride) {
     const b = blockers(db, user, 'withdrawal', req); if (b) return b;
     if (!require('./terms').accepted(db, user, 'withdrawals')) return 'Accept the withdrawal terms first (/terms/money/withdrawals).';
-    if (!require('./payments').kycProviderConfigured() || user.kyc?.status !== 'verified') return 'Verify your identity before your first withdrawal.';
+    // Owner decision (October 2026): no identity check (KYC) for withdrawals. Fraud protection stays:
+    // risk review, payment holds, country blocks, limits and the payout-method cooldown.
   }
   if (nowMs - Date.parse(user.createdAt || 0) < s.newAccountWaitDays * 86400000) return 'New accounts can withdraw after ' + s.newAccountWaitDays + ' days.';
   const dest = (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
@@ -303,7 +304,7 @@ function requestWithdrawal(db, user, cents, { requestKey = null, ...opts } = {})
   const problem = withdrawalProblem(db, user, cents, opts);
   if (problem) return { error: problem };
   const quote = require('./economy').withdrawalQuote(db, user, cents);
-  const w = { id: id('wdr'), userId: user.id, amountCents: cents, providerFeeCents: quote.providerFeeCents, tokenbloxFeeCents: 0, withholdingCents: quote.withholdingCents, payoutCents: quote.payoutCents, withholdingCountry: require('./countries').residence(user), currency: 'USD', status: 'requested', requestKey: requestKey ? String(requestKey).slice(0, 80) : null, destinationId: (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt)?.id || null, createdAt: now(), history: [{ status: 'requested', at: now() }] };
+  const w = { id: id('wdr'), userId: user.id, amountCents: cents, feeModel: 'platform_v1', providerFeeCents: 0, providerCostCents: quote.providerCostCents, tokenbloxFeeCents: quote.tokenbloxFeeCents, withholdingCents: quote.withholdingCents, payoutCents: quote.payoutCents, withholdingCountry: require('./countries').residence(user), currency: 'USD', status: 'requested', requestKey: requestKey ? String(requestKey).slice(0, 80) : null, destinationId: (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt)?.id || null, createdAt: now(), history: [{ status: 'requested', at: now() }] };
   journal.post(db, { kind: 'withdrawal_reserved', idemKey: 'wdr:' + w.id + ':reserve', refs: { withdrawalId: w.id }, lines: [{ account: acct(user.id, 'available'), currency: 'USD', amount: cents }, { account: acct(user.id, 'withdrawal'), currency: 'USD', amount: -cents }] });
   f.withdrawals.push(w);
   const s = fa.settings(db);
@@ -370,7 +371,21 @@ function markProcessing(db, w) {
 // lower, the difference goes back to the player (no hidden fee); if higher, TokenBlox pays it.
 function applyPayoutResult(db, w, result, source, { actualFeeCents = null } = {}) {
   if (!['processing', 'unknown'].includes(w.status)) return { ok: true, noop: true };
-  if (result === 'paid') {
+  if (result === 'paid' && w.feeModel === 'platform_v1') {
+    // TokenBlox's fee is revenue; the provider's real cost is TokenBlox's expense (never the player's).
+    wMove(w, 'completed', null, 'Confirmed by the payout provider (' + source + ')');
+    const withheld = Number(w.withholdingCents || 0), payout = Number(w.payoutCents), feeIn = Number(w.tokenbloxFeeCents || 0);
+    const realFee = Number.isSafeInteger(Number(actualFeeCents)) && Number(actualFeeCents) >= 0 ? Number(actualFeeCents) : Number(w.providerCostCents || 0);
+    const lines = [{ account: 'payout:in_flight', currency: 'USD', amount: w.amountCents }, { account: 'provider:payouts:settled', currency: 'USD', amount: -(payout + realFee) }];
+    if (withheld) lines.push({ account: 'tax:withheld:' + (w.withholdingCountry || 'XX'), currency: 'USD', amount: -withheld });
+    if (feeIn) lines.push({ account: 'revenue:withdrawal_fees', currency: 'USD', amount: -feeIn });
+    if (realFee) lines.push({ account: 'expense:provider_fees', currency: 'USD', amount: realFee });
+    journal.post(db, { kind: 'payout_completed', idemKey: 'wdr:' + w.id + ':paid', refs: { withdrawalId: w.id, source, payoutRef: w.payoutRef || null }, lines });
+    w.actualFeeCents = realFee; w.netFeeCents = feeIn - realFee;
+    if (w.netFeeCents < 0) require('./economy').alertOwners(db, 'finance_withdrawal_loss', 'A withdrawal cost more than its fee', 'Withdrawal ' + w.id + ': the payout provider charged ' + usd(realFee) + ', more than the ' + usd(feeIn) + ' fee.');
+    notify(db, w.userId, 'wallet', 'Withdrawal sent', usd(payout) + ' was paid out.', '/wallet');
+  } else if (result === 'paid') {
+    // Withdrawals requested before the platform fee (the player was shown the provider's fee).
     wMove(w, 'completed', null, 'Confirmed by the payout provider (' + source + ')');
     const shownFee = Number(w.providerFeeCents || 0), withheld = Number(w.withholdingCents || 0), payout = Number(w.payoutCents ?? w.amountCents);
     const realFee = Number.isSafeInteger(Number(actualFeeCents)) && Number(actualFeeCents) >= 0 ? Number(actualFeeCents) : shownFee;

@@ -948,3 +948,30 @@
   const init = () => document.querySelectorAll('[data-place-picker]').forEach(setup);
   init(); document.addEventListener('pf:page', init);
 })();
+
+// Withdraw form: the fee and the payout, worked out the same way as the server
+// (economy.withdrawalQuote: fee = fixed + percent of the amount, rounded half up, in cents).
+// The payout shown is sent back and the server refuses the withdrawal if its own figure differs.
+(() => {
+  const usd = (c) => '$' + (c / 100).toFixed(2);
+  const setup = (form) => {
+    if (form.dataset.quoteReady) return; form.dataset.quoteReady = '1';
+    const amount = form.querySelector('input[name="amount"]'), line = form.querySelector('[data-quote-line]'), quoted = form.querySelector('input[name="quotedPayoutCents"]');
+    const fixed = Number(form.dataset.feeFixed) || 0, pct = Number(form.dataset.feePercent) || 0, wBps = Number(form.dataset.withholdingBps) || 0;
+    const update = () => {
+      const cents = Math.round(Number(amount.value) * 100);
+      if (!Number.isSafeInteger(cents) || cents <= 0) { quoted.value = ''; form.dataset.confirm = 'Enter an amount to see the fee and what you receive.'; return; }
+      const fee = Math.min(cents, fixed + Math.floor((cents * pct * 100 + 5000) / 10000));
+      const withheld = Math.min(cents - fee, Math.round(cents * wBps / 10000));
+      const payout = cents - fee - withheld;
+      quoted.value = String(payout);
+      const text = 'Withdraw ' + usd(cents) + ': fee ' + usd(fee) + (withheld ? ', tax withholding ' + usd(withheld) : '') + ', you receive ' + usd(payout) + '.';
+      if (line) line.textContent = text;
+      form.dataset.confirmTitle = 'Confirm withdrawal';
+      form.dataset.confirm = text + ' The amount is reserved at once and can\'t be used in matches while it is processed.';
+    };
+    amount.addEventListener('input', update); update();
+  };
+  const init = () => document.querySelectorAll('form[data-withdraw-quote]').forEach(setup);
+  init(); document.addEventListener('pf:page', init);
+})();

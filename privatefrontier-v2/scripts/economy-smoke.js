@@ -36,7 +36,7 @@ function world() {
   db.users = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'].map((n, i) => user('usr_0' + (i + 1), n));
   db.users.push(user('usr_09', 'Boss', { isAdmin: true, staffRole: 'owner' }), user('usr_08', 'Mody', { isAdmin: true, staffRole: 'mod' }));
   normalizeDb(db);
-  db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true }] };
+  db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_5', priceCents: 729, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true }] };
   economy.ensureLegacyBaseline(db);
   return db;
 }
@@ -269,7 +269,7 @@ scenario('21-23', 'gift cards: one redemption, upgrades need backing, unredeemed
   const db = world();
   const o = buy(db, 'usr_01', 'pkg_5', { kind: 'giftcard', clear: false });
   const card = db.giftCards.find((c) => c.orderId === o.id);
-  assert.equal(economy.position(db).revenueTotal, 0, 'scenario 23: an unredeemed card is not revenue');
+  assert.equal(economy.position(db).revenueTotal, 229, 'scenario 23: an unredeemed card\'s value is not revenue (only the $2.29 paid above the 5 Tokens is)');
   assert.equal(0 - journal.balance(db, 'giftcard:' + o.id + ':backing'), 500, 'it is owed');
   assert.ok(/business money/.test(giftcards.addExtraValue(db, owner(db), card, 10, { acknowledged: true, reason: 'Apology for an outage', mfaFresh: true }).error), 'scenario 22: an upgrade needs business money');
   fundBusiness(db, 20);
@@ -424,12 +424,13 @@ scenario(33, 'a replayed or forged payout event never duplicates a withdrawal', 
   const db = world(); const a = U(db, 1);
   giveCash(db, 'usr_01', 3000);
   const w = cash.requestWithdrawal(db, a, 3000, { testOverride: true }).withdrawal;
+  assert.equal(w.payoutCents, 2650, '$30: fee $2 + $1.50, paid out $26.50');
   cash.markProcessing(db, w); w.payoutRef = 'po_33';
   webhook(db, { type: 'payout.paid', orderId: w.id, txnId: 'po_forged', amountCents: 3000 });
   assert.equal(w.status, 'processing', 'a forged reference is refused');
-  webhook(db, { type: 'payout.paid', orderId: w.id, txnId: 'po_33', amountCents: 3000 }, 'evt_po_33');
-  webhook(db, { type: 'payout.paid', orderId: w.id, txnId: 'po_33', amountCents: 3000 }, 'evt_po_33');
-  webhook(db, { type: 'payout.paid', orderId: w.id, txnId: 'po_33', amountCents: 3000 });
+  webhook(db, { type: 'payout.paid', orderId: w.id, txnId: 'po_33', amountCents: w.payoutCents }, 'evt_po_33');
+  webhook(db, { type: 'payout.paid', orderId: w.id, txnId: 'po_33', amountCents: w.payoutCents }, 'evt_po_33');
+  webhook(db, { type: 'payout.paid', orderId: w.id, txnId: 'po_33', amountCents: w.payoutCents });
   assert.equal(w.status, 'completed');
   assert.equal(journal.journal(db).filter((e) => e.kind === 'payout_completed').length, 1);
   assert.equal(cash.cashBalances(db, 'usr_01').withdrawn, 3000);
@@ -548,7 +549,7 @@ scenario('41', 'instant purchases: usable at once only when reserves cover them'
   assert.equal(o1.instant, false);
   assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 500, funded: 0 });
   assert.ok(/You need/.test(sellTest(db, a, 100).error), 'not spendable before the payment settles');
-  webhook(db, { type: 'settled', orderId: o1.id, amountCents: 500 });
+  webhook(db, { type: 'settled', orderId: o1.id, amountCents: payments.totalOf(o1) });
   payments.clearDue(db);
   assert.equal(finance.poolBalances(db, 'usr_01').funded, 500, 'usable as soon as it settles (no extra waiting period)');
   // With business money behind them, Tokens are usable the moment the payment is confirmed.

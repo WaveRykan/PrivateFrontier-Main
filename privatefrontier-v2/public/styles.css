@@ -6070,3 +6070,9 @@ button.sidebar-tokens{background:none;border:0;padding:0;font:inherit;font-size:
 .gc-detect.ok{border-color:rgba(52,199,123,.4);background:rgba(52,199,123,.08)}
 .gc-detect.ok b{color:var(--success)}
 .gc-detect.ok span{color:var(--ink-2)}
+
+/* Finance pricing: withdrawal fee preview and losing margins */
+.cash-quote{margin:6px 0 0;font-size:13px;color:var(--text-2,#c7d2e0)}
+.sec-table tr.fin-loss td{background:rgba(255,77,109,.08)}
+.sec-table tr.fin-loss td:last-child small{color:#ff8fa3}
+.token-pack-price small,.tb-buy-pkg-price small{display:block;font-size:12px;font-weight:500;opacity:.75}

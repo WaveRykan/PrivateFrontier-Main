@@ -1387,12 +1387,19 @@ async function page(who, pathname, expected = 200, check = null) {
 
   flowsRun++; // ---- Flow: Finance F5 (Real Money shown separately, closed while real money is off)
   {
-    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Not available yet'), 'the wallet shows Real Money separately'); assert.ok(/Tokens are never withdrawable/.test(r.body)); assert.ok(/TokenBlox fee \$0\.00/.test(r.body), 'the withdrawal fees are shown before confirming'); });
+    await page('player', '/wallet', 200, (r) => { assert.ok(r.body.includes('REAL MONEY') && r.body.includes('Not available yet'), 'the wallet shows Real Money separately'); assert.ok(/Tokens are never withdrawable/.test(r.body)); assert.ok(/Withdrawal fee: \$2\.00 \+ 5% of the amount/.test(r.body) && /fee \$3\.00, you receive \$17\.00/.test(r.body), 'the withdrawal fee and payout are shown before confirming'); assert.ok(!/IDENTITY|Verify my identity/.test(r.body), 'no identity check'); });
     const w = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '25', requestKey: 'abc' } });
     if (!/not available/.test(decodeURIComponent(w.headers.location || ''))) problems.push('withdrawals must be refused while real money is off: ' + w.headers.location);
     const forced = await request('POST', '/wallet/withdraw', { who: 'player', form: { amount: '-500' } });
     if (!/not available/.test(decodeURIComponent(forced.headers.location || ''))) problems.push('a forced negative withdrawal must be refused');
     await page('admin', '/admin/finance', 200, (r) => assert.ok(r.body.includes('COVERAGE') && r.body.includes('Withdrawals'), 'the owner sees reserves and withdrawals'));
+    await page('admin', '/admin/finance', 200, (r) => {
+      assert.ok(r.body.includes('id="margins"') && /Estimates are incomplete/.test(r.body), 'the owner sees the margin report and what is missing from it');
+      assert.ok(r.body.includes('name="collection"') && r.body.includes('provider_included'), 'tax rules say who charges the tax');
+      assert.ok(!/provider-approval|finance\/legal|Record the lawyer|written approval/i.test(r.body), 'no manual lawyer or provider approval buttons');
+      assert.ok(!/Identity and sanctions checks are connected/.test(r.body), 'identity checks are not a launch condition');
+      assert.ok(/A payment provider is connected with live credentials/.test(r.body), 'a live provider is still required');
+    });
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     if ((live.finance?.withdrawals || []).length) problems.push('no withdrawal may exist');
   }
@@ -1438,7 +1445,7 @@ async function page(who, pathname, expected = 200, check = null) {
     await page('admin', '/admin/analytics/giftcards?range=all', 200, (r) => assert.ok(r.body.includes('Issued or bought') && r.body.includes('Redemptions')));
     await page('admin', '/admin/analytics/players?page=1', 200, (r) => assert.ok(/\d+ players/.test(r.body), 'all players are listed'));
     await page('admin', '/admin/countries', 200, (r) => assert.ok(r.body.includes('Country Restrictions') && r.body.includes('Change history') && r.body.includes('Website access: blocked'), 'country rule changes have a history'));
-    await page('player', '/wallet', 200, (r) => assert.ok(r.body.includes('TokenBlox charges no withdrawal fee'), 'the 0% withdrawal fee is disclosed'));
+    await page('player', '/wallet', 200, (r) => assert.ok(r.body.includes('data-withdraw-quote') && r.body.includes('name="quotedPayoutCents"'), 'the withdraw form previews the fee and confirms the payout the server will use'));
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     if (Number(live.settings.startingTestBalanceCents) !== 0) problems.push('new accounts must start with 0 Tokens');
   }

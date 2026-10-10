@@ -48,10 +48,10 @@ const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alp
 db.users.push(...Object.values(U));
 store.normalizeDb(db);
 db.settings.finance = { ...(db.settings.finance || {}), packages: [
-  { id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true },
+  { id: 'pkg_5', priceCents: 729, tokens: 500, bonusTokens: 0, active: true },
   { id: 'pkg_20', priceCents: 2000, tokens: 2000, bonusTokens: 0, active: true },
-  { id: 'pkg_1', priceCents: 100, tokens: 100, bonusTokens: 0, active: true, xsollaSku: 'TB_1_TOKEN' }, // the owner's own SKU
-  { id: 'pkg_3', priceCents: 300, tokens: 300, bonusTokens: 0, active: true },  // Xsolla price differs
+  { id: 'pkg_1', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true, xsollaSku: 'TB_1_TOKEN' }, // the owner's own SKU
+  { id: 'pkg_3', priceCents: 3000, tokens: 3000, bonusTokens: 0, active: true },  // Xsolla price differs
   { id: 'pkg_9', priceCents: 900, tokens: 900, bonusTokens: 0, active: true },  // no Xsolla item
   { id: 'pkg_7', priceCents: 700, tokens: 700, bonusTokens: 0, active: true, xsollaSku: 'tokenblox_broken' } // Xsolla answers 0401-2000
 ] };
@@ -64,7 +64,7 @@ fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 const tokens = new Map();          // token → { body, orderId }
 const tokenCalls = [];             // every token request (body + X-User-Ip)
 const item = (sku, usd) => ({ sku, name: { en: sku }, type: 'virtual_good', is_enabled: true, is_show_in_store: true, prices: [{ currency: 'USD', amount: usd, is_default: true, is_enabled: true }] });
-const CATALOG = { tokenblox_pkg_5: item('tokenblox_pkg_5', 5), tokenblox_pkg_20: item('tokenblox_pkg_20', 20), TB_1_TOKEN: item('TB_1_TOKEN', 1), tokenblox_pkg_3: item('tokenblox_pkg_3', 4), tokenblox_broken: item('tokenblox_broken', 7) };
+const CATALOG = { tokenblox_pkg_5: item('tokenblox_pkg_5', 7.29), tokenblox_pkg_20: item('tokenblox_pkg_20', 20), TB_1_TOKEN: item('TB_1_TOKEN', 10), tokenblox_pkg_3: item('tokenblox_pkg_3', 40), tokenblox_broken: item('tokenblox_broken', 7) };
 const refundCalls = [];
 const details = new Map();         // transaction id → Get transaction answer
 let paidPayoutRefs = [];           // references the payout report lists as paid
@@ -220,7 +220,7 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
   });
 
   await step('webhook security and user validation', async () => {
-    const o = { id: 'ord_0000000000000000', userId: U.alpha.id, packageId: 'pkg_5', totalCents: 500, xsollaOrderId: '1' };
+    const o = { id: 'ord_0000000000000000', userId: U.alpha.id, packageId: 'pkg_5', totalCents: 729, xsollaOrderId: '1' };
     let r = await webhook(orderPaid(o, { txid: 1 }), { signed: false });
     assert.deepEqual([r.status, codeOf(r)], [400, 'INVALID_SIGNATURE']);
     r = await webhook(orderPaid(o, { txid: 1 }), { secret: 'not-the-secret-key' });
@@ -282,7 +282,7 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
   await step('catalog check, the owner\'s own SKU, and Xsolla\'s errors kept for the owner', async () => {
     const one = await buy('alpha', 'pkg_1');
     const t = await openCheckout('alpha', one);
-    assert.deepEqual(t.body.purchase.items, [{ sku: 'TB_1_TOKEN', quantity: 1 }], 'the $1 package uses the SKU set for it');
+    assert.deepEqual(t.body.purchase.items, [{ sku: 'TB_1_TOKEN', quantity: 1 }], 'the $10 package uses the SKU set for it');
     assert.equal(order(live(), one).xsollaSku, 'TB_1_TOKEN');
     const before = tokenCalls.length;
     const tryPay = async (pkg) => { const id = await buy('bravo', pkg); const r = await get('bravo', '/wallet/orders/' + id + '/pay'); return { id, r }; };
@@ -290,7 +290,7 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.match(msgOf(x.r), /could not be opened/);
     assert.match(order(live(), x.id).xsollaError.reason, /no catalog item with SKU "tokenblox_pkg_9"/);
     x = await tryPay('pkg_3');
-    assert.match(order(live(), x.id).xsollaError.reason, /no enabled USD price of \$3\.00 \(it has 4 USD\)/);
+    assert.match(order(live(), x.id).xsollaError.reason, /no enabled USD price of \$30\.00 \(it has 40 USD\)/);
     assert.equal(tokenCalls.length, before, 'no token is requested for an item that cannot be sold');
     x = await tryPay('pkg_7');
     const e = order(live(), x.id).xsollaError;
@@ -324,6 +324,11 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.ok(!tokenCalls.at(-1).body.custom_parameters, 'checkout leaves custom_parameters out');
     assert.equal(o.status, 'captured', 'and the verified payment is still credited');
     assert.equal(pools(live(), 'foxtrot').funded + pools(live(), 'foxtrot').funded_pending, 500);
+    // Xsolla's reported payout gives the margin at once: $6.74 settled − $5 backing = $1.74 (the backing is never profit).
+    const m = order(live(), o.id).margin;
+    assert.deepEqual([m.source, m.settlementCents, m.backingCents, m.marginCents, m.country], ['xsolla_reported', 674, 500, 174, 'US']);
+    assert.equal(order(live(), o.id).xsollaDetails.country, 'US');
+    assert.equal(order(live(), o.id).taxCents, 0, 'TokenBlox adds no VAT to an Xsolla order (Xsolla charges it)');
     // Pay Station refuses everything, even Xsolla's own minimal example: Xsolla must act.
     payStationMode = 'reject_all';
     page = await get('owner', '/admin/finance/xsolla/diagnose');

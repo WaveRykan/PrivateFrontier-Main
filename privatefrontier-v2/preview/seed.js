@@ -438,7 +438,7 @@ module.exports = function buildPreviewDb(appDir) {
   db.settings.shop = shopBeforeSeed;
   db.settings.finance = financeBeforeSeed;
   // Dummy Token packages so the Buy Tokens page shows a real shop (sandbox prices, 1 Token = $1).
-  db.settings.finance = { ...(db.settings.finance || {}), packages: [5, 10, 25, 50].map((n) => ({ id: 'pkg_' + n, tokens: n * 100, priceCents: n * 100, bonusTokens: 0, active: true })) };
+  db.settings.finance = { ...(db.settings.finance || {}), packages: [5, 10, 25, 50].map((n) => ({ id: 'pkg_' + n, tokens: n * 100, priceCents: n === 5 ? 729 : n * 100, bonusTokens: 0, active: true })) };
   if (db.settings.shop === undefined) delete db.settings.shop;
 
   // The seed moves dates and match ids after writing ledger entries, so their seals no longer

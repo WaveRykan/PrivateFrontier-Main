@@ -126,7 +126,7 @@ function baseDb() {
   const db = store.defaultDb();
   db.users = [user('usr_01', 'Alpha'), user('usr_02', 'Bravo'), user('usr_03', 'Charlie'), user('usr_04', 'Delta'), { ...user('usr_09', 'Boss'), isAdmin: true, staffRole: 'owner' }];
   store.normalizeDb(db);
-  db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_20', priceCents: 2000, tokens: 2000, bonusTokens: 0, active: true }, { id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true }] };
+  db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_20', priceCents: 2000, tokens: 2000, bonusTokens: 0, active: true }, { id: 'pkg_5', priceCents: 729, tokens: 500, bonusTokens: 0, active: true }] };
   return db;
 }
 let evSeq = 0;
@@ -259,7 +259,7 @@ async function runChild(name) {
       assert.ok(giftcards.redeemGiftCard(db, db.users[3], giftcards.decryptCode(card.codeEnc)).transaction); step('gift card redeemed');
       const item2 = shopLib.ITEMS.find((i) => !i.hidden && shopLib.onSale(i) && i.id !== item.id && shopLib.priceFor(i).priceCents <= 500);
       assert.ok(shopLib.buyItem(db, db.users[3], item2.type, item2.id).ok); step('gift card spent');
-      webhook(db, { type: 'chargeback', orderId: g.id, amountCents: 500 }); step('gift card chargeback');
+      webhook(db, { type: 'chargeback', orderId: g.id, amountCents: g.priceCents }); step('gift card chargeback');
       assert.ok(journal.balance(db, 'expense:chargeback_losses') > 0);
       assert.equal(Number(rawOk(fsx, "SELECT count(*) AS n FROM fin_records WHERE kind = 'paymentEvents'")[0].n), db.finance.paymentEvents.length, 'every provider event is stored');
       const head = rawOk(fsx, "SELECT count FROM fin_chain_heads WHERE chain = 'ledger'")[0];

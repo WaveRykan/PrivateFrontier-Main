@@ -71,7 +71,7 @@ store.normalizeDb(db);
 for (const k of Object.keys(U)) U[k] = db.users.find((u) => u.id === U[k].id);
 db.settings.resultDelaySeconds = 1; // results unlock 1 s after the start (0 means the default)
 db.settings.finance = { ...(db.settings.finance || {}), packages: [
-  { id: 'pkg_5', priceCents: 500, tokens: 500, bonusTokens: 0, active: true },
+  { id: 'pkg_5', priceCents: 729, tokens: 500, bonusTokens: 0, active: true },
   { id: 'pkg_20', priceCents: 2000, tokens: 2000, bonusTokens: 0, active: true },
   { id: 'pkg_50', priceCents: 5000, tokens: 5000, bonusTokens: 0, active: true }
 ] };
@@ -316,23 +316,27 @@ async function step(name, fn) {
     assert.equal(bal(d, 'match:' + m.id + ':escrow'), 0, 'escrow empty after settling');
   });
 
-  await step('withdrawal: identity once, payout method, one request per key, payout confirmed', async () => {
+  await step('withdrawal: no identity check, payout method, fee shown and confirmed, one request per key, payout confirmed', async () => {
+    // Owner decision: no KYC. The payout method is the first thing asked for.
     let r = await post('alpha', '/wallet/withdraw', { amount: '20', requestKey: 'wk_a1', acceptWithdrawTerms: '1' });
-    assert.match(msgOf(r), /Verify your identity/);
-    r = await post('alpha', '/wallet/verify', {});
-    assert.match(msgOf(r), /Identity verified/);
-    r = await post('alpha', '/wallet/verify', {});
-    assert.match(msgOf(r), /already verified/, 'asked only once');
-    r = await post('alpha', '/wallet/withdraw', { amount: '20', requestKey: 'wk_a2' });
     assert.match(msgOf(r), /payout method/);
+    assert.ok(!live().users.find((u) => u.id === U.alpha.id).kyc, 'no identity check was needed');
+    const wallet = await get('alpha', '/wallet');
+    assert.match(wallet.body, /data-fee-fixed="200" data-fee-percent="5"/, 'the form knows the fee for the live preview');
+    assert.match(wallet.body, /Example: withdraw \$20\.00, fee \$3\.00, you receive \$17\.00/, 'the fee and payout are shown before confirming');
+    assert.ok(!/Verify my identity/.test(wallet.body), 'no identity step on the Wallet');
     r = await post('alpha', '/wallet/payout-method', { label: 'Test bank', account: 'TESTACCT-0001' });
     assert.match(msgOf(r), /saved/);
-    const burst = await Promise.all(Array.from({ length: 5 }, () => post('alpha', '/wallet/withdraw', { amount: '20', requestKey: 'wk_same' })));
+    r = await post('alpha', '/wallet/withdraw', { amount: '20', requestKey: 'wk_a2', quotedPayoutCents: '2000' });
+    assert.match(msgOf(r), /fee changed.*pays you \$17\.00/, 'a payout the server does not agree with is never sent: ' + msgOf(r));
+    assert.equal(live().finance.withdrawals.filter((w) => w.userId === U.alpha.id).length, 0);
+    const burst = await Promise.all(Array.from({ length: 5 }, () => post('alpha', '/wallet/withdraw', { amount: '20', requestKey: 'wk_same', quotedPayoutCents: '1700' })));
     assert.ok(burst.every((x) => x.status === 303));
     let d = live();
     const mine = d.finance.withdrawals.filter((w) => w.userId === U.alpha.id);
     assert.equal(mine.length, 1, 'five identical requests → one withdrawal');
     assert.equal(mine[0].status, 'approved');
+    assert.deepEqual([mine[0].tokenbloxFeeCents, mine[0].payoutCents], [300, 1700], '$20 → $3 fee, $17 paid out');
     assert.equal(cashOf(d, 'alpha').available, 1100, 'reserved at once');
     r = await post('alpha', '/wallet/withdraw', { amount: '20', requestKey: 'wk_other' });
     assert.match(msgOf(r), /in progress|24 hours|minimum withdrawal/, 'limits still apply: ' + msgOf(r));
