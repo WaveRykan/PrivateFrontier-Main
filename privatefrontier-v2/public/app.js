@@ -1188,3 +1188,36 @@
   show();
   document.addEventListener('pf:page', show);
 })();
+
+// Rotating tips (Support page, [data-tips]): one tip at a time, the next one every 7 seconds.
+// The arrows and dots move by hand; hovering or focusing the box pauses it, and it stops
+// when the page changes.
+(() => {
+  const start = () => {
+    document.querySelectorAll('[data-tips]:not([data-tips-on])').forEach((box) => {
+      box.dataset.tipsOn = '1';
+      const tips = [...box.querySelectorAll('.sp-tip')], dots = [...box.querySelectorAll('[data-tip-dot]')];
+      if (tips.length < 2) return;
+      let at = 0, paused = false;
+      const show = (i) => {
+        at = (i + tips.length) % tips.length;
+        tips.forEach((t, n) => { t.hidden = n !== at; t.classList.toggle('on', n === at); });
+        dots.forEach((d, n) => { d.classList.toggle('on', n === at); d.setAttribute('aria-current', n === at ? 'true' : 'false'); });
+      };
+      box.addEventListener('click', (e) => {
+        const d = e.target.closest('[data-tip-dot]');
+        if (d) return show(Number(d.dataset.tipDot));
+        if (e.target.closest('[data-tip-next]')) show(at + 1);
+        else if (e.target.closest('[data-tip-prev]')) show(at - 1);
+      });
+      box.addEventListener('mouseenter', () => { paused = true; });
+      box.addEventListener('mouseleave', () => { paused = false; });
+      box.addEventListener('focusin', () => { paused = true; });
+      box.addEventListener('focusout', () => { paused = false; });
+      const timer = setInterval(() => { if (!paused && document.visibilityState === 'visible' && box.isConnected) show(at + 1); if (!box.isConnected) clearInterval(timer); }, 7000);
+      document.addEventListener('pf:leave', () => clearInterval(timer), { once: true });
+    });
+  };
+  start();
+  document.addEventListener('pf:page', start);
+})();
