@@ -135,7 +135,7 @@ assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the la
   assert.deepEqual(rules.gameRules(edited, 'frontier'), ['Our own rule'], 'a list staff edited is never replaced');
 }
 
-// Owner pick F1 (S1 stat tiles + H1 steps + W2 features), October 2026: every card opens the How it
+// Owner pick F1 (S1 stat tiles + H1 steps), October 2026: every step opens the How it
 // works tab inside Legal; step 1 links to Roblox verification (guests are asked to log in first).
 {
   const html = require('../lib/html');
@@ -148,9 +148,10 @@ assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the la
   assert.equal((guest.match(/class="home-stat-tiles"/g) || []).length, 1);
   for (const label of ['Players Online', 'Matches Played', 'Tokens Won', 'Active Matches']) assert.ok(guest.includes('<small>' + label + '</small>'), label + ' tile');
   assert.equal((guest.match(/class="hw-step /g) || []).length, 3, 'three steps');
-  assert.equal((guest.match(/class="hw-feature /g) || []).length, 4, 'four feature cards');
-  const links = [...guest.matchAll(/class="hw-(?:more|feature[^"]*)" href="([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(links.length === 7 && links.every((h) => /^\/how-it-works#(verify|play|tokens|disputes)$/.test(h)), 'every card opens the How it works tab: ' + links.join(' '));
+  // Owner decision (October 2026): the four feature cards were removed so Home fits one screen.
+  assert.equal((guest.match(/hw-feature/g) || []).length, 0, 'no feature cards');
+  const links = [...guest.matchAll(/class="hw-more" href="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(links, ['/how-it-works#verify', '/how-it-works#play', '/how-it-works#tokens'], 'every step opens its How it works section');
   assert.ok(/<a class="hw-verify" href="\/connections\/roblox" data-login-required>Verify now<\/a>/.test(guest), 'guests: Verify now asks them to log in');
   assert.ok(/class="home-primary-button" href="\/matches" data-login-required/.test(guest), 'guests: Play Now asks them to log in');
   const player = { id: 'usr_p', username: 'Pl', displayName: 'Pl', discordId: '1', connections: {}, streamerMode: {}, notificationPreferences: {} };
