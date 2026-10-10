@@ -381,3 +381,7 @@ player search ranking), `lib/shop.js` (catalog, blocky avatar SVGs, featured row
 form), served at `/app.js?v=N` â€” bump N in `layout()` when you change it. The site name is TokenBlox in all
 visible text; env names (`PRIVATEFRONTIER_URL`), folders and the `pf_session` cookie keep
 their old names on purpose.
+
+Discord / tournament / owner-finance project (started October 2026):
+- Design: `privatefrontier-v2/docs/discord/DESIGN.md`. Progress and open owner questions: `privatefrontier-v2/docs/discord/PROGRESS.md`. Read both before continuing; update PROGRESS.md after every phase.
+- Nothing from this project is merged, deployed, posted to the live Discord server or applied to live balances without the owner's explicit approval. Discord posting ships switched off.
