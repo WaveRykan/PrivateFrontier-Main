@@ -369,7 +369,7 @@ function owns(user, item) { return (user[LOCKER_FIELD[item.type]] || []).include
 // the backed part becomes TokenBlox revenue once delivered (VIP: day by day as it is provided).
 // opts: { payWith: 'tokens' | 'cash', requestKey }.
 function sale(db, user, args, opts = {}) {
-  return require('./economy').sell(db, user, { ...args, payWith: opts.payWith === 'cash' ? 'cash' : 'tokens', requestKey: opts.requestKey || null });
+  return require('./economy').sell(db, user, { ...args, payWith: opts.payWith === 'cash' ? 'cash' : opts.payWith === 'bonus' ? 'bonus' : 'tokens', requestKey: opts.requestKey || null });
 }
 function giveItem(user, item) {
   const field = LOCKER_FIELD[item.type];

@@ -31,11 +31,7 @@ function financePage(db, user, session, message = '') {
   const sources = fa.fundingSources(db);
   const staff = (db.users || []).filter((u) => roles.isStaff(u) && !roles.isOwner(u));
 
-  const mfaPanel = !mfaOn
-    ? `<p>Every financial change needs a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password…). Set it up once:</p><form method="post" action="/admin/finance/mfa/start"><button class="primary" type="submit">Set up two-step codes</button></form>`
-    : mfaFresh
-      ? `<p class="fin-ok">Code confirmed. Financial changes are open for ${esc(s.mfaWindowMinutes)} minutes after your last code.</p>`
-      : `<form class="fin-mfa-form" method="post" action="/admin/finance/mfa/verify" autocomplete="off"><label class="field"><span>6-digit code (or a recovery code)</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required autofocus></label><button class="primary" type="submit">Confirm</button></form>`;
+  const mfaPanel = mfaPanelHtml(mfaOn, mfaFresh, s.mfaWindowMinutes, 'Every financial change');
 
   const checkRows = checklist.map((c) => `<li class="${c.ok ? 'ok' : 'todo'}"><span aria-hidden="true">${c.ok ? '✓' : '✕'}</span>${esc(c.label)}</li>`).join('');
   const groups = [
@@ -77,7 +73,7 @@ function financePage(db, user, session, message = '') {
   const budgetRows = staff.map((u) => { const b = s.staffBudgets[u.id]; const left = require('./economy').reservedLeft(db, 'staff:' + u.id); return `<tr><td>@${esc(u.username)} <small>${esc(roles.ROLE_LABELS[roles.roleOf(u)] || '')}</small></td><td>${usd(left)}</td><td>${b ? esc(money(b.dailyCents)) : '—'}</td><td>${b && b.monthlyCents ? esc(money(b.monthlyCents)) : '—'}</td><td>${owner ? `<form class="fin-inline" method="post" action="/admin/finance/budgets"><input type="hidden" name="staffId" value="${esc(u.id)}"><input type="number" name="daily" min="0" step="0.01" value="${b ? b.dailyCents / 100 : 0}" aria-label="Daily Tokens" placeholder="Per day"${lock}><input type="number" name="monthly" min="0" step="0.01" value="${b ? b.monthlyCents / 100 : 0}" aria-label="30-day Tokens" placeholder="Per 30 days"${lock}><button class="secondary small" type="submit"${lock}>Save limits</button></form><form class="fin-inline" method="post" action="/admin/finance/budgets/fund" data-confirm="Set aside this business money for @${esc(u.username)}?"><input type="hidden" name="staffId" value="${esc(u.id)}"><input type="number" name="amount" min="1" step="0.01" placeholder="$" aria-label="Amount to fund" required${lock}><input name="reason" placeholder="Reason" minlength="5" required aria-label="Reason"${lock}><button class="primary small" type="submit"${lock}>Fund</button></form>${left > 0 ? `<form class="fin-inline" method="post" action="/admin/finance/budgets/return"><input type="hidden" name="staffId" value="${esc(u.id)}"><button class="secondary small" type="submit"${lock}>Return unused</button></form>` : ''}` : ''}</td></tr>`; }).join('') || '<tr><td colspan="5" class="sec-empty">No staff besides the owner.</td></tr>';
 
   return base.layout({ title: 'Finance · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">${notice(message)}
-    <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Finance</h1><p class="muted">Financial settings, the real-money switch, grants and staff budgets. Every change needs the owner and a two-step code.</p></div></section>
+    <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Finance</h1><p class="muted">Financial settings, the real-money switch, grants and staff budgets. Every change needs the owner and a two-step code.</p></div>${owner ? '<a class="button secondary small" href="/admin/finance/players">Players &amp; Bonus Tokens</a>' : ''}</section>
     ${base.adminNav('finance', db, user)}
     ${s.emergencyPause ? '<section class="sec-alert" role="alert"><b>Real-money activity is paused.</b><span>New Token sales, cash matches, funded promotions and payouts are stopped. Balances and records are untouched.</span></section>' : ''}
     <section class="admin-command-stats sec-stats">
@@ -321,6 +317,26 @@ Thank you.`;
 }
 
 // Shown once while setting up two-step codes. The secret is never stored in plain text.
+// The two-step code box: set up, confirm a code, or "confirmed". Also used by the staff page
+// /admin/finance/two-step (staff grants, owner decision changes).
+function mfaPanelHtml(mfaOn, mfaFresh, windowMinutes, what, next = '') {
+  const hidden = next ? `<input type="hidden" name="next" value="${esc(next)}">` : '';
+  return !mfaOn
+    ? `<p>${esc(what)} needs a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password…). Set it up once:</p><form method="post" action="/admin/finance/mfa/start">${hidden}<button class="primary" type="submit">Set up two-step codes</button></form>`
+    : mfaFresh
+      ? `<p class="fin-ok">Code confirmed. Changes are open for ${esc(windowMinutes)} minutes after your last code.</p>`
+      : `<form class="fin-mfa-form" method="post" action="/admin/finance/mfa/verify" autocomplete="off">${hidden}<label class="field"><span>6-digit code (or a recovery code)</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required autofocus></label><button class="primary" type="submit">Confirm</button></form>`;
+}
+
+// Two-step codes for every staff member (staff grants from a funded budget and the owner's
+// decision changes need a fresh code too), without the Finance page.
+function twoStepPage(db, user, session, message = '') {
+  const s = fa.settings(db), on = mfa.enabled(user), fresh = on && mfa.fresh(session, s.mfaWindowMinutes);
+  return base.layout({ title: 'Two-step codes · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">${notice(message)}
+    <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Two-step codes</h1><p class="muted">Granting Tokens from your budget, removing legacy Tokens and changing a money decision need a fresh code.</p></div></section>
+    <section class="panel" id="mfa"><div class="panel-body">${mfaPanelHtml(on, fresh, s.mfaWindowMinutes, 'Moving Tokens', 'two-step')}</div></section></main>` });
+}
+
 function mfaSetupPage(user, setup, message = '') {
   return base.layout({ title: 'Two-step codes · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">${notice(message)}
     <section class="page-head"><div><div class="eyebrow">FINANCE</div><h1>Set up two-step codes</h1><p class="muted">Add TokenBlox to your authenticator app, then type the 6-digit code it shows.</p></div></section>
@@ -328,14 +344,14 @@ function mfaSetupPage(user, setup, message = '') {
       <p>In your authenticator app choose <b>Add account → Enter a setup key</b>, and use this key (time based, 6 digits):</p>
       <p class="fin-secret"><code>${esc(setup.secret.replace(/(.{4})/g, '$1 ').trim())}</code></p>
       <p class="muted">Or open this link on the phone with the app: <a href="${esc(setup.uri)}">add to authenticator</a>. Don't share the key with anyone, including staff.</p>
-      <form method="post" action="/admin/finance/mfa/confirm" class="fin-mfa-form" autocomplete="off"><label class="field"><span>6-digit code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus></label><button class="primary" type="submit">Turn on</button></form>
+      <form method="post" action="/admin/finance/mfa/confirm" class="fin-mfa-form" autocomplete="off">${setup.next ? `<input type="hidden" name="next" value="${esc(setup.next)}">` : ''}<label class="field"><span>6-digit code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus></label><button class="primary" type="submit">Turn on</button></form>
     </div></section></main>` });
 }
 
-function mfaRecoveryPage(user, codes) {
+function mfaRecoveryPage(user, codes, doneHref = '/admin/finance') {
   return base.layout({ title: 'Recovery codes · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">
     <section class="page-head"><div><div class="eyebrow">FINANCE</div><h1>Two-step codes are on</h1><p class="muted">Save these recovery codes somewhere safe and offline. Each works once if you lose your phone. They are shown only now.</p></div></section>
-    <section class="panel"><div class="panel-body"><ul class="fin-recovery">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ul><a class="button primary" href="/admin/finance">Done</a></div></section></main>` });
+    <section class="panel"><div class="panel-body"><ul class="fin-recovery">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ul><a class="button primary" href="${esc(doneHref)}">Done</a></div></section></main>` });
 }
 
-module.exports = { xsollaDiagnosePage, financePage, mfaSetupPage, mfaRecoveryPage, xsollaCheckPage };
+module.exports = { xsollaDiagnosePage, financePage, mfaSetupPage, mfaRecoveryPage, xsollaCheckPage, twoStepPage };

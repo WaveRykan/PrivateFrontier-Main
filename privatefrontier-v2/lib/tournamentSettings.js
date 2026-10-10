@@ -111,7 +111,10 @@ function parseTournamentSettings(db, body = {}, existing = null) {
   values.advancePerGroup = pick('advancePerGroup', int(body.advancePerGroup, 1, 7, 2));
   if (groupsFormat && values.advancePerGroup >= values.groupSize) return { error: 'Players who advance per group must be fewer than the group size.' };
 
-  // Prizes: a pool and how it is split by place.
+  // Prizes: a pool and how it is split by place. Real Tokens (backed, set aside first) or Bonus
+  // Tokens (promotional, owner only: lib/promo.js; checked when the prize is funded).
+  values.prizeType = String(body.prizeType || existing?.prizeType || 'tokens') === 'bonus' ? 'bonus' : 'tokens';
+  if (existing?.prizeAwardedAt && values.prizeType !== (existing.prizeType || 'tokens')) return { error: 'Prizes were already paid, so the prize type cannot change.' };
   values.prizeCents = tokensToCents(body.prizeTokens ?? 0);
   if (!Number.isFinite(values.prizeCents) || values.prizeCents < 0 || values.prizeCents > 100000000) return { error: 'The prize pool must be between 0 and 1,000,000 Tokens.' };
   let rows = parsePrizeRows(body);
@@ -138,7 +141,7 @@ function templateForm(body = {}) {
   const keep = ['title', 'gameId', 'format', 'mode', 'region', 'maxEntrants', 'seeding', 'checkInRequired', 'checkInLeadMinutes', 'spectatorVisible',
     'firstTo', 'firstToGroups', 'firstToFinal', 'gameMode', 'specification', 'description', 'extraRules', 'readyMinutes', 'noShowForfeit', 'autoStartMatches', 'lateJoinMinutes', 'replaceRules',
     'swissRounds', 'openDurationMinutes', 'maxOpponentRepeats', 'repeatCooldownMinutes', 'pointsPerWin', 'pointsPerLoss', 'groupSize', 'advancePerGroup',
-    'prizeTokens', 'prizeFrom', 'prizeTo', 'prizeAmount'];
+    'prizeTokens', 'prizeFrom', 'prizeTo', 'prizeAmount', 'prizeType'];
   const form = {};
   for (const key of keep) if (body[key] !== undefined) form[key] = Array.isArray(body[key]) ? body[key].map((v) => String(v).slice(0, 2000)) : String(body[key]).slice(0, 2000);
   return form;

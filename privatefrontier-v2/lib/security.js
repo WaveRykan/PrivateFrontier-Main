@@ -474,6 +474,7 @@ function integrityCheck(db, nowMs = Date.now()) {
   for (const issue of require('./financeStore').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
   for (const issue of require('./economy').backingIssues(db)) add(issue.key, issue.severity, issue.text);
   for (const issue of require('./economy').legacyIssues(db)) add(issue.key, issue.severity, issue.text);
+  for (const issue of require('./promo').integrityIssues(db)) add(issue.key, issue.severity, issue.text);
   // Wallets below zero (running totals: one pass over the ledger, not one per player).
   for (const u of db.users || []) {
     const bal = balanceOf(db, u.id);

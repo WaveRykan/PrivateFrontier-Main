@@ -1880,7 +1880,7 @@ async function handler(req, res) {
   })) return;
 
   if (await require('./lib/financeRoutes').handle({
-    req, res, url, pathname, db, saveDb, send, redirect, parseBody, requirePermission, audit, logEvent: security.logEvent
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireAdmin, requirePermission, audit, logEvent: security.logEvent
   })) return;
 
   if (await require('./lib/giftshopRoutes').handle({

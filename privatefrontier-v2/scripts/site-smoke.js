@@ -400,23 +400,13 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('helper', '/admin/support', 403);
   await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
   await page('helper', '/support/' + ids.supportOpen, 200);
-  const walletBefore = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
   // 1 Token = $1: nobody can type Tokens into an account any more.
   const give = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'mod', form: { amountTokens: '7', reason: 'Smoke test bonus', returnTo: '/admin/players' } });
   if (!/can%20no%20longer%20be%20added/.test(give.headers.location || '')) problems.push('a Mod must not be able to add Tokens: ' + give.headers.location);
-  // The owner can remove legacy (unbacked) Tokens, and change that decision again.
-  const take = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: { amountTokens: '-7', reason: 'Smoke test removal', returnTo: '/admin/players' } });
-  if (take.status !== 303 || !/recorded/.test(decodeURIComponent(take.headers.location || ''))) problems.push('the owner could not remove legacy Tokens: ' + take.headers.location);
-  const activity = (await request('GET', '/admin/activity?kind=decisions', { who: 'admin' })).body;
-  const audId = (activity.match(/\/admin\/activity\/(aud_[a-f0-9]+)\/reverse/) || [])[1];
-  if (!audId || !/changed Tokens/.test(visibleText(activity))) problems.push('the owner window should list the Token change with Change decision');
-  else {
-    const undo = await request('POST', '/admin/activity/' + audId + '/reverse', { who: 'admin', form: { reason: 'Not deserved' } });
-    if (!/Tokens%20reversed/.test(undo.headers.location || '')) problems.push('the owner could not reverse the Token change: ' + (undo.headers.location || undo.status));
-    const after = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
-    if (walletBefore !== after) problems.push('reversing should put the balance back: ' + walletBefore + ' → ' + after);
-
-  }
+  // Removing legacy Tokens needs a fresh two-step code (owner decision 13); the removal and its
+  // reversal run in the Finance flow once the owner has a code.
+  const takeEarly = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: { amountTokens: '-7', reason: 'Smoke test removal', returnTo: '/admin/players' } });
+  if (!/two-step/.test(decodeURIComponent(takeEarly.headers.location || ''))) problems.push('removing legacy Tokens must need a two-step code: ' + takeEarly.headers.location);
   const giveAll = await request('POST', '/admin/users/' + ids.helper.id + '/cosmetics', { who: 'admin', form: { item: 'all:all', action: 'grant', returnTo: '/admin/players' } });
   if (!/now%20owns%20everything/.test(giveAll.headers.location || '')) problems.push('the owner could not give everything: ' + giveAll.headers.location);
   const giveOne = await request('POST', '/admin/users/' + ids.jinx.id + '/cosmetics', { who: 'mod', form: { item: 'title:legend', action: 'grant', returnTo: '/admin/players' } });
@@ -1107,12 +1097,6 @@ async function page(who, pathname, expected = 200, check = null) {
     // A Mod cannot create more than the daily staff limit (3,000 Tokens after the save above).
     const bigCard = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1000', quantity: '4', maxRedemptions: '1', label: 'Too much' } });
     if (!/funded%20staff%20budget/.test(bigCard.headers.location || '')) problems.push('staff gift cards must be funded from a staff budget first: ' + bigCard.headers.location);
-    // Double submit: the same one-time form key runs once.
-    const key = 'smoke-' + Date.now().toString(16);
-    const adjust = { amountTokens: '-3', reason: 'Double submit check ' + key, returnTo: '/admin/players', _idem: key };
-    const first = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
-    const second = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
-    if (first.headers.location !== second.headers.location) problems.push('a resent form should get the first answer back');
     // Races: approvals of a Token request sent at the same moment never pay (Token requests can no
     // longer add Tokens at all: every Token needs a verified payment).
     await request('POST', '/wallet/token-request', { who: 'player', form: { amountTokens: '10' } });
@@ -1122,8 +1106,6 @@ async function page(who, pathname, expected = 200, check = null) {
     else await Promise.all([1, 2, 3].map(() => request('POST', '/admin/token-requests/' + tpr.id + '/approve', { who: 'admin', form: {}, delayBodyMs: 30 })));
     // Final state: one adjustment, one credit, a sealed ledger that checks out, hashed sessions.
     const final = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
-    const adjustments = final.ledger.filter((e) => e.note === adjust.reason).length;
-    if (adjustments !== 1) problems.push('double submit made ' + adjustments + ' Token adjustments (expected 1)');
     if (tpr) {
       const credits = final.ledger.filter((e) => e.type === 'test_purchase_credit' && e.userId === ids.vortex.id && e.createdAt >= tpr.createdAt).length;
       if (credits !== 0) problems.push('Token request approvals paid ' + credits + ' times (expected 0: requests cannot add Tokens)');
@@ -1447,6 +1429,27 @@ async function page(who, pathname, expected = 200, check = null) {
       if (!/cannot be switched on/.test(decodeURIComponent(on.headers.location || ''))) problems.push('real money must stay off');
       const saved = await request('POST', '/admin/finance/settings', { who: 'admin', form: { withdrawMinCents: '20', withdrawMaxCents: '100' } });
       if (!/saved/.test(decodeURIComponent(saved.headers.location || ''))) problems.push('settings should save with a fresh code: ' + saved.headers.location);
+      // With a fresh code the owner can remove legacy (unbacked) Tokens and change that decision again.
+      const walletBefore = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
+      const take = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: { amountTokens: '-7', reason: 'Smoke test removal', returnTo: '/admin/players' } });
+      if (take.status !== 303 || !/recorded/.test(decodeURIComponent(take.headers.location || ''))) problems.push('the owner could not remove legacy Tokens: ' + take.headers.location);
+      const activity = (await request('GET', '/admin/activity?kind=decisions', { who: 'admin' })).body;
+      const audId = ((readLive().auditLog || []).filter((e) => e.action === 'token_admin_adjustment' && e.after && e.after.reason === 'Smoke test removal').pop() || {}).id;
+      if (!audId || !activity.includes('/admin/activity/' + audId + '/reverse') || !/changed Tokens/.test(visibleText(activity))) problems.push('the owner window should list the Token change with Change decision');
+      else {
+        const undo = await request('POST', '/admin/activity/' + audId + '/reverse', { who: 'admin', form: { reason: 'Not deserved' } });
+        if (!/Tokens%20reversed/.test(undo.headers.location || '')) problems.push('the owner could not reverse the Token change: ' + (undo.headers.location || undo.status));
+        const after = (await request('GET', '/wallet', { who: 'player' })).body.match(/([\d.]+) Tokens/)?.[1];
+        if (walletBefore !== after) problems.push('reversing should put the balance back: ' + walletBefore + ' → ' + after);
+      }
+      // Double submit: the same one-time form key runs once.
+      const key = 'smoke-' + Date.now().toString(16);
+      const adjust = { amountTokens: '-3', reason: 'Double submit check ' + key, returnTo: '/admin/players', _idem: key };
+      const first = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
+      const second = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: adjust });
+      if (first.headers.location !== second.headers.location) problems.push('a resent form should get the first answer back');
+      const adjustments = readLive().ledger.filter((e) => e.note === adjust.reason).length;
+      if (adjustments !== 1) problems.push('double submit made ' + adjustments + ' Token adjustments (expected 1)');
       if ((readLive().ledger || []).some((e) => e.pool && e.pool !== 'promo' && Number(e.amountCents) > 0 && !e.fundingRef && !e.returnOf)) problems.push('every backed Token must carry its funding reference');
     }
   }

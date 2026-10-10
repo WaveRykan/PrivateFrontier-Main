@@ -416,6 +416,16 @@ async function step(name, fn) {
     r = await post('owner', '/admin/finance/budgets/fund', { staffId: U.mod.id, amount: '10', reason: 'Event rewards' });
     assert.match(msgOf(r), /funded/, msgOf(r));
     const before = live();
+    // A staff grant needs the staff member's own fresh two-step code (owner decision 13).
+    r = await post('mod', '/admin/users/' + U.delta.id + '/grant', { amountTokens: '3', reason: 'Community event prize', returnTo: '/admin/players' });
+    assert.match(msgOf(r), /two-step/, 'no code, no grant: ' + msgOf(r));
+    const mfa = lib('mfa.js');
+    const setup = await post('mod', '/admin/finance/mfa/start', {});
+    const modSecret = (setup.body.match(/class="fin-secret"><code>([A-Z2-7 ]+)<\/code>/) || [])[1]?.replace(/ /g, '');
+    assert.ok(modSecret, 'a Mod without Finance can set up two-step codes');
+    const on = await post('mod', '/admin/finance/mfa/confirm', { code: mfa.codeAt(modSecret, mfa.stepAt()) });
+    assert.match(on.body, /Two-step codes are on/);
+    assert.ok(on.body.includes('href="/admin/finance/two-step"'), 'the Mod is sent back to the staff two-step page');
     r = await post('mod', '/admin/users/' + U.delta.id + '/grant', { amountTokens: '3', reason: 'Community event prize', returnTo: '/admin/players' });
     assert.match(msgOf(r), /granted/, msgOf(r));
     const d = live();

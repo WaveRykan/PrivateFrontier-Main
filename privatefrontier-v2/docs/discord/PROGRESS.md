@@ -132,6 +132,46 @@ Each question has a recommended answer. The owner may reply "use your recommenda
   - Discord: `lib/discordTournaments.js` (announcement, Join / team picker / reserve / Check In / My Tournament Match / Refresh / alerts setup+off answers), `KINDS.tournament` in `lib/discord.js`. Alerts: `db.discordAlerts` records made by `scanAlerts` (tick) — match ready / next round, Roblox link posted, 5/2/1 warnings (only the newest after an outage), tournament notices — checked again by `stillValid`, delivered to the player's private thread with an @mention, deleted 15 minutes later (`alertDeletes`). `dmWorthy` in `server.js` no longer DMs tournament notices or anything about a tournament match (decisions 7, 8).
   - Bot: `src/sync/alerts.js` (private thread create/delete, alerts send/delete); tests `test/discord-tournament-e2e.js`.
   - Tests: `npm run test:discord-tournaments` (83 checks), `npm run test:discord-e2e` (26 + 18 checks). `scripts/tournament-smoke.js` updated for the 5-minute staff pause.
+- 2026-10-10: Phase 7 built (PR D):
+  - **Bonus Tokens (`lib/promo.js`, decisions 11a–g):**
+    - Their own ledger, `db.promoLedger`: an HMAC seal chain under `security.derivedKey('promo-ledger-v1')`, never below zero, one use per `idemKey`.
+    - Never in the Token ledger, its pools, the journal, revenue or Real Money.
+    - **Not mirrored to PostgreSQL:** the Bonus ledger lives in the main JSON data, like other non-money records.
+    - Owner rules in `settings.finance.promotional`: the spending switch (off by default), the categories (cosmetics / stickers / profile tools) and an optional monthly cap.
+    - The cap counts Bonus Tokens paid in the last 30 days plus open promises, and is checked when a prize is promised, never at payout.
+    - Per-player switch `user.promoSpending.mode` (follow / enabled / disabled). Turning the global switch off overrides it.
+    - Every change is logged in `finance.promoPolicyLog` and the audit log.
+    - `promo.integrityIssues` is part of `security.integrityCheck`.
+  - **Spending:**
+    - `economy.sell` with `payWith: 'bonus'` pays the full price from Bonus Tokens and is never mixed.
+    - The category comes from the sku. VIP, gifts, gift cards and anything else are refused.
+    - No revenue or journal entries are written; refunds return Bonus Tokens.
+    - Shop forms offer "Pay with Bonus Tokens" (`purchaseExtras`), and the wallet shows a Bonus bar with spendable / restricted amounts and the reason.
+    - "Insufficient spendable Tokens" messages point to the Bonus Tokens, or say why they can't be used.
+  - **Bonus prizes:**
+    - Bonus giveaways are owner only, with the owner switch (`bonusReady()` is now true).
+    - Tournament `prizeType: 'bonus'` (settings form, owner only through `fundPrize`) pays with `promo.credit`, one `idemKey` per winner and place.
+  - **Adjustments (`lib/adjustments.js`, decision 13):**
+    - Owner only, behind a fresh two-step code, with 8 reasons. Evidence is required for fraud, payment and refund reasons. The owner types the confirmation sentence, and each form has a one-time `requestKey`.
+    - Every adjustment records before / after, who and why. The player is told and gets `/wallet/adjustments/:id`, with an appeal through a support ticket for 30 days.
+    - Bonus Tokens can be credited or debited, never below zero.
+    - Backed Token credit is an owner grant from business funds (the normal grant delay and second-approver rules apply). Backed Token debit takes what is left (`revenue:corrections`) and records the rest in `finance.receivables`.
+    - Real Money credit is a cash grant, only while real money is on. Real Money debit is **locked**.
+    - Reversal writes the opposite adjustment. A backed debit is returned exactly and its receivable cancelled. A reversal that would leave a debt is refused.
+  - **Owner pages (`lib/playerFinancehtml.js`):**
+    - Admin → Finance → Players (`/admin/finance/players`, `/admin/finance/players/:id`) show search, every balance type separately, the Bonus rules, the player switch, the adjustment form with history and reversal, winnings, purchases, withdrawals and both transaction lists.
+    - POST routes sit in `lib/financeRoutes.js` behind owner + fresh code.
+  - **Two-step codes for staff:**
+    - `/admin/finance/mfa/*` now works for every staff member, and `/admin/finance/two-step` is the staff page.
+    - A fresh code is now required for:
+      - the staff budget grant (`/admin/users/:id/grant`);
+      - the owner's legacy Token removal (`/admin/users/:id/tokens`);
+      - owner decision changes that move Tokens or money (`MONEY_REVERSALS` in `lib/v9.js`);
+      - the owner's changes to finished matches in Admin → Matches.
+    - Other decision changes (bans, cosmetics, names) do not need a code.
+  - **Tests:**
+    - `npm run test:promo` (120 checks, including HTTP).
+    - `site-smoke`, `workflow-smoke` and `ledger-key-smoke` were updated so the owner or Mod sets up a two-step code before those actions.
 - 2026-10-10: Owner's final decisions after the independent review (PR B part):
   - Decision 3: gift card and Real-Money giveaways can be entered from Discord.
     - `location.checkStored` gives the country TokenBlox verified on the player's own website visits.
@@ -141,6 +181,14 @@ Each question has a recommended answer. The owner may reply "use your recommenda
     - Gift cards that work everywhere need no location, as on the website.
   - Fixed: a gift card giveaway whose card was deleted no longer accepts entries.
   - Tests: `discord-giveaways-smoke` (113 checks) and bot `discord-e2e` (30 checks). They cover direct entry, failed eligibility, missing, stale, changed and mismatched locations, overrides, real money off, and concurrent Discord + website entries.
+- 2026-10-10: Independent review fixes (PR D part):
+  - Reversal bug: reversing a backed credit could write the debit, a receivable, audit rows and a notice before refusing. Now:
+    - `adjustments.reverse` validates everything first;
+    - writes run in `atomically()`, which restores all of them if anything throws;
+    - duplicate and concurrent reversals apply once.
+  - Notices: waiting or approval-needing credits no longer say "added". Players are told pending, waiting for approval, approved, added (after the credit is recorded), cancelled or not approved.
+  - Decision 6: `BONUS_LEDGER_POSTGRES_PLAN.md` holds the risk review and the migration plan. **Plan only.** Approved in principle on 2026-10-10 with synthetic data only; the rollback plan was strengthened (section 4a) and must be reviewed before implementation or any production migration.
+  - Tests: `promo-smoke` (151 checks).
 - 2026-10-10: Fixes after the independent review and the Discord verification sweep (PR B and PR C parts):
   - CI failure (`match-ready alert mentions the player`): a notice from before the alert opt-in was sent when registration, opt-in and thread creation fell in the same millisecond. Fixed with `discordAlerts.noticeFloorId`; the test forces the same-millisecond case.
   - Decision 4 (final): no replacement → `staff_review` with no time limit. No automatic forfeit, no deadline restart. The pending case is flagged and tagged on the tournament page.

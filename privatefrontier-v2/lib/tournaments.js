@@ -1276,6 +1276,17 @@ function fundPrize(db, tournament, actor) {
   const economy = require('./economy');
   const key = 'tournament:' + tournament.id;
   const want = prizeTotal(tournament), have = economy.reservedLeft(db, key);
+  // Bonus Tokens prize pool (owner decision 11f): owner only, promotional, nothing is set aside
+  // from business money; the owner's monthly Bonus cap is checked for the extra commitment.
+  if (tournament.prizeType === 'bonus') {
+    if (want > 0 && !require('./roles').isOwner(actor)) return { error: 'Only the owner can create Bonus Token prize pools.' };
+    const extra = want - Number(tournament.promoCommittedCents || 0);
+    if (extra > 0) { const cap = require('./promo').capProblem(db, extra); if (cap) return { error: cap }; }
+    if (have > 0) economy.release(db, key, { actorUserId: actor?.id || null, reason: 'Prize changed to Bonus Tokens' });
+    tournament.promoCommittedCents = want; tournament.prizeFundedCents = 0; tournament.prizeFundedFrom = 'promotional';
+    return { ok: true };
+  }
+  if (tournament.promoCommittedCents) tournament.promoCommittedCents = 0;
   if (want === have) return { ok: true };
   if (have > 0) economy.release(db, key, { actorUserId: actor?.id || null, reason: 'Prize changed' });
   if (want <= 0) { tournament.prizeFundedCents = 0; return { ok: true }; }
@@ -1316,6 +1327,12 @@ function payEntrant(db, tournament, entrant, amountCents, label) {
   for (let index = 0; index < players.length; index++) {
     const amount = Math.floor(remaining / (players.length - index));
     remaining -= amount;
+    if (amount > 0 && tournament.prizeType === 'bonus') {
+      const r = require('./promo').credit(db, { userId: players[index], amountCents: amount, type: 'tournament_prize', source: { kind: 'tournament', id: tournament.id }, idemKey: 'tournament:' + tournament.id + ':' + players[index] + ':' + label, note: 'Tournament prize (' + label + '): ' + tournament.title });
+      if (r.error) tournament.unpaidPrizes = [...(tournament.unpaidPrizes || []), { userId: players[index], amountCents: amount, label, reason: r.error, at: now(), bonus: true }];
+      else notify(db, players[index], 'tournament', 'Bonus Tokens won', (amount / 100) + ' Bonus Tokens from ' + tournament.title + ' (promotional: they cannot be withdrawn or cashed out).', '/wallet#bonus-tokens');
+      continue;
+    }
     if (amount > 0) {
       const paid = require('./economy').payFromReserve(db, 'tournament:' + tournament.id, { userId: players[index], amountCents: amount, type: 'tournament_prize', fundingRef: 'tournament:' + tournament.id, idemKey: 'tournament:' + tournament.id + ':' + players[index] + ':' + label, note: 'Tournament prize (' + label + '): ' + tournament.title, ledgerRefs: { tournamentId: tournament.id } });
       if (paid.error) {
@@ -2288,7 +2305,7 @@ function hostLinkWatch(db, nowMs = Date.now()) {
 
 module.exports = {
   MAX_RESERVES, eligibleTeamForRegistration, joinReserve, leaveReserve, reserveList, reservePlayerIds, reservesAllowed, replacementFor, hostLinkWatch, busyPlayerIds,
-  fundPrize, prizeTotal, releasePrize, payUnpaidPrizes,
+  fundPrize, prizeTotal, releasePrize, payUnpaidPrizes, completeTournament,
   FORMAT_LABELS,
   PRIZE_PRESETS,
   normalizePrizeSplit,
