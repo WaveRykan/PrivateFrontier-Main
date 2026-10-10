@@ -1177,3 +1177,14 @@
   document.addEventListener('change', (e) => { const f = e.target.closest && e.target.closest('#buyPop form'); if (f) update(f); });
   document.addEventListener('click', (e) => { const dlg = e.target; if (dlg instanceof HTMLDialogElement && dlg.id === 'buyPop') dlg.close(); });
 })();
+
+// Gift cards: on a phone the categories are one sideways row; keep the selected one in view.
+(() => {
+  const show = () => {
+    const row = document.querySelector('.gc-cats'), on = row && row.querySelector('.gc-catlink.active');
+    if (!on || row.scrollWidth <= row.clientWidth) return;
+    row.scrollLeft = Math.max(0, on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2);
+  };
+  show();
+  document.addEventListener('pf:page', show);
+})();

@@ -1419,6 +1419,13 @@ async function page(who, pathname, expected = 200, check = null) {
     const store = () => readLive().giftShop;
     const steam = store().cards.find((c) => c.name === 'Steam Wallet ($20)');
     await page('player', '/gift-cards', 200, (r) => { assert.ok(r.body.includes('UNLOCKED BALANCE') && r.body.includes('Newly added') && r.body.includes('Most purchased') && r.body.includes('View all'), 'the store shows the balance and rows'); });
+    // Layout: cards on the left, balance / country / categories in a right column; a category link
+    // is marked as the current one and a search stays inside it.
+    await page('player', '/gift-cards?category=gaming', 200, (r) => {
+      assert.ok(r.body.indexOf('class="gc-main"') < r.body.indexOf('<aside class="gc-side">'), 'the right column comes after the cards');
+      assert.match(r.body, /<a class="gc-catlink active" href="\/gift-cards\?category=gaming" aria-current="page">/, 'the chosen category is marked');
+      assert.match(r.body, /<input type="hidden" name="category" value="gaming">/, 'a search stays in the chosen category');
+    });
     await page('player', '/gift-cards?category=gaming', 200, (r) => assert.ok(r.body.includes('Steam Wallet ($50)') && !r.body.includes('Netflix ($25)') && r.body.includes('/gift-cards/' + steam.id + '/buy'), 'one category lists only its cards, stocked ones with Buy'));
     await page('player', '/gift-cards?q=bitcoin', 200, (r) => assert.ok(r.body.includes('Binance BTC') && !r.body.includes('Steam Wallet'), 'search reads descriptions'));
     await page('player', '/gift-cards?category=all', 200, (r) => assert.ok(r.body.includes('Discord Nitro (1 year)') && r.body.includes('Airbnb ($50)'), 'view all lists every card'));
@@ -1470,12 +1477,21 @@ async function page(who, pathname, expected = 200, check = null) {
       const bodyCountry = await request('POST', '/gift-cards/' + sea.id + '/buy', { who: 'player', form: { requestKey: 'sea-body', country: 'SG', cf_ipcountry: 'SG' } });
       if (!/could%20not%20confirm/.test(bodyCountry.headers.location || '')) problems.push('a country sent in the form must not count');
       await page('player', '/gift-cards', 200, (r) => assert.ok(r.body.includes('Unverified') && r.body.includes('name="back" value="gift-cards"') && r.body.includes('Needs a confirmed country'), 'an unknown location shows Unverified and the country selector'));
+      // Automatic country: a country header without our edge secret never sets it.
+      const resNow = () => readLive().users.find((u) => u.id === ids.vortex.id).residency || null;
+      const resWait = async (code) => { for (let i = 0; i < 40 && resNow()?.code !== code; i++) await new Promise((r) => setTimeout(r, 250)); };
+      await new Promise((r) => setTimeout(r, 600));
+      if (resNow()) problems.push('a forged country header must not set the country of residence: ' + JSON.stringify(resNow()));
       const sg = await request('GET', '/gift-cards', { who: 'player', headers: edge('SG') });
+      await resWait('SG');
+      if (resNow()?.code !== 'SG' || !resNow()?.auto) problems.push('a player with no country gets their connection country automatically: ' + JSON.stringify(resNow()));
       if (!sg.body.includes('Singapore · Verified') || !sg.body.includes('/gift-cards/' + sea.id + '/buy')) problems.push('a verified SEA player sees the SEA card for sale');
       const okBuy = await seaBuy(edge('SG'), 'sea-ok');
       if (!/You%20bought/.test(okBuy.headers.location || '')) problems.push('a verified SEA player can buy the SEA card: ' + okBuy.headers.location);
       // Switching to the US (VPN or travel) makes the location unverified for 7 days.
       const us = await request('GET', '/gift-cards', { who: 'player', headers: edge('US') });
+      await resWait('US');
+      if (resNow()?.code !== 'US' || !resNow()?.auto) problems.push('an automatic country follows the connection: ' + JSON.stringify(resNow()));
       if (!us.body.includes('Your country changed recently')) problems.push('a change of country is shown as unverified');
       const usBuy = await seaBuy(edge('US'), 'sea-us');
       if (!/could%20not%20confirm/.test(usBuy.headers.location || '')) problems.push('a recent country change must not unlock restricted cards: ' + usBuy.headers.location);
@@ -1574,6 +1590,9 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!/accepted/.test(decodeURIComponent(acc.headers.location || ''))) problems.push('accepting terms failed: ' + acc.headers.location);
     const res1 = await request('POST', '/settings/residency', { who: 'player', form: { country: 'IL' } });
     if (!/saved/.test(decodeURIComponent(res1.headers.location || ''))) problems.push('setting residence failed: ' + res1.headers.location);
+    { const r = JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id).residency; if (r?.code !== 'IL' || r.auto) problems.push('choosing a country replaces the automatic one at once: ' + JSON.stringify(r)); }
+    const res2 = await request('POST', '/settings/residency', { who: 'player', form: { country: 'DE' } });
+    if (!/30 days/.test(decodeURIComponent(res2.headers.location || ''))) problems.push('a chosen country keeps the 30-day wait: ' + res2.headers.location);
     const block = await request('POST', '/admin/countries/rules', { who: 'admin', form: { code: 'IL', feature: 'site', allow: '0' } });
     if (!/Saved for 1 country/.test(decodeURIComponent(block.headers.location || ''))) problems.push('blocking a country failed: ' + block.headers.location);
     if ((await request('GET', '/matches', { who: 'player' })).status !== 451) problems.push('a blocked country must not reach the matches page');
