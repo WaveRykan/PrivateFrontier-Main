@@ -496,4 +496,66 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   ok(url('http://www.roblox.com/games/123456?privateServerLinkCode=ABCDEFGH1234').error && url('https://evil.example/games/123456?privateServerLinkCode=ABCDEFGH1234').error, 'non-https and other sites refused');
 }
 
+// ---- 16. Test → Live: private alert threads move to the live tournament channel by themselves ----
+{
+  const db = world(6);
+  const owner = U(db, 99);
+  const TEST = '511111111111111111', LIVE = '1558381305996124212';
+  const optIn = (n, th) => { press(db, n, 'tbx:alerts:setup:trn_0'); discord.outbox(db); return DT.threadCreated(db, U(db, n).id, { threadId: th, parentId: TEST }); };
+  for (const n of [1, 2, 3, 4]) optIn(n, '6333333333333300' + String(n).padStart(2, '0'));
+  press(db, 4, 'tbx:alerts:off:trn_0'); // player 4 turned alerts off (delete pending)
+  const box00 = discord.outbox(db);
+  ok(box00.threads.length === 0, 'test mode: threads stay where they are');
+  ok(box00.threadDeletes.some((d) => d.threadId === '633333333333330004'), 'a player who turned alerts off has their thread removed as usual');
+  // A notice for player 1 that was already delivered in the test thread, and one still waiting.
+  store.notify(db, U(db, 1).id, 'tournament', 'Check-in open', 'Check in now.', '/tournaments/trn_0');
+  DT.scanAlerts(db);
+  const box0 = DT.outboxPart(db);
+  const sentBefore = box0.alerts.find((a) => a.discordUserId === U(db, 1).discordId);
+  DT.alertSent(db, sentBefore.id, { messageId: '7333333333333301', deleteAt: iso(60000) });
+  store.notify(db, U(db, 1).id, 'tournament', 'Starting soon', 'Starts in 5 minutes.', '/tournaments/trn_0');
+  DT.scanAlerts(db);
+  const waiting = db.discordAlerts.find((a) => a.userId === U(db, 1).id && a.status === 'pending');
+  ok(waiting, 'a second notice is waiting to be sent');
+  // The owner switches to Live.
+  ok(discord.saveSettings(db, owner, { mode: 'live', testChannelId: TEST }).ok, 'owner switches to Live (in memory only)');
+  const box1 = DT.outboxPart(db);
+  const moving = box1.threads.filter((x) => x.moved);
+  ok(moving.length === 3 && moving.every((x) => x.parentChannelId === LIVE), 'every working test thread is recreated in ' + LIVE + ' (no setup needed)');
+  ok(box1.threadDeletes.filter((d) => /moved/.test(d.reason || '')).length === 3, 'the three old test threads are handed out for deletion');
+  ok(!box1.threads.some((x) => x.userId === U(db, 4).id), 'no live thread for a player who turned alerts off');
+  ok(!box1.alerts.some((a) => a.id === waiting.id) && db.discordAlerts.find((a) => a.id === waiting.id).status === 'pending', 'the waiting alert is held during the move, not dropped');
+  ok(DT.outboxPart(db).threads.length === 0, 'thread creation is leased: no duplicate request');
+  // Player 1: the new thread is confirmed; the held notice goes there once, the delivered one never again.
+  ok(DT.threadCreated(db, U(db, 1).id, { threadId: '644444444444440001', parentId: LIVE }).ok, 'new thread confirmed');
+  const a1 = U(db, 1).discordAlerts;
+  ok(a1.status === 'active' && a1.threadId === '644444444444440001' && a1.parentId === LIVE && a1.movedFrom === TEST, 'stored thread reference updated to the live thread');
+  DT.scanAlerts(db);
+  const box2 = DT.outboxPart(db);
+  const mine = box2.alerts.filter((a) => a.discordUserId === U(db, 1).discordId);
+  ok(mine.length === 1 && mine[0].id === waiting.id && mine[0].threadId === '644444444444440001', 'the held notice is delivered once, in the new thread');
+  ok(!db.discordAlerts.some((a) => a.userId === U(db, 1).id && a.id !== sentBefore.id && a.notificationId === sentBefore.notificationId), 'the notice already delivered in the test thread is not sent again');
+  // Old thread removed: the bot reports it; the active live thread is untouched.
+  ok(DT.threadDeleted(db, U(db, 1).id, { threadId: '633333333333330001' }).retired && U(db, 1).discordAlerts.threadId === '644444444444440001' && !U(db, 1).discordAlertsRetired, 'retired test thread forgotten; live thread kept');
+  ok(db.discordAlerts.find((a) => a.id === sentBefore.id).deletedAt, 'its old alert message is not deleted again later');
+  // Player 2: Discord refuses (missing permission) → retried by itself, never "set up again".
+  ok(DT.threadFailed(db, U(db, 2).id, { code: '50013', message: 'Missing Permissions' }).retry && U(db, 2).discordAlerts.status === 'requested' && U(db, 2).discordAlerts.retryAt, 'a failed move is retried later');
+  ok(!DT.outboxPart(db).threads.some((x) => x.userId === U(db, 2).id), 'not before the retry time');
+  U(db, 2).discordAlerts.retryAt = iso(-1);
+  ok(DT.outboxPart(db).threads.some((x) => x.userId === U(db, 2).id && x.moved), 'retried after the wait, still as a move');
+  for (let k = 0; k < 7; k++) { DT.threadFailed(db, U(db, 2).id, { code: '50013', message: 'Missing Permissions' }); U(db, 2).discordAlerts.retryAt = iso(-1); U(db, 2).discordAlerts.leaseUntil = null; }
+  ok(U(db, 2).discordAlerts.status === 'failed' && db.auditLog.some((e) => e.action === 'discord_alerts_move_failed' && e.targetId === U(db, 2).id), 'after 8 refusals it stops and is logged for staff');
+  // Player 3: turns alerts off during the move: the late live thread is refused, the old one still goes.
+  press(db, 3, 'tbx:alerts:off:trn_0');
+  ok(DT.threadCreated(db, U(db, 3).id, { threadId: '644444444444440003', parentId: LIVE }).status === 409, 'a live thread made after turning off is refused (the bot deletes it)');
+  ok(U(db, 3).discordAlertsRetired && U(db, 3).discordAlertsRetired[0].threadId === '633333333333330003', 'the old test thread is still on the removal list');
+  // Restarts and repeats: a thread already in the live channel is never moved again.
+  const before = JSON.stringify(U(db, 1).discordAlerts);
+  for (let k = 0; k < 3; k++) DT.outboxPart(db);
+  ok(JSON.stringify(U(db, 1).discordAlerts) === before, 'the live thread stays put on later polls');
+  // Back to Test mode: live threads are not moved into the test channel.
+  discord.saveSettings(db, owner, { mode: 'test', testChannelId: TEST });
+  ok(!DT.outboxPart(db).threads.some((x) => x.userId === U(db, 1).id), 'switching back to Test never moves live threads');
+}
+
 console.log('discord tournaments smoke passed (' + checks + ' checks)');

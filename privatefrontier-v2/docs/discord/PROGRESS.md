@@ -159,6 +159,7 @@ Each question has a recommended answer. The owner may reply "use your recommenda
     - `discord-tournament-e2e` (21).
 - **Open, needs owner decision (not changed):**
   - Auto-start tournament matches and late joiners can still be won by an unanswered no-show claim (`applyDeadlines` in `lib/v9.js`). This is the existing Piece 10C rule, which is player-started, with an "I'm here" answer window. It is a different case from the replacement fallback.
+  - ~~Threads made in Test mode stay under the test channel after going Live~~ Resolved 2026-10-10: they move to the live tournament channel by themselves (no new setup, old thread deleted, no repeated notices or mentions); tested in `discord-tournaments-smoke` §16 and the bot e2e §9 (restart, refusals, lost confirmations).
   - ~~Roblox `/share?code=…&type=Server` links cannot be checked~~ Resolved 2026-10-10: share links are refused for tournaments (Roblox's resolve endpoint needs a signed-in Roblox account); `/games/<id>` links are checked against the Roblox-confirmed places (`lib/robloxGames.js`).
   - A private alert thread made in test mode stays under the test channel after switching to live. Players who can't see that channel would need to set up alerts again.
 

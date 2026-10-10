@@ -9,6 +9,7 @@ function createAlertSender({ client, api, log = console }) {
   const send = (path, body) => api.request(path, { method: 'POST', body: JSON.stringify(body || {}) });
   const info = (err) => ({ code: String(err?.code ?? err?.status ?? 'error'), message: String(err?.message || err).slice(0, 200) });
   const gone = (err) => [UNKNOWN_CHANNEL, UNKNOWN_MESSAGE].includes(Number(err?.code));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
   async function createThread(t) {
     let thread = null;
@@ -17,20 +18,35 @@ function createAlertSender({ client, api, log = console }) {
       if (!parent?.threads?.create) throw Object.assign(new Error('The alerts channel cannot hold private threads (it must be a normal text channel).'), { code: 'not_text' });
       thread = await parent.threads.create({ name: t.name, type: PRIVATE_THREAD, invitable: false, autoArchiveDuration: WEEK_MINUTES, reason: 'TokenBlox private tournament alerts' });
       await thread.members.add(t.discordUserId);
-      await thread.send({ content: '<@' + t.discordUserId + '>', allowedMentions: { users: [t.discordUserId] }, embeds: [{ title: '🔔 Your private TokenBlox alerts', description: 'Only you and TokenBlox staff can see this thread.\nMatch-ready alerts, Roblox server links and deadline reminders appear here and mention you. Each alert disappears 15 minutes after it is sent.\nYou can always check your match with ⚔️ My Tournament Match.', color: 0x2f7bff }] });
-      await send('/api/bot/discord/threads/' + encodeURIComponent(t.userId) + '/created', { threadId: thread.id, parentId: t.parentChannelId });
-      return { ok: true, threadId: thread.id };
+      const intro = t.moved
+        ? 'Your TokenBlox alerts moved to the official tournament channel. You don\'t need to set anything up again.\nOnly you and TokenBlox staff can see this thread. Match-ready alerts, Roblox server links and deadline reminders appear here and mention you. Each alert disappears 15 minutes after it is sent.'
+        : 'Only you and TokenBlox staff can see this thread.\nMatch-ready alerts, Roblox server links and deadline reminders appear here and mention you. Each alert disappears 15 minutes after it is sent.\nYou can always check your match with ⚔️ My Tournament Match.';
+      await thread.send({ content: '<@' + t.discordUserId + '>', allowedMentions: { users: [t.discordUserId] }, embeds: [{ title: '🔔 Your private TokenBlox alerts', description: intro, color: 0x2f7bff }] });
     } catch (err) {
       log.error('[discord alerts] thread failed for', t.userId, err?.message || err);
       if (thread) await thread.delete().catch(() => {});
       await send('/api/bot/discord/threads/' + encodeURIComponent(t.userId) + '/failed', info(err)).catch(() => {});
       return { ok: false };
     }
+    // Made: confirm it (a few tries, so one lost answer does not cost the thread). A refusal (the
+    // website no longer wants it, e.g. alerts were turned off) or three unanswered tries remove
+    // it, so the player never keeps a thread the website does not know about.
+    for (let attempt = 1; ; attempt++) {
+      try { await send('/api/bot/discord/threads/' + encodeURIComponent(t.userId) + '/created', { threadId: thread.id, parentId: t.parentChannelId }); return { ok: true, threadId: thread.id }; }
+      catch (err) {
+        if (err?.status === 409 || err?.status === 404 || attempt >= 3) {
+          if (err?.status !== 409 && err?.status !== 404) log.error('[discord alerts] thread made but not confirmed; removing it so the website can ask again', t.userId, err?.message || err);
+          await thread.delete('TokenBlox alert thread not needed').catch(() => {});
+          return { ok: false };
+        }
+        await wait(250 * attempt);
+      }
+    }
   }
   async function deleteThread(d) {
     try {
       const thread = await client.channels.fetch(d.threadId);
-      await thread.delete('Player turned TokenBlox alerts off');
+      await thread.delete(d.reason || 'Player turned TokenBlox alerts off');
     } catch (err) { if (!gone(err)) { log.error('[discord alerts] could not delete thread', d.threadId, err?.message || err); return { ok: false }; } }
     await send('/api/bot/discord/threads/' + encodeURIComponent(d.userId) + '/deleted', { threadId: d.threadId }).catch(() => {});
     return { ok: true };
@@ -38,7 +54,6 @@ function createAlertSender({ client, api, log = console }) {
   // Each alert carries its id in the embed footer ("… · dal_…"). If the website never heard that
   // an alert was sent (lost answer, crash, restart), the next try finds the bot's own copy in the
   // thread instead of posting a second one that would never be deleted.
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const carries = (m, id) => (m.embeds || m.payload?.embeds || []).some((e) => String(e?.footer?.text || e?.footer || '').endsWith(' · ' + id));
   async function findOwnAlert(thread, id) {
     const recent = await thread.messages.fetch({ limit: 50 }).catch(() => null);
