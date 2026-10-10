@@ -617,6 +617,21 @@
     dlg.showModal(); dlg.querySelector('[data-tab="' + m[1] + '"]')?.click();
   };
   openTokenPop(); document.addEventListener('pf:page', openTokenPop); window.addEventListener('hashchange', openTokenPop);
+  // /wallet?buy=1 (old Buy Tokens links, and every refused purchase) opens the pop-up on Buy, with
+  // the package picked and the reason shown inside it. The address is tidied up afterwards.
+  const openBuy = () => {
+    const q = new URLSearchParams(location.search), dlg = document.getElementById('tokenPop');
+    if (q.get('buy') !== '1' || !dlg) return;
+    if (!dlg.open) dlg.showModal();
+    dlg.querySelector('[data-tab="buy"]')?.click();
+    const pkg = q.get('package');
+    if (pkg) { const r = [...dlg.querySelectorAll('input[name=packageId]')].find((x) => x.value === pkg); if (r && !r.disabled) r.checked = true; }
+    const box = dlg.querySelector('.token-pop-error'), msg = q.get('msg');
+    if (box && msg) { box.textContent = msg; box.hidden = false; }
+    ['buy', 'package', 'msg'].forEach((k) => q.delete(k));
+    try { history.replaceState(history.state, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash); } catch {}
+  };
+  openBuy(); document.addEventListener('pf:page', openBuy);
   document.addEventListener('change', (e) => {
     const auto = e.target.closest('[data-autosubmit]');
     if (auto && auto.form) { auto.form.requestSubmit ? auto.form.requestSubmit() : auto.form.submit(); return; }
@@ -789,9 +804,13 @@
   bar.className = 'pf-progress';
   bar.dataset.keep = '1';
   document.body.appendChild(bar);
-  let barTimer = 0;
-  const barStart = () => { clearTimeout(barTimer); barTimer = setTimeout(() => bar.classList.add('on'), 90); };
-  const barDone = () => { clearTimeout(barTimer); if (bar.classList.contains('on')) { bar.classList.add('done'); setTimeout(() => bar.classList.remove('on', 'done'), 260); } };
+  // The loading bar shows only when a page is really slow to arrive (BAR_DELAY). A normal switch
+  // finishes before that, so nothing flashes; a slow one shows the bar and fades it out where it
+  // is (styles.css), never jumping to full width.
+  const BAR_DELAY = 450;
+  let barTimer = 0, barHide = 0;
+  const barStart = () => { clearTimeout(barTimer); clearTimeout(barHide); bar.classList.remove('done'); barTimer = setTimeout(() => bar.classList.add('on'), BAR_DELAY); };
+  const barDone = () => { clearTimeout(barTimer); if (bar.classList.contains('on')) { bar.classList.add('done'); clearTimeout(barHide); barHide = setTimeout(() => bar.classList.remove('on', 'done'), 300); } };
 
   const eligible = (url) => url.origin === location.origin && !SKIP.test(url.pathname);
   const fromLink = (a) => {
@@ -1039,4 +1058,122 @@
   window.addEventListener('pointermove', () => { if (Date.now() - moved > 20000) { moved = Date.now(); seen(); } }, { passive: true });
   document.addEventListener('visibilitychange', ping);
   setInterval(ping, 60000);
+})();
+
+// Form checks in the site's style instead of the browser's own bubble ("Please check this box if
+// you want to proceed"). A required field that is empty shows a message under it; the message
+// goes away as soon as the field is filled. A field can set its own text with data-required-msg.
+(() => {
+  const msgFor = (el) => el.dataset.requiredMsg || (el.type === 'checkbox' ? 'Tick this box to continue.' : el.validity.valueMissing ? 'Fill this in to continue.' : el.validationMessage);
+  const holder = (el) => el.closest('label') || el;
+  document.addEventListener('invalid', (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLElement) || !el.form) return;
+    e.preventDefault();
+    const at = holder(el);
+    let box = at.nextElementSibling && at.nextElementSibling.classList.contains('pf-field-error') ? at.nextElementSibling : null;
+    if (!box) { box = document.createElement('p'); box.className = 'pf-field-error'; box.setAttribute('role', 'alert'); at.after(box); }
+    box.textContent = msgFor(el); box.hidden = false;
+    at.classList.add('pf-invalid');
+    const first = el.form.querySelector(':invalid');
+    if (first === el) { try { el.focus({ preventScroll: true }); } catch {} at.scrollIntoView({ block: 'nearest' }); }
+  }, true);
+  const clear = (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLElement) || !el.form || !el.checkValidity || !el.checkValidity()) return;
+    const at = holder(el), box = at.nextElementSibling;
+    at.classList.remove('pf-invalid');
+    if (box && box.classList.contains('pf-field-error')) box.hidden = true;
+  };
+  document.addEventListener('change', clear, true);
+  document.addEventListener('input', clear, true);
+})();
+
+// Checkout (Wallet pop-up): the button says what is happening while the payment page opens. If
+// the browser is still on TokenBlox after a while (no connection, or the page was blocked), the
+// button comes back and the pop-up says so, so a player never wonders whether anything happened.
+(() => {
+  const reset = (form) => {
+    const b = form.querySelector('button[type=submit][data-busy-label]');
+    if (b && b.dataset.label) { b.textContent = b.dataset.label; b.disabled = false; b.classList.remove('is-busy'); }
+    clearTimeout(form._pfCheckoutTimer);
+  };
+  document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches('[data-checkout]') || e.defaultPrevented) return;
+    const b = form.querySelector('button[type=submit][data-busy-label]');
+    const box = form.querySelector('.token-pop-error');
+    if (box) box.hidden = true;
+    if (b) { b.dataset.label = b.dataset.label || b.textContent; b.textContent = b.dataset.busyLabel; b.classList.add('is-busy'); }
+    clearTimeout(form._pfCheckoutTimer);
+    form._pfCheckoutTimer = setTimeout(() => {
+      reset(form);
+      if (box) { box.textContent = 'The payment page did not open. Nothing was charged. Check your connection and try again.'; box.hidden = false; }
+    }, 15000);
+  });
+  window.addEventListener('pageshow', () => document.querySelectorAll('form[data-checkout]').forEach(reset));
+})();
+
+// Shop purchase preview: buying or gifting an item opens #buyPop (lib/v9html.js buyPopup) with
+// the player's card now and with the item, For me / Gift a friend (VIP), the price, the Tokens
+// left and a no-refund tick box. The server checks everything again; this only shows it first.
+(() => {
+  const tokens = (c) => { const n = Number(c || 0) / 100; return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0$/, ''); };
+  const coin = '<span class="pf-token-icon tiny" aria-hidden="true">TB</span>';
+  const field = (f, name) => f.querySelector('[name="' + name + '"]');
+  const update = (f) => {
+    const gift = f.querySelector('input[name=buyFor][value=gift]').checked;
+    const kind = f.dataset.itemKind, price = Number(f.dataset.itemPrice || 0), balance = Number(f.dataset.balance || 0);
+    f.action = gift ? '/shop/gift' : kind === 'sticker' ? '/shop/sticker' : '/shop/buy';
+    const box = f.querySelector('.buy-pop-gift'), name = field(f, 'username');
+    box.hidden = !gift; name.required = gift;
+    // A gift shows the item on its own (it is not going on your card).
+    const dlg = f.closest('dialog');
+    dlg.classList.toggle('single', kind === 'sticker' || gift);
+    dlg.querySelector('.buy-pop-after figcaption').textContent = kind === 'sticker' || gift ? 'Preview' : 'With this item';
+    const payCash = field(f, 'payWith')?.value === 'cash';
+    const short = !payCash && balance < price;
+    f.querySelector('.buy-pop-short').hidden = !short;
+    f.querySelector('dd[data-left]').innerHTML = f.dataset.hide === '1' ? '••••' : payCash ? 'Paid with Real Money' : short ? '<span class="buy-pop-neg">' + coin + tokens(balance - price) + '</span>' : coin + tokens(balance - price);
+    const go = f.querySelector('.buy-pop-go');
+    go.innerHTML = (gift ? 'Send gift · ' : 'Buy · ') + coin + tokens(price);
+    go.disabled = short;
+  };
+  const open = (card, gift) => {
+    const dlg = document.getElementById('buyPop');
+    if (!dlg || !card) return false;
+    const d = card.dataset, f = dlg.querySelector('form');
+    f.dataset.itemKind = d.buyKind; f.dataset.itemPrice = d.buyPrice;
+    field(f, 'type').value = d.buyKind === 'sticker' ? '' : d.buyKind;
+    field(f, 'itemId').value = d.buyId; field(f, 'stickerId').value = d.buyId; field(f, 'kind').value = d.buyKind;
+    dlg.querySelector('#buyPopTitle').textContent = d.buyName;
+    const r = dlg.querySelector('.buy-pop-rarity'); r.textContent = d.buyRarity; r.className = 'buy-pop-rarity rarity-' + d.buyRc;
+    dlg.style.setProperty('--buy-rc', getComputedStyle(r).getPropertyValue('--rc') || '#00e5ff');
+    const tpl = card.querySelector('template.buy-after');
+    dlg.querySelector('[data-after]').replaceChildren(tpl ? tpl.content.cloneNode(true) : '');
+    dlg.querySelector('dd[data-price]').innerHTML = coin + tokens(d.buyPrice) + (d.buyFull ? ' <s>' + tokens(d.buyFull) + '</s>' : '');
+    const giftOpt = f.querySelector('input[name=buyFor][value=gift]');
+    f.querySelector('input[name=buyFor][value=' + (gift && !giftOpt.disabled ? 'gift' : 'me') + ']').checked = true;
+    field(f, 'ackNoRefund').checked = false;
+    f.querySelectorAll('.pf-field-error').forEach((b) => { b.hidden = true; });
+    f.querySelectorAll('.pf-invalid').forEach((b) => b.classList.remove('pf-invalid'));
+    update(f);
+    if (!dlg.open) dlg.showModal();
+    if (gift && !giftOpt.disabled) field(f, 'username').focus();
+    return true;
+  };
+  // The item's own Buy button (its form) and the Gift button open the preview instead.
+  document.addEventListener('submit', (e) => {
+    const f = e.target;
+    if (!(f instanceof HTMLFormElement) || !f.matches('form[data-buy-preview]')) return;
+    if (open(f.closest('[data-buy-card]'), false)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  document.addEventListener('click', (e) => {
+    const s = e.target.closest('.gift-pop > summary');
+    if (s && open(s.closest('[data-buy-card]'), true)) { e.preventDefault(); return; }
+    const get = e.target.closest('#buyPop [data-open-dialog]');
+    if (get) document.getElementById('buyPop')?.close();
+  }, true);
+  document.addEventListener('change', (e) => { const f = e.target.closest && e.target.closest('#buyPop form'); if (f) update(f); });
+  document.addEventListener('click', (e) => { const dlg = e.target; if (dlg instanceof HTMLDialogElement && dlg.id === 'buyPop') dlg.close(); });
 })();

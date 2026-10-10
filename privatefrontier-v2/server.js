@@ -1537,7 +1537,7 @@ async function handler(req, res) {
   // No sign-in wall: visitors see TokenBlox at once and log in from the top bar when they want.
   if (req.method === 'GET' && pathname === '/') {
     const auth = currentUser(req, db);
-    if (auth.user) return redirect(res, '/matches' + url.search);
+    if (auth.user) return redirect(res, '/dashboard' + url.search);
     return send(res, 200, views.guestHomePage(db, url.searchParams.get('msg') || ''));
   }
 
@@ -1806,12 +1806,11 @@ async function handler(req, res) {
     req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin, requirePermission, botApiAuthorized
   })) return;
 
-  // Signed-in players have no Home page (owner decision): /dashboard (old links, sign-in
-  // messages, pop-ups) goes to Matches with the same message and pop-up. Guests keep the public
-  // Home page at /.
+  // Home: signed-in players get their Home at /dashboard (the logo opens it; the sidebar shows
+  // a Home link until Roblox is linked). Guests get the public Home page at /.
   if (req.method === 'GET' && pathname === '/dashboard') {
     const auth = requireUser(req, res, db); if (!auth) return;
-    return redirect(res, '/matches' + url.search);
+    return send(res, 200, views.dashboardPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
   if (req.method === 'GET' && pathname === '/players') {

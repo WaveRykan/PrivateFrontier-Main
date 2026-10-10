@@ -238,7 +238,7 @@ function applyLink(db, user, key, account, nowIso = new Date().toISOString()) {
   }
   user.connections = user.connections || {};
   user.connections[key] = { connected: true, ...account, connectedAt: nowIso, verifiedVia: account.verifiedVia || 'oauth' };
-  if (key === 'roblox') useRobloxName(db, user, nowIso);
+  if (key === 'roblox') { useRobloxName(db, user, nowIso); try { require('./referrals').qualify(db, user.id); } catch {} }
   return { connection: user.connections[key] };
 }
 

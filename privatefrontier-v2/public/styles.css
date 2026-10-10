@@ -6079,7 +6079,7 @@ button.sidebar-tokens{background:none;border:0;padding:0;font:inherit;font-size:
 
 /* ===== Piece 15: guest access, Login, Roblox banner, match room layout and scrolling ===== */
 /* Top bar: Login with Discord, social icons, brand (shown where the sidebar is hidden) */
-.topbar .topbar-brand,.topbar .topbar-quick{display:none}
+.topbar .topbar-brand{display:none}
 .topbar-brand{align-items:center;gap:8px;color:var(--ink);text-decoration:none;flex:none}
 .topbar-brand .brand-logo{width:30px;height:30px}
 .topbar-brand .brand-word{font-weight:800;letter-spacing:.06em;font-size:15px}
@@ -6126,17 +6126,6 @@ button.sidebar-tokens{background:none;border:0;padding:0;font:inherit;font-size:
 /* Pop-up actions: Close first, the action on the right */
 .pf-popup .pf-confirm-actions .button.discord-login{background:#5865f2;border-color:#5865f2}
 
-/* Match room: wide, compact top navigation instead of the big sidebar (desktop) */
-@media (min-width:1100px){
-  .app-body:has(.mr-fit)>.sidebar{display:none}
-  .app-body:has(.mr-fit) .topbar .topbar-brand{display:inline-flex}
-  .app-body:has(.mr-fit) .topbar .topbar-quick{display:flex;align-items:center;gap:2px;margin:0 12px;flex:none}
-  .app-body:has(.mr-fit) .topbar-quick a{padding:6px 10px;border-radius:8px;color:var(--ink-2);text-decoration:none;font-size:13.5px;font-weight:600}
-  .app-body:has(.mr-fit) .topbar-quick a:hover,.app-body:has(.mr-fit) .topbar-quick a.active{color:var(--neon);background:rgba(0,229,255,.08)}
-  .app-body:has(.mr-fit) .topbar-search{max-width:280px}
-  .app-body:has(.mr-fit) .mobile-nav{display:block}
-}
-@media (min-width:1100px) and (max-width:1360px){.app-body:has(.mr-fit) .topbar-quick a:nth-child(n+4){display:none}}
 /* Desktop: the page itself never scrolls; chat, rules and the main column scroll inside */
 @media (min-width:1100px) and (min-height:600px){
   html:has(.mr-fit),body:has(.mr-fit){height:100%;overflow:hidden}
@@ -6152,7 +6141,7 @@ button.sidebar-tokens{background:none;border:0;padding:0;font:inherit;font-size:
   .mr-fit .mr-right{min-height:0}
   .mr-fit .mr-right .mr-dock{flex:1 1 0;min-height:0}
 }
-@media (min-width:1100px) and (max-width:1300px){.mr-body{grid-template-columns:1fr}.mr-fit .mr-right .mr-dock{min-height:240px}}
+@media (min-width:1100px) and (max-width:1540px){.mr-body{grid-template-columns:1fr}.mr-fit .mr-right .mr-dock{min-height:240px}}
 /* Chat and rules scroll inside their own panels without dragging the page along */
 .mr-chat{display:flex;flex-direction:column;min-height:0}
 .mr-chat .match-feed{overscroll-behavior:contain;min-height:0}
@@ -6278,3 +6267,200 @@ button.sidebar-tokens{background:none;border:0;padding:0;font:inherit;font-size:
 @media(prefers-reduced-motion:reduce){.dsp-alert{animation:none}}
 @media(max-width:980px){.dsp-facts,.dsp-control-grid{grid-template-columns:1fr 1fr}.dsp-teams{grid-template-columns:1fr 1fr}.dsp-reports{grid-column:1/-1}.dsp-columns{grid-template-columns:1fr}.dsp-penalty{grid-template-columns:1fr 1fr}}
 @media(max-width:640px){.dsp-tabs{grid-template-columns:1fr 1fr}.dsp-tabs a:last-child{grid-column:1/-1}.dsp-facts,.dsp-control-grid,.dsp-teams,.dsp-penalty{grid-template-columns:1fr}.dsp-quick div{grid-template-columns:1fr 1fr}.dsp-card{flex-direction:column;align-items:stretch}.mr-result-buttons button{font-size:16px}.chat-image img,.chat-video{max-width:100%}}
+
+/* In-place navigation loading bar: a finished load fades the bar out where it is instead of
+   jumping to full width (the jump was the bright blue flash). It only appears on slow loads
+   (BAR_DELAY in app.js). */
+.pf-progress.on.done{transform:scaleX(.8);opacity:0;transition:transform 2.4s cubic-bezier(.1,.7,.2,1),opacity .25s ease-out}
+
+/* Match room with the sidebar back (desktop): on narrower screens the seven detail tiles drop
+   their icons so every label and value stays on one line. */
+@media (min-width:1100px) and (max-width:1540px){
+  .mr-fit .mr-details>.mr-tile .mr-tile-icon{display:none}
+  .mr-fit .mr-details>.mr-tile{padding:4px 10px;justify-content:center}
+  .mr-fit .mr-details>.mr-tile small,.mr-fit .mr-details>.mr-tile b{white-space:nowrap}
+}
+
+/* Top-right profile pill: an avatar with a border is drawn smaller, ring and all (the same
+   look as on the profile page, scaled), so even the widest rings stay inside the 38px pill. */
+.user-pill .avatar.pill-avatar:not(.avatar-border-none){margin:0 -1px;transform:scale(.72)}
+
+/* Scrollbars: one clean, thin style for the page (right), the sidebar (left) and every panel
+   that scrolls inside. No arrows, a transparent track and a soft thumb that lights up on hover. */
+:root{--sb-thumb:rgba(255,255,255,.14);--sb-thumb-hover:rgba(0,229,255,.5)}
+::-webkit-scrollbar{width:10px;height:10px;background:transparent}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--sb-thumb);border-radius:10px;border:3px solid transparent;background-clip:padding-box;min-height:36px}
+::-webkit-scrollbar-thumb:hover{background:var(--sb-thumb-hover);background-clip:padding-box}
+::-webkit-scrollbar-button{display:none;width:0;height:0}
+@supports not selector(::-webkit-scrollbar){html,.sidebar,.mr-fit .mr-main,.td-bracket-scroll,.match-feed,.mr-dock-body,.wallet-tx .transaction-table,.cz-items{scrollbar-width:thin;scrollbar-color:var(--sb-thumb) transparent}}
+/* Panels that ask for a thin scrollbar get the same colours. */
+.mr-fit .mr-main,.td-bracket-scroll{scrollbar-color:var(--sb-thumb) transparent}
+
+/* "Get Tokens" at the bottom of the sidebar: a real button in the site's style. */
+button.sidebar-tokens{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:40px;padding:0 14px;border:1px solid rgba(0,229,255,.28);border-radius:var(--r,10px);background:rgba(0,229,255,.07);color:var(--neon);font-size:13.5px;font-weight:700;text-align:center;transition:background .15s,border-color .15s,color .15s}
+button.sidebar-tokens:hover{background:rgba(0,229,255,.14);border-color:rgba(0,229,255,.55);color:#e9fdff}
+button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
+.sidebar-footer{padding:14px 16px}
+
+/* Wallet: fits one screen on a desktop. The six totals sit in a 2 × 3 grid, and only the
+   transactions list scrolls, inside its own panel. */
+.cash-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0;border-top:0}
+.cash-grid>div{flex-direction:column;justify-content:center;gap:2px;padding:9px 12px;border:1px solid rgba(255,255,255,.07);border-radius:10px;background:rgba(255,255,255,.025);font-size:12.5px}
+.cash-grid dd{font-size:16px}
+.cash-grid>.cash-avail{border-color:rgba(52,199,123,.35);background:rgba(52,199,123,.07)}
+.cash-grid>.cash-avail dd{font-size:22px;color:#e8fff2}
+@media (min-width:1001px) and (min-height:640px){
+  html:has(.wallet-v2),body:has(.wallet-v2){height:100%;overflow:hidden}
+  .app-body:has(.wallet-v2) .main-wrap{height:100vh;height:100dvh;min-height:0;overflow:hidden}
+  .app-body:has(.wallet-v2) .site-footer{display:none!important}
+  .app-shell.wallet-v2{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding-bottom:16px}
+  .wallet-v2 .page-head{margin-bottom:12px}
+  .wallet-v2>.notice-bar{margin-bottom:12px}
+  .wallet-v2 .wallet-cols{flex:1 1 auto;min-height:0;align-items:stretch}
+  .wallet-v2 .wallet-cols>.panel{min-height:0;max-height:100%;display:flex;flex-direction:column}
+  .wallet-v2 .cash-panel>.panel-body{flex:1 1 auto;min-height:0;overflow-y:auto;gap:10px;padding-top:14px;padding-bottom:14px}
+  .wallet-v2 .cash-panel .cash-note{font-size:12px;line-height:1.45}
+  .wallet-v2 .wallet-tx>.transaction-table{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+}
+
+/* Customize profile: the window itself never scrolls. The header, tabs, preview and the
+   Save / Cancel row stay put; only the item grid scrolls, inside its panel. */
+.profile-customize-dialog{height:min(780px,88vh);max-height:88vh;overflow:hidden}
+.profile-customize-dialog[open]{display:flex;flex-direction:column}
+.profile-customize-form{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.profile-customize-form>header,.profile-customize-form>footer{flex:none}
+.profile-customize-body{flex:1 1 auto;min-height:0}
+.customize-preview{justify-content:flex-start;padding-top:28px;overflow:hidden}
+.customize-locker{display:flex;flex-direction:column;min-height:0}
+.customize-tabs{flex:none}
+.customize-panel.active{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+@media(max-width:760px){
+  .profile-customize-dialog{height:92vh;max-height:92vh}
+  .profile-customize-body{display:flex;flex-direction:column}
+  .customize-preview{flex:none;flex-direction:row;justify-content:center;padding:12px 16px;gap:14px}
+  .customize-preview .customize-avatar{width:56px;height:56px;font-size:18px}
+  .customize-locker{flex:1 1 auto}
+  .customize-tabs button{flex:1 1 0;padding:12px 6px;font-size:13px}
+  .profile-customize-form>footer{padding:12px;gap:6px}
+  .profile-customize-form>footer .customize-footer-right{display:flex;gap:6px}
+  .profile-customize-form>footer button{height:40px;min-width:0;padding:0 10px;font-size:12.5px;white-space:nowrap}
+}
+
+/* Wallet pop-up: it never scrolls sideways (the hidden radio buttons were positioned outside the
+   pop-up and made it wider than itself), and on a normal screen it fits without scrolling. */
+.token-pop{overflow:hidden}
+.token-pop-body{overflow-x:hidden;overscroll-behavior:contain}
+.token-pack{position:relative}
+.token-pack{padding:8px 14px}
+.token-pack-coin .pf-token-icon{--coin:30px}
+.token-pop-for{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:10px;background:#1e1e24}
+.token-pop-for .seg-opt{position:relative;display:flex}
+.token-pop-for .seg-opt input{position:absolute;opacity:0;pointer-events:none}
+.token-pop-for .seg-opt span{flex:1;display:flex;align-items:center;justify-content:center;height:34px;border-radius:7px;color:var(--ink-3);font-size:13px;font-weight:700;cursor:pointer}
+.token-pop-for .seg-opt input:checked+span{background:#070b14;color:var(--ink);box-shadow:inset 0 0 0 1px rgba(0,229,255,.35)}
+.token-pop-for .seg-opt input:focus-visible+span{outline:2px solid var(--neon);outline-offset:1px}
+.token-pop-error{margin:0;padding:10px 12px;border-radius:9px;border:1px solid rgba(255,77,94,.4);background:rgba(255,77,94,.09);color:#ffd6db;font-size:13px;line-height:1.45}
+.token-pop-buy button.is-busy{cursor:progress}
+
+/* Form checks in the site's style (public/app.js) instead of the browser's bubble. */
+.pf-field-error{margin:6px 0 0;padding:7px 10px;border-radius:8px;border:1px solid rgba(255,77,94,.4);background:rgba(255,77,94,.09);color:#ffd6db;font-size:12.5px;font-weight:600;line-height:1.4}
+.pf-invalid .switch,.pf-invalid input[type=checkbox]+span::before,.pf-invalid>input:not([type=checkbox]){border-color:rgba(255,77,94,.7)!important}
+
+/* Footer: always at the bottom of the screen (short pages included) and as wide as the page
+   area, never stopping in the middle. The page content takes the space above it. */
+.main-wrap{min-height:100vh;min-height:100dvh}
+.main-wrap>main{flex:1 0 auto}
+.main-wrap>.site-footer{flex:none;width:auto;margin:28px 0 0;padding:20px 32px 26px}
+@media(max-width:760px){.main-wrap>.site-footer{padding:18px 16px 22px}}
+.settings-primary-grid{grid-template-columns:1fr}
+
+/* Referrals: the site's own look (cyan accent), a prize ladder at 5 / 10 / 20 / 30 friends. */
+.ref-page{display:flex;flex-direction:column;gap:16px}
+.ref-hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;align-items:center;padding:28px;border:1px solid var(--hairline);border-radius:14px;background:radial-gradient(120% 140% at 100% 0,rgba(0,229,255,.12),transparent 55%),#0f1013}
+.ref-hero h1{margin:6px 0 10px;font-size:clamp(28px,3.4vw,44px);line-height:1.05;text-transform:none;letter-spacing:-.01em}
+.ref-hero h1 span{color:var(--neon)}
+.ref-hero p{margin:0;color:var(--ink-2);max-width:52ch}
+.ref-link-card{display:flex;flex-direction:column;gap:8px;padding:16px;border:1px solid rgba(0,229,255,.25);border-radius:12px;background:rgba(0,229,255,.05)}
+.ref-link-card small{font-size:11px;font-weight:800;letter-spacing:.12em;color:var(--ink-3)}
+.ref-link-card .copy-field{display:flex;gap:8px}
+.ref-link-card .copy-field input{flex:1;min-width:0}
+.ref-stats{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.ref-stats>div{display:flex;flex-direction:column;align-items:center;gap:2px;padding:16px;border:1px solid var(--hairline);border-radius:12px;background:#0f1013}
+.ref-stats b{font-size:28px;font-weight:800;font-variant-numeric:tabular-nums}
+.ref-stats small{font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+.ref-count{font-weight:800;color:var(--neon);font-variant-numeric:tabular-nums}
+.ref-track{margin:18px 22px 0;height:6px;border-radius:99px;background:#1d1f25;overflow:hidden}
+.ref-track i{display:block;height:100%;width:var(--p);background:linear-gradient(90deg,var(--neon),#7dd3fc);border-radius:inherit}
+.ref-tiers{list-style:none;margin:0;padding:18px 22px 24px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.ref-tier{display:flex;flex-direction:column;align-items:center;gap:4px;padding:16px 10px;border:1px solid var(--hairline);border-radius:12px;background:#121317;text-align:center}
+.ref-tier.done{border-color:rgba(0,229,255,.45);background:rgba(0,229,255,.06)}
+.ref-tier-art{position:relative;display:grid;place-items:center;width:72px;height:72px;margin-bottom:6px}
+.ref-tier:not(.done) .ref-tier-art>:not(.ref-lock){filter:grayscale(.85) brightness(.75)}
+.ref-lock{position:absolute;right:2px;top:2px;width:20px;height:20px;border-radius:50%;background:#1d1f25 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a9b0b8' stroke-width='2.4'%3E%3Crect x='5' y='11' width='14' height='9' rx='2'/%3E%3Cpath d='M8 11V8a4 4 0 0 1 8 0v3'/%3E%3C/svg%3E") center/12px no-repeat;border:1px solid var(--hairline)}
+.ref-tier small{font-size:11px;font-weight:800;letter-spacing:.1em;color:var(--ink-3)}
+.ref-tier b{font-size:15px}
+.ref-tier span{font-size:12px;font-weight:700;color:var(--ink-3)}
+.ref-tier.done span{color:var(--neon)}
+.ref-prize-title .pf-title{font-size:13px}
+.ref-list .ref-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:12px 20px;border-top:1px solid var(--hairline)}
+.ref-row-name{display:flex;flex-direction:column;min-width:0}
+.ref-row-name small{color:var(--ink-3);font-size:12px}
+.ref-checks{display:flex;gap:8px;flex-wrap:wrap}
+.ref-checks em{font-style:normal;font-size:12px;font-weight:700;padding:3px 9px;border-radius:99px;border:1px solid var(--hairline);color:var(--ink-3)}
+.ref-checks em.ok{color:#7ff0b8;border-color:rgba(34,194,122,.45)}
+.ref-status{font-size:12.5px;color:var(--ink-3)}
+.ref-status.ok{color:var(--neon)}
+.ref-list .empty-state{padding:20px}
+.avatar.avatar-border-recruiter{box-shadow:0 0 0 2px #00e5ff,0 0 0 5px #120f2b,0 0 0 7px #7b5cff,0 0 22px rgba(0,229,255,.35)!important}
+@media(max-width:900px){.ref-hero{grid-template-columns:1fr}.ref-tiers{grid-template-columns:repeat(2,minmax(0,1fr))}.ref-list .ref-row{grid-template-columns:1fr}}
+.ref-tier-art .avatar.md{width:60px;height:60px;min-width:60px}
+.ref-tier-art .vip-crown{width:60px;height:60px;font-size:30px}
+
+/* Shop purchase preview (#buyPop): the player's card now → with the item, who it is for, the
+   price and what is left, a no-refund tick box. Same shell as the Wallet pop-up. */
+.buy-pop{width:min(520px,calc(100vw - 32px))}
+.buy-pop .token-pop-head .eyebrow{font-size:11px;letter-spacing:.14em;color:var(--neon)}
+.buy-pop .token-pop-head h2{font-size:21px;line-height:1.15;overflow-wrap:anywhere}
+.buy-pop-rarity{align-self:flex-start;padding:2px 9px;border-radius:99px;border:1px solid color-mix(in srgb,var(--rc) 55%,transparent);background:color-mix(in srgb,var(--rc) 14%,transparent);color:var(--rc);font-size:12px;font-style:normal;font-weight:700;text-transform:capitalize}
+.buy-pop-stage{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px}
+.buy-pop-stage figure{margin:0;display:flex;flex-direction:column;gap:6px;min-width:0}
+.buy-pop-stage figcaption{font-size:12px;font-weight:700;color:var(--ink-3);text-align:center}
+.buy-pop-after figcaption{color:var(--buy-rc,var(--neon))}
+.buy-pop-arrow{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#1e1e24;color:var(--ink-2);font-weight:800}
+.buy-look{position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;height:170px;padding:12px 10px;border-radius:12px;border:1px solid rgba(255,255,255,.1);background:#141418;text-align:center}
+.buy-pop-after .buy-look{border-color:color-mix(in srgb,var(--buy-rc,#00e5ff) 70%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--buy-rc,#00e5ff) 25%,transparent),0 0 24px color-mix(in srgb,var(--buy-rc,#00e5ff) 18%,transparent)}
+.buy-look .pf-bg-layer{position:absolute;inset:0;z-index:-1;background-size:cover!important;background-position:center!important}
+.buy-look.has-bg::after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(180deg,rgba(0,0,0,.05),rgba(0,0,0,.55))}
+.buy-look .avatar.xl{width:72px;height:72px;font-size:20px}
+.buy-look>b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#fff;font-size:14px}
+.buy-look .pf-title{font-size:12px}
+.buy-look.sticker-look svg,.buy-look.sticker-look img{width:110px;height:110px}
+.buy-pop.single .buy-pop-now,.buy-pop.single .buy-pop-arrow{display:none}
+.buy-pop.single .buy-pop-stage{grid-template-columns:1fr}
+.buy-pop-for .seg-opt.locked span{opacity:.55;cursor:not-allowed}
+.buy-pop-gift{display:flex;flex-direction:column;gap:6px}
+.buy-pop-gift[hidden]{display:none}
+.buy-pop .pay-with{width:100%}
+.buy-pop-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0}
+.buy-pop-sum>div{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:#18181d;min-width:0}
+.buy-pop-sum dt{font-size:12px;font-weight:600;color:var(--ink-3)}
+.buy-pop-sum dd{margin:0;display:flex;align-items:center;gap:5px;font-size:15px;font-weight:800;color:var(--ink);white-space:nowrap}
+.buy-pop-sum s{font-size:12px;font-weight:600;color:var(--ink-3)}
+.buy-pop-neg{display:inline-flex;align-items:center;gap:5px;color:#ff8a96}
+.buy-pop-short{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;padding:9px 12px;border-radius:9px;border:1px solid rgba(239,179,65,.35);background:rgba(239,179,65,.08);font-size:13px;color:var(--ink-2)}
+.buy-pop-short[hidden]{display:none}
+.buy-pop-terms.check-inline{align-items:flex-start;white-space:normal;line-height:1.45}
+.buy-pop-terms input{margin-top:2px;flex:none}
+.buy-pop-go{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%}
+.buy-pop-go:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:480px){.buy-look{height:140px}.buy-look .avatar.xl{width:58px;height:58px}.buy-pop-sum dd{font-size:14px}.buy-pop-stage{gap:6px}.buy-pop-arrow{width:24px;height:24px}}
+.buy-pop-terms a{color:var(--neon);text-decoration:underline;text-underline-offset:2px}
+.buy-pop.single .buy-pop-after .buy-look{max-width:280px;margin:0 auto;width:100%}
+/* Settings → Identity: the fields line up at the top (their notes differ in length), and the Save
+   button sits level with the inputs. */
+.identity-settings .identity-fields{align-items:start}
+.identity-settings .identity-fields>button{align-self:start;margin-top:24px}
+@media(max-width:760px){.identity-settings .identity-fields>button{margin-top:0}}
+/* The top bar and banners never shrink when a page fits one screen (Wallet): only the page area does. */
+.main-wrap>.topbar,.main-wrap>.sandbox-banner,.main-wrap>.flash,.main-wrap>.maintenance-banner,.main-wrap>.roblox-banner{flex-shrink:0}

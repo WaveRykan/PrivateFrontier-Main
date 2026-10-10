@@ -104,9 +104,14 @@ function users(db, n, extra = {}) {
   db.matches.push({ id: 'mat_free', status: 'settled', free: true, entryCents: 0, creatorId: newbie.id, joinerId: opp.id, creatorPlayerIds: [newbie.id], joinerPlayerIds: [opp.id], winnerId: newbie.id, settledAt: iso() });
   v9.qualifyReferrals(db, newbie.id);
   assert.equal(db.referrals[0].status, 'pending', 'a free match does not qualify');
-  db.matches.push({ id: 'mat_paid', status: 'settled', entryCents: 100, creatorId: newbie.id, joinerId: opp.id, creatorPlayerIds: [newbie.id], joinerPlayerIds: [opp.id], winnerId: newbie.id, settledAt: iso() });
+  // The friend counts after linking Roblox and finishing 3 matches with an entry (owner decision).
+  newbie.connections = { roblox: { connected: true, username: 'Newbie' } };
+  for (let i = 0; i < 3; i++) db.matches.push({ id: 'mat_free' + i, status: 'settled', free: true, entryCents: 0, creatorId: newbie.id, joinerId: opp.id, creatorPlayerIds: [newbie.id], joinerPlayerIds: [opp.id], winnerId: newbie.id, settledAt: iso() });
   v9.qualifyReferrals(db, newbie.id);
-  assert.equal(db.referrals[0].status, 'qualified', 'a paid match does');
+  assert.equal(db.referrals[0].status, 'pending', 'free matches never qualify, however many');
+  for (let i = 0; i < 3; i++) db.matches.push({ id: 'mat_paid' + i, status: 'settled', entryCents: 100, creatorId: newbie.id, joinerId: opp.id, creatorPlayerIds: [newbie.id], joinerPlayerIds: [opp.id], winnerId: newbie.id, settledAt: iso() });
+  v9.qualifyReferrals(db, newbie.id);
+  assert.equal(db.referrals[0].status, 'qualified', 'three matches with an entry do');
 }
 
 // 7. Player search and the leaderboard stay fast on a big site (one index, stats only for the top).
