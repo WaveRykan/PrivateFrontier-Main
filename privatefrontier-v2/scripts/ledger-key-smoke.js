@@ -38,7 +38,7 @@ function request(port, method, pathname, { cookie, form } = {}) {
   return new Promise((resolve, reject) => {
     const body = form ? new URLSearchParams(form).toString() : null;
     const req = http.request({ host: '127.0.0.1', port, method, path: pathname, headers: { ...(cookie ? { cookie: 'pf_session=' + cookie } : {}), ...(body ? { 'content-type': 'application/x-www-form-urlencoded', 'content-length': Buffer.byteLength(body) } : {}) } }, (res) => {
-      res.resume(); res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location || '' }));
+      let text = ''; res.setEncoding('utf8'); res.on('data', (c) => { text += c; }); res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location || '', body: text }));
     });
     req.on('error', reject);
     if (body) req.write(body);
@@ -112,6 +112,12 @@ async function firstStartAndRestart() {
   assert.ok(!(after.securityEvents || []).some((e) => e.type === 'ledger_tampered'));
 
   // 3. A new transaction after the restart chains onto the old ones and checks out.
+  // Removing legacy Tokens needs a fresh two-step code: set one up for the owner first.
+  const mfa = require(path.join(APP, 'lib', 'mfa.js'));
+  const setup = await request(run.port, 'POST', '/admin/finance/mfa/start', { cookie: sessions.admin, form: {} });
+  const secret = ((setup.body.match(/fin-secret"><code>([A-Z2-7 ]+)<\/code>/) || [])[1] || '').replace(/\s+/g, '');
+  assert.ok(secret, 'two-step setup shows the key');
+  assert.equal((await request(run.port, 'POST', '/admin/finance/mfa/confirm', { cookie: sessions.admin, form: { code: mfa.codeAt(secret, mfa.stepAt()) } })).status, 200);
   const adj = await request(run.port, 'POST', '/admin/users/' + ids.vortex.id + '/tokens', { cookie: sessions.admin, form: { amountTokens: '-2', reason: 'Ledger key restart test', returnTo: '/admin/players' } });
   assert.equal(adj.status, 303);
   const checked = await request(run.port, 'POST', '/admin/security/check', { cookie: sessions.admin, form: {} });

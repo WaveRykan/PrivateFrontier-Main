@@ -2075,6 +2075,7 @@ async function handle(ctx){
     const auth=requirePermission(req,res,db,'match_control');if(!auth)return true;
     const body=await parseBody(req),m=db.matches.find(x=>x.id===adminDecide[1]);
     const back=(msg)=>(redirect(res,'/admin/matches?tab='+(m&&['settled','cancelled','no_contest'].includes(m.status)?'finished':m&&m.status==='waiting'?'waiting':'live')+'&msg='+encodeURIComponent(msg)),true);
+    if(m&&['settled','cancelled','no_contest'].includes(m.status)&&require('./roles').isOwner(auth.user)){const codeProblem=freshCodeProblem(db,auth);if(codeProblem)return back(codeProblem);}
     const result=staffDecideMatch(db,auth.user,m,String(body.outcome||''),String(body.reason||'').trim());
     if(result.error)return back(result.error);
     saveDb(db);return back(result.message);
@@ -2534,6 +2535,7 @@ async function handle(ctx){
     if(!require('./roles').canActOn(auth.user,target))return redirect(res,moderation.withMsg(back,'You can only do this to players ranked below you.')),true;
     const security=require('./security'),mine=new Set((auth.user.knownIps||[]).filter(ip=>!security.isPrivateAddress(ip)).map(security.networkKey));
     if((target.knownIps||[]).some(ip=>mine.has(security.networkKey(ip)))){security.logEvent(db,{type:'staff_self_credit',severity:'high',userId:auth.user.id,detail:'@'+auth.user.username+' tried to grant Tokens to @'+target.username+', who uses the same internet connection.'});saveDb(db);return redirect(res,moderation.withMsg(back,'@'+target.username+' uses the same internet connection as you, so another staff member has to do this.')),true}
+    const codeProblem=freshCodeProblem(db,auth);if(codeProblem)return redirect(res,moderation.withMsg(back,codeProblem)),true;
     const r=require('./financeAdmin').staffGrant(db,auth.user,target,body.amountTokens,body.reason);
     if(r.error)return redirect(res,moderation.withMsg(back,r.error)),true;
     moderation.addHistory(target,{action:'tokens',reason:String(body.reason||''),amountCents:r.grant.amountCents,transactionId:r.grant.transactionIds[0],byUserId:auth.user.id});
@@ -2550,6 +2552,7 @@ async function handle(ctx){
     // for example ones that were given by mistake. Backed Tokens leave only through refunds.
     if(amountCents>0)return redirect(res,moderation.withMsg(back,'Tokens can no longer be added here. Use a funded grant (Admin → Finance): every Token needs real backing.')),true;
     if(!require('./roles').isOwner(auth.user))return redirect(res,moderation.withMsg(back,'Only the owner can remove Tokens, and only legacy (unbacked) ones.')),true;
+    const codeProblem=freshCodeProblem(db,auth);if(codeProblem)return redirect(res,moderation.withMsg(back,codeProblem)),true;
     if(require('./finance').poolBalances(db,target.id).promo<-amountCents)return redirect(res,moderation.withMsg(back,'@'+target.username+' has only '+money(Math.max(0,require('./finance').poolBalances(db,target.id).promo))+' legacy Tokens. Backed Tokens can only leave through a refund.')),true;
     if(Math.abs(amountCents)>=100000)require('./security').logEvent(db,{type:'large_token_adjustment',severity:'medium',userId:auth.user.id,detail:'@'+auth.user.username+' removed '+money(Math.abs(amountCents))+' legacy Tokens from @'+target.username+': '+reason.slice(0,120)});
     const tx=require('./finance').debit(db,{userId:target.id,amountCents:-amountCents,type:'admin_adjustment',order:['promo'],includeFrozen:true,note:reason,actorUserId:auth.user.id});
@@ -2627,6 +2630,7 @@ async function handle(ctx){
     const back=(msg)=>redirect(res,'/admin/activity?msg='+encodeURIComponent(msg));
     if(!event)return back('That entry was not found.'),true;
     if(reason.length<5)return back('Give a reason of at least 5 characters.'),true;
+    if(MONEY_REVERSALS.has(event.action)){const codeProblem=freshCodeProblem(db,auth);if(codeProblem)return back(codeProblem),true;}
     const result=reverseStaffAction(db,auth.user,event,reason,{outcome:String(body.outcome||'')});
     if(result.error)return back(result.error),true;
     event.reversedAt=now();event.reversedByUserId=auth.user.id;event.reversedReason=reason;
@@ -2839,6 +2843,11 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
   }
   return {error:'This kind of action cannot be changed from here.'};
 }
+// Owner decision 13: moving Tokens from the staff pages needs a fresh two-step code, like
+// Admin → Finance (any staff member sets one up at /admin/finance/two-step).
+function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(auth.user))return 'Set up two-step codes first (Admin → Two-step codes at /admin/finance/two-step).';if(!mfa.fresh(auth.session,require('./financeAdmin').settings(db).mfaWindowMinutes))return 'Enter your two-step code first (/admin/finance/two-step).';return '';}
+// Decision changes that move Tokens or money: they need a fresh two-step code (owner decision 13).
+const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,_test:{coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

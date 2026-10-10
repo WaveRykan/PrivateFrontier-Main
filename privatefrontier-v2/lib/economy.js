@@ -154,16 +154,31 @@ function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 't
     const done = sales(db).find((o) => o.userId === user.id && o.requestKey === String(requestKey));
     if (done) return done.status === 'delivered' ? { ok: true, duplicate: true, order: done } : { error: 'This purchase was already handled.' };
   }
-  const order = { id: id('sho'), userId: user.id, recipientId: recipientId || user.id, sku: String(sku), name: String(name || sku), category, priceCents: price, payWith: payWith === 'cash' ? 'cash' : 'tokens', requestKey: requestKey ? String(requestKey) : null, status: 'pending', paidBackedCents: 0, paidLegacyCents: 0, paidCashCents: 0, recognizedCents: 0, deferDays: Number(deferDays) || 0, createdAt: new Date(nowMs).toISOString() };
+  const order = { id: id('sho'), userId: user.id, recipientId: recipientId || user.id, sku: String(sku), name: String(name || sku), category, priceCents: price, payWith: payWith === 'cash' ? 'cash' : payWith === 'bonus' ? 'bonus' : 'tokens', requestKey: requestKey ? String(requestKey) : null, status: 'pending', paidBackedCents: 0, paidLegacyCents: 0, paidCashCents: 0, recognizedCents: 0, deferDays: Number(deferDays) || 0, createdAt: new Date(nowMs).toISOString() };
   const deferred = 'deferred:sale:' + order.id;
   let spent = null;
-  if (order.payWith === 'cash') {
+  const promo = require('./promo');
+  if (order.payWith === 'bonus') {
+    // Bonus Tokens (promotional, separate ledger): only when the owner allows this category for
+    // this player, paid in full (never mixed), and never counted as revenue.
+    const block = promo.spendBlock(db, user, promo.categoryOf(order.sku, order.category));
+    if (block) return { error: block };
+    if (promo.balance(db, user.id) < price) return { error: 'Insufficient spendable Tokens for this purchase. You have ' + money(promo.balance(db, user.id)) + ' Bonus Tokens; this costs ' + money(price) + '.' };
+    const d = promo.debit(db, { userId: user.id, amountCents: price, type: type || 'shop_purchase', source: { kind: 'sale', id: order.id }, idemKey: 'sale:' + order.id + ':bonus', note: note || name });
+    if (d.error) return { error: d.error };
+    order.paidBonusCents = price; order.bonusEntryId = d.entry.id; order.promoPolicy = { mode: promo.playerMode(user), category: promo.categoryOf(order.sku, order.category) };
+  } else if (order.payWith === 'cash') {
     if (cashAvailable(db, user.id) < price) return { error: 'You need ' + usd(price) + ' of available Real Money.' };
     journal.post(db, { kind: 'cash_spend', idemKey: 'sale:' + order.id + ':pay', refs: { orderId: order.id, userId: user.id }, lines: [{ account: 'player:' + user.id + ':cash:available', currency: 'USD', amount: price }, { account: deferred, currency: 'USD', amount: -price }] });
     order.paidCashCents = price;
   } else {
     const pools = poolOrder || finance.SPEND_ORDER;
-    if (finance.spendable(db, user.id, pools) < price) return { error: 'You need ' + money(price) + (poolOrder ? ' of backed Tokens' : finance.legacyUsable(db) ? '' : ' of backed Tokens (legacy Tokens are frozen)') + '.' };
+    if (finance.spendable(db, user.id, pools) < price) {
+      // Never say "no balance" when the player has Bonus Tokens that cannot pay for this.
+      const bonus = promo.balance(db, user.id);
+      const why = bonus > 0 ? (promo.spendBlock(db, user, promo.categoryOf(order.sku, order.category)) ? ' Your ' + money(bonus) + ' Bonus Tokens can\'t be used for this purchase.' : ' You can pay with your Bonus Tokens instead (choose Pay with Bonus Tokens).') : '';
+      return { error: 'Insufficient spendable Tokens for this purchase. You need ' + money(price) + (poolOrder ? ' of backed Tokens' : finance.legacyUsable(db) ? '' : ' of backed Tokens (legacy Tokens are frozen)') + '.' + why };
+    }
     spent = finance.spend(db, { userId: user.id, amountCents: price, type, toAccount: deferred, order: pools, note: note || name, refs: { orderId: order.id } });
     order.paidBackedCents = spent.backedCents; order.paidLegacyCents = spent.legacyCents; order.ledgerGroupId = spent.groupId; order.transactionIds = spent.entries.map((e) => e.id);
   }
@@ -206,6 +221,7 @@ function giveBack(db, order, spent, why, actorUserId = null) {
   const finance = require('./finance');
   const earned = order.recognizedCents || 0;
   if (earned > 0) journal.post(db, { kind: 'revenue_reversed', refs: { orderId: order.id }, lines: [{ account: REVENUE[order.category] || 'revenue:other', currency: 'USD', amount: earned }, { account: 'deferred:sale:' + order.id, currency: 'USD', amount: -earned }] });
+  if (order.paidBonusCents) { require('./promo').credit(db, { userId: order.userId, amountCents: order.paidBonusCents, type: 'shop_refund', source: { kind: 'sale', id: order.id }, idemKey: 'sale:' + order.id + ':bonus-refund', actorUserId, note: why }); order.recognizedCents = 0; return; }
   if (order.paidCashCents) journal.post(db, { kind: 'cash_refund_sale', idemKey: 'sale:' + order.id + ':refund', refs: { orderId: order.id }, lines: [{ account: 'deferred:sale:' + order.id, currency: 'USD', amount: order.paidCashCents }, { account: 'player:' + order.userId + ':cash:available', currency: 'USD', amount: -order.paidCashCents }] });
   else {
     const entries = spent?.entries || (db.ledger || []).filter((e) => (order.transactionIds || []).includes(e.id));

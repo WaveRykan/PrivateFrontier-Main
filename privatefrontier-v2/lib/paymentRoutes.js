@@ -7,6 +7,7 @@
 //   POST /api/payments/ipn/paydo           PayDo notifications (recorded, then confirmed by API)
 //   POST /api/payments/webhook/xsolla      Xsolla signed webhooks (lib/xsolla.js)
 //   GET  /wallet/orders/:id/pay            also opens Xsolla Pay Station (server-side token)
+//   GET  /wallet/adjustments/:id           the player's own balance correction and its appeal
 // Purchases stay closed while real money is off (Admin → Finance launch conditions).
 const payments = require('./payments');
 const fa = require('./financeAdmin');
@@ -139,6 +140,14 @@ async function handle(ctx) {
     const order = (db.finance?.orders || []).find((o) => o.id === orderView[1]);
     if (!order || order.userId !== auth.user.id) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
     return send(res, 200, views.orderPage(db, auth.user, order, url.searchParams.get('msg') || '')), true;
+  }
+  // The player's own balance correction (owner adjustment), with the 30-day appeal.
+  const adjView = pathname.match(/^\/wallet\/adjustments\/(adj_[a-f0-9]{16})$/);
+  if (adjView && req.method === 'GET') {
+    const auth = requireUser(req, res, db); if (!auth) return true;
+    const a = require('./adjustments').list(db).find((x) => x.id === adjView[1]);
+    if (!a || a.userId !== auth.user.id) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
+    return send(res, 200, require('./playerFinancehtml').adjustmentPage(db, auth.user, a, url.searchParams.get('msg') || '')), true;
   }
   return false;
 }

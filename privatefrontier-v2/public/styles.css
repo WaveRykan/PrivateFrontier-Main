@@ -6681,3 +6681,39 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 .gw-prize-gift{flex-wrap:wrap;row-gap:2px}
 .gw-prize-gift b{font-size:17px;line-height:1.25}
 .gw-prize-gift small{flex-basis:100%;padding-left:30px}
+
+/* ---- Discord project phase 7: Bonus Tokens in the wallet and the owner's player finance (pfd-*) ---- */
+.notice-bar.bonus-bar{border-color:rgba(160,110,255,.32);background:rgba(160,110,255,.08);color:var(--ink-2,#cfd6e4);flex-direction:column;gap:4px}
+.notice-bar.bonus-bar b{color:#c9b0ff}
+.pfd-tabs{display:flex;gap:6px;margin:0 0 14px}
+.pfd-tabs a{padding:7px 14px;border-radius:999px;font-size:13px;font-weight:600;color:var(--ink-3);background:rgba(255,255,255,.04);text-decoration:none}
+.pfd-tabs a.active{background:rgba(47,123,255,.18);color:#fff}
+.pfd-search{display:flex;gap:8px;padding:12px 16px}
+.pfd-search input{flex:1;min-width:0}
+.pfd-results{display:grid;gap:6px;padding:12px 16px}
+.pfd-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:center;padding:10px 12px;border-radius:8px;background:rgba(255,255,255,.04);color:inherit;text-decoration:none;font-size:13px}
+.pfd-row:hover{background:rgba(47,123,255,.12)}
+.pfd-row span{color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pfd-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:0 16px 14px}
+.pfd-tile{display:flex;flex-direction:column;gap:3px;padding:12px;border-radius:8px;background:rgba(255,255,255,.04);min-width:0}
+.pfd-tile small{font-size:12px;color:var(--ink-3)}
+.pfd-tile b{font-size:20px;font-weight:800;overflow-wrap:anywhere}
+.pfd-tile span{font-size:12px;color:var(--ink-3);line-height:1.35}
+.pfd-tile.muted b{color:var(--ink-3)}
+.pfd-cats{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.pfd-inline-form{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;padding:0 16px 14px}
+.pfd-inline-form label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink-3)}
+.pfd-inline-form input[name=reason]{flex:1;min-width:180px}
+.pfd-inline-form small{flex-basis:100%}
+.pfd-adjust{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:0 16px 16px;align-items:end}
+.pfd-adjust label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink-3)}
+.pfd-adjust label.wide{grid-column:1/-1}
+.pfd-adjust label b{color:var(--ink-1,#fff)}
+.pfd-adjust>button{grid-column:1/-1;justify-self:start}
+.pfd-inline{display:flex;gap:6px;min-width:220px}
+.pfd-inline input{flex:1;min-width:0}
+.pfd-page .table-wrap{overflow-x:auto;padding:0 16px 14px}
+@media(max-width:900px){.pfd-grid,.pfd-adjust{grid-template-columns:repeat(2,minmax(0,1fr))}.pfd-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.pfd-grid,.pfd-adjust,.pfd-row{grid-template-columns:1fr}.pfd-search{flex-direction:column}}
+.pfd-appeal{display:flex;flex-direction:column;gap:10px}
+.pfd-appeal>button{align-self:flex-start}

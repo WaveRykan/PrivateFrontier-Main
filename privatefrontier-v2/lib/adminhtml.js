@@ -278,7 +278,7 @@ function playerManage(db, u, returnTo, viewer) {
     const left = require('./economy').reservedLeft(db, 'staff:' + viewer.id);
     cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/grant" data-confirm="Grant these backed Tokens to @${esc(u.username)} from your funded budget? It is recorded permanently." data-confirm-title="Grant Tokens?">${ret}
       <h4>Grant Tokens</h4>
-      <p class="muted">Backed ${money(pools.funded + pools.funded_pending)} · legacy ${money(Math.max(0, pools.promo))}. ${roles.isOwner(viewer) ? 'You grant from business funds in Admin → Finance.' : 'Your funded budget: $' + (left / 100).toFixed(2) + '.'}</p>
+      <p class="muted">Backed ${money(pools.funded + pools.funded_pending)} · legacy ${money(Math.max(0, pools.promo))}. ${roles.isOwner(viewer) ? 'You grant from business funds in Admin → Finance.' : 'Your funded budget: $' + (left / 100).toFixed(2) + '. Needs a fresh <a href="/admin/finance/two-step">two-step code</a>.'}</p>
       <label><span>Tokens</span><input type="number" name="amountTokens" min="0.01" step="0.01" required${roles.isOwner(viewer) ? ' disabled' : ''}></label>
       <label><span>Reason · the player sees this</span><input name="reason" minlength="5" maxlength="500" required${roles.isOwner(viewer) ? ' disabled' : ''}></label>
       <button class="primary small" type="submit"${roles.isOwner(viewer) ? ' disabled' : ''}>Grant from my budget</button>

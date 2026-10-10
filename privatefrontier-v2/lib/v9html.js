@@ -336,12 +336,20 @@ function giftPop(kind,itemId,name,priceCents){
 const PERK_ICONS={tips:'💸',name:'✨',display:'🎨',report:'⚡',giveaways:'🎁',support:'🛟',matches:'⚔️'};
 // Every purchase form gets a one-time request key (a double click or a retry is charged once)
 // and, when the player has Real Money available, a choice of wallet.
-function purchaseExtras(db,user){
-  const cash=require('./economy').cashAvailable(db,user.id);
-  return '<input type="hidden" name="requestKey" value="'+require('crypto').randomBytes(12).toString('hex')+'">'+(cash>0?'<select name="payWith" aria-label="Pay with" class="pay-with" data-native><option value="tokens">Pay with Tokens</option><option value="cash">Pay with Real Money ($'+(cash/100).toFixed(2)+')</option></select>':'');
+// Pay with: Tokens (default), Real Money when the player has some, and Bonus Tokens when the
+// player has some and this kind of purchase may use them (cosmetics, stickers, tools only, and
+// only while the owner allows it). Bonus Tokens are never chosen automatically.
+function purchaseExtras(db,user,action=''){
+  const cash=require('./economy').cashAvailable(db,user.id),promo=require('./promo'),bonus=promo.balance(db,user.id);
+  const cat={buy:'cosmetics',sticker:'stickers',tool:'tools'}[action]||null;
+  const block=bonus>0?promo.spendBlock(db,user,cat):'';
+  const opts=['<option value="tokens">Pay with Tokens</option>'];
+  if(cash>0)opts.push('<option value="cash">Pay with Real Money ($'+(cash/100).toFixed(2)+')</option>');
+  if(bonus>0&&cat)opts.push('<option value="bonus"'+(block?' disabled':'')+'>Pay with Bonus Tokens ('+(bonus/100).toLocaleString('en-US',{maximumFractionDigits:2})+')'+(block?' · not allowed now':'')+'</option>');
+  return '<input type="hidden" name="requestKey" value="'+require('crypto').randomBytes(12).toString('hex')+'">'+(opts.length>1?'<select name="payWith" aria-label="Pay with" class="pay-with" data-native>'+opts.join('')+'</select>':'');
 }
 function purchaseForms(html,db,user){
-  return html.replace(/(<form method="post" action="\/shop\/(?:buy|sticker|tool|gift|vip)"[^>]*>)/g,(m)=>m+purchaseExtras(db,user));
+  return html.replace(/(<form method="post" action="\/shop\/(buy|sticker|tool|gift|vip)"[^>]*>)/g,(m,tag,action)=>m+purchaseExtras(db,user,action));
 }
 // The look a player gets with an item: their card with background, avatar, border, name and
 // title, for the purchase preview (now → with the item).
@@ -481,6 +489,7 @@ function walletPage(db,user,message='',filter='all'){
   return base.layout({title:'Wallet',user,active:'wallet',body:`<main class="app-shell wallet-shell wallet-v2">${notice(message)}
   <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Wallet</h1></div><div class="wallet-head-actions"><button class="button primary" type="button" data-open-dialog="tokenPop">${base.tokenIcon('small')} Buy Tokens</button></div></section>
   ${require('./sandbox').on()?'<div class="notice-bar"><b>SANDBOX</b><span>Test money only. Payments and payouts go through the test provider; nothing real is charged or paid.</span></div>':require('./financeAdmin').realMoneyActive(db)?'':'<div class="notice-bar"><b>TEST MODE</b><span>Nothing here charges real money yet. Buying Tokens and cash prizes open when payments are connected.</span></div>'}
+  ${(()=>{const v=require('./promo').walletView(db,user);if(!v.balanceCents)return '';return `<div class="notice-bar bonus-bar" id="bonus-tokens"><b>BONUS TOKENS · ${hideBalance?'••••':esc((v.balanceCents/100).toLocaleString('en-US',{maximumFractionDigits:2}))}</b><span>Promotional: they can't be withdrawn, cashed out or transferred, and they are not part of your Tokens. ${esc(v.line)}</span></div>`;})()}
   <div class="wallet-cols">
   ${(()=>{const cash=require('./cash'),fa=require('./financeAdmin'),st=fa.settings(db),c=cash.cashBalances(db,user.id),o=cash.open(db),usd=v=>hideBalance?'$ ••••':'$'+(Number(v||0)/100).toFixed(2);
     const mine=(db.finance?.withdrawals||[]).filter(w=>w.userId===user.id).slice().reverse().slice(0,10);

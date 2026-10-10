@@ -73,7 +73,7 @@ const ok = (cond, msg) => { assert.ok(cond, msg); checks++; };
   const owner = U(db, 9);
   ok(G.setPrizeTypes(db, U(db, 8), { giftcard: '1' }).error, 'only the owner switches prize types');
   ok(G.setPrizeTypes(db, owner, { tokens: '1', giftcard: '1' }).ok, 'owner switches gift card giveaways on');
-  ok(G.setPrizeTypes(db, owner, { tokens: '1', bonus: '1' }).error, 'Bonus Token giveaways cannot be switched on before Bonus Tokens exist');
+  ok(G.setPrizeTypes(db, U(db, 8), { tokens: '1', giftcard: '1', bonus: '1' }).error && G.prizeTypes(db).bonus === false, 'Bonus Token giveaways stay off until the owner switches them on');
   const card = gs.state(db).cards[0];
   gs.confirmRegion(db, owner, card.id, 'global');
   gs.addCodes(db, owner, card.id, ['CODE-AAAA-0001', 'CODE-AAAA-0002', 'CODE-AAAA-0003', 'CODE-AAAA-0004', 'CODE-AAAA-0005'].join('\n'));

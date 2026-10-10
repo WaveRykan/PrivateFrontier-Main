@@ -57,7 +57,7 @@ function tournamentMessage(db, t) {
     { name: 'Mode', value: t.mode || '1v1', inline: true },
     { name: 'Format', value: engine.formatLabel(t.format), inline: true },
     { name: 'Region', value: String(t.region || '—'), inline: true },
-    { name: 'Prize pool', value: money(t.prizeCents) + ' · Real Tokens', inline: true },
+    { name: 'Prize pool', value: t.prizeType === 'bonus' ? money(t.prizeCents).replace('Tokens', 'Bonus Tokens') + ' (promotional)' : money(t.prizeCents) + ' · Real Tokens', inline: true },
     { name: (t.mode === '2v2' ? 'Teams' : 'Players'), value: registered + ' / ' + t.maxEntrants + ' ' + unit, inline: true },
     { name: 'Prize distribution', value: clip(split, 1024), inline: false },
     { name: 'Start', value: t.startedAt ? 'Started ' + ts(t.startedAt, 'R') : t.startsAt ? ts(t.startsAt, 'F') + ' (' + ts(t.startsAt, 'R') + ')' : 'Set by staff', inline: true },

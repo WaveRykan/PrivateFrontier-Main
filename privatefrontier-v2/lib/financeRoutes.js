@@ -13,6 +13,49 @@ async function handle(ctx) {
   if (!pathname.startsWith('/admin/finance')) return false;
   const back = (msg, hash = '') => (redirect(res, '/admin/finance?msg=' + encodeURIComponent(msg) + hash), true);
 
+  // ---- two-step codes: every staff member (staff grants and owner decision changes need one too) ----
+  if (pathname === '/admin/finance/two-step' || pathname.startsWith('/admin/finance/mfa/')) {
+    const auth = ctx.requireAdmin(req, res, db); if (!auth) return true;
+    if (req.method === 'GET') return pathname === '/admin/finance/two-step' ? (send(res, 200, views.twoStepPage(db, auth.user, auth.session, url.searchParams.get('msg') || '')), true) : false;
+    if (req.method !== 'POST') return false;
+    const body = await parseBody(req);
+    // Staff without Finance (and the staff page itself) come back to the staff two-step page.
+    const staffPage = !roles.can(db, auth.user, 'finance_view') || body.next === 'two-step';
+    const next = staffPage ? 'two-step' : '';
+    const mBack = (msg) => staffPage ? (redirect(res, '/admin/finance/two-step?msg=' + encodeURIComponent(msg)), true) : back(msg, '#mfa');
+    if (pathname === '/admin/finance/mfa/start') {
+      if (mfa.enabled(auth.user)) return mBack('Two-step codes are already on.');
+      let setup;
+      try { setup = mfa.beginSetup(auth.user); } catch (e) { return mBack(e.message); }
+      saveDb(db);
+      return send(res, 200, views.mfaSetupPage(auth.user, { ...setup, next })), true;
+    }
+    if (pathname === '/admin/finance/mfa/confirm') {
+      const r = mfa.confirmSetup(auth.user, body.code);
+      if (r.error) {
+        saveDb(db);
+        const secret = mfa.pendingSecret(auth.user);
+        if (!secret) return mBack(r.error);
+        return send(res, 400, views.mfaSetupPage(auth.user, { secret, uri: 'otpauth://totp/TokenBlox?secret=' + secret + '&issuer=TokenBlox&digits=6&period=30', next }, r.error)), true;
+      }
+      if (auth.session) auth.session.mfaAt = new Date().toISOString();
+      ctx.audit(db, { actorUserId: auth.user.id, action: 'mfa_enabled', targetType: 'user', targetId: auth.user.id });
+      // A security event (high) also reaches the owner's Discord, so a stolen session that sets up
+      // codes does not go unnoticed.
+      require('./security').logEvent(db, { type: 'mfa_enabled', severity: 'high', userId: auth.user.id, ip: require('./security').clientIp(req), detail: 'Two-step codes were switched on for @' + auth.user.username + '. If this was not you, sign out every session and contact support.' });
+      ctx.logEvent(db, { type: 'mfa_enabled', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' turned on two-step codes.' });
+      saveDb(db);
+      return send(res, 200, views.mfaRecoveryPage(auth.user, r.recovery, staffPage ? '/admin/finance/two-step' : '/admin/finance')), true;
+    }
+    if (pathname === '/admin/finance/mfa/verify') {
+      const r = mfa.verify(auth.user, auth.session, body.code);
+      if (r.error) ctx.logEvent(db, { type: 'mfa_failed', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' typed a wrong two-step code.' });
+      saveDb(db);
+      return mBack(r.error || (r.how === 'recovery' ? 'Recovery code used (' + r.recoveryLeft + ' left). Set up a new phone soon.' : 'Code confirmed.'));
+    }
+    return false;
+  }
+
   if (req.method === 'GET' && pathname === '/admin/finance') {
     const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
     return send(res, 200, views.financePage(db, auth.user, auth.session, url.searchParams.get('msg') || '')), true;
@@ -36,42 +79,20 @@ async function handle(ctx) {
     await require('./security').serialize(async () => { const db = require('./store').loadDb(); fa.ensure(db).xsollaDiagnostics = [...(fa.ensure(db).xsollaDiagnostics || []), { at: new Date().toISOString(), byUserId: auth.user.id, verdict: report.verdict, results: report.results }].slice(-10); saveDb(db); });
     return send(res, 200, views.xsollaDiagnosePage(db, auth.user, auth.session, report)), true;
   }
+  // Owner-only player finance dashboard (Bonus Tokens, separate balances, adjustments).
+  if (req.method === 'GET' && (pathname === '/admin/finance/players' || /^\/admin\/finance\/players\/usr_[a-zA-Z0-9]+$/.test(pathname))) {
+    const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
+    if (!roles.isOwner(auth.user)) return back('Only the owner can open player finance.');
+    const pv = require('./playerFinancehtml'), msg = url.searchParams.get('msg') || '';
+    if (pathname === '/admin/finance/players') return send(res, 200, pv.playersPage(db, auth.user, auth.session, { q: url.searchParams.get('q') || '', message: msg })), true;
+    const target = (db.users || []).find((u) => u.id === pathname.split('/').pop());
+    if (!target) return back('Player not found.');
+    return send(res, 200, pv.playerPage(db, auth.user, auth.session, target, msg)), true;
+  }
   if (req.method !== 'POST') return false;
   const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
   const body = await parseBody(req);
   const owner = roles.isOwner(auth.user);
-
-  // ---- two-step codes ----
-  if (pathname === '/admin/finance/mfa/start') {
-    if (mfa.enabled(auth.user)) return back('Two-step codes are already on.');
-    let setup;
-    try { setup = mfa.beginSetup(auth.user); } catch (e) { return back(e.message); }
-    saveDb(db);
-    return send(res, 200, views.mfaSetupPage(auth.user, setup)), true;
-  }
-  if (pathname === '/admin/finance/mfa/confirm') {
-    const r = mfa.confirmSetup(auth.user, body.code);
-    if (r.error) {
-      saveDb(db);
-      const secret = mfa.pendingSecret(auth.user);
-      if (!secret) return back(r.error, '#mfa');
-      return send(res, 400, views.mfaSetupPage(auth.user, { secret, uri: 'otpauth://totp/TokenBlox?secret=' + secret + '&issuer=TokenBlox&digits=6&period=30' }, r.error)), true;
-    }
-    if (auth.session) auth.session.mfaAt = new Date().toISOString();
-    ctx.audit(db, { actorUserId: auth.user.id, action: 'mfa_enabled', targetType: 'user', targetId: auth.user.id });
-    // A security event (high) also reaches the owner's Discord, so a stolen session that sets up
-    // codes does not go unnoticed.
-    require('./security').logEvent(db, { type: 'mfa_enabled', severity: 'high', userId: auth.user.id, ip: require('./security').clientIp(req), detail: 'Two-step codes were switched on for @' + auth.user.username + '. If this was not you, sign out every session and contact support.' });
-    ctx.logEvent(db, { type: 'mfa_enabled', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' turned on two-step codes.' });
-    saveDb(db);
-    return send(res, 200, views.mfaRecoveryPage(auth.user, r.recovery)), true;
-  }
-  if (pathname === '/admin/finance/mfa/verify') {
-    const r = mfa.verify(auth.user, auth.session, body.code);
-    if (r.error) ctx.logEvent(db, { type: 'mfa_failed', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' typed a wrong two-step code.' });
-    saveDb(db);
-    return back(r.error || (r.how === 'recovery' ? 'Recovery code used (' + r.recoveryLeft + ' left). Set up a new phone soon.' : 'Code confirmed.'), '#mfa');
-  }
 
   // Everything below changes money: a fresh code is required (owner and finance reviewers).
   const s = fa.settings(db);
@@ -100,6 +121,37 @@ async function handle(ctx) {
     return back(r.error || 'Review cleared; the winnings release on schedule.', '#withdrawals');
   }
   if (!owner) return back('Only the owner can change finance.');
+
+  // Bonus Tokens and balance adjustments (owner + fresh two-step code, checked above).
+  const toPlayer = (uid, msg) => (redirect(res, '/admin/finance/players/' + encodeURIComponent(uid) + '?msg=' + encodeURIComponent(msg)), true);
+  if (pathname === '/admin/finance/promo') {
+    const r = require('./promo').saveSettings(db, auth.user, body);
+    if (!r.error) saveDb(db);
+    return (redirect(res, '/admin/finance/players?msg=' + encodeURIComponent(r.error || 'Bonus Token rules saved.') + '#bonus-rules'), true);
+  }
+  const pMode = pathname.match(/^\/admin\/finance\/players\/(usr_[a-zA-Z0-9]+)\/promo-mode$/);
+  if (pMode) {
+    const target = (db.users || []).find((u) => u.id === pMode[1]);
+    const r = require('./promo').setPlayerMode(db, auth.user, target, String(body.mode || ''), body.reason);
+    if (!r.error) saveDb(db);
+    return toPlayer(pMode[1], r.error || 'Bonus Token spending saved for this player.');
+  }
+  if (pathname === '/admin/finance/adjustments') {
+    const r = require('./adjustments').create(db, auth.user, body);
+    if (!r.error) saveDb(db);
+    const a = r.adjustment;
+    return toPlayer(String(body.userId || ''), r.error || (r.duplicate ? 'That adjustment was already applied.' : a.status === 'waiting' ? 'Adjustment waiting (big grant): see Admin → Finance → Pending.' : 'Adjustment applied.' + (a.owedCents ? ' ' + (a.owedCents / 100) + ' Tokens were already spent and are recorded as owed.' : '')));
+  }
+  const rev = pathname.match(/^\/admin\/finance\/adjustments\/(adj_[a-f0-9]+)\/reverse$/);
+  if (rev) {
+    const adjustments = require('./adjustments');
+    const a = adjustments.list(db).find((x) => x.id === rev[1]);
+    const done = body.requestKey && adjustments.list(db).find((x) => x.reversesId === rev[1] && x.requestKey === String(body.requestKey).slice(0, 64));
+    if (done) return toPlayer(done.userId, 'That reversal was already applied.');
+    const r = adjustments.reverse(db, auth.user, rev[1], body.reason, body.requestKey);
+    if (!r.error) saveDb(db);
+    return a ? toPlayer(a.userId, r.error || 'Adjustment reversed.') : back(r.error || 'Adjustment not found.');
+  }
 
   if (pathname === '/admin/finance/settings') {
     const r = fa.saveSettings(db, auth.user, body);

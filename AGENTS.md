@@ -389,3 +389,24 @@ Discord / tournament / owner-finance project (started October 2026):
 - Giveaway prize types (`lib/giveaways.js`): `tokens` (staff + budget, unchanged), `bonus` (owner, needs `lib/promo.js`), `cash` (owner, only while real money is on, `reserved:giveaway:<id>` → winner cash hold), `giftcard` (owner, reserves real store codes: `code.reservedFor`; `giftshop.isFree` is the one stock rule). Cash and gift card giveaways are entered on the website only (verified location). Winner notices use type `giveaway_won`, which is never sent as a DM.
 - Tournaments in Discord (`lib/discordTournaments.js`): announcement + private answers; alerts are `db.discordAlerts` records (keys `match:` / `link:` / `warn<min>:` / `ntf:`) created by `scanAlerts` on the tick and re-checked by `stillValid` before delivery; each alert @mentions the player in their private thread (`user.discordAlerts`: requested → active, thread made by the bot as a private, non-invitable thread in the tournament or test channel) and is deleted after 15 minutes. Tournament notices are never DMs (`dmWorthy`). Test knob: `PF_TEST_DISCORD_ALERT_TTL_MS`.
 - Tournament matches get a random host (`match.hostUserId`, `hostSide`, set once in `createTournamentMatch`); only the host may post the server link. A ready-check no-show is replaced where fair (`replaceMissingSide`: SE round-1 reserve list, DE/Swiss bye holder, ladder re-queue) or waits 5 minutes for staff (`node.status = 'staff_review'`) before the old forfeit. Reserves live in `tournament.reserves`, never in `entrants` until promoted.
+- Bonus Tokens (`lib/promo.js`):
+  - Promotional Tokens with their own sealed ledger, `db.promoLedger` (kept in the JSON data, not in PostgreSQL). They are never added to Tokens, pools, the journal, revenue or Real Money, and never withdrawn, transferred or mixed.
+  - Owner rules live in `settings.finance.promotional`: the spending switch (off by default), the categories (cosmetics / stickers / tools) and the monthly cap (paid in the last 30 days plus open promises).
+  - Each player has a switch, `user.promoSpending.mode`.
+  - Spending goes only through `economy.sell(..., { payWith: 'bonus' })`, and `promo.categoryOf(sku)` decides what is allowed. VIP, gifts and gift cards are never allowed.
+  - Bonus prizes: owner-only giveaways (`prizeType: 'bonus'`) and tournaments (`prizeType: 'bonus'`) pay with `promo.credit` and an `idemKey`.
+  - The old frozen legacy "promo" pool is a different thing.
+- Adjustments (`lib/adjustments.js`):
+  - Owner only, with a fresh two-step code, a listed reason, the typed confirmation sentence and a one-time `requestKey`.
+  - Bonus Tokens can be credited or debited.
+  - Backed Tokens: a credit is an owner grant; a debit takes what is left and records the rest in `finance.receivables` (never a negative balance).
+  - Real Money: a credit is a cash grant; a debit is locked.
+  - `reverse` writes the opposite adjustment. The player sees `/wallet/adjustments/:id` and appeals with a support ticket for 30 days.
+  - Owner pages: Admin → Finance → Players (`lib/playerFinancehtml.js`). Tests: `npm run test:promo`.
+- Two-step codes are not only for Finance:
+  - Any staff member uses `/admin/finance/mfa/*` and the page `/admin/finance/two-step`.
+  - A fresh code is required for:
+    - the staff budget grant;
+    - the owner's legacy Token removal;
+    - decision changes listed in `MONEY_REVERSALS` (`lib/v9.js`);
+    - changes to finished matches in Admin → Matches (`freshCodeProblem`).
