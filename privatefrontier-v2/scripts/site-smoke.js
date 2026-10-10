@@ -247,7 +247,7 @@ async function page(who, pathname, expected = 200, check = null) {
   // Legal pages and rules are linked from every footer and readable without signing in.
   await page(null, '/terms', 200, (r) => { assert.match(r.body, /law of England and Wales/); assert.match(r.body, /18 years old/); });
   await page(null, '/privacy', 200, (r) => assert.match(r.body, /tokenbloxcontact@gmail\.com/));
-  await page(null, '/rules', 200, (r) => assert.match(r.body, /host&#039;s server/));
+  await page(null, '/rules', 200, (r) => { assert.match(r.body, /designated host&#039;s Roblox private server/); assert.match(r.body, /<h3>Game rules<\/h3>/); });
 
   // Session presence: a tab someone is using keeps the session alive (lib/auth.js).
   {
