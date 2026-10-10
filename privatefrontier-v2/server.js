@@ -1046,8 +1046,9 @@ async function handler(req, res) {
         .map((r) => ({ version: Number(r.discordQueueVersion || 0), remove: !supportLib.inQueue(r), request: supportBotView(db, r) }));
 
       // Discord announcements ride on this same poll, so the integration adds no new polling loop.
-      const discordBox = discordSync.outbox(db);
-      if (discordBox.changed) saveDb(db);
+      // A problem in the Discord part never stops support ticket sync.
+      let discordBox = { mode: 'off', posts: [], edits: [] };
+      try { discordBox = discordSync.outbox(db); if (discordBox.changed) saveDb(db); } catch (err) { console.error('[discord outbox]', err?.message || err); }
       return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests, discord: { mode: discordBox.mode, posts: discordBox.posts, edits: discordBox.edits } });
     }
 
