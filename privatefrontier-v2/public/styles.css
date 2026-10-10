@@ -6464,3 +6464,36 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 @media(max-width:760px){.identity-settings .identity-fields>button{margin-top:0}}
 /* The top bar and banners never shrink when a page fits one screen (Wallet): only the page area does. */
 .main-wrap>.topbar,.main-wrap>.sandbox-banner,.main-wrap>.flash,.main-wrap>.maintenance-banner,.main-wrap>.roblox-banner{flex-shrink:0}
+
+/* Gift cards store: the cards on the left start right under the title and search; balance,
+   country and the categories list sit in a right column from the top (sticky while scrolling).
+   The page uses more of the width, so it starts closer to the sidebar. */
+.app-shell.gc-layout{width:min(100% - 48px,1560px);max-width:none;display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:20px 24px;align-items:start;padding-top:28px}
+.gc-layout>.notice-bar,.gc-layout>.notice,.gc-layout>.error,.gc-layout>.success{grid-column:1/-1}
+.gc-main{display:flex;flex-direction:column;gap:20px;min-width:0}
+.gc-layout .gc-head>div{max-width:760px}
+.gc-layout .gc-side{position:sticky;top:76px;min-width:0;max-width:none;max-height:calc(100vh - 92px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.gc-layout .gc-search{grid-template-columns:minmax(0,1fr) auto auto}
+.gc-cats{display:flex;flex-direction:column;gap:2px;padding:12px 10px;border-radius:12px;border:1px solid rgba(255,255,255,.1);background:var(--surface-solid)}
+.gc-cats>small{padding:0 8px 6px;font-size:11px;font-weight:700;letter-spacing:.12em;color:var(--ink-3)}
+.gc-catlink{display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:center;gap:8px;padding:8px;border-radius:8px;color:var(--ink-2);text-decoration:none;font-size:13.5px}
+.gc-cats .gc-catlink,.gc-cats .gc-catlink b{text-transform:none;letter-spacing:0}
+.gc-catlink b{font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gc-catlink small{min-width:22px;padding:1px 7px;border-radius:99px;background:#1e1e24;color:var(--ink-3);font-size:11.5px;font-weight:700;text-align:center}
+.gc-catlink:hover{background:rgba(0,229,255,.06);color:var(--ink)}
+.gc-catlink.active{background:rgba(0,229,255,.1);color:var(--neon)}
+.gc-catlink.active b{font-weight:700}
+.gc-catlink.active small{background:rgba(0,229,255,.18);color:var(--neon)}
+@media(max-width:1100px){.app-shell.gc-layout{grid-template-columns:minmax(0,1fr) 250px}}
+@media(max-width:860px){
+  .app-shell.gc-layout{grid-template-columns:1fr;width:min(100% - 32px,1560px)}
+  /* Phone: title first, then balance, country and categories, then search and cards. */
+  .gc-main{display:contents}
+  .gc-layout .gc-head{order:1}
+  .gc-layout .gc-side{position:static;max-height:none;overflow:visible;order:2;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .gc-main>:not(.gc-head){order:3}
+  .gc-cats{grid-column:1/-1;flex-direction:row;overflow-x:auto;gap:6px;padding:8px}
+  .gc-cats>small{display:none}
+  .gc-catlink{flex:none;grid-template-columns:auto auto auto;padding:7px 10px;border:1px solid rgba(255,255,255,.08)}
+}
+@media(max-width:520px){.gc-layout .gc-side{grid-template-columns:1fr}}

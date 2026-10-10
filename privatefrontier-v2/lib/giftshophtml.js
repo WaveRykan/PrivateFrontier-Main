@@ -77,14 +77,18 @@ function storePage(db, user, { q = '', category = '', message = '', ok = false, 
       + (top.length ? section('Most purchased', '★', top, ctx, { note: 'The 4 bought most often' }) : '')
       + gs.CATEGORIES.map((c) => { const list = gs.inCategory(db, c.key); return list.length ? section(c.name, ICONS[c.key], list.slice(0, 4), ctx, { viewAll: viewAll(c.key, list.length) }) : ''; }).join('');
   }
-  const options = [['', 'All categories'], ['all', 'View all gift cards'], ...gs.CATEGORIES.map((c) => [c.key, c.name])];
-  return base.layout({ title: 'Gift Cards', user, active: 'giftstore', body: `<main class="app-shell gc-page">${notice(message, ok)}
-    <header class="gc-head"><div><small class="eyebrow">BROWSE CATEGORIES</small><h1>Gift Cards</h1><p>Spend your unlocked balance on real gift cards for games, crypto, streaming, shopping and more. Every card shows where it works. Your code waits in My gift cards until you reveal it.</p></div>
-      <aside class="gc-side"><div class="gc-balance"><small>UNLOCKED BALANCE</small><b>${tokens(gs.unlockedBalance(db, user.id))}</b><span>Backed Tokens that have cleared. Tokens still clearing and legacy Tokens can't buy gift cards.</span><a href="/gift-cards/mine">My gift cards (${mine}) ›</a></div>${countryBox(user, loc)}</aside></header>
+  // Categories as a list in the right column (one click each), with how many cards each has.
+  const catLink = (key, label, icon, n) => `<a class="gc-catlink${key === cat ? ' active' : ''}" href="/gift-cards${key ? '?category=' + key : ''}"${key === cat ? ' aria-current="page"' : ''}><span aria-hidden="true">${icon}</span><b>${esc(label)}</b>${n === null ? '' : `<small>${n}</small>`}</a>`;
+  const cats = catLink('', 'All categories', '✦', null) + catLink('all', 'View all gift cards', '☰', gs.visible(db).length) + gs.CATEGORIES.map((c) => catLink(c.key, c.name, ICONS[c.key], gs.inCategory(db, c.key).length)).join('');
+  return base.layout({ title: 'Gift Cards', user, active: 'giftstore', body: `<main class="app-shell gc-page gc-layout">${notice(message, ok)}
+    <div class="gc-main">
+    <header class="gc-head"><div><small class="eyebrow">BROWSE CATEGORIES</small><h1>Gift Cards</h1><p>Spend your unlocked balance on real gift cards for games, crypto, streaming, shopping and more. Every card shows where it works. Your code waits in My gift cards until you reveal it.</p></div></header>
     ${ctx.stop ? '<div class="notice-bar"><b>PAUSED</b><span>The gift card store is paused for maintenance. Codes you already bought stay in My gift cards.</span></div>' : ''}
-    <form class="gc-search" method="get" action="/gift-cards" role="search"><label class="gc-search-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" name="q" value="${esc(query)}" maxlength="60" placeholder="Search by name, description or region" aria-label="Search gift cards" autocomplete="off"></label><select name="category" aria-label="Category" data-autosubmit>${options.map(([k, l]) => `<option value="${k}"${k === cat ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select><button class="primary" type="submit">Search</button>${query || cat ? '<a class="button ghost" href="/gift-cards">Clear</a>' : ''}</form>
+    <form class="gc-search" method="get" action="/gift-cards" role="search"><label class="gc-search-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" name="q" value="${esc(query)}" maxlength="60" placeholder="Search by name, description or region" aria-label="Search gift cards" autocomplete="off"></label>${cat ? `<input type="hidden" name="category" value="${esc(cat)}">` : ''}<button class="primary" type="submit">Search</button>${query || cat ? '<a class="button ghost" href="/gift-cards">Clear</a>' : ''}</form>
     ${rows}
     <p class="shop-note">Each code works once, only in the region shown on the card. If a code does not work, <a href="/support">contact support</a>. Brand names belong to their owners.</p>
+    </div>
+    <aside class="gc-side"><div class="gc-balance"><small>UNLOCKED BALANCE</small><b>${tokens(gs.unlockedBalance(db, user.id))}</b><span>Backed Tokens that have cleared. Tokens still clearing and legacy Tokens can't buy gift cards.</span><a href="/gift-cards/mine">My gift cards (${mine}) ›</a></div>${countryBox(user, loc)}<nav class="gc-cats" aria-label="Gift card categories"><small>CATEGORIES</small>${cats}</nav></aside>
   </main>` });
 }
 

@@ -110,16 +110,33 @@ function setUnknownSite(db, owner, allow) {
 }
 
 // Players set their country of residence; changing it again needs 30 days (staff can reset).
+// A country TokenBlox set automatically (residency.auto) can be changed once without waiting.
 function setResidence(db, user, code) {
   const c = String(code || '').toUpperCase();
   if (!NAME.has(c)) return { error: 'Choose your country.' };
-  if (user.residency?.code === c) return { ok: true };
+  if (user.residency?.code === c && !user.residency?.auto) return { ok: true };
   const last = Date.parse(user.residency?.setAt || 0);
-  if (last && Date.now() - last < 30 * 86400000) return { error: 'You can change your country of residence once every 30 days. Ask support if it is wrong.' };
+  if (last && !user.residency?.auto && Date.now() - last < 30 * 86400000) return { error: 'You can change your country of residence once every 30 days. Ask support if it is wrong.' };
   const before = user.residency || null;
   user.residency = { code: c, setAt: new Date().toISOString() };
   require('./store').audit(db, { actorUserId: user.id, action: 'residency_set', targetType: 'user', targetId: user.id, before, after: user.residency });
   return { ok: true };
 }
 
-module.exports = { COUNTRIES, NAME, FEATURES, FEATURE_KEYS, MONEY, allowed, anyCashCountry, anyCountryFor, networkCountry, residence, blockMessage, siteAllowedPath, setRules, setUnknownSite, setResidence, config };
+// Owner decision (October 2026): a player who has not chosen a country gets the one their
+// connection comes from, set automatically. Only a trusted country counts (networkCountry:
+// Cloudflare through our edge; unknown, Tor and "XX" give nothing), so restrictions are never
+// bypassed: the country checked is still the one the player connects from. An automatic
+// country follows the connection until the player picks one themselves (residency.auto is then
+// cleared). Returns true when the record changed.
+function autoResidence(user, req) {
+  const net = networkCountry(req);
+  if (!user || !net || !NAME.has(net)) return false;
+  const cur = user.residency;
+  if (cur && cur.code && !cur.auto) return false;
+  if (cur && cur.code === net) return false;
+  user.residency = { code: net, setAt: new Date().toISOString(), auto: true };
+  return true;
+}
+
+module.exports = { COUNTRIES, NAME, FEATURES, FEATURE_KEYS, MONEY, allowed, anyCashCountry, anyCountryFor, networkCountry, residence, blockMessage, siteAllowedPath, setRules, setUnknownSite, setResidence, autoResidence, config };
