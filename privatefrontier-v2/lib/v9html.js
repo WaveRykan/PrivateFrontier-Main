@@ -712,14 +712,15 @@ function noShowBlock(m,user,mySide){
   const open=c&&!c.answeredAt&&!c.resolvedAt;
   if(open){
     const mine=sideIds(m,mySide).includes(c.byUserId);
-    return mine?`<div class="noshow-box wait"><b>No-show claimed</b><span>If they do not press "I'm here" in ${base.countdown(c.answerBy,'a moment')}, you win this match.</span></div>`
-      :`<form class="noshow-box alert" method="post" action="/matches/${esc(m.id)}/here"><b>Your opponent says you are not here</b><span>Press the button within ${base.countdown(c.answerBy,'a moment')} or you lose this match.</span><button class="primary big" type="submit">I'm here</button></form>`;
+    const tour=Boolean(m.tournamentId||m.source==='tournament');
+    return mine?`<div class="noshow-box wait"><b>No-show claimed</b><span>If they do not press "I'm here" in ${base.countdown(c.answerBy,'a moment')}, ${tour?'staff decide this match.':'you win this match.'}</span></div>`
+      :`<form class="noshow-box alert" method="post" action="/matches/${esc(m.id)}/here"><b>Your opponent says you are not here</b><span>Press the button within ${base.countdown(c.answerBy,'a moment')} or ${tour?'staff decide this match.':'you lose this match.'}</span><button class="primary big" type="submit">I'm here</button></form>`;
   }
   if(!captain)return '';
   if(Date.now()<Date.parse(openAt))return `<div class="noshow-box"><span>Opponent not here? You can claim a no-show in ${base.countdown(openAt,'now')}.</span></div>`;
   if(c&&c.answeredAt)return '<div class="noshow-box"><span>The no-show claim was answered. If someone still does not play, press Call staff.</span></div>';
   if(m.status!=='active'||(m.reports||[]).length)return '';
-  return `<form class="noshow-box" method="post" action="/matches/${esc(m.id)}/no-show" data-confirm="Claim that your opponent did not show up? They get 3 minutes to answer. If they do not, you win." data-confirm-tone="danger" data-confirm-title="Opponent did not show up?"><span>Opponent still not here?</span><button class="danger small" type="submit">Opponent didn't show</button></form>`;
+  return `<form class="noshow-box" method="post" action="/matches/${esc(m.id)}/no-show" data-confirm="Claim that your opponent did not show up? They get 3 minutes to answer. If they do not, ${m.tournamentId||m.source==='tournament'?'staff decide the match':'you win'}." data-confirm-tone="danger" data-confirm-title="Opponent did not show up?"><span>Opponent still not here?</span><button class="danger small" type="submit">Opponent didn't show</button></form>`;
 }
 // "1v1 Tournament" for tournament matches, otherwise just the mode.
 function matchTitle(m){return String(m.mode||'1v1')+(m.tournamentId||m.source==='tournament'?' Tournament':'');}

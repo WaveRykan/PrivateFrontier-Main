@@ -558,6 +558,7 @@ function expireUnclaimedTickets(db,nowMs=Date.now()){
   return changed;
 }
 
+const isTournamentMatch=(m)=>Boolean(m&&(m.tournamentId||m.source==='tournament'));
 function applyDeadlines(db,match){
   let changed=false;
   if(match.visibility==='private'&&match.status==='waiting'&&match.privateExpiresAt&&Date.now()>new Date(match.privateExpiresAt).getTime()){
@@ -571,13 +572,22 @@ function applyDeadlines(db,match){
     changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
   }
   // No-show claim (matches that started without a ready check): if the other side does not
-  // press "I'm here" in time, the side that claimed wins.
+  // press "I'm here" in time, the side that claimed wins. Tournament matches (owner answer,
+  // October 2026) are never awarded automatically: the match waits for a staff decision.
   const claim=match.noShowClaim;
   if(['active','confirming'].includes(match.status)&&claim&&!claim.answeredAt&&!claim.resolvedAt&&Date.now()>Date.parse(claim.answerBy||0)){
     const claimSide=sideIds(match,'creator').includes(claim.byUserId)?'creator':'joiner';
     const winner=claimSide==='creator'?match.creatorId:match.joinerId;
     claim.resolvedAt=now();
-    changed=settle(db,match,winner,'no-show','The opponent did not answer the no-show claim in time')||changed;
+    if(isTournamentMatch(match)){
+      claim.outcome='staff_review';
+      match.status='staff_review';
+      addSystem(match,'The other side did not answer the no-show claim in time. Tournament matches are decided by staff, so nothing was awarded automatically. Stay in this chat: staff will decide.','staff_review');
+      disputes.openCase(db,match,'no_show');
+      for(const uid of matchPlayerIds(match))notify(db,uid,'match_started','Waiting for staff','The no-show claim was not answered in time. Staff will decide this tournament match.','/matches/'+match.id);
+      changed=true;
+    }
+    else changed=settle(db,match,winner,'no-show','The opponent did not answer the no-show claim in time')||changed;
   }
   // Only one team host reported and the other never answered by the result deadline (5 minutes,
   // 3 when anyone in the match has VIP): the report stands, whether it was Victory or Defeat. If
@@ -1826,9 +1836,10 @@ async function handle(ctx){
       const openAt=Date.parse(m.startedAt||0)+tourn.NO_SHOW_CLAIM_MINUTES*60000;
       if(Date.now()<openAt)return back('You can claim a no-show '+tourn.NO_SHOW_CLAIM_MINUTES+' minutes after the start.'),true;
       m.noShowClaim={byUserId:auth.user.id,at:now(),answerBy:new Date(Date.now()+NO_SHOW_ANSWER_MINUTES*60000).toISOString(),answeredAt:null,resolvedAt:null};
-      addSystem(m,'@'+auth.user.username+' says the other side did not show up. They have '+NO_SHOW_ANSWER_MINUTES+' minutes to press "I\'m here", or they lose this match.','no_show_claim',auth.user.id);
-      for(const uid of sideIds(m,side==='creator'?'joiner':'creator'))notify(db,uid,'match_started','Are you there?','Your opponent says you did not show up. Press "I\'m here" within '+NO_SHOW_ANSWER_MINUTES+' minutes or you lose the match.','/matches/'+m.id);
-      saveDb(db);return back('No-show claimed. If they do not answer in '+NO_SHOW_ANSWER_MINUTES+' minutes, you win.'),true;
+      const staffDecide=isTournamentMatch(m);
+      addSystem(m,'@'+auth.user.username+' says the other side did not show up. They have '+NO_SHOW_ANSWER_MINUTES+' minutes to press "I\'m here"'+(staffDecide?', or staff decide this match.':', or they lose this match.'),'no_show_claim',auth.user.id);
+      for(const uid of sideIds(m,side==='creator'?'joiner':'creator'))notify(db,uid,'match_started','Are you there?','Your opponent says you did not show up. Press "I\'m here" within '+NO_SHOW_ANSWER_MINUTES+' minutes'+(staffDecide?' or staff decide the match.':' or you lose the match.'),'/matches/'+m.id);
+      saveDb(db);return back('No-show claimed. If they do not answer in '+NO_SHOW_ANSWER_MINUTES+' minutes, '+(staffDecide?'staff decide the match.':'you win.')),true;
     }
     const c=m.noShowClaim;
     if(!c||c.answeredAt||c.resolvedAt)return back('There is no open no-show claim.'),true;
