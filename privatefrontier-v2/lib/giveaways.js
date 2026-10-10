@@ -199,7 +199,8 @@ function releaseLeftover(db, g, actor, reason) {
 function draw(db, g, actor = null) {
   if (g.status !== 'open') return { error: 'This giveaway is already finished.' };
   const users = new Map((db.users || []).map((u) => [u.id, u]));
-  const pool = g.entrantIds.filter((uid) => { const u = users.get(uid); return u && !u.bannedAt && !u.isAdmin; });
+  // Entrants whose account was banned, restricted or suspended since they entered cannot win.
+  const pool = g.entrantIds.filter((uid) => { const u = users.get(uid); return u && !u.bannedAt && !u.isAdmin && !['restricted', 'suspended'].includes(String(u.accountStanding || 'good')); });
   for (let i = pool.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [pool[i], pool[j]] = [pool[j], pool[i]]; }
   g.winnerIds = pool.slice(0, g.winnerCount);
   g.status = 'ended'; g.endedAt = now(); g.endedByUserId = actor?.id || null;

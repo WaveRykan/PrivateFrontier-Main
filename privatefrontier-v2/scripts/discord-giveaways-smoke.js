@@ -64,6 +64,13 @@ const ok = (cond, msg) => { assert.ok(cond, msg); checks++; };
   ok(db.notifications.filter((n) => n.type === 'giveaway_won').length === 2, 'winners get a giveaway_won notice (not a DM type)');
   ok(!db.notifications.some((n) => n.type === 'tip_received' && /giveaway/i.test(n.title)), 'no tip_received (DM) notice for giveaways any more');
   ok(G.draw(db, g, null).error, 'cannot draw twice');
+  // An entrant restricted after entering cannot win.
+  const g9 = G.create(db, owner, { title: 'Restricted check', prizeTokens: 1, winners: 2, vipOnly: false, minutes: 30 }).giveaway;
+  G.enter(db, U(db, 1), g9); G.enter(db, U(db, 2), g9);
+  U(db, 2).accountStanding = 'restricted';
+  G.draw(db, g9, null);
+  ok(g9.winnerIds.length === 1 && g9.winnerIds[0] === U(db, 1).id, 'a player restricted after entering is not drawn');
+  U(db, 2).accountStanding = 'good';
   ok(economy.reservedLeft(db, 'giveaway:' + g.id) === 0, 'nothing left reserved');
 }
 
