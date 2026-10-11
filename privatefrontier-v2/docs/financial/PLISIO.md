@@ -29,8 +29,10 @@ offered).
 5. Tokens are added through the existing payment path (`payments.applyVerified`, event
    `plisio:<invoice>:paid`), so duplicates and replays never credit twice. The money is booked
    as clearing at Plisio (`provider:plisio:clearing`); it is never counted as settled cash.
-   The Tokens are usable at once when TokenBlox's own funds cover them, otherwise they show as
-   clearing (the existing rule for every provider).
+   The Tokens are usable at once when TokenBlox's own available business funds cover them
+   (the existing "instant" rule). Otherwise they are added as **clearing** Tokens, which cannot
+   be spent. Unlike Xsolla and PayDo, Plisio has **no settlement step yet**, so such Tokens stay
+   clearing until one is decided (see *Open decision* below).
 
 | What happens | Result |
 |---|---|
@@ -41,6 +43,10 @@ offered).
 | Expired with part of the money | Order failed, no Tokens; the owner is told to return it in Plisio |
 | Expired / cancelled / error with no money | Order failed |
 | Wrong total, coin or currency; another invoice id | No Tokens; flagged for the owner |
+| Callbacks arriving out of order (a late "pending" after "completed") | Credited from the paid notice |
+| Plisio says paid but its signed notice never arrives | Not credited; the owner is told after 30 minutes |
+| Money arrives after the order already expired | Not credited, not shown as paid; the owner is told to return it |
+| Invoice still open after 3 days | The owner is told once; it is no longer checked |
 | Forged or changed callback | Refused (422) and logged as a security event |
 | Coming back to the website ("To the site") | Shows the order; credits nothing |
 
@@ -91,3 +97,15 @@ dashboard values are a fallback.
 6. Back on TokenBlox, the order page shows the status. Tokens arrive within about a minute of
    Plisio confirming the payment. Check Wallet and Admin → Finance.
 7. Delete `PLISIO_OWNER_TEST` in Railway to close Plisio again.
+
+## Open decision: when does Plisio money count as settled?
+
+Crypto payments cannot be charged back, but the money sits in your Plisio balance, not in a
+bank account TokenBlox can check. Today nothing moves it from clearing to settled, so:
+- your test purchase gives usable Tokens only if TokenBlox already has enough available business
+  funds (Admin → Finance shows them); otherwise the Tokens stay "clearing" and cannot be spent;
+- Plisio money is not counted as business money.
+
+Options: (a) treat a Plisio payment as settled once Plisio reports it `completed` (crypto is
+final); (b) settle only when you move the money out of Plisio and confirm it, like Xsolla's
+payout check. Nothing is built for either until you choose.

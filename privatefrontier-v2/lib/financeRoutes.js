@@ -252,7 +252,7 @@ async function handle(ctx) {
   // Owner pays business money in (only through a verified payment provider).
   if (pathname === '/admin/finance/capital') {
     // Xsolla sells catalog packages only, so business deposits use a provider that takes any amount.
-    const providerName = Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla').find((k) => require('./payments').provider(k)) || '';
+    const providerName = Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla' && k !== 'plisio').find((k) => require('./payments').provider(k)) || '';
     const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, termsVersion: 'owner' });
     if (r.error) return back(r.error, '#position');
     saveDb(db);

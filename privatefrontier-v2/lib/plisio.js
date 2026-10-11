@@ -190,6 +190,14 @@ function receiveCallback(db, raw, headers, ip) {
   if (!ours) {
     order.plisio.review = 'Plisio sent a payment for another invoice (' + txnId + ') of this order. Check it in Plisio; it is not credited automatically.';
     security.logEvent(db, { type: 'finance_plisio_review', severity: 'high', userId: order.userId, detail: 'Order ' + order.id + ': ' + order.plisio.review });
+  } else if (order.status !== 'created') {
+    // The order already ended (credited, or failed after expiring). A paid notice now means money
+    // arrived late: kept apart and sent to the owner, never credited and never shown as "Paid".
+    order.plisio.lateStatus = n.status;
+    if (PAID.includes(n.status) && order.status !== 'captured' && !order.plisio.lateFlagged) {
+      order.plisio.lateFlagged = new Date().toISOString();
+      flagOwner(db, order, 'plisio_late_payment', 'Order ' + order.id + ' is ' + order.status + ' but Plisio reports ' + n.status + ' (' + n.amount + ' ' + (n.currency || '') + '). No Tokens were added; return the money in Plisio by hand.');
+    }
   } else {
     // What the order page shows while the payment is under way (Plisio's own figures).
     Object.assign(order.plisio, { status: n.status, received: n.amount, pendingAmount: n.pendingAmount, confirmations: n.confirmations, commission: n.commission, invoiceSum: n.invoiceSum, callbackTotalSum: n.invoiceTotalSum, updatedAt: new Date().toISOString() });
@@ -197,9 +205,10 @@ function receiveCallback(db, raw, headers, ip) {
   return { status: 200, message: 'Recorded.', save: true };
 }
 
-// The newest verified callback for the order's own invoice.
-function latestNotice(db, order) {
-  const list = notices(db).filter((x) => x.provider === 'plisio' && x.orderId === order.id && x.txid === order.plisio?.txnId);
+// The newest verified callback for the order's own invoice (with `paidOnly`, the newest one that
+// says paid: Plisio's retries can arrive out of order, so a late "pending" never hides it).
+function latestNotice(db, order, { paidOnly = false } = {}) {
+  const list = notices(db).filter((x) => x.provider === 'plisio' && x.orderId === order.id && x.txid === order.plisio?.txnId && (!paidOnly || PAID.includes(x.status)));
   return list[list.length - 1] || null;
 }
 // Decides what Plisio's API answer (and the verified callbacks) mean for the order.
@@ -215,11 +224,12 @@ function decide(db, order, op) {
   if (op.params?.order_number !== undefined && String(op.params.order_number) !== order.id) return { review: 'Plisio lists this invoice under another order number.' };
   if ((op.psys_cid || op.currency) && String(op.psys_cid || op.currency).toUpperCase() !== k.psys) return { review: 'Paid in ' + String(op.psys_cid || op.currency) + ', not ' + k.psys + '.' };
   if (WAITING.includes(status) || !status) return { wait: 'Waiting for the payment (' + (status || 'unknown') + ').' };
-  const n = latestNotice(db, order);
-  const received = n ? units(n.amount) : null;
-  if (FAILED.includes(status)) return { fail: status, partial: received !== null && received > 0n ? n.amount + ' ' + k.psys : null };
+  const last = latestNotice(db, order);
+  if (FAILED.includes(status)) { const got = last ? units(last.amount) : null; return { fail: status, partial: got !== null && got > 0n ? last.amount + ' ' + k.psys : null }; }
   if (!PAID.includes(status)) return { wait: 'Unknown Plisio status ' + status + '.' };
-  if (!n || !PAID.includes(n.status)) return { wait: 'Plisio says paid; waiting for its signed notice with the amounts.' };
+  const n = latestNotice(db, order, { paidOnly: true });
+  if (!n) return { wait: 'Plisio says paid; waiting for its signed notice with the amounts.', paidNoNotice: true };
+  const received = units(n.amount);
   if (String(n.sourceCurrency || '').toUpperCase() !== 'USD') return { review: 'The invoice is not in USD.' };
   if (toCents(n.sourceAmount) !== Number(order.totalCents || order.priceCents)) return { review: 'The invoice total (' + n.sourceAmount + ' USD) is not the order total.' };
   if (String(n.psysCid || n.currency || '').toUpperCase() !== k.psys) return { review: 'Paid in ' + (n.psysCid || n.currency) + ', not ' + k.psys + '.' };
@@ -240,6 +250,13 @@ async function sync(loadDb, saveDb, opts = {}) {
   const todo = await security.serialize(async () => {
     const db = loadDb();
     const waiting = new Set(notices(db).filter((x) => x.provider === 'plisio' && x.state === 'pending').map((x) => x.orderId));
+    // Unfinished invoices older than three days are no longer asked about: the owner is told once.
+    let stale = false;
+    for (const o of (db.finance?.orders || []).filter((x) => x.provider === 'plisio' && x.status === 'created' && x.plisio?.txnId && !x.plisio.staleFlagged && nowMs - Date.parse(x.createdAt) >= 3 * 86400000)) {
+      o.plisio.staleFlagged = new Date(nowMs).toISOString(); stale = true;
+      flagOwner(db, o, 'plisio_review', 'Order ' + o.id + ' was not confirmed by Plisio within 3 days (last Plisio status: ' + (o.plisio.apiStatus || o.plisio.status || 'unknown') + '). No Tokens were added; check it in Plisio.');
+    }
+    if (stale) saveDb(db);
     return (db.finance?.orders || []).filter((o) => o.provider === 'plisio' && o.status === 'created' && o.plisio?.txnId && nowMs - Date.parse(o.createdAt) < 3 * 86400000 && (waiting.has(o.id) || nowMs - Date.parse(o.plisio.checkedAt || 0) >= POLL_MS)).map((o) => [o.id, o.plisio.txnId]);
   });
   // 2. Ask Plisio.
@@ -256,7 +273,13 @@ async function sync(loadDb, saveDb, opts = {}) {
       order.plisio.checkedAt = new Date(nowMs).toISOString();
       if (a.op?.status) order.plisio.apiStatus = String(a.op.status).slice(0, 30);
       const d = decide(db, order, a.op);
-      for (const n of notices(db)) if (n.provider === 'plisio' && n.orderId === order.id && n.state === 'pending' && !d.wait) { n.state = 'checked'; n.checkedAt = new Date(nowMs).toISOString(); }
+      for (const n of notices(db)) if (n.provider === 'plisio' && n.orderId === order.id && n.state === 'pending') { n.state = 'checked'; n.checkedAt = new Date(nowMs).toISOString(); }
+      // Plisio says paid but its signed notice with the amounts never came (a wrong Status URL?):
+      // after 30 minutes the owner is told once; the order keeps being checked.
+      if (d.paidNoNotice) {
+        order.plisio.paidSeenAt = order.plisio.paidSeenAt || new Date(nowMs).toISOString();
+        if (!order.plisio.noNoticeFlagged && nowMs - Date.parse(order.plisio.paidSeenAt) >= 30 * 60000) { order.plisio.noNoticeFlagged = new Date(nowMs).toISOString(); flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': Plisio says paid, but its signed notice with the amounts has not arrived. Check the Status URL in Plisio. No Tokens were added yet.'); }
+      }
       if (d.event) {
         const r = payments.applyVerified(db, 'plisio', d.event, nowMs);
         if (r.applied) { applied++; order.plisio.status = 'completed'; delete order.plisio.review; }

@@ -218,6 +218,52 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
     books(db, 'replays');
   }
 
+  // ---------------- A5. findings from the security review ----------------
+  {
+    // Out-of-order callbacks: a late "pending" retry never hides the "completed" one.
+    const db = world(), api = fakeApi();
+    const o = await ownerOrder(db, api);
+    plisio.receiveCallback(db, signed(callbackFor(o, 'completed', '0.00016080', { confirmations: '2' })), {}, null);
+    plisio.receiveCallback(db, signed(callbackFor(o, 'pending', '0.00016080', { confirmations: '0' })), {}, null);
+    api.ops.set(o.plisio.txnId, { id: o.plisio.txnId, status: 'completed' });
+    await runSync(db, api);
+    eq(o.status, 'captured', 'credited although a pending retry arrived after the completed notice');
+    // A full payment after the invoice expired: never credited, never shown as Paid, the owner is told.
+    const o2 = await ownerOrder(db, api);
+    api.ops.set(o2.plisio.txnId, { id: o2.plisio.txnId, status: 'expired' });
+    await runSync(db, api, Date.now() + 5 * 60000);
+    eq(o2.status, 'failed');
+    plisio.receiveCallback(db, signed(callbackFor(o2, 'completed', '0.00016080')), {}, null);
+    eq([o2.status, o2.plisio.status, o2.plisio.lateStatus], ['failed', 'expired', 'completed'], 'a late payment is kept apart from the order\'s own status');
+    ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_late_payment'), 'and the owner is told to return it');
+    const page = require('../lib/paymenthtml').orderPage(db, U(db, OWNER), o2);
+    ok(!/<dd>Paid<\/dd>/.test(typeof page === 'string' ? page : String(page.body || page)), 'the order page never says Paid on a failed order');
+    // Plisio says paid but no signed notice arrives: the owner is told after 30 minutes, once.
+    const o3 = await ownerOrder(db, api);
+    api.ops.set(o3.plisio.txnId, { id: o3.plisio.txnId, status: 'completed' });
+    const t0 = Date.now() + 10 * 60000;
+    await runSync(db, api, t0);
+    ok(!(db.finance.riskFlags || []).some((f) => f.detail.includes(o3.id)), 'not straight away');
+    await runSync(db, api, t0 + 31 * 60000);
+    await runSync(db, api, t0 + 40 * 60000);
+    eq((db.finance.riskFlags || []).filter((f) => f.detail.includes(o3.id)).length, 1, 'once after 30 minutes');
+    eq(o3.status, 'created', 'still not credited without the amounts');
+    // An invoice still open after three days: the owner is told once and it is no longer polled.
+    const o4 = await ownerOrder(db, api);
+    o4.createdAt = new Date(Date.now() - 4 * DAY).toISOString();
+    await runSync(db, api); await runSync(db, api, Date.now() + 5 * 60000);
+    eq((db.finance.riskFlags || []).filter((f) => f.detail.includes(o4.id)).length, 1, 'a stale invoice is flagged once');
+    // Plisio's fields are escaped on the order page.
+    const o5 = await ownerOrder(db, api);
+    plisio.receiveCallback(db, signed(callbackFor(o5, '<time><img src=x id=pwn>', '<time><svg id=pwn2>')), {}, null);
+    const html = String(require('../lib/paymenthtml').orderPage(db, U(db, OWNER), o5));
+    ok(!html.includes('<img src=x id=pwn>') && !html.includes('<svg id=pwn2>') && html.includes('&lt;img src=x id=pwn&gt;'), 'callback text is escaped');
+    // The owner's business deposit never picks Plisio (it takes Token packages only).
+    const fr = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'financeRoutes.js'), 'utf8');
+    ok(/k !== 'xsolla' && k !== 'plisio'/.test(fr), 'business deposits skip Plisio');
+    books(db, 'review findings');
+  }
+
   // ---------------- B. over HTTP on the real server ----------------
   const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-plisio-'));
   let child = null;
@@ -306,6 +352,6 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
     stand.close();
     if (child) { const c = child; child = null; await new Promise((r) => { c.once('exit', r); c.kill('SIGTERM'); }); }
   }
-  console.log('TokenBlox Plisio tests passed (' + checks + ' checks: owner-only gate, invoice, callback hash, 13 payment outcomes, replays, HTTP flow)');
+  console.log('TokenBlox Plisio tests passed (' + checks + ' checks: owner-only gate, invoice, callback hash, 13 payment outcomes, replays, review findings, HTTP flow)');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
