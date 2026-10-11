@@ -655,6 +655,86 @@ const server = http.createServer((req, res) => {
     }
   }
 
+  // ---- 13. The production path over HTTP: KINGUIN_ENV=production + KINGUIN_LIVE_ORDERS=true on a
+  // site that is NOT in sandbox mode (real Tokens), against the fake Kinguin. Then a server started
+  // with NODE_ENV=production answers Kinguin's three webhooks with 204.
+  {
+    const { sandbox, startServer, client } = require('./perf/harness');
+    const box = sandbox('tbx-kinguin-live-');
+    const seeded = require(path.join(__dirname, '..', 'preview', 'seed.js'))(box.dir);
+    fs.writeFileSync(box.dbFile, JSON.stringify(seeded.db));
+    const sp = 20000 + Math.floor(Math.random() * 20000);
+    const posts = () => fake.calls.filter((c) => c === 'POST /esa/api/v2/order').length;
+    const createdBefore = fake.created.length, postsBefore = posts();
+    const child = await startServer(box.dir, sp, { KINGUIN_ENV: 'production', KINGUIN_LIVE_ORDERS: 'true', KINGUIN_API_KEY: process.env.KINGUIN_API_KEY, KINGUIN_WEBHOOK_SECRET: process.env.KINGUIN_WEBHOOK_SECRET, KINGUIN_API_BASE: process.env.KINGUIN_API_BASE, ECB_RATES_URL: process.env.ECB_RATES_URL, PAYOUT_TICK_MS: '1000', PF_TEST_NO_COOLDOWNS: '1' });
+    const req = client(sp);
+    const S = seeded.sessions;
+    const msg = (r) => decodeURIComponent((r.location.split('msg=')[1] || '').split('&')[0]);
+    const hook = (port, headers, body) => new Promise((resolve) => { const b = Buffer.from(body); const q = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/api/kinguin/webhook', headers: { 'content-type': 'application/json', 'content-length': b.length, ...headers } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }); q.end(b); });
+    const H = (name) => ({ 'x-event-name': name, 'x-event-secret': process.env.KINGUIN_WEBHOOK_SECRET });
+    const dbNow = () => JSON.parse(fs.readFileSync(box.dbFile, 'utf8'));
+    try {
+      let page = (await req('GET', '/admin/gift-store/kinguin', S.admin)).body;
+      ok(page.includes('PRODUCTION · REAL ORDERS ON') && page.includes('Real Kinguin orders are ON') && !page.includes('SANDBOX'), 'LIVE HTTP: the owner page shows production with real orders on, no sandbox');
+      await req('POST', '/admin/gift-store/kinguin/settings', S.admin, { enabled: '1', feePercent: '0', feeFixed: '0', maxRateAgeDays: '5', limitPerPlayer: '3' });
+      for (let i = 0; i < 40 && !/1 EUR = 1\.1206 USD/.test((await req('GET', '/admin/gift-store/kinguin', S.admin)).body); i++) await new Promise((r) => setTimeout(r, 250));
+      page = (await req('GET', '/admin/gift-store/kinguin?q=roblox', S.admin)).body;
+      ok(page.includes('Roblox Gift Card 10 USD') && page.includes('€8.50'), 'LIVE HTTP: product retrieval with Kinguin\'s price');
+      ok(/40 text · 40 total/.test(page), 'LIVE HTTP: Kinguin\'s stock');
+      const add = await req('POST', '/admin/gift-store/kinguin/products/P1roblox10', S.admin, { brand: 'Roblox', name: 'Roblox $10 LIVE', category: 'gaming', where: 'GLOBAL', color: '#2b2d31', priceTokens: '12', maxCostEur: '9', limitPerProduct: '10', keyType: 'text', confirmRegion: '1' });
+      ok(/is in the store/.test(msg(add)), 'LIVE HTTP: product added: ' + msg(add));
+      const store = (await req('GET', '/gift-cards', S.player)).body;
+      const cardId = (store.match(/\/gift-cards\/(gcd_[a-f0-9]{16})\/buy"[^>]*data-confirm="[^"]*Our supplier sends the code/) || [])[1];
+      ok(cardId, 'LIVE HTTP: players on the live (non-sandbox) site see the Kinguin card');
+      const before = dbNow();
+      const bought = await req('POST', '/gift-cards/' + cardId + '/buy', S.player, { requestKey: 'live_rk_1' });
+      ok(/Order placed/.test(msg(bought)), 'LIVE HTTP: purchase accepted: ' + msg(bought));
+      const again = await req('POST', '/gift-cards/' + cardId + '/buy', S.player, { requestKey: 'live_rk_1' });
+      ok(/Order placed/.test(msg(again)), 'LIVE HTTP: a repeated click returns the same order');
+      let order = null;
+      for (let i = 0; i < 60; i++) { order = (dbNow().kinguin?.orders || []).find((o) => o.requestKey === 'live_rk_1'); if (order && order.status === 'processing') break; await new Promise((r) => setTimeout(r, 250)); }
+      ok(order && order.status === 'processing' && !order.simulated && order.mode === 'production', 'LIVE HTTP: a REAL (not simulated) order was placed automatically: ' + (order && order.status));
+      eq(fake.created.length - createdBefore, 1, 'LIVE HTTP: exactly one order reached Kinguin');
+      eq((dbNow().kinguin.orders || []).filter((o) => o.requestKey === 'live_rk_1').length, 1, 'LIVE HTTP: one order for the repeated click');
+      const ledgerFor = (d, uid) => d.ledger.filter((e) => e.userId === uid).reduce((t, e) => t + e.amountCents, 0);
+      eq(ledgerFor(before, order.userId) - ledgerFor(dbNow(), order.userId), 1200, 'LIVE HTTP: 12 Tokens deducted once');
+      eq(await hook(sp, H('order.status'), JSON.stringify({ orderId: order.kinguinOrderId, orderExternalId: order.id, status: 'completed', updatedAt: new Date().toISOString() })), 204, 'LIVE HTTP: order.status → 204');
+      eq(await hook(sp, H('order.complete'), JSON.stringify({ orderId: order.kinguinOrderId, orderExternalId: order.id, updatedAt: new Date().toISOString() })), 204, 'LIVE HTTP: order.complete → 204');
+      eq(await hook(sp, H('product.update'), JSON.stringify({ kinguinId: 1000, productId: 'P1roblox10', qty: 39, textQty: 39, cheapestOfferId: ['x'], updatedAt: new Date().toISOString() })), 204, 'LIVE HTTP: product.update → 204');
+      let after = null;
+      for (let i = 0; i < 60; i++) { after = dbNow(); const o = after.kinguin.orders.find((x) => x.id === order.id); if (o.status === 'delivered') break; await new Promise((r) => setTimeout(r, 250)); }
+      const o2 = after.kinguin.orders.find((x) => x.id === order.id);
+      eq(o2.status, 'delivered', 'LIVE HTTP: the key was retrieved and delivered');
+      const delivery = after.giftShop.deliveries.find((d) => d.kinguinOrderId === order.id);
+      ok(delivery && delivery.keyEnc && !JSON.stringify(after).includes('ROBLOX-' + o2.kinguinOrderId), 'LIVE HTTP: the key is stored encrypted only');
+      ok(after.finance.journal.filter((e) => e.idemKey === 'kinguin:' + order.id + ':cost').length === 1, 'LIVE HTTP: the supplier cost is booked once in the finance journal');
+      ok(after.finance.journal.some((e) => e.kind !== 'kinguin_supplier_cost' && e.lines.some((l) => l.account === 'deferred:sale:' + order.saleId)), 'LIVE HTTP: the sale went through deferred revenue');
+      eq(after.finance.journal.reduce((t, e) => t + e.lines.filter((l) => l.account === 'deferred:sale:' + order.saleId).reduce((a, l) => a + l.amount, 0), 0), 0, 'LIVE HTTP: and was earned on delivery (nothing left deferred)');
+      const mine = (await req('GET', '/gift-cards/mine', S.player)).body;
+      ok(mine.includes('/gift-cards/mine/' + delivery.id + '/reveal'), 'LIVE HTTP: in My gift cards');
+      await req('POST', '/gift-cards/mine/' + delivery.id + '/reveal', S.player, {});
+      ok((await req('GET', '/gift-cards/mine', S.player)).body.includes('ROBLOX-' + o2.kinguinOrderId + '-XXXX-YYYY'), 'LIVE HTTP: the buyer sees the code after the reveal');
+      ok(!(await req('GET', '/gift-cards/mine', S.rival)).body.includes('ROBLOX-' + o2.kinguinOrderId), 'LIVE HTTP: nobody else does');
+      eq(posts(), postsBefore + 1, 'LIVE HTTP: still exactly one Kinguin order after the webhooks');
+    } finally { child.kill('SIGKILL'); box.cleanup(); }
+
+    // NODE_ENV=production: the real gateway is used (test overrides ignored), so no API key is given
+    // here and nothing is sent to Kinguin; the webhook endpoint itself must answer 204.
+    const box2 = sandbox('tbx-kinguin-prod-');
+    fs.writeFileSync(box2.dbFile, JSON.stringify(require(path.join(__dirname, '..', 'preview', 'seed.js'))(box2.dir).db));
+    const pp = 20000 + Math.floor(Math.random() * 20000);
+    const prod = await startServer(box2.dir, pp, { NODE_ENV: 'production', KINGUIN_ENV: 'production', KINGUIN_LIVE_ORDERS: 'true', KINGUIN_WEBHOOK_SECRET: process.env.KINGUIN_WEBHOOK_SECRET });
+    try {
+      const ext = 'kgo_' + '0'.repeat(16);
+      eq(await hook(pp, H('product.update'), JSON.stringify({ kinguinId: 1, productId: 'P1roblox10', qty: 3, textQty: 2, updatedAt: '2026-10-11T00:00:00+00:00' })), 204, 'NODE_ENV=production: product.update → 204');
+      eq(await hook(pp, H('order.status'), JSON.stringify({ orderId: 'PHS1', orderExternalId: ext, status: 'completed', updatedAt: '2026-10-11T00:00:00+00:00' })), 204, 'NODE_ENV=production: order.status → 204');
+      eq(await hook(pp, H('order.complete'), JSON.stringify({ orderId: 'PHS1', orderExternalId: ext, updatedAt: '2026-10-11T00:00:00+00:00' })), 204, 'NODE_ENV=production: order.complete → 204');
+      eq(await hook(pp, H('order.status'), JSON.stringify({ orderId: 'PHS1', orderExternalId: ext, status: 'completed', updatedAt: '2026-10-11T00:00:00+00:00' })), 204, 'NODE_ENV=production: a repeated delivery → 204');
+      eq(await hook(pp, { 'x-event-name': 'order.status', 'x-event-secret': 'wrong-secret-wrong-secret-0000' }, '{}'), 401, 'NODE_ENV=production: a wrong secret → 401');
+      eq(await hook(pp, { 'x-event-name': 'order.status', 'x-event-secret': process.env.KINGUIN_WEBHOOK_SECRET, origin: 'https://evil.example' }, '{"orderId":"x"}'), 204, 'NODE_ENV=production: no origin check on the webhook (server-to-server)');
+    } finally { prod.kill('SIGKILL'); box2.cleanup(); }
+  }
+
   console.log('Kinguin smoke ok: ' + checks + ' checks (fake Kinguin and ECB on 127.0.0.1; no real purchases)');
   server.close();
   fs.rmSync(TMP, { recursive: true, force: true });
