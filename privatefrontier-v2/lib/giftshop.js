@@ -17,6 +17,10 @@
 // - A bought code stays hidden until the buyer reveals it (one confirmation); the reveal is
 //   recorded and never undone. Refunds and disputes stay available after a reveal.
 //
+// - Kinguin cards (card.kinguin, lib/kinguin.js) are bought from Kinguin when a player buys
+//   them: no stocked codes, stock is Kinguin's, and Kinguin's excluded countries are checked
+//   together with the places above. Only the owner can add or change them.
+//
 // Data: db.giftShop = { cards: [...], deliveries: [...], regions: [...], rules, seededAt }.
 const crypto = require('crypto');
 const { now, money, notify, featurePaused } = require('./store');
@@ -99,6 +103,7 @@ const DEFAULT_REGIONS = [
 const OLD_REGION_TEXT = { 'global': 'GLOBAL', 'united states': 'US', 'germany': 'DE', 'united kingdom': 'GB', 'eu (all eu countries)': 'R:eu' };
 const NOT_AVAILABLE = 'This gift card is not available in your region.';
 const NOT_CONFIRMED = 'This gift card is not on sale until staff confirm where its codes work.';
+const KINGUIN_OWNER_ONLY = 'Only the owner can change Kinguin gift cards (Admin → Gift card store → Kinguin).';
 const NEEDS_COUNTRY = 'We could not confirm your country, so this gift card is not available to you yet. Confirm your country on the Gift Cards page, or contact support.';
 
 // ---------------- state ----------------
@@ -130,7 +135,9 @@ function newCard(f, at = now()) {
 const cardById = (db, cardId) => state(db).cards.find((c) => c.id === cardId) || null;
 // A code is free (for sale or for a giveaway) until it is sold, given away or reserved.
 const isFree = (c) => !c.soldAt && !c.reservedFor;
-const stockOf = (card) => (card.codes || []).filter(isFree).length;
+const stockOf = (card) => (card.kinguin ? require('./kinguin').stockOf(card) : (card.codes || []).filter(isFree).length);
+// Countries Kinguin does not sell a Kinguin card's product to (empty for other cards).
+const supplierExcluded = (card) => (card.kinguin?.product?.countryLimitation || []);
 
 // ---------------- places, regions and buying rules ----------------
 const cleanRule = (r) => ({ allow: Array.isArray(r?.allow) ? r.allow : [], block: Array.isArray(r?.block) ? r.block : [] });
@@ -186,12 +193,13 @@ function ruleAllows(db, rule, cc) {
 // Is this card for sale everywhere, with no rule limiting it? Then any player may buy it.
 function restricted(db, card) {
   const empty = (r) => !r.allow.length && !r.block.length;
-  return !isGlobal(card) || !empty(ruleOf(db, 'all')) || !empty(ruleOf(db, card.category));
+  return !isGlobal(card) || !empty(ruleOf(db, 'all')) || !empty(ruleOf(db, card.category)) || supplierExcluded(card).length > 0;
 }
 // Can a player in country `cc` use (redeem) and buy this card?
 function availableIn(db, card, cc) {
   if (!cc || !countries.NAME.has(cc)) return false;
   if (!isGlobal(card) && !expand(db, card.where).has(cc)) return false;
+  if (supplierExcluded(card).includes(cc)) return false;
   return ruleAllows(db, ruleOf(db, 'all'), cc) && ruleAllows(db, ruleOf(db, card.category), cc);
 }
 // '' when this player may buy the card from this request, otherwise the reason. The country
@@ -231,7 +239,8 @@ function codeHash(code) {
 }
 
 // ---------------- lists for players ----------------
-const visible = (db) => state(db).cards.filter((c) => !c.hidden);
+// Kinguin cards are listed only while Kinguin purchases are open (lib/kinguin.js closedReason).
+const visible = (db) => { const open = require('./kinguin').open(db); return state(db).cards.filter((c) => !c.hidden && (!c.kinguin || open)); };
 // The 4 newest cards: a new card always replaces the oldest of the four.
 function newest(db, n = 4) { return visible(db).slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, n); }
 // The 4 cards bought most often (only cards that sold at least once).
@@ -251,6 +260,7 @@ function buy(db, user, cardId, { requestKey = null, req = null } = {}) {
   if (featurePaused(db, 'giftStore')) return { error: 'The gift card store is paused for maintenance. Try again soon.' };
   const card = cardById(db, cardId);
   if (!card || card.hidden) return { error: 'This gift card is not available.' };
+  if (card.kinguin) return require('./kinguin').buy(db, user, card, { requestKey, req });
   const s = state(db);
   // A repeated click or a retry with the same request key returns the first purchase.
   if (requestKey) {
@@ -290,7 +300,10 @@ function deliveriesFor(db, userId) {
     const card = cardById(db, d.cardId), code = card?.codes.find((c) => c.id === d.codeId);
     const sale = sales.find((o) => o.id === d.orderId);
     const refunded = sale?.status === 'refunded';
-    return { ...d, code: code && d.revealedAt && !refunded ? decryptCode(code.enc) : null, refunded, revealed: Boolean(d.revealedAt), image: card?.image || null, color: card?.color || '#1e1e24' };
+    // A Kinguin key: text is kept on the delivery; an image key is served by its own route.
+    const text = d.keyKind ? (d.keyKind === 'text' ? decryptCode(d.keyEnc) : null) : code ? decryptCode(code.enc) : null;
+    const shown = d.revealedAt && !refunded;
+    return { ...d, keyEnc: undefined, code: shown ? text : null, imageKey: shown && d.keyKind === 'image', refunded, revealed: Boolean(d.revealedAt), image: card?.image || null, color: card?.color || '#1e1e24' };
   });
 }
 // The buyer reveals their code (after one confirmation). Recorded for good: who and when.
@@ -307,8 +320,8 @@ function reveal(db, user, deliveryId, { req = null } = {}) {
     const l = location.check(user, req);
     if (l.status === 'verified' && !availableIn(db, card, l.country)) return { error: NOT_AVAILABLE + ' Contact support about a refund.' };
   }
-  const code = card?.codes.find((c) => c.id === d.codeId);
-  if (!code || decryptCode(code.enc) === null) return { error: 'The code could not be read. Contact support.' };
+  const readable = d.keyKind === 'text' ? decryptCode(d.keyEnc) !== null : d.keyKind === 'image' ? require('./kinguin').readImageKey(d.id) !== null : (() => { const code = card?.codes.find((c) => c.id === d.codeId); return Boolean(code) && decryptCode(code.enc) !== null; })();
+  if (!readable) return { error: 'The code could not be read. Contact support.' };
   d.revealedAt = now(); d.revealedBy = user.id;
   require('./store').audit(db, { actorUserId: user.id, action: 'gift_store_code_revealed', targetType: 'gift_store', targetId: d.id, after: { cardId: d.cardId, orderId: d.orderId, revealedAt: d.revealedAt } });
   return { ok: true, delivery: d };
@@ -344,6 +357,7 @@ function addCard(db, actor, body, image = null) {
 // `image`: a new picture's file name, false to remove the picture, or null to keep it.
 function updateCard(db, actor, cardId, body, image = null) {
   const card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
+  if (card.kinguin && !require('./roles').isOwner(actor)) return { error: KINGUIN_OWNER_ONLY };
   const c = cleanCard(db, body); if (c.error) return c;
   const before = { brand: card.brand, name: card.name, category: card.category, where: card.where, description: card.description, color: card.color, priceCents: card.priceCents, image: card.image };
   Object.assign(card, c.fields, image ? { image } : image === false ? { image: null } : {}, { updatedAt: now(), regionConfirmedAt: now(), regionConfirmedBy: actor.id });
@@ -352,6 +366,7 @@ function updateCard(db, actor, cardId, body, image = null) {
 }
 function setHidden(db, actor, cardId, hidden) {
   const card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
+  if (card.kinguin && !require('./roles').isOwner(actor)) return { error: KINGUIN_OWNER_ONLY };
   card.hidden = Boolean(hidden); card.updatedAt = now();
   require('./store').audit(db, { actorUserId: actor.id, action: hidden ? 'gift_store_card_hidden' : 'gift_store_card_shown', targetType: 'gift_store', targetId: card.id });
   return { ok: true, card };
@@ -360,7 +375,8 @@ function setHidden(db, actor, cardId, hidden) {
 // hidden, so every buyer keeps their code.
 function deleteCard(db, actor, cardId) {
   const s = state(db), card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
-  if (card.codes.some((c) => c.soldAt) || s.deliveries.some((d) => d.cardId === card.id)) return { error: 'This card was already bought, so it can only be hidden.' };
+  if (card.kinguin && !require('./roles').isOwner(actor)) return { error: KINGUIN_OWNER_ONLY };
+  if (card.codes.some((c) => c.soldAt) || s.deliveries.some((d) => d.cardId === card.id) || require('./kinguin').state(db).orders.some((o) => o.cardId === card.id)) return { error: 'This card was already bought, so it can only be hidden.' };
   if (card.codes.some((c) => c.reservedFor)) return { error: 'Codes of this card are reserved for a giveaway, so it cannot be deleted.' };
   s.cards = s.cards.filter((c) => c.id !== card.id);
   require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_card_deleted', targetType: 'gift_store', targetId: card.id, before: { name: card.name, unsoldCodes: stockOf(card) } });
@@ -370,6 +386,7 @@ function deleteCard(db, actor, cardId) {
 // repeated in the batch is refused and counted, never added twice.
 function addCodes(db, actor, cardId, text) {
   const card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
+  if (card.kinguin) return { error: 'Kinguin gift cards get their codes from Kinguin when a player buys one.' };
   if (!keys().enc) return { error: 'Codes cannot be stored safely: the ledger key is missing.' };
   if (!card.regionConfirmedAt) return { error: 'Confirm where this card\'s codes work first: check the region above, tick the box and save.' };
   const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

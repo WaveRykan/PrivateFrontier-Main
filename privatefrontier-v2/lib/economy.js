@@ -142,7 +142,11 @@ function cashAvailable(db, userId) { return 0 - journal.balance(db, 'player:' + 
 
 // `order` limits which Token pools may pay (default: the usual spending order). The gift card
 // store passes ['funded'] so only backed, cleared Tokens buy real-world goods.
-function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, deliver, type = 'shop_purchase', note = '', recipientId = null, testOverride = false, order: poolOrder = null }, nowMs = Date.now()) {
+// hold: the item is delivered later by a supplier (Kinguin gift cards, lib/kinguin.js). The
+// payment is taken and kept in deferred:sale:<id> (status 'awaiting_delivery', no revenue yet)
+// until completeHeld (delivered: earned) or releaseHeld (not delivered: paid back exactly as it
+// came). Without hold nothing changes.
+function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, deliver, type = 'shop_purchase', note = '', recipientId = null, testOverride = false, order: poolOrder = null, hold = false }, nowMs = Date.now()) {
   const finance = require('./finance');
   const price = Math.round(Number(priceCents));
   if (!Number.isSafeInteger(price) || price <= 0) return { error: 'This item has no price.' };
@@ -190,6 +194,7 @@ function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 't
     order.status = 'failed'; order.failedAt = now(); order.failReason = String(e.message || e).slice(0, 200);
     return { error: 'The item could not be delivered, so you were not charged.' };
   }
+  if (hold) { order.status = 'awaiting_delivery'; order.held = true; return { ok: true, order }; }
   order.status = 'delivered'; order.deliveredAt = new Date(nowMs).toISOString();
   const moneyIn = order.paidBackedCents + order.paidCashCents;
   if (moneyIn > 0 && !order.deferDays) recognize(db, order, moneyIn);
@@ -228,6 +233,22 @@ function giveBack(db, order, spent, why, actorUserId = null) {
     finance.unspend(db, { entries, backedCents: order.paidBackedCents }, { userId: order.userId, type: 'shop_refund', fromAccount: 'deferred:sale:' + order.id, note: why, actorUserId, idemKey: 'sale:' + order.id + ':refund' });
   }
   order.recognizedCents = 0;
+}
+// A held sale (see sell) was delivered: it becomes an ordinary delivered sale and is earned.
+function completeHeld(db, orderId, nowMs = Date.now()) {
+  const order = sales(db).find((o) => o.id === orderId);
+  if (!order || order.status !== 'awaiting_delivery') return { error: 'This order is not waiting for delivery.' };
+  order.status = 'delivered'; order.deliveredAt = new Date(nowMs).toISOString();
+  recognize(db, order, order.paidBackedCents + order.paidCashCents);
+  return { ok: true, order };
+}
+// A held sale could not be delivered: the payment goes back exactly as it came, once.
+function releaseHeld(db, orderId, why, actorUserId = null) {
+  const order = sales(db).find((o) => o.id === orderId);
+  if (!order || order.status !== 'awaiting_delivery') return { error: 'This order is not waiting for delivery.' };
+  giveBack(db, order, null, String(why || 'Not delivered').slice(0, 160), actorUserId);
+  order.status = 'failed'; order.failedAt = now(); order.failReason = String(why || 'Not delivered').slice(0, 200);
+  return { ok: true, order };
 }
 // Owner refund of a delivered sale: takes the item back (when it can be taken back), returns
 // the payment and reverses any revenue already earned.
@@ -418,4 +439,4 @@ function checkPriceProfitability(db) {
   return est;
 }
 
-module.exports = { shareOf, recordOrderMargin, marginEstimates, actualMargins, alertOwners, checkPriceProfitability, recognizeSale: recognize, OBLIGATIONS, position, fundingProblem, reservedLeft, reserve, release, payFromReserve, sales, sell, recognizeDue, refundSale, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };
+module.exports = { shareOf, recordOrderMargin, marginEstimates, actualMargins, alertOwners, checkPriceProfitability, recognizeSale: recognize, OBLIGATIONS, position, fundingProblem, reservedLeft, reserve, release, payFromReserve, sales, sell, recognizeDue, refundSale, completeHeld, releaseHeld, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };
