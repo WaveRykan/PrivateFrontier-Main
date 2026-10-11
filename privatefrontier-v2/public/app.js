@@ -252,6 +252,8 @@
     wrap.className = 'pf-select';
     sel.parentNode.insertBefore(wrap, sel);
     wrap.appendChild(sel);
+    // The real select stays in the form but is not a Tab stop of its own (the button is).
+    sel.tabIndex = -1;
     if (inline) wrap.classList.add('pf-inline');
     if (sel.classList.contains('tb-period')) wrap.classList.add('pf-compact');
     const btn = document.createElement('button');
@@ -311,6 +313,7 @@
     });
     sel.addEventListener('change', label);
     sel.addEventListener('invalid', () => wrap.classList.add('invalid'));
+    sel.addEventListener('change', () => { if (sel.checkValidity()) wrap.classList.remove('invalid'); });
     new MutationObserver(label).observe(sel, { childList: true, subtree: true, attributes: true });
     label();
   }
@@ -733,7 +736,7 @@
   });
   window.addEventListener('pointerup', () => { if (!down) return; const t = down.track; dragged = moved ? t : null; down = null; setTimeout(() => t.classList.remove('is-dragging'), 0); });
   window.addEventListener('resize', () => updates.forEach((u) => (u.isConnected() ? u() : updates.delete(u))));
-  const init = () => document.querySelectorAll('[data-scroller]:not([data-ready])').forEach((box) => {
+  const init = () => { updates.forEach((u) => { if (!u.isConnected()) updates.delete(u); }); document.querySelectorAll('[data-scroller]:not([data-ready])').forEach((box) => {
     const track = box.querySelector('[data-drag-scroll]');
     if (!track) return;
     box.dataset.ready = '1';
@@ -765,7 +768,7 @@
     const active = track.querySelector('.active,[aria-current="page"]');
     if (active) track.scrollLeft = Math.max(0, active.offsetLeft - (track.clientWidth - active.offsetWidth) / 2);
     update();
-  });
+  }); };
   init();
   document.addEventListener('pf:page', init);
 })();
@@ -863,6 +866,7 @@
   let seq = 0;
   async function go(href, { push = true, scroll = 0, method = 'link' } = {}) {
     const mine = ++seq;
+    const fromPath = shown.split('?')[0];
     const full = (to) => { if (mine === seq) (push ? location.assign(to) : location.replace(to)); };
     if (!canLeave) return full(href);
     barStart();
@@ -902,6 +906,10 @@
     fresh.forEach((n) => document.body.insertBefore(document.adoptNode(n), keepFirst));
     shown = url.pathname + url.search;
     canLeave = true;
+    // Opening another page fades its content in once (styles.css, pf-enter). A tab, filter or
+    // search on the same page (same path, other ?query) swaps in place without fading.
+    document.documentElement.classList.remove('pf-open');
+    if (method !== 'form' && url.pathname !== fromPath) document.querySelector('.main-wrap > main')?.classList.add('pf-enter');
     // Scripts parsed by DOMParser never run; recreate the marked ones in place.
     // (Checked before the swap: a browser hides the nonce attribute once the node is on the page.)
     scripts.forEach((old) => {
@@ -916,6 +924,8 @@
     // pushState does not update CSS :target, so the opened section is marked by hand.
     if (target) { target.classList.add('is-target'); target.scrollIntoView(); } else window.scrollTo(0, scroll || 0);
     document.dispatchEvent(new CustomEvent('pf:page'));
+    // pf:page listeners may tidy the address (replaceState), so the page shown is read again.
+    shown = location.pathname + location.search;
     barDone();
   }
   // A later #section link on the same page moves the browser's own :target; drop the hand mark.
@@ -1094,7 +1104,8 @@
     box.textContent = msgFor(el); box.hidden = false;
     at.classList.add('pf-invalid');
     const first = el.form.querySelector(':invalid');
-    if (first === el) { try { el.focus({ preventScroll: true }); } catch {} at.scrollIntoView({ block: 'nearest' }); }
+    const styled = el.tagName === 'SELECT' && el.parentElement && el.parentElement.classList.contains('pf-select') ? el.parentElement.querySelector('.pf-select-button') : null;
+    if (first === el) { try { (styled || el).focus({ preventScroll: true }); } catch {} at.scrollIntoView({ block: 'nearest' }); }
   }, true);
   const clear = (e) => {
     const el = e.target;

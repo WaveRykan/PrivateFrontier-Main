@@ -379,6 +379,31 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('player', '/fonts/rubik-latin.woff2', 200, (r) => assert.equal(r.headers['content-type'], 'font/woff2'));
   await page('player', '/styles.css', 200, (r) => assert.ok(!r.body.includes('fonts.googleapis.com'), 'no webfont CDN'));
 
+  // Performance audit (October 2026) frontend fixes, checked on the server's own pages.
+  {
+    // A 404 for a signed-in player keeps the full shell: balance, bell and the Wallet pop-up.
+    const r = await request('GET', '/no-such-page-' + Date.now(), { who: 'player' });
+    if (r.status !== 404 || !r.body.includes('id="tokenPop"') || !/class="[^"]*notification-badge/.test(r.body)) problems.push('a signed-in 404 page shows the full shell with the Wallet pop-up and the bell');
+    if (/bluetooth/.test(String(r.headers?.['permissions-policy'] || ''))) problems.push('Permissions-Policy no longer names bluetooth (Chromium warns on every page)');
+    // Each Token package card opens Buy with that package picked.
+    const shop = await request('GET', '/shop?tab=tokens', { who: 'player' });
+    const cards = [...shop.body.matchAll(/<a class="shop-token" href="([^"]+)"/g)].map((m) => m[1]);
+    if (!cards.length || cards.some((h) => !/^\/wallet\?buy=1&amp;package=[\w-]+$/.test(h))) problems.push('every Shop Token package card links to its own package: ' + JSON.stringify(cards));
+    // The match filters are named for screen readers, and the support form labels point at their fields.
+    const m = await request('GET', '/matches', { who: 'player' });
+    for (const name of ['mode', 'region', 'platform']) if (!new RegExp('<select name="' + name + '" aria-label=').test(m.body)) problems.push('matches filter ' + name + ' has an accessible name');
+    const sup = await request('GET', '/support', { who: 'player' });
+    for (const id of ['supportMatchLink', 'supportEvidence', 'supportDetails']) if (!sup.body.includes('for="' + id + '"') || !sup.body.includes('id="' + id + '"')) problems.push('support form label is tied to #' + id);
+    // The opening fade: set for a normal load, never for a reload (lib/html.js layout()).
+    if (!/classList\.add\('pf-open'\)/.test(m.body) || !/type!=='reload'/.test(m.body)) problems.push('pages mark a normal load for the opening fade, and skip reloads');
+    // Settings search: "Shop & VIP prices" opens the page that has that section.
+    const saved = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const entry = require(path.join(SANDBOX, 'lib', 'settingsIndex.js')).indexFor(saved, saved.users.find((u) => u.id === ids.admin.id)).find((x) => x.label === 'Shop & VIP prices');
+    const href = entry && entry.href;
+    const target = href ? await request('GET', href.split('#')[0], { who: 'admin' }) : null;
+    if (!target || target.status !== 200 || !target.body.includes('id="' + href.split('#')[1] + '"')) problems.push('settings search "Shop & VIP prices" opens a page with that section: ' + href);
+  }
+
   // ---- Admin: every admin tab and the staff view of a dispute
   const adminPages = ['/admin', '/admin/players', '/admin/players?filter=flagged&sort=name', '/admin/support', '/admin/support?stage=resolved',
     '/admin/tournaments', '/admin/gift-cards', '/admin/gift-cards?status=disabled', '/admin/platform', '/admin/audit', '/matches/' + ids.disputed];

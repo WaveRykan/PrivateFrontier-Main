@@ -124,6 +124,37 @@ function requestOnly(obj, key, value) {
   Object.defineProperty(obj, key, { value, enumerable: false, configurable: true, writable: true });
 }
 
+// The signed-in shell's per-request details (balance, bell, live matches, staff search): set on
+// every page a signed-in player sees, the 404 page included.
+function decorateViewer(db, user) {
+  // Per-player lookups (lib/store.js) instead of scanning the whole ledger, notification list
+  // and match list on every request. These are for this request's page only: they are set as
+  // non-enumerable, so they are never saved into the player's record (store.REQUEST_ONLY_USER_FIELDS).
+  requestOnly(user, 'balanceCents', balanceOf(db, user.id));
+  const mine = notificationsOf(db, user.id);
+  const unread = mine.filter((n) => !n.readAt);
+  requestOnly(user, 'unreadNotificationsCount', unread.length);
+  // For the bell drop-down. Non-enumerable so it is never written back into db.json.
+  Object.defineProperty(user, 'recentNotifications', {
+    value: mine.slice().sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0)).slice(0, 6),
+    enumerable: false, configurable: true, writable: true
+  });
+  requestOnly(user, 'unreadMatchCount', unread.filter((n) => String(n.type || '').startsWith('match')).length);
+  // Unfinished matches show as "1v1" / "2v2" shortcuts under Matches in the sidebar.
+  // Not saved: lets the page layout check the viewer's staff permissions (footer settings search).
+  Object.defineProperty(user, '_db', { value: db, enumerable: false, configurable: true, writable: true });
+  Object.defineProperty(user, 'activeMatches', {
+    value: matchesOf(db, user.id).filter((m) => OPEN_STATUSES.has(m.status))
+      .slice(-3).map((m) => ({ id: m.id, mode: m.mode + (m.tournamentId || m.source === 'tournament' ? ' Tournament' : ''), status: m.status })),
+    enumerable: false, configurable: true, writable: true
+  });
+  requestOnly(user, 'unreadSupportCount', unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length);
+  requestOnly(user, 'unreadTeamCount', unread.filter((n) => String(n.type || '').startsWith('team')).length);
+  // A copy: the player record never shares an object with the platform settings.
+  const maintenance = db.settings?.maintenance;
+  requestOnly(user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance } : null);
+}
+
 function requireUser(req, res, db) {
   const auth = currentUser(req, db);
   if (!auth.user) {
@@ -160,32 +191,7 @@ function requireUser(req, res, db) {
   const placeChanged = require('./lib/location').observe(auth.user, req);
   // A player with no country chosen gets their connection's country automatically.
   const residenceSet = require('./lib/countries').autoResidence(auth.user, req);
-  // Per-player lookups (lib/store.js) instead of scanning the whole ledger, notification list
-  // and match list on every request. These are for this request's page only: they are set as
-  // non-enumerable, so they are never saved into the player's record (store.REQUEST_ONLY_USER_FIELDS).
-  requestOnly(auth.user, 'balanceCents', balanceOf(db, auth.user.id));
-  const mine = notificationsOf(db, auth.user.id);
-  const unread = mine.filter((n) => !n.readAt);
-  requestOnly(auth.user, 'unreadNotificationsCount', unread.length);
-  // For the bell drop-down. Non-enumerable so it is never written back into db.json.
-  Object.defineProperty(auth.user, 'recentNotifications', {
-    value: mine.slice().sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0)).slice(0, 6),
-    enumerable: false, configurable: true, writable: true
-  });
-  requestOnly(auth.user, 'unreadMatchCount', unread.filter((n) => String(n.type || '').startsWith('match')).length);
-  // Unfinished matches show as "1v1" / "2v2" shortcuts under Matches in the sidebar.
-  // Not saved: lets the page layout check the viewer's staff permissions (footer settings search).
-  Object.defineProperty(auth.user, '_db', { value: db, enumerable: false, configurable: true, writable: true });
-  Object.defineProperty(auth.user, 'activeMatches', {
-    value: matchesOf(db, auth.user.id).filter((m) => OPEN_STATUSES.has(m.status))
-      .slice(-3).map((m) => ({ id: m.id, mode: m.mode + (m.tournamentId || m.source === 'tournament' ? ' Tournament' : ''), status: m.status })),
-    enumerable: false, configurable: true, writable: true
-  });
-  requestOnly(auth.user, 'unreadSupportCount', unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length);
-  requestOnly(auth.user, 'unreadTeamCount', unread.filter((n) => String(n.type || '').startsWith('team')).length);
-  // A copy: the player record never shares an object with the platform settings.
-  const maintenance = db.settings?.maintenance;
-  requestOnly(auth.user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance } : null);
+  decorateViewer(db, auth.user);
   const session = auth.session;
   let sessionChanged = false;
   if (session) {
@@ -618,7 +624,7 @@ function securityHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), display-capture=(), interest-cohort=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), display-capture=(), interest-cohort=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
@@ -2796,7 +2802,9 @@ async function handler(req, res) {
 
   // Unknown address: show the 404 inside the app shell when the visitor is signed in.
   const lost = currentUser(req, db).user;
-  return send(res, 404, views.errorPage({ status: 404, user: lost && lost.discordId && !lost.bannedAt ? lost : null }));
+  const shell = lost && lost.discordId && !lost.bannedAt ? lost : null;
+  if (shell) decorateViewer(db, shell);
+  return send(res, 404, views.errorPage({ status: 404, user: shell }));
 }
 
 // ---------- The front door ----------

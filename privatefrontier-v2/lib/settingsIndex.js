@@ -56,7 +56,7 @@ const PLAYER = [
 
 const STAFF = [
   ['Maintenance switches', 'Admin → Platform', '/admin/platform', 'pause maintenance', 'platform'],
-  ['Shop & VIP prices', 'Admin → Platform → Shop & VIP', '/admin/platform#shop-settings', 'price vip reset unlink sticker streak shield matches at once', 'platform'],
+  ['Shop & VIP prices', 'Admin → Shop → Shop & VIP', '/admin/shop#shop-settings', 'price vip reset unlink sticker streak shield matches at once', 'shop'],
   ['Discord verified role at sign-in', 'Admin → Platform → Sign-in & matches', '/admin/platform#play-settings', 'login verified role', 'platform'],
   ['Hide opponents until ready', 'Admin → Platform → Sign-in & matches', '/admin/platform#play-settings', 'hidden names', 'platform'],
   ['First to choices', 'Admin → Platform → Sign-in & matches', '/admin/platform#play-settings', 'win by 3+2', 'platform'],

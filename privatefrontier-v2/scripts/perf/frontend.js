@@ -1,0 +1,114 @@
+'use strict';
+// Browser regression checks for the frontend fixes of the October 2026 audit. Runs the real
+// server on the preview dummy data (throwaway copy) in Chromium:
+//   - staff pages opened in place again and again do not pile up in memory
+//   - the hidden native <select> behind every styled drop-down is not a Tab stop
+//   - a Copy button keeps its own content (icon, two lines) and never sticks on "Copied"
+//   - countdowns are filled the moment a page is opened in place
+//   - a page whose script tidies the address (Buy pop-up) does not reload itself on a #link
+//   - the pulsing dots and glows run without restyling the page every frame
+// Needs playwright-core and a Chromium (skipped without them).
+//
+//   node scripts/perf/frontend.js
+const fs = require('fs');
+const path = require('path');
+const { sandbox, startServer, stopServer, randomPort } = require('./harness');
+
+let chromium;
+try { ({ chromium } = require('playwright-core')); } catch { try { ({ chromium } = require(path.join(process.env.PLAYWRIGHT_CORE_DIR || '/opt/node-tools/node_modules', 'playwright-core'))); } catch { console.log('playwright-core is not installed: frontend check skipped'); process.exit(0); } }
+const exe = process.env.PW_CHROMIUM || ['/opt/pw-browsers/chromium-1194/chrome-linux/chrome', '/opt/pw-browsers/chromium/chrome-linux/chrome'].find((p) => fs.existsSync(p));
+if (!exe) { console.log('No Chromium found: frontend check skipped'); process.exit(0); }
+
+(async () => {
+  const box = sandbox('pf-frontend-');
+  process.on('exit', box.cleanup);
+  const { db, sessions, ids } = require(path.join(__dirname, '..', '..', 'preview', 'seed.js'))(box.dir);
+  fs.writeFileSync(box.dbFile, JSON.stringify(db));
+  const port = randomPort();
+  const server = await startServer(box.dir, port, { TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: 'frontend-check-secret-0123456789abcdef', PF_TEST_NO_COOLDOWNS: '1' });
+  const base = 'http://127.0.0.1:' + port;
+  const browser = await chromium.launch({ executablePath: exe });
+  const problems = [];
+  let checks = 0;
+  const expect = (ok, text) => { checks++; if (!ok) problems.push(text); };
+  const open = async (who) => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+    await ctx.addCookies([{ name: 'pf_session', value: sessions[who], url: base }]);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    return { ctx, page, cdp: await ctx.newCDPSession(page), errors };
+  };
+  const inPlace = (page, to) => page.evaluate((to) => new Promise((done) => { document.addEventListener('pf:page', () => done(), { once: true }); window.pfGo(to); }), to);
+
+  try {
+    // Staff pages: the section bar used to keep every page it was ever on (about 18 000 nodes more
+    // per move). After the first moves the count must stay flat.
+    {
+      const { ctx, page, cdp, errors } = await open('admin');
+      await page.goto(base + '/admin', { waitUntil: 'load' });
+      const nodes = async () => { await cdp.send('HeapProfiler.collectGarbage'); await page.waitForTimeout(150); return (await cdp.send('Memory.getDOMCounters')).nodes; };
+      for (let i = 0; i < 10; i++) await inPlace(page, i % 2 ? '/admin' : '/admin/players');
+      const at10 = await nodes();
+      for (let i = 0; i < 10; i++) await inPlace(page, i % 2 ? '/admin' : '/admin/players');
+      const at20 = await nodes();
+      expect(at20 - at10 < 5000, `staff pages pile up in memory: ${at10} nodes after 10 moves, ${at20} after 20`);
+      expect(errors.length === 0, 'staff page errors: ' + errors.join('; '));
+      await ctx.close();
+    }
+
+    const { ctx, page, cdp, errors } = await open('player');
+    // The native select is kept for the form but is never a Tab stop of its own.
+    await page.goto(base + '/matches', { waitUntil: 'load' });
+    const stops = await page.evaluate(() => [...document.querySelectorAll('.pf-select > select')].map((s) => s.tabIndex));
+    expect(stops.length > 0 && stops.every((t) => t === -1), 'hidden selects behind styled drop-downs must not be Tab stops: ' + JSON.stringify(stops));
+
+    // The pulsing live-match dot runs on the graphics side: no restyle every frame.
+    {
+      const live = await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').map((a) => a.animationName));
+      expect(!live.includes('pfLivePulse'), 'the live-match dot still animates box-shadow');
+      await cdp.send('Performance.enable');
+      const m = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((x) => [x.name, x.value]));
+      const a = await m(); await page.waitForTimeout(2000); const b = await m();
+      const perSec = (b.RecalcStyleCount - a.RecalcStyleCount) / 2;
+      expect(perSec < 10, `an idle page restyles ${perSec} times a second (a box-shadow or background animation is back)`);
+    }
+
+    // Copy keeps the INVITE tile's icon and two lines, and never sticks on "Copied".
+    if (ids.live1v1) {
+      await page.goto(base + '/matches/' + ids.live1v1, { waitUntil: 'load' });
+      const tile = await page.$('[data-copy] >> visible=true');
+      if (tile) {
+        const before = await tile.evaluate((b) => b.innerHTML);
+        await tile.click(); await page.waitForTimeout(150); await tile.click();
+        await page.waitForTimeout(1400);
+        const after = await tile.evaluate((b) => b.innerHTML);
+        expect(after === before, 'a Copy button must come back exactly as it was: ' + JSON.stringify(after).slice(0, 160));
+      } else problems.push('no Copy button found in the match room');
+    }
+
+    // Countdowns are filled as soon as a page is opened in place.
+    await page.goto(base + '/matches', { waitUntil: 'load' });
+    await inPlace(page, '/tournaments/' + ids.tournament);
+    const counts = await page.evaluate(() => [...document.querySelectorAll('[data-countdown]')].map((el) => el.textContent.trim()));
+    if (counts.length) expect(counts.every(Boolean), 'countdowns blank right after opening a page in place: ' + JSON.stringify(counts));
+
+    // Buy pop-up opened in place tidies the address; a #link afterwards must not reload the page.
+    await page.goto(base + '/shop?tab=tokens', { waitUntil: 'load' });
+    await inPlace(page, '/wallet?buy=1');
+    await page.evaluate(() => document.getElementById('tokenPop')?.close());
+    let fetched = 0;
+    page.on('request', (r) => { if (r.resourceType() === 'fetch' && new URL(r.url()).pathname === '/wallet') fetched++; });
+    await page.evaluate(() => { location.hash = 'tokens-tip'; });
+    await page.waitForTimeout(800);
+    expect(fetched === 0, `a #link after the Buy pop-up reloaded the page in place (${fetched} fetch)`);
+    expect(errors.length === 0, 'player page errors: ' + errors.join('; '));
+    await ctx.close();
+  } finally {
+    await browser.close().catch(() => {});
+    await stopServer(server);
+  }
+  if (problems.length) { console.error('Frontend check FAILED:\n  ' + problems.join('\n  ')); process.exit(1); }
+  console.log(`TokenBlox frontend check passed (${checks} checks)`);
+})().catch((e) => { console.error(e); process.exit(1); });

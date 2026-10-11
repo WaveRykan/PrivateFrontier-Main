@@ -6987,3 +6987,51 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 .kg-act .kg-tick{flex-basis:100%;font-size:12px}
 .kg-act:has(.kg-tick){flex-wrap:wrap}
 @media (max-width:560px){.kg-tiles.kg-books{grid-template-columns:1fr}}
+
+/* ==========================================================================
+   Performance audit (October 2026): same look, less work per frame.
+   Measured with scripts/perf/ux.js; see docs/performance/AUDIT_2026_10.md.
+   ========================================================================== */
+/* The background's dimming sits on each tile instead of on the whole fixed layer. Opacity on
+   .reef-layer made the browser redraw an off-screen copy of the full window on every frame
+   while the tiles drift (desktop scrolling ran at about 40 fps; now 60). */
+.reef-layer{opacity:1}
+.rbx{opacity:calc(var(--o) * .55)}
+.reef-aurora{opacity:.55}
+
+/* Pulsing dots and glows move and fade a layer (transform / opacity, run by the graphics side)
+   instead of animating box-shadow, which made the page restyle and repaint 60 times a second
+   for as long as it was on screen (the live-match dot: 75-105 ms of work every second). */
+.nav-live-match i{position:relative;animation:none}
+.nav-live-match i::after{content:"";position:absolute;inset:0;border-radius:50%;background:rgba(46,230,166,.6);opacity:0;animation:pfRing 1.6s infinite;pointer-events:none}
+.nav-live-match.waiting i::after{content:none}
+.queue-pulse{position:relative;box-shadow:none;animation:none}
+.queue-pulse::after{content:"";position:absolute;inset:0;border-radius:50%;background:rgba(255,196,0,.5);opacity:0;animation:pfRingQueue 1.6s infinite;pointer-events:none}
+@keyframes pfRing{0%{transform:scale(1);opacity:1}70%{transform:scale(2.75);opacity:0}100%{transform:scale(1);opacity:0}}
+@keyframes pfRingQueue{0%{transform:scale(1);opacity:1}70%{transform:scale(2.714);opacity:0}100%{transform:scale(1);opacity:0}}
+.avatar.avatar-border-neon_pulse{box-shadow:0 0 0 3px #00e5ff!important;animation:none;overflow:visible!important;isolation:isolate}
+.avatar.avatar-border-neon_pulse>svg{border-radius:50%;overflow:hidden}
+.avatar.avatar-border-neon_pulse::before,.avatar.avatar-border-neon_pulse::after{content:"";position:absolute;inset:0;border-radius:50%;pointer-events:none;animation:pfFadeOut 2.2s ease-in-out infinite}
+.avatar.avatar-border-neon_pulse::before{box-shadow:0 0 10px rgba(0,229,255,.35)}
+.avatar.avatar-border-neon_pulse::after{box-shadow:0 0 24px rgba(0,229,255,.75);opacity:0;animation-name:pfFadeIn}
+.dsp-alert{position:relative;animation:none}
+.dsp-alert::after{content:"";position:absolute;inset:-1px -1px -1px -4px;border-radius:8px;box-shadow:0 0 18px rgba(229,36,59,.45);opacity:0;animation:pfFadeIn 2s ease-in-out infinite;pointer-events:none}
+@keyframes pfFadeIn{0%,100%{opacity:0}50%{opacity:1}}
+@keyframes pfFadeOut{0%,100%{opacity:1}50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.dsp-alert::after{animation:none;opacity:0}}
+
+/* Opening fade (owner request, October 2026): a page, pop-up or menu fades in once as it opens,
+   160 ms with a 4 px rise. Only the opened container animates, never its children, so tabs,
+   drop-downs, filters, live updates and clicks inside it never fade again. Closing and opening
+   a pop-up again plays it again. html.pf-open is set for a page opened the normal way (not a
+   reload); app.js adds pf-enter when it opens another page in place. Nothing waits for it:
+   the content is already in place when the fade starts. */
+@keyframes pfOpen{from{opacity:0;translate:0 4px}to{opacity:1;translate:none}}
+@media (prefers-reduced-motion:no-preference){
+  html.pf-open .main-wrap>main,.main-wrap>main.pf-enter,
+  dialog[open],.notif-menu[open]>.notif-popover,.mobile-nav[open]>.mobile-nav-panel,.sticker-picker[open]>.sticker-pop{animation:pfOpen .16s cubic-bezier(.2,.7,.3,1)}
+}
+
+/* Support tip dots: the same 8 px dots, with a taller invisible hit area for fingers. */
+.sp-tip-dots button{position:relative}
+.sp-tip-dots button::before{content:"";position:absolute;inset:-12px -3px}
