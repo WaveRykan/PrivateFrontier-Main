@@ -1160,9 +1160,10 @@
     if (on) step.querySelector('.pay-option:not(.is-off)')?.focus();
   };
   const reset = (form) => {
-    const b = form.querySelector('button[type=submit][data-busy-label]');
-    const label = b && b.querySelector('.pay-option-text b');
-    if (b && b.dataset.label) { (label || b).textContent = b.dataset.label; b.disabled = false; b.classList.remove('is-busy'); }
+    form.querySelectorAll('button[type=submit][data-busy-label]').forEach((b) => {
+      const label = b.querySelector('.pay-option-text b');
+      if (b.dataset.label) { (label || b).textContent = b.dataset.label; b.disabled = false; b.classList.remove('is-busy'); }
+    });
     clearTimeout(form._pfCheckoutTimer);
   };
   document.addEventListener('click', (e) => {
@@ -1184,7 +1185,8 @@
   document.addEventListener('submit', (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement) || !form.matches('[data-checkout]') || e.defaultPrevented) return;
-    const b = form.querySelector('button[type=submit][data-busy-label]');
+    // The payment option that was pressed shows the busy text (Card, or one of the Crypto coins).
+    const b = e.submitter?.matches?.('button[type=submit][data-busy-label]') ? e.submitter : form.querySelector('button[type=submit][data-busy-label]');
     const label = b && b.querySelector('.pay-option-text b');
     const box = form.querySelector('.token-pop-error');
     if (box) box.hidden = true;

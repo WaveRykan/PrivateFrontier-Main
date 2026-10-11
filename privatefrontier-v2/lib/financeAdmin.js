@@ -56,6 +56,9 @@ const DEFAULTS = {
   // provider's written approval and identity checks are no longer manual launch blockers; the
   // provider's own requirements still apply, because only a live, approved project takes money.)
   tokenSalesEnabled: false,
+  // Plisio (owner decision, October 2026): the most settled money that may sit at Plisio and
+  // count as business money. 0 until the owner sets it: no Plisio payment settles.
+  plisioHeldCapCents: 0,
   xsollaRequestProfile: 'full' // lib/xsolla.js REQUEST_PROFILES; chosen after the checkout diagnostic
 };
 
@@ -81,7 +84,8 @@ const NUMERIC = [
   ['delayThresholdCents', 'Delay grants from', 100, 10000000, 'usd'],
   ['delayHours', 'Delay length', 24, 168, 'hours'],
   ['mfaWindowMinutes', 'Minutes a two-step code stays valid', 1, 30, 'minutes'],
-  ['staffGrantMaxCents', 'Largest single staff grant (from a funded budget)', 100, 10000000, 'usd']
+  ['staffGrantMaxCents', 'Largest single staff grant (from a funded budget)', 100, 10000000, 'usd'],
+  ['plisioHeldCapCents', 'Plisio: most settled money left at Plisio', 0, 10000000, 'usd']
 ];
 
 function ensure(db) {
