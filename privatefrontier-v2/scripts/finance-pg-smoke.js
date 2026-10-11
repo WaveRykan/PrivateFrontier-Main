@@ -15,7 +15,7 @@ const { spawn, spawnSync, execFileSync } = require('child_process');
 const assert = require('node:assert/strict');
 
 const APP = path.join(__dirname, '..');
-const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'moneyFlow', 'xsolla', 'staleInstance', 'recovery', 'saveDb', 'unavailable', 'timeouts'];
+const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'headOnlyImport', 'moneyFlow', 'xsolla', 'staleInstance', 'recovery', 'saveDb', 'unavailable', 'timeouts'];
 const SCENARIOS = process.env.PG_SMOKE_ONLY ? ALL_SCENARIOS.filter((n) => process.env.PG_SMOKE_ONLY.split(',').includes(n)) : ALL_SCENARIOS;
 
 // ---------------------------------------------------------------- parent: the throwaway server
@@ -228,6 +228,39 @@ async function runChild(name) {
       assert.equal(fsx.commit(db), null, 'ordinary changes still save');
       store.appendLedger(db, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', note: 'x' });
       assert.throws(() => fsx.commit(db), (e) => e.code === 'FINANCE_DB' && /paused/.test(e.message), 'money changes are refused');
+    },
+
+    // db.json was once swapped for an older copy: every entry seal checks out and only the saved
+    // ledger end (data/ledger.head) differs. That is reported (security.verifyLedger's head flag)
+    // but does not stop the first import, which checks the chains themselves.
+    headOnlyImport() {
+      const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-pg-head-'));
+      process.env.PF_QUIET_SECURITY_LOG = '1'; // the reported swap is expected here
+      try {
+        for (const item of ['package.json', 'lib']) fs.cpSync(path.join(APP, item), path.join(sandbox, item), { recursive: true });
+        fs.symlinkSync(path.join(APP, 'node_modules'), path.join(sandbox, 'node_modules'), 'junction');
+        fs.mkdirSync(path.join(sandbox, 'data'));
+        const dbFile = path.join(sandbox, 'data', 'db.json');
+        fs.writeFileSync(dbFile, JSON.stringify(sampleDb()));
+        const sSecurity = require(path.join(sandbox, 'lib', 'security'));
+        sSecurity.useKeyFile(); // the ledger head is kept next to db.json, as on the website
+        const sStore = require(path.join(sandbox, 'lib', 'store'));
+        const sFs = require(path.join(sandbox, 'lib', 'financeStore'));
+        let n = 0;
+        const promo = () => { const d = sStore.loadDb(); sStore.appendLedger(d, { legacySeed: true, userId: 'usr_01', amountCents: 100, type: 'admin_adjustment', note: 'promo ' + (++n) }); sStore.saveDb(d); };
+        let db = sStore.loadDb(); sStore.saveDb(db);
+        promo(); const older = fs.readFileSync(dbFile); promo();
+        fs.writeFileSync(dbFile, older); const t = new Date(Date.now() + 2000); fs.utimesSync(dbFile, t, t);
+        db = sStore.loadDb(); sStore.saveDb(db); promo(); promo();
+        db = sStore.loadDb();
+        const v = sSecurity.verifyLedger(db);
+        assert.equal(v.ok, false, 'the swap stays reported');
+        assert.equal(v.head, true, 'as a problem with the saved end only');
+        assert.ok(sSecurity.integrityCheck(db).some((i) => i.key === 'ledger_tampered' && i.head));
+        assert.equal(sFs.init(db), 'in sync', 'the first import is not refused');
+        assert.equal(Number(sFs.raw('SELECT count(*) AS n FROM fin_ledger').rows[0].n), db.ledger.length, 'every ledger entry was imported');
+        sFs.stop();
+      } finally { fs.rmSync(sandbox, { recursive: true, force: true }); }
     },
 
     // The whole money path, committed step by step, so every database rule is checked on it.

@@ -339,8 +339,12 @@ function verifyLedger(db) {
     if (!ledger[i].seal) return { ok: false, index: i, id: ledger[i].id, reason: 'Transaction ' + (ledger[i].id || '#' + i) + ' was added outside TokenBlox (it has no seal).' };
     if (ledger[i].seal !== entrySeal(i ? ledger[i - 1].seal : '', ledger[i])) return { ok: false, index: i, id: ledger[i].id, reason: 'Transaction ' + ledger[i].id + ' (or one just before it) was changed outside TokenBlox.' };
   }
+  // head: true marks a problem with the saved end point only (data/ledger.head): every entry seal
+  // above checked out. The PostgreSQL import (lib/financeStore) and "Accept current ledger end" use it.
   const head = readLedgerHead();
-  if (ledgerLeftHead(db, head)) return { ok: false, index: head.count - 1, reason: headMismatchText(head) };
+  if (ledgerLeftHead(db, head)) return { ok: false, head: true, index: head.count - 1, reason: headMismatchText(head, Number(head.departures || 0) + 1) };
+  // An earlier departure, recorded but not yet accepted by the owner, stays reported.
+  if (head && head.left) return { ok: false, head: true, index: head.left.count - 1, reason: headMismatchText(head.left, head.departures) };
   return { ok: true, count: ledger.length };
 }
 // True when the ledger no longer continues the head TokenBlox saved last: it got shorter, or the
@@ -350,9 +354,11 @@ function ledgerLeftHead(db, head) {
   const at = (db.ledger || [])[head.count - 1];
   return !at || at.seal !== head.seal;
 }
-function headMismatchText(head) {
-  return 'The ledger is shorter than, or different from, the last one TokenBlox saved (' + head.count + ' transactions on ' + String(head.at || '').slice(0, 16).replace('T', ' ') + ' UTC). db.json may have been replaced by an older copy.';
+function headMismatchText(head, times = 1) {
+  return 'The ledger is shorter than, or different from, the last one TokenBlox saved (' + head.count + ' transactions on ' + String(head.at || '').slice(0, 16).replace('T', ' ') + ' UTC). db.json may have been replaced by an older copy.' + (Number(times) > 1 ? ' This has happened ' + Number(times) + ' times since the owner last accepted the ledger.' : '');
 }
+// One departure is identified by the saved end the ledger left.
+const departureId = (head) => head.count + ':' + head.seal;
 // The newest seal is also written next to db.json (data/ledger.head), so swapping db.json
 // for an older copy (to undo spending) is noticed too.
 function headFile() { return path.join(require('./store').DATA_DIR, 'ledger.head'); }
@@ -361,36 +367,73 @@ function readLedgerHead() {
   try { return JSON.parse(fs.readFileSync(headFile(), 'utf8')); } catch { return null; }
 }
 // The head only moves forward along the same chain. A ledger that got shorter or left the saved
-// head keeps the old head, so the swap is never re-baselined by the next ordinary save: it is
-// recorded as ledger_tampered instead (guardLedgerHead). Deliberate resets clear the head first
-// (clearLedgerHead): "Accept ledger", scripts/restore-backup.js and the automatic restore.
+// head is never silently re-baselined: saveDb first records the departure as ledger_tampered (in
+// the data it then writes, guardLedgerHead), and only after that write does the head move to the
+// ledger's current end, keeping the departure as `left`. So:
+//  - the problem stays reported (verifyLedger, so the integrity check and cash.open) until the
+//    owner accepts the ledger end or another deliberate reset clears the head (clearLedgerHead:
+//    "Accept ledger", "Accept current ledger end", scripts/restore-backup.js, the automatic restore);
+//  - a later rollback leaves the moved head, which is a new departure and is reported again.
 function writeLedgerHead(db) {
   if (!keyFileAllowed) return;
   const prev = readLedgerHead();
-  if (ledgerLeftHead(db, prev)) { guardLedgerHead(db, prev); return; }
   const ledger = db.ledger || [];
+  const now = new Date().toISOString();
+  if (ledgerLeftHead(db, prev)) {
+    // Not recorded in the data just written (the guard runs before the write): keep the old head,
+    // so the next save records it.
+    if (db.securityState?.headDeparture !== departureId(prev)) return;
+    let n = ledger.length;
+    while (n > 0 && !ledger[n - 1].seal) n--;
+    putLedgerHead({ count: n, seal: n ? ledger[n - 1].seal : '', at: now, left: { count: prev.count, seal: prev.seal, at: prev.at }, departures: Number(prev.departures || 0) + 1, firstLeftAt: prev.firstLeftAt || now });
+    return;
+  }
   const last = ledger[ledger.length - 1];
   if (!last?.seal) return;
   if (prev && prev.count === ledger.length && prev.seal === last.seal) return;
-  // Temp file + rename, so a cut-off write can never leave a head that silently disables the check.
+  // An unaccepted departure travels with the head until the owner accepts it.
+  const incident = prev && prev.left ? { left: prev.left, departures: prev.departures, firstLeftAt: prev.firstLeftAt } : {};
+  putLedgerHead({ count: ledger.length, seal: last.seal, at: now, ...incident });
+}
+// Temp file + rename, so a cut-off write can never leave a head that silently disables the check.
+function putLedgerHead(head) {
   const tmp = headFile() + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify({ count: ledger.length, seal: last.seal, at: new Date().toISOString() }), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify(head), { mode: 0o600 });
   fs.renameSync(tmp, headFile());
 }
 function ledgerHeadExists() { return Boolean(readLedgerHead()); }
 function clearLedgerHead() { try { fs.rmSync(headFile(), { force: true }); } catch {} }
-// Called by saveDb before it writes: a ledger that left the saved head is reported at once (once,
-// like the integrity check does, with the same automatic pause), so the record is in that save.
+// Called by saveDb before it writes, and by runIntegrity: a ledger that left the saved head is
+// reported at once (with the same automatic pause as the integrity check), so the record is in
+// that save. Each departure is reported once (db.securityState.headDeparture), whatever was
+// reported before: a second rollback after an earlier one is a new departure from the moved head.
 function guardLedgerHead(db, head = readLedgerHead()) {
   if (!keyFileAllowed || !ledgerLeftHead(db, head)) return false;
   db.securityState = db.securityState && typeof db.securityState === 'object' ? db.securityState : {};
+  if (db.securityState.headDeparture === departureId(head)) return false;
+  const issue = { key: 'ledger_tampered', severity: 'critical', head: true, text: headMismatchText(head, Number(head.departures || 0) + 1) };
   const known = Array.isArray(db.securityState.knownIssues) ? db.securityState.knownIssues : [];
-  if (known.includes('ledger_tampered')) return false;
-  const issue = { key: 'ledger_tampered', severity: 'critical', text: headMismatchText(head) };
-  db.securityState.knownIssues = [...known, issue.key].slice(-500);
+  db.securityState.headDeparture = departureId(head);
+  db.securityState.knownIssues = [...known.filter((k) => k !== issue.key), issue.key].slice(-500);
   db.securityState.lastIssues = [issue, ...(db.securityState.lastIssues || []).filter((i) => i.key !== issue.key)].slice(0, 50);
   reportIssue(db, issue);
   return true;
+}
+// "Accept current ledger end" (Admin -> Security, owner): every entry seal checks out and only the
+// saved end point differs (db.json was replaced by an older copy, or a save wrote an older copy).
+// The ledger's current last entry becomes the saved end. No entry is changed or sealed again, so
+// this is allowed with paid Tokens and real-money records too. The route records the audit entry
+// and the security event, then runs the integrity check again.
+function acceptLedgerHead(db) {
+  if (!hasPermanentKey()) return { error: 'The ledger seal key is not available, so the ledger cannot be checked.' };
+  const v = verifyLedger(db);
+  if (v.ok) return { error: 'The ledger already ends where TokenBlox last saved it.' };
+  if (!v.head) return { error: 'A transaction seal does not check out (' + v.reason + '), so the ledger end cannot be accepted.' };
+  const before = readLedgerHead();
+  clearLedgerHead();
+  writeLedgerHead(db);
+  if (db.securityState) delete db.securityState.headDeparture;
+  return { ok: true, before, after: readLedgerHead() };
 }
 // The owner accepts the current ledger after checking it (Admin -> Security): every entry is
 // sealed again from scratch. Recorded in the audit log by the route.
@@ -419,7 +462,7 @@ function integrityCheck(db, nowMs = Date.now()) {
   if (!hasPermanentKey()) add('ledger_key_unavailable', 'high', 'The ledger seal key (LEDGER_SECRET or data/ledger.key) could not be loaded, so transactions are neither sealed nor checked.');
   else {
     const seal = verifyLedger(db);
-    if (!seal.ok) add('ledger_tampered', 'critical', seal.reason);
+    if (!seal.ok) issues.push({ key: 'ledger_tampered', severity: 'critical', text: seal.reason, ...(seal.head ? { head: true } : {}) });
   }
   const sum = (list) => list.reduce((s, e) => s + Number(e.amountCents || 0), 0);
   const byKey = new Map();
@@ -534,6 +577,8 @@ function reportIssue(db, issue) {
 // Runs the checker, records new problems once and, if the ledger was edited by hand, pauses
 // Token transactions until the owner looks at it (switch on Admin -> Security).
 function runIntegrity(db) {
+  // A ledger that left its saved head is recorded by the guard (once per departure), never twice.
+  guardLedgerHead(db);
   const issues = integrityCheck(db);
   db.securityState = db.securityState && typeof db.securityState === 'object' ? db.securityState : {};
   const seen = new Set(db.securityState.knownIssues || []);
@@ -662,6 +707,6 @@ module.exports = { crossSiteNavigation,
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
   filterRequest, sameOriginRequest, readBody, serialize, queueLength, connectionCount, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
-  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, clearLedgerHead, guardLedgerHead, resealLedger, resealAllowed, derivedKey,
+  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, clearLedgerHead, guardLedgerHead, acceptLedgerHead, resealLedger, resealAllowed, derivedKey,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders
 };

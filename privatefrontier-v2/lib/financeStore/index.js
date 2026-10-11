@@ -116,12 +116,14 @@ function remember(d) {
   state.lastCommitAt = new Date().toISOString();
 }
 
-// Seals of a whole chain, checked before anything is imported (needs the ledger key).
+// Seals of a whole chain, checked before anything is imported (needs the ledger key). A problem
+// with the saved end point only (verifyLedger's head flag: every entry seal checks out) does not
+// stop the import; it stays reported by the integrity check until the owner accepts it.
 function verifyChains(db) {
   const security = require('./../security');
   if (!security.hasPermanentKey()) return '';
   const v = security.verifyLedger(db);
-  if (!v.ok && !/head/i.test(v.reason || '')) return v.reason;
+  if (!v.ok && !v.head) return v.reason;
   const j = require('./../journal').verify(db).filter((i) => i.severity === 'critical');
   return j.length ? j[0].text : '';
 }
