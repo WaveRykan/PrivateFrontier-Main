@@ -92,7 +92,10 @@ const { chromium, exe } = require('./browser')('frontend check');
     {
       const { ctx, page, cdp, errors } = await open('admin');
       await page.goto(base + '/admin', { waitUntil: 'load' });
-      const nodes = async () => { await cdp.send('HeapProfiler.collectGarbage'); await page.waitForTimeout(150); return (await cdp.send('Memory.getDOMCounters')).nodes; };
+      // The lowest of a few readings after forced garbage collection: on a slow machine one pass
+      // can still count the page that was just replaced. A real leak grows on every move, so it
+      // still shows in the lowest reading.
+      const nodes = async () => { let low = Infinity; for (let r = 0; r < 4; r++) { await cdp.send('HeapProfiler.collectGarbage'); await page.waitForTimeout(250); low = Math.min(low, (await cdp.send('Memory.getDOMCounters')).nodes); } return low; };
       for (let i = 0; i < 10; i++) await inPlace(page, i % 2 ? '/admin' : '/admin/players');
       const at10 = await nodes();
       for (let i = 0; i < 10; i++) await inPlace(page, i % 2 ? '/admin' : '/admin/players');
