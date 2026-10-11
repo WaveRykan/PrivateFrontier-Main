@@ -46,12 +46,43 @@ offered).
 | Callbacks arriving out of order (a late "pending" after "completed") | Credited from the paid notice |
 | Plisio says paid but its signed notice never arrives | Not credited; the owner is told after 30 minutes |
 | Money arrives after the order already expired | Not credited, not shown as paid; the owner is told to return it |
+| Plisio called the invoice expired, then paid, before the job ran | Not credited automatically (the coin amount was set at the old rate); flagged for the owner |
+| One order's answer cannot be applied (an error) | Only that order is skipped and flagged; the other orders are still credited |
 | Invoice still open after 3 days | The owner is told once; it is no longer checked |
 | Forged or changed callback | Refused (422) and logged as a security event |
 | Coming back to the website ("To the site") | Shows the order; credits nothing |
 
 Never called: Plisio withdrawals, mass withdrawals, exchanges, deposits. Refunds are done by
 hand in Plisio. Cash-prize matches and withdrawals are unchanged (still closed).
+
+## Plisio's fee
+
+Plisio's own fee table says, for Tether (USDT) ERC-20: "minimum $0.5 up to 0.5%". So on small
+USDT invoices the fee is the **$0.50 minimum**, not 0.5% (0.5% of $3 would be only $0.015). On
+the owner's $3 invoice that is the 0.50 USDT seen: 3.00 USDT for the order plus 0.50 USDT, added
+to the buyer's total because the shop is set to "client pays" (Plisio → API settings →
+*Commission paid by*). With "shop pays", the buyer pays 3.00 and Plisio keeps 0.50 of it.
+
+TokenBlox never assumes a fee. It reads Plisio's figures from the signed paid notice
+(`invoice_commission`, `invoice_sum`, `invoice_total_sum`, `source_rate`) and works out who paid
+(`plisio.reconcileFee`):
+
+| Case | Plisio's figures | TokenBlox books |
+|---|---|---|
+| Buyer pays (client) | `invoice_sum` = the order's value in the coin, `invoice_total_sum` = sum + commission | nothing: the full order total is due from Plisio; the order page shows the buyer's fee |
+| TokenBlox pays (shop) | `invoice_total_sum` = the order's value, `invoice_sum` = total − commission | `expense:provider_fees` + fee, `provider:plisio:clearing` − fee (journal `payment_fee`, once per order) |
+| No commission | commission 0 | nothing |
+| Missing or inconsistent figures | — | no fee; flagged to the owner (`plisio_fee_unknown`) |
+
+The fee in dollars is the order total × commission ÷ the coin amount it was taken from, so the
+coin's exchange rate does not matter (works for BTC too). Plisio's `source_rate` is rounded, so
+a sum only counts as matching within the rate's precision; when the commission is too small to
+tell the two cases apart at that precision (e.g. a tiny percentage on a large BTC order), the fee
+is "unknown" and flagged rather than guessed. Percentage and minimum fees need no
+special handling: the commission is what Plisio reports. The player always gets exactly the
+package's Tokens with full $1 backing; a fee only lowers TokenBlox's margin (`order.margin`,
+which raises the usual negative-margin alert). If a settlement step is added later, it moves only
+what is left in clearing and does not book the fee again (`order.feeBookedCents`).
 
 ## Railway environment variables
 
@@ -63,7 +94,8 @@ hand in Plisio. Cash-prize matches and withdrawals are unchanged (still closed).
 
 Optional: `PLISIO_EXPIRE_MIN` (invoice lifetime in minutes, default 60), `PLISIO_CALLBACK_IPS`
 (comma list of addresses allowed to send callbacks; Plisio does not publish its addresses, so
-leave it empty), `PLISIO_API_BASE` (default `https://api.plisio.net/api/v1`). The secret key is
+leave it empty), `PLISIO_API_BASE` (default `https://api.plisio.net/api/v1`; in production only an
+`https://api.plisio.net/` address is accepted, since the key travels in the request). The secret key is
 never sent to the browser, never stored in the database and is removed from any logged error.
 
 ## Plisio dashboard (your Custom API website)

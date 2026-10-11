@@ -54,7 +54,8 @@ function config() {
   const expire = Math.round(Number(env.PLISIO_EXPIRE_MIN || 60));
   return {
     secretKey: String(env.PLISIO_SECRET_KEY || ''),
-    apiBase: String(env.PLISIO_API_BASE || 'https://api.plisio.net/api/v1').replace(/\/+$/, ''),
+    // The key travels in the query, so production only ever talks to Plisio's own https host.
+    apiBase: (env.NODE_ENV === 'production' && !/^https:\/\/api\.plisio\.net\//.test(String(env.PLISIO_API_BASE || '') + '/') ? '' : String(env.PLISIO_API_BASE || '')).replace(/\/+$/, '') || 'https://api.plisio.net/api/v1',
     ownerTest: on(env.PLISIO_OWNER_TEST),
     expireMin: Number.isFinite(expire) ? Math.min(1440, Math.max(10, expire)) : 60,
     publicUrl: String(env.PUBLIC_URL || env.PRIVATEFRONTIER_URL || '').replace(/\/+$/, ''),
@@ -101,7 +102,7 @@ async function call(pathname, params, { fetchImpl = globalThis.fetch, timeoutMs 
   } finally { clearTimeout(timer); }
 }
 // Plisio's error text, never including the key (it is only ever in the query we send).
-const plisioError = (r) => String(r?.json?.data?.message || r?.json?.data?.name || ('HTTP ' + r?.status)).replace(/api_key=[^&\s]+/g, 'api_key=…').slice(0, 200);
+const plisioError = (r) => { const key = config().secretKey; let t = String(r?.json?.data?.message || r?.json?.data?.name || ('HTTP ' + r?.status)).replace(/api_key=[^&\s]+/g, 'api_key=…'); if (key) t = t.split(key).join('…'); return t.slice(0, 200); };
 
 function callbackUrl() { return config().publicUrl + '/api/payments/webhook/plisio?json=true'; }
 // The invoice request for an order: the order's exact USD total, payable only in the chosen
@@ -182,7 +183,7 @@ function receiveCallback(db, raw, headers, ip) {
   // An invoice TokenBlox did not create for this order (a switched currency makes a new one,
   // pointing back with switch_id) is kept for the owner, never credited automatically.
   const ours = txnId === order.plisio.txnId;
-  const n = { provider: 'plisio', txid: txnId, orderId, status: short(data.status, 30), amount: short(data.amount, 40), currency: short(data.currency, 20), psysCid: short(data.psys_cid, 20), sourceCurrency: short(data.source_currency, 10), sourceAmount: short(data.source_amount, 20), invoiceTotalSum: short(data.invoice_total_sum, 40), invoiceSum: short(data.invoice_sum, 40), commission: short(data.invoice_commission, 40), pendingAmount: short(data.pending_amount, 40), confirmations: short(data.confirmations, 10), switchId: short(data.switch_id, 64), ours };
+  const n = { provider: 'plisio', txid: txnId, orderId, status: short(data.status, 30), amount: short(data.amount, 40), currency: short(data.currency, 20), psysCid: short(data.psys_cid, 20), sourceCurrency: short(data.source_currency, 10), sourceAmount: short(data.source_amount, 20), invoiceTotalSum: short(data.invoice_total_sum, 40), invoiceSum: short(data.invoice_sum, 40), commission: short(data.invoice_commission, 40), sourceRate: short(data.source_rate, 40), pendingAmount: short(data.pending_amount, 40), confirmations: short(data.confirmations, 10), switchId: short(data.switch_id, 64), ours };
   const list = notices(db);
   const same = list.find((x) => x.provider === 'plisio' && x.txid === txnId && x.status === n.status && x.amount === n.amount && x.confirmations === n.confirmations);
   if (same) return { status: 200, message: 'Already recorded.', save: false };
@@ -227,6 +228,9 @@ function decide(db, order, op) {
   const last = latestNotice(db, order);
   if (FAILED.includes(status)) { const got = last ? units(last.amount) : null; return { fail: status, partial: got !== null && got > 0n ? last.amount + ' ' + k.psys : null }; }
   if (!PAID.includes(status)) return { wait: 'Unknown Plisio status ' + status + '.' };
+  // Paid after Plisio itself had called the invoice expired: the coin amount was fixed at the old
+  // rate, so the owner checks it instead of an automatic credit.
+  if (notices(db).some((x) => x.provider === 'plisio' && x.txid === p.txnId && x.ours && x.status === 'expired')) return { review: 'Plisio reported this invoice expired before calling it paid. Check the payment and the rate in Plisio.' };
   const n = latestNotice(db, order, { paidOnly: true });
   if (!n) return { wait: 'Plisio says paid; waiting for its signed notice with the amounts.', paidNoNotice: true };
   const received = units(n.amount);
@@ -236,7 +240,59 @@ function decide(db, order, op) {
   const due = units(p.invoiceTotalSum) ?? units(n.invoiceTotalSum);
   if (due === null || received === null) return { review: 'Plisio did not report the amounts.' };
   if (received < due) return { review: 'Underpaid: received ' + n.amount + ' ' + k.psys + ' of ' + (p.invoiceTotalSum || n.invoiceTotalSum) + '.' };
-  return { event: { provider: 'plisio', eventId: 'plisio:' + p.txnId + ':paid', type: 'captured', orderId: order.id, txnId: p.txnId, amountCents: Number(order.totalCents || order.priceCents), currency: 'USD', feeCents: 0 }, overpaid: status === 'mismatch' || received > due ? n.amount + ' ' + k.psys + ' received for ' + (p.invoiceTotalSum || n.invoiceTotalSum) : null };
+  return { notice: n, event: { provider: 'plisio', eventId: 'plisio:' + p.txnId + ':paid', type: 'captured', orderId: order.id, txnId: p.txnId, amountCents: Number(order.totalCents || order.priceCents), currency: 'USD', feeCents: 0 }, overpaid: status === 'mismatch' || received > due ? n.amount + ' ' + k.psys + ' received for ' + (p.invoiceTotalSum || n.invoiceTotalSum) : null };
+}
+
+// Plisio's commission on one paid invoice, from Plisio's own figures in its signed notice
+// (invoice_commission, invoice_sum, invoice_total_sum, source_rate). Nothing is assumed: when a
+// figure is missing or they do not add up, the fee is "unknown" and the owner is told.
+//   Plisio: "shop pays commission: invoice_sum = amount - commission, invoice_total_sum = amount;
+//            client pays commission: invoice_sum = amount, invoice_total_sum = commission + sum".
+// The order's value in the coin (source_amount x source_rate) tells which case it is: if it is
+// the invoice_sum, the buyer paid the commission on top (TokenBlox's cost is 0); if it is the
+// invoice_total_sum, TokenBlox paid it, and its cost is the order total x commission / total sum
+// (a share of the order, so the coin's exchange rate does not matter). Percentage and minimum
+// fees (USDT ERC-20: 0.5%, at least $0.50) need no special case: the commission is what Plisio
+// reports. Returns { status: 'ok', payer: 'client' | 'shop' | 'none', feeCents, buyerFeeCents,
+// commission, coin } or { status: 'unknown', reason }.
+function reconcileFee(order, n) {
+  const total = Number(order.totalCents || order.priceCents);
+  const k = coin(order.cryptoCoin) || {};
+  const rate = units(n?.sourceRate), sum = units(n?.invoiceSum), due = units(n?.invoiceTotalSum), comm = units(n?.commission);
+  if (rate === null || sum === null || due === null || comm === null || rate <= 0n || sum <= 0n || due <= 0n || !(total > 0)) return { status: 'unknown', reason: 'Plisio did not report the commission, the sums and the rate for this invoice.' };
+  if (sum + comm !== due) return { status: 'unknown', reason: 'Plisio\'s figures do not add up (' + n.invoiceSum + ' + ' + n.commission + ' is not ' + n.invoiceTotalSum + ' ' + (k.psys || '') + ').' };
+  const base = { coin: k.psys || null, commission: n.commission, invoiceSum: n.invoiceSum, invoiceTotalSum: n.invoiceTotalSum, sourceRate: n.sourceRate };
+  if (comm === 0n) return { status: 'ok', payer: 'none', feeCents: 0, buyerFeeCents: 0, ...base };
+  const value = rate * BigInt(total) / 100n;
+  const off = (a) => (a > value ? a - value : value - a);
+  const share = (num, den) => Number((BigInt(total) * num * 2n + den) / (den * 2n));
+  // source_rate is rounded, so the order's value in the coin is only known to within one step of
+  // its last digit (times the order total). A sum "matches" within that plus a quarter of the
+  // commission. When the commission is too small to tell the two sums apart at that precision, or
+  // both or neither match, who paid is unclear and nothing is guessed.
+  const dec = (String(n.sourceRate).split('.')[1] || '').length;
+  const slack = (10n ** BigInt(Math.max(0, 18 - dec)) * BigInt(total) + 99n) / 100n;
+  const tol = slack + comm / 4n;
+  const client = off(sum) <= tol, shop = off(due) <= tol;
+  if (comm > 2n * tol && client && !shop) return { status: 'ok', payer: 'client', feeCents: 0, buyerFeeCents: share(comm, sum), ...base };
+  if (comm > 2n * tol && shop && !client) return { status: 'ok', payer: 'shop', feeCents: Math.min(total - 1, share(comm, due)), buyerFeeCents: 0, ...base };
+  return { status: 'unknown', reason: 'Neither of Plisio\'s sums matches the order total at Plisio\'s rate, so who paid the commission is unclear.' };
+}
+// Books Plisio's commission for a credited order once: TokenBlox's own cost moves from the
+// money clearing at Plisio to expense:provider_fees. The player's Tokens and their backing are
+// not touched. A fee the buyer paid on top never enters TokenBlox's books.
+function bookFee(db, order, n, nowMs = Date.now()) {
+  if (order.plisio?.fee?.status === 'ok') return order.plisio.fee;
+  const fee = { ...reconcileFee(order, n), at: new Date(nowMs).toISOString() };
+  if (fee.status === 'ok' && fee.feeCents > 0) require('./journal').post(db, { kind: 'payment_fee', idemKey: 'order:' + order.id + ':fee', refs: { orderId: order.id, provider: 'plisio' }, lines: [{ account: 'expense:provider_fees', currency: 'USD', amount: fee.feeCents }, { account: 'provider:plisio:clearing', currency: 'USD', amount: -fee.feeCents }] });
+  order.plisio.fee = fee;
+  if (fee.status !== 'ok') { flagOwner(db, order, 'plisio_fee_unknown', 'Order ' + order.id + ': ' + fee.reason + ' No fee was booked; check the commission in Plisio.'); return fee; }
+  // Booked here, so a later settlement of this order does not book it again.
+  order.feeBookedCents = fee.feeCents;
+  order.feeCents = fee.feeCents;
+  const total = Number(order.totalCents || order.priceCents);
+  require('./economy').recordOrderMargin(db, order, { settlementCents: total - fee.feeCents - Number(order.taxCents || 0), source: 'plisio_invoice' });
+  return fee;
 }
 
 // Background job (payout tick). Network calls happen outside the one-at-a-time request queue;
@@ -263,39 +319,55 @@ async function sync(loadDb, saveDb, opts = {}) {
   const answers = [];
   for (const [oid, txnId] of todo) { try { answers.push({ oid, txnId, op: await getOperation(txnId, opts) }); } catch (e) { answers.push({ oid, txnId, op: null, err: String(e.message || e).slice(0, 80) }); } }
   if (!answers.length) return { checked: 0, applied: 0 };
-  // 3. Apply what Plisio confirmed.
-  return security.serialize(async () => {
-    const db = loadDb(), payments = require('./payments');
-    let applied = 0;
-    for (const a of answers) {
-      const order = (db.finance?.orders || []).find((o) => o.id === a.oid);
-      if (!order || order.status !== 'created' || order.plisio?.txnId !== a.txnId) continue;
-      order.plisio.checkedAt = new Date(nowMs).toISOString();
-      if (a.op?.status) order.plisio.apiStatus = String(a.op.status).slice(0, 30);
-      const d = decide(db, order, a.op);
-      for (const n of notices(db)) if (n.provider === 'plisio' && n.orderId === order.id && n.state === 'pending') { n.state = 'checked'; n.checkedAt = new Date(nowMs).toISOString(); }
-      // Plisio says paid but its signed notice with the amounts never came (a wrong Status URL?):
-      // after 30 minutes the owner is told once; the order keeps being checked.
-      if (d.paidNoNotice) {
-        order.plisio.paidSeenAt = order.plisio.paidSeenAt || new Date(nowMs).toISOString();
-        if (!order.plisio.noNoticeFlagged && nowMs - Date.parse(order.plisio.paidSeenAt) >= 30 * 60000) { order.plisio.noNoticeFlagged = new Date(nowMs).toISOString(); flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': Plisio says paid, but its signed notice with the amounts has not arrived. Check the Status URL in Plisio. No Tokens were added yet.'); }
-      }
-      if (d.event) {
-        const r = payments.applyVerified(db, 'plisio', d.event, nowMs);
-        if (r.applied) { applied++; order.plisio.status = 'completed'; delete order.plisio.review; }
-        if (d.overpaid) flagOwner(db, order, 'plisio_overpaid', 'Order ' + order.id + ' was overpaid (' + d.overpaid + '). The Tokens for the order were added; return the difference in Plisio by hand if needed.');
-      } else if (d.fail) {
-        payments.applyVerified(db, 'plisio', { provider: 'plisio', eventId: 'plisio:' + a.txnId + ':' + d.fail.replace(/\s+/g, '_'), type: 'failed', orderId: order.id, txnId: a.txnId, amountCents: Number(order.totalCents || order.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
-        order.plisio.status = d.fail;
-        if (d.partial) flagOwner(db, order, 'plisio_partial_payment', 'Order ' + order.id + ' ended ' + d.fail + ' after ' + d.partial + ' arrived. No Tokens were added; return the money in Plisio by hand.');
-      } else if (d.review && order.plisio.review !== d.review) {
-        order.plisio.review = d.review;
-        flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': ' + d.review + ' No Tokens were added.');
-      }
+  // 3. Apply what Plisio confirmed, one order per step: a failure drops only that order's changes
+  //    (the queue discards them), the owner is told, and the other orders still go through.
+  const payments = require('./payments');
+  let applied = 0;
+  for (const a of answers) {
+    try {
+      applied += await security.serialize(async () => { const db = loadDb(); const r = applyAnswer(db, payments, a, nowMs); saveDb(db); return r; });
+    } catch (e) {
+      const why = String(e?.message || e).slice(0, 120);
+      await security.serialize(async () => {
+        const db = loadDb(), order = (db.finance?.orders || []).find((o) => o.id === a.oid);
+        if (!order?.plisio) return;
+        order.plisio.checkedAt = new Date(nowMs).toISOString();
+        flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': checking Plisio\'s answer failed (' + why + '). No Tokens were added; check it in Plisio.');
+        saveDb(db);
+      }).catch(() => {});
     }
-    saveDb(db);
-    return { checked: answers.length, applied };
-  });
+  }
+  return { checked: answers.length, applied };
+}
+function applyAnswer(db, payments, a, nowMs) {
+  const order = (db.finance?.orders || []).find((o) => o.id === a.oid);
+  if (!order || order.status !== 'created' || order.plisio?.txnId !== a.txnId) return 0;
+  let applied = 0;
+  order.plisio.checkedAt = new Date(nowMs).toISOString();
+  if (a.op?.status) order.plisio.apiStatus = String(a.op.status).slice(0, 30);
+  const d = decide(db, order, a.op);
+  for (const n of notices(db)) if (n.provider === 'plisio' && n.orderId === order.id && n.state === 'pending') { n.state = 'checked'; n.checkedAt = new Date(nowMs).toISOString(); }
+  // Plisio says paid but its signed notice with the amounts never came (a wrong Status URL?):
+  // after 30 minutes the owner is told once; the order keeps being checked.
+  if (d.paidNoNotice) {
+    order.plisio.paidSeenAt = order.plisio.paidSeenAt || new Date(nowMs).toISOString();
+    if (!order.plisio.noNoticeFlagged && nowMs - Date.parse(order.plisio.paidSeenAt) >= 30 * 60000) { order.plisio.noNoticeFlagged = new Date(nowMs).toISOString(); flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': Plisio says paid, but its signed notice with the amounts has not arrived. Check the Status URL in Plisio. No Tokens were added yet.'); }
+  }
+  if (d.event) {
+    const r = payments.applyVerified(db, 'plisio', d.event, nowMs);
+    if (r.applied) { applied++; order.plisio.status = 'completed'; delete order.plisio.review; }
+    // A problem with the fee never undoes the credit: the owner is told and checks the fee.
+    if (order.status === 'captured') { try { bookFee(db, order, d.notice, nowMs); } catch (e) { order.plisio.fee = { status: 'unknown', reason: 'booking failed', at: new Date(nowMs).toISOString() }; flagOwner(db, order, 'plisio_fee_unknown', 'Order ' + order.id + ': booking Plisio\'s fee failed (' + String(e?.message || e).slice(0, 120) + '). No fee was booked; check the commission in Plisio.'); } }
+    if (d.overpaid) flagOwner(db, order, 'plisio_overpaid', 'Order ' + order.id + ' was overpaid (' + d.overpaid + '). The Tokens for the order were added; return the difference in Plisio by hand if needed.');
+  } else if (d.fail) {
+    payments.applyVerified(db, 'plisio', { provider: 'plisio', eventId: 'plisio:' + a.txnId + ':' + d.fail.replace(/\s+/g, '_'), type: 'failed', orderId: order.id, txnId: a.txnId, amountCents: Number(order.totalCents || order.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
+    order.plisio.status = d.fail;
+    if (d.partial) flagOwner(db, order, 'plisio_partial_payment', 'Order ' + order.id + ' ended ' + d.fail + ' after ' + d.partial + ' arrived. No Tokens were added; return the money in Plisio by hand.');
+  } else if (d.review && order.plisio.review !== d.review) {
+    order.plisio.review = d.review;
+    flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': ' + d.review + ' No Tokens were added.');
+  }
+  return applied;
 }
 function flagOwner(db, order, type, detail) {
   const f = require('./financeAdmin').ensure(db);
@@ -305,4 +377,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };
+module.exports = { reconcileFee, bookFee, COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };

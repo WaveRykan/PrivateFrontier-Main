@@ -63,7 +63,7 @@ function signed(fields, secret = SECRET) {
   return JSON.stringify(body);
 }
 function callbackFor(order, status, amount, extra = {}) {
-  return { txn_id: order.plisio.txnId, ipn_type: 'invoice', merchant: 'TokenBlox', merchant_id: '6650aa', amount, currency: order.plisio.psys, order_number: order.id, order_name: 'TokenBlox Tokens', confirmations: '1', status, source_currency: 'USD', source_amount: (order.totalCents / 100).toFixed(2), source_rate: '0.00001600', comment: '', invoice_commission: '0.00000080', invoice_sum: '0.00016000', invoice_total_sum: order.plisio.invoiceTotalSum, ...extra };
+  return { txn_id: order.plisio.txnId, ipn_type: 'invoice', merchant: 'TokenBlox', merchant_id: '6650aa', amount, currency: order.plisio.psys, order_number: order.id, order_name: 'TokenBlox Tokens', confirmations: '1', status, source_currency: 'USD', source_amount: (order.totalCents / 100).toFixed(2), comment: '', ...(order.plisio.psys === 'USDT' ? { source_rate: '1.000000', invoice_commission: '0.050000', invoice_sum: '10.000000' } : { source_rate: '0.00001600', invoice_commission: '0.00000080', invoice_sum: '0.00016000' }), invoice_total_sum: order.plisio.invoiceTotalSum, ...extra };
 }
 // Stand-in for Plisio's API (fetchImpl): records every call, answers from `ops`.
 function fakeApi() {
@@ -182,6 +182,9 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
   } });
   await scenario('paid in full (USDT ERC-20)', { coin: 'USDT', api: 'completed', callbacks: [['completed', '10.050000']], expect: (db, o, t) => { eq(t, 1000, 'USDT credited'); } });
   await scenario('overpaid (mismatch)', { api: 'mismatch', callbacks: [['mismatch', '0.00020000']], expect: (db, o, t) => { eq(t, 1000, 'the order\'s Tokens, not more'); ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_overpaid'), 'the owner is told to return the difference'); } });
+  // Expired first (the job had not run yet), then Plisio calls it paid: the coin amount was fixed
+  // at the old rate, so it is never credited automatically (security review, late payments).
+  await scenario('expired notice, then paid before the job ran', { api: 'completed', callbacks: [['expired', '0'], ['completed', '0.00016080']], expect: (db, o, t) => { eq([o.status, t], ['created', 0], 'not credited'); ok(/expired before/.test(o.plisio.review || ''), 'sent to the owner for review'); } });
   await scenario('underpaid but marked completed (tolerance)', { api: 'completed', callbacks: [['completed', '0.00015000']], expect: (db, o, t) => { eq(t, 0, 'a short payment never buys Tokens'); ok(/Underpaid/.test(o.plisio.review), 'flagged for the owner'); ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_review')); } });
   await scenario('expired with a partial payment', { api: 'expired', callbacks: [['expired', '0.00005000']], expect: (db, o, t) => { eq(o.status, 'failed'); eq(t, 0); ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_partial_payment'), 'the owner is told to return the partial payment'); } });
   await scenario('expired unpaid', { api: 'expired', callbacks: [['expired', '0']], expect: (db, o, t) => { eq(o.status, 'failed'); eq(t, 0); ok(!(db.finance.riskFlags || []).some((f) => f.type === 'plisio_partial_payment')); } });
@@ -262,6 +265,116 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
     const fr = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'financeRoutes.js'), 'utf8');
     ok(/k !== 'xsolla' && k !== 'plisio'/.test(fr), 'business deposits skip Plisio');
     books(db, 'review findings');
+  }
+
+  // ---------------- A6. Plisio's processing fee (from Plisio's own figures, never assumed) ----------------
+  {
+    const feeCase = async (title, coinId, fig, check) => {
+      const db = world(), api = fakeApi();
+      const o = await ownerOrder(db, api, coinId);
+      o.plisio.invoiceTotalSum = fig.invoice_total_sum;
+      plisio.receiveCallback(db, signed(callbackFor(o, 'completed', fig.invoice_total_sum, fig)), {}, null);
+      api.ops.set(o.plisio.txnId, { id: o.plisio.txnId, status: 'completed' });
+      await runSync(db, api); await runSync(db, api, Date.now() + 5 * 60000);
+      const p = finance.poolBalances(db, OWNER.id);
+      eq(p.funded + p.funded_pending, 1000, title + ': the player gets exactly the package\'s Tokens, whatever the fee');
+      eq(journal.balance(db, 'player:' + OWNER.id + ':token_backing'), -1000, title + ': the Tokens stay fully backed ($10)');
+      check(db, o);
+      books(db, title);
+    };
+    const fees = (db) => journal.balance(db, 'expense:provider_fees');
+    // BTC, the buyer pays Plisio's 0.5% on top (the shop setting "client pays").
+    await feeCase('BTC, buyer pays 0.5%', 'BTC', { source_rate: '0.00001600', invoice_sum: '0.00016000', invoice_commission: '0.00000080', invoice_total_sum: '0.00016080' }, (db, o) => {
+      eq([o.plisio.fee.payer, o.plisio.fee.feeCents, o.plisio.fee.buyerFeeCents], ['client', 0, 5], 'the buyer paid about $0.05; TokenBlox paid nothing');
+      eq(fees(db), 0, 'no fee in TokenBlox\'s books');
+      eq(journal.balance(db, 'provider:plisio:clearing'), 1000, '$10 is due from Plisio');
+    });
+    // BTC, TokenBlox pays the 0.5% (the shop setting "site pays").
+    await feeCase('BTC, TokenBlox pays 0.5%', 'BTC', { source_rate: '0.00001600', invoice_sum: '0.00015920', invoice_commission: '0.00000080', invoice_total_sum: '0.00016000' }, (db, o) => {
+      eq([o.plisio.fee.payer, o.plisio.fee.feeCents], ['shop', 5], 'TokenBlox paid $0.05');
+      eq(fees(db), 5, 'booked once as a provider fee');
+      eq(journal.balance(db, 'provider:plisio:clearing'), 995, '$9.95 is due from Plisio');
+      eq(o.margin.settlementCents, 995, 'the margin uses the money actually received');
+    });
+    // USDT ERC-20: Plisio's minimum commission of $0.50 (it is 0.5% but at least $0.50).
+    await feeCase('USDT, TokenBlox pays the $0.50 minimum', 'USDT', { source_rate: '1.000000', invoice_sum: '9.500000', invoice_commission: '0.500000', invoice_total_sum: '10.000000' }, (db, o) => {
+      eq([o.plisio.fee.payer, o.plisio.fee.feeCents], ['shop', 50], 'the $0.50 minimum is TokenBlox\'s cost');
+      eq(fees(db), 50); eq(journal.balance(db, 'provider:plisio:clearing'), 950);
+      // If a settlement step is added later, it moves only the $9.50 left and never books the fee twice.
+      const r = payments.applyVerified(db, 'plisio', { provider: 'plisio', eventId: 'plisio:' + o.plisio.txnId + ':settled', type: 'settled', orderId: o.id, txnId: o.plisio.txnId, amountCents: 1000, currency: 'USD', feeCents: 50 }, Date.now());
+      ok(r.applied, 'a settlement applies');
+      eq([fees(db), journal.balance(db, 'provider:plisio:clearing'), journal.balance(db, 'provider:plisio:settled'), o.feeCents, o.margin.settlementCents], [50, 0, 950, 50, 950], 'settlement after the fee: $9.50 settled, the fee booked once');
+    });
+    await feeCase('USDT, buyer pays the $0.50 minimum', 'USDT', { source_rate: '1.000000', invoice_sum: '10.000000', invoice_commission: '0.500000', invoice_total_sum: '10.500000' }, (db, o) => {
+      eq([o.plisio.fee.payer, o.plisio.fee.feeCents, o.plisio.fee.buyerFeeCents], ['client', 0, 50], 'the buyer saw 10.50 USDT: $10 for the Tokens plus Plisio\'s $0.50');
+      eq(fees(db), 0);
+      const html = String(require('../lib/paymenthtml').orderPage(db, U(db, OWNER), o));
+      ok(html.includes('0.500000 USDT · paid by you on top of the price (about $0.50)'), 'the order page says who paid the fee');
+    });
+    await feeCase('USDT, no commission', 'USDT', { source_rate: '1.000000', invoice_sum: '10.000000', invoice_commission: '0.000000', invoice_total_sum: '10.000000' }, (db, o) => { eq([o.plisio.fee.payer, fees(db)], ['none', 0]); });
+    // A larger order: the fee scales with the amount.
+    {
+      const db = world(), api = fakeApi();
+      db.settings.finance.packages.push({ id: 'pkg_100', priceCents: 10000, tokens: 10000, bonusTokens: 0, active: true });
+      const r = payments.createOrder(db, U(db, OWNER), { packageId: 'pkg_100', providerName: 'plisio', coin: 'USDT', termsVersion: 't' });
+      const inv = await plisio.createInvoice(r.order, U(db, OWNER), { fetchImpl: api.fetchImpl }); r.order.plisio = { ...inv.record, invoiceTotalSum: '100.000000' };
+      plisio.receiveCallback(db, signed(callbackFor(r.order, 'completed', '100.000000', { source_rate: '1.000000', invoice_sum: '99.500000', invoice_commission: '0.500000', invoice_total_sum: '100.000000' })), {}, null);
+      api.ops.set(r.order.plisio.txnId, { id: r.order.plisio.txnId, status: 'completed' });
+      await runSync(db, api);
+      eq([r.order.plisio.fee.feeCents, journal.balance(db, 'expense:provider_fees'), journal.balance(db, 'provider:plisio:clearing')], [50, 50, 9950], '$100 order: 0.5% = $0.50, booked once');
+      books(db, '$100 order');
+    }
+    // Missing or inconsistent figures: no fee is guessed; the owner is told; the Tokens are still right.
+    await feeCase('fee figures missing', 'BTC', { source_rate: undefined, invoice_sum: '0.00016000', invoice_commission: '0.00000080', invoice_total_sum: '0.00016080' }, (db, o) => {
+      eq([o.plisio.fee.status, journal.balance(db, 'expense:provider_fees')], ['unknown', 0], 'no fee booked without Plisio\'s rate');
+      ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_fee_unknown'), 'the owner is told');
+    });
+    await feeCase('fee figures do not add up', 'USDT', { source_rate: '1.000000', invoice_sum: '9.000000', invoice_commission: '0.500000', invoice_total_sum: '10.000000' }, (db, o) => {
+      eq([o.plisio.fee.status, journal.balance(db, 'expense:provider_fees')], ['unknown', 0]);
+    });
+    // Security review: a zero sum and a rate too rounded to tell who paid are "unknown", never guessed.
+    eq(plisio.reconcileFee({ totalCents: 599, cryptoCoin: 'BTC' }, { sourceRate: '0.0000088', invoiceSum: '0', commission: '0.5', invoiceTotalSum: '0.5' }).status, 'unknown', 'a zero invoice_sum is unknown (no division by zero)');
+    eq(plisio.reconcileFee({ totalCents: 10000, cryptoCoin: 'BTC' }, { sourceRate: '0.00000884', invoiceSum: '0.00088412', commission: '0.00000088', invoiceTotalSum: '0.00088500' }).status, 'unknown', 'a rounded rate that cannot tell client from shop is unknown');
+    // A fee that cannot be booked never undoes the credit.
+    {
+      const db = world(), api = fakeApi();
+      const o = await ownerOrder(db, api, 'USDT'); o.plisio.invoiceTotalSum = '10.000000';
+      plisio.receiveCallback(db, signed(callbackFor(o, 'completed', '10.000000', { source_rate: '1.000000', invoice_sum: '9.500000', invoice_commission: '0.500000', invoice_total_sum: '10.000000' })), {}, null);
+      api.ops.set(o.plisio.txnId, { id: o.plisio.txnId, status: 'completed' });
+      const jr = require('../lib/journal'), post = jr.post;
+      jr.post = (d, e) => { if (e.kind === 'payment_fee') throw new Error('test: journal refused'); return post(d, e); };
+      try { await runSync(db, api); } finally { jr.post = post; }
+      const p = finance.poolBalances(db, OWNER.id);
+      eq([o.status, p.funded + p.funded_pending, o.plisio.fee.status, journal.balance(db, 'expense:provider_fees')], ['captured', 1000, 'unknown', 0], 'credited; the fee is left unknown, not half booked');
+      ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_fee_unknown' && /booking Plisio's fee failed/.test(f.detail)), 'the owner is told');
+      books(db, 'fee booking failed');
+    }
+    // One order whose answer cannot be applied never holds back the others.
+    {
+      const db = world(), api = fakeApi();
+      const bad = await ownerOrder(db, api), good = await ownerOrder(db, api);
+      for (const o of [bad, good]) { plisio.receiveCallback(db, signed(callbackFor(o, 'completed', '0.00016080')), {}, null); api.ops.set(o.plisio.txnId, { id: o.plisio.txnId, status: 'completed' }); }
+      const av = payments.applyVerified;
+      payments.applyVerified = (d, prov, ev, now) => { if (ev.orderId === bad.id) throw new Error('test: broken order'); return av(d, prov, ev, now); };
+      let r; try { r = await runSync(db, api); } finally { payments.applyVerified = av; }
+      eq([bad.status, good.status, r.applied], ['created', 'captured', 1], 'the good order is credited although the first one failed');
+      ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_review' && f.detail.includes(bad.id) && /checking Plisio's answer failed/.test(f.detail)), 'the owner is told about the broken one');
+    }
+    // Credentials: an error that echoes the key never keeps it; production only talks to Plisio's https host.
+    {
+      const db = world(), api = fakeApi(); const o = await ownerOrder(db, api);
+      const r = await plisio.createInvoice(o, U(db, OWNER), { fetchImpl: async () => ({ status: 401, text: async () => JSON.stringify({ status: 'error', data: { message: 'Invalid key ' + SECRET } }) }) });
+      ok(r.error && !r.error.includes(SECRET), 'Plisio\'s error text is kept without the key: ' + r.error);
+      const env = { NODE_ENV: process.env.NODE_ENV, PLISIO_API_BASE: process.env.PLISIO_API_BASE };
+      try {
+        process.env.NODE_ENV = 'production';
+        for (const bad of ['http://api.plisio.net/api/v1', 'https://evil.example/api/v1', 'https://api.plisio.net.evil.example/x']) { process.env.PLISIO_API_BASE = bad; eq(plisio.config().apiBase, 'https://api.plisio.net/api/v1', 'production ignores ' + bad); }
+        process.env.PLISIO_API_BASE = 'https://api.plisio.net/api/v1/'; eq(plisio.config().apiBase, 'https://api.plisio.net/api/v1');
+      } finally { for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+    }
+    // Unit check of the rule itself.
+    eq(plisio.reconcileFee({ totalCents: 500, cryptoCoin: 'USDT' }, { sourceRate: '1.000000', invoiceSum: '4.500000', commission: '0.500000', invoiceTotalSum: '5.000000' }).feeCents, 50, '$5 USDT order, minimum fee $0.50 paid by TokenBlox');
+    eq(plisio.reconcileFee({ totalCents: 300, cryptoCoin: 'USDT' }, { sourceRate: '1.000000', invoiceSum: '3.000000', commission: '0.500000', invoiceTotalSum: '3.500000' }).buyerFeeCents, 50, 'the owner\'s $3 invoice: 3.50 USDT = $3 + Plisio\'s $0.50 minimum, paid by the buyer');
   }
 
   // ---------------- B. over HTTP on the real server ----------------

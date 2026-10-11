@@ -315,12 +315,15 @@ function applyEvent(db, ev, nowMs = Date.now()) {
     else if (order.kind === 'capital') { fin(db).fundingSources.push({ id: id('fsrc'), orderId: order.id, label: 'Owner deposit ' + order.id, amountCents: order.priceCents, verifiedAt: now() }); audit(db, { actorUserId: order.userId, action: 'business_capital_received', targetType: 'order', targetId: order.id, after: { amountCents: order.priceCents } }); }
     else fulfilProduct(db, order, saleId, nowMs);
   } else if (ev.type === 'settled') {
-    const lines = [{ account: prov + ':settled', currency: 'USD', amount: totalOf(order) - fee }, { account: prov + ':clearing', currency: 'USD', amount: -totalOf(order) }];
-    if (fee) lines.push({ account: 'expense:provider_fees', currency: 'USD', amount: fee });
-    journal.post(db, { kind: 'payment_settled', idemKey: 'order:' + order.id + ':settled', refs: { orderId: order.id }, lines });
+    // The settlement's fee is the order's whole fee. A part already booked out of clearing
+    // (Plisio books its commission when the payment is credited) is not booked twice.
+    const booked = Number(order.feeBookedCents || 0), extra = Math.min(Math.max(0, fee - booked), Math.max(0, totalOf(order) - booked));
+    const lines = [{ account: prov + ':settled', currency: 'USD', amount: totalOf(order) - booked - extra }, { account: prov + ':clearing', currency: 'USD', amount: -(totalOf(order) - booked) }];
+    if (extra) lines.push({ account: 'expense:provider_fees', currency: 'USD', amount: extra });
+    journal.post(db, { kind: 'payment_settled', idemKey: 'order:' + order.id + ':settled', refs: { orderId: order.id }, lines: lines.filter((l) => l.amount) });
     order.settledAt = new Date(nowMs).toISOString();
-    order.feeCents = fee;
-    require('./economy').recordOrderMargin(db, order, { settlementCents: totalOf(order) - fee - Number(order.taxCents || 0), source: 'settled' });
+    order.feeCents = booked + extra;
+    require('./economy').recordOrderMargin(db, order, { settlementCents: totalOf(order) - booked - extra - Number(order.taxCents || 0), source: 'settled' });
   } else if (ev.type === 'dispute_opened') {
     order.statusBeforeDispute = order.status;
     hold(db, order.userId, 'Payment dispute on order ' + order.id, order.id, 'dispute');
