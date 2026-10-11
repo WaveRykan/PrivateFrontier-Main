@@ -247,7 +247,7 @@ async function page(who, pathname, expected = 200, check = null) {
   // Legal pages and rules are linked from every footer and readable without signing in.
   await page(null, '/terms', 200, (r) => { assert.match(r.body, /law of England and Wales/); assert.match(r.body, /18 years old/); });
   await page(null, '/privacy', 200, (r) => assert.match(r.body, /tokenbloxcontact@gmail\.com/));
-  await page(null, '/rules', 200, (r) => assert.match(r.body, /host&#039;s server/));
+  await page(null, '/rules', 200, (r) => { assert.match(r.body, /designated host&#039;s Roblox private server/); assert.match(r.body, /<h3>Game rules<\/h3>/); });
 
   // Session presence: a tab someone is using keeps the session alive (lib/auth.js).
   {
@@ -306,6 +306,13 @@ async function page(who, pathname, expected = 200, check = null) {
     const ok = await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'https://discord.gg/tokenblox', x: '' } });
     if (!/saved/.test(smsg(ok))) problems.push('the owner can save social links: ' + smsg(ok));
     await page(null, '/', 200, (r) => { assert.match(r.body, /topbar-social[\s\S]*href="https:\/\/discord\.gg\/tokenblox"[^>]*rel="noopener noreferrer"/); assert.doesNotMatch(r.body, /social-x/); });
+    // The Kinguin page (Wallet → Buy → Additional payment options): owner only, kinguin.net only.
+    const badK = await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'https://discord.gg/tokenblox', kinguin: 'https://kinguin.net.evil.example/x' } });
+    if (!/Kinguin page must be/.test(smsg(badK))) problems.push('only kinguin.net links are accepted for the Kinguin page: ' + smsg(badK));
+    const okK = await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'https://discord.gg/tokenblox', kinguin: 'https://www.kinguin.net/listing/tokenblox' } });
+    if (!/saved/.test(smsg(okK))) problems.push('the owner can save the Kinguin page: ' + smsg(okK));
+    await page('player', '/wallet', 200, (r) => assert.match(r.body, /<a class="pay-option" href="https:\/\/www\.kinguin\.net\/listing\/tokenblox" target="_blank" rel="noopener">[\s\S]*?Additional payment options/, 'Additional payment options opens the Kinguin page'));
+    await request('POST', '/admin/platform/social', { who: 'admin', form: { discord: 'https://discord.gg/tokenblox' } });
     await page('player', '/matches', 200, (r) => assert.match(r.body, /topbar-social/, 'next to the profile controls too'));
   }
 
@@ -363,7 +370,8 @@ async function page(who, pathname, expected = 200, check = null) {
   // its six totals in one grid.
   await page('player', '/matches/' + ids.live1v1, 200, (r) => { assert.match(r.body, /<aside class="sidebar">/); assert.doesNotMatch(r.body, /topbar-quick/); });
   { const css = fs.readFileSync(path.join(APP, 'public', 'styles.css'), 'utf8'); assert.doesNotMatch(css, /:has\(\.mr-fit\)\s*>\s*\.sidebar\s*\{\s*display:\s*none/, 'the match room must not hide the sidebar'); }
-  await page('player', '/wallet', 200, (r) => { const grid = r.body.split('class="cash-rows cash-grid"')[1].split('</dl>')[0]; assert.equal((grid.match(/<dt>/g) || []).length, 6, 'six totals in the Wallet grid'); assert.match(grid, /Available to withdraw/); });
+  await page('player', '/wallet', 200, (r) => { const grid = r.body.split('class="cash-rows cash-grid wallet-totals"')[1].split('</dl>')[0]; assert.equal((grid.match(/<dt>/g) || []).length, 6, 'six totals in one row'); assert.match(grid, /Available to withdraw/); assert.ok(r.body.indexOf('wallet-totals') < r.body.indexOf('id="real-money"'), 'the totals sit above Withdraw'); assert.match(r.body, /class="wallet-head-bal"[^>]*>[\s\S]*?Tokens<\/span>/, 'Tokens next to Buy Tokens'); assert.match(r.body, /<details class="cash-how"><summary>How withdrawals work<\/summary>/, 'the withdrawal rules fold away'); assert.match(r.body, /<select name="type" aria-label="Show transactions" data-autosubmit><option value="all" selected>All transactions \(\d+\)<\/option>/, 'one Show drop-down instead of nine tabs'); assert.ok(!r.body.includes('transaction-tabs'), 'no tab row'); });
+  await page('player', '/transactions?type=shop', 200, (r) => assert.match(r.body, /<option value="shop" selected>Shop \(\d+\)<\/option>/, 'the drop-down shows the chosen type'));
   await page('player', '/matchmaking', 303, (r) => assert.equal(r.headers.location, '/matches'));
   await page('player', '/admin', 403, (r) => assert.match(r.body, /staff only/));
   await page('player', '/matches/mat_ffffffffffffffff', 404, (r) => assert.match(r.body, /Match not found/));
@@ -399,7 +407,10 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('helper', '/support/' + ids.supportOpen, 404);
   await page('helper', '/admin/support', 403);
   await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
-  await page('helper', '/support/' + ids.supportOpen, 200);
+  await page('helper', '/admin/support', 200);
+  // The open sample ticket is claimed by the owner account: other staff no longer see it (owner
+  // decision, October 2026: after a claim only the player, the claimer and the owner).
+  await page('helper', '/support/' + ids.supportOpen, 404);
   // 1 Token = $1: nobody can type Tokens into an account any more.
   const give = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'mod', form: { amountTokens: '7', reason: 'Smoke test bonus', returnTo: '/admin/players' } });
   if (!/can%20no%20longer%20be%20added/.test(give.headers.location || '')) problems.push('a Mod must not be able to add Tokens: ' + give.headers.location);
@@ -734,14 +745,22 @@ async function page(who, pathname, expected = 200, check = null) {
     const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     const staffDiscord = readLive().users.find((u) => u.id === ids.admin.id)?.discordId || '200000000000000002';
     const owners = { fresh: ids.fresh.id, mod: ids.mod.id, helper: ids.helper.id };
+    // Discord-only tickets (everything except matchmaking) are opened through TokenBlox Bot.
+    const openDiscordTicket = async (who, category, details) => {
+      const discordId = readLive().users.find((u) => u.id === owners[who])?.discordId;
+      const made = await request('POST', '/api/bot/support/create', { headers: auth, json: { discordId, discordUsername: who, category, details, requestKey: 'test:' + who + ':' + category } });
+      const t = readLive().supportRequests.find((r) => r.id === (JSON.parse(made.body).request || {}).id);
+      if (!t || !t.discordOnly) throw new Error('could not open a Discord-only ' + category + ' ticket as ' + who + ': ' + made.status + ' ' + made.body.slice(0, 200));
+      return t;
+    };
     const openTicket = async (who, category, details) => {
-      const made = await request('POST', '/support', { who, form: { category, details, matchLink: category === 'rules' ? ids.settled : '' } });
+      const made = await request('POST', '/support', { who, form: { category, details, matchLink: require('../lib/support').syncedCategory(category) ? '/matches/' + ids.settled : '' } });
       const t = readLive().supportRequests.filter((r) => r.userId === owners[who] && r.status === 'open' && !r.claimedByDiscordId && r.details === details).pop();
       if (!t) throw new Error('could not open a ' + category + ' ticket as ' + who + ': ' + decodeURIComponent(made.headers.location || ''));
       return t;
     };
     try {
-    const t1 = await openTicket('fresh', 'general', 'Queue flow test: please ignore this one.');
+    const t1 = await openDiscordTicket('fresh', 'general', 'Queue flow test: please ignore this one.');
     let box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
     const card = (box.queue || []).find((t) => t.id === t1?.id);
     if (!card || card.group !== 'system' || !card.closesAt) problems.push('a new ticket should wait as a card in the System queue room with a closing time');
@@ -766,7 +785,7 @@ async function page(who, pathname, expected = 200, check = null) {
     box = JSON.parse((await request('GET', '/api/bot/support/outbox', { headers: auth })).body);
     if (!(box.queueUpdates || []).some((x) => x.request.id === t1.id && x.remove)) problems.push('a closed ticket\'s card must be removed');
     // Claiming moves the ticket out of the queue into a private room (player + the claimer).
-    const t2 = await openTicket('mod', 'tournament', 'Queue flow test: claim this one.');
+    const t2 = await openDiscordTicket('mod', 'tournament', 'Queue flow test: claim this one.');
     await request('POST', '/api/bot/support/' + t2.id + '/queue-link', { headers: auth, json: { channelId: '1557704728857546873', messageId: '300000000000000002' } });
     const t2card = JSON.parse((await request('GET', '/api/bot/support/by-id/' + t2.id, { headers: auth })).body).request;
     if (t2card.group !== 'tournament') problems.push('Tournament Issue belongs to the Tournament queue room');
@@ -808,7 +827,7 @@ async function page(who, pathname, expected = 200, check = null) {
       if ((await post('/emergency-warning', { discordId: staffDiscord })).status !== 200) problems.push('staff can issue a misuse warning');
     }
     // The same tools on the website.
-    const t3 = await openTicket('helper', 'account', 'Queue flow test: website tools.');
+    const t3 = await openTicket('helper', 'match_issue', 'Queue flow test: website tools.');
     await page('admin', '/support/' + t3.id, 200, (r) => { assert.match(r.body, /Put on hold/); assert.match(r.body, /Close without claiming/); });
     await request('POST', '/support/' + t3.id + '/hold', { who: 'admin', form: {} });
     if (!readLive().supportRequests.find((r) => r.id === t3.id).onHoldAt) problems.push('staff could not put a ticket on hold on the website');
@@ -839,10 +858,12 @@ async function page(who, pathname, expected = 200, check = null) {
   const notHost = await request('POST', liveMatch + '/host-server', { who: 'rival', form: { link: 'https://www.roblox.com/share?code=abc&type=Server' } });
   if (!/Only%20the%20host|popup=roblox_required/.test(notHost.headers.location || '')) problems.push('only the host may post the server link: ' + notHost.headers.location);
   const badLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://evil.example.com/roblox' } });
-  if (!/Roblox%20private%20server%20link/.test(badLink.headers.location || '')) problems.push('non-Roblox server links must be refused: ' + badLink.headers.location);
+  if (!/Roblox%20server%20link/.test(badLink.headers.location || '')) problems.push('non-Roblox server links must be refused: ' + badLink.headers.location);
+  const profileLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://www.roblox.com/users/123/profile' } });
+  if (!/not%20a%20Roblox%20game%20or%20server%20link/.test(profileLink.headers.location || '')) problems.push('a Roblox page that is not a game or server must be refused: ' + profileLink.headers.location);
   const goodLink = await request('POST', liveMatch + '/host-server', { who: 'player', form: { link: 'https://www.roblox.com/share?code=abc123&type=Server' } });
   if (!/Server%20link%20saved/.test(goodLink.headers.location || '')) problems.push('host could not post the server link: ' + goodLink.headers.location);
-  await page('player', liveMatch, 200, (r) => { assert.match(r.body, /Join host server/); assert.match(r.body, /Playing as/); assert.ok(!/Ruleset|Standard rules/.test(visibleText(r.body)), 'no ruleset in the match room'); });
+  await page('player', liveMatch, 200, (r) => { assert.match(r.body, /<a class="button primary mr-join-btn" href="https:\/\/www\.roblox\.com\/share\?code=abc123&amp;type=Server" target="_blank" rel="noopener noreferrer">[\s\S]*?Join Server<\/a><button class="button secondary mr-join-copy" type="button" data-server-copy="https:\/\/www\.roblox\.com\/share\?code=abc123&amp;type=Server">Copy link<\/button>/, 'Join Server opens this match\'s link, Copy link is secondary'); assert.match(r.body, /Playing as/); assert.ok(!/Ruleset|Standard rules/.test(visibleText(r.body)), 'no ruleset in the match room'); });
 
   flowsRun++; // ---- Flow: call staff into the match chat; staff reply there and close the call.
   const call = await request('POST', liveMatch + '/call-staff', { who: 'player', form: { reason: 'cheating', details: 'Opponent is flying around the map.' } });
@@ -900,7 +921,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/is%20yours/.test(buy.headers.location || '')) problems.push('buying a shop item failed: ' + buy.headers.location);
   const buyAgain = await request('POST', '/shop/buy', { who: 'player', form: { type: 'title', itemId: 'grinder' } });
   if (!/already%20own/.test(buyAgain.headers.location || '')) problems.push('an owned item must not be sold twice');
-  const tipNoVip = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
+  const tipNoVip = await request('POST', '/wallet/tip', { who: 'player', form: { acceptFinal: '1', username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipNoVip.status !== 403 || !/VIP membership is required/.test(tipNoVip.body)) problems.push('tips without VIP must be refused: ' + tipNoVip.status);
   const vipBuy = await request('POST', '/shop/vip', { who: 'player', form: {} });
   if (!/VIP%20is%20active/.test(vipBuy.headers.location || '')) problems.push('buying VIP failed: ' + vipBuy.headers.location);
@@ -909,10 +930,13 @@ async function page(who, pathname, expected = 200, check = null) {
   // same-connection rule blocks the tip first. (127.0.0.1 itself never counts as a connection.)
   await request('GET', '/matches', { who: 'player', headers: { 'x-forwarded-for': '203.0.113.77' } });
   await request('GET', '/matches', { who: 'rival', headers: { 'x-forwarded-for': '203.0.113.77' } });
-  const tipSameNet = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
+  const tipSameNet = await request('POST', '/wallet/tip', { who: 'player', form: { acceptFinal: '1', username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipSameNet.status !== 400 || !/same internet connection/.test(tipSameNet.body)) problems.push('tips between accounts on one connection must be refused: ' + tipSameNet.body.slice(0, 120));
   await request('POST', '/admin/users/' + ids.jinx.id + '/shared-network/allow', { who: 'admin', form: { reason: 'Family', returnTo: '/admin/players' } });
-  const tipOk = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
+  // Owner decision (October 2026): a tip needs the "tips are final, no refunds" agreement.
+  const tipNoAgree = await request('POST', '/wallet/tip', { who: 'player', form: { username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
+  if (tipNoAgree.status !== 400 || !/tips are final/.test(tipNoAgree.body)) problems.push('a tip without the no-refund agreement must be refused: ' + tipNoAgree.body.slice(0, 160));
+  const tipOk = await request('POST', '/wallet/tip', { who: 'player', form: { acceptFinal: '1', username: ids.jinx.username, amountPreset: '100' }, headers: { accept: 'application/json' } });
   if (tipOk.status !== 200 || !JSON.parse(tipOk.body).ok) problems.push('a VIP tip should go through: ' + tipOk.body.slice(0, 160));
   await page('rival', '/transactions?type=tips', 200, (r) => assert.ok(visibleText(r.body).includes('Tip from @' + ids.vortex.username), 'the receiver sees the tip'));
   const vipGrant = await request('POST', '/admin/users/' + ids.jinx.id + '/vip', { who: 'admin', form: { days: '7', reason: 'Giveaway winner', returnTo: '/admin/players' } });
@@ -996,6 +1020,13 @@ async function page(who, pathname, expected = 200, check = null) {
     }
     const forged = await request('POST', '/api/bot/discord/interact', { json: { discordId: '1', customId: 'tbx:gw:enter:gvw_00' } });
     if (forged.status !== 401) problems.push('Discord button presses need the bot key');
+    const lastBotFail = () => (JSON.parse(fs.readFileSync(dbFile, 'utf8')).securityEvents || []).filter((e) => e.type === 'bot_api_auth_failed').pop();
+    if (!/had no key \(POST \/api\/bot\/discord\/interact, client: /.test(lastBotFail()?.detail || '')) problems.push('a request without the bot key is recorded as "no key": ' + (lastBotFail()?.detail || 'none'));
+    const wrongKey = await request('POST', '/api/bot/support/sup_0000/claim', { headers: { authorization: 'Bearer not-the-key' }, json: { discordId: '1' } });
+    if (wrongKey.status !== 401) problems.push('a wrong bot key must be refused: ' + wrongKey.status);
+    if (!/had a wrong key \(POST \/api\/bot\/support\/sup_0000\/claim/.test(lastBotFail()?.detail || '')) problems.push('a wrong bot key is recorded as "wrong key": ' + (lastBotFail()?.detail || 'none'));
+    const rightKey = await request('GET', '/api/bot/support/outbox', { headers: auth });
+    if (rightKey.status !== 200) problems.push('the real bot key still works: ' + rightKey.status);
   }
   const shopSettings = await request('POST', '/admin/platform/shop', { who: 'admin', form: { vipTokens: '4', vipDays: '30', vipMatchLimit: '6', normalMatchLimit: '1', vipReportDelaySeconds: '60', resetStatsTokens: '2', resetEarningsTokens: '3', resetAllTokens: '4', unlinkTokens: '2', resetCooldownDays: '30', streakShieldTokens: '1.5', streakShieldMax: '3', stickerSendSeconds: '8' } });
   if (!/Shop%20%26%20VIP%20settings%20saved/.test(shopSettings.headers.location || '')) problems.push('staff could not save Shop & VIP prices: ' + shopSettings.headers.location);
@@ -1056,7 +1087,7 @@ async function page(who, pathname, expected = 200, check = null) {
     { const gone = await request('GET', '/matches', { headers: { cookie: 'pf_session=' + idleToken, accept: 'text/html' } }); if (/data-signed-in="1"/.test(gone.body)) problems.push('signing out other sessions must end the player\'s other sessions'); }
     const sameSite = await request('POST', '/notifications/read-all', { who: 'player', form: {}, headers: { origin } });
     if (sameSite.status !== 303) problems.push('a same-site form must still work (got ' + sameSite.status + ')');
-    const plainText = await request('POST', '/wallet/tip', { who: 'player', form: { username: 'x' }, headers: { 'content-type': 'text/plain' } });
+    const plainText = await request('POST', '/wallet/tip', { who: 'player', form: { acceptFinal: '1', username: 'x' }, headers: { 'content-type': 'text/plain' } });
     if (plainText.status !== 415) problems.push('text/plain posts must be refused (got ' + plainText.status + ')');
     // A wrong bot key is refused and recorded.
     const badBot = await request('GET', '/api/bot/me?discordId=1', { headers: { authorization: 'Bearer wrong-key' } });
@@ -1264,7 +1295,7 @@ async function page(who, pathname, expected = 200, check = null) {
       const r = await request('POST', path, { who: 'rival', form });
       if (!/popup=roblox_required/.test(r.headers.location || '')) problems.push('without Roblox ' + path + ' must show the Verify Roblox pop-up: ' + r.status + ' ' + r.headers.location);
     }
-    const json = await request('POST', '/wallet/tip', { who: 'rival', form: { username: ids.vortex.username, amountTokens: '1' }, headers: { accept: 'application/json' } });
+    const json = await request('POST', '/wallet/tip', { who: 'rival', form: { acceptFinal: '1', username: ids.vortex.username, amountTokens: '1' }, headers: { accept: 'application/json' } });
     if (json.status !== 403 || !/roblox_required/.test(json.body)) problems.push('JSON actions without Roblox must be refused with the pop-up key: ' + json.status + ' ' + json.body.slice(0, 200));
     const help = await request('POST', '/support', { who: 'rival', form: { category: 'account', details: 'I cannot verify my Roblox account, please help.' } });
     if (/popup=roblox_required/.test(help.headers.location || '')) problems.push('a player without Roblox must still be able to ask support for help');
@@ -1463,8 +1494,11 @@ async function page(who, pathname, expected = 200, check = null) {
       const pop = r.body.slice(r.body.indexOf('id="tokenPop"'), r.body.indexOf('</dialog>', r.body.indexOf('id="tokenPop"')));
       assert.ok(pop.includes('Not on sale yet'), 'the pop-up says purchases are not open yet');
       assert.ok(/class="token-pack"/.test(pop) && /\$\d+\.\d\d/.test(pop), 'packages and prices are visible while closed');
-      assert.ok(/type="submit" data-busy-label="[^"]+" disabled/.test(pop), 'the buy button is disabled while closed');
-      assert.ok(/name="kind" value="tokens" checked/.test(pop) && /name="kind" value="giftcard"/.test(pop), 'buy for my wallet or as a gift card code');
+      assert.ok(/data-pay-step disabled/.test(pop) && /type="submit" name="provider" value="[^"]+" data-busy-label="[^"]+" disabled/.test(pop), 'the buy button and the payment option are disabled while closed');
+      assert.ok(/<input type="hidden" name="kind" value="tokens">/.test(pop) && !/value="giftcard"|For my wallet|As a gift card code/.test(pop), 'Tokens go to the wallet; the gift card code choice is gone');
+      assert.ok(/data-pay-choose hidden/.test(pop) && pop.includes('Choose payment method') && pop.includes('Card or crypto payment'), 'the payment method step: card or crypto');
+      assert.ok(/class="pay-option is-off"[\s\S]*Kinguin · Coming soon/.test(pop), 'Kinguin shows Coming soon until the owner saves its page');
+      assert.ok(!pop.includes('TEST MODE') && !r.body.includes('<b>TEST MODE</b>'), 'no TEST MODE bar');
       assert.ok(/data-required-msg="Accept the payment and wallet terms to continue."/.test(pop), 'the terms box has the site\'s own message');
       assert.ok(!/href="\/wallet\/buy"/.test(r.body), 'nothing links to the old Buy Tokens page');
     });
@@ -1658,7 +1692,7 @@ async function page(who, pathname, expected = 200, check = null) {
   {
     await page('mod', '/admin/countries', 403);
     await page('admin', '/admin/countries?q=isra', 200, (r) => assert.ok(r.body.includes('Israel') && !r.body.includes('>Germany<'), 'country search works'));
-    await page('player', '/terms/money/cash', 200, (r) => assert.ok(r.body.includes('Cash-prize matches') && r.body.includes('draft'), 'the cash terms are shown as a draft'));
+    await page('player', '/terms/money/cash', 200, (r) => assert.ok(r.body.includes('Cash-prize matches') && !/draft|\[LAWYER/i.test(r.body.split('legal-body')[1] || ''), 'the cash terms are shown without a draft notice or review markers'));
     const acc = await request('POST', '/terms/money/cash/accept', { who: 'player', form: { agree: '1' } });
     if (!/accepted/.test(decodeURIComponent(acc.headers.location || ''))) problems.push('accepting terms failed: ' + acc.headers.location);
     const res1 = await request('POST', '/settings/residency', { who: 'player', form: { country: 'IL' } });

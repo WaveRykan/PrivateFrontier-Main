@@ -36,6 +36,38 @@ function ticketGroup(category) {
   for (const [key, g] of Object.entries(QUEUE_GROUPS)) if (g.categories.includes(String(category || ''))) return key;
   return 'system';
 }
+// Owner decisions (October 2026). Matchmaking tickets are the only website tickets: they need a
+// TokenBlox match link and stay synced between the website and Discord. Every other type is a
+// Discord-only ticket (`discordOnly`): it is handled in Discord and never shown on the website.
+const SYNCED_CATEGORIES = QUEUE_GROUPS.matchmaking.categories;
+function syncedCategory(category) { return SYNCED_CATEGORIES.includes(String(category || '')); }
+function discordOnly(request) { return Boolean(request && request.discordOnly); }
+// Who may see a ticket on the website: never a Discord-only ticket; the player who opened it;
+// while unclaimed, staff with Support (the queue); once claimed, only the claimer, the owner and
+// staff the owner gave Take over tickets (they can take it over).
+function websiteAccess(db, user, request) {
+  if (!request || !user || discordOnly(request)) return false;
+  if (request.userId && request.userId === user.id) return true;
+  const roles = require('./roles');
+  if (!roles.can(db, user, 'support')) return false;
+  if (roles.isOwner(user) || !request.claimedByDiscordId) return true;
+  if (request.claimedByDiscordId === user.discordId || request.claimedByDiscordId === 'web:' + user.id) return true;
+  return roles.can(db, user, 'ticket_takeover');
+}
+// A TokenBlox match link from Discord: only this site's own address (PUBLIC_URL, tokenblox.site)
+// and the path /matches/mat_…; anything else is not a TokenBlox match link.
+function siteHosts(env = process.env) {
+  const hosts = new Set(['tokenblox.site', 'www.tokenblox.site']);
+  try { const h = new URL(String(env.PUBLIC_URL || '')).hostname.toLowerCase(); if (h) { hosts.add(h); hosts.add(h.replace(/^www\./, '')); hosts.add('www.' + h.replace(/^www\./, '')); } } catch {}
+  return hosts;
+}
+function siteMatchId(value, env = process.env) {
+  let u; try { u = new URL(String(value || '').trim()); } catch { return ''; }
+  if (!['https:', 'http:'].includes(u.protocol) || !siteHosts(env).has(u.hostname.toLowerCase())) return '';
+  const m = u.pathname.match(/^\/matches\/(mat_[a-f0-9]{6,40})\/?$/);
+  return m ? m[1] : '';
+}
+
 // Waiting in the queue: open and nobody has claimed it.
 function inQueue(request) {
   return String(request?.status || '') === 'open' && !request.claimedByDiscordId;
@@ -106,7 +138,7 @@ function staffNameForDiscordId(db, discordId) {
   return user ? '@' + user.username : 'Discord staff';
 }
 
-module.exports = {
+module.exports = { SYNCED_CATEGORIES, syncedCategory, discordOnly, websiteAccess, siteHosts, siteMatchId,
   QUEUE_GROUPS,
   ticketGroup,
   inQueue,

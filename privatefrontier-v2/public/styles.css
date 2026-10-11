@@ -6303,24 +6303,22 @@ button.sidebar-tokens:hover{background:rgba(0,229,255,.14);border-color:rgba(0,2
 button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
 .sidebar-footer{padding:14px 16px}
 
-/* Wallet: fits one screen on a desktop. The six totals sit in a 2 × 3 grid, and only the
+/* Wallet: the six totals sit in a 2 × 3 grid, and only the
    transactions list scrolls, inside its own panel. */
 .cash-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0;border-top:0}
 .cash-grid>div{flex-direction:column;justify-content:center;gap:2px;padding:9px 12px;border:1px solid rgba(255,255,255,.07);border-radius:10px;background:rgba(255,255,255,.025);font-size:12.5px}
 .cash-grid dd{font-size:16px}
 .cash-grid>.cash-avail{border-color:rgba(52,199,123,.35);background:rgba(52,199,123,.07)}
 .cash-grid>.cash-avail dd{font-size:22px;color:#e8fff2}
-@media (min-width:1001px) and (min-height:640px){
-  html:has(.wallet-v2),body:has(.wallet-v2){height:100%;overflow:hidden}
-  .app-body:has(.wallet-v2) .main-wrap{height:100vh;height:100dvh;min-height:0;overflow:hidden}
-  .app-body:has(.wallet-v2) .site-footer{display:none!important}
-  .app-shell.wallet-v2{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding-bottom:16px}
+@media (min-width:1001px){
   .wallet-v2 .page-head{margin-bottom:12px}
   .wallet-v2>.notice-bar{margin-bottom:12px}
-  .wallet-v2 .wallet-cols{flex:1 1 auto;min-height:0;align-items:stretch}
-  .wallet-v2 .wallet-cols>.panel{min-height:0;max-height:100%;display:flex;flex-direction:column}
-  .wallet-v2 .cash-panel>.panel-body{flex:1 1 auto;min-height:0;overflow-y:auto;gap:10px;padding-top:14px;padding-bottom:14px}
+  .wallet-v2 .wallet-cols{align-items:stretch}
+  .wallet-v2 .cash-panel>.panel-body{gap:10px;padding-top:14px;padding-bottom:14px}
   .wallet-v2 .cash-panel .cash-note{font-size:12px;line-height:1.45}
+  /* Real Money never scrolls inside (owner request): it sets the row's height, and the
+     transactions list is as tall as Real Money and scrolls inside its own panel. */
+  .wallet-v2 .wallet-tx{height:0;min-height:100%;display:flex;flex-direction:column}
   .wallet-v2 .wallet-tx>.transaction-table{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 }
 
@@ -6723,3 +6721,238 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 .game-row:not(.add){grid-template-columns:minmax(0,1.1fr) minmax(0,.8fr) minmax(0,1fr) minmax(0,1.3fr) auto auto auto}
 .game-row .game-roblox-status{grid-column:1/-1;margin:0;font-size:13px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
 @media(max-width:760px){.game-row:not(.add){grid-template-columns:1fr}}
+
+/* Home: stat tiles, How it works steps and feature cards (owner pick F1 = S1 + H1 + W2, October
+   2026). Every card opens the How it works tab inside Legal. 4 tiles → 4 / 2 + 2; 3 steps → 3 / 1;
+   4 features → 4 / 2 + 2 / 1. */
+.home-dashboard .tone-green{--t:var(--home-green,#38d87f);--ts:rgba(56,216,127,.1)}
+.home-dashboard .tone-cyan{--t:var(--neon);--ts:rgba(0,229,255,.09)}
+.home-dashboard .tone-gold{--t:var(--home-gold,#ffc400);--ts:rgba(255,196,0,.1)}
+.home-dashboard .tone-purple{--t:#a67bff;--ts:rgba(166,123,255,.12)}
+.hw-badge{width:44px;height:44px;display:grid;place-items:center;flex:none;border-radius:12px;background:var(--ts);color:var(--t);border:1px solid color-mix(in srgb,var(--t) 35%,transparent)}
+.hw-badge svg{width:22px;height:22px}
+.hw-badge .pf-token-icon{width:24px;height:24px}
+.home-stat-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;width:100%;max-width:880px;margin:24px 0 18px}
+.home-stat-tiles>div{display:grid;grid-template-columns:44px minmax(0,1fr);align-items:center;gap:12px;padding:14px 16px;border-radius:14px;border:1px solid var(--hairline,rgba(255,255,255,.08));background:#16171c;text-align:left}
+.home-stat-tiles b{display:flex;align-items:center;gap:7px;color:#fff;font-size:20px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.home-stat-tiles small{display:block;color:#8f909a;font-size:12px}
+.hw-live{width:7px;height:7px;border-radius:50%;background:var(--home-green,#38d87f);box-shadow:0 0 8px var(--home-green,#38d87f)}
+.hw-band{width:100%;margin-top:28px;padding-top:24px;border-top:1px solid var(--hairline,rgba(255,255,255,.08));display:grid;gap:16px;text-align:left}
+.hw-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.hw-head h3{margin:0;color:#fff;font-size:20px;font-weight:800}
+.hw-head span{color:#8f909a;font-size:13px}
+.hw-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:30px;align-items:stretch}
+.hw-step{position:relative;display:grid;align-content:start;gap:10px;padding:18px;border-radius:14px;border:1px solid color-mix(in srgb,var(--t) 30%,transparent);background:linear-gradient(160deg,var(--ts),rgba(255,255,255,.02));transition:transform .18s,border-color .18s}
+.hw-step:hover{transform:translateY(-2px);border-color:var(--t)}
+.hw-step:not(:last-child)::before{content:"›";position:absolute;right:-22px;top:50%;transform:translateY(-50%);color:var(--neon);font-size:26px;font-weight:700;pointer-events:none}
+.hw-num{position:absolute;top:14px;right:16px;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--t);color:var(--t);font-weight:800;font-size:12px}
+.hw-step h4{margin:0;color:#fff;font-size:16px;font-weight:700}
+.hw-step p{margin:0;color:#a3a5ac;font-size:13px;line-height:1.5}
+.hw-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:auto}
+.hw-more{display:inline-flex;align-items:center;gap:6px;color:var(--neon);font-size:13px;font-weight:700}
+/* The whole step card opens its Legal section; Verify now sits above that link. */
+.hw-step .hw-more::after{content:"";position:absolute;inset:0;border-radius:14px}
+.hw-verify,.hw-verified{position:relative;z-index:1;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 14px;border-radius:999px;font-size:13px;font-weight:700}
+.hw-verify{background:var(--t);color:#04140b}
+.hw-verify:hover{filter:brightness(1.08)}
+.hw-verified{border:1px solid color-mix(in srgb,var(--t) 45%,transparent);color:var(--t)}
+.hw-verified svg{width:16px;height:16px}
+@media(max-width:900px){.home-stat-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.hw-steps{grid-template-columns:1fr;gap:12px}.hw-step:not(:last-child)::before{content:none}}
+@media(max-width:520px){.home-stat-tiles>div{grid-template-columns:36px minmax(0,1fr);gap:10px;padding:12px}.home-stat-tiles .hw-badge{width:36px;height:36px;border-radius:10px}.home-stat-tiles b{font-size:17px}}
+@media (prefers-reduced-motion:reduce){.hw-step{transition:none}.hw-step:hover{transform:none}}
+/* How it works (Legal): the section a Home card opened is highlighted. */
+.legal-section:target,.legal-section.is-target{margin:0 -14px;padding:18px 14px;border-radius:12px;background:var(--neon-soft);box-shadow:inset 0 0 0 1px var(--neon-line)}
+
+/* Match room Join Server (owner request, October 2026): the primary action for the players of
+   the match, Copy link secondary; red when there is no valid server link yet. */
+.mr-join,.mr-fit .mr-next-actions>.mr-join{flex-basis:100%;display:grid;gap:6px;padding:10px 12px;border:1px solid var(--neon-line);border-radius:12px;background:var(--neon-soft)}
+.mr-join-buttons{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.mr-join-btn{display:inline-flex!important;align-items:center;justify-content:center;gap:8px;min-height:46px!important;font-size:15px!important;font-weight:800!important}
+.mr-join-btn svg{width:18px;height:18px}
+.mr-join-copy{min-height:46px!important;padding:0 18px!important;white-space:nowrap}
+.mr-join-help,.mr-join-msg,.mr-join-why{margin:0;color:var(--ink-3);font-size:12.5px;line-height:1.45}
+.mr-join-msg:empty{display:none}
+.mr-join-msg{color:var(--ink-2)}
+.mr-join-field{width:100%;min-height:40px;font-size:13px}
+.mr-join.is-missing{border-color:rgba(255,77,94,.55);background:rgba(255,77,94,.09)}
+.mr-join.is-missing .mr-join-buttons{grid-template-columns:1fr}
+.mr-join.is-missing .mr-join-btn,.mr-join.is-missing .mr-join-btn:hover{background:rgba(255,77,94,.16)!important;border-color:rgba(255,77,94,.6)!important;color:#ff9aa5!important;box-shadow:none!important;cursor:not-allowed;opacity:1;transform:none!important}
+.mr-join.is-missing .mr-join-why{color:#ffb3bb}
+.mr-join.is-missing .mr-join-why b{color:#ff6b78}
+@media(max-width:520px){.mr-join-buttons{grid-template-columns:1fr}.mr-join-btn,.mr-join-copy{min-height:48px!important;width:100%}}
+.mr-join-app{margin:0;font-size:12.5px;color:var(--ink-3);line-height:1.45}
+.mr-join-app a{display:inline-flex;align-items:center;min-height:32px;margin-right:6px;color:var(--neon);font-weight:700;text-decoration:underline;text-underline-offset:3px}
+
+/* Support: only match tickets are opened on the website; everything else goes to Discord. */
+.sp-discord-only{display:flex;align-items:center;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;margin:0 0 14px;padding:12px 16px;border:1px solid var(--hairline,rgba(255,255,255,.08));border-radius:12px;background:#111216}
+.sp-discord-only>div{display:grid;gap:3px;min-width:0;flex:1 1 280px}
+.sp-discord-only b{color:#fff;font-size:14px}
+.sp-discord-only span{color:var(--ink-3,#8f909a);font-size:13px;line-height:1.45}
+.sp-discord-only code{font-size:12px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.06);color:var(--ink-2,#d0d0d4)}
+.sp-discord-only .button{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.sp-discord-only .button svg{width:18px;height:18px}
+.sp-discord-only.is-focus{border-color:var(--neon-line);background:var(--neon-soft)}
+/* Support: the website offers the four match types only, so the category cards sit 2 + 2. */
+.sp-form .support-category-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+/* Home first screen (owner pick, October 2026): the hero, the big Roblox card and the three How it
+   works steps fit one screen under the top bar (60px, 56px on phones), with Discover at the bottom.
+   Sizes follow the screen height so a 1366x768 laptop and a 1920x1080 desktop both fit. */
+.home-dashboard{--home-topbar:60px}
+.home-hero{min-height:calc(100vh - var(--home-topbar));min-height:calc(100svh - var(--home-topbar));padding:14px 24px 6px;align-items:stretch}
+.home-hero-inner{width:min(1100px,100%);min-height:0}
+.home-online-pill{margin:auto 0 6px;padding:4px 12px}
+.home-brand-lockup{gap:10px}
+.home-brand-logo{width:36px;height:36px}
+.home-brand-lockup h1{font-size:clamp(34px,3.2vw,50px)}
+.home-hero h2{margin:6px 0 4px;font-size:clamp(20px,1.8vw,27px)}
+.home-hero>div>p{font-size:13px}
+.home-stat-tiles{max-width:1100px;gap:10px;margin:12px 0 14px}
+.home-stat-tiles>div{padding:8px 12px;grid-template-columns:32px minmax(0,1fr);gap:10px;border-radius:12px}
+.home-stat-tiles .hw-badge{width:32px;height:32px;border-radius:9px}
+.home-stat-tiles .hw-badge svg{width:17px;height:17px}
+.home-stat-tiles .hw-badge .pf-token-icon{width:18px;height:18px}
+.home-stat-tiles b{font-size:16px}
+.home-hero-actions{margin:0 0 12px}
+.home-primary-button,.home-secondary-button{min-height:38px}
+.home-game-heading{font-size:clamp(15px,2vh,20px);margin:0 0 8px}
+.home-game-list{width:100%}
+.home-game-card{width:min(430px,100%);height:clamp(120px,20vh,205px);min-height:0;grid-template-columns:clamp(70px,11vh,110px) minmax(0,1fr) 28px;padding:16px 30px;gap:22px}
+.home-roblox-mark{width:clamp(62px,10vh,104px);height:clamp(62px,10vh,104px);border-radius:10px}
+.home-roblox-mark i{width:clamp(23px,3.7vh,38px);height:clamp(23px,3.7vh,38px);border-radius:4px}
+.home-game-copy b{font-size:clamp(26px,3.8vh,34px)}
+.home-game-arrow{font-size:24px}
+.hw-band{margin-top:16px;padding-top:12px;gap:10px}
+.hw-head h3{font-size:17px}
+.hw-head span{font-size:12px}
+.hw-steps{gap:22px}
+.hw-step{grid-template-columns:30px minmax(0,1fr);grid-template-areas:"b t" "p p" "f f";align-items:center;column-gap:10px;row-gap:5px;padding:11px 14px}
+.hw-step .hw-badge{grid-area:b;width:30px;height:30px;border-radius:9px}
+.hw-step .hw-badge svg{width:16px;height:16px}
+.hw-step h4{grid-area:t;font-size:14px;padding-right:26px}
+.hw-step p{grid-area:p;font-size:12px;line-height:1.4}
+.hw-step .hw-foot{grid-area:f}
+.hw-num{top:11px;right:12px;width:22px;height:22px;font-size:11px}
+.hw-verify,.hw-verified{min-height:28px;padding:0 12px;font-size:12px}
+.hw-more{font-size:12px}
+.hw-step:not(:last-child)::before{right:-17px;font-size:22px}
+.home-discover{margin-top:auto;padding-top:8px}
+.home-discover span{font-size:12px}
+.home-discover b{font-size:22px}
+@media(max-height:820px) and (min-width:561px){.home-discover span{display:none}.home-discover{padding-top:4px}}
+@media(max-width:820px){.home-hero{min-height:calc(100vh - var(--home-topbar));min-height:calc(100svh - var(--home-topbar));padding:12px 16px 4px}}
+@media(max-width:760px){.home-dashboard{--home-topbar:56px}}
+/* Phones: one column; the three steps are a row you swipe sideways (the next card peeks in). */
+@media(max-width:560px){
+  .home-brand-lockup{flex-direction:row}
+  .home-brand-logo{width:30px;height:30px}
+  .home-brand-lockup h1{font-size:32px}
+  .home-hero h2{font-size:20px}
+  .home-hero>div>p{font-size:12px;line-height:1.45}
+  .home-stat-tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 8px}
+  .home-stat-tiles>div{padding:7px 10px;grid-template-columns:28px minmax(0,1fr);gap:8px}
+  .home-stat-tiles .hw-badge{width:28px;height:28px}
+  .home-stat-tiles b{font-size:15px}
+  .home-hero-actions{flex-direction:row;margin-bottom:8px}
+  .home-primary-button,.home-secondary-button{width:auto;flex:1}
+  .home-game-heading{font-size:14px;margin-bottom:6px}
+  .home-game-card{width:100%;height:104px;grid-template-columns:60px minmax(0,1fr) 24px;padding:12px 22px}
+  .home-roblox-mark{width:56px;height:56px}
+  .home-roblox-mark i{width:21px;height:21px}
+  .home-game-copy b{font-size:26px}
+  .hw-band{margin-top:10px;padding-top:10px;gap:8px}
+  .hw-head h3{font-size:15px}
+  .hw-steps{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:78%;gap:10px;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x mandatory;margin-inline:-16px;padding-inline:16px;scrollbar-width:none}
+  .hw-steps::-webkit-scrollbar{display:none}
+  .hw-step{scroll-snap-align:start;padding:10px 12px}
+  .hw-step:not(:last-child)::before{content:none}
+  .home-discover span{display:none}
+  .home-discover{padding-top:2px}
+}
+/* Short screens (1280x720 laptops, small phones such as the iPhone SE): tighter spacing so the
+   first screen still fits. */
+@media(max-height:740px) and (min-width:561px){.home-hero{padding-top:8px}.home-stat-tiles{margin:8px 0 10px}.hw-band{margin-top:10px;padding-top:10px}}
+@media(max-width:560px) and (max-height:700px){
+  .home-hero{padding-top:6px}
+  .home-online-pill{margin-bottom:4px}
+  .home-brand-logo{width:26px;height:26px}
+  .home-brand-lockup h1{font-size:28px}
+  .home-hero h2{font-size:18px;margin:4px 0 2px}
+  .home-stat-tiles{margin:8px 0 6px}
+  .home-stat-tiles>div{padding:5px 9px}
+  .home-stat-tiles b{font-size:14px}
+  .home-game-card{height:78px;grid-template-columns:46px minmax(0,1fr) 22px}
+  .home-roblox-mark{width:42px;height:42px}
+  .home-roblox-mark i{width:16px;height:16px}
+  .home-game-copy b{font-size:22px}
+  .hw-band{margin-top:8px;padding-top:8px;gap:6px}
+}
+
+/* Wallet pop-up, Buy: Choose payment method (card or crypto through Xsolla, or Kinguin), shown
+   after the package and terms are picked (public/app.js). Footer links light up on hover. */
+.token-pop-buy.is-choosing>:not(.pay-choose):not(.token-pop-error){display:none!important}
+.pay-choose{display:flex;flex-direction:column;gap:10px}
+.pay-choose[hidden]{display:none}
+.pay-choose-head{display:flex;flex-direction:column;gap:2px}
+.pay-choose-head .eyebrow{font-size:11px;letter-spacing:.14em;color:var(--neon)}
+.pay-choose-head h3{margin:0;font-size:18px;font-weight:800}
+.pay-option{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;width:100%;min-height:62px;padding:10px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.09);background:#18181d;color:var(--ink);font:inherit;text-align:left;text-decoration:none;cursor:pointer;transition:border-color .15s,background .15s}
+.pay-option:hover,.pay-option:focus-visible{border-color:var(--neon);background:rgba(0,229,255,.07);color:var(--ink);text-decoration:none}
+.pay-option:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
+.pay-option-icon{display:grid;place-items:center;width:38px;height:38px;border-radius:9px;background:rgba(0,229,255,.1);color:var(--neon)}
+.pay-option-icon svg{width:20px;height:20px}
+.pay-option-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pay-option-text b{font-size:14.5px;font-weight:700}
+.pay-option-text small{font-size:12.5px;color:var(--ink-3)}
+.pay-option-arrow{font-size:22px;line-height:1;color:var(--ink-3)}
+.pay-option:hover .pay-option-arrow{color:var(--neon)}
+.pay-option.is-off{cursor:default;opacity:.6}
+.pay-option.is-off:hover{border-color:rgba(255,255,255,.09);background:#18181d}
+.pay-option.is-busy{cursor:progress}
+.pay-choose-back{align-self:center;padding:6px 14px;border:0;background:transparent;color:var(--ink-3);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.pay-choose-back:hover,.pay-choose-back:focus-visible{color:var(--ink);text-decoration:underline}
+.token-pop-foot a{color:var(--ink-2);transition:background .15s,color .15s}
+.token-pop-foot a:hover,.token-pop-foot a:focus-visible{background:rgba(0,229,255,.08);color:var(--neon);text-decoration:underline;text-underline-offset:3px}
+.token-pop-foot a:focus-visible{outline:2px solid var(--neon);outline-offset:-2px}
+.tip-final span{font-size:13px}
+
+/* Token coin (owner pick, October 2026: design 3 with "TB"): a solid gold face with a light
+   inner ring and dark stamped "TB". span.pf-token-icon.pf-token-icon outranks the older
+   per-size and per-page coin rules above. */
+span.pf-token-icon.pf-token-icon{background:linear-gradient(135deg,#fff1a8 0%,#f2b92b 35%,#c8860a 70%,#7a4c00 100%)!important;box-shadow:0 1px 3px rgba(0,0,0,.45),inset 0 0 0 1px rgba(122,76,0,.55)!important;color:#5a3700!important;font-weight:900!important;font-size:calc(var(--coin) * .4)!important;letter-spacing:-.05em!important;text-shadow:0 1px 0 rgba(255,231,160,.6)!important}
+span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);background:none;box-shadow:inset 0 0 0 max(1px,calc(var(--coin) * .025)) rgba(255,241,168,.75)}
+
+/* Wallet pop-up, Buy: everything fits without scrolling on a normal laptop screen. */
+.token-pop-body{gap:12px;padding-bottom:14px}
+.token-packs{gap:6px}
+.token-pack{padding:6px 14px;min-height:50px}
+.token-pack-coin .pf-token-icon{--coin:28px}
+.token-pop-buy{gap:10px}
+.token-pop-note{line-height:1.45}
+
+/* Wallet, layout C (owner pick, October 2026): Tokens beside Buy Tokens, the six Real Money
+   totals in one row, then Withdraw | Transactions. Real Money never scrolls inside. */
+.wallet-head-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wallet-head-bal{display:inline-flex;align-items:center;gap:8px;height:42px;padding:0 14px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:#121218;font-size:15px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.wallet-head-bal .pf-token-icon{--coin:22px}
+.wallet-v2 .wallet-totals{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:0 0 16px;padding:0;border:0}
+.wallet-v2 .wallet-totals>div{display:flex;flex-direction:column;justify-content:center;gap:4px;min-width:0;padding:12px 14px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:#121218}
+.wallet-v2 .wallet-totals dt{font-size:12px;font-weight:600;color:var(--ink-3)}
+.wallet-v2 .wallet-totals dd{margin:0;font-size:20px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.wallet-v2 .wallet-totals>.cash-avail{border-color:rgba(52,199,123,.4);background:rgba(52,199,123,.07)}
+.wallet-v2 .wallet-totals>.cash-avail dd{font-size:20px;color:#e8fff2}
+@media (min-width:1001px){.wallet-cols{grid-template-columns:minmax(0,380px) minmax(0,1fr)}}
+.cash-how{border:1px solid rgba(255,255,255,.08);border-radius:10px;background:rgba(255,255,255,.02)}
+.cash-how summary{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;font-size:13px;font-weight:600;color:var(--ink-2);cursor:pointer;list-style:none}
+.cash-how summary::-webkit-details-marker{display:none}
+.cash-how summary::after{content:"+";font-size:16px;color:var(--ink-3)}
+.cash-how[open] summary::after{content:"−"}
+.cash-how summary:hover,.cash-how summary:focus-visible{color:var(--ink)}
+.cash-how summary:focus-visible{outline:2px solid var(--neon);outline-offset:2px;border-radius:10px}
+.cash-how .cash-note{margin:0;padding:0 12px 12px;font-size:12px;line-height:1.5}
+.wallet-tx .panel-head{align-items:center}
+.wallet-tx-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wallet-tx-filter{margin:0}
+.wallet-tx-filter select{min-width:210px}
+@media (max-width:1200px){.wallet-v2 .wallet-totals{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:560px){.wallet-v2 .wallet-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.wallet-v2 .wallet-totals dd{font-size:17px}.wallet-head-actions{width:100%}.wallet-head-actions .button{flex:1}.wallet-tx-actions,.wallet-tx-filter,.wallet-tx-filter select{width:100%}}

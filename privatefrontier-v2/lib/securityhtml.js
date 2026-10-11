@@ -116,7 +116,7 @@ function securityPage(db, user, message = '') {
           ${num('staffDailyMintTokens', 'Staff Token limit per 24 hours', Math.round(Number(sec.staffDailyMintCents || 0) / 100), 0, 10000000, 'Adjustments, approvals, gift cards and giveaways by Admins and Mods. 0 = no limit.')}
           ${num('gainAlertTokens', 'Alert when a player gains more than (Tokens per hour)', Math.round(Number(sec.gainAlertCents || 0) / 100), 1, 10000000, 'Counts winnings, tips, gifts and prizes.')}
         </div>
-        <p class="muted sec-note">Sessions: players stay signed in, also after closing the browser or days away; each visit renews the session, and it ends only on logout, “sign out other sessions”, a ban or suspension, or after 400 days without any visit (the longest a browser keeps a cookie). Staff sessions last only while they are active (15 minutes without activity ends them) and never longer than 7 days, and every sign-in asks for Discord authorization.</p>
+        <p class="muted sec-note">Sessions: players stay signed in, also after closing the browser or days away; each visit renews the session, and it ends only on logout, “sign out other sessions”, a ban or suspension, or after 400 days without any visit (the longest a browser keeps a cookie). Staff, Moderator and Owner sessions end after 3 days without recorded activity (the background heartbeat of a tab in use keeps them alive) and never last longer than 7 days, even with activity; every sign-in asks for Discord authorization.</p>
         <label class="check-inline"><input type="checkbox" name="autoPauseOnTamper" value="1" ${sec.autoPauseOnTamper !== false ? 'checked' : ''}> Pause Token actions automatically if the ledger was changed outside TokenBlox</label>
       </form>
     </div>

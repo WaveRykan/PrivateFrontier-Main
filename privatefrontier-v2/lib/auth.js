@@ -30,14 +30,15 @@ function hashToken(token) { return crypto.createHash('sha256').update(String(tok
 // - A player's session ends only for a real reason: logout, "sign out other sessions", a ban or
 //   suspension (they remove the player's sessions), staff revocation, or the browser losing the
 //   cookie.
-// - Staff and above keep the strict rules: their session lives only while they are active
-//   (15 minutes without activity ends it) and never longer than 7 days, so a copied cookie is
-//   useless soon after they leave. Every sign-in goes through Discord's authorization screen
+// - Staff, Moderators and the Owner (owner decision, October 2026): signed out after 3 days
+//   without recorded activity; while they use the website, the tab's background heartbeat
+//   (public/app.js → /session/presence) keeps the session alive; and never longer than 7 days
+//   from sign-in, even with activity. Every sign-in goes through Discord's authorization screen
 //   (prompt=consent).
 // Sessions never touch matches or money.
 const PLAYER_SESSION_MS = 400 * 86400000;
 const PLAYER_RENEW_MS = 86400000; // the stored expiry and the cookie are renewed at most once a day
-const PRESENCE_GRACE_MS = 15 * 60000;
+const PRESENCE_GRACE_MS = 3 * 86400000; // staff: 3 days without recorded activity ends the session
 const STAFF_MAX_MS = 7 * 86400000;
 const PRESENCE_WRITE_MS = 60000; // presence is written at most once a minute
 

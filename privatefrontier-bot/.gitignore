@@ -5,3 +5,5 @@ npm-debug.log*
 
 data/state.json
 data/state.json.tmp
+data/sent.json
+data/sent.json.tmp

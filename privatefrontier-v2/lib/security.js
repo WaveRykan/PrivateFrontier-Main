@@ -260,8 +260,11 @@ function logEvent(db, { type, severity = 'info', ip = null, userId = null, detai
   void last;
   return event;
 }
+// Alert types that arrive in bursts from many addresses: one alert per 10 minutes for the whole
+// type, not per address. Every request is still recorded in Admin -> Security.
+const ALERT_PER_TYPE = new Set(['bot_api_auth_failed']);
 function alertOwners(db, event) {
-  const key = event.type + '|' + (event.ip || '');
+  const key = event.type + '|' + (ALERT_PER_TYPE.has(event.type) ? '*' : (event.ip || ''));
   if (Date.now() - (alerted.get(key) || 0) < 10 * 60000) return;
   alerted.set(key, Date.now());
   const { notify } = require('./store');

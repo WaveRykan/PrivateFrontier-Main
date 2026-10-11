@@ -94,9 +94,6 @@ function callStaff(db,match,user,{reason='other',details=''}={}){
 // Tournament host links: only a standard Roblox private server link for a place Roblox confirmed
 // belongs to the tournament's game (lib/robloxGames.js). Share links are refused.
 function tournamentServerUrl(db,m,value){return require('./robloxGames').checkTournamentLink(db,m,value);}
-function validHostServerUrl(value){
-  try{const u=new URL(String(value||'').trim());return u.protocol==='https:'&&(u.hostname==='www.roblox.com'||u.hostname==='roblox.com'||u.hostname==='ro.blox.com')?u.toString():''}catch{return ''}
-}
 function sideIds(match,side){
   const key=side==='creator'?'creatorPlayerIds':'joinerPlayerIds';
   const captain=side==='creator'?match.creatorId:match.joinerId;
@@ -267,7 +264,7 @@ function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryC
     platformPreference:old.platformPreference||'both',strictPlatformLock:Boolean(old.strictPlatformLock),
     visibility:'private',spectatorVisible:old.spectatorVisible!==false,
     privateCode:null,privateExpiresAt:null,
-    readyExpiresAt:new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString(),
+    readyExpiresAt:new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||240)*1000).toISOString(),
     resultAvailableAt:null,resultSubmissionDeadlineAt:null,disputeDeadlineAt:null,disputePausedAt:null,
     createdAt:now(),joinedAt:now()
   };
@@ -545,6 +542,55 @@ function expireUnclaimedTickets(db,nowMs=Date.now()){
 }
 
 const isTournamentMatch=(m)=>Boolean(m&&(m.tournamentId||m.source==='tournament'));
+// Regular matches (the creator hosts): no Roblox server link 7 minutes after the start alerts staff
+// once (owner decision, October 2026). Nothing else changes: no forfeit, no new host, no timer.
+// Tournament matches have their own alert (lib/tournaments.js hostLinkWatch).
+const HOST_LINK_STAFF_MS=7*60000;
+function regularHostLinkWatch(db,nowMs=Date.now()){
+  let changed=false;
+  for(const m of db.matches||[]){
+    if(isTournamentMatch(m)||(m.hostServerUrl&&require('./robloxGames').regularServerLink(m.hostServerUrl).url)||m.hostLinkAlertAt||m.status!=='active'||!m.startedAt)continue;
+    if(nowMs-Date.parse(m.startedAt)<HOST_LINK_STAFF_MS)continue;
+    m.hostLinkAlertAt=new Date(nowMs).toISOString();
+    const host=db.users.find(u=>u.id===(m.hostUserId||m.creatorId));
+    addSystem(m,'The host has not posted the Roblox server link 7 minutes after the start. Staff were alerted.','host_link_missing');
+    for(const s of require('./roles').staffWith(db,'support'))notify(db,s.id,'staff_call','Host link missing','@'+(host?.username||'The host')+' has not posted the Roblox server link 7 minutes after the start of a '+(m.mode||'')+' match.','/matches/'+m.id);
+    changed=true;
+  }
+  return changed;
+}
+// Regular match before the start (owner decisions, October 2026). The host's match lives until
+// its open-match time runs out (openMatchExpiryMs, counted from creation; players joining or
+// leaving do not change it). The side that joins has 4 minutes (readyTimeoutSeconds) to press
+// Ready; if it has not, it is removed. It can also leave by itself at any time before the start.
+// Either way its locked entries go back and the host's match is open again. Matches with no open
+// slot to give back (challenges, Rematch / Double, cash-prize matches) keep the old behaviour:
+// cancelled and refunded when the ready timer ends.
+const NO_OPEN_SLOT=(match)=>Boolean(match.invitedUserId||match.challenge||match.rematchOf||isCashMatch(match));
+function removeJoiners(db,match,{left=false,actor=null}={}){
+  const joiners=sideIds(match,'joiner');
+  if(match.status!=='ready'||!joiners.length)return false;
+  for(const uid of joiners)if(entryHeld(db,match.id,uid)>0)require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:left?'Left the match before the start':'Removed: did not press Ready in time'});
+  if(match.coveredBy)for(const uid of joiners)delete match.coveredBy[uid];
+  if(!left)match.readyKicks=[...(match.readyKicks||[]),{userIds:joiners,at:now()}];
+  match.joinerId=null;match.joinerPlayerIds=[];match.joinerTeamId=null;match.status='waiting';match.readyExpiresAt=null;
+  match.readyUserIds=(match.readyUserIds||[]).filter(uid=>!joiners.includes(uid));
+  addSystem(match,left?'The opponent left before the start. Their entry was returned and the match is open for a new opponent.':'The opponent did not press Ready in time and was removed. Their entry was returned and the match is open for a new opponent.',left?'opponent_left':'ready_kick');
+  for(const uid of sideIds(match,'creator'))notify(db,uid,'match_joined',left?'Opponent left':'Opponent removed',(left?'Your opponent left before the start.':'Your opponent did not press Ready in time and was removed.')+' The match stays open until its time runs out; you can wait for a new opponent or cancel it.','/matches/'+match.id);
+  for(const uid of joiners)notify(db,uid,'match_joined',left?'You left the match':'Removed from the match',left?'You left the match before the start. Your entry was returned.':'You did not press Ready in time, so you were removed from the match. Your entry was returned.','/matches');
+  audit(db,{actorUserId:actor,action:left?'match_left_before_start':'match_ready_kick',targetType:'match',targetId:match.id,after:{removed:joiners}});
+  return true;
+}
+function readyTimerEnded(db,match){
+  const ready=new Set(match.readyUserIds||[]),joiners=sideIds(match,'joiner');
+  const allReady=matchPlayerIds(match).every(uid=>ready.has(uid));
+  if(allReady)return false;
+  if(NO_OPEN_SLOT(match))return refund(db,match,'Ready check expired before both players confirmed');
+  // The joining side is ready and only the host is not: nothing happens; the opponent can leave,
+  // and the match ends when its open-match time runs out.
+  if(joiners.length&&joiners.every(uid=>ready.has(uid)))return false;
+  return removeJoiners(db,match);
+}
 function applyDeadlines(db,match){
   let changed=false;
   if(match.visibility==='private'&&match.status==='waiting'&&match.privateExpiresAt&&Date.now()>new Date(match.privateExpiresAt).getTime()){
@@ -554,8 +600,16 @@ function applyDeadlines(db,match){
   if(match.visibility!=='private'&&match.status==='waiting'&&!match.tournamentId&&Date.now()>openMatchExpiryMs(db,match)){
     changed=refund(db,match,'Nobody joined in time, so the match expired')||changed;
   }
+  // The host's match time also runs while someone sits in the ready check: a match that has not
+  // started when its time runs out ends, and everyone gets their entry back.
+  if(match.visibility!=='private'&&match.status==='ready'&&!match.tournamentId&&!NO_OPEN_SLOT(match)&&Date.now()>openMatchExpiryMs(db,match)){
+    changed=refund(db,match,'The match did not start before its time ran out')||changed;
+  }
   if(match.status==='ready'&&match.readyExpiresAt&&Date.now()>new Date(match.readyExpiresAt).getTime()){
-    changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
+    // Regular matches remove a joining side that did not Ready (readyTimerEnded); tournament
+    // matches keep their own no-show flow (the tournament engine reads the refund reason).
+    if(isTournamentMatch(match))changed=refund(db,match,'Ready check expired before both players confirmed')||changed;
+    else changed=readyTimerEnded(db,match)||changed;
   }
   // No-show claim (matches that started without a ready check): if the other side does not
   // press "I'm here" in time, the side that claimed wins. Tournament matches (owner answer,
@@ -822,7 +876,7 @@ async function handle(ctx){
       if(found)break;
     }
     if(!found||!request){res.writeHead(404);res.end();return true}
-    if(!botAuthorized&&!require('./roles').can(db,auth.user,'support')&&request.userId!==auth.user.id){res.writeHead(404);res.end();return true}
+    if(!botAuthorized&&!supportHelpers.websiteAccess(db,auth.user,request)){res.writeHead(404);res.end();return true}
     const file=path.join(DATA_DIR,'uploads',path.basename(found.storageName));
     if(!fs.existsSync(file)){res.writeHead(404);res.end();return true}
     res.writeHead(200,require('./security').attachmentHeaders(found,fs.statSync(file).size));fs.createReadStream(file).pipe(res);return true;
@@ -1516,6 +1570,9 @@ async function handle(ctx){
     const recipient=db.users.find(u=>u.username.toLowerCase()===String(body.username||'').trim().replace(/^@/,'').toLowerCase());
     const preset=String(body.amountPreset||'');
     const cents=preset&&preset!=='custom'?Number(preset):Math.round(Number(body.amountTokens||0)*100);
+    // Owner decision (October 2026): a tip is sent only after the player agrees that tips are
+    // final and never refunded (the box in the Wallet pop-up).
+    if(shop.isVip(auth.user)&&String(body.acceptFinal||'')!=='1')return reply(false,'Tick "I understand tips are final and can\'t be refunded" to send a tip.',400),true;
     const sameNet=Boolean(recipient&&!auth.user.allowSharedNetwork&&!recipient.allowSharedNetwork&&auth.user.lastIp&&!require('./security').isPrivateAddress(String(auth.user.lastIp))&&auth.user.lastIp===recipient.lastIp);
     const result=shop.sendTip(db,auth.user,recipient,cents,{sharedNetwork:sameNet,requestKey:String(body.requestKey||'').slice(0,80)||null});
     if(result.error)return reply(false,result.error,result.code==='vip'?403:400),true;
@@ -1708,7 +1765,7 @@ async function handle(ctx){
       return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('You cannot join a match against a player on the same internet connection. If this is a mistake (for example family members), ask staff to allow it.')),true;
     }
     if(match.status!=='waiting'||match.joinerId)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Someone else joined this match first.')),true;
-    match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||600)*1000).toISOString();
+    match.joinerId=auth.user.id;match.joinerPlayerIds=joinerPlayerIds;match.joinerTeamId=joinerTeamId;match.status='ready';match.readyExpiresAt=new Date(Date.now()+Number(db.settings.readyTimeoutSeconds||240)*1000).toISOString();
     {const r=lockEntry(db,match,auth.user,Number(match.entryCents),'Entry locked',{req,source:body.stakeSource});if(r.error){match.joinerId=null;match.joinerPlayerIds=[];match.joinerTeamId=null;match.status='waiting';return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(r.error)),true;}}
     addSystem(match,'@'+auth.user.username+(joinerTeammate?' + @'+joinerTeammate.username:'')+' joined the match. Joining captain entry locked'+(coverMate?'.':'; teammates commit their own entry when they Ready.'),'joined',auth.user.id);
     // If the cover fails after the join (rare: both entries were checked above), the teammate
@@ -1737,6 +1794,11 @@ async function handle(ctx){
     if(!m||!participant(m,auth.user.id)||!['waiting','ready'].includes(m.status))return redirect(res,'/matches?msg='+encodeURIComponent('This match can no longer be cancelled before start.')),true;
     if(m.source==='tournament'||m.tournamentId)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Tournament matches cannot be cancelled by players. Staff can resolve a no-show or forfeit.')),true;
     if(m.status==='waiting'&&m.creatorId!==auth.user.id)return redirect(res,'/matches/'+m.id),true;
+    // The side that joined leaves (entry back, the host's match stays open); the host cancels.
+    if(m.status==='ready'&&sideIds(m,'joiner').includes(auth.user.id)&&!NO_OPEN_SLOT(m)){
+      removeJoiners(db,m,{left:true,actor:auth.user.id});saveDb(db);
+      return redirect(res,'/matches?msg='+encodeURIComponent('You left the match. Your entry was returned.')),true;
+    }
     refund(db,m,m.status==='waiting'?'Host cancelled before an opponent joined':'A player cancelled during the ready check');
     audit(db,{actorUserId:auth.user.id,action:'match_cancelled_before_start',targetType:'match',targetId:m.id});
     saveDb(db);
@@ -1862,7 +1924,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;const m=db.matches.find(x=>x.id===hostServer[1]);
     if(!m||(m.hostUserId||m.creatorId)!==auth.user.id)return redirect(res,m?'/matches/'+m.id+'?msg='+encodeURIComponent(m.hostUserId?'Only the host TokenBlox picked for this match can post the server link.':'Only the host (the match creator) can post the server link.'):'/matches'),true;
     if(['settled','cancelled','no_contest'].includes(m.status))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('This match has ended.')),true;
-    const body=await parseBody(req),checked=m.source==='tournament'?tournamentServerUrl(db,m,body.link):{url:validHostServerUrl(body.link),error:'Paste a Roblox private server link (it starts with https://www.roblox.com/).'},link=checked.url;
+    const body=await parseBody(req),checked=m.source==='tournament'?tournamentServerUrl(db,m,body.link):require('./robloxGames').regularServerLink(body.link),link=checked.url;
     if(!link)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(checked.error)),true;
     const first=!m.hostServerUrl;m.hostServerUrl=link;m.hostServerSetAt=now();if(checked.placeId)m.hostServerPlaceId=checked.placeId;
     addSystem(m,first?'The host posted the private server link.':'The host updated the private server link.','host_server',auth.user.id);
@@ -2053,7 +2115,7 @@ async function handle(ctx){
     if(pathname==='/history/download.csv'){
       name='match-history';
       const mine=matchesOf(db,me.id).filter(m=>matchPlayerIds(m).includes(me.id)).slice().sort((x,y)=>Date.parse(y.createdAt||0)-Date.parse(x.createdAt||0));
-      rows=[['created_utc','ended_utc','match_id','game','mode','region','result','details','tokens_net','status'],...mine.map(m=>{const o=v.matchOutcomeFor(db,m,me.id);return [m.createdAt||'',m.settledAt||m.cancelledAt||'',m.id,gameName(db,m.game),m.mode||'',m.region||'',o.tag,o.label,o.finished?tokens(o.net):'',m.status||'']})];
+      rows=[['created_utc','ended_utc','match_id','game','mode','region','result','details','tokens_net','status'],...mine.map(m=>{const o=v.matchOutcomeFor(db,m,me.id);return [m.createdAt||'',m.settledAt||m.cancelledAt||'',m.id,(require('./store').playerGameName(db,m.game||m.gameId)||'Roblox'),m.mode||'',m.region||'',o.tag,o.label,o.finished?tokens(o.net):'',m.status||'']})];
     }else{
       name='transactions';
       const mine=(db.ledger||[]).filter(e=>e.userId===me.id).slice().reverse();
@@ -2133,11 +2195,11 @@ async function handle(ctx){
 
   const supportThread=pathname.match(/^\/support\/(sup_[a-f0-9]+)$/);
   if(req.method==='GET'&&supportThread){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportThread[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return send(res,200,v.supportThreadPage(db,auth.user,r,url.searchParams.get('msg')||'')),true;
   }
   const supportReply=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reply$/);
   if(req.method==='POST'&&supportReply){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportReply[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;if(!['open','escalated'].includes(String(r.status)))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('This ticket is resolved.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportReply[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return send(res,404,errorView({status:404,title:'Ticket not found',message:'This support ticket does not exist or belongs to another player.',user:auth.user,actions:'<a class="button primary" href="/support">Go to Support</a>'})),true;if(!['open','escalated'].includes(String(r.status)))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('This ticket is resolved.')),true;
     let content='',attachments=[],parts=null;
     try{
       if(String(req.headers['content-type']||'').startsWith('multipart/form-data')){
@@ -2162,7 +2224,7 @@ async function handle(ctx){
   if(req.method==='POST'&&supportClaim){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===supportClaim[1]);
-    if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
+    if(!r||supportHelpers.discordOnly(r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
     const previousClaim=r.claimedByDiscordId||null;
     if(previousClaim&&previousClaim!==(auth.user.discordId||('web:'+auth.user.id))&&!require('./roles').can(db,auth.user,'ticket_takeover'))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Another staff member already claimed this ticket. Taking it over needs the Take over tickets permission.')),true;
     r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);
@@ -2178,7 +2240,7 @@ async function handle(ctx){
   const supportQueueAction=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/(hold|unhold|close-unclaimed)$/);
   if(req.method==='POST'&&supportQueueAction){
     const auth=requirePermission(req,res,db,'ticket_tools');if(!auth)return true;
-    const r=db.supportRequests.find(x=>x.id===supportQueueAction[1]);if(!r)return redirect(res,'/admin/support'),true;
+    const r=db.supportRequests.find(x=>x.id===supportQueueAction[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return redirect(res,'/admin/support'),true;
     const body=await parseBody(req),who={actorUserId:auth.user.id,actorDiscordId:auth.user.discordId||null,actorName:'@'+auth.user.username};
     const action=supportQueueAction[2];
     const result=action==='close-unclaimed'?closeUnclaimedTicket(db,r,{...who,reason:body.reason}):holdTicket(db,r,{...who,hold:action==='hold'});
@@ -2191,7 +2253,7 @@ async function handle(ctx){
   if(req.method==='POST'&&supportUnclaim){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===supportUnclaim[1]);
-    if(!r||!['open','escalated'].includes(String(r.status))||!r.claimedByDiscordId)return redirect(res,'/admin/support'),true;
+    if(!r||!supportHelpers.websiteAccess(db,auth.user,r)||!['open','escalated'].includes(String(r.status))||!r.claimedByDiscordId)return redirect(res,'/admin/support'),true;
     // Releasing someone else's ticket is a takeover: it needs that permission too.
     if(String(r.claimedByDiscordId)!==String(auth.user.discordId||'')&&!require('./roles').can(db,auth.user,'ticket_takeover'))return redirect(res,'/admin/support?msg='+encodeURIComponent('Only the staff member who claimed this ticket (or someone with Take over tickets) can release it.')),true;
     const before=r.claimedByDiscordId;
@@ -2204,7 +2266,7 @@ async function handle(ctx){
   const supportEmergency=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/emergency$/);
   if(req.method==='POST'&&supportEmergency){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    const r=db.supportRequests.find(x=>x.id===supportEmergency[1]&&x.userId===auth.user.id);
+    const r=db.supportRequests.find(x=>x.id===supportEmergency[1]&&x.userId===auth.user.id&&!x.discordOnly);
     if(!r||!['resolved','closed'].includes(String(r.status||'').toLowerCase()))return redirect(res,'/support?msg='+encodeURIComponent('Emergency escalation is unavailable.')),true;
     const resolvedAt=new Date(r.resolvedAt||0).getTime();
     if(!Number.isFinite(resolvedAt)||resolvedAt<=0||Date.now()>resolvedAt+30000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('The 30-second Emergency Escalation window has expired. Use Request Reopen for normal follow-up.')),true;
@@ -2219,7 +2281,7 @@ async function handle(ctx){
   const supportCancel=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/cancel$/);
   if(req.method==='POST'&&supportCancel){
     const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportCancel[1]);
-    if(!r||r.userId!==auth.user.id)return redirect(res,'/support'),true;
+    if(!r||r.userId!==auth.user.id||supportHelpers.discordOnly(r))return redirect(res,'/support'),true;
     if(String(r.status)!=='open'||r.claimedByDiscordId)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A staff member already took this ticket, so it cannot be cancelled. Reply to them instead.')),true;
     r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory='Cancelled by player';r.resolutionReason='The player cancelled this ticket before staff claimed it.';r.cancelledByPlayerAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
     supportMessage(r,{user:auth.user,role:'user',kind:'system',content:'Ticket cancelled by the player before it was claimed.'});
@@ -2229,13 +2291,13 @@ async function handle(ctx){
   }
   const supportResolve=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
   if(req.method==='POST'&&supportResolve){
-    const auth=requirePermission(req,res,db,'support');if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),rawCategory=String(body.resolutionCategory||'').trim(),category=supportResolutionCategories.find(x=>x.toLowerCase()===rawCategory.toLowerCase()),reason=String(body.resolutionReason||'').trim();if(!category)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Choose a valid resolution category.')),true;if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});snapshotSupportTranscript(db,r);saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
+    const auth=requirePermission(req,res,db,'support');if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),rawCategory=String(body.resolutionCategory||'').trim(),category=supportResolutionCategories.find(x=>x.toLowerCase()===rawCategory.toLowerCase()),reason=String(body.resolutionReason||'').trim();if(!category)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Choose a valid resolution category.')),true;if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});snapshotSupportTranscript(db,r);saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
   }
   const transcript=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/transcript$/);
   if(req.method==='GET'&&transcript){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===transcript[1]);
-    if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id)){res.writeHead(404);res.end();return true}
+    if(!r||!supportHelpers.websiteAccess(db,auth.user,r)){res.writeHead(404);res.end();return true}
     const snapshotMode=String(url.searchParams.get('snapshot')||'').toLowerCase();
     const snapshots=Array.isArray(r.transcriptSnapshots)?r.transcriptSnapshots:[];
     const snapshot=snapshotMode==='latest'&&snapshots.length?snapshots[snapshots.length-1]:snapshots.find(x=>x.id===snapshotMode);
@@ -2280,11 +2342,11 @@ async function handle(ctx){
 
   const feedback=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/feedback$/);
   if(req.method==='POST'&&feedback){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===feedback[1]&&x.userId===auth.user.id);if(!r||!['resolved','closed'].includes(String(r.status))||r.feedback)return redirect(res,'/support'),true;const body=await parseBody(req);r.feedback={resolved:String(body.resolved)==='yes',rating:[1,2,3,4,5].includes(Number(body.rating))?Number(body.rating):null,createdAt:now()};audit(db,{actorUserId:auth.user.id,action:'support_feedback',targetType:'support',targetId:r.id,after:r.feedback});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Thanks for the feedback.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===feedback[1]&&x.userId===auth.user.id&&!x.discordOnly);if(!r||!['resolved','closed'].includes(String(r.status))||r.feedback)return redirect(res,'/support'),true;const body=await parseBody(req);r.feedback={resolved:String(body.resolved)==='yes',rating:[1,2,3,4,5].includes(Number(body.rating))?Number(body.rating):null,createdAt:now()};audit(db,{actorUserId:auth.user.id,action:'support_feedback',targetType:'support',targetId:r.id,after:r.feedback});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Thanks for the feedback.')),true;
   }
   const supportMessages=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
   if(req.method==='GET'&&supportMessages){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportMessages[1]);if(!r||(!require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id))return sendJson(res,404,{message:'Not found'}),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return sendJson(res,200,{id:r.id,status:r.status,claimedByDiscordId:r.claimedByDiscordId||null,reopenStatus:r.reopenRequest?.status||null,resolutionCategory:r.resolutionCategory||null,resolutionReason:r.resolutionReason||null,discordConnected:Boolean(r.discordChannelId||r.discordThreadId),messages:(r.messages||[]).map(m=>({id:m.id,authorName:m.authorName,authorRole:m.authorRole,source:m.source,kind:m.kind,content:m.content,attachments:m.attachments||[],createdAt:m.createdAt,delivery:supportHelpers.deliveryState(r,m)}))}),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportMessages[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return sendJson(res,404,{message:'Not found'}),true;markNotificationsRead(db,auth.user.id,n=>n.href==='/support/'+r.id);return sendJson(res,200,{id:r.id,status:r.status,claimedByDiscordId:r.claimedByDiscordId||null,reopenStatus:r.reopenRequest?.status||null,resolutionCategory:r.resolutionCategory||null,resolutionReason:r.resolutionReason||null,discordConnected:Boolean(r.discordChannelId||r.discordThreadId),messages:(r.messages||[]).map(m=>({id:m.id,authorName:m.authorName,authorRole:m.authorRole,source:m.source,kind:m.kind,content:m.content,attachments:m.attachments||[],createdAt:m.createdAt,delivery:supportHelpers.deliveryState(r,m)}))}),true;
   }
 
   const teamRole=pathname.match(/^\/teams\/(team_[a-f0-9]+)\/role$/);
@@ -2301,8 +2363,8 @@ async function handle(ctx){
     if(!require('./roles').isOwner(auth.user))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Only the owner can change the social links.')),true;
     const body=await parseBody(req),r=require('./social').parse(body);
     if(r.error)return redirect(res,'/admin/platform?msg='+encodeURIComponent(r.error)+'#social-links'),true;
-    const before=db.settings.socialLinks||{};db.settings.socialLinks=r.links;
-    audit(db,{actorUserId:auth.user.id,action:'social_links_updated',targetType:'platform',targetId:'social_links',before,after:r.links});
+    const before={...(db.settings.socialLinks||{}),kinguin:db.settings.kinguinStoreUrl||''};db.settings.socialLinks=r.links;db.settings.kinguinStoreUrl=r.kinguin;
+    audit(db,{actorUserId:auth.user.id,action:'social_links_updated',targetType:'platform',targetId:'social_links',before,after:{...r.links,kinguin:r.kinguin}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Social links saved.')+'#social-links'),true;
   }
   // Owner: Discord announcements mode and channels (audited). Ships Off.
@@ -2857,4 +2919,4 @@ function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(au
 const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,validHostServerUrl,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={safeSupportTypes,regularHostLinkWatch,removeJoiners,readyTimerEnded,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

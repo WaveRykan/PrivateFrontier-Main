@@ -509,6 +509,19 @@
       if (a) a.href = '/connections/roblox?from=settings&next=' + encodeURIComponent(here());
     }, true);
   }
+  // Match room Copy link (Join Server box): the clipboard first, then the older copy command,
+  // and if the browser blocks both, the link is shown selected so it can be copied by hand.
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest && e.target.closest('[data-server-copy]');
+    if (!b) return;
+    const box = b.closest('.mr-join'), field = box && box.querySelector('.mr-join-field'), msg = box && box.querySelector('.mr-join-msg');
+    let ok = false;
+    try { await navigator.clipboard.writeText(b.dataset.serverCopy); ok = true; } catch {}
+    if (!ok && field) { field.hidden = false; field.focus(); field.select(); try { ok = document.execCommand('copy'); } catch {} }
+    if (field) field.hidden = ok;
+    if (msg) msg.textContent = ok ? 'Link copied. Paste it into your browser to open the server in Roblox.' : 'Your browser blocked copying. Press and hold (or select) the link below to copy it.';
+    if (ok) { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy link'; }, 1500); }
+  });
   // Guests: anything that needs an account shows "Login Required" instead of leaving the page.
   // The server refuses these as well (requireUser), so this only saves a round trip.
   {
@@ -859,6 +872,8 @@
     // A Cloudflare challenge can only be solved by a normal page load.
     if (page.challenge) return full(href);
     const url = new URL(page.url, location.href);
+    // The response address never carries the link's #section; keep it (How it works cards).
+    if (!url.hash) url.hash = new URL(href, location.href).hash;
     if (url.origin !== location.origin || !/text\/html/i.test(page.type)) return full(url.href);
     const doc = new DOMParser().parseFromString(page.html, 'text/html');
     const pageNonce = (/'nonce-([^']+)'/.exec(page.csp) || [])[1] || '';
@@ -898,10 +913,13 @@
       old.replaceWith(s);
     });
     const target = url.hash && document.getElementById(decodeURIComponent(url.hash.slice(1)));
-    if (target) target.scrollIntoView(); else window.scrollTo(0, scroll || 0);
+    // pushState does not update CSS :target, so the opened section is marked by hand.
+    if (target) { target.classList.add('is-target'); target.scrollIntoView(); } else window.scrollTo(0, scroll || 0);
     document.dispatchEvent(new CustomEvent('pf:page'));
     barDone();
   }
+  // A later #section link on the same page moves the browser's own :target; drop the hand mark.
+  addEventListener('hashchange', () => document.querySelectorAll('.is-target').forEach((el) => el.classList.remove('is-target')));
   window.pfGo = (href) => { let url; try { url = new URL(href, location.href); } catch { return location.assign(href); } return eligible(url) ? go(url.href) : location.assign(url.href); };
 
   document.addEventListener('click', (e) => {
@@ -1093,18 +1111,44 @@
 // the browser is still on TokenBlox after a while (no connection, or the page was blocked), the
 // button comes back and the pop-up says so, so a player never wonders whether anything happened.
 (() => {
+  // The pay step (Choose payment method) opens after the package and the terms are picked. A
+  // submit that did not come from a payment option (Enter in the form) opens the step instead.
+  const choose = (form, on) => {
+    const step = form.querySelector('[data-pay-choose]');
+    if (!step) return;
+    form.classList.toggle('is-choosing', on); step.hidden = !on;
+    if (on) step.querySelector('.pay-option:not(.is-off)')?.focus();
+  };
   const reset = (form) => {
     const b = form.querySelector('button[type=submit][data-busy-label]');
-    if (b && b.dataset.label) { b.textContent = b.dataset.label; b.disabled = false; b.classList.remove('is-busy'); }
+    const label = b && b.querySelector('.pay-option-text b');
+    if (b && b.dataset.label) { (label || b).textContent = b.dataset.label; b.disabled = false; b.classList.remove('is-busy'); }
     clearTimeout(form._pfCheckoutTimer);
   };
+  document.addEventListener('click', (e) => {
+    const next = e.target.closest('[data-pay-step]'), back = e.target.closest('[data-pay-back]');
+    const form = (next || back)?.form;
+    if (!form) return;
+    if (back) { choose(form, false); form.querySelector('[data-pay-step]')?.focus(); return; }
+    if (form.reportValidity()) choose(form, true);
+  });
+  document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches('[data-checkout]') || !form.querySelector('[data-pay-choose]')) return;
+    // Enter in a field submits through the first payment option even while the step is hidden.
+    if (form.classList.contains('is-choosing') && e.submitter && e.submitter.closest('[data-pay-choose]')) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (form.reportValidity()) choose(form, true);
+  }, true);
+  document.addEventListener('close', (e) => { e.target.querySelectorAll?.('form[data-checkout]').forEach((f) => choose(f, false)); }, true);
   document.addEventListener('submit', (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement) || !form.matches('[data-checkout]') || e.defaultPrevented) return;
     const b = form.querySelector('button[type=submit][data-busy-label]');
+    const label = b && b.querySelector('.pay-option-text b');
     const box = form.querySelector('.token-pop-error');
     if (box) box.hidden = true;
-    if (b) { b.dataset.label = b.dataset.label || b.textContent; b.textContent = b.dataset.busyLabel; b.classList.add('is-busy'); }
+    if (b) { b.dataset.label = b.dataset.label || (label || b).textContent; (label || b).textContent = b.dataset.busyLabel; b.classList.add('is-busy'); }
     clearTimeout(form._pfCheckoutTimer);
     form._pfCheckoutTimer = setTimeout(() => {
       reset(form);

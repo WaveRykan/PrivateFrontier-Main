@@ -27,7 +27,7 @@ function needsSetup(user) {
 
 // What a player may open while setup is unfinished: setup itself, support and help pages,
 // the legal pages and signing out.
-const ALLOWED = [/^\/onboarding(\/|$)/, /^\/support(\/|$)/, /^\/support-files\//, /^\/rules\/?$/, /^\/terms\/?$/, /^\/privacy\/?$/, /^\/logout$/, /^\/discord$/];
+const ALLOWED = [/^\/onboarding(\/|$)/, /^\/support(\/|$)/, /^\/support-files\//, /^\/rules\/?$/, /^\/terms\/?$/, /^\/privacy\/?$/, /^\/how-it-works\/?$/, /^\/logout$/, /^\/discord$/];
 function setupAllowed(pathname) {
   return ALLOWED.some((re) => re.test(String(pathname || '')));
 }

@@ -464,6 +464,137 @@ test('an unanswered no-show claim: ordinary matches keep the automatic win, tour
   assert.ok(notes(db2, 'usr_9', 'staff_dispute').length >= 1 && notes(db2, 'usr_2').some((n) => /Staff will decide/.test(n.message)), 'staff and players are told');
 });
 
+test('a regular match whose host posts no server link for 7 minutes alerts staff once, and nothing else changes', async () => {
+  const alerts = (db) => (db.notifications || []).filter((n) => n.title === 'Host link missing');
+  const dbEarly = seed(); live(dbEarly, { startedAgo: 6 * MIN });
+  assert.equal(v9.regularHostLinkWatch(dbEarly), false, 'not before 7 minutes');
+  const dbLink = seed(); live(dbLink, { startedAgo: 9 * MIN }).hostServerUrl = 'https://www.roblox.com/share?code=abc123&type=Server';
+  assert.equal(v9.regularHostLinkWatch(dbLink), false, 'not when the link is posted');
+  const dbTrn = seed(); Object.assign(live(dbTrn, { startedAgo: 9 * MIN }), { tournamentId: 'trn_x', source: 'tournament' });
+  assert.equal(v9.regularHostLinkWatch(dbTrn), false, 'tournament matches have their own alert');
+  const db = seed(); const m = live(db, { startedAgo: 7 * MIN + 5000 });
+  const before = { status: m.status, creatorId: m.creatorId, startedAt: m.startedAt };
+  assert.equal(v9.regularHostLinkWatch(db), true);
+  assert.ok(alerts(db).length >= 1 && alerts(db).every((n) => n.href === '/matches/' + m.id && /@Alpha/.test(n.message)), 'staff alerted, naming the host (the creator)');
+  assert.ok(notes(db, 'usr_7').some((n) => n.title === 'Host link missing'), 'support staff are told');
+  assert.ok((m.events || []).some((e) => e.type === 'host_link_missing'), 'the players see it in the match');
+  const count = alerts(db).length;
+  assert.equal(v9.regularHostLinkWatch(db), false); assert.equal(alerts(db).length, count, 'only once');
+  assert.deepEqual({ status: m.status, creatorId: m.creatorId, startedAt: m.startedAt }, before, 'no forfeit, no new host, no timer change');
+});
+
+test('ready timer (4 minutes): an unready joining side is removed, refunded and the match reopens', async () => {
+  const readyMatch = (db, readyIds) => {
+    const a = U(db, 'usr_1'), b = U(db, 'usr_2');
+    const m = _test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 500 }).match;
+    m.joinerId = b.id; m.joinerPlayerIds = [b.id]; m.status = 'ready'; m.readyUserIds = readyIds; m.readyExpiresAt = ago(1000);
+    appendLedger(db, { legacySeed: true, userId: b.id, amountCents: -500, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+    return m;
+  };
+  assert.equal(defaultDb().settings.readyTimeoutSeconds, 240, '4 minutes by default');
+  const old = defaultDb(); old.settings.readyTimeoutSeconds = 600; normalizeDb(old); assert.equal(old.settings.readyTimeoutSeconds, 240, 'the old 10-minute default moves to 4');
+  const kept = defaultDb(); kept.settings.readyTimeoutSeconds = 300; normalizeDb(kept); assert.equal(kept.settings.readyTimeoutSeconds, 300, 'a value staff chose stays');
+  // The joiner never pressed Ready: removed, entry back, match open again for someone else.
+  const db = seed(); const m = readyMatch(db, ['usr_1']);
+  const bravoBefore = require('../lib/store').userBalance(db, 'usr_2'), expiresBefore = m.openExpiresAt;
+  assert.equal(applyDeadlines(db, m), true);
+  assert.equal(m.status, 'waiting', 'the match is open again'); assert.ok(!m.joinerId && !m.joinerPlayerIds.length && !m.readyExpiresAt, 'the joiner is removed');
+  assert.equal(require('../lib/store').userBalance(db, 'usr_2'), bravoBefore + 500, 'the removed player gets their entry back');
+  assert.ok(ledgerOf(db, m, 'match_lock').some((e) => e.userId === 'usr_1') && !ledgerOf(db, m, 'match_refund').some((e) => e.userId === 'usr_1'), 'the host\'s entry stays locked');
+  assert.equal(m.openExpiresAt, expiresBefore, 'joining and removal never change the host\'s match time');
+  assert.ok(!m.staffCall, 'no staff call');
+  assert.ok(notes(db, 'usr_1').some((n) => n.title === 'Opponent removed') && notes(db, 'usr_2').some((n) => n.title === 'Removed from the match'), 'both are told');
+  assert.ok(!(m.events || []).some((e) => /Bravo/.test(e.text || '')), 'the removed player is not named to the host');
+  assert.equal(require('../lib/progression').reliability(db, 'usr_2').noShows, 1, 'counts as a no-show');
+  assert.equal(applyDeadlines(db, m), false, 'nothing more happens');
+  // A new opponent can join; the host can still cancel before the start.
+  const join = await call(db, U(db, 'usr_3'), 'POST', '/matches/' + m.id + '/join');
+  assert.equal(m.joinerId, 'usr_3', 'someone else can join: ' + (join.msg || ''));
+  // The joining side was ready but the host was not: nothing happens; the player who joined can
+  // leave (entry back, no no-show) and the host's match stays open until its time runs out.
+  const db2 = seed(); const m2 = readyMatch(db2, ['usr_2']);
+  const before2 = db2.ledger.length;
+  assert.equal(applyDeadlines(db2, m2), false); assert.equal(m2.status, 'ready'); assert.equal(db2.ledger.length, before2, 'nothing refunded');
+  let room = await call(db2, U(db2, 'usr_2'), 'GET', '/matches/' + m2.id);
+  assert.ok(/>Leave match<\/button>/.test(room.body) && !/>Cancel before start</.test(room.body), 'the player who joined sees Leave match');
+  room = await call(db2, U(db2, 'usr_1'), 'GET', '/matches/' + m2.id);
+  assert.ok(/>Cancel before start<\/button>/.test(room.body) && !/>Leave match</.test(room.body), 'the host sees Cancel before start');
+  const bravo2 = require('../lib/store').userBalance(db2, 'usr_2');
+  const left = await call(db2, U(db2, 'usr_2'), 'POST', '/matches/' + m2.id + '/cancel-before-start');
+  assert.equal(m2.status, 'waiting', 'the host\'s match stays open: ' + (left.msg || '')); assert.ok(!m2.joinerId);
+  assert.equal(require('../lib/store').userBalance(db2, 'usr_2'), bravo2 + 500, 'the player who left gets their entry back');
+  assert.ok(ledgerOf(db2, m2, 'match_lock').some((e) => e.userId === 'usr_1') && !ledgerOf(db2, m2, 'match_refund').some((e) => e.userId === 'usr_1'), 'the host\'s entry stays locked');
+  assert.equal(require('../lib/progression').reliability(db2, 'usr_2').noShows, 0, 'leaving is not a no-show');
+  // The host's match time also runs during a ready check: not started when it runs out → refund.
+  const db5 = seed(); const m5 = readyMatch(db5, ['usr_2']); m5.createdAt = ago(25 * MIN); if (m5.openExpiresAt) m5.openExpiresAt = ago(5 * MIN);
+  applyDeadlines(db5, m5); assert.equal(m5.status, 'cancelled', 'the match ends when its time runs out');
+  assert.ok(ledgerOf(db5, m5, 'match_refund').some((e) => e.userId === 'usr_1') && ledgerOf(db5, m5, 'match_refund').some((e) => e.userId === 'usr_2'), 'everyone is refunded');
+  // The host cancels the whole match.
+  const db6 = seed(); const m6 = readyMatch(db6, ['usr_2']); m6.readyExpiresAt = ago(-60000);
+  await call(db6, U(db6, 'usr_1'), 'POST', '/matches/' + m6.id + '/cancel-before-start');
+  assert.equal(m6.status, 'cancelled', 'the host cancels the match');
+  // New tournaments start matches right away by default (no ready check); the switch stays.
+  const form = require('../lib/tournamenthtml').settingsForm(db6, null);
+  assert.ok(/name="autoStartMatches" value="1" checked/.test(form), 'Start matches right away is ticked for a new tournament');
+  // A challenge has no open slot: cancelled and refunded, as before.
+  const db3 = seed(); const m3 = readyMatch(db3, ['usr_1']); m3.invitedUserId = 'usr_2'; m3.challenge = true;
+  applyDeadlines(db3, m3); assert.equal(m3.status, 'cancelled');
+  // Tournament matches keep their own flow.
+  const db4 = seed(); const m4 = readyMatch(db4, ['usr_1']); m4.tournamentId = 'trn_x'; m4.source = 'tournament';
+  applyDeadlines(db4, m4); assert.equal(m4.status, 'cancelled', 'tournament ready expiry is unchanged');
+});
+
+test('Join Server: this match\'s own valid link for its players; red and disabled without one', async () => {
+  const room = async (db, m, who) => (await call(db, U(db, who), 'GET', '/matches/' + m.id)).body;
+  const joinBox = (html) => (/<div class="mr-join[\s\S]*?(?:<\/p><\/div>|hidden><\/div>)/.exec(html) || [''])[0];
+  // No link yet: red, disabled, says who it is waiting for (the host is told to post it).
+  const db = seed(); const m = live(db);
+  let box = joinBox(await room(db, m, 'usr_2'));
+  assert.ok(/class="mr-join is-missing"/.test(box) && /<button class="button primary mr-join-btn" type="button" disabled aria-disabled="true">/.test(box) && /Waiting for @Alpha to post the server link/.test(box) && !/href=/.test(box), 'no link: disabled and explained');
+  assert.ok(/You are the host: post your Roblox private server link/.test(joinBox(await room(db, m, 'usr_1'))), 'the host is told to post it');
+  // A valid link: Join Server opens exactly this match's link; Copy link is secondary.
+  m.hostServerUrl = 'https://www.roblox.com/games/1001?privateServerLinkCode=MATCHONE01';
+  const other = live(seed()); other.hostServerUrl = 'https://www.roblox.com/games/1001?privateServerLinkCode=MATCHTWO02';
+  db.matches.push(other); other.creatorId = 'usr_3'; other.creatorPlayerIds = ['usr_3']; other.joinerId = 'usr_4'; other.joinerPlayerIds = ['usr_4'];
+  const html = await room(db, m, 'usr_2'); box = joinBox(html);
+  assert.ok(/<a class="button primary mr-join-btn" href="https:\/\/www\.roblox\.com\/games\/1001\?privateServerLinkCode=MATCHONE01" target="_blank" rel="noopener noreferrer">/.test(box), 'Join Server is this match\'s link');
+  assert.ok(/data-server-copy="https:\/\/www\.roblox\.com\/games\/1001\?privateServerLinkCode=MATCHONE01"/.test(box) && /button secondary mr-join-copy/.test(box), 'Copy link is secondary');
+  assert.ok(!html.includes('MATCHTWO02'), 'never another match\'s server');
+  assert.ok(/<a href="roblox:\/\/placeId=1001&amp;linkCode=MATCHONE01">Open in the Roblox app<\/a>/.test(box), 'Roblox app link for this match\'s private server');
+  assert.equal((html.match(/mr-join-btn/g) || []).length, 1, 'one Join Server button (the Host server tab no longer repeats it for players)');
+  // A stored link that is not a Roblox https link is never offered.
+  for (const bad of ['javascript:alert(1)', 'https://evil.example.com/games/1', 'http://www.roblox.com/games/1', 'https://user:pw@www.roblox.com/games/1', 'not a link']) {
+    m.hostServerUrl = bad; box = joinBox(await room(db, m, 'usr_2'));
+    assert.ok(/is-missing/.test(box) && /No valid server link/.test(box) && !/href=/.test(box), 'invalid link refused: ' + bad);
+  }
+  m.hostServerUrl = 'https://www.roblox.com/share?code=abc123&type=Server';
+  box = joinBox(await room(db, m, 'usr_2'));
+  assert.ok(/href="https:\/\/www\.roblox\.com\/share\?code=abc123&amp;type=Server"/.test(box) && !/roblox:\/\//.test(box), 'share link: Join Server, no app link');
+  m.hostServerUrl = 'https://www.roblox.com/users/1/profile';
+  assert.ok(/is-missing/.test(joinBox(await room(db, m, 'usr_2'))), 'a saved Roblox page that is not a server is not offered');
+  m.hostServerUrl = 'https://www.roblox.com/share?code=abc123&type=Server';
+  // Only the players: staff watching keep the link in the Host server tab, others see nothing.
+  const staffView = await room(db, m, 'usr_7');
+  assert.ok(!/class="mr-join[ "]/.test(staffView) && !/mr-join-btn/.test(staffView) && /Join host server/.test(staffView), 'staff: no Join Server box, link still in the Host server tab');
+  // Not before an opponent joined, not after the match ended, not for a tournament match without a host.
+  m.status = 'waiting'; { const w = await room(db, m, 'usr_1'); assert.ok(!/class="mr-join[ "]/.test(w) && !/Use Join Server/.test(w), 'not while waiting for an opponent'); }
+  m.status = 'settled'; assert.ok(!/class="mr-join[ "]/.test(await room(db, m, 'usr_2')), 'not after the match');
+  m.status = 'active'; assert.ok(/class="mr-join"/.test(await room(db, m, 'usr_2')), 'shown while live');
+  Object.assign(m, { tournamentId: 'trn_x', source: 'tournament', hostUserId: null });
+  assert.ok(!/class="mr-join[ "]/.test(await room(db, m, 'usr_2')), 'not for a tournament match without a picked host');
+  Object.assign(m, { hostUserId: 'usr_1', hostServerUrl: 'https://www.roblox.com/games/1001?privateServerLinkCode=TRNHOST01' });
+  assert.ok(/class="mr-join"[\s\S]*href="https:\/\/www\.roblox\.com\/games\/1001\?privateServerLinkCode=TRNHOST01"/.test(await room(db, m, 'usr_2')), 'a tournament match with its picked host and link');
+  delete m.tournamentId; delete m.source; delete m.hostUserId;
+  assert.equal(m.status, 'active', 'rendering changes nothing');
+});
+
+test('review fixes: an invalid saved link still alerts; How it works opens like the other Legal tabs', async () => {
+  const db2 = seed(); const m2 = live(db2, { startedAgo: 8 * MIN }); m2.hostServerUrl = 'https://ro.blox.com/Ebh5?af_dp=x';
+  assert.equal(v9.regularHostLinkWatch(db2), true, 'a saved link that is not a valid server link counts as missing');
+  const onboarding = require('../lib/onboarding'), countries = require('../lib/countries');
+  assert.ok(onboarding.setupAllowed('/how-it-works') && countries.siteAllowedPath('/how-it-works'), 'How it works opens like the other Legal tabs');
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of tests) {

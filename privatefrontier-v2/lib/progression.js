@@ -63,6 +63,8 @@ function applyRating(db, match) {
 function reliability(db, userId) {
   let finished = 0, noShows = 0, staffLosses = 0;
   for (const m of db.matches || []) {
+    // Removed for not pressing Ready in time (lib/v9.js removeUnreadyJoiners): a no-show.
+    noShows += (m.readyKicks || []).filter((k) => (k.userIds || []).includes(userId)).length;
     if (!matchPlayerIds(m).includes(userId)) continue;
     if (m.status === 'settled') {
       finished++;

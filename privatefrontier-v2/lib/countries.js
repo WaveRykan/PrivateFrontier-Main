@@ -91,7 +91,7 @@ function noteMismatch(db, user, net, home) {
 // Paths that stay open in a country where the website is blocked: signing in, the legal
 // pages, support, and the wallet so players can still withdraw or get refunds they are owed.
 function siteAllowedPath(pathname) {
-  return /^\/(login|logout|auth\/|terms|privacy|rules|support|wallet(\/withdraw|\/withdrawals\/)?|healthz|api\/bot\/|api\/payments\/webhook\/|api\/payments\/ipn\/|styles\.css|app\.js|fonts\/|brand\/|bg\/)/.test(pathname) || pathname === '/';
+  return /^\/(login|logout|auth\/|terms|privacy|rules|how-it-works|support|wallet(\/withdraw|\/withdrawals\/)?|healthz|api\/bot\/|api\/payments\/webhook\/|api\/payments\/ipn\/|styles\.css|app\.js|fonts\/|brand\/|bg\/)/.test(pathname) || pathname === '/';
 }
 
 // Owner edits (route checks owner + two-step code). Codes not in the list are ignored.

@@ -15,7 +15,14 @@ function links(db) {
   const saved = db?.settings?.socialLinks || {};
   return NETWORKS.filter(([k]) => typeof saved[k] === 'string' && saved[k].startsWith('https://')).map(([k, label]) => ({ key: k, label, url: saved[k] }));
 }
-// Parses the Admin → Platform form. Returns { links } or { error }.
+// The TokenBlox page on Kinguin, opened by Wallet → Buy → Additional payment options
+// (owner decision, October 2026). Only an https link on kinguin.net counts.
+function kinguinHost(url) { try { const h = new URL(url).hostname.toLowerCase(); return h === 'kinguin.net' || h.endsWith('.kinguin.net'); } catch { return false; } }
+function kinguinUrl(db) {
+  const v = db?.settings?.kinguinStoreUrl;
+  return typeof v === 'string' && v.startsWith('https://') && kinguinHost(v) ? v : '';
+}
+// Parses the Admin → Platform form. Returns { links, kinguin } or { error }.
 function parse(body) {
   const out = {};
   for (const [k, label] of NETWORKS) {
@@ -23,7 +30,9 @@ function parse(body) {
     if (v === null) return { error: label + ' must be a full https:// link (or empty).' };
     if (v) out[k] = v;
   }
-  return { links: out };
+  const kinguin = clean(body.kinguin);
+  if (kinguin === null || (kinguin && !kinguinHost(kinguin))) return { error: 'The Kinguin page must be a full https:// link on kinguin.net (or empty).' };
+  return { links: out, kinguin: kinguin || '' };
 }
 
-module.exports = { NETWORKS, links, parse };
+module.exports = { NETWORKS, links, parse, kinguinUrl };

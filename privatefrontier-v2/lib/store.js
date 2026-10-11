@@ -47,7 +47,7 @@ function defaultDb() {
       supportUploadMaxBytes: 15 * 1024 * 1024,
       resultDelaySeconds: 120,
       resultSubmissionTimeoutSeconds: 600,
-      readyTimeoutSeconds: 600,
+      readyTimeoutSeconds: 240,
       disputeEvidenceSeconds: 300,
       teamInviteExpiryHours: 72,
       privateMatchExpiryMinutes: 60,
@@ -265,6 +265,12 @@ function normalizeDb(db) {
 
   for (const request of db.supportRequests) {
     if (!Array.isArray(request.messages)) request.messages = [];
+    // Owner decision (October 2026): tickets opened in Discord that are not matchmaking tickets
+    // are Discord-only and never shown on the website (lib/support.js discordOnly).
+    if (request.discordOnly === undefined) {
+      const initial = request.messages.find((m) => m.kind === 'initial');
+      request.discordOnly = Boolean(initial && initial.source === 'discord' && !require('./support').syncedCategory(request.category));
+    }
     if (!request.status) request.status = 'open';
     if (request.status === 'closed') request.status = 'resolved';
     if (!request.discordChannelId && request.discordThreadId) request.discordChannelId = request.discordThreadId;
@@ -422,6 +428,11 @@ function normalizeDb(db) {
   // Every match and tournament belongs to a game; Frontier is the first and default one.
   if (!Array.isArray(db.settings.games) || !db.settings.games.length) db.settings.games = base.settings.games.map((g) => ({ ...g }));
   for (const g of db.settings.games) { g.id = String(g.id || '').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'game'; g.name = String(g.name || g.id); g.platform = String(g.platform || 'Roblox'); g.enabled = g.enabled !== false; }
+  // Rules lists still equal to an older shipped default follow the current defaults (lib/rules.js).
+  require('./rules').upgradeStoredRules(db);
+  // The ready timer is 4 minutes (owner decision, October 2026); a stored 10 minutes was the old
+  // built-in default, so it moves to 4. Any other value staff chose stays.
+  if (db.settings && Number(db.settings.readyTimeoutSeconds) === 600) db.settings.readyTimeoutSeconds = 240;
   const defaultGameId = (db.settings.games.find((g) => g.enabled) || db.settings.games[0]).id;
   for (const match of db.matches) if (!match.gameId) match.gameId = defaultGameId;
   for (const t of db.tournaments) if (!t.gameId) t.gameId = defaultGameId;
@@ -959,9 +970,11 @@ function gameName(db, gameId) {
   const g = (db?.settings?.games || []).find((x) => x.id === gameId);
   return g ? g.name : 'Frontier';
 }
+// What players see (owner decision, October 2026): no game name while only one game is on.
+function playerGameName(db, gameId) { return enabledGames(db).length > 1 ? gameName(db, gameId) : ''; }
 function featurePaused(db, key) {
   const m = db?.settings?.maintenance || {};
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

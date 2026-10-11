@@ -61,7 +61,7 @@ function auditLine(db, row) {
 
 // ---------------------------------------------------------------- Overview
 
-function attentionItems(db, nowMs = Date.now()) {
+function attentionItems(db, nowMs = Date.now(), user = null) {
   const items = [];
   const bot = runtime.botStatus(nowMs);
   // Players called staff into a match chat. These come first: someone is waiting right now.
@@ -83,7 +83,8 @@ function attentionItems(db, nowMs = Date.now()) {
     const names = matchPlayerIds(m).map((id) => '@' + (player(db, id)?.username || '?'));
     items.push({ tone: 'bad', title: m.status === 'disputed' ? 'Match dispute' : 'Match needs a staff decision', text: `${m.mode} · ${m.region} · ${m.free ? 'Free' : money(m.entryCents)} · ${names.join(' vs ')}`, href: '/matches/' + m.id, action: 'Review' });
   }
-  for (const r of (db.supportRequests || []).filter(support.isOpenTicket)) {
+  // Discord-only tickets never show here; claimed tickets only for those who may see them.
+  for (const r of (db.supportRequests || []).filter(support.isOpenTicket).filter((x) => user ? support.websiteAccess(db, user, x) : !support.discordOnly(x))) {
     const stage = support.ticketStage(r);
     const who = '@' + (player(db, r.userId)?.username || 'player');
     if (stage === 'escalated') items.push({ tone: 'bad', title: 'Escalated ticket', text: `${r.categoryLabel || 'Support'} · ${who}`, href: '/support/' + r.id, action: 'Open' });
@@ -157,12 +158,19 @@ function overviewLive(db, user, nowMs = Date.now()) {
   const players = (db.users || []).filter((u) => !u.isAdmin);
   const online = players.filter((u) => nowMs - Date.parse(u.lastSeenAt || 0) < 5 * 60000).length;
   const live = (db.matches || []).filter((m) => ACTIVE_MATCH.includes(m.status));
-  const openTickets = (db.supportRequests || []).filter(support.isOpenTicket);
+  const openTickets = (db.supportRequests || []).filter(support.isOpenTicket).filter((r) => support.websiteAccess(db, user, r));
   const unclaimed = openTickets.filter((r) => support.ticketStage(r) === 'new').length;
   const pendingTokens = (db.tokenPurchaseRequests || []).filter((r) => r.status === 'pending');
-  const attention = attentionItems(db, nowMs);
+  const attention = attentionItems(db, nowMs, user);
   const upcoming = (db.tournaments || []).filter((tr) => ['open', 'full', 'checkin', 'running'].includes(tr.status)).slice().sort((a, b) => Date.parse(a.startsAt || a.createdAt || 0) - Date.parse(b.startsAt || b.createdAt || 0)).slice(0, 5);
-  const recentAudit = (db.auditLog || []).slice(-12).reverse();
+  // Rows about a ticket this staff member cannot open on the website (Discord-only, or claimed by
+  // someone else) are left out, so the feed never points at it.
+  const recentAudit = [];
+  for (let i = (db.auditLog || []).length - 1; i >= 0 && recentAudit.length < 12; i--) {
+    const row = db.auditLog[i];
+    if (row.targetType === 'support' && !support.websiteAccess(db, user, (db.supportRequests || []).find((r) => r.id === row.targetId))) continue;
+    recentAudit.push(row);
+  }
 
   return `<section class="admin-command-stats admin-stats-6">
       ${stat('PLAYERS ONLINE', String(online), players.length + ' players total', '', '/admin/players?sort=recent')}
@@ -484,7 +492,7 @@ function supportQueuePage(db, user, message = '', filters = {}) {
   const q = String(filters.q || '').trim().toLowerCase();
   const mine = Boolean(filters.mine);
   const myClaim = (r) => r.claimedByDiscordId && (r.claimedByDiscordId === user.discordId || r.claimedByDiscordId === 'web:' + user.id);
-  const all = (db.supportRequests || []).slice();
+  const all = (db.supportRequests || []).filter((r) => support.websiteAccess(db, user, r));
   const matchesQuery = (r) => !q || [r.id, r.categoryLabel, r.details, r.matchId, player(db, r.userId)?.username].some((v) => String(v || '').toLowerCase().includes(q));
   const inStage = (r, key) => key === 'active' ? support.isOpenTicket(r) : support.ticketStage(r) === key;
   const counts = {};

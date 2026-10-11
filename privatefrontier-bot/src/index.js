@@ -24,6 +24,9 @@ const {
 } = require('discord.js');
 
 const { loadState, saveState, guildConfig, getWarnings, addWarning, clearWarnings, createCase, findCase, addCaseNote, addModerationAction, getModerationHistory } = require('./storage');
+const tickets = require('./tickets');
+// What the bot already posted for the website, kept across restarts (src/tickets.js sentLog).
+const sentLog = tickets.sentLog(process.env.TOKENBLOX_BOT_DATA_DIR || require('path').join(__dirname, '..', 'data'));
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID;
@@ -32,7 +35,6 @@ const WEBSITE_URL = (process.env.PRIVATEFRONTIER_URL || 'http://localhost:3000')
 const API_URL = (process.env.PRIVATEFRONTIER_API_URL || WEBSITE_URL).replace(/\/$/, '');
 const BOT_API_KEY = process.env.BOT_API_KEY || '';
 const BOT_OWNER_ID = process.env.BOT_OWNER_ID || '';
-const VERIFIED_ROLE_ID = process.env.DISCORD_VERIFIED_ROLE_ID || '';
 const ENABLE_MESSAGE_CONTENT = /^true$/i.test(process.env.DISCORD_MESSAGE_CONTENT_INTENT || '');
 // Queue rooms: a new ticket waits here as a card (Claim / On hold / Close) until staff claim it.
 // Matchmaking: Opponent Not Marking, Opponent Cheating, Match Issue, Settings / Rule Issue.
@@ -463,13 +465,9 @@ function getModalValue(interaction, id) {
   catch { return ''; }
 }
 
+// A TokenBlox match link: this site's own address and /matches/mat_… (src/tickets.js).
 function validMatchLink(value) {
-  try {
-    const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) && /\/matches?\//i.test(url.pathname);
-  } catch {
-    return false;
-  }
+  return tickets.validMatchLink(value, WEBSITE_URL);
 }
 
 function validStreamableLink(value) {
@@ -610,7 +608,9 @@ async function createConfirmedTicket(interaction, pending) {
 
   const state = loadState();
   const config = guildConfig(state, pending.guildId);
-  if (!config.supportChannelId) {
+  // With the website connected, tickets wait in the three queue rooms; the support channel from
+  // /setup is only needed for the offline fallback (local cases).
+  if (!api.enabled && !config.supportChannelId) {
     return safeReply(interaction, {
       embeds: [embed('Support is not configured', 'A server manager needs to run /setup set and choose a support channel.', COLORS.yellow)],
       components: []
@@ -626,14 +626,15 @@ async function createConfirmedTicket(interaction, pending) {
         category: pending.categoryKey,
         matchLink: pending.matchLink || '',
         evidenceUrl: pending.evidenceUrl || '',
-        details: pending.details
+        details: pending.details,
+        requestKey: pending.requestKey || ''
       });
 
       await syncSupportOutbox().catch(() => {});
       const syncedId = synced.request?.id || 'ticket';
 
       await sendGuildLog(interaction.guild, config, embed(
-        'Synced support ticket opened',
+        synced.request?.discordOnly ? 'Support ticket opened (Discord only)' : 'Synced support ticket opened',
         '**' + syncedId + '** • ' + category.label + '\nSubmitted by <@' + pending.userId + '>',
         COLORS.navy
       ));
@@ -927,6 +928,21 @@ async function postQueueCard(ticket) {
   const guildId = ticket.guildId || GUILD_ID;
   const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
   if (!guild) return false;
+  // A card posted before a restart whose link never reached the website: link that card again
+  // instead of posting a second one.
+  const earlier = sentLog.get('cards', ticket.id);
+  if (earlier) {
+    try {
+      await api.supportQueueLink(ticket.id, earlier.channelId, earlier.messageId);
+      sentLog.forget('cards', ticket.id);
+      return true;
+    } catch (err) {
+      if (![400, 404].includes(Number(err?.status))) return false; // no answer or the website is busy: try again on the next poll
+      const old = await guild.channels.fetch(earlier.channelId).catch(() => null);
+      if (old?.isTextBased?.()) await old.messages.delete(earlier.messageId).catch(() => {});
+      sentLog.forget('cards', ticket.id);
+    }
+  }
   const config = guildConfig(loadState(), guild.id);
   const room = await ticketQueueRoom(guild, config, ticket.group);
   if (!room) { console.error('[support queue] no queue room for group', ticket.group); return false; }
@@ -935,8 +951,36 @@ async function postQueueCard(ticket) {
     return null;
   });
   if (!card) return false;
-  await api.supportQueueLink(ticket.id, room.id, card.id).catch(async () => { await card.delete().catch(() => {}); });
+  try { sentLog.remember('cards', ticket.id, { channelId: room.id, messageId: card.id }); } catch {}
+  await api.supportQueueLink(ticket.id, room.id, card.id)
+    .then(() => { try { sentLog.forget('cards', ticket.id); } catch {} })
+    .catch(async (err) => {
+      // No answer or the website is busy: the card stays and is linked again on the next poll
+      // (above). Only a refusal (the ticket is gone) removes it.
+      if (![400, 404].includes(Number(err?.status))) return;
+      await card.delete().catch(() => {});
+      try { sentLog.forget('cards', ticket.id); } catch {}
+    });
   return true;
+}
+
+// Owner decision (October 2026): the three ticket queue rooms are for staff only. On start the
+// bot sets @everyone (no view), the staff and higher-ups roles from /setup, and itself; every
+// other permission on those rooms stays as it is. Without a staff role in /setup nothing changes.
+async function lockQueueRooms() {
+  const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID).catch(() => null);
+  if (!guild) return;
+  const config = guildConfig(loadState(), guild.id);
+  if (!config.staffRoleId) { console.log('[support queue] not locking the queue rooms: run /setup set with the staff role first.'); return; }
+  const overwrites = tickets.queueRoomOverwrites({ everyoneId: guild.roles.everyone?.id || guild.id, staffRoleId: config.staffRoleId, higherUpsRoleId: config.higherUpsRoleId, botId: client.user?.id });
+  for (const roomId of new Set(Object.values(TICKET_QUEUE_ROOMS))) {
+    const room = await guild.channels.fetch(roomId).catch(() => null);
+    if (!room?.permissionOverwrites) { console.error('[support queue] queue room', roomId, 'not found'); continue; }
+    for (const [id, perms, kind] of overwrites) {
+      await room.permissionOverwrites.edit(id, perms, { type: kind === 'member' ? OverwriteType.Member : OverwriteType.Role, reason: 'TokenBlox ticket queue rooms are staff only' })
+        .catch((err) => console.error('[support queue] could not set permissions on', roomId, err?.message || err));
+    }
+  }
 }
 
 async function updateQueueCard(item) {
@@ -1251,6 +1295,16 @@ function rememberPostedMessage(messageId) {
   if (postedWebsiteMessages.size > POSTED_MESSAGE_MEMORY) {
     postedWebsiteMessages.delete(postedWebsiteMessages.keys().next().value);
   }
+  // Also on disk, so a restart before the acknowledgement does not post it again.
+  try { sentLog.remember('messages', messageId); } catch (err) { console.error('[support sync] could not record a posted reply', err?.message || err); }
+}
+function alreadyPosted(messageId) {
+  if (postedWebsiteMessages.has(messageId)) return true;
+  try { return Boolean(sentLog.get('messages', messageId)); } catch { return false; }
+}
+function postedAcknowledged(messageId) {
+  postedWebsiteMessages.delete(messageId);
+  try { sentLog.forget('messages', messageId); } catch {}
 }
 
 // Discord error 10003 = Unknown Channel: the room was deleted, so the website should
@@ -1351,8 +1405,8 @@ async function syncSupportOutbox() {
 
     for (const item of outbox.messages || []) {
       const msg = item.message || {};
-      if (msg.id && postedWebsiteMessages.has(msg.id)) {
-        await api.supportDelivered(msg.id).then(() => postedWebsiteMessages.delete(msg.id)).catch(() => {});
+      if (msg.id && alreadyPosted(msg.id)) {
+        await api.supportDelivered(msg.id).then(() => postedAcknowledged(msg.id)).catch(() => {});
         continue;
       }
       const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID).catch(() => null);
@@ -1376,7 +1430,7 @@ async function syncSupportOutbox() {
       });
       if (sent) {
         rememberPostedMessage(msg.id);
-        await api.supportDelivered(msg.id).then(() => postedWebsiteMessages.delete(msg.id)).catch(() => {});
+        await api.supportDelivered(msg.id).then(() => postedAcknowledged(msg.id)).catch(() => {});
       }
     }
 
@@ -1782,6 +1836,7 @@ client.once('clientReady', () => {
     activities: [{ name: maintenance ? 'Maintenance' : 'TokenBlox matches', type: maintenance ? ActivityType.Watching : ActivityType.Competing }],
     status: maintenance ? 'idle' : 'online'
   });
+  lockQueueRooms().catch((err) => console.error('[support queue]', err?.message || err));
   syncSupportOutbox().catch(() => {});
   setInterval(() => syncSupportOutbox().catch(() => {}), 3000);
   setInterval(() => syncNotificationDms().catch(() => {}), 5000);
@@ -2370,9 +2425,6 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.isStringSelectMenu() && interaction.customId === 'ticket:new') {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be opened inside the TokenBlox server.', ephemeral: true });
-      if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
-        return safeReply(interaction, { content: 'You must be verified in the TokenBlox Discord server before using platform support.', ephemeral: true });
-      }
       const categoryKey = interaction.values[0];
       const modal = buildTicketModal(categoryKey);
       if (!modal) return safeReply(interaction, { content: 'That ticket category is unavailable.', ephemeral: true });
@@ -2576,9 +2628,6 @@ client.on('interactionCreate', async interaction => {
 
     if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket:submit:')) {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'Tickets must be submitted inside the TokenBlox server.', ephemeral: true });
-      if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
-        return safeReply(interaction, { content: 'You must be verified in the TokenBlox Discord server before submitting platform support.', ephemeral: true });
-      }
 
       const categoryKey = interaction.customId.split(':')[2];
       const category = TICKET_CATEGORIES[categoryKey];
@@ -2586,7 +2635,7 @@ client.on('interactionCreate', async interaction => {
 
       const state = loadState();
       const config = guildConfig(state, interaction.guildId);
-      if (!config.supportChannelId) return safeReply(interaction, {
+      if (!api.enabled && !config.supportChannelId) return safeReply(interaction, {
         embeds: [embed('Support is not configured', 'A server manager needs to run /setup set and choose a support channel.', COLORS.yellow)],
         ephemeral: true
       });
@@ -2597,7 +2646,7 @@ client.on('interactionCreate', async interaction => {
       }
       if (matchLink && !validMatchLink(matchLink)) {
         return safeReply(interaction, {
-          content: 'That does not look like a valid TokenBlox match link. Paste the full match URL from the website.',
+          content: 'That is not a TokenBlox match link. Paste the link of a TokenBlox match you played (' + WEBSITE_URL + '/matches/mat_…), from the Discord account you sign in to TokenBlox with.',
           ephemeral: true
         });
       }
@@ -2616,6 +2665,7 @@ client.on('interactionCreate', async interaction => {
       }
 
       pendingTicketOpens.set(token, {
+        requestKey: 'discord:' + token,
         userId: interaction.user.id,
         discordUsername: interaction.user.username,
         guildId: interaction.guildId,
@@ -2792,9 +2842,6 @@ client.on('interactionCreate', async interaction => {
     }
 
     if (interaction.commandName === 'support') {
-      if (VERIFIED_ROLE_ID && !interaction.member?.roles?.cache?.has(VERIFIED_ROLE_ID)) {
-        return interaction.reply({ content: 'You must be verified in the TokenBlox Discord server before using platform support.', ephemeral: true });
-      }
       return interaction.reply({
         embeds: [ticketPanelEmbed()],
         components: [ticketPanelRow()],

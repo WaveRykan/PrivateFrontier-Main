@@ -164,7 +164,7 @@ function searchResults(db, user, rawQuery) {
     groups.push(['Matches', matches.map((m) => ({ href: '/matches/' + m.id, title: m.mode + ' · ' + m.region + ' · ' + money(m.entryCents), text: [player(db, m.creatorId), player(db, m.joinerId)].filter(Boolean).map((u) => '@' + u.username).join(' vs ') + ' · ' + String(m.status).replace('_', ' ') + (m.privateCode === upper ? ' · private code' : '') }))]);
   }
   if (roles.can(db, user, 'support')) {
-    const tickets = (db.supportRequests || []).filter((r) => has(r.id) || has(r.subject) || has(r.category) || has(player(db, r.userId)?.username)).slice(-12).reverse();
+    const tickets = (db.supportRequests || []).filter((r) => require('./support').websiteAccess(db, user, r)).filter((r) => has(r.id) || has(r.subject) || has(r.category) || has(player(db, r.userId)?.username)).slice(-12).reverse();
     groups.push(['Support tickets', tickets.map((r) => ({ href: '/support/' + r.id, title: r.subject || r.category || r.id, text: '@' + (player(db, r.userId)?.username || '?') + ' · ' + r.status }))]);
   }
   if (roles.can(db, user, 'tournaments')) {
