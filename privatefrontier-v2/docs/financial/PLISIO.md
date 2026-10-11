@@ -28,11 +28,10 @@ offered).
    exact total, the chosen coin, and a received amount at least the invoice total.
 5. Tokens are added through the existing payment path (`payments.applyVerified`, event
    `plisio:<invoice>:paid`), so duplicates and replays never credit twice. The money is booked
-   as clearing at Plisio (`provider:plisio:clearing`); it is never counted as settled cash.
+   as clearing at Plisio (`provider:plisio:clearing`); it counts as settled cash only after the settlement step below.
    The Tokens are usable at once when TokenBlox's own available business funds cover them
    (the existing "instant" rule). Otherwise they are added as **clearing** Tokens, which cannot
-   be spent. Unlike Xsolla and PayDo, Plisio has **no settlement step yet**, so such Tokens stay
-   clearing until one is decided (see *Open decision* below).
+   be spent until the payment settles (see *Settlement* below).
 
 | What happens | Result |
 |---|---|
@@ -130,14 +129,31 @@ dashboard values are a fallback.
    Plisio confirming the payment. Check Wallet and Admin → Finance.
 7. Delete `PLISIO_OWNER_TEST` in Railway to close Plisio again.
 
-## Open decision: when does Plisio money count as settled?
+## Settlement (owner decision, October 2026: option A with safeguards)
 
-Crypto payments cannot be charged back, but the money sits in your Plisio balance, not in a
-bank account TokenBlox can check. Today nothing moves it from clearing to settled, so:
-- your test purchase gives usable Tokens only if TokenBlox already has enough available business
-  funds (Admin → Finance shows them); otherwise the Tokens stay "clearing" and cannot be spent;
-- Plisio money is not counted as business money.
+A confirmed Plisio payment counts as **settled** (`provider:plisio:settled`, business money that
+counts toward reserves; its clearing Tokens become usable) once Plisio has confirmed it, **but only
+while the settled money still sitting at Plisio stays within your limit**:
 
-Options: (a) treat a Plisio payment as settled once Plisio reports it `completed` (crypto is
-final); (b) settle only when you move the money out of Plisio and confirm it, like Xsolla's
-payout check. Nothing is built for either until you choose.
+- **The limit:** Admin → Finance → Holds and reserves → "Plisio: most settled money left at
+  Plisio" (`plisioHeldCapCents`, owner + two-step code like every finance setting). It starts at
+  **$0, which means no Plisio payment settles** until you set it.
+- **What sits at Plisio** comes only from Plisio's API, never from typed figures: your BTC and USDT
+  balances (`GET /balances/<coin>`) at Plisio's USD rates (`GET /currencies/USD`), rounded up,
+  less the money of confirmed payments that have not settled yet. Checked at most every 2
+  minutes, and only while payments are waiting.
+- **Order:** waiting payments settle oldest first. One that would push the money counted at
+  Plisio over the limit waits, and so does every newer one.
+- **Withdrawals:** withdraw to your own wallet in Plisio's dashboard (TokenBlox never calls
+  Plisio's withdrawal API). Your Plisio balance drops, so waiting payments settle on the next
+  check. Withdrawn money stays in the books as settled Plisio money.
+- **Plisio unreachable** or a rate/balance missing: nothing settles (fail closed); Admin →
+  Finance → Plisio settlement says why.
+- **Fees:** a fee TokenBlox paid was already booked when the payment was credited; settlement
+  moves only the rest (`order.feeBookedCents`).
+
+Effects: players' Tokens from a settled payment become usable (after `clearingDays`, 0 by default);
+business funds and reserves include settled Plisio money; refunds remain manual in Plisio;
+reporting shows the payment as settled revenue. Risks you accept with this option: Plisio holds
+the money until you withdraw (the limit caps how much), and BTC can lose value before you
+withdraw (USDT is stable; the check uses Plisio's current rate).

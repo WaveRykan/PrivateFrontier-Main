@@ -68,6 +68,8 @@ function callbackFor(order, status, amount, extra = {}) {
 // Stand-in for Plisio's API (fetchImpl): records every call, answers from `ops`.
 function fakeApi() {
   const calls = [], ops = new Map();
+  // Balances and USD rates (GET /balances/<coin>, GET /currencies/USD) for the settlement tests.
+  const balances = { BTC: '0', USDT: '0' }, rates = { BTC: '0.00001600', USDT: '1.000000' }, down = { on: false };
   let n = 0;
   const fetchImpl = async (url) => {
     const u = new URL(url);
@@ -79,11 +81,15 @@ function fakeApi() {
       ops.set(id, { id, status: 'new' });
       return json(200, { status: 'success', data: { txn_id: id, invoice_url: 'https://plisio.net/invoice/' + id, invoice_total_sum: u.searchParams.get('currency') === 'BTC' ? '0.00016080' : '10.050000' } });
     }
+    if (/\/(balances|currencies)\//.test(u.pathname) && down.on) return json(500, { status: 'error', data: { message: 'Internal server error', code: 108 } });
+    const bm = u.pathname.match(/\/balances\/([A-Z]+)$/);
+    if (bm) return balances[bm[1]] === undefined ? json(422, { status: 'error', data: { code: 105 } }) : json(200, { status: 'success', data: { psys_cid: bm[1], currency: bm[1], balance: balances[bm[1]] } });
+    if (u.pathname.endsWith('/currencies/USD')) return json(200, { status: 'success', data: Object.entries(rates).map(([cid, r]) => ({ name: cid, cid, currency: cid, rate_usd: r, fiat: 'USD' })) });
     const m = u.pathname.match(/\/operations\/([A-Za-z0-9]+)$/);
     if (m) return ops.has(m[1]) ? json(200, { status: 'success', data: ops.get(m[1]) }) : json(404, { status: 'error', data: { name: 'Not Found', code: 111 } });
     return json(404, { status: 'error', data: { name: 'Not Found' } });
   };
-  return { fetchImpl, calls, ops };
+  return { fetchImpl, calls, ops, balances, rates, down };
 }
 // One in-memory database driven through sync with the stand-in (loadDb/saveDb are the db itself).
 async function runSync(db, api, nowMs = Date.now()) { return plisio.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs }); }
@@ -177,7 +183,7 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
   await scenario('paid in full (BTC)', { api: 'completed', callbacks: [['pending', '0.00008000'], ['completed', '0.00016080']], expect: (db, o, t) => {
     eq(o.status, 'captured', 'paid in full: credited'); eq(t, 1000, 'exactly the package\'s Tokens, once');
     eq(db.finance.paymentEvents.filter((e) => e.eventId === 'plisio:' + o.plisio.txnId + ':paid').length, 1, 'one applied event (a second job run is a duplicate)');
-    eq(journal.balance(db, 'provider:plisio:clearing'), o.totalCents, 'the money is clearing at Plisio, never settled cash');
+    eq(journal.balance(db, 'provider:plisio:clearing'), o.totalCents, 'the money is clearing at Plisio (no settlement limit set)');
     eq(o.providerTxnId, o.plisio.txnId);
   } });
   await scenario('paid in full (USDT ERC-20)', { coin: 'USDT', api: 'completed', callbacks: [['completed', '10.050000']], expect: (db, o, t) => { eq(t, 1000, 'USDT credited'); } });
@@ -375,6 +381,87 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
     // Unit check of the rule itself.
     eq(plisio.reconcileFee({ totalCents: 500, cryptoCoin: 'USDT' }, { sourceRate: '1.000000', invoiceSum: '4.500000', commission: '0.500000', invoiceTotalSum: '5.000000' }).feeCents, 50, '$5 USDT order, minimum fee $0.50 paid by TokenBlox');
     eq(plisio.reconcileFee({ totalCents: 300, cryptoCoin: 'USDT' }, { sourceRate: '1.000000', invoiceSum: '3.000000', commission: '0.500000', invoiceTotalSum: '3.500000' }).buyerFeeCents, 50, 'the owner\'s $3 invoice: 3.50 USDT = $3 + Plisio\'s $0.50 minimum, paid by the buyer');
+  }
+
+  // ---------------- A7. settlement (owner decision: option A with safeguards) ----------------
+  {
+    const USD = (db, a) => journal.balance(db, a);
+    const paidUsdt = async (db, api, fig = { source_rate: '1.000000', invoice_sum: '10.000000', invoice_commission: '0.000000', invoice_total_sum: '10.000000' }) => {
+      const o = await ownerOrder(db, api, 'USDT'); o.plisio.invoiceTotalSum = fig.invoice_total_sum;
+      plisio.receiveCallback(db, signed(callbackFor(o, 'completed', fig.invoice_total_sum, fig)), {}, null);
+      api.ops.set(o.plisio.txnId, { id: o.plisio.txnId, status: 'completed' });
+      return o;
+    };
+    const balanceCalls = (api) => api.calls.filter((u) => /\/(balances|currencies)\//.test(u.pathname)).length;
+    // No limit set (the default): nothing settles, and Plisio's balance is not even asked.
+    {
+      const db = world(), api = fakeApi();
+      const o = await paidUsdt(db, api); api.balances.USDT = '10.000000';
+      await runSync(db, api);
+      eq([o.status, USD(db, 'provider:plisio:clearing'), USD(db, 'provider:plisio:settled'), balanceCalls(api)], ['captured', 1000, 0, 0], 'no limit: the payment stays clearing');
+      eq(finance.poolBalances(db, OWNER.id).funded_pending, 1000, 'its Tokens stay clearing');
+      books(db, 'no settlement limit');
+    }
+    // Within the limit: settled once Plisio confirms, and the Tokens become usable.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await paidUsdt(db, api); api.balances.USDT = '10.000000';
+      const r = await runSync(db, api);
+      eq([r.settled, o.status, USD(db, 'provider:plisio:clearing'), USD(db, 'provider:plisio:settled')], [1, 'cleared', 0, 1000], 'settled at Plisio, counted as business money');
+      eq(finance.poolBalances(db, OWNER.id), { promo: 0, funded_pending: 0, funded: 1000 }, 'the Tokens are usable');
+      eq(db.finance.paymentEvents.filter((e) => e.eventId === 'plisio:' + o.plisio.txnId + ':settled').length, 1, 'one settlement event');
+      await runSync(db, api, Date.now() + 10 * 60000);
+      eq([USD(db, 'provider:plisio:settled'), db.finance.paymentEvents.filter((e) => e.type === 'settled').length], [1000, 1], 'a later run settles nothing twice');
+      eq([db.finance.plisioHeld.ok, db.finance.plisioHeld.usdCents], [true, 1000], 'Plisio\'s balance is recorded for the owner');
+      books(db, 'settled within the limit');
+    }
+    // Over the limit: the oldest settles, the next waits until the owner withdraws.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 1500;
+      const A = await paidUsdt(db, api), B = await paidUsdt(db, api); api.balances.USDT = '20.000000';
+      const t0 = Date.now();
+      await runSync(db, api, t0);
+      eq([A.status, B.status, USD(db, 'provider:plisio:settled'), USD(db, 'provider:plisio:clearing')], ['cleared', 'captured', 1000, 1000], '$10 counted at Plisio; the second $10 would make $20 > $15, so it waits');
+      eq(finance.poolBalances(db, OWNER.id), { promo: 0, funded_pending: 1000, funded: 1000 }, 'the waiting payment\'s Tokens stay clearing');
+      const v = plisio.settlementView(db);
+      eq([v.capCents, v.countedCents, v.waitingCount, v.waitingCents], [1500, 1000, 1, 1000], 'the owner sees the limit, what is counted and what waits');
+      const html = String(require('../lib/financehtml').financePage(db, U(db, OWNER), {}));
+      ok(html.includes('Plisio settlement') && html.includes('plisioHeldCapCents'), 'Admin → Finance shows the panel and the limit setting');
+      api.balances.USDT = '20.000000';
+      await runSync(db, api, t0 + 60000);
+      eq(B.status, 'captured', 'still waiting (nothing was withdrawn; and Plisio is asked at most every 2 minutes)');
+      api.balances.USDT = '5.000000'; // the owner withdrew 15 USDT to their own wallet
+      await runSync(db, api, t0 + 3 * 60000);
+      eq([B.status, USD(db, 'provider:plisio:settled'), USD(db, 'provider:plisio:clearing')], ['cleared', 2000, 0], 'after the withdrawal the waiting payment settles');
+      eq(finance.poolBalances(db, OWNER.id).funded, 2000);
+      books(db, 'settled after a withdrawal');
+    }
+    // Plisio cannot be read: nothing settles, the owner sees why.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await paidUsdt(db, api); api.down.on = true;
+      await runSync(db, api);
+      eq([o.status, db.finance.plisioHeld.ok, USD(db, 'provider:plisio:settled')], ['captured', false, 0], 'fail closed');
+      ok(/could not be read/.test(db.finance.plisioHeld.error));
+      api.rates.USDT = '0';
+      api.down.on = false;
+      await runSync(db, api, Date.now() + 5 * 60000);
+      eq(o.status, 'captured', 'a zero rate is unreadable too');
+      books(db, 'Plisio unreachable');
+    }
+    // BTC at Plisio's rate; TokenBlox paid the fee: the settlement moves only the net, the fee once.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await ownerOrder(db, api, 'BTC'); o.plisio.invoiceTotalSum = '0.00016000';
+      plisio.receiveCallback(db, signed(callbackFor(o, 'completed', '0.00016000', { source_rate: '0.00001600', invoice_sum: '0.00015920', invoice_commission: '0.00000080', invoice_total_sum: '0.00016000' })), {}, null);
+      api.ops.set(o.plisio.txnId, { id: o.plisio.txnId, status: 'completed' });
+      api.balances.BTC = '0.00015920';
+      await runSync(db, api);
+      eq([o.status, USD(db, 'provider:plisio:settled'), USD(db, 'provider:plisio:clearing'), USD(db, 'expense:provider_fees')], ['cleared', 995, 0, 5], 'BTC: $9.95 settled, the $0.05 fee booked once');
+      eq(db.finance.plisioHeld.coins.find((c) => c.coin === 'BTC').usdCents, 995, 'Plisio\'s BTC balance in dollars at Plisio\'s rate');
+      eq(finance.poolBalances(db, OWNER.id).funded, 1000, 'the player keeps exactly the package\'s Tokens');
+      books(db, 'BTC settlement with a fee');
+    }
   }
 
   // ---------------- B. over HTTP on the real server ----------------

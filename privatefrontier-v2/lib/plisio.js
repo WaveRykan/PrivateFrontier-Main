@@ -318,7 +318,7 @@ async function sync(loadDb, saveDb, opts = {}) {
   // 2. Ask Plisio.
   const answers = [];
   for (const [oid, txnId] of todo) { try { answers.push({ oid, txnId, op: await getOperation(txnId, opts) }); } catch (e) { answers.push({ oid, txnId, op: null, err: String(e.message || e).slice(0, 80) }); } }
-  if (!answers.length) return { checked: 0, applied: 0 };
+  if (!answers.length) return { checked: 0, applied: 0, settled: await settleWaiting(loadDb, saveDb, opts) };
   // 3. Apply what Plisio confirmed, one order per step: a failure drops only that order's changes
   //    (the queue discards them), the owner is told, and the other orders still go through.
   const payments = require('./payments');
@@ -337,7 +337,7 @@ async function sync(loadDb, saveDb, opts = {}) {
       }).catch(() => {});
     }
   }
-  return { checked: answers.length, applied };
+  return { checked: answers.length, applied, settled: await settleWaiting(loadDb, saveDb, opts) };
 }
 function applyAnswer(db, payments, a, nowMs) {
   const order = (db.finance?.orders || []).find((o) => o.id === a.oid);
@@ -369,6 +369,101 @@ function applyAnswer(db, payments, a, nowMs) {
   }
   return applied;
 }
+// ---------------- settlement (owner decision, October 2026: option A with safeguards) ----------------
+// A credited Plisio payment counts as settled (provider:plisio:settled = business money; its
+// Tokens become usable after clearingDays, through payments.clearDue) once Plisio has confirmed
+// it, but only while the settled money still sitting at Plisio stays within the owner's limit
+// (Admin → Finance, settings.finance.plisioHeldCapCents; 0 = nothing settles). How much sits at
+// Plisio comes only from Plisio's API, never from typed figures: the BTC and USDT balances
+// (GET /balances/<coin>) at Plisio's USD rates (GET /currencies/USD), less the money of confirmed
+// payments not settled yet. When the owner withdraws to their own wallet the balance drops, and
+// waiting payments settle, oldest first. If Plisio cannot be read, nothing settles.
+const capCents = (db) => Math.max(0, Math.round(Number(require('./financeAdmin').settings(db).plisioHeldCapCents) || 0));
+const netOf = (o) => Number(o.totalCents || o.priceCents) - Number(o.feeBookedCents || 0);
+function waitingSettlement(db) {
+  return (db.finance?.orders || []).filter((o) => o.provider === 'plisio' && o.status === 'captured' && !o.settledAt && o.plisio?.txnId)
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)));
+}
+// Plisio's balances in USD cents (rounded up, so the limit is never under-counted), or null.
+async function heldAtPlisio(opts = {}) {
+  const r = await call('/currencies/USD', {}, opts);
+  const list = r.status === 200 && r.json?.status === 'success' && Array.isArray(r.json.data) ? r.json.data : null;
+  if (!list) return null;
+  const coins = [];
+  let usdCents = 0;
+  for (const k of COINS) {
+    const rateText = list.find((x) => String(x?.cid || '').toUpperCase() === k.psys)?.rate_usd;
+    const rate = units(rateText);
+    const b = await call('/balances/' + encodeURIComponent(k.psys), {}, opts);
+    const balText = b.status === 200 && b.json?.status === 'success' ? b.json.data?.balance : undefined;
+    const bal = units(balText);
+    if (rate === null || rate <= 0n || bal === null) return null;
+    const cents = Number((bal * 100n + rate - 1n) / rate);
+    if (!Number.isSafeInteger(cents)) return null;
+    coins.push({ coin: k.psys, balance: String(balText).slice(0, 40), rateUsd: String(rateText).slice(0, 40), usdCents: cents });
+    usdCents += cents;
+  }
+  return Number.isSafeInteger(usdCents) ? { usdCents, coins } : null;
+}
+// What settling the oldest waiting payment would leave counted at Plisio, and whether it fits.
+function nextSettlement(db, held) {
+  const waiting = waitingSettlement(db);
+  if (!waiting.length || !held) return null;
+  const unsettledAfter = waiting.slice(1).reduce((s, o) => s + netOf(o), 0);
+  const counted = held.usdCents - unsettledAfter;
+  return { order: waiting[0], counted, fits: counted <= capCents(db) };
+}
+async function settleWaiting(loadDb, saveDb, opts = {}) {
+  if (!configured()) return 0;
+  const security = require('./security'), payments = require('./payments');
+  const nowMs = opts.nowMs || Date.now();
+  const due = await security.serialize(async () => {
+    const db = loadDb(), last = Date.parse(db.finance?.plisioHeld?.at || 0);
+    return capCents(db) > 0 && waitingSettlement(db).length > 0 && !(nowMs - last < POLL_MS && nowMs >= last);
+  });
+  if (!due) return 0;
+  let held = null;
+  try { held = await heldAtPlisio(opts); } catch { held = null; }
+  await security.serialize(async () => {
+    const db = loadDb(), f = require('./financeAdmin').ensure(db);
+    f.plisioHeld = { at: new Date(nowMs).toISOString(), ok: Boolean(held), usdCents: held ? held.usdCents : null, coins: held ? held.coins : [], error: held ? null : 'Plisio\'s balance or rates could not be read; nothing was settled.' };
+    saveDb(db);
+  });
+  if (!held) return 0;
+  // One payment per queued step: a failure drops only that step, and the owner is told.
+  let settled = 0;
+  for (let i = 0; i < 200; i++) {
+    let step;
+    try {
+      step = await security.serialize(async () => {
+        const db = loadDb(), next = nextSettlement(db, held);
+        if (!next || !next.fits) return { done: true };
+        const o = next.order;
+        const r = payments.applyVerified(db, 'plisio', { provider: 'plisio', eventId: 'plisio:' + o.plisio.txnId + ':settled', type: 'settled', orderId: o.id, txnId: o.plisio.txnId, amountCents: Number(o.totalCents || o.priceCents), currency: 'USD', feeCents: Number(o.feeBookedCents || 0) }, nowMs);
+        if (!r.applied) { flagOwner(db, o, 'plisio_review', 'Order ' + o.id + ' could not be settled (' + String(r.error || r.message || 'refused').slice(0, 120) + ').'); saveDb(db); return { done: true }; }
+        payments.clearDue(db, nowMs);
+        saveDb(db);
+        return { done: false };
+      });
+    } catch (e) {
+      await security.serialize(async () => {
+        const db = loadDb(), o = waitingSettlement(db)[0];
+        if (o) { flagOwner(db, o, 'plisio_review', 'Order ' + o.id + ': settling it failed (' + String(e?.message || e).slice(0, 120) + ').'); saveDb(db); }
+      }).catch(() => {});
+      break;
+    }
+    if (step.done) break;
+    settled++;
+  }
+  return settled;
+}
+// For Admin → Finance: the limit, Plisio's last balance check and the payments waiting.
+function settlementView(db) {
+  const waiting = waitingSettlement(db), held = db.finance?.plisioHeld || null;
+  const unsettled = waiting.reduce((s, o) => s + netOf(o), 0);
+  return { capCents: capCents(db), held, waitingCount: waiting.length, waitingCents: unsettled, countedCents: held?.ok ? Math.max(0, held.usdCents - unsettled) : null, settledBookedCents: require('./journal').balance(db, 'provider:plisio:settled') };
+}
+
 function flagOwner(db, order, type, detail) {
   const f = require('./financeAdmin').ensure(db);
   f.riskFlags = Array.isArray(f.riskFlags) ? f.riskFlags : [];
@@ -377,4 +472,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { reconcileFee, bookFee, COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };
+module.exports = { heldAtPlisio, settleWaiting, waitingSettlement, settlementView, reconcileFee, bookFee, COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };

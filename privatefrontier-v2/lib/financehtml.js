@@ -36,7 +36,7 @@ function financePage(db, user, session, message = '') {
   const checkRows = checklist.map((c) => `<li class="${c.ok ? 'ok' : 'todo'}"><span aria-hidden="true">${c.ok ? '✓' : '✕'}</span>${esc(c.label)}</li>`).join('');
   const groups = [
     ['Withdrawals', ['withdrawMinCents', 'withdrawFeeFixedCents', 'withdrawFeePercent', 'withdrawMaxCents', 'withdrawPerDayCount', 'withdrawPerDayCents', 'withdrawPerWeekCents', 'withdrawPerMonthCents', 'withdrawMaxPending', 'newAccountWaitDays', 'destinationCooldownHours']],
-    ['Holds and reserves', ['clearingDays', 'winnerHoldDays', 'reserveMinPercent', 'chargebackReservePercent', 'cashFeePercent']],
+    ['Holds and reserves', ['clearingDays', 'winnerHoldDays', 'reserveMinPercent', 'chargebackReservePercent', 'cashFeePercent', 'plisioHeldCapCents']],
     ['Owner safety', ['delayThresholdCents', 'delayHours', 'mfaWindowMinutes', 'staffGrantMaxCents']]
   ];
   const field = (key) => {
@@ -180,10 +180,28 @@ function cashPanels(db, user, owner, mfaFresh) {
       ${stat('RESERVES NEEDED', usd(r.needed), 'owed × reserve % + chargeback reserve')}
       ${stat('COVERAGE', r.coverage === null ? '—' : Math.floor(r.coverage * 100) + '%', r.healthy ? 'healthy' : 'SHORT by ' + usd(r.shortfall), r.healthy ? 'good' : 'bad')}
     </section>
+    ${plisioPanel(db, t)}
     <section class="panel" id="withdrawals"><div class="panel-head"><div><h3>Withdrawals</h3><span>Review can approve, hold or reject. Only the payout provider's confirmation marks a payout as paid.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
       <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
+}
+
+// Plisio settlement (owner decision: settled once Plisio confirms, within the owner's limit of
+// settled money left at Plisio). Shown only once Plisio is set up or has orders.
+function plisioPanel(db, t) {
+  const plisio = require('./plisio');
+  if (!plisio.configured() && !(db.finance?.orders || []).some((o) => o.provider === 'plisio')) return '';
+  const v = plisio.settlementView(db), h = v.held;
+  const rows = [
+    ['Limit (Holds and reserves → "Plisio: most settled money left at Plisio")', v.capCents ? usd(v.capCents) : 'Not set: no Plisio payment settles'],
+    ['At Plisio now (Plisio\'s balances at its USD rates)', h ? (h.ok ? usd(h.usdCents) + ' · checked ' + t(h.at) + (h.coins || []).map((c) => ' · ' + c.balance + ' ' + c.coin).join('') : 'Not read: ' + h.error + ' (' + t(h.at) + ')') : 'Not checked yet'],
+    ['Settled money counted at Plisio', v.countedCents === null ? '—' : usd(v.countedCents)],
+    ['Confirmed payments waiting to settle', v.waitingCount ? v.waitingCount + ' (' + usd(v.waitingCents) + ')' : 'None'],
+    ['Plisio money settled in the books (at Plisio or withdrawn)', usd(v.settledBookedCents)]
+  ];
+  return `<section class="panel" id="plisio-settlement"><div class="panel-head"><div><h3>Plisio settlement</h3><span>A confirmed crypto payment counts as settled while the settled money left at Plisio stays within your limit. Withdraw to your own wallet in Plisio to make room; waiting payments then settle oldest first. Only Plisio's own figures are used.</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><tbody>${rows.map(([a, b]) => `<tr><th>${esc(a)}</th><td>${esc(b)}</td></tr>`).join('')}</tbody></table></div></section>`;
 }
 
 // Open payment holds (all, or one player's) with what each still protects. The owner and staff
