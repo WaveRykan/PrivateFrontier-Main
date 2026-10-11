@@ -256,6 +256,93 @@ scenario('18-19', 'a 100-Token tournament prize needs $100 set aside and can nev
   assert.deepEqual(critical(db), []);
 });
 
+scenario('18b', 'a refused prize change keeps the funded prize exactly as it was', () => {
+  const cup = (id, cents, over = {}) => { const t = { id, title: 'Funding Cup', format: 'single_elimination', mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, maxEntrants: 8, maxPlayers: 8, prizeCents: cents, seeding: 'registration', checkInRequired: false, status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: new Date().toISOString(), ...over }; tournaments.ensureTournament(t); return t; };
+  // Money hunt A: purchases still clearing leave no available business funds; raising the prize is
+  // refused and the 50 Tokens already set aside stay set aside.
+  const db = world(); fundBusiness(db, 100);
+  const t = cup('trn_keep', 5000); db.tournaments.push(t);
+  assert.ok(tournaments.fundPrize(db, t, owner(db)).ok);
+  for (const n of [1, 2, 3, 4]) buy(db, 'usr_0' + n, 'pkg_10', { clear: false });
+  assert.equal(economy.position(db).available, 0, 'nothing is available while purchases clear');
+  const entries = journal.journal(db).length;
+  t.prizeCents = 5500; t.prizeSplit = [];
+  assert.match(tournaments.fundPrize(db, t, owner(db)).error || '', /funded before it is promised/);
+  assert.equal(journal.journal(db).length, entries, 'a refused change writes nothing');
+  t.prizeCents = 5000;
+  assert.equal(economy.reservedLeft(db, 'tournament:trn_keep'), 5000, 'the 50 Tokens are still set aside');
+  assert.equal(t.prizeFundedCents, 5000);
+  assert.ok(economy.payFromReserve(db, 'tournament:trn_keep', { userId: 'usr_05', amountCents: 5000, type: 'tournament_prize', fundingRef: 'tournament:trn_keep', idemKey: 'keep-1' }).ok, 'and the prize can be paid');
+  assert.deepEqual(critical(db), []);
+  // Tournament hunt B10: the owner raised the reserve rule after funding; a refused raise does
+  // not release what was already set aside.
+  const db2 = world(); fundBusiness(db2, 1.2);
+  const t2 = cup('trn_rule', 100); db2.tournaments.push(t2);
+  assert.ok(tournaments.fundPrize(db2, t2, owner(db2)).ok);
+  db2.settings.finance = { ...(db2.settings.finance || {}), reserveMinPercent: 150 };
+  t2.prizeCents = 200;
+  assert.ok(tournaments.fundPrize(db2, t2, owner(db2)).error);
+  assert.equal(economy.reservedLeft(db2, 'tournament:trn_rule'), 100, 'the funded 1 Token prize stays funded');
+  // A2: a refused switch from a Bonus Token prize keeps the Bonus commitment.
+  const db3 = world();
+  const t3 = cup('trn_bonus', 5000, { prizeType: 'bonus' }); db3.tournaments.push(t3);
+  assert.ok(tournaments.fundPrize(db3, t3, owner(db3)).ok);
+  assert.equal(t3.promoCommittedCents, 5000);
+  t3.prizeType = 'tokens';
+  assert.ok(tournaments.fundPrize(db3, t3, owner(db3)).error, 'no business money for a backed prize');
+  assert.equal(t3.promoCommittedCents, 5000, 'the Bonus commitment is kept');
+  assert.equal(economy.reservedLeft(db3, 'tournament:trn_bonus'), 0);
+  // The same check passes when the money given back covers the new amount (lowering, or raising
+  // within what is free after the release).
+  const db4 = world(); fundBusiness(db4, 70);
+  const t4 = cup('trn_ok', 5000); db4.tournaments.push(t4);
+  assert.ok(tournaments.fundPrize(db4, t4, owner(db4)).ok);
+  assert.equal(economy.position(db4).available, 1000);
+  t4.prizeCents = 5800;
+  assert.ok(tournaments.fundPrize(db4, t4, owner(db4)).ok, 'raising to 58 needs $69.60 of the $70 once the $60 already set aside comes back');
+  assert.equal(economy.reservedLeft(db4, 'tournament:trn_ok'), 5800);
+  assert.deepEqual(critical(db4), []);
+});
+
+scenario('18c', 'leftover prize money goes back to whoever funded it', () => {
+  const cup = (id, cents) => { const t = { id, title: 'Budget Cup', format: 'single_elimination', mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, maxEntrants: 8, maxPlayers: 8, prizeCents: cents, seeding: 'registration', checkInRequired: false, status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: new Date().toISOString() }; tournaments.ensureTournament(t); return t; };
+  const { fundStaff } = require('./helpers/fund');
+  const db = world(); fundBusiness(db, 1000);
+  const mod = db.users.find((u) => u.id === 'usr_08');
+  const helper = user('usr_07', 'Helpy', { isAdmin: true, staffRole: 'admin' }); db.users.push(helper);
+  fundStaff(db, mod, 100); fundStaff(db, helper, 100);
+  const budgets = () => [economy.reservedLeft(db, 'staff:usr_08'), economy.reservedLeft(db, 'staff:usr_07')];
+  const availableBefore = economy.position(db).available;
+  // Tournament hunt B4: one staff member funds 10 Tokens, another raises the prize to 50.
+  const t = cup('trn_two', 1000); db.tournaments.push(t);
+  assert.ok(tournaments.fundPrize(db, t, mod).ok);
+  t.prizeCents = 5000;
+  assert.ok(tournaments.fundPrize(db, t, helper).ok);
+  assert.deepEqual(budgets(), [10000, 5000], 'the first budget got its 10 back, the second holds the 50');
+  tournaments.cancelTournament(db, t, 'Cancelled for the test', 'usr_09');
+  assert.deepEqual(budgets(), [10000, 10000], 'each budget gets back exactly what it put in');
+  // Money hunt E: the owner funds 100, a staff member lowers it to 40 from their budget.
+  const t2 = cup('trn_mixed', 10000); db.tournaments.push(t2);
+  assert.ok(tournaments.fundPrize(db, t2, owner(db)).ok);
+  t2.prizeCents = 4000;
+  assert.ok(tournaments.fundPrize(db, t2, mod).ok);
+  assert.deepEqual(budgets(), [6000, 10000]);
+  tournaments.cancelTournament(db, t2, 'Cancelled for the test', 'usr_09');
+  assert.deepEqual(budgets(), [10000, 10000], 'the staff budget is refilled, not the business');
+  assert.equal(economy.position(db).available, availableBefore, 'and the business is back where it started');
+  // A prize partly paid: what is left goes back to the budget that funded it.
+  const t3 = cup('trn_paid', 3000); db.tournaments.push(t3);
+  assert.ok(tournaments.fundPrize(db, t3, owner(db)).ok);
+  t3.prizeCents = 2000;
+  assert.ok(tournaments.fundPrize(db, t3, helper).ok);
+  assert.ok(economy.payFromReserve(db, 'tournament:trn_paid', { userId: 'usr_01', amountCents: 1500, type: 'tournament_prize', fundingRef: 'tournament:trn_paid', idemKey: 'paid-1' }).ok);
+  tournaments.releasePrize(db, t3, 'Prize places not reached');
+  assert.deepEqual(budgets(), [10000, 8500], 'the 5 Tokens not paid return to the budget that holds the prize');
+  assert.equal(economy.position(db).available, availableBefore, 'the owner\'s first 30 came back to the business');
+  assert.deepEqual(critical(db), []);
+  assert.deepEqual(journal.verify(db).filter((i) => i.severity === 'critical'), [], 'the journal balances');
+});
+
 scenario(20, 'owner and staff grants fail without funding', () => {
   const db = world();
   assert.ok(/Not enough available business funds/.test(fa.grant(db, owner(db), { kind: 'funded_tokens', recipientId: 'usr_01', amount: 5, reason: 'Event prize' }).error));

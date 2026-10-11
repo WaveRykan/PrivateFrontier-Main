@@ -808,6 +808,16 @@ function setupGroups(tournament, entrants) {
   tournament.groupRoundCursor = 0;
 }
 
+// How many players a Groups → Bracket stage sends to the playoffs with `count` entrants (the
+// same groups setupGroups makes).
+function groupQualifiers(tournament, count) {
+  const groupCount = Math.max(1, Math.ceil(count / Number(tournament.groupSize || 4)));
+  const advance = Number(tournament.advancePerGroup || 2);
+  let total = 0;
+  for (let g = 0; g < groupCount; g++) total += Math.min(advance, Math.floor(count / groupCount) + (g < count % groupCount ? 1 : 0));
+  return total;
+}
+
 function makeNextGroupStage(db, tournament) {
   const index = Number(tournament.groupRoundCursor || 0);
   const pairs = tournament.groupRoundSchedule[index];
@@ -971,6 +981,30 @@ function pairLadderFront(db, tournament) {
   if (!opponentId) return null;
   tournament.ladderQueue = tournament.ladderQueue.filter((c) => c !== first && c !== opponentId);
   return createLadderMatch(db, tournament, first, opponentId);
+}
+
+// Server tick: players who wait in the queue (for example during the rematch cooldown) are
+// paired as soon as a fair opponent is allowed, earliest in the queue first.
+function pairLadderQueue(db, tournament) {
+  let made = 0;
+  for (let guard = 0; guard < 64; guard++) {
+    if (tournament.pausedAt || (tournament.endsAt && Date.parse(tournament.endsAt) <= Date.now())) break;
+    const queue = tournament.ladderQueue || [];
+    const free = (entrantId) => scheduledEntrantAvailable(tournament, entrantId) && !entrantHasActiveTournamentMatch(db, tournament, entrantId);
+    let pair = null;
+    for (let i = 0; i < queue.length && !pair; i++) {
+      if (!free(queue[i])) continue;
+      const opponentId = queue.slice(i + 1).find((candidateId) => free(candidateId) && canPairLadderEntrants(tournament, queue[i], candidateId));
+      if (opponentId) pair = [queue[i], opponentId];
+    }
+    if (!pair) break;
+    tournament.ladderQueue = queue.filter((entrantId) => !pair.includes(entrantId));
+    const node = createLadderMatch(db, tournament, pair[0], pair[1]);
+    if (!node.matchId) break;
+    made++;
+    audit(db, { action: 'tournament_open_match_created', targetType: 'tournament', targetId: tournament.id, after: { competitionMatchId: node.id, entrantAId: pair[0], entrantBId: pair[1], fromQueue: true } });
+  }
+  return made;
 }
 
 function leaveLadderQueue(db, tournament, user) {
@@ -1286,16 +1320,25 @@ function fundPrize(db, tournament, actor) {
     tournament.promoCommittedCents = want; tournament.prizeFundedCents = 0; tournament.prizeFundedFrom = 'promotional';
     return { ok: true };
   }
-  if (tournament.promoCommittedCents) tournament.promoCommittedCents = 0;
-  if (want === have) return { ok: true };
+  if (want === have) { if (tournament.promoCommittedCents) tournament.promoCommittedCents = 0; return { ok: true }; }
+  const from = want > 0 ? (require('./roles').isOwner(actor) ? 'business' : 'staff:' + actor.id) : null;
+  // A refused change must leave the funded prize exactly as it was, so the new amount is checked
+  // (counting the money the old reservation gives back) before anything is released.
+  if (want > 0) {
+    const problem = economy.reserveProblem(db, { amountCents: want, from, releasing: have > 0 ? key : null });
+    if (problem) return { error: 'The prize must be funded before it is promised. ' + problem };
+  }
+  const before = have > 0 ? economy.releaseShares(db, key) : [];
   if (have > 0) economy.release(db, key, { actorUserId: actor?.id || null, reason: 'Prize changed' });
-  if (want <= 0) { tournament.prizeFundedCents = 0; return { ok: true }; }
-  const from = require('./roles').isOwner(actor) ? 'business' : 'staff:' + actor.id;
+  if (want <= 0) { tournament.prizeFundedCents = 0; tournament.promoCommittedCents = 0; return { ok: true }; }
   const r = economy.reserve(db, { key, amountCents: want, from, actorUserId: actor?.id || null, reason: 'Tournament prize: ' + tournament.title });
   if (r.error) {
-    if (have > 0) economy.reserve(db, { key, amountCents: have, from: tournament.prizeFundedFrom || from, actorUserId: actor?.id || null, reason: 'Prize kept' });
+    // Not expected after the check above. The money just released goes back where it was, from
+    // the same sources, so the prize that was already promised stays funded.
+    for (const s of before.slice().reverse()) economy.reserve(db, { key, amountCents: s.amountCents, from: s.from, actorUserId: actor?.id || null, reason: 'Prize kept', restore: true });
     return { error: 'The prize must be funded before it is promised. ' + r.error };
   }
+  tournament.promoCommittedCents = 0;
   tournament.prizeFundedCents = want; tournament.prizeFundedFrom = from; tournament.prizeFundedAt = now();
   return { ok: true };
 }
@@ -1379,6 +1422,27 @@ function awardTournamentPrize(db, tournament) {
   releasePrize(db, tournament, 'Prize places not reached');
 }
 
+// The players who won a completed tournament. Stored when it completes; for tournaments that
+// completed before that, the players who played for the champion team in its matches (or, with
+// no match on record, its registered players who are still on the team), never whoever joined
+// the team later.
+function championPlayerIds(db, tournament) {
+  if (!tournament || !tournament.championEntrantId) return [];
+  if (Array.isArray(tournament.championPlayerIds)) return tournament.championPlayerIds;
+  const championId = tournament.championEntrantId;
+  const entrant = (tournament.entrants || []).find((e) => e.id === championId);
+  const team = (db.teams || []).find((t) => t.id === championId);
+  if (entrant ? entrant.type !== 'team' : !team) return [championId];
+  const ids = new Set(tournament.matchIds || []), played = new Set();
+  for (const m of db.matches || []) {
+    if (m.tournamentId !== tournament.id && !ids.has(m.id)) continue;
+    if (m.creatorTeamId === championId) for (const uid of m.creatorPlayerIds || []) played.add(uid);
+    if (m.joinerTeamId === championId) for (const uid of m.joinerPlayerIds || []) played.add(uid);
+  }
+  if (played.size) return [...played];
+  return (team?.memberIds || []).filter((uid) => (tournament.playerIds || []).includes(uid));
+}
+
 function completeTournament(db, tournament, championEntrantId, reason = 'Bracket completed') {
   if (tournament.status === 'completed') return false;
   const champion = entrantRecord(tournament, championEntrantId);
@@ -1389,6 +1453,8 @@ function completeTournament(db, tournament, championEntrantId, reason = 'Bracket
   tournament.championEntrantId = championEntrantId;
   tournament.winnerId = champion.type === 'user' ? champion.id : entrantCaptainId(db, tournament, champion.id);
   tournament.winnerTeamId = champion.type === 'team' ? champion.id : null;
+  // The players who won, kept as they were: a team's roster can change after the event.
+  tournament.championPlayerIds = entrantPlayerIds(db, tournament, championEntrantId);
   tournament.completedAt = now();
   tournament.resultReason = reason;
 
@@ -1413,10 +1479,13 @@ function completeTournament(db, tournament, championEntrantId, reason = 'Bracket
     }
     const runnerId = tournament.runnerUpEntrantId || null;
     const remaining = tournament.entrants.filter((entrant) => entrant.id !== championEntrantId && entrant.id !== runnerId);
+    // Disqualified, withdrawn and no-show entrants never hold a prize place: everyone who
+    // finished is placed ahead of them (as tree brackets and standings already do).
+    const out = (entrant) => (['disqualified','withdrawn','no_show'].includes(String(entrant.status)) ? 1 : 0);
     remaining.sort((a,b) => {
       const aStage = Number.isFinite(Number(a.eliminatedStage)) ? Number(a.eliminatedStage) : -1;
       const bStage = Number.isFinite(Number(b.eliminatedStage)) ? Number(b.eliminatedStage) : -1;
-      return bStage - aStage || Number(b.wins||0) - Number(a.wins||0) || Number(a.seed||9999) - Number(b.seed||9999);
+      return out(a) - out(b) || bStage - aStage || Number(b.wins||0) - Number(a.wins||0) || Number(a.seed||9999) - Number(b.seed||9999);
     });
     remaining.forEach((entrant,index)=>{ entrant.placement = index + 3; });
   }
@@ -1728,7 +1797,7 @@ function syncTournament(db, tournament) {
         const result = finalizeByStandings(db, tournament, 'Open match window completed');
         if (!result.error) changed = true;
       }
-    }
+    } else if ((tournament.ladderQueue || []).length >= 2 && pairLadderQueue(db, tournament)) changed = true;
     return changed;
   }
 
@@ -1953,6 +2022,9 @@ function startTournament(db, tournament, actorUserId = null) {
   });
 
   if (eligible.length < 2) return { error: 'At least two eligible entrants are required to start.' };
+  if (tournament.format === 'groups_bracket' && groupQualifiers(tournament, eligible.length) < 2) {
+    return { error: 'With ' + eligible.length + ' entrants there is only one group, so at least 2 players must advance from it to play the bracket. Set "Advance per group" to 2 or more, or lower the group size, in the tournament settings.' };
+  }
 
   for (const entrant of tournament.entrants) {
     if (!eligible.includes(entrant) && entrant.status !== 'withdrawn' && entrant.status !== 'disqualified') {
@@ -2092,6 +2164,15 @@ function reopenRegistration(db, tournament, actorUserId = null) {
     entrant.checkedInUserIds = [];
     entrant.checkedInAt = null;
   }
+  // Reserves check in again too.
+  for (const r of reserveList(tournament)) {
+    if (r.status !== 'checked_in' && r.status !== 'reserve') continue;
+    const wasIn = r.status === 'checked_in' || (r.checkedInUserIds || []).length > 0;
+    r.status = 'reserve';
+    r.checkedInUserIds = [];
+    r.checkedInAt = null;
+    if (wasIn) for (const uid of reservePlayerIds(db, r)) notify(db, uid, 'tournament', 'Tournament registration reopened', tournament.title + ' registration was reopened. Reserves must check in again before start.', '/tournaments/' + tournament.id);
+  }
   for (const uid of registeredPlayerIds(db,tournament)) notify(db,uid,'tournament','Tournament registration reopened',tournament.title+' registration was reopened. Check-in will be required again before start.','/tournaments/'+tournament.id);
   audit(db,{actorUserId,action:'tournament_registration_reopened',targetType:'tournament',targetId:tournament.id});
   return { tournament };
@@ -2123,6 +2204,7 @@ function bracketMatchById(tournament, bracketMatchId) {
 
 function forceBracketWinner(db, tournament, bracketMatchId, winnerEntrantId, reason, actorUserId = null) {
   ensureTournament(tournament);
+  if (tournament.status !== 'running') return { error: 'Results can only be recorded while the tournament is running.' };
   const found = bracketMatchById(tournament, bracketMatchId);
   if (!found) return { error: 'Bracket match was not found.' };
   const bracketMatch = found.match;
@@ -2211,6 +2293,7 @@ function settleLinkedMatchAsForfeit(db, tournament, node, winnerEntrantId, reaso
 
 function disqualifyEntrant(db, tournament, entrantId, reason, actorUserId = null) {
   ensureTournament(tournament);
+  if (tournament.status !== 'running') return { error: 'Entrants can only be disqualified while the tournament is running. Before the start, remove the entrant instead.' };
   const entrant = entrantRecord(tournament, entrantId);
   if (!entrant) return { error:'Tournament entrant was not found.' };
   if (['champion','disqualified','withdrawn','no_show'].includes(String(entrant.status))) return { error:'This entrant cannot be disqualified from its current state.' };
@@ -2248,10 +2331,50 @@ function disqualifyEntrant(db, tournament, entrantId, reason, actorUserId = null
   return { tournament, entrant };
 }
 
+// Staff tools on a tournament follow the same rules as staff decisions on regular matches:
+// staff who play in the tournament leave its decisions to another staff member (the owner may
+// act), and nobody acts on a player ranked the same as them or higher (roles.canActOn).
+// `entrantIds` are the entries the action touches; `doing` finishes "another staff member has to ...".
+function staffConflict(db, tournament, actor, entrantIds = [], doing = 'decide its matches') {
+  const roles = require('./roles');
+  if (!actor) return 'Staff only.';
+  if (!roles.isOwner(actor) && (tournament.playerIds || []).includes(actor.id)) return 'You play in this tournament, so another staff member has to ' + doing + '.';
+  const ids = [...new Set(entrantIds.filter(Boolean).flatMap((entrantId) => entrantPlayerIds(db, tournament, entrantId)))];
+  const outranked = ids.some((uid) => { if (uid === actor.id) return false; const target = (db.users || []).find((u) => u.id === uid); return target && !roles.canActOn(actor, target); });
+  if (outranked) return 'A player in ' + (entrantIds.length > 1 ? 'this tournament match' : 'this entry') + ' is ranked the same as you or higher. Ask a higher-ranked staff member.';
+  return '';
+}
+
+// Groups → Bracket that cannot reach its playoffs (fewer than two qualifiers after the whole
+// group stage, see promoteGroupsToBracket): staff may finish it from the group tables.
+function groupStageStuck(tournament) {
+  return tournament?.format === 'groups_bracket' && tournament.phase === 'groups' && Boolean(tournament.phaseIssue)
+    && Number(tournament.groupRoundCursor || 0) >= (tournament.groupRoundSchedule || []).length;
+}
+function finalizeByGroupStandings(db, tournament, reason, actorUserId = null) {
+  const unresolved = (db.matches || []).some((match) => match.tournamentId === tournament.id && !['settled','cancelled','no_contest'].includes(String(match.status)));
+  if (unresolved) return { error: 'Finish or resolve active tournament matches before finalizing.' };
+  const rows = [];
+  for (const group of tournament.groups || []) for (const row of standings(db, tournament, { groupId: group.id })) { row.entrant.groupRank = row.rank; rows.push(row); }
+  if (!rows.length) return { error: 'No eligible entrants are available to rank.' };
+  // Group winners first, then the runners-up, and so on; the better group record goes first.
+  rows.sort((a, b) => a.rank - b.rank || b.points - a.points || b.wins - a.wins || a.losses - b.losses || Number(a.entrant.seed || 9999) - Number(b.entrant.seed || 9999) || a.entrant.registrationIndex - b.entrant.registrationIndex);
+  rows.forEach((row, index) => { row.entrant.placement = index + 1; row.entrant.placementTo = index + 1; });
+  tournament.runnerUpEntrantId = rows[1]?.entrant.id || null;
+  tournament.phaseIssue = null;
+  tournament.needsAdmin = false;
+  completeTournament(db, tournament, rows[0].entrant.id, reason);
+  tournament.completedByUserId = actorUserId;
+  audit(db, { actorUserId, action: 'tournament_standings_finalized', targetType: 'tournament', targetId: tournament.id, after: { championEntrantId: rows[0].entrant.id, format: tournament.format, byGroupStandings: true, reason } });
+  return { tournament, rows };
+}
+
 function finalizeTournament(db, tournament, reason, actorUserId = null) {
   ensureTournament(tournament);
+  if (tournament.status !== 'running') return { error: 'Only a running tournament can be finalized.' };
   const cleanReason = String(reason || '').trim().slice(0,300);
   if (cleanReason.length < 5) return { error:'Provide a finalization reason of at least 5 characters.' };
+  if (groupStageStuck(tournament)) return finalizeByGroupStandings(db, tournament, cleanReason, actorUserId);
   if (!['round_robin','swiss','most_wins','points_race'].includes(tournament.format)) {
     return { error:'This tournament format completes through its bracket flow.' };
   }
@@ -2267,6 +2390,9 @@ function cancelTournament(db, tournament, reason, actorUserId = null) {
   tournament.cancelledAt = now();
   tournament.cancelReason = cleanReason;
   tournament.cancelledByUserId = actorUserId;
+  // Nothing is left for staff to decide in a cancelled tournament.
+  tournament.needsAdmin = false;
+  tournament.phaseIssue = null;
   releasePrize(db, tournament, 'Tournament cancelled');
   for (const matchId of tournament.matchIds || []) {
     const match = db.matches.find((candidate) => candidate.id === matchId);
@@ -2306,7 +2432,7 @@ function hostLinkWatch(db, nowMs = Date.now()) {
 
 module.exports = {
   MAX_RESERVES, eligibleTeamForRegistration, joinReserve, leaveReserve, reserveList, reservePlayerIds, reservesAllowed, replacementFor, hostLinkWatch, busyPlayerIds,
-  fundPrize, prizeTotal, releasePrize, payUnpaidPrizes, completeTournament,
+  fundPrize, prizeTotal, releasePrize, payUnpaidPrizes, completeTournament, staffConflict, groupStageStuck, championPlayerIds,
   FORMAT_LABELS,
   PRIZE_PRESETS,
   normalizePrizeSplit,

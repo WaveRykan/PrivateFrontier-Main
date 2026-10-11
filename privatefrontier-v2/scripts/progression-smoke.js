@@ -421,4 +421,42 @@ function playOneVsOne(db, a, b, winner) {
   assert.equal(JSON.stringify(db.ledger), before, 'the ledger is never touched');
 })();
 
+// Social hunt B4: "Tournament champion" goes to the roster that won, never to a player who joins
+// the team afterwards (also for tournaments completed before the roster was stored).
+(function teamChampionIsTheRosterThatPlayed() {
+  const tournaments = require('../lib/tournaments');
+  const db = seed();
+  for (const [id, name] of [['usr_4', 'Delta'], ['usr_5', 'Echo']]) { db.users.push(user(id, name)); appendLedger(db, { legacySeed: true, userId: id, amountCents: 10000, type: 'test_credit', note: 'Seed' }); }
+  normalizeDb(db);
+  db.users.forEach((u, i) => { u.connections = { roblox: { connected: true, userId: String(7100 + i), username: 'Rbx' + u.username } }; }); // sign-up needs Roblox when linking is on
+  db.teams = [
+    { id: 'team_a', name: 'Alpha Team', ownerId: 'usr_1', memberIds: ['usr_1', 'usr_2'], roles: { usr_1: 'owner', usr_2: 'member' }, activity: [], maxMembers: 2 },
+    { id: 'team_b', name: 'Charlie Team', ownerId: 'usr_3', memberIds: ['usr_3', 'usr_4'], roles: { usr_3: 'owner', usr_4: 'member' }, activity: [], maxMembers: 2 }
+  ];
+  const t = { id: 'trn_champ', title: 'Duo Cup', format: 'single_elimination', mode: '2v2', region: 'EU', ruleset: 'Standard', firstTo: 5, maxEntrants: 2, maxPlayers: 2, prizeCents: 0, seeding: 'registration', status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: new Date().toISOString() };
+  tournaments.ensureTournament(t); db.tournaments.push(t);
+  assert.ok(tournaments.registerEntrant(db, t, db.users[0], 'team_a').entrant);
+  assert.ok(tournaments.registerEntrant(db, t, db.users[2], 'team_b').entrant);
+  assert.ok(tournaments.startTournament(db, t, 'usr_admin').tournament);
+  const final = db.matches.find((m) => m.tournamentId === t.id);
+  final.status = 'settled'; final.winnerId = final.creatorTeamId === 'team_a' ? final.creatorId : final.joinerId; final.winnerPlayerIds = ['usr_1', 'usr_2']; final.settledAt = new Date().toISOString();
+  tournaments.syncTournament(db, t);
+  assert.equal(t.status, 'completed'); assert.equal(t.championEntrantId, 'team_a');
+  // Bravo leaves the winning team and Echo joins it.
+  const team = db.teams[0];
+  team.memberIds = ['usr_1', 'usr_5']; delete team.roles.usr_2; team.roles.usr_5 = 'member';
+  const [alpha, bravo, charlie] = db.users;
+  const echo = db.users.find((u) => u.id === 'usr_5');
+  playOneVsOne(db, charlie, echo, charlie);
+  assert.ok(!(echo.achievements || []).some((x) => x.id === 'champion'), 'a player who joined the team later is not a champion');
+  assert.ok(!(echo.ownedTitles || []).includes('champion') && !(echo.ownedBorders || []).includes('scarlet'), 'and gets no champion title or border');
+  assert.equal(progression.championships(db, 'usr_5'), 0);
+  assert.equal(progression.championships(db, 'usr_2'), 1, 'the player who won keeps the title after leaving');
+  assert.equal(progression.championships(db, 'usr_1'), 1);
+  delete t.championPlayerIds; // completed before the roster was stored
+  assert.equal(progression.championships(db, 'usr_5'), 0, 'older tournaments use the roster that played');
+  assert.equal(progression.championships(db, 'usr_2'), 1);
+  void alpha; void bravo;
+})();
+
 console.log('TokenBlox progression + challenge smoke tests passed');
