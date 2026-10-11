@@ -1397,7 +1397,10 @@ async function page(who, pathname, expected = 200, check = null) {
     if (owned(ids.vortex.id).length) problems.push('players must not start with a background');
     const adminUser = readLive().users.find((u) => u.username === 'PF_Admin');
     if (!adminUser || owned(adminUser.id).length < 10) problems.push('the owner should own every background');
-    await page('player', '/shop?tab=backgrounds', 200, (r) => { for (const n of ['Midnight Grid', 'Royal Gold']) assert.ok(r.body.includes(n), 'shop lists ' + n); });
+    // The backgrounds on sale change every day (shop rotation; bg_forest is pinned above): check
+    // today's lineup, not fixed names.
+    const todaysBgs = require(path.join(SANDBOX, 'lib', 'shop.js')).lineup(Date.now(), readLive()).byType.background;
+    await page('player', '/shop?tab=backgrounds', 200, (r) => { assert.ok(todaysBgs.some((b) => b.id === 'bg_forest'), 'the pinned background is on sale'); for (const b of todaysBgs) assert.ok(r.body.includes(b.name), "today's background " + b.name + ' is on sale'); });
     // Buy once: 3 Tokens leave the wallet. Buying again (dupe) is refused and costs nothing.
     const before = balance(ids.vortex.id);
     await request('POST', '/shop/buy', { who: 'player', form: { type: 'background', itemId: 'bg_forest' } });
