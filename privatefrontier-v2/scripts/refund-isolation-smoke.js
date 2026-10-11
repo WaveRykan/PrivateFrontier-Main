@@ -368,6 +368,37 @@ scenario('hybrid: two debts are collected oldest first, as far as the cleared To
   ok(payments.onHold(db, 'usr_01'), 'the hold stays while 7 are owed');
   books(db, 'H4');
 });
+scenario('hybrid: a hold lifted while Tokens were owed is never collected automatically later (review M1)', () => {
+  const db = world(); const A = buy(db);
+  ok(spend(db, 700).ok);
+  const B = buy(db, 'usr_01', 'pkg_10', { clear: false });
+  ok(!B.instant);
+  refund(db, A);
+  const h = db.finance.holds.find((x) => !x.releasedAt);
+  ok(payments.liftHold(db, owner(db), h.id, 'Player paid back by bank transfer, ticket 42').ok, 'staff lift the hold: paid back another way');
+  settle(db, B);
+  eq([P(db).funded, openOwed(db)], [1000, 700], 'B clears into 10 usable Tokens; nothing is taken a second time');
+  ok(db.finance.exposures[0].autoCollect === false && db.finance.exposures[0].autoCollectStoppedBy, 'the exposure records who stopped automatic collection');
+  ok(payments.recoverExposure(db, owner(db), db.finance.exposures[0].id, 'Bank transfer bounced, recovering').ok, 'the owner can still recover by hand');
+  eq([P(db).funded, openOwed(db)], [300, 0]);
+  books(db, 'H6');
+});
+scenario('hybrid: Tokens that become final when a correction is undone pay the debt (review L1)', () => {
+  const db = world(); const A = buy(db);
+  ok(spend(db, 700).ok);
+  const B = buy(db, 'usr_01', 'pkg_10', { clear: false });
+  ok(!B.instant);
+  const c = correct(db, 10, B.id);
+  ok(c.ok, 'a correction takes B\'s clearing Tokens');
+  refund(db, A);
+  eq(openOwed(db), 700);
+  settle(db, B);
+  eq([P(db).funded, P(db).funded_pending, openOwed(db)], [0, 0, 700], 'B cleared with nothing left to move');
+  ok(adj.reverse(db, owner(db), c.adjustment.id, 'Corrected by mistake', 'rv-h7').ok);
+  eq([P(db).funded, openOwed(db)], [300, 0], 'the returned, now final Tokens pay the 7 owed');
+  ok(!payments.onHold(db, 'usr_01'), 'and the hold lifts');
+  books(db, 'H7');
+});
 scenario('hybrid: instant (final) Tokens of another purchase still pay the debt at once', () => {
   const db = world(); const A = buy(db);
   ok(spend(db, 700).ok);
