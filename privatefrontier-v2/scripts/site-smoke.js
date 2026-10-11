@@ -1434,9 +1434,16 @@ async function page(who, pathname, expected = 200, check = null) {
       const img = await request('GET', '/bg/' + custom.file);
       if (img.status !== 200 || img.headers['x-content-type-options'] !== 'nosniff') problems.push('custom backgrounds should be served safely');
       if ((await request('GET', '/bg/..%2Fdb.json')).status === 200 || (await request('GET', '/bg/bgc_0000000000000000.png')).status !== 404) problems.push('the background route must not read other files');
+      // The owner keeps it always on sale at 2.5 Tokens, then hides it.
+      const customKey = 'background:' + custom.id, shopForm = { 'status:title:grinder': 'always', 'status:background:bg_forest': 'always' };
+      await request('POST', '/admin/shop/items', { who: 'admin', form: { ...shopForm, ['status:' + customKey]: 'always', ['price:' + customKey]: '2.5' } });
       await request('POST', '/admin/shop/backgrounds/' + custom.id + '/disable', { who: 'admin', form: {} });
       await request('POST', '/shop/buy', { who: 'player', form: { type: 'background', itemId: custom.id } });
       if (owned(ids.vortex.id).includes(custom.id)) problems.push('a hidden background must not be buyable');
+      // Staff save Shop items while it is hidden (the form lists visible items only): its status and price stay.
+      const modSave = await request('POST', '/admin/shop/items', { who: 'mod', form: shopForm });
+      const keptEntry = readLive().settings.shop?.rotation?.items?.[customKey];
+      if (!/Shop%20items%20saved/.test(modSave.headers.location || '') || keptEntry?.status !== 'always' || keptEntry?.priceCents !== 250) problems.push('saving Shop items must keep a hidden background\'s status and price: ' + JSON.stringify(keptEntry || null));
     }
     // Staff remove an item with one click, and the owner removes a role.
     await request('POST', '/admin/users/' + ids.vortex.id + '/cosmetics', { who: 'admin', form: { item: 'background:bg_forest', action: 'revoke' } });

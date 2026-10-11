@@ -2529,9 +2529,10 @@ async function handle(ctx){
     }else if(pathname==='/admin/shop/shuffle'){
       saved.shuffle=(Number(saved.shuffle)||0)+1;
     }else{
-      const items={},featured=[].concat(body.featured||[]).map(String);
+      const items={},kept={},featured=[].concat(body.featured||[]).map(String);
       for(const item of shop.ROTATION_TYPES.flatMap(t=>shop.catalog(t))){
-        if(item.hidden)continue;
+        // Hidden items are not on the form: they keep their saved status and price for when they come back.
+        if(item.hidden){const key=shop.itemKey(item);if(before.items[key])kept[key]=before.items[key];continue;}
         const key=shop.itemKey(item),status=String(body['status:'+key]||'rotation'),raw=String(body['price:'+key]??'').trim();
         if(!['always','rotation','off'].includes(status))return back('Unknown choice for '+item.name+'.');
         let priceCents=null;
@@ -2542,7 +2543,7 @@ async function handle(ctx){
       for(const t of shop.ROTATION_TYPES)if(Object.entries(items).filter(([k,v])=>k.startsWith(t+':')&&v.status==='always').length>shop.SHOP_SLOTS)return back('At most '+shop.SHOP_SLOTS+' items per tab can be always on sale.');
       if(pins.length>8)return back('Pin at most 8 featured items.');
       if(pins.some(k=>items[k]?.status==='off'))return back('An item that is off sale cannot be featured.');
-      saved.items=items;saved.featured=pins;
+      saved.items={...items,...kept};saved.featured=pins;
     }
     db.settings.shop={...(db.settings.shop||{}),rotation:saved};
     const after=shop.rotationSettings(db);

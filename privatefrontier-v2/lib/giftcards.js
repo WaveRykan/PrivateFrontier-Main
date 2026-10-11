@@ -229,6 +229,9 @@ function addExtraValue(db, actor, card, requestedTokens, { acknowledged = false,
   if (r.length < 10) return { error: 'Write a reason (10 characters or more).' };
   if (!mfaFresh) return { error: 'Enter your two-step code first.' };
   if ((card.redemptions || []).length) return { error: 'This card was already redeemed.' };
+  // A refunded or disabled card never pays out, so nothing would ever release the money.
+  const status = giftCardStatus(card);
+  if (status !== 'active') return { error: 'This card is ' + status.replace('_', ' ') + '. Extra value can only be added to an active card.' };
   const extra = requested - order.tokens;
   // No override may manufacture money: the extra Tokens are backed from business funds now.
   // The card pays only its latest extra, so only the change is set aside (or given back).

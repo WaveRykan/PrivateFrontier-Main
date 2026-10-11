@@ -245,6 +245,27 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
   assert.ok(/Too many/.test(mfa.verify(u, {}, mfa.codeAt(secret, mfa.stepAt(t0) + 2), t0 + 60000).error), 'five wrong codes lock it for 15 minutes');
 })();
 
+(function recoveryCodesWorkWhenTheSecretCannotBeRead() {
+  // A restored backup without the old ledger key cannot decrypt the secret; the hashed
+  // recovery codes need no secret and are the way back in.
+  const u = { id: 'usr_y', username: 'y' };
+  const t0 = Date.now();
+  const { secret } = mfa.beginSetup(u);
+  const first = mfa.confirmSetup(u, mfa.codeAt(secret, mfa.stepAt(t0)), t0);
+  u.mfa.secret = 'AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA==.AAAA'; // sealed under another key
+  const session = {};
+  const r = mfa.verify(u, session, first.recovery[0], t0);
+  assert.ok(r.ok, 'a recovery code still works: ' + JSON.stringify(r));
+  assert.equal(r.how, 'recovery'); assert.equal(r.recoveryLeft, 7);
+  assert.ok(mfa.fresh(session, 10, t0), 'and confirms the session');
+  const totp = mfa.verify(u, {}, mfa.codeAt(secret, mfa.stepAt(t0) + 1), t0);
+  assert.match(totp.error, /cannot be read.*recovery codes/, 'a phone code cannot be checked, and the owner is told to use a recovery code');
+  assert.match(mfa.verify(u, {}, first.recovery[0], t0).error, /cannot be read/, 'once only');
+  for (let i = 0; i < 5; i++) mfa.verify(u, {}, 'WRONG00000', t0);
+  assert.match(mfa.verify(u, {}, first.recovery[1], t0).error, /Too many/, 'wrong codes are still limited, so recovery codes cannot be guessed');
+  assert.ok(mfa.verify(u, {}, first.recovery[1], t0 + 16 * 60000).ok, 'and work again after the wait');
+})();
+
 (function testGStaffCannotCreateRealMoney() {
   const db = ownerSeed();
   const mod = db.users.find((u) => u.id === 'usr_08');
@@ -1168,5 +1189,115 @@ const A = require('../lib/analytics');
   assert.equal(w.status, 'approved');
   assert.match(cash.review(db, owner(db), w.id, 'hold', 'Too late').error, /already approved/);
   assert.deepEqual(cashIssues(db), []);
+})();
+
+(function clearingAnOrderWhoseTokensLeftNeverUnlocksALaterOne() {
+  // An order whose own clearing Tokens already left the pool (here an owner correction; a
+  // refund that took them works the same way) clears without making a later, unsettled
+  // purchase's Tokens funded.
+  const adj = require('../lib/adjustments');
+  const db = shopDb(); // clearingDays 7 and no business money, so nothing is instant
+  db.settings.finance.packages[1].bonusTokens = 0;
+  const a = order(db, 'usr_01', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: a.id, txnId: 'tx_c2_a', amountCents: payments.totalOf(a) });
+  const fix = adj.create(db, owner(db), { requestKey: 'c2-fix', userId: 'usr_01', balanceType: 'backed', direction: 'debit', amount: '10', reasonCode: 'accounting_mistake', reasonText: 'Credited twice by mistake', confirm: adj.CONFIRM });
+  assert.ok(fix.ok, JSON.stringify(fix));
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 0 }, 'A\'s 10 clearing Tokens were taken back');
+  const b = order(db, 'usr_01', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: b.id, txnId: 'tx_c2_b', amountCents: payments.totalOf(b) });
+  assert.equal(b.instant, false);
+  webhook(db, { type: 'settled', orderId: a.id, amountCents: payments.totalOf(a) });
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  assert.equal(a.status, 'cleared'); assert.equal(b.status, 'captured');
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 1000, funded: 0 }, 'B\'s Tokens stay clearing until B settles');
+  assert.equal(finance.spendable(db, 'usr_01', ['funded']), 0, 'nothing funded-only can be bought with them');
+  webhook(db, { type: 'settled', orderId: b.id, amountCents: payments.totalOf(b) });
+  payments.clearDue(db, Date.now() + 16 * 86400000);
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 1000 }, 'B clears normally once it settles');
+  // Two orders clearing on the same tick each move their own Tokens.
+  const c = order(db, 'usr_02', 'pkg_10'), d = order(db, 'usr_02', 'pkg_10');
+  for (const o of [c, d]) { webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_c2_' + o.id, amountCents: payments.totalOf(o) }); webhook(db, { type: 'settled', orderId: o.id, amountCents: payments.totalOf(o) }); }
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 0, funded_pending: 0, funded: 2000 });
+  assert.deepEqual(finIssues(db), []);
+})();
+
+(function refundTakesTheOrdersOwnTokensFirst() {
+  // Refunding a cleared order takes its own (funded) Tokens, never the clearing Tokens of
+  // another purchase that has not settled.
+  const db = shopDb();
+  db.settings.finance.packages[1].bonusTokens = 0;
+  const a = order(db, 'usr_01', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: a.id, txnId: 'tx_r1_a', amountCents: payments.totalOf(a) });
+  webhook(db, { type: 'settled', orderId: a.id, amountCents: payments.totalOf(a) });
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  const b = order(db, 'usr_01', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: b.id, txnId: 'tx_r1_b', amountCents: payments.totalOf(b) });
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 1000, funded: 1000 });
+  webhook(db, { type: 'refunded', orderId: a.id, amountCents: payments.totalOf(a) });
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 1000, funded: 0 }, 'B is still clearing');
+  assert.deepEqual(db.ledger.filter((e) => e.type === 'payment_reversal').map((e) => [e.pool, e.amountCents]), [['funded', -1000]]);
+  webhook(db, { type: 'settled', orderId: b.id, amountCents: payments.totalOf(b) });
+  payments.clearDue(db, Date.now() + 16 * 86400000);
+  assert.deepEqual(finance.poolBalances(db, 'usr_01'), { promo: 0, funded_pending: 0, funded: 1000 }, 'B clears its own Tokens later');
+  // A refund of an order still clearing takes its clearing Tokens, not another order's funded ones.
+  const c = order(db, 'usr_02', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: c.id, txnId: 'tx_r1_c', amountCents: payments.totalOf(c) });
+  webhook(db, { type: 'settled', orderId: c.id, amountCents: payments.totalOf(c) });
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  const e = order(db, 'usr_02', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: e.id, txnId: 'tx_r1_e', amountCents: payments.totalOf(e) });
+  webhook(db, { type: 'refunded', orderId: e.id, amountCents: payments.totalOf(e) });
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 0, funded_pending: 0, funded: 1000 });
+  assert.deepEqual(finIssues(db), []);
+})();
+
+(function extraValueOnlyOnAnActiveCard() {
+  // A refunded or disabled paid card never pays out: extra value is refused and nothing is set aside.
+  const economy = require('../lib/economy');
+  const db = shopDb(); fundBusiness(db, 200);
+  const boss = owner(db), ok = { acknowledged: true, reason: 'Apology for an outage', mfaFresh: true };
+  const paidCard = (uid) => { const o = order(db, uid, 'pkg_10', 'giftcard'); webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_e_' + o.id, amountCents: payments.totalOf(o) }); return [o, db.giftCards.find((c) => c.orderId === o.id)]; };
+  const [o1, refunded] = paidCard('usr_01');
+  webhook(db, { type: 'refunded', orderId: o1.id, amountCents: payments.totalOf(o1) });
+  assert.match(giftcards.addExtraValue(db, boss, refunded, 30, ok).error || 'ACCEPTED', /refunded/, 'refused for a refunded card');
+  const [, disabled] = paidCard('usr_02');
+  assert.ok(giftcards.setGiftCardDisabled(db, db.users.find((u) => u.id === 'usr_08'), disabled.id, true, 'looks suspicious').card);
+  assert.match(giftcards.addExtraValue(db, boss, disabled, 30, ok).error || 'ACCEPTED', /disabled/, 'refused for a disabled card');
+  for (const c of [refunded, disabled]) { assert.equal(economy.reservedLeft(db, 'giftcard:' + c.id), 0); assert.equal(c.extraCents, undefined); }
+  assert.equal(economy.position(db).obligations.reserved, 0, 'no business money is held for cards that can never pay');
+  assert.ok(giftcards.addExtraValue(db, boss, paidCard('usr_03')[1], 15, ok).ok, 'an active card still takes extra value');
+})();
+
+(function delayedCashGrantWaitsWhileRealMoneyIsOff() {
+  // A big Real Money grant that waited 24 hours is paid only while real money is on and not
+  // paused; until then it keeps waiting (its money set aside) and can still be cancelled.
+  const economy = require('../lib/economy');
+  const saved = process.env.TOKENBLOX_SANDBOX;
+  process.env.TOKENBLOX_SANDBOX = '1'; // test money only, so real money can be on here
+  try {
+    const db = ownerSeed();
+    fundBusiness(db, 1000);
+    assert.equal(fa.realMoneyActive(db), true);
+    const g = fa.grant(db, owner(db), { kind: 'cash', recipientId: 'usr_01', amount: 150, reason: 'Tournament compensation' });
+    const g2 = fa.grant(db, owner(db), { kind: 'cash', recipientId: 'usr_02', amount: 150, reason: 'Second compensation' });
+    assert.equal(g.grant.status, 'waiting'); assert.equal(g2.grant.status, 'waiting');
+    assert.ok(fa.setEmergencyPause(db, owner(db), true, 'Incident: pause real money').ok);
+    assert.equal(fa.runDueActions(db, Date.now() + 25 * 3600000), false, 'nothing runs while paused');
+    const act = (gr) => fa.ensure(db).pendingActions.find((a) => a.grantId === gr.grant.id);
+    assert.equal(act(g).status, 'waiting'); assert.equal(g.grant.status, 'waiting');
+    assert.deepEqual([cash.cashBalances(db, 'usr_01').hold, cash.cashBalances(db, 'usr_01').available], [0, 0], 'no Real Money reached the player');
+    assert.equal(economy.reservedLeft(db, 'grant:' + g.grant.id), 15000, 'its money stays set aside');
+    assert.ok(fa.cancelPending(db, owner(db), act(g2).id, 'Not during the incident').ok, 'still cancellable while it waits');
+    assert.equal(economy.reservedLeft(db, 'grant:' + g2.grant.id), 0);
+    assert.ok(fa.setEmergencyPause(db, owner(db), false, 'Incident over: resume').ok);
+    assert.equal(fa.runDueActions(db, Date.now() + 26 * 3600000), true);
+    assert.equal(g.grant.status, 'done'); assert.equal(act(g).status, 'done');
+    assert.equal(cash.cashBalances(db, 'usr_01').hold, 15000, 'paid once real money is back on');
+    assert.equal(cash.cashBalances(db, 'usr_02').hold, 0, 'the cancelled grant never runs');
+    assert.deepEqual(journalLib.verify(db), []);
+  } finally {
+    if (saved === undefined) delete process.env.TOKENBLOX_SANDBOX; else process.env.TOKENBLOX_SANDBOX = saved;
+  }
 })();
 console.log('TokenBlox finance core tests passed');

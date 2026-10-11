@@ -388,10 +388,13 @@ function sale(db, user, args, opts = {}) {
 // The price the player confirmed in the buy pop-up (posted with the form). When the item costs
 // something else by the time the request arrives (the daily reset ended a discount, or staff
 // changed the price), nothing is charged and the player sees the new price. Callers that post
-// no confirmed price (renewals, tests) are not checked.
-function priceChanged(confirmed, priceCents, name) {
+// no confirmed price (renewals, tests) are not checked. A retry of a request that was already
+// charged and delivered (same one-time request key) is not a new purchase: economy.sell answers
+// it as the duplicate it is.
+function priceChanged(confirmed, priceCents, name, { db = null, userId = null, requestKey = null } = {}) {
   if (confirmed === undefined || confirmed === null || String(confirmed).trim() === '') return null;
   if (Number(confirmed) === priceCents) return null;
+  if (db && userId && requestKey && require('./economy').sales(db).some((o) => o.userId === userId && o.requestKey === String(requestKey) && o.status === 'delivered')) return null;
   return { error: 'The price of ' + name + ' changed to ' + money(priceCents) + '. Nothing was charged. Check the new price and buy again.', code: 'price_changed', priceCents };
 }
 function giveItem(user, item) {
@@ -405,7 +408,7 @@ function buyItem(db, user, type, itemId, nowMs = Date.now(), opts = {}) {
   if (owns(user, item)) return { error: 'You already own ' + item.name + '.' };
   if (!onSale(item, nowMs, db)) return { error: item.name + ' is not in the shop right now. It may come back in a later rotation.' };
   const { priceCents } = priceFor(item, nowMs, db);
-  const changed = priceChanged(opts.confirmedPriceCents, priceCents, item.name);
+  const changed = priceChanged(opts.confirmedPriceCents, priceCents, item.name, { db, userId: user.id, requestKey: opts.requestKey });
   if (changed) return changed;
   const r = sale(db, user, { sku: 'item:' + item.type + ':' + item.id, name: item.name, priceCents, category: 'shop', type: 'shop_purchase', note: 'Shop: ' + item.name + ' (' + RARITIES[item.rarity].name + ' ' + item.type + ')', deliver: () => giveItem(user, item) }, opts);
   if (r.error) return r;
@@ -422,7 +425,7 @@ function extendVip(user, days, nowMs = Date.now()) {
 }
 function buyVip(db, user, nowMs = Date.now(), opts = {}) {
   const { vipCents, vipDays } = shopSettings(db);
-  const changed = priceChanged(opts.confirmedPriceCents, vipCents, 'VIP');
+  const changed = priceChanged(opts.confirmedPriceCents, vipCents, 'VIP', { db, userId: user.id, requestKey: opts.requestKey });
   if (changed) return changed;
   // VIP bought on top of VIP that has not ended pays for the days after it, so it is earned then.
   const startsMs = Math.max(nowMs, Date.parse(user.vipUntil || 0) || 0);
@@ -442,7 +445,8 @@ function buyVip(db, user, nowMs = Date.now(), opts = {}) {
 const VIP_RENEW_GRACE_MS = 7 * 86400000;
 function setVipAutoRenew(db, user, on, nowMs = Date.now()) {
   if (on && !isVip(user, nowMs)) return { error: 'Automatic renewal is for an active VIP. Get VIP first, then turn renewal on.' };
-  user.vipSubscription = { ...(user.vipSubscription || {}), autoRenew: Boolean(on), failures: 0, ...(on ? { renewFrom: user.vipUntil } : { cancelledAt: now() }) };
+  // Turned on again, the next tick may try at once (an earlier attempt today does not count).
+  user.vipSubscription = { ...(user.vipSubscription || {}), autoRenew: Boolean(on), failures: 0, ...(on ? { renewFrom: user.vipUntil, lastAttemptAt: null } : { cancelledAt: now() }) };
   audit(db, { actorUserId: user.id, action: on ? 'vip_autorenew_on' : 'vip_autorenew_off', targetType: 'user', targetId: user.id });
   return { ok: true };
 }
@@ -478,7 +482,10 @@ function renewVips(db, nowMs = Date.now()) {
     if (u.accountStanding === 'restricted') continue;
     if (sub.lastAttemptAt && nowMs - Date.parse(sub.lastAttemptAt) < 86400000) continue;
     sub.lastAttemptAt = new Date(nowMs).toISOString();
-    const r = buyVip(db, u, nowMs, { payWith: sub.payWith, requestKey: 'vip-renew:' + u.id + ':' + (u.vipUntil || 'start') });
+    // One renewal per VIP period. A renewal the owner refunded puts vipUntil back, so the key
+    // also counts the player's refunded VIP sales: renewing that period again is a new purchase.
+    const refunded = require('./economy').sales(db).filter((o) => o.userId === u.id && o.sku === 'vip' && o.status === 'refunded').length;
+    const r = buyVip(db, u, nowMs, { payWith: sub.payWith, requestKey: 'vip-renew:' + u.id + ':' + (u.vipUntil || 'start') + (refunded ? ':r' + refunded : '') });
     if (r.error) {
       sub.failures = Number(sub.failures || 0) + 1;
       if (sub.failures >= 3) { sub.autoRenew = false; sub.endedAt = new Date(nowMs).toISOString(); sub.endReason = 'payment failed 3 times'; }
@@ -593,7 +600,7 @@ function buySticker(db, user, stickerId, opts = {}) {
   const shopItem = catalog('sticker').find((x) => x.id === item.id);
   if (!onSale(shopItem, Date.now(), db)) return { error: 'The ' + item.name + ' sticker is not in the shop right now. It may come back in a later rotation.' };
   const priceCents = priceFor(shopItem, Date.now(), db).priceCents;
-  const changed = priceChanged(opts.confirmedPriceCents, priceCents, 'the ' + item.name + ' sticker');
+  const changed = priceChanged(opts.confirmedPriceCents, priceCents, 'the ' + item.name + ' sticker', { db, userId: user.id, requestKey: opts.requestKey });
   if (changed) return changed;
   const r = sale(db, user, { sku: 'item:sticker:' + item.id, name: item.name + ' sticker', priceCents, category: 'shop', type: 'shop_purchase', note: 'Shop: ' + item.name + ' sticker', deliver: () => { user.ownedStickers = Array.isArray(user.ownedStickers) ? user.ownedStickers : []; user.ownedStickers.push(item.id); } }, opts);
   if (r.error) return r;
@@ -624,7 +631,7 @@ function giftItem(db, sender, recipient, kind, itemId, { sharedNetwork = false, 
     name = item.name; priceCents = priceFor(item, nowMs, db).priceCents;
     give = () => { const field = LOCKER_FIELD[item.type]; recipient[field] = Array.isArray(recipient[field]) ? recipient[field] : []; recipient[field].push(item.id); };
   }
-  const changed = priceChanged(confirmedPriceCents, priceCents, name);
+  const changed = priceChanged(confirmedPriceCents, priceCents, name, { db, userId: sender.id, requestKey });
   if (changed) return changed;
   const r = sale(db, sender, { sku: 'item:' + kind + ':' + itemId, name: name + ' (gift for @' + recipient.username + ')', priceCents, category: 'gifts', type: 'shop_gift', recipientId: recipient.id, note: 'Gift for @' + recipient.username + ': ' + name, deliver: give }, { payWith, requestKey });
   if (r.error) return r;
@@ -656,7 +663,7 @@ function useTool(db, user, toolId, nowMs = Date.now(), opts = {}) {
   const tool = TOOLS.find((t) => t.id === toolId);
   if (!tool || tool.id === 'unlink_game') return { error: 'That tool is not available here.' };
   const settings = shopSettings(db), priceCents = settings[tool.priceKey];
-  const changed = priceChanged(opts.confirmedPriceCents, priceCents, tool.name);
+  const changed = priceChanged(opts.confirmedPriceCents, priceCents, tool.name, { db, userId: user.id, requestKey: opts.requestKey });
   if (changed) return changed;
   if (tool.id === 'streak_shield') {
     if (Number(user.streakShields || 0) >= settings.streakShieldMax) return { error: 'You can hold up to ' + settings.streakShieldMax + ' Streak Shields.' };
