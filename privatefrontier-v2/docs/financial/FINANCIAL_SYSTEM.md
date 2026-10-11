@@ -290,7 +290,7 @@ $9:
    Then the server **asks the provider's API** for the payment's status. The browser's "success" page only shows "waiting for confirmation".
 4. On **captured**: Tokens are credited exactly once (idempotency key `payment:<provider>:<txn>`) as funded_pending.
 5. On **settled**, plus the clearing window (owner setting, for example 7 days, longer for risky accounts): funded_pending becomes funded. The journal records clearing → bank and backing.
-6. **Refund, dispute or chargeback:** recorded as a new event. The pending or funded Tokens from that order are removed, as far as the player still holds them. Anything already spent or staked becomes recorded **exposure**: the account is put on hold, and withdrawals are held. Balances are never silently changed.
+6. **Refund, dispute or chargeback:** recorded as a new event. The order's own Tokens are removed first, then the player's final (funded) Tokens. Tokens of another purchase that is still clearing are never taken, because that payment can itself still be reversed (owner decision, October 2026). Anything still missing becomes recorded **exposure**: the account is put on hold, and withdrawals are held. When a purchase that was clearing clears, what is owed is taken from its Tokens (oldest exposure first) and the hold lifts once nothing is owed; the owner can also recover from final Tokens by hand. Balances are never silently changed.
 7. **Card testing:** rate limits per account, IP network and card fingerprint (from the provider); provider risk tools such as Radar; and a cap on failed attempts.
 
 ### Gift cards

@@ -416,12 +416,15 @@ function reverseOrder(db, order, label, fee, nowMs) {
     const corrected = Math.min(order.tokens, corr.applied);
     const due = order.tokens - corrected;
     // The order's own Tokens first: funded once it was instant, cleared or redeemed as funded,
-    // otherwise still clearing. Only then the other pool, so refunding one purchase never takes
-    // another purchase's clearing Tokens while its own are still there.
+    // otherwise still clearing. Then only Tokens that are final (funded). Clearing Tokens that
+    // another purchase still clearing is owed are never taken (owner decision, October 2026:
+    // that payment can itself still be reversed); what is missing becomes an exposure, collected
+    // when those purchases clear (collectFromCleared) or by the owner (recoverExposure).
     const ownFunded = creditedAsFunded(db, order);
+    const avail = { funded: Math.max(0, have.funded), funded_pending: Math.max(0, have.funded_pending - owedClearing(db, order)) };
     const [first, second] = ownFunded ? ['funded', 'funded_pending'] : ['funded_pending', 'funded'];
-    const fromFirst = Math.min(due, Math.max(0, have[first]));
-    const fromSecond = Math.min(due - fromFirst, Math.max(0, have[second]));
+    const fromFirst = Math.min(due, avail[first]);
+    const fromSecond = Math.min(due - fromFirst, avail[second]);
     const fromPending = ownFunded ? fromSecond : fromFirst, fromFunded = ownFunded ? fromFirst : fromSecond;
     const groupId = id('grp');
     if (fromPending) appendLedger(db, { userId: uid, amountCents: -fromPending, type: 'payment_reversal', pool: 'funded_pending', groupId, idemKey: 'order:' + order.id + ':reverse:pending', note: label + ' of order ' + order.id });
@@ -520,6 +523,7 @@ function clearDue(db, nowMs = Date.now()) {
         const groupId = id('grp');
         appendLedger(db, { userId: order.creditedUserId, amountCents: -move, type: 'payment_cleared', pool: 'funded_pending', groupId, idemKey: 'order:' + order.id + ':clear:out', note: 'Payment cleared' });
         appendLedger(db, { userId: order.creditedUserId, amountCents: move, type: 'payment_cleared', pool: 'funded', groupId, fundingRef: 'order:' + order.id, idemKey: 'order:' + order.id + ':clear:in', note: 'Payment cleared' });
+        collectFromCleared(db, order, move, nowMs);
       }
     }
     setStatus(order, 'cleared', nowMs);
@@ -647,8 +651,41 @@ function liftHold(db, actor, holdId, reason, { ip = null } = {}) {
 // The owner takes back Tokens the player holds now (backed, cleared) for an open exposure: the
 // Tokens they spent before a refund or chargeback. Never below zero; what is recovered reduces
 // the chargeback loss. When nothing is left owed, the order's holds end on their own.
-function recoverExposure(db, actor, exposureId, reason) {
+// When a purchase clears, its Tokens become final: what the player still owes for an earlier
+// refund or chargeback (open exposures, oldest first) is taken from them, up to what cleared.
+// These are the Tokens a refund was not allowed to take while they could still be reversed.
+function collectFromCleared(db, order, maxTokens, nowMs = Date.now()) {
+  const uid = order.creditedUserId;
+  let left = maxTokens, took = 0;
+  for (const x of fin(db).exposures.filter((e) => e.userId === uid && exposureOpenTokens(e) > 0).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
+    if (left <= 0) break;
+    const r = collectExposure(db, x, left, { key: 'exposure:' + x.id + ':cleared:' + order.id, reason: 'Order ' + order.id + ' cleared', note: 'Tokens spent before the payment of order ' + x.orderId + ' was reversed (taken from order ' + order.id + ' when it cleared)' });
+    left -= r.tokens; took += r.tokens;
+  }
+  if (took) liftSettledHolds(db, nowMs);
+  return took;
+}
+// Takes up to maxTokens of the player's funded Tokens toward exposure x, with the matching
+// backing (journal), once per key.
+function collectExposure(db, x, maxTokens, { key, reason, note, actorUserId = null }) {
   const finance = require('./finance');
+  const open = exposureOpenTokens(x);
+  const backingHeld = -journal.balance(db, 'player:' + x.userId + ':token_backing');
+  const take = Math.min(open, maxTokens, Math.max(0, finance.poolBalances(db, x.userId).funded));
+  const usdLeft = Math.max(0, Number(x.usdCents || 0) - Number(x.recoveredUsdCents || 0));
+  const usd = Math.min(finance.backingOf(db, take), usdLeft, Math.max(0, backingHeld));
+  if (take <= 0 || usd <= 0) return { tokens: 0, usdCents: 0 };
+  appendLedger(db, { userId: x.userId, amountCents: -take, type: 'exposure_recovery', pool: 'funded', idemKey: key, ...(actorUserId ? { actorUserId } : {}), note });
+  journal.post(db, { kind: 'exposure_recovered', idemKey: key, refs: { exposureId: x.id, orderId: x.orderId }, lines: [{ account: 'player:' + x.userId + ':token_backing', currency: 'USD', amount: usd }, { account: 'expense:chargeback_losses', currency: 'USD', amount: -usd }] });
+  x.recoveredTokens = Number(x.recoveredTokens || 0) + take;
+  x.recoveredUsdCents = Number(x.recoveredUsdCents || 0) + usd;
+  x.recoveries = [...(x.recoveries || []), { at: now(), tokens: take, usdCents: usd, byUserId: actorUserId, automatic: !actorUserId, reason: String(reason).slice(0, 300) }];
+  if (exposureOpenTokens(x) <= 0) { x.resolvedAt = now(); x.resolution = 'recovered'; }
+  audit(db, { ...(actorUserId ? { actorUserId } : {}), action: 'payment_exposure_recovered', targetType: 'user', targetId: x.userId, reason, after: { exposureId: x.id, orderId: x.orderId, tokens: take, usdCents: usd, stillOwedTokens: exposureOpenTokens(x), automatic: !actorUserId } });
+  notify(db, x.userId, 'wallet', 'Tokens taken back', 'TokenBlox took back ' + money(take) + ' for Tokens you spent before the payment of order ' + x.orderId + ' was reversed. ' + (x.resolvedAt ? 'Nothing more is owed for it.' : money(exposureOpenTokens(x)) + ' still owed.'), '/wallet');
+  return { tokens: take, usdCents: usd };
+}
+function recoverExposure(db, actor, exposureId, reason) {
   if (!actor || !require('./roles').isOwner(actor)) return { error: 'Only the owner can recover an exposure.' };
   const f = fin(db);
   const x = f.exposures.find((e) => e.id === exposureId);
@@ -656,23 +693,11 @@ function recoverExposure(db, actor, exposureId, reason) {
   const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
   if (why.length < 10) return { error: 'Write why the Tokens are taken back (at least 10 characters).' };
   if (!(db.users || []).some((u) => u.id === x.userId)) return { error: 'Player not found.' };
-  const open = exposureOpenTokens(x);
-  const backingHeld = -journal.balance(db, 'player:' + x.userId + ':token_backing');
-  const take = Math.min(open, Math.max(0, finance.poolBalances(db, x.userId).funded));
-  const usdLeft = Math.max(0, Number(x.usdCents || 0) - Number(x.recoveredUsdCents || 0));
-  const usd = Math.min(finance.backingOf(db, take), usdLeft, Math.max(0, backingHeld));
-  if (take <= 0 || usd <= 0) return { error: 'The player has no cleared backed Tokens to take back right now.' };
-  const n = (x.recoveries || []).length + 1, key = 'exposure:' + x.id + ':recover:' + n;
-  appendLedger(db, { userId: x.userId, amountCents: -take, type: 'exposure_recovery', pool: 'funded', idemKey: key, actorUserId: actor.id, note: 'Tokens spent before the payment of order ' + x.orderId + ' was reversed' });
-  journal.post(db, { kind: 'exposure_recovered', idemKey: key, refs: { exposureId: x.id, orderId: x.orderId }, lines: [{ account: 'player:' + x.userId + ':token_backing', currency: 'USD', amount: usd }, { account: 'expense:chargeback_losses', currency: 'USD', amount: -usd }] });
-  x.recoveredTokens = Number(x.recoveredTokens || 0) + take;
-  x.recoveredUsdCents = Number(x.recoveredUsdCents || 0) + usd;
-  x.recoveries = [...(x.recoveries || []), { at: now(), tokens: take, usdCents: usd, byUserId: actor.id, reason: why.slice(0, 300) }];
-  if (exposureOpenTokens(x) <= 0) { x.resolvedAt = now(); x.resolution = 'recovered'; }
-  audit(db, { actorUserId: actor.id, action: 'payment_exposure_recovered', targetType: 'user', targetId: x.userId, reason: why, after: { exposureId: x.id, orderId: x.orderId, tokens: take, usdCents: usd, stillOwedTokens: exposureOpenTokens(x) } });
-  notify(db, x.userId, 'wallet', 'Tokens taken back', 'TokenBlox took back ' + money(take) + ' for Tokens you spent before the payment of order ' + x.orderId + ' was reversed. ' + (x.resolvedAt ? 'Nothing more is owed for it.' : money(exposureOpenTokens(x)) + ' still owed.'), '/wallet');
+  const n = (x.recoveries || []).length + 1;
+  const r = collectExposure(db, x, Infinity, { key: 'exposure:' + x.id + ':recover:' + n, reason: why, note: 'Tokens spent before the payment of order ' + x.orderId + ' was reversed', actorUserId: actor.id });
+  if (r.tokens <= 0) return { error: 'The player has no cleared backed Tokens to take back right now.' };
   liftSettledHolds(db);
-  return { ok: true, exposure: x, tokens: take, usdCents: usd };
+  return { ok: true, exposure: x, tokens: r.tokens, usdCents: r.usdCents };
 }
 function onHold(db, userId) { return fin(db).holds.some((h) => h.userId === userId && !h.releasedAt); }
 function flag(db, userId, type, detail) {

@@ -307,6 +307,77 @@ scenario('an order id in the evidence links only payment corrections (review fin
   ok(correct(db2, 1, undefined, { reasonCode: 'accounting_mistake', reasonText: 'Rounding fix for testing', evidence: 'order ' + B.id }).ok, 'naming a refunded order in an unrelated correction no longer blocks it');
 });
 
+// Owner decision (October 2026, option 3): a refund takes back only the purchase's own Tokens
+// and Tokens that are final (funded). Another purchase's clearing Tokens are never taken, since
+// that payment can still be reversed. What is missing is an exposure plus a hold; when a
+// purchase that was clearing clears, the owed Tokens are taken from it (oldest exposure first),
+// and the hold lifts once nothing is owed.
+const openOwed = (db) => db.finance.exposures.reduce((s, x) => s + payments.exposureOpenTokens(x), 0);
+scenario('hybrid: A spent, B still clearing: the refund never takes B; B clearing pays the debt', () => {
+  const db = world(); const A = buy(db);
+  ok(spend(db, 700).ok, 'spent 7 of A');
+  const B = buy(db, 'usr_01', 'pkg_10', { clear: false });
+  ok(!B.instant, 'B is still clearing');
+  refund(db, A);
+  eq(P(db), { promo: 0, funded_pending: 1000, funded: 0 }, 'A\'s 3 final Tokens taken; B\'s 10 clearing Tokens untouched');
+  eq(openOwed(db), 700, '7 owed (exposure)');
+  ok(payments.onHold(db, 'usr_01'), 'payment hold while 7 are owed');
+  books(db, 'H1 refund');
+  settle(db, B);
+  eq(P(db), { promo: 0, funded_pending: 0, funded: 300 }, 'B cleared: 7 of its 10 Tokens pay the debt, 3 usable');
+  eq(openOwed(db), 0, 'nothing owed');
+  ok(db.finance.exposures[0].resolvedAt && db.finance.exposures[0].recoveries[0].automatic, 'the exposure was collected automatically');
+  ok(!payments.onHold(db, 'usr_01'), 'the hold lifted automatically');
+  payments.clearDue(db, Date.now() + 20 * DAY);
+  eq(P(db).funded, 300, 'a second clearing run takes nothing more');
+  books(db, 'H1 cleared');
+});
+scenario('hybrid: A and B both clearing: A\'s refund takes only A\'s own clearing Tokens', () => {
+  const db = world(); const A = buy(db, 'usr_01', 'pkg_10', { clear: false }); const B = buy(db, 'usr_01', 'pkg_10', { clear: false });
+  refund(db, A);
+  eq(P(db), { promo: 0, funded_pending: 1000, funded: 0 }, 'A\'s 10 taken, B\'s 10 left');
+  eq(openOwed(db), 0, 'nothing owed');
+  settle(db, B);
+  eq(P(db), { promo: 0, funded_pending: 0, funded: 1000 }, 'B clears into 10 usable Tokens');
+  books(db, 'H2');
+});
+scenario('hybrid: chargeback, then the clearing purchase is refunded too: the debt stays open', () => {
+  const db = world(); const A = buy(db);
+  ok(spend(db, 700).ok);
+  const B = buy(db, 'usr_01', 'pkg_10', { clear: false });
+  ok(!B.instant, 'B is still clearing');
+  chargeback(db, A, 1500);
+  eq([P(db).funded_pending, openOwed(db)], [1000, 700], 'B untouched; 7 owed');
+  refund(db, B);
+  eq([P(db).funded_pending, P(db).funded, openOwed(db)], [0, 0, 700], 'B\'s own Tokens go back with B; the 7 stay owed');
+  ok(payments.onHold(db, 'usr_01'), 'the hold stays');
+  books(db, 'H3');
+});
+scenario('hybrid: two debts are collected oldest first, as far as the cleared Tokens go', () => {
+  const db = world(); const A1 = buy(db); const A2 = buy(db);
+  const B = buy(db, 'usr_01', 'pkg_10', { clear: false });
+  ok(!B.instant, 'B is still clearing');
+  ok(spend(db, 1700).ok, 'spent 17 of the 20 usable');
+  refund(db, A1);
+  refund(db, A2);
+  eq([P(db).funded, P(db).funded_pending, openOwed(db)], [0, 1000, 1700], '3 taken, 17 owed (7 + 10), B untouched');
+  settle(db, B);
+  const [x1, x2] = db.finance.exposures;
+  eq([x1.orderId, payments.exposureOpenTokens(x1), x2.orderId, payments.exposureOpenTokens(x2)], [A1.id, 0, A2.id, 700], 'the older debt is paid first, then 3 of the newer');
+  eq(P(db).funded, 0);
+  ok(payments.onHold(db, 'usr_01'), 'the hold stays while 7 are owed');
+  books(db, 'H4');
+});
+scenario('hybrid: instant (final) Tokens of another purchase still pay the debt at once', () => {
+  const db = world(); const A = buy(db);
+  ok(spend(db, 700).ok);
+  buy(db);
+  refund(db, A);
+  eq([P(db).funded, openOwed(db)], [300, 0], 'final Tokens are taken back straight away (unchanged)');
+  ok(!payments.onHold(db, 'usr_01') || payments.holdStatus(db, db.finance.holds.find((h) => !h.releasedAt)).owedTokens === 0, 'nothing is owed');
+  books(db, 'H5');
+});
+
 scenario('the owner\'s form offers the player\'s purchases', () => {
   const db = world(); const A = buy(db); const B = buy(db);
   ok(correct(db, 4, A.id).ok); refund(db, B);
