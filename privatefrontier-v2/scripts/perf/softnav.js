@@ -14,10 +14,7 @@ const path = require('path');
 const http = require('http');
 const { sandbox, startServer, stopServer, randomPort } = require('./harness');
 
-let chromium;
-try { ({ chromium } = require('playwright-core')); } catch { try { ({ chromium } = require(path.join(process.env.PLAYWRIGHT_CORE_DIR || '', 'playwright-core'))); } catch { console.log('playwright-core is not installed: in-place navigation check skipped'); process.exit(0); } }
-const exe = process.env.PW_CHROMIUM || ['/opt/pw-browsers/chromium-1194/chrome-linux/chrome', '/opt/pw-browsers/chromium/chrome-linux/chrome'].find((p) => fs.existsSync(p));
-if (!exe) { console.log('No Chromium found: in-place navigation check skipped'); process.exit(0); }
+const { chromium, exe } = require('./browser')('in-place navigation check');
 
 // The same script Cloudflare adds before </body> on tokenblox.site (values shortened).
 const cfScript = (nonce) => `<script nonce="${nonce}">window.__CF$cv$params={r:'a4834e15ebc57000',t:'MTc5MTYxMDk4MA=='};(function(){if(!document.body)return;var s=document.createElement('script');s.nonce='${nonce}';s.src='/cdn-cgi/challenge-platform/scripts/precursor/main.js';document.head.appendChild(s);})();</script>`;

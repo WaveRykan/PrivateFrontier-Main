@@ -131,8 +131,12 @@ player (Vortex), a second player (`rival`, Jinx) and an admin, then runs end-to-
 flows (gift card race, custom entry, challenge decline, bot outbox and DM queue). It
 needs no network or database and never touches `data/db.json`. It ends with the browser checks
 `test:fade` (opening fade) and `test:frontend` (memory over repeated in-place moves, drop-downs,
-copy buttons, idle restyles, Admin → Players lists), which run in Chromium and are skipped when
-no browser is installed (CI).
+copy buttons, idle restyles, Admin → Players lists; desktop plus phone portrait and landscape),
+which run in Chromium. `scripts/perf/browser.js` finds the browser (`PW_CHROMIUM`,
+`/opt/pw-browsers`, then the one installed for the pinned `playwright-core` devDependency).
+Locally a missing browser skips them; with `CI` or `PF_REQUIRE_BROWSER=1` it fails instead.
+GitHub Actions installs it with `npx playwright-core install --with-deps chromium` and sets
+`PF_REQUIRE_BROWSER=1`, so CI can never pass by skipping them.
 
 `loadDb()` returns one shared in-memory copy (reloaded only when the file changes) and
 `saveDb()` updates it, so concurrent requests never overwrite each other's changes. Do

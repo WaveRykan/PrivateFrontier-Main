@@ -10,17 +10,15 @@
 //               typing, live data swapped into the page, reduced motion, and phones (owner
 //               decision: no fade on a phone, portrait or landscape)
 // It also checks the fade never holds content back: the content is in place and laid out
-// when the fade starts. Needs playwright-core and a Chromium (skipped without them).
+// when the fade starts. Needs playwright-core and a Chromium (see browser.js: skipped locally
+// without them, a failure in CI or with PF_REQUIRE_BROWSER=1).
 //
 //   node scripts/perf/fade.js
 const fs = require('fs');
 const path = require('path');
 const { sandbox, startServer, stopServer, randomPort } = require('./harness');
 
-let chromium;
-try { ({ chromium } = require('playwright-core')); } catch { try { ({ chromium } = require(path.join(process.env.PLAYWRIGHT_CORE_DIR || '/opt/node-tools/node_modules', 'playwright-core'))); } catch { console.log('playwright-core is not installed: opening fade check skipped'); process.exit(0); } }
-const exe = process.env.PW_CHROMIUM || ['/opt/pw-browsers/chromium-1194/chrome-linux/chrome', '/opt/pw-browsers/chromium/chrome-linux/chrome'].find((p) => fs.existsSync(p));
-if (!exe) { console.log('No Chromium found: opening fade check skipped'); process.exit(0); }
+const { chromium, exe } = require('./browser')('opening fade check');
 
 (async () => {
   const box = sandbox('pf-fade-');

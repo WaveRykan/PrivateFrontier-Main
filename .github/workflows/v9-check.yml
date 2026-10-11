@@ -22,7 +22,15 @@ jobs:
         with:
           node-version: '24'
       - run: npm install --ignore-scripts
-      - run: npm run verify
+      # The browser suites in verify (test:fade, test:frontend) need Chromium. Install the build
+      # that matches the pinned playwright-core devDependency (package-lock.json), with its
+      # system libraries. scripts/perf/browser.js finds it through playwright-core.
+      - name: Install Chromium for the browser checks
+        run: npx --no-install playwright-core install --with-deps chromium
+      - name: Verify (browser checks may not skip)
+        run: npm run verify
+        env:
+          PF_REQUIRE_BROWSER: '1'
 
   bot:
     runs-on: ubuntu-latest
