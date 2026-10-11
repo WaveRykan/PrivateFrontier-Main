@@ -36,7 +36,7 @@ function financePage(db, user, session, message = '') {
   const checkRows = checklist.map((c) => `<li class="${c.ok ? 'ok' : 'todo'}"><span aria-hidden="true">${c.ok ? '✓' : '✕'}</span>${esc(c.label)}</li>`).join('');
   const groups = [
     ['Withdrawals', ['withdrawMinCents', 'withdrawFeeFixedCents', 'withdrawFeePercent', 'withdrawMaxCents', 'withdrawPerDayCount', 'withdrawPerDayCents', 'withdrawPerWeekCents', 'withdrawPerMonthCents', 'withdrawMaxPending', 'newAccountWaitDays', 'destinationCooldownHours']],
-    ['Holds and reserves', ['clearingDays', 'winnerHoldDays', 'reserveMinPercent', 'chargebackReservePercent', 'cashFeePercent']],
+    ['Holds and reserves', ['clearingDays', 'winnerHoldDays', 'reserveMinPercent', 'chargebackReservePercent', 'cashFeePercent', 'plisioHeldCapCents']],
     ['Owner safety', ['delayThresholdCents', 'delayHours', 'mfaWindowMinutes', 'staffGrantMaxCents']]
   ];
   const field = (key) => {
@@ -125,7 +125,7 @@ function positionPanel(db, owner, lock) {
   return `<section class="panel" id="position"><div class="panel-head"><div><h3>Business money and player money</h3><span>Settled money must cover everything owed × ${p.reservePercent}% plus the chargeback reserve. Only what is left is available to the business.</span></div></div><div class="panel-body">
     <div class="fin-grid" style="--cols:4"><div><b>${usd(p.settled)}</b><small>Settled money</small></div><div><b>${usd(p.clearing)}</b><small>Still clearing (not counted)</small></div><div><b>${usd(p.required)}</b><small>Required (owed × ${p.reservePercent}% + ${usd(p.chargebackReserve)} chargeback reserve)</small></div><div><b class="${p.healthy ? 'fin-ok' : 'fin-bad'}">${usd(p.available)}</b><small>${p.healthy ? 'Available business funds' : 'SHORT by ' + usd(p.shortfall) + ' — new cash commitments are paused'}</small></div></div>
     <div class="sec-grid"><div class="table-wrap"><table class="sec-table"><thead><tr><th>Owed (player money and obligations)</th><th>USD</th></tr></thead><tbody>${ob}</tbody></table></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Earned revenue</th><th>USD</th></tr></thead><tbody>${rev}</tbody></table><table class="sec-table"><thead><tr><th>Costs</th><th>USD</th></tr></thead><tbody>${exp}</tbody></table><p><b>Estimated profit after recorded costs: ${usd(p.netEarned)}</b> · owner capital paid in: ${usd(p.ownerCapital)}</p></div></div>
-    ${owner ? `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="1" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}><button class="secondary small" type="submit"${lock}${require('./payments').liveProviderConfigured() || Object.keys(require('./payments').PROVIDERS).some((k) => require('./payments').provider(k)) ? '' : ' disabled title="No payment provider is connected"'}>Pay business money in</button><small>Business money only counts once a payment provider confirms it.</small></form>` : ''}
+    ${owner ? `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="1" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}><button class="secondary small" type="submit"${lock}${require('./payments').liveProviderConfigured() || Object.keys(require('./payments').PROVIDERS).some((k) => k !== 'xsolla' && k !== 'plisio' && require('./payments').provider(k)) ? '' : ' disabled title="No payment provider is connected"'}>Pay business money in</button><small>Business money only counts once a payment provider confirms it.</small></form>` : ''}
   </div></section>`;
 }
 const COLLECTION = { provider_included: 'Provider, included in price', provider_added: 'Provider, added at checkout', tokenblox_added: 'TokenBlox, added at checkout' };
@@ -179,10 +179,50 @@ function cashPanels(db, user, owner, mfaFresh) {
       ${stat('RESERVES NEEDED', usd(r.needed), 'owed × reserve % + chargeback reserve')}
       ${stat('COVERAGE', r.coverage === null ? '—' : Math.floor(r.coverage * 100) + '%', r.healthy ? 'healthy' : 'SHORT by ' + usd(r.shortfall), r.healthy ? 'good' : 'bad')}
     </section>
+    ${plisioPanel(db, owner, off)}
     <section class="panel" id="withdrawals"><div class="panel-head"><div><h3>Withdrawals</h3><span>Review can approve, hold or reject. Only the payout provider's confirmation marks a payout as paid.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
       <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
+}
+
+// Plisio settlement (owner decision: settled once Plisio confirms, within the owner's limit of
+// settled money left at Plisio). Shown only once Plisio is set up or has orders.
+function plisioPanel(db, owner, off) {
+  const plisio = require('./plisio');
+  if (!plisio.configured() && !(db.finance?.orders || []).some((o) => o.provider === 'plisio')) return '';
+  const v = plisio.settlementView(db), h = v.held;
+  // Only the time is markup (made here); every other value, Plisio's figures included, is escaped.
+  const checked = h ? (h.ok ? esc(usd(h.usdCents)) + ' · checked ' + t(h.at) + esc((h.coins || []).map((c) => ' · ' + c.balance + ' ' + c.coin).join('')) : esc('Not read: ' + h.error) + ' (' + t(h.at) + ')') : 'Not checked yet';
+  const rows = [
+    ['Limit (Holds and reserves → "Plisio: most settled money left at Plisio")', esc(v.capCents ? usd(v.capCents) : 'Not set: no Plisio payment settles')],
+    ['At Plisio now (Plisio\'s balances at its USD price)', checked],
+    ['Settled money counted at Plisio', esc(v.countedCents === null ? '—' : usd(v.countedCents))],
+    ['Confirmed payments waiting to settle', esc(v.waitingCount ? v.waitingCount + ' (' + usd(v.waitingCents) + ')' : 'None')],
+    ['Plisio money settled in the books (at Plisio or withdrawn)', esc(usd(v.settledBookedCents))]
+  ];
+  const form = (o, action, label, tone, extra = '') => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(o.id)}/${action}">${extra}<input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="${tone} small" type="submit"${off}>${esc(label)}</button></form>` : '';
+  const feeField = `<input type="number" name="fee" min="0" step="0.01" placeholder="TokenBlox's fee ($)" required aria-label="TokenBlox's part of Plisio's fee in dollars"${off}>`;
+  const STOP = { fee: 'Fee unknown: record Plisio\'s fee to settle', review: 'Under review', blocked: 'Set aside' };
+  const state = (o) => {
+    if (o.status !== 'captured') return o.status === 'refunded' ? 'Refunded' : 'Settled (' + o.status + ')';
+    const st = v.stopped.find((x) => x.order === o);
+    if (st) return STOP[st.why] + (st.why === 'blocked' ? ': ' + o.plisio.settleBlocked.reason : st.why === 'review' ? ': ' + o.plisio.review : '');
+    return v.shortfallOrderId === o.id ? 'Waiting: Plisio\'s balance no longer holds it (refunded or withdrawn?)' : 'Waiting to settle';
+  };
+  const actions = (o) => {
+    const st = v.stopped.find((x) => x.order === o)?.why;
+    const out = [];
+    if (st === 'fee') out.push(form(o, 'fee', 'Record fee', 'secondary', feeField));
+    if (st === 'blocked') out.push(form(o, 'allow', 'Allow settling', 'secondary'));
+    if (o.status === 'captured' && !st && v.shortfallOrderId === o.id && !o.plisio.withdrawnConfirmed) out.push(form(o, 'withdrawn', 'I withdrew it: settle', 'secondary'));
+    out.push(form(o, 'refund', 'Record refund made in Plisio', 'danger'));
+    return out.join('');
+  };
+  const orderRows = v.refundable.map((o) => `<tr><td>${esc(o.id)}</td><td>${esc(usd(Number(o.totalCents || o.priceCents)))} · ${esc(o.cryptoCoin || '')}</td><td>${t(o.createdAt)}</td><td>${esc(state(o))}</td><td>${actions(o)}</td></tr>`).join('');
+  return `<section class="panel" id="plisio-settlement"><div class="panel-head"><div><h3>Plisio settlement</h3><span>A confirmed crypto payment counts as settled while the settled money left at Plisio stays within your limit and Plisio's balance still holds it. Withdraw at most the settled money counted at Plisio; waiting payments then settle oldest first. If you refund a payment in Plisio, record it here: its Tokens are taken back (spent Tokens become a debt with a payment hold).</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><tbody>${rows.map(([a, b]) => `<tr><th>${esc(a)}</th><td>${b}</td></tr>`).join('')}</tbody></table></div>
+      ${orderRows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>State</th><th></th></tr></thead><tbody>${orderRows}</tbody></table></div>` : ''}</section>`;
 }
 
 function paymentsPanels(db, user, owner, lock) {
