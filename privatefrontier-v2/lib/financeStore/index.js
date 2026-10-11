@@ -26,7 +26,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
 
-const RECORD_KINDS = ['orders', 'withdrawals', 'paymentEvents', 'holds', 'cashHolds', 'grants', 'pendingActions', 'fundingSources', 'exposures', 'termsAcceptances', 'riskFlags', 'reconciliations', 'shopOrders', 'reservations', 'receivables'];
+const RECORD_KINDS = ['orders', 'withdrawals', 'paymentEvents', 'holds', 'cashHolds', 'grants', 'pendingActions', 'fundingSources', 'exposures', 'termsAcceptances', 'riskFlags', 'reconciliations', 'shopOrders', 'reservations', 'receivables', 'adjustments'];
 let worker = null;
 const state = { enabled: false, ok: false, error: null, ledger: 0, journal: 0, hashes: new Map(), redemptions: new Set(), lastCommitAt: null, recovered: 0 };
 

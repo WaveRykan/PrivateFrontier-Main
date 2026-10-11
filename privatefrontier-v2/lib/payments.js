@@ -484,6 +484,21 @@ function owedClearing(db, order) {
 }
 // Tokens of an order that the owner's linked corrections have not taken from the wallet.
 function uncorrected(db, o) { return Math.max(0, (Number(o.tokens) || 0) - require('./adjustments').orderCorrections(db, o).applied); }
+// Clearing Tokens that came back to a player (an owner correction undone) after the purchase
+// they belonged to had already cleared: whatever no purchase still clearing needs moves to the
+// usable pool, as the clearing job would have done. Never more than `maxCents`. Only for a
+// correction that named its purchase: the moved Tokens keep that order as their funding source.
+function clearReturned(db, userId, maxCents, { orderId = null, idemBase }) {
+  if (!orderId) return 0;
+  const have = require('./finance').poolBalances(db, userId);
+  const needed = (db.finance?.orders || []).filter((o) => o.creditedUserId === userId && stillClearing(db, o)).reduce((s, o) => s + uncorrected(db, o), 0);
+  const move = Math.min(maxCents, Math.max(0, have.funded_pending - needed));
+  if (move <= 0) return 0;
+  const groupId = id('grp');
+  appendLedger(db, { userId, amountCents: -move, type: 'payment_cleared', pool: 'funded_pending', groupId, idemKey: idemBase + ':out', note: 'Payment cleared' });
+  appendLedger(db, { userId, amountCents: move, type: 'payment_cleared', pool: 'funded', groupId, ...(orderId ? { fundingRef: 'order:' + orderId } : {}), idemKey: idemBase + ':in', note: 'Payment cleared' });
+  return move;
+}
 // Server tick: settled orders past the clearing window (and not disputed) become fully usable.
 function clearDue(db, nowMs = Date.now()) {
   const f = db.finance;
@@ -696,4 +711,4 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, TRANSITIONS };
+module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, clearReturned, TRANSITIONS };

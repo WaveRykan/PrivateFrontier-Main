@@ -268,6 +268,45 @@ scenario('many purchases, mixed refunds, chargebacks and corrections: every bala
   books(db, 'A14');
 });
 
+scenario('undoing a correction after its purchase cleared leaves the Tokens usable (review finding 1)', () => {
+  const db = world(); buy(db); const A = buy(db, 'usr_01', 'pkg_10', { clear: false });
+  const c = correct(db, 10, A.id);
+  eq(P(db), { promo: 0, funded_pending: 0, funded: 1000 }, 'the correction took A\'s clearing Tokens');
+  settle(db, A);
+  ok(adj.reverse(db, owner(db), c.adjustment.id, 'Corrected by mistake', 'rv-f1').ok);
+  eq(P(db), { promo: 0, funded_pending: 0, funded: 2000 }, 'A already cleared, so its Tokens come back usable, not stuck clearing');
+  ok(spend(db, 2000).ok, 'all 20 can be spent');
+  books(db, 'F1');
+  const db2 = world(); buy(db2); const A2 = buy(db2, 'usr_01', 'pkg_10', { clear: false });
+  const c2 = correct(db2, 10, A2.id);
+  ok(adj.reverse(db2, owner(db2), c2.adjustment.id, 'Corrected by mistake', 'rv-f1b').ok);
+  eq(P(db2), { promo: 0, funded_pending: 1000, funded: 1000 }, 'undone while A is still clearing: they stay clearing');
+  settle(db2, A2);
+  eq(P(db2), { promo: 0, funded_pending: 0, funded: 2000 }, 'and clear with A');
+  books(db2, 'F1b');
+});
+
+scenario('fraud and duplicate-credit corrections must name the purchase too (review finding 2)', () => {
+  const db = world(); const A = buy(db); buy(db);
+  for (const reasonCode of ['fraud_credit', 'duplicate_credit']) ok(/Choose the purchase/.test(correct(db, 10, undefined, { reasonCode, reasonText: 'Purchase made with a stolen card', evidence: 'case 7' }).error || ''), reasonCode + ' needs the purchase');
+  ok(correct(db, 10, A.id, { reasonCode: 'fraud_credit', reasonText: 'Purchase made with a stolen card', evidence: 'case 7' }).ok);
+  chargeback(db, A);
+  eq(P(db).funded, 1000, 'the stolen-card purchase\'s chargeback leaves B alone');
+  books(db, 'F2');
+});
+
+scenario('an order id in the evidence links only payment corrections (review finding 3)', () => {
+  const db = world(); const A = buy(db); buy(db);
+  const c = correct(db, 10, undefined, { reasonCode: 'incorrect_prize', reasonText: 'Tournament prize paid twice', evidence: 'see also ' + A.id });
+  ok(c.ok && !c.adjustment.orderId, 'a prize correction is not taken as A\'s');
+  refund(db, A);
+  eq(P(db).funded, 0, 'the refund still takes A\'s 10: the prize and the purchase are separate debts');
+  eq(-acc(db, 'revenue:corrections'), 1000, 'the prize correction stays booked');
+  books(db, 'F3');
+  const db2 = world(); const B = buy(db2); buy(db2); refund(db2, B);
+  ok(correct(db2, 1, undefined, { reasonCode: 'accounting_mistake', reasonText: 'Rounding fix for testing', evidence: 'order ' + B.id }).ok, 'naming a refunded order in an unrelated correction no longer blocks it');
+});
+
 scenario('the owner\'s form offers the player\'s purchases', () => {
   const db = world(); const A = buy(db); const B = buy(db);
   ok(correct(db, 4, A.id).ok); refund(db, B);
