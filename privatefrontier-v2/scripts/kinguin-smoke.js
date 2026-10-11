@@ -594,11 +594,11 @@ const server = http.createServer((req, res) => {
   // ---- 12. Over HTTP on the real server (preview data, sandbox site): owner page, search, add,
   // a player's purchase delivered by the background job, the reveal, and the webhook secret.
   {
-    const { sandbox, startServer, client } = require('./perf/harness');
+    const { sandbox, startServer, client, randomPort } = require('./perf/harness');
     const box = sandbox('tbx-kinguin-http-');
     const seeded = require(path.join(__dirname, '..', 'preview', 'seed.js'))(box.dir);
     fs.writeFileSync(box.dbFile, JSON.stringify(seeded.db));
-    const sp = 20000 + Math.floor(Math.random() * 20000);
+    const sp = randomPort(); // below the system's ephemeral range (32768+), like every other test
     const child = await startServer(box.dir, sp, { TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: process.env.TESTPAY_WEBHOOK_SECRET, KINGUIN_API_KEY: process.env.KINGUIN_API_KEY, KINGUIN_WEBHOOK_SECRET: process.env.KINGUIN_WEBHOOK_SECRET, KINGUIN_API_BASE: process.env.KINGUIN_API_BASE, ECB_RATES_URL: process.env.ECB_RATES_URL, PAYOUT_TICK_MS: '1000', PF_TEST_NO_COOLDOWNS: '1' });
     const req = client(sp);
     const S = seeded.sessions;
@@ -659,11 +659,11 @@ const server = http.createServer((req, res) => {
   // site that is NOT in sandbox mode (real Tokens), against the fake Kinguin. Then a server started
   // with NODE_ENV=production answers Kinguin's three webhooks with 204.
   {
-    const { sandbox, startServer, client } = require('./perf/harness');
+    const { sandbox, startServer, client, randomPort } = require('./perf/harness');
     const box = sandbox('tbx-kinguin-live-');
     const seeded = require(path.join(__dirname, '..', 'preview', 'seed.js'))(box.dir);
     fs.writeFileSync(box.dbFile, JSON.stringify(seeded.db));
-    const sp = 20000 + Math.floor(Math.random() * 20000);
+    const sp = randomPort(); // below the system's ephemeral range (32768+), like every other test
     const posts = () => fake.calls.filter((c) => c === 'POST /esa/api/v2/order').length;
     const createdBefore = fake.created.length, postsBefore = posts();
     const child = await startServer(box.dir, sp, { KINGUIN_ENV: 'production', KINGUIN_LIVE_ORDERS: 'true', KINGUIN_API_KEY: process.env.KINGUIN_API_KEY, KINGUIN_WEBHOOK_SECRET: process.env.KINGUIN_WEBHOOK_SECRET, KINGUIN_API_BASE: process.env.KINGUIN_API_BASE, ECB_RATES_URL: process.env.ECB_RATES_URL, PAYOUT_TICK_MS: '1000', PF_TEST_NO_COOLDOWNS: '1' });
@@ -722,7 +722,7 @@ const server = http.createServer((req, res) => {
     // here and nothing is sent to Kinguin; the webhook endpoint itself must answer 204.
     const box2 = sandbox('tbx-kinguin-prod-');
     fs.writeFileSync(box2.dbFile, JSON.stringify(require(path.join(__dirname, '..', 'preview', 'seed.js'))(box2.dir).db));
-    const pp = 20000 + Math.floor(Math.random() * 20000);
+    let pp = randomPort(); while (pp === sp) pp = randomPort();
     const prod = await startServer(box2.dir, pp, { NODE_ENV: 'production', KINGUIN_ENV: 'production', KINGUIN_LIVE_ORDERS: 'true', KINGUIN_WEBHOOK_SECRET: process.env.KINGUIN_WEBHOOK_SECRET });
     try {
       const ext = 'kgo_' + '0'.repeat(16);

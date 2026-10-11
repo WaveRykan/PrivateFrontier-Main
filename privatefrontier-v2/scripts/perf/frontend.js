@@ -7,6 +7,7 @@
 //   - countdowns are filled the moment a page is opened in place
 //   - a page whose script tidies the address (Buy pop-up) does not reload itself on a #link
 //   - the pulsing dots and glows run without restyling the page every frame
+//   - the support tip dots' hit area stays off the link below; the Neon Pulse border keeps its glow
 // Needs playwright-core and a Chromium (skipped without them).
 //
 //   node scripts/perf/frontend.js
@@ -121,6 +122,28 @@ if (!exe) { console.log('No Chromium found: frontend check skipped'); process.ex
     await page.evaluate(() => { location.hash = 'tokens-tip'; });
     await page.waitForTimeout(800);
     expect(fetched === 0, `a #link after the Buy pop-up reloaded the page in place (${fetched} fetch)`);
+
+    // The support tips' dots have a taller hit area for fingers, but it must not cover the
+    // "Read the rules" link just below them.
+    await page.goto(base + '/support', { waitUntil: 'load' });
+    const covered = await page.evaluate(() => {
+      const link = document.querySelector('.sp-tips .sp-tip-more');
+      if (!link) return null;
+      const r = link.getBoundingClientRect();
+      const hits = [];
+      for (let x = r.left + 2; x < r.right - 2; x += 4) for (const y of [r.top + 1, r.top + 3]) { const el = document.elementFromPoint(x, y); if (el && el.closest('.sp-tip-dots')) hits.push(Math.round(x - r.left) + ',' + Math.round(y - r.top)); }
+      return hits;
+    });
+    expect(covered && covered.length === 0, 'the tip dots\' hit area covers the "Read the rules" link at ' + JSON.stringify(covered));
+    // The Neon Pulse avatar border keeps the steady glow players saw before (its !important glow
+    // always hid the pulse), with no animation running behind it.
+    const neon = await page.evaluate(() => {
+      const el = document.createElement('span'); el.className = 'avatar avatar-border-neon_pulse'; el.style.cssText = 'width:40px;height:40px;display:inline-block';
+      document.querySelector('main').appendChild(el);
+      const cs = getComputedStyle(el), out = { shadow: cs.boxShadow, animation: cs.animationName, layers: [getComputedStyle(el, '::before').content, getComputedStyle(el, '::after').content] };
+      el.remove(); return out;
+    });
+    expect(/18px/.test(neon.shadow) && neon.animation === 'none' && neon.layers.every((c) => c === 'none' || c === 'normal'), 'the Neon Pulse border must keep its steady 18 px glow with nothing animating: ' + JSON.stringify(neon));
     expect(errors.length === 0, 'player page errors: ' + errors.join('; '));
     await ctx.close();
   } finally {

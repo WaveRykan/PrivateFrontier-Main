@@ -4,9 +4,10 @@
 // data (throwaway copy) in Chromium and checks every case the owner listed:
 //   fades:      a page opened the normal way, another page opened in place, a pop-up opened,
 //               closed and opened again, the notifications menu
-//   no fade:    a reload (live match rooms reload themselves), a tab or filter on the same page,
-//               a tab inside an open pop-up, a drop-down inside it, typing, live data swapped
-//               into the page, reduced motion
+//   no fade:    a reload (live match rooms reload themselves), a tab or filter on the same page
+//               (also when it loads the page again), a form post that comes back to the same
+//               page, a #section jump, a tab inside an open pop-up, a drop-down inside it,
+//               typing, live data swapped into the page, reduced motion
 // It also checks the fade never holds content back: the content is in place and laid out
 // when the fade starts. Needs playwright-core and a Chromium (skipped without them).
 //
@@ -144,7 +145,34 @@ if (!exe) { console.log('No Chromium found: opening fade check skipped'); proces
         expect(on ? f.length === 1 : f.length === 0, say('opening the match room should fade it once', f));
         const dockTab = await page.$('.mr-dock [data-tab]:not(.active) >> visible=true');
         if (dockTab) { await dockTab.click(); await settle(page); f = await fades(page); expect(f.length === 0, say('match room tabs must not fade', f)); }
+        // Sending a chat message posts the form and comes back to the same room (POST, 303, a
+        // normal load): the room must not fade again (review of the audit PR).
+        const chat = await page.$('form.match-chat-form');
+        if (chat) {
+          await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.evaluate(() => { const form = document.querySelector('form.match-chat-form'); form.querySelector('[name=message]').value = 'gg'; form.submit(); })]);
+          await settle(page);
+          f = await fades(page);
+          expect(f.length === 0, say('a form post that comes back to the same page must not fade', f));
+        } else problems.push('no chat form found in the live match room');
       }
+
+      // A tab that opens with a full load (a page with its own script): same page, so no fade.
+      await page.goto(base + '/leaderboard', { waitUntil: 'load' });
+      await settle(page);
+      await fades(page);
+      const fullTab = await page.evaluate(() => { const a = [...document.querySelectorAll('main a[href^="/leaderboard?"]')].find((x) => x.offsetParent); return a ? a.getAttribute('href') : null; });
+      if (fullTab) {
+        await Promise.all([page.waitForNavigation({ waitUntil: 'load' }), page.evaluate((href) => location.assign(href), fullTab)]);
+        await settle(page);
+        f = await fades(page);
+        expect(f.length === 0, say('a full load of the same page (other ?query) must not fade', f));
+      }
+      // A jump to a #section opened in place: no fade (the 4 px rise would leave it off the top).
+      await page.evaluate(() => window.pfGo('/history#top'));
+      await opened(page, '/history');
+      await settle(page);
+      f = await fades(page);
+      expect(f.length === 0, say('opening a #section in place must not fade', f));
 
       expect(errors.length === 0, 'page errors: ' + errors.join('; '));
       await ctx.close();

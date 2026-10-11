@@ -3010,14 +3010,21 @@ async function frontDoor(req, res) {
     try {
       await withIdempotency(req, res, () => handler(req, res));
     } catch (err) {
-      // Throw away half-made changes from the failed request before anything else saves (an
-      // action the lock already stopped had its changes dropped then, and the next one is running).
-      if (!security.currentTask()?.abandoned) require('./lib/store').discardUncommitted();
+      // The lock drops a failed request's half-made changes. One it already stopped was answered
+      // then; what it throws afterwards (loadDb/saveDb refuse it) has nowhere to go.
+      if (security.currentTask()?.abandoned) return;
       throw err;
     } finally {
       actionMsAvg = actionMsAvg * 0.9 + (Date.now() - startedAt) * 0.1;
     }
-  }).finally(releaseClient);
+  }, undefined, () => answerTooLong(req, res)).finally(releaseClient);
+}
+// The answer to an action the one-at-a-time lock stopped (nothing it changed was saved).
+const TOO_LONG = 'This action took too long and was stopped. Nothing it changed was saved; please try again.';
+function answerTooLong(req, res) {
+  if (res.headersSent) { try { res.end(); } catch {} return; }
+  if (String(req.url || '').startsWith('/api/')) return sendJson(res, 503, { message: TOO_LONG });
+  send(res, 503, views.errorPage({ status: 503, title: 'That took too long', message: TOO_LONG }));
 }
 const POST_QUEUE_MAX = 300, POST_WAIT_MAX_MS = 25000, POSTS_PER_CLIENT = 10, BOT_POSTS_PER_CLIENT = 50, UPLOADS_PER_CLIENT = 2;
 const postsInFlight = new Map();
@@ -3087,14 +3094,14 @@ const server = http.createServer((req, res) => {
   // While the server is stopping, connections are not kept open for further requests.
   if (shuttingDown) res.setHeader('Connection', 'close');
   frontDoor(req, res).catch((err) => {
-    const status = [400, 408, 413, 415].includes(err?.status) ? err.status : err?.code === 'ACTION_ABANDONED' ? 503 : 500;
+    const status = [400, 408, 413, 415].includes(err?.status) ? err.status : 500;
     if (status === 500) {
       console.error(err);
       monitor.errors.push(Date.now());
     }
     if (res.headersSent) { try { res.end(); } catch {} return; }
     if (String(req.url || '').startsWith('/api/')) return sendJson(res, status, { message: status === 500 ? 'Something went wrong.' : err.message });
-    send(res, status, views.errorPage(status === 503 ? { status, title: 'That took too long', message: err.message } : { status }));
+    send(res, status, views.errorPage({ status }));
   });
 });
 // Slow or idle connections are closed quickly, and no address may hold too many at once.
