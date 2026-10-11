@@ -421,4 +421,74 @@ function playOneVsOne(db, a, b, winner) {
   assert.equal(JSON.stringify(db.ledger), before, 'the ledger is never touched');
 })();
 
+// Bug fix: when a 2v2 joining side is removed for not pressing Ready in time, only the players
+// who had not pressed Ready count as no-shows.
+(function testReadyKickCountsOnlyUnready() {
+  const v9 = require('../lib/v9');
+  const db = seed();
+  db.users.push(user('usr_4', 'Delta'));
+  db.teams = [
+    { id: 'team_a', name: 'A Team', ownerId: 'usr_1', memberIds: ['usr_1', 'usr_2'], roles: { usr_1: 'owner', usr_2: 'member' }, activity: [], maxMembers: 5 },
+    { id: 'team_b', name: 'C Team', ownerId: 'usr_3', memberIds: ['usr_3', 'usr_4'], roles: { usr_3: 'owner', usr_4: 'member' }, activity: [], maxMembers: 5 }
+  ];
+  const a = db.users[0];
+  for (let round = 1; round <= 3; round++) {
+    const m = _test.createMatch(db, a, { mode: '2v2', region: 'EU', ruleset: 'Standard', firstTo: 5, entryPreset: 'free', platformPreference: 'both', visibility: 'public', rosterChoice: 'team_a|usr_2' }).match;
+    assert.ok(m, 'match ' + round);
+    m.joinerId = 'usr_3'; m.joinerPlayerIds = ['usr_3', 'usr_4']; m.joinerTeamId = 'team_b'; m.status = 'ready';
+    m.readyUserIds = ['usr_1', 'usr_2', 'usr_3']; m.readyExpiresAt = new Date(Date.now() - 1000).toISOString();
+    assert.equal(v9.applyDeadlines(db, m), true);
+    assert.equal(m.status, 'waiting', 'the whole joining side is still removed');
+    assert.deepEqual(m.readyKicks.map((k) => k.userIds), [['usr_4']], 'only the player who did not press Ready is recorded');
+    _test.refund(db, m, 'cleanup');
+  }
+  assert.equal(progression.reliability(db, 'usr_3').noShows, 0, 'the captain who pressed Ready is not a no-show');
+  assert.equal(progression.reliability(db, 'usr_4').noShows, 3);
+})();
+
+// Bug fix: the player card, Compare and head-to-head count what each player really put in and got
+// back: a cash-prize match's stake and Real Money prize (cashStakes / cashPayouts), and 2v2 Cover
+// (the captain paid both entries, the covered teammate nothing), like the Token ledger (userStats).
+(function testPlayerCardRealEntries() {
+  const card = require('../lib/playercard'), journal = require('../lib/journal'), cash = require('../lib/cash');
+  const { userStats } = require('../lib/store');
+  { // Cash-prize 1v1: $5 each, 10% fee, the winner gets $9.
+    const db = seed(), [a, b] = db.users;
+    for (const u of [a, b]) journal.post(db, { kind: 'test_cash', lines: [{ account: 'provider:testpay:settled', currency: 'USD', amount: 1000 }, { account: 'player:' + u.id + ':cash:available', currency: 'USD', amount: -1000 }] });
+    const m = _test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: '5' }, { testCash: true }).match;
+    m.joinerId = b.id; m.joinerPlayerIds = [b.id]; m.status = 'active'; m.startedAt = new Date().toISOString();
+    assert.ok(cash.lockStake(db, m, b, m.entryCents, { testOverride: true }).ok);
+    assert.equal(_test.settle(db, m, a.id, 'players', 'test'), true);
+    const w = card.playerStats(db, a.id), l = card.playerStats(db, b.id);
+    assert.deepEqual([w.playedCents, w.earnedCents, w.profitCents], [500, 900, 400], 'winner: paid $5, got $9');
+    assert.deepEqual([l.playedCents, l.earnedCents, l.profitCents], [500, 0, -500], 'loser: paid $5');
+    assert.equal(card.headToHead(db, a.id, b.id).profitCents, 400);
+    assert.equal(card.cardData(db, a, b).versus.profitCents, 400, 'card head-to-head from the winner side');
+    const cmp = card.compareData(db, a, b);
+    assert.deepEqual([cmp.you.profitCents, cmp.them.profitCents], [400, -500]);
+  }
+  { // Token 2v2 Cover: the captain paid 2 entries and got the whole 3.6-Token prize.
+    const db = seed();
+    db.users.push(user('usr_4', 'Delta'));
+    for (const id of ['usr_4']) appendLedger(db, { legacySeed: true, userId: id, amountCents: 10000, type: 'test_credit', note: 'Seed' });
+    db.teams = [
+      { id: 'team_a', name: 'A Team', ownerId: 'usr_1', memberIds: ['usr_1', 'usr_2'], roles: { usr_1: 'owner', usr_2: 'member' }, activity: [], maxMembers: 5 },
+      { id: 'team_b', name: 'C Team', ownerId: 'usr_3', memberIds: ['usr_3', 'usr_4'], roles: { usr_3: 'owner', usr_4: 'member' }, activity: [], maxMembers: 5 }
+    ];
+    const [a, b] = db.users;
+    const m = _test.createMatch(db, a, { mode: '2v2', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100, platformPreference: 'both', visibility: 'public', rosterChoice: 'team_a|usr_2', teammateEntry: 'cover' }).match;
+    assert.ok(m && m.coveredBy && m.coveredBy.usr_2 === a.id);
+    m.joinerId = 'usr_3'; m.joinerPlayerIds = ['usr_3', 'usr_4']; m.joinerTeamId = 'team_b'; m.status = 'active';
+    for (const id of ['usr_3', 'usr_4']) appendLedger(db, { legacySeed: true, userId: id, amountCents: -100, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+    assert.equal(_test.settle(db, m, a.id, 'players', 'test'), true);
+    const cap = card.playerStats(db, a.id), mate = card.playerStats(db, b.id);
+    assert.deepEqual([cap.playedCents, cap.earnedCents, cap.profitCents], [200, 360, 160], 'captain: paid both entries');
+    assert.deepEqual([mate.playedCents, mate.earnedCents, mate.profitCents], [0, 0, 0], 'covered teammate: paid nothing');
+    assert.equal(cap.profitCents, userStats(db, a.id).profitCents, 'same as the Token ledger');
+    assert.equal(mate.profitCents, userStats(db, b.id).profitCents);
+    assert.equal(card.headToHead(db, a.id, 'usr_3').profitCents, 160);
+    assert.equal(card.headToHead(db, b.id, 'usr_3').profitCents, 0);
+  }
+})();
+
 console.log('TokenBlox progression + challenge smoke tests passed');

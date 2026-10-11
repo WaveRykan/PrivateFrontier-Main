@@ -40,6 +40,9 @@ const cosmeticField={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBord
 const knownCosmetic=(type,itemId)=>Boolean(cosmeticCatalog[type]&&cosmeticCatalog[type].has(itemId))||(type==='background'&&Boolean(require('./shop').findItem('background',itemId)));
 // Private matches: staff who handle matches (support, decisions, match control, tournaments).
 const staffSeesMatches=(db,user)=>['support','disputes','match_control','tournaments'].some(k=>require('./roles').can(db,user,k));
+// Spectators off hides a match from watchers, never from a possible opponent: an open public
+// match waiting for one can be opened (to press Join) by any signed-in player.
+const openForOpponents=(m)=>m.visibility!=='private'&&!m.invitedUserId&&m.status==='waiting';
 const matchOfferTtlMs=5*60*1000;
 
 // Only this player's notifications, written with the next save (lib/store.js): the match room
@@ -74,7 +77,14 @@ function nameFor(db,match,recipientId,actor){
 }
 const STAFF_CALL_STATUSES=new Set(['active','confirming','disputed','staff_review']);
 function callStaff(db,match,user,{reason='other',details=''}={}){
-  if(match.staffCall&&match.staffCall.open){if(String(details||'').trim())messageForMatch(match,user.id,String(details).trim());return {already:true};}
+  if(match.staffCall&&match.staffCall.open){
+    // Staff are already here: the text is an ordinary chat message, so it follows the chat
+    // rules (no posting while the chat is restricted, at most 6 messages per 10 seconds).
+    const text=String(details||'').trim();if(!text)return {already:true};
+    if(user.chatRestrictedUntil&&Date.parse(user.chatRestrictedUntil)>Date.now())return {already:true,restricted:true};
+    if((match.chat||[]).filter(x=>x.userId===user.id&&Date.now()-new Date(x.createdAt).getTime()<10000).length>=6)return {already:true,slowDown:true};
+    messageForMatch(match,user.id,text);return {already:true,posted:true};
+  }
   // Call staff is for a match being played right now: not before it starts, not after it ends
   // (then players open a ticket). Each player can call staff once per match.
   if(!user.isAdmin&&!STAFF_CALL_STATUSES.has(String(match.status)))return {notLive:true};
@@ -156,11 +166,13 @@ function resolveRosterChoice(db,user,value){
   return {team,teammate,rosterChoice:team.id+'|'+teammate.id};
 }
 
-function eligibleCompetitiveUser(user,entryCents,db){
+// cash: which balance pays the entry. A Rematch / Double passes the old match's kind (a cash
+// match is replayed as a cash match even while legacy Tokens are usable).
+function eligibleCompetitiveUser(user,entryCents,db,cash=backedMatchesNow(db)){
   if(!user||user.bannedAt||['restricted','suspended'].includes(String(user.accountStanding||'good')))return false;
   const globalMax=Number(db.settings.maximumEntryCents||100000);
   const personalMax=globalMax; // personal maximum entries were removed with Match preferences (owner decision)
-  return Number(entryCents)<=Math.min(globalMax,personalMax)&&entryBalance(db,user.id,backedMatchesNow(db))>=Number(entryCents);
+  return Number(entryCents)<=Math.min(globalMax,personalMax)&&entryBalance(db,user.id,Boolean(cash))>=Number(entryCents);
 }
 function queuePlatformCompatible(a,b){
   const x=String(a||'both'),y=String(b||'both');
@@ -205,7 +217,7 @@ function createMatchOffer(db,old,fromUser,type='rematch'){
   const fromSide=sideForUser(old,fromUser.id),fromPlayers=sideIds(old,fromSide);
   for(const uid of fromPlayers){
     const u=db.users.find(x=>x.id===uid);
-    if(!eligibleCompetitiveUser(u,entryCents,db))return {error:'Your side is not currently eligible for '+money(entryCents)+' per player.'};
+    if(!eligibleCompetitiveUser(u,entryCents,db,isCashMatch(old)))return {error:'Your side is not currently eligible for '+money(entryCents)+' per player.'};
   }
   const offer={
     id:id('mof'),sourceMatchId:old.id,type,fromUserId:fromUser.id,toUserId,
@@ -245,7 +257,7 @@ function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryC
   if(offerLimit)return {error:matchLimitMessage(offerLimit,actor.id),limit:offerLimit};
   for(const uid of all){
     const p=db.users.find(x=>x.id===uid);
-    if(!eligibleCompetitiveUser(p,entryCents,db))return {error:'Every player must still be eligible and have '+money(entryCents)+' available.'};
+    if(!eligibleCompetitiveUser(p,entryCents,db,isCashMatch(old)))return {error:'Every player must still be eligible and have '+money(entryCents)+' available.'};
   }
   const creatorTeamId=fromSide==='creator'?old.creatorTeamId:old.joinerTeamId;
   const joinerTeamId=toSide==='creator'?old.creatorTeamId:old.joinerTeamId;
@@ -301,7 +313,7 @@ function voteNextMatch(db,old,user,type,req=null){
   if(isFreeMatch(old)&&type==='double')return {error:'Double is not available in free matches. Pick Rematch.'};
   const entryCents=nextMatchEntry(old,type);
   if(entryCents>Number(db.settings.maximumEntryCents||100000))return {error:'Double would go over the highest allowed entry ('+money(Number(db.settings.maximumEntryCents||100000))+').'};
-  if(!eligibleCompetitiveUser(user,entryCents,db))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
+  if(!eligibleCompetitiveUser(user,entryCents,db,isCashMatch(old)))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
   if(isCashMatch(old)){const problem=require('./cash').stakeProblem(db,user,entryCents,{req,testOverride:Boolean(old.cashTest)});if(problem)return {error:problem};old.nextVoteChecks={...(old.nextVoteChecks||{}),[user.id]:now()};}
   const votes=old.nextVotes=old.nextVotes&&typeof old.nextVotes==='object'?old.nextVotes:{rematch:[],double:[]};
   for(const k of ['rematch','double'])votes[k]=(Array.isArray(votes[k])?votes[k]:[]).filter(uid=>uid!==user.id);
@@ -352,7 +364,10 @@ function coverTeammate(db,m,captain,mateId,req=null){
 function hasEntryLock(db,matchId,userId){
   const m=db.matches.find(x=>x.id===matchId);
   if(isCashMatch(m))return Boolean(m.cashStakes?.[userId]);
-  return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_lock');
+  // Entries given back when the joining side left or was removed before the start
+  // (removeJoiners) no longer count: a side that joins again pays again.
+  const voided=new Set(m?.voidedLockIds||[]);
+  return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_lock'&&!voided.has(e.id));
 }
 function hasEntryRefund(db,matchId,userId){
   return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_refund');
@@ -409,7 +424,7 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
     for(const [i,uid] of winners.entries()){
       const extra=remainder>0&&(shareTotal===0||shares[i]>0)?1:0;remainder-=extra;
       const payout=parts[i]+extra;
-      if(payout<=0){winnerPayouts.push({userId:uid,amountCents:0,covered:true});continue;}
+      if(payout<=0){winnerPayouts.push({userId:uid,amountCents:0,covered:Boolean(coveredBy(match,uid))});continue;}
       // Own stake back in its own funding pools, the rest (won from opponents) as promo.
       const paid=require('./finance').payPrize(db,{matchId:match.id,userId:uid,payout,note:'Match prize'});
       winnerPayouts.push({userId:uid,amountCents:payout,pools:paid.pools});
@@ -418,13 +433,23 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   }
   match.status='settled';match.winnerId=winnerId;match.winnerPlayerIds=[...winners];match.winnerPayouts=winnerPayouts;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
   const label=match.mode==='2v2'?'Winning team':'Winner';
+  // Cash-prize matches pay Real Money (match.cashPayouts, lib/cash.js); Token matches pay winnerPayouts.
+  const usd=(c)=>'$'+(Number(c||0)/100).toFixed(2);
+  const cashPrize=cashMatch?(match.cashPayouts||[]).reduce((sum,x)=>sum+Number(x.amountCents||0),0):0;
   addSystem(match,tournamentMatch
     ?'Tournament match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. The bracket will advance automatically.'
-    :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+(isFreeMatch(match)?'Free match: no prize, the result counts for ranks.':money(prize)+' paid across the winning side.'),
+    :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+(isFreeMatch(match)?'Free match: no prize, the result counts for ranks.':cashMatch?usd(cashPrize)+' Real Money paid across the winning side.':money(prize)+' paid across the winning side.'),
     'settled',winnerId,{feeCents:fee,reason,tournamentId:match.tournamentId||null});
   audit(db,{actorUserId:by==='players'?winnerId:null,action:tournamentMatch?'tournament_match_settled':'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason,tournamentId:match.tournamentId||null}});
   progression.onMatchSettled(db,match);
-  for(const uid of winners)notify(db,uid,tournamentMatch?'tournament':'match_result',tournamentMatch?'Tournament match won':'Match won',tournamentMatch?'Your result was confirmed. The bracket will advance shortly.':(winnerPayouts.find(x=>x.userId===uid)?.amountCents?money(winnerPayouts.find(x=>x.userId===uid).amountCents)+' was added to your available Token balance.':'Your captain covered your entry, so your share of the prize went to them.'),tournamentMatch?'/tournaments/'+match.tournamentId:'/matches/'+match.id);
+  const wonText=(uid)=>{
+    if(isFreeMatch(match))return 'You won. Free match: no prize; the result counts for your rating and rank.';
+    const paid=Number(((cashMatch?match.cashPayouts:winnerPayouts)||[]).find(x=>x.userId===uid)?.amountCents||0);
+    if(paid>0)return cashMatch?'You won '+usd(paid)+' Real Money. See your Wallet.':money(paid)+' was added to your available Token balance.';
+    if(coveredBy(match,uid))return 'Your captain covered your entry, so your share of the prize went to them.';
+    return 'You won this match.';
+  };
+  for(const uid of winners)notify(db,uid,tournamentMatch?'tournament':'match_result',tournamentMatch?'Tournament match won':'Match won',tournamentMatch?'Your result was confirmed. The bracket will advance shortly.':wonText(uid),tournamentMatch?'/tournaments/'+match.tournamentId:'/matches/'+match.id);
   for(const uid of players.filter(uid=>!winners.includes(uid)))notify(db,uid,tournamentMatch?'tournament':'match_result',tournamentMatch?'Tournament match settled':'Match settled',tournamentMatch?'Your tournament result was confirmed.':'The result for '+match.id+' has been settled.',tournamentMatch?'/tournaments/'+match.tournamentId:'/matches/'+match.id);
   if(!tournamentMatch){
     for(const captainId of [match.creatorId,match.joinerId].filter(Boolean)){
@@ -570,9 +595,16 @@ const NO_OPEN_SLOT=(match)=>Boolean(match.invitedUserId||match.challenge||match.
 function removeJoiners(db,match,{left=false,actor=null}={}){
   const joiners=sideIds(match,'joiner');
   if(match.status!=='ready'||!joiners.length)return false;
+  // Their locks are given back below, so they no longer count as paid (hasEntryLock).
+  const voided=db.ledger.filter(e=>e.matchId===match.id&&joiners.includes(e.userId)&&e.type==='match_lock').map(e=>e.id);
+  if(voided.length)match.voidedLockIds=[...new Set([...(match.voidedLockIds||[]),...voided])];
   for(const uid of joiners)if(entryHeld(db,match.id,uid)>0)require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:left?'Left the match before the start':'Removed: did not press Ready in time'});
   if(match.coveredBy)for(const uid of joiners)delete match.coveredBy[uid];
-  if(!left)match.readyKicks=[...(match.readyKicks||[]),{userIds:joiners,at:now()}];
+  // Only the players who had not pressed Ready count as no-shows (lib/progression.js reliability).
+  const noShows=joiners.filter(uid=>!(match.readyUserIds||[]).includes(uid));
+  if(!left&&noShows.length)match.readyKicks=[...(match.readyKicks||[]),{userIds:noShows,at:now()}];
+  // A side that left before the start stays hidden for good (lib/identity.js), so leaving cannot be used to peek.
+  match.formerJoinerIds=[...new Set([...(match.formerJoinerIds||[]),...joiners])];
   match.joinerId=null;match.joinerPlayerIds=[];match.joinerTeamId=null;match.status='waiting';match.readyExpiresAt=null;
   match.readyUserIds=(match.readyUserIds||[]).filter(uid=>!joiners.includes(uid));
   addSystem(match,left?'The opponent left before the start. Their entry was returned and the match is open for a new opponent.':'The opponent did not press Ready in time and was removed. Their entry was returned and the match is open for a new opponent.',left?'opponent_left':'ready_kick');
@@ -601,8 +633,10 @@ function applyDeadlines(db,match){
     changed=refund(db,match,'Nobody joined in time, so the match expired')||changed;
   }
   // The host's match time also runs while someone sits in the ready check: a match that has not
-  // started when its time runs out ends, and everyone gets their entry back.
-  if(match.visibility!=='private'&&match.status==='ready'&&!match.tournamentId&&!NO_OPEN_SLOT(match)&&Date.now()>openMatchExpiryMs(db,match)){
+  // started when its time runs out ends, and everyone gets their entry back. For a private match
+  // that time is its code's time (privateExpiresAt).
+  const hostTimeEnds=match.visibility==='private'?Date.parse(match.privateExpiresAt||''):openMatchExpiryMs(db,match);
+  if(match.status==='ready'&&!match.tournamentId&&!NO_OPEN_SLOT(match)&&Date.now()>hostTimeEnds){
     changed=refund(db,match,'The match did not start before its time ran out')||changed;
   }
   if(match.status==='ready'&&match.readyExpiresAt&&Date.now()>new Date(match.readyExpiresAt).getTime()){
@@ -1678,7 +1712,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(auth.user.accountStanding==='restricted')return redirect(res,'/matches?msg='+encodeURIComponent('Your account is restricted from creating competitive matches.')),true;
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return redirect(res,'/matches?msg='+encodeURIComponent('Match creation is temporarily unavailable.')),true;
-    if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings);if(result.limit)return redirect(res,'/matches?'+matchLimitQuery(result.limit,auth.user.id)),true;if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
+    if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings,{req});if(result.limit)return redirect(res,'/matches?'+matchLimitQuery(result.limit,auth.user.id)),true;if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
   }
   // Join by code. The code only opens the match (so the player can check it); joining is the
   // normal Join button. Entering a valid code is remembered on the match, which lets that
@@ -1710,14 +1744,14 @@ async function handle(ctx){
 
   const matchView=pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
   if(req.method==='GET'&&matchView){
-    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;const changed=applyDeadlines(db,match);markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!staffSeesMatches(db,auth.user))return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;const changed=applyDeadlines(db,match);markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!openForOpponents(match)&&!staffSeesMatches(db,auth.user))return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
   }
   const matchLive=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/live$/);
   if(req.method==='GET'&&matchLive){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const match=db.matches.find(m=>m.id===matchLive[1]);
     if(!match)return sendJson(res,404,{message:'Match not found'}),true;
-    if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!staffSeesMatches(db,auth.user))return sendJson(res,403,{message:'Private match'}),true;
+    if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!openForOpponents(match)&&!staffSeesMatches(db,auth.user))return sendJson(res,403,{message:'Private match'}),true;
     // Deadlines that moved the match are saved at once; read marks go out with the next save.
     const changed=applyDeadlines(db,match);
     if(participant(match,auth.user.id))markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);
@@ -1753,7 +1787,8 @@ async function handle(ctx){
     }
     const joinLimit=matchLimitBlock(db,joinerPlayerIds,match.id);
     if(joinLimit)return redirect(res,'/matches/'+match.id+'?'+matchLimitQuery(joinLimit,auth.user.id)),true;
-    const coverMate=match.mode==='2v2'&&String(body.teammateEntry||'')==='cover'&&joinerTeammate;
+    // A free match has no entry, so there is nothing to cover.
+    const coverMate=!isFreeMatch(match)&&match.mode==='2v2'&&String(body.teammateEntry||'')==='cover'&&joinerTeammate;
     if(isCashMatch(match)){const problem=require('./cash').stakeProblem(db,auth.user,Number(match.entryCents)*(coverMate?2:1),{req,testOverride:Boolean(match.cashTest)});if(problem)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(problem)),true;}
     if(coverMate&&entryBalance(db,auth.user.id,isCashMatch(match))<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
     if(!coverMate&&joinerPlayerIds.some(uid=>entryBalance(db,uid,isCashMatch(match))<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.')),true;
@@ -1843,14 +1878,20 @@ async function handle(ctx){
     if(!staffHere&&!(isPlayer&&(activeStatuses.has(m.status)||staffOpen)))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Chat is closed for this match.')),true;
     if(!staffHere&&auth.user.chatRestrictedUntil&&Date.parse(auth.user.chatRestrictedUntil)>Date.now())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Your chat is restricted right now.')),true;
     // Text, or proof files (screenshots and short videos) sent from the chat's attach button.
-    let text='',attachments=[];
+    // Files are written only after every check passed, so a refused message leaves nothing on disk.
+    let text='',attachments=[],parts=null;
     if(String(req.headers['content-type']||'').startsWith('multipart/form-data')){
-      try{const parts=await parseMultipart(req,matchUploadLimit(db)+1024*1024);text=fieldFromParts(parts,'message').trim();attachments=saveMatchAttachments(db,parts,m.id);}
+      try{parts=await parseMultipart(req,matchUploadLimit(db)+1024*1024);text=fieldFromParts(parts,'message').trim();}
       catch(err){return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(String(err.message||'The file could not be sent.'))),true;}
     }else{const body=await parseBody(req);text=String(body.message||'').trim();}
-    if((!text&&!attachments.length)||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;
+    const fileCount=parts?parts.filter(x=>x.name==='files'&&x.filename&&x.data.length).length:0;
+    if((!text&&!fileCount)||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;
     const recent=(m.chat||[]).filter(x=>x.userId===auth.user.id&&Date.now()-new Date(x.createdAt).getTime()<10000);
     if(recent.length>=6)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Slow down for a moment.')),true;
+    if(fileCount){
+      try{attachments=saveMatchAttachments(db,parts,m.id);}
+      catch(err){return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(String(err.message||'The file could not be sent.'))),true;}
+    }
     const asStaff=staffHere;
     const sent=messageForMatch(m,auth.user.id,text,asStaff);
     if(attachments.length)sent.attachments=attachments;
@@ -1939,7 +1980,10 @@ async function handle(ctx){
     const body=await parseBody(req),details=String(body.details||'').trim();
     if(details.length<5)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Explain the problem in a few words so staff can help.')),true;
     const result=callStaff(db,m,auth.user,{reason:String(body.reason||'other'),details});
-    if(result.already)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff are already called. Keep talking in the match chat.')),true;
+    if(result.already){
+      if(result.posted)saveDb(db);
+      return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(result.restricted?'Staff are already called. Your chat is restricted right now, so your message was not posted.':result.slowDown?'Slow down for a moment.':'Staff are already called. Keep talking in the match chat.')),true;
+    }
     if(result.used)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You already called staff once in this match. You can call staff only once per match.')),true;
     if(result.notLive)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Call staff works only while the match is being played. For anything else, open a ticket on the Support page.')),true;
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff have been called. They will reply in the match chat.')),true;
@@ -1949,6 +1993,11 @@ async function handle(ctx){
   if(req.method==='POST'&&staffCallClose){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;const m=db.matches.find(x=>x.id===staffCallClose[1]);
     if(!m||!m.staffCall||!m.staffCall.open)return redirect(res,m?'/matches/'+m.id:'/admin'),true;
+    // The same two checks as every staff decision (staffMatchAction): never in a match you play
+    // in, never over a player ranked the same as you or higher.
+    const roles=require('./roles');
+    if(matchPlayerIds(m).includes(auth.user.id)&&!roles.isOwner(auth.user))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You cannot close the staff call in a match you play in.')),true;
+    if(matchPlayerIds(m).some(uid=>uid!==auth.user.id&&!roles.canActOn(auth.user,db.users.find(u=>u.id===uid))))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.')),true;
     m.staffCall.open=false;m.staffCall.closedAt=now();m.staffCall.closedByUserId=auth.user.id;
     addSystem(m,'Staff member @'+auth.user.username+' closed the staff call.','staff_close',auth.user.id);
     for(const uid of matchPlayerIds(m))notify(db,uid,'match_chat','Staff call closed','@'+auth.user.username+' closed the staff call in your match.','/matches/'+m.id);
