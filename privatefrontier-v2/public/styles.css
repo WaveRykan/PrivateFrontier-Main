@@ -6984,3 +6984,16 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 .gc-code-img img{display:block;max-width:100%;max-height:220px;border-radius:8px;background:#fff}
 @media (max-width:1100px){.kg-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:560px){.kg-tiles{grid-template-columns:1fr}.kg-search{grid-template-columns:1fr}}
+.kg-live{border-color:rgba(239,179,65,.45)}
+.kg-live.on{border-color:rgba(255,77,94,.6);background:rgba(255,77,94,.05)}
+.kg-tile.bad{border-color:rgba(255,77,94,.55)}
+.kg-admin form.gc-actions,.kg-admin td.gc-actions form{display:inline-flex}
+/* Kinguin live panel: books vs Kinguin balance, top-up form, connection check, webhook log */
+.kg-tiles.kg-books{grid-template-columns:repeat(2,minmax(0,1fr));margin:0 var(--s-4) var(--s-3)}
+.kg-topup{padding:0 var(--s-4) var(--s-3)}
+.kg-check{list-style:none;margin:0 var(--s-4) var(--s-3);padding:0;display:grid;gap:4px;font-size:13px}
+.kg-check li{overflow-wrap:anywhere}
+.kg-sub{margin:var(--s-3) var(--s-4) var(--s-2);font-size:14px}
+.kg-act .kg-tick{flex-basis:100%;font-size:12px}
+.kg-act:has(.kg-tick){flex-wrap:wrap}
+@media (max-width:560px){.kg-tiles.kg-books{grid-template-columns:1fr}}

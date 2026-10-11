@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tbx-kinguin-'));
 Object.assign(process.env, {
-  KINGUIN_KEY_DIR: path.join(TMP, 'kinguin-keys'), LEDGER_SECRET: 'kinguin-smoke-ledger-key-0123456789abcdef', CF_EDGE_SECRET: 'kinguin-smoke-edge-secret-0123456789',
+  LEDGER_SECRET: 'kinguin-smoke-ledger-key-0123456789abcdef', CF_EDGE_SECRET: 'kinguin-smoke-edge-secret-0123456789',
   TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: 'kinguin-smoke-testpay-secret-0123456789',
   KINGUIN_API_KEY: 'kinguin-test-api-key-0123456789', KINGUIN_WEBHOOK_SECRET: 'kinguin-test-webhook-secret-0123456789', KINGUIN_ENV: 'sandbox'
 });
@@ -45,6 +45,8 @@ const server = http.createServer((req, res) => {
       if (fake.createMode === 'unavailable' || !prod || item.price < prod.price) return send(400, { kind: 'ProductUnavailable', status: 400, detail: 'Unable to find any offer matching order request criteria.' });
       if (fake.createMode === 'timeout') { make(); return send(201, {}, 600); } // created, but the answer is too late
       if (fake.createMode === 'error500') return send(500, { kind: 'Error', status: 500, detail: 'Unexpected error.' }); // nothing created
+      if (fake.createMode === 'auth401') return send(401, { kind: 'Authentication', status: 401, title: 'Unauthorized', detail: 'Invalid authentication data.' }); // the live API's answer
+      if (fake.createMode === 'mismatch') { const o = make(); return send(201, { ...o, orderExternalId: 'someone-else' }); }
       return send(201, make());
     }
     if (req.method === 'GET' && p === '/v1/order') { const ext = url.searchParams.get('orderExternalId'); const list = Object.values(fake.orders).filter((o) => o.orderExternalId === ext); return send(200, { results: list, item_count: list.length }); }
@@ -171,6 +173,11 @@ const server = http.createServer((req, res) => {
     eq(sale(o).status, 'delivered', 'the sale is earned only now');
     eq(journal.balance(db, 'deferred:sale:' + o.saleId), 0, 'nothing left deferred');
     eq(o.eurPaidCents, 850, 'Kinguin\'s charge recorded'); eq(o.costUsdCents, 953, 'cost in USD at the locked rate');
+    const costEntries = () => db.finance.journal.filter((e) => e.idemKey === 'kinguin:' + o.id + ':cost');
+    eq(costEntries().length, 1, 'the supplier cost is booked in the finance journal');
+    eq(costEntries()[0].lines.find((l) => l.account === kinguin.COST_ACCOUNT).amount, 953, 'as an expense of $9.53');
+    eq(costEntries()[0].lines.find((l) => l.account === kinguin.PREPAID).amount, -953, 'out of the Kinguin balance');
+    eq(economy.position(db).expenses.giftcard_supplier_cost, 953, 'the cost reduces estimated profit (economy.position)');
     const d = gs.state(db).deliveries.find((x) => x.kinguinOrderId === o.id);
     ok(d && d.keyKind === 'text' && !JSON.stringify(db).includes('ROBLOX-' + o.kinguinOrderId), 'the key is stored encrypted only');
     ok(gs.reveal(db, U('usr_01'), d.id, { req: from('US') }).ok, 'revealed by its buyer');
@@ -178,6 +185,7 @@ const server = http.createServer((req, res) => {
     ok(gs.reveal(db, U('usr_02'), d.id).error, 'another player cannot reveal it');
     await run({ nowMs: Date.now() + 10 * 60000 });
     eq(gs.state(db).deliveries.filter((x) => x.kinguinOrderId === o.id).length, 1, 'never delivered twice');
+    eq(costEntries().length, 1, 'the cost is booked once');
     eq(fake.created.filter((x) => x === o.id).length, 1, 'never ordered twice');
     eq(kinguin.openOrdersFor(db, 'usr_01').length, 0, 'no longer pending');
   }
@@ -224,8 +232,7 @@ const server = http.createServer((req, res) => {
     eq(o.status, 'unknown', 'a late answer leaves the order unknown');
     fake.createMode = 'ok';
     await run({ nowMs: Date.now() + 3 * 60000 });
-    eq(o.status, 'processing', 'found by orderExternalId');
-    await run({ nowMs: Date.now() + 6 * 60000 });
+    ok(o.history.some((h) => /Found Kinguin order/.test(h.note)), 'found by orderExternalId');
     eq(o.status, 'delivered', 'and delivered');
     eq(fake.created.filter((x) => x === o.id).length, 1, 'placed exactly once');
   }
@@ -246,9 +253,21 @@ const server = http.createServer((req, res) => {
     ok(kinguin.orderAction(db, U('usr_08'), o.id, 'release', 'checked dashboard').error, 'only the owner can give Tokens back');
     ok(kinguin.setSettings(db, U('usr_08'), { enabled: '1' }).error && kinguin.addCard(db, U('usr_08'), 'P2steam20', form()).error, 'only the owner can change settings or add products');
     ok(kinguin.orderAction(db, owner, o.id, 'release', 'no').error, 'a reason is required');
-    ok(kinguin.orderAction(db, owner, o.id, 'release', 'Checked the Kinguin dashboard: no order').ok, 'the owner gives the Tokens back');
+    const why = 'Checked the Kinguin dashboard: no order';
+    ok(/15 minutes/.test(kinguin.orderAction(db, owner, o.id, 'release', why, Date.now(), { dashboardChecked: true }).error), 'uncertain order: not before 15 minutes after it was sent');
+    const t0 = Date.now() + 32 * 60000;
+    ok(/3 times/.test(kinguin.orderAction(db, owner, o.id, 'release', why, t0, { dashboardChecked: true }).error), 'not before Kinguin said three times that it has no such order (' + o.notFoundChecks + ')');
+    ok(kinguin.orderAction(db, owner, o.id, 'check', '', t0).ok, 'the owner asks to look again');
+    await run({ nowMs: t0 + 60000 });
+    eq(o.notFoundChecks, 3, 'a third look-up');
+    eq(fake.created.filter((x) => x === o.id).length, 0, 'still never placed again');
+    ok(/Kinguin dashboard/.test(kinguin.orderAction(db, owner, o.id, 'release', why, t0 + 2 * 60000, {}).error), 'the owner must confirm the dashboard check');
+    ok(/older than 15 minutes/.test(kinguin.orderAction(db, owner, o.id, 'release', why, t0 + 20 * 60000, { dashboardChecked: true }).error), 'a stale look-up is not enough');
+    eq(balance('usr_03'), before - 1200, 'nothing returned by the refused attempts');
+    ok(kinguin.orderAction(db, owner, o.id, 'release', why, t0 + 2 * 60000, { dashboardChecked: true }).ok, 'the owner gives the Tokens back after the verified checks');
     eq(balance('usr_03'), before, 'every Token returned once');
-    ok(kinguin.orderAction(db, owner, o.id, 'release', 'Checked the Kinguin dashboard again').error, 'and never twice');
+    ok(!o.costBookedAt, 'no order existed at Kinguin: no cost booked');
+    ok(kinguin.orderAction(db, owner, o.id, 'release', 'Checked the Kinguin dashboard again', t0 + 3 * 60000, { dashboardChecked: true }).error, 'and never twice');
   }
   // ---- 6. A restart while placing an order.
   {
@@ -258,7 +277,9 @@ const server = http.createServer((req, res) => {
     await run();
     eq(o.status, 'unknown', 'an in-flight creation after a restart is looked up, not placed again');
     eq(fake.created.filter((x) => x === o.id).length, 0, 'nothing was sent twice');
-    kinguin.orderAction(db, owner, o.id, 'release', 'Restart test: nothing at Kinguin');
+    ok(kinguin.orderAction(db, owner, o.id, 'release', 'Restart test: nothing at Kinguin', Date.now(), { dashboardChecked: true }).error, 'an order interrupted by a restart cannot be given back at once');
+    o.submittedAt = new Date(Date.now() - 20 * 60000).toISOString(); o.notFoundChecks = 3; o.lastNotFoundAt = new Date().toISOString();
+    ok(kinguin.orderAction(db, owner, o.id, 'release', 'Restart test: nothing at Kinguin', Date.now(), { dashboardChecked: true }).ok, 'given back after the checks');
   }
 
   // ---- 7. Keys that fail the checks wait for the owner; image keys work when allowed.
@@ -278,10 +299,12 @@ const server = http.createServer((req, res) => {
     eq(ord(goodImg).status, 'delivered', 'a real image key is delivered');
     const d = gs.state(db).deliveries.find((x) => x.kinguinOrderId === goodImg);
     ok(gs.reveal(db, U('usr_02'), d.id, { req: from('US') }).ok, 'image key revealed');
-    ok(kinguin.readImageKey(d.id).equals(PNG), 'the image key is stored encrypted and read back exactly');
-    ok(!fs.readFileSync(path.join(TMP, 'kinguin-keys', d.id + '.bin')).includes(PNG.subarray(0, 8)), 'not in plain form on disk');
+    ok(kinguin.readImageKey(d).equals(PNG), 'the image key is stored encrypted in the database (so it is in every backup) and read back exactly');
+    ok(!JSON.stringify(db).includes(PNG.toString('base64')), 'never in plain form');
     ok(gs.deliveriesFor(db, 'usr_02').find((x) => x.id === d.id).imageKey, 'shown through its own route');
-    for (const id of [empty, two, fakeImg]) kinguin.orderAction(db, owner, id, 'release', 'Bad key from the supplier');
+    ok(/TokenBlox pays its cost/.test(kinguin.orderAction(db, owner, empty, 'release', 'Bad key from the supplier').error), 'a placed Kinguin order: the owner must accept that TokenBlox pays its cost');
+    for (const id of [empty, two, fakeImg]) ok(kinguin.orderAction(db, owner, id, 'release', 'Bad key from the supplier', Date.now(), { absorbCost: true }).ok, 'given back with the cost accepted');
+    ok([empty, two, fakeImg].every((id) => ord(id).costBookedAt && ord(id).refundCheckAfter), 'their Kinguin cost is booked and watched for a Kinguin refund');
     card.kinguin.keyType = 'text';
   }
 
@@ -293,6 +316,18 @@ const server = http.createServer((req, res) => {
     await run();
     eq(delivered.returnRequest.status, 'answered', 'sent once by the job'); eq(delivered.returnRequest.keys[0].status, 'RETURNED', 'Kinguin\'s answer recorded');
     eq(fake.returns.filter((x) => x === delivered.kinguinOrderId).length, 1, 'sent exactly once');
+    ok(delivered.refundCheckAfter, 'the order is watched for Kinguin\'s refund');
+    const prepaid = kinguin.booksBalance(db);
+    await run({ nowMs: Date.now() + 6 * 60000 });
+    ok(!delivered.costReversedAt && delivered.refundCheckAfter, 'not refunded yet: still watched');
+    fake.statusAfterPolls[delivered.id] = { polls: 0, status: 'refunded' };
+    const n0 = db.notifications.length;
+    await run({ nowMs: Date.now() + 40 * 60000 });
+    ok(delivered.costReversedAt && !delivered.refundCheckAfter, 'Kinguin refunded: the cost is booked back');
+    eq(kinguin.booksBalance(db), prepaid + delivered.costUsdCents, 'the Kinguin balance in the books grows back');
+    ok(db.notifications.slice(n0).some((n) => n.userId === 'usr_09' && /refunded/.test(n.title)), 'the owner is told');
+    await run({ nowMs: Date.now() + 80 * 60000 });
+    eq(db.finance.journal.filter((e) => e.idemKey === 'kinguin:' + delivered.id + ':cost-reversal').length, 1, 'booked back once');
     const old = kinguin.state(db).orders.find((o) => o.status === 'delivered' && o.id !== delivered.id && !o.returnRequest);
     old.deliveredAt = new Date(Date.now() - 25 * 3600000).toISOString();
     ok(/24 hours/.test(kinguin.orderAction(db, owner, old.id, 'return', 'Too late').error), 'no return after 24 hours (Kinguin\'s rule)');
@@ -368,7 +403,64 @@ const server = http.createServer((req, res) => {
     ok(card.kinguin.refreshNow, 'and the product is read again at the next run');
     kinguin.webhook(db, H('product.update'), JSON.stringify({ productId: 'P1roblox10', qty: 9, textQty: 9, updatedAt: '2026-10-10T12:00:00+00:00' }));
     eq(card.kinguin.product.textQty, 2, 'an older product update is ignored');
-    eq(kinguin.webhook(db, H('something.else'), '{}').status, 400, 'unknown events are refused');
+    eq(kinguin.webhook(db, H('something.else'), '{"x":1}').status, 204, 'an event TokenBlox does not use: 204 so Kinguin does not retry it');
+    ok(kinguin.state(db).webhookEvents.some((e) => e.name === 'something.else' && e.known === false), 'and it is logged for the owner');
+    eq(kinguin.webhook(db, H('order.status'), 'not json').status, 400, 'a body that is not JSON is refused');
+    // order.complete (Kinguin's older event, still offered in the dashboard): no status field.
+    const r3 = gs.buy(db, U('usr_02'), card.id, { requestKey: rk(), req: from('US') });
+    fake.statusAfterPolls[r3.order.id] = { polls: 99, status: 'completed' };
+    await run();
+    const o3 = ord(r3.order.id);
+    eq(o3.status, 'processing', 'placed');
+    o3.checkAfter = new Date(Date.now() + 3600000).toISOString();
+    eq(kinguin.webhook(db, H('order.complete'), JSON.stringify({ orderId: o3.kinguinOrderId, orderExternalId: o3.id, updatedAt: '2026-10-10T14:00:00+00:00' })).status, 204, 'order.complete accepted');
+    ok(Date.parse(o3.checkAfter) <= Date.now() && o3.webhookStatus === 'completed', 'order.complete makes the job look at once');
+    eq(kinguin.webhook(db, H('order.complete'), JSON.stringify({ orderId: o3.kinguinOrderId, orderExternalId: o3.id, updatedAt: '2026-10-10T14:00:00+00:00' })).duplicate, true, 'a repeated order.complete is a duplicate');
+    fake.statusAfterPolls[o3.id] = { polls: 0, status: 'completed' };
+    await run();
+    eq(o3.status, 'delivered', 'delivered after order.complete');
+  }
+
+  // ---- 10b. Live-API answers, owner top-ups and the connection check.
+  {
+    const before = balance('usr_01');
+    fake.createMode = 'auth401';
+    const a = gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') });
+    seen(U('usr_01'), 'US');
+    const aa = a.ok ? a : gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') });
+    await run();
+    eq(ord(aa.order.id).status, 'failed', 'a 401 "Authentication" answer (the live API\'s wording) means no order: Tokens returned');
+    eq(balance('usr_01'), before, 'every Token back');
+    fake.createMode = 'mismatch';
+    const m = gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') });
+    await run();
+    eq(ord(m.order.id).status, 'needs_review', 'an answer for a different order id waits for the owner, nothing delivered');
+    ok(!gs.state(db).deliveries.some((d) => d.kinguinOrderId === m.order.id), 'no delivery');
+    ok(kinguin.orderAction(db, owner, m.order.id, 'release', 'Mismatched answer', Date.now(), { absorbCost: true }).ok, 'given back by the owner');
+    fake.createMode = 'ok';
+    // Top-ups: owner only, a fresh two-step code, one per reference.
+    const books = kinguin.booksBalance(db);
+    ok(kinguin.recordTopUp(db, U('usr_08'), { amountUsd: '50', source: 'owner', reference: 'KG-1' }, { mfaFresh: true }).error, 'only the owner records top-ups');
+    ok(/two-step/.test(kinguin.recordTopUp(db, owner, { amountUsd: '50', source: 'owner', reference: 'KG-1' }).error), 'a fresh two-step code is required');
+    ok(kinguin.recordTopUp(db, owner, { amountUsd: '0', source: 'owner', reference: 'KG-1' }, { mfaFresh: true }).error, 'the amount must be positive');
+    ok(kinguin.recordTopUp(db, owner, { amountUsd: '50', source: 'owner', reference: 'K' }, { mfaFresh: true }).error, 'a reference is required');
+    const cap = economy.position(db).ownerCapital;
+    ok(kinguin.recordTopUp(db, owner, { amountUsd: '50', amountEur: '44.6', source: 'owner', reference: 'KG-TOPUP-1' }, { mfaFresh: true }).ok, 'top-up from the owner\'s own money');
+    eq(kinguin.booksBalance(db), books + 5000, 'the books follow the Kinguin balance');
+    eq(economy.position(db).ownerCapital, cap + 5000, 'recorded as owner capital');
+    ok(/already recorded/.test(kinguin.recordTopUp(db, owner, { amountUsd: '50', source: 'owner', reference: 'kg-topup-1' }, { mfaFresh: true }).error), 'the same reference cannot be recorded twice');
+    ok(kinguin.recordTopUp(db, owner, { amountUsd: '50', source: 'provider:nowhere:settled', reference: 'KG-2' }, { mfaFresh: true }).error, 'an unknown source is refused');
+    const src = kinguin.topUpSources(db)[0];
+    if (src) {
+      const huge = String((economy.position(db).available + 100) / 100);
+      ok(/available above the reserve|holds only/.test(kinguin.recordTopUp(db, owner, { amountUsd: huge, source: src.account, reference: 'KG-3' }, { mfaFresh: true }).error), 'business money only above the player-money reserve');
+    }
+    // The connection check reads only (balance, catalog, one product).
+    const posts = fake.calls.filter((c) => c.startsWith('POST')).length;
+    const cc = await kinguin.connectionCheck(db);
+    ok(cc.steps.length === 3 && cc.steps.every((x) => x.ok), 'connection check: ' + JSON.stringify(cc.steps));
+    eq(cc.balanceEurCents, 10000, 'balance read');
+    eq(fake.calls.filter((c) => c.startsWith('POST')).length, posts, 'the connection check sends nothing but GET');
   }
 
   // ---- 11. The books balance and nothing was minted.
@@ -383,6 +475,93 @@ const server = http.createServer((req, res) => {
     ok(economy.sales(db).filter((s) => s.sku === 'giftcard:' + card.id).every((s) => ['delivered', 'failed', 'awaiting_delivery'].includes(s.status)), 'every Kinguin sale is delivered, failed or waiting');
     ok(kinguin.state(db).orders.filter((o) => o.status === 'delivered').every((o) => gs.state(db).deliveries.filter((d) => d.kinguinOrderId === o.id).length === 1), 'one delivery per delivered order');
     ok(!JSON.stringify(db).includes(process.env.KINGUIN_API_KEY) && !JSON.stringify(db).includes(process.env.KINGUIN_WEBHOOK_SECRET), 'no secret is ever stored');
+  }
+
+  // ---- 12. Production is READ-ONLY until KINGUIN_LIVE_ORDERS=true is set on the server.
+  {
+    process.env.KINGUIN_ENV = 'production';
+    delete process.env.KINGUIN_LIVE_ORDERS;
+    delete process.env.TOKENBLOX_SANDBOX;
+    db.settings.kinguin.limitPerPlayer = 50; card.kinguin.limitPerProduct = 1000; card.kinguin.keyType = 'text';
+    seen(U('usr_01'), 'US');
+    const posts = () => fake.calls.filter((c) => c.startsWith('POST')).length;
+    const postsBefore = posts(), createdBefore = fake.created.length;
+    ok(/KINGUIN_LIVE_ORDERS=true/.test(kinguin.closedReason(db)), 'production without KINGUIN_LIVE_ORDERS=true: read-only');
+    ok(!gs.visible(db).some((c) => c.id === card.id), 'not listed to players on the live site');
+    ok(gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') }).error, 'players on the live site cannot buy');
+    let refused = null; try { await kinguin.call('POST', '/v2/order', { write: true, body: {} }); } catch (e) { refused = e; }
+    ok(refused && refused.readOnly, 'the client refuses to send an order without KINGUIN_LIVE_ORDERS=true');
+    refused = null; try { await kinguin.call('POST', '/v2/order/X/keys/return'); } catch (e) { refused = e; }
+    ok(refused && refused.readOnly, 'and refuses any write without permission');
+    eq(posts(), postsBefore, 'nothing but GET reached Kinguin');
+    const r0 = await kinguin.call('GET', '/v2/products/P1roblox10');
+    eq(r0.status, 200, 'reading products still works');
+    // The owner's simulated test purchase: real data, simulated order and key, no Tokens.
+    const ownerBal = balance('usr_09'), getsBefore = fake.calls.filter((c) => c === 'GET /esa/api/v2/products/P1roblox10').length;
+    const sim = kinguin.simulatePurchase(db, owner, card.id);
+    ok(sim.ok, 'simulated test purchase queued: ' + sim.error);
+    ok(kinguin.simulatePurchase(db, U('usr_08'), card.id).error, 'only the owner can run one');
+    await run();
+    const so = ord(sim.order.id);
+    eq(so.status, 'delivered', 'the simulated test purchase completed: ' + (so.history.slice(-1)[0] || {}).note);
+    ok(so.simulated && so.testOnly && /^SIM-/.test(so.kinguinOrderId) && so.testKeyLast4, 'marked simulated, with a simulated order id and key');
+    ok(fake.calls.filter((c) => c === 'GET /esa/api/v2/products/P1roblox10').length > getsBefore && fake.calls.includes('GET /esa/api/v1/balance'), 'the live price, stock and balance were read from Kinguin');
+    eq(balance('usr_09'), ownerBal, 'no Tokens moved');
+    ok(!gs.state(db).deliveries.some((d) => d.kinguinOrderId === so.id), 'nothing was delivered');
+    eq(posts(), postsBefore, 'still nothing but GET reached Kinguin'); eq(fake.created.length, createdBefore, 'no real order exists');
+    ok(kinguin.orderAction(db, owner, so.id, 'return', 'Test return').error, 'a simulated order cannot be returned');
+    fake.products.P1roblox10.price = 9.9;
+    const sim2 = kinguin.simulatePurchase(db, owner, card.id); await run();
+    eq(ord(sim2.order.id).status, 'failed', 'a simulated purchase above the maximum cost fails like a real one');
+    fake.products.P1roblox10.price = 8.5;
+    // A site in sandbox money mode (dummy Tokens) runs the whole player workflow, simulated.
+    process.env.TOKENBLOX_SANDBOX = '1';
+    ok(!kinguin.closedReason(db), 'open on a sandbox site, with simulated orders');
+    const before = balance('usr_01');
+    const p = gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') });
+    ok(p.ok && p.order.simulated, 'player purchase marked simulated');
+    await run();
+    const po = ord(p.order.id);
+    eq(po.status, 'delivered', 'delivered');
+    const pd = gs.state(db).deliveries.find((d) => d.kinguinOrderId === po.id);
+    gs.reveal(db, U('usr_01'), pd.id, { req: from('US') });
+    ok(/^SIMULATED-/.test(gs.deliveriesFor(db, 'usr_01').find((d) => d.id === pd.id).code), 'the key is clearly a SIMULATED one');
+    eq(balance('usr_01'), before - 1200, 'the dummy Tokens were spent through the normal workflow');
+    eq(posts(), postsBefore, 'and still nothing but GET reached Kinguin');
+    delete process.env.TOKENBLOX_SANDBOX;
+    // Real orders: only KINGUIN_ENV=production plus KINGUIN_LIVE_ORDERS=true (exactly "true").
+    for (const v of ['1', 'yes', 'on', 'TRUE ']) { process.env.KINGUIN_LIVE_ORDERS = v; eq(kinguin.realOrders(), v.trim().toLowerCase() === 'true', 'KINGUIN_LIVE_ORDERS=' + JSON.stringify(v)); }
+    process.env.KINGUIN_LIVE_ORDERS = 'true';
+    eq(kinguin.realOrders(db), true, 'real orders on');
+    ok(!kinguin.closedReason(db) && gs.visible(db).some((c) => c.id === card.id), 'listed to players on the live site');
+    process.env.KINGUIN_ENV = 'sandbox';
+    eq(kinguin.realOrders(), false, 'never with the sandbox API');
+    process.env.KINGUIN_ENV = 'production';
+    const real = gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') });
+    ok(real.ok && !real.order.simulated, 'a real order on the live site');
+    await run();
+    eq(fake.created.filter((x) => x === real.order.id).length, 1, 'placed at Kinguin exactly once');
+    await run({ nowMs: Date.now() + 2 * 60000 });
+    eq(ord(real.order.id).status, 'delivered', 'a real order is delivered');
+    ok(ord(real.order.id).costBookedAt && !ord(real.order.id).simulated, 'its cost is booked');
+    process.env.TOKENBLOX_SANDBOX = '1';
+    const createdNow = fake.created.length;
+    const sb = gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') });
+    ok(sb.ok && sb.order.simulated, 'a site in sandbox money mode never places a real order, even with KINGUIN_LIVE_ORDERS=true');
+    await run();
+    eq(ord(sb.order.id).status, 'delivered', 'simulated and delivered'); eq(fake.created.length, createdNow, 'nothing ordered at Kinguin');
+    delete process.env.TOKENBLOX_SANDBOX;
+    // The Railway lock closes again before a queued real order is placed: it is refused, never simulated.
+    const queued = gs.buy(db, U('usr_02'), card.id, { requestKey: rk(), req: from('US') });
+    seen(U('usr_02'), 'US');
+    const q2 = queued.ok ? queued : gs.buy(db, U('usr_02'), card.id, { requestKey: rk(), req: from('US') });
+    const b2 = balance('usr_02') + 0;
+    delete process.env.KINGUIN_LIVE_ORDERS;
+    await run();
+    eq(ord(q2.order.id).status, 'failed', 'KINGUIN_LIVE_ORDERS removed before a queued order was placed: refused, never turned simulated');
+    eq(balance('usr_02'), b2 + 1200, 'and its Tokens came back');
+    ok(!kinguin.realOrders(db) && kinguin.closedReason(db), 'read-only again');
+    process.env.KINGUIN_ENV = 'sandbox'; process.env.TOKENBLOX_SANDBOX = '1';
   }
 
   // ---- 12. Over HTTP on the real server (preview data, sandbox site): owner page, search, add,
@@ -435,6 +614,14 @@ const server = http.createServer((req, res) => {
       page = await req('GET', '/admin/gift-store/kinguin', S.admin);
       ok(page.body.includes('Delivered') && page.body.includes('margin'), 'HTTP: the owner sees the delivered order with its cost and margin');
       ok((await req('GET', '/admin/gift-store', S.admin)).body.includes('Edit (Kinguin)'), 'HTTP: Kinguin cards in the gift card store admin point to the Kinguin page');
+      const chk = await req('GET', '/admin/gift-store/kinguin?check=1', S.admin);
+      ok(/Connection check/.test(chk.body) && /€100\.00 on the Kinguin balance/.test(chk.body), 'HTTP: the owner\'s read-only connection check');
+      ok(chk.body.includes('order.status') && chk.body.includes('Webhooks received'), 'HTTP: the webhook log');
+      eq(await hook({ 'x-event-name': 'order.complete', 'x-event-secret': process.env.KINGUIN_WEBHOOK_SECRET }, JSON.stringify({ orderId: ids[2], orderExternalId: ids[1], updatedAt: new Date().toISOString() })), 204, 'HTTP: order.complete gets 204');
+      eq(await hook({ 'x-event-name': 'order.refund', 'x-event-secret': process.env.KINGUIN_WEBHOOK_SECRET }, '{}'), 204, 'HTTP: an unused event with the right secret gets 204');
+      const top = await req('POST', '/admin/gift-store/kinguin/topup', S.admin, { amountUsd: '10', source: 'owner', reference: 'HTTP-1', code: '000000' });
+      ok(/two-step|not right/i.test(msg(top)), 'HTTP: a top-up needs the owner\'s two-step code: ' + msg(top));
+      eq((await req('POST', '/admin/gift-store/kinguin/live', S.admin, {})).status, 404, 'HTTP: there is no in-app switch for real orders');
     } finally {
       child.kill('SIGKILL');
       box.cleanup();

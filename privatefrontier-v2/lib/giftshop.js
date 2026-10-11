@@ -320,7 +320,7 @@ function reveal(db, user, deliveryId, { req = null } = {}) {
     const l = location.check(user, req);
     if (l.status === 'verified' && !availableIn(db, card, l.country)) return { error: NOT_AVAILABLE + ' Contact support about a refund.' };
   }
-  const readable = d.keyKind === 'text' ? decryptCode(d.keyEnc) !== null : d.keyKind === 'image' ? require('./kinguin').readImageKey(d.id) !== null : (() => { const code = card?.codes.find((c) => c.id === d.codeId); return Boolean(code) && decryptCode(code.enc) !== null; })();
+  const readable = d.keyKind === 'text' ? decryptCode(d.keyEnc) !== null : d.keyKind === 'image' ? require('./kinguin').readImageKey(d) !== null : (() => { const code = card?.codes.find((c) => c.id === d.codeId); return Boolean(code) && decryptCode(code.enc) !== null; })();
   if (!readable) return { error: 'The code could not be read. Contact support.' };
   d.revealedAt = now(); d.revealedBy = user.id;
   require('./store').audit(db, { actorUserId: user.id, action: 'gift_store_code_revealed', targetType: 'gift_store', targetId: d.id, after: { cardId: d.cardId, orderId: d.orderId, revealedAt: d.revealedAt } });

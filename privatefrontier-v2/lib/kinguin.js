@@ -23,33 +23,48 @@
 //   ('needs_review'); nothing is refunded or delivered automatically then.
 // - Every network call runs in the background job, never inside a request (POSTs run one at
 //   a time). Order state is saved before each call, so a restart resumes where it stopped.
-// - Webhooks (product.update, order.status) only say "look again": the job reads the real
-//   state from Kinguin's API. Kinguin sends them unordered and may repeat them.
+// - Webhooks (product.update, order.status and the older order.complete) only say "look
+//   again": the job reads the real state from Kinguin's API. Kinguin sends them unordered and
+//   may repeat them. Other events with the right secret are answered 204 and only logged.
 // - Sandbox (KINGUIN_ENV=sandbox): purchases run only while the whole site is in sandbox money
 //   mode (lib/sandbox.js, never production), so sandbox keys can never be sold for real.
+// - Production (KINGUIN_ENV=production): real Kinguin orders are placed only while the Railway
+//   variable KINGUIN_LIVE_ORDERS=true is set (owner decision, October 2026). Without it the
+//   production key is used read-only (catalog, prices, stock, balance): call() refuses any
+//   non-GET request, players on the live site cannot buy, and orders can only be SIMULATED (the
+//   owner's test purchases, no Tokens; dummy-Token purchases on a sandbox-mode site).
+// - Supplier costs are booked in the finance journal when a real order is delivered:
+//   expense:giftcard_supplier_cost against supplier:kinguin:prepaid (the Kinguin balance, funded
+//   by the owner's recorded top-ups from owner capital). A Kinguin refund books it back.
 //
 // Data: db.kinguin = { fx, orders: [...], searchCache: {...}, webhookEvents: [...], balance }.
 // Card fields: card.kinguin = { productId, kinguinId, maxCostEurCents, keyType: 'text'|'any',
 // limitPerProduct, product: {...last product data from Kinguin} }.
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
 const fx = require('./fx');
-const { now, money, notify, audit, DATA_DIR } = require('./store');
+const { now, money, notify, audit } = require('./store');
 
 const SANDBOX_BASE = 'https://gateway.sandbox.kinguin.net/esa/api';
 const PRODUCTION_BASE = 'https://gateway.kinguin.net/esa/api';
-// Image keys are files (encrypted). Tests may use their own folder; production always uses DATA_DIR.
-const keyDir = () => (process.env.NODE_ENV !== 'production' && process.env.KINGUIN_KEY_DIR) || path.join(DATA_DIR, 'kinguin-keys');
-const MAX_IMAGE_KEY_BYTES = 3 * 1024 * 1024;
+// Image keys are kept encrypted inside the database (so they are in every backup), up to 1 MB.
+const MAX_IMAGE_KEY_BYTES = 1024 * 1024;
+const PREPAID = 'supplier:kinguin:prepaid';
+const COST_ACCOUNT = 'expense:giftcard_supplier_cost';
 const MAX_TEXT_KEY = 2000;
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const PRODUCT_REFRESH_MS = 30 * MIN;
 const UNKNOWN_REVIEW_AFTER_MS = 30 * MIN;
+// Before the owner may give Tokens back for an order whose creation got no clear answer,
+// Kinguin must have said "no such order" this many times, the last one this recently, and the
+// order must be this old (Kinguin's own lookups can lag a fresh order).
+const RELEASE_MIN_LOOKUPS = 3, RELEASE_FRESH_MS = 15 * MIN, RELEASE_MIN_AGE_MS = 15 * MIN;
+const REFUND_WATCH_MS = 3 * DAY;
+const WEBHOOK_EVENTS = ['product.update', 'order.status', 'order.complete'];
 const MAX_SUBMIT_ATTEMPTS = 3;
 const PENDING = new Set(['queued', 'submitting', 'processing', 'unknown', 'needs_review']);
 // Kinguin error kinds that mean no order was created (api/ErrorsCodes.md).
-const NO_ORDER_KINDS = new Set(['ConstraintViolation', 'Authorization', 'InsufficientBalance', 'OrderFailed', 'Preorder', 'ProductUnavailable', 'ProductNotFound', 'OrderNotSupported', 'Http']);
+// The live API answers a bad key with kind "Authentication" (checked October 2026); the docs say "Authorization".
+const NO_ORDER_KINDS = new Set(['ConstraintViolation', 'Authorization', 'Authentication', 'InsufficientBalance', 'OrderFailed', 'Preorder', 'ProductUnavailable', 'ProductNotFound', 'OrderNotSupported', 'Http']);
 const IMAGE_TYPES = { 'image/jpeg': [0xff, 0xd8, 0xff], 'image/png': [0x89, 0x50, 0x4e, 0x47], 'image/gif': [0x47, 0x49, 0x46, 0x38] };
 const PLAYER_STATUS = { queued: 'Pending', submitting: 'Pending', processing: 'Pending', unknown: 'Pending', needs_review: 'Pending', delivered: 'Completed', failed: 'Failed' };
 
@@ -58,8 +73,19 @@ function config() {
   const env = process.env;
   const mode = env.KINGUIN_ENV === 'production' ? 'production' : 'sandbox';
   const override = env.NODE_ENV !== 'production' && env.KINGUIN_API_BASE ? String(env.KINGUIN_API_BASE).replace(/\/+$/, '') : '';
-  return { mode, apiKey: String(env.KINGUIN_API_KEY || ''), webhookSecret: String(env.KINGUIN_WEBHOOK_SECRET || ''), base: override || (mode === 'production' ? PRODUCTION_BASE : SANDBOX_BASE) };
+  return { mode, apiKey: String(env.KINGUIN_API_KEY || ''), webhookSecret: String(env.KINGUIN_WEBHOOK_SECRET || ''), base: override || (mode === 'production' ? PRODUCTION_BASE : SANDBOX_BASE), liveOrdersEnv: String(env.KINGUIN_LIVE_ORDERS || '').trim().toLowerCase() === 'true' };
 }
+// Real (paid) Kinguin orders: KINGUIN_ENV=production and KINGUIN_LIVE_ORDERS=true.
+function realOrders() {
+  const c = config();
+  return c.mode === 'production' && c.liveOrdersEnv;
+}
+// May anything be sent to Kinguin that changes something (orders, returns)? The sandbox API
+// only moves sandbox balance; production only with KINGUIN_LIVE_ORDERS=true.
+const writesAllowed = () => config().mode === 'sandbox' || realOrders();
+// Real paid orders are only for real Tokens: a site in sandbox money mode (dummy Tokens) only
+// ever gets simulated orders from the production API, even with KINGUIN_LIVE_ORDERS=true.
+const simulatedOnly = () => config().mode === 'production' && (!realOrders() || require('./sandbox').on());
 const configured = () => config().apiKey.length >= 16;
 const webhookConfigured = () => config().webhookSecret.length >= 16;
 
@@ -80,7 +106,9 @@ function state(db) {
 function closedReason(db) {
   if (!settings(db).enabled) return 'Kinguin gift cards are switched off.';
   if (!configured()) return 'Kinguin is not connected (no API key on the server).';
-  if (config().mode === 'sandbox' && !require('./sandbox').on()) return 'Kinguin is in sandbox mode: test purchases run only on a site in sandbox money mode.';
+  const site = require('./sandbox').on();
+  if (config().mode === 'sandbox' && !site) return 'Kinguin is in sandbox mode: test purchases run only on a site in sandbox money mode.';
+  if (config().mode === 'production' && !realOrders() && !site) return 'Real Kinguin purchases are off: set KINGUIN_LIVE_ORDERS=true on Railway to turn them on.';
   return '';
 }
 const open = (db) => !closedReason(db);
@@ -95,8 +123,11 @@ function eurCents(v) {
 const eurText = (c) => '€' + (Number(c) / 100).toFixed(2);
 
 // ---------------- the Kinguin API ----------------
-async function call(method, pathname, { query = null, body = null, fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+async function call(method, pathname, { query = null, body = null, fetchImpl = globalThis.fetch, timeoutMs = 15000, write = false } = {}) {
   const c = config();
+  // Read-only lock: nothing but GET leaves this server unless the caller says it may write
+  // (writesAllowed) AND, in production, KINGUIN_LIVE_ORDERS=true is set.
+  if (method !== 'GET' && (!write || (c.mode === 'production' && !c.liveOrdersEnv))) throw Object.assign(new Error('Kinguin is read-only: ' + method + ' ' + pathname + ' was not sent.'), { readOnly: true });
   const qs = query ? '?' + new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => [k, String(v)])) : '';
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -188,7 +219,7 @@ function buy(db, user, card, { requestKey = null, req = null, nowMs = Date.now()
         productId: k.productId, kinguinId: k.kinguinId, name: card.name, brand: card.brand, priceCents: card.priceCents,
         maxCostEurCents: k.maxCostEurCents, keyType: k.keyType === 'text' ? 'text' : 'any',
         rateMicros: rate.fx.rateMicros, rateDate: rate.fx.date, feeBps: set.feeBps, feeFixedCents: set.feeFixedCents,
-        buyerCountry: loc.status === 'verified' ? loc.country : null, mode: config().mode,
+        buyerCountry: loc.status === 'verified' ? loc.country : null, mode: config().mode, simulated: simulatedOnly(),
         status: 'queued', attempts: 0, createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString(), checkAfter: new Date(nowMs).toISOString(),
         history: [{ at: new Date(nowMs).toISOString(), status: 'queued', note: 'Tokens reserved at ' + fx.microsText(rate.fx.rateMicros) + ' USD/EUR (ECB ' + rate.fx.date + ').' }]
       };
@@ -212,6 +243,7 @@ function alertOwner(db, order, title, text) {
 // The player's Tokens go back (Kinguin confirmed it did not deliver). Exactly once.
 function failAndRelease(db, order, why, nowMs = Date.now(), actorUserId = null) {
   if (!PENDING.has(order.status)) return false;
+  if (order.testOnly) { step(order, 'failed', why, nowMs); return true; } // the owner's test: no Tokens were taken
   const r = require('./economy').releaseHeld(db, order.saleId, 'Gift card not delivered: ' + why, actorUserId);
   if (r.error) { step(order, 'needs_review', 'Could not return the Tokens: ' + r.error, nowMs); return false; }
   step(order, 'failed', why, nowMs);
@@ -239,36 +271,32 @@ function checkKey(key, keyType) {
   if (keyType === 'text') return { error: 'An image key arrived for a product set to text keys only.' };
   if (!/^[A-Za-z0-9+/=\s]+$/.test(key.serial)) return { error: 'An image key was not valid base64.' };
   const data = Buffer.from(key.serial, 'base64');
-  if (!data.length || data.length > MAX_IMAGE_KEY_BYTES) return { error: 'An image key was empty or larger than 3 MB.' };
+  if (!data.length || data.length > MAX_IMAGE_KEY_BYTES) return { error: 'An image key was empty or larger than 1 MB.' };
   if (!IMAGE_TYPES[type].every((b, i) => data[i] === b)) return { error: 'An image key did not match its stated type.' };
   return { kind: 'image', mime: type, value: data.toString('base64') };
 }
-function keyFileKey() { return require('./security').derivedKey('kinguin-image-key-v1'); }
-function writeImageKey(deliveryId, base64) {
-  const k = keyFileKey();
-  if (!k) throw new Error('no key');
-  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', k, iv);
-  const data = Buffer.concat([c.update(Buffer.from(base64, 'base64')), c.final()]);
-  fs.mkdirSync(keyDir(), { recursive: true });
-  fs.writeFileSync(path.join(keyDir(), deliveryId + '.bin'), Buffer.concat([iv, c.getAuthTag(), data]), { flag: 'wx' });
-}
-function readImageKey(deliveryId) {
-  const k = keyFileKey();
-  if (!k || !/^gcp_[a-f0-9]{16}$/.test(deliveryId)) return null;
-  try {
-    const raw = fs.readFileSync(path.join(keyDir(), deliveryId + '.bin'));
-    const d = crypto.createDecipheriv('aes-256-gcm', k, raw.subarray(0, 12)); d.setAuthTag(raw.subarray(12, 28));
-    return Buffer.concat([d.update(raw.subarray(28)), d.final()]);
-  } catch { return null; }
+// An image key's bytes, from its delivery (encrypted base64 in keyEnc), or null.
+function readImageKey(delivery) {
+  if (!delivery || delivery.keyKind !== 'image' || !delivery.keyEnc) return null;
+  const b64 = gs().decryptCode(delivery.keyEnc);
+  if (!b64) return null;
+  const data = Buffer.from(b64, 'base64');
+  return data.length ? data : null;
 }
 // Hands the checked key to the player (a gift card delivery) and earns the sale. Exactly once.
 function deliver(db, order, keys, nowMs = Date.now()) {
   const s = gs().state(db);
+  if (order.testOnly) {
+    // The owner's simulated test purchase: nothing is handed out and no Tokens move.
+    order.deliveredAt = new Date(nowMs).toISOString(); order.testKeyLast4 = String(keys[0].value || '').slice(-4);
+    step(order, 'delivered', 'Simulated key received and checked (ends ' + order.testKeyLast4 + '). Test purchase: nothing delivered, no Tokens moved.', nowMs);
+    return { ok: true };
+  }
   if (order.status === 'delivered' || s.deliveries.some((d) => d.kinguinOrderId === order.id)) return { ok: true, already: true };
   const key = keys[0];
   const delivery = { id: 'gcp_' + crypto.randomBytes(8).toString('hex'), orderId: order.saleId, userId: order.userId, cardId: order.cardId, kinguinOrderId: order.id, kinguinKeyId: String(key.id || '').slice(0, 40), keyKind: key.kind, keyMime: key.mime, name: order.name, brand: order.brand, priceCents: order.priceCents, createdAt: new Date(nowMs).toISOString() };
-  if (key.kind === 'text') { delivery.keyEnc = gs().encryptCode(key.value); if (!delivery.keyEnc) return { error: 'The key could not be stored safely.' }; }
-  else { try { writeImageKey(delivery.id, key.value); } catch (e) { return { error: 'The image key could not be stored safely.' }; } }
+  delivery.keyEnc = gs().encryptCode(key.value);
+  if (!delivery.keyEnc) return { error: 'The key could not be stored safely.' };
   const done = require('./economy').completeHeld(db, order.saleId, nowMs);
   if (done.error) return done;
   s.deliveries.push(delivery);
@@ -276,9 +304,40 @@ function deliver(db, order, keys, nowMs = Date.now()) {
   if (card) card.soldCount = (card.soldCount || 0) + 1;
   order.deliveryId = delivery.id; order.deliveredAt = delivery.createdAt;
   step(order, 'delivered', 'Key delivered to the player.', nowMs);
+  bookCost(db, order, 'Delivered');
   notify(db, order.userId, 'wallet', 'Gift card ready', order.name + ': reveal your code in My gift cards when you need it.', '/gift-cards/mine');
   return { ok: true, delivery };
 }
+
+// ---------------- supplier costs in the finance journal ----------------
+// A real order's cost (Kinguin's charge at the locked ECB rate) is booked once, when it is
+// delivered or when the owner gives the Tokens back after Kinguin charged it. A Kinguin refund
+// books it back once. Simulated and test orders never touch the journal.
+function bookCost(db, o, why) {
+  if (o.simulated || o.testOnly || o.costBookedAt || o.kinguinRefundedAt) return false;
+  // Kinguin's answer normally carries what it charged; otherwise the price the order was placed at.
+  if (!(o.costUsdCents > 0) && o.submittedPriceEurCents > 0) { o.eurPaidCents = o.submittedPriceEurCents; o.costUsdCents = fx.eurToUsdCents(o.submittedPriceEurCents, o.rateMicros); }
+  if (!(o.costUsdCents > 0)) return false;
+  return postCost(db, o, 'costBookedAt', { kind: 'kinguin_supplier_cost', idemKey: 'kinguin:' + o.id + ':cost', refs: { kinguinOrderId: o.id, saleId: o.saleId, kinguinId: o.kinguinOrderId }, note: String(why || '').slice(0, 120) + ' · ' + kinguin_eur(o.eurPaidCents) + ' at ' + fx.microsText(o.rateMicros),
+    lines: [{ account: COST_ACCOUNT, currency: 'USD', amount: o.costUsdCents }, { account: PREPAID, currency: 'USD', amount: -o.costUsdCents }] });
+}
+function reverseCost(db, o, why) {
+  if (!o.costBookedAt || o.costReversedAt) return false;
+  return postCost(db, o, 'costReversedAt', { kind: 'kinguin_supplier_refund', idemKey: 'kinguin:' + o.id + ':cost-reversal', refs: { kinguinOrderId: o.id, saleId: o.saleId, kinguinId: o.kinguinOrderId }, note: String(why || '').slice(0, 120),
+    lines: [{ account: PREPAID, currency: 'USD', amount: o.costUsdCents }, { account: COST_ACCOUNT, currency: 'USD', amount: -o.costUsdCents }] });
+}
+// Never throws: the order and the player's delivery are already decided when this runs.
+function postCost(db, o, field, entry) {
+  try { require('./journal').post(db, entry); }
+  catch (e) {
+    if (e.code !== 'DUPLICATE') { o.costError = String(e.message || e).slice(0, 160); alertOwner(db, o, 'Kinguin cost not booked', 'the finance journal refused the entry (' + o.costError + '). Book it by hand.'); return false; }
+  }
+  o[field] = now(); o.costError = null;
+  return true;
+}
+const kinguin_eur = (c) => (c === undefined || c === null ? '€?' : eurText(c));
+// What TokenBlox's books say is on the Kinguin balance (USD): recorded top-ups minus costs.
+function booksBalance(db) { return require('./journal').balance(db, PREPAID); }
 
 // ---------------- the background job ----------------
 let running = false;
@@ -312,7 +371,7 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
       processing: s.orders.filter((o) => o.status === 'processing' && due(o)).map((o) => o.id),
       unknown: s.orders.filter((o) => o.status === 'unknown' && due(o)).map((o) => o.id),
       returns: s.orders.filter((o) => o.returnRequest?.status === 'queued' && o.kinguinOrderId).map((o) => o.id),
-      open: open(db)
+      open: open(db), writes: writesAllowed(db)
     };
   });
   if (!plan) return out;
@@ -336,7 +395,8 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
   // New orders: check live price, stock, balance and cost, then place the order once.
   let balanceEurCents = null;
   for (const oid of plan.queued) {
-    if (!plan.open) {
+    const testOnly = await security.serialize(async () => Boolean(state(loadDb()).orders.find((x) => x.id === oid)?.testOnly));
+    if (!plan.open && !testOnly) {
       await security.serialize(async () => { const db = loadDb(); const o = state(db).orders.find((x) => x.id === oid); if (o && o.status === 'queued') { failAndRelease(db, o, 'Kinguin purchases were switched off before the order was placed.', nowMs); saveDb(db); } });
       out.failed++; continue;
     }
@@ -363,20 +423,29 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
       if (cost > o.priceCents) return failIf('Kinguin\'s price with exchange and fees (' + money(cost) + ') is above the sale price.');
       if (o.buyerCountry && live.countryLimitation.includes(o.buyerCountry)) return failIf('Kinguin does not sell this product to the buyer\'s country.');
       if (balanceEurCents !== null && balanceEurCents < live.priceEurCents) { alertOwner(db, o, 'Kinguin balance too low', 'the Kinguin balance (' + eurText(balanceEurCents) + ') does not cover ' + eurText(live.priceEurCents) + '. Top up the Kinguin balance.'); return failIf('The supplier balance was too low.'); }
+      if (balanceEurCents !== null && !o.simulated) balanceEurCents -= live.priceEurCents; // the next order in this run sees what is left
       // Saved before the network call: if the answer is lost, the order is looked up, never placed again.
       o.submittedPriceEurCents = live.priceEurCents; o.submittedAt = new Date(nowMs).toISOString(); o.attempts = (o.attempts || 0) + 1;
       step(o, 'submitting', 'Placing the Kinguin order at ' + eurText(live.priceEurCents) + '.', nowMs);
       saveDb(db);
-      return { price: live.priceEurCents / 100, productId: o.productId, keyType: o.keyType };
+      // A real order is never turned into a simulated one: if real orders were switched off
+      // before it was placed, it is refused and the Tokens go back.
+      if (!o.simulated && (!writesAllowed() || (o.mode === 'production' && simulatedOnly()))) return failIf('Real Kinguin orders were switched off before this order was placed.');
+      if (o.mode !== config().mode) return failIf('The Kinguin connection changed (' + o.mode + ' → ' + config().mode + ') before this order was placed.');
+      return { price: live.priceEurCents / 100, productId: o.productId, keyType: o.keyType, simulated: Boolean(o.simulated) };
     });
     if (!decision) continue;
     let r = null, err = null;
-    try { r = await call('POST', '/v2/order', { ...io, body: { products: [{ productId: decision.productId, qty: 1, price: decision.price, ...(decision.keyType === 'text' ? { keyType: 'text' } : {}) }], orderExternalId: oid } }); } catch (e) { err = e; }
+    if (decision.simulated) r = { status: 201, json: { orderId: 'SIM-' + crypto.randomBytes(5).toString('hex').toUpperCase(), orderExternalId: oid, status: 'processing', paymentPrice: decision.price, totalPrice: decision.price, simulated: true } };
+    else { try { r = await call('POST', '/v2/order', { ...io, write: true, body: { products: [{ productId: decision.productId, qty: 1, price: decision.price, ...(decision.keyType === 'text' ? { keyType: 'text' } : {}) }], orderExternalId: oid } }); } catch (e) { err = e; } }
     await security.serialize(async () => {
       const db = loadDb(), o = state(db).orders.find((x) => x.id === oid);
       if (!o || o.status !== 'submitting') return;
-      if (r && (r.status === 200 || r.status === 201) && r.json?.orderId) { applyKinguinOrder(o, r.json, nowMs); step(o, 'processing', 'Kinguin order ' + o.kinguinOrderId + ' placed.', nowMs); o.checkAfter = new Date(nowMs + MIN).toISOString(); out.submitted++; }
-      else if (r && r.status >= 400 && r.status < 500 && NO_ORDER_KINDS.has(String(r.json?.kind || ''))) {
+      const wrong = r && (r.status === 200 || r.status === 201) && r.json?.orderId && !o.simulated && ((r.json.orderExternalId && r.json.orderExternalId !== oid) || (Array.isArray(r.json.products) && r.json.products.length && r.json.products.some((p) => p.productId && p.productId !== o.productId)));
+      if (wrong) { applyKinguinOrder(o, r.json, nowMs); review(db, o, 'Kinguin answered with a different order or product (' + String(r.json.orderExternalId || '') .slice(0, 40) + '). Nothing was delivered.', nowMs); out.review++; }
+      else if (r && (r.status === 200 || r.status === 201) && r.json?.orderId) { applyKinguinOrder(o, r.json, nowMs); step(o, 'processing', o.simulated ? 'SIMULATED order ' + o.kinguinOrderId + ' (nothing was sent to Kinguin).' : 'Kinguin order ' + o.kinguinOrderId + ' placed.', nowMs); o.checkAfter = new Date(nowMs + (o.simulated ? 0 : MIN)).toISOString(); out.submitted++; }
+      else if (err && err.readOnly) { failAndRelease(db, o, 'Kinguin is read-only, so the order was not placed.', nowMs); out.failed++; }
+      else if (r && (r.status === 401 || r.status === 403 || (r.status >= 400 && r.status < 500 && NO_ORDER_KINDS.has(String(r.json?.kind || ''))))) {
         if (r.json.kind === 'InsufficientBalance') alertOwner(db, o, 'Kinguin balance too low', 'Kinguin refused the order for lack of balance. Top up the Kinguin balance.');
         failAndRelease(db, o, 'Kinguin refused the order (' + errorText(r) + ').', nowMs); out.failed++;
       } else { step(o, 'unknown', 'No clear answer to the order creation (' + (err ? 'no answer' : errorText(r)) + '). Looking it up by our order id; it will not be placed again.', nowMs); o.unknownSince = o.updatedAt; o.checkAfter = new Date(nowMs + MIN).toISOString(); }
@@ -401,18 +470,27 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
     });
   }
 
-  // Placed orders: follow them until completed, canceled or refunded.
-  for (const oid of plan.processing) {
-    const kid = await security.serialize(async () => state(loadDb()).orders.find((x) => x.id === oid)?.kinguinOrderId || null);
-    if (!kid) continue;
+  // Placed orders: follow them until completed, canceled or refunded. Read again here, so an
+  // order placed in this run (a simulated one completes at once) is not left for the next run.
+  const processing = await security.serialize(async () => state(loadDb()).orders.filter((o) => o.status === 'processing' && (!o.checkAfter || Date.parse(o.checkAfter) <= nowMs)).map((o) => o.id));
+  for (const oid of processing) {
+    const cur = await security.serialize(async () => { const o = state(loadDb()).orders.find((x) => x.id === oid); return o ? { kid: o.kinguinOrderId || null, simulated: Boolean(o.simulated), productId: o.productId, price: o.submittedPriceEurCents } : null; });
+    if (!cur?.kid) continue;
     let r = null, keysRes = null;
-    try { r = await call('GET', '/v1/order/' + encodeURIComponent(kid), io); } catch {}
+    if (cur.simulated) {
+      // A simulated order completes at once with a simulated text key (never sold for real).
+      r = { status: 200, json: { orderId: cur.kid, status: 'completed', paymentPrice: (cur.price || 0) / 100, simulated: true } };
+      keysRes = { status: 200, json: [{ id: 'sim_' + crypto.randomBytes(6).toString('hex'), serial: 'SIMULATED-' + crypto.randomBytes(6).toString('hex').toUpperCase(), type: 'text/plain', productId: cur.productId }] };
+    } else {
+      try { r = await call('GET', '/v1/order/' + encodeURIComponent(cur.kid), io); } catch {}
+    }
     const st = r && r.status === 200 ? String(r.json?.status || '') : '';
-    if (st === 'completed') { try { keysRes = await call('GET', '/v2/order/' + encodeURIComponent(kid) + '/keys', { ...io, query: { page: 1, limit: 100 } }); } catch {} }
+    if (st === 'completed' && !cur.simulated) { try { keysRes = await call('GET', '/v2/order/' + encodeURIComponent(cur.kid) + '/keys', { ...io, query: { page: 1, limit: 100 } }); } catch {} }
     await security.serialize(async () => {
       const db = loadDb(), o = state(db).orders.find((x) => x.id === oid);
       if (!o || o.status !== 'processing') return;
       if (r && r.status === 200) applyKinguinOrder(o, r.json, nowMs);
+      if (!o.simulated && o.eurPaidCents > o.maxCostEurCents && !o.overMaxAlertAt) { o.overMaxAlertAt = new Date(nowMs).toISOString(); alertOwner(db, o, 'Kinguin charged more than the maximum', 'Kinguin charged ' + eurText(o.eurPaidCents) + ', above the approved ' + eurText(o.maxCostEurCents) + '.'); }
       const age = nowMs - Date.parse(o.submittedAt || o.createdAt);
       const later = (ms) => { o.checkAfter = new Date(nowMs + ms).toISOString(); };
       if (st === 'canceled' || st === 'refunded') { failAndRelease(db, o, 'Kinguin ' + st + ' the order before delivering a key.', nowMs); out.failed++; }
@@ -443,31 +521,62 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
       return o.kinguinOrderId;
     });
     if (!kid) continue;
-    let r = null; try { r = await call('POST', '/v2/order/' + encodeURIComponent(kid) + '/keys/return', io); } catch {}
+    let r = null, readOnly = false;
+    try { r = await call('POST', '/v2/order/' + encodeURIComponent(kid) + '/keys/return', { ...io, write: plan.writes }); } catch (e) { readOnly = Boolean(e.readOnly); }
     await security.serialize(async () => {
       const db = loadDb(), o = state(db).orders.find((x) => x.id === oid);
       if (!o || o.returnRequest?.status !== 'sending') return;
       const rr = o.returnRequest;
       rr.answeredAt = new Date(nowMs).toISOString();
-      if (r && r.status === 200 && Array.isArray(r.json)) { rr.status = 'answered'; rr.keys = r.json.slice(0, 10).map((k) => ({ id: String(k.id || '').slice(0, 40), status: String(k.status || '').slice(0, 20) })); }
+      if (r && r.status === 200 && Array.isArray(r.json)) { rr.status = 'answered'; rr.keys = r.json.slice(0, 10).map((k) => ({ id: String(k.id || '').slice(0, 40), status: String(k.status || '').slice(0, 20) })); watchRefund(o, nowMs + 5 * MIN); }
+      else if (readOnly) { rr.status = 'refused'; rr.error = 'Kinguin is read-only: the return was not sent.'; }
       else if (r) { rr.status = 'refused'; rr.error = errorText(r); }
       else { rr.status = 'unknown'; rr.error = 'No answer from Kinguin. Do not send again: check the Kinguin dashboard.'; }
       audit(db, { actorUserId: rr.byUserId || null, action: 'kinguin_return_answer', targetType: 'kinguin_order', targetId: o.id, after: { status: rr.status, keys: rr.keys || null, error: rr.error || null } });
       saveDb(db);
     });
   }
+
+  // Refund watch: a real order whose cost is booked (delivered, or given back by the owner) is
+  // read again after a return request or a "refunded" webhook. When Kinguin refunded it, the
+  // cost is booked back once and the owner decides about the player's purchase.
+  const watch = await security.serialize(async () => state(loadDb()).orders.filter((o) => o.refundCheckAfter && Date.parse(o.refundCheckAfter) <= nowMs && o.kinguinOrderId && !o.simulated).map((o) => ({ id: o.id, kid: o.kinguinOrderId })));
+  for (const w of watch) {
+    let r = null; try { r = await call('GET', '/v1/order/' + encodeURIComponent(w.kid), io); } catch {}
+    await security.serialize(async () => {
+      const db = loadDb(), o = state(db).orders.find((x) => x.id === w.id);
+      if (!o || !o.refundCheckAfter) return;
+      const st = r && r.status === 200 ? String(r.json?.status || '') : '';
+      if (st) o.kinguinStatus = st.slice(0, 20);
+      if (st === 'refunded' || st === 'canceled') {
+        o.refundCheckAfter = null; o.kinguinRefundedAt = new Date(nowMs).toISOString();
+        const booked = reverseCost(db, o, 'Kinguin ' + st + ' order ' + o.kinguinOrderId);
+        alertOwner(db, o, 'Kinguin refunded an order', 'Kinguin ' + st + ' order ' + o.kinguinOrderId + (booked ? ' and its cost (' + usd(o.costUsdCents) + ') was booked back to the Kinguin balance' : '') + '. ' + (o.deliveryId ? 'The player still has the key: refund the purchase in Admin → Finance → Sales if the key did not work.' : PENDING.has(o.status) ? 'Give the player\'s Tokens back in Orders.' : 'The player\'s Tokens were already returned.'));
+        o.history = (o.history || []).concat({ at: o.kinguinRefundedAt, status: o.status, note: 'Kinguin ' + st + ' the order' + (booked ? '; cost booked back.' : '.') }).slice(-40);
+      } else if (nowMs - Date.parse(o.refundWatchSince || o.updatedAt) > REFUND_WATCH_MS) o.refundCheckAfter = null;
+      else o.refundCheckAfter = new Date(nowMs + 30 * MIN).toISOString();
+      saveDb(db);
+    });
+  }
   return out;
 }
+function watchRefund(o, atMs) {
+  if (o.simulated || o.testOnly || !o.kinguinOrderId || o.kinguinRefundedAt) return;
+  // Watched once its cost is booked, or while it still waits for the owner (after a return).
+  if (!o.refundCheckAfter) o.refundWatchSince = new Date(atMs).toISOString();
+  o.refundCheckAfter = new Date(atMs).toISOString();
+}
+const usd = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 function applyKinguinOrder(o, k, nowMs) {
   o.kinguinOrderId = String(k.orderId || o.kinguinOrderId || '').slice(0, 40);
   o.kinguinStatus = String(k.status || '').slice(0, 20);
   const paid = eurCents(k.paymentPrice ?? k.totalPrice);
-  if (paid !== null) { o.eurPaidCents = paid; o.costUsdCents = fx.eurToUsdCents(paid, o.rateMicros); }
+  if (paid !== null && !o.costBookedAt) { o.eurPaidCents = paid; o.costUsdCents = fx.eurToUsdCents(paid, o.rateMicros); }
   o.kinguinCheckedAt = new Date(nowMs).toISOString();
 }
 // Keys that failed the checks are kept encrypted on the order for the owner to look at.
 function storeRawKeys(o, list) {
-  o.rawKeys = list.slice(0, 5).map((k) => ({ id: String(k.id || '').slice(0, 40), type: String(k.type || '').slice(0, 30), enc: typeof k.serial === 'string' && k.serial.length <= 8 * 1024 * 1024 ? gs().encryptCode(k.serial) : null }));
+  o.rawKeys = list.slice(0, 5).map((k) => ({ id: String(k.id || '').slice(0, 40), type: String(k.type || '').slice(0, 30), enc: typeof k.serial === 'string' && k.serial.length <= Math.ceil(MAX_IMAGE_KEY_BYTES * 1.4) ? gs().encryptCode(k.serial) : null }));
 }
 
 // ---------------- webhooks (inside a request: record only) ----------------
@@ -476,24 +585,36 @@ function webhook(db, headers, rawBody, nowMs = Date.now()) {
   const c = config();
   const given = String(headers['x-event-secret'] || '');
   if (!webhookConfigured() || !given || given.length !== c.webhookSecret.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(c.webhookSecret))) return { status: 401 };
-  const name = String(headers['x-event-name'] || '');
+  const name = String(headers['x-event-name'] || '').slice(0, 40);
   let body = null; try { body = JSON.parse(String(rawBody || '')); } catch {}
-  if (!body || typeof body !== 'object' || !['product.update', 'order.status'].includes(name)) return { status: 400 };
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { status: 400 };
   const s = state(db);
   const updatedAt = String(body.updatedAt || '').slice(0, 40);
-  const key = name + ':' + String(body.orderId || body.productId || '').slice(0, 40) + ':' + String(body.status || '').slice(0, 20) + ':' + updatedAt;
+  const known = WEBHOOK_EVENTS.includes(name);
+  const key = (known ? name : 'other:' + name) + ':' + String(body.orderId || body.productId || '').slice(0, 40) + ':' + String(body.status || '').slice(0, 20) + ':' + updatedAt;
   if (s.webhookEvents.some((e) => e.key === key)) return { status: 204, duplicate: true };
-  s.webhookEvents.push({ key, name, at: new Date(nowMs).toISOString() });
+  const event = { key, name: name || '(no name)', at: new Date(nowMs).toISOString(), known, ref: String(body.orderExternalId || body.orderId || body.productId || '').slice(0, 40), status: String(body.status || '').slice(0, 20) };
+  s.webhookEvents.push(event);
   if (s.webhookEvents.length > 500) s.webhookEvents.splice(0, s.webhookEvents.length - 500);
+  // An event TokenBlox does not use (Kinguin may add more): answered 204 so Kinguin does not
+  // retry it, and only logged for the owner.
+  if (!known) return { status: 204, ignored: true };
   const newer = (prev) => !prev || !updatedAt || updatedAt >= prev;
-  if (name === 'order.status') {
+  if (name === 'order.status' || name === 'order.complete') {
+    // order.complete is Kinguin's older event (no status field): the order finished.
+    const st = name === 'order.complete' ? 'completed' : String(body.status || '').slice(0, 20);
     const o = s.orders.find((x) => x.id === String(body.orderExternalId || '') || (x.kinguinOrderId && x.kinguinOrderId === String(body.orderId || '')));
+    event.matched = Boolean(o);
     if (o && newer(o.webhookUpdatedAt)) {
-      o.webhookStatus = String(body.status || '').slice(0, 20); o.webhookUpdatedAt = updatedAt;
+      o.webhookStatus = st; o.webhookUpdatedAt = updatedAt;
       if (['processing', 'unknown'].includes(o.status)) o.checkAfter = new Date(nowMs).toISOString();
+      // A refund after delivery (or after the owner gave the Tokens back) is read from the API.
+      if (['refunded', 'canceled'].includes(st) && ((o.costBookedAt && !o.costReversedAt) || o.status === 'needs_review')) watchRefund(o, nowMs);
     }
   } else {
-    for (const card of gs().state(db).cards.filter((x) => isKinguinCard(x) && x.kinguin.productId === String(body.productId || ''))) {
+    const cards = gs().state(db).cards.filter((x) => isKinguinCard(x) && x.kinguin.productId === String(body.productId || ''));
+    event.matched = cards.length > 0;
+    for (const card of cards) {
       const p = card.kinguin.product;
       if (p && newer(card.kinguin.webhookUpdatedAt)) {
         card.kinguin.webhookUpdatedAt = updatedAt;
@@ -577,7 +698,26 @@ function updateCard(db, actor, cardId, body) {
   audit(db, { actorUserId: actor.id, action: 'kinguin_card_updated', targetType: 'gift_store', targetId: card.id, before, after: { priceCents: card.priceCents, ...k.fields } });
   return { ok: true, card };
 }
-function orderAction(db, actor, orderId, action, reason, nowMs = Date.now()) {
+// Was a real order (possibly) sent to Kinguin? Then giving the Tokens back needs the checks below.
+const wasSent = (o) => !o.simulated && !o.testOnly && Boolean(o.submittedAt || o.kinguinOrderId || (o.history || []).some((h) => h.status === 'submitting' || h.status === 'unknown'));
+// opts: { dashboardChecked, absorbCost } from the owner's form.
+function releaseProblem(o, opts, nowMs) {
+  if (!wasSent(o)) return '';
+  if (!o.kinguinOrderId) {
+    // Creation without a clear answer: Kinguin may still have the order. Only after repeated,
+    // recent "no such order" answers and the owner's own look at the Kinguin dashboard.
+    if (!(nowMs - Date.parse(o.submittedAt || o.unknownSince || o.updatedAt) >= RELEASE_MIN_AGE_MS)) return 'Wait until 15 minutes after the order was sent to Kinguin, then check again.';
+    if ((o.notFoundChecks || 0) < RELEASE_MIN_LOOKUPS) return 'Kinguin has not yet said ' + RELEASE_MIN_LOOKUPS + ' times that it has no such order (' + (o.notFoundChecks || 0) + ' so far). Press Check again and wait.';
+    if (!o.lastNotFoundAt || nowMs - Date.parse(o.lastNotFoundAt) > RELEASE_FRESH_MS) return 'The last look-up is older than 15 minutes. Press Check again first.';
+    if (!opts.dashboardChecked) return 'Tick that you searched the Kinguin dashboard for ' + o.id + ' and found no order.';
+    return '';
+  }
+  // Kinguin has this order (and charged for it, unless it cancels or refunds it).
+  if (o.kinguinRefundedAt || ['canceled', 'refunded'].includes(o.kinguinStatus)) return '';
+  if (!opts.absorbCost) return 'Kinguin has order ' + o.kinguinOrderId + '. Tick that TokenBlox pays its cost: giving the Tokens back does not cancel it at Kinguin.';
+  return '';
+}
+function orderAction(db, actor, orderId, action, reason, nowMs = Date.now(), opts = {}) {
   if (!isOwner(actor)) return OWNER_ONLY;
   const o = state(db).orders.find((x) => x.id === orderId);
   if (!o) return { error: 'Order not found.' };
@@ -593,9 +733,14 @@ function orderAction(db, actor, orderId, action, reason, nowMs = Date.now()) {
   if (action === 'release') {
     if (!['unknown', 'needs_review'].includes(o.status)) return { error: 'Only orders that are unclear or waiting for you can be given back here.' };
     if (o.deliveryId) return { error: 'The key was already delivered. Refund it in Admin → Finance → Sales instead.' };
-    failAndRelease(db, o, 'Returned by the owner: ' + why, nowMs, actor.id);
-    audit(db, { actorUserId: actor.id, action: 'kinguin_order_released', targetType: 'kinguin_order', targetId: o.id, reason: why });
-    return { ok: true, message: 'The player\'s ' + money(o.priceCents) + ' were returned.' };
+    const problem = releaseProblem(o, opts, nowMs);
+    if (problem) return { error: problem };
+    const placed = Boolean(o.kinguinOrderId && !o.simulated && !o.testOnly && !o.kinguinRefundedAt && !['canceled', 'refunded'].includes(o.kinguinStatus));
+    if (!failAndRelease(db, o, 'Returned by the owner: ' + why, nowMs, actor.id)) return { error: o.lastError || 'The Tokens could not be returned.' };
+    // The order exists at Kinguin, so its cost is TokenBlox's (booked back if Kinguin refunds it).
+    if (placed && bookCost(db, o, 'Owner gave the Tokens back; TokenBlox keeps the cost')) watchRefund(o, nowMs + 30 * MIN);
+    audit(db, { actorUserId: actor.id, action: 'kinguin_order_released', targetType: 'kinguin_order', targetId: o.id, reason: why, after: { kinguinOrderId: o.kinguinOrderId || null, notFoundChecks: o.notFoundChecks || 0, dashboardChecked: Boolean(opts.dashboardChecked), absorbCost: Boolean(opts.absorbCost) } });
+    return { ok: true, message: 'The player\'s ' + money(o.priceCents) + ' were returned.' + (placed ? ' The Kinguin cost stays with TokenBlox unless Kinguin refunds it.' : '') };
   }
   if (action === 'deliver') {
     if (o.status !== 'needs_review' || !Array.isArray(o.rawKeys) || o.rawKeys.length !== 1) return { error: 'Only an order waiting for you with exactly one stored key can be delivered by hand.' };
@@ -609,6 +754,7 @@ function orderAction(db, actor, orderId, action, reason, nowMs = Date.now()) {
     return { ok: true, message: 'The key was delivered to the player.' };
   }
   if (action === 'return') {
+    if (o.simulated) return { error: 'This was a simulated order: there is nothing to return at Kinguin.' };
     if (!o.kinguinOrderId) return { error: 'This order was never placed at Kinguin.' };
     if (o.returnRequest) return { error: 'Kinguin allows one return request per order, and it was already sent.' };
     const at = Date.parse(o.deliveredAt || o.kinguinCheckedAt || 0);
@@ -621,10 +767,91 @@ function orderAction(db, actor, orderId, action, reason, nowMs = Date.now()) {
   return { error: 'Unknown action.' };
 }
 
+// The owner's simulated test purchase: the whole workflow (live price, stock, balance and cost
+// checks against real Kinguin data, order, status, key check) with a simulated order and key.
+// No Tokens move, nothing is delivered, nothing is sent to Kinguin.
+function simulatePurchase(db, actor, cardId, nowMs = Date.now()) {
+  if (!isOwner(actor)) return OWNER_ONLY;
+  if (!configured()) return { error: 'Kinguin is not connected.' };
+  const card = gs().cardById(db, cardId);
+  if (!isKinguinCard(card)) return { error: 'Not a Kinguin gift card.' };
+  const rate = fx.usable(db, nowMs);
+  if (rate.error) return { error: rate.error };
+  const set = settings(db), k = card.kinguin;
+  const o = {
+    id: 'kgo_' + crypto.randomBytes(8).toString('hex'), userId: actor.id, cardId: card.id, saleId: null, requestKey: null, testOnly: true, simulated: true,
+    productId: k.productId, kinguinId: k.kinguinId, name: card.name, brand: card.brand, priceCents: card.priceCents,
+    maxCostEurCents: k.maxCostEurCents, keyType: k.keyType === 'text' ? 'text' : 'any', rateMicros: rate.fx.rateMicros, rateDate: rate.fx.date,
+    feeBps: set.feeBps, feeFixedCents: set.feeFixedCents, buyerCountry: null, mode: config().mode,
+    status: 'queued', attempts: 0, createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString(), checkAfter: new Date(nowMs).toISOString(),
+    history: [{ at: new Date(nowMs).toISOString(), status: 'queued', note: 'Owner\'s SIMULATED test purchase: live checks against real Kinguin data; no Tokens, no real order.' }]
+  };
+  state(db).orders.push(o);
+  audit(db, { actorUserId: actor.id, action: 'kinguin_simulated_purchase', targetType: 'kinguin_order', targetId: o.id, after: { cardId: card.id } });
+  return { ok: true, order: o, message: 'Simulated test purchase queued. It runs within a minute; the result shows in Orders.' };
+}
+// The owner records money paid into the Kinguin balance (owner + fresh two-step code), so the
+// books follow it: supplier:kinguin:prepaid grows, from the owner's own money (owner capital)
+// or from settled business money (only what is available above the reserve).
+function topUpSources(db) {
+  const b = require('./journal').balances(db, 'USD');
+  return Object.entries(b).filter(([a, v]) => v > 0 && (/^provider:.+:settled$/.test(a) || a.startsWith('bank:'))).map(([account, cents]) => ({ account, cents }));
+}
+function recordTopUp(db, actor, body, { mfaFresh = false, nowMs = Date.now() } = {}) {
+  if (!isOwner(actor)) return OWNER_ONLY;
+  if (!mfaFresh) return { error: 'Enter your two-step code first (Admin → Finance).' };
+  const cents = Math.round(Number(body.amountUsd) * 100);
+  if (!Number.isSafeInteger(cents) || cents < 1 || cents > 10000000) return { error: 'Enter the amount in USD that left your money (0.01 to 100 000).' };
+  const eurPart = String(body.amountEur || '').trim() ? Math.round(Number(body.amountEur) * 100) : null;
+  if (eurPart !== null && (!Number.isSafeInteger(eurPart) || eurPart < 1)) return { error: 'The EUR amount is not valid.' };
+  const ref = String(body.reference || '').trim().slice(0, 80);
+  if (ref.length < 3) return { error: 'Write the Kinguin top-up reference (3 characters or more).' };
+  const source = String(body.source || '');
+  let from = null;
+  if (source === 'owner') from = 'equity:owner_capital';
+  else {
+    const src = topUpSources(db).find((x) => x.account === source);
+    if (!src) return { error: 'Choose where the money came from.' };
+    if (src.cents < cents) return { error: 'That account holds only ' + usd(src.cents) + '.' };
+    const avail = require('./economy').position(db, nowMs).available;
+    if (avail < cents) return { error: 'Only ' + usd(avail) + ' of business money is available above the reserve. Pay the rest from your own money.' };
+    from = source;
+  }
+  try {
+    require('./journal').post(db, { kind: 'kinguin_top_up', idemKey: 'kinguin:topup:' + crypto.createHash('sha256').update(ref.toLowerCase()).digest('hex').slice(0, 24), actorUserId: actor.id, refs: { reference: ref }, note: 'Kinguin balance top-up ' + ref + (eurPart ? ' (' + eurText(eurPart) + ')' : ''),
+      lines: [{ account: PREPAID, currency: 'USD', amount: cents }, { account: from, currency: 'USD', amount: -cents }] });
+  } catch (e) {
+    if (e.code === 'DUPLICATE') return { error: 'A top-up with this reference is already recorded.' };
+    return { error: 'The top-up could not be recorded: ' + String(e.message || e).slice(0, 120) };
+  }
+  audit(db, { actorUserId: actor.id, action: 'kinguin_top_up_recorded', targetType: 'kinguin', targetId: 'balance', after: { cents, eurCents: eurPart, source: from, reference: ref } });
+  return { ok: true, message: usd(cents) + ' top-up recorded (' + (from === 'equity:owner_capital' ? 'your own money' : from) + ').' };
+}
+
+// The owner's connection check (GET only, nothing is bought): balance, one catalog page and,
+// when a product is in the store, its live data.
+async function connectionCheck(db, { fetchImpl } = {}) {
+  const c = config(), io = { fetchImpl, timeoutMs: 10000 };
+  const out = { at: new Date().toISOString(), mode: c.mode, realOrders: realOrders(), webhookSecret: webhookConfigured(), steps: [] };
+  if (!configured()) { out.steps.push({ name: 'API key', ok: false, text: 'KINGUIN_API_KEY is not set.' }); return out; }
+  const tryGet = async (name, pathname, query, okText) => {
+    let r = null; try { r = await call('GET', pathname, { ...io, query }); } catch {}
+    const ok = Boolean(r && r.status === 200);
+    out.steps.push({ name, ok, text: ok ? okText(r.json) : (r ? errorText(r) : 'Kinguin could not be reached.') });
+    return ok ? r.json : null;
+  };
+  const bal = await tryGet('Balance', '/v1/balance', null, (j) => Number.isFinite(Number(j?.balance)) ? eurText(Math.floor(Number(j.balance) * 100 + 1e-6)) + ' on the Kinguin balance' : 'answered without a balance');
+  if (bal && Number.isFinite(Number(bal.balance))) out.balanceEurCents = Math.floor(Number(bal.balance) * 100 + 1e-6);
+  await tryGet('Catalog', '/v1/products', { limit: 1, tags: 'prepaid' }, (j) => (Number(j?.item_count) || 0) + ' gift card products');
+  const card = gs().state(db).cards.find(isKinguinCard);
+  if (card) await tryGet('Product ' + card.kinguin.productId, '/v2/products/' + encodeURIComponent(card.kinguin.productId), null, (j) => { const p = normalizeProduct(j); return p ? p.name + ' · ' + eurText(p.priceEurCents) + ' · ' + p.textQty + ' text keys' + (p.regionalLimitations ? ' · ' + p.regionalLimitations : '') : 'answered without product data'; });
+  return out;
+}
+
 // ---------------- what players see ----------------
 // The player's Kinguin orders that are not delivered yet (delivered ones are gift card deliveries).
 function openOrdersFor(db, userId) {
   return state(db).orders.filter((o) => o.userId === userId && o.status !== 'delivered').slice().reverse().slice(0, 20).map((o) => ({ id: o.id, cardId: o.cardId, name: o.name, brand: o.brand, priceCents: o.priceCents, createdAt: o.createdAt, status: PLAYER_STATUS[o.status] || 'Pending', releasedAt: o.releasedAt || null }));
 }
 
-module.exports = { SANDBOX_BASE, PRODUCTION_BASE, PLAYER_STATUS, config, configured, webhookConfigured, settings, state, closedReason, open, eurCents, eurText, call, errorText, normalizeProduct, isKinguinCard, stockOf, minimumPriceCents, priceProblem, buy, checkKey, readImageKey, deliver, sync, webhook, setSettings, addCard, updateCard, orderAction, openOrdersFor };
+module.exports = { PREPAID, COST_ACCOUNT, WEBHOOK_EVENTS, realOrders, writesAllowed, simulatePurchase, recordTopUp, topUpSources, booksBalance, connectionCheck, releaseProblem, wasSent, simulatedOnly, SANDBOX_BASE, PRODUCTION_BASE, PLAYER_STATUS, config, configured, webhookConfigured, settings, state, closedReason, open, eurCents, eurText, call, errorText, normalizeProduct, isKinguinCard, stockOf, minimumPriceCents, priceProblem, buy, checkKey, readImageKey, deliver, sync, webhook, setSettings, addCard, updateCard, orderAction, openOrdersFor };

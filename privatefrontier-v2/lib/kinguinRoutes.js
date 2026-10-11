@@ -1,18 +1,24 @@
 // Kinguin routes (lib/kinguin.js, pages in lib/kinguinhtml.js).
 //
-//   POST /api/kinguin/webhook                 Kinguin's product.update and order.status webhooks
-//                                             (X-Event-Secret must match KINGUIN_WEBHOOK_SECRET;
-//                                             answered 204, recorded only, read again by the job)
+//   POST /api/kinguin/webhook                 Kinguin's product.update, order.status and order.complete
+//                                             webhooks (X-Event-Secret must match KINGUIN_WEBHOOK_SECRET;
+//                                             answered 204, recorded only, read again by the job;
+//                                             other events with the right secret: 204, logged)
 //   GET  /gift-cards/mine/:id/key             an image key, only to its buyer after the reveal
 // Owner only (inside Admin → Gift card store):
-//   GET  /admin/gift-store/kinguin            ?q= search Kinguin's catalog, ?add=<productId>, ?edit=<card id>
+//   GET  /admin/gift-store/kinguin            ?q= search Kinguin's catalog, ?add=<productId>, ?edit=<card id>,
+//                                             ?check=1 connection check (GET requests to Kinguin only)
 //   POST /admin/gift-store/kinguin/settings
 //   POST /admin/gift-store/kinguin/products/:productId     add a product as a gift card
 //   POST /admin/gift-store/kinguin/cards/:id                 edit a Kinguin gift card
 //   POST /admin/gift-store/kinguin/orders/:id/(check|release|deliver|return)
+//   POST /admin/gift-store/kinguin/cards/:id/simulate      owner's simulated test purchase
+//   POST /admin/gift-store/kinguin/topup                   record a Kinguin balance top-up (two-step code)
+// Real orders are switched only on Railway: KINGUIN_ENV=production and KINGUIN_LIVE_ORDERS=true.
 const kinguin = require('./kinguin');
 const views = require('./kinguinhtml');
 const security = require('./security');
+const mfa = require('./mfa');
 
 const PRODUCT = '[A-Za-z0-9]{6,40}';
 const BALANCE_MAX_AGE_MS = 2 * 60000;
@@ -36,7 +42,7 @@ async function handle(ctx) {
     const gs = require('./giftshop');
     const d = gs.state(db).deliveries.find((x) => x.id === key[1] && x.userId === auth.user.id);
     const sale = d && require('./economy').sales(db).find((o) => o.id === d.orderId);
-    const data = d && d.keyKind === 'image' && d.revealedAt && sale?.status !== 'refunded' ? kinguin.readImageKey(d.id) : null;
+    const data = d && d.keyKind === 'image' && d.revealedAt && sale?.status !== 'refunded' ? kinguin.readImageKey(d) : null;
     if (!data) { res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return true; }
     res.writeHead(200, { 'Content-Type': d.keyMime, 'Content-Length': data.length, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'none'; sandbox", 'Content-Disposition': 'inline' });
     res.end(data); return true;
@@ -52,12 +58,16 @@ async function handle(ctx) {
     // GET requests may call Kinguin (POSTs never do): the catalog search and the balance.
     const q = String(url.searchParams.get('q') || '').trim().slice(0, 60);
     const giftOnly = url.searchParams.get('all') !== '1';
-    let search = null, balance = kinguin.state(db).balance || null;
+    let search = null, balance = kinguin.state(db).balance || null, check = null;
     if (kinguin.configured()) {
       if (q.length >= 3) {
         let r = null; try { r = await kinguin.call('GET', '/v1/products', { query: { name: q, limit: 25, ...(giftOnly ? { tags: 'prepaid' } : {}) } }); } catch {}
         const list = r && r.status === 200 && Array.isArray(r.json?.results) ? r.json.results.map(kinguin.normalizeProduct).filter(Boolean) : null;
         search = list ? { ok: true, list, total: Number(r.json.item_count) || list.length } : { error: r ? kinguin.errorText(r) : 'Kinguin could not be reached.' };
+      }
+      if (url.searchParams.get('check') === '1') {
+        check = await kinguin.connectionCheck(db);
+        if (check.balanceEurCents !== undefined) balance = { eurCents: check.balanceEurCents, at: check.at };
       }
       if (!balance || Date.now() - Date.parse(balance.at) > BALANCE_MAX_AGE_MS) {
         let r = null; try { r = await kinguin.call('GET', '/v1/balance', { timeoutMs: 8000 }); } catch {}
@@ -73,7 +83,8 @@ async function handle(ctx) {
         saveDb(live);
       });
     }
-    return send(res, 200, views.adminPage(loadDb(), auth.user, { q, giftOnly, search, add: url.searchParams.get('add') || '', edit: url.searchParams.get('edit') || '', message: url.searchParams.get('msg') || '', ok: url.searchParams.get('ok') === '1' })), true;
+    const mfaFresh = mfa.enabled(auth.user) && mfa.fresh(auth.session, require('./financeAdmin').settings(db).mfaWindowMinutes);
+    return send(res, 200, views.adminPage(loadDb(), auth.user, { q, giftOnly, search, check, mfaFresh, add: url.searchParams.get('add') || '', edit: url.searchParams.get('edit') || '', message: url.searchParams.get('msg') || '', ok: url.searchParams.get('ok') === '1' })), true;
   }
   if (req.method !== 'POST') return false;
   const body = await parseBody(req);
@@ -94,9 +105,28 @@ async function handle(ctx) {
     if (r.error) return go(base + '?edit=' + editC[1] + '#edit', r.error);
     saveDb(db); return go(base + '#cards', 'Saved.', true);
   }
+  if (pathname === base + '/topup') {
+    if (!mfa.enabled(auth.user)) return go(base + '#live', 'Turn on two-step codes first (Admin → Finance).');
+    let fresh = mfa.fresh(auth.session, require('./financeAdmin').settings(db).mfaWindowMinutes);
+    if (!fresh) {
+      const v = mfa.verify(auth.user, auth.session, String(body.code || '').trim());
+      saveDb(db); // a wrong code is counted
+      if (v.error) return go(base + '#live', v.error);
+      fresh = true;
+    }
+    const r = kinguin.recordTopUp(db, auth.user, body, { mfaFresh: fresh });
+    if (r.error) return go(base + '#live', r.error);
+    saveDb(db); return go(base + '#live', r.message, true);
+  }
+  const sim = pathname.match(new RegExp('^' + base + '/cards/(gcd_[a-f0-9]{16})/simulate$'));
+  if (sim) {
+    const r = kinguin.simulatePurchase(db, auth.user, sim[1]);
+    if (r.error) return go(base + '#cards', r.error);
+    saveDb(db); return go(base + '#orders', r.message, true);
+  }
   const act = pathname.match(new RegExp('^' + base + '/orders/(kgo_[a-f0-9]{16})/(check|release|deliver|return)$'));
   if (act) {
-    const r = kinguin.orderAction(db, auth.user, act[1], act[2], body.reason);
+    const r = kinguin.orderAction(db, auth.user, act[1], act[2], body.reason, Date.now(), { dashboardChecked: body.dashboardChecked === '1', absorbCost: body.absorbCost === '1' });
     if (r.error) return go(base + '#orders', r.error);
     saveDb(db); return go(base + '#orders', r.message, true);
   }
