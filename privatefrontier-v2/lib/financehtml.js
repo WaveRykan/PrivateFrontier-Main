@@ -202,11 +202,26 @@ function plisioPanel(db, owner, off) {
     ['Confirmed payments waiting to settle', esc(v.waitingCount ? v.waitingCount + ' (' + usd(v.waitingCents) + ')' : 'None')],
     ['Plisio money settled in the books (at Plisio or withdrawn)', esc(usd(v.settledBookedCents))]
   ];
-  const form = (o, action, label, tone) => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(o.id)}/${action}"><input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="${tone} small" type="submit"${off}>${esc(label)}</button></form>` : '';
-  const orderRows = [...v.waiting.map((o) => [o, 'Waiting', form(o, 'hold', 'Don\'t settle (refunded by hand)', 'danger')]),
-    ...v.stopped.map((o) => [o, o.plisio.settleHold ? 'Stopped by you: ' + o.plisio.settleHold.reason : o.plisio.settleBlocked ? 'Set aside: ' + o.plisio.settleBlocked.reason : 'Under review: ' + o.plisio.review, o.plisio.review && !o.plisio.settleHold && !o.plisio.settleBlocked ? '' : form(o, 'allow', 'Allow settling', 'secondary')])]
-    .map(([o, state, act]) => `<tr><td>${esc(o.id)}</td><td>${esc(usd(Number(o.totalCents || o.priceCents)))} · ${esc(o.cryptoCoin || '')}</td><td>${t(o.createdAt)}</td><td>${esc(state)}</td><td>${act}</td></tr>`).join('');
-  return `<section class="panel" id="plisio-settlement"><div class="panel-head"><div><h3>Plisio settlement</h3><span>A confirmed crypto payment counts as settled while the settled money left at Plisio stays within your limit. Withdraw to your own wallet in Plisio to make room; waiting payments then settle oldest first. Only Plisio's own figures are used. Mark a payment you refunded by hand in Plisio so it never settles.</span></div></div>
+  const form = (o, action, label, tone, extra = '') => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(o.id)}/${action}">${extra}<input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="${tone} small" type="submit"${off}>${esc(label)}</button></form>` : '';
+  const feeField = `<input type="number" name="fee" min="0" step="0.01" placeholder="TokenBlox's fee ($)" required aria-label="TokenBlox's part of Plisio's fee in dollars"${off}>`;
+  const STOP = { fee: 'Fee unknown: record Plisio\'s fee to settle', review: 'Under review', blocked: 'Set aside' };
+  const state = (o) => {
+    if (o.status !== 'captured') return o.status === 'refunded' ? 'Refunded' : 'Settled (' + o.status + ')';
+    const st = v.stopped.find((x) => x.order === o);
+    if (st) return STOP[st.why] + (st.why === 'blocked' ? ': ' + o.plisio.settleBlocked.reason : st.why === 'review' ? ': ' + o.plisio.review : '');
+    return v.shortfallOrderId === o.id ? 'Waiting: Plisio\'s balance no longer holds it (refunded or withdrawn?)' : 'Waiting to settle';
+  };
+  const actions = (o) => {
+    const st = v.stopped.find((x) => x.order === o)?.why;
+    const out = [];
+    if (st === 'fee') out.push(form(o, 'fee', 'Record fee', 'secondary', feeField));
+    if (st === 'blocked') out.push(form(o, 'allow', 'Allow settling', 'secondary'));
+    if (o.status === 'captured' && !st && v.shortfallOrderId === o.id && !o.plisio.withdrawnConfirmed) out.push(form(o, 'withdrawn', 'I withdrew it: settle', 'secondary'));
+    out.push(form(o, 'refund', 'Record refund made in Plisio', 'danger'));
+    return out.join('');
+  };
+  const orderRows = v.refundable.map((o) => `<tr><td>${esc(o.id)}</td><td>${esc(usd(Number(o.totalCents || o.priceCents)))} · ${esc(o.cryptoCoin || '')}</td><td>${t(o.createdAt)}</td><td>${esc(state(o))}</td><td>${actions(o)}</td></tr>`).join('');
+  return `<section class="panel" id="plisio-settlement"><div class="panel-head"><div><h3>Plisio settlement</h3><span>A confirmed crypto payment counts as settled while the settled money left at Plisio stays within your limit and Plisio's balance still holds it. Withdraw at most the settled money counted at Plisio; waiting payments then settle oldest first. If you refund a payment in Plisio, record it here: its Tokens are taken back (spent Tokens become a debt with a payment hold).</span></div></div>
       <div class="table-wrap"><table class="sec-table"><tbody>${rows.map(([a, b]) => `<tr><th>${esc(a)}</th><td>${b}</td></tr>`).join('')}</tbody></table></div>
       ${orderRows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>State</th><th></th></tr></thead><tbody>${orderRows}</tbody></table></div>` : ''}</section>`;
 }

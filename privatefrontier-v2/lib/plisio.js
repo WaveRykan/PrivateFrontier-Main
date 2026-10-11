@@ -388,18 +388,28 @@ function applyAnswer(db, payments, a, nowMs) {
 // waiting payments settle, oldest first. If Plisio cannot be read, nothing settles.
 const capCents = (db) => Math.max(0, Math.round(Number(require('./financeAdmin').settings(db).plisioHeldCapCents) || 0));
 const netOf = (o) => Number(o.totalCents || o.priceCents) - Number(o.feeBookedCents || 0);
-// Payments that may settle: confirmed, not settled, and not stopped by the owner ("refunded or
-// returned by hand", settleHold) or by a refused settlement (settleBlocked).
-function waitingSettlement(db) {
-  return (db.finance?.orders || []).filter((o) => o.provider === 'plisio' && o.status === 'captured' && !o.settledAt && o.plisio?.txnId && !o.plisio.settleHold && !o.plisio.settleBlocked && !o.plisio.review)
-    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)));
+const isOwner = (u) => Boolean(u) && require('./roles').isOwner(u);
+const cleanReason = (r) => String(r || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+// Confirmed Plisio payments not settled yet (credited, not refunded), oldest first.
+function unsettled(db) {
+  return (db.finance?.orders || []).filter((o) => o.provider === 'plisio' && o.status === 'captured' && !o.settledAt && o.plisio?.txnId)
+    // Stable sort: orders created in the same millisecond keep the order they were made in.
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
 }
+// Why a confirmed payment may not settle yet, or null. Its Token credit is never touched.
+//   fee: Plisio's commission is not known (a fee TokenBlox paid would be counted as money it has);
+//   review / blocked: set aside for the owner.
+function settleStop(o) {
+  if (o.plisio.review) return 'review';
+  if (o.plisio.settleBlocked) return 'blocked';
+  if (o.plisio.fee?.status !== 'ok') return 'fee';
+  return null;
+}
+function waitingSettlement(db) { return unsettled(db).filter((o) => !settleStop(o)); }
 // The coin a confirmed payment left in the Plisio balance (Plisio's invoice_sum: the order's
-// value in the coin, after any commission), from its signed notice; 0 when unknown, which
-// only makes the limit stricter.
+// value in the coin, after any commission), from its signed notice, or null when unknown.
 function keptCoin(db, o) {
-  const v = units(o.plisio?.fee?.invoiceSum) ?? units(latestNotice(db, o, { paidOnly: true })?.invoiceSum);
-  return v === null ? 0n : v;
+  return units(o.plisio?.fee?.invoiceSum) ?? units(latestNotice(db, o, { paidOnly: true })?.invoiceSum);
 }
 // USD cents for an amount of one coin at Plisio's current price, rounded up.
 function usdCentsOf(entry, amount) {
@@ -431,21 +441,29 @@ async function heldAtPlisio(opts = {}) {
   }
   return Number.isSafeInteger(usdCents) ? { usdCents, coins } : null;
 }
-// Settled money left at Plisio if the oldest waiting payment settles: per coin, the balance less
-// the coin the other waiting payments left there, at today's price (never below 0 per coin).
-function countedAt(db, held, unsettled) {
+const coinOf = (o) => coin(o.cryptoCoin)?.psys;
+const keptSum = (db, list, c) => list.filter((o) => coinOf(o) === c).reduce((s, o) => s + (keptCoin(db, o) ?? 0n), 0n);
+// Settled money left at Plisio once `others` (payments still waiting) are taken out: per coin,
+// the balance less the coin they left there, at today's price (never below 0 per coin).
+function countedAt(db, held, others) {
   let cents = 0;
-  for (const c of held.coins) {
-    const left = units(c.balance) - unsettled.filter((o) => coin(o.cryptoCoin)?.psys === c.coin).reduce((s, o) => s + keptCoin(db, o), 0n);
-    cents += usdCentsOf(c, left);
-  }
+  for (const c of held.coins) cents += usdCentsOf(c, units(c.balance) - keptSum(db, others, c.coin));
   return cents;
 }
+// The oldest payment that may settle, and whether it can now. It must still be in Plisio's
+// balance: the coin of every payment still waiting must be there. A shortfall means money left
+// Plisio before it settled (a refund made by hand in Plisio, or a withdrawal of unsettled money);
+// nothing settles until the owner records the refund or confirms the withdrawal.
 function nextSettlement(db, held) {
   const waiting = waitingSettlement(db);
   if (!waiting.length || !held) return null;
+  const o = waiting[0], c = held.coins.find((x) => x.coin === coinOf(o));
+  if (!o.plisio.withdrawnConfirmed) {
+    const kept = keptCoin(db, o);
+    if (!c || kept === null || kept <= 0n || units(c.balance) < keptSum(db, waiting, c.coin)) return { order: o, fits: false, shortfall: true };
+  }
   const counted = countedAt(db, held, waiting.slice(1));
-  return { order: waiting[0], counted, fits: counted <= capCents(db) };
+  return { order: o, counted, fits: counted <= capCents(db) };
 }
 async function settleWaiting(loadDb, saveDb, opts = {}) {
   if (!configured()) return 0;
@@ -460,7 +478,7 @@ async function settleWaiting(loadDb, saveDb, opts = {}) {
   try { held = await heldAtPlisio(opts); } catch { held = null; }
   await security.serialize(async () => {
     const db = loadDb(), f = require('./financeAdmin').ensure(db);
-    f.plisioHeld = { at: new Date(nowMs).toISOString(), ok: Boolean(held), usdCents: held ? held.usdCents : null, coins: held ? held.coins : [], error: held ? null : 'Plisio\'s balance or rates could not be read; nothing was settled.' };
+    f.plisioHeld = { at: new Date(nowMs).toISOString(), ok: Boolean(held), usdCents: held ? held.usdCents : null, coins: held ? held.coins : [], error: held ? null : 'Plisio\'s balance or rates could not be read; nothing was settled.', shortfallOrderId: null };
     saveDb(db);
   });
   if (!held) return 0;
@@ -471,6 +489,13 @@ async function settleWaiting(loadDb, saveDb, opts = {}) {
     try {
       step = await security.serialize(async () => {
         const db = loadDb(), next = nextSettlement(db, held);
+        if (next?.shortfall) {
+          const o = next.order;
+          db.finance.plisioHeld.shortfallOrderId = o.id;
+          flagOwner(db, o, 'plisio_review', 'Order ' + o.id + ' has not settled: Plisio\'s ' + coinOf(o) + ' balance no longer holds the payments waiting to settle. If you refunded it in Plisio, record the refund in Admin → Finance → Plisio settlement; if you withdrew it, confirm the withdrawal there.');
+          saveDb(db);
+          return { done: true };
+        }
         if (!next || !next.fits) return { done: true };
         const o = next.order, n = Number(o.plisio.settleAttempt || 0);
         const r = payments.applyVerified(db, 'plisio', { provider: 'plisio', eventId: 'plisio:' + o.plisio.txnId + ':settled' + (n ? ':' + n : ''), type: 'settled', orderId: o.id, txnId: o.plisio.txnId, amountCents: Number(o.totalCents || o.priceCents), currency: 'USD', feeCents: Number(o.feeBookedCents || 0) }, nowMs);
@@ -498,27 +523,88 @@ async function settleWaiting(loadDb, saveDb, opts = {}) {
   }
   return settled;
 }
-// The owner stops a payment from settling (refunded or returned by hand in Plisio), or allows
-// it again (also after a refused settlement). Owner only; the route also needs a fresh two-step
-// code. Audited.
-function setSettleHold(db, actor, orderId, action, reason) {
-  if (!actor || !require('./roles').isOwner(actor)) return { error: 'Only the owner can change Plisio settlement.' };
-  const o = (db.finance?.orders || []).find((x) => x.id === orderId && x.provider === 'plisio');
-  if (!o || o.status !== 'captured' || o.settledAt) return { error: 'That Plisio payment is not waiting to settle.' };
-  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
-  if (why.length < 10) return { error: 'Write why (at least 10 characters).' };
-  const before = { settleHold: o.plisio.settleHold || null, settleBlocked: o.plisio.settleBlocked || null };
-  if (action === 'hold') o.plisio.settleHold = { at: new Date().toISOString(), byUserId: actor.id, reason: why.slice(0, 300) };
-  else if (action === 'allow') { delete o.plisio.settleHold; if (o.plisio.settleBlocked) { delete o.plisio.settleBlocked; o.plisio.settleAttempt = Number(o.plisio.settleAttempt || 0) + 1; } }
-  else return { error: 'Unknown action.' };
-  require('./store').audit(db, { actorUserId: actor.id, action: 'finance_plisio_settlement_' + action, targetType: 'order', targetId: o.id, reason: why, before, after: { settleHold: o.plisio.settleHold || null, settleBlocked: o.plisio.settleBlocked || null } });
+
+// ---------------- owner actions (Admin → Finance → Plisio settlement; owner + two-step code) ----------------
+// Each is audited and raises a security event. Plisio is never called: refunds and withdrawals
+// are made by hand in Plisio's dashboard and only recorded here.
+const REFUNDABLE = ['captured', 'settled', 'cleared', 'dispute_won'];
+function plisioOrder(db, orderId) { return (db.finance?.orders || []).find((x) => x.id === orderId && x.provider === 'plisio' && x.plisio?.txnId) || null; }
+function ownerAudit(db, actor, action, o, why, before, after) {
+  require('./store').audit(db, { actorUserId: actor.id, action: 'finance_plisio_' + action, targetType: 'order', targetId: o.id, reason: why, before, after });
+  require('./security').logEvent(db, { type: 'finance_plisio_' + action, severity: 'high', userId: o.userId, detail: '@' + actor.username + ' ' + action.replace(/_/g, ' ') + ' for order ' + o.id + ': ' + why });
+}
+// A refund the owner made by hand in Plisio, for the order's full total. It goes through the
+// same refund path as every provider (payments.applyVerified → reverseOrder): the order's own
+// Tokens come back first (clearing or usable), then only final Tokens, never another purchase's
+// clearing Tokens; anything spent becomes a debt plus a payment hold. Clearing or settled money
+// at Plisio goes down by the total. Once per order (event plisio:<txn>:refunded); a refunded
+// order never settles.
+function recordManualRefund(db, actor, orderId, reason, nowMs = Date.now()) {
+  if (!isOwner(actor)) return { error: 'Only the owner can record a Plisio refund.' };
+  const o = plisioOrder(db, orderId);
+  if (!o) return { error: 'Plisio order not found.' };
+  if (o.status === 'refunded') return { error: 'This refund is already recorded.' };
+  if (!REFUNDABLE.includes(o.status)) return { error: 'Only a paid Plisio order can be refunded (this one is ' + o.status + ').' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write what you refunded in Plisio (at least 10 characters).' };
+  const before = { status: o.status, settledAt: o.settledAt || null };
+  const r = require('./payments').applyVerified(db, 'plisio', { provider: 'plisio', eventId: 'plisio:' + o.plisio.txnId + ':refunded', type: 'refunded', orderId: o.id, txnId: o.plisio.txnId, amountCents: Number(o.totalCents || o.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
+  if (!r.applied) return { error: r.duplicate ? 'This refund is already recorded.' : 'The refund could not be recorded: ' + String(r.error || 'refused') };
+  o.plisio.manualRefund = { at: new Date(nowMs).toISOString(), byUserId: actor.id, reason: why.slice(0, 300) };
+  const x = (db.finance.exposures || []).find((e) => e.orderId === o.id);
+  ownerAudit(db, actor, 'manual_refund', o, why, before, { status: o.status, owedTokens: x ? x.tokens : 0 });
+  return { ok: true, order: o, exposure: x || null };
+}
+// Plisio's commission for a payment whose figures were unclear (fee "unknown"), as the owner
+// reads it in Plisio: TokenBlox's own cost in cents (0 when the buyer paid it on top). Booked
+// once like an automatic fee; the payment may then settle.
+function resolveFee(db, actor, orderId, feeDollars, reason, nowMs = Date.now()) {
+  if (!isOwner(actor)) return { error: 'Only the owner can record a Plisio fee.' };
+  const o = plisioOrder(db, orderId);
+  if (!o || o.status !== 'captured') return { error: 'That Plisio payment is not waiting to settle.' };
+  if (o.plisio.fee?.status === 'ok') return { error: 'This payment\'s fee is already recorded.' };
+  const total = Number(o.totalCents || o.priceCents), raw = String(feeDollars ?? '').trim();
+  const cents = /^\d+(\.\d{1,2})?$/.test(raw) ? Math.round(Number(raw) * 100) : NaN;
+  if (!Number.isSafeInteger(cents) || cents < 0 || cents >= total) return { error: 'Enter TokenBlox\'s part of Plisio\'s fee in dollars, from 0 up to less than the order total.' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write where the figure comes from (at least 10 characters).' };
+  const before = { fee: o.plisio.fee || null };
+  if (cents > 0) require('./journal').post(db, { kind: 'payment_fee', idemKey: 'order:' + o.id + ':fee', refs: { orderId: o.id, provider: 'plisio' }, lines: [{ account: 'expense:provider_fees', currency: 'USD', amount: cents }, { account: 'provider:plisio:clearing', currency: 'USD', amount: -cents }] });
+  o.plisio.fee = { status: 'ok', payer: cents > 0 ? 'shop' : 'client_or_none', feeCents: cents, buyerFeeCents: null, source: 'owner', invoiceSum: o.plisio.fee?.invoiceSum || null, at: new Date(nowMs).toISOString(), byUserId: actor.id };
+  o.feeBookedCents = cents;
+  o.feeCents = cents;
+  require('./economy').recordOrderMargin(db, o, { settlementCents: total - cents - Number(o.taxCents || 0), source: 'plisio_owner_fee' });
+  ownerAudit(db, actor, 'fee_recorded', o, why, before, { feeCents: cents });
   return { ok: true, order: o };
 }
-// For Admin → Finance: the limit, Plisio's last balance check and the payments waiting.
+// The owner confirms that a waiting payment's money left Plisio because they withdrew it (not a
+// refund), so it may settle without the balance check; or allows a payment whose settlement was
+// refused to try again.
+function confirmSettlement(db, actor, orderId, action, reason) {
+  if (!isOwner(actor)) return { error: 'Only the owner can change Plisio settlement.' };
+  const o = plisioOrder(db, orderId);
+  if (!o || o.status !== 'captured' || o.settledAt) return { error: 'That Plisio payment is not waiting to settle.' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write why (at least 10 characters).' };
+  const before = { withdrawnConfirmed: o.plisio.withdrawnConfirmed || null, settleBlocked: o.plisio.settleBlocked || null };
+  if (action === 'withdrawn') {
+    if (o.plisio.withdrawnConfirmed) return { error: 'Already confirmed.' };
+    o.plisio.withdrawnConfirmed = { at: new Date().toISOString(), byUserId: actor.id, reason: why.slice(0, 300) };
+  } else if (action === 'allow') {
+    if (!o.plisio.settleBlocked) return { error: 'This payment is not set aside.' };
+    delete o.plisio.settleBlocked;
+    o.plisio.settleAttempt = Number(o.plisio.settleAttempt || 0) + 1;
+  } else return { error: 'Unknown action.' };
+  ownerAudit(db, actor, 'settlement_' + action, o, why, before, { withdrawnConfirmed: o.plisio.withdrawnConfirmed || null, settleBlocked: o.plisio.settleBlocked || null });
+  return { ok: true, order: o };
+}
+// For Admin → Finance: the limit, Plisio's last balance check, the payments waiting or stopped,
+// and recent paid payments (for recording a refund made in Plisio).
 function settlementView(db) {
   const waiting = waitingSettlement(db), held = db.finance?.plisioHeld || null;
-  const stopped = (db.finance?.orders || []).filter((o) => o.provider === 'plisio' && o.status === 'captured' && !o.settledAt && o.plisio && (o.plisio.settleHold || o.plisio.settleBlocked || o.plisio.review));
-  return { capCents: capCents(db), held, waiting, stopped, waitingCount: waiting.length, waitingCents: waiting.reduce((s, o) => s + netOf(o), 0), countedCents: held?.ok ? countedAt(db, held, waiting) : null, settledBookedCents: require('./journal').balance(db, 'provider:plisio:settled') };
+  const stopped = unsettled(db).filter((o) => settleStop(o)).map((o) => ({ order: o, why: settleStop(o) }));
+  const refundable = (db.finance?.orders || []).filter((o) => o.provider === 'plisio' && REFUNDABLE.includes(o.status) && o.plisio?.txnId).slice(-50).reverse();
+  return { capCents: capCents(db), held, waiting, stopped, refundable, shortfallOrderId: held?.shortfallOrderId || null, waitingCount: waiting.length, waitingCents: waiting.reduce((s, o) => s + netOf(o), 0), countedCents: held?.ok ? countedAt(db, held, waiting) : null, settledBookedCents: require('./journal').balance(db, 'provider:plisio:settled') };
 }
 
 function flagOwner(db, order, type, detail) {
@@ -529,4 +615,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { setSettleHold, heldAtPlisio, settleWaiting, waitingSettlement, settlementView, reconcileFee, bookFee, COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };
+module.exports = { recordManualRefund, resolveFee, confirmSettlement, heldAtPlisio, settleWaiting, waitingSettlement, settlementView, reconcileFee, bookFee, COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };

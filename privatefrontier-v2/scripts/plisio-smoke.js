@@ -428,11 +428,11 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       const html = String(require('../lib/financehtml').financePage(db, U(db, OWNER), {}));
       ok(html.includes('Plisio settlement') && html.includes('plisioHeldCapCents'), 'Admin → Finance shows the panel and the limit setting');
       ok(!html.includes('&lt;time'), 'the check time is shown as a time, not as escaped markup (review L4)');
-      ok(html.includes('/admin/finance/plisio/orders/' + B.id + '/hold'), 'a waiting payment can be stopped from settling');
+      ok(html.includes('/admin/finance/plisio/orders/' + B.id + '/refund') && html.includes('/admin/finance/plisio/orders/' + A.id + '/refund'), 'a refund made in Plisio can be recorded for waiting and settled payments');
       api.balances.USDT = '20.000000';
       await runSync(db, api, t0 + 60000);
       eq(B.status, 'captured', 'still waiting (nothing was withdrawn; and Plisio is asked at most every 2 minutes)');
-      api.balances.USDT = '5.000000'; // the owner withdrew 15 USDT to their own wallet
+      api.balances.USDT = '10.000000'; // the owner withdrew the $10 settled at Plisio to their own wallet
       await runSync(db, api, t0 + 3 * 60000);
       eq([B.status, USD(db, 'provider:plisio:settled'), USD(db, 'provider:plisio:clearing')], ['cleared', 2000, 0], 'after the withdrawal the waiting payment settles');
       eq(finance.poolBalances(db, OWNER.id).funded, 2000);
@@ -451,29 +451,106 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       eq(o.status, 'captured', 'a zero rate is unreadable too');
       books(db, 'Plisio unreachable');
     }
-    // Review M2: a payment the owner refunded by hand in Plisio never settles once marked.
+    // Owner review (12 Oct) 1: a payment whose Plisio fee is unknown keeps its Tokens but never
+    // settles until the fee is recorded (a TokenBlox-paid fee would otherwise count as money).
     {
       const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
-      const o = await paidUsdt(db, api);
+      const o = await paidUsdt(db, api, { source_rate: undefined, invoice_sum: '9.500000', invoice_commission: '0.500000', invoice_total_sum: '10.000000' });
+      api.balances.USDT = '9.500000';
       const t0 = Date.now();
-      await runSync(db, api, t0); // credited, but Plisio's balance reads 0 (the owner refunded it by hand)…
-      eq(o.status, 'cleared', 'with nothing counted at Plisio the first one settles');
-      ok(/not waiting/.test(plisio.setSettleHold(db, U(db, OWNER), o.id, 'hold', 'Refunded by hand in Plisio').error), 'a settled payment cannot be stopped');
-      // …so in this test it would already have settled (nothing counted at Plisio): use a new one.
-      const o2 = await paidUsdt(db, api);
-      await runSync(db, api, t0 + 60000); // credits o2; the balance is not read again within 2 minutes
-      eq(o2.status, 'captured');
-      eq(plisio.setSettleHold(db, U(db, PLAYER), o2.id, 'hold', 'Refunded by hand in Plisio').error, 'Only the owner can change Plisio settlement.', 'owner only');
-      ok(/at least 10/.test(plisio.setSettleHold(db, U(db, OWNER), o2.id, 'hold', 'short').error), 'a reason is required');
-      ok(plisio.setSettleHold(db, U(db, OWNER), o2.id, 'hold', 'Refunded by hand in Plisio, ticket 7').ok);
+      await runSync(db, api, t0);
+      eq([o.status, o.plisio.fee.status, finance.poolBalances(db, OWNER.id).funded_pending, USD(db, 'provider:plisio:settled')], ['captured', 'unknown', 1000, 0], 'credited, fee unknown, not settled');
+      eq(plisio.settlementView(db).stopped.map((x) => x.why), ['fee'], 'shown as stopped: fee unknown');
+      eq(plisio.resolveFee(db, U(db, PLAYER), o.id, '0.50', 'Plisio shows 0.50 USDT commission').error, 'Only the owner can record a Plisio fee.', 'owner only');
+      ok(/less than the order total/.test(plisio.resolveFee(db, U(db, OWNER), o.id, '10', 'Plisio shows 10 USDT commission').error), 'a fee must be below the total');
+      ok(plisio.resolveFee(db, U(db, OWNER), o.id, '0.50', 'Plisio shows 0.50 USDT commission paid by the shop').ok);
+      ok(/already recorded/.test(plisio.resolveFee(db, U(db, OWNER), o.id, '0.50', 'Plisio shows 0.50 USDT commission paid by the shop').error), 'recorded once');
+      eq([USD(db, 'expense:provider_fees'), USD(db, 'provider:plisio:clearing'), o.feeBookedCents], [50, 950, 50], 'the fee is booked once');
       await runSync(db, api, t0 + 5 * 60000);
-      eq([o2.status, o2.settledAt || null], ['captured', null], 'the stopped payment never settles; its Tokens stay clearing');
-      ok(db.auditLog.some((e) => e.action === 'finance_plisio_settlement_hold' && e.targetId === o2.id), 'audited');
-      ok(plisio.setSettleHold(db, U(db, OWNER), o2.id, 'allow', 'Refund was cancelled, money is back').ok);
+      eq([o.status, USD(db, 'provider:plisio:settled'), USD(db, 'provider:plisio:clearing'), USD(db, 'expense:provider_fees')], ['cleared', 950, 0, 50], 'then it settles net of the fee, which is not booked twice');
+      eq(finance.poolBalances(db, OWNER.id).funded, 1000, 'the player keeps exactly the package\'s Tokens');
+      ok(db.auditLog.some((e) => e.action === 'finance_plisio_fee_recorded' && e.targetId === o.id), 'audited');
+      books(db, 'unknown fee then recorded');
+    }
+    // Owner review 2a: refunded in Plisio before it settled. Plisio's balance no longer holds it,
+    // so it never settles (the race), and recording the refund takes its clearing Tokens back.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await paidUsdt(db, api); api.balances.USDT = '0'; // refunded in Plisio's dashboard
+      const t0 = Date.now();
+      await runSync(db, api, t0);
+      eq([o.status, USD(db, 'provider:plisio:settled'), db.finance.plisioHeld.shortfallOrderId], ['captured', 0, o.id], 'not settled: Plisio\'s balance no longer holds it');
+      ok((db.finance.riskFlags || []).some((f) => f.type === 'plisio_review' && /no longer holds/.test(f.detail)), 'the owner is told');
+      ok(String(require('../lib/financehtml').financePage(db, U(db, OWNER), {})).includes('no longer holds it'), 'the panel says so');
+      eq(plisio.recordManualRefund(db, U(db, PLAYER), o.id, 'Refunded by hand in Plisio').error, 'Only the owner can record a Plisio refund.', 'owner only');
+      ok(/at least 10/.test(plisio.recordManualRefund(db, U(db, OWNER), o.id, 'short').error), 'a reason is required');
+      const r = plisio.recordManualRefund(db, U(db, OWNER), o.id, 'Refunded 10 USDT by hand in Plisio, ticket 7');
+      ok(r.ok && !r.exposure, 'recorded; nothing owed');
+      eq([o.status, finance.poolBalances(db, OWNER.id).funded_pending, USD(db, 'provider:plisio:clearing'), journal.balance(db, 'player:' + OWNER.id + ':token_backing')], ['refunded', 0, 0, 0], 'the clearing Tokens and their backing went back with the money');
+      eq(plisio.recordManualRefund(db, U(db, OWNER), o.id, 'Refunded 10 USDT by hand in Plisio, again').error, 'This refund is already recorded.', 'a second click changes nothing');
       api.balances.USDT = '10.000000';
-      await runSync(db, api, t0 + 10 * 60000);
-      eq(o2.status, 'cleared', 'allowed again, it settles');
-      books(db, 'stopped by the owner');
+      await runSync(db, api, t0 + 5 * 60000);
+      eq([o.status, USD(db, 'provider:plisio:settled'), db.finance.paymentEvents.filter((e) => e.type === 'refunded').length], ['refunded', 0, 1], 'a refunded payment never settles; one refund');
+      ok(db.auditLog.some((e) => e.action === 'finance_plisio_manual_refund' && e.targetId === o.id), 'audited');
+      books(db, 'refund before settlement');
+    }
+    // Owner review 2b: refunded after it settled (usable Tokens). The settled money goes down.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await paidUsdt(db, api); api.balances.USDT = '10.000000';
+      await runSync(db, api);
+      eq([o.status, finance.poolBalances(db, OWNER.id).funded], ['cleared', 1000]);
+      const r = plisio.recordManualRefund(db, U(db, OWNER), o.id, 'Refunded 10 USDT by hand in Plisio after it settled');
+      ok(r.ok && !r.exposure);
+      eq([o.status, finance.poolBalances(db, OWNER.id).funded, USD(db, 'provider:plisio:settled'), journal.balance(db, 'player:' + OWNER.id + ':token_backing')], ['refunded', 0, 0, 0], 'the usable Tokens and the settled money go back');
+      ok(/already recorded/.test(plisio.recordManualRefund(db, U(db, OWNER), o.id, 'Refunded 10 USDT by hand in Plisio after it settled').error), 'once');
+      books(db, 'refund after settlement');
+    }
+    // Owner review 2c: Tokens usable at once (business funds covered them), partly spent, while
+    // another Plisio purchase is still clearing: the agreed hybrid rule applies.
+    {
+      const db = world(), api = fakeApi();
+      require('./helpers/fund').fundBusiness(db, 100);
+      const A = await paidUsdt(db, api);
+      await runSync(db, api);
+      ok(A.instant, 'A was usable at once');
+      ok(economy.sell(db, U(db, OWNER), { sku: 'item:test:hat', name: 'Test hat', priceCents: 700, category: 'shop', payWith: 'tokens', testOverride: true, deliver: () => {} }).ok, 'spent 7');
+      db.finance.fundingSources = []; // later purchases are not covered by business funds
+      journal.post(db, { kind: 'test_withdraw_capital', lines: [{ account: 'provider:testpay:settled', currency: 'USD', amount: -10000 }, { account: 'equity:owner_capital', currency: 'USD', amount: 10000 }] });
+      const B = await paidUsdt(db, api);
+      await runSync(db, api, Date.now() + 5 * 60000);
+      ok(!B.instant && B.status === 'captured', 'B is still clearing');
+      const r = plisio.recordManualRefund(db, U(db, OWNER), A.id, 'Refunded A by hand in Plisio, ticket 9');
+      ok(r.ok && r.exposure && r.exposure.tokens === 700, '3 final Tokens taken, 7 owed');
+      eq(finance.poolBalances(db, OWNER.id), { promo: 0, funded_pending: 1000, funded: 0 }, 'B\'s clearing Tokens are never taken (hybrid rule)');
+      ok(payments.onHold(db, OWNER.id), 'payment hold while 7 are owed');
+      ok(/already recorded/.test(plisio.recordManualRefund(db, U(db, OWNER), A.id, 'Refunded A by hand in Plisio, ticket 9').error), 'no double recovery');
+      books(db, 'refund of instant Tokens partly spent');
+    }
+    // Refund of a payment where TokenBlox paid Plisio's fee: the buyer gets the full $10 back, so
+    // the $0.50 fee stays TokenBlox's cost and Plisio's clearing money ends $0.50 lower.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await paidUsdt(db, api, { source_rate: '1.000000', invoice_sum: '9.500000', invoice_commission: '0.500000', invoice_total_sum: '10.000000' });
+      api.balances.USDT = '0';
+      await runSync(db, api);
+      eq([o.status, o.feeBookedCents, USD(db, 'provider:plisio:clearing')], ['captured', 50, 950]);
+      ok(plisio.recordManualRefund(db, U(db, OWNER), o.id, 'Refunded the full 10 USDT by hand in Plisio').ok);
+      eq([USD(db, 'provider:plisio:clearing'), USD(db, 'expense:provider_fees'), finance.poolBalances(db, OWNER.id).funded_pending], [-50, 50, 0], 'full refund: the fee stays a cost, the Tokens go back');
+      books(db, 'refund with a TokenBlox-paid fee');
+    }
+    // A payment refunded in Plisio but withdrawn instead (the owner confirms): it may settle.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await paidUsdt(db, api); api.balances.USDT = '0';
+      const t0 = Date.now();
+      await runSync(db, api, t0);
+      eq(o.status, 'captured');
+      ok(plisio.confirmSettlement(db, U(db, OWNER), o.id, 'withdrawn', 'I withdrew all 10 USDT to my wallet').ok);
+      ok(/Already/.test(plisio.confirmSettlement(db, U(db, OWNER), o.id, 'withdrawn', 'I withdrew all 10 USDT to my wallet').error), 'once');
+      await runSync(db, api, t0 + 5 * 60000);
+      eq(o.status, 'cleared', 'confirmed withdrawal: it settles');
+      books(db, 'withdrawal confirmed');
     }
     // Review M3: waiting payments are valued in coin at today's price, so a falling BTC price
     // never lets settled money at Plisio pass the limit.
@@ -497,7 +574,7 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       const t0 = Date.now();
       try { await runSync(db, api, t0); } finally { payments.applyVerified = av; }
       eq([A.status, B.status, A.plisio.settleBlocked?.reason], ['captured', 'cleared', 'test: refused'], 'A is set aside, B settles');
-      ok(plisio.setSettleHold(db, U(db, OWNER), A.id, 'allow', 'Checked in Plisio, all fine').ok);
+      ok(plisio.confirmSettlement(db, U(db, OWNER), A.id, 'allow', 'Checked in Plisio, all fine').ok);
       await runSync(db, api, t0 + 5 * 60000);
       eq([A.status, A.plisio.settleAttempt], ['cleared', 1], 'allowed again, it settles under a new event id');
       books(db, 'refused settlement');

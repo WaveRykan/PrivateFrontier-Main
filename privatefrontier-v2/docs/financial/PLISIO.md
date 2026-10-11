@@ -147,14 +147,28 @@ while the settled money still sitting at Plisio stays within your limit**:
 - **Order:** waiting payments settle oldest first. One that would push the money counted at
   Plisio over the limit waits, and so does every newer one.
 - **Withdrawals:** withdraw to your own wallet in Plisio's dashboard (TokenBlox never calls
-  Plisio's withdrawal API). Your Plisio balance drops, so waiting payments settle on the next
-  check. Withdrawn money stays in the books as settled Plisio money.
+  Plisio's withdrawal API), **at most the "Settled money counted at Plisio"** shown in Admin →
+  Finance. Your Plisio balance drops, so waiting payments settle on the next check. Withdrawn
+  money stays in the books as settled Plisio money.
+- **The balance must still hold a payment for it to settle:** for each coin, Plisio's balance must
+  cover the coin of every payment still waiting. If it does not, money left Plisio before it
+  settled (a refund made by hand, or a withdrawal of unsettled money), so nothing settles and you
+  are told. Record the refund (below), or, if you withdrew it, press "I withdrew it: settle"
+  (owner + two-step code, reason, audited).
+- **Fee must be known:** a payment whose Plisio fee could not be worked out keeps its Tokens
+  (clearing) but never settles until you record the fee you see in Plisio ("Record fee": TokenBlox's
+  part in dollars, 0 if the buyer paid it; owner + two-step code, reason, audited; booked once).
 - **Plisio unreachable** or a rate/balance missing: nothing settles (fail closed); Admin →
   Finance → Plisio settlement says why.
-- **A payment you refunded by hand in Plisio:** mark it in Admin → Finance → Plisio settlement
-  ("Don't settle", owner + two-step code, with a reason, audited) and it never settles; "Allow
-  settling" undoes that. A payment whose settlement is refused is set aside the same way (the
-  ones behind it still settle) until you allow it again.
+- **A payment you refunded by hand in Plisio:** press "Record refund made in Plisio" on it in
+  Admin → Finance → Plisio settlement (owner + two-step code, reason, audited; works before or
+  after it settled). It goes through the normal refund path for the order's full total: the
+  order's own Tokens come back first (clearing or usable), then only final Tokens, never another
+  purchase's clearing Tokens; Tokens already spent become a debt with a payment hold, collected
+  under the usual refund rule. The money at Plisio (clearing or settled) goes down by the total;
+  a fee TokenBlox paid stays its cost. Recorded once; a refunded payment never settles.
+- **Refused settlement:** set aside (the ones behind it still settle) until you press "Allow
+  settling".
 - **Fees:** a fee TokenBlox paid was already booked when the payment was credited; settlement
   moves only the rest (`order.feeBookedCents`).
 
