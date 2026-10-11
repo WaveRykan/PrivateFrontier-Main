@@ -278,6 +278,11 @@ function normalizeDb(db) {
         for (const message of request.messages) if (!message.authorUserId && message.authorRole === 'user' && String(message.authorDiscordId || '') === String(owner.discordId)) message.authorUserId = owner.id;
       }
     }
+    // A reopen request decided on its Discord card before the website could decide them (only
+    // website decisions carry reviewedByUserId): the bot already updated that card, so it is
+    // never queued for a "decided on the website" card update.
+    const rr = request.reopenRequest;
+    if (rr && rr.status !== 'pending' && rr.discordReviewMessageId && !rr.discordReviewClosedAt && !rr.reviewedByUserId) rr.discordReviewClosedAt = rr.reviewedAt || new Date(0).toISOString();
     if (!request.status) request.status = 'open';
     if (request.status === 'closed') request.status = 'resolved';
     if (!request.discordChannelId && request.discordThreadId) request.discordChannelId = request.discordThreadId;

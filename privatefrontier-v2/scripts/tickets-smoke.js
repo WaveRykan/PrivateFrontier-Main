@@ -596,6 +596,21 @@ function check(label, fn) { checks++; try { fn(); } catch (err) { err.message = 
     }
   }
 
+  // Reopen requests decided on the Discord card before the website could decide them keep their
+  // card as it is: they are never queued as "decided on the website" (bot outbox).
+  {
+    const st = lib('store.js');
+    const mk = (id, rr) => ({ id, status: 'open', messages: [], reopenRequest: { status: 'approved', discordReviewMessageId: '1234567890123', reviewedByDiscordId: '9876543210123', reviewedAt: '2026-10-01T10:00:00.000Z', ...rr } });
+    const d = st.defaultDb();
+    d.supportRequests.push(mk('sup_old', {}), mk('sup_site', { reviewedByUserId: 'usr_x' }), mk('sup_pend', { status: 'pending', reviewedAt: null }));
+    st.normalizeDb(d);
+    const byId = (id) => d.supportRequests.find((r) => r.id === id).reopenRequest;
+    assert.equal(byId('sup_old').discordReviewClosedAt, '2026-10-01T10:00:00.000Z', 'an old Discord-card decision is not sent to the bot again');
+    assert.ok(!byId('sup_site').discordReviewClosedAt, 'a website decision still updates its Discord card');
+    assert.ok(!byId('sup_pend').discordReviewClosedAt, 'a pending request is untouched');
+    checks += 3;
+  }
+
   // =========================================================================================
   // C. lib/supportFiles.js on its own: retries and the per-run limit.
   // =========================================================================================
