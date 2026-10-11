@@ -139,9 +139,9 @@ function users(db, n, extra = {}) {
 
 // 8, 9 and 10 run the real server (perf harness: throwaway copy, preview dummy data, random port).
 (async () => {
-  const { sandbox, startServer, stopServer, client, wait: sleep } = require('./perf/harness');
+  const { sandbox, startServer, stopServer, client, wait: sleep, randomPort: port } = require('./perf/harness');
   const seedInto = (dir) => require(path.join(__dirname, '..', 'preview', 'seed.js'))(dir);
-  const port = () => 20000 + Math.floor(Math.random() * 20000);
+  // Ports below the system's outgoing range (32768+), like every other server test.
   const msgOf = (r) => decodeURIComponent((String(r.location).match(/msg=([^&#]*)/) || [])[1] || '').replace(/\+/g, ' ');
   const filler = (n, ownerId, otherId) => ({ id: 'team_' + n.toString(16).padStart(16, '0'), name: 'Filler ' + n, ownerId, memberIds: [ownerId, otherId], roles: { [ownerId]: 'owner', [otherId]: 'member' }, activity: [], maxMembers: 2, createdAt: iso() });
 
