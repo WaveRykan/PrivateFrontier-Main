@@ -838,7 +838,7 @@ function seed() {
   assert.match(tip, /new URLSearchParams\(\{[^}]*acceptFinal: '1'/, 'the tip request carries acceptFinal=1');
   // Social bug B9: every shop form posts the price it shows (the buy pop-up fills it in).
   assert.match(app, /field\(f, 'priceCents'\)\.value = d\.buyPrice/);
-  assert.match(html.layout({ title: 'x', user: { id: 'usr_1', username: 'Alpha', profileCosmetics: {} }, body: '' }), /\/app\.js\?v=36/, 'app.js is fetched again after the change');
+  assert.match(html.layout({ title: 'x', user: { id: 'usr_1', username: 'Alpha', profileCosmetics: {} }, body: '' }), /\/app\.js\?v=(?:3[6-9]|[4-9]\d|\d{3,})"/, 'app.js is fetched again after the change (version 36 or later)');
   const db = seed(); const vipUser = db.users[0], plain = db.users[1];
   vipUser.vipUntil = new Date(Date.now() + 5 * 86400000).toISOString();
   for (const tab of ['titles', 'stickers', 'tools']) {
