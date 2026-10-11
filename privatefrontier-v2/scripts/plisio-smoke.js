@@ -597,6 +597,26 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       eq([btc.status, usdt.status], ['cleared', 'cleared'], 'confirmed withdrawal: nothing is short any more, both settle');
       books(db, 'shortfall in another coin, withdrawal confirmed');
     }
+    // Owner review (13 Oct): a payment confirmed as withdrawn is not in Plisio's balance, so it is
+    // not subtracted from it either. A ($10, held) and B ($10, withdrawn), balance $10, limit $5:
+    // settling A would leave $10 of settled money at Plisio, over the limit, so A waits.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 500;
+      const A = await paidUsdt(db, api), B = await paidUsdt(db, api);
+      api.balances.USDT = '10.000000';
+      const t0 = Date.now();
+      await runSync(db, api, t0);
+      eq([A.status, B.status], ['captured', 'captured'], 'both credited; the $10 balance does not hold both');
+      ok(plisio.confirmSettlement(db, U(db, OWNER), B.id, 'withdrawn', 'I withdrew B\'s 10 USDT to my wallet').ok, 'B confirmed withdrawn');
+      await runSync(db, api, t0 + 5 * 60000);
+      eq([A.status, B.status, USD(db, 'provider:plisio:settled')], ['captured', 'captured', 0], 'A does not settle: $10 would be left at Plisio, over the $5 limit (B, oldest first, waits behind it)');
+      eq(plisio.settlementView(db).countedCents, 0, 'nothing settled is counted at Plisio');
+      db.settings.finance.plisioHeldCapCents = 1000;
+      await runSync(db, api, t0 + 10 * 60000);
+      eq([A.status, B.status, USD(db, 'provider:plisio:settled')], ['cleared', 'cleared', 2000], 'with a $10 limit both settle: A is the $10 left at Plisio, B is in the owner\'s wallet');
+      eq(plisio.settlementView(db).countedCents, 1000, 'the $10 still at Plisio is counted, not B\'s withdrawn $10');
+      books(db, 'withdrawn payment not subtracted');
+    }
     // A payment refunded in Plisio but withdrawn instead (the owner confirms): it may settle.
     {
       const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;

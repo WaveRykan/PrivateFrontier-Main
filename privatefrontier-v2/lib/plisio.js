@@ -454,8 +454,11 @@ const keptSum = (db, list, c) => list.filter((o) => coinOf(o) === c).reduce((s, 
 // Settled money left at Plisio once `others` (payments still waiting) are taken out: per coin,
 // the balance less the coin they left there, at today's price (never below 0 per coin).
 function countedAt(db, held, others) {
+  // A payment the owner confirmed as withdrawn is no longer in the balance, so it is not taken
+  // out of it either.
+  const stillHeld = others.filter((o) => !o.plisio?.withdrawnConfirmed);
   let cents = 0;
-  for (const c of held.coins) cents += usdCentsOf(c, units(c.balance) - keptSum(db, others, c.coin));
+  for (const c of held.coins) cents += usdCentsOf(c, units(c.balance) - keptSum(db, stillHeld, c.coin));
   return cents;
 }
 // The oldest payment that may settle, and whether it can now. It must still be in Plisio's
