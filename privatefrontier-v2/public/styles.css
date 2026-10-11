@@ -6783,7 +6783,7 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
 @media(max-width:520px){.mr-join-buttons{grid-template-columns:1fr}.mr-join-btn,.mr-join-copy{min-height:48px!important;width:100%}}
 .mr-join-app{margin:0;font-size:12.5px;color:var(--ink-3);line-height:1.45}
 .mr-join-app a{display:inline-flex;align-items:center;min-height:32px;margin-right:6px;color:var(--neon);font-weight:700;text-decoration:underline;text-underline-offset:3px}
-/* Support: the website offers the four match types only, so the category cards sit 2 + 2. */
+/* Support: the category cards sit in two columns (desktops use three, see the end of the file). */
 .sp-form .support-category-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 /* Home first screen (owner pick, October 2026): the hero, the big Roblox card and the three How it
    works steps fit one screen under the top bar (60px, 56px on phones), with Discover at the bottom.
@@ -7034,3 +7034,6 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 .sp-tip-dots button::before{content:"";position:absolute;inset:-8px -3px}
 /* Player-card tip pop-up: the "tips are final" tick box sits between the question and the buttons */
 .tb-confirm .tip-final{display:flex!important;align-items:flex-start;margin:0 0 14px;line-height:1.45}
+/* Support fits one desktop screen again: every ticket category is back on the website form (nine
+   cards), so on desktops they sit 3 + 3 + 3 instead of five rows of two. Phones keep two columns. */
+@media (min-width:1001px){.sp-form .support-category-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
