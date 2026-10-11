@@ -561,6 +561,42 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       eq([USD(db, 'provider:plisio:clearing'), USD(db, 'expense:provider_fees'), finance.poolBalances(db, OWNER.id).funded_pending], [-50, 50, 0], 'full refund: the fee stays a cost, the Tokens go back');
       books(db, 'refund with a TokenBlox-paid fee');
     }
+    // Owner review (13 Oct): the balance check covers every coin, not only the oldest payment's.
+    // BTC (oldest) is fully held, but the waiting USDT payment is not (refunded or withdrawn in
+    // Plisio): nothing settles until the owner records the refund or confirms the withdrawal.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const btc = await ownerOrder(db, api, 'BTC');
+      plisio.receiveCallback(db, signed(callbackFor(btc, 'completed', '0.00016080')), {}, null);
+      api.ops.set(btc.plisio.txnId, { id: btc.plisio.txnId, status: 'completed' });
+      const usdt = await paidUsdt(db, api);
+      api.balances.BTC = '0.00016000'; api.balances.USDT = '0'; // all the BTC is there; the USDT is gone
+      const t0 = Date.now();
+      await runSync(db, api, t0);
+      eq([btc.status, usdt.status, btc.plisio.fee.status, usdt.plisio.fee.status], ['captured', 'captured', 'ok', 'ok'], 'both credited, fees known, neither settled');
+      eq([USD(db, 'provider:plisio:settled'), db.finance.plisioHeld.shortfallOrderId], [0, usdt.id], 'the BTC payment does not settle while USDT is short; the USDT payment is named');
+      ok(String(require('../lib/financehtml').financePage(db, U(db, OWNER), {})).includes('/admin/finance/plisio/orders/' + usdt.id + '/withdrawn'), 'the owner can act on the short USDT payment');
+      ok(plisio.recordManualRefund(db, U(db, OWNER), usdt.id, 'Refunded 10 USDT by hand in Plisio').ok, 'the owner records the USDT refund');
+      await runSync(db, api, t0 + 5 * 60000);
+      eq([btc.status, usdt.status, USD(db, 'provider:plisio:settled')], ['cleared', 'refunded', 1000], 'then the fully held BTC payment settles (the buyer paid its fee on top)');
+      books(db, 'shortfall in another coin');
+    }
+    // The same shortfall, but the owner confirms the USDT was withdrawn to their wallet: both settle.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const btc = await ownerOrder(db, api, 'BTC');
+      plisio.receiveCallback(db, signed(callbackFor(btc, 'completed', '0.00016080')), {}, null);
+      api.ops.set(btc.plisio.txnId, { id: btc.plisio.txnId, status: 'completed' });
+      const usdt = await paidUsdt(db, api);
+      api.balances.BTC = '0.00016000'; api.balances.USDT = '0';
+      const t0 = Date.now();
+      await runSync(db, api, t0);
+      eq([btc.status, usdt.status], ['captured', 'captured']);
+      ok(plisio.confirmSettlement(db, U(db, OWNER), usdt.id, 'withdrawn', 'I withdrew the 10 USDT to my wallet').ok);
+      await runSync(db, api, t0 + 5 * 60000);
+      eq([btc.status, usdt.status], ['cleared', 'cleared'], 'confirmed withdrawal: nothing is short any more, both settle');
+      books(db, 'shortfall in another coin, withdrawal confirmed');
+    }
     // A payment refunded in Plisio but withdrawn instead (the owner confirms): it may settle.
     {
       const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;

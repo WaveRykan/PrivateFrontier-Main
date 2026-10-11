@@ -465,10 +465,14 @@ function countedAt(db, held, others) {
 function nextSettlement(db, held) {
   const waiting = waitingSettlement(db);
   if (!waiting.length || !held) return null;
-  const o = waiting[0], c = held.coins.find((x) => x.coin === coinOf(o));
-  if (!o.plisio.withdrawnConfirmed) {
-    const kept = keptCoin(db, o);
-    if (!c || kept === null || kept <= 0n || units(c.balance) < keptSum(db, waiting, c.coin)) return { order: o, fits: false, shortfall: true };
+  const o = waiting[0];
+  // Every coin is checked, not only the oldest payment's: one short coin stops all settling. A
+  // payment the owner confirmed as withdrawn is no longer expected in the balance. The oldest
+  // payment that is not held (or whose coin amount is unknown) is the one named to the owner.
+  const expected = waiting.filter((x) => !x.plisio.withdrawnConfirmed);
+  for (const x of expected) {
+    const kept = keptCoin(db, x), c = held.coins.find((y) => y.coin === coinOf(x));
+    if (!c || kept === null || kept <= 0n || units(c.balance) < keptSum(db, expected, c.coin)) return { order: x, fits: false, shortfall: true };
   }
   const counted = countedAt(db, held, waiting.slice(1));
   return { order: o, counted, fits: counted <= capCents(db) };
