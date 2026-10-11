@@ -530,7 +530,14 @@ function shadowCheck() {
 let liveDb = null;
 let liveDbMtimeMs = 0;
 
+// An action cut off by the one-at-a-time lock (security.serialize) may not touch the database
+// again: its changes were dropped and the next action is already running.
+function refuseAbandoned() {
+  const task = require('./security').currentTask();
+  if (task && task.abandoned) throw Object.assign(new Error('This action took too long and was stopped. Nothing it changed was saved; please try again.'), { code: 'ACTION_ABANDONED', status: 503 });
+}
 function loadDb() {
+  refuseAbandoned();
   ensureDb();
   const mtimeMs = fs.statSync(DB_FILE).mtimeMs;
   if (liveDb && mtimeMs === liveDbMtimeMs) return liveDb;
@@ -559,6 +566,7 @@ function saveStats() {
 }
 
 function saveDb(db) {
+  refuseAbandoned();
   const startedAt = process.hrtime.bigint();
   ensureDb();
   const data = normalizeDb(db);

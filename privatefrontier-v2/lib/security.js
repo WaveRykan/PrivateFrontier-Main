@@ -15,6 +15,7 @@
 //   db.json, so editing balances by hand is detected.
 // - Integrity checker, security events with owner alerts, and automatic backups.
 const crypto = require('crypto');
+const { AsyncLocalStorage } = require('async_hooks');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -211,22 +212,39 @@ function readBody(req, maxBytes = 1_000_000, timeoutMs = 15000) {
   });
 }
 let queue = Promise.resolve();
-let queued = 0;
+let queued = 0, abandoned = 0;
+// Which queued action the running code belongs to (follows it across awaits).
+const taskContext = new AsyncLocalStorage();
 function serialize(fn, timeoutMs = 20000) {
   queued++;
+  const task = { abandoned: false };
   // Between two queued actions the server first handles waiting network work (new
   // connections, request bodies, page views, timers). Without this a long queue ran back to back
   // in one promise chain and the whole site stood still until it was empty (Release B). Actions
   // still run strictly one at a time.
   const run = queue.then(handleWaitingIo).then(() => new Promise((resolve, reject) => {
-    // A stuck handler never holds everyone else up for more than timeoutMs.
-    const timer = setTimeout(() => { console.error('[security] a request held the one-at-a-time lock for over ' + timeoutMs + ' ms; letting the next one run'); resolve(); }, timeoutMs);
-    Promise.resolve().then(fn).then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+    // A stuck handler never holds everyone else up for more than timeoutMs. It is cut off rather
+    // than left running next to the following action (audit, October 2026): what it changed in
+    // memory is dropped before the next action starts, and from then on it can no longer load or
+    // save the database (store.js loadDb/saveDb refuse), so it can never write half its work, or an
+    // old copy, over the next action's changes. A slow action that saved before the limit keeps
+    // what it saved.
+    const timer = setTimeout(() => {
+      task.abandoned = true;
+      abandoned++;
+      try { require('./store').discardUncommitted(); } catch {}
+      console.error('[security] an action held the one-at-a-time lock for over ' + timeoutMs + ' ms; it was stopped and its unsaved changes dropped');
+      resolve();
+    }, timeoutMs);
+    Promise.resolve().then(() => taskContext.run(task, fn)).then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
   })).finally(() => { queued--; });
   queue = run.catch(() => {});
   return run;
 }
 function queueLength() { return queued; }
+// The queued action the calling code belongs to, or null outside one (page views).
+function currentTask() { return taskContext.getStore() || null; }
+function abandonedCount() { return abandoned; }
 // Node takes in only one new connection per turn of its event loop, and while actions are queued
 // every turn also runs one action, so visitors arriving on a new connection (page views too)
 // waited in the system's connection queue behind every queued action (measured: ~1 connection
@@ -630,7 +648,7 @@ function discordAccountCreatedAt(discordId) {
 
 module.exports = { crossSiteNavigation,
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
-  filterRequest, sameOriginRequest, readBody, serialize, queueLength, connectionCount, logEvent, sealLedger, verifyLedger, entrySeal,
+  filterRequest, sameOriginRequest, readBody, serialize, queueLength, currentTask, abandonedCount, connectionCount, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
   networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger, resealAllowed, derivedKey,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders

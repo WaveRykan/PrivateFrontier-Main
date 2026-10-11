@@ -733,7 +733,7 @@ async function handler(req, res) {
     // socket address alone would show the details to everyone.
     const visitor = security.clientIp(req);
     const fromInside = Boolean(visitor) && security.isPrivateAddress(visitor) && !req.headers['x-forwarded-for'] && !req.headers['cf-connecting-ip'];
-    return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength(), inFlight, admitted: postsAdmitted, abandoned: abandonedPosts, actionMs: Math.round(actionMsAvg), rssMb: Math.round(process.memoryUsage().rss / 1048576), saves: require('./lib/store').saveStats(), slowRoutes: slowRoutes(5) } : { ok: true });
+    return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength(), inFlight, admitted: postsAdmitted, abandoned: abandonedPosts, stoppedActions: security.abandonedCount(), actionMs: Math.round(actionMsAvg), rssMb: Math.round(process.memoryUsage().rss / 1048576), saves: require('./lib/store').saveStats(), slowRoutes: slowRoutes(5) } : { ok: true });
   }
 
   // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click.
@@ -2951,8 +2951,9 @@ async function frontDoor(req, res) {
     try {
       await withIdempotency(req, res, () => handler(req, res));
     } catch (err) {
-      // Throw away half-made changes from the failed request before anything else saves.
-      require('./lib/store').discardUncommitted();
+      // Throw away half-made changes from the failed request before anything else saves (an
+      // action the lock already stopped had its changes dropped then, and the next one is running).
+      if (!security.currentTask()?.abandoned) require('./lib/store').discardUncommitted();
       throw err;
     } finally {
       actionMsAvg = actionMsAvg * 0.9 + (Date.now() - startedAt) * 0.1;
@@ -3026,14 +3027,14 @@ const server = http.createServer((req, res) => {
   // While the server is stopping, connections are not kept open for further requests.
   if (shuttingDown) res.setHeader('Connection', 'close');
   frontDoor(req, res).catch((err) => {
-    const status = [400, 408, 413, 415].includes(err?.status) ? err.status : 500;
+    const status = [400, 408, 413, 415].includes(err?.status) ? err.status : err?.code === 'ACTION_ABANDONED' ? 503 : 500;
     if (status === 500) {
       console.error(err);
       monitor.errors.push(Date.now());
     }
     if (res.headersSent) { try { res.end(); } catch {} return; }
     if (String(req.url || '').startsWith('/api/')) return sendJson(res, status, { message: status === 500 ? 'Something went wrong.' : err.message });
-    send(res, status, views.errorPage({ status }));
+    send(res, status, views.errorPage(status === 503 ? { status, title: 'That took too long', message: err.message } : { status }));
   });
 });
 // Slow or idle connections are closed quickly, and no address may hold too many at once.
