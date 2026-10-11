@@ -110,11 +110,12 @@ tabs → 6 / 3 + 3 / 2 + 2 + 2).
     Players). Styled drop-downs inside a closed `<details>` are built when it opens.
 - **Opening fade (owner request).** A page, `dialog` or menu fades in once as it opens (160 ms,
   4 px rise, `pfOpen`): `html.pf-open .main-wrap>main` for a normal load (set in `layout()`, not
-  on reloads), `main.pf-enter` when `app.js` opens another path in place, and `dialog[open]` /
-  the notification, phone-menu and sticker panels. Tabs, filters (same path, other query),
-  drop-downs, typing and live updates never fade, and reduced motion turns it off. Never animate
-  children of an opened container or put the animation on something that is re-shown by tabs.
-  `npm run test:fade` checks every case.
+  on reloads, and not when the page came from itself: a form post's 303 back to it, or a tab that
+  loads the page again), `main.pf-enter` when `app.js` opens another path in place (not for a
+  `#section` jump), and `dialog[open]` / the notification, phone-menu and sticker panels. Tabs,
+  filters (same path, other query), drop-downs, typing and live updates never fade, and reduced
+  motion turns it off. Never animate children of an opened container or put the animation on
+  something that is re-shown by tabs. `npm run test:fade` checks every case.
 
 ## Verify changes
 
@@ -185,8 +186,10 @@ Piece 11 protection (Admin → Security, owner-only `security` permission):
 - `server.js` `frontDoor()` handles every request first. It turns away blocked IPs, runs the filter, refuses cross-site POSTs, and accepts only form, multipart or JSON bodies. It reads POST bodies up front into `req.preReadBody`, which `readRawBody` and `parseMultipart` use, then runs POSTs one at a time. Never await network calls inside a POST handler.
 - Client IP comes only from `security.clientIp` (`TRUST_PROXY`). With `cloudflare`, `CF-Connecting-IP` counts only when the `X-TokenBlox-Edge` header matches `CF_EDGE_SECRET`. `isPrivateAddress` includes Railway's 100.64.0.0/10, and such addresses are never stored, banned or compared. Tests: `npm run test:clientip`.
 - `serialize` stops an action that holds the lock past its limit (20 s) instead of letting it run
-  alongside the next one: its unsaved changes are dropped, and `loadDb`/`saveDb` refuse inside it
-  (`ACTION_ABANDONED`, 503). The running action is known through `security.currentTask()`
+  alongside the next one: its unsaved changes are dropped, `loadDb`/`saveDb` refuse inside it
+  (`ACTION_ABANDONED`), and its `onAbandon` runs (a POST answers 503 "took too long" at once). Any
+  queued action that fails (requests, the payout job, provider syncs) has its unsaved changes
+  dropped by `serialize` too. The running action is known through `security.currentTask()`
   (AsyncLocalStorage). Tests: `npm run test:serialize`.
 - `appendLedger` refuses non-integer amounts and unknown players, and seals each entry. Never edit ledger entries after writing them. The preview seed strips seals because it shifts dates.
 - **Inline scripts:** write them as `<script nonce="${CSP_MARK}">` (from `lib/csp.js`). `send()` swaps in the per-response CSP nonce. No inline `on*=` attributes: use the `data-open-dialog`, `data-close-dialog`, `data-autosubmit` and `data-copy-ref` hooks in `public/app.js`. Put JSON inside scripts through `jsonForScript`.

@@ -75,5 +75,52 @@ const check = (ok, text) => { checks++; assert.ok(ok, text); };
   // Outside any action (page views) loading and saving work as before.
   const live = store.loadDb(); rename(live, nextId, 'Outside'); store.saveDb(live);
   check(onDisk().users.find((u) => u.id === nextId).displayName === 'Outside', 'loading and saving outside an action is unchanged');
+
+  // A failed action has its half-made changes dropped by the lock itself, whoever queued it (the
+  // payout job and provider syncs too, not only requests), so the next save cannot store them.
+  console.error = () => {};
+  await security.serialize(async () => { const live = store.loadDb(); rename(live, slowId, 'Half of a failed job'); throw new Error('job failed'); }).catch(() => {});
+  await security.serialize(async () => { const live = store.loadDb(); rename(live, nextId, 'After the failed job'); store.saveDb(live); });
+  console.error = quietErr;
+  check(onDisk().users.find((u) => u.id === slowId).displayName === 'In time', 'a failed action\'s half-made change is not saved by the next action');
+  check(onDisk().users.find((u) => u.id === nextId).displayName === 'After the failed job', 'the next action saves normally after a failed one');
+  // onAbandon (how a request answers its visitor) runs only for a stopped action.
+  let stoppedCalls = 0, inTimeCalls = 0;
+  console.error = () => {};
+  await security.serialize(async () => { await wait(300); }, 100, () => { stoppedCalls++; });
+  await security.serialize(async () => {}, 1000, () => { inTimeCalls++; });
+  await wait(300);
+  console.error = quietErr;
+  check(stoppedCalls === 1 && inTimeCalls === 0, 'onAbandon runs once, only for the stopped action: ' + stoppedCalls + '/' + inTimeCalls);
+
+  // Over HTTP: a stopped request is answered at once (503, "took too long"), also when it had
+  // already started its answer, and the request queued behind it still saves. Before the fix the
+  // visitor waited until the connection timed out (60 s) and got no answer at all.
+  const H = require('./perf/harness.js');
+  const web = H.sandbox('pf-serialize-http-');
+  const seeded = require(path.join(APP, 'preview', 'seed.js'))(web.dir);
+  fs.writeFileSync(web.dbFile, JSON.stringify(seeded.db));
+  const port = H.randomPort();
+  const server = await H.startServer(web.dir, port, { SLOW_HOOK_LIMIT_MS: '300', PF_TEST_NO_COOLDOWNS: '1' }, ['-r', path.join(__dirname, 'helpers', 'slow-action-hook.js'), 'server.js']);
+  try {
+    const req = H.client(port, { timeoutMs: 20000 });
+    const [a, b] = seeded.db.users.map((u) => u.id);
+    const nameOnDisk = (id) => JSON.parse(fs.readFileSync(web.dbFile, 'utf8')).users.find((u) => u.id === id).displayName;
+    const stuck = req('POST', '/__test/slow?user=' + a + '&name=Stuck&ms=1500', null, { go: '1' });
+    await wait(50);
+    const queued = await req('POST', '/__test/fast?user=' + b + '&name=Queued', null, { go: '1' });
+    const answer = await stuck;
+    check(answer.status === 503 && /took too long/.test(answer.body), 'a stopped request gets the 503 "took too long" page: ' + answer.status + ' ' + (answer.error || ''));
+    check(answer.ms < 1200, 'it is answered when it is stopped, not when the connection times out: ' + Math.round(answer.ms) + ' ms');
+    check(queued.status === 200, 'the request queued behind it runs: ' + queued.status);
+    const started = await req('POST', '/__test/slow?user=' + a + '&name=Stuck2&ms=1500&headers=1', null, { go: '1' });
+    check(started.status === 200 && started.ms < 1200, 'one that already began its answer is closed when stopped: ' + started.status + ' after ' + Math.round(started.ms) + ' ms');
+    await wait(1700);
+    check(!/Stuck/.test(nameOnDisk(a)), 'nothing a stopped request changed is saved: ' + nameOnDisk(a));
+    check(nameOnDisk(b) === 'Queued', 'the queued request\'s change is saved');
+  } finally {
+    await H.stopServer(server);
+    web.cleanup();
+  }
   console.log(`TokenBlox one-at-a-time lock tests passed (${checks} checks)`);
 })().catch((err) => { console.error(err); process.exit(1); });

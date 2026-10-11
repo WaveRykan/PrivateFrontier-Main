@@ -926,9 +926,10 @@
     shown = url.pathname + url.search;
     canLeave = true;
     // Opening another page fades its content in once (styles.css, pf-enter). A tab, filter or
-    // search on the same page (same path, other ?query) swaps in place without fading.
+    // search on the same page (same path, other ?query) swaps in place without fading, and so does
+    // a jump to a #section (the 4 px rise would leave it just off the top).
     document.documentElement.classList.remove('pf-open');
-    if (method !== 'form' && url.pathname !== fromPath) document.querySelector('.main-wrap > main')?.classList.add('pf-enter');
+    if (method !== 'form' && url.pathname !== fromPath && !url.hash) document.querySelector('.main-wrap > main')?.classList.add('pf-enter');
     // Scripts parsed by DOMParser never run; recreate the marked ones in place.
     // (Checked before the swap: a browser hides the nonce attribute once the node is on the page.)
     scripts.forEach((old) => {

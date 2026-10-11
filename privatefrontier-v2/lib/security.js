@@ -215,7 +215,8 @@ let queue = Promise.resolve();
 let queued = 0, abandoned = 0;
 // Which queued action the running code belongs to (follows it across awaits).
 const taskContext = new AsyncLocalStorage();
-function serialize(fn, timeoutMs = 20000) {
+// onAbandon runs if the action is stopped at the limit (a request uses it to answer the visitor).
+function serialize(fn, timeoutMs = 20000, onAbandon = null) {
   queued++;
   const task = { abandoned: false };
   // Between two queued actions the server first handles waiting network work (new
@@ -234,9 +235,17 @@ function serialize(fn, timeoutMs = 20000) {
       abandoned++;
       try { require('./store').discardUncommitted(); } catch {}
       console.error('[security] an action held the one-at-a-time lock for over ' + timeoutMs + ' ms; it was stopped and its unsaved changes dropped');
+      if (onAbandon) { try { onAbandon(); } catch (e) { console.error('[security]', e); } }
       resolve();
     }, timeoutMs);
-    Promise.resolve().then(() => taskContext.run(task, fn)).then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+    // A failed action's half-made changes are dropped before the next one starts, whoever queued
+    // it (requests, the payout job, provider syncs). A stopped action's were dropped already, and
+    // what it throws later must not touch the action running by then.
+    Promise.resolve().then(() => taskContext.run(task, fn)).then((v) => { clearTimeout(timer); resolve(v); }, (e) => {
+      clearTimeout(timer);
+      if (!task.abandoned) { try { require('./store').discardUncommitted(); } catch {} }
+      reject(e);
+    });
   })).finally(() => { queued--; });
   queue = run.catch(() => {});
   return run;

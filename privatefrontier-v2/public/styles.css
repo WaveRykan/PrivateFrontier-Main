@@ -7009,15 +7009,10 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 .queue-pulse::after{content:"";position:absolute;inset:0;border-radius:50%;background:rgba(255,196,0,.5);opacity:0;animation:pfRingQueue 1.6s infinite;pointer-events:none}
 @keyframes pfRing{0%{transform:scale(1);opacity:1}70%{transform:scale(2.75);opacity:0}100%{transform:scale(1);opacity:0}}
 @keyframes pfRingQueue{0%{transform:scale(1);opacity:1}70%{transform:scale(2.714);opacity:0}100%{transform:scale(1);opacity:0}}
-.avatar.avatar-border-neon_pulse{box-shadow:0 0 0 3px #00e5ff!important;animation:none;overflow:visible!important;isolation:isolate}
-.avatar.avatar-border-neon_pulse>svg{border-radius:50%;overflow:hidden}
-.avatar.avatar-border-neon_pulse::before,.avatar.avatar-border-neon_pulse::after{content:"";position:absolute;inset:0;border-radius:50%;pointer-events:none;animation:pfFadeOut 2.2s ease-in-out infinite}
-.avatar.avatar-border-neon_pulse::before{box-shadow:0 0 10px rgba(0,229,255,.35)}
-.avatar.avatar-border-neon_pulse::after{box-shadow:0 0 24px rgba(0,229,255,.75);opacity:0;animation-name:pfFadeIn}
+.avatar.avatar-border-neon_pulse{animation:none} /* its !important glow above always hid the pulse: same look, no restyle */
 .dsp-alert{position:relative;animation:none}
 .dsp-alert::after{content:"";position:absolute;inset:-1px -1px -1px -4px;border-radius:8px;box-shadow:0 0 18px rgba(229,36,59,.45);opacity:0;animation:pfFadeIn 2s ease-in-out infinite;pointer-events:none}
 @keyframes pfFadeIn{0%,100%{opacity:0}50%{opacity:1}}
-@keyframes pfFadeOut{0%,100%{opacity:1}50%{opacity:0}}
 @media (prefers-reduced-motion:reduce){.dsp-alert::after{animation:none;opacity:0}}
 
 /* Opening fade (owner request, October 2026): a page, pop-up or menu fades in once as it opens,
@@ -7034,4 +7029,4 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 
 /* Support tip dots: the same 8 px dots, with a taller invisible hit area for fingers. */
 .sp-tip-dots button{position:relative}
-.sp-tip-dots button::before{content:"";position:absolute;inset:-12px -3px}
+.sp-tip-dots button::before{content:"";position:absolute;inset:-8px -3px}
