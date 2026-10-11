@@ -92,6 +92,29 @@ tabs → 6 / 3 + 3 / 2 + 2 + 2).
   the butterflies keep drifting at half speed (they are an explicit product request).
   Note that the Base44 preview iframe reports *reduce*, so the butterflies there look
   slower than in a normal browser.
+- **Cheap frames (performance audit, October 2026).** Measured with `npm run perf:ux`
+  (`scripts/perf/ux.js`, Chromium desktop + 4x slower phone; see
+  `docs/performance/AUDIT_2026_10.md`):
+  - Never put `opacity` (or a filter) on the fixed `.reef-layer`: a group effect over the moving
+    tiles redraws an off-screen copy of the whole window every frame. The dimming lives on each
+    `.rbx` tile (`calc(var(--o) * .55)`).
+  - Infinite animations animate `transform`/`opacity` only (a pseudo-element ring or glow that
+    scales or fades). Animating `box-shadow`, `background-position`, `color` or `filter` restyles
+    and repaints the page 60 times a second for as long as it is on screen (the live-match dot
+    cost 75–113 ms of main-thread work per second). The VIP name, role tag and title shines still
+    animate `background-position` (no same-looking compositor version exists).
+  - While anything animates on the main thread, every running background tile adds style work
+    to each frame; keep main-thread animations rare.
+  - Big repeated option lists go out once per page as a `<template>` and a `select` with
+    `data-fill="<template id>"` (optional `data-owned`), filled by `app.js` when opened (Admin →
+    Players). Styled drop-downs inside a closed `<details>` are built when it opens.
+- **Opening fade (owner request).** A page, `dialog` or menu fades in once as it opens (160 ms,
+  4 px rise, `pfOpen`): `html.pf-open .main-wrap>main` for a normal load (set in `layout()`, not
+  on reloads), `main.pf-enter` when `app.js` opens another path in place, and `dialog[open]` /
+  the notification, phone-menu and sticker panels. Tabs, filters (same path, other query),
+  drop-downs, typing and live updates never fade, and reduced motion turns it off. Never animate
+  children of an opened container or put the animation on something that is re-shown by tabs.
+  `npm run test:fade` checks every case.
 
 ## Verify changes
 
@@ -105,7 +128,10 @@ progression smoke tests, and `scripts/site-smoke.js`, which boots the real serve
 preview dummy data in a temporary folder and opens every major page as a guest, a
 player (Vortex), a second player (`rival`, Jinx) and an admin, then runs end-to-end
 flows (gift card race, custom entry, challenge decline, bot outbox and DM queue). It
-needs no network or database and never touches `data/db.json`.
+needs no network or database and never touches `data/db.json`. It ends with the browser checks
+`test:fade` (opening fade) and `test:frontend` (memory over repeated in-place moves, drop-downs,
+copy buttons, idle restyles, Admin → Players lists), which run in Chromium and are skipped when
+no browser is installed (CI).
 
 `loadDb()` returns one shared in-memory copy (reloaded only when the file changes) and
 `saveDb()` updates it, so concurrent requests never overwrite each other's changes. Do
@@ -158,6 +184,10 @@ Piece 11 protection (Admin → Security, owner-only `security` permission):
 - `lib/security.js` holds the client IP logic, the request filter, strikes and blocks, the CSRF origin check, `serialize`, the ledger seal and integrity checker, backups, security events and the staff mint limit.
 - `server.js` `frontDoor()` handles every request first. It turns away blocked IPs, runs the filter, refuses cross-site POSTs, and accepts only form, multipart or JSON bodies. It reads POST bodies up front into `req.preReadBody`, which `readRawBody` and `parseMultipart` use, then runs POSTs one at a time. Never await network calls inside a POST handler.
 - Client IP comes only from `security.clientIp` (`TRUST_PROXY`). With `cloudflare`, `CF-Connecting-IP` counts only when the `X-TokenBlox-Edge` header matches `CF_EDGE_SECRET`. `isPrivateAddress` includes Railway's 100.64.0.0/10, and such addresses are never stored, banned or compared. Tests: `npm run test:clientip`.
+- `serialize` stops an action that holds the lock past its limit (20 s) instead of letting it run
+  alongside the next one: its unsaved changes are dropped, and `loadDb`/`saveDb` refuse inside it
+  (`ACTION_ABANDONED`, 503). The running action is known through `security.currentTask()`
+  (AsyncLocalStorage). Tests: `npm run test:serialize`.
 - `appendLedger` refuses non-integer amounts and unknown players, and seals each entry. Never edit ledger entries after writing them. The preview seed strips seals because it shifts dates.
 - **Inline scripts:** write them as `<script nonce="${CSP_MARK}">` (from `lib/csp.js`). `send()` swaps in the per-response CSP nonce. No inline `on*=` attributes: use the `data-open-dialog`, `data-close-dialog`, `data-autosubmit` and `data-copy-ref` hooks in `public/app.js`. Put JSON inside scripts through `jsonForScript`.
 - **In-place navigation** (`public/app.js`) only counts what the server marks as its own: every page script needs `data-soft` (cleans up on `pf:leave`), `data-page` (the page needs a normal load) or `data-layout`, and the stylesheet and `app.js` tags carry `data-pf-asset`. Cloudflare's JavaScript Detections script (it reuses the page nonce and loads `/cdn-cgi/...`) is ignored, and a Cloudflare challenge answer (`cf-mitigated`) falls back to a normal load. `npm run test:prefetch` refuses unmarked script tags; `npm run test:softnav` clicks through the sections in Chromium behind a Cloudflare stand-in.
