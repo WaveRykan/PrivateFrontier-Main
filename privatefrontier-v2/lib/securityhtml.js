@@ -26,7 +26,7 @@ const EVENT_WORDS = {
   staff_signin: 'Staff sign-in', staff_signin_new_device: 'Staff sign-in from a new device', staff_mint_limit: 'Staff Token limit reached', staff_self_credit: 'Staff credit to own connection',
   large_token_adjustment: 'Large Token adjustment', ledger_key_local: 'Ledger key on the data disk', bot_key_weak: 'Weak bot key', backup_failed: 'Backup failed',
   error_burst: 'Many server errors', server_slow: 'Server slow', memory_high: 'High memory use', server_error: 'Server error', db_restored: 'Database restored from backup', tick_job_failed: 'Background job failing',
-  ledger_resealed: 'Ledger accepted by the owner', manual_block: 'Address blocked by the owner',
+  ledger_resealed: 'Ledger accepted by the owner', ledger_head_accepted: 'Ledger end accepted by the owner', manual_block: 'Address blocked by the owner',
   cf_edge_secret_missing: 'Cloudflare edge secret missing',
   bloxlink_key_refused: 'Bloxlink refused the API key'
 };
@@ -68,7 +68,10 @@ function securityPage(db, user, message = '') {
   const blocked = security.blockedList();
   const backups = security.listBackups();
   const sec = db.settings.security || {};
-  const tampered = issues.some((i) => i.key === 'ledger_tampered');
+  const tamperIssue = issues.find((i) => i.key === 'ledger_tampered');
+  const tampered = Boolean(tamperIssue);
+  // Every transaction seal checks out and only the saved end point differs (security.verifyLedger).
+  const headOnly = Boolean(tamperIssue?.head);
   const keySource = security.ledgerKeySource();
   const statusWord = { on: 'On', partial: 'In-app + edge', alert: 'Check' };
 
@@ -87,7 +90,8 @@ function securityPage(db, user, message = '') {
   return base.layout({ title: 'Security · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell security-page">${notice(message)}
     <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Security</h1><p class="muted">How TokenBlox protects players, Tokens and staff tools, what happened recently, and the backups. Only the owner can see this page.</p></div><div class="page-actions"><form method="post" action="/admin/security/check"><button class="primary" type="submit">Run the Token check now</button></form></div></section>
     ${base.adminNav('security', db, user)}
-    ${tampered ? `<section class="sec-alert" role="alert"><b>The Token ledger was changed outside TokenBlox.</b><span>${esc(issues.find((i) => i.key === 'ledger_tampered').text)} Token actions, matches, the Shop and tips were paused. Compare with a backup below. When you are sure the data is right, accept it here and then resume in Admin → Platform.</span><form method="post" action="/admin/security/reseal" data-confirm="Accept the current ledger as correct? Every transaction is sealed again as it is now. Only do this after checking it." data-confirm-tone="danger"><label class="field"><span>Type ACCEPT to confirm</span><input name="confirm" autocomplete="off" required></label><button class="danger" type="submit">Accept the current ledger</button></form></section>` : ''}
+    ${tampered && headOnly ? `<section class="sec-alert" role="alert"><b>The Token ledger no longer ends where TokenBlox last saved it.</b><span>${esc(tamperIssue.text)} Every transaction still has a valid seal, so none was edited; only the saved end point differs. Transactions written after the older copy was made may be missing. Token actions, matches, the Shop and tips were paused, and Real Money stays closed until this is accepted. Compare with a backup below. When you are sure the data is right, accept the current end here and then resume in Admin → Platform.</span><form method="post" action="/admin/security/reseal" data-confirm="Accept the ledger as it ends now? No transaction is changed or sealed again: TokenBlox records the current last transaction as the saved end point. Transactions missing since the old end point stay missing. Only do this after checking it." data-confirm-tone="danger"><input type="hidden" name="scope" value="head"><label class="field"><span>Type ACCEPT to confirm</span><input name="confirm" autocomplete="off" required></label><button class="danger" type="submit">Accept current ledger end</button></form></section>` : ''}
+    ${tampered && !headOnly ? `<section class="sec-alert" role="alert"><b>The Token ledger was changed outside TokenBlox.</b><span>${esc(issues.find((i) => i.key === 'ledger_tampered').text)} Token actions, matches, the Shop and tips were paused. Compare with a backup below. When you are sure the data is right, accept it here and then resume in Admin → Platform.</span><form method="post" action="/admin/security/reseal" data-confirm="Accept the current ledger as correct? Every transaction is sealed again as it is now. Only do this after checking it." data-confirm-tone="danger"><label class="field"><span>Type ACCEPT to confirm</span><input name="confirm" autocomplete="off" required></label><button class="danger" type="submit">Accept the current ledger</button></form></section>` : ''}
     <section class="admin-command-stats sec-stats">
       ${stat('TOKEN CHECK', tampered ? 'Changed!' : issues.length ? issues.length + ' to check' : 'All clear', state.lastCheckAt ? 'checked ' + new Date(state.lastCheckAt).toISOString().slice(11, 16) + ' UTC' : 'not run yet', tampered ? 'bad' : issues.length ? 'warn' : 'good')}
       ${stat('EVENTS (24 H)', String(today.length), serious.length + ' high or critical', serious.length ? 'warn' : 'good')}

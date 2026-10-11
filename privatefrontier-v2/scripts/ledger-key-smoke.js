@@ -173,7 +173,8 @@ function noPermanentKey() {
 
 // data/ledger.head only moves forward along the same chain. db.json swapped for an older copy
 // (to undo spending) stays reported after any number of ordinary saves, recorded once, with the
-// automatic pause; a deliberate reset (Accept ledger) clears the head and starts a fresh one.
+// automatic pause (the head keeps the departure as `left`); a deliberate reset (Accept ledger)
+// clears the head and starts a fresh one.
 function swappedLedgerStaysReported() {
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-ledger-head-'));
   boxes.push(box);
@@ -202,7 +203,9 @@ function swappedLedgerStaysReported() {
   db = store.loadDb();
   assert.equal(store.userBalance(db, 'usr_h1'), 10000);
   store.saveDb(db);
-  assert.deepEqual(security.readLedgerHead(), head, 'the head is not moved back to the older ledger');
+  const moved = security.readLedgerHead();
+  assert.deepEqual(moved.left, head, 'the head that was left is kept as evidence (never silently re-baselined)');
+  assert.equal(moved.count, 1, 'and the head follows the current chain, so a later rollback is noticed too');
   db = store.loadDb();
   assert.equal(tamperEvents(db), 1, 'recorded as ledger_tampered in that save');
   assert.equal(db.settings.maintenance.transactions, true, 'Token actions are paused');
@@ -216,6 +219,190 @@ function swappedLedgerStaysReported() {
   store.saveDb(db);
   assert.equal(security.readLedgerHead().count, 1);
   assert.ok(!security.integrityCheck(store.loadDb()).some((i) => i.key === 'ledger_tampered'), 'clean after the owner accepted it');
+}
+
+// The preview data holds paid Tokens and finance journal entries, so "Accept ledger" (reseal) is
+// refused. Once db.json was swapped for an older copy the alarm used to stay forever (real money
+// closed, no way out) and a second rollback went unreported. Now: every departure from the saved
+// head is reported, the head follows the current chain, and the owner can accept the ledger end
+// when every seal checks out (security.acceptLedgerHead), which reopens real money.
+function stuckHeadRecovery() {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-ledger-stuck-'));
+  boxes.push(box);
+  for (const item of ['lib', 'package.json']) fs.cpSync(path.join(APP, item), path.join(box, item), { recursive: true });
+  fs.mkdirSync(path.join(box, 'data'));
+  fs.symlinkSync(path.join(APP, 'node_modules'), path.join(box, 'node_modules'), 'junction');
+  const { db: seed, ids } = require(path.join(APP, 'preview', 'seed.js'))(box);
+  const dbFile = path.join(box, 'data', 'db.json');
+  fs.writeFileSync(dbFile, JSON.stringify(seed));
+  // Sandbox money mode (test money only) so cash.open() answers about the records, not the launch checklist.
+  const env = { TOKENBLOX_SANDBOX: process.env.TOKENBLOX_SANDBOX, TESTPAY_WEBHOOK_SECRET: process.env.TESTPAY_WEBHOOK_SECRET };
+  process.env.TOKENBLOX_SANDBOX = '1'; process.env.TESTPAY_WEBHOOK_SECRET = 'ledger-key-smoke-testpay-secret';
+  try {
+    const store = require(path.join(box, 'lib', 'store.js'));
+    const security = require(path.join(box, 'lib', 'security.js'));
+    const cash = require(path.join(box, 'lib', 'cash.js'));
+    security.useKeyFile(); // as server.js does
+    const count = (d, type) => (d.securityEvents || []).filter((e) => e.type === type).reduce((s, e) => s + (e.count || 1), 0);
+    const tamper = (d) => (d.securityState?.lastIssues || []).find((i) => i.key === 'ledger_tampered');
+    let n = 0;
+    const spend = () => { const d = store.loadDb(); store.appendLedger(d, { userId: ids.vortex.id, amountCents: -100, type: 'shop_purchase', note: 'stuck head ' + (++n) }); store.saveDb(d); };
+    const swapIn = (copy) => { fs.writeFileSync(dbFile, copy); const t = new Date(Date.now() + 2000 + n * 10); fs.utimesSync(dbFile, t, t); };
+    const resume = (d) => { d.settings.maintenance = { ...d.settings.maintenance, transactions: false, matchCreate: false, matchJoin: false, shop: false, tips: false }; store.saveDb(d); };
+
+    let db = store.loadDb(); store.saveDb(db); security.runIntegrity(db); store.saveDb(db);
+    assert.equal(security.resealAllowed(db), false, 'paid Tokens or journal entries: the full reseal is refused');
+    assert.ok(!tamper(db));
+    assert.deepEqual(cash.open(db), { ok: true }, 'real money is open before');
+
+    // Rollback 1.
+    spend(); const copyA = fs.readFileSync(dbFile); spend();
+    swapIn(copyA); db = store.loadDb(); store.saveDb(db);
+    assert.equal(count(db, 'ledger_tampered'), 1, 'the first rollback is reported');
+    assert.equal(db.settings.maintenance.transactions, true, 'and pauses Token actions');
+    assert.equal(tamper(db)?.head, true, 'as a head-only problem: every seal checks out');
+    assert.match(cash.open(db).error || '', /checks its records/, 'real money closes');
+    assert.throws(() => security.resealLedger(db), /paid Tokens/);
+
+    // The owner resumes Token actions; ordinary saves neither re-report nor clear it.
+    db = store.loadDb(); resume(db);
+    for (let i = 0; i < 3; i++) spend();
+    db = store.loadDb(); security.runIntegrity(db); store.saveDb(db);
+    assert.equal(count(db, 'ledger_tampered'), 1, 'not reported again on every save or check');
+    assert.equal(security.verifyLedger(db).head, true, 'still reported until the owner accepts it');
+    assert.ok(tamper(db));
+    const head = security.readLedgerHead();
+    assert.equal(head.count, db.ledger.length, 'the head follows the current chain');
+    assert.ok(head.left && head.departures === 1, 'and keeps the departure');
+
+    // Rollback 2, after the first one was recorded: reported again, with the pause.
+    spend(); const copyB = fs.readFileSync(dbFile); spend(); spend();
+    swapIn(copyB); db = store.loadDb(); store.saveDb(db);
+    assert.equal(count(db, 'ledger_tampered'), 2, 'a later rollback is reported again');
+    assert.equal(count(db, 'transactions_paused'), 2, 'and pauses Token actions again');
+    assert.equal(db.settings.maintenance.transactions, true);
+    assert.match(tamper(db).text, /2 times/);
+    security.runIntegrity(db); store.saveDb(db);
+    assert.equal(count(store.loadDb(), 'ledger_tampered'), 2, 'each rollback once');
+
+    // The owner accepts the current ledger end: nothing is resealed, real money reopens.
+    db = store.loadDb();
+    const seals = db.ledger.map((e) => e.seal);
+    const accepted = security.acceptLedgerHead(db);
+    assert.ok(accepted.ok, JSON.stringify(accepted));
+    security.runIntegrity(db); store.saveDb(db);
+    db = store.loadDb();
+    assert.deepEqual(db.ledger.map((e) => e.seal), seals, 'no transaction was sealed again');
+    assert.ok(security.verifyLedger(db).ok);
+    assert.ok(!tamper(db), 'the alarm clears');
+    assert.deepEqual(cash.open(db), { ok: true }, 'real money reopens');
+    assert.equal(security.readLedgerHead().count, db.ledger.length);
+    assert.equal(security.readLedgerHead().left, undefined);
+    assert.match(security.acceptLedgerHead(db).error, /already ends/, 'nothing to accept now');
+
+    // Rollback 3 after the acceptance: reported again.
+    spend(); const copyC = fs.readFileSync(dbFile); spend();
+    swapIn(copyC); db = store.loadDb(); store.saveDb(db);
+    assert.equal(count(db, 'ledger_tampered'), 3);
+    assert.match(cash.open(db).error || '', /checks its records/);
+
+    // A broken entry seal is never accepted this way: the head stays as it is.
+    const edited = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    edited.ledger[edited.ledger.length - 3].amountCents += 100000;
+    swapIn(JSON.stringify(edited)); db = store.loadDb();
+    const headBefore = security.readLedgerHead();
+    const refused = security.acceptLedgerHead(db);
+    assert.match(refused.error || '', /seal does not check out/, 'refused when an entry seal is broken');
+    assert.deepEqual(security.readLedgerHead(), headBefore, 'the head is not touched');
+    assert.equal(security.verifyLedger(db).head, undefined, 'a seal problem is not a head-only problem');
+  } finally {
+    for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
+// The automatic restore clears the head before it writes the restored file: a crash right after
+// that write must not leave the restored (older) ledger behind a newer head ("ledger looks edited").
+function restoreClearsHeadFirst() {
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-ledger-restore-'));
+  boxes.push(box);
+  for (const item of ['lib', 'package.json']) fs.cpSync(path.join(APP, item), path.join(box, item), { recursive: true });
+  fs.symlinkSync(path.join(APP, 'node_modules'), path.join(box, 'node_modules'), 'junction');
+  const store = require(path.join(box, 'lib', 'store.js'));
+  const security = require(path.join(box, 'lib', 'security.js'));
+  security.useKeyFile();
+  let db = store.loadDb();
+  db.users.push({ id: 'usr_r1', username: 'RestoreTest', discordId: '100000000000000778', createdAt: new Date().toISOString() });
+  store.appendLedger(db, { legacySeed: true, userId: 'usr_r1', amountCents: 10000, type: 'test_credit' });
+  store.saveDb(db);
+  security.backupNow('test');
+  db = store.loadDb();
+  store.appendLedger(db, { legacySeed: true, userId: 'usr_r1', amountCents: -500, type: 'match_lock', matchId: 'mat_restore' });
+  store.saveDb(db);
+  assert.equal(security.readLedgerHead().count, 2);
+  fs.writeFileSync(store.DB_FILE, '{"users": [ broken');
+  // The process dies right after the restored db.json is in place.
+  const realRename = fs.renameSync, realError = console.error;
+  fs.renameSync = function (from, to) { realRename.call(fs, from, to); if (to === store.DB_FILE) throw new Error('simulated crash after the restored file was written'); };
+  console.error = () => {};
+  try { assert.throws(() => store.loadDb()); } finally { fs.renameSync = realRename; console.error = realError; }
+  assert.equal(security.readLedgerHead(), null, 'the head was cleared before the restored file was written');
+  // The next start reads the restored file: no false tampering report.
+  store.discardUncommitted();
+  db = store.loadDb();
+  assert.equal(db.ledger.length, 1, 'the backup is in use');
+  store.saveDb(db); security.runIntegrity(db); store.saveDb(db);
+  assert.ok(!(db.securityEvents || []).some((e) => e.type === 'ledger_tampered'), 'no false tampering report');
+  assert.equal(security.readLedgerHead().count, 1);
+}
+
+// Admin -> Security over HTTP: the owner sees "Accept current ledger end" and can use it although
+// the ledger holds paid Tokens and journal entries; staff without the owner-only security
+// permission cannot.
+async function ownerAcceptsLedgerEndOverHttp() {
+  const { box, db, sessions, ids, dbFile } = makeBox();
+  fs.writeFileSync(dbFile, JSON.stringify(db));
+  let run = await boot(box, dbFile, sessions.admin);
+  await stop(run.child);
+  const older = fs.readFileSync(dbFile);
+  const store = require(path.join(box, 'lib', 'store.js'));
+  const security = require(path.join(box, 'lib', 'security.js'));
+  security.useKeyFile();
+  const live = store.loadDb();
+  assert.equal(security.resealAllowed(live), false, 'the preview data holds paid Tokens or journal entries');
+  store.appendLedger(live, { userId: ids.vortex.id, amountCents: -100, type: 'shop_purchase', note: 'later spend' });
+  store.saveDb(live);
+  const lengthBefore = live.ledger.length;
+  fs.writeFileSync(dbFile, older); // db.json swapped for the older copy while the site was down
+  run = await boot(box, dbFile, sessions.admin);
+  try {
+    let after = readDb(dbFile);
+    assert.ok(after.ledger.length < lengthBefore);
+    assert.ok((after.securityState.lastIssues || []).some((i) => i.key === 'ledger_tampered' && i.head), 'reported as a head-only problem');
+    const page = await request(run.port, 'GET', '/admin/security', { cookie: sessions.admin });
+    assert.match(page.body, /Accept current ledger end/, 'the owner sees the head-only action');
+    assert.match(page.body, /name="scope" value="head"/);
+    const headBefore = fs.readFileSync(path.join(box, 'data', 'ledger.head'), 'utf8');
+    for (const who of ['mod', 'helper', 'player']) {
+      const r = await request(run.port, 'POST', '/admin/security/reseal', { cookie: sessions[who], form: { scope: 'head', confirm: 'ACCEPT' } });
+      assert.ok(!/accepted/.test(decodeURIComponent(r.location)), who + ' cannot accept it: ' + r.status + ' ' + r.location);
+    }
+    const noWord = await request(run.port, 'POST', '/admin/security/reseal', { cookie: sessions.admin, form: { scope: 'head', confirm: '' } });
+    assert.match(decodeURIComponent(noWord.location), /Type ACCEPT/);
+    assert.equal(fs.readFileSync(path.join(box, 'data', 'ledger.head'), 'utf8'), headBefore, 'nothing changed so far');
+    after = readDb(dbFile);
+    assert.ok(!(after.securityEvents || []).some((e) => e.type === 'ledger_head_accepted'));
+    const ok = await request(run.port, 'POST', '/admin/security/reseal', { cookie: sessions.admin, form: { scope: 'head', confirm: 'ACCEPT' } });
+    assert.equal(ok.status, 303);
+    assert.match(decodeURIComponent(ok.location), /current end of the ledger was accepted/, ok.location);
+    after = readDb(dbFile);
+    assert.ok(!(after.securityState.lastIssues || []).some((i) => i.key === 'ledger_tampered'), 'the integrity check ran again and is clean');
+    const event = (after.securityEvents || []).find((e) => e.type === 'ledger_head_accepted');
+    assert.ok(event && event.userId === ids.admin.id, 'recorded as a security event');
+    assert.ok((after.auditLog || []).some((a) => a.action === 'ledger_head_accepted' && a.actorUserId === ids.admin.id), 'and in the audit log');
+    const head = JSON.parse(fs.readFileSync(path.join(box, 'data', 'ledger.head'), 'utf8'));
+    assert.equal(head.count, after.ledger.length);
+    assert.equal(head.left, undefined);
+  } finally { await stop(run.child); }
 }
 
 // An unreadable db.json restored automatically from a backup is a deliberate reset too: the owner
@@ -255,6 +442,9 @@ async function autoRestoreIsNotTampering() {
 (async () => {
   noPermanentKey();
   swappedLedgerStaysReported();
+  stuckHeadRecovery();
+  restoreClearsHeadFirst();
+  await ownerAcceptsLedgerEndOverHttp();
   await firstStartAndRestart();
   await damagedLedgerIsLeftAlone();
   await autoRestoreIsNotTampering();

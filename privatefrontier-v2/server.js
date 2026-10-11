@@ -1883,6 +1883,18 @@ async function handler(req, res) {
     }
     if (pathname === '/admin/security/reseal') {
       if (String(body.confirm || '').trim().toUpperCase() !== 'ACCEPT') return back('Type ACCEPT to accept the ledger. Nothing was changed.');
+      // "Accept current ledger end": every transaction seal checks out and only the saved end
+      // point (data/ledger.head) differs. Nothing is sealed again, so this is allowed with paid
+      // Tokens and real-money records too; a broken seal is still refused (security.acceptLedgerHead).
+      if (body.scope === 'head') {
+        const r = security.acceptLedgerHead(db);
+        if (r.error) return back(r.error + ' Nothing was changed.');
+        const was = r.before?.left || r.before || null, when = (iso) => String(iso || '').slice(0, 16).replace('T', ' ') + ' UTC';
+        security.logEvent(db, { type: 'ledger_head_accepted', severity: 'high', userId: auth.user.id, detail: '@' + auth.user.username + ' accepted the current end of the ledger (' + db.ledger.length + ' transactions). Every transaction seal checked out; only the saved end point differed' + (was ? ' (' + was.count + ' transactions on ' + when(was.at) + ')' : '') + '. No transaction was changed.' });
+        audit(db, { actorUserId: auth.user.id, action: 'ledger_head_accepted', targetType: 'ledger', targetId: String(db.ledger.length), before: r.before ? { count: r.before.count, at: r.before.at, left: r.before.left ? { count: r.before.left.count, at: r.before.left.at } : null, departures: r.before.departures || 0 } : null, after: r.after ? { count: r.after.count, at: r.after.at } : null });
+        security.runIntegrity(db); saveDb(db);
+        return back('The current end of the ledger was accepted. No transaction was changed. Resume Token actions in Admin → Platform when ready.');
+      }
       if (!security.resealAllowed(db)) return back('The ledger holds paid Tokens or real-money records, so it cannot be accepted as it is. Nothing was changed.');
       security.resealLedger(db);
       db.securityState = { ...(db.securityState || {}), knownIssues: [], lastIssues: [] };
@@ -3262,6 +3274,10 @@ function runTickJobs() {
   const store = require('./lib/store');
   let db = loadDb();
   let changed = false;
+  // Marks waiting for saveSoon (security events of refused requests, last seen, read marks,
+  // session renewals) are saved first: a job failing for the first time drops everything unsaved
+  // (discardUncommitted below), and they must not go with it. Nothing waiting: no extra save.
+  if (store.saveSoonPending()) saveDb(db);
   for (let i = 0; i < TICK_JOBS.length; i++) {
     const [name, job] = TICK_JOBS[i];
     const failing = tickFailures.get(name);

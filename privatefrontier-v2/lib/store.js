@@ -461,12 +461,14 @@ function restoreFromBackup(reason) {
       if (!parsed || !Array.isArray(parsed.users)) continue;
       parsed.securityState = { ...(parsed.securityState || {}), restoredFrom: { backup: b.name, reason, at: now() } };
       if (fs.existsSync(DB_FILE)) fs.copyFileSync(DB_FILE, DB_FILE + '.broken-' + Date.now());
-      writeDbFile(JSON.stringify(parsed, null, 2));
       // A deliberate reset (as scripts/restore-backup.js does): the older ledger in the backup is
       // expected, so the saved ledger head goes and the next save writes a fresh one. The owner is
       // told through db_restored (critical); there is no false "ledger looks edited" alert, so
       // Token actions are not paused automatically (the owner can pause them in Admin -> Platform).
+      // Cleared before the restored file is written: a crash in between leaves the broken file
+      // (restored again on the next start), never a restored ledger with the newer head.
       security.clearLedgerHead();
+      writeDbFile(JSON.stringify(parsed, null, 2));
       console.error('[store] db.json was ' + reason + '; restored from backup ' + b.name);
       return parsed;
     } catch (err) {
@@ -576,7 +578,8 @@ function saveDb(db) {
   ensureDb();
   const data = normalizeDb(db);
   // A ledger that no longer continues the saved head (db.json swapped for an older copy) is
-  // recorded as ledger_tampered in this save; writeLedgerHead below then keeps the old head.
+  // recorded as ledger_tampered in this save; writeLedgerHead below then moves the head to the
+  // current end and keeps the departure until the owner accepts it (lib/security.js).
   try { require('./security').guardLedgerHead(data); } catch {}
   // With PostgreSQL switched on (FINANCE_DATABASE_URL), money changes are committed there
   // first; if the database refuses, nothing is written and the request's changes are dropped.

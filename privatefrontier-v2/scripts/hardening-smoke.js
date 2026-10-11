@@ -1,6 +1,6 @@
 'use strict';
 // Security audit (October 2026) fixes: each check below covers one change. In memory except the
-// database-write check, which runs in a throwaway copy of lib/, and checks 8 and 9, which run the
+// database-write check, which runs in a throwaway copy of lib/, and checks 8 to 10, which run the
 // real server on the preview dummy data in throwaway copies (data/ is never touched).
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
@@ -137,7 +137,7 @@ function users(db, n, extra = {}) {
   assert.equal(store.userStats(db, list[5].id).matches, store.userStats(db, list[5].id, store.statsIndex(db)).matches, 'indexed stats equal the plain ones');
 }
 
-// 8 and 9 run the real server (perf harness: throwaway copy, preview dummy data, random port).
+// 8, 9 and 10 run the real server (perf harness: throwaway copy, preview dummy data, random port).
 (async () => {
   const { sandbox, startServer, stopServer, client, wait: sleep } = require('./perf/harness');
   const seedInto = (dir) => require(path.join(__dirname, '..', 'preview', 'seed.js'))(dir);
@@ -234,6 +234,34 @@ function users(db, n, extra = {}) {
       assert.equal(events[0].count, 1);
       assert.match(events[0].detail, /VIP reminders/);
       assert.equal((d.securityEvents || []).filter((e) => e.type === 'csrf_blocked').reduce((s, e) => s + (e.count || 1), 0), 3, 'waiting security events are not thrown away');
+    } finally { box.cleanup(); }
+  }
+
+  // 10. A job failing for the FIRST time drops the tick's unsaved changes; marks waiting for
+  // saveSoon (here the security event of a refused request) are saved before the jobs run, so
+  // they survive it.
+  {
+    const box = sandbox('pf-hard-tick1-');
+    try {
+      const { db, sessions } = seedInto(box.dir);
+      fs.writeFileSync(box.dbFile, JSON.stringify(db));
+      fs.writeFileSync(path.join(box.dir, 'tick-fault-once.js'), "const fs = require('fs'), path = require('path'); const shop = require(path.join(process.cwd(), 'lib', 'shop.js')); const orig = shop.vipReminders; const flag = path.join(process.cwd(), 'fail-once.flag'); shop.vipReminders = function (db) { if (fs.existsSync(flag)) { fs.unlinkSync(flag); throw new TypeError('test fault: fails once'); } return orig.apply(this, arguments); };\n");
+      const p = port();
+      // The security event of a refused request waits 9 s for its save (longer than a tick).
+      const server = await startServer(box.dir, p, { PF_EVENT_SAVE_MS: '9000' }, ['-r', './tick-fault-once.js', 'server.js']);
+      const req = client(p);
+      try {
+        await sleep(1500);
+        const started = Date.now();
+        assert.equal((await req('POST', '/matches/create', sessions.player, { mode: '1v1' }, { origin: 'https://evil.example' })).status, 403);
+        fs.writeFileSync(path.join(box.dir, 'fail-once.flag'), '1');
+        for (let i = 0; i < 60 && !/test fault: fails once/.test(server.log()); i++) await sleep(200);
+        assert.match(server.log(), /\[tick job: VIP reminders\] TypeError: test fault: fails once/, 'the job failed once');
+        await sleep(Math.max(0, 11000 - (Date.now() - started))); // past the 9-second save
+      } finally { await stopServer(server, 'SIGKILL'); }
+      const d = JSON.parse(fs.readFileSync(box.dbFile, 'utf8'));
+      assert.equal((d.securityEvents || []).filter((e) => e.type === 'csrf_blocked').reduce((s, e) => s + (e.count || 1), 0), 1, 'the waiting security event survived the first failure');
+      assert.ok(!(d.securityEvents || []).some((e) => e.type === 'tick_job_failed'), 'one failure is not reported');
     } finally { box.cleanup(); }
   }
   console.log('TokenBlox hardening tests passed');
