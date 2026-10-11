@@ -18,6 +18,9 @@ const assert = require('node:assert/strict');
 
 let discordjs;
 try { discordjs = require('discord.js'); } catch {
+  // In CI (or with PF_REQUIRE_BROWSER=1, the "required checks may not skip" switch) a missing
+  // install fails instead of skipping, so the test can never pass by not running.
+  if (/^(1|true|yes)$/i.test(String(process.env.CI || '')) || /^(1|true|yes)$/i.test(String(process.env.PF_REQUIRE_BROWSER || ''))) { console.error('support sync e2e FAILED: discord.js is not installed in privatefrontier-bot. Run npm install --ignore-scripts there first.'); process.exit(1); }
   console.log('support sync e2e skipped: discord.js is not installed in privatefrontier-bot (run npm install there first)');
   process.exit(0);
 }

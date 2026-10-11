@@ -6,5 +6,6 @@
 const fs = require('fs');
 const path = require('path');
 const file = path.join(__dirname, '..', '..', 'privatefrontier-bot', 'test', 'support-sync-e2e.js');
-if (!fs.existsSync(file)) { console.log('privatefrontier-bot not found next to the website: support sync e2e skipped'); process.exit(0); }
+const required = /^(1|true|yes)$/i.test(String(process.env.CI || '')) || /^(1|true|yes)$/i.test(String(process.env.PF_REQUIRE_BROWSER || ''));
+if (!fs.existsSync(file)) { if (required) { console.error('support sync e2e FAILED: privatefrontier-bot is missing next to the website.'); process.exit(1); } console.log('privatefrontier-bot not found next to the website: support sync e2e skipped'); process.exit(0); }
 require('child_process').execFileSync(process.execPath, [file], { stdio: 'inherit' });

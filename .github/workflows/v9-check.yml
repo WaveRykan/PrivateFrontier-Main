@@ -22,6 +22,11 @@ jobs:
         with:
           node-version: '24'
       - run: npm install --ignore-scripts
+      # test:support-sync runs the real bot (privatefrontier-bot/src/index.js) against a fake
+      # Discord, so the bot's own packages (discord.js) are needed here too.
+      - name: Install the bot packages for the support sync test
+        run: npm install --ignore-scripts
+        working-directory: privatefrontier-bot
       # The browser suites in verify (test:fade, test:frontend) need Chromium. Install the build
       # that matches the pinned playwright-core devDependency (package-lock.json), with its
       # system libraries. scripts/perf/browser.js finds it through playwright-core.
