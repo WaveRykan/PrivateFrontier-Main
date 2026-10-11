@@ -101,7 +101,7 @@ function financePage(db, user, session, message = '') {
       ${owner ? `<form method="post" action="/admin/finance/grants" class="fin-grant" data-confirm="Make this grant? It is recorded permanently."><label class="field"><span>Player (@username)</span><input name="username" required maxlength="40"${lock}></label><label class="field"><span>What</span><select name="kind"${lock}><option value="funded_tokens">Backed Tokens</option><option value="cash">Real Money (USD)</option></select></label><label class="field"><span>Amount</span><input type="number" name="amount" min="0.01" step="0.01" required${lock}></label><label class="field fin-wide"><span>Reason</span><input name="reason" minlength="5" maxlength="500" required${lock}></label><label class="field"><span>Internal reference (optional)</span><input name="reference" maxlength="120"${lock}></label><button class="primary" type="submit"${lock}>Grant</button></form>` : ''}
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>What</th><th>Amount</th><th>Reason</th><th>By</th><th>Status</th></tr></thead><tbody>${grantRows}</tbody></table></div></div></section>
     ${cashPanels(db, user, owner, mfaFresh)}
-    <section class="panel" id="payment-holds"><div class="panel-head"><div><h3>Payment holds</h3><span>A refund, chargeback or dispute puts the player on hold (no withdrawals, purchases, tips or cash matches). The hold ends on its own once nothing is owed for that order and no dispute is open. Lifting one by hand needs a reason and is recorded.</span></div></div>${paymentHoldsTable(db, user, { lock: mfaFresh ? '' : ' disabled' })}</section>
+    <section class="panel" id="payment-holds"><div class="panel-head"><div><h3>Payment holds</h3><span>A refund, chargeback or dispute puts the player on hold (no withdrawals, purchases, tips or cash matches). A refund or dispute hold ends on its own once nothing is owed for that order and no dispute is open; a chargeback hold stays until you lift it. Only the owner lifts a hold by hand, with a reason, recorded.</span></div></div>${paymentHoldsTable(db, user, { lock: mfaFresh ? '' : ' disabled' })}</section>
     ${paymentsPanels(db, user, owner, lock)}
     <div class="sec-grid">
       <section class="panel" id="pending"><div class="panel-head"><div><h3>Waiting grants</h3><span>Big paid or Real Money grants wait ${esc(s.delayHours)} hours${s.secondApproverIds.length ? ' and need an independent approval' : ''}.</span></div></div>
@@ -226,13 +226,13 @@ function plisioPanel(db, owner, off) {
       ${orderRows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>State</th><th></th></tr></thead><tbody>${orderRows}</tbody></table></div>` : ''}</section>`;
 }
 
-// Open payment holds (all, or one player's) with what each still protects. The owner and staff
-// with finance_risk lift one with a reason; the owner can take back Tokens the player holds now
+// Open payment holds (all, or one player's) with what each still protects. The owner lifts one
+// with a reason (owner only); the owner can take back Tokens the player holds now
 // for an open exposure. next: 'analytics' brings the form back to that player's analytics page.
 function paymentHoldsTable(db, user, { userId = null, lock = '', next = '' } = {}) {
   const payments = require('./payments');
   const owner = roles.isOwner(user);
-  const canLift = owner || roles.can(db, user, 'finance_risk');
+  const canLift = owner;
   const holds = (db.finance?.holds || []).filter((h) => !h.releasedAt && (!userId || h.userId === userId)).slice().reverse();
   const nextField = next ? `<input type="hidden" name="next" value="${esc(next)}">` : '';
   const rows = holds.map((h) => {

@@ -465,7 +465,7 @@ async function step(name, fn) {
     const page = (await get('owner', '/admin/finance')).body;
     assert.ok(page.includes('/admin/finance/payment-holds/' + cbHold.id + '/lift') && page.includes('/admin/finance/exposures/' + exposure.id + '/recover'), 'Admin → Finance lists the hold');
     assert.ok((await get('owner', '/admin/analytics/players/' + U.charlie.id)).body.includes('/admin/finance/payment-holds/' + cbHold.id + '/lift'), 'and so does the player page');
-    // Lifting by hand: finance_risk (or the owner), a fresh two-step code and a reason.
+    // Lifting by hand: the owner only, a fresh two-step code and a reason.
     await post('mod', '/admin/finance/payment-holds/' + cbHold.id + '/lift', { reason: 'Looks fine to me, lifting it' });
     assert.ok(!live().finance.holds.find((h) => h.id === cbHold.id).releasedAt, 'a Mod without Finance cannot lift it');
     assert.match(msgOf(await post('owner', '/admin/finance/payment-holds/' + cbHold.id + '/lift', { reason: 'ok' })), /at least 10/);

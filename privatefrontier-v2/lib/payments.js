@@ -579,9 +579,9 @@ function markStuckRefunds(db, providerName, label, nowMs = Date.now()) {
 
 // ---------------- holds and risk flags ----------------
 // A payment hold stops purchases, gift card redemption, tips, cash matches and withdrawals.
-// kind: 'dispute', 'refund' or 'chargeback' (lifted on its own once nothing is owed for the
-// order, see liftSettledHolds) or 'review' (an Xsolla payment the owner must check; only a
-// person lifts it).
+// kind: 'dispute' or 'refund' (lifted on its own once nothing is owed for the order, see
+// liftSettledHolds), 'chargeback' or 'review' (an Xsolla payment the owner must check): only the
+// owner lifts those (owner decision, October 2026: a chargeback is a fraud signal).
 function hold(db, userId, reason, orderId = null, kind = null) {
   if (!userId) return null;
   const h = { id: id('hold'), userId, reason, orderId, kind, createdAt: now(), releasedAt: null };
@@ -595,7 +595,7 @@ function holdKind(h) {
   const r = String(h.reason || '');
   return /^Payment dispute on /.test(r) ? 'dispute' : /^Refund on order /.test(r) ? 'refund' : /^Chargeback on order /.test(r) ? 'chargeback' : null;
 }
-const AUTO_LIFT_KINDS = ['dispute', 'refund', 'chargeback'];
+const AUTO_LIFT_KINDS = ['dispute', 'refund'];
 // Tokens of an exposure not recovered yet.
 function exposureOpenTokens(x) { return x.resolvedAt ? 0 : Math.max(0, Number(x.tokens || 0) - Number(x.recoveredTokens || 0)); }
 // What a payment hold still protects: an open dispute on its order, and Tokens from that order
@@ -636,9 +636,10 @@ function releaseHolds(db, orderId, nowMs = Date.now()) {
   notifyLifted(db, lifted);
   return lifted.length;
 }
-// Server tick (and right after an exposure is recovered): a hold set because of a refund,
-// chargeback or dispute ends on its own once the player owes nothing for its order (no open
-// exposure) and no dispute on it is open. Holds that still protect money owed stay.
+// Server tick (and right after an exposure is recovered): a hold set because of a refund or a
+// dispute ends on its own once the player owes nothing for its order (no open exposure) and no
+// dispute on it is open. Holds that still protect money owed stay; chargeback holds never end on
+// their own.
 function liftSettledHolds(db, nowMs = Date.now()) {
   const f = db.finance;
   if (!f || !Array.isArray(f.holds) || !f.holds.some((h) => !h.releasedAt)) return false;
@@ -654,17 +655,16 @@ function liftSettledHolds(db, nowMs = Date.now()) {
   notifyLifted(db, lifted);
   return lifted.length > 0;
 }
-// The owner or staff with finance_risk lift a payment hold by hand, with a reason. This is the
-// only way to end a hold that still protects money owed or an open dispute. Audited, and a
-// security event reaches the owner.
+// The owner lifts a payment hold by hand, with a reason (owner decision, October 2026: only the
+// owner). This is the only way to end a chargeback or review hold, or a hold that still protects
+// money owed or an open dispute. Audited, with a security event.
 function liftHold(db, actor, holdId, reason, { ip = null } = {}) {
   const roles = require('./roles');
-  if (!actor || !(roles.isOwner(actor) || roles.can(db, actor, 'finance_risk'))) return { error: 'You cannot lift payment holds.' };
+  if (!actor || !roles.isOwner(actor)) return { error: 'Only the owner can lift payment holds.' };
   const h = fin(db).holds.find((x) => x.id === holdId);
   if (!h || h.releasedAt) return { error: 'That payment hold is not active.' };
   const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
   if (why.length < 10) return { error: 'Write why you are lifting this hold (at least 10 characters).' };
-  if (h.userId === actor.id && !roles.isOwner(actor)) return { error: 'You cannot lift a hold on your own account. Ask another staff member or the owner.' };
   const st = holdStatus(db, h);
   const target = (db.users || []).find((u) => u.id === h.userId);
   endHold(db, h, { by: actor.id, reason: why });

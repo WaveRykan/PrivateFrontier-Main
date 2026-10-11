@@ -120,7 +120,7 @@ async function handle(ctx) {
     if (!r.error) saveDb(db);
     return back(r.error || 'Review cleared; the winnings release on schedule.', '#withdrawals');
   }
-  // Payment holds: the owner or finance_risk lift one with a reason (audited, security event);
+  // Payment holds: the owner lifts one with a reason (owner only; audited, security event);
   // the owner recovers an open exposure from the player's cleared Tokens.
   const holdBack = (msg, uid) => {
     const page = { analytics: '/admin/analytics/players/', players: '/admin/finance/players/' }[String(body.next || '')];
