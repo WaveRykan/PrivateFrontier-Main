@@ -82,7 +82,11 @@ function xsollaStandIn(port) {
         if (await xs.count()) await xs.check({ force: true });
       };
       const accept = () => page.locator('#tokenPop input[name=acceptTerms]').check({ force: true });
-      const continueBtn = () => page.locator('#tokenPop form.token-pop-buy button[type=submit]');
+      // Checkout is two steps: Continue (checks the form, opens "Choose payment method"), then
+      // the Card option, which submits.
+      const continueBtn = () => page.locator('#tokenPop form.token-pop-buy button[data-pay-step]');
+      const cardBtn = () => page.locator('#tokenPop form.token-pop-buy .pay-choose button[name=provider]').first();
+      const checkout = async () => { await continueBtn().click(); await cardBtn().click(); };
 
       // The button always shows its label.
       await openPopup();
@@ -103,7 +107,7 @@ function xsollaStandIn(port) {
       mode = 'ok';
       await accept();
       const before = orders().length;
-      await continueBtn().click();
+      await checkout();
       const reached = await reachedPayStation(1);
       console.log(`${label}: checkout → ${reached ? 'browser went on to Xsolla\'s Pay Station' : 'STAYED ON ' + new URL(page.url()).pathname}${csp.length ? ' (CSP: ' + csp[0].slice(0, 120) + ')' : ''}`);
       if (!reached) problems.push(`${label}: Continue to secure payment did not open Xsolla's payment page`);
@@ -112,7 +116,7 @@ function xsollaStandIn(port) {
       // 3. Xsolla refuses: the order page explains it.
       mode = 'reject';
       await openPopup(); await pick('pkg_10'); await accept();
-      await continueBtn().click();
+      await checkout();
       await page.waitForURL(/\/wallet\/orders\/ord_[a-f0-9]+/, { timeout: 10000 }).catch(() => {});
       const said = await page.evaluate(() => (document.querySelector('.notice,.flash,[role=status],[role=alert]')?.textContent || '').trim());
       console.log(`${label}: Xsolla refuses → ${new URL(page.url()).pathname} · "${said.slice(0, 110)}"`);
@@ -122,7 +126,8 @@ function xsollaStandIn(port) {
       mode = 'ok';
       await openPopup(); await pick('pkg_20'); await accept();
       const before4 = orders().length;
-      await continueBtn().evaluate((b) => { b.click(); b.click(); b.click(); });
+      await continueBtn().click();
+      await cardBtn().evaluate((b) => { b.click(); b.click(); b.click(); });
       await reachedPayStation(3);
       await page.waitForTimeout(500);
       const made = orders().length - before4;
