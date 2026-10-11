@@ -101,6 +101,7 @@ function financePage(db, user, session, message = '') {
       ${owner ? `<form method="post" action="/admin/finance/grants" class="fin-grant" data-confirm="Make this grant? It is recorded permanently."><label class="field"><span>Player (@username)</span><input name="username" required maxlength="40"${lock}></label><label class="field"><span>What</span><select name="kind"${lock}><option value="funded_tokens">Backed Tokens</option><option value="cash">Real Money (USD)</option></select></label><label class="field"><span>Amount</span><input type="number" name="amount" min="0.01" step="0.01" required${lock}></label><label class="field fin-wide"><span>Reason</span><input name="reason" minlength="5" maxlength="500" required${lock}></label><label class="field"><span>Internal reference (optional)</span><input name="reference" maxlength="120"${lock}></label><button class="primary" type="submit"${lock}>Grant</button></form>` : ''}
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>What</th><th>Amount</th><th>Reason</th><th>By</th><th>Status</th></tr></thead><tbody>${grantRows}</tbody></table></div></div></section>
     ${cashPanels(db, user, owner, mfaFresh)}
+    <section class="panel" id="payment-holds"><div class="panel-head"><div><h3>Payment holds</h3><span>A refund, chargeback or dispute puts the player on hold (no withdrawals, purchases, tips or cash matches). The hold ends on its own once nothing is owed for that order and no dispute is open. Lifting one by hand needs a reason and is recorded.</span></div></div>${paymentHoldsTable(db, user, { lock: mfaFresh ? '' : ' disabled' })}</section>
     ${paymentsPanels(db, user, owner, lock)}
     <div class="sec-grid">
       <section class="panel" id="pending"><div class="panel-head"><div><h3>Waiting grants</h3><span>Big paid or Real Money grants wait ${esc(s.delayHours)} hours${s.secondApproverIds.length ? ' and need an independent approval' : ''}.</span></div></div>
@@ -183,6 +184,26 @@ function cashPanels(db, user, owner, mfaFresh) {
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
       <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
+}
+
+// Open payment holds (all, or one player's) with what each still protects. The owner and staff
+// with finance_risk lift one with a reason; the owner can take back Tokens the player holds now
+// for an open exposure. next: 'analytics' brings the form back to that player's analytics page.
+function paymentHoldsTable(db, user, { userId = null, lock = '', next = '' } = {}) {
+  const payments = require('./payments');
+  const owner = roles.isOwner(user);
+  const canLift = owner || roles.can(db, user, 'finance_risk');
+  const holds = (db.finance?.holds || []).filter((h) => !h.releasedAt && (!userId || h.userId === userId)).slice().reverse();
+  const nextField = next ? `<input type="hidden" name="next" value="${esc(next)}">` : '';
+  const rows = holds.map((h) => {
+    const st = payments.holdStatus(db, h);
+    const funded = require('./finance').poolBalances(db, h.userId).funded;
+    const owes = st.disputeOpen ? 'Dispute still open' + (st.owedTokens ? ' · ' + esc(money(st.owedTokens)) + ' owed' : '') : st.owedTokens ? esc(money(st.owedTokens)) + ' spent before the reversal, not paid back' : st.autoLift ? 'Nothing owed: ends on its own shortly' : 'Needs a person to check it';
+    const recover = owner ? st.exposures.map((x) => `<form class="fin-inline" method="post" action="/admin/finance/exposures/${esc(x.id)}/recover" data-confirm="Take back up to ${esc(money(payments.exposureOpenTokens(x)))} of this player's cleared Tokens (they hold ${esc(money(funded))})?">${nextField}<input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${lock}><button class="secondary small" type="submit"${lock}${funded > 0 ? '' : ' disabled title="The player holds no cleared Tokens"'}>Recover from Tokens</button></form>`).join('') : '';
+    const lift = canLift ? `<form class="fin-inline" method="post" action="/admin/finance/payment-holds/${esc(h.id)}/lift" data-confirm="${st.owedTokens || st.disputeOpen ? 'This hold still protects money owed or an open dispute. Lift it anyway?' : 'Lift this payment hold?'}" data-confirm-tone="danger">${nextField}<input name="reason" placeholder="Why you are lifting it" minlength="10" maxlength="300" required aria-label="Reason"${lock}><button class="danger small" type="submit"${lock}>Lift hold</button></form>` : '';
+    return `<tr><td>${userId ? '' : `<a href="/admin/analytics/players/${esc(h.userId)}">@${esc(player(db, h.userId)?.username || '?')}</a>`}</td><td>${esc(h.reason)}</td><td>${t(h.createdAt)}</td><td>${owes}</td><td>${recover}${lift}</td></tr>`;
+  }).join('') || `<tr><td colspan="5" class="sec-empty">No payment holds.</td></tr>`;
+  return `<div class="table-wrap"><table class="sec-table"><thead><tr><th>${userId ? '' : 'Player'}</th><th>Why</th><th>Since</th><th>Still owed</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function paymentsPanels(db, user, owner, lock) {
@@ -354,4 +375,4 @@ function mfaRecoveryPage(user, codes, doneHref = '/admin/finance') {
     <section class="panel"><div class="panel-body"><ul class="fin-recovery">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ul><a class="button primary" href="${esc(doneHref)}">Done</a></div></section></main>` });
 }
 
-module.exports = { xsollaDiagnosePage, financePage, mfaSetupPage, mfaRecoveryPage, xsollaCheckPage, twoStepPage };
+module.exports = { paymentHoldsTable, xsollaDiagnosePage, financePage, mfaSetupPage, mfaRecoveryPage, xsollaCheckPage, twoStepPage };

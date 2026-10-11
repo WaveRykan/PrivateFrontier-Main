@@ -3177,6 +3177,8 @@ setInterval(() => {
     if (require('./lib/shop').renewVips(db)) changed = true;
     if (require('./lib/cash').reserveWatch(db)) changed = true;
     if (require('./lib/cash').releaseHolds(db)) changed = true;
+    // Payment holds from a refund, chargeback or dispute end once nothing is owed for the order.
+    if (require('./lib/payments').liftSettledHolds(db)) changed = true;
     if (require('./lib/cash').markStale(db)) changed = true;
     if (changed) saveDb(db);
   } catch (err) {

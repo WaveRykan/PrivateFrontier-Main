@@ -14,7 +14,8 @@
 // Captured: Tokens arrive as "Purchased (clearing)" (funded_pending). Settled + the clearing
 // window with no dispute: they become "Purchased" (funded). A refund or chargeback takes the
 // order's Tokens back as far as the player still has them; anything already spent becomes a
-// recorded exposure and the account goes on hold. Balances are never edited by hand.
+// recorded exposure and the account goes on hold until nothing is owed (or staff lift it).
+// Balances are never edited by hand.
 const crypto = require('crypto');
 const { id, now, money, audit, notify, appendLedger } = require('./store');
 const journal = require('./journal');
@@ -300,11 +301,14 @@ function applyEvent(db, ev, nowMs = Date.now()) {
     require('./economy').recordOrderMargin(db, order, { settlementCents: totalOf(order) - fee - Number(order.taxCents || 0), source: 'settled' });
   } else if (ev.type === 'dispute_opened') {
     order.statusBeforeDispute = order.status;
-    hold(db, order.userId, 'Payment dispute on order ' + order.id, order.id);
-    if (order.creditedUserId && order.creditedUserId !== order.userId) hold(db, order.creditedUserId, 'Payment dispute on a gift card you redeemed (' + order.id + ')', order.id);
+    hold(db, order.userId, 'Payment dispute on order ' + order.id, order.id, 'dispute');
+    if (order.creditedUserId && order.creditedUserId !== order.userId) hold(db, order.creditedUserId, 'Payment dispute on a gift card you redeemed (' + order.id + ')', order.id, 'dispute');
     flag(db, order.userId, 'payment_dispute', 'Dispute opened on order ' + order.id);
   } else if (ev.type === 'dispute_won') {
-    releaseHolds(db, order.id);
+    // Recorded so a payout reconciliation can still settle an order whose payout period was
+    // already reconciled while it was disputed (lib/xsolla.js sync).
+    order.disputeWonAt = new Date(nowMs).toISOString();
+    releaseHolds(db, order.id, nowMs);
     setStatus(order, order.statusBeforeDispute && order.statusBeforeDispute !== 'disputed' ? order.statusBeforeDispute : 'settled', nowMs);
     return { ok: true };
   } else if (ev.type === 'refunded' || ev.type === 'chargeback') {
@@ -428,7 +432,7 @@ function reverseOrder(db, order, label, fee, nowMs) {
     if (released) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: released });
     if (backed - released) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: backed - released });
     if (bonusTaken) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: finance.backingOf(db, bonusTaken) }, { account: 'expense:purchase_bonus', currency: 'USD', amount: -finance.backingOf(db, bonusTaken) });
-    hold(db, uid, label + ' on order ' + order.id, order.id);
+    hold(db, uid, label + ' on order ' + order.id, order.id, label === 'Chargeback' ? 'chargeback' : 'refund');
   }
   // The margin earned on the purchase goes back with the money.
   if ((order.kind === 'tokens' || order.kind === 'giftcard') && markupCents(db, order) > 0) lines.push({ account: 'revenue:token_markup', currency: 'USD', amount: markupCents(db, order) });
@@ -513,14 +517,133 @@ function markStuckRefunds(db, providerName, label, nowMs = Date.now()) {
 }
 
 // ---------------- holds and risk flags ----------------
-function hold(db, userId, reason, orderId = null) {
+// A payment hold stops purchases, gift card redemption, tips, cash matches and withdrawals.
+// kind: 'dispute', 'refund' or 'chargeback' (lifted on its own once nothing is owed for the
+// order, see liftSettledHolds) or 'review' (an Xsolla payment the owner must check; only a
+// person lifts it).
+function hold(db, userId, reason, orderId = null, kind = null) {
   if (!userId) return null;
-  const h = { id: id('hold'), userId, reason, orderId, createdAt: now(), releasedAt: null };
+  const h = { id: id('hold'), userId, reason, orderId, kind, createdAt: now(), releasedAt: null };
   fin(db).holds.push(h);
   notify(db, userId, 'security', 'Payment hold', 'Some payment features on your account are on hold: ' + reason + '. Support can explain.', '/support');
   return h;
 }
-function releaseHolds(db, orderId) { for (const h of fin(db).holds) if (h.orderId === orderId && !h.releasedAt) h.releasedAt = now(); }
+// Holds written before holds had a kind are recognised by their reason.
+function holdKind(h) {
+  if (h.kind) return h.kind;
+  const r = String(h.reason || '');
+  return /^Payment dispute on /.test(r) ? 'dispute' : /^Refund on order /.test(r) ? 'refund' : /^Chargeback on order /.test(r) ? 'chargeback' : null;
+}
+const AUTO_LIFT_KINDS = ['dispute', 'refund', 'chargeback'];
+// Tokens of an exposure not recovered yet.
+function exposureOpenTokens(x) { return x.resolvedAt ? 0 : Math.max(0, Number(x.tokens || 0) - Number(x.recoveredTokens || 0)); }
+// What a payment hold still protects: an open dispute on its order, and Tokens from that order
+// the player spent and has not paid back (open exposures).
+function holdStatus(db, h) {
+  const f = fin(db);
+  const kind = holdKind(h);
+  const order = h.orderId ? f.orders.find((o) => o.id === h.orderId) || null : null;
+  const exposures = order ? f.exposures.filter((x) => x.orderId === order.id && x.userId === h.userId && exposureOpenTokens(x) > 0) : [];
+  const owedTokens = exposures.reduce((s, x) => s + exposureOpenTokens(x), 0);
+  const disputeOpen = order?.status === 'disputed';
+  const autoLift = AUTO_LIFT_KINDS.includes(kind) && !!order;
+  return { kind, order, exposures, owedTokens, disputeOpen, autoLift, settled: autoLift && !disputeOpen && owedTokens === 0 };
+}
+function endHold(db, h, { by, reason, nowMs = Date.now() }) {
+  h.releasedAt = new Date(nowMs).toISOString();
+  h.releasedBy = by;
+  h.releaseReason = String(reason || '').slice(0, 300);
+}
+// Tells each player whose holds ended which payment features are open again.
+function notifyLifted(db, lifted) {
+  for (const uid of new Set(lifted.map((h) => h.userId))) {
+    const still = onHold(db, uid);
+    notify(db, uid, 'security', 'Payment hold lifted', still
+      ? 'A payment hold on your account has ended. Another payment hold is still in place; Support can explain.'
+      : 'The payment hold on your account has ended. Withdrawals, purchases, tips and cash matches are open again.', still ? '/support' : '/wallet');
+  }
+}
+// A won dispute ends the dispute holds of its order (other holds on the order stay).
+function releaseHolds(db, orderId, nowMs = Date.now()) {
+  const lifted = [];
+  for (const h of fin(db).holds) {
+    if (h.orderId !== orderId || h.releasedAt || holdKind(h) !== 'dispute') continue;
+    endHold(db, h, { by: 'dispute_won', reason: 'The payment dispute was decided in TokenBlox\'s favour.', nowMs });
+    audit(db, { action: 'payment_hold_lifted', targetType: 'user', targetId: h.userId, after: { holdId: h.id, orderId, kind: 'dispute', automatic: true, why: 'dispute_won' } });
+    lifted.push(h);
+  }
+  notifyLifted(db, lifted);
+  return lifted.length;
+}
+// Server tick (and right after an exposure is recovered): a hold set because of a refund,
+// chargeback or dispute ends on its own once the player owes nothing for its order (no open
+// exposure) and no dispute on it is open. Holds that still protect money owed stay.
+function liftSettledHolds(db, nowMs = Date.now()) {
+  const f = db.finance;
+  if (!f || !Array.isArray(f.holds) || !f.holds.some((h) => !h.releasedAt)) return false;
+  const lifted = [];
+  for (const h of f.holds) {
+    if (h.releasedAt) continue;
+    const st = holdStatus(db, h);
+    if (!st.settled) continue;
+    endHold(db, h, { by: 'auto', reason: 'Nothing is owed for order ' + h.orderId + ' and no dispute is open.', nowMs });
+    audit(db, { action: 'payment_hold_lifted', targetType: 'user', targetId: h.userId, after: { holdId: h.id, orderId: h.orderId, kind: st.kind, automatic: true, orderStatus: st.order.status } });
+    lifted.push(h);
+  }
+  notifyLifted(db, lifted);
+  return lifted.length > 0;
+}
+// The owner or staff with finance_risk lift a payment hold by hand, with a reason. This is the
+// only way to end a hold that still protects money owed or an open dispute. Audited, and a
+// security event reaches the owner.
+function liftHold(db, actor, holdId, reason, { ip = null } = {}) {
+  const roles = require('./roles');
+  if (!actor || !(roles.isOwner(actor) || roles.can(db, actor, 'finance_risk'))) return { error: 'You cannot lift payment holds.' };
+  const h = fin(db).holds.find((x) => x.id === holdId);
+  if (!h || h.releasedAt) return { error: 'That payment hold is not active.' };
+  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (why.length < 10) return { error: 'Write why you are lifting this hold (at least 10 characters).' };
+  if (h.userId === actor.id && !roles.isOwner(actor)) return { error: 'You cannot lift a hold on your own account. Ask another staff member or the owner.' };
+  const st = holdStatus(db, h);
+  const target = (db.users || []).find((u) => u.id === h.userId);
+  endHold(db, h, { by: actor.id, reason: why });
+  h.liftedWhileOwed = st.owedTokens > 0 || st.disputeOpen ? { owedTokens: st.owedTokens, disputeOpen: st.disputeOpen } : null;
+  audit(db, { actorUserId: actor.id, action: 'payment_hold_lifted', targetType: 'user', targetId: h.userId, reason: why, after: { holdId: h.id, orderId: h.orderId, kind: st.kind, automatic: false, owedTokens: st.owedTokens, disputeOpen: st.disputeOpen } });
+  const owed = st.owedTokens > 0 ? ' with ' + money(st.owedTokens) + ' still owed' : st.disputeOpen ? ' while a dispute is still open' : '';
+  require('./security').logEvent(db, { type: 'payment_hold_lifted', severity: owed ? 'high' : 'medium', userId: h.userId, ip, detail: '@' + actor.username + ' lifted the payment hold on @' + (target?.username || h.userId) + (h.orderId ? ' (order ' + h.orderId + ')' : '') + owed + ': ' + why });
+  notifyLifted(db, [h]);
+  return { ok: true, hold: h };
+}
+// The owner takes back Tokens the player holds now (backed, cleared) for an open exposure: the
+// Tokens they spent before a refund or chargeback. Never below zero; what is recovered reduces
+// the chargeback loss. When nothing is left owed, the order's holds end on their own.
+function recoverExposure(db, actor, exposureId, reason) {
+  const finance = require('./finance');
+  if (!actor || !require('./roles').isOwner(actor)) return { error: 'Only the owner can recover an exposure.' };
+  const f = fin(db);
+  const x = f.exposures.find((e) => e.id === exposureId);
+  if (!x || exposureOpenTokens(x) <= 0) return { error: 'That exposure is not open.' };
+  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (why.length < 10) return { error: 'Write why the Tokens are taken back (at least 10 characters).' };
+  if (!(db.users || []).some((u) => u.id === x.userId)) return { error: 'Player not found.' };
+  const open = exposureOpenTokens(x);
+  const backingHeld = -journal.balance(db, 'player:' + x.userId + ':token_backing');
+  const take = Math.min(open, Math.max(0, finance.poolBalances(db, x.userId).funded));
+  const usdLeft = Math.max(0, Number(x.usdCents || 0) - Number(x.recoveredUsdCents || 0));
+  const usd = Math.min(finance.backingOf(db, take), usdLeft, Math.max(0, backingHeld));
+  if (take <= 0 || usd <= 0) return { error: 'The player has no cleared backed Tokens to take back right now.' };
+  const n = (x.recoveries || []).length + 1, key = 'exposure:' + x.id + ':recover:' + n;
+  appendLedger(db, { userId: x.userId, amountCents: -take, type: 'exposure_recovery', pool: 'funded', idemKey: key, actorUserId: actor.id, note: 'Tokens spent before the payment of order ' + x.orderId + ' was reversed' });
+  journal.post(db, { kind: 'exposure_recovered', idemKey: key, refs: { exposureId: x.id, orderId: x.orderId }, lines: [{ account: 'player:' + x.userId + ':token_backing', currency: 'USD', amount: usd }, { account: 'expense:chargeback_losses', currency: 'USD', amount: -usd }] });
+  x.recoveredTokens = Number(x.recoveredTokens || 0) + take;
+  x.recoveredUsdCents = Number(x.recoveredUsdCents || 0) + usd;
+  x.recoveries = [...(x.recoveries || []), { at: now(), tokens: take, usdCents: usd, byUserId: actor.id, reason: why.slice(0, 300) }];
+  if (exposureOpenTokens(x) <= 0) { x.resolvedAt = now(); x.resolution = 'recovered'; }
+  audit(db, { actorUserId: actor.id, action: 'payment_exposure_recovered', targetType: 'user', targetId: x.userId, reason: why, after: { exposureId: x.id, orderId: x.orderId, tokens: take, usdCents: usd, stillOwedTokens: exposureOpenTokens(x) } });
+  notify(db, x.userId, 'wallet', 'Tokens taken back', 'TokenBlox took back ' + money(take) + ' for Tokens you spent before the payment of order ' + x.orderId + ' was reversed. ' + (x.resolvedAt ? 'Nothing more is owed for it.' : money(exposureOpenTokens(x)) + ' still owed.'), '/wallet');
+  liftSettledHolds(db);
+  return { ok: true, exposure: x, tokens: take, usdCents: usd };
+}
 function onHold(db, userId) { return fin(db).holds.some((h) => h.userId === userId && !h.releasedAt); }
 function flag(db, userId, type, detail) {
   if (!userId) return;
@@ -558,4 +681,4 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };
+module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, TRANSITIONS };
