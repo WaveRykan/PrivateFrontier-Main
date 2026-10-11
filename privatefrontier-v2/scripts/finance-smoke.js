@@ -845,8 +845,10 @@ const termsLib = require('../lib/terms');
   assert.ok(/Choose at least one/.test(countries.setRules(db, owner(db), ['ZZ', '<script>'], 'site', false).error), 'unknown codes are ignored');
   assert.ok(countries.setRules(db, owner(db), ['IL'], 'site', false).ok);
   assert.ok(/Website access is not available/.test(countries.blockMessage(db, viaEdge('IL'), u, 'site')));
-  for (const path of ['/wallet', '/wallet/withdraw', '/support', '/terms', '/login']) assert.ok(countries.siteAllowedPath(path), path + ' stays reachable in a blocked country');
+  for (const path of ['/wallet', '/wallet/withdraw', '/wallet/withdrawals/wdr_0123456789abcdef/cancel', '/wallet/payout-method', '/terms/money/withdrawals/accept', '/support', '/terms', '/login']) assert.ok(countries.siteAllowedPath(path), path + ' stays reachable in a blocked country');
   assert.ok(!countries.siteAllowedPath('/matches'));
+  // Only the wallet page and the withdrawal steps: tips, gift card redeem and buying stay closed.
+  for (const path of ['/wallet/tip', '/wallet/redeem', '/wallet/buy', '/wallet/token-request', '/wallet/verify', '/wallet/orders/ord_0123456789abcdef', '/walletXYZ', '/wallet/withdrawX', '/wallet/']) assert.ok(!countries.siteAllowedPath(path), path + ' is closed in a blocked country');
   assert.equal(countries.COUNTRIES.length, 250);
   delete process.env.CF_EDGE_SECRET;
 })();

@@ -32,9 +32,32 @@ function makeBox(mutate) {
   return { box, ...seeded, dbFile: path.join(box, 'data', 'db.json') };
 }
 
-async function boot(box, env) {
+// Stand-ins for Discord and Twitch, loaded into the server (node --require) so the real sign-in
+// and link callbacks run with no network. The code "id:<discordId>:<name>" picks who signs in;
+// Twitch answers after FAKE_TWITCH_DELAY_MS.
+const FAKE_PROVIDERS = `
+const json = (status, value) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
+globalThis.fetch = async (url, opts = {}) => {
+  const u = String(url);
+  if (u === 'https://discord.com/api/oauth2/token') return json(200, { access_token: 'tok:' + new URLSearchParams(String(opts.body || '')).get('code'), token_type: 'Bearer' });
+  if (u.startsWith('https://discord.com/api/v10/')) {
+    const [, discordId, username] = String(opts.headers?.authorization || '').replace(/^Bearer tok:/, '').split(':');
+    if (u.endsWith('/users/@me')) return json(200, { id: discordId, username, global_name: username, avatar: null });
+    if (/\\/users\\/@me\\/guilds\\/\\d+\\/member$/.test(u)) return json(200, { roles: [], pending: false });
+  }
+  if (u.startsWith('https://id.twitch.tv/') || u.startsWith('https://api.twitch.tv/')) {
+    await new Promise((r) => setTimeout(r, Number(process.env.FAKE_TWITCH_DELAY_MS || 0)));
+    if (u === 'https://id.twitch.tv/oauth2/token') return json(200, { access_token: 'tw' });
+    if (u === 'https://api.twitch.tv/helix/users') return json(200, { data: [{ id: '777001', login: 'twitchy', display_name: 'Twitchy', profile_image_url: null }] });
+  }
+  throw new Error('no network in tests: ' + u);
+};
+`;
+
+async function boot(box, env, { fakeProviders = false } = {}) {
   const port = 4700 + Math.floor(Math.random() * 800);
-  const child = spawn(process.execPath, ['server.js'], { cwd: box, stdio: 'ignore', env: { PATH: process.env.PATH, PORT: String(port), NODE_ENV: 'development', PF_QUIET_SECURITY_LOG: '1', PF_EVENT_SAVE_MS: '0', BOT_API_KEY: BOT_KEY, ...env } });
+  if (fakeProviders) fs.writeFileSync(path.join(box, 'fake-providers.js'), FAKE_PROVIDERS);
+  const child = spawn(process.execPath, fakeProviders ? ['--require', './fake-providers.js', 'server.js'] : ['server.js'], { cwd: box, stdio: 'ignore', env: { PATH: process.env.PATH, PORT: String(port), NODE_ENV: 'development', PF_QUIET_SECURITY_LOG: '1', PF_EVENT_SAVE_MS: '0', BOT_API_KEY: BOT_KEY, ...env } });
   children.add(child);
   for (let i = 0; i < 80; i++) {
     await wait(200);
@@ -199,11 +222,136 @@ async function actionCooldowns() {
   }
 }
 
+// The real Discord sign-in (fake Discord): staff can sign in again from a network the owner
+// banned (everyone else is still refused there), and signing in again from the same browser is
+// not reported as a new device. A Twitch link that waits on the network keeps every change saved
+// meanwhile, even when the shared data was reloaded during the wait.
+async function signInAndLinking() {
+  const BANNED = '203.0.113.77';
+  const { box, ids, sessions, dbFile } = makeBox((db, seededIds) => {
+    db.bannedIps = [{ id: 'ban_signin_smoke', ip: BANNED, userId: seededIds.jinx.id, createdAt: new Date().toISOString() }];
+  });
+  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET,
+    DISCORD_CLIENT_ID: '100000000000000999', DISCORD_CLIENT_SECRET: 'discord-secret', DISCORD_GUILD_ID: '900000000000000001', DISCORD_REDIRECT_URI: 'http://127.0.0.1/auth/discord/callback',
+    TWITCH_CLIENT_ID: 'twitch-id', TWITCH_CLIENT_SECRET: 'twitch-secret', TWITCH_REDIRECT_URI: 'http://127.0.0.1/connections/twitch/callback', FAKE_TWITCH_DELAY_MS: '1200' }, { fakeProviders: true });
+  const signIn = async (who, headers) => {
+    const start = await send(port, 'GET', '/auth/discord', headers);
+    if (start.status !== 303 || !/^https:\/\/discord\.com\//.test(start.headers.location || '')) return { start, cb: start, token: null };
+    const state = new URL(start.headers.location).searchParams.get('state');
+    const cb = await send(port, 'GET', '/auth/discord/callback?code=' + encodeURIComponent('id:' + who.discordId + ':' + who.username) + '&state=' + state, { ...headers, cookie: [headers.cookie, 'pf_oauth_state=' + state].filter(Boolean).join('; ') });
+    const token = ([].concat(cb.headers['set-cookie'] || []).join('\n').match(/pf_session=([^;]+)/) || [])[1] || null;
+    return { start, cb, token };
+  };
+  const count = (type, userId) => (readDb(dbFile).securityEvents || []).filter((e) => e.type === type && e.userId === userId).reduce((n, e) => n + (e.count || 1), 0);
+  const newSignInNotes = (userId) => readDb(dbFile).notifications.filter((n) => n.userId === userId && n.title === 'New sign-in').length;
+  try {
+    // A banned network: the owner (staff) can still sign in through Discord...
+    const ua = { 'user-agent': 'Smoke browser A' };
+    const owner = await signIn(ids.admin, edge(BANNED, ua));
+    assert.equal(owner.start.status, 303, 'Discord sign-in starts from a banned network');
+    assert.equal(owner.cb.status, 303); assert.ok(owner.token && !/^\/login/.test(owner.cb.headers.location || ''), 'staff sign in from a banned network: ' + owner.cb.headers.location);
+    // ...a player is still refused there by the callback's own check, and other pages stay closed.
+    const player = await signIn(ids.vortex, edge(BANNED, ua));
+    assert.equal(player.cb.status, 403); assert.match(player.cb.body, /Access from this network is restricted/); assert.equal(player.token, null);
+    assert.ok(count('banned_network_signin', ids.vortex.id) >= 1, 'the refused sign-in is recorded');
+    assert.equal((await send(port, 'GET', '/matches', edge(BANNED, ua))).status, 403, 'a banned network still cannot open other pages');
+
+    // Signing in again from the same browser is a known device (no "New sign-in" alert).
+    const browser = edge('198.51.100.30', ua);
+    const first = await signIn(ids.vortex, browser);
+    assert.ok(first.token, 'the player signs in');
+    const notesBefore = newSignInNotes(ids.vortex.id);
+    const again = await signIn(ids.vortex, { ...browser, cookie: 'pf_session=' + first.token });
+    assert.ok(again.token && again.token !== first.token, 'a new session replaces the old one');
+    assert.equal(newSignInNotes(ids.vortex.id), notesBefore, 'the same browser signing in again is not a new device');
+    const staffBrowser = edge('198.51.100.31', ua);
+    const s1 = await signIn(ids.admin, staffBrowser);
+    const newBefore = count('staff_signin_new_device', ids.admin.id), knownBefore = count('staff_signin', ids.admin.id);
+    await signIn(ids.admin, { ...staffBrowser, cookie: 'pf_session=' + s1.token });
+    assert.equal(count('staff_signin_new_device', ids.admin.id), newBefore, 'staff signing in again from the same browser raise no new-device event');
+    assert.equal(count('staff_signin', ids.admin.id), knownBefore + 1);
+
+    // Twitch link: while the callback waits on Twitch, a failing POST drops the shared data and
+    // another player saves a change. The callback must not write its old copy over that change.
+    const vortex = { cookie: 'pf_session=' + sessions.player };
+    const startLink = await send(port, 'GET', '/connections/twitch/connect', vortex);
+    const state = new URL(startLink.headers.location).searchParams.get('state');
+    const link = decodeURIComponent(([].concat(startLink.headers['set-cookie'] || []).join('\n').match(/pf_link=([^;]+)/) || [])[1] || '');
+    const callback = send(port, 'GET', '/connections/twitch/callback?code=abc&state=' + state, { cookie: vortex.cookie + '; pf_link=' + encodeURIComponent(link) });
+    await wait(300);
+    assert.equal((await send(port, 'POST', '/api/bot/support/create', { authorization: 'Bearer ' + BOT_KEY, 'content-type': 'application/json' }, '{not json')).status, 400);
+    const saved = await send(port, 'POST', '/settings/notifications', { cookie: 'pf_session=' + sessions.rival }, 'support=1');
+    assert.match(decodeURIComponent(saved.headers.location || ''), /Notification preferences saved/);
+    const done = await callback;
+    assert.match(decodeURIComponent(done.headers.location || ''), /Twitch account @twitchy connected/);
+    const db = readDb(dbFile);
+    assert.equal(db.users.find((u) => u.id === ids.jinx.id).notificationPreferences.matches, false, 'a change saved during the Twitch wait is kept');
+    assert.ok(db.users.find((u) => u.id === ids.vortex.id).connections.twitch.connected, 'the Twitch account is linked');
+  } finally { stop(child); }
+}
+
+// Requests that only scanners or hand-made clients send: a player whose username is also a
+// scanner word ("Actuator") keeps a working profile, a broken Host header is a 400 (never a
+// server error), and made-up session cookies share their network's limit on waiting actions.
+async function oddRequests() {
+  const { box, sessions, dbFile } = makeBox((db) => { db.users.find((u) => u.username === 'Kaiju').username = 'Actuator'; });
+  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET });
+  try {
+    const player = edge('198.51.100.70', { cookie: 'pf_session=' + sessions.player });
+    for (let i = 0; i < 15; i++) for (const p of ['/players/Actuator', '/api/players/Actuator/card']) assert.equal((await send(port, 'GET', p, player)).status, 200, p + ' opens');
+    assert.equal((await send(port, 'GET', '/matches', player)).status, 200, 'viewing that profile never blocks the viewer');
+    assert.equal((await send(port, 'GET', '/actuator/health')).status, 404, 'scanner paths are still refused');
+    const raw = (head) => new Promise((resolve) => {
+      const s = require('net').connect(port, '127.0.0.1');
+      let d = '';
+      s.on('data', (c) => { d += c; });
+      s.on('close', () => resolve(d.split('\r\n')[0]));
+      s.on('error', () => resolve(d.split('\r\n')[0]));
+      s.write(head);
+    });
+    for (const host of ['bad host', 'x:99999', '[::1']) assert.match(await raw('GET /login HTTP/1.1\r\nHost: ' + host + '\r\nConnection: close\r\n\r\n'), / 400 /, 'a broken Host header (' + host + ') is a bad request');
+    assert.equal((await send(port, 'GET', '/login')).status, 200, 'the site keeps working');
+    // Slow actions (the body never finishes) hold a waiting slot: one network gets 10 at most,
+    // with or without made-up session cookies.
+    const slow = (cookie) => new Promise((resolve) => {
+      const s = require('net').connect(port, '127.0.0.1');
+      const t = setTimeout(() => { resolve({ admitted: true, s }); }, 1500);
+      s.on('data', (d) => { clearTimeout(t); resolve({ admitted: false, status: String(d).split('\r\n')[0], s }); });
+      s.on('error', () => {});
+      s.write('POST /matches/create HTTP/1.1\r\nHost: 127.0.0.1:' + port + '\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 1000\r\n' + (cookie ? 'Cookie: pf_session=' + cookie + '\r\n' : '') + '\r\nmode=1v1');
+    });
+    const made = await Promise.all(Array.from({ length: 15 }, () => slow(require('crypto').randomBytes(16).toString('hex'))));
+    for (const r of made) r.s.destroy();
+    assert.equal(made.filter((r) => r.admitted).length, 10, 'made-up cookies do not get extra waiting slots');
+    assert.ok(made.filter((r) => !r.admitted).every((r) => / 429 /.test(r.status)), 'the rest are told to wait');
+    const db = readDb(dbFile);
+    assert.ok(!(db.securityEvents || []).some((e) => e.type === 'error_burst'), 'no server-error alert');
+  } finally { stop(child); }
+}
+
+// A country where the owner switched the website off (verified Cloudflare country): only the
+// wallet page and the withdrawal steps stay open there, not tips, gift card redeem or buying.
+async function siteBlockedCountry() {
+  const { box, sessions } = makeBox((db) => { db.settings.countries = { byCountry: { FR: { site: false } } }; });
+  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET });
+  try {
+    const fr = edge('198.51.100.80', { 'cf-ipcountry': 'FR', cookie: 'pf_session=' + sessions.player });
+    assert.equal((await send(port, 'GET', '/matches', fr)).status, 451);
+    assert.equal((await send(port, 'GET', '/wallet', fr)).status, 200, 'the wallet page stays open');
+    for (const p of ['/wallet/withdraw', '/wallet/payout-method']) assert.notEqual((await send(port, 'POST', p, fr, 'amount=1')).status, 451, p + ' stays open');
+    for (const p of ['/wallet/tip', '/wallet/redeem', '/wallet/buy', '/wallet/token-request']) assert.equal((await send(port, 'POST', p, fr, 'code=x')).status, 451, p + ' is closed in a blocked country');
+    assert.equal((await send(port, 'GET', '/walletx', fr)).status, 451);
+  } finally { stop(child); }
+}
+
 (async () => {
   await cloudflareOnly();
   await cloudflareWithoutLock();
   await sharedProxyAddress();
   await actionCooldowns();
+  await signInAndLinking();
+  await oddRequests();
+  await siteBlockedCountry();
   console.log('TokenBlox client IP tests passed');
 })().catch((err) => {
   console.error(err);

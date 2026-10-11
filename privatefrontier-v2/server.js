@@ -1609,7 +1609,9 @@ async function handler(req, res) {
     return sendJson(res, 404, { message: 'Bot API endpoint not found.' });
   }
 
-  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login') {
+  // Discord sign-in stays reachable: the callback runs its own network-ban check, which lets
+  // staff and the owner's first sign-in through and refuses everyone else.
+  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login' && pathname !== '/auth/discord' && pathname !== '/auth/discord/callback') {
     return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
   }
 
@@ -1784,11 +1786,12 @@ async function handler(req, res) {
           });
         }
       }
-      // A new sign-in replaces whatever session this browser had.
-      const oldToken = parseCookies(req).pf_session;
-      if (oldToken) destroySession(db, oldToken);
+      // A new sign-in replaces whatever session this browser had. The device is checked first:
+      // this browser's own old session is the record that it is a known device.
       const userAgent = String(req.headers['user-agent'] || '');
       const knownDevice = (db.sessions || []).some((s) => s.userId === user.id && s.ip === requestIp && s.userAgent === userAgent);
+      const oldToken = parseCookies(req).pf_session;
+      if (oldToken) destroySession(db, oldToken);
       const sessionToken = createSession(db, user.id, { ip: requestIp, userAgent });
       const session = findSession(db, sessionToken)?.session;
       if (!linked.created && !knownDevice) {
@@ -2971,10 +2974,11 @@ async function frontDoor(req, res) {
 const POST_QUEUE_MAX = 300, POST_WAIT_MAX_MS = 25000, POSTS_PER_CLIENT = 10, BOT_POSTS_PER_CLIENT = 50, UPLOADS_PER_CLIENT = 2;
 const postsInFlight = new Map();
 let postsAdmitted = 0, abandonedPosts = 0, actionMsAvg = 50;
-// One key per player when signed in, otherwise per network (an IPv6 /64 counts as one).
+// One key per player when signed in, otherwise per network (an IPv6 /64 counts as one). Only a
+// live session counts: a made-up cookie shares its network's limit.
 function postClientKey(req, ip) {
   const token = parseCookies(req).pf_session;
-  return token ? 'session:' + security.hashToken(token).slice(0, 24) : 'net:' + security.networkKey(ip);
+  return token && findSession(loadDb(), token) ? 'session:' + security.hashToken(token).slice(0, 24) : 'net:' + security.networkKey(ip);
 }
 
 // The ledger key must be in place before anything loads the database: the first load seals
