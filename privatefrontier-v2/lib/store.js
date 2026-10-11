@@ -459,7 +459,16 @@ function restoreFromBackup(reason) {
       const raw = require('zlib').gunzipSync(fs.readFileSync(path.join(security.backupDir(), b.name)));
       const parsed = JSON.parse(raw.toString('utf8'));
       if (!parsed || !Array.isArray(parsed.users)) continue;
-      parsed.securityState = { ...(parsed.securityState || {}), restoredFrom: { backup: b.name, reason, at: now() } };
+      const restoredFrom = { backup: b.name, reason, at: now() };
+      // The uploaded files of the same backup (missing or changed ones only; newer files stay).
+      // Checked before anything is written: a file list naming a path outside the upload
+      // folders is refused and the files are left as they are.
+      let files = null;
+      try {
+        const list = security.backupManifestFor(path.join(security.backupDir(), b.name));
+        files = list && fs.existsSync(list) ? security.readBackupManifest(list) : null;
+      } catch (err) { restoredFrom.filesError = String(err.message || err).slice(0, 200); }
+      parsed.securityState = { ...(parsed.securityState || {}), restoredFrom };
       if (fs.existsSync(DB_FILE)) fs.copyFileSync(DB_FILE, DB_FILE + '.broken-' + Date.now());
       // A deliberate reset (as scripts/restore-backup.js does): the older ledger in the backup is
       // expected, so the saved ledger head goes and the next save writes a fresh one. The owner is
@@ -468,8 +477,14 @@ function restoreFromBackup(reason) {
       // Cleared before the restored file is written: a crash in between leaves the broken file
       // (restored again on the next start), never a restored ledger with the newer head.
       security.clearLedgerHead();
+      if (files) {
+        try {
+          const r = security.restoreBackupFiles(path.join(security.backupDir(), b.name), { files });
+          restoredFrom.files = { total: r.total, written: r.written, unchanged: r.unchanged, missing: r.missing.length, skipped: r.skipped.length };
+        } catch (err) { restoredFrom.filesError = String(err.message || err).slice(0, 200); }
+      }
       writeDbFile(JSON.stringify(parsed, null, 2));
-      console.error('[store] db.json was ' + reason + '; restored from backup ' + b.name);
+      console.error('[store] db.json was ' + reason + '; restored from backup ' + b.name + (restoredFrom.files ? ' (' + restoredFrom.files.written + ' uploaded files written back)' : ''));
       return parsed;
     } catch (err) {
       console.error('[store] backup ' + b.name + ' could not be read:', err.message);

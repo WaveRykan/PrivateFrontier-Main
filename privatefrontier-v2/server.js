@@ -1867,7 +1867,7 @@ async function handler(req, res) {
       return back(n ? 'Check finished: ' + n + ' thing' + (n === 1 ? '' : 's') + ' to look at.' : 'Check finished: every Token is accounted for.');
     }
     if (pathname === '/admin/security/backup') {
-      try { const b = security.backupNow('manual'); audit(db, { actorUserId: auth.user.id, action: 'backup_created', targetType: 'backup', targetId: b.file }); saveDb(db); return back('Backup saved: ' + b.file + '.'); }
+      try { const b = security.backupNow('manual'); audit(db, { actorUserId: auth.user.id, action: 'backup_created', targetType: 'backup', targetId: b.file }); saveDb(db); return back('Backup saved: ' + b.file + '. ' + b.files + ' uploaded file' + (b.files === 1 ? '' : 's') + ' included (' + b.newFiles + ' new).'); }
       catch (err) { return back('The backup failed: ' + err.message); }
     }
     if (pathname === '/admin/security/unblock') {
@@ -3181,7 +3181,7 @@ function runProtectionJobs(nowMs = Date.now()) {
   }
   if (db.securityState?.restoredFrom && !db.securityState.restoredFrom.reportedAt) {
     const r = db.securityState.restoredFrom;
-    security.logEvent(db, { type: 'db_restored', severity: 'critical', detail: 'db.json was ' + r.reason + ', so it was restored from backup ' + r.backup + '. Changes made after that backup are missing; check recent matches and payments.' });
+    security.logEvent(db, { type: 'db_restored', severity: 'critical', detail: 'db.json was ' + r.reason + ', so it was restored from backup ' + r.backup + '. Changes made after that backup are missing; check recent matches and payments.' + (r.files ? ' Uploaded files: ' + r.files.written + ' written back, ' + r.files.unchanged + ' already there' + (r.files.missing ? ', ' + r.files.missing + ' missing from the backup' : '') + '.' : '') + (r.filesError ? ' Uploaded files were not restored: ' + r.filesError : '') });
     r.reportedAt = new Date(nowMs).toISOString();
     changed = true;
   }

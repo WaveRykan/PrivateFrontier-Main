@@ -439,11 +439,150 @@ async function autoRestoreIsNotTampering() {
   assert.equal(security.readLedgerHead().count, after.ledger.length, 'a fresh head follows the restored ledger');
 }
 
+// Owner decision (October 2026): backups keep the uploaded files too (profile backgrounds, chat,
+// evidence and ticket uploads, gift store pictures). Each distinct file is copied once into
+// backups/files/<sha256>; every backup has a small gzipped file list next to its db copy.
+function backupsKeepUploadedFiles() {
+  const { spawnSync } = require('child_process');
+  const zlib = require('zlib');
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  const newBox = (prefix) => {
+    const box = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    boxes.push(box);
+    for (const item of ['lib', 'package.json']) fs.cpSync(path.join(APP, item), path.join(box, item), { recursive: true });
+    fs.mkdirSync(path.join(box, 'scripts'));
+    fs.copyFileSync(path.join(APP, 'scripts', 'restore-backup.js'), path.join(box, 'scripts', 'restore-backup.js'));
+    fs.symlinkSync(path.join(APP, 'node_modules'), path.join(box, 'node_modules'), 'junction');
+    fs.mkdirSync(path.join(box, 'data'));
+    return box;
+  };
+  const env = { PATH: process.env.PATH, PF_QUIET_SECURITY_LOG: '1' };
+  const restore = (box, args) => spawnSync(process.execPath, ['scripts/restore-backup.js', ...args], { cwd: box, env, encoding: 'utf8' });
+  const nextMs = () => { const t = Date.now(); while (Date.now() === t) { /* one backup name per millisecond */ } };
+
+  const oldBox = newBox('pf-backup-files-old-');
+  const store = require(path.join(oldBox, 'lib', 'store.js'));
+  const security = require(path.join(oldBox, 'lib', 'security.js'));
+  security.useKeyFile();
+  let db = store.loadDb();
+  db.users.push({ id: 'usr_f1', username: 'FileTest', discordId: '100000000000000779', createdAt: new Date().toISOString() });
+  store.saveDb(db);
+  const same = crypto.randomBytes(4000);
+  const uploads = {
+    'backgrounds/bgc_0123456789abcdef.png': crypto.randomBytes(3000),
+    'uploads/upl_chat_picture.png': crypto.randomBytes(5000),
+    'uploads/upl_ticket_file.pdf': same,
+    'uploads/upl_evidence_copy.pdf': same, // the same content twice: one copy in the file store
+    'giftcard-images/gci_0123456789abcdef.webp': crypto.randomBytes(2000)
+  };
+  for (const [rel, data] of Object.entries(uploads)) { fs.mkdirSync(path.dirname(path.join(store.DATA_DIR, rel)), { recursive: true }); fs.writeFileSync(path.join(store.DATA_DIR, rel), data); }
+  uploads['uploads/notes'] = Buffer.from('a file without an extension'); fs.writeFileSync(path.join(store.DATA_DIR, 'uploads', 'notes'), uploads['uploads/notes']);
+  const first = security.backupNow('test');
+  const dir = security.backupDir();
+  const manifestFile = path.join(dir, 'files-' + first.file);
+  assert.ok(fs.existsSync(manifestFile), 'the backup has a list of the uploaded files');
+  const storeDir = path.join(dir, 'files');
+  const copies = () => (fs.existsSync(storeDir) ? fs.readdirSync(storeDir) : []).filter((n) => /^[0-9a-f]{64}$/.test(n)).sort();
+  const distinct = [...new Set(Object.values(uploads).map(sha))].sort();
+  assert.deepEqual(copies(), distinct, 'every distinct uploaded file is in the backup once');
+  for (const h of copies()) assert.equal(sha(fs.readFileSync(path.join(storeDir, h))), h, 'each copy is byte-identical');
+  assert.equal(first.files, Object.keys(uploads).length);
+  assert.equal(first.newFiles, distinct.length);
+  const listed = JSON.parse(zlib.gunzipSync(fs.readFileSync(manifestFile)).toString('utf8'));
+  assert.deepEqual(Object.keys(listed.files).sort(), Object.keys(uploads).sort(), 'the list maps each path to its copy');
+  assert.ok(!Object.keys(listed.files).some((p) => /ledger\.(key|head)|db\.json|backups/.test(p)), 'no secrets, db.json or backups in the file list');
+  assert.ok(security.listBackups().every((b) => !b.name.startsWith('files-')), 'file lists are not listed as database backups');
+  assert.equal(fs.readdirSync(dir).filter((n) => n.startsWith('db-')).length, 1, 'nothing else in the folder starts with db-');
+  assert.equal(security.backupFileCount(first.file), Object.keys(uploads).length, 'Admin -> Security can show the file count');
+
+  // An hourly backup with unchanged files copies nothing again.
+  const stamps = copies().map((h) => fs.statSync(path.join(storeDir, h)).mtimeMs);
+  nextMs();
+  const second = security.backupNow('test');
+  assert.equal(second.newFiles, 0, 'unchanged files are not copied again');
+  assert.equal(second.files, Object.keys(uploads).length);
+  assert.deepEqual(copies(), distinct);
+  assert.deepEqual(copies().map((h) => fs.statSync(path.join(storeDir, h)).mtimeMs), stamps, 'existing copies are not rewritten');
+
+  // Restore onto a new server with an empty data folder: db.json and every file come back.
+  const newServer = newBox('pf-backup-files-new-');
+  fs.cpSync(dir, path.join(newServer, 'data', 'backups'), { recursive: true });
+  let r = restore(newServer, [second.file]);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /Restored 1 player/);
+  assert.match(r.stdout, new RegExp(Object.keys(uploads).length + ' uploaded files: ' + Object.keys(uploads).length + ' written'));
+  assert.deepEqual(readDb(path.join(newServer, 'data', 'db.json')), readDb(store.DB_FILE), 'db.json is back');
+  for (const [rel, data] of Object.entries(uploads)) assert.ok(fs.readFileSync(path.join(newServer, 'data', rel)).equals(data), rel + ' is back byte-identical');
+  // Again: nothing to write. A changed file is put back; a newer extra file stays unless asked.
+  fs.writeFileSync(path.join(newServer, 'data', 'uploads', 'upl_chat_picture.png'), 'changed');
+  fs.writeFileSync(path.join(newServer, 'data', 'uploads', 'upl_newer.png'), 'made after the backup');
+  r = restore(newServer, [second.file]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /1 written, 5 already there/);
+  assert.ok(fs.readFileSync(path.join(newServer, 'data', 'uploads', 'upl_chat_picture.png')).equals(uploads['uploads/upl_chat_picture.png']), 'a changed file is put back');
+  assert.ok(fs.existsSync(path.join(newServer, 'data', 'uploads', 'upl_newer.png')), 'a newer file is kept by default');
+  r = restore(newServer, [second.file, '--remove-extra-files']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!fs.existsSync(path.join(newServer, 'data', 'uploads', 'upl_newer.png')), '--remove-extra-files removes files the backup did not have');
+  assert.ok(fs.existsSync(path.join(newServer, 'data', 'uploads', 'upl_ticket_file.pdf')));
+
+  // A file list with a path outside the data folder is refused, and nothing is changed.
+  const evilDir = path.join(newServer, 'data', 'backups');
+  const evilName = 'db-2001-01-01T00-00-00-000Z.json.gz';
+  fs.copyFileSync(path.join(evilDir, second.file), path.join(evilDir, evilName));
+  const h0 = distinct[0];
+  for (const bad of ['../escape.txt', 'uploads/../../escape.txt', '/tmp/escape.txt', 'ledger.key', 'backups/files/' + h0, 'uploads\\..\\..\\escape.txt']) {
+    fs.writeFileSync(path.join(evilDir, 'files-' + evilName), zlib.gzipSync(JSON.stringify({ version: 1, files: { 'uploads/ok.png': { sha256: h0, bytes: 1 }, [bad]: { sha256: h0, bytes: 1 } } })));
+    const dbBefore = fs.readFileSync(path.join(newServer, 'data', 'db.json'));
+    r = restore(newServer, [evilName]);
+    assert.notEqual(r.status, 0, 'refused: ' + bad);
+    assert.match(r.stderr, /refused|outside/i, r.stderr);
+    assert.ok(fs.readFileSync(path.join(newServer, 'data', 'db.json')).equals(dbBefore), 'db.json is untouched when the file list is refused');
+    assert.ok(!fs.existsSync(path.join(newServer, 'escape.txt')) && !fs.existsSync(path.join(newServer, 'data', 'uploads', 'ok.png')), 'nothing is written: ' + bad);
+    assert.throws(() => security.readBackupManifest(path.join(evilDir, 'files-' + evilName)), /outside|refused/i);
+  }
+
+  // The automatic restore (db.json unreadable at start-up) brings the files back as well.
+  fs.rmSync(path.join(store.DATA_DIR, 'uploads'), { recursive: true });
+  fs.rmSync(path.join(store.DATA_DIR, 'backgrounds', 'bgc_0123456789abcdef.png'));
+  fs.writeFileSync(store.DB_FILE, '{"users": [ broken');
+  store.discardUncommitted();
+  const realError = console.error; console.error = () => {};
+  try { db = store.loadDb(); } finally { console.error = realError; }
+  assert.ok(db.users.some((u) => u.id === 'usr_f1'), 'the backup is in use');
+  for (const [rel, data] of Object.entries(uploads)) assert.ok(fs.readFileSync(path.join(store.DATA_DIR, rel)).equals(data), rel + ' is back after the automatic restore');
+  assert.equal(db.securityState.restoredFrom.files.written, 5, 'the four removed uploads and the background were written back');
+
+  // Pruning: a copy stays while any kept backup lists it, and goes once none does.
+  const gone = 'giftcard-images/gci_0123456789abcdef.webp';
+  fs.rmSync(path.join(store.DATA_DIR, gone));
+  for (let i = 0; i < 72; i++) { nextMs(); security.backupNow('test'); }
+  assert.equal(security.listBackups().filter((b) => b.name.startsWith('db-')).length, 72, 'retention is unchanged: 72 hourly');
+  assert.ok(!fs.existsSync(manifestFile), 'the file list of a pruned backup goes with it');
+  assert.ok(copies().includes(sha(uploads[gone])), 'the daily backup still lists the removed picture, so its copy stays');
+  // 30 newer daily copies push today's daily copy out (30 kept).
+  const latest = security.listBackups().find((b) => b.name.startsWith('db-')).name;
+  for (let d = 1; d <= 30; d++) {
+    const name = 'daily-2099-01-' + String(d).padStart(2, '0');
+    fs.copyFileSync(path.join(dir, latest), path.join(dir, name + '.json.gz'));
+    fs.copyFileSync(path.join(dir, 'files-' + latest), path.join(dir, 'files-' + name + '.json.gz'));
+    const t = new Date(Date.now() + d * 1000); fs.utimesSync(path.join(dir, name + '.json.gz'), t, t);
+  }
+  fs.writeFileSync(path.join(storeDir, '.tmp-leftover'), 'x'); const old = new Date(Date.now() - 3 * 3600000); fs.utimesSync(path.join(storeDir, '.tmp-leftover'), old, old);
+  nextMs(); security.backupNow('test');
+  assert.equal(security.listBackups().filter((b) => b.name.startsWith('daily-')).length, 30);
+  assert.ok(!copies().includes(sha(uploads[gone])), 'a copy no kept backup lists is pruned');
+  assert.deepEqual(copies(), distinct.filter((h) => h !== sha(uploads[gone])), 'copies still listed are kept');
+  assert.ok(!fs.existsSync(path.join(storeDir, '.tmp-leftover')), 'leftover partial copies are removed');
+  for (const name of fs.readdirSync(dir).filter((n) => n.startsWith('files-'))) assert.ok(fs.existsSync(path.join(dir, name.slice(6))), 'no file list without its backup: ' + name);
+}
+
 (async () => {
   noPermanentKey();
   swappedLedgerStaysReported();
   stuckHeadRecovery();
   restoreClearsHeadFirst();
+  backupsKeepUploadedFiles();
   await ownerAcceptsLedgerEndOverHttp();
   await firstStartAndRestart();
   await damagedLedgerIsLeftAlone();

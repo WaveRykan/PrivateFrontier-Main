@@ -406,6 +406,16 @@ function makeDb() {
     assert.ok(html.includes('name="scope" value="head"'));
     assert.match(html, /Every transaction still has a valid seal/);
     assert.ok(!html.includes('>Accept the current ledger<'), 'only the head-only action is offered');
+    // The backups list shows how many uploaded files each backup holds.
+    const zlib = require('zlib'), h = 'a'.repeat(64);
+    fs.writeFileSync(path.join(backups, 'db-2026-10-01T10-00-00-000Z.json.gz'), zlib.gzipSync('{}'));
+    fs.writeFileSync(path.join(backups, 'files-db-2026-10-01T10-00-00-000Z.json.gz'), zlib.gzipSync(JSON.stringify({ version: 1, files: { 'uploads/a.png': { sha256: h, bytes: 1 }, 'backgrounds/bgc_0123456789abcdef.png': { sha256: h, bytes: 1 }, 'giftcard-images/b.png': { sha256: h, bytes: 1 } } })));
+    fs.writeFileSync(path.join(backups, 'db-2026-09-01T10-00-00-000Z.json.gz'), zlib.gzipSync('{}')); // made before files were kept
+    html = page(db, owner);
+    assert.match(html, /<th>Files<\/th>/);
+    assert.match(html, /KB<\/td><td>3<\/td>/, 'the backup with a file list shows 3 files');
+    assert.match(html, /Database only/, 'an older backup shows it has no files');
+    assert.ok(!html.includes('files-db-'), 'file lists are not offered as backups');
   } finally {
     if (prev === undefined) delete process.env.BACKUP_DIR; else process.env.BACKUP_DIR = prev;
     fs.rmSync(backups, { recursive: true, force: true });
