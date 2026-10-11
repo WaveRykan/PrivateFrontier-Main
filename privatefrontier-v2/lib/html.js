@@ -331,7 +331,7 @@ function createTeamPage(db,user,message=''){
 
 function teamsPage(db,user,flash=''){
   const teams=(db.teams||[]).filter(t=>(t.memberIds||[]).includes(user.id));
-  const invites=(db.teamInvites||[]).filter(x=>x.invitedUserId===user.id&&x.status==='pending').map(x=>({invite:x,team:db.teams.find(t=>t.id===x.teamId)})).filter(x=>x.team&&(x.team.memberIds||[]).length<2);
+  const invites=(db.teamInvites||[]).filter(x=>x.invitedUserId===user.id&&x.status==='pending'&&!(x.expiresAt&&Date.parse(x.expiresAt)<=Date.now())).map(x=>({invite:x,team:db.teams.find(t=>t.id===x.teamId)})).filter(x=>x.team&&(x.team.memberIds||[]).length<2);
   const card=(team)=>{
     const owner=player(db,team.ownerId);
     const members=(team.memberIds||[]).map(id=>player(db,id)).filter(Boolean);

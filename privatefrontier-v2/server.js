@@ -2046,7 +2046,14 @@ async function handler(req, res) {
     }
     if (teamInviteAction[2] === 'accept') {
       if (featurePaused(db, 'teams')) return redirect(res, '/teams?msg=' + encodeURIComponent('Team changes are temporarily unavailable.'));
+      if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) {
+        invite.status = 'expired';
+        invite.respondedAt = now();
+        saveDb(db);
+        return redirect(res, '/teams?msg=' + encodeURIComponent('That invite has expired. Ask for a new one.'));
+      }
       if ((team.memberIds || []).length >= (team.maxMembers || 2)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
+      if (!team.memberIds.includes(auth.user.id) && db.teams.filter((t) => (t.memberIds || []).includes(auth.user.id)).length >= 12) return redirect(res, '/teams?msg=' + encodeURIComponent('You are already in the maximum number of teams.'));
       if (!team.memberIds.includes(auth.user.id)) team.memberIds.push(auth.user.id);
       team.roles = team.roles || {};
       team.roles[auth.user.id] = 'member';
@@ -2098,6 +2105,7 @@ async function handler(req, res) {
     const memberId = String(body.memberId || '');
     const newOwner = db.users.find((u) => u.id === memberId);
     if (!newOwner || memberId === team.ownerId || !(team.memberIds || []).includes(memberId)) return redirect(res, '/teams?msg=' + encodeURIComponent('Choose a current team member as the new owner.'));
+    if (db.teams.filter((t) => t.ownerId === memberId).length >= 5) return redirect(res, '/teams?msg=' + encodeURIComponent('@' + newOwner.username + ' already owns 5 teams, the most one player can own.'));
     const previousOwnerId = team.ownerId;
     team.ownerId = memberId;
     team.roles = team.roles || {};
@@ -3182,36 +3190,71 @@ setInterval(() => {
   }
 }, PAYOUT_TICK_MS).unref();
 
-setInterval(() => {
-  try {
-    const db = loadDb();
-    let changed = false;
-    for (const match of db.matches || []) {
-      if (v9.applyDeadlines(db, match)) changed = true;
+// The 5-second jobs, in this order. Each one runs on its own: a job that throws (for example on
+// one record it cannot handle) no longer stops the jobs after it.
+const TICK_JOBS = [
+  ['match deadlines', (db) => { let changed = false; for (const match of db.matches || []) if (v9.applyDeadlines(db, match)) changed = true; return changed; }],
+  // Matchmaking is retired; nothing can pair a leftover queue entry any more.
+  ['matchmaking queue', (db) => { if (!(db.matchmakingQueue || []).length) return false; db.matchmakingQueue = []; return true; }],
+  ['expire standings', (db) => moderation.expireStandings(db)],
+  ['tournaments', (db) => tournamentEngine.syncAllTournaments(db)],
+  ['tournament host links', (db) => tournamentEngine.hostLinkWatch(db)],
+  ['match host links', (db) => v9.regularHostLinkWatch(db)],
+  ['Discord tournament alerts', (db) => require('./lib/discordTournaments').scanAlerts(db)],
+  ['VIP reminders', (db) => shop.vipReminders(db)],
+  ['giveaways', (db) => require('./lib/giveaways').syncGiveaways(db)],
+  ['unclaimed tickets', (db) => v9.expireUnclaimedTickets(db)],
+  ['old notifications', (db) => require('./lib/store').pruneNotifications(db)],
+  ['old Discord alerts', (db) => Array.isArray(db.discordAlerts) && db.discordAlerts.length > 200 && require('./lib/discordTournaments').pruneAlerts(db)],
+  ['pending finance actions', (db) => require('./lib/financeAdmin').runDueActions(db)],
+  ['payment clearing', (db) => require('./lib/payments').clearDue(db)],
+  ['revenue recognition', (db) => require('./lib/economy').recognizeDue(db)],
+  ['expired gift card holds', (db) => require('./lib/giftcards').releaseExpired(db)],
+  ['VIP renewals', (db) => require('./lib/shop').renewVips(db)],
+  ['reserve watch', (db) => require('./lib/cash').reserveWatch(db)],
+  ['cash hold release', (db) => require('./lib/cash').releaseHolds(db)],
+  ['stale withdrawals', (db) => require('./lib/cash').markStale(db)]
+];
+// Jobs that failed and have not succeeded since: name -> { count, reported }.
+const tickFailures = new Map();
+const TICK_FAILURES_REPORTED_AT = 3;
+function runTickJobs() {
+  const store = require('./lib/store');
+  let db = loadDb();
+  let changed = false;
+  for (let i = 0; i < TICK_JOBS.length; i++) {
+    const [name, job] = TICK_JOBS[i];
+    const failing = tickFailures.get(name);
+    // A job that failed before runs only after everything before it (and any waiting marks) is
+    // saved, so failing again drops nothing but its own half-made changes.
+    if (failing && (changed || store.saveSoonPending())) { saveDb(db); changed = false; }
+    try {
+      if (job(db)) changed = true;
+      if (failing) tickFailures.delete(name);
+    } catch (err) {
+      console.error('[tick job: ' + name + ']', err);
+      // Drop the half-applied changes so no later save can write them out.
+      store.discardUncommitted();
+      db = loadDb();
+      changed = false;
+      const f = failing || { count: 0, reported: false };
+      f.count++;
+      tickFailures.set(name, f);
+      if (f.count >= TICK_FAILURES_REPORTED_AT && !f.reported) {
+        f.reported = true;
+        security.logEvent(db, { type: 'tick_job_failed', severity: 'high', detail: 'The background job "' + name + '" failed ' + f.count + ' times in a row: ' + String(err?.message || err).slice(0, 160) + '. The other background jobs keep running; see the server log.' });
+        changed = true;
+      }
+      // A first failure also dropped what the jobs before it did in this round: run them again
+      // (this job now waits for a save first, see above).
+      if (!failing) i = -1;
     }
-    // Matchmaking is retired; nothing can pair a leftover queue entry any more.
-    if ((db.matchmakingQueue || []).length) { db.matchmakingQueue = []; changed = true; }
-    if (moderation.expireStandings(db)) changed = true;
-    if (tournamentEngine.syncAllTournaments(db)) changed = true;
-    if (tournamentEngine.hostLinkWatch(db)) changed = true;
-    if (v9.regularHostLinkWatch(db)) changed = true;
-    if (require('./lib/discordTournaments').scanAlerts(db)) changed = true;
-    if (shop.vipReminders(db)) changed = true;
-    if (require('./lib/giveaways').syncGiveaways(db)) changed = true;
-    if (v9.expireUnclaimedTickets(db)) changed = true;
-    if (require('./lib/store').pruneNotifications(db)) changed = true;
-    if (Array.isArray(db.discordAlerts) && db.discordAlerts.length > 200 && require('./lib/discordTournaments').pruneAlerts(db)) changed = true;
-    if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
-    if (require('./lib/payments').clearDue(db)) changed = true;
-    if (require('./lib/economy').recognizeDue(db)) changed = true;
-    if (require('./lib/giftcards').releaseExpired(db)) changed = true;
-    if (require('./lib/shop').renewVips(db)) changed = true;
-    if (require('./lib/cash').reserveWatch(db)) changed = true;
-    if (require('./lib/cash').releaseHolds(db)) changed = true;
-    if (require('./lib/cash').markStale(db)) changed = true;
-    if (changed) saveDb(db);
-  } catch (err) {
-    // Drop half-applied changes so the next save cannot write them out.
+  }
+  if (changed) saveDb(db);
+}
+setInterval(() => {
+  try { runTickJobs(); } catch (err) {
+    // Loading or saving failed: drop half-applied changes so the next save cannot write them out.
     require('./lib/store').discardUncommitted();
     console.error('[v9 match deadlines]', err);
   }

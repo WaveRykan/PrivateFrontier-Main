@@ -462,6 +462,11 @@ function restoreFromBackup(reason) {
       parsed.securityState = { ...(parsed.securityState || {}), restoredFrom: { backup: b.name, reason, at: now() } };
       if (fs.existsSync(DB_FILE)) fs.copyFileSync(DB_FILE, DB_FILE + '.broken-' + Date.now());
       writeDbFile(JSON.stringify(parsed, null, 2));
+      // A deliberate reset (as scripts/restore-backup.js does): the older ledger in the backup is
+      // expected, so the saved ledger head goes and the next save writes a fresh one. The owner is
+      // told through db_restored (critical); there is no false "ledger looks edited" alert, so
+      // Token actions are not paused automatically (the owner can pause them in Admin -> Platform).
+      security.clearLedgerHead();
       console.error('[store] db.json was ' + reason + '; restored from backup ' + b.name);
       return parsed;
     } catch (err) {
@@ -570,6 +575,9 @@ function saveDb(db) {
   const startedAt = process.hrtime.bigint();
   ensureDb();
   const data = normalizeDb(db);
+  // A ledger that no longer continues the saved head (db.json swapped for an older copy) is
+  // recorded as ledger_tampered in this save; writeLedgerHead below then keeps the old head.
+  try { require('./security').guardLedgerHead(data); } catch {}
   // With PostgreSQL switched on (FINANCE_DATABASE_URL), money changes are committed there
   // first; if the database refuses, nothing is written and the request's changes are dropped.
   try { require('./financeStore').commit(data); } catch (err) { discardUncommitted(); throw err; }
@@ -610,6 +618,7 @@ function saveSoon(delayMs = SAVE_SOON_MS) {
   saveSoonTimer = setTimeout(flushSaveSoon, delayMs);
   if (saveSoonTimer.unref) saveSoonTimer.unref();
 }
+function saveSoonPending() { return Boolean(saveSoonTimer); }
 function flushSaveSoon() {
   if (!saveSoonTimer) return Promise.resolve();
   clearTimeout(saveSoonTimer);
@@ -992,4 +1001,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, saveSoonPending, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

@@ -155,8 +155,9 @@ function searchResults(db, user, rawQuery) {
   const has = (v) => String(v || '').toLowerCase().includes(lower);
   const groups = [];
   if (roles.can(db, user, 'admin_panel')) {
+    const seesBalances = roles.can(db, user, 'view_balances');
     const players = (db.users || []).filter((u) => [u.username, u.displayName, u.discordUsername, u.discordId, u.id, u.connections?.roblox?.username].some(has)).slice(0, 12);
-    groups.push(['Players', players.map((u) => ({ href: '/admin/players?q=' + encodeURIComponent(u.username) + '&open=' + u.id + (u.isAdmin ? '&filter=staff' : ''), title: '@' + u.username, tag: base.roleTag(u, true), text: (u.displayName && u.displayName !== u.username ? u.displayName + ' · ' : '') + money(balanceOf(db, u.id)) + (u.bannedAt ? ' · blocked' : '') }))]);
+    groups.push(['Players', players.map((u) => ({ href: '/admin/players?q=' + encodeURIComponent(u.username) + '&open=' + u.id + (u.isAdmin ? '&filter=staff' : ''), title: '@' + u.username, tag: base.roleTag(u, true), text: [u.displayName && u.displayName !== u.username ? u.displayName : '', seesBalances ? money(balanceOf(db, u.id)) : '', u.bannedAt ? 'blocked' : ''].filter(Boolean).join(' · ') }))]);
   }
   if (roles.can(db, user, 'disputes') || roles.can(db, user, 'support')) {
     const upper = q.toUpperCase().replace(/[\s-]/g, '');

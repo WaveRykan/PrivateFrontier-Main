@@ -132,4 +132,90 @@ function seed() {
   }
 })();
 
+// Staff without view_balances / view_ips (off for Staff and Moderator by default) see no Token
+// balances anywhere and cannot find players by IP address.
+function staffWorld() {
+  const db = defaultDb();
+  db.users = [
+    user('usr_1', 'Alpha', { lastIp: '203.0.113.77', knownIps: ['203.0.113.77', '10.0.0.5'], lastSeenAt: new Date().toISOString() }),
+    user('usr_2', 'Bravo', { lastSeenAt: new Date(Date.now() - 86400000).toISOString() }),
+    user('usr_7', 'Warden', { isAdmin: true, staffRole: 'admin' }),
+    user('usr_8', 'Sentinel', { isAdmin: true, staffRole: 'mod' }),
+    user('usr_9', 'Owner', { isAdmin: true, staffRole: 'owner' })
+  ];
+  appendLedger(db, { legacySeed: true, userId: 'usr_1', amountCents: 1000, type: 'test_credit', note: 'Seed' });
+  appendLedger(db, { legacySeed: true, userId: 'usr_2', amountCents: 98765, type: 'test_credit', note: 'Seed' });
+  return normalizeDb(db);
+}
+
+(function testBalancesAndIpsNeedTheirPermissions() {
+  const db = staffWorld();
+  const [, , staff, mod, owner] = db.users;
+  const staffhtml = require('../lib/staffhtml');
+  const bravoBalance = require('../lib/store').money(98765);
+  const playersFor = (viewer, filters) => adminhtml.playersPage(db, viewer, '', filters);
+  const searchText = (viewer) => JSON.stringify(staffhtml.searchResults(db, viewer, 'bravo').groups);
+  // A Moderator has `tokens` (the Grant Tokens card) but not view_balances.
+  const asMod = playersFor(mod, { q: 'bravo', open: 'usr_2' });
+  assert.ok(asMod.includes('Grant Tokens') && asMod.includes('Balance hidden'));
+  assert.ok(!asMod.includes(bravoBalance) && !asMod.includes('Backed '), 'no balance in the row or on the Grant Tokens card');
+  assert.ok(!asMod.includes('Highest balance'), 'no sort by balance');
+  assert.ok(!searchText(mod).includes('Tokens') && searchText(mod).includes('@Bravo'), 'staff search finds the player without the balance');
+  assert.deepEqual(moderation.searchPlayers(db, { sort: 'balance', actor: staff }).map((u) => u.username), ['Alpha', 'Bravo'], 'sort=balance falls back to recently active');
+  // The owner (and anyone given view_balances) still sees them.
+  const asOwner = playersFor(owner, { q: 'bravo', open: 'usr_2' });
+  assert.ok(asOwner.includes(bravoBalance) && asOwner.includes('Backed ') && asOwner.includes('Highest balance'));
+  assert.ok(searchText(owner).includes(bravoBalance));
+  assert.deepEqual(moderation.searchPlayers(db, { sort: 'balance', actor: owner }).map((u) => u.username), ['Bravo', 'Alpha']);
+  mod.permissionOverrides.grant = ['view_balances'];
+  assert.ok(playersFor(mod, { q: 'bravo', open: 'usr_2' }).includes(bravoBalance) && searchText(mod).includes(bravoBalance));
+  // IP search: only with view_ips (and only for players the searcher outranks).
+  assert.deepEqual(moderation.searchPlayers(db, { q: '203.0.113.77', actor: staff }).map((u) => u.username), [], 'no IP matches without view_ips');
+  assert.deepEqual(moderation.searchPlayers(db, { q: '203.0.113.77', actor: mod }).map((u) => u.username), []);
+  staff.permissionOverrides.grant = ['view_ips'];
+  assert.deepEqual(moderation.searchPlayers(db, { q: '203.0.113.77', actor: staff }).map((u) => u.username), ['Alpha'], 'with view_ips the address matches');
+  assert.deepEqual(moderation.searchPlayers(db, { q: '203.0.113.77', actor: owner }).map((u) => u.username), ['Alpha']);
+})();
+
+// Owner window: changing back an older standing or chat decision never wipes a newer one, and
+// changing back an unblock puts the IP bans back too.
+(function testOwnerWindowKeepsNewerDecisions() {
+  const db = staffWorld();
+  const [alpha, , staff, mod, owner] = db.users;
+  const { reverseStaffAction } = require('../lib/v9');
+  const lastEvent = (action) => db.auditLog.filter((e) => e.action === action && e.targetId === alpha.id).pop();
+  assert.ok(moderation.setStanding(db, staff, alpha, { standing: 'warning', reason: 'Rude in match chat' }).target);
+  const warned = lastEvent('account_standing_changed');
+  assert.ok(moderation.setStanding(db, mod, alpha, { standing: 'suspended', reason: 'Match fixing evidence', durationHours: 168 }).target);
+  const suspended = lastEvent('account_standing_changed');
+  const until = alpha.standingExpiresAt;
+  assert.match(reverseStaffAction(db, owner, warned, 'The warning was unfair').error, /changed after this decision/);
+  assert.equal(alpha.accountStanding, 'suspended', 'the newer suspension stays');
+  assert.equal(alpha.standingExpiresAt, until);
+  assert.ok(reverseStaffAction(db, owner, suspended, 'Not proven').ok, 'the newest decision can be changed back');
+  assert.equal(alpha.accountStanding, 'warning');
+  assert.ok(reverseStaffAction(db, owner, warned, 'The warning was unfair').ok, 'then the older one too');
+  assert.equal(alpha.accountStanding, 'good');
+  // Chat restrictions (as the chat-restrict route records them).
+  const restrict = (actor, hours) => {
+    const before = alpha.chatRestrictedUntil || null;
+    alpha.chatRestrictedUntil = new Date(Date.now() + hours * 3600000).toISOString();
+    return { id: 'aud_chat' + hours, action: 'chat_restricted', targetType: 'user', targetId: alpha.id, actorUserId: actor.id, before, after: alpha.chatRestrictedUntil, createdAt: new Date().toISOString() };
+  };
+  const day = restrict(staff, 24), month = restrict(mod, 720);
+  assert.match(reverseStaffAction(db, owner, day, 'The 24 hours were unfair').error, /newer decision/);
+  assert.equal(alpha.chatRestrictedUntil, month.after, 'the newer 30-day restriction stays');
+  assert.ok(reverseStaffAction(db, owner, month, 'Too long').ok);
+  assert.equal(alpha.chatRestrictedUntil, day.after);
+  assert.ok(reverseStaffAction(db, owner, day, 'The 24 hours were unfair').ok);
+  assert.equal(alpha.chatRestrictedUntil, null);
+  // Unblock changed back: the account block and its IP bans (public addresses only) return.
+  alpha.bannedAt = null;
+  db.bannedIps = [];
+  const unban = { id: 'aud_unban', action: 'admin_user_unban', targetType: 'user', targetId: alpha.id, actorUserId: mod.id, before: { bannedAt: '2026-10-01T00:00:00.000Z', profileHiddenAt: null, leaderboardHiddenAt: null }, after: { bannedAt: null, profileHiddenAt: null, leaderboardHiddenAt: null }, createdAt: new Date().toISOString() };
+  assert.ok(reverseStaffAction(db, owner, unban, 'The unblock was a mistake').ok);
+  assert.equal(alpha.bannedAt, '2026-10-01T00:00:00.000Z');
+  assert.deepEqual(db.bannedIps.map((b) => [b.ip, b.userId]), [['203.0.113.77', alpha.id]], 'the IP ban is back (private addresses are never banned)');
+})();
+
 console.log('TokenBlox admin + support smoke tests passed');
