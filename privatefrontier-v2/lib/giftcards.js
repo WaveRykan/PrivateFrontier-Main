@@ -105,7 +105,9 @@ function createGiftCards(db, admin, input = {}, nowMs = Date.now()) {
   db.giftCards = Array.isArray(db.giftCards) ? db.giftCards : [];
   const batchId = quantity > 1 ? id('gfb') : null;
   const fundFrom = require('./roles').isOwner(admin) ? 'business' : 'staff:' + admin.id;
-  { const problem = fundFrom === 'business' ? require('./economy').fundingProblem(db, amountCents * maxRedemptions * quantity) : (require('./economy').reservedLeft(db, fundFrom) < amountCents * maxRedemptions * quantity ? 'Your funded staff budget is too small for these cards.' : '');
+  // Each card is set aside on its own, and each rounds its own reserve up, so the check is the
+  // sum of those per-card amounts: a batch is made in full or not at all.
+  { const problem = fundFrom === 'business' ? require('./economy').fundingProblemEach(db, Array(quantity).fill(amountCents * maxRedemptions)) : (require('./economy').reservedLeft(db, fundFrom) < amountCents * maxRedemptions * quantity ? 'Your funded staff budget is too small for these cards.' : '');
     if (problem) return { error: 'Gift cards must be funded before they are created. ' + problem }; }
   const cards = [];
   for (let i = 0; i < quantity; i++) {
@@ -127,7 +129,13 @@ function createGiftCards(db, admin, input = {}, nowMs = Date.now()) {
       createdAt: now()
     };
     const held = require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: amountCents * maxRedemptions, from: fundFrom, actorUserId: admin.id, reason: 'Gift card ' + (label || card.id) });
-    if (held.error) return { error: held.error };
+    if (held.error) {
+      // Never leave half a batch: the cards made so far are removed and their money goes back.
+      for (const c of cards) require('./economy').release(db, 'giftcard:' + c.id, { actorUserId: admin.id, reason: 'Gift card batch not completed' });
+      const made = new Set(cards.map((c) => c.id));
+      db.giftCards = db.giftCards.filter((c) => !made.has(c.id));
+      return { error: held.error };
+    }
     card.fundedFrom = fundFrom;
     db.giftCards.push(card);
     cards.push(card);
@@ -166,7 +174,7 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
   if (status === 'expired') return { error: 'This gift card has expired.' };
   if (status === 'used_up') return { error: 'This gift card has already been used.' };
 
-  let tx;
+  let tx, extraCredited = 0;
   if (card.paid && card.orderId) {
     // A paid card: the purchased Tokens follow the payment (clearing until it clears), and any
     // extra value the owner added on top is promotional.
@@ -178,7 +186,12 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
     // The money behind the card now backs the redeemer's purchased Tokens.
     require('./journal').post(db, { kind: 'giftcard_redeemed', idemKey: 'giftcard:' + card.id + ':backing', refs: { orderId: order.id, cardId: card.id, userId: user.id }, lines: [{ account: 'giftcard:' + order.id + ':backing', currency: 'USD', amount: require('./payments').backingCents(db, order) }, { account: 'player:' + user.id + ':token_backing', currency: 'USD', amount: -require('./payments').backingCents(db, order) }] });
     // Extra value the owner added was backed from business funds when it was added.
-    if (Number(card.extraCents || card.promoExtraCents) > 0) require('./economy').payFromReserve(db, 'giftcard:' + card.id, { userId: user.id, amountCents: Number(card.extraCents || card.promoExtraCents), type: 'gift_card_redeem', fundingRef: 'giftcard:' + card.id + ':extra', idemKey: 'giftcard:' + card.id + ':' + user.id + ':extra', note: 'Gift card extra value (backed by TokenBlox)' });
+    if (Number(card.extraCents || card.promoExtraCents) > 0) {
+      const extra = require('./economy').payFromReserve(db, 'giftcard:' + card.id, { userId: user.id, amountCents: Number(card.extraCents || card.promoExtraCents), type: 'gift_card_redeem', fundingRef: 'giftcard:' + card.id + ':extra', idemKey: 'giftcard:' + card.id + ':' + user.id + ':extra', note: 'Gift card extra value (backed by TokenBlox)' });
+      if (extra.ok) extraCredited = extra.transaction.amountCents;
+    }
+    // The card is used up: anything still set aside for it goes back to the business.
+    require('./economy').release(db, 'giftcard:' + card.id, { reason: 'Paid gift card redeemed' });
   } else {
     // Staff-made cards pay out of the money set aside when they were made; a card from before
     // the backed economy has nothing set aside and cannot be redeemed any more (it never
@@ -190,9 +203,10 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
   card.redemptions = Array.isArray(card.redemptions) ? card.redemptions : [];
   card.redemptions.push({ userId: user.id, transactionId: tx.id, redeemedAt: now() });
   user.giftCardFailedAttempts = [];
-  notify(db, user.id, 'wallet', 'Gift card redeemed', money(card.amountCents + Number(card.promoExtraCents || 0)) + ' was added to your wallet.', '/wallet');
-  audit(db, { actorUserId: user.id, action: 'gift_card_redeemed', targetType: 'gift_card', targetId: card.id, after: { amountCents: card.amountCents, transactionId: tx.id, uses: card.redemptions.length, maxRedemptions: card.maxRedemptions } });
-  return { card, transaction: tx };
+  const creditedCents = Number(tx.amountCents) + extraCredited;
+  notify(db, user.id, 'wallet', 'Gift card redeemed', money(creditedCents) + ' was added to your wallet.', '/wallet');
+  audit(db, { actorUserId: user.id, action: 'gift_card_redeemed', targetType: 'gift_card', targetId: card.id, after: { amountCents: card.amountCents, creditedCents, transactionId: tx.id, uses: card.redemptions.length, maxRedemptions: card.maxRedemptions } });
+  return { card, transaction: tx, creditedCents };
 }
 
 // Adding value to a paid gift card beyond what was paid (owner's rule, section 7):
@@ -215,10 +229,18 @@ function addExtraValue(db, actor, card, requestedTokens, { acknowledged = false,
   if (r.length < 10) return { error: 'Write a reason (10 characters or more).' };
   if (!mfaFresh) return { error: 'Enter your two-step code first.' };
   if ((card.redemptions || []).length) return { error: 'This card was already redeemed.' };
+  // A refunded or disabled card never pays out, so nothing would ever release the money.
+  const status = giftCardStatus(card);
+  if (status !== 'active') return { error: 'This card is ' + status.replace('_', ' ') + '. Extra value can only be added to an active card.' };
   const extra = requested - order.tokens;
   // No override may manufacture money: the extra Tokens are backed from business funds now.
-  const held = require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: require('./finance').backingOf(db, extra), from: 'business', actorUserId: actor.id, reason: 'Extra gift card value: ' + r });
-  if (held.error) return { error: 'Adding ' + money(extra) + ' costs $' + (extra / 100).toFixed(2) + ' of business money. ' + held.error };
+  // The card pays only its latest extra, so only the change is set aside (or given back).
+  const economy = require('./economy'), key = 'giftcard:' + card.id;
+  const want = require('./finance').backingOf(db, extra), have = Math.max(0, economy.reservedLeft(db, key));
+  if (want > have) {
+    const held = economy.reserve(db, { key, amountCents: want - have, from: 'business', actorUserId: actor.id, reason: 'Extra gift card value: ' + r });
+    if (held.error) return { error: 'Adding ' + money(extra) + ' costs $' + ((want - have) / 100).toFixed(2) + ' more of business money. ' + held.error };
+  } else if (want < have) economy.release(db, key, { actorUserId: actor.id, reason: 'Extra gift card value lowered: ' + r, amountCents: have - want });
   card.extraCents = extra;
   card.overrides = [...(card.overrides || []), { byUserId: actor.id, at: now(), paidTokens: order.tokens, paidCents: order.priceCents, extraTokens: extra, reason: r, acknowledged: OVERRIDE_TEXT }];
   audit(db, { actorUserId: actor.id, action: 'gift_card_extra_value', targetType: 'gift_card', targetId: card.id, before: { tokens: order.tokens }, after: { extraBackedTokens: extra, fundingCents: require('./finance').backingOf(db, extra), paidCents: order.priceCents }, reason: r });
@@ -235,7 +257,9 @@ function setGiftCardDisabled(db, admin, cardId, disabled, reason = '') {
     card.disabledAt = now();
     card.disabledByUserId = admin.id;
     card.disabledReason = cleanReason || null;
-    if (!card.paid && !(card.inventory && !card.activatedAt)) require('./economy').release(db, 'giftcard:' + card.id, { actorUserId: admin.id, reason: 'Gift card disabled' });
+    // Staff cards give back what was set aside; a paid card gives back its extra value (its own
+    // purchase money stays in the card's backing).
+    if (!(card.inventory && !card.activatedAt)) require('./economy').release(db, 'giftcard:' + card.id, { actorUserId: admin.id, reason: 'Gift card disabled' });
   } else {
     if (!card.disabledAt) return { error: 'Gift card is already active.' };
     if (card.refundedAt) return { error: 'A refunded gift card cannot be enabled again.' };
@@ -244,6 +268,11 @@ function setGiftCardDisabled(db, admin, cardId, disabled, reason = '') {
       const from = require('./roles').isOwner(admin) ? 'business' : 'staff:' + admin.id;
       const held = left > 0 ? require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: left, from, actorUserId: admin.id, reason: 'Gift card enabled again' }) : { ok: true };
       if (held.error) return { error: 'The card needs funding again first. ' + held.error };
+    }
+    if (card.paid && Number(card.extraCents) > 0 && !(card.redemptions || []).length) {
+      const left = require('./finance').backingOf(db, Number(card.extraCents)) - Math.max(0, require('./economy').reservedLeft(db, 'giftcard:' + card.id));
+      const held = left > 0 ? require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: left, from: 'business', actorUserId: admin.id, reason: 'Paid gift card enabled again (extra value)' }) : { ok: true };
+      if (held.error) return { error: 'The card\'s extra value needs funding again first. ' + held.error };
     }
     card.disabledAt = null;
     card.disabledByUserId = null;
@@ -303,12 +332,19 @@ function activateResellerCards(db, owner, batchId, count, saleRef = '') {
   const waiting = batchCards(db, batchId).filter((c) => !c.activatedAt && !c.disabledAt);
   if (!Number.isInteger(n) || n < 1 || n > waiting.length) return { error: 'You can activate 1 to ' + waiting.length + ' codes from this batch.' };
   const total = waiting.slice(0, n).reduce((sum, c) => sum + c.amountCents, 0);
-  const problem = require('./economy').fundingProblem(db, total);
+  // Checked per card (each rounds its own reserve up), so every code in the request is backed.
+  const problem = require('./economy').fundingProblemEach(db, waiting.slice(0, n).map((c) => c.amountCents));
   if (problem) return { error: 'Activated codes must be backed first. ' + problem };
+  const done = [];
   for (const c of waiting.slice(0, n)) {
     const held = require('./economy').reserve(db, { key: 'giftcard:' + c.id, amountCents: c.amountCents, from: 'business', actorUserId: owner.id, reason: 'Reseller gift card sold (' + ref + ')' });
-    if (held.error) return { error: held.error };
+    if (held.error) {
+      // All or nothing: codes activated so far go back to inventory and their money is released.
+      for (const d of done) { require('./economy').release(db, 'giftcard:' + d.id, { actorUserId: owner.id, reason: 'Reseller activation not completed' }); d.activatedAt = null; delete d.saleRef; delete d.fundedFrom; }
+      return { error: held.error };
+    }
     c.activatedAt = now(); c.saleRef = ref; c.fundedFrom = 'business';
+    done.push(c);
   }
   audit(db, { actorUserId: owner.id, action: 'gift_card_reseller_activated', targetType: 'gift_card_batch', targetId: batchId, after: { count: n, totalCents: total, saleRef: ref } });
   return { activated: n, totalCents: total };

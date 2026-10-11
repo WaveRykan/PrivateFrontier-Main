@@ -59,4 +59,22 @@ assert.equal(db.ledger.length, ledgerBefore, 'no ledger entries');
 assert.deepEqual(shop.rarityLabel('avatar', 'recruiter'), { key: 'achievement', name: 'Referral' });
 assert.ok(shop.avatarArt('recruiter').includes('<svg'));
 assert.equal(shop.sortLocker('title', ['recruiter', 'newbie']).join(), 'newbie,recruiter');
+// One Roblox account qualifies one referral: unlinking it and linking it to the next referred
+// account does not count again (also for a referral qualified before the Roblox ID was stored).
+{
+  const connections = require('../lib/connections');
+  const count = referrals.qualifiedCount(db, referrer.id);
+  const altOne = addFriend(800, { roblox: false }), altTwo = addFriend(801, { roblox: false });
+  const farm = { userId: '424242', username: 'FarmBlox', verifiedVia: 'bloxlink' };
+  assert.ok(connections.applyLink(db, altOne, 'roblox', { ...farm }).connection);
+  const first = db.referrals.find((r) => r.referredUserId === altOne.id);
+  assert.equal(first.status, 'qualified');
+  assert.equal(first.robloxUserId, '424242', 'the Roblox account is stored on the referral');
+  altOne.connections.roblox = { connected: false, username: null, userId: null, connectedAt: null, previousUserId: '424242', relinkAvailableAt: iso() };
+  assert.ok(connections.applyLink(db, altTwo, 'roblox', { ...farm }).connection, 'the account itself can be linked again');
+  assert.equal(db.referrals.find((r) => r.referredUserId === altTwo.id).status, 'pending', 'but it does not qualify a second referral');
+  delete first.robloxUserId;
+  assert.equal(referrals.qualify(db, altTwo.id), false, 'an older record is matched through the friend\'s last Roblox account');
+  assert.equal(referrals.qualifiedCount(db, referrer.id), count + 1);
+}
 console.log('TokenBlox referral prize tests passed');

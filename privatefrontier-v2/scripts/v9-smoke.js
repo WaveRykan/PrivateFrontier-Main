@@ -725,4 +725,182 @@ function seed() {
   assert.ok(!decided?.error, decided?.error);
   assert.equal(disputed.status, 'settled'); assert.equal(db.ledger.length, ledgerBefore);
 })();
-console.log('TokenBlox V9 smoke tests passed');
+// Bug fix: a player who left or was removed before the start stays hidden for good (events and
+// chat they wrote keep "Opponent"), also after the match starts with someone else.
+(function testFormerJoinerStaysHidden() {
+  const identity=require('../lib/identity'),v9=require('../lib/v9');
+  const db=seed(),[a,b,c]=db.users;
+  const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryPreset:'free',platformPreference:'both',visibility:'public',spectatorVisible:'1'}).match;
+  m.joinerId=c.id;m.joinerPlayerIds=[c.id];m.status='ready';m.readyUserIds=[c.id];
+  const text='@Charlie joined the match. @Charlie is ready.';
+  assert.equal(identity.maskText(db,m,a,text),'@Opponent joined the match. @Opponent is ready.');
+  assert.equal(v9.removeJoiners(db,m,{left:true,actor:c.id}),true);
+  assert.deepEqual(m.formerJoinerIds,[c.id]);
+  assert.equal(identity.maskText(db,m,a,text),'@Opponent joined the match. @Opponent is ready.','still hidden after leaving');
+  assert.equal(identity.alias(m,c.id,a),'Opponent');
+  // Bravo joins and the match starts: Bravo is shown, Charlie (who left) stays hidden.
+  m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';m.startedAt=new Date().toISOString();
+  assert.equal(identity.maskText(db,m,a,text+' @Bravo joined the match.'),'@Opponent joined the match. @Opponent is ready. @Bravo joined the match.','the new opponent shows once started, the former one never');
+  assert.equal(identity.maskText(db,m,b,text),'@Opponent joined the match. @Opponent is ready.','also for the next opponent');
+  assert.equal(identity.maskText(db,m,c,text),text,'a player always sees their own name');
+  assert.equal(identity.maskText(db,m,{...a,id:'usr_staff',isAdmin:true},text),text,'staff see names');
+  // Back in the match: shown like any player once it started.
+  const d=db.users[3],m2=_test.createMatch(db,d,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryPreset:'free',platformPreference:'both',visibility:'public',spectatorVisible:'1'}).match;
+  m2.joinerId=c.id;m2.joinerPlayerIds=[c.id];m2.status='ready';v9.removeJoiners(db,m2,{left:true});
+  m2.joinerId=c.id;m2.joinerPlayerIds=[c.id];m2.status='active';m2.startedAt=new Date().toISOString();
+  assert.equal(identity.maskText(db,m2,d,'@Charlie is ready.'),'@Charlie is ready.','a former joiner who is back in the started match is shown');
+})();
+
+// Bug fix: a private match where the joiner is Ready and the host is not ends when its code's
+// time runs out (it used to stay in the ready check forever).
+(function testPrivateReadyCheckEnds() {
+  const v9=require('../lib/v9');
+  for(const kind of ['free','token']){
+    const db=seed(),[a,,c]=db.users;
+    const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,platformPreference:'both',visibility:'private',...(kind==='free'?{entryPreset:'free'}:{prizeType:'legacy',entryCents:100})}).match;
+    assert.ok(m&&m.privateExpiresAt,kind);
+    m.joinerId=c.id;m.joinerPlayerIds=[c.id];m.status='ready';m.readyUserIds=[c.id];
+    if(kind==='token')appendLedger(db,{legacySeed:true,userId:c.id,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    m.readyExpiresAt=new Date(Date.now()-1000).toISOString();
+    assert.equal(v9.applyDeadlines(db,m),false,kind+': the ready joiner waits while the code is still valid');
+    assert.equal(m.status,'ready');
+    m.privateExpiresAt=new Date(Date.now()-1000).toISOString();
+    assert.equal(v9.applyDeadlines(db,m),true,kind+': ends when the code time runs out');
+    assert.equal(m.status,'cancelled');assert.match(m.cancelReason,/time ran out/);
+    assert.equal(userBalance(db,'usr_1'),10000,kind+': host entry back');assert.equal(userBalance(db,'usr_3'),10000,kind+': joiner entry back');
+    assert.equal(v9.liveMatchesFor(db,c.id).length,0,kind+': the joiner is free to play again');
+  }
+})();
+
+// Bug fix: the winner's message and the match event fit the kind of match (free, cash prize,
+// Token, covered teammate), and match history shows a cash match's real result.
+(function testSettleMessagesByKind() {
+  const journal=require('../lib/journal'),cash=require('../lib/cash');
+  const won=(db,uid)=>db.notifications.filter(n=>n.userId===uid&&n.title==='Match won').map(n=>n.message);
+  const settledText=(m)=>(m.events||[]).filter(e=>e.type==='settled').pop().text;
+  { // Free 1v1
+    const db=seed(),[a,b]=db.users;
+    const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryPreset:'free',platformPreference:'both',visibility:'public'}).match;
+    m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';m.startedAt=new Date().toISOString();
+    assert.equal(_test.settle(db,m,a.id,'players','test'),true);
+    assert.deepEqual(won(db,a.id),['You won. Free match: no prize; the result counts for your rating and rank.']);
+    assert.match(settledText(m),/Free match: no prize/);
+  }
+  { // Cash-prize 1v1 ($5 each, 10% fee)
+    const db=seed(),[a,,c]=db.users;
+    for(const uid of [a.id,c.id])journal.post(db,{kind:'test_cash',lines:[{account:'provider:testpay:settled',currency:'USD',amount:1000},{account:'player:'+uid+':cash:available',currency:'USD',amount:-1000}]});
+    const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,prizeType:'cash',cashEntryDollars:'5'},{testCash:true}).match;
+    m.joinerId=c.id;m.joinerPlayerIds=[c.id];m.status='active';m.startedAt=new Date().toISOString();
+    assert.ok(cash.lockStake(db,m,c,m.entryCents,{testOverride:true}).ok);
+    assert.equal(_test.settle(db,m,a.id,'players','test'),true);
+    assert.deepEqual(won(db,a.id),['You won $9.00 Real Money. See your Wallet.']);
+    assert.match(settledText(m),/\$9\.00 Real Money paid across the winning side/);
+    assert.equal(v9html.matchOutcomeFor(db,m,a.id).net,400,'history: winner +$4 (prize $9, stake $5)');
+    assert.equal(v9html.matchOutcomeFor(db,m,c.id).net,-500,'history: loser -$5');
+    assert.match(v9html.matchHistoryPage(db,a),/\+\$4\.00/,'history row shows the cash result');
+  }
+  { // Token 2v2 Cover: the captain is paid, the covered teammate is told why they got nothing.
+    const db=seed(),[a,b]=db.users;
+    const m=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',rosterChoice:'team_a|usr_2',teammateEntry:'cover'}).match;
+    m.joinerId='usr_3';m.joinerPlayerIds=['usr_3','usr_4'];m.joinerTeamId='team_b';m.status='active';
+    for(const uid of ['usr_3','usr_4'])appendLedger(db,{legacySeed:true,userId:uid,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    assert.equal(_test.settle(db,m,a.id,'players','test'),true);
+    assert.deepEqual(won(db,a.id),[require('../lib/store').money(360)+' was added to your available Token balance.']);
+    assert.deepEqual(won(db,b.id),['Your captain covered your entry, so your share of the prize went to them.']);
+  }
+})();
+
+// Bug fix: a Rematch / Double of a cash-prize match checks the cash balance even while legacy
+// Tokens are usable.
+(function testCashRematchEligibility() {
+  const journal=require('../lib/journal'),cash=require('../lib/cash');
+  const db=seed(),[a,,c]=db.users; // legacy Tokens usable (seed)
+  for(const uid of [a.id,c.id]){
+    journal.post(db,{kind:'test_cash',lines:[{account:'provider:testpay:settled',currency:'USD',amount:1000},{account:'player:'+uid+':cash:available',currency:'USD',amount:-1000}]});
+    appendLedger(db,{legacySeed:true,userId:uid,amountCents:-userBalance(db,uid),type:'test_debit',note:'Smoke: no legacy Tokens'});
+  }
+  const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,prizeType:'cash',cashEntryDollars:'2'},{testCash:true}).match;
+  m.joinerId=c.id;m.joinerPlayerIds=[c.id];m.status='active';m.startedAt=new Date().toISOString();
+  assert.ok(cash.lockStake(db,m,c,m.entryCents,{testOverride:true}).ok);
+  assert.equal(_test.settle(db,m,a.id,'players','test'),true);
+  const v1=_test.voteNextMatch(db,m,a,'rematch');assert.ok(!v1.error,v1.error);
+  const v2=_test.voteNextMatch(db,m,c,'rematch');assert.ok(v2.match&&!v2.error,v2.error);
+  assert.equal(v2.match.prizeCurrency,'USD','the rematch is a cash-prize match too');
+})();
+(function testShopFormsAndTipPopupSendWhatThePlayerConfirmed() {
+  const fs = require('fs'), path = require('path');
+  // Money bug I: the player-card tip pop-up asks "tips are final" and says so in the request
+  // (the server refuses every VIP tip without acceptFinal=1).
+  const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  const tip = app.slice(app.indexOf('async function confirmTip'), app.indexOf('window.TokenBloxTips = true'));
+  assert.match(tip, /<input type="checkbox" name="acceptFinal" value="1" data-tip-final>/, 'the confirm step has the tick box');
+  assert.match(tip, /if \(!final \|\| !final\.checked\)/, 'nothing is sent until it is ticked');
+  assert.match(tip, /new URLSearchParams\(\{[^}]*acceptFinal: '1'/, 'the tip request carries acceptFinal=1');
+  // Social bug B9: every shop form posts the price it shows (the buy pop-up fills it in).
+  assert.match(app, /field\(f, 'priceCents'\)\.value = d\.buyPrice/);
+  assert.match(html.layout({ title: 'x', user: { id: 'usr_1', username: 'Alpha', profileCosmetics: {} }, body: '' }), /\/app\.js\?v=(?:3[6-9]|[4-9]\d|\d{3,})"/, 'app.js is fetched again after the change (version 36 or later)');
+  const db = seed(); const vipUser = db.users[0], plain = db.users[1];
+  vipUser.vipUntil = new Date(Date.now() + 5 * 86400000).toISOString();
+  for (const tab of ['titles', 'stickers', 'tools']) {
+    const page = v9html.shopPage(db, vipUser, tab);
+    const forms = page.match(/<form method="post" action="\/shop\/(buy|sticker|tool|gift)"[^>]*>[\s\S]*?<\/form>/g) || [];
+    assert.ok(forms.length, tab + ' has purchase forms');
+    for (const f of forms) assert.match(f, /name="priceCents" value="\d+"/, tab + ': every purchase form posts its price');
+  }
+  assert.match(v9html.shopPage(db, vipUser, 'titles'), /id="buyPop"[\s\S]*?<input type="hidden" name="priceCents" value="">/, 'the buy pop-up has the price field');
+  // Social bug B2: the renewal switch is offered only to an active VIP, with a confirm.
+  const vipPage = v9html.vipPage(db, vipUser), plainPage = v9html.vipPage(db, plain);
+  assert.match(vipPage, /action="\/shop\/vip\/autorenew" data-confirm="[^"]+" data-confirm-title="Turn on automatic renewal\?"/);
+  assert.doesNotMatch(plainPage, /\/shop\/vip\/autorenew/, 'a player without VIP is not offered automatic renewal');
+  assert.match(plainPage, /action="\/shop\/vip"[^>]*>[\s\S]*?name="priceCents" value="300"/, 'buying VIP posts the price shown');
+})();
+
+
+// Bug fix: with spectators off, any signed-in player may open a public match that waits for an
+// opponent (to press Join), but not its room: what the host and a joiner who left wrote, and the
+// match events, stay out of the page and of /live. Runs the real routes (lib/v9.js handle) with a
+// small fake request, as scripts/disputes-smoke.js does.
+async function testOpponentOnlyViewerSeesNoRoom() {
+  const v9=require('../lib/v9');
+  const db=seed(),[a,b,c,d]=db.users;
+  const route=async(actor,method,pathname,body={})=>{
+    const out={};
+    const handled=await v9.handle({req:{method,headers:{},socket:{}},res:{},url:new URL('http://x'+pathname),pathname,db,saveDb(){},
+      send(r,status,html){out.status=status;out.body=html;},sendJson(r,status,json){out.status=status;out.json=json;},redirect(r,location){out.location=location;},
+      parseBody:async()=>body,requireUser:()=>({user:actor}),requireAdmin:()=>null,requirePermission:()=>null,botApiAuthorized:()=>false});
+    assert.ok(handled,method+' '+pathname);
+    return out;
+  };
+  const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryPreset:'free',platformPreference:'both',visibility:'public'}).match;
+  assert.equal(m.spectatorVisible,false,'spectators off');
+  const view='/matches/'+m.id,secret=/HOST-SECRET|JOINER-SECRET|joined the match/;
+  assert.match((await route(b,'POST',view+'/join')).location,/Joined/);
+  await route(a,'POST',view+'/chat',{message:'HOST-SECRET: our server code is 4477'});
+  await route(b,'POST',view+'/chat',{message:'JOINER-SECRET: my discord is hunter#1'});
+  assert.equal(m.chat.length,2);
+  await route(b,'POST',view+'/cancel-before-start');
+  assert.equal(m.status,'waiting','the joiner left: the match waits for an opponent again');
+  // Charlie, an outsider: the match and its Join button, no events or chat.
+  const page=await route(c,'GET',view);
+  assert.equal(page.status,200);
+  assert.ok(page.body.includes('action="'+view+'/join"'),'the outsider can press Join');
+  assert.ok(!secret.test(page.body),'no chat or events on the page');
+  assert.ok(!page.body.includes('id="matchFeed"'),'no match feed');
+  const live=await route(c,'GET',view+'/live');
+  assert.equal(live.status,200);assert.ok(live.json.controls,'controls (to reload when the match changes)');
+  assert.deepEqual([live.json.events,live.json.chat],[[],[]],'/live: no events or chat');
+  assert.ok(!secret.test(JSON.stringify(live.json)),'/live: nothing written in the room');
+  // The host still reads the room, and with spectators on everyone does, as before.
+  {const host=(await route(a,'GET',view)).body;assert.ok(/HOST-SECRET/.test(host)&&/JOINER-SECRET/.test(host)&&/joined the match/.test(host),'the host reads the chat and events');}
+  m.spectatorVisible=true;
+  {const watched=(await route(c,'GET',view)).body;assert.ok(watched.includes('id="matchFeed"')&&/HOST-SECRET/.test(watched),'spectators on: the room as before');}
+  assert.equal((await route(c,'GET',view+'/live')).json.chat.length,2);
+  m.spectatorVisible=false;
+  // Join still works; then Charlie plays and reads the room, and watchers stay out.
+  assert.match((await route(c,'POST',view+'/join')).location,/Joined/);
+  assert.equal(m.joinerId,c.id);assert.equal(m.status,'ready');
+  assert.ok(/HOST-SECRET/.test((await route(c,'GET',view)).body),'a player reads the chat');
+  assert.equal((await route(d,'GET',view)).status,403,'no outsiders once it has an opponent');
+  assert.equal((await route(d,'GET',view+'/live')).status,403);
+}
+testOpponentOnlyViewerSeesNoRoom().then(()=>console.log('TokenBlox V9 smoke tests passed'),(err)=>{console.error(err);process.exit(1);});

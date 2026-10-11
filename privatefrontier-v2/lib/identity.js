@@ -23,15 +23,25 @@ function sidePlayers(match, side) {
   return Array.isArray(match.joinerPlayerIds) && match.joinerPlayerIds.length ? match.joinerPlayerIds : [match.joinerId].filter(Boolean);
 }
 
+// Players who joined and then left or were removed before the start (lib/v9.js removeJoiners)
+// stay hidden for good, also after the match starts with someone else, so leaving a ready check
+// cannot be used to peek. Not from themselves, and not once they are back in the match.
+function formerJoiners(match, viewer) {
+  const now = new Set([...sidePlayers(match, 'creator'), ...sidePlayers(match, 'joiner')]);
+  return (Array.isArray(match.formerJoinerIds) ? match.formerJoinerIds : []).filter((uid) => uid && uid !== viewer?.id && !now.has(uid));
+}
+
 // The players this viewer may not see: the other side when the viewer plays in the match,
 // everybody when they are only looking at it.
 function hiddenIds(db, match, viewer) {
-  if (!hiddenMatch(db, match) || viewer?.isAdmin) return new Set();
+  if (!hidingEnabled(db) || !match || viewer?.isAdmin) return new Set();
+  const former = formerJoiners(match, viewer);
+  if (!hiddenMatch(db, match)) return new Set(former);
   const creators = sidePlayers(match, 'creator'), joiners = sidePlayers(match, 'joiner');
   const vid = viewer?.id;
-  if (vid && creators.includes(vid)) return new Set(joiners);
-  if (vid && joiners.includes(vid)) return new Set(creators);
-  return new Set([...creators, ...joiners]);
+  if (vid && creators.includes(vid)) return new Set([...joiners, ...former]);
+  if (vid && joiners.includes(vid)) return new Set([...creators, ...former]);
+  return new Set([...creators, ...joiners, ...former]);
 }
 
 function isHidden(db, match, viewer, userId) {
@@ -46,7 +56,8 @@ function alias(match, userId, viewer = null) {
   const onCreator = creators.includes(userId), side = onCreator ? creators : joiners;
   const vid = viewer?.id, playing = Boolean(vid) && (creators.includes(vid) || joiners.includes(vid));
   const base = playing || !viewer ? 'Opponent' : onCreator ? 'Creator' : 'Joiner';
-  return side.length > 1 ? base + ' ' + (side.indexOf(userId) + 1) : base;
+  // A player who left before the start is no longer on a side: no number.
+  return side.length > 1 && side.includes(userId) ? base + ' ' + (side.indexOf(userId) + 1) : base;
 }
 
 // Replaces every @username of a hidden player in a piece of text (match events, staff-call

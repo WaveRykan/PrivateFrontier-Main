@@ -15,6 +15,7 @@
 //   db.json, so editing balances by hand is detected.
 // - Integrity checker, security events with owner alerts, and automatic backups.
 const crypto = require('crypto');
+const { AsyncLocalStorage } = require('async_hooks');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -160,6 +161,9 @@ function trackConnection(socket, maxPerIp = 60) {
 
 // ---------- Request filter ----------
 const SCANNER = /(^|\/)(wp-admin|wp-login|wp-content|xmlrpc\.php|phpmyadmin|pma|\.env|\.git|\.svn|\.htaccess|cgi-bin|vendor\/phpunit|actuator|server-status|boaform|HNAP1|\.aws|\.ssh|config\.json|backup\.sql|db\.json)(\/|$)|\.(php|asp|aspx|jsp|cgi)$/i;
+// Player pages carry a username, and words such as "Actuator", "PMA" or "HNAP1" are valid
+// usernames (Roblox names are copied in), so these exact routes are never scanner paths.
+const PLAYER_PATH = /^\/(api\/)?players\/[A-Za-z0-9_]{3,20}(\/(card|compare|marker))?$/;
 const BAD_QUERY = /<\s*script|javascript:|\bunion\b[\s\S]{0,20}\bselect\b|\/etc\/passwd|\$\{jndi:|\.\.\/|\.\.%2f|%00|\bsleep\s*\(\s*\d|\bor\s+1\s*=\s*1\b/i;
 function filterRequest(req, rawUrl) {
   const method = String(req.method || '').toUpperCase();
@@ -168,7 +172,9 @@ function filterRequest(req, rawUrl) {
   let decoded = '';
   try { decoded = decodeURIComponent(String(rawUrl || '').split('?')[0]); } catch { return { status: 400, reason: 'Bad address' }; }
   if (/\0|\\|(^|\/)\.\.(\/|$)/.test(decoded)) return { status: 400, reason: 'Path traversal' };
-  if (SCANNER.test(decoded)) return { status: 404, reason: 'Scanner path', quiet: true };
+  if (SCANNER.test(decoded) && !PLAYER_PATH.test(decoded)) return { status: 404, reason: 'Scanner path', quiet: true };
+  // A Host header that is not a host name (browsers never send one) cannot be parsed later.
+  try { new URL(String(rawUrl || '/'), 'http://' + (req.headers?.host || 'localhost')); } catch { return { status: 400, reason: 'Bad host', quiet: true }; }
   const query = String(rawUrl || '').split('?').slice(1).join('?');
   let q = query;
   try { q = decodeURIComponent(query.replace(/\+/g, ' ')); } catch {}
@@ -211,22 +217,48 @@ function readBody(req, maxBytes = 1_000_000, timeoutMs = 15000) {
   });
 }
 let queue = Promise.resolve();
-let queued = 0;
-function serialize(fn, timeoutMs = 20000) {
+let queued = 0, abandoned = 0;
+// Which queued action the running code belongs to (follows it across awaits).
+const taskContext = new AsyncLocalStorage();
+// onAbandon runs if the action is stopped at the limit (a request uses it to answer the visitor).
+function serialize(fn, timeoutMs = 20000, onAbandon = null) {
   queued++;
+  const task = { abandoned: false };
   // Between two queued actions the server first handles waiting network work (new
   // connections, request bodies, page views, timers). Without this a long queue ran back to back
   // in one promise chain and the whole site stood still until it was empty (Release B). Actions
   // still run strictly one at a time.
   const run = queue.then(handleWaitingIo).then(() => new Promise((resolve, reject) => {
-    // A stuck handler never holds everyone else up for more than timeoutMs.
-    const timer = setTimeout(() => { console.error('[security] a request held the one-at-a-time lock for over ' + timeoutMs + ' ms; letting the next one run'); resolve(); }, timeoutMs);
-    Promise.resolve().then(fn).then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+    // A stuck handler never holds everyone else up for more than timeoutMs. It is cut off rather
+    // than left running next to the following action (audit, October 2026): what it changed in
+    // memory is dropped before the next action starts, and from then on it can no longer load or
+    // save the database (store.js loadDb/saveDb refuse), so it can never write half its work, or an
+    // old copy, over the next action's changes. A slow action that saved before the limit keeps
+    // what it saved.
+    const timer = setTimeout(() => {
+      task.abandoned = true;
+      abandoned++;
+      try { require('./store').discardUncommitted(); } catch {}
+      console.error('[security] an action held the one-at-a-time lock for over ' + timeoutMs + ' ms; it was stopped and its unsaved changes dropped');
+      if (onAbandon) { try { onAbandon(); } catch (e) { console.error('[security]', e); } }
+      resolve();
+    }, timeoutMs);
+    // A failed action's half-made changes are dropped before the next one starts, whoever queued
+    // it (requests, the payout job, provider syncs). A stopped action's were dropped already, and
+    // what it throws later must not touch the action running by then.
+    Promise.resolve().then(() => taskContext.run(task, fn)).then((v) => { clearTimeout(timer); resolve(v); }, (e) => {
+      clearTimeout(timer);
+      if (!task.abandoned) { try { require('./store').discardUncommitted(); } catch {} }
+      reject(e);
+    });
   })).finally(() => { queued--; });
   queue = run.catch(() => {});
   return run;
 }
 function queueLength() { return queued; }
+// The queued action the calling code belongs to, or null outside one (page views).
+function currentTask() { return taskContext.getStore() || null; }
+function abandonedCount() { return abandoned; }
 // Node takes in only one new connection per turn of its event loop, and while actions are queued
 // every turn also runs one action, so visitors arriving on a new connection (page views too)
 // waited in the system's connection queue behind every queued action (measured: ~1 connection
@@ -339,13 +371,26 @@ function verifyLedger(db) {
     if (!ledger[i].seal) return { ok: false, index: i, id: ledger[i].id, reason: 'Transaction ' + (ledger[i].id || '#' + i) + ' was added outside TokenBlox (it has no seal).' };
     if (ledger[i].seal !== entrySeal(i ? ledger[i - 1].seal : '', ledger[i])) return { ok: false, index: i, id: ledger[i].id, reason: 'Transaction ' + ledger[i].id + ' (or one just before it) was changed outside TokenBlox.' };
   }
+  // head: true marks a problem with the saved end point only (data/ledger.head): every entry seal
+  // above checked out. The PostgreSQL import (lib/financeStore) and "Accept current ledger end" use it.
   const head = readLedgerHead();
-  if (head && head.count > 0) {
-    const at = ledger[head.count - 1];
-    if (!at || at.seal !== head.seal) return { ok: false, index: head.count - 1, reason: 'The ledger is shorter than, or different from, the last one TokenBlox saved (' + head.count + ' transactions on ' + String(head.at || '').slice(0, 16).replace('T', ' ') + ' UTC). db.json may have been replaced by an older copy.' };
-  }
+  if (ledgerLeftHead(db, head)) return { ok: false, head: true, index: head.count - 1, reason: headMismatchText(head, Number(head.departures || 0) + 1) };
+  // An earlier departure, recorded but not yet accepted by the owner, stays reported.
+  if (head && head.left) return { ok: false, head: true, index: head.left.count - 1, reason: headMismatchText(head.left, head.departures) };
   return { ok: true, count: ledger.length };
 }
+// True when the ledger no longer continues the head TokenBlox saved last: it got shorter, or the
+// entry at the saved position is a different one (db.json replaced by an older or edited copy).
+function ledgerLeftHead(db, head) {
+  if (!head || !(head.count > 0)) return false;
+  const at = (db.ledger || [])[head.count - 1];
+  return !at || at.seal !== head.seal;
+}
+function headMismatchText(head, times = 1) {
+  return 'The ledger is shorter than, or different from, the last one TokenBlox saved (' + head.count + ' transactions on ' + String(head.at || '').slice(0, 16).replace('T', ' ') + ' UTC). db.json may have been replaced by an older copy.' + (Number(times) > 1 ? ' This has happened ' + Number(times) + ' times since the owner last accepted the ledger.' : '');
+}
+// One departure is identified by the saved end the ledger left.
+const departureId = (head) => head.count + ':' + head.seal;
 // The newest seal is also written next to db.json (data/ledger.head), so swapping db.json
 // for an older copy (to undo spending) is noticed too.
 function headFile() { return path.join(require('./store').DATA_DIR, 'ledger.head'); }
@@ -353,19 +398,75 @@ function readLedgerHead() {
   if (!keyFileAllowed) return null;
   try { return JSON.parse(fs.readFileSync(headFile(), 'utf8')); } catch { return null; }
 }
+// The head only moves forward along the same chain. A ledger that got shorter or left the saved
+// head is never silently re-baselined: saveDb first records the departure as ledger_tampered (in
+// the data it then writes, guardLedgerHead), and only after that write does the head move to the
+// ledger's current end, keeping the departure as `left`. So:
+//  - the problem stays reported (verifyLedger, so the integrity check and cash.open) until the
+//    owner accepts the ledger end or another deliberate reset clears the head (clearLedgerHead:
+//    "Accept ledger", "Accept current ledger end", scripts/restore-backup.js, the automatic restore);
+//  - a later rollback leaves the moved head, which is a new departure and is reported again.
 function writeLedgerHead(db) {
   if (!keyFileAllowed) return;
+  const prev = readLedgerHead();
   const ledger = db.ledger || [];
+  const now = new Date().toISOString();
+  if (ledgerLeftHead(db, prev)) {
+    // Not recorded in the data just written (the guard runs before the write): keep the old head,
+    // so the next save records it.
+    if (db.securityState?.headDeparture !== departureId(prev)) return;
+    let n = ledger.length;
+    while (n > 0 && !ledger[n - 1].seal) n--;
+    putLedgerHead({ count: n, seal: n ? ledger[n - 1].seal : '', at: now, left: { count: prev.count, seal: prev.seal, at: prev.at }, departures: Number(prev.departures || 0) + 1, firstLeftAt: prev.firstLeftAt || now });
+    return;
+  }
   const last = ledger[ledger.length - 1];
   if (!last?.seal) return;
-  const prev = readLedgerHead();
   if (prev && prev.count === ledger.length && prev.seal === last.seal) return;
-  // Temp file + rename, so a cut-off write can never leave a head that silently disables the check.
+  // An unaccepted departure travels with the head until the owner accepts it.
+  const incident = prev && prev.left ? { left: prev.left, departures: prev.departures, firstLeftAt: prev.firstLeftAt } : {};
+  putLedgerHead({ count: ledger.length, seal: last.seal, at: now, ...incident });
+}
+// Temp file + rename, so a cut-off write can never leave a head that silently disables the check.
+function putLedgerHead(head) {
   const tmp = headFile() + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify({ count: ledger.length, seal: last.seal, at: new Date().toISOString() }), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify(head), { mode: 0o600 });
   fs.renameSync(tmp, headFile());
 }
 function ledgerHeadExists() { return Boolean(readLedgerHead()); }
+function clearLedgerHead() { try { fs.rmSync(headFile(), { force: true }); } catch {} }
+// Called by saveDb before it writes, and by runIntegrity: a ledger that left the saved head is
+// reported at once (with the same automatic pause as the integrity check), so the record is in
+// that save. Each departure is reported once (db.securityState.headDeparture), whatever was
+// reported before: a second rollback after an earlier one is a new departure from the moved head.
+function guardLedgerHead(db, head = readLedgerHead()) {
+  if (!keyFileAllowed || !ledgerLeftHead(db, head)) return false;
+  db.securityState = db.securityState && typeof db.securityState === 'object' ? db.securityState : {};
+  if (db.securityState.headDeparture === departureId(head)) return false;
+  const issue = { key: 'ledger_tampered', severity: 'critical', head: true, text: headMismatchText(head, Number(head.departures || 0) + 1) };
+  const known = Array.isArray(db.securityState.knownIssues) ? db.securityState.knownIssues : [];
+  db.securityState.headDeparture = departureId(head);
+  db.securityState.knownIssues = [...known.filter((k) => k !== issue.key), issue.key].slice(-500);
+  db.securityState.lastIssues = [issue, ...(db.securityState.lastIssues || []).filter((i) => i.key !== issue.key)].slice(0, 50);
+  reportIssue(db, issue);
+  return true;
+}
+// "Accept current ledger end" (Admin -> Security, owner): every entry seal checks out and only the
+// saved end point differs (db.json was replaced by an older copy, or a save wrote an older copy).
+// The ledger's current last entry becomes the saved end. No entry is changed or sealed again, so
+// this is allowed with paid Tokens and real-money records too. The route records the audit entry
+// and the security event, then runs the integrity check again.
+function acceptLedgerHead(db) {
+  if (!hasPermanentKey()) return { error: 'The ledger seal key is not available, so the ledger cannot be checked.' };
+  const v = verifyLedger(db);
+  if (v.ok) return { error: 'The ledger already ends where TokenBlox last saved it.' };
+  if (!v.head) return { error: 'A transaction seal does not check out (' + v.reason + '), so the ledger end cannot be accepted.' };
+  const before = readLedgerHead();
+  clearLedgerHead();
+  writeLedgerHead(db);
+  if (db.securityState) delete db.securityState.headDeparture;
+  return { ok: true, before, after: readLedgerHead() };
+}
 // The owner accepts the current ledger after checking it (Admin -> Security): every entry is
 // sealed again from scratch. Recorded in the audit log by the route.
 // Refused once paid (funded) Tokens or real-money records exist: those must never be
@@ -379,7 +480,7 @@ function resealLedger(db) {
   if (!resealAllowed(db)) throw new Error('The ledger holds paid Tokens or real-money records, so it cannot be accepted as it is. Correct it with new entries instead.');
   for (const e of db.ledger || []) delete e.seal;
   sealLedger(db);
-  try { fs.rmSync(headFile(), { force: true }); } catch {}
+  clearLedgerHead();
   writeLedgerHead(db);
 }
 
@@ -393,7 +494,7 @@ function integrityCheck(db, nowMs = Date.now()) {
   if (!hasPermanentKey()) add('ledger_key_unavailable', 'high', 'The ledger seal key (LEDGER_SECRET or data/ledger.key) could not be loaded, so transactions are neither sealed nor checked.');
   else {
     const seal = verifyLedger(db);
-    if (!seal.ok) add('ledger_tampered', 'critical', seal.reason);
+    if (!seal.ok) issues.push({ key: 'ledger_tampered', severity: 'critical', text: seal.reason, ...(seal.head ? { head: true } : {}) });
   }
   const sum = (list) => list.reduce((s, e) => s + Number(e.amountCents || 0), 0);
   const byKey = new Map();
@@ -497,21 +598,27 @@ function integrityCheck(db, nowMs = Date.now()) {
   for (const [uid, cents] of gains) if (cents > limit) add('fast_gain:' + uid, 'medium', 'A player gained ' + (cents / 100) + ' Tokens in the last hour (alert above ' + (limit / 100) + ').');
   return issues;
 }
+// Records one new problem and, for an edited ledger, pauses Token actions (switch on Admin -> Security).
+function reportIssue(db, issue) {
+  logEvent(db, { type: issue.key.split(':')[0], severity: issue.severity, detail: issue.text });
+  if (issue.key === 'ledger_tampered' && db.settings?.security?.autoPauseOnTamper !== false) {
+    db.settings.maintenance = { ...(db.settings.maintenance || {}), transactions: true, matchCreate: true, matchJoin: true, shop: true, tips: true };
+    logEvent(db, { type: 'transactions_paused', severity: 'critical', detail: 'Token transactions, matches, the Shop and tips were paused because the ledger looks edited. Check Admin -> Security, then resume in Admin -> Platform.' });
+  }
+}
 // Runs the checker, records new problems once and, if the ledger was edited by hand, pauses
 // Token transactions until the owner looks at it (switch on Admin -> Security).
 function runIntegrity(db) {
+  // A ledger that left its saved head is recorded by the guard (once per departure), never twice.
+  guardLedgerHead(db);
   const issues = integrityCheck(db);
   db.securityState = db.securityState && typeof db.securityState === 'object' ? db.securityState : {};
   const seen = new Set(db.securityState.knownIssues || []);
   let changed = false;
   for (const issue of issues) {
     if (seen.has(issue.key)) continue;
-    logEvent(db, { type: issue.key.split(':')[0], severity: issue.severity, detail: issue.text });
+    reportIssue(db, issue);
     changed = true;
-    if (issue.key === 'ledger_tampered' && db.settings?.security?.autoPauseOnTamper !== false) {
-      db.settings.maintenance = { ...(db.settings.maintenance || {}), transactions: true, matchCreate: true, matchJoin: true, shop: true, tips: true };
-      logEvent(db, { type: 'transactions_paused', severity: 'critical', detail: 'Token transactions, matches, the Shop and tips were paused because the ledger looks edited. Check Admin -> Security, then resume in Admin -> Platform.' });
-    }
   }
   db.securityState.knownIssues = issues.map((i) => i.key).slice(0, 500);
   db.securityState.lastCheckAt = new Date().toISOString();
@@ -520,7 +627,122 @@ function runIntegrity(db) {
 }
 
 // ---------- Backups ----------
+// Every backup is a gzip of db.json plus (owner decision, October 2026) the uploaded files the
+// site serves from the data folder. Files are copied once per distinct content into
+// <backups>/files/<sha256>; each backup has a small gzipped list next to its db copy
+// (files-db-<time>.json.gz: path -> sha256 and size; the name does not start with db-, so
+// nothing mistakes it for a database copy), so an hourly backup with unchanged
+// files only reads the folders and compares sizes and change times (file-index.json).
+// The ledger key, ledger.head, finance-pending.json and other working files are not uploads
+// and are never copied: a restore uses LEDGER_SECRET from the environment.
+const BACKUP_FILE_DIRS = ['backgrounds', 'uploads', 'giftcard-images'];
+const BACKUP_RE = /^(db|daily)-[0-9TZ-]+\.json\.gz$/;
+const MANIFEST_RE = /^files-((?:db|daily)-[0-9TZ-]+\.json\.gz)$/;
+const HASH_RE = /^[0-9a-f]{64}$/;
 function backupDir() { return process.env.BACKUP_DIR || path.join(require('./store').DATA_DIR, 'backups'); }
+function manifestFor(backupFile) {
+  const name = path.basename(String(backupFile));
+  return BACKUP_RE.test(name) ? path.join(path.dirname(String(backupFile)), 'files-' + name) : null;
+}
+// A path from a file list may only name a file inside one of the upload folders.
+function safeBackupPath(rel) {
+  if (typeof rel !== 'string' || !rel || rel.length > 512 || /[\0\\]/.test(rel) || rel.startsWith('/') || path.isAbsolute(rel)) return false;
+  const parts = rel.split('/');
+  return parts.length >= 2 && BACKUP_FILE_DIRS.includes(parts[0]) && parts.every((p) => p && p !== '.' && p !== '..');
+}
+function walkFiles(root, rel, out) {
+  let entries;
+  try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch (err) { if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return; throw err; }
+  for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    const r = rel + '/' + e.name;
+    if (e.isDirectory()) walkFiles(root, r, out);
+    else if (e.isFile() && safeBackupPath(r)) out.push(r); // links and odd names are never followed
+  }
+}
+function uploadedFiles(dataDir) { const out = []; for (const top of BACKUP_FILE_DIRS) walkFiles(dataDir, top, out); return out; }
+function sizeIs(file, bytes) { try { return fs.statSync(file).size === bytes; } catch { return false; } }
+// Written under a temporary name and renamed, so a partial file never has the final name.
+// Stored copies skip fsync (thousands of uploads on the first backup would stall the server):
+// a copy cut short by a power loss has the wrong size and is copied again by the next backup,
+// and a restore checks every copy's hash before writing it back.
+function writeDurable(file, data, mode, sync = true) {
+  const tmp = path.join(path.dirname(file), '.tmp-' + crypto.randomBytes(6).toString('hex'));
+  const fd = fs.openSync(tmp, 'w', mode);
+  try { fs.writeFileSync(fd, data); if (sync) fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, file);
+}
+// Copies new or changed uploads into the file store and returns the list for this backup.
+function snapshotFiles(dir) {
+  const dataDir = require('./store').DATA_DIR;
+  const storeDir = path.join(dir, 'files');
+  const indexFile = path.join(dir, 'file-index.json');
+  let index = {};
+  try { index = JSON.parse(fs.readFileSync(indexFile, 'utf8')) || {}; } catch {}
+  const next = {}, files = {};
+  let copied = 0, bytes = 0;
+  for (const rel of uploadedFiles(dataDir)) {
+    const abs = path.join(dataDir, rel);
+    let st;
+    try { st = fs.statSync(abs); } catch { continue; } // removed meanwhile
+    const prev = index[rel];
+    let hash = prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs && prev.ino === st.ino && HASH_RE.test(prev.sha256) && sizeIs(path.join(storeDir, prev.sha256), st.size) ? prev.sha256 : null;
+    let size = st.size;
+    if (!hash) {
+      const data = fs.readFileSync(abs);
+      hash = crypto.createHash('sha256').update(data).digest('hex');
+      size = data.length;
+      const copy = path.join(storeDir, hash);
+      if (!sizeIs(copy, size)) { fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 }); writeDurable(copy, data, 0o600, false); copied++; }
+    }
+    files[rel] = { sha256: hash, bytes: size };
+    next[rel] = { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, sha256: hash };
+    bytes += size;
+  }
+  const text = JSON.stringify(next);
+  if (text !== JSON.stringify(index)) { try { writeDurable(indexFile, text, 0o600, false); } catch {} }
+  return { files, copied, bytes };
+}
+// Reads a backup's file list. Throws when any entry could write outside the upload folders.
+function readBackupManifest(file) {
+  const parsed = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)).toString('utf8'));
+  if (!parsed || parsed.version !== 1 || !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) throw new Error('the file list ' + path.basename(file) + ' is not in a known format');
+  for (const [rel, f] of Object.entries(parsed.files)) {
+    if (!safeBackupPath(rel)) throw new Error('refused: the file list ' + path.basename(file) + ' names a path outside the upload folders (' + JSON.stringify(rel).slice(0, 80) + ')');
+    if (!f || !HASH_RE.test(String(f.sha256)) || !Number.isSafeInteger(f.bytes) || f.bytes < 0) throw new Error('refused: the file list ' + path.basename(file) + ' has a bad entry for ' + rel);
+  }
+  return parsed.files;
+}
+// Writes the files of a backup back into the data folder: missing or changed files only.
+// Files that are newer than the backup stay unless removeExtra is set. A copy whose content does
+// not match its hash is never written (reported as missing).
+function restoreBackupFiles(backupFile, { dataDir = require('./store').DATA_DIR, removeExtra = false, files = null } = {}) {
+  const manifest = manifestFor(backupFile);
+  if (!files && (!manifest || !fs.existsSync(manifest))) return null; // a backup made before files were kept
+  const list = files || readBackupManifest(manifest);
+  const storeDir = path.join(path.dirname(String(backupFile)), 'files');
+  const root = path.resolve(dataDir);
+  const out = { total: 0, written: 0, unchanged: 0, missing: [], skipped: [], removed: 0 };
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  for (const [rel, f] of Object.entries(list)) {
+    out.total++;
+    const dest = path.resolve(root, ...rel.split('/'));
+    if (!safeBackupPath(rel) || !dest.startsWith(root + path.sep)) { out.skipped.push(rel); continue; }
+    let st = null;
+    try { st = fs.lstatSync(dest); } catch {}
+    if (st && !st.isFile()) { out.skipped.push(rel); continue; } // never write through a link or over a folder
+    if (st && st.size === f.bytes && sha(fs.readFileSync(dest)) === f.sha256) { out.unchanged++; continue; }
+    let data;
+    try { data = fs.readFileSync(path.join(storeDir, f.sha256)); } catch { out.missing.push(rel); continue; }
+    if (sha(data) !== f.sha256) { out.missing.push(rel); continue; }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    writeDurable(dest, data, 0o644);
+    out.written++;
+  }
+  if (removeExtra) {
+    for (const rel of uploadedFiles(root)) if (!Object.prototype.hasOwnProperty.call(list, rel)) { fs.rmSync(path.join(root, ...rel.split('/')), { force: true }); out.removed++; }
+  }
+  return out;
+}
 function backupNow(reason = 'scheduled') {
   const store = require('./store');
   const dir = backupDir();
@@ -528,16 +750,33 @@ function backupNow(reason = 'scheduled') {
   const raw = fs.existsSync(store.DB_FILE) ? fs.readFileSync(store.DB_FILE) : Buffer.from(JSON.stringify(store.loadDb()));
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const file = path.join(dir, 'db-' + stamp + '.json.gz');
+  // Files first, then the list, then the db copy: a backup is listed only once it is complete.
+  const snap = snapshotFiles(dir);
+  const manifest = manifestFor(file);
+  fs.writeFileSync(manifest, zlib.gzipSync(JSON.stringify({ version: 1, files: snap.files })), { mode: 0o600 });
   fs.writeFileSync(file, zlib.gzipSync(raw), { mode: 0o600 });
   const day = path.join(dir, 'daily-' + stamp.slice(0, 10) + '.json.gz');
-  if (!fs.existsSync(day)) fs.copyFileSync(file, day);
+  if (!fs.existsSync(day)) { fs.copyFileSync(manifest, manifestFor(day)); fs.copyFileSync(file, day); }
   pruneBackups();
-  return { file: path.basename(file), bytes: fs.statSync(file).size, reason };
+  return { file: path.basename(file), bytes: fs.statSync(file).size, reason, files: Object.keys(snap.files).length, fileBytes: snap.bytes, newFiles: snap.copied };
 }
 function listBackups() {
   const dir = backupDir();
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((f) => /^(db|daily)-.+\.json\.gz$/.test(f)).map((f) => { const st = fs.statSync(path.join(dir, f)); return { name: f, bytes: st.size, at: st.mtime.toISOString() }; }).sort((a, b) => b.at.localeCompare(a.at));
+  return fs.readdirSync(dir).filter((f) => BACKUP_RE.test(f)).map((f) => { const st = fs.statSync(path.join(dir, f)); return { name: f, bytes: st.size, at: st.mtime.toISOString() }; }).sort((a, b) => b.at.localeCompare(a.at));
+}
+// Number of uploaded files a backup holds (null: made before files were kept, or unreadable).
+const fileCounts = new Map();
+function backupFileCount(name) {
+  const file = backupFile(name);
+  const manifest = file && manifestFor(file);
+  if (!manifest) return null;
+  if (fileCounts.has(name)) return fileCounts.get(name);
+  let n = null;
+  try { n = Object.keys(readBackupManifest(manifest)).length; } catch {}
+  if (fileCounts.size > 300) fileCounts.clear();
+  if (n !== null) fileCounts.set(name, n);
+  return n;
 }
 function pruneBackups() {
   const dir = backupDir();
@@ -545,9 +784,42 @@ function pruneBackups() {
   const hourly = files.filter((f) => f.name.startsWith('db-')), daily = files.filter((f) => f.name.startsWith('daily-'));
   for (const f of hourly.slice(72)) fs.rmSync(path.join(dir, f.name), { force: true });
   for (const f of daily.slice(30)) fs.rmSync(path.join(dir, f.name), { force: true });
+  pruneFileStore(dir);
+}
+// A file list goes with its db copy; a stored copy goes once no remaining list names it.
+// Copies only become unreferenced when a list is removed, so the store is only swept then.
+function pruneFileStore(dir) {
+  const names = fs.readdirSync(dir);
+  const kept = new Set(names.filter((n) => BACKUP_RE.test(n)));
+  let removedList = false;
+  const lists = [];
+  for (const n of names) {
+    const m = MANIFEST_RE.exec(n);
+    if (!m) continue;
+    if (!kept.has(m[1])) { fs.rmSync(path.join(dir, n), { force: true }); removedList = true; } else lists.push(n);
+  }
+  const storeDir = path.join(dir, 'files');
+  if (!removedList || !fs.existsSync(storeDir)) return;
+  const referenced = new Set(), seen = new Set();
+  for (const n of lists) {
+    let raw;
+    try { raw = fs.readFileSync(path.join(dir, n)); } catch { return; }
+    const key = crypto.createHash('sha256').update(raw).digest('hex');
+    if (seen.has(key)) continue; // hourly lists are often identical: read each content once
+    seen.add(key);
+    let parsed;
+    try { parsed = JSON.parse(zlib.gunzipSync(raw).toString('utf8')); } catch { return; } // never delete copies while a list cannot be read
+    for (const f of Object.values((parsed && parsed.files) || {})) if (f && HASH_RE.test(String(f.sha256))) referenced.add(f.sha256);
+  }
+  const hourAgo = Date.now() - 3600000;
+  for (const n of fs.readdirSync(storeDir)) {
+    const p = path.join(storeDir, n);
+    if (HASH_RE.test(n)) { if (!referenced.has(n)) fs.rmSync(p, { force: true }); }
+    else if (n.startsWith('.tmp-')) { try { if (fs.statSync(p).mtimeMs < hourAgo) fs.rmSync(p, { force: true }); } catch {} }
+  }
 }
 function backupFile(name) {
-  if (!/^(db|daily)-[0-9TZ-]+\.json\.gz$/.test(String(name))) return null;
+  if (!BACKUP_RE.test(String(name))) return null;
   const file = path.join(backupDir(), name);
   return fs.existsSync(file) ? file : null;
 }
@@ -630,8 +902,8 @@ function discordAccountCreatedAt(discordId) {
 
 module.exports = { crossSiteNavigation,
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
-  filterRequest, sameOriginRequest, readBody, serialize, queueLength, connectionCount, logEvent, sealLedger, verifyLedger, entrySeal,
-  integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
-  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger, resealAllowed, derivedKey,
+  filterRequest, sameOriginRequest, readBody, serialize, queueLength, currentTask, abandonedCount, connectionCount, logEvent, sealLedger, verifyLedger, entrySeal,
+  integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, backupFileCount, backupManifestFor: manifestFor, readBackupManifest, restoreBackupFiles, BACKUP_FILE_DIRS, hashToken, discordAccountCreatedAt,
+  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, clearLedgerHead, guardLedgerHead, acceptLedgerHead, resealLedger, resealAllowed, derivedKey,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders
 };

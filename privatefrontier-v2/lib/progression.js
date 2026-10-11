@@ -78,13 +78,15 @@ function reliability(db, userId) {
   return { score, finished, noShows, staffLosses, label: score >= 90 ? 'Very reliable' : score >= 75 ? 'Reliable' : score >= 50 ? 'Sometimes misses matches' : 'Often misses matches' };
 }
 
+// Counts the roster that won (stored when the tournament completed), never the team's current
+// members: a player who joins a champion team later did not win anything.
 function championships(db, userId) {
+  const { championPlayerIds } = require('./tournaments');
   let count = 0;
   for (const t of db.tournaments || []) {
     if (t.status !== 'completed' || !t.championEntrantId) continue;
     if (t.championEntrantId === userId) { count++; continue; }
-    const team = (db.teams || []).find((x) => x.id === t.championEntrantId);
-    if (team && (team.memberIds || []).includes(userId)) count++;
+    if (championPlayerIds(db, t).includes(userId)) count++;
   }
   return count;
 }

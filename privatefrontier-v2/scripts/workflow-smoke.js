@@ -451,6 +451,32 @@ async function step(name, fn) {
     assert.match(await providerAction(rid, 'refund'), /applied/);
     assert.equal(order(live(), rid).status, 'refunded');
     assert.equal(pools(live(), 'delta').funded, pools(d, 'delta').funded, 'the refunded Tokens left again');
+    // Owner decision: a hold ends on its own once nothing is owed for its order. Delta's refund
+    // left nothing owed, so the next tick ends it; Charlie still owes the spent Tokens.
+    await waitFor(() => !live().finance.holds.some((h) => h.userId === U.delta.id && h.orderId === rid && !h.releasedAt), 15000, 'the refund hold to end on its own');
+    let d2 = live();
+    assert.ok(d2.auditLog.some((e) => e.action === 'payment_hold_lifted' && e.targetId === U.delta.id && e.after?.automatic === true), 'the automatic lift is audited');
+    assert.ok(d2.notifications.some((n) => n.userId === U.delta.id && n.title === 'Payment hold lifted'), 'the player is told');
+    const exposure = d2.finance.exposures.find((x) => x.orderId === charlieOrder && !x.resolvedAt);
+    assert.ok(exposure, 'Charlie spent Tokens before the chargeback');
+    const cbHold = d2.finance.holds.find((h) => h.userId === U.charlie.id && h.orderId === charlieOrder && h.kind === 'chargeback' && !h.releasedAt);
+    assert.ok(cbHold, 'still held after the tick while the Tokens are owed');
+    // Admin → Finance and the player's analytics page show the hold with its actions.
+    const page = (await get('owner', '/admin/finance')).body;
+    assert.ok(page.includes('/admin/finance/payment-holds/' + cbHold.id + '/lift') && page.includes('/admin/finance/exposures/' + exposure.id + '/recover'), 'Admin → Finance lists the hold');
+    assert.ok((await get('owner', '/admin/analytics/players/' + U.charlie.id)).body.includes('/admin/finance/payment-holds/' + cbHold.id + '/lift'), 'and so does the player page');
+    // Lifting by hand: finance_risk (or the owner), a fresh two-step code and a reason.
+    await post('mod', '/admin/finance/payment-holds/' + cbHold.id + '/lift', { reason: 'Looks fine to me, lifting it' });
+    assert.ok(!live().finance.holds.find((h) => h.id === cbHold.id).releasedAt, 'a Mod without Finance cannot lift it');
+    assert.match(msgOf(await post('owner', '/admin/finance/payment-holds/' + cbHold.id + '/lift', { reason: 'ok' })), /at least 10/);
+    const lifted = await post('owner', '/admin/finance/payment-holds/' + cbHold.id + '/lift', { reason: 'Charlie repaid through support ticket 7', next: 'analytics' });
+    assert.match(lifted.location, new RegExp('^/admin/analytics/players/' + U.charlie.id), 'back to the player page');
+    assert.match(msgOf(lifted), /lifted/);
+    d2 = live();
+    assert.equal(d2.finance.holds.find((h) => h.id === cbHold.id).releasedBy, U.owner.id);
+    assert.ok(d2.auditLog.some((e) => e.action === 'payment_hold_lifted' && e.actorUserId === U.owner.id && e.reason === 'Charlie repaid through support ticket 7'), 'audited with the reason');
+    assert.ok((d2.securityEvents || []).some((e) => e.type === 'payment_hold_lifted' && e.userId === U.charlie.id), 'and a security event');
+    assert.ok(d2.finance.exposures.some((x) => x.id === exposure.id && !x.resolvedAt), 'the exposure stays on record');
   });
 
   await step('free match with 0 Tokens: create, join, ready, result, ranks (legacy frozen)', async () => {

@@ -379,6 +379,31 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('player', '/fonts/rubik-latin.woff2', 200, (r) => assert.equal(r.headers['content-type'], 'font/woff2'));
   await page('player', '/styles.css', 200, (r) => assert.ok(!r.body.includes('fonts.googleapis.com'), 'no webfont CDN'));
 
+  // Performance audit (October 2026) frontend fixes, checked on the server's own pages.
+  {
+    // A 404 for a signed-in player keeps the full shell: balance, bell and the Wallet pop-up.
+    const r = await request('GET', '/no-such-page-' + Date.now(), { who: 'player' });
+    if (r.status !== 404 || !r.body.includes('id="tokenPop"') || !/class="[^"]*notification-badge/.test(r.body)) problems.push('a signed-in 404 page shows the full shell with the Wallet pop-up and the bell');
+    if (/bluetooth/.test(String(r.headers?.['permissions-policy'] || ''))) problems.push('Permissions-Policy no longer names bluetooth (Chromium warns on every page)');
+    // Each Token package card opens Buy with that package picked.
+    const shop = await request('GET', '/shop?tab=tokens', { who: 'player' });
+    const cards = [...shop.body.matchAll(/<a class="shop-token" href="([^"]+)"/g)].map((m) => m[1]);
+    if (!cards.length || cards.some((h) => !/^\/wallet\?buy=1&amp;package=[\w-]+$/.test(h))) problems.push('every Shop Token package card links to its own package: ' + JSON.stringify(cards));
+    // The match filters are named for screen readers, and the support form labels point at their fields.
+    const m = await request('GET', '/matches', { who: 'player' });
+    for (const name of ['mode', 'region', 'platform']) if (!new RegExp('<select name="' + name + '" aria-label=').test(m.body)) problems.push('matches filter ' + name + ' has an accessible name');
+    const sup = await request('GET', '/support', { who: 'player' });
+    for (const id of ['supportMatchLink', 'supportEvidence', 'supportDetails']) if (!sup.body.includes('for="' + id + '"') || !sup.body.includes('id="' + id + '"')) problems.push('support form label is tied to #' + id);
+    // The opening fade: set for a normal load, never for a reload (lib/html.js layout()).
+    if (!/classList\.add\('pf-open'\)/.test(m.body) || !/type!=='reload'/.test(m.body)) problems.push('pages mark a normal load for the opening fade, and skip reloads');
+    // Settings search: "Shop & VIP prices" opens the page that has that section.
+    const saved = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    const entry = require(path.join(SANDBOX, 'lib', 'settingsIndex.js')).indexFor(saved, saved.users.find((u) => u.id === ids.admin.id)).find((x) => x.label === 'Shop & VIP prices');
+    const href = entry && entry.href;
+    const target = href ? await request('GET', href.split('#')[0], { who: 'admin' }) : null;
+    if (!target || target.status !== 200 || !target.body.includes('id="' + href.split('#')[1] + '"')) problems.push('settings search "Shop & VIP prices" opens a page with that section: ' + href);
+  }
+
   // ---- Admin: every admin tab and the staff view of a dispute
   const adminPages = ['/admin', '/admin/players', '/admin/players?filter=flagged&sort=name', '/admin/support', '/admin/support?stage=resolved',
     '/admin/tournaments', '/admin/gift-cards', '/admin/gift-cards?status=disabled', '/admin/platform', '/admin/audit', '/matches/' + ids.disputed];
@@ -745,16 +770,16 @@ async function page(who, pathname, expected = 200, check = null) {
     const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     const staffDiscord = readLive().users.find((u) => u.id === ids.admin.id)?.discordId || '200000000000000002';
     const owners = { fresh: ids.fresh.id, mod: ids.mod.id, helper: ids.helper.id };
-    // Discord-only tickets (everything except matchmaking) are opened through TokenBlox Bot.
+    // Tickets opened through TokenBlox Bot (every category is synced with the website).
     const openDiscordTicket = async (who, category, details) => {
       const discordId = readLive().users.find((u) => u.id === owners[who])?.discordId;
       const made = await request('POST', '/api/bot/support/create', { headers: auth, json: { discordId, discordUsername: who, category, details, requestKey: 'test:' + who + ':' + category } });
       const t = readLive().supportRequests.find((r) => r.id === (JSON.parse(made.body).request || {}).id);
-      if (!t || !t.discordOnly) throw new Error('could not open a Discord-only ' + category + ' ticket as ' + who + ': ' + made.status + ' ' + made.body.slice(0, 200));
+      if (!t || t.userId !== owners[who]) throw new Error('could not open a Discord ' + category + ' ticket as ' + who + ': ' + made.status + ' ' + made.body.slice(0, 200));
       return t;
     };
     const openTicket = async (who, category, details) => {
-      const made = await request('POST', '/support', { who, form: { category, details, matchLink: require('../lib/support').syncedCategory(category) ? '/matches/' + ids.settled : '' } });
+      const made = await request('POST', '/support', { who, form: { category, details, matchLink: require('../lib/support').matchCategory(category) ? '/matches/' + ids.settled : '' } });
       const t = readLive().supportRequests.filter((r) => r.userId === owners[who] && r.status === 'open' && !r.claimedByDiscordId && r.details === details).pop();
       if (!t) throw new Error('could not open a ' + category + ' ticket as ' + who + ': ' + decodeURIComponent(made.headers.location || ''));
       return t;
@@ -1046,6 +1071,17 @@ async function page(who, pathname, expected = 200, check = null) {
   const vipName1 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Prime', vipNameStyle: 'aurora' } });
   const vipName2 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again', vipNameStyle: 'aurora' } });
   if (!/Display%20name%20saved/.test(vipName1.headers.location || '') || !/Display%20name%20saved/.test(vipName2.headers.location || '')) problems.push('VIP players can change their display name any time: ' + vipName2.headers.location);
+  {
+    // A refused save changes nothing: not the name and not the VIP name style sent with it.
+    const refused = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'x', vipNameStyle: 'ice' } });
+    if (!/2%E2%80%9328%20characters/.test(refused.headers.location || '')) problems.push('a one-letter display name must be refused: ' + refused.headers.location);
+    // Any later save writes the shared copy out: save the same notification choices again.
+    const prefs = JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id).notificationPreferences || {};
+    await request('POST', '/settings/notifications', { who: 'player', form: Object.fromEntries(Object.entries(prefs).filter(([, on]) => on).map(([k]) => [k, '1'])) });
+    const me = JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id);
+    if (Object.keys(prefs).some((k) => Boolean(me.notificationPreferences?.[k]) !== Boolean(prefs[k]))) problems.push('saving the same notification choices must not change them');
+    if (me.vipNameStyle !== 'aurora') problems.push('a refused display name save must not change the name style: ' + me.vipNameStyle);
+  }
   {
     // A custom display name stays; the username is still the Roblox username.
     const me = JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id);
@@ -1398,9 +1434,16 @@ async function page(who, pathname, expected = 200, check = null) {
       const img = await request('GET', '/bg/' + custom.file);
       if (img.status !== 200 || img.headers['x-content-type-options'] !== 'nosniff') problems.push('custom backgrounds should be served safely');
       if ((await request('GET', '/bg/..%2Fdb.json')).status === 200 || (await request('GET', '/bg/bgc_0000000000000000.png')).status !== 404) problems.push('the background route must not read other files');
+      // The owner keeps it always on sale at 2.5 Tokens, then hides it.
+      const customKey = 'background:' + custom.id, shopForm = { 'status:title:grinder': 'always', 'status:background:bg_forest': 'always' };
+      await request('POST', '/admin/shop/items', { who: 'admin', form: { ...shopForm, ['status:' + customKey]: 'always', ['price:' + customKey]: '2.5' } });
       await request('POST', '/admin/shop/backgrounds/' + custom.id + '/disable', { who: 'admin', form: {} });
       await request('POST', '/shop/buy', { who: 'player', form: { type: 'background', itemId: custom.id } });
       if (owned(ids.vortex.id).includes(custom.id)) problems.push('a hidden background must not be buyable');
+      // Staff save Shop items while it is hidden (the form lists visible items only): its status and price stay.
+      const modSave = await request('POST', '/admin/shop/items', { who: 'mod', form: shopForm });
+      const keptEntry = readLive().settings.shop?.rotation?.items?.[customKey];
+      if (!/Shop%20items%20saved/.test(modSave.headers.location || '') || keptEntry?.status !== 'always' || keptEntry?.priceCents !== 250) problems.push('saving Shop items must keep a hidden background\'s status and price: ' + JSON.stringify(keptEntry || null));
     }
     // Staff remove an item with one click, and the owner removes a role.
     await request('POST', '/admin/users/' + ids.vortex.id + '/cosmetics', { who: 'admin', form: { item: 'background:bg_forest', action: 'revoke' } });
@@ -1421,7 +1464,8 @@ async function page(who, pathname, expected = 200, check = null) {
     if (readLive().ledger.length !== ledgerLen || readLive().matches.length !== matchLen) problems.push('clearing recent opponents must not touch matches or the ledger');
     // Bad names are refused with a clear message; normal ones still work.
     const nameMsg = async (n) => decodeURIComponent((await request('POST', '/settings/identity', { who: 'player', form: { displayName: n } })).headers.location || '');
-    for (const n of ['n1gg@ king', 'F.A.G.G.O.T', 'xX_Hitler_Xx']) { const msg = await nameMsg(n); if (!/cannot be used/.test(msg)) problems.push('bad display name allowed: ' + n + ' → ' + msg); }
+    for (const n of ['n1gg@ king', 'F.A.G.G.O.T', 'xX_Hitler_Xx', 'c.u.n.t']) { const msg = await nameMsg(n); if (!/cannot be used/.test(msg)) problems.push('bad display name allowed: ' + n + ' → ' + msg); }
+    for (const n of ['Adm1n', '\u0410dmin', 'T0kenBlox Staff']) { const msg = await nameMsg(n); if (!/looks like a staff or TokenBlox name/.test(msg)) problems.push('a display name posing as staff was allowed: ' + n + ' → ' + msg); }
     if (/cannot be used/.test(await nameMsg('bigblackdude'))) problems.push('a normal name must not be blocked');
     const team = await request('POST', '/teams/create', { who: 'player', form: { name: 'fuck squad' } });
     if (!/cannot be used/.test(team.body)) problems.push('a bad team name should be refused: ' + team.status + ' ' + (team.headers.location || ''));

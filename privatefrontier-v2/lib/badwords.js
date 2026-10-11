@@ -33,16 +33,42 @@ function undisguise(text) {
 // Innocent words that contain a bad pattern; they are taken out before checking.
 const ALLOWED_INSIDE = /sniggers?|sniggering|sniggered|therapists?|penistone/g;
 function squash(text) { return undisguise(text).replace(/[^a-z]/g, '').replace(ALLOWED_INSIDE, ''); }
-function words(text) { return undisguise(text).split(/[^a-z]+/).filter(Boolean); }
+// Words of the text. Single letters in a row are also joined into one word, so a whole word
+// written with separators ("c.u.n.t", "k y s", "d_i_c_k") is still found.
+function words(text) {
+  const list = undisguise(text).split(/[^a-z]+/).filter(Boolean);
+  const joined = [];
+  let run = '';
+  for (const w of list) {
+    if (w.length === 1) { run += w; continue; }
+    if (run.length > 1) joined.push(run);
+    run = '';
+  }
+  if (run.length > 1) joined.push(run);
+  return list.concat(joined);
+}
 // Also try with every repeated letter written once ("fuuuuck", "niiigga").
 function collapse(text) { return text.replace(/([a-z])\1+/g, '$1'); }
+// Letter runs of a word: "asss" -> [["a",1],["s",3]].
+function runs(word) { return (word.match(/([a-z])\1*/g) || []).map((r) => [r[0], r.length]); }
+// Whole words by their collapsed form, so stretched words are found ("asssss", "boooobs") while
+// a word that only shares the collapsed letters stays allowed ("as" is not "ass", "Bobs" is not
+// "boobs", "con" is not "coon"): every letter run must be at least as long as in the bad word.
+const WHOLE_BY_COLLAPSED = new Map();
+for (const w of WHOLE_WORD) { const k = collapse(w); WHOLE_BY_COLLAPSED.set(k, (WHOLE_BY_COLLAPSED.get(k) || []).concat([runs(w)])); }
+function wholeWordBad(word) {
+  const candidates = WHOLE_BY_COLLAPSED.get(collapse(word));
+  if (!candidates) return false;
+  const mine = runs(word);
+  return candidates.some((bad) => bad.length === mine.length && bad.every(([, n], i) => mine[i][1] >= n));
+}
 
 function badName(text) {
   const s = squash(text);
   if (!s) return false;
   const c = collapse(s);
   if (ANYWHERE.some((re) => re.test(s) || (re.source.indexOf('{2,}') === -1 && re.test(c)))) return true;
-  return words(text).some((w) => WHOLE_WORD.has(w) || WHOLE_WORD.has(collapse(w)));
+  return words(text).some(wholeWordBad);
 }
 
 // For chat and support messages: slurs and very bad words become ***, the rest stays.
@@ -56,4 +82,19 @@ function maskText(text) {
   });
 }
 
-module.exports = { badName, maskText, squash };
+// Display names that pose as staff or TokenBlox ("Admin", "Adm1n", "0wner", "T0kenBlox Staff",
+// or "Аdmin" with a Cyrillic А). Look-alike letters from other alphabets, accents, leetspeak and
+// look-alike letter pairs are folded first; l, I, 1 and | all count as the same letter.
+const LOOKALIKE = {
+  'а': 'a', 'в': 'b', 'е': 'e', 'з': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x',
+  'ѕ': 's', 'і': 'i', 'ј': 'j', 'ԁ': 'd', 'ӏ': 'l', 'ԛ': 'q', 'ԝ': 'w', 'һ': 'h', 'ү': 'y', 'ɡ': 'g', 'ı': 'i', 'ɑ': 'a', 'օ': 'o',
+  'α': 'a', 'β': 'b', 'ε': 'e', 'η': 'h', 'ι': 'i', 'κ': 'k', 'μ': 'm', 'ν': 'n', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'y', 'χ': 'x', 'ζ': 'z'
+};
+function lookalikeFold(text) {
+  return undisguise(String(text || '').normalize('NFKC').toLowerCase().replace(/[^\x00-\x7f]/g, (ch) => LOOKALIKE[ch] || ch))
+    .replace(/[^a-z]/g, '').replace(/rn/g, 'm').replace(/vv/g, 'w').replace(/l/g, 'i');
+}
+const STAFF_NAME = new RegExp('^(' + ['owner', 'admin', 'mod', 'moderator', 'staff', 'support', 'tokenblox', 'system'].map(lookalikeFold).join('|') + ')');
+function looksLikeStaff(text) { return STAFF_NAME.test(lookalikeFold(text)); }
+
+module.exports = { badName, maskText, squash, looksLikeStaff };

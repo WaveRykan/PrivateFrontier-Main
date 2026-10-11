@@ -350,6 +350,7 @@ function penalize(db, actor, m, targetId, kind, reason) {
   const p = PENALTIES[kind];
   if (!p) return { error: 'Choose a penalty.' };
   if (!eligible(db, actor)) return { error: 'You need the Match decisions permission.' };
+  const problem = decisionProblem(db, actor, m); if (problem) return { error: problem };
   if (!roles.can(db, actor, p[2])) return { error: 'Your role does not include this penalty.' };
   if (!H.matchPlayerIds(m).includes(targetId)) return { error: 'Choose a player from this match.' };
   const target = userOf(db, targetId);

@@ -419,7 +419,7 @@ function handleWebhook(db, raw, headers, ip, nowMs = Date.now()) {
   return refuse(String(r.error || 'refused').slice(0, 120));
 }
 function flagForOwner(db, order, txnId, why) {
-  require('./payments').hold(db, order.userId, why + ' (' + order.id + ')', order.id);
+  require('./payments').hold(db, order.userId, why + ' (' + order.id + ')', order.id, 'review');
   require('./security').logEvent(db, { type: 'finance_payment_review', severity: 'high', userId: order.userId, detail: why + ' (' + order.id + ', transaction ' + txnId + ')' });
   return reply(204);
 }
@@ -445,22 +445,46 @@ function requestSettlement(db, owner, { payoutRef, fromIso, toIso }) {
   return { settlement: s };
 }
 
+// Which captured orders a payout reconciliation checks: those captured within its period, plus
+// orders captured BEFORE it whose dispute TokenBlox won by the end of the period. Such an order
+// was disputed (so skipped) when its own period was reconciled, and Xsolla pays its money out
+// later. Each is still verified with Xsolla's transaction check (status done) like any other;
+// no other order is looked at outside the period.
+function capturedAt(o) { return Date.parse(o.history?.find((h) => h.status === 'captured')?.at || o.createdAt); }
+function capturedIn(o, s) { const at = capturedAt(o); return at >= Date.parse(s.from) && at <= Date.parse(s.to); }
+// When the order's last dispute was won: recorded since this change (disputeWonAt); older
+// orders show it in their history as the return from "disputed" to "captured".
+function disputeWonAt(o) {
+  if (o.disputeWonAt) return Date.parse(o.disputeWonAt);
+  const h = o.history || [];
+  for (let i = h.length - 1; i > 0; i--) if (h[i].status === 'captured' && h[i - 1].status === 'disputed') return Date.parse(h[i].at);
+  return NaN;
+}
+function inPayout(o, s) {
+  if (capturedIn(o, s)) return true;
+  const won = disputeWonAt(o);
+  return capturedAt(o) < Date.parse(s.from) && Number.isFinite(won) && won <= Date.parse(s.to);
+}
+
 // Background job (payout tick): sends queued owner refunds once, and reconciles queued payouts.
 // Network calls happen outside the one-at-a-time request queue; changes inside it.
 async function sync(loadDb, saveDb, opts = {}) {
   if (!merchantConfigured()) return { sent: 0, settled: 0 };
   const security = require('./security');
+  const nowMs = opts.nowMs || Date.now();
   const todo = await security.serialize(async () => {
     const db = loadDb();
+    // A refund left "sending" by a crash becomes "unknown" (never sent again).
+    const stuck = require('./payments').markStuckRefunds(db, 'xsolla', 'Xsolla', nowMs);
     const refunds = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.refundRequest?.status === 'queued' && o.providerTxnId);
-    for (const o of refunds) { o.refundRequest.status = 'sending'; o.refundRequest.sentAt = new Date().toISOString(); }
+    for (const o of refunds) { o.refundRequest.status = 'sending'; o.refundRequest.sentAt = new Date(nowMs).toISOString(); }
     const s = settlements(db).find((x) => x.status === 'queued') || null;
     let orders = [];
     if (s) {
       s.status = 'checking';
-      orders = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.status === 'captured' && o.providerTxnId).filter((o) => { const at = Date.parse(o.history?.find((h) => h.status === 'captured')?.at || o.createdAt); return at >= Date.parse(s.from) && at <= Date.parse(s.to); }).map((o) => ({ id: o.id, txid: o.providerTxnId, userId: o.userId, total: Number(o.totalCents || o.priceCents) }));
+      orders = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.status === 'captured' && o.providerTxnId).filter((o) => inPayout(o, s)).map((o) => ({ id: o.id, txid: o.providerTxnId, userId: o.userId, total: Number(o.totalCents || o.priceCents), late: !capturedIn(o, s) }));
     }
-    if (refunds.length || s) saveDb(db);
+    if (refunds.length || s || stuck) saveDb(db);
     return { refunds: refunds.map((o) => [o.id, o.providerTxnId, o.refundRequest.reason]), settlement: s ? { id: s.id, ref: s.ref, from: s.from, to: s.to } : null, orders };
   });
   const refundAnswers = [];
@@ -499,7 +523,7 @@ async function sync(loadDb, saveDb, opts = {}) {
           const payout = usdCents(fd.payout);
           const fee = Math.max(0, Math.min(o.total - 1, o.total - payout));
           const r = payments.applyVerified(db, 'xsolla', { provider: 'xsolla', eventId: 'xsolla:' + o.txid + ':settled', type: 'settled', orderId: o.id, txnId: o.txid, amountCents: o.total, currency: order.currency || 'USD', feeCents: fee });
-          if (r.applied) { settled++; order.settlementRef = s.ref; }
+          if (r.applied) { settled++; order.settlementRef = s.ref; if (o.late) order.settledAfterDispute = true; }
         }
         payments.clearDue(db);
         s.status = 'done'; s.settled = settled; s.doneAt = new Date().toISOString();
@@ -511,4 +535,4 @@ async function sync(loadDb, saveDb, opts = {}) {
   });
 }
 
-module.exports = { playerMessage, REQUEST_PROFILES, tokenBody, diagnose, XSOLLA_SUBNETS, REFUND_CODES, config, configured, webhooksConfigured, merchantConfigured, payStationUrl, skuFor, skuForPackage, buyerLocation, catalogCheck, setupReport, orderProblem, signatureOf, verifySignature, fromXsolla, createToken, requestRefund, transactionDetails, paidPayouts, payoutListed, normalize, handleWebhook, settlements, requestSettlement, sync };
+module.exports = { inPayout, playerMessage, REQUEST_PROFILES, tokenBody, diagnose, XSOLLA_SUBNETS, REFUND_CODES, config, configured, webhooksConfigured, merchantConfigured, payStationUrl, skuFor, skuForPackage, buyerLocation, catalogCheck, setupReport, orderProblem, signatureOf, verifySignature, fromXsolla, createToken, requestRefund, transactionDetails, paidPayouts, payoutListed, normalize, handleWebhook, settlements, requestSettlement, sync };
