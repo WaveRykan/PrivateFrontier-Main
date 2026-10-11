@@ -548,6 +548,22 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       ok(/already recorded/.test(plisio.recordManualRefund(db, U(db, OWNER), A.id, 'Refunded A by hand in Plisio, ticket 9').error), 'no double recovery');
       eq(finance.poolBalances(db, OWNER.id), after, 'a second click takes nothing');
       books(db, 'refund of instant Tokens partly spent');
+      // The rest of the hybrid rule (PR #88), end to end on Plisio: the hold stays while Tokens are
+      // owed, the 7 owed are taken when B settles at Plisio and clears, and the hold then ends on
+      // its own. Plisio's settlement and the fee stay as they were.
+      if (typeof payments.liftSettledHolds === 'function') {
+        payments.liftSettledHolds(db);
+        ok(payments.onHold(db, OWNER.id), 'the hold stays while 7 Tokens are owed');
+        db.settings.finance.plisioHeldCapCents = 5000;
+        api.balances.USDT = '10.050000';
+        await runSync(db, api, Date.now() + 10 * 60000);
+        eq([B.status, r.exposure.resolvedAt ? 'resolved' : 'open', r.exposure.recoveredTokens], ['cleared', 'resolved', 700], 'B settled at Plisio and cleared; the 7 owed were taken from it');
+        eq(finance.poolBalances(db, OWNER.id), { promo: 0, funded_pending: 0, funded: 300 }, 'the player keeps B\'s other 3 Tokens');
+        payments.liftSettledHolds(db);
+        ok(!payments.onHold(db, OWNER.id), 'nothing is owed any more: the refund hold ended on its own');
+        ok((db.auditLog || []).some((a) => a.action === 'payment_hold_lifted' && a.after?.automatic), 'the automatic lift is audited');
+        books(db, 'refund debt collected from the next Plisio purchase');
+      }
     }
     // Refund of a payment where TokenBlox paid Plisio's fee: the buyer gets the full $10 back, so
     // the $0.50 fee stays TokenBlox's cost and Plisio's clearing money ends $0.50 lower.
