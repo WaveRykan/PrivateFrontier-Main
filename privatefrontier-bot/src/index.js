@@ -2538,6 +2538,9 @@ client.on('interactionCreate', async interaction => {
 
         if (originalRoom?.isTextBased()) {
           if (decision === 'approved') {
+            // Approval unclaims the ticket: the previous claimer leaves the room (as when it is
+            // approved on the website), and whoever claims it from the new queue card joins.
+            await syncTicketRoomMembers(originalRoom, interaction.guild, config, request);
             await setTicketOwnerSendPermission(originalRoom, request.discordUserId, true);
             const baseName = String(originalRoom.name || 'ticket').replace(/^(ticket|resolved|closed|emergency)-/, '');
             await originalRoom.setName(('ticket-' + baseName).slice(0, 100), 'TokenBlox reopen request approved').catch(() => {});
