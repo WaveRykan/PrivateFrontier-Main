@@ -30,7 +30,8 @@ function policy(nonce) {
     "default-src 'self'",
     "script-src 'self' 'nonce-" + nonce + "'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https://*.rbxcdn.com",
+    // cdns.kinguin.net: Kinguin product pictures, shown only when the owner allows it (lib/kinguin.js).
+    "img-src 'self' data: blob: https://*.rbxcdn.com https://cdns.kinguin.net",
     "font-src 'self'",
     "connect-src 'self'",
     "media-src 'self' blob:",

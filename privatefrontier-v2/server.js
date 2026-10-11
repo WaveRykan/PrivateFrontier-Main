@@ -1889,6 +1889,10 @@ async function handler(req, res) {
     req, res, pathname, db, saveDb, redirect, parseBody, requireUser, requirePermission
   })) return;
 
+  if (await require('./lib/kinguinRoutes').handle({
+    req, res, url, pathname, db, saveDb, loadDb, send, redirect, parseBody, readRawBody, requireUser, requirePermission
+  })) return;
+
   if (await require('./lib/paymentRoutes').handle({
     req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser, views
   })) return;
@@ -2861,7 +2865,7 @@ async function frontDoor(req, res) {
   const pathname = String(req.url || '').split('?')[0];
   // Payment provider webhooks come from the provider's servers (no browser, JSON body). They
   // are checked by signature instead (lib/payments.js), like the bot API is checked by key.
-  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/') || pathname === '/api/payments/ipn/paydo';
+  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/') || pathname === '/api/payments/ipn/paydo' || pathname === '/api/kinguin/webhook';
   const type = String(req.headers['content-type'] || '').toLowerCase();
   if (!isBot && !security.sameOriginRequest(req)) {
     security.strike(ip, 2);
@@ -3125,6 +3129,8 @@ setInterval(() => {
   require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
   // Xsolla: send owner refunds (applied when Xsolla's signed refund webhook arrives).
   require('./lib/xsolla').sync(loadDb, saveDb).catch((err) => console.error('[xsolla]', err));
+  // Kinguin gift cards: ECB rate, product data, placing and following orders, keys (lib/kinguin.js).
+  require('./lib/kinguin').sync(loadDb, saveDb).catch((err) => console.error('[kinguin]', err));
   // Roblox game identity (Admin → Platform → Games): confirm Universe and Place IDs with Roblox.
   require('./lib/robloxGames').sync(loadDb, saveDb).catch((err) => console.error('[roblox games]', err));
   // Evidence from synced tickets' Discord rooms: the website keeps its own copy (lib/supportFiles.js).

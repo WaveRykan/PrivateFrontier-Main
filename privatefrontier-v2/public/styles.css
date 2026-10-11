@@ -6956,3 +6956,44 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 .wallet-tx-filter select{min-width:210px}
 @media (max-width:1200px){.wallet-v2 .wallet-totals{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:560px){.wallet-v2 .wallet-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.wallet-v2 .wallet-totals dd{font-size:17px}.wallet-head-actions{width:100%}.wallet-head-actions .button{flex:1}.wallet-tx-actions,.wallet-tx-filter,.wallet-tx-filter select{width:100%}}
+
+/* Kinguin (Admin → Gift card store → Kinguin, lib/kinguinhtml.js) and supplier orders in My gift cards. */
+.kg-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 16px}
+.kg-tile{display:flex;flex-direction:column;gap:4px;min-width:0;padding:14px 16px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:#121218}
+.kg-tile small{font-size:11px;font-weight:700;letter-spacing:.1em;color:var(--ink-3)}
+.kg-tile b{font-size:18px;font-weight:800;overflow-wrap:anywhere}
+.kg-tile span{font-size:12px;color:var(--ink-3);line-height:1.45}
+.kg-tile.ok{border-color:rgba(52,199,123,.35)}
+.kg-tile.warn{border-color:rgba(239,179,65,.4)}
+.kg-search{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:0 var(--s-4) var(--s-4)}
+.kg-note{margin:0 var(--s-4) var(--s-3);font-size:12.5px}
+.gc-admin-grid .kg-note{margin:0}
+.kg-ok{color:var(--success);font-weight:600}
+.kg-bad{color:#ff7b8a}
+.kg-status{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid rgba(255,255,255,.15);font-size:12px;font-weight:700}
+.kg-status.ok{border-color:rgba(52,199,123,.5);color:var(--success)}
+.kg-status.bad{border-color:rgba(255,77,94,.55);color:#ff7b8a}
+.kg-status.warn{border-color:rgba(239,179,65,.55);color:var(--warning)}
+.kg-status.muted{color:var(--ink-3)}
+.kg-actions{display:flex;flex-direction:column;gap:6px;align-items:stretch;min-width:220px}
+.kg-act{display:flex;gap:6px}
+.kg-act input{flex:1;min-width:0;height:32px;font-size:12.5px}
+.gc-supplier{display:inline-flex;align-self:flex-start;padding:4px 10px;border-radius:999px;font-size:12.5px;font-weight:700}
+.gc-supplier.pending{border:1px solid rgba(239,179,65,.45);color:var(--warning);background:rgba(239,179,65,.08)}
+.gc-supplier.failed{border:1px solid rgba(255,255,255,.15);color:var(--ink-3)}
+.gc-code-img img{display:block;max-width:100%;max-height:220px;border-radius:8px;background:#fff}
+@media (max-width:1100px){.kg-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:560px){.kg-tiles{grid-template-columns:1fr}.kg-search{grid-template-columns:1fr}}
+.kg-live{border-color:rgba(239,179,65,.45)}
+.kg-live.on{border-color:rgba(255,77,94,.6);background:rgba(255,77,94,.05)}
+.kg-tile.bad{border-color:rgba(255,77,94,.55)}
+.kg-admin form.gc-actions,.kg-admin td.gc-actions form{display:inline-flex}
+/* Kinguin live panel: books vs Kinguin balance, top-up form, connection check, webhook log */
+.kg-tiles.kg-books{grid-template-columns:repeat(2,minmax(0,1fr));margin:0 var(--s-4) var(--s-3)}
+.kg-topup{padding:0 var(--s-4) var(--s-3)}
+.kg-check{list-style:none;margin:0 var(--s-4) var(--s-3);padding:0;display:grid;gap:4px;font-size:13px}
+.kg-check li{overflow-wrap:anywhere}
+.kg-sub{margin:var(--s-3) var(--s-4) var(--s-2);font-size:14px}
+.kg-act .kg-tick{flex-basis:100%;font-size:12px}
+.kg-act:has(.kg-tick){flex-wrap:wrap}
+@media (max-width:560px){.kg-tiles.kg-books{grid-template-columns:1fr}}

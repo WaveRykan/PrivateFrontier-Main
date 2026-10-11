@@ -56,6 +56,8 @@ async function handle(ctx) {
     const r = gs.buy(db, auth.user, buy[1], { requestKey: String(body.requestKey || '').slice(0, 80) || null, req });
     if (r.error) return go('/gift-cards', r.error);
     if (!r.duplicate) saveDb(db);
+    // A Kinguin card is delivered by the background job (lib/kinguin.js): the order shows Pending.
+    if (r.order) return go('/gift-cards/mine', 'Order placed: ' + r.order.name + '. Your code appears here when our supplier delivers it, usually within a few minutes.', true);
     return go('/gift-cards/mine', 'You bought ' + r.delivery.name + '. Reveal the code below when you are ready to use it.', true);
   }
   const reveal = pathname.match(/^\/gift-cards\/mine\/(gcp_[a-f0-9]{16})\/reveal$/);
@@ -88,6 +90,7 @@ async function handle(ctx) {
   const admin = '/admin/gift-store';
   if (req.method === 'GET' && pathname === admin) {
     const edit = url.searchParams.get('edit') ? gs.cardById(db, url.searchParams.get('edit')) : null;
+    if (edit?.kinguin) return redirect(res, '/admin/gift-store/kinguin?edit=' + edit.id + '#edit'), true;
     return send(res, 200, views.adminPage(db, auth.user, { ...msgOf(), edit, placesFirst: url.searchParams.get('tab') === 'places', detection: { secretSet: Boolean(require('./security').edgeSecret()), country: require('./countries').networkCountry(req) } })), true;
   }
   if (req.method !== 'POST') return false;
