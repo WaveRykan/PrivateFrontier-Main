@@ -177,6 +177,30 @@ function staffWorld() {
   assert.deepEqual(moderation.searchPlayers(db, { q: '203.0.113.77', actor: owner }).map((u) => u.username), ['Alpha']);
 })();
 
+// Admin → Audit: the address of an "ip blocked" / "ip unblocked" row is shown and searchable only
+// with view_ips, the same as on Admin → Players.
+(function testAuditHidesIpsWithoutViewIps() {
+  const db = staffWorld();
+  const [, , staff, mod, owner] = db.users;
+  const v9html = require('../lib/v9html');
+  const IP = '198.51.100.23';
+  db.auditLog = [
+    { id: 'aud_ipb', action: 'ip_blocked', targetType: 'ip', targetId: IP, actorUserId: owner.id, after: { minutes: 60 }, createdAt: new Date().toISOString() },
+    { id: 'aud_ipu', action: 'ip_unblocked', targetType: 'ip', targetId: IP, actorUserId: owner.id, createdAt: new Date().toISOString() }
+  ];
+  for (const viewer of [staff, mod]) {
+    const page = v9html.auditPage(db, viewer, {});
+    assert.ok(!page.includes(IP), 'no IP on the audit log without view_ips (' + viewer.username + ')');
+    assert.ok(page.includes('ip blocked') && page.includes('<b>hidden</b>'), 'the rows stay, with the address hidden');
+    assert.match(v9html.auditPage(db, viewer, { q: IP }), /Showing 0 of 0 entries/, 'searching by the address finds nothing');
+    assert.match(v9html.auditPage(db, viewer, { q: 'ip_blocked' }), /Showing 1 of 1 entry/, 'the row itself is still searchable');
+  }
+  const asOwner = v9html.auditPage(db, owner, { q: IP });
+  assert.ok(asOwner.includes(IP) && /Showing 2 of 2 entries/.test(asOwner), 'the owner sees and finds the address');
+  mod.permissionOverrides.grant = ['view_ips'];
+  assert.ok(v9html.auditPage(db, mod, {}).includes(IP), 'anyone given view_ips sees it');
+})();
+
 // Owner window: changing back an older standing or chat decision never wipes a newer one, and
 // changing back an unblock puts the IP bans back too.
 (function testOwnerWindowKeepsNewerDecisions() {
