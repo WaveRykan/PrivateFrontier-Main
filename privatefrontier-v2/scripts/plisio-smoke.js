@@ -595,6 +595,24 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       const h = await plisio.heldAtPlisio({ fetchImpl: api.fetchImpl });
       eq([h.coins[0].usdCents, h.coins[1].usdCents, h.usdCents], [6235, 250, 6485], '0.001 BTC at $62,345.67 = $62.35 (rounded up); 2.5 USDT at 1/rate = $2.50');
     }
+    // A step that fails half way never has its unsaved changes written out by a later save (the
+    // store here behaves like lib/store.js: discardUncommitted() brings back the last saved copy).
+    {
+      const base = world(), api = fakeApi();
+      const bad = await ownerOrder(base, api), good = await ownerOrder(base, api);
+      for (const o of [bad, good]) { plisio.receiveCallback(base, signed(callbackFor(o, 'completed', '0.00016080')), {}, null); api.ops.set(o.plisio.txnId, { id: o.plisio.txnId, status: 'completed' }); }
+      let saved = structuredClone(base), current = structuredClone(base);
+      const store = require('../lib/store'), discard = store.discardUncommitted, av = payments.applyVerified;
+      store.discardUncommitted = () => { current = structuredClone(saved); };
+      payments.applyVerified = (d, prov, ev, now) => {
+        if (ev.orderId === bad.id) { d.finance.orders.find((o) => o.id === bad.id).tampered = true; d.ledger.push({ id: 'led_halfway', userId: OWNER.id, amountCents: 999 }); throw new Error('test: failed half way'); }
+        return av(d, prov, ev, now);
+      };
+      try { await plisio.sync(() => current, (d) => { saved = structuredClone(d); current = d; }, { fetchImpl: api.fetchImpl }); } finally { payments.applyVerified = av; store.discardUncommitted = discard; }
+      const B = saved.finance.orders.find((o) => o.id === bad.id), G = saved.finance.orders.find((o) => o.id === good.id);
+      eq([Boolean(B.tampered), saved.ledger.some((e) => e.id === 'led_halfway'), B.status, G.status], [false, false, 'created', 'captured'], 'the failed step left nothing behind; the other order was credited');
+      ok((saved.finance.riskFlags || []).some((f) => f.detail.includes(bad.id) && /checking Plisio's answer failed/.test(f.detail)), 'the owner is told');
+    }
     // Review L3: two runs never overlap.
     {
       const db = world(), api = fakeApi();

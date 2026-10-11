@@ -297,6 +297,10 @@ function bookFee(db, order, n, nowMs = Date.now()) {
 
 // Background job (payout tick). Network calls happen outside the one-at-a-time request queue;
 // every change is applied inside it. loadDb/saveDb are the server's.
+// After a queued step failed half way: drop its unsaved changes before anything is recorded, so a
+// later save can never write them out. (Newer builds of the one-at-a-time queue do this
+// themselves; doing it here as well is harmless.)
+function dropFailedStep() { try { require('./store').discardUncommitted(); } catch {} }
 // One run at a time: a slow Plisio answer never lets two runs overlap (the payout tick runs
 // every minute).
 let syncRunning = false;
@@ -337,6 +341,7 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
     } catch (e) {
       const why = String(e?.message || e).slice(0, 120);
       await security.serialize(async () => {
+        dropFailedStep();
         const db = loadDb(), order = (db.finance?.orders || []).find((o) => o.id === a.oid);
         if (!order?.plisio) return;
         order.plisio.checkedAt = new Date(nowMs).toISOString();
@@ -506,13 +511,12 @@ async function settleWaiting(loadDb, saveDb, opts = {}) {
           saveDb(db);
           return { done: false, settled: false };
         }
-        // The Tokens become usable on the next clearing run if this one fails for any reason.
-        try { payments.clearDue(db, nowMs); } catch (e) { console.error('[plisio] clearing after settlement', String(e?.message || e).slice(0, 120)); }
         saveDb(db);
         return { done: false, settled: true };
       });
     } catch (e) {
       await security.serialize(async () => {
+        dropFailedStep();
         const db = loadDb(), o = waitingSettlement(db)[0];
         if (o) { o.plisio.settleBlocked = { at: new Date(nowMs).toISOString(), reason: 'settling failed: ' + String(e?.message || e).slice(0, 120) }; flagOwner(db, o, 'plisio_review', 'Order ' + o.id + ': settling it failed (' + String(e?.message || e).slice(0, 120) + '). It is set aside; allow it again in Admin → Finance → Plisio settlement once checked.'); saveDb(db); }
       }).catch(() => {});
@@ -520,6 +524,12 @@ async function settleWaiting(loadDb, saveDb, opts = {}) {
     }
     if (step.done) break;
     if (step.settled) settled++;
+  }
+  // The settled payments' Tokens become usable now (their own step: a failure here drops only
+  // its own changes; the clearing job on the server tick tries again).
+  if (settled) {
+    await security.serialize(async () => { const db = loadDb(); payments.clearDue(db, nowMs); saveDb(db); })
+      .catch((e) => { dropFailedStep(); console.error('[plisio] clearing after settlement', String(e?.message || e).slice(0, 120)); });
   }
   return settled;
 }
