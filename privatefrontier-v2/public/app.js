@@ -283,6 +283,7 @@
     };
     const open = () => {
       if (openOne) openOne();
+      fillOptions(sel);
       list.innerHTML = [...sel.options].filter((o) => !o.hidden).map((o) => `<button type="button" role="option" class="pf-select-option${o.selected ? ' selected' : ''}" data-index="${o.index}" aria-selected="${o.selected}"${o.disabled ? ' disabled' : ''}>${esc(o.textContent)}</button>`).join('');
       list.hidden = false;
       btn.setAttribute('aria-expanded', 'true');
@@ -317,12 +318,26 @@
     new MutationObserver(label).observe(sel, { childList: true, subtree: true, attributes: true });
     label();
   }
+  // Long option lists repeated on every row (Admin → Players: every item, every country) are
+  // sent once per page as a <template>; a select with data-fill="<template id>" carries only its
+  // current choice until it is opened. data-owned marks options the player already owns.
+  function fillOptions(sel) {
+    if (!sel.dataset.fill || sel.dataset.filled) return;
+    const tpl = document.getElementById(sel.dataset.fill);
+    if (!tpl) return;
+    const keep = sel.value, owned = new Set(String(sel.dataset.owned || '').split(' ').filter(Boolean));
+    sel.dataset.filled = '1';
+    sel.replaceChildren(tpl.content.cloneNode(true));
+    if (owned.size) sel.querySelectorAll('option').forEach((o) => { if (owned.has(o.value)) o.textContent += ' · owned'; });
+    sel.value = keep;
+  }
   // One set of page listeners closes whichever drop-down is open (not one set per select).
   document.addEventListener('click', (e) => { if (openOne && !openOne.wrap.contains(e.target)) openOne(); });
   addEventListener('resize', () => openOne && openOne());
   document.addEventListener('scroll', (e) => { if (openOne && !openOne.list.contains(e.target)) openOne(); }, { capture: true, passive: true });
-  const run = (root = document) => {
-    const sels = [...root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])')].filter((sel) => !sel.dataset.pfReady);
+  const hiddenInClosedDetails = (sel, opening = null) => { const closed = sel.closest('details:not([open])'); return Boolean(closed) && closed !== opening; };
+  const run = (root = document, opening = null) => {
+    const sels = [...root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])')].filter((sel) => !sel.dataset.pfReady && !hiddenInClosedDetails(sel, opening));
     const rows = sels.map(inRow);
     sels.forEach((sel, i) => enhance(sel, rows[i]));
   };
@@ -330,10 +345,14 @@
   new MutationObserver((records) => {
     for (const r of records) for (const node of r.addedNodes) {
       if (node.nodeType !== 1) continue;
-      if (node.matches?.('select')) { if (!node.multiple && !node.hasAttribute('data-native')) enhance(node); }
+      if (node.matches?.('select')) { if (!node.multiple && !node.hasAttribute('data-native') && !hiddenInClosedDetails(node)) enhance(node); }
       else if (node.querySelector?.('select')) run(node);
     }
   }).observe(document.body, { childList: true, subtree: true });
+  // Built just before a row opens (its summary is clicked), so the plain select never shows;
+  // the toggle event covers rows opened another way.
+  document.addEventListener('click', (e) => { const s = e.target.closest && e.target.closest('summary'); const d = s && s.parentElement; if (d instanceof HTMLDetailsElement && !d.open && s === d.querySelector(':scope > summary')) run(d, d); }, true);
+  document.addEventListener('toggle', (e) => { if (e.target instanceof HTMLDetailsElement && e.target.open) run(e.target); }, true);
   window.TokenBlox = Object.assign(window.TokenBlox || {}, { enhanceSelects: run });
 })();
 

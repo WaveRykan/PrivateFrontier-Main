@@ -173,7 +173,11 @@ function adminPage(db, user, { message = '', ok = false, edit = null, placesFirs
 
 // Admin → Players: the player's country (staff with country_override). Shows what TokenBlox
 // recorded and lets staff confirm or correct the country after checking evidence.
-function countryAdminCard(db, u, ret) {
+// All countries, once per page, for the lazy country selects below (Admin → Players).
+function countryOptionsTemplate() {
+  return `<template id="tplCountryOptions"><option value="">Choose a country</option>${countries.COUNTRIES.map((c) => `<option value="${c.code}">${esc(c.name)}</option>`).join('')}</template>`;
+}
+function countryAdminCard(db, u, ret, { lazyOptions = false } = {}) {
   const location = require('./location'), name = (c) => esc(countries.NAME.get(c) || c);
   const loc = u.location || null, ov = location.activeOverride(u), changes = (loc?.changes || []).slice(-3).reverse();
   const by = ov ? db.users.find((x) => x.id === ov.byUserId) : null;
@@ -181,7 +185,7 @@ function countryAdminCard(db, u, ret) {
       <h4>Country</h4>
       <p class="muted">${ov ? `<b>${name(ov.country)}</b> · confirmed by staff (@${esc(by?.username || 'staff')}, ${base.localTime(ov.at, 'short')}): ${esc(ov.reason)}<br>` : ''}Detected: ${loc?.country ? name(loc.country) + ' · last seen ' + base.localTime(loc.lastSeenAt, 'short') : 'never (no trusted country yet)'}${changes.length ? '<br>Recent changes: ' + changes.map((c) => name(c.from) + ' → ' + name(c.to) + ' (' + base.localTime(c.at, 'short') + ')').join(', ') : ''}<br>Declared: ${u.residency?.code ? name(u.residency.code) : 'none'}</p>
       <form class="mod-inline-stack" method="post" action="/admin/users/${u.id}/country" data-confirm="Confirm this country for @${esc(u.username)}? It unlocks gift cards limited to that country, and it is recorded in the audit log.">${ret}
-        <label class="field"><span>Confirm country</span><select name="country" aria-label="Country" required><option value="">Choose a country</option>${countries.COUNTRIES.map((c) => `<option value="${c.code}"${ov?.country === c.code ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>Confirm country</span>${lazyOptions ? `<select name="country" aria-label="Country" required data-fill="tplCountryOptions"><option value="">Choose a country</option>${ov?.country ? `<option value="${esc(ov.country)}" selected>${name(ov.country)}</option>` : ''}</select>` : `<select name="country" aria-label="Country" required><option value="">Choose a country</option>${countries.COUNTRIES.map((c) => `<option value="${c.code}"${ov?.country === c.code ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select>`}</label>
         <input name="reason" placeholder="Reason and evidence checked" minlength="5" maxlength="300" required>
         <button class="primary small" type="submit">Save</button>
       </form>
@@ -189,4 +193,4 @@ function countryAdminCard(db, u, ret) {
     </div>`;
 }
 
-module.exports = { storePage, myCardsPage, adminPage, art, REVEAL_TEXT, countryAdminCard, picker, placeOptions, notice };
+module.exports = { storePage, myCardsPage, adminPage, art, REVEAL_TEXT, countryAdminCard, countryOptionsTemplate, picker, placeOptions, notice };

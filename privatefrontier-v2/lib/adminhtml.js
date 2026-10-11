@@ -247,6 +247,11 @@ function playerHistory(db, u) {
   return `<div class="mod-history">${rows.map((r) => `<span><b>${r.text}</b>${r.reason ? `<em>${esc(r.reason)}</em>` : ''}<small>${t(r.at, 'short')} · ${r.by ? '@' + esc(player(db, r.by)?.username || 'staff') : 'system'}</small></span>`).join('')}</div>`;
 }
 
+// Every item staff can give, once per Admin → Players page (rows fill their select from it).
+function itemOptionsTemplate() {
+  const all = require('./shop').allCosmetics(), labels = { avatar: 'Avatars', title: 'Titles', border: 'Borders', background: 'Backgrounds', sticker: 'Stickers' };
+  return `<template id="tplItemOptions">${Object.entries(all).map(([type, list]) => `<optgroup label="${labels[type]}">${list.map(([id, name]) => `<option value="${type}:${esc(id)}">${esc(name)}</option>`).join('')}</optgroup>`).join('')}</template>`;
+}
 function playerManage(db, u, returnTo, viewer) {
   const ret = `<input type="hidden" name="returnTo" value="${esc(returnTo)}">`;
   const standing = moderation.standingKey(u.accountStanding);
@@ -338,11 +343,15 @@ function playerManage(db, u, returnTo, viewer) {
       if (!list.length) return '';
       return `<div class="locker-group"><small>${labels[type]} (${list.length})</small><div class="locker-chips">${list.map((id) => { const fixed = (type === 'avatar' && id === 'default') || (type === 'title' && id === 'newbie'); return `<span class="locker-chip${u.profileCosmetics?.[type] === id ? ' worn' : ''}">${esc(nameOf(type, id))}${fixed ? '' : `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Remove ${esc(nameOf(type, id))} from @${esc(u.username)}?" data-confirm-tone="danger">${ret}<input type="hidden" name="item" value="${type}:${esc(id)}"><input type="hidden" name="action" value="revoke"><button type="submit" class="locker-x" aria-label="Remove ${esc(nameOf(type, id))}" title="Remove">×</button></form>`}</span>`; }).join('')}</div></div>`;
     }).join('');
-    const options = Object.entries(all).map(([type, list]) => `<optgroup label="${labels[type]}">${list.map(([id, name]) => `<option value="${type}:${esc(id)}">${esc(name)}${(u[field[type]] || []).includes(id) ? ' · owned' : ''}</option>`).join('')}</optgroup>`).join('');
+    // The full item list is sent once per page (itemOptionsTemplate); this row carries the first
+    // item (the default choice) and what the player owns, and app.js fills the rest when opened.
+    const ownedValues = Object.keys(labels).flatMap((type) => (u[field[type]] || []).map((id) => type + ':' + id));
+    const [firstType, firstList] = Object.entries(all)[0], [firstId, firstName] = firstList[0];
+    const options = `<option value="${firstType}:${esc(firstId)}">${esc(firstName)}${(u[field[firstType]] || []).includes(firstId) ? ' · owned' : ''}</option>`;
     cards.push(`<div class="mod-card locker-card">
       <h4>Give items</h4>
       <p class="muted">${(u.ownedAvatars || []).length} avatars · ${(u.ownedTitles || []).length} titles · ${(u.ownedBorders || []).length} borders · ${(u.ownedBackgrounds || []).length} backgrounds · ${(u.ownedStickers || []).length} stickers</p>
-      <form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<select name="item" aria-label="Item">${options}</select><select name="action" aria-label="Give or take"><option value="grant">Give</option><option value="revoke">Take away</option></select><button class="primary small" type="submit">Apply</button></form>
+      <form class="mod-inline" method="post" action="/admin/users/${u.id}/cosmetics">${ret}<select name="item" aria-label="Item" data-fill="tplItemOptions" data-owned="${esc(ownedValues.join(' '))}">${options}</select><select name="action" aria-label="Give or take"><option value="grant">Give</option><option value="revoke">Take away</option></select><button class="primary small" type="submit">Apply</button></form>
       <details class="locker-owned"><summary>Owned items · remove</summary>${ownedChips || '<p class="muted">Nothing to remove.</p>'}</details>
       ${roles.isOwner(viewer) ? `<form method="post" action="/admin/users/${u.id}/cosmetics" data-confirm="Give @${esc(u.username)} every avatar, title, border, background and sticker?">${ret}<input type="hidden" name="item" value="all:all"><input type="hidden" name="action" value="grant"><button class="secondary small" type="submit">Give everything</button></form>` : ''}
     </div>`);
@@ -381,7 +390,7 @@ function playerManage(db, u, returnTo, viewer) {
       ${activeBlocks.length ? `<div class="conn-admin-unblock">${activeBlocks.map((k) => `<form method="post" action="/admin/users/${u.id}/connections/unblock">${ret}<input type="hidden" name="provider" value="${k}"><button class="secondary small" type="submit">Remove ${esc(label(k))} block</button></form>`).join('')}</div>` : ''}
     </div>`);
   }
-  if (can('country_override')) cards.push(require('./giftshophtml').countryAdminCard(db, u, ret));
+  if (can('country_override')) cards.push(require('./giftshophtml').countryAdminCard(db, u, ret, { lazyOptions: true }));
   if (!cards.length) cards.push('<div class="mod-card mod-locked"><h4>View only</h4><p class="muted">Your staff role cannot change player accounts. The owner can add permissions on Admin → Roles.</p></div>');
   return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }
@@ -429,6 +438,7 @@ function playersPage(db, user, message = '', filters = {}) {
       <button class="primary" type="submit">Search</button>${q || filter !== 'all' || sort !== 'recent' ? '<a class="button ghost" href="/admin/players">Clear</a>' : ''}
     </form>
     <nav class="tab-row" aria-label="Player filter">${tab('all', 'All')}${tab('flagged', 'Flagged')}${tab('blocked', 'Blocked')}${tab('restricted', 'Restricted / suspended')}${tab('warning', 'Warnings')}${tab('notes', 'Has notes')}${tab('new', 'New this week')}${tab('staff', 'Staff')}</nav>
+    ${itemOptionsTemplate()}${require('./giftshophtml').countryOptionsTemplate()}
     <section class="panel player-list">${list.length ? list.map(row).join('') : emptyState(q ? 'No players match "' + q + '".' : 'No players in this group.', 'Try another filter or clear the search.')}</section>
     ${pages > 1 ? `<nav class="pager" aria-label="Pages">${page > 1 ? `<a class="button secondary small" href="${qs({ page: page - 1 })}">← Previous</a>` : '<span></span>'}<span class="muted">Page ${page} of ${pages} · ${all.length} players</span>${page < pages ? `<a class="button secondary small" href="${qs({ page: page + 1 })}">Next →</a>` : '<span></span>'}</nav>` : `<p class="muted pager-note">${all.length} player${all.length === 1 ? '' : 's'}</p>`}
     ${filters.open ? `<script nonce="${CSP_MARK}" data-soft>document.getElementById(${jsonForScript('p-' + filters.open)})?.scrollIntoView({block:'start'})</script>` : ''}

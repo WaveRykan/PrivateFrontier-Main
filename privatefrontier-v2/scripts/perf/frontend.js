@@ -54,6 +54,24 @@ if (!exe) { console.log('No Chromium found: frontend check skipped'); process.ex
       for (let i = 0; i < 10; i++) await inPlace(page, i % 2 ? '/admin' : '/admin/players');
       const at20 = await nodes();
       expect(at20 - at10 < 5000, `staff pages pile up in memory: ${at10} nodes after 10 moves, ${at20} after 20`);
+      // Admin → Players sends the item and country lists once; a row's drop-downs are built when
+      // the row opens and filled when opened, with the player's owned items marked.
+      await page.goto(base + '/admin/players', { waitUntil: 'load' });
+      const before = await page.evaluate(() => ({ ready: document.querySelectorAll('details:not([open]) select[data-pf-ready]').length, options: document.querySelectorAll('option').length, templates: ['tplItemOptions', 'tplCountryOptions'].map((id) => document.getElementById(id)?.content.querySelectorAll('option').length || 0) }));
+      expect(before.ready === 0, 'drop-downs inside closed player rows are not built at load: ' + before.ready);
+      expect(before.templates[0] > 50 && before.templates[1] > 200, 'the item and country lists are on the page once: ' + JSON.stringify(before.templates));
+      const rowWithItems = await page.evaluateHandle(() => [...document.querySelectorAll('.player-list > details')].find((d) => d.querySelector('select[name=item]')));
+      await rowWithItems.evaluate((d) => d.querySelector(':scope > summary').click());
+      await page.waitForTimeout(200);
+      const item = await rowWithItems.evaluate((d) => { const sel = d.querySelector('select[name=item]'); return { ready: Boolean(sel.dataset.pfReady), value: sel.value, count: sel.options.length, owned: sel.dataset.owned }; });
+      expect(item.ready, 'opening a player row builds its drop-downs');
+      await rowWithItems.evaluate((d) => d.querySelector('select[name=item]').closest('.pf-select').querySelector('.pf-select-button').click());
+      const filled = await rowWithItems.evaluate((d) => { const sel = d.querySelector('select[name=item]'); return { count: sel.options.length, value: sel.value, shown: sel.closest('.pf-select').querySelectorAll('.pf-select-option').length, all: [...sel.options].map((o) => o.value), owned: [...sel.options].filter((o) => / · owned$/.test(o.textContent)).map((o) => o.value) }; });
+      expect(filled.count > 50 && filled.shown === filled.count, 'the item drop-down shows the whole list when opened: ' + JSON.stringify(filled).slice(0, 200));
+      expect(filled.value === item.value, 'filling keeps the default choice: ' + item.value + ' -> ' + filled.value);
+      const ownedWanted = String(item.owned || '').split(' ').filter((v) => v && filled.all.includes(v));
+      expect(ownedWanted.length > 0 && ownedWanted.every((v) => filled.owned.includes(v)) && filled.owned.every((v) => ownedWanted.includes(v)), 'exactly the owned items are marked: ' + JSON.stringify({ ownedWanted, marked: filled.owned }));
+      await page.keyboard.press('Escape');
       expect(errors.length === 0, 'staff page errors: ' + errors.join('; '));
       await ctx.close();
     }
