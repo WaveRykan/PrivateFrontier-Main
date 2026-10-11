@@ -6997,3 +6997,5 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 .kg-act .kg-tick{flex-basis:100%;font-size:12px}
 .kg-act:has(.kg-tick){flex-wrap:wrap}
 @media (max-width:560px){.kg-tiles.kg-books{grid-template-columns:1fr}}
+/* Player-card tip pop-up: the "tips are final" tick box sits between the question and the buttons */
+.tb-confirm .tip-final{display:flex!important;align-items:flex-start;margin:0 0 14px;line-height:1.45}

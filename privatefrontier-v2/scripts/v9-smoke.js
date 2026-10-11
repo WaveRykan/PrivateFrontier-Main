@@ -725,4 +725,32 @@ function seed() {
   assert.ok(!decided?.error, decided?.error);
   assert.equal(disputed.status, 'settled'); assert.equal(db.ledger.length, ledgerBefore);
 })();
+(function testShopFormsAndTipPopupSendWhatThePlayerConfirmed() {
+  const fs = require('fs'), path = require('path');
+  // Money bug I: the player-card tip pop-up asks "tips are final" and says so in the request
+  // (the server refuses every VIP tip without acceptFinal=1).
+  const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  const tip = app.slice(app.indexOf('async function confirmTip'), app.indexOf('window.TokenBloxTips = true'));
+  assert.match(tip, /<input type="checkbox" name="acceptFinal" value="1" data-tip-final>/, 'the confirm step has the tick box');
+  assert.match(tip, /if \(!final \|\| !final\.checked\)/, 'nothing is sent until it is ticked');
+  assert.match(tip, /new URLSearchParams\(\{[^}]*acceptFinal: '1'/, 'the tip request carries acceptFinal=1');
+  // Social bug B9: every shop form posts the price it shows (the buy pop-up fills it in).
+  assert.match(app, /field\(f, 'priceCents'\)\.value = d\.buyPrice/);
+  assert.match(html.layout({ title: 'x', user: { id: 'usr_1', username: 'Alpha', profileCosmetics: {} }, body: '' }), /\/app\.js\?v=36/, 'app.js is fetched again after the change');
+  const db = seed(); const vipUser = db.users[0], plain = db.users[1];
+  vipUser.vipUntil = new Date(Date.now() + 5 * 86400000).toISOString();
+  for (const tab of ['titles', 'stickers', 'tools']) {
+    const page = v9html.shopPage(db, vipUser, tab);
+    const forms = page.match(/<form method="post" action="\/shop\/(buy|sticker|tool|gift)"[^>]*>[\s\S]*?<\/form>/g) || [];
+    assert.ok(forms.length, tab + ' has purchase forms');
+    for (const f of forms) assert.match(f, /name="priceCents" value="\d+"/, tab + ': every purchase form posts its price');
+  }
+  assert.match(v9html.shopPage(db, vipUser, 'titles'), /id="buyPop"[\s\S]*?<input type="hidden" name="priceCents" value="">/, 'the buy pop-up has the price field');
+  // Social bug B2: the renewal switch is offered only to an active VIP, with a confirm.
+  const vipPage = v9html.vipPage(db, vipUser), plainPage = v9html.vipPage(db, plain);
+  assert.match(vipPage, /action="\/shop\/vip\/autorenew" data-confirm="[^"]+" data-confirm-title="Turn on automatic renewal\?"/);
+  assert.doesNotMatch(plainPage, /\/shop\/vip\/autorenew/, 'a player without VIP is not offered automatic renewal');
+  assert.match(plainPage, /action="\/shop\/vip"[^>]*>[\s\S]*?name="priceCents" value="300"/, 'buying VIP posts the price shown');
+})();
+
 console.log('TokenBlox V9 smoke tests passed');

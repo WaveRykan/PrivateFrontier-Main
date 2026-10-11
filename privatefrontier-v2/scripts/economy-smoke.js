@@ -590,4 +590,162 @@ scenario('42', 'reseller gift cards: no value until sold, backed when activated,
   assert.ok(giftcards.activateResellerCards(db, boss, b.batchId, 5, 'KG-2').error, 'cannot activate more than are left');
 });
 
+scenario('42b', 'reseller activation backs every code it activates, or none', () => {
+  // Money bug B: 5 codes of 1.01 Tokens need $6.07 (each rounds its own reserve up), not $6.06.
+  for (const [dollars, activated] of [[6.06, 0], [6.07, 5]]) {
+    const db = world(); const boss = owner(db);
+    fundBusiness(db, dollars);
+    const b = giftcards.createResellerBatch(db, boss, { reseller: 'Kinguin', amountTokens: '1.01', quantity: 5 });
+    assert.ok(b.batchId, JSON.stringify(b));
+    const r = giftcards.activateResellerCards(db, boss, b.batchId, 5, 'KG-ROUNDING');
+    assert.equal(Boolean(r.error), activated === 0, JSON.stringify(r));
+    const cards = db.giftCards.filter((c) => c.batchId === b.batchId);
+    assert.equal(cards.filter((c) => c.activatedAt).length, activated, dollars + ': activated codes');
+    assert.equal(cards.reduce((sum, c) => sum + economy.reservedLeft(db, 'giftcard:' + c.id), 0), activated * 101, 'every active code is backed');
+    assert.deepEqual(critical(db), []);
+  }
+});
+
+scenario('43', 'VIP bought on top of VIP is earned over the days it pays for', () => {
+  // Money bug J: the second period starts when the first ends, so it is not earned before.
+  const db = world(); const a = U(db, 1); const vip = shop.shopSettings(db);
+  fundBusiness(db, 100);
+  buy(db, 'usr_01', 'pkg_10');
+  const t0 = Date.now();
+  const first = shop.buyVip(db, a, t0, { requestKey: 'stack-1' }), second = shop.buyVip(db, a, t0, { requestKey: 'stack-2' });
+  assert.ok(first.ok && second.ok);
+  assert.equal(second.order.earnFrom, new Date(t0 + vip.vipDays * DAY).toISOString(), 'the second period starts when the first ends');
+  assert.equal(second.order.earnUntil, a.vipUntil, 'and is earned until the VIP it paid for ends');
+  economy.recognizeDue(db, t0 + vip.vipDays * DAY + 1000);
+  assert.equal(revenue(db, 'vip'), vip.vipCents, 'after 30 days only the first period is earned');
+  assert.equal(0 - journal.balance(db, 'deferred:sale:' + second.order.id), vip.vipCents, 'the second is still paid, not earned');
+  economy.recognizeDue(db, t0 + vip.vipDays * 1.5 * DAY);
+  assert.ok(Math.abs(revenue(db, 'vip') - vip.vipCents * 1.5) <= 1, 'half of the second period, half way through it');
+  economy.recognizeDue(db, t0 + 2 * vip.vipDays * DAY + 1000);
+  assert.equal(revenue(db, 'vip'), 2 * vip.vipCents);
+  // VIP paid directly with money, on top of VIP that is running: earned after it too.
+  const before = a.vipUntil;
+  const o = buy(db, 'usr_01', null, { kind: 'product', sku: 'vip' });
+  const sale = economy.sales(db).find((x) => x.id === o.saleId);
+  assert.equal(sale.earnFrom, before);
+  assert.equal(sale.earnUntil, a.vipUntil);
+  assert.deepEqual(critical(db), []);
+});
+
+scenario('44', 'automatic VIP renewal only renews a VIP period that was bought', () => {
+  // Social bug B2: no purchase for a non-VIP, after a refund or removal, for a banned or
+  // suspended account, or while the Shop is paused.
+  const db = world();
+  for (let n = 1; n <= 6; n++) buy(db, 'usr_0' + n, 'pkg_10');
+  const spend = (n) => finance.spendable(db, 'usr_0' + n, finance.SPEND_ORDER);
+  const vipCents = shop.shopSettings(db).vipCents;
+  // (a) Not VIP: renewal cannot be turned on, and a switch left on by older code buys nothing.
+  const a = U(db, 1);
+  assert.match(shop.setVipAutoRenew(db, a, true).error, /active VIP/);
+  a.vipSubscription = { autoRenew: true };
+  shop.renewVips(db);
+  assert.equal(shop.isVip(a), false); assert.equal(spend(1), 1000, 'nothing was charged');
+  assert.equal(a.vipSubscription.autoRenew, false, 'a renewal with nothing to renew stops');
+  // (b) An owner refund stops renewal; the next tick does not buy VIP from the refunded Tokens.
+  const b = U(db, 2);
+  const r = shop.buyVip(db, b, Date.now(), { autoRenew: true, requestKey: 'b2-buy' });
+  assert.ok(economy.refundSale(db, owner(db), r.order.id, 'Player asked for a refund', (o) => shop.revokeSku(db, b, o.sku, o)).ok);
+  assert.equal(b.vipSubscription.autoRenew, false);
+  shop.renewVips(db); shop.renewVips(db, Date.now() + DAY + 1000);
+  assert.equal(shop.isVip(b), false); assert.equal(spend(2), 1000, 'the refunded Tokens stay with the player');
+  // Staff removed VIP (vipUntil cleared): nothing renews.
+  const c = U(db, 3);
+  shop.buyVip(db, c, Date.now(), { autoRenew: true });
+  c.vipUntil = null;
+  shop.renewVips(db);
+  assert.equal(c.vipSubscription.autoRenew, false); assert.equal(spend(3), 1000 - vipCents);
+  // (c) Shop paused: nothing at all. Restricted: skipped. Suspended or banned: renewal stops.
+  const d = U(db, 4);
+  shop.buyVip(db, d, Date.now(), { autoRenew: true });
+  const end = Date.parse(d.vipUntil);
+  db.settings.maintenance = { ...(db.settings.maintenance || {}), shop: true };
+  assert.equal(shop.renewVips(db, end - 1000), false); assert.equal(spend(4), 1000 - vipCents, 'nothing while the shop is paused');
+  db.settings.maintenance.shop = false;
+  d.accountStanding = 'restricted';
+  shop.renewVips(db, end - 1000);
+  assert.equal(spend(4), 1000 - vipCents); assert.equal(d.vipSubscription.autoRenew, true, 'restricted: skipped, renewal kept');
+  d.accountStanding = 'suspended';
+  shop.renewVips(db, end - 1000);
+  assert.equal(spend(4), 1000 - vipCents); assert.equal(d.vipSubscription.autoRenew, false, 'suspended: renewal stops');
+  const e = U(db, 5);
+  shop.buyVip(db, e, Date.now(), { autoRenew: true });
+  e.bannedAt = new Date().toISOString();
+  shop.renewVips(db, Date.parse(e.vipUntil) - 1000);
+  assert.equal(spend(5), 1000 - vipCents); assert.equal(e.vipSubscription.autoRenew, false, 'banned: renewal stops');
+  // A VIP that ended more than a week ago does not renew either.
+  d.accountStanding = 'good';
+  assert.ok(shop.setVipAutoRenew(db, d, true).ok, 'an active VIP can turn renewal on');
+  shop.renewVips(db, end + 8 * DAY);
+  assert.equal(spend(4), 1000 - vipCents); assert.equal(d.vipSubscription.autoRenew, false);
+  // The normal case still works: a subscriber from before this change renews the VIP they have.
+  const f = U(db, 6);
+  shop.buyVip(db, f, Date.now());
+  f.vipSubscription = { autoRenew: true, payWith: 'tokens' };
+  shop.renewVips(db);
+  assert.equal(f.vipSubscription.renewFrom, f.vipUntil, 'the running VIP is the period to renew');
+  assert.ok(shop.renewVips(db, Date.parse(f.vipUntil) - 1000));
+  assert.equal(spend(6), 1000 - 2 * vipCents, 'renewed from the wallet when it ended');
+  assert.deepEqual(critical(db), []);
+});
+
+scenario('45', 'the shop charges only the price the player confirmed', () => {
+  // Social bug B9: the forms post the price they showed; a different price is refused.
+  const db = world(); const a = U(db, 1), b = U(db, 2);
+  buy(db, 'usr_01', 'pkg_10'); buy(db, 'usr_01', 'pkg_10');
+  const now = Date.now();
+  const item = shop.ITEMS.find((i) => !i.hidden && shop.onSale(i, now, db) && i.type !== 'background');
+  const shown = shop.priceFor(item, now, db).priceCents;
+  // Staff change the price (or the daily reset ends a discount) before the request arrives.
+  db.settings.shop = { ...(db.settings.shop || {}), rotation: { ...(db.settings.shop?.rotation || {}), items: { [shop.itemKey(item)]: { status: 'always', priceCents: shown * 2 + 500 } } } };
+  const current = shop.priceFor(item, now, db).priceCents;
+  assert.notEqual(current, shown);
+  const before = finance.spendable(db, 'usr_01', finance.SPEND_ORDER);
+  const refused = shop.buyItem(db, a, item.type, item.id, now, { requestKey: 'p-1', confirmedPriceCents: String(shown) });
+  assert.match(refused.error || '', /changed to .*Nothing was charged/);
+  assert.equal(finance.spendable(db, 'usr_01', finance.SPEND_ORDER), before, 'nothing was charged');
+  assert.ok(!shop.owns(a, item));
+  const okBuy = shop.buyItem(db, a, item.type, item.id, now, { requestKey: 'p-2', confirmedPriceCents: String(current) });
+  assert.ok(okBuy.ok, JSON.stringify(okBuy));
+  assert.equal(before - finance.spendable(db, 'usr_01', finance.SPEND_ORDER), current, 'the confirmed price is what was charged');
+  // Gifts, stickers, VIP and Profile Tools check the same way.
+  a.vipUntil = new Date(now + 5 * DAY).toISOString();
+  const other = shop.ITEMS.find((i) => !i.hidden && shop.onSale(i, now, db) && i.type !== 'background' && !shop.owns(b, i) && i.id !== item.id);
+  assert.match(shop.giftItem(db, a, b, other.type, other.id, { confirmedPriceCents: '1' }).error || '', /changed to/);
+  const st = shop.STICKERS.find((x) => shop.onSale(shop.catalog('sticker').find((c) => c.id === x.id), now, db));
+  if (st) assert.match(shop.buySticker(db, a, st.id, { confirmedPriceCents: '1' }).error || '', /changed to/);
+  db.settings.shop.vipCents = 500;
+  assert.match(shop.buyVip(db, a, now, { confirmedPriceCents: '300' }).error || '', /changed to 5 Tokens/);
+  assert.match(shop.useTool(db, a, 'streak_shield', now, { confirmedPriceCents: '1' }).error || '', /changed to/);
+  assert.ok(shop.useTool(db, a, 'streak_shield', now, { confirmedPriceCents: String(shop.toolPrice(db, 'streak_shield')) }).ok);
+  assert.ok(shop.buyVip(db, a, now).ok, 'renewals and other callers without a confirmed price are unchanged');
+  assert.deepEqual(critical(db), []);
+});
+
+scenario('46', 'the shop rotation window always contains now, also when daylight saving moves the reset', () => {
+  // Social bug B11: a reset time that does not exist (clocks go forward) is the first instant
+  // after the gap, for the end of one window and the start of the next.
+  const cases = [['America/Santiago', '00:00', ['2026-04-05', '2026-09-06']], ['Asia/Jerusalem', '02:30', ['2026-03-27', '2026-10-25']], ['America/New_York', '02:30', ['2026-03-08', '2026-11-01']], ['Europe/London', '01:30', ['2026-03-29', '2026-10-25']], ['Asia/Jerusalem', '00:00', ['2026-03-27', '2026-10-25']]];
+  for (const [tz, at, days] of cases) {
+    const db = { settings: { shop: { rotation: { timezone: tz, resetTime: at, everyDays: 1 } } } };
+    for (const day of days) {
+      let last = null;
+      for (let t = Date.parse(day + 'T00:00:00Z') - 2 * DAY; t < Date.parse(day + 'T00:00:00Z') + 2 * DAY; t += 5 * 60000) {
+        const w = shop.rotationWindow(t, db);
+        assert.ok(w.startMs <= t && t < w.endMs, tz + ' ' + at + ': the window holds ' + new Date(t).toISOString());
+        if (last && last.startMs !== w.startMs) assert.equal(w.startMs, last.endMs, tz + ' ' + at + ': windows meet with no gap or overlap');
+        last = w;
+      }
+    }
+  }
+  const santiago = { settings: { shop: { rotation: { timezone: 'America/Santiago', resetTime: '00:00', everyDays: 1 } } } };
+  assert.equal(shop.nextResetIso(Date.parse('2026-09-06T03:30:00Z'), santiago), '2026-09-06T04:00:00.000Z', 'midnight does not exist that night: the reset is at 01:00, never in the past');
+  const jerusalem = { settings: { shop: { rotation: { timezone: 'Asia/Jerusalem', resetTime: '02:30', everyDays: 1 } } } };
+  assert.equal(new Date(shop.rotationWindow(Date.parse('2026-03-27T00:15:00Z'), jerusalem).startMs).toISOString(), '2026-03-27T00:00:00.000Z', 'the window started at 03:00, the first instant after 02:00-03:00');
+});
+
 console.log('TokenBlox economy tests passed (' + passed + ' scenario groups covering all 40 required scenarios)');

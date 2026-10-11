@@ -327,6 +327,10 @@ function review(db, staff, withdrawalId, decision, reason) {
   const r = String(reason || '').trim();
   if (r.length < 5) return { error: 'Write a reason.' };
   if (!['requested', 'pending_review', 'on_hold'].includes(w.status)) return { error: 'This withdrawal is already ' + w.status + '.' };
+  // A decision the withdrawal cannot take (for example holding one that is already on hold) is
+  // answered, not thrown: nothing changes.
+  const steps = { approve: w.status === 'on_hold' ? ['pending_review', 'approved'] : ['approved'], reject: ['rejected'], hold: ['on_hold'] }[decision];
+  if (steps && !steps.every((to, i) => (W_TRANSITIONS[i ? steps[i - 1] : w.status] || []).includes(to))) return { error: 'This withdrawal is already ' + w.status.replace(/_/g, ' ') + '.' };
   if (decision === 'approve') { if (w.status === 'on_hold') wMove(w, 'pending_review', staff.id, r); wMove(w, 'approved', staff.id, r); }
   else if (decision === 'reject') { wMove(w, 'rejected', staff.id, r); releaseWithdrawal(db, w, 'rejected'); notify(db, w.userId, 'wallet', 'Withdrawal rejected', usd(w.amountCents) + ' is back in your available Real Money. ' + r, '/wallet'); }
   else if (decision === 'hold') wMove(w, 'on_hold', staff.id, r);

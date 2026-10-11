@@ -1202,7 +1202,7 @@ async function handle(ctx){
     {const cb=require('./countries').blockMessage(db,req,auth.user,'giftcard_redeem');if(cb)return redirect(res,'/wallet?msg='+encodeURIComponent(cb)+'#redeem'),true;}
     const body=await parseBody(req),result=giftCards.redeemGiftCard(db,auth.user,body.code);
     if(result.error){if(result.counted)saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent(result.error)+'#redeem'),true}
-    saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redeemed: '+money(result.card.amountCents)+' added to your wallet.')),true;
+    saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redeemed: '+money(result.creditedCents??result.card.amountCents)+' added to your wallet.')),true;
   }
 
   if(req.method==='GET'&&pathname==='/admin/gift-cards'){
@@ -1364,7 +1364,7 @@ async function handle(ctx){
     const days=[0,7,30].includes(Number(body.days))?Number(body.days):30,reason=String(body.reason||'').trim().slice(0,300);
     if(reason.length<3)return redirect(res,moderation.withMsg(back,'Add a short reason.')),true;
     const before=target.vipUntil||null;
-    if(days===0)target.vipUntil=null;
+    if(days===0){target.vipUntil=null;shop.stopVipRenewal(target,'VIP removed by staff');}
     else target.vipUntil=new Date(Math.max(Date.now(),Date.parse(target.vipUntil||0)||0)+days*86400000).toISOString();
     target.vipReminderFor=null;
     moderation.addHistory(target,{action:days?'vip_granted':'vip_removed',reason:(days?days+' days · ':'')+reason,byUserId:auth.user.id});
@@ -1457,7 +1457,7 @@ async function handle(ctx){
     const type=['avatar','title','border','background'].includes(String(body.type))?String(body.type):'avatar',back='/shop?tab='+type+'s';
     if(featurePaused(db,'shop'))return redirect(res,back+'&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,back+'&msg='+encodeURIComponent('Your account cannot buy items right now.')),true;
-    const result=shop.buyItem(db,auth.user,type,String(body.itemId||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey});
+    const result=shop.buyItem(db,auth.user,type,String(body.itemId||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey,confirmedPriceCents:body.priceCents});
     if(result.error)return redirect(res,back+'&msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,back+'&msg='+encodeURIComponent(result.item.name+' is yours. Equip it with Customize Profile.')),true;
   }
@@ -1472,12 +1472,12 @@ async function handle(ctx){
     if(featurePaused(db,'shop'))return go('The shop is paused for maintenance.'),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return go('Your account cannot buy items right now.'),true;
     let result;
-    if(pathname==='/shop/sticker'){result=shop.buySticker(db,auth.user,String(body.stickerId||''),{payWith:body.payWith,requestKey:body.requestKey});if(!result.error){saveDb(db);return go('The '+result.item.name+' sticker is yours. Send it from the sticker button next to Send in match chat.'),true;}}
-    else if(pathname==='/shop/tool'){result=shop.useTool(db,auth.user,String(body.tool||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey});if(!result.error){saveDb(db);return go(result.tool.name+' done.',result.tool.id==='streak_shield'?'&popup=streak_shield':''),true;}}
+    if(pathname==='/shop/sticker'){result=shop.buySticker(db,auth.user,String(body.stickerId||''),{payWith:body.payWith,requestKey:body.requestKey,confirmedPriceCents:body.priceCents});if(!result.error){saveDb(db);return go('The '+result.item.name+' sticker is yours. Send it from the sticker button next to Send in match chat.'),true;}}
+    else if(pathname==='/shop/tool'){result=shop.useTool(db,auth.user,String(body.tool||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey,confirmedPriceCents:body.priceCents});if(!result.error){saveDb(db);return go(result.tool.name+' done.',result.tool.id==='streak_shield'?'&popup=streak_shield':''),true;}}
     else{
       const name=String(body.username||'').trim().replace(/^@/,'');const recipient=db.users.find(u=>String(u.username).toLowerCase()===name.toLowerCase());
       if(!recipient)return go('No player is called @'+name+'.'),true;
-      result=shop.giftItem(db,auth.user,recipient,String(body.kind||''),String(body.itemId||''),{sharedNetwork:sharedNetworkConflict(db,[auth.user.id],[recipient.id]),payWith:body.payWith,requestKey:body.requestKey});
+      result=shop.giftItem(db,auth.user,recipient,String(body.kind||''),String(body.itemId||''),{sharedNetwork:sharedNetworkConflict(db,[auth.user.id],[recipient.id]),payWith:body.payWith,requestKey:body.requestKey,confirmedPriceCents:body.priceCents});
       if(result.code==='vip')return go(result.error,'&popup=vip_only'),true;
       if(!result.error){saveDb(db);return go('Gift sent: @'+recipient.username+' got '+result.name+'.'),true;}
     }
@@ -1548,15 +1548,17 @@ async function handle(ctx){
     if(featurePaused(db,'shop'))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('Your account cannot buy VIP right now.')),true;
     const body=await parseBody(req);
-    const result=shop.buyVip(db,auth.user,Date.now(),{payWith:body.payWith,requestKey:body.requestKey,autoRenew:body.autoRenew==='1'?true:undefined});
+    const result=shop.buyVip(db,auth.user,Date.now(),{payWith:body.payWith,requestKey:body.requestKey,autoRenew:body.autoRenew==='1'?true:undefined,confirmedPriceCents:body.priceCents});
     if(result.error)return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('VIP is active. Your username is gold now.')),true;
   }
   // VIP subscription: turn automatic renewal on or off (off keeps the period already paid).
   if(req.method==='POST'&&pathname==='/shop/vip/autorenew'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
-    shop.setVipAutoRenew(db,auth.user,body.on==='1');saveDb(db);
-    return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(body.on==='1'?'VIP will renew automatically from your wallet.':'Automatic VIP renewal is off. Your current VIP stays until it ends.')),true;
+    const result=shop.setVipAutoRenew(db,auth.user,body.on==='1');
+    if(result.error)return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);
+    return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(body.on==='1'?'VIP will renew automatically from your wallet when it ends.':'Automatic VIP renewal is off. Your current VIP stays until it ends.')),true;
   }
   // Tips: VIP only, daily limit, never between accounts on the same internet connection.
   // Answers JSON for the player-card pop-up and redirects for the Wallet form.

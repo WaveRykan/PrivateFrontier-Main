@@ -77,11 +77,19 @@ function position(db, nowMs = Date.now()) {
 
 // Can TokenBlox take on a new obligation of `valueCents` from its own money? The obligation
 // itself raises the requirement by the reserve percentage, so that is what must be available.
-function fundingProblem(db, valueCents) {
+function fundingProblem(db, valueCents) { return fundingProblemEach(db, [valueCents]); }
+// The same check for several obligations set aside one after another (a batch of gift cards):
+// it repeats reserve()'s own check for each one in turn, with the reserve rounded as each step
+// rounds it, so when this passes no card in the batch can fail half way.
+function fundingProblemEach(db, amounts) {
   const p = position(db);
-  const need = Math.ceil(Number(valueCents || 0) * p.reservePercent / 100);
+  const list = (amounts || []).map((a) => Number(a || 0));
+  const value = list.reduce((s, a) => s + a, 0);
+  const requiredWith = (ob) => Math.ceil(Math.max(0, ob) * p.reservePercent / 100) + p.chargebackReserve;
+  let ob = p.obligationsTotal, need = 0;
+  for (const a of list) { need = Math.max(need, requiredWith(ob) + Math.ceil(a * p.reservePercent / 100) - p.required); ob += a; }
   if (p.available >= need) return '';
-  return 'Not enough available business funds: this needs ' + usd(need) + ' (' + usd(valueCents) + ' plus the ' + p.reservePercent + '% reserve) and ' + usd(p.available) + ' is available. Settled business money comes from earned revenue or a verified owner deposit.';
+  return 'Not enough available business funds: this needs ' + usd(need) + ' (' + usd(value) + ' plus the ' + p.reservePercent + '% reserve) and ' + usd(p.available) + ' is available. Settled business money comes from earned revenue or a verified owner deposit.';
 }
 
 // ---------------- reservations: business money set aside before a prize is promised ----------------
@@ -109,9 +117,11 @@ function reserve(db, { key, amountCents, from = 'business', actorUserId = null, 
   (fin(db).reservations = Array.isArray(fin(db).reservations) ? fin(db).reservations : []).push(r);
   return { ok: true, reservation: r };
 }
-// Gives back whatever is left of a reservation to where it came from.
-function release(db, key, { actorUserId = null, reason = '' } = {}) {
-  const left = reservedLeft(db, key);
+// Gives back whatever is left of a reservation to where it came from (or only `amountCents`
+// of it, when a promised amount goes down).
+function release(db, key, { actorUserId = null, reason = '', amountCents = null } = {}) {
+  const all = reservedLeft(db, key);
+  const left = amountCents === null ? all : Math.min(all, Math.round(Number(amountCents) || 0));
   if (left <= 0) return { ok: true, releasedCents: 0 };
   const rs = (fin(db).reservations || []).filter((r) => r.key === key);
   const fromStaff = rs.length && rs.every((r) => String(r.from).startsWith('staff:')) ? rs[0].from : null;
@@ -146,7 +156,9 @@ function cashAvailable(db, userId) { return 0 - journal.balance(db, 'player:' + 
 // payment is taken and kept in deferred:sale:<id> (status 'awaiting_delivery', no revenue yet)
 // until completeHeld (delivered: earned) or releaseHeld (not delivered: paid back exactly as it
 // came). Without hold nothing changes.
-function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, deliver, type = 'shop_purchase', note = '', recipientId = null, testOverride = false, order: poolOrder = null, hold = false }, nowMs = Date.now()) {
+// earnFromMs: a service period that starts later (VIP bought on top of VIP that has not ended)
+// is earned over the days it pays for, not from the day of purchase.
+function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 'tokens', requestKey = null, deferDays = 0, earnFromMs = null, deliver, type = 'shop_purchase', note = '', recipientId = null, testOverride = false, order: poolOrder = null, hold = false }, nowMs = Date.now()) {
   const finance = require('./finance');
   const price = Math.round(Number(priceCents));
   if (!Number.isSafeInteger(price) || price <= 0) return { error: 'This item has no price.' };
@@ -198,7 +210,7 @@ function sell(db, user, { sku, name, priceCents, category = 'shop', payWith = 't
   order.status = 'delivered'; order.deliveredAt = new Date(nowMs).toISOString();
   const moneyIn = order.paidBackedCents + order.paidCashCents;
   if (moneyIn > 0 && !order.deferDays) recognize(db, order, moneyIn);
-  if (order.deferDays) { order.earnFrom = order.deliveredAt; order.earnUntil = new Date(nowMs + order.deferDays * 86400000).toISOString(); }
+  if (order.deferDays) { const fromMs = Math.max(nowMs, Number(earnFromMs) || 0); order.earnFrom = new Date(fromMs).toISOString(); order.earnUntil = new Date(fromMs + order.deferDays * 86400000).toISOString(); }
   return { ok: true, order };
 }
 function recognize(db, order, cents) {
@@ -439,4 +451,4 @@ function checkPriceProfitability(db) {
   return est;
 }
 
-module.exports = { shareOf, recordOrderMargin, marginEstimates, actualMargins, alertOwners, checkPriceProfitability, recognizeSale: recognize, OBLIGATIONS, position, fundingProblem, reservedLeft, reserve, release, payFromReserve, sales, sell, recognizeDue, refundSale, completeHeld, releaseHeld, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };
+module.exports = { shareOf, recordOrderMargin, marginEstimates, actualMargins, alertOwners, checkPriceProfitability, recognizeSale: recognize, OBLIGATIONS, position, fundingProblem, fundingProblemEach, reservedLeft, reserve, release, payFromReserve, sales, sell, recognizeDue, refundSale, completeHeld, releaseHeld, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };
