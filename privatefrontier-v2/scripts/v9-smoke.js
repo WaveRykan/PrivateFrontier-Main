@@ -827,4 +827,52 @@ function seed() {
   const v2=_test.voteNextMatch(db,m,c,'rematch');assert.ok(v2.match&&!v2.error,v2.error);
   assert.equal(v2.match.prizeCurrency,'USD','the rematch is a cash-prize match too');
 })();
-console.log('TokenBlox V9 smoke tests passed');
+
+// Bug fix: with spectators off, any signed-in player may open a public match that waits for an
+// opponent (to press Join), but not its room: what the host and a joiner who left wrote, and the
+// match events, stay out of the page and of /live. Runs the real routes (lib/v9.js handle) with a
+// small fake request, as scripts/disputes-smoke.js does.
+async function testOpponentOnlyViewerSeesNoRoom() {
+  const v9=require('../lib/v9');
+  const db=seed(),[a,b,c,d]=db.users;
+  const route=async(actor,method,pathname,body={})=>{
+    const out={};
+    const handled=await v9.handle({req:{method,headers:{},socket:{}},res:{},url:new URL('http://x'+pathname),pathname,db,saveDb(){},
+      send(r,status,html){out.status=status;out.body=html;},sendJson(r,status,json){out.status=status;out.json=json;},redirect(r,location){out.location=location;},
+      parseBody:async()=>body,requireUser:()=>({user:actor}),requireAdmin:()=>null,requirePermission:()=>null,botApiAuthorized:()=>false});
+    assert.ok(handled,method+' '+pathname);
+    return out;
+  };
+  const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryPreset:'free',platformPreference:'both',visibility:'public'}).match;
+  assert.equal(m.spectatorVisible,false,'spectators off');
+  const view='/matches/'+m.id,secret=/HOST-SECRET|JOINER-SECRET|joined the match/;
+  assert.match((await route(b,'POST',view+'/join')).location,/Joined/);
+  await route(a,'POST',view+'/chat',{message:'HOST-SECRET: our server code is 4477'});
+  await route(b,'POST',view+'/chat',{message:'JOINER-SECRET: my discord is hunter#1'});
+  assert.equal(m.chat.length,2);
+  await route(b,'POST',view+'/cancel-before-start');
+  assert.equal(m.status,'waiting','the joiner left: the match waits for an opponent again');
+  // Charlie, an outsider: the match and its Join button, no events or chat.
+  const page=await route(c,'GET',view);
+  assert.equal(page.status,200);
+  assert.ok(page.body.includes('action="'+view+'/join"'),'the outsider can press Join');
+  assert.ok(!secret.test(page.body),'no chat or events on the page');
+  assert.ok(!page.body.includes('id="matchFeed"'),'no match feed');
+  const live=await route(c,'GET',view+'/live');
+  assert.equal(live.status,200);assert.ok(live.json.controls,'controls (to reload when the match changes)');
+  assert.deepEqual([live.json.events,live.json.chat],[[],[]],'/live: no events or chat');
+  assert.ok(!secret.test(JSON.stringify(live.json)),'/live: nothing written in the room');
+  // The host still reads the room, and with spectators on everyone does, as before.
+  {const host=(await route(a,'GET',view)).body;assert.ok(/HOST-SECRET/.test(host)&&/JOINER-SECRET/.test(host)&&/joined the match/.test(host),'the host reads the chat and events');}
+  m.spectatorVisible=true;
+  {const watched=(await route(c,'GET',view)).body;assert.ok(watched.includes('id="matchFeed"')&&/HOST-SECRET/.test(watched),'spectators on: the room as before');}
+  assert.equal((await route(c,'GET',view+'/live')).json.chat.length,2);
+  m.spectatorVisible=false;
+  // Join still works; then Charlie plays and reads the room, and watchers stay out.
+  assert.match((await route(c,'POST',view+'/join')).location,/Joined/);
+  assert.equal(m.joinerId,c.id);assert.equal(m.status,'ready');
+  assert.ok(/HOST-SECRET/.test((await route(c,'GET',view)).body),'a player reads the chat');
+  assert.equal((await route(d,'GET',view)).status,403,'no outsiders once it has an opponent');
+  assert.equal((await route(d,'GET',view+'/live')).status,403);
+}
+testOpponentOnlyViewerSeesNoRoom().then(()=>console.log('TokenBlox V9 smoke tests passed'),(err)=>{console.error(err);process.exit(1);});

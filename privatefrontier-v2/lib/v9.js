@@ -43,6 +43,10 @@ const staffSeesMatches=(db,user)=>['support','disputes','match_control','tournam
 // Spectators off hides a match from watchers, never from a possible opponent: an open public
 // match waiting for one can be opened (to press Join) by any signed-in player.
 const openForOpponents=(m)=>m.visibility!=='private'&&!m.invitedUserId&&m.status==='waiting';
+// Who may watch the match room (its events and chat): anyone while spectators are on, otherwise
+// the players, the invited player, code holders and staff who handle matches. Someone let in only
+// by openForOpponents sees the match and Join, never what was said or done in it.
+const watchesMatch=(db,m,user)=>Boolean(m.spectatorVisible)||participant(m,user.id)||m.invitedUserId===user.id||(m.codeAccessUserIds||[]).includes(user.id)||staffSeesMatches(db,user);
 const matchOfferTtlMs=5*60*1000;
 
 // Only this player's notifications, written with the next save (lib/store.js): the match room
@@ -1744,14 +1748,15 @@ async function handle(ctx){
 
   const matchView=pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
   if(req.method==='GET'&&matchView){
-    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;const changed=applyDeadlines(db,match);markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!openForOpponents(match)&&!staffSeesMatches(db,auth.user))return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;const changed=applyDeadlines(db,match);markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);if(changed)saveDb(db);const watcher=watchesMatch(db,match,auth.user);if(!watcher&&!openForOpponents(match))return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'',{watcher})),true;
   }
   const matchLive=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/live$/);
   if(req.method==='GET'&&matchLive){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const match=db.matches.find(m=>m.id===matchLive[1]);
     if(!match)return sendJson(res,404,{message:'Match not found'}),true;
-    if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!openForOpponents(match)&&!staffSeesMatches(db,auth.user))return sendJson(res,403,{message:'Private match'}),true;
+    const watcher=watchesMatch(db,match,auth.user);
+    if(!watcher&&!openForOpponents(match))return sendJson(res,403,{message:'Private match'}),true;
     // Deadlines that moved the match are saved at once; read marks go out with the next save.
     const changed=applyDeadlines(db,match);
     if(participant(match,auth.user.id))markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);
@@ -1760,8 +1765,9 @@ async function handle(ctx){
     return sendJson(res,200,{
       id:match.id,
       controls:identity.liveControls(db,match,viewer),
-      events:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:identity.maskText(db,match,viewer,e.text),createdAt:e.createdAt})),
-      chat:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(db.users.find(u=>u.id===m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(db.users.find(u=>u.id===m.userId)):null,content:identity.maskText(db,match,viewer,m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
+      // A possible opponent who is not allowed to watch gets the controls only (Join).
+      events:!watcher?[]:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:identity.maskText(db,match,viewer,e.text),createdAt:e.createdAt})),
+      chat:!watcher?[]:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(db.users.find(u=>u.id===m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(db.users.find(u=>u.id===m.userId)):null,content:identity.maskText(db,match,viewer,m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
     }),true;
   }
 
