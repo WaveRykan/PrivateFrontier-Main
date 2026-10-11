@@ -725,4 +725,106 @@ function seed() {
   assert.ok(!decided?.error, decided?.error);
   assert.equal(disputed.status, 'settled'); assert.equal(db.ledger.length, ledgerBefore);
 })();
+// Bug fix: a player who left or was removed before the start stays hidden for good (events and
+// chat they wrote keep "Opponent"), also after the match starts with someone else.
+(function testFormerJoinerStaysHidden() {
+  const identity=require('../lib/identity'),v9=require('../lib/v9');
+  const db=seed(),[a,b,c]=db.users;
+  const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryPreset:'free',platformPreference:'both',visibility:'public',spectatorVisible:'1'}).match;
+  m.joinerId=c.id;m.joinerPlayerIds=[c.id];m.status='ready';m.readyUserIds=[c.id];
+  const text='@Charlie joined the match. @Charlie is ready.';
+  assert.equal(identity.maskText(db,m,a,text),'@Opponent joined the match. @Opponent is ready.');
+  assert.equal(v9.removeJoiners(db,m,{left:true,actor:c.id}),true);
+  assert.deepEqual(m.formerJoinerIds,[c.id]);
+  assert.equal(identity.maskText(db,m,a,text),'@Opponent joined the match. @Opponent is ready.','still hidden after leaving');
+  assert.equal(identity.alias(m,c.id,a),'Opponent');
+  // Bravo joins and the match starts: Bravo is shown, Charlie (who left) stays hidden.
+  m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';m.startedAt=new Date().toISOString();
+  assert.equal(identity.maskText(db,m,a,text+' @Bravo joined the match.'),'@Opponent joined the match. @Opponent is ready. @Bravo joined the match.','the new opponent shows once started, the former one never');
+  assert.equal(identity.maskText(db,m,b,text),'@Opponent joined the match. @Opponent is ready.','also for the next opponent');
+  assert.equal(identity.maskText(db,m,c,text),text,'a player always sees their own name');
+  assert.equal(identity.maskText(db,m,{...a,id:'usr_staff',isAdmin:true},text),text,'staff see names');
+  // Back in the match: shown like any player once it started.
+  const d=db.users[3],m2=_test.createMatch(db,d,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryPreset:'free',platformPreference:'both',visibility:'public',spectatorVisible:'1'}).match;
+  m2.joinerId=c.id;m2.joinerPlayerIds=[c.id];m2.status='ready';v9.removeJoiners(db,m2,{left:true});
+  m2.joinerId=c.id;m2.joinerPlayerIds=[c.id];m2.status='active';m2.startedAt=new Date().toISOString();
+  assert.equal(identity.maskText(db,m2,d,'@Charlie is ready.'),'@Charlie is ready.','a former joiner who is back in the started match is shown');
+})();
+
+// Bug fix: a private match where the joiner is Ready and the host is not ends when its code's
+// time runs out (it used to stay in the ready check forever).
+(function testPrivateReadyCheckEnds() {
+  const v9=require('../lib/v9');
+  for(const kind of ['free','token']){
+    const db=seed(),[a,,c]=db.users;
+    const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,platformPreference:'both',visibility:'private',...(kind==='free'?{entryPreset:'free'}:{prizeType:'legacy',entryCents:100})}).match;
+    assert.ok(m&&m.privateExpiresAt,kind);
+    m.joinerId=c.id;m.joinerPlayerIds=[c.id];m.status='ready';m.readyUserIds=[c.id];
+    if(kind==='token')appendLedger(db,{legacySeed:true,userId:c.id,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    m.readyExpiresAt=new Date(Date.now()-1000).toISOString();
+    assert.equal(v9.applyDeadlines(db,m),false,kind+': the ready joiner waits while the code is still valid');
+    assert.equal(m.status,'ready');
+    m.privateExpiresAt=new Date(Date.now()-1000).toISOString();
+    assert.equal(v9.applyDeadlines(db,m),true,kind+': ends when the code time runs out');
+    assert.equal(m.status,'cancelled');assert.match(m.cancelReason,/time ran out/);
+    assert.equal(userBalance(db,'usr_1'),10000,kind+': host entry back');assert.equal(userBalance(db,'usr_3'),10000,kind+': joiner entry back');
+    assert.equal(v9.liveMatchesFor(db,c.id).length,0,kind+': the joiner is free to play again');
+  }
+})();
+
+// Bug fix: the winner's message and the match event fit the kind of match (free, cash prize,
+// Token, covered teammate), and match history shows a cash match's real result.
+(function testSettleMessagesByKind() {
+  const journal=require('../lib/journal'),cash=require('../lib/cash');
+  const won=(db,uid)=>db.notifications.filter(n=>n.userId===uid&&n.title==='Match won').map(n=>n.message);
+  const settledText=(m)=>(m.events||[]).filter(e=>e.type==='settled').pop().text;
+  { // Free 1v1
+    const db=seed(),[a,b]=db.users;
+    const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryPreset:'free',platformPreference:'both',visibility:'public'}).match;
+    m.joinerId=b.id;m.joinerPlayerIds=[b.id];m.status='active';m.startedAt=new Date().toISOString();
+    assert.equal(_test.settle(db,m,a.id,'players','test'),true);
+    assert.deepEqual(won(db,a.id),['You won. Free match: no prize; the result counts for your rating and rank.']);
+    assert.match(settledText(m),/Free match: no prize/);
+  }
+  { // Cash-prize 1v1 ($5 each, 10% fee)
+    const db=seed(),[a,,c]=db.users;
+    for(const uid of [a.id,c.id])journal.post(db,{kind:'test_cash',lines:[{account:'provider:testpay:settled',currency:'USD',amount:1000},{account:'player:'+uid+':cash:available',currency:'USD',amount:-1000}]});
+    const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,prizeType:'cash',cashEntryDollars:'5'},{testCash:true}).match;
+    m.joinerId=c.id;m.joinerPlayerIds=[c.id];m.status='active';m.startedAt=new Date().toISOString();
+    assert.ok(cash.lockStake(db,m,c,m.entryCents,{testOverride:true}).ok);
+    assert.equal(_test.settle(db,m,a.id,'players','test'),true);
+    assert.deepEqual(won(db,a.id),['You won $9.00 Real Money. See your Wallet.']);
+    assert.match(settledText(m),/\$9\.00 Real Money paid across the winning side/);
+    assert.equal(v9html.matchOutcomeFor(db,m,a.id).net,400,'history: winner +$4 (prize $9, stake $5)');
+    assert.equal(v9html.matchOutcomeFor(db,m,c.id).net,-500,'history: loser -$5');
+    assert.match(v9html.matchHistoryPage(db,a),/\+\$4\.00/,'history row shows the cash result');
+  }
+  { // Token 2v2 Cover: the captain is paid, the covered teammate is told why they got nothing.
+    const db=seed(),[a,b]=db.users;
+    const m=_test.createMatch(db,a,{mode:'2v2',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',rosterChoice:'team_a|usr_2',teammateEntry:'cover'}).match;
+    m.joinerId='usr_3';m.joinerPlayerIds=['usr_3','usr_4'];m.joinerTeamId='team_b';m.status='active';
+    for(const uid of ['usr_3','usr_4'])appendLedger(db,{legacySeed:true,userId:uid,amountCents:-100,type:'match_lock',matchId:m.id,note:'Entry locked'});
+    assert.equal(_test.settle(db,m,a.id,'players','test'),true);
+    assert.deepEqual(won(db,a.id),[require('../lib/store').money(360)+' was added to your available Token balance.']);
+    assert.deepEqual(won(db,b.id),['Your captain covered your entry, so your share of the prize went to them.']);
+  }
+})();
+
+// Bug fix: a Rematch / Double of a cash-prize match checks the cash balance even while legacy
+// Tokens are usable.
+(function testCashRematchEligibility() {
+  const journal=require('../lib/journal'),cash=require('../lib/cash');
+  const db=seed(),[a,,c]=db.users; // legacy Tokens usable (seed)
+  for(const uid of [a.id,c.id]){
+    journal.post(db,{kind:'test_cash',lines:[{account:'provider:testpay:settled',currency:'USD',amount:1000},{account:'player:'+uid+':cash:available',currency:'USD',amount:-1000}]});
+    appendLedger(db,{legacySeed:true,userId:uid,amountCents:-userBalance(db,uid),type:'test_debit',note:'Smoke: no legacy Tokens'});
+  }
+  const m=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,prizeType:'cash',cashEntryDollars:'2'},{testCash:true}).match;
+  m.joinerId=c.id;m.joinerPlayerIds=[c.id];m.status='active';m.startedAt=new Date().toISOString();
+  assert.ok(cash.lockStake(db,m,c,m.entryCents,{testOverride:true}).ok);
+  assert.equal(_test.settle(db,m,a.id,'players','test'),true);
+  const v1=_test.voteNextMatch(db,m,a,'rematch');assert.ok(!v1.error,v1.error);
+  const v2=_test.voteNextMatch(db,m,c,'rematch');assert.ok(v2.match&&!v2.error,v2.error);
+  assert.equal(v2.match.prizeCurrency,'USD','the rematch is a cash-prize match too');
+})();
 console.log('TokenBlox V9 smoke tests passed');

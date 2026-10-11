@@ -1,5 +1,6 @@
 // Player card (the pop-up you get when clicking a username), Compare, and player search.
 // Everything is computed from settled matches and the Token ledger, so it is always current.
+// Profit counts what each player really put in and got back (entryOf / payoutOf).
 const { matchPlayerIds, streakOf, memo } = require('./store');
 const progression = require('./progression');
 const shop = require('./shop');
@@ -26,12 +27,25 @@ function winnersOf(match) {
   return Array.isArray(match.winnerPlayerIds) && match.winnerPlayerIds.length ? match.winnerPlayerIds : (match.winnerId ? [match.winnerId] : []);
 }
 
+// What the player really got: a cash-prize match pays Real Money (match.cashPayouts, 1 Token =
+// $1), a Token match pays winnerPayouts.
 function payoutOf(match, userId) {
   if (!winnersOf(match).includes(userId)) return 0;
-  const own = (match.winnerPayouts || []).find((x) => x.userId === userId);
+  const cash = match.prizeCurrency === 'USD';
+  const own = ((cash ? match.cashPayouts : match.winnerPayouts) || []).find((x) => x.userId === userId);
   if (own) return Number(own.amountCents || 0);
+  if (cash) return 0;
   const winners = winnersOf(match).length || 1;
   return Math.floor(Number(match.prizeCents || 0) / winners);
+}
+
+// What the player really put in: their cash stake in a cash-prize match; in a Token match nothing
+// for a covered teammate and both entries for the captain who covered them (2v2 Cover).
+function entryOf(match, userId) {
+  if (match.prizeCurrency === 'USD') return Number(match.cashStakes?.[userId]?.totalCents || 0);
+  const cover = match.coveredBy || {};
+  if (cover[userId]) return 0;
+  return Number(match.entryCents || 0) * (1 + Object.values(cover).filter((x) => x === userId).length);
 }
 
 function settledMatchesFor(db, userId, sinceMs = 0, idx = null) {
@@ -57,7 +71,7 @@ function playerStats(db, userId, period = 'all', idx = null) {
       if (tournament && won) tournamentRoundWins++;
     }
     if (tournament || at < Math.max(period === 'month' ? monthStartMs() : 0, earningsSince)) continue;
-    playedCents += Number(m.entryCents || 0);
+    playedCents += entryOf(m, userId);
     earnedCents += payoutOf(m, userId);
   }
   if (period !== 'month') { const s = streakOf(db, userId, idx); run = s.current; best = s.best; }
@@ -99,7 +113,7 @@ function headToHead(db, viewerId, targetId) {
     if (!a || !b || a === b) continue;
     const won = winnersOf(m).includes(viewerId);
     if (won) wins++; else losses++;
-    if (!(m.tournamentId || m.source === 'tournament')) profitCents += payoutOf(m, viewerId) - Number(m.entryCents || 0);
+    if (!(m.tournamentId || m.source === 'tournament')) profitCents += payoutOf(m, viewerId) - entryOf(m, viewerId);
   }
   return { wins, losses, matches: wins + losses, profitCents };
 }
