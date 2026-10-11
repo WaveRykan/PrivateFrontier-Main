@@ -68,6 +68,7 @@ const item = (sku, usd) => ({ sku, name: { en: sku }, type: 'virtual_good', is_e
 const OWNER_PACKAGES = [[5, '5.99', 'tokenblox_5'], [10, '12.99', 'tokenblox_10'], [20, '23.99', 'tokenblox_20'], [50, '56.99', 'tokenblox_50'], [100, '110.99', 'tokenblox_100']];
 const CATALOG = { ...Object.fromEntries(OWNER_PACKAGES.map(([, price, sku]) => [sku, item(sku, Number(price))])), tokenblox_pkg_5: item('tokenblox_pkg_5', 7.29), tokenblox_pkg_20: item('tokenblox_pkg_20', 20), TB_1_TOKEN: item('TB_1_TOKEN', 10), tokenblox_pkg_3: item('tokenblox_pkg_3', 40), tokenblox_broken: item('tokenblox_broken', 7) };
 const refundCalls = [];
+let refundHang = false;            // the stand-in takes a refund call and never answers
 const details = new Map();         // transaction id → Get transaction answer
 let paidPayoutRefs = [];           // references the payout report lists as paid
 let xOrderSeq = 4400;
@@ -98,7 +99,7 @@ const fake = http.createServer((req, res) => {
     }
     if (req.headers.authorization !== basic(X.merchantId)) return send(401, { message: 'Invalid credentials' });
     let m = req.url.match(/^\/merchant\/v2\/merchants\/900001\/reports\/transactions\/(\d+)\/refund$/);
-    if (req.method === 'PUT' && m) { refundCalls.push({ txid: m[1], body: JSON.parse(body) }); return send(204); }
+    if (req.method === 'PUT' && m) { refundCalls.push({ txid: m[1], body: JSON.parse(body) }); return refundHang ? undefined : send(204); }
     m = req.url.match(/^\/merchant\/v2\/merchants\/900001\/reports\/transactions\/(\d+)\/details$/);
     if (req.method === 'GET' && m) return details.has(m[1]) ? send(200, details.get(m[1])) : send(404, { message: 'Transaction ID not valid.' });
     if (req.method === 'GET' && req.url.startsWith('/merchant/v2/merchants/900001/reports/transfers?')) {
@@ -565,6 +566,35 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.equal(journal.balance(d, 'revenue:token_markup') - before, -(99 + 399 + 1099), 'their markup is reversed');
     assert.deepEqual(economy.backingIssues(d), [], 'every Token is backed');
     assert.deepEqual(journal.verify(d), []);
+  });
+
+  await step('owner refund left "sending" by a crash: unknown after 30 minutes, once, never resent', async () => {
+    const o = await paidOrder('foxtrot', 'pkg_5', 960002);
+    refundHang = true;
+    assert.match(msgOf(await post('owner', '/admin/finance/orders/' + o.id + '/refund', { reason: 'Bought by mistake' })), /Refund queued/);
+    await waitFor(() => refundCalls.some((c) => c.txid === '960002'), 15000, 'refund sent');
+    assert.equal(order(live(), o.id).refundRequest.status, 'sending', 'saved as sending before the call');
+    // The server stops while Xsolla's answer is on its way (redeploy, out-of-memory kill).
+    const c = child; child = null;
+    await new Promise((r) => { c.once('exit', r); c.kill('SIGKILL'); });
+    refundHang = false;
+    const problems = (d) => (d.securityEvents || []).filter((e) => e.type === 'finance_refund_problem' && (e.detail || '').includes(o.id));
+    await boot();
+    await new Promise((r) => setTimeout(r, 2500)); // two payout ticks
+    assert.equal(order(live(), o.id).refundRequest.status, 'sending', 'within 30 minutes an answer may still come');
+    await stop();
+    const d0 = live(), rr = order(d0, o.id).refundRequest;
+    rr.sentAt = new Date(Date.parse(rr.sentAt) - 31 * 60000).toISOString(); // 31 minutes later
+    fs.writeFileSync(dbFile, JSON.stringify(d0, null, 2));
+    await boot();
+    await waitFor(() => order(live(), o.id).refundRequest?.status === 'unknown', 15000, 'refund marked unknown');
+    await new Promise((r) => setTimeout(r, 2500));
+    const d = live();
+    assert.match(order(d, o.id).refundRequest.error, /never sent again/);
+    assert.equal(problems(d).length, 1, 'one security event for the owner');
+    assert.equal(problems(d)[0].count, 1);
+    assert.equal(refundCalls.filter((x) => x.txid === '960002').length, 1, 'never sent again');
+    assert.equal(order(d, o.id).status, 'captured', 'not refunded on our side until Xsolla confirms');
   });
 
   await step('restart: records intact and consistent', async () => {

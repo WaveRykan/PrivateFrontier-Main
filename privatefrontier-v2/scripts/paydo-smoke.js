@@ -202,6 +202,30 @@ function world() {
     assert.equal(refunds.length, before, 'an unknown refund is checked by hand, never resent');
   });
 
+  await t('refund left "sending" by a crash becomes unknown after 30 minutes, once, never resent', async () => {
+    const { order } = buy('usr_01');
+    const inv = await paydo.createInvoice(order); order.providerInvoiceId = inv.invoiceId;
+    paydo.receiveIpn(db, ipn(order.id, payerPays(inv.invoiceId)), '52.49.204.201');
+    await sync();
+    assert.equal(order.status, 'captured');
+    // What step 1 saves before calling PayDo; the server then stopped before the answer was recorded.
+    order.refundRequest = { status: 'sending', reason: 'Asked by the player', at: new Date().toISOString(), sentAt: new Date().toISOString() };
+    const before = refunds.length;
+    const events = () => (db.securityEvents || []).filter((e) => e.type === 'finance_refund_problem').reduce((n, e) => n + (e.count || 1), 0);
+    const ev0 = events();
+    await sync(later(10 * 60000));
+    assert.equal(order.refundRequest.status, 'sending', 'an answer may still be on its way');
+    await sync(later(31 * 60000));
+    assert.equal(order.refundRequest.status, 'unknown', 'no answer after 30 minutes: checked by hand');
+    assert.match(order.refundRequest.error, /never sent again/);
+    assert.equal(events() - ev0, 1, 'the owner is told once');
+    assert.match(db.securityEvents.filter((e) => e.type === 'finance_refund_problem').at(-1).detail, new RegExp(order.id));
+    await sync(later(2 * 3600000));
+    assert.equal(events() - ev0, 1);
+    assert.equal(refunds.length, before, 'never resent');
+    assert.equal(order.status, 'captured', 'not refunded on our side until confirmed');
+  });
+
   await t('ledger and journal stay consistent', async () => {
     assert.deepEqual(journal.verify(db), []);
     assert.deepEqual(economy.backingIssues(db), []);

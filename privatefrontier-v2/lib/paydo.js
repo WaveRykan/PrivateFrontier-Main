@@ -150,9 +150,11 @@ async function sync(loadDb, saveDb, opts = {}) {
     for (const n of notices(db).filter((x) => x.status === 'pending')) if (byId[n.orderId]) look.set(n.txid, n.orderId);
     const invoices = orders.filter((o) => o.status === 'created' && o.providerInvoiceId && nowMs - Date.parse(o.invoiceCreatedAt || o.createdAt) > 60000 && nowMs - Date.parse(o.createdAt) < 3 * 86400000).map((o) => [o.id, o.providerInvoiceId]);
     const settle = orders.filter((o) => o.status === 'captured' && o.providerTxnId && Date.parse(o.history?.find((h) => h.status === 'captured')?.at || o.createdAt) + settleMs <= nowMs).map((o) => [o.id, o.providerTxnId]);
+    // A refund left "sending" by a crash becomes "unknown" (never sent again).
+    const stuck = require('./payments').markStuckRefunds(db, 'paydo', 'PayDo', nowMs);
     const refunds = orders.filter((o) => o.refundRequest && o.refundRequest.status === 'queued' && o.providerTxnId).map((o) => o.id);
     for (const oid of refunds) { const o = byId[oid]; o.refundRequest.status = 'sending'; o.refundRequest.sentAt = new Date(nowMs).toISOString(); }
-    if (refunds.length) saveDb(db);
+    if (refunds.length || stuck) saveDb(db);
     return { look: [...look], invoices, settle, refunds: refunds.map((oid) => [oid, byId[oid].providerTxnId, byId[oid].totalCents || byId[oid].priceCents]) };
   });
   // 2. Ask PayDo.

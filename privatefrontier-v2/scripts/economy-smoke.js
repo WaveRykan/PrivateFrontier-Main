@@ -693,6 +693,33 @@ scenario('44', 'automatic VIP renewal only renews a VIP period that was bought',
   assert.deepEqual(critical(db), []);
 });
 
+scenario('44b', 'a renewal the owner refunded renews again once the player turns renewal back on', () => {
+  // The renewal key is 'vip-renew:<player>:<vipUntil>'. A refund puts vipUntil back, so the
+  // refunded renewal's key must not block renewing that period again (or retry a day late).
+  const db = world(); fundBusiness(db, 1000);
+  for (let i = 0; i < 3; i++) buy(db, 'usr_01', 'pkg_10');
+  const a = U(db, 1);
+  const spend = () => finance.spendable(db, 'usr_01', finance.SPEND_ORDER);
+  const vipCents = shop.shopSettings(db).vipCents;
+  assert.ok(shop.buyVip(db, a, Date.now(), { autoRenew: true, requestKey: 'v44b' }).ok);
+  const T1 = Date.parse(a.vipUntil);
+  assert.ok(shop.renewVips(db, T1 - 1000));
+  const renewal = economy.sales(db).filter((o) => o.userId === 'usr_01' && o.sku === 'vip').at(-1);
+  assert.ok(economy.refundSale(db, owner(db), renewal.id, 'Player asked for this renewal back', (o) => shop.revokeSku(db, a, o.sku, o, T1 - 900)).ok);
+  assert.equal(Date.parse(a.vipUntil), T1, 'the refunded period is taken back');
+  assert.equal(a.vipSubscription.autoRenew, false, 'and renewal stops');
+  assert.ok(shop.setVipAutoRenew(db, a, true, T1 - 800).ok, 'the player turns it on again while VIP is active');
+  const before = spend();
+  shop.renewVips(db, T1 + 60000);
+  assert.equal(before - spend(), vipCents, 'the period renews on the next tick (the attempt before the refund does not make it wait a day)');
+  assert.ok(shop.isVip(a, T1 + 120000), 'VIP does not lapse');
+  for (let d = 1; d < 6; d++) shop.renewVips(db, T1 + 60000 + d * DAY);
+  assert.equal(before - spend(), vipCents, 'charged once');
+  assert.ok(shop.isVip(a, T1 + 5 * DAY)); assert.equal(a.vipSubscription.autoRenew, true);
+  assert.equal(db.notifications.filter((n) => n.userId === 'usr_01' && n.title === 'VIP renewal failed').length, 0, 'no "already handled" failures');
+  assert.deepEqual(critical(db), []);
+});
+
 scenario('45', 'the shop charges only the price the player confirmed', () => {
   // Social bug B9: the forms post the price they showed; a different price is refused.
   const db = world(); const a = U(db, 1), b = U(db, 2);
@@ -723,6 +750,33 @@ scenario('45', 'the shop charges only the price the player confirmed', () => {
   assert.match(shop.useTool(db, a, 'streak_shield', now, { confirmedPriceCents: '1' }).error || '', /changed to/);
   assert.ok(shop.useTool(db, a, 'streak_shield', now, { confirmedPriceCents: String(shop.toolPrice(db, 'streak_shield')) }).ok);
   assert.ok(shop.buyVip(db, a, now).ok, 'renewals and other callers without a confirmed price are unchanged');
+  assert.deepEqual(critical(db), []);
+});
+
+scenario('45b', 'a retry of a request already charged is a duplicate, also after a price change', () => {
+  // The price check must not tell a retried request (same one-time key, e.g. a re-posted form)
+  // "Nothing was charged" when the first request with that key was charged.
+  const db = world(); const a = U(db, 1);
+  buy(db, 'usr_01', 'pkg_10'); buy(db, 'usr_01', 'pkg_10');
+  const now = Date.now();
+  const spend = () => finance.spendable(db, 'usr_01', finance.SPEND_ORDER);
+  const price = shop.shopSettings(db).vipCents;
+  const b0 = spend();
+  assert.ok(shop.buyVip(db, a, now, { requestKey: 'vip-form-1', confirmedPriceCents: String(price) }).ok);
+  const until = a.vipUntil;
+  db.settings.shop = { ...(db.settings.shop || {}), vipCents: price + 200 };
+  const retry = shop.buyVip(db, a, now, { requestKey: 'vip-form-1', confirmedPriceCents: String(price) });
+  assert.ok(retry.ok, 'answered as the duplicate it is: ' + JSON.stringify(retry));
+  assert.equal(b0 - spend(), price, 'charged once, at the confirmed price');
+  assert.equal(a.vipUntil, until, 'VIP is not extended twice');
+  assert.match(shop.buyVip(db, a, now, { requestKey: 'vip-form-2', confirmedPriceCents: String(price) }).error || '', /changed to .*Nothing was charged/, 'a new request at the old price is still refused');
+  const shield = shop.toolPrice(db, 'streak_shield');
+  const b1 = spend();
+  assert.ok(shop.useTool(db, a, 'streak_shield', now, { requestKey: 'tool-1', confirmedPriceCents: String(shield) }).ok);
+  db.settings.shop.streakShieldCents = shield + 100;
+  const again = shop.useTool(db, a, 'streak_shield', now, { requestKey: 'tool-1', confirmedPriceCents: String(shield) });
+  assert.ok(again.ok, JSON.stringify(again));
+  assert.equal(b1 - spend(), shield, 'Profile Tools: charged once'); assert.equal(a.streakShields, 1);
   assert.deepEqual(critical(db), []);
 });
 

@@ -450,17 +450,20 @@ function requestSettlement(db, owner, { payoutRef, fromIso, toIso }) {
 async function sync(loadDb, saveDb, opts = {}) {
   if (!merchantConfigured()) return { sent: 0, settled: 0 };
   const security = require('./security');
+  const nowMs = opts.nowMs || Date.now();
   const todo = await security.serialize(async () => {
     const db = loadDb();
+    // A refund left "sending" by a crash becomes "unknown" (never sent again).
+    const stuck = require('./payments').markStuckRefunds(db, 'xsolla', 'Xsolla', nowMs);
     const refunds = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.refundRequest?.status === 'queued' && o.providerTxnId);
-    for (const o of refunds) { o.refundRequest.status = 'sending'; o.refundRequest.sentAt = new Date().toISOString(); }
+    for (const o of refunds) { o.refundRequest.status = 'sending'; o.refundRequest.sentAt = new Date(nowMs).toISOString(); }
     const s = settlements(db).find((x) => x.status === 'queued') || null;
     let orders = [];
     if (s) {
       s.status = 'checking';
       orders = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.status === 'captured' && o.providerTxnId).filter((o) => { const at = Date.parse(o.history?.find((h) => h.status === 'captured')?.at || o.createdAt); return at >= Date.parse(s.from) && at <= Date.parse(s.to); }).map((o) => ({ id: o.id, txid: o.providerTxnId, userId: o.userId, total: Number(o.totalCents || o.priceCents) }));
     }
-    if (refunds.length || s) saveDb(db);
+    if (refunds.length || s || stuck) saveDb(db);
     return { refunds: refunds.map((o) => [o.id, o.providerTxnId, o.refundRequest.reason]), settlement: s ? { id: s.id, ref: s.ref, from: s.from, to: s.to } : null, orders };
   });
   const refundAnswers = [];

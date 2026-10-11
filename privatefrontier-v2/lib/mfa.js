@@ -113,15 +113,16 @@ function verify(user, session, code, nowMs = Date.now()) {
   if (!enabled(user)) return { error: 'Two-step codes are not set up.' };
   if (locked(user, nowMs)) return { error: 'Too many wrong codes. Wait 15 minutes.' };
   const text = String(code || '').trim();
+  // Recovery codes are hashed and need no secret, so they still work when the secret cannot be
+  // read (a lost ledger key): that is the owner's way back in.
   const secret = unseal(user.mfa.secret);
-  if (!secret) return { error: 'The two-step secret cannot be read (the ledger key changed?). Ask for help.' };
-  const step = matchCode(secret, text, Number(user.mfa.lastStep ?? -1), nowMs);
+  const step = secret ? matchCode(secret, text, Number(user.mfa.lastStep ?? -1), nowMs) : null;
   let how = 'code';
   if (step !== null) user.mfa.lastStep = step;
   else {
     const h = hash(text.toUpperCase().replace(/[^A-Z0-9]/g, ''));
     const i = (user.mfa.recovery || []).indexOf(h);
-    if (i === -1) { fail(user, nowMs); return { error: 'That code is not right.' }; }
+    if (i === -1) { fail(user, nowMs); return { error: secret ? 'That code is not right.' : 'The two-step secret cannot be read (the ledger key changed?). Use one of your recovery codes, or ask for help.' }; }
     user.mfa.recovery.splice(i, 1);
     how = 'recovery';
   }

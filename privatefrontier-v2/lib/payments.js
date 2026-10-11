@@ -405,8 +405,14 @@ function reverseOrder(db, order, label, fee, nowMs) {
   } else if (order.creditedUserId) {
     const uid = order.creditedUserId;
     const have = finance.poolBalances(db, uid);
-    const fromPending = Math.min(order.tokens, Math.max(0, have.funded_pending));
-    const fromFunded = Math.min(order.tokens - fromPending, Math.max(0, have.funded));
+    // The order's own Tokens first: funded once it was instant, cleared or redeemed as funded,
+    // otherwise still clearing. Only then the other pool, so refunding one purchase never takes
+    // another purchase's clearing Tokens while its own are still there.
+    const ownFunded = creditedAsFunded(db, order);
+    const [first, second] = ownFunded ? ['funded', 'funded_pending'] : ['funded_pending', 'funded'];
+    const fromFirst = Math.min(order.tokens, Math.max(0, have[first]));
+    const fromSecond = Math.min(order.tokens - fromFirst, Math.max(0, have[second]));
+    const fromPending = ownFunded ? fromSecond : fromFirst, fromFunded = ownFunded ? fromFirst : fromSecond;
     const groupId = id('grp');
     if (fromPending) appendLedger(db, { userId: uid, amountCents: -fromPending, type: 'payment_reversal', pool: 'funded_pending', groupId, idemKey: 'order:' + order.id + ':reverse:pending', note: label + ' of order ' + order.id });
     if (fromFunded) appendLedger(db, { userId: uid, amountCents: -fromFunded, type: 'payment_reversal', pool: 'funded', groupId, idemKey: 'order:' + order.id + ':reverse:funded', note: label + ' of order ' + order.id });
@@ -442,6 +448,23 @@ function creditedAsClearing(db, order) {
   const ref = 'order:' + order.id;
   return (db.ledger || []).some((e) => e.fundingRef === ref && e.userId === order.creditedUserId && e.pool === 'funded_pending' && Number(e.amountCents) > 0);
 }
+// Did this order give the player funded Tokens (bought instant, cleared, or a card redeemed
+// after its payment settled)?
+function creditedAsFunded(db, order) {
+  const ref = 'order:' + order.id;
+  return (db.ledger || []).some((e) => e.fundingRef === ref && e.userId === order.creditedUserId && e.pool === 'funded' && Number(e.amountCents) > 0);
+}
+// Clearing Tokens the player's other purchases are still owed (paid, not yet cleared).
+const STILL_CLEARING = ['captured', 'settled', 'disputed', 'dispute_won'];
+function stillClearing(db, o) {
+  if (o.instant || !STILL_CLEARING.includes(o.status)) return false;
+  if (o.status === 'disputed' && o.statusBeforeDispute === 'cleared') return false;
+  return creditedAsClearing(db, o) && !creditedAsFunded(db, o);
+}
+function owedClearing(db, order) {
+  return (db.finance?.orders || []).filter((o) => o !== order && o.creditedUserId === order.creditedUserId && stillClearing(db, o))
+    .reduce((sum, o) => sum + Math.max(0, Number(o.tokens) || 0), 0);
+}
 // Server tick: settled orders past the clearing window (and not disputed) become fully usable.
 function clearDue(db, nowMs = Date.now()) {
   const f = db.finance;
@@ -456,7 +479,9 @@ function clearDue(db, nowMs = Date.now()) {
     // another purchase that has not settled.
     if (order.creditedUserId && !order.instant && creditedAsClearing(db, order)) {
       const have = require('./finance').poolBalances(db, order.creditedUserId);
-      const move = Math.min(order.tokens, Math.max(0, have.funded_pending));
+      // When this order's own clearing Tokens already left the pool (an owner correction, a
+      // refund), what is left belongs to the player's later purchases that have not settled.
+      const move = Math.min(order.tokens, Math.max(0, have.funded_pending - owedClearing(db, order)));
       if (move > 0) {
         const groupId = id('grp');
         appendLedger(db, { userId: order.creditedUserId, amountCents: -move, type: 'payment_cleared', pool: 'funded_pending', groupId, idemKey: 'order:' + order.id + ':clear:out', note: 'Payment cleared' });
@@ -467,6 +492,24 @@ function clearDue(db, nowMs = Date.now()) {
     changed = true;
   }
   return changed;
+}
+
+// Provider refund jobs (PayDo, Xsolla): a refund marked "sending" whose answer was never
+// recorded (the server stopped during the call) becomes "unknown" after 30 minutes, with one
+// security event for the owner. It is never sent again: the owner checks the provider's panel.
+const REFUND_ANSWER_MS = 30 * 60000;
+function markStuckRefunds(db, providerName, label, nowMs = Date.now()) {
+  let marked = 0;
+  for (const o of db.finance?.orders || []) {
+    const rr = o.provider === providerName ? o.refundRequest : null;
+    if (!rr || rr.status !== 'sending') continue;
+    const at = Date.parse(rr.sentAt || '');
+    if (Number.isFinite(at) && nowMs - at <= REFUND_ANSWER_MS) continue;
+    rr.status = 'unknown'; rr.error = 'No answer was recorded (the server stopped during the call). Check ' + label + '; it is never sent again.';
+    require('./security').logEvent(db, { type: 'finance_refund_problem', severity: 'high', detail: label + ' refund for ' + o.id + ': ' + rr.error });
+    marked++;
+  }
+  return marked;
 }
 
 // ---------------- holds and risk flags ----------------
@@ -515,4 +558,4 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };
+module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };
