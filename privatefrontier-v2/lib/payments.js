@@ -63,6 +63,19 @@ const PROVIDERS = {
     enabled: () => require('./paydo').configured(),
     verify() { return { error: 'PayDo notifications are not signed; they are confirmed through the PayDo API instead' }; },
     checkoutUrl(order) { return '/wallet/orders/' + order.id + '/pay'; }
+  },
+  // Plisio crypto invoices (lib/plisio.js): BTC and USDT ERC-20. Owner-only live test for now:
+  // on only with PLISIO_SECRET_KEY and PLISIO_OWNER_TEST=1, and only the owner can order with
+  // it (allowedFor, checked in createOrder). Not "live" for the launch checklists, so it never
+  // opens Token sales for players. Its signed callbacks are only hints; every payment is
+  // confirmed through Plisio's authenticated API by plisio.sync before Tokens are added.
+  plisio: {
+    label: 'Crypto (Plisio)',
+    live: false,
+    enabled: () => require('./plisio').enabled(),
+    allowedFor: (db, user) => require('./plisio').allowedFor(db, user),
+    verify() { return { error: 'Plisio callbacks are handled by lib/plisio.js' }; },
+    checkoutUrl(order) { return '/wallet/orders/' + order.id + '/pay'; }
   }
 };
 function provider(name) { const p = PROVIDERS[name]; return p && p.enabled() ? p : null; }
@@ -147,7 +160,7 @@ function product(db, sku) {
 // kind 'tokens' (for yourself), 'giftcard' (a single-use code for someone else), 'product'
 // (VIP or a shop item paid directly) or 'capital' (the owner paying business money in).
 // Price, fee and tax are decided here on the server; the provider must confirm exactly the total.
-function createOrder(db, user, { packageId, kind = 'tokens', providerName, termsVersion, sku = null, amountCents = null }) {
+function createOrder(db, user, { packageId, kind = 'tokens', providerName, termsVersion, sku = null, amountCents = null, coin = null }) {
   const economy = require('./economy'), roles = require('./roles');
   kind = ['tokens', 'giftcard', 'product', 'capital'].includes(kind) ? kind : 'tokens';
   let base, tokens = 0, bonus = 0, pkg = null, prod = null;
@@ -166,6 +179,15 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
     base = pkg.priceCents; tokens = pkg.tokens; bonus = pkg.bonusTokens || 0;
   }
   if (!provider(providerName)) return { error: 'That payment method is not available.' };
+  // Providers limited to some accounts (Plisio: the owner's live test) are refused here, on the
+  // server, whatever the page showed.
+  if (PROVIDERS[providerName].allowedFor && !PROVIDERS[providerName].allowedFor(db, user)) return { error: 'That payment method is not available.' };
+  let cryptoCoin = null;
+  if (providerName === 'plisio') {
+    if (kind !== 'tokens') return { error: 'Crypto pays for Token packages only.' };
+    cryptoCoin = require('./plisio').coin(coin);
+    if (!cryptoCoin) return { error: 'Choose Bitcoin (BTC) or Tether (USDT, ERC-20).' };
+  }
   if (!termsVersion) return { error: 'Accept the payment terms first.' };
   if (onHold(db, user.id)) return { error: 'Your account has a payment hold. Contact support.' };
   const f = fin(db);
@@ -179,7 +201,7 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   const tax = kind === 'capital' ? { cents: 0, country: null } : economy.taxFor(db, user, base, kind === 'giftcard' ? 'giftcards' : kind === 'product' ? 'products' : 'tokens');
   if (providerName === 'xsolla') { const p = require('./xsolla').orderProblem({ kind, packageId: pkg?.id || null, surchargeCents: surcharge, taxCents: tax.cents }); if (p) return { error: p }; }
   const xsollaSku = providerName === 'xsolla' ? require('./xsolla').skuForPackage(pkg) : null;
-  const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, buyerCountry: require('./countries').residence(user) || null, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, ...(xsollaSku ? { xsollaSku } : {}), status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
+  const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, buyerCountry: require('./countries').residence(user) || null, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, ...(xsollaSku ? { xsollaSku } : {}), ...(cryptoCoin ? { cryptoCoin: cryptoCoin.id } : {}), status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
   f.orders.push(order);
   audit(db, { actorUserId: user.id, action: 'order_created', targetType: 'order', targetId: order.id, after: { kind: order.kind, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, totalCents: order.totalCents, tokens: order.tokens, sku: order.sku, provider: providerName } });
   return { order, url: PROVIDERS[providerName].checkoutUrl(order) };

@@ -7034,3 +7034,16 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 .sp-tip-dots button::before{content:"";position:absolute;inset:-8px -3px}
 /* Player-card tip pop-up: the "tips are final" tick box sits between the question and the buttons */
 .tb-confirm .tip-final{display:flex!important;align-items:flex-start;margin:0 0 14px;line-height:1.45}
+
+/* Plisio crypto checkout (owner live test): the coin options sit under a "Crypto" heading in the
+   Choose payment method step, and the order page shows the invoice details. */
+.pay-crypto{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;border:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.02)}
+.pay-crypto-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:0 4px}
+.pay-crypto-head b{font-size:14px;font-weight:800}
+.pay-crypto-head small{font-size:12px;color:var(--muted)}
+.pay-option-icon.pay-coin{font-weight:800;font-size:18px}
+.crypto-invoice{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+.crypto-invoice div{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);min-width:0}
+.crypto-invoice dt{font-size:12px;color:var(--muted)}
+.crypto-invoice dd{margin:0;font-weight:700;overflow-wrap:anywhere}
+@media (max-width:520px){.crypto-invoice{grid-template-columns:minmax(0,1fr)}}
