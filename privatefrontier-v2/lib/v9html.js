@@ -528,7 +528,8 @@ function profilePage(db,user,target=user,message=''){
   const history=matchesOf(db,target.id).filter(x=>x.status==='settled'&&participantForView(x,target.id)&&!historyHidden(target,x)).slice().sort((x,y)=>new Date(y.settledAt||y.createdAt)-new Date(x.settledAt||x.createdAt)).slice(0,12);
   const tournamentHistory=(db.tournaments||[]).filter(t=>!t.deletedAt).map(t=>{
     tournamentEngine.ensureTournament(t);
-    const entrant=(t.entrants||[]).find(item=>tournamentEngine.entrantPlayerIds(db,t,item.id).includes(target.id));
+    // Once started, the roster that played: joining a champion team later wins nothing.
+    const entrant=tournamentEngine.playerEntry(db,t,target.id);
     return entrant?{t,entrant}:null;
   }).filter(Boolean).sort((a,b)=>new Date(b.t.completedAt||b.t.startedAt||b.t.createdAt)-new Date(a.t.completedAt||a.t.startedAt||a.t.createdAt)).slice(0,8);
   const tournamentTitles=tournamentHistory.filter(x=>Number(x.entrant.placement)===1||x.entrant.status==='champion').length;

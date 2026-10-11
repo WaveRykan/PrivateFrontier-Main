@@ -692,6 +692,11 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.match(tournaments.staffConflict(db,t,helper,['usr_own'],'disqualify players'),/ranked the same as you or higher/,'nobody acts on the owner');
   assert.match(tournaments.staffConflict(db,t,helper,['usr_1','usr_mod'],'decide its matches'),/this tournament match/,'a match with a higher-ranked player is refused');
   assert.equal(tournaments.staffConflict(db,t,boss,['usr_mod'],'disqualify players'),'','the owner may act, even while playing');
+  // A2: cancelling (or changing a running tournament) touches every player in it.
+  assert.match(tournaments.staffConflict(db,t,helper,'all','cancel it'),/A player in this tournament is ranked the same as you or higher/,'an Admin cannot cancel a tournament a Moderator plays in');
+  assert.match(tournaments.staffConflict(db,t,mod,'all','cancel it'),/You play in this tournament, so another staff member has to cancel it/);
+  assert.equal(tournaments.staffConflict(db,t,boss,'all','cancel it'),'','the owner may cancel it');
+  assert.equal(tournaments.staffConflict(db,t,helper,[],'pause it'),'','pausing has no rank rule');
 })();
 
 (function testDoubleEliminationDisqualifiedHoldsNoPrizePlace() {
@@ -878,6 +883,13 @@ function settleAllActiveAsCreator(db, tournament) {
     engine.ensureTournament(run); db.tournaments.push(run);
     for (const u of [ids.admin, ids.jinx]) assert.ok(engine.registerEntrant(db, run, db.users.find((x) => x.id === u.id)).entrant);
     assert.ok(engine.startTournament(db, run, ids.admin.id).tournament);
+    // A2: a running cup the Moderator plays in, and a running cup with players only.
+    const modCup = cup('trn_' + 'ae'.repeat(8), 'Mod Cup', { maxEntrants: 2, maxPlayers: 2 }), plainCup = cup('trn_' + 'af'.repeat(8), 'Plain Cup', { maxEntrants: 2, maxPlayers: 2 });
+    for (const [t, names] of [[modCup, ['Sentinel', 'Wraith']], [plainCup, ['Orbit', 'Ember']]]) {
+      engine.ensureTournament(t); db.tournaments.push(t);
+      for (const n of names) assert.ok(engine.registerEntrant(db, t, byName(n)).entrant, n + ' registers');
+      assert.ok(engine.startTournament(db, t, ids.admin.id).tournament);
+    }
     for (const e of db.finance?.journal || []) delete e.seal;
     fs.writeFileSync(box.dbFile, JSON.stringify(db));
     const port = harness.randomPort();
@@ -921,6 +933,43 @@ function settleAllActiveAsCreator(db, tournament) {
     assert.match(msg(await req('POST', '/admin/tournaments/trn_' + 'ac'.repeat(8) + '/finalize', sessions.mod, { reason: 'Finalizing early' })), /You play in this tournament/);
     assert.match(msg(await req('POST', '/admin/tournaments/trn_' + 'ac'.repeat(8) + '/finalize', sessions.admin, { reason: 'Finalizing early' })), /Only a running tournament/);
     assert.equal(saved('trn_' + 'ac'.repeat(8)).status, 'open');
+    // A2: staff who play cannot pause, resume, cancel or change the settings of their tournament,
+    // nor open check-in, reopen registration, reschedule or start it. Refusals change nothing.
+    const mc = modCup.id, rc = 'trn_' + 'ac'.repeat(8);
+    const settingsBody = (title, prizeTokens) => ({ title, format: 'single_elimination', mode: '1v1', region: 'EU', maxEntrants: '8', seeding: 'registration', firstTo: '5', readyMinutes: '10', lateJoinMinutes: '10', prizeTokens });
+    assert.match(msg(await req('POST', '/admin/tournaments/' + mc + '/pause', sessions.mod, { x: '1' })), /You play in this tournament, so another staff member has to pause it/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + mc + '/cancel', sessions.mod, { reason: 'I am about to lose, cancel it' })), /You play in this tournament, so another staff member has to cancel it/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + mc + '/settings', sessions.mod, settingsBody('Mod Cup re-priced', '0'))), /You play in this tournament, so another staff member has to change its settings/);
+    for (const [route, doing] of [['open-checkin', 'open check-in'], ['reopen-registration', 'reopen registration'], ['start', 'start it']]) assert.match(msg(await req('POST', '/admin/tournaments/' + rc + '/' + route, sessions.mod, { x: '1' })), new RegExp('another staff member has to ' + doing), route);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + rc + '/schedule', sessions.mod, { clear: '1' })), /has to change the start time/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + rc + '/settings', sessions.mod, settingsBody('Rank Cup by the Mod', '0'))), /has to change its settings/);
+    // Lower-ranked staff who do not play cannot cancel or re-price a running tournament a Moderator plays in.
+    assert.match(msg(await req('POST', '/admin/tournaments/' + mc + '/cancel', sessions.helper, { reason: 'Cancelled by a lower-ranked staff member' })), /A player in this tournament is ranked the same as you or higher/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + mc + '/settings', sessions.helper, settingsBody('Mod Cup by the Admin', '0'))), /A player in this tournament is ranked the same as you or higher/);
+    let mcSaved = saved(mc);
+    assert.ok(mcSaved.status === 'running' && !mcSaved.pausedAt && !mcSaved.cancelledByUserId && mcSaved.title === 'Mod Cup', 'every refusal left the Mod Cup as it was');
+    assert.equal(saved(rc).status, 'open', 'and the Rank Cup');
+    assert.equal(saved(rc).title, 'Rank Cup');
+    // Before the start only the "you play" rule applies: an Admin may edit a cup a Moderator registered for.
+    assert.match(msg(await req('POST', '/admin/tournaments/' + rc + '/settings', sessions.helper, settingsBody('Rank Cup edited', '0'))), /Tournament settings saved/);
+    assert.equal(saved(rc).title, 'Rank Cup edited');
+    // Pausing has no rank rule; the playing Moderator still cannot resume it; the owner can.
+    assert.match(msg(await req('POST', '/admin/tournaments/' + mc + '/pause', sessions.helper, { x: '1' })), /Tournament paused/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + mc + '/resume', sessions.mod, { x: '1' })), /has to resume it/);
+    assert.ok(saved(mc).pausedAt, 'still paused');
+    assert.match(msg(await req('POST', '/admin/tournaments/' + mc + '/resume', sessions.admin, { x: '1' })), /Tournament resumed/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + mc + '/cancel', sessions.admin, { reason: 'Owner cancels the Mod Cup' })), /Tournament cancelled/);
+    mcSaved = saved(mc);
+    assert.equal(mcSaved.status, 'cancelled');
+    assert.equal(mcSaved.cancelledByUserId, ids.admin.id);
+    // The owner may act while playing; staff who do not play run a tournament of players as before.
+    assert.match(msg(await req('POST', '/admin/tournaments/' + run.id + '/pause', sessions.admin, { x: '1' })), /Tournament paused/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + run.id + '/resume', sessions.admin, { x: '1' })), /Tournament resumed/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + plainCup.id + '/pause', sessions.helper, { x: '1' })), /Tournament paused/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + plainCup.id + '/resume', sessions.helper, { x: '1' })), /Tournament resumed/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + plainCup.id + '/settings', sessions.helper, settingsBody('Plain Cup renamed', '0'))), /Tournament settings saved/);
+    assert.match(msg(await req('POST', '/admin/tournaments/' + plainCup.id + '/cancel', sessions.helper, { reason: 'Server outage tonight' })), /Tournament cancelled/);
+    assert.equal(saved(plainCup.id).status, 'cancelled');
     // A Moderator may still disqualify a player (rank allows it).
     assert.match(msg(await req('POST', '/admin/tournaments/' + run.id + '/entrants/' + ids.jinx.id + '/disqualify', sessions.mod, { reason: 'No-show confirmed by staff' })), /Entrant disqualified/);
     assert.equal(saved(run.id).status, 'completed');
