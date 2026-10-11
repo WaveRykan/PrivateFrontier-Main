@@ -7035,3 +7035,5 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 /* Support tip dots: the same 8 px dots, with a taller invisible hit area for fingers. */
 .sp-tip-dots button{position:relative}
 .sp-tip-dots button::before{content:"";position:absolute;inset:-12px -3px}
+/* Player-card tip pop-up: the "tips are final" tick box sits between the question and the buttons */
+.tb-confirm .tip-final{display:flex!important;align-items:flex-start;margin:0 0 14px;line-height:1.45}

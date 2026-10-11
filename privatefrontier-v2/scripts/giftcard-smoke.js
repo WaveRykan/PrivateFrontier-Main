@@ -126,4 +126,26 @@ function seed() {
   assert.ok(page.includes('JUST CREATED'));
 })();
 
+(function testBatchIsMadeInFullOrNotAtAll() {
+  // Money bug B: each card is set aside on its own and rounds its own 120% reserve up, so 5 cards
+  // of 1.01 Tokens need $6.07 available for the last one, not ceil($5.05 x 120%) = $6.06. With
+  // $6.06 the batch is refused before anything is made (it used to make 4 funded cards and then
+  // fail); with $6.07 all 5 are made.
+  const { fundBusiness } = require('./helpers/fund');
+  const economy = require('../lib/economy');
+  for (const [dollars, made] of [[6.06, 0], [6.07, 5]]) {
+    const db = defaultDb();
+    db.users = [user('usr_9', 'Owner', { isAdmin: true, staffRole: 'owner' })];
+    normalizeDb(db);
+    fundBusiness(db, dollars);
+    const r = giftCards.createGiftCards(db, db.users[0], { amountTokens: '1.01', quantity: '5', label: 'Rounding' });
+    assert.equal((db.giftCards || []).length, made, dollars + ': ' + (r.error || 'made'));
+    assert.equal(Boolean(r.error), made === 0);
+    if (r.error) assert.match(r.error, /needs \$6\.07 .* \$6\.06 is available/, 'the error names the real amount needed');
+    const reserved = (db.giftCards || []).reduce((sum, c) => sum + economy.reservedLeft(db, 'giftcard:' + c.id), 0);
+    assert.equal(reserved, made * 101, 'every card that exists is fully funded');
+    assert.equal(economy.position(db).obligations.reserved, made * 101, 'and nothing else is set aside');
+  }
+})();
+
 console.log('TokenBlox gift card smoke tests passed');

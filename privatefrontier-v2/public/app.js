@@ -164,12 +164,20 @@
     return preset === 'custom' ? Math.round(Number(form.amountTokens.value || 0) * 100) : Number(preset || 0);
   }
   async function confirmTip(username, cents) {
-    tipShell(username, `<div class="tb-confirm"><h3>Are you sure?</h3><p>Send <b>${tokens(cents)} Token${cents === 100 ? '' : 's'}</b> to <b>@${esc(username)}</b>? Tips cannot be undone.</p><p class="tb-tip-error" hidden></p><div class="tb-tip-actions"><button class="button secondary" type="button" data-close>Cancel</button><button class="button tip" type="button" data-send-tip="${esc(username)}" data-cents="${cents}">${coin} Tip</button></div></div>`);
+    tipShell(username, `<div class="tb-confirm"><h3>Are you sure?</h3><p>Send <b>${tokens(cents)} Token${cents === 100 ? '' : 's'}</b> to <b>@${esc(username)}</b>? Tips cannot be undone.</p><label class="check-inline tip-final"><input type="checkbox" name="acceptFinal" value="1" data-tip-final><span>I understand tips are final and can't be refunded.</span></label><p class="tb-tip-error" hidden></p><div class="tb-tip-actions"><button class="button secondary" type="button" data-close>Cancel</button><button class="button tip" type="button" data-send-tip="${esc(username)}" data-cents="${cents}">${coin} Tip</button></div></div>`);
   }
   async function sendTip(username, cents, button) {
+    // Owner decision: a tip is only sent after the player ticks that tips are final.
+    const final = dialog.querySelector('[data-tip-final]');
+    if (!final || !final.checked) {
+      const box = dialog.querySelector('.tb-tip-error');
+      if (box) { box.textContent = 'Tick "I understand tips are final and can\'t be refunded" to send a tip.'; box.hidden = false; }
+      final?.focus();
+      return;
+    }
     button.disabled = true;
     if (!button.dataset.requestKey) button.dataset.requestKey = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/[^a-z0-9]/gi, '');
-    const body = new URLSearchParams({ username, amountPreset: 'custom', amountTokens: String(cents / 100), requestKey: button.dataset.requestKey });
+    const body = new URLSearchParams({ username, amountPreset: 'custom', amountTokens: String(cents / 100), acceptFinal: '1', requestKey: button.dataset.requestKey });
     try {
       const res = await fetch('/wallet/tip', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } });
       const data = await res.json().catch(() => ({}));
@@ -190,6 +198,7 @@
     if (send) sendTip(send.dataset.sendTip, Number(send.dataset.cents), send);
   });
   document.addEventListener('change', (e) => {
+    if (e.target.matches('[data-tip-final]') && e.target.checked) { const box = dialog?.querySelector('.tb-tip-error'); if (box) box.hidden = true; }
     const form = e.target.closest('[data-tip-form]');
     if (form) form.querySelector('[data-tip-custom]').hidden = form.querySelector('input[name=amountPreset]:checked')?.value !== 'custom';
   });
@@ -1218,6 +1227,7 @@
     if (!dlg || !card) return false;
     const d = card.dataset, f = dlg.querySelector('form');
     f.dataset.itemKind = d.buyKind; f.dataset.itemPrice = d.buyPrice;
+    field(f, 'priceCents').value = d.buyPrice;
     field(f, 'type').value = d.buyKind === 'sticker' ? '' : d.buyKind;
     field(f, 'itemId').value = d.buyId; field(f, 'stickerId').value = d.buyId; field(f, 'kind').value = d.buyKind;
     dlg.querySelector('#buyPopTitle').textContent = d.buyName;

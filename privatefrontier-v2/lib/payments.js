@@ -348,9 +348,11 @@ function fulfilProduct(db, order, saleId, nowMs) {
   order.saleId = sale.id;
   try {
     if (!user) throw new Error('player not found');
+    // VIP bought on top of VIP that has not ended pays for the days after it, so it is earned then.
+    const earnFromMs = order.sku === 'vip' ? Math.max(nowMs, Date.parse(user.vipUntil || 0) || 0) : nowMs;
     shop.deliverSku(db, user, order.sku);
     sale.status = 'delivered'; sale.deliveredAt = new Date(nowMs).toISOString();
-    if (sale.deferDays) { sale.earnFrom = sale.deliveredAt; sale.earnUntil = new Date(nowMs + sale.deferDays * 86400000).toISOString(); }
+    if (sale.deferDays) { sale.earnFrom = new Date(earnFromMs).toISOString(); sale.earnUntil = new Date(earnFromMs + sale.deferDays * 86400000).toISOString(); }
     else economy.recognizeSale(db, sale, order.priceCents);
     notify(db, order.userId, 'shop', 'Purchase delivered', prod.name + ' is on your account.', '/shop');
   } catch (e) {
@@ -397,6 +399,8 @@ function reverseOrder(db, order, label, fee, nowMs) {
     const card = (db.giftCards || []).find((c) => c.id === order.giftCardId);
     if (card && !card.disabledAt) { card.disabledAt = new Date(nowMs).toISOString(); card.disabledReason = label + ' on the payment'; }
     if (card && !card.refundedAt) card.refundedAt = new Date(nowMs).toISOString();
+    // Extra value the owner added is never paid now: its business money is released.
+    if (card) require('./economy').release(db, 'giftcard:' + card.id, { reason: label + ' on the payment of a paid gift card' });
     lines.push({ account: 'giftcard:' + order.id + ':backing', currency: 'USD', amount: backingCents(db, order) });
   } else if (order.creditedUserId) {
     const uid = order.creditedUserId;
@@ -433,6 +437,11 @@ function reverseOrder(db, order, label, fee, nowMs) {
   audit(db, { action: label === 'Chargeback' ? 'payment_charged_back' : 'payment_refunded', targetType: 'order', targetId: order.id, after: { shortfallTokens: shortfall, creditedUserId: order.creditedUserId || null, kind: order.kind } });
 }
 
+// Did this order put its Tokens in the clearing pool (funded_pending)?
+function creditedAsClearing(db, order) {
+  const ref = 'order:' + order.id;
+  return (db.ledger || []).some((e) => e.fundingRef === ref && e.userId === order.creditedUserId && e.pool === 'funded_pending' && Number(e.amountCents) > 0);
+}
 // Server tick: settled orders past the clearing window (and not disputed) become fully usable.
 function clearDue(db, nowMs = Date.now()) {
   const f = db.finance;
@@ -442,7 +451,10 @@ function clearDue(db, nowMs = Date.now()) {
   for (const order of f.orders) {
     if (!['settled', 'dispute_won'].includes(order.status) || !order.settledAt) continue;
     if (Date.parse(order.settledAt) + days * 86400000 > nowMs) continue;
-    if (order.creditedUserId && !order.instant) {
+    // A paid gift card redeemed after its payment settled was credited as funded straight away:
+    // there is nothing of this order left to clear, and the redeemer's clearing Tokens belong to
+    // another purchase that has not settled.
+    if (order.creditedUserId && !order.instant && creditedAsClearing(db, order)) {
       const have = require('./finance').poolBalances(db, order.creditedUserId);
       const move = Math.min(order.tokens, Math.max(0, have.funded_pending));
       if (move > 0) {

@@ -1084,4 +1084,87 @@ const A = require('../lib/analytics');
   assert.deepEqual([o.margin.backingCents, o.margin.marginCents], [1000, -180]);
   assert.ok((db.securityEvents || []).some((e) => e.type === 'finance_negative_margin'));
 })();
+// ---------------- money bug-hunt regressions (C, D, H) ----------------
+(function clearingOneOrderNeverUnlocksAnother() {
+  // C: a paid gift card redeemed after its payment settled is credited as usable at once.
+  // Clearing that order later must not move the redeemer's clearing Tokens, which belong to
+  // their own purchase that has not settled.
+  const db = shopDb(); // clearingDays 7 and no business money, so nothing is instant
+  const g = order(db, 'usr_01', 'pkg_10', 'giftcard');
+  webhook(db, { type: 'captured', orderId: g.id, txnId: 'tx_c_card', amountCents: payments.totalOf(g) });
+  webhook(db, { type: 'settled', orderId: g.id, amountCents: payments.totalOf(g) });
+  const own = order(db, 'usr_02', 'pkg_10');
+  webhook(db, { type: 'captured', orderId: own.id, txnId: 'tx_c_own', amountCents: payments.totalOf(own) });
+  assert.equal(own.instant, false);
+  const card = db.giftCards.find((c) => c.orderId === g.id);
+  assert.ok(giftcards.redeemGiftCard(db, db.users[1], giftcards.decryptCode(card.codeEnc)).transaction);
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 0, funded_pending: 1000, funded: 1000 }, 'the card arrives usable, the own purchase is clearing');
+  payments.clearDue(db, Date.now() + 8 * 86400000);
+  assert.equal(g.status, 'cleared');
+  assert.equal(own.status, 'captured');
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 0, funded_pending: 1000, funded: 1000 }, 'clearing the card order leaves the unsettled purchase clearing');
+  assert.equal(finance.spendable(db, 'usr_02', finance.SPEND_ORDER), 1000);
+  // The own purchase still clears normally once it settles.
+  webhook(db, { type: 'settled', orderId: own.id, amountCents: payments.totalOf(own) });
+  payments.clearDue(db, Date.now() + 16 * 86400000);
+  assert.deepEqual(finance.poolBalances(db, 'usr_02'), { promo: 0, funded_pending: 0, funded: 2000 });
+  assert.deepEqual(finIssues(db), []);
+})();
+
+(function giftCardExtraValueIsSetAsideOnceAndReleased() {
+  // D: the extra value on a paid card is set aside once (a new figure replaces the old one),
+  // and it is given back when the card is refunded or disabled; redemption tells the truth.
+  const economy = require('../lib/economy');
+  const db = shopDb(); fundBusiness(db, 200);
+  const boss = owner(db), ok = { acknowledged: true, reason: 'Apology for an outage', mfaFresh: true };
+  const left = (c) => economy.reservedLeft(db, 'giftcard:' + c.id);
+  const paidCard = (uid) => { const o = order(db, uid, 'pkg_10', 'giftcard'); webhook(db, { type: 'captured', orderId: o.id, txnId: 'tx_d_' + o.id, amountCents: payments.totalOf(o) }); return [o, db.giftCards.find((c) => c.orderId === o.id)]; };
+  const [, c1] = paidCard('usr_01');
+  assert.ok(giftcards.addExtraValue(db, boss, c1, 15, ok).ok);
+  assert.ok(giftcards.addExtraValue(db, boss, c1, 20, ok).ok);
+  assert.equal(left(c1), 1000, 'a second edit sets aside only the change (10 extra, not 5 + 10)');
+  assert.ok(giftcards.addExtraValue(db, boss, c1, 12, ok).ok);
+  assert.equal(left(c1), 200, 'lowering the extra gives the difference back');
+  const r = giftcards.redeemGiftCard(db, db.users[1], giftcards.decryptCode(c1.codeEnc));
+  assert.equal(r.creditedCents, 1200, 'the redeemer is told what arrived: 10 paid + 2 extra');
+  assert.ok(db.notifications.some((n) => n.userId === 'usr_02' && n.title === 'Gift card redeemed' && /12 Tokens/.test(n.message || n.body || '')));
+  assert.equal(finance.poolBalances(db, 'usr_02').funded + finance.poolBalances(db, 'usr_02').funded_pending, 1200);
+  assert.equal(left(c1), 0, 'nothing stays set aside for a used card');
+  // Refunded before anyone redeemed it: the extra goes back to the business.
+  const [o2, c2] = paidCard('usr_01');
+  assert.ok(giftcards.addExtraValue(db, boss, c2, 15, ok).ok);
+  assert.equal(left(c2), 500);
+  webhook(db, { type: 'refunded', orderId: o2.id, amountCents: payments.totalOf(o2) });
+  assert.equal(giftcards.giftCardStatus(c2), 'refunded');
+  assert.equal(left(c2), 0, 'a refunded card keeps nothing set aside');
+  // Disabled by staff: released; enabled again: set aside again.
+  const [, c3] = paidCard('usr_03');
+  assert.ok(giftcards.addExtraValue(db, boss, c3, 15, ok).ok);
+  assert.ok(giftcards.setGiftCardDisabled(db, boss, c3.id, true, 'Checking the order').card);
+  assert.equal(left(c3), 0, 'a disabled paid card gives its extra value back');
+  assert.ok(giftcards.setGiftCardDisabled(db, boss, c3.id, false).card);
+  assert.equal(left(c3), 500, 'enabled again, the extra is backed again');
+  assert.equal(economy.position(db).obligations.reserved, 500, 'only the live card\'s extra is still an obligation');
+  giftcards.releaseExpired(db, Date.now() + 365 * 86400000);
+  assert.equal(left(c1) + left(c2), 0);
+  assert.deepEqual(finIssues(db), []);
+})();
+
+(function holdingAWithdrawalTwiceIsAnsweredNotThrown() {
+  // H: Hold on a withdrawal that is already on hold returns an error instead of throwing (500).
+  const db = cashDb();
+  giveCash(db, 'usr_01', 6000);
+  const w = cash.requestWithdrawal(db, db.users[0], 6000, { testOverride: true }).withdrawal;
+  assert.equal(w.status, 'pending_review', 'more than half the maximum goes to review');
+  assert.ok(cash.review(db, owner(db), w.id, 'hold', 'Checking the account').ok);
+  const steps = w.history.length;
+  let again;
+  assert.doesNotThrow(() => { again = cash.review(db, owner(db), w.id, 'hold', 'Checking it again'); });
+  assert.match(again.error, /already on hold/);
+  assert.equal(w.status, 'on_hold'); assert.equal(w.history.length, steps, 'nothing changed');
+  assert.ok(cash.review(db, owner(db), w.id, 'approve', 'Everything checked').ok, 'a held withdrawal can still be approved');
+  assert.equal(w.status, 'approved');
+  assert.match(cash.review(db, owner(db), w.id, 'hold', 'Too late').error, /already approved/);
+  assert.deepEqual(cashIssues(db), []);
+})();
 console.log('TokenBlox finance core tests passed');
