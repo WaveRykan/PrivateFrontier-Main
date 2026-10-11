@@ -160,6 +160,9 @@ function trackConnection(socket, maxPerIp = 60) {
 
 // ---------- Request filter ----------
 const SCANNER = /(^|\/)(wp-admin|wp-login|wp-content|xmlrpc\.php|phpmyadmin|pma|\.env|\.git|\.svn|\.htaccess|cgi-bin|vendor\/phpunit|actuator|server-status|boaform|HNAP1|\.aws|\.ssh|config\.json|backup\.sql|db\.json)(\/|$)|\.(php|asp|aspx|jsp|cgi)$/i;
+// Player pages carry a username, and words such as "Actuator", "PMA" or "HNAP1" are valid
+// usernames (Roblox names are copied in), so these exact routes are never scanner paths.
+const PLAYER_PATH = /^\/(api\/)?players\/[A-Za-z0-9_]{3,20}(\/(card|compare|marker))?$/;
 const BAD_QUERY = /<\s*script|javascript:|\bunion\b[\s\S]{0,20}\bselect\b|\/etc\/passwd|\$\{jndi:|\.\.\/|\.\.%2f|%00|\bsleep\s*\(\s*\d|\bor\s+1\s*=\s*1\b/i;
 function filterRequest(req, rawUrl) {
   const method = String(req.method || '').toUpperCase();
@@ -168,7 +171,9 @@ function filterRequest(req, rawUrl) {
   let decoded = '';
   try { decoded = decodeURIComponent(String(rawUrl || '').split('?')[0]); } catch { return { status: 400, reason: 'Bad address' }; }
   if (/\0|\\|(^|\/)\.\.(\/|$)/.test(decoded)) return { status: 400, reason: 'Path traversal' };
-  if (SCANNER.test(decoded)) return { status: 404, reason: 'Scanner path', quiet: true };
+  if (SCANNER.test(decoded) && !PLAYER_PATH.test(decoded)) return { status: 404, reason: 'Scanner path', quiet: true };
+  // A Host header that is not a host name (browsers never send one) cannot be parsed later.
+  try { new URL(String(rawUrl || '/'), 'http://' + (req.headers?.host || 'localhost')); } catch { return { status: 400, reason: 'Bad host', quiet: true }; }
   const query = String(rawUrl || '').split('?').slice(1).join('?');
   let q = query;
   try { q = decodeURIComponent(query.replace(/\+/g, ' ')); } catch {}

@@ -1047,6 +1047,17 @@ async function page(who, pathname, expected = 200, check = null) {
   const vipName2 = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'Vortex Again', vipNameStyle: 'aurora' } });
   if (!/Display%20name%20saved/.test(vipName1.headers.location || '') || !/Display%20name%20saved/.test(vipName2.headers.location || '')) problems.push('VIP players can change their display name any time: ' + vipName2.headers.location);
   {
+    // A refused save changes nothing: not the name and not the VIP name style sent with it.
+    const refused = await request('POST', '/settings/identity', { who: 'player', form: { displayName: 'x', vipNameStyle: 'ice' } });
+    if (!/2%E2%80%9328%20characters/.test(refused.headers.location || '')) problems.push('a one-letter display name must be refused: ' + refused.headers.location);
+    // Any later save writes the shared copy out: save the same notification choices again.
+    const prefs = JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id).notificationPreferences || {};
+    await request('POST', '/settings/notifications', { who: 'player', form: Object.fromEntries(Object.entries(prefs).filter(([, on]) => on).map(([k]) => [k, '1'])) });
+    const me = JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id);
+    if (Object.keys(prefs).some((k) => Boolean(me.notificationPreferences?.[k]) !== Boolean(prefs[k]))) problems.push('saving the same notification choices must not change them');
+    if (me.vipNameStyle !== 'aurora') problems.push('a refused display name save must not change the name style: ' + me.vipNameStyle);
+  }
+  {
     // A custom display name stays; the username is still the Roblox username.
     const me = JSON.parse(fs.readFileSync(dbFile, 'utf8')).users.find((u) => u.id === ids.vortex.id);
     if (me.displayName !== 'Vortex Again' || me.username !== ids.vortex.username) problems.push('a custom display name must stay next to the Roblox username: ' + me.displayName + ' / ' + me.username);
@@ -1421,7 +1432,8 @@ async function page(who, pathname, expected = 200, check = null) {
     if (readLive().ledger.length !== ledgerLen || readLive().matches.length !== matchLen) problems.push('clearing recent opponents must not touch matches or the ledger');
     // Bad names are refused with a clear message; normal ones still work.
     const nameMsg = async (n) => decodeURIComponent((await request('POST', '/settings/identity', { who: 'player', form: { displayName: n } })).headers.location || '');
-    for (const n of ['n1gg@ king', 'F.A.G.G.O.T', 'xX_Hitler_Xx']) { const msg = await nameMsg(n); if (!/cannot be used/.test(msg)) problems.push('bad display name allowed: ' + n + ' → ' + msg); }
+    for (const n of ['n1gg@ king', 'F.A.G.G.O.T', 'xX_Hitler_Xx', 'c.u.n.t']) { const msg = await nameMsg(n); if (!/cannot be used/.test(msg)) problems.push('bad display name allowed: ' + n + ' → ' + msg); }
+    for (const n of ['Adm1n', '\u0410dmin', 'T0kenBlox Staff']) { const msg = await nameMsg(n); if (!/looks like a staff or TokenBlox name/.test(msg)) problems.push('a display name posing as staff was allowed: ' + n + ' → ' + msg); }
     if (/cannot be used/.test(await nameMsg('bigblackdude'))) problems.push('a normal name must not be blocked');
     const team = await request('POST', '/teams/create', { who: 'player', form: { name: 'fuck squad' } });
     if (!/cannot be used/.test(team.body)) problems.push('a bad team name should be refused: ' + team.status + ' ' + (team.headers.location || ''));

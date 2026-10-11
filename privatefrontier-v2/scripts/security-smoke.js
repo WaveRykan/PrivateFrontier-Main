@@ -300,6 +300,12 @@ function makeDb() {
   for (const url of ['/x?q=<script>alert(1)</script>', '/x?id=1%20UNION%20SELECT%20password', '/x?a=${jndi:ldap://e}', '/fonts/..%2f..%2fserver.js']) assert.ok(f('GET', url), 'blocks ' + url);
   assert.equal(f('PUT', '/dashboard').status, 405);
   for (const url of ['/dashboard', '/matches?region=EU&q=vortex', '/players/Vortex', '/support/sup_1?msg=Ticket%20sent', '/fonts/rubik-latin.woff2']) assert.equal(f('GET', url), null, 'allows ' + url);
+  // Usernames that are also scanner words are valid player pages (and never strike the viewer).
+  for (const url of ['/players/Actuator', '/players/PMA', '/players/HNAP1', '/players/Boaform', '/players/phpMyAdmin', '/api/players/Actuator/card', '/api/players/pma/compare', '/players/HNAP1/marker']) assert.equal(f('GET', url), null, 'allows ' + url);
+  for (const url of ['/pma/', '/phpmyadmin', '/actuator/health', '/admin/phpmyadmin/', '/players/Vortex/actuator', '/players/x/phpmyadmin/index.php', '/HNAP1/', '/boaform/admin']) assert.ok(f('GET', url), 'still blocks ' + url);
+  // A Host header that is not a host name is a 400 here, never a server error later.
+  for (const host of ['a b', 'x:99999', '[::1']) assert.equal(security.filterRequest({ method: 'GET', headers: { host } }, '/login')?.status, 400, 'refuses Host ' + host);
+  for (const host of ['tokenblox.example', '127.0.0.1:3000', '[::1]:3000', undefined]) assert.equal(security.filterRequest({ method: 'GET', headers: { host } }, '/login'), null, 'allows Host ' + host);
 })();
 
 (function csrfOriginCheck() {

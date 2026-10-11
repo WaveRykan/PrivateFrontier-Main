@@ -1018,17 +1018,17 @@ async function handle(ctx){
     const body=await parseBody(req);
     const displayName=String(body.displayName||'').trim();
     const vipNow=shop.isVip(auth.user);
-    // VIP perk: a name style for the gold username.
-    let styleChanged=false;
-    if(vipNow&&body.vipNameStyle!==undefined){const style=shop.VIP_NAME_STYLES.some(([k])=>k===String(body.vipNameStyle))?String(body.vipNameStyle):'gold';styleChanged=style!==shop.vipNameStyle(auth.user);auth.user.vipNameStyle=style;}
+    // VIP perk: a name style for the gold username. It is only applied once the name is accepted.
+    let style=null,styleChanged=false;
+    if(vipNow&&body.vipNameStyle!==undefined){style=shop.VIP_NAME_STYLES.some(([k])=>k===String(body.vipNameStyle))?String(body.vipNameStyle):'gold';styleChanged=style!==shop.vipNameStyle(auth.user);}
     if(displayName.length<2||displayName.length>28)return redirect(res,'/settings?msg='+encodeURIComponent('Display name must be 2–28 characters.')),true;
     if(require('./badwords').badName(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('That name cannot be used. Pick another display name.')+'&popup=bad_name'),true;
     // No hidden or text-direction characters, no markup, and nothing that poses as staff.
     if(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f<>]/.test(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('Display names cannot contain hidden characters or < >.')),true;
-    {const plainName=displayName.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g,'');if(!auth.user.isAdmin&&/^(owner|admin|mod|moderator|staff|support|tokenblox|system)/.test(plainName))return redirect(res,'/settings?msg='+encodeURIComponent('That display name looks like a staff or TokenBlox name. Pick another one.')),true;
+    {if(!auth.user.isAdmin&&require('./badwords').looksLikeStaff(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('That display name looks like a staff or TokenBlox name. Pick another one.')),true;
      if(db.users.some(u=>u.id!==auth.user.id&&String(u.username||'').toLowerCase()===displayName.toLowerCase()))return redirect(res,'/settings?msg='+encodeURIComponent('That is another player\'s username. Pick another display name.')),true;}
     const before=auth.user.displayName||auth.user.username;
-    if(displayName===before){if(styleChanged){saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Name style saved.')),true;}return redirect(res,'/settings?msg='+encodeURIComponent('Display name is already set to that value.')),true;}
+    if(displayName===before){if(styleChanged){auth.user.vipNameStyle=style;saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Name style saved.')),true;}return redirect(res,'/settings?msg='+encodeURIComponent('Display name is already set to that value.')),true;}
     const lastChange=new Date(auth.user.displayNameChangedAt||0).getTime();
     const cooldownMs=DISPLAY_NAME_COOLDOWN_MS;
     // VIP perk: no waiting between display name changes.
@@ -1036,6 +1036,7 @@ async function handle(ctx){
       const left=cooldownMs-(Date.now()-lastChange),days=Math.floor(left/86400000),hours=Math.max(1,Math.ceil((left%86400000)/3600000));
       return redirect(res,'/settings?msg='+encodeURIComponent('You can change your display name once every 7 days (VIP: any time). Try again in '+(days?days+' day(s) and ':'')+hours+' hour(s).')+'&popup=vip_only'),true;
     }
+    if(style)auth.user.vipNameStyle=style;
     auth.user.displayName=displayName;auth.user.displayNameChangedAt=now();
     audit(db,{actorUserId:auth.user.id,action:'display_name_updated',targetType:'user',targetId:auth.user.id,before,after:displayName});
     notify(db,auth.user.id,'security','Display name changed','Your TokenBlox display name changed from '+before+' to '+displayName+'.','/settings');
@@ -1101,13 +1102,16 @@ async function handle(ctx){
     if(cookieKey!==key||!cookieState||cookieState!==url.searchParams.get('state'))return finish('That '+label+' sign-in expired. Try Connect again.');
     try{
       const account=await linkedAccounts.finishLink(key,req,String(url.searchParams.get('code')||''),verifier);
-      const blocked=linkedAccounts.activeBlock(auth.user,key);
+      // After the network wait: change and save the current copy of the data, not the one read before it.
+      const live=require('./store').loadDb(),me=live.users.find(u=>u.id===auth.user.id);
+      if(!me)return finish('Could not link your '+label+' account.');
+      const blocked=linkedAccounts.activeBlock(me,key);
       if(blocked)return finish(linkedAccounts.blockMessage(blocked,label));
-      const result=linkedAccounts.applyLink(db,auth.user,key,account);
-      if(result.error){audit(db,{actorUserId:auth.user.id,action:key+'_link_refused',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,reason:result.error}});saveDb(db);return finish(result.error)}
-      audit(db,{actorUserId:auth.user.id,action:key+'_linked',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,username:account.username}});
-      notify(db,auth.user.id,'security',label+' account connected','@'+account.username+' is now linked to your TokenBlox account.',from);
-      saveDb(db);return finish(label+' account @'+account.username+' connected.');
+      const result=linkedAccounts.applyLink(live,me,key,account);
+      if(result.error){audit(live,{actorUserId:me.id,action:key+'_link_refused',targetType:'connection',targetId:me.id,after:{accountId:account.userId,reason:result.error}});saveDb(live);return finish(result.error)}
+      audit(live,{actorUserId:me.id,action:key+'_linked',targetType:'connection',targetId:me.id,after:{accountId:account.userId,username:account.username}});
+      notify(live,me.id,'security',label+' account connected','@'+account.username+' is now linked to your TokenBlox account.',from);
+      saveDb(live);return finish(label+' account @'+account.username+' connected.');
     }catch(err){return finish(err.message||('Could not link your '+label+' account.'))}
   }
   const linkRemove=pathname.match(/^\/connections\/(roblox|twitch|x)\/remove$/);
