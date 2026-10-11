@@ -441,12 +441,12 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
     await security.serialize(async () => {
       const db = loadDb(), o = state(db).orders.find((x) => x.id === oid);
       if (!o || o.status !== 'submitting') return;
-      const wrong = r && (r.status === 200 || r.status === 201) && r.json?.orderId && !o.simulated && ((r.json.orderExternalId && r.json.orderExternalId !== oid) || (Array.isArray(r.json.products) && r.json.products.length && r.json.products.some((p) => p.productId && p.productId !== o.productId)));
+      const wrong = r && (r.status === 200 || r.status === 201) && r.json?.orderId && !o.simulated && ((r.json.orderExternalId && r.json.orderExternalId !== oid) || (Array.isArray(r.json.products) && r.json.products.length && r.json.products.some((p) => p?.productId && p.productId !== o.productId)));
       if (wrong) { applyKinguinOrder(o, r.json, nowMs); review(db, o, 'Kinguin answered with a different order or product (' + String(r.json.orderExternalId || '') .slice(0, 40) + '). Nothing was delivered.', nowMs); out.review++; }
       else if (r && (r.status === 200 || r.status === 201) && r.json?.orderId) { applyKinguinOrder(o, r.json, nowMs); step(o, 'processing', o.simulated ? 'SIMULATED order ' + o.kinguinOrderId + ' (nothing was sent to Kinguin).' : 'Kinguin order ' + o.kinguinOrderId + ' placed.', nowMs); o.checkAfter = new Date(nowMs + (o.simulated ? 0 : MIN)).toISOString(); out.submitted++; }
       else if (err && err.readOnly) { failAndRelease(db, o, 'Kinguin is read-only, so the order was not placed.', nowMs); out.failed++; }
       else if (r && (r.status === 401 || r.status === 403 || (r.status >= 400 && r.status < 500 && NO_ORDER_KINDS.has(String(r.json?.kind || ''))))) {
-        if (r.json.kind === 'InsufficientBalance') alertOwner(db, o, 'Kinguin balance too low', 'Kinguin refused the order for lack of balance. Top up the Kinguin balance.');
+        if (r.json?.kind === 'InsufficientBalance') alertOwner(db, o, 'Kinguin balance too low', 'Kinguin refused the order for lack of balance. Top up the Kinguin balance.');
         failAndRelease(db, o, 'Kinguin refused the order (' + errorText(r) + ').', nowMs); out.failed++;
       } else { step(o, 'unknown', 'No clear answer to the order creation (' + (err ? 'no answer' : errorText(r)) + '). Looking it up by our order id; it will not be placed again.', nowMs); o.unknownSince = o.updatedAt; o.checkAfter = new Date(nowMs + MIN).toISOString(); }
       saveDb(db);
@@ -495,7 +495,7 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
       const later = (ms) => { o.checkAfter = new Date(nowMs + ms).toISOString(); };
       if (st === 'canceled' || st === 'refunded') { failAndRelease(db, o, 'Kinguin ' + st + ' the order before delivering a key.', nowMs); out.failed++; }
       else if (st === 'completed') {
-        const list = keysRes && keysRes.status === 200 && Array.isArray(keysRes.json) ? keysRes.json.filter((k) => !k.productId || k.productId === o.productId) : null;
+        const list = keysRes && keysRes.status === 200 && Array.isArray(keysRes.json) ? keysRes.json.filter((k) => k && typeof k === 'object' && (!k.productId || k.productId === o.productId)) : null;
         if (!list) { o.lastError = 'Keys could not be downloaded (' + (keysRes ? errorText(keysRes) : 'no answer') + ').'; later(MIN); }
         else if (list.length !== 1) { storeRawKeys(o, list); review(db, o, 'Kinguin delivered ' + list.length + ' keys for an order of 1.', nowMs); out.review++; }
         else {
@@ -528,7 +528,7 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
       if (!o || o.returnRequest?.status !== 'sending') return;
       const rr = o.returnRequest;
       rr.answeredAt = new Date(nowMs).toISOString();
-      if (r && r.status === 200 && Array.isArray(r.json)) { rr.status = 'answered'; rr.keys = r.json.slice(0, 10).map((k) => ({ id: String(k.id || '').slice(0, 40), status: String(k.status || '').slice(0, 20) })); watchRefund(o, nowMs + 5 * MIN); }
+      if (r && r.status === 200 && Array.isArray(r.json)) { rr.status = 'answered'; rr.keys = r.json.slice(0, 10).map((k) => ({ id: String(k?.id || '').slice(0, 40), status: String(k?.status || '').slice(0, 20) })); watchRefund(o, nowMs + 5 * MIN); }
       else if (readOnly) { rr.status = 'refused'; rr.error = 'Kinguin is read-only: the return was not sent.'; }
       else if (r) { rr.status = 'refused'; rr.error = errorText(r); }
       else { rr.status = 'unknown'; rr.error = 'No answer from Kinguin. Do not send again: check the Kinguin dashboard.'; }
@@ -568,6 +568,7 @@ function watchRefund(o, atMs) {
 }
 const usd = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 function applyKinguinOrder(o, k, nowMs) {
+  if (!k || typeof k !== 'object') return; // an answer without JSON changes nothing
   o.kinguinOrderId = String(k.orderId || o.kinguinOrderId || '').slice(0, 40);
   o.kinguinStatus = String(k.status || '').slice(0, 20);
   const paid = eurCents(k.paymentPrice ?? k.totalPrice);
@@ -576,7 +577,7 @@ function applyKinguinOrder(o, k, nowMs) {
 }
 // Keys that failed the checks are kept encrypted on the order for the owner to look at.
 function storeRawKeys(o, list) {
-  o.rawKeys = list.slice(0, 5).map((k) => ({ id: String(k.id || '').slice(0, 40), type: String(k.type || '').slice(0, 30), enc: typeof k.serial === 'string' && k.serial.length <= Math.ceil(MAX_IMAGE_KEY_BYTES * 1.4) ? gs().encryptCode(k.serial) : null }));
+  o.rawKeys = list.filter((k) => k && typeof k === 'object').slice(0, 5).map((k) => ({ id: String(k.id || '').slice(0, 40), type: String(k.type || '').slice(0, 30), enc: typeof k.serial === 'string' && k.serial.length <= Math.ceil(MAX_IMAGE_KEY_BYTES * 1.4) ? gs().encryptCode(k.serial) : null }));
 }
 
 // ---------------- webhooks (inside a request: record only) ----------------

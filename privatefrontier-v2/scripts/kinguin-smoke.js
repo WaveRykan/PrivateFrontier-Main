@@ -46,12 +46,15 @@ const server = http.createServer((req, res) => {
       if (fake.createMode === 'timeout') { make(); return send(201, {}, 600); } // created, but the answer is too late
       if (fake.createMode === 'error500') return send(500, { kind: 'Error', status: 500, detail: 'Unexpected error.' }); // nothing created
       if (fake.createMode === 'auth401') return send(401, { kind: 'Authentication', status: 401, title: 'Unauthorized', detail: 'Invalid authentication data.' }); // the live API's answer
+      if (fake.createMode === 'auth401text') { res.writeHead(401, { 'Content-Type': 'text/plain' }); res.end('Unauthorized'); return; } // a gateway answer without JSON
+      if (fake.createMode === 'forbidden403') { res.writeHead(403); res.end(); return; } // empty body
       if (fake.createMode === 'mismatch') { const o = make(); return send(201, { ...o, orderExternalId: 'someone-else' }); }
       return send(201, make());
     }
     if (req.method === 'GET' && p === '/v1/order') { const ext = url.searchParams.get('orderExternalId'); const list = Object.values(fake.orders).filter((o) => o.orderExternalId === ext); return send(200, { results: list, item_count: list.length }); }
     if (req.method === 'GET' && (m = p.match(/^\/v1\/order\/(\w+)$/))) {
       const o = fake.orders[m[1]]; if (!o) return send(404, { kind: 'OrderNotFound', status: 404, detail: 'Order not found.' });
+      if (fake.garbleStatus) { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<html>maintenance</html>'); return; }
       fake.polls[o.orderId] = (fake.polls[o.orderId] || 0) + 1;
       const plan = fake.statusAfterPolls[o.orderExternalId];
       if (plan && fake.polls[o.orderId] >= plan.polls) o.status = plan.status; else if (!plan) o.status = 'completed';
@@ -431,6 +434,30 @@ const server = http.createServer((req, res) => {
     await run();
     eq(ord(aa.order.id).status, 'failed', 'a 401 "Authentication" answer (the live API\'s wording) means no order: Tokens returned');
     eq(balance('usr_01'), before, 'every Token back');
+    // 401 and 403 answers without a JSON body (a gateway or proxy page): no order, Tokens back, no crash.
+    for (const mode of ['auth401text', 'forbidden403']) {
+      fake.createMode = mode;
+      const b0 = balance('usr_01');
+      const x = gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') });
+      ok(x.ok, mode + ': bought ' + x.error);
+      await run();
+      const xo = ord(x.order.id);
+      eq(xo.status, 'failed', mode + ': a ' + mode.slice(-3) + ' without JSON means no order (' + (xo.history.slice(-1)[0] || {}).note + ')');
+      ok(/Kinguin refused the order \(HTTP 40[13]\)/.test(xo.history.slice(-1)[0].note), mode + ': the reason names the HTTP status');
+      eq(balance('usr_01'), b0, mode + ': every Token back');
+      eq(fake.created.filter((id) => id === xo.id).length, 0, mode + ': nothing ordered');
+    }
+    // A status answer that is not JSON changes nothing and does not stop the job.
+    fake.createMode = 'ok';
+    const g = gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') });
+    await run();
+    eq(ord(g.order.id).status, 'processing', 'placed');
+    fake.garbleStatus = true;
+    await run({ nowMs: Date.now() + 2 * 60000 });
+    eq(ord(g.order.id).status, 'processing', 'a non-JSON status answer leaves the order as it was');
+    fake.garbleStatus = false;
+    await run({ nowMs: Date.now() + 4 * 60000 });
+    eq(ord(g.order.id).status, 'delivered', 'and it is delivered once Kinguin answers properly');
     fake.createMode = 'mismatch';
     const m = gs.buy(db, U('usr_01'), card.id, { requestKey: rk(), req: from('US') });
     await run();
