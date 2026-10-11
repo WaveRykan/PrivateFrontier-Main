@@ -2215,8 +2215,9 @@ async function handle(ctx){
         if(content.length>2000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Message is too long.')),true;
       }
     }catch(e){return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(e.message||'Attachment upload failed.')),true}
-    supportMessage(r,{user:auth.user,role:require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id?'staff':'user',content,attachments});
-    if(require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id)notify(db,r.userId,'ticket_reply','Support replied','Staff replied to '+r.id+'.','/support/'+r.id);
+    const staffReply=require('./roles').can(db,auth.user,'support')&&!supportHelpers.isTicketOwner(r,auth.user);
+    supportMessage(r,{user:auth.user,role:staffReply?'staff':'user',content,attachments});
+    if(staffReply)notify(db,r.userId,'ticket_reply','Support replied','Staff replied to '+r.id+'.','/support/'+r.id);
     else for(const admin of require('./roles').staffWith(db,'support'))notify(db,admin.id,'ticket_reply','Player replied to support','@'+auth.user.username+' replied to '+r.id+'.','/support/'+r.id);
     audit(db,{actorUserId:auth.user.id,action:'support_reply',targetType:'support',targetId:r.id,meta:{attachmentCount:attachments.length}});saveDb(db);return redirect(res,'/support/'+r.id),true;
   }
@@ -2224,7 +2225,7 @@ async function handle(ctx){
   if(req.method==='POST'&&supportClaim){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===supportClaim[1]);
-    if(!r||supportHelpers.discordOnly(r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
+    if(!r||!supportHelpers.websiteAccess(db,auth.user,r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
     const previousClaim=r.claimedByDiscordId||null;
     if(previousClaim&&previousClaim!==(auth.user.discordId||('web:'+auth.user.id))&&!require('./roles').can(db,auth.user,'ticket_takeover'))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Another staff member already claimed this ticket. Taking it over needs the Take over tickets permission.')),true;
     r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);
@@ -2266,7 +2267,7 @@ async function handle(ctx){
   const supportEmergency=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/emergency$/);
   if(req.method==='POST'&&supportEmergency){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    const r=db.supportRequests.find(x=>x.id===supportEmergency[1]&&x.userId===auth.user.id&&!x.discordOnly);
+    const r=db.supportRequests.find(x=>x.id===supportEmergency[1]&&supportHelpers.isTicketOwner(x,auth.user));
     if(!r||!['resolved','closed'].includes(String(r.status||'').toLowerCase()))return redirect(res,'/support?msg='+encodeURIComponent('Emergency escalation is unavailable.')),true;
     const resolvedAt=new Date(r.resolvedAt||0).getTime();
     if(!Number.isFinite(resolvedAt)||resolvedAt<=0||Date.now()>resolvedAt+30000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('The 30-second Emergency Escalation window has expired. Use Request Reopen for normal follow-up.')),true;
@@ -2281,7 +2282,7 @@ async function handle(ctx){
   const supportCancel=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/cancel$/);
   if(req.method==='POST'&&supportCancel){
     const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportCancel[1]);
-    if(!r||r.userId!==auth.user.id||supportHelpers.discordOnly(r))return redirect(res,'/support'),true;
+    if(!r||!supportHelpers.isTicketOwner(r,auth.user))return redirect(res,'/support'),true;
     if(String(r.status)!=='open'||r.claimedByDiscordId)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A staff member already took this ticket, so it cannot be cancelled. Reply to them instead.')),true;
     r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory='Cancelled by player';r.resolutionReason='The player cancelled this ticket before staff claimed it.';r.cancelledByPlayerAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
     supportMessage(r,{user:auth.user,role:'user',kind:'system',content:'Ticket cancelled by the player before it was claimed.'});
@@ -2292,6 +2293,28 @@ async function handle(ctx){
   const supportResolve=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
   if(req.method==='POST'&&supportResolve){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),rawCategory=String(body.resolutionCategory||'').trim(),category=supportResolutionCategories.find(x=>x.toLowerCase()===rawCategory.toLowerCase()),reason=String(body.resolutionReason||'').trim();if(!category)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Choose a valid resolution category.')),true;if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});snapshotSupportTranscript(db,r);saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
+  }
+  // Staff decide a player's reopen request on the website too (the same rules as the Discord
+  // review card). The decision reaches the Discord room as a system message and a state update,
+  // and TokenBlox Bot marks the Discord review card as decided (reopenRequest.discordReviewClosedAt).
+  const supportReopenDecision=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reopen-(approve|deny)$/);
+  if(req.method==='POST'&&supportReopenDecision){
+    const auth=requirePermission(req,res,db,'support');if(!auth)return true;
+    const r=db.supportRequests.find(x=>x.id===supportReopenDecision[1]);
+    if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return redirect(res,'/admin/support'),true;
+    if(r.reopenRequest?.status!=='pending')return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('There is no reopen request waiting for a decision.')),true;
+    if(supportHelpers.isTicketOwner(r,auth.user))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Another staff member must decide your own reopen request.')),true;
+    const body=await parseBody(req),decision=supportReopenDecision[2]==='approve'?'approved':'denied',note=String(body.note||'').trim();
+    if(decision==='denied'&&note.length<5)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Give a short reason when denying a reopen request.')),true;
+    if(note.length>1000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Review note is too long.')),true;
+    const actorDiscordId=auth.user.discordId||('web:'+auth.user.id);
+    Object.assign(r.reopenRequest,{status:decision,reviewedByDiscordId:actorDiscordId,reviewedByUserId:auth.user.id,reviewedAt:now(),decisionNote:note||null});
+    if(decision==='approved'){r.status='open';r.claimClockAt=now();r.claimedByDiscordId=null;r.claimedAt=null;r.resolvedAt=null;r.resolvedByDiscordId=null;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null}
+    supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:decision==='approved'?'Reopen request approved by @'+auth.user.username+(note?': '+note:'.')+' The ticket is open again.':'Reopen request denied by @'+auth.user.username+': '+note});
+    r.discordStateVersion=Number(r.discordStateVersion||0)+1;r.discordQueueVersion=Number(r.discordQueueVersion||0)+1;r.updatedAt=now();
+    notify(db,r.userId,'ticket_reopen',decision==='approved'?'Reopen approved':'Reopen denied',decision==='approved'?'Your support ticket has been reopened.':('Your reopen request was denied: '+note),'/support/'+r.id);
+    audit(db,{actorUserId:auth.user.id,actorDiscordId:auth.user.discordId||null,action:'support_reopen_'+decision,targetType:'support',targetId:r.id,after:{note:note||null,source:'website'}});
+    saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(decision==='approved'?'Reopen approved: the ticket is open again.':'Reopen request denied.')),true;
   }
   const transcript=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/transcript$/);
   if(req.method==='GET'&&transcript){
@@ -2342,7 +2365,7 @@ async function handle(ctx){
 
   const feedback=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/feedback$/);
   if(req.method==='POST'&&feedback){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===feedback[1]&&x.userId===auth.user.id&&!x.discordOnly);if(!r||!['resolved','closed'].includes(String(r.status))||r.feedback)return redirect(res,'/support'),true;const body=await parseBody(req);r.feedback={resolved:String(body.resolved)==='yes',rating:[1,2,3,4,5].includes(Number(body.rating))?Number(body.rating):null,createdAt:now()};audit(db,{actorUserId:auth.user.id,action:'support_feedback',targetType:'support',targetId:r.id,after:r.feedback});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Thanks for the feedback.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===feedback[1]&&supportHelpers.isTicketOwner(x,auth.user));if(!r||!['resolved','closed'].includes(String(r.status))||r.feedback)return redirect(res,'/support'),true;const body=await parseBody(req);r.feedback={resolved:String(body.resolved)==='yes',rating:[1,2,3,4,5].includes(Number(body.rating))?Number(body.rating):null,createdAt:now()};audit(db,{actorUserId:auth.user.id,action:'support_feedback',targetType:'support',targetId:r.id,after:r.feedback});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Thanks for the feedback.')),true;
   }
   const supportMessages=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
   if(req.method==='GET'&&supportMessages){

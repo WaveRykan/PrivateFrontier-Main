@@ -3,13 +3,12 @@
 // sends Discord's file links; those links expire, so the website keeps its own copy. The copy is
 // made by the server tick (`sync`), never inside a request, with the same file checks as website
 // uploads (type list and file signature), and served only through /support-files/<id> to the
-// people who may see the ticket. Discord-only tickets are never shown on the website, so their
-// files are not copied.
+// people who may see the ticket. Every ticket is shown on the website, so every ticket's files are
+// copied.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { DATA_DIR, id } = require('./store');
-const { discordOnly } = require('./support');
 
 const DISCORD_CDN = /^https:\/\/(cdn\.discordapp\.com|media\.discordapp\.net)\//i;
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -24,7 +23,6 @@ function fetchUrl(url) {
 function pendingFiles(db) {
   const out = [];
   for (const request of db.supportRequests || []) {
-    if (discordOnly(request)) continue;
     for (const message of request.messages || []) {
       if (message.source !== 'discord') continue;
       for (const a of message.attachments || []) {

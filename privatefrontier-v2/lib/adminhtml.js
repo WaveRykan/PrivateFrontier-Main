@@ -83,10 +83,10 @@ function attentionItems(db, nowMs = Date.now(), user = null) {
     const names = matchPlayerIds(m).map((id) => '@' + (player(db, id)?.username || '?'));
     items.push({ tone: 'bad', title: m.status === 'disputed' ? 'Match dispute' : 'Match needs a staff decision', text: `${m.mode} · ${m.region} · ${m.free ? 'Free' : money(m.entryCents)} · ${names.join(' vs ')}`, href: '/matches/' + m.id, action: 'Review' });
   }
-  // Discord-only tickets never show here; claimed tickets only for those who may see them.
-  for (const r of (db.supportRequests || []).filter(support.isOpenTicket).filter((x) => user ? support.websiteAccess(db, user, x) : !support.discordOnly(x))) {
+  // Claimed tickets only for those who may see them.
+  for (const r of (db.supportRequests || []).filter(support.isOpenTicket).filter((x) => !user || support.websiteAccess(db, user, x))) {
     const stage = support.ticketStage(r);
-    const who = '@' + (player(db, r.userId)?.username || 'player');
+    const who = support.requesterLabel(db, r);
     if (stage === 'escalated') items.push({ tone: 'bad', title: 'Escalated ticket', text: `${r.categoryLabel || 'Support'} · ${who}`, href: '/support/' + r.id, action: 'Open' });
     else if (support.isOverdue(r, nowMs)) items.push({ tone: 'warn', title: stage === 'new' ? 'Unclaimed ticket' : 'Player waiting on staff', text: `${r.categoryLabel || 'Support'} · ${who} · ${stage === 'new' ? 'opened' : 'last reply'} ${ago(support.waitingSince(r), nowMs)}`, href: '/support/' + r.id, action: stage === 'new' ? 'Claim' : 'Reply' });
   }
@@ -163,8 +163,8 @@ function overviewLive(db, user, nowMs = Date.now()) {
   const pendingTokens = (db.tokenPurchaseRequests || []).filter((r) => r.status === 'pending');
   const attention = attentionItems(db, nowMs, user);
   const upcoming = (db.tournaments || []).filter((tr) => ['open', 'full', 'checkin', 'running'].includes(tr.status)).slice().sort((a, b) => Date.parse(a.startsAt || a.createdAt || 0) - Date.parse(b.startsAt || b.createdAt || 0)).slice(0, 5);
-  // Rows about a ticket this staff member cannot open on the website (Discord-only, or claimed by
-  // someone else) are left out, so the feed never points at it.
+  // Rows about a ticket this staff member cannot open on the website (claimed by someone else)
+  // are left out, so the feed never points at it.
   const recentAudit = [];
   for (let i = (db.auditLog || []).length - 1; i >= 0 && recentAudit.length < 12; i--) {
     const row = db.auditLog[i];
@@ -493,7 +493,7 @@ function supportQueuePage(db, user, message = '', filters = {}) {
   const mine = Boolean(filters.mine);
   const myClaim = (r) => r.claimedByDiscordId && (r.claimedByDiscordId === user.discordId || r.claimedByDiscordId === 'web:' + user.id);
   const all = (db.supportRequests || []).filter((r) => support.websiteAccess(db, user, r));
-  const matchesQuery = (r) => !q || [r.id, r.categoryLabel, r.details, r.matchId, player(db, r.userId)?.username].some((v) => String(v || '').toLowerCase().includes(q));
+  const matchesQuery = (r) => !q || [r.id, r.categoryLabel, r.details, r.matchId, player(db, r.userId)?.username, r.discordUsername].some((v) => String(v || '').toLowerCase().includes(q));
   const inStage = (r, key) => key === 'active' ? support.isOpenTicket(r) : support.ticketStage(r) === key;
   const counts = {};
   for (const key of stages) counts[key] = all.filter((r) => inStage(r, key) && matchesQuery(r) && (!mine || myClaim(r))).length;
@@ -523,7 +523,7 @@ function supportQueuePage(db, user, message = '', filters = {}) {
     const vipRow = require('./shop').isVip(requester);
     return `<article class="ticket-row ${overdue ? 'overdue' : ''}${vipRow ? ' vip-ticket' : ''}">
       <span class="ticket-stage ${s}">${esc(support.STAGE_LABELS[s])}</span>
-      <div class="ticket-row-main"><b>${vipRow ? '<em class="vip-badge" title="VIP · priority support">VIP</em> ' : ''}${esc(r.categoryLabel || r.category || 'Support')} · @${esc(requester?.username || 'unknown')}</b><small>${esc(String(r.details || '').slice(0, 140))}</small></div>
+      <div class="ticket-row-main"><b>${vipRow ? '<em class="vip-badge" title="VIP · priority support">VIP</em> ' : ''}${esc(r.categoryLabel || r.category || 'Support')} · ${esc(support.requesterLabel(db, r))}</b><small>${esc(String(r.details || '').slice(0, 140))}</small></div>
       <div class="ticket-row-meta"><b>${{ new: 'Opened', on_hold: 'On hold', waiting_staff: 'Player wrote', waiting_player: 'Staff replied', escalated: 'Escalated', resolved: 'Resolved' }[s]} ${t(support.waitingSince(r), 'relative')}</b><small>${claimer ? 'Handled by ' + esc(claimer) : 'Unclaimed'}${support.unclaimedClosesAt(r) ? ' · closes in ' + base.countdown(new Date(support.unclaimedClosesAt(r)).toISOString(), 'a moment') : ''}${r.matchId ? ` · <a href="/matches/${esc(r.matchId)}">match</a>` : ''}${overdue ? ' · <em class="danger-text">overdue</em>' : ''}${pending ? ` · ${pending} not in Discord yet` : ''}${!(r.discordChannelId || r.discordThreadId) && support.isOpenTicket(r) ? ' · no Discord room yet' : ''}</small></div>
       <div class="ticket-row-actions">${s === 'new' || s === 'on_hold' ? `<form method="post" action="/support/${esc(r.id)}/claim"><button class="secondary small" type="submit">Claim</button></form>${roles.can(db, user, 'ticket_tools') ? `<form method="post" action="/support/${esc(r.id)}/${s === 'on_hold' ? 'unhold' : 'hold'}"><input type="hidden" name="returnTo" value="queue"><button class="ghost small" type="submit">${s === 'on_hold' ? 'Remove hold' : 'On hold'}</button></form>` : ''}` : ''}<a class="button primary small" href="/support/${esc(r.id)}">Open</a></div>
     </article>`;

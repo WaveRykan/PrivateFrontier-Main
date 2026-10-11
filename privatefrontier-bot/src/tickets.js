@@ -22,6 +22,14 @@ function validMatchLink(value, websiteUrl) {
   }
 }
 
+// Which Discord messages belong to a ticket conversation: only messages in a ticket room
+// (ticket-, resolved- or emergency- text rooms) or an old ticket thread; the website then checks
+// that the room is linked to a ticket. Messages anywhere else (#general and every other channel)
+// are never sent to the website.
+function isTicketConversation({ isText = false, isThread = false, name = '' } = {}) {
+  return Boolean(isThread) || (Boolean(isText) && /^(ticket|resolved|emergency)-/.test(String(name || '')));
+}
+
 // The three ticket queue rooms are for staff only: @everyone cannot see them; the staff role,
 // the higher-ups role and the bot can. Only these entries are changed; every other permission
 // on the room stays as the server set it. Each entry is [id, permissions, 'role' | 'member'], in
@@ -63,4 +71,4 @@ function sentLog(dataDir, { limit = 2000, maxAgeMs = 7 * 86400000 } = {}) {
   };
 }
 
-module.exports = { siteHosts, validMatchLink, queueRoomOverwrites, sentLog };
+module.exports = { siteHosts, validMatchLink, isTicketConversation, queueRoomOverwrites, sentLog };

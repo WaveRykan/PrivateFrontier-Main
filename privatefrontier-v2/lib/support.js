@@ -36,23 +36,55 @@ function ticketGroup(category) {
   for (const [key, g] of Object.entries(QUEUE_GROUPS)) if (g.categories.includes(String(category || ''))) return key;
   return 'system';
 }
-// Owner decisions (October 2026). Matchmaking tickets are the only website tickets: they need a
-// TokenBlox match link and stay synced between the website and Discord. Every other type is a
-// Discord-only ticket (`discordOnly`): it is handled in Discord and never shown on the website.
-const SYNCED_CATEGORIES = QUEUE_GROUPS.matchmaking.categories;
-function syncedCategory(category) { return SYNCED_CATEGORIES.includes(String(category || '')); }
-function discordOnly(request) { return Boolean(request && request.discordOnly); }
-// Who may see a ticket on the website: never a Discord-only ticket; the player who opened it;
-// while unclaimed, staff with Support (the queue); once claimed, only the claimer, the owner and
-// staff the owner gave Take over tickets (they can take it over).
+// Every ticket is synced between the website and Discord, whatever its category (owner
+// decision, October 2026): a ticket opened in Discord shows in the website's staff queue, and a
+// ticket opened on the website gets its Discord queue card and room. Match categories still need
+// a verified TokenBlox match link; no other category needs one.
+const MATCH_CATEGORIES = QUEUE_GROUPS.matchmaking.categories;
+function matchCategory(category) { return MATCH_CATEGORIES.includes(String(category || '')); }
+// The player a ticket belongs to: the website account it was opened with, or (for a ticket opened
+// in Discord by someone without a website account) the account later signed in with that same
+// Discord ID. Website accounts are only made by signing in with Discord, so the Discord ID is the
+// player. Without such an account the player has no website access until they sign in.
+function isTicketOwner(request, user) {
+  if (!request || !user) return false;
+  if (request.userId) return request.userId === user.id;
+  return Boolean(user.discordId && request.discordUserId && String(request.discordUserId) === String(user.discordId));
+}
+// Who may see a ticket on the website: the player it belongs to; while unclaimed, staff with
+// Support (the queue); once claimed, only the claimer, the owner and staff the owner gave Take
+// over tickets (they can take it over).
 function websiteAccess(db, user, request) {
-  if (!request || !user || discordOnly(request)) return false;
-  if (request.userId && request.userId === user.id) return true;
+  if (!request || !user) return false;
+  if (isTicketOwner(request, user)) return true;
   const roles = require('./roles');
   if (!roles.can(db, user, 'support')) return false;
   if (roles.isOwner(user) || !request.claimedByDiscordId) return true;
   if (request.claimedByDiscordId === user.discordId || request.claimedByDiscordId === 'web:' + user.id) return true;
   return roles.can(db, user, 'ticket_takeover');
+}
+// How staff pages name the person who opened a ticket: their website username, or their
+// Discord name when they have no website account yet.
+function requesterLabel(db, request) {
+  const user = request?.userId ? (db.users || []).find((u) => u.id === request.userId) : null;
+  if (user) return '@' + user.username;
+  const name = String(request?.discordUsername || '').trim();
+  return name ? name + ' (Discord · no website account)' : 'Discord member (no website account)';
+}
+// Tickets opened in Discord before the player had a website account join that account when it
+// is made (sign-in with the same Discord ID). Returns how many tickets were attached.
+function attachTicketsToAccount(db, user) {
+  if (!user || !user.discordId) return 0;
+  let n = 0;
+  for (const request of db.supportRequests || []) {
+    if (request.userId || String(request.discordUserId || '') !== String(user.discordId)) continue;
+    request.userId = user.id;
+    for (const message of request.messages || []) {
+      if (!message.authorUserId && message.authorRole === 'user' && String(message.authorDiscordId || '') === String(user.discordId)) message.authorUserId = user.id;
+    }
+    n++;
+  }
+  return n;
 }
 // A TokenBlox match link from Discord: only this site's own address (PUBLIC_URL, tokenblox.site)
 // and the path /matches/mat_…; anything else is not a TokenBlox match link.
@@ -138,7 +170,7 @@ function staffNameForDiscordId(db, discordId) {
   return user ? '@' + user.username : 'Discord staff';
 }
 
-module.exports = { SYNCED_CATEGORIES, syncedCategory, discordOnly, websiteAccess, siteHosts, siteMatchId,
+module.exports = { MATCH_CATEGORIES, matchCategory, isTicketOwner, websiteAccess, requesterLabel, attachTicketsToAccount, siteHosts, siteMatchId,
   QUEUE_GROUPS,
   ticketGroup,
   inQueue,

@@ -745,16 +745,16 @@ async function page(who, pathname, expected = 200, check = null) {
     const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     const staffDiscord = readLive().users.find((u) => u.id === ids.admin.id)?.discordId || '200000000000000002';
     const owners = { fresh: ids.fresh.id, mod: ids.mod.id, helper: ids.helper.id };
-    // Discord-only tickets (everything except matchmaking) are opened through TokenBlox Bot.
+    // Tickets opened through TokenBlox Bot (every category is synced with the website).
     const openDiscordTicket = async (who, category, details) => {
       const discordId = readLive().users.find((u) => u.id === owners[who])?.discordId;
       const made = await request('POST', '/api/bot/support/create', { headers: auth, json: { discordId, discordUsername: who, category, details, requestKey: 'test:' + who + ':' + category } });
       const t = readLive().supportRequests.find((r) => r.id === (JSON.parse(made.body).request || {}).id);
-      if (!t || !t.discordOnly) throw new Error('could not open a Discord-only ' + category + ' ticket as ' + who + ': ' + made.status + ' ' + made.body.slice(0, 200));
+      if (!t || t.userId !== owners[who]) throw new Error('could not open a Discord ' + category + ' ticket as ' + who + ': ' + made.status + ' ' + made.body.slice(0, 200));
       return t;
     };
     const openTicket = async (who, category, details) => {
-      const made = await request('POST', '/support', { who, form: { category, details, matchLink: require('../lib/support').syncedCategory(category) ? '/matches/' + ids.settled : '' } });
+      const made = await request('POST', '/support', { who, form: { category, details, matchLink: require('../lib/support').matchCategory(category) ? '/matches/' + ids.settled : '' } });
       const t = readLive().supportRequests.filter((r) => r.userId === owners[who] && r.status === 'open' && !r.claimedByDiscordId && r.details === details).pop();
       if (!t) throw new Error('could not open a ' + category + ' ticket as ' + who + ': ' + decodeURIComponent(made.headers.location || ''));
       return t;

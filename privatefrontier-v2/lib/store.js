@@ -263,13 +263,20 @@ function normalizeDb(db) {
     if (!user.referralCode) user.referralCode = ('TB' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();
   }
 
+  let usersByDiscordId = null;
   for (const request of db.supportRequests) {
     if (!Array.isArray(request.messages)) request.messages = [];
-    // Owner decision (October 2026): tickets opened in Discord that are not matchmaking tickets
-    // are Discord-only and never shown on the website (lib/support.js discordOnly).
-    if (request.discordOnly === undefined) {
-      const initial = request.messages.find((m) => m.kind === 'initial');
-      request.discordOnly = Boolean(initial && initial.source === 'discord' && !require('./support').syncedCategory(request.category));
+    // Every ticket is synced with the website now (owner decision, October 2026): the old
+    // Discord-only marker is dropped, and a ticket opened in Discord by a player who has a
+    // website account belongs to that account (lib/support.js attachTicketsToAccount).
+    if ('discordOnly' in request) delete request.discordOnly;
+    if (!request.userId && request.discordUserId) {
+      if (!usersByDiscordId) { usersByDiscordId = new Map(); for (const u of db.users) if (u.discordId) usersByDiscordId.set(String(u.discordId), u); }
+      const owner = usersByDiscordId.get(String(request.discordUserId));
+      if (owner) {
+        request.userId = owner.id;
+        for (const message of request.messages) if (!message.authorUserId && message.authorRole === 'user' && String(message.authorDiscordId || '') === String(owner.discordId)) message.authorUserId = owner.id;
+      }
     }
     if (!request.status) request.status = 'open';
     if (request.status === 'closed') request.status = 'resolved';

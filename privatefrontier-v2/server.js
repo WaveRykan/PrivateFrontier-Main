@@ -442,6 +442,8 @@ function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = tru
   user.discordVerifiedAt = now();
   user.lastSeenAt = now();
   rememberUserIp(user, requestIp);
+  // Tickets this player opened in Discord before having a website account join the account now.
+  require('./lib/support').attachTicketsToAccount(db, user);
 
   return { user, created };
 }
@@ -931,27 +933,33 @@ async function handler(req, res) {
       if (!discordId || !/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
       if (requestKey) {
         const again = db.supportRequests.find((r) => r.requestKey === requestKey && r.discordUserId === discordId);
-        if (again) return sendJson(res, 200, { request: { id: again.id, categoryLabel: again.categoryLabel, status: again.status, discordOnly: supportLib.discordOnly(again) }, repeated: true });
+        if (again) return sendJson(res, 200, { request: { id: again.id, categoryLabel: again.categoryLabel, status: again.status }, repeated: true });
       }
       if (!categoryInfo) return sendJson(res, 400, { message: 'Unknown support category.' });
       if (details.length < 2 || details.length > 3500) return sendJson(res, 400, { message: 'Support details are invalid.' });
       if (evidenceUrl && !validStreamableUrl(evidenceUrl)) return sendJson(res, 400, { message: 'Evidence must be a Streamable link.' });
 
-      // Matchmaking tickets are synced with the website, so the link and the account must check
-      // out: a link to a TokenBlox match on this site, from the Discord account a player of that
-      // match signs in with. Every other type is a Discord-only ticket (no website account needed).
-      const synced = supportLib.syncedCategory(category);
+      // Every ticket is synced with the website (staff queue, replies, files, status). Match
+      // tickets also need the link and the account to check out: a link to a TokenBlox match on
+      // this site, from the Discord account a player of that match signs in with. No other type
+      // needs a match link or a website account; no website account is ever made here.
+      const needsMatch = supportLib.matchCategory(category);
       const MATCH_HELP = 'Paste the link of a TokenBlox match you played (https://tokenblox.site/matches/mat_…), from the Discord account you sign in to TokenBlox with.';
       const user = db.users.find((u) => u.discordId === discordId) || null;
       if (user?.bannedAt) return sendJson(res, 403, { message: 'TokenBlox access is restricted for this user.' });
       let match = null;
-      if (synced) {
+      if (needsMatch) {
         const matchId = supportLib.siteMatchId(rawMatchLink);
         if (!matchId) return sendJson(res, 400, { message: 'This ticket type needs a TokenBlox match link. ' + MATCH_HELP });
         match = db.matches.find((m) => m.id === matchId);
         if (!match) return sendJson(res, 404, { message: 'That TokenBlox match does not exist. ' + MATCH_HELP });
         if (!user) return sendJson(res, 403, { message: 'This Discord account is not linked to a TokenBlox account. Sign in at TokenBlox with this Discord account first. ' + MATCH_HELP });
         if (!v9._test.matchPlayerIds(match).includes(user.id) && !user.isAdmin) return sendJson(res, 403, { message: 'Your TokenBlox account did not play in that match. ' + MATCH_HELP });
+      } else if (rawMatchLink && user) {
+        // An optional match link on another category (a bug, a general question) is kept only when
+        // it is a match this player played; otherwise it is left out and never blocks the ticket.
+        const optional = db.matches.find((m) => m.id === supportLib.siteMatchId(rawMatchLink));
+        if (optional && (v9._test.matchPlayerIds(optional).includes(user.id) || user.isAdmin)) match = optional;
       }
       {
         // One open ticket at a time per person (website or Discord); a new one 15 seconds after the last one closed.
@@ -963,8 +971,7 @@ async function handler(req, res) {
 
       const request = {
         id: id('sup'),
-        userId: synced ? user.id : null,
-        discordOnly: !synced,
+        userId: user ? user.id : null,
         requestKey,
         discordUserId: discordId,
         discordUsername,
@@ -994,7 +1001,7 @@ async function handler(req, res) {
         updatedAt: now()
       };
       createSupportMessage(request, {
-        authorUserId: synced ? user.id : null,
+        authorUserId: user ? user.id : null,
         authorDiscordId: discordId,
         authorName: discordUsername,
         authorRole: 'user',
@@ -1004,11 +1011,10 @@ async function handler(req, res) {
         discordDeliveredAt: now()
       });
       db.supportRequests.push(request);
-      // Discord-only tickets are handled in Discord (their queue card); they never reach the website.
-      if (synced) for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_new', 'New support ticket', request.categoryLabel + ' · ' + request.id, '/support/' + request.id);
-      audit(db, { actorDiscordId: discordId, action: 'support_created', targetType: 'support', targetId: request.id, after: { category, matchId: request.matchId, source: 'discord', discordOnly: !synced } });
+      for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_new', 'New support ticket', request.categoryLabel + ' · ' + supportLib.requesterLabel(db, request) + ' · from Discord', '/support/' + request.id);
+      audit(db, { actorDiscordId: discordId, action: 'support_created', targetType: 'support', targetId: request.id, after: { category, matchId: request.matchId, source: 'discord', websiteAccount: Boolean(user) } });
       saveDb(db);
-      return sendJson(res, 201, { request: { id: request.id, categoryLabel: request.categoryLabel, status: request.status, discordOnly: !synced } });
+      return sendJson(res, 201, { request: { id: request.id, categoryLabel: request.categoryLabel, status: request.status } });
     }
 
     if (req.method === 'GET' && pathname === '/api/bot/support/outbox') {
@@ -1061,6 +1067,11 @@ async function handler(req, res) {
         .filter((request) => request.reopenRequest?.status === 'pending' && !request.reopenRequest.discordReviewMessageId)
         .slice(0, 50)
         .map((request) => ({ request: supportBotView(db, request) }));
+      // Reopen requests decided on the website: their Discord review card is marked as decided.
+      const reopenReviewUpdates = db.supportRequests
+        .filter((request) => request.reopenRequest && request.reopenRequest.status !== 'pending' && request.reopenRequest.discordReviewMessageId && !request.reopenRequest.discordReviewClosedAt)
+        .slice(0, 50)
+        .map((request) => ({ request: supportBotView(db, request), decision: request.reopenRequest.status, note: request.reopenRequest.decisionNote || '', reviewer: supportLib.staffNameForDiscordId(db, request.reopenRequest.reviewedByDiscordId) || 'staff' }));
 
       const queue = db.supportRequests
         .filter((r) => supportLib.inQueue(r) && !r.discordQueueMessageId)
@@ -1078,7 +1089,7 @@ async function handler(req, res) {
       let discordBox = { mode: 'off', posts: [], edits: [] };
       try { discordBox = discordSync.outbox(db); if (discordBox.changed) saveDb(db); } catch (err) { console.error('[discord outbox]', err?.message || err); }
       const { changed: _discordChanged, ...discordOut } = discordBox;
-      return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests, discord: discordOut });
+      return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests, reopenReviewUpdates, discord: discordOut });
     }
 
     // ---- Discord giveaway / tournament announcements and buttons (lib/discord.js) ----
@@ -1238,7 +1249,7 @@ async function handler(req, res) {
         // Not staff and not the player: kept in the transcript, nobody is told staff replied.
       } else if (message.authorRole === 'staff') {
         notify(db, request.userId, 'ticket_reply', 'New support reply', (message.authorName || 'Staff') + ' replied to ' + request.id + '.', '/support/' + request.id);
-      } else if (!request.discordOnly) {
+      } else {
         for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_reply', 'Player replied to support', '@' + (message.authorName || 'Player') + ' replied to ' + request.id + '.', '/support/' + request.id);
       }
       audit(db, { actorUserId: authorStaff?.id || null, actorDiscordId: message.authorDiscordId || null, action: 'support_discord_message', targetType: 'support', targetId: request.id, meta: { authorRole: message.authorRole, verifiedStaff, attachmentCount: attachments.length } });
@@ -1441,7 +1452,7 @@ async function handler(req, res) {
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
       if (status === 'resolved' && actorRole === 'staff') notify(db, request.userId, 'ticket_resolved', 'Support ticket resolved', (request.resolutionCategory || 'Resolved') + ': ' + (request.resolutionReason || ''), '/support/' + request.id);
-      if (status === 'escalated' && !request.discordOnly) for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_emergency', 'Emergency support escalation', request.id + ' needs higher-level review.', '/support/' + request.id);
+      if (status === 'escalated') for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_emergency', 'Emergency support escalation', request.id + ' needs higher-level review.', '/support/' + request.id);
       audit(db, { actorUserId: staffActor?.id || null, actorDiscordId, action: 'support_status_' + status, targetType: 'support', targetId: request.id, after: { status, resolutionCategory: request.resolutionCategory, resolutionReason: request.resolutionReason } });
       if (status === 'resolved') snapshotSupportTranscript(db, request);
       saveDb(db);
@@ -1507,7 +1518,7 @@ async function handler(req, res) {
       };
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
-      if (!request.discordOnly) for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_reopen', 'Reopen request pending', request.id + ' needs review.', '/support/' + request.id);
+      for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_reopen', 'Reopen request pending', request.id + ' needs review.', '/support/' + request.id);
       audit(db, { actorDiscordId: requestedByDiscordId, action: 'support_reopen_requested', targetType: 'support', targetId: request.id, after: { reason, whatChanged } });
       saveDb(db);
       return sendJson(res, 201, { request: supportBotView(db, request) });
@@ -1521,6 +1532,15 @@ async function handler(req, res) {
       request.reopenRequest.discordReviewChannelId = String(body.channelId || '');
       request.reopenRequest.discordReviewMessageId = String(body.messageId || '');
       request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const reopenReviewDone = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/reopen-review-done$/);
+    if (req.method === 'POST' && reopenReviewDone) {
+      const request = db.supportRequests.find((r) => r.id === reopenReviewDone[1]);
+      if (!request || !request.reopenRequest || request.reopenRequest.status === 'pending') return sendJson(res, 404, { message: 'Decided reopen request not found.' });
+      request.reopenRequest.discordReviewClosedAt = request.reopenRequest.discordReviewClosedAt || now();
       saveDb(db);
       return sendJson(res, 200, { ok: true });
     }
@@ -1545,6 +1565,8 @@ async function handler(req, res) {
       request.reopenRequest.reviewedByDiscordId = reviewerDiscordId;
       request.reopenRequest.reviewedAt = now();
       request.reopenRequest.decisionNote = note || null;
+      // Decided from the Discord review card itself: the bot updates that card right away.
+      request.reopenRequest.discordReviewClosedAt = now();
 
       if (decision === 'approved') {
         request.status = 'open';
@@ -2263,12 +2285,11 @@ async function handler(req, res) {
     void latest;
 
     const supportLib = require('./lib/support');
-    // Only matchmaking tickets are opened on the website (owner decision, October 2026); every
-    // other type is opened in Discord. A full link must point to this site.
+    // Every category can be opened on the website (and gets its Discord queue card and room).
+    // Match categories need a TokenBlox match the player played; a full link must point to this site.
     let linkHost = ''; try { linkHost = /^https?:\/\//i.test(rawMatchLink) ? new URL(rawMatchLink).hostname.toLowerCase() : ''; } catch { linkHost = '?'; }
     const foreignLink = Boolean(linkHost) && !supportLib.siteHosts().has(linkHost) && linkHost !== String(req.headers.host || '').split(':')[0].toLowerCase();
-    let invalid = categoryInfo && !supportLib.syncedCategory(category) ? 'Open this kind of ticket in our Discord server: only match tickets are opened on the website.'
-      : !categoryInfo ? 'Choose a valid support category.'
+    let invalid = !categoryInfo ? 'Choose a valid support category.'
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
       : details.length > 3500 ? 'Support details are too long.'
       : !validStreamableUrl(evidenceUrl) ? 'Evidence must be a Streamable link (streamable.com).'
@@ -2290,7 +2311,8 @@ async function handler(req, res) {
     }
 
     // One open ticket at a time.
-    if (!invalid && openCount) invalid = openRequests.some((r) => supportLib.discordOnly(r)) ? 'You already have an open ticket in Discord. Use that one, or wait until it is closed before opening a new one.' : 'You already have an open ticket. Use that conversation, or wait until it is closed before opening a new one.';
+    const openInDiscord = openCount ? openRequests.find((r) => (r.messages || []).some((m) => m.kind === 'initial' && m.source === 'discord')) : null;
+    if (!invalid && openCount) invalid = openInDiscord ? 'You already have an open ticket that you opened in Discord (' + openInDiscord.id + '). Use that one, or wait until it is closed before opening a new one.' : 'You already have an open ticket. Use that conversation, or wait until it is closed before opening a new one.';
     if (!invalid && cooldownActive) invalid = 'Please wait ' + Math.ceil((15000 - (Date.now() - lastClosedMs)) / 1000) + ' seconds after your last ticket closed before opening a new one.';
     if (invalid) return send(res, 400, views.supportPage(db, auth.user, invalid, matchId));
 

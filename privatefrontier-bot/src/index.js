@@ -343,6 +343,10 @@ class PlatformApi {
     });
   }
 
+  supportReopenReviewDone(requestId) {
+    return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/reopen-review-done', { method: 'POST', body: '{}' });
+  }
+
   supportReopenReviewLink(requestId, channelId, messageId) {
     return this.request('/api/bot/support/' + encodeURIComponent(requestId) + '/reopen-review-link', {
       method: 'POST',
@@ -634,7 +638,7 @@ async function createConfirmedTicket(interaction, pending) {
       const syncedId = synced.request?.id || 'ticket';
 
       await sendGuildLog(interaction.guild, config, embed(
-        synced.request?.discordOnly ? 'Support ticket opened (Discord only)' : 'Synced support ticket opened',
+        'Synced support ticket opened',
         '**' + syncedId + '** • ' + category.label + '\nSubmitted by <@' + pending.userId + '>',
         COLORS.navy
       ));
@@ -1474,6 +1478,26 @@ async function syncSupportOutbox() {
       await api.supportStateDelivered(request.id, item.version).catch(() => {});
     }
 
+    // Reopen requests decided on the website: mark their Discord review card as decided.
+    for (const item of outbox.reopenReviewUpdates || []) {
+      const request = item.request || {};
+      const review = request.reopenRequest || {};
+      const guild = client.guilds.cache.get(request.guildId || GUILD_ID) || await client.guilds.fetch(request.guildId || GUILD_ID).catch(() => null);
+      if (!guild) continue;
+      const reviewRoom = review.discordReviewChannelId ? await guild.channels.fetch(review.discordReviewChannelId).catch(() => null) : null;
+      const reviewMessage = reviewRoom?.isTextBased() && review.discordReviewMessageId ? await reviewRoom.messages.fetch(review.discordReviewMessageId).catch(() => null) : null;
+      if (reviewMessage) {
+        const updated = reopenReviewEmbed(request).addFields({
+          name: 'Decision',
+          value: (item.decision === 'approved' ? '✅ APPROVED' : '❌ DENIED') + ' on the website by ' + truncate(item.reviewer || 'staff', 80) + (item.note ? '\n' + truncate(item.note, 900) : ''),
+          inline: false
+        });
+        const edited = await reviewMessage.edit({ embeds: [updated], components: [reopenReviewRow(request.id, true)] }).catch(() => null);
+        if (!edited) continue;
+      }
+      await api.supportReopenReviewDone(request.id).catch(() => {});
+    }
+
     for (const item of outbox.reopenRequests || []) {
       const request = item.request || {};
       const guild = client.guilds.cache.get(request.guildId || GUILD_ID) || await client.guilds.fetch(request.guildId || GUILD_ID).catch(() => null);
@@ -1847,9 +1871,8 @@ client.once('clientReady', () => {
 client.on('messageCreate', async message => {
   if (!api.enabled || message.author.bot || !message.guild || !message.channel?.isTextBased()) return;
 
-  const isLegacyThread = Boolean(message.channel.isThread?.());
-  const isTicketRoom = message.channel.type === ChannelType.GuildText && /^(ticket|resolved|emergency)-/.test(String(message.channel.name || ''));
-  if (!isLegacyThread && !isTicketRoom) return;
+  // Only ticket conversations sync; ordinary channels (#general and the rest) never do (src/tickets.js).
+  if (!tickets.isTicketConversation({ isText: message.channel.type === ChannelType.GuildText, isThread: Boolean(message.channel.isThread?.()), name: message.channel.name })) return;
 
   const content = String(message.content || '').trim();
   const attachments = [...message.attachments.values()].slice(0, 5).map(a => ({
