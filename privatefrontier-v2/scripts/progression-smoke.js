@@ -453,10 +453,26 @@ function playOneVsOne(db, a, b, winner) {
   assert.equal(progression.championships(db, 'usr_5'), 0);
   assert.equal(progression.championships(db, 'usr_2'), 1, 'the player who won keeps the title after leaving');
   assert.equal(progression.championships(db, 'usr_1'), 1);
+  // Social A1: the public profile's tournament history follows the rosters that played too, for
+  // the champion and the other teams alike.
+  const v9html = require('../lib/v9html');
+  db.users.push(user('usr_6', 'Foxtrot'));
+  db.teams[1].memberIds = ['usr_3', 'usr_6']; delete db.teams[1].roles.usr_4; db.teams[1].roles.usr_6 = 'member'; // Delta leaves Charlie Team, Foxtrot joins
+  const [delta, fox] = ['usr_4', 'usr_6'].map((uid) => db.users.find((u) => u.id === uid));
+  const history = (u) => (v9html.profilePage(db, alpha, u).match(/<section class="panel profile-tournament-history">[\s\S]*?<\/section>/) || [''])[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const profiles = () => {
+    assert.equal(history(echo), '', 'joining the champion team later adds no tournament to the profile');
+    assert.match(history(bravo), /1 championship .*Duo Cup.* CHAMPION/, 'the player who won and left keeps the championship');
+    assert.equal(history(fox), '', 'joining the runner-up team later adds nothing either');
+    assert.match(history(delta), /0 championships .*Duo Cup.* #2/, 'the runner-up who left keeps the entry');
+    assert.match(history(alpha), /1 championship .*CHAMPION/);
+  };
+  profiles();
   delete t.championPlayerIds; // completed before the roster was stored
   assert.equal(progression.championships(db, 'usr_5'), 0, 'older tournaments use the roster that played');
   assert.equal(progression.championships(db, 'usr_2'), 1);
-  void alpha; void bravo;
+  profiles();
+  void bravo;
 })();
 
 console.log('TokenBlox progression + challenge smoke tests passed');

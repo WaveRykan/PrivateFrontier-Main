@@ -2553,8 +2553,13 @@ async function handler(req, res) {
     if (!tournament) return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
     tournamentEngine.ensureTournament(tournament);
     const body = await parseBody(req);
-    const parsed = tournamentSettings.parseTournamentSettings(db, body, tournament);
     const back = '/tournaments/' + tournament.id;
+    // Staff who play leave its settings to others; once it has started (prizes can still
+    // change), nobody ranked below one of its players may change them either.
+    const started = !['open', 'full', 'checkin'].includes(String(tournament.status));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, started ? 'all' : [], 'change its settings');
+    if (conflict) return redirect(res, back + '?msg=' + encodeURIComponent(conflict) + '#staff');
+    const parsed = tournamentSettings.parseTournamentSettings(db, body, tournament);
     if (parsed.error) return redirect(res, back + '?msg=' + encodeURIComponent(parsed.error) + '#staff');
     const before = { title: tournament.title, prizeCents: tournament.prizeCents, prizeSplit: tournament.prizeSplit, maxEntrants: tournament.maxEntrants, format: tournament.format };
     // A refused edit changes nothing: the whole tournament is put back as it was (fundPrize
@@ -2637,6 +2642,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === reopenTournamentRegistration[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'reopen registration');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.reopenRegistration(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2649,6 +2656,8 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === scheduleTournament[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     const body = await parseBody(req);
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'change the start time');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const clearing = String(body.clear || '') === '1';
     const schedule = clearing ? { startsAt: null } : tournamentEngine.parseStartsAt(body);
     if (schedule.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(schedule.error));
@@ -2665,6 +2674,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === openTournamentCheckIn[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'open check-in');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.openCheckIn(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2676,6 +2687,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === startTournament[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'start it');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.startTournament(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2687,6 +2700,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === pauseTournament[1]);
     if (!tournament) return redirect(res, '/admin');
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'pause it');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.pauseTournament(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2698,6 +2713,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === resumeTournament[1]);
     if (!tournament) return redirect(res, '/admin');
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'resume it');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.resumeTournament(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2763,6 +2780,10 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === cancelTournament[1]);
     if (!tournament) return redirect(res, '/admin');
     const body = await parseBody(req);
+    // Cancelling undoes every result and releases the prize: never by staff who play, nor by
+    // anyone ranked below one of its players.
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, 'all', 'cancel it');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.cancelTournament(db, tournament, String(body.reason || ''), auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);

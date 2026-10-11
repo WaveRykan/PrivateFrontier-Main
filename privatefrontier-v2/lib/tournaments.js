@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const {
-  id, now, appendLedger, audit, notify, addMatchEvent, userStats
+  id, now, appendLedger, audit, notify, addMatchEvent, userStats, matchesOfTournament
 } = require('./store');
 
 const FORMAT_LABELS = {
@@ -1422,25 +1422,42 @@ function awardTournamentPrize(db, tournament) {
   releasePrize(db, tournament, 'Prize places not reached');
 }
 
+// The players each team played with in a tournament's matches (one pass, indexed).
+function playedRosters(db, tournament) {
+  const rosters = new Map();
+  for (const m of matchesOfTournament(db, tournament.id)) for (const [teamId, ids] of [[m.creatorTeamId, m.creatorPlayerIds], [m.joinerTeamId, m.joinerPlayerIds]]) {
+    if (!teamId) continue;
+    if (!rosters.has(teamId)) rosters.set(teamId, new Set());
+    for (const uid of ids || []) rosters.get(teamId).add(uid);
+  }
+  return rosters;
+}
+// The players of an entry once the tournament has started: a player entry is that player; a team
+// is the players who played for it in its tournament matches (or, with no match on record, its
+// registered players who are still on the team), never whoever joined the team later.
+function playedPlayerIds(db, tournament, entrantId, rosters = null) {
+  const entrant = (tournament.entrants || []).find((e) => e.id === entrantId);
+  const team = (db.teams || []).find((t) => t.id === entrantId);
+  if (entrant ? entrant.type !== 'team' : !team) return [entrantId];
+  const played = (rosters || playedRosters(db, tournament)).get(entrantId);
+  if (played && played.size) return [...played];
+  return (team?.memberIds || []).filter((uid) => (tournament.playerIds || []).includes(uid));
+}
 // The players who won a completed tournament. Stored when it completes; for tournaments that
-// completed before that, the players who played for the champion team in its matches (or, with
-// no match on record, its registered players who are still on the team), never whoever joined
-// the team later.
+// completed before that, the roster that played (playedPlayerIds).
 function championPlayerIds(db, tournament) {
   if (!tournament || !tournament.championEntrantId) return [];
   if (Array.isArray(tournament.championPlayerIds)) return tournament.championPlayerIds;
-  const championId = tournament.championEntrantId;
-  const entrant = (tournament.entrants || []).find((e) => e.id === championId);
-  const team = (db.teams || []).find((t) => t.id === championId);
-  if (entrant ? entrant.type !== 'team' : !team) return [championId];
-  const ids = new Set(tournament.matchIds || []), played = new Set();
-  for (const m of db.matches || []) {
-    if (m.tournamentId !== tournament.id && !ids.has(m.id)) continue;
-    if (m.creatorTeamId === championId) for (const uid of m.creatorPlayerIds || []) played.add(uid);
-    if (m.joinerTeamId === championId) for (const uid of m.joinerPlayerIds || []) played.add(uid);
-  }
-  if (played.size) return [...played];
-  return (team?.memberIds || []).filter((uid) => (tournament.playerIds || []).includes(uid));
+  return playedPlayerIds(db, tournament, tournament.championEntrantId);
+}
+// The entry a player is (or was) in. Before the start it follows the team's current roster;
+// once started, the roster that played, so joining or leaving a team later moves no results.
+function playerEntry(db, tournament, userId) {
+  const entrants = tournament.entrants || [];
+  if (['open', 'full', 'checkin'].includes(String(tournament.status))) return entrants.find((e) => entrantPlayerIds(db, tournament, e.id).includes(userId)) || null;
+  let rosters = null;
+  return entrants.find((e) => e.type !== 'team' ? e.id === userId
+    : (e.id === tournament.championEntrantId ? championPlayerIds(db, tournament) : playedPlayerIds(db, tournament, e.id, rosters || (rosters = playedRosters(db, tournament)))).includes(userId)) || null;
 }
 
 function completeTournament(db, tournament, championEntrantId, reason = 'Bracket completed') {
@@ -2334,14 +2351,17 @@ function disqualifyEntrant(db, tournament, entrantId, reason, actorUserId = null
 // Staff tools on a tournament follow the same rules as staff decisions on regular matches:
 // staff who play in the tournament leave its decisions to another staff member (the owner may
 // act), and nobody acts on a player ranked the same as them or higher (roles.canActOn).
-// `entrantIds` are the entries the action touches; `doing` finishes "another staff member has to ...".
+// `entrantIds` are the entries the action touches ('all': every player in it, for cancelling it
+// or changing its settings once started); `doing` finishes "another staff member has to ...".
 function staffConflict(db, tournament, actor, entrantIds = [], doing = 'decide its matches') {
   const roles = require('./roles');
   if (!actor) return 'Staff only.';
   if (!roles.isOwner(actor) && (tournament.playerIds || []).includes(actor.id)) return 'You play in this tournament, so another staff member has to ' + doing + '.';
-  const ids = [...new Set(entrantIds.filter(Boolean).flatMap((entrantId) => entrantPlayerIds(db, tournament, entrantId)))];
+  const all = entrantIds === 'all';
+  const ids = all ? [...new Set([...(tournament.playerIds || []), ...registeredPlayerIds(db, tournament)])]
+    : [...new Set(entrantIds.filter(Boolean).flatMap((entrantId) => entrantPlayerIds(db, tournament, entrantId)))];
   const outranked = ids.some((uid) => { if (uid === actor.id) return false; const target = (db.users || []).find((u) => u.id === uid); return target && !roles.canActOn(actor, target); });
-  if (outranked) return 'A player in ' + (entrantIds.length > 1 ? 'this tournament match' : 'this entry') + ' is ranked the same as you or higher. Ask a higher-ranked staff member.';
+  if (outranked) return 'A player in ' + (all ? 'this tournament' : entrantIds.length > 1 ? 'this tournament match' : 'this entry') + ' is ranked the same as you or higher. Ask a higher-ranked staff member.';
   return '';
 }
 
@@ -2432,7 +2452,7 @@ function hostLinkWatch(db, nowMs = Date.now()) {
 
 module.exports = {
   MAX_RESERVES, eligibleTeamForRegistration, joinReserve, leaveReserve, reserveList, reservePlayerIds, reservesAllowed, replacementFor, hostLinkWatch, busyPlayerIds,
-  fundPrize, prizeTotal, releasePrize, payUnpaidPrizes, completeTournament, staffConflict, groupStageStuck, championPlayerIds,
+  fundPrize, prizeTotal, releasePrize, payUnpaidPrizes, completeTournament, staffConflict, groupStageStuck, championPlayerIds, playedPlayerIds, playerEntry,
   FORMAT_LABELS,
   PRIZE_PRESETS,
   normalizePrizeSplit,
