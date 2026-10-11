@@ -580,7 +580,8 @@ function settleAllActiveAsCreator(db, tournament) {
 
 (function testGroupTieBrokenByHeadToHead() {
   const db=seed();
-  const t=baseTournament('trn_h2h',{format:'groups_bracket',maxEntrants:3,maxPlayers:3,groupSize:3,advancePerGroup:1});
+  // One group of three needs at least 2 qualifiers to reach the playoffs (a single qualifier is refused at start).
+  const t=baseTournament('trn_h2h',{format:'groups_bracket',maxEntrants:3,maxPlayers:3,groupSize:3,advancePerGroup:2});
   db.tournaments.push(t); fundTournament(db, t);
   for(const u of db.users.slice(0,3)) tournaments.registerEntrant(db,t,u);
   tournaments.startTournament(db,t,'usr_admin');
@@ -651,4 +652,281 @@ function settleAllActiveAsCreator(db, tournament) {
   assert.equal(t.bracketStages.slice(-1)[0].matches[0].status,'bye');
 })();
 
-console.log('TokenBlox tournament Piece 5A + 5B + 6A + 9 smoke tests passed');
+// ---------- Fixes from the October 2026 tournament bug hunt ----------
+(function testStaffToolsOnlyWhileRunning() {
+  // B1: Finalize, Record result and Disqualify act only on a running tournament.
+  const db=seed();
+  const t=baseTournament('trn_b1',{format:'round_robin',maxEntrants:4,maxPlayers:4,prizeCents:1000});
+  db.tournaments.push(t); fundTournament(db,t);
+  for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
+  assert.match(tournaments.finalizeTournament(db,t,'Finalizing early','usr_admin').error,/running/,'a tournament that has not started cannot be finalized');
+  assert.match(tournaments.disqualifyEntrant(db,t,'usr_1','Rule break before the start','usr_admin').error,/running/,'nor can its entrants be disqualified');
+  assert.equal(t.status,'full');
+  assert.equal(t.entrants.find(e=>e.id==='usr_1').status,'registered');
+  assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
+  const node=t.bracketStages[0].matches.find(n=>n.matchId);
+  assert.ok(tournaments.cancelTournament(db,t,'Server outage','usr_admin').tournament);
+  const m=db.matches.find(x=>x.id===node.matchId);
+  assert.match(tournaments.forceBracketWinner(db,t,node.id,node.entrantAId,'Late decision','usr_admin').error,/running/,'no result on a cancelled tournament');
+  assert.equal(m.status,'cancelled','the cancelled match stays cancelled');
+  assert.ok(!node.winnerEntrantId);
+  assert.match(tournaments.disqualifyEntrant(db,t,'usr_2','Late disqualification','usr_admin').error,/running/);
+  assert.match(tournaments.finalizeTournament(db,t,'Finalize the cancelled one','usr_admin').error,/running/,'a cancelled tournament cannot be finalized');
+  assert.equal(t.status,'cancelled');
+  assert.ok(!(t.unpaidPrizes||[]).length,'no prize is promised');
+  assert.equal(db.ledger.filter(e=>e.type==='tournament_prize'&&e.tournamentId===t.id).length,0,'nobody is paid');
+})();
+
+(function testStaffConflictRules() {
+  // B9 and staff B2: staff who play leave decisions to others; rank rules as for regular matches.
+  const db=seed();
+  const boss={...user('usr_own','Boss'),isAdmin:true,staffRole:'owner'}, mod={...user('usr_mod','Moddy'),isAdmin:true,staffRole:'mod'}, helper={...user('usr_hlp','Helper'),isAdmin:true,staffRole:'admin'};
+  db.users.push(boss,mod,helper);
+  const t=baseTournament('trn_conflict',{prizeCents:0});
+  db.tournaments.push(t); tournaments.ensureTournament(t);
+  for(const u of [mod,db.users[0],boss]) assert.ok(tournaments.registerEntrant(db,t,u).entrant);
+  assert.match(tournaments.staffConflict(db,t,mod,['usr_1'],'remove entrants'),/You play in this tournament, so another staff member has to remove entrants/,'a playing Mod cannot remove a rival');
+  assert.match(tournaments.staffConflict(db,t,mod,[],'set the seeds'),/You play in this tournament/,'nor set seeds');
+  assert.equal(tournaments.staffConflict(db,t,helper,['usr_1'],'remove entrants'),'','staff may act on players');
+  assert.match(tournaments.staffConflict(db,t,helper,['usr_mod'],'remove entrants'),/ranked the same as you or higher/,'the lowest role cannot remove a Moderator');
+  assert.match(tournaments.staffConflict(db,t,helper,['usr_own'],'disqualify players'),/ranked the same as you or higher/,'nobody acts on the owner');
+  assert.match(tournaments.staffConflict(db,t,helper,['usr_1','usr_mod'],'decide its matches'),/this tournament match/,'a match with a higher-ranked player is refused');
+  assert.equal(tournaments.staffConflict(db,t,boss,['usr_mod'],'disqualify players'),'','the owner may act, even while playing');
+})();
+
+(function testDoubleEliminationDisqualifiedHoldsNoPrizePlace() {
+  // B5: a player disqualified late in a double-elimination event does not take 3rd place.
+  const db=seed();
+  const t=baseTournament('trn_de_dq',{format:'double_elimination',maxEntrants:4,maxPlayers:4,prizeCents:10000,prizeSplit:[{from:1,to:1,amountCents:5000},{from:2,to:2,amountCents:3000},{from:3,to:3,amountCents:2000}]});
+  db.tournaments.push(t); fundTournament(db,t);
+  for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  const play=(winners)=>{ for(const stage of t.bracketStages) for(const n of stage.matches){ if(!n.matchId||n.winnerEntrantId) continue; const m=db.matches.find(x=>x.id===n.matchId); if(m.status==='settled') continue; const w=winners.find(uid=>[...m.creatorPlayerIds,...m.joinerPlayerIds].includes(uid)); const side=m.creatorPlayerIds.includes(w)?m.creatorPlayerIds:m.joinerPlayerIds; m.status='settled';m.winnerId=side[0];m.winnerPlayerIds=[...side];m.settledAt=new Date().toISOString(); } tournaments.syncTournament(db,t); };
+  play(['usr_1','usr_2']);
+  play(['usr_1','usr_3']);
+  assert.ok(tournaments.disqualifyEntrant(db,t,'usr_3','Cheating in stage 3','usr_admin').entrant);
+  play(['usr_1']);
+  assert.equal(t.status,'completed');
+  const paid=(uid)=>db.ledger.filter(e=>e.type==='tournament_prize'&&e.tournamentId===t.id&&e.userId===uid).reduce((s,e)=>s+e.amountCents,0);
+  const e=(id)=>t.entrants.find(x=>x.id===id);
+  assert.equal(e('usr_4').placement,3,'the best eligible non-finalist is 3rd');
+  assert.equal(paid('usr_4'),2000,'and gets the 3rd-place prize');
+  assert.ok(e('usr_3').placement>3&&paid('usr_3')===0,'the disqualified player is placed after everyone and paid nothing');
+  assert.equal(paid('usr_1')+paid('usr_2')+paid('usr_4'),10000,'the whole pool is paid');
+})();
+
+(function testGroupsNeedTwoQualifiers() {
+  // B6: one group with one qualifier is refused by the settings and at start; a tournament that is
+  // already stuck can be finalized by the group standings.
+  const settings=require('../lib/tournamentSettings');
+  const html=require('../lib/tournamenthtml');
+  const db=seed();
+  const form={title:'One Group Cup',format:'groups_bracket',mode:'1v1',region:'EU',maxEntrants:'4',groupSize:'4',advancePerGroup:'1',firstTo:'5',prizeTokens:'10'};
+  assert.match(settings.parseTournamentSettings(db,form,null).error||'',/at least 2 players must advance/,'the settings refuse a single qualifier');
+  assert.ok(settings.parseTournamentSettings(db,{...form,advancePerGroup:'2'},null).values,'2 per group is fine');
+  assert.ok(settings.parseTournamentSettings(db,{...form,maxEntrants:'8'},null).values,'two possible groups is fine');
+  const t0=baseTournament('trn_g0',{format:'groups_bracket',maxEntrants:8,maxPlayers:8,groupSize:4,advancePerGroup:1,prizeCents:0});
+  db.tournaments.push(t0); fundTournament(db,t0);
+  for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t0,u);
+  assert.match(tournaments.startTournament(db,t0,'usr_admin').error||'',/at least 2 players must advance/,'start refuses one group with one qualifier');
+  assert.equal(t0.status,'open');
+  assert.ok(t0.entrants.every(e=>e.status==='registered'),'nothing changed');
+  for(const u of db.users.slice(4,6)) tournaments.registerEntrant(db,t0,u);
+  assert.ok(tournaments.startTournament(db,t0,'usr_admin').tournament,'with two groups it starts');
+  // Already stuck (started before the check existed).
+  const t=baseTournament('trn_g1',{format:'groups_bracket',maxEntrants:4,maxPlayers:4,groupSize:4,advancePerGroup:2,prizeCents:1000});
+  db.tournaments.push(t); fundTournament(db,t);
+  for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
+  assert.ok(tournaments.startTournament(db,t,'usr_admin').tournament);
+  t.advancePerGroup=1;
+  for(let guard=0;guard<10&&!t.phaseIssue;guard++){
+    for(const id of t.matchIds){ const m=db.matches.find(x=>x.id===id); if(m.status==='settled') continue; const w=[...m.creatorPlayerIds,...m.joinerPlayerIds].includes('usr_1')?'usr_1':m.creatorId; const side=m.creatorPlayerIds.includes(w)?m.creatorPlayerIds:m.joinerPlayerIds; m.status='settled';m.winnerId=side[0];m.winnerPlayerIds=[...side];m.settledAt=new Date().toISOString(); }
+    tournaments.syncTournament(db,t);
+  }
+  assert.equal(t.status,'running'); assert.equal(t.phase,'groups'); assert.ok(t.phaseIssue&&tournaments.groupStageStuck(t),'stuck after the group stage');
+  const owner={...user('usr_owner','Owner'),isAdmin:true,staffRole:'owner'};db.users.push(owner);
+  assert.ok(html.tournamentDetailPage(db,owner,t,'').includes('/admin/tournaments/trn_g1/finalize'),'staff are offered Finalize');
+  assert.match(tournaments.finalizeTournament(db,t0,'Not stuck at all','usr_admin').error,/bracket flow/,'a healthy Groups → Bracket still cannot be finalized');
+  assert.ok(tournaments.finalizeTournament(db,t,'Group winner takes it','usr_admin').tournament);
+  assert.equal(t.status,'completed');
+  assert.equal(t.championEntrantId,'usr_1','the unbeaten group winner is champion');
+  assert.deepEqual(t.entrants.map(e=>e.placement).sort(),[1,2,3,4],'places follow the group table');
+  assert.equal(db.ledger.filter(e=>e.type==='tournament_prize'&&e.tournamentId===t.id&&e.userId==='usr_1').reduce((s,e)=>s+e.amountCents,0),1000,'and the funded prize is paid');
+  assert.equal(t.needsAdmin,false);
+})();
+
+(function testLadderQueuePairsAfterCooldown() {
+  // B7: two players who queued during the rematch cooldown are paired by the server tick.
+  const db=seed();
+  const t=baseTournament('trn_lq',{format:'most_wins',maxEntrants:4,maxPlayers:4,prizeCents:0,openDurationMinutes:120,repeatCooldownMinutes:10,maxOpponentRepeats:5,autoStartMatches:true});
+  db.tournaments.push(t); fundTournament(db,t);
+  for(const u of db.users.slice(0,2)) tournaments.registerEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  tournaments.queueLadderEntrant(db,t,db.users[0]);
+  const first=tournaments.queueLadderEntrant(db,t,db.users[1]);
+  assert.ok(first.matched);
+  const m=db.matches.find(x=>x.id===first.node.matchId);
+  m.status='settled';m.winnerId=m.creatorId;m.winnerPlayerIds=[...m.creatorPlayerIds];m.settledAt=new Date().toISOString();
+  tournaments.syncTournament(db,t);
+  assert.ok(tournaments.queueLadderEntrant(db,t,db.users[0]).queued&&tournaments.queueLadderEntrant(db,t,db.users[1]).queued,'both wait during the cooldown');
+  tournaments.syncTournament(db,t);
+  assert.equal(t.ladderQueue.length,2,'the tick does not pair them inside the cooldown');
+  for(const h of t.opponentHistory) h.playedAt=new Date(Date.now()-11*60000).toISOString();
+  assert.equal(tournaments.syncTournament(db,t),true);
+  assert.deepEqual(t.ladderQueue,[],'paired once the cooldown is over');
+  assert.equal(db.matches.filter(x=>x.tournamentId===t.id&&!['settled','cancelled'].includes(x.status)).length,1,'one new match');
+})();
+
+(function testTeamSizeLockedOnceEntrantsRegister() {
+  // B8: 1v1 <-> 2v2 cannot change while players, teams or reserves are registered.
+  const settings=require('../lib/tournamentSettings');
+  const db=seed();
+  const form=(mode)=>({title:'Size Cup',format:'single_elimination',mode,region:'EU',maxEntrants:'4',firstTo:'5',prizeTokens:'0'});
+  const t1=baseTournament('trn_size1',{maxEntrants:4,maxPlayers:4,prizeCents:0}); db.tournaments.push(t1); tournaments.ensureTournament(t1);
+  assert.ok(settings.parseTournamentSettings(db,form('2v2'),t1).values,'an empty tournament can change its team size');
+  tournaments.registerEntrant(db,t1,db.users[0]);
+  assert.match(settings.parseTournamentSettings(db,form('2v2'),t1).error||'',/team size cannot change/,'not with a player registered');
+  assert.ok(settings.parseTournamentSettings(db,form('1v1'),t1).values,'other edits still work');
+  const t2=baseTournament('trn_size2',{mode:'2v2',maxEntrants:4,maxPlayers:4,prizeCents:0}); db.tournaments.push(t2); tournaments.ensureTournament(t2);
+  tournaments.registerEntrant(db,t2,db.users[0],'team_a');
+  assert.match(settings.parseTournamentSettings(db,form('1v1'),t2).error||'',/team size cannot change/,'not with a team registered');
+  const t3=baseTournament('trn_size3',{maxEntrants:2,maxPlayers:2,prizeCents:0}); db.tournaments.push(t3); tournaments.ensureTournament(t3);
+  tournaments.registerEntrant(db,t3,db.users[0]); tournaments.registerEntrant(db,t3,db.users[1]);
+  assert.ok(tournaments.joinReserve(db,t3,db.users[2]).reserve);
+  tournaments.withdrawEntrant(db,t3,db.users[0]); tournaments.withdrawEntrant(db,t3,db.users[1]);
+  assert.match(settings.parseTournamentSettings(db,{...form('2v2'),maxEntrants:'2'},t3).error||'',/team size cannot change/,'not with a reserve waiting');
+})();
+
+(function testCancelClearsNeedsStaff() {
+  // B11: a cancelled tournament has nothing left for staff to decide.
+  const html=require('../lib/tournamenthtml');
+  const db=seed();
+  const owner={...user('usr_owner','Owner'),isAdmin:true,staffRole:'owner'};db.users.push(owner);
+  const t=baseTournament('trn_cx',{maxEntrants:4,maxPlayers:4,prizeCents:0});
+  db.tournaments.push(t); fundTournament(db,t);
+  for(const u of db.users.slice(0,4)) tournaments.registerEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  const m=db.matches.find(x=>x.id===t.bracketStages[0].matches.find(n=>n.matchId).matchId);
+  m.status='cancelled';m.cancelReason='Cancelled by staff tools';
+  tournaments.syncTournament(db,t);
+  assert.equal(t.needsAdmin,true);
+  assert.ok(html.tournamentDetailPage(db,owner,t,'').includes('NEEDS STAFF'));
+  tournaments.cancelTournament(db,t,'Server outage, cancelling','usr_admin');
+  assert.equal(t.needsAdmin,false);
+  const page=html.tournamentDetailPage(db,owner,t,'');
+  assert.ok(!page.includes('NEEDS STAFF')&&!page.includes('td-alert'),'no NEEDS STAFF banner or red dot once cancelled');
+  t.needsAdmin=true; // saved before this fix
+  assert.ok(!html.tournamentDetailPage(db,owner,t,'').includes('NEEDS STAFF'),'not for older cancelled tournaments either');
+})();
+
+(function testReopenResetsReserveCheckIns() {
+  // B12: Reopen registration resets the reserves' check-ins too.
+  const db=seed();
+  const t=baseTournament('trn_reopen',{maxEntrants:2,maxPlayers:2,checkInRequired:true,prizeCents:0});
+  db.tournaments.push(t); fundTournament(db,t);
+  for(const u of db.users.slice(0,2)) tournaments.registerEntrant(db,t,u);
+  assert.ok(tournaments.joinReserve(db,t,db.users[2]).reserve);
+  tournaments.openCheckIn(db,t,'usr_admin');
+  for(const u of db.users.slice(0,3)) tournaments.checkInEntrant(db,t,u);
+  assert.equal(t.reserves[0].status,'checked_in');
+  tournaments.reopenRegistration(db,t,'usr_admin');
+  assert.equal(t.reserves[0].status,'reserve','the reserve must check in again');
+  assert.deepEqual(t.reserves[0].checkedInUserIds,[]);
+  assert.equal(t.reserves[0].checkedInAt,null);
+  tournaments.openCheckIn(db,t,'usr_admin');
+  for(const u of db.users.slice(0,2)) tournaments.checkInEntrant(db,t,u);
+  tournaments.startTournament(db,t,'usr_admin');
+  assert.equal(tournaments.replacementFor(db,t,t.bracketStages[0],t.bracketStages[0].matches[0],'usr_1'),null,'a reserve who did not check in again is not used');
+})();
+
+(function testChampionRosterStored() {
+  // Social B4: the winning roster is kept with the tournament.
+  const db=seed();
+  const t=baseTournament('trn_roster',{mode:'2v2',maxEntrants:2,maxPlayers:2,prizeCents:0});
+  db.tournaments.push(t); fundTournament(db,t);
+  tournaments.registerEntrant(db,t,db.users[0],'team_a');
+  tournaments.registerEntrant(db,t,db.users[2],'team_b');
+  tournaments.startTournament(db,t,'usr_admin');
+  settleAllActiveAsCreator(db,t);tournaments.syncTournament(db,t);
+  assert.equal(t.status,'completed');
+  assert.deepEqual(t.championPlayerIds.slice().sort(),['usr_1','usr_2']);
+  db.teams[0].memberIds=['usr_1','usr_7'];
+  assert.deepEqual(tournaments.championPlayerIds(db,t).slice().sort(),['usr_1','usr_2'],'a later roster change does not change the champions');
+  delete t.championPlayerIds;
+  assert.deepEqual(tournaments.championPlayerIds(db,t).slice().sort(),['usr_1','usr_2'],'older tournaments use the roster that played its matches');
+})();
+
+// ---------- HTTP: the staff routes and the reserve check-in on the real server ----------
+(async () => {
+  const fs = require('fs');
+  const path = require('path');
+  const harness = require('./perf/harness');
+  const box = harness.sandbox('pf-trn-smoke-');
+  let server;
+  try {
+    const { db, sessions, ids } = require('../preview/seed.js')(box.dir);
+    const engine = require(path.join(box.dir, 'lib', 'tournaments.js'));
+    const byName = (n) => db.users.find((u) => u.username === n);
+    const at = new Date().toISOString();
+    const ent = (id, i) => ({ id, type: 'user', registeredAt: at, registrationIndex: i, checkedInUserIds: [], checkedInAt: null, seed: null, losses: 0, wins: 0, status: 'registered', eliminatedAt: null, eliminatedStage: null });
+    const cup = (id, title, over) => ({ id, title, format: 'single_elimination', mode: '1v1', region: 'EU', maxEntrants: 8, maxPlayers: 8, prizeCents: 0, status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: at, ...over });
+    // A check-in with a reserve (Jinx); an open cup with the Moderator entered; a running cup with the owner.
+    const nyx = byName('Nyx').id, halcyon = byName('Halcyon').id, talon = byName('Talon').id;
+    db.tournaments.push(cup('trn_' + 'ab'.repeat(8), 'Reserve Check Cup', { maxEntrants: 2, maxPlayers: 2, status: 'checkin', checkInRequired: true, checkInOpenedAt: at, playerIds: [nyx, halcyon], entrants: [ent(nyx, 0), ent(halcyon, 1)], reserves: [{ id: ids.jinx.id, type: 'user', registeredAt: at, checkedInUserIds: [], checkedInAt: null, status: 'reserve' }] }));
+    db.tournaments.push(cup('trn_' + 'ac'.repeat(8), 'Rank Cup', { playerIds: [ids.mod.id, talon], entrants: [ent(ids.mod.id, 0), ent(talon, 1)] }));
+    const run = cup('trn_' + 'ad'.repeat(8), 'Owner Cup', { maxEntrants: 2, maxPlayers: 2 });
+    engine.ensureTournament(run); db.tournaments.push(run);
+    for (const u of [ids.admin, ids.jinx]) assert.ok(engine.registerEntrant(db, run, db.users.find((x) => x.id === u.id)).entrant);
+    assert.ok(engine.startTournament(db, run, ids.admin.id).tournament);
+    for (const e of db.finance?.journal || []) delete e.seal;
+    fs.writeFileSync(box.dbFile, JSON.stringify(db));
+    const port = harness.randomPort();
+    server = await harness.startServer(box.dir, port, { PF_TEST_NO_COOLDOWNS: '1' });
+    const req = harness.client(port);
+    const msg = (r) => decodeURIComponent((r.location.match(/msg=([^#&]*)/) || [])[1] || '');
+    const saved = (id) => JSON.parse(fs.readFileSync(box.dbFile, 'utf8')).tournaments.find((x) => x.id === id);
+
+    // B2: a refused settings edit changes nothing, not even after another request saves.
+    const brawl = db.tournaments.find((x) => x.title === 'NA Night Brawl');
+    const edit = await req('POST', '/admin/tournaments/' + brawl.id + '/settings', sessions.mod, { title: 'EDITED WHILE REFUSED', format: 'double_elimination', mode: '1v1', region: 'NA', maxEntrants: '8', seeding: 'registration', firstTo: '5', readyMinutes: '10', lateJoinMinutes: '10', prizeType: 'bonus', prizeTokens: '25' });
+    assert.match(msg(edit), /Only the owner can create Bonus Token prize pools/);
+    assert.ok(!(await req('GET', '/tournaments/' + brawl.id, sessions.player)).body.includes('EDITED WHILE REFUSED'), 'the page still shows the old settings');
+
+    // B3: a reserve's check-in answers with a redirect, not a server error.
+    const ci = await req('POST', '/tournaments/trn_' + 'ab'.repeat(8) + '/check-in', sessions.rival, { x: '1' });
+    assert.equal(ci.status, 303, 'reserve check-in redirects');
+    assert.match(msg(ci), /Check-in complete/);
+    assert.equal(saved('trn_' + 'ab'.repeat(8)).reserves[0].status, 'checked_in');
+    const afterEdit = saved(brawl.id);
+    assert.equal(afterEdit.title, 'NA Night Brawl', 'the refused title was not saved by the next request');
+    assert.notEqual(afterEdit.prizeType, 'bonus', 'nor the refused prize type');
+    assert.equal(afterEdit.format || 'single_elimination', 'single_elimination');
+
+    // B9: a Moderator who plays cannot remove a rival or set seeds.
+    const rm = await req('POST', '/admin/tournaments/trn_' + 'ac'.repeat(8) + '/entrants/' + talon + '/remove', sessions.mod, { reason: 'I do not want to face you' });
+    assert.match(msg(rm), /You play in this tournament/);
+    const sd = await req('POST', '/admin/tournaments/trn_' + 'ac'.repeat(8) + '/entrants/' + talon + '/seed', sessions.mod, { seed: '1' });
+    assert.match(msg(sd), /You play in this tournament/);
+    // Staff B2: the lowest role cannot remove a Moderator or disqualify the owner.
+    const rm2 = await req('POST', '/admin/tournaments/trn_' + 'ac'.repeat(8) + '/entrants/' + ids.mod.id + '/remove', sessions.helper, { reason: 'Removed by a lower-ranked staff member' });
+    assert.match(msg(rm2), /ranked the same as you or higher/);
+    assert.ok(saved('trn_' + 'ac'.repeat(8)).entrants.some((e) => e.id === talon) && saved('trn_' + 'ac'.repeat(8)).entrants.some((e) => e.id === ids.mod.id), 'both entrants are still registered');
+    const dq = await req('POST', '/admin/tournaments/' + run.id + '/entrants/' + ids.admin.id + '/disqualify', sessions.helper, { reason: 'Disqualified by a lower-ranked staff member' });
+    assert.match(msg(dq), /ranked the same as you or higher/);
+    const node = run.bracketStages[0].matches.find((n) => n.matchId);
+    const fw = await req('POST', '/admin/tournaments/' + run.id + '/bracket/' + node.id + '/winner', sessions.helper, { winnerEntrantId: ids.jinx.id, reason: 'Owner did not show up' });
+    assert.match(msg(fw), /ranked the same as you or higher/);
+    assert.equal(saved(run.id).entrants.find((e) => e.id === ids.admin.id).status, 'active', 'the owner is still in');
+    // B1: Finalize only while running, and never by a staff member who plays.
+    assert.match(msg(await req('POST', '/admin/tournaments/trn_' + 'ac'.repeat(8) + '/finalize', sessions.mod, { reason: 'Finalizing early' })), /You play in this tournament/);
+    assert.match(msg(await req('POST', '/admin/tournaments/trn_' + 'ac'.repeat(8) + '/finalize', sessions.admin, { reason: 'Finalizing early' })), /Only a running tournament/);
+    assert.equal(saved('trn_' + 'ac'.repeat(8)).status, 'open');
+    // A Moderator may still disqualify a player (rank allows it).
+    assert.match(msg(await req('POST', '/admin/tournaments/' + run.id + '/entrants/' + ids.jinx.id + '/disqualify', sessions.mod, { reason: 'No-show confirmed by staff' })), /Entrant disqualified/);
+    assert.equal(saved(run.id).status, 'completed');
+  } finally {
+    await harness.stopServer(server).catch(() => {});
+    box.cleanup();
+  }
+  console.log('TokenBlox tournament Piece 5A + 5B + 6A + 9 smoke tests passed');
+})().catch((err) => { console.error(err); process.exit(1); });

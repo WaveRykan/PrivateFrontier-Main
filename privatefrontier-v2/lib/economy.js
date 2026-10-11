@@ -77,11 +77,16 @@ function position(db, nowMs = Date.now()) {
 
 // Can TokenBlox take on a new obligation of `valueCents` from its own money? The obligation
 // itself raises the requirement by the reserve percentage, so that is what must be available.
-function fundingProblem(db, valueCents) {
+// `freedCents`: business-funded obligations the same action ends first (a reservation that is
+// released back to the business before the new one is made), so the check matches the state the
+// new reservation will really see.
+function fundingProblem(db, valueCents, freedCents = 0) {
   const p = position(db);
   const need = Math.ceil(Number(valueCents || 0) * p.reservePercent / 100);
-  if (p.available >= need) return '';
-  return 'Not enough available business funds: this needs ' + usd(need) + ' (' + usd(valueCents) + ' plus the ' + p.reservePercent + '% reserve) and ' + usd(p.available) + ' is available. Settled business money comes from earned revenue or a verified owner deposit.';
+  let available = p.available;
+  if (Number(freedCents) > 0) available = Math.max(0, p.settled - (Math.ceil(Math.max(0, p.obligationsTotal - Number(freedCents)) * p.reservePercent / 100) + p.chargebackReserve));
+  if (available >= need) return '';
+  return 'Not enough available business funds: this needs ' + usd(need) + ' (' + usd(valueCents) + ' plus the ' + p.reservePercent + '% reserve) and ' + usd(available) + ' is available. Settled business money comes from earned revenue or a verified owner deposit.';
 }
 
 // ---------------- reservations: business money set aside before a prize is promised ----------------
@@ -91,13 +96,15 @@ function fundingProblem(db, valueCents) {
 // the money moves from reserved:staff:<id> without a new expense.
 function reservedLeft(db, key) { return 0 - journal.balance(db, 'reserved:' + key); }
 const EXPENSE_FOR = { grant: 'expense:owner_grants', tournament: 'expense:tournament_prizes', giveaway: 'expense:giveaway_prizes', staff: 'expense:staff_budgets', giftcard: 'expense:giftcard_value', referral: 'expense:referrals', bonus: 'expense:purchase_bonus' };
-function reserve(db, { key, amountCents, from = 'business', actorUserId = null, reason = '' }) {
+// restore: puts back a reservation that was released a moment ago in the same step (a refused
+// change), so the business funds check is skipped: that money was already set aside.
+function reserve(db, { key, amountCents, from = 'business', actorUserId = null, reason = '', restore = false }) {
   const amount = Math.round(Number(amountCents));
   if (!Number.isSafeInteger(amount) || amount <= 0) return { error: 'Nothing to set aside.' };
   const kind = String(key).split(':')[0];
   const lines = [{ account: 'reserved:' + key, currency: 'USD', amount: -amount }];
   if (from === 'business') {
-    const problem = fundingProblem(db, amount);
+    const problem = restore ? '' : fundingProblem(db, amount);
     if (problem) return { error: problem };
     lines.push({ account: EXPENSE_FOR[kind] || 'expense:other_prizes', currency: 'USD', amount });
   } else if (String(from).startsWith('staff:')) {
@@ -109,14 +116,49 @@ function reserve(db, { key, amountCents, from = 'business', actorUserId = null, 
   (fin(db).reservations = Array.isArray(fin(db).reservations) ? fin(db).reservations : []).push(r);
   return { ok: true, reservation: r };
 }
-// Gives back whatever is left of a reservation to where it came from.
+// Where the money still set aside under `key` came from, as [{ from, amountCents }]. Payouts and
+// earlier releases use the oldest money first, so what is left belongs to the newest
+// reservations (a prize re-funded by another staff member, or a card enabled again by someone
+// else, goes back to whoever funded it last). Anything beyond the recorded reservations goes to
+// the source of the first one.
+function releaseShares(db, key) {
+  let left = reservedLeft(db, key);
+  if (left <= 0) return [];
+  const rs = (fin(db).reservations || []).filter((r) => r.key === key);
+  const shares = [];
+  const add = (from, cents) => { const s = shares.find((x) => x.from === from); if (s) s.amountCents += cents; else shares.push({ from, amountCents: cents }); };
+  for (let i = rs.length - 1; i >= 0 && left > 0; i--) {
+    const take = Math.min(left, Math.max(0, Math.round(Number(rs[i].amountCents) || 0)));
+    if (take > 0) { add(String(rs[i].from || 'business'), take); left -= take; }
+  }
+  if (left > 0) add(rs.length ? String(rs[0].from || 'business') : 'business', left);
+  return shares;
+}
+// Why reserve() would refuse `amountCents` from `from` once `releasing` (a key whose
+// reservation is given back first, with release()) has been released. Changes nothing.
+function reserveProblem(db, { amountCents, from = 'business', releasing = null }) {
+  const amount = Math.round(Number(amountCents));
+  if (!Number.isSafeInteger(amount) || amount <= 0) return 'Nothing to set aside.';
+  const back = releasing ? releaseShares(db, releasing) : [];
+  const returned = (source) => back.filter((s) => s.from === source).reduce((sum, s) => sum + s.amountCents, 0);
+  if (from === 'business') return fundingProblem(db, amount, returned('business'));
+  if (String(from).startsWith('staff:')) {
+    const budget = reservedLeft(db, from) + returned(from);
+    return budget < amount ? 'Your funded staff budget has only ' + usd(budget) + ' left.' : '';
+  }
+  return 'Unknown funding source.';
+}
+// Gives back whatever is left of a reservation to where it came from (see releaseShares).
 function release(db, key, { actorUserId = null, reason = '' } = {}) {
   const left = reservedLeft(db, key);
   if (left <= 0) return { ok: true, releasedCents: 0 };
-  const rs = (fin(db).reservations || []).filter((r) => r.key === key);
-  const fromStaff = rs.length && rs.every((r) => String(r.from).startsWith('staff:')) ? rs[0].from : null;
   const kind = String(key).split(':')[0];
-  const lines = [{ account: 'reserved:' + key, currency: 'USD', amount: left }, fromStaff ? { account: 'reserved:' + fromStaff, currency: 'USD', amount: -left } : { account: EXPENSE_FOR[kind] || 'expense:other_prizes', currency: 'USD', amount: -left }];
+  const lines = [{ account: 'reserved:' + key, currency: 'USD', amount: left }];
+  for (const s of releaseShares(db, key)) {
+    const account = String(s.from).startsWith('staff:') ? 'reserved:' + s.from : EXPENSE_FOR[kind] || 'expense:other_prizes';
+    const line = lines.find((l) => l.account === account);
+    if (line) line.amount -= s.amountCents; else lines.push({ account, currency: 'USD', amount: -s.amountCents });
+  }
   journal.post(db, { kind: 'reserve_release', refs: { key }, note: String(reason).slice(0, 200), actorUserId, lines });
   return { ok: true, releasedCents: left };
 }
@@ -439,4 +481,4 @@ function checkPriceProfitability(db) {
   return est;
 }
 
-module.exports = { shareOf, recordOrderMargin, marginEstimates, actualMargins, alertOwners, checkPriceProfitability, recognizeSale: recognize, OBLIGATIONS, position, fundingProblem, reservedLeft, reserve, release, payFromReserve, sales, sell, recognizeDue, refundSale, completeHeld, releaseHeld, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };
+module.exports = { shareOf, recordOrderMargin, marginEstimates, actualMargins, alertOwners, checkPriceProfitability, recognizeSale: recognize, OBLIGATIONS, position, fundingProblem, reservedLeft, reserve, release, releaseShares, reserveProblem, payFromReserve, sales, sell, recognizeDue, refundSale, completeHeld, releaseHeld, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };

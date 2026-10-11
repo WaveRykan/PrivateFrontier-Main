@@ -67,6 +67,11 @@ function parseTournamentSettings(db, body = {}, existing = null) {
   values.format = pick('format', FORMATS.includes(String(body.format)) ? String(body.format) : (existing?.format || 'single_elimination'));
   values.mode = pick('mode', String(body.mode || existing?.mode || ''));
   if (!db.settings.modes.includes(values.mode)) return { error: 'Choose 1v1 or 2v2.' };
+  // Entries are players in 1v1 and teams in 2v2, so the team size cannot change under them.
+  if (!started && existing && (values.mode === '2v2') !== (existing.mode === '2v2')
+    && ((existing.entrants || []).length || (existing.reserves || []).some((r) => ['reserve', 'checked_in'].includes(r.status)))) {
+    return { error: 'Players or teams are already registered, so the team size cannot change. Remove them first, or create a new tournament.' };
+  }
   values.region = pick('region', String(body.region || existing?.region || ''));
   if (!db.settings.regions.includes(values.region)) return { error: 'Choose a region.' };
   values.maxEntrants = pick('maxEntrants', int(body.maxEntrants ?? body.maxPlayers, 2, 128, 16));
@@ -110,6 +115,9 @@ function parseTournamentSettings(db, body = {}, existing = null) {
   values.groupSize = pick('groupSize', int(body.groupSize, 3, 8, 4));
   values.advancePerGroup = pick('advancePerGroup', int(body.advancePerGroup, 1, 7, 2));
   if (groupsFormat && values.advancePerGroup >= values.groupSize) return { error: 'Players who advance per group must be fewer than the group size.' };
+  // At least two players must reach the playoffs: with one group (no more entrants than the
+  // group size) that means 2 or more advance. startTournament checks the real entrant count.
+  if (groupsFormat && !started && values.advancePerGroup < 2 && values.maxEntrants <= values.groupSize) return { error: 'With at most ' + values.maxEntrants + ' entrants there is only one group, so at least 2 players must advance from it. Set "Advance per group" to 2 or more, or lower the group size.' };
 
   // Prizes: a pool and how it is split by place. Real Tokens (backed, set aside first) or Bonus
   // Tokens (promotional, owner only: lib/promo.js; checked when the prize is funded).
