@@ -143,6 +143,14 @@ async function handle(ctx) {
   }
   if (!owner) return back('Only the owner can change finance.');
 
+  // Plisio settlement: stop a payment refunded by hand in Plisio, or allow one again.
+  const pSettle = pathname.match(/^\/admin\/finance\/plisio\/orders\/(ord_[a-f0-9]{16})\/(hold|allow)$/);
+  if (pSettle) {
+    const r = require('./plisio').setSettleHold(db, auth.user, pSettle[1], pSettle[2], body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || (pSettle[2] === 'hold' ? 'That payment will not settle.' : 'That payment may settle again.'), '#plisio-settlement');
+  }
+
   // Bonus Tokens and balance adjustments (owner + fresh two-step code, checked above).
   const toPlayer = (uid, msg) => (redirect(res, '/admin/finance/players/' + encodeURIComponent(uid) + '?msg=' + encodeURIComponent(msg)), true);
   if (pathname === '/admin/finance/promo') {

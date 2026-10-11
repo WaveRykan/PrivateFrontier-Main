@@ -69,7 +69,7 @@ function callbackFor(order, status, amount, extra = {}) {
 function fakeApi() {
   const calls = [], ops = new Map();
   // Balances and USD rates (GET /balances/<coin>, GET /currencies/USD) for the settlement tests.
-  const balances = { BTC: '0', USDT: '0' }, rates = { BTC: '0.00001600', USDT: '1.000000' }, down = { on: false };
+  const balances = { BTC: '0', USDT: '0' }, rates = { BTC: '0.00001600', USDT: '1.000000' }, prices = {}, down = { on: false };
   let n = 0;
   const fetchImpl = async (url) => {
     const u = new URL(url);
@@ -84,12 +84,12 @@ function fakeApi() {
     if (/\/(balances|currencies)\//.test(u.pathname) && down.on) return json(500, { status: 'error', data: { message: 'Internal server error', code: 108 } });
     const bm = u.pathname.match(/\/balances\/([A-Z]+)$/);
     if (bm) return balances[bm[1]] === undefined ? json(422, { status: 'error', data: { code: 105 } }) : json(200, { status: 'success', data: { psys_cid: bm[1], currency: bm[1], balance: balances[bm[1]] } });
-    if (u.pathname.endsWith('/currencies/USD')) return json(200, { status: 'success', data: Object.entries(rates).map(([cid, r]) => ({ name: cid, cid, currency: cid, rate_usd: r, fiat: 'USD' })) });
+    if (u.pathname.endsWith('/currencies/USD')) return json(200, { status: 'success', data: Object.entries(rates).map(([cid, r]) => ({ name: cid, cid, currency: cid, rate_usd: r, ...(prices[cid] ? { price_usd: prices[cid] } : {}), fiat: 'USD' })) });
     const m = u.pathname.match(/\/operations\/([A-Za-z0-9]+)$/);
     if (m) return ops.has(m[1]) ? json(200, { status: 'success', data: ops.get(m[1]) }) : json(404, { status: 'error', data: { name: 'Not Found', code: 111 } });
     return json(404, { status: 'error', data: { name: 'Not Found' } });
   };
-  return { fetchImpl, calls, ops, balances, rates, down };
+  return { fetchImpl, calls, ops, balances, rates, prices, down };
 }
 // One in-memory database driven through sync with the stand-in (loadDb/saveDb are the db itself).
 async function runSync(db, api, nowMs = Date.now()) { return plisio.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs }); }
@@ -427,6 +427,8 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       eq([v.capCents, v.countedCents, v.waitingCount, v.waitingCents], [1500, 1000, 1, 1000], 'the owner sees the limit, what is counted and what waits');
       const html = String(require('../lib/financehtml').financePage(db, U(db, OWNER), {}));
       ok(html.includes('Plisio settlement') && html.includes('plisioHeldCapCents'), 'Admin → Finance shows the panel and the limit setting');
+      ok(!html.includes('&lt;time'), 'the check time is shown as a time, not as escaped markup (review L4)');
+      ok(html.includes('/admin/finance/plisio/orders/' + B.id + '/hold'), 'a waiting payment can be stopped from settling');
       api.balances.USDT = '20.000000';
       await runSync(db, api, t0 + 60000);
       eq(B.status, 'captured', 'still waiting (nothing was withdrawn; and Plisio is asked at most every 2 minutes)');
@@ -448,6 +450,69 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       await runSync(db, api, Date.now() + 5 * 60000);
       eq(o.status, 'captured', 'a zero rate is unreadable too');
       books(db, 'Plisio unreachable');
+    }
+    // Review M2: a payment the owner refunded by hand in Plisio never settles once marked.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await paidUsdt(db, api);
+      const t0 = Date.now();
+      await runSync(db, api, t0); // credited, but Plisio's balance reads 0 (the owner refunded it by hand)…
+      eq(o.status, 'cleared', 'with nothing counted at Plisio the first one settles');
+      ok(/not waiting/.test(plisio.setSettleHold(db, U(db, OWNER), o.id, 'hold', 'Refunded by hand in Plisio').error), 'a settled payment cannot be stopped');
+      // …so in this test it would already have settled (nothing counted at Plisio): use a new one.
+      const o2 = await paidUsdt(db, api);
+      await runSync(db, api, t0 + 60000); // credits o2; the balance is not read again within 2 minutes
+      eq(o2.status, 'captured');
+      eq(plisio.setSettleHold(db, U(db, PLAYER), o2.id, 'hold', 'Refunded by hand in Plisio').error, 'Only the owner can change Plisio settlement.', 'owner only');
+      ok(/at least 10/.test(plisio.setSettleHold(db, U(db, OWNER), o2.id, 'hold', 'short').error), 'a reason is required');
+      ok(plisio.setSettleHold(db, U(db, OWNER), o2.id, 'hold', 'Refunded by hand in Plisio, ticket 7').ok);
+      await runSync(db, api, t0 + 5 * 60000);
+      eq([o2.status, o2.settledAt || null], ['captured', null], 'the stopped payment never settles; its Tokens stay clearing');
+      ok(db.auditLog.some((e) => e.action === 'finance_plisio_settlement_hold' && e.targetId === o2.id), 'audited');
+      ok(plisio.setSettleHold(db, U(db, OWNER), o2.id, 'allow', 'Refund was cancelled, money is back').ok);
+      api.balances.USDT = '10.000000';
+      await runSync(db, api, t0 + 10 * 60000);
+      eq(o2.status, 'cleared', 'allowed again, it settles');
+      books(db, 'stopped by the owner');
+    }
+    // Review M3: waiting payments are valued in coin at today's price, so a falling BTC price
+    // never lets settled money at Plisio pass the limit.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 850;
+      const fig = { source_rate: '0.00001600', invoice_sum: '0.00016000', invoice_commission: '0.00000000', invoice_total_sum: '0.00016000' };
+      const mk = async () => { const o = await ownerOrder(db, api, 'BTC'); o.plisio.invoiceTotalSum = fig.invoice_total_sum; plisio.receiveCallback(db, signed(callbackFor(o, 'completed', fig.invoice_total_sum, fig)), {}, null); api.ops.set(o.plisio.txnId, { id: o.plisio.txnId, status: 'completed' }); return o; };
+      const A = await mk(), B = await mk();
+      api.balances.BTC = '0.00032000'; api.rates.BTC = '0.00001777'; // BTC fell: 0.00016 BTC is now about $9.00
+      await runSync(db, api);
+      eq([A.status, B.status], ['captured', 'captured'], 'about $9.01 would be counted at Plisio, over the $8.50 limit (the old dollar figures said $8.01)');
+      eq([plisio.settlementView(db).countedCents, db.finance.plisioHeld.usdCents], [0, 1801], 'nothing settled is counted yet; Plisio holds about $18.01 at the current price');
+      books(db, 'BTC price fell');
+    }
+    // Review L2: a refused settlement sets that payment aside; the ones behind it still settle.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const A = await paidUsdt(db, api), B = await paidUsdt(db, api); api.balances.USDT = '20.000000';
+      const av = payments.applyVerified;
+      payments.applyVerified = (d, prov, ev, now) => (ev.type === 'settled' && ev.orderId === A.id ? { error: 'test: refused' } : av(d, prov, ev, now));
+      const t0 = Date.now();
+      try { await runSync(db, api, t0); } finally { payments.applyVerified = av; }
+      eq([A.status, B.status, A.plisio.settleBlocked?.reason], ['captured', 'cleared', 'test: refused'], 'A is set aside, B settles');
+      ok(plisio.setSettleHold(db, U(db, OWNER), A.id, 'allow', 'Checked in Plisio, all fine').ok);
+      await runSync(db, api, t0 + 5 * 60000);
+      eq([A.status, A.plisio.settleAttempt], ['cleared', 1], 'allowed again, it settles under a new event id');
+      books(db, 'refused settlement');
+    }
+    // Plisio's price_usd is used when given (more digits than rate_usd for BTC).
+    {
+      const api = fakeApi(); api.balances.BTC = '0.00100000'; api.prices.BTC = '62345.67'; api.balances.USDT = '2.500000';
+      const h = await plisio.heldAtPlisio({ fetchImpl: api.fetchImpl });
+      eq([h.coins[0].usdCents, h.coins[1].usdCents, h.usdCents], [6235, 250, 6485], '0.001 BTC at $62,345.67 = $62.35 (rounded up); 2.5 USDT at 1/rate = $2.50');
+    }
+    // Review L3: two runs never overlap.
+    {
+      const db = world(), api = fakeApi();
+      const [r1, r2] = await Promise.all([runSync(db, api), runSync(db, api)]);
+      ok(!r1.busy && r2.busy, 'the second run waits for the next tick');
     }
     // BTC at Plisio's rate; TokenBlox paid the fee: the settlement moves only the net, the fee once.
     {

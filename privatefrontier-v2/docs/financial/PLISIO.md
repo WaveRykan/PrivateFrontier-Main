@@ -138,10 +138,12 @@ while the settled money still sitting at Plisio stays within your limit**:
 - **The limit:** Admin → Finance → Holds and reserves → "Plisio: most settled money left at
   Plisio" (`plisioHeldCapCents`, owner + two-step code like every finance setting). It starts at
   **$0, which means no Plisio payment settles** until you set it.
-- **What sits at Plisio** comes only from Plisio's API, never from typed figures: your BTC and USDT
-  balances (`GET /balances/<coin>`) at Plisio's USD rates (`GET /currencies/USD`), rounded up,
-  less the money of confirmed payments that have not settled yet. Checked at most every 2
-  minutes, and only while payments are waiting.
+- **What sits at Plisio** comes only from Plisio's API, never from typed figures: for each coin,
+  your balance (`GET /balances/<coin>`) less the coin that waiting confirmed payments left there
+  (Plisio's `invoice_sum` from their signed notices), valued at Plisio's current USD price
+  (`GET /currencies/USD`: `price_usd`, else 1 ÷ `rate_usd`), rounded up. So a falling BTC price
+  never lets settled money at Plisio pass the limit. Checked at most every 2 minutes, only while
+  payments are waiting, and never by two runs at once.
 - **Order:** waiting payments settle oldest first. One that would push the money counted at
   Plisio over the limit waits, and so does every newer one.
 - **Withdrawals:** withdraw to your own wallet in Plisio's dashboard (TokenBlox never calls
@@ -149,6 +151,10 @@ while the settled money still sitting at Plisio stays within your limit**:
   check. Withdrawn money stays in the books as settled Plisio money.
 - **Plisio unreachable** or a rate/balance missing: nothing settles (fail closed); Admin →
   Finance → Plisio settlement says why.
+- **A payment you refunded by hand in Plisio:** mark it in Admin → Finance → Plisio settlement
+  ("Don't settle", owner + two-step code, with a reason, audited) and it never settles; "Allow
+  settling" undoes that. A payment whose settlement is refused is set aside the same way (the
+  ones behind it still settle) until you allow it again.
 - **Fees:** a fee TokenBlox paid was already booked when the payment was credited; settlement
   moves only the rest (`order.feeBookedCents`).
 
