@@ -1174,10 +1174,16 @@
     form.querySelector('input[name="_idem"]')?.remove();
     clearTimeout(form._pfCheckoutTimer);
   };
+  // The pop-up cannot see the provider's side, so it never says whether anything was paid: it
+  // says what happened in this window and links to the player's orders to check before retrying.
   const fail = (form, text) => {
     reset(form);
     const box = form.querySelector('.token-pop-error');
-    if (box) { box.textContent = text; box.hidden = false; }
+    if (!box) return;
+    const link = document.createElement('a');
+    link.href = '/wallet/orders'; link.textContent = 'Check your orders';
+    box.replaceChildren(text + ' ', link, ' before you try again, so you do not pay twice.');
+    box.hidden = false;
   };
   document.addEventListener('click', (e) => {
     const next = e.target.closest('[data-pay-step]'), back = e.target.closest('[data-pay-back]');
@@ -1209,12 +1215,12 @@
     clearTimeout(form._pfCheckoutTimer);
     // Longer than the server's own provider calls (up to 15 s each), so a slow provider is not
     // reported as a failure while its page is still on the way.
-    form._pfCheckoutTimer = setTimeout(() => fail(form, 'The payment page has not opened yet. Nothing has been charged. Try again, or contact Support if this keeps happening.'), 35000);
+    form._pfCheckoutTimer = setTimeout(() => fail(form, 'The payment page has not opened in this window yet, so we cannot tell whether a payment was started.'), 35000);
   });
   // The browser refused to continue to the payment page (Content Security Policy): say so at once.
   document.addEventListener('securitypolicyviolation', (e) => {
     if (!String(e.violatedDirective || '').startsWith('form-action')) return;
-    document.querySelectorAll('form[data-checkout].is-paying').forEach((f) => fail(f, 'Your browser blocked the secure payment page, so nothing was charged. Try again in a moment, or contact Support if this keeps happening.'));
+    document.querySelectorAll('form[data-checkout].is-paying').forEach((f) => fail(f, 'Your browser did not open the secure payment page.'));
   });
   window.addEventListener('pageshow', () => document.querySelectorAll('form[data-checkout]').forEach(reset));
 })();

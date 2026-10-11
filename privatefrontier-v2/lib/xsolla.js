@@ -185,18 +185,20 @@ async function postToken(body, loc, opts = {}) {
   return { ok: r.status >= 200 && r.status < 300 && Boolean(token), status: r.status, token, orderId: r.json?.order_id != null ? String(r.json.order_id) : null, errorCode: r.json?.errorCode ?? null, errorMessage: token ? '' : errText(r), transactionId: r.json?.transactionId || null };
 }
 
-// What the player is told when a checkout cannot open: always that nothing was charged, and what
-// to do next. Xsolla's own error stays on the order for the owner (Admin → Finance → Xsolla check).
+// What the player is told when a checkout cannot open (shown on the order's own page): what
+// TokenBlox knows (no payment confirmed for this order), never a claim about the provider's side,
+// and what to do next. Xsolla's own error stays on the order for the owner (Admin → Finance → Xsolla
+// check).
 function playerMessage(result, orderId) {
   const d = result?.detail || {}, ref = orderId ? ' Order ' + orderId + '.' : '';
   const raw = String(d.errorMessage || '') + ' ' + String(d.errorCode || '');
-  if (result?.error && !/not available right now/.test(result.error)) return result.error + ' Nothing was charged.';
-  if (d.reason && /catalog item|disabled|price/i.test(d.reason)) return 'This package cannot be bought right now. Nothing was charged. Pick another package, or contact Support if it keeps happening.' + ref;
-  if (d.status === 0) return 'The payment provider did not answer. Nothing was charged. Try again in a minute.' + ref;
-  if (d.status === 401 || d.status === 403) return 'Payments are not set up correctly on our side. Nothing was charged. Staff can see the details; please contact Support.' + ref;
-  if (/0401-2000/.test(raw)) return 'The payment provider refused to open a payment page for this purchase (Xsolla code 0401-2000). Nothing was charged. Try again later, or contact Support with this order.' + ref;
-  if (d.status === 429) return 'Too many payment attempts right now. Nothing was charged. Wait a minute and try again.' + ref;
-  return 'The payment page could not be opened. Nothing was charged. Try again in a minute, or contact Support if it keeps happening.' + ref;
+  if (result?.error && !/not available right now/.test(result.error)) return result.error + ' No payment has been confirmed for this order.';
+  if (d.reason && /catalog item|disabled|price/i.test(d.reason)) return 'This package cannot be bought right now. No payment has been confirmed for this order. Pick another package, or contact Support if it keeps happening.' + ref;
+  if (d.status === 0) return 'The payment provider did not answer. No payment has been confirmed for this order. Try again in a minute.' + ref;
+  if (d.status === 401 || d.status === 403) return 'Payments are not set up correctly on our side. No payment has been confirmed for this order. Staff can see the details; please contact Support.' + ref;
+  if (/0401-2000/.test(raw)) return 'The payment provider refused to open a payment page for this purchase (Xsolla code 0401-2000). No payment has been confirmed for this order. Try again later, or contact Support with this order.' + ref;
+  if (d.status === 429) return 'Too many payment attempts right now. No payment has been confirmed for this order. Wait a minute and try again.' + ref;
+  return 'The payment page could not be opened. No payment has been confirmed for this order. Try again in a minute, or contact Support if it keeps happening.' + ref;
 }
 
 // Catalog API payment token for one TokenBlox order. `location` comes from buyerLocation().

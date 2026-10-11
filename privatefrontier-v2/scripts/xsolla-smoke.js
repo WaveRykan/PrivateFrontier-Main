@@ -290,7 +290,7 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     const before = tokenCalls.length;
     const tryPay = async (pkg) => { const id = await buy('bravo', pkg); const r = await get('bravo', '/wallet/orders/' + id + '/pay'); return { id, r }; };
     let x = await tryPay('pkg_9');
-    assert.match(msgOf(x.r), /This package cannot be bought right now\. Nothing was charged\./, 'a package missing from the catalog says so');
+    assert.match(msgOf(x.r), /This package cannot be bought right now\. No payment has been confirmed for this order\./, 'a package missing from the catalog says so');
     assert.match(order(live(), x.id).xsollaError.reason, /no catalog item with SKU "tokenblox_pkg_9"/);
     x = await tryPay('pkg_3');
     assert.match(order(live(), x.id).xsollaError.reason, /no enabled USD price of \$30\.00 \(it has 40 USD\)/);

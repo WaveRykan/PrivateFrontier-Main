@@ -103,7 +103,11 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       const err = o.page.locator('form[data-checkout] .token-pop-error');
       await err.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
       const afterBlock = await o.page.evaluate(() => { const b = document.querySelector('button[value="plisio:BTC"]'); const f = b.form; return { error: f.querySelector('.token-pop-error').hidden ? '' : f.querySelector('.token-pop-error').textContent, label: b.querySelector('.pay-option-text b').textContent, disabled: b.disabled, loading: b.classList.contains('is-loading') || b.classList.contains('is-busy'), pointer: getComputedStyle(b).pointerEvents, idem: Boolean(f.querySelector('input[name="_idem"]')), paying: f.classList.contains('is-paying') }; });
-      expect(/blocked the secure payment page/.test(afterBlock.error) && !/connection/i.test(afterBlock.error), 'a refused payment page is reported as such, at once: ' + JSON.stringify(afterBlock));
+      // The pop-up cannot see the provider's side: it never claims anything was or was not paid,
+      // and points to the player's orders before a retry.
+      expect(/did not open the secure payment page/.test(afterBlock.error) && /Check your orders/.test(afterBlock.error) && !/charged|connection/i.test(afterBlock.error), 'a refused payment page is reported as such, at once, without a payment claim: ' + JSON.stringify(afterBlock));
+      const ordersHref = await o.page.locator('form[data-checkout] .token-pop-error a').getAttribute('href').catch(() => null);
+      expect(ordersHref === '/wallet/orders', 'the message links to the player\'s orders: ' + ordersHref);
       expect(afterBlock.label === 'Bitcoin (BTC)' && !afterBlock.loading && afterBlock.pointer !== 'none' && !afterBlock.paying, 'Bitcoin gets its label back and can be pressed again: ' + JSON.stringify(afterBlock));
       expect(!afterBlock.idem, 'the form drops its one-time key, so the next choice is a new request');
       await o.page.waitForTimeout(4500);
@@ -111,6 +115,12 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       expect(!(await o.page.locator('button[value="plisio:BTC"]').evaluate((b) => b.disabled)), 'Bitcoin is usable again after the pause');
       await o.page.unroute('**/wallet/buy');
       expect(orders().length === 1 && orders()[0].coin === 'BTC', 'the refused attempt left one BTC order: ' + JSON.stringify(orders()));
+      // "Check your orders" shows that Bitcoin order as still waiting for payment.
+      const list = await o.ctx.newPage();
+      await list.goto(base + '/wallet/orders');
+      const listText = await list.locator('main').innerText();
+      expect(/Crypto \(Plisio\) · BTC/.test(listText) && /Waiting for payment/.test(listText) && (await list.locator('a[href^="/wallet/orders/ord_"]').count()) === 1, 'Your orders lists the Bitcoin order as waiting for payment: ' + listText.replace(/\s+/g, ' ').slice(0, 300));
+      await list.close();
 
       // USDT after a failed Bitcoin attempt: a new USDT order, and Plisio's page opens.
       const toPlisio = (n) => o.page.waitForRequest((r) => /^https:\/\/plisio\.net\/invoice\/f1f2f3f4f5f6/.test(r.url()) && o.plisioHits.length >= n, { timeout: 20000 }).then(() => true).catch(() => false);
@@ -139,6 +149,9 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       expect(!(await p.page.locator('button[value^="plisio:"]').count()) && !(await p.page.locator('#payCryptoHead').count()), 'a player sees no Crypto option');
       const cont = p.page.locator('[data-pay-step]');
       expect(await cont.isDisabled() && /Not on sale yet/.test(await cont.innerText()), 'a player cannot continue while sales are closed');
+      // A player's order list never shows another account's orders.
+      await p.page.goto(base + '/wallet/orders');
+      expect((await p.page.locator('a[href^="/wallet/orders/ord_"]').count()) === 0 && /not started any purchases/.test(await p.page.locator('main').innerText()), 'a player sees only their own orders (none)');
       await p.ctx.close();
     } finally {
       await stopServer(server);
