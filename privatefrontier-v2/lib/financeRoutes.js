@@ -122,6 +122,19 @@ async function handle(ctx) {
   }
   if (!owner) return back('Only the owner can change finance.');
 
+  // Plisio settlement: record a refund made by hand in Plisio, record an unclear fee, confirm a
+  // withdrawal of unsettled money, or let a set-aside payment try again.
+  const pSettle = pathname.match(/^\/admin\/finance\/plisio\/orders\/(ord_[a-f0-9]{16})\/(refund|fee|withdrawn|allow)$/);
+  if (pSettle) {
+    const plisio = require('./plisio'), [, oid, act] = pSettle;
+    const r = act === 'refund' ? plisio.recordManualRefund(db, auth.user, oid, body.reason)
+      : act === 'fee' ? plisio.resolveFee(db, auth.user, oid, body.fee, body.reason)
+        : plisio.confirmSettlement(db, auth.user, oid, act, body.reason);
+    if (!r.error) saveDb(db);
+    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', withdrawn: 'Confirmed. The payment can settle without the balance check.', allow: 'That payment may settle again.' }[act];
+    return back(r.error || done, '#plisio-settlement');
+  }
+
   // Bonus Tokens and balance adjustments (owner + fresh two-step code, checked above).
   const toPlayer = (uid, msg) => (redirect(res, '/admin/finance/players/' + encodeURIComponent(uid) + '?msg=' + encodeURIComponent(msg)), true);
   if (pathname === '/admin/finance/promo') {
@@ -231,7 +244,7 @@ async function handle(ctx) {
   // Owner pays business money in (only through a verified payment provider).
   if (pathname === '/admin/finance/capital') {
     // Xsolla sells catalog packages only, so business deposits use a provider that takes any amount.
-    const providerName = Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla').find((k) => require('./payments').provider(k)) || '';
+    const providerName = Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla' && k !== 'plisio').find((k) => require('./payments').provider(k)) || '';
     const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, termsVersion: 'owner' });
     if (r.error) return back(r.error, '#position');
     saveDb(db);

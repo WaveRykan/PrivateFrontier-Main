@@ -8,6 +8,9 @@
 //   POST /api/payments/webhook/xsolla      Xsolla signed webhooks (lib/xsolla.js)
 //   GET  /wallet/orders/:id/pay            also opens Xsolla Pay Station (server-side token)
 //   GET  /wallet/adjustments/:id           the player's own balance correction and its appeal
+//   POST /api/payments/webhook/plisio      Plisio status callbacks (hash-checked hints; lib/plisio.js
+//                                          confirms each payment through Plisio's API before crediting)
+//   GET  /wallet/orders/:id/pay            also creates the Plisio invoice and opens Plisio's page
 // Purchases stay closed while real money is off (Admin → Finance launch conditions).
 const payments = require('./payments');
 const fa = require('./financeAdmin');
@@ -29,6 +32,15 @@ async function handle(ctx) {
     res.end(JSON.stringify(r.body || {}));
     return true;
   }
+  // Plisio: the callback is checked (verify_hash) and recorded; nothing is credited here.
+  if (hook && req.method === 'POST' && hook[1] === 'plisio') {
+    const raw = await readRawBody(req);
+    const r = require('./plisio').receiveCallback(db, raw, req.headers, require('./security').clientIp(req));
+    if (r.save) saveDb(db);
+    res.writeHead(r.status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(r.status === 200 ? 'OK' : r.message);
+    return true;
+  }
   if (hook && req.method === 'POST') {
     const raw = await readRawBody(req);
     const r = payments.receiveWebhook(db, hook[1], raw, req.headers);
@@ -47,12 +59,18 @@ async function handle(ctx) {
     if (req.method === 'GET') return redirect(res, popup('', /^pkg_[A-Za-z0-9_]{1,40}$/.test(url.searchParams.get('package') || '') ? url.searchParams.get('package') : '')), true;
     if (req.method !== 'POST') return false;
     const body = await parseBody(req);
-    if (!open) return redirect(res, popup('Buying Tokens is not available yet. Nothing was charged.')), true;
+    // "plisio:BTC" / "plisio:USDT": the Crypto option and the coin the player picked.
+    const [providerName, coin] = String(body.provider || '').split(':');
+    // The owner's Plisio live test is the one purchase allowed while Token sales are closed
+    // (lib/plisio.js allowedFor: owner only, PLISIO_OWNER_TEST on, not paused). createOrder
+    // checks the same rule again.
+    const ownerTest = providerName === 'plisio' && require('./plisio').allowedFor(db, auth.user);
+    if (!open && !ownerTest) return redirect(res, popup('Buying Tokens is not available yet. Nothing was charged.')), true;
     const blocked = countryBlock(db, req, auth.user, body.kind === 'giftcard' ? 'giftcard_purchase' : 'token_purchase');
     if (blocked) return redirect(res, popup(blocked)), true;
     if (body.acceptTerms !== '1') return redirect(res, popup('Accept the payment and wallet terms to continue.')), true;
     const version = require('./terms').accept(db, auth.user, 'payments', req);
-    const r = payments.createOrder(db, auth.user, { packageId: String(body.packageId || ''), kind: body.kind === 'giftcard' ? 'giftcard' : 'tokens', providerName: String(body.provider || ''), termsVersion: version });
+    const r = payments.createOrder(db, auth.user, { packageId: String(body.packageId || ''), kind: body.kind === 'giftcard' ? 'giftcard' : 'tokens', providerName, coin: coin || null, termsVersion: version });
     if (r.error) return redirect(res, popup(r.error)), true;
     saveDb(db);
     return redirect(res, r.url), true;
@@ -100,7 +118,31 @@ async function handle(ctx) {
     const fresh = () => { const live = require('./store').loadDb(); return { live, o: (live.finance?.orders || []).find((x) => x.id === order.id) }; };
     const back = (msg) => (redirect(res, '/wallet/orders/' + order.id + (msg ? '?msg=' + encodeURIComponent(msg) : '')), true);
     // Checkout never opens while Token sales are off (switched off or paused after the order was made).
-    if (order.status === 'created' && ['tokens', 'giftcard'].includes(order.kind) && !fa.tokenSalesActive(db)) return back('Buying Tokens is paused right now. Nothing was charged.');
+    const plisio = require('./plisio');
+    const ownerTest = order.provider === 'plisio' && plisio.allowedFor(db, auth.user);
+    if (order.status === 'created' && ['tokens', 'giftcard'].includes(order.kind) && !fa.tokenSalesActive(db) && !ownerTest) return back('Buying Tokens is paused right now. Nothing was charged.');
+    if (order.provider === 'plisio' && order.status === 'created') {
+      // Plisio: one invoice per order (reused while it has not expired), created here on a GET.
+      if (!ownerTest) return back('Crypto payments are not available right now. Nothing was charged.');
+      const live = plisio.openInvoice(order);
+      if (live) return redirect(res, live), true;
+      if (order.plisio?.txnId) return back('This crypto invoice has expired. Nothing more can be paid on it; start a new purchase from the wallet.');
+      if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
+      invoiceInFlight.add(order.id);
+      let r;
+      try { r = await plisio.createInvoice(order, auth.user); } finally { invoiceInFlight.delete(order.id); }
+      if (r.error) {
+        console.error('[plisio] invoice for ' + order.id + ' failed: ' + r.error);
+        await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (!o) return; o.plisioError = { at: new Date().toISOString(), message: String(r.error).slice(0, 300) }; saveDb(d); });
+        return back('The crypto payment page could not be opened. Nothing was charged. Try again in a minute, or contact Support if it keeps happening.');
+      }
+      const url2 = await require('./security').serialize(async () => {
+        const { live: d, o } = fresh(); if (!o) return r.invoiceUrl;
+        if (!o.plisio?.txnId) { o.plisio = r.record; delete o.plisioError; saveDb(d); }
+        return o.plisio.invoiceUrl;
+      });
+      return redirect(res, url2), true;
+    }
     if (order.provider === 'xsolla' && order.status === 'created') {
       // Xsolla: a server-side Pay Station token (valid 24 hours), reused while it is fresh.
       const xsolla = require('./xsolla');
