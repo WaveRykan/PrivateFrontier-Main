@@ -383,6 +383,25 @@ test('penalties for false claims use the existing standings and permissions', as
   assert.match(r3.msg, /Penalty issued/); assert.equal(U(db, 'usr_2').accountStanding, 'restricted');
 });
 
+test('case penalties follow the same conflict rules as every other case tool', async () => {
+  // A Moderator who plays in the match cannot penalise her opponent.
+  const db = seed(), mia = U(db, 'usr_8');
+  const m = _test.createMatch(db, mia, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100 }).match;
+  m.joinerId = 'usr_1'; m.joinerPlayerIds = ['usr_1']; m.status = 'staff_review';
+  disputes.openCase(db, m, 'both_defeat');
+  const r = await call(db, mia, 'POST', '/admin/disputes/' + m.id + '/penalty', { userId: 'usr_1', kind: 'restricted', reason: 'False victory claim' });
+  assert.match(r.msg, /play in/); assert.equal(U(db, 'usr_1').accountStanding, 'good'); assert.equal((m.case.penalties || []).length, 0);
+  // Staff cannot penalise anyone in a match where another player is ranked the same or higher.
+  const db2 = seed();
+  const m2 = _test.createMatch(db2, U(db2, 'usr_1'), { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100 }).match;
+  m2.joinerId = 'usr_8'; m2.joinerPlayerIds = ['usr_8']; m2.status = 'staff_review';
+  disputes.openCase(db2, m2, 'both_defeat');
+  const r2 = await call(db2, U(db2, 'usr_7'), 'POST', '/admin/disputes/' + m2.id + '/penalty', { userId: 'usr_1', kind: 'warning', reason: 'False victory claim' });
+  assert.match(r2.msg, /ranked the same/); assert.equal(U(db2, 'usr_1').accountStanding, 'good');
+  const r3 = await call(db2, U(db2, 'usr_9'), 'POST', '/admin/disputes/' + m2.id + '/penalty', { userId: 'usr_1', kind: 'warning', reason: 'False victory claim' });
+  assert.match(r3.msg, /Penalty issued/, 'the Admin can'); assert.equal(U(db2, 'usr_1').accountStanding, 'warning');
+});
+
 test('a staff call open at the result deadline becomes a staff case instead of a win', async () => {
   const db = seed(); const m = live(db);
   await report(db, 'usr_1', m, 'victory', 'score');
@@ -406,6 +425,29 @@ test('matches already waiting for staff get a case; a case closes whoever decide
   const boss = U(db, 'usr_9');
   assert.ok(_test.staffDecideMatch(db, boss, m, 'award_creator', 'Checked the replay').ok);
   assert.equal(m.case.status, 'resolved'); assert.equal(m.case.decision.byUserId, boss.id);
+});
+
+test('Admin → Matches decides an open case only as its decider (claim, owner or a higher-ranked take-over)', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'victory', 'score');
+  for (const id of ['usr_7', 'usr_8']) U(db, id).permissionOverrides = { grant: ['match_control'], deny: [] };
+  assert.ok(disputes.claim(db, U(db, 'usr_6'), m).ok);
+  const decide = (d, who, mm, outcome) => call(d, U(d, who), 'POST', '/admin/matches/' + mm.id + '/decide', { outcome, reason: 'Bravo sent better proof' });
+  for (const outcome of ['award_joiner', 'cancel']) {
+    const r = await decide(db, 'usr_7', m, outcome);
+    assert.match(r.msg, /handled by @StaffTia/, 'another Staff member owns the case: ' + outcome);
+    assert.equal(m.status, 'disputed'); assert.ok(!m.case.decision); assert.equal(m.case.ownerId, 'usr_6');
+  }
+  const r = await decide(db, 'usr_8', m, 'award_joiner');
+  assert.match(r.msg, /Win given/);
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_2');
+  assert.equal(m.case.ownerId, 'usr_8', 'the Moderator took the case over first'); assert.equal(m.case.decision.byUserId, 'usr_8');
+  // An unowned case is claimed by the staff member who decides it.
+  const db2 = seed(); const m2 = live(db2);
+  await report(db2, 'usr_1', m2, 'victory', 'score'); await report(db2, 'usr_2', m2, 'victory', 'score');
+  U(db2, 'usr_7').permissionOverrides = { grant: ['match_control'], deny: [] };
+  assert.match((await decide(db2, 'usr_7', m2, 'award_creator')).msg, /Win given/);
+  assert.equal(m2.case.ownerId, 'usr_7'); assert.equal(m2.case.decision.byUserId, 'usr_7'); assert.equal(m2.case.status, 'resolved');
 });
 
 test('tournament matches: a dispute holds the bracket; only the decision moves it', async () => {
@@ -542,6 +584,27 @@ test('ready timer (4 minutes): an unready joining side is removed, refunded and 
   // Tournament matches keep their own flow.
   const db4 = seed(); const m4 = readyMatch(db4, ['usr_1']); m4.tournamentId = 'trn_x'; m4.source = 'tournament';
   applyDeadlines(db4, m4); assert.equal(m4.status, 'cancelled', 'tournament ready expiry is unchanged');
+});
+
+test('Leave after the ready timer ended counts the no-show first, as Ready and Join do', async () => {
+  const readyMatch = (db, expires) => {
+    const m = _test.createMatch(db, U(db, 'usr_1'), { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 500 }).match;
+    m.joinerId = 'usr_2'; m.joinerPlayerIds = ['usr_2']; m.status = 'ready'; m.readyUserIds = ['usr_1']; m.readyExpiresAt = expires;
+    appendLedger(db, { legacySeed: true, userId: 'usr_2', amountCents: -500, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+    return m;
+  };
+  const leave = (db, m) => call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/cancel-before-start');
+  // The timer ended 2 seconds ago and nothing has run applyDeadlines yet.
+  const db = seed(), m = readyMatch(db, ago(2000)), bravo = userBalance(db, 'usr_2');
+  assert.match((await leave(db, m)).msg, /can no longer be cancelled/);
+  assert.equal(m.status, 'waiting'); assert.ok(!m.joinerId);
+  assert.equal(require('../lib/progression').reliability(db, 'usr_2').noShows, 1, 'counts as a no-show');
+  assert.ok((db.auditLog || []).some((a) => a.action === 'match_ready_kick' && a.targetId === m.id) && !(db.auditLog || []).some((a) => a.action === 'match_left_before_start'));
+  assert.equal(userBalance(db, 'usr_2'), bravo + 500, 'the entry still comes back');
+  // Leaving before the timer ends is still a plain leave.
+  const db2 = seed(), m2 = readyMatch(db2, ahead(5000));
+  assert.match((await leave(db2, m2)).msg, /You left/);
+  assert.equal(require('../lib/progression').reliability(db2, 'usr_2').noShows, 0, 'leaving in time is not a no-show');
 });
 
 test('Join Server: this match\'s own valid link for its players; red and disabled without one', async () => {

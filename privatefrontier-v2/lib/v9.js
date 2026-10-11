@@ -1838,6 +1838,8 @@ async function handle(ctx){
   if(req.method==='POST'&&cancelBeforeStart){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const m=db.matches.find(x=>x.id===cancelBeforeStart[1]);
+    // An ended ready timer counts first (no-show), the same as Ready and Join.
+    if(m&&applyDeadlines(db,m)){saveDb(db)}
     if(!m||!participant(m,auth.user.id)||!['waiting','ready'].includes(m.status))return redirect(res,'/matches?msg='+encodeURIComponent('This match can no longer be cancelled before start.')),true;
     if(m.source==='tournament'||m.tournamentId)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Tournament matches cannot be cancelled by players. Staff can resolve a no-show or forfeit.')),true;
     if(m.status==='waiting'&&m.creatorId!==auth.user.id)return redirect(res,'/matches/'+m.id),true;
@@ -2832,6 +2834,8 @@ function staffDecideMatch(db,staff,m,outcome,reason){
   if(matchPlayerIds(m).some(uid=>uid!==staff.id&&!roles.canActOn(staff,db.users.find(u=>u.id===uid))))return {error:'A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.'};
   const before={status:m.status,winnerId:m.winnerId||null};
   const finished=['settled','cancelled','no_contest'].includes(m.status);
+  // An open case is decided by its owner only (an unowned case is claimed, a higher rank takes over).
+  if(!finished&&disputes.OPEN(m.case)){const who=disputes.ensureDecider(db,staff,m);if(who.error)return who;}
   if(finished){
     if(!roles.isOwner(staff))return {error:'This match is finished. Only the owner can change it.'};
     const r=changeMatchDecision(db,staff,m,outcome==='cancel'?'no_contest':outcome,reason);
