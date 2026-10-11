@@ -378,7 +378,10 @@ function createPaidCard(db, order) {
 }
 
 // Refund or chargeback: the order's Tokens come back out of the wallet that got them, as far as
-// they are still there; the rest is an exposure, and the account goes on hold. An unredeemed
+// they are still there; the rest is an exposure, and the account goes on hold. Tokens the owner
+// already took back for this order with a linked correction (lib/adjustments.js) are not taken
+// again: their backing comes back from revenue:corrections, and what the correction recorded as
+// owed becomes part of the exposure instead. An unredeemed
 // paid gift card is disabled; a product is taken back. Only the Tokens actually taken back
 // release their backing; the part already spent was earned or staked, so it becomes a
 // chargeback loss (never a negative liability). Tax collected and the surcharge go back too.
@@ -409,28 +412,37 @@ function reverseOrder(db, order, label, fee, nowMs) {
   } else if (order.creditedUserId) {
     const uid = order.creditedUserId;
     const have = finance.poolBalances(db, uid);
+    const corr = require('./adjustments').orderCorrections(db, order);
+    const corrected = Math.min(order.tokens, corr.applied);
+    const due = order.tokens - corrected;
     // The order's own Tokens first: funded once it was instant, cleared or redeemed as funded,
     // otherwise still clearing. Only then the other pool, so refunding one purchase never takes
     // another purchase's clearing Tokens while its own are still there.
     const ownFunded = creditedAsFunded(db, order);
     const [first, second] = ownFunded ? ['funded', 'funded_pending'] : ['funded_pending', 'funded'];
-    const fromFirst = Math.min(order.tokens, Math.max(0, have[first]));
-    const fromSecond = Math.min(order.tokens - fromFirst, Math.max(0, have[second]));
+    const fromFirst = Math.min(due, Math.max(0, have[first]));
+    const fromSecond = Math.min(due - fromFirst, Math.max(0, have[second]));
     const fromPending = ownFunded ? fromSecond : fromFirst, fromFunded = ownFunded ? fromFirst : fromSecond;
     const groupId = id('grp');
     if (fromPending) appendLedger(db, { userId: uid, amountCents: -fromPending, type: 'payment_reversal', pool: 'funded_pending', groupId, idemKey: 'order:' + order.id + ':reverse:pending', note: label + ' of order ' + order.id });
     if (fromFunded) appendLedger(db, { userId: uid, amountCents: -fromFunded, type: 'payment_reversal', pool: 'funded', groupId, idemKey: 'order:' + order.id + ':reverse:funded', note: label + ' of order ' + order.id });
-    shortfall = order.tokens - fromPending - fromFunded;
+    shortfall = due - fromPending - fromFunded;
     // A bonus TokenBlox backed goes back too, as far as it is still there.
     if (order.bonusGiven > 0) {
       const after = finance.poolBalances(db, uid);
       bonusTaken = Math.min(order.bonusGiven, Math.max(0, after.funded));
       if (bonusTaken) appendLedger(db, { userId: uid, amountCents: -bonusTaken, type: 'payment_reversal', pool: 'funded', groupId, idemKey: 'order:' + order.id + ':reverse:bonus', note: label + ': purchase bonus' });
     }
-    const backed = backingCents(db, order);
-    const released = Math.floor(backed * (order.tokens - shortfall) / order.tokens);
+    const backed = backingCents(db, order), taken = fromPending + fromFunded;
+    const released = Math.floor(backed * taken / order.tokens);
+    const fromCorrections = Math.floor(backed * (taken + corrected) / order.tokens) - released;
     if (released) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: released });
-    if (backed - released) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: backed - released });
+    if (fromCorrections) lines.push({ account: 'revenue:corrections', currency: 'USD', amount: fromCorrections });
+    if (backed - released - fromCorrections) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: backed - released - fromCorrections });
+    order.correctedTokens = corrected;
+    // What the corrections recorded as owed is now part of this order's exposure (or was taken
+    // back just now), so it is never counted twice.
+    for (const rc of fin(db).receivables || []) if (rc.orderId === order.id && !rc.settledAt) { rc.settledAt = now(); rc.settledBy = label === 'Chargeback' ? 'chargeback' : 'refund'; }
     if (bonusTaken) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: finance.backingOf(db, bonusTaken) }, { account: 'expense:purchase_bonus', currency: 'USD', amount: -finance.backingOf(db, bonusTaken) });
     hold(db, uid, label + ' on order ' + order.id, order.id, label === 'Chargeback' ? 'chargeback' : 'refund');
   }
@@ -440,11 +452,12 @@ function reverseOrder(db, order, label, fee, nowMs) {
   journal.post(db, { kind: label === 'Chargeback' ? 'payment_chargeback' : 'payment_refunded', idemKey: 'order:' + order.id + ':reversed', refs: { orderId: order.id }, lines });
   if (shortfall > 0) {
     const exposure = { id: id('exp'), userId: order.creditedUserId, orderId: order.id, tokens: shortfall, usdCents: backingCents(db, order) - Math.floor(backingCents(db, order) * (order.tokens - shortfall) / order.tokens), reason: label + ' after the Tokens were spent', createdAt: new Date(nowMs).toISOString(), resolvedAt: null };
+    for (const rc of fin(db).receivables || []) if (rc.orderId === order.id && rc.settledBy === (label === 'Chargeback' ? 'chargeback' : 'refund') && !rc.exposureId) rc.exposureId = exposure.id;
     f.exposures.push(exposure);
     flag(db, order.creditedUserId, 'chargeback_exposure', label + ' of ' + order.id + ' with ' + money(shortfall) + ' already spent');
   }
   if (label === 'Chargeback') flag(db, order.userId, 'chargeback', 'Chargeback on order ' + order.id);
-  audit(db, { action: label === 'Chargeback' ? 'payment_charged_back' : 'payment_refunded', targetType: 'order', targetId: order.id, after: { shortfallTokens: shortfall, creditedUserId: order.creditedUserId || null, kind: order.kind } });
+  audit(db, { action: label === 'Chargeback' ? 'payment_charged_back' : 'payment_refunded', targetType: 'order', targetId: order.id, after: { shortfallTokens: shortfall, correctedTokens: order.correctedTokens || 0, creditedUserId: order.creditedUserId || null, kind: order.kind } });
 }
 
 // Did this order put its Tokens in the clearing pool (funded_pending)?
@@ -467,8 +480,10 @@ function stillClearing(db, o) {
 }
 function owedClearing(db, order) {
   return (db.finance?.orders || []).filter((o) => o !== order && o.creditedUserId === order.creditedUserId && stillClearing(db, o))
-    .reduce((sum, o) => sum + Math.max(0, Number(o.tokens) || 0), 0);
+    .reduce((sum, o) => sum + uncorrected(db, o), 0);
 }
+// Tokens of an order that the owner's linked corrections have not taken from the wallet.
+function uncorrected(db, o) { return Math.max(0, (Number(o.tokens) || 0) - require('./adjustments').orderCorrections(db, o).applied); }
 // Server tick: settled orders past the clearing window (and not disputed) become fully usable.
 function clearDue(db, nowMs = Date.now()) {
   const f = db.finance;
@@ -485,7 +500,7 @@ function clearDue(db, nowMs = Date.now()) {
       const have = require('./finance').poolBalances(db, order.creditedUserId);
       // When this order's own clearing Tokens already left the pool (an owner correction, a
       // refund), what is left belongs to the player's later purchases that have not settled.
-      const move = Math.min(order.tokens, Math.max(0, have.funded_pending - owedClearing(db, order)));
+      const move = Math.min(uncorrected(db, order), Math.max(0, have.funded_pending - owedClearing(db, order)));
       if (move > 0) {
         const groupId = id('grp');
         appendLedger(db, { userId: order.creditedUserId, amountCents: -move, type: 'payment_cleared', pool: 'funded_pending', groupId, idemKey: 'order:' + order.id + ':clear:out', note: 'Payment cleared' });
@@ -681,4 +696,4 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, TRANSITIONS };
+module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, TRANSITIONS };
