@@ -2860,6 +2860,8 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     }
     case 'chat_restricted':case 'chat_restriction_lifted':
       if(!user)return {error:'Player not found.'};
+      // Only while the chat setting still holds what this decision set: a newer decision stays.
+      if((user.chatRestrictedUntil||null)!==(typeof event.after==='string'?event.after:null))return {error:'A newer decision changed this player\'s match chat since then, so it was not changed back. Change that decision instead.'};
       user.chatRestrictedUntil=typeof event.before==='string'?event.before:null;tellPlayer('Match chat changed by the owner',reason);return {ok:true,message:'Chat setting restored.'};
     case 'username_changed':{
       if(!user)return {error:'Player not found.'};const old=String(event.before||'');
@@ -2870,6 +2872,9 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     }
     case 'account_standing_changed':
       if(!user)return {error:'Player not found.'};
+      // Only while the standing still is what this decision set: a newer decision (or the time
+      // limit ending) is never wiped out by undoing an older one.
+      if(moderation.standingKey(user.accountStanding)!==moderation.standingKey(a.standing)||(user.standingExpiresAt||null)!==(a.expiresAt||null))return {error:'The player\'s standing changed after this decision (a newer decision or the time limit ending), so it was not changed back. Change the newer decision instead.'};
       user.accountStanding=b.standing||'good';user.standingExpiresAt=b.expiresAt||null;user.standingReason=user.accountStanding==='good'?null:note;
       moderation.addHistory(user,{action:'standing',from:a.standing,to:user.accountStanding,reason:note,byUserId:owner.id});
       tellPlayer('Account standing changed by the owner',reason);return {ok:true,message:'Standing restored.'};
@@ -2878,7 +2883,12 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
       // Only fields that still hold what this decision set are put back.
       for(const f of ['profileHiddenAt','leaderboardHiddenAt'])if((user[f]||null)===(a[f]||null))user[f]=b[f]||null;
       if(event.action==='admin_user_ban'&&user.bannedAt&&user.bannedAt===a.bannedAt){user.bannedAt=null;user.bannedByUserId=null;user.banReason=null;db.bannedIps=(db.bannedIps||[]).filter(x=>x.userId!==user.id);}
-      if(event.action==='admin_user_unban'&&!user.bannedAt){user.bannedAt=b.bannedAt||now();user.banReason=note;db.sessions=db.sessions.filter(x=>x.userId!==user.id);}
+      if(event.action==='admin_user_unban'&&!user.bannedAt){
+        user.bannedAt=b.bannedAt||now();user.bannedByUserId=owner.id;user.banReason=note;db.sessions=db.sessions.filter(x=>x.userId!==user.id);
+        // The unblock lifted the IP bans too: put them back for the player's known public addresses, as a block does.
+        const security=require('./security');db.bannedIps=Array.isArray(db.bannedIps)?db.bannedIps:[];
+        for(const ip of new Set([...(user.knownIps||[]),user.lastIp].filter(ip=>ip&&!security.isPrivateAddress(ip))))if(!db.bannedIps.some(x=>x.ip===ip&&x.userId===user.id))db.bannedIps.push({id:id('ban'),ip,userId:user.id,createdByUserId:owner.id,createdAt:now()});
+      }
       tellPlayer('Account changed by the owner',reason);return {ok:true,message:'Account restored to how it was.'};
     case 'profile_cosmetic_granted':case 'profile_cosmetic_revoked':{
       if(!user)return {error:'Player not found.'};const field=cosmeticField[a.type||b.type];const item=a.item||b.item;

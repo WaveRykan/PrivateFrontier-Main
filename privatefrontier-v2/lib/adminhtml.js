@@ -286,7 +286,7 @@ function playerManage(db, u, returnTo, viewer) {
     const left = require('./economy').reservedLeft(db, 'staff:' + viewer.id);
     cards.push(`<form class="mod-card" method="post" action="/admin/users/${u.id}/grant" data-confirm="Grant these backed Tokens to @${esc(u.username)} from your funded budget? It is recorded permanently." data-confirm-title="Grant Tokens?">${ret}
       <h4>Grant Tokens</h4>
-      <p class="muted">Backed ${money(pools.funded + pools.funded_pending)} · legacy ${money(Math.max(0, pools.promo))}. ${roles.isOwner(viewer) ? 'You grant from business funds in Admin → Finance.' : 'Your funded budget: $' + (left / 100).toFixed(2) + '. Needs a fresh <a href="/admin/finance/two-step">two-step code</a>.'}</p>
+      <p class="muted">${roles.can(db, viewer, 'view_balances') ? `Backed ${money(pools.funded + pools.funded_pending)} · legacy ${money(Math.max(0, pools.promo))}. ` : ''}${roles.isOwner(viewer) ? 'You grant from business funds in Admin → Finance.' : 'Your funded budget: $' + (left / 100).toFixed(2) + '. Needs a fresh <a href="/admin/finance/two-step">two-step code</a>.'}</p>
       <label><span>Tokens</span><input type="number" name="amountTokens" min="0.01" step="0.01" required${roles.isOwner(viewer) ? ' disabled' : ''}></label>
       <label><span>Reason · the player sees this</span><input name="reason" minlength="5" maxlength="500" required${roles.isOwner(viewer) ? ' disabled' : ''}></label>
       <button class="primary small" type="submit"${roles.isOwner(viewer) ? ' disabled' : ''}>Grant from my budget</button>
@@ -388,7 +388,8 @@ function playerManage(db, u, returnTo, viewer) {
 
 function playersPage(db, user, message = '', filters = {}) {
   const filter = ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff'].includes(filters.filter) ? filters.filter : 'all';
-  const sort = ['recent', 'newest', 'name', 'balance'].includes(filters.sort) ? filters.sort : 'recent';
+  const seesBalances = roles.can(db, user, 'view_balances');
+  const sort = ['recent', 'newest', 'name', ...(seesBalances ? ['balance'] : [])].includes(filters.sort) ? filters.sort : 'recent';
   const q = String(filters.q || '').trim();
   const all = moderation.searchPlayers(db, { q, filter, sort, actor: user });
   const pages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
@@ -413,7 +414,7 @@ function playersPage(db, user, message = '', filters = {}) {
     const open = filters.open === u.id || (all.length === 1 && q);
     return `<details class="player-row" ${open ? 'open' : ''} id="p-${esc(u.id)}"><summary>
       <span class="player-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)}${base.roleTag(u, true)}</b><small>${u.discordUsername ? 'Discord @' + esc(u.discordUsername) : 'No Discord'} · joined ${t(u.createdAt, 'date')}</small></span></span>
-      <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${roles.can(db, user, 'view_balances') ? money(balanceOf(db, u.id)) : 'Balance hidden'}</small></span>
+      <span class="player-row-stats"><b>${s.wins}W ${s.losses}L</b><small>${seesBalances ? money(balanceOf(db, u.id)) : 'Balance hidden'}</small></span>
       <span class="player-row-seen"><b>${u.lastSeenAt ? t(u.lastSeenAt, 'relative') : '—'}</b><small>last seen</small></span>
       <span class="player-row-flags">${playerFlags(u) || '<span class="flag ok">GOOD STANDING</span>'}</span>
       <span class="player-row-actions"><a class="button ghost small" href="/players/${encodeURIComponent(u.username)}">Profile</a><span class="button secondary small player-manage-toggle">Manage</span></span>
@@ -425,7 +426,7 @@ function playersPage(db, user, message = '', filters = {}) {
     <form class="admin-filter-bar" method="get" action="/admin/players">
       <input name="q" value="${esc(q)}" placeholder="Search username, Discord, ID or IP" aria-label="Search players" autofocus>
       ${filter !== 'all' ? `<input type="hidden" name="filter" value="${esc(filter)}">` : ''}
-      <select name="sort" aria-label="Sort players"><option value="recent" ${sort === 'recent' ? 'selected' : ''}>Recently active</option><option value="newest" ${sort === 'newest' ? 'selected' : ''}>Newest accounts</option><option value="name" ${sort === 'name' ? 'selected' : ''}>Name A–Z</option><option value="balance" ${sort === 'balance' ? 'selected' : ''}>Highest balance</option></select>
+      <select name="sort" aria-label="Sort players"><option value="recent" ${sort === 'recent' ? 'selected' : ''}>Recently active</option><option value="newest" ${sort === 'newest' ? 'selected' : ''}>Newest accounts</option><option value="name" ${sort === 'name' ? 'selected' : ''}>Name A–Z</option>${seesBalances ? `<option value="balance" ${sort === 'balance' ? 'selected' : ''}>Highest balance</option>` : ''}</select>
       <button class="primary" type="submit">Search</button>${q || filter !== 'all' || sort !== 'recent' ? '<a class="button ghost" href="/admin/players">Clear</a>' : ''}
     </form>
     <nav class="tab-row" aria-label="Player filter">${tab('all', 'All')}${tab('flagged', 'Flagged')}${tab('blocked', 'Blocked')}${tab('restricted', 'Restricted / suspended')}${tab('warning', 'Warnings')}${tab('notes', 'Has notes')}${tab('new', 'New this week')}${tab('staff', 'Staff')}</nav>

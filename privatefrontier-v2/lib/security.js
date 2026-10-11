@@ -340,11 +340,18 @@ function verifyLedger(db) {
     if (ledger[i].seal !== entrySeal(i ? ledger[i - 1].seal : '', ledger[i])) return { ok: false, index: i, id: ledger[i].id, reason: 'Transaction ' + ledger[i].id + ' (or one just before it) was changed outside TokenBlox.' };
   }
   const head = readLedgerHead();
-  if (head && head.count > 0) {
-    const at = ledger[head.count - 1];
-    if (!at || at.seal !== head.seal) return { ok: false, index: head.count - 1, reason: 'The ledger is shorter than, or different from, the last one TokenBlox saved (' + head.count + ' transactions on ' + String(head.at || '').slice(0, 16).replace('T', ' ') + ' UTC). db.json may have been replaced by an older copy.' };
-  }
+  if (ledgerLeftHead(db, head)) return { ok: false, index: head.count - 1, reason: headMismatchText(head) };
   return { ok: true, count: ledger.length };
+}
+// True when the ledger no longer continues the head TokenBlox saved last: it got shorter, or the
+// entry at the saved position is a different one (db.json replaced by an older or edited copy).
+function ledgerLeftHead(db, head) {
+  if (!head || !(head.count > 0)) return false;
+  const at = (db.ledger || [])[head.count - 1];
+  return !at || at.seal !== head.seal;
+}
+function headMismatchText(head) {
+  return 'The ledger is shorter than, or different from, the last one TokenBlox saved (' + head.count + ' transactions on ' + String(head.at || '').slice(0, 16).replace('T', ' ') + ' UTC). db.json may have been replaced by an older copy.';
 }
 // The newest seal is also written next to db.json (data/ledger.head), so swapping db.json
 // for an older copy (to undo spending) is noticed too.
@@ -353,12 +360,17 @@ function readLedgerHead() {
   if (!keyFileAllowed) return null;
   try { return JSON.parse(fs.readFileSync(headFile(), 'utf8')); } catch { return null; }
 }
+// The head only moves forward along the same chain. A ledger that got shorter or left the saved
+// head keeps the old head, so the swap is never re-baselined by the next ordinary save: it is
+// recorded as ledger_tampered instead (guardLedgerHead). Deliberate resets clear the head first
+// (clearLedgerHead): "Accept ledger", scripts/restore-backup.js and the automatic restore.
 function writeLedgerHead(db) {
   if (!keyFileAllowed) return;
+  const prev = readLedgerHead();
+  if (ledgerLeftHead(db, prev)) { guardLedgerHead(db, prev); return; }
   const ledger = db.ledger || [];
   const last = ledger[ledger.length - 1];
   if (!last?.seal) return;
-  const prev = readLedgerHead();
   if (prev && prev.count === ledger.length && prev.seal === last.seal) return;
   // Temp file + rename, so a cut-off write can never leave a head that silently disables the check.
   const tmp = headFile() + '.tmp';
@@ -366,6 +378,20 @@ function writeLedgerHead(db) {
   fs.renameSync(tmp, headFile());
 }
 function ledgerHeadExists() { return Boolean(readLedgerHead()); }
+function clearLedgerHead() { try { fs.rmSync(headFile(), { force: true }); } catch {} }
+// Called by saveDb before it writes: a ledger that left the saved head is reported at once (once,
+// like the integrity check does, with the same automatic pause), so the record is in that save.
+function guardLedgerHead(db, head = readLedgerHead()) {
+  if (!keyFileAllowed || !ledgerLeftHead(db, head)) return false;
+  db.securityState = db.securityState && typeof db.securityState === 'object' ? db.securityState : {};
+  const known = Array.isArray(db.securityState.knownIssues) ? db.securityState.knownIssues : [];
+  if (known.includes('ledger_tampered')) return false;
+  const issue = { key: 'ledger_tampered', severity: 'critical', text: headMismatchText(head) };
+  db.securityState.knownIssues = [...known, issue.key].slice(-500);
+  db.securityState.lastIssues = [issue, ...(db.securityState.lastIssues || []).filter((i) => i.key !== issue.key)].slice(0, 50);
+  reportIssue(db, issue);
+  return true;
+}
 // The owner accepts the current ledger after checking it (Admin -> Security): every entry is
 // sealed again from scratch. Recorded in the audit log by the route.
 // Refused once paid (funded) Tokens or real-money records exist: those must never be
@@ -379,7 +405,7 @@ function resealLedger(db) {
   if (!resealAllowed(db)) throw new Error('The ledger holds paid Tokens or real-money records, so it cannot be accepted as it is. Correct it with new entries instead.');
   for (const e of db.ledger || []) delete e.seal;
   sealLedger(db);
-  try { fs.rmSync(headFile(), { force: true }); } catch {}
+  clearLedgerHead();
   writeLedgerHead(db);
 }
 
@@ -497,6 +523,14 @@ function integrityCheck(db, nowMs = Date.now()) {
   for (const [uid, cents] of gains) if (cents > limit) add('fast_gain:' + uid, 'medium', 'A player gained ' + (cents / 100) + ' Tokens in the last hour (alert above ' + (limit / 100) + ').');
   return issues;
 }
+// Records one new problem and, for an edited ledger, pauses Token actions (switch on Admin -> Security).
+function reportIssue(db, issue) {
+  logEvent(db, { type: issue.key.split(':')[0], severity: issue.severity, detail: issue.text });
+  if (issue.key === 'ledger_tampered' && db.settings?.security?.autoPauseOnTamper !== false) {
+    db.settings.maintenance = { ...(db.settings.maintenance || {}), transactions: true, matchCreate: true, matchJoin: true, shop: true, tips: true };
+    logEvent(db, { type: 'transactions_paused', severity: 'critical', detail: 'Token transactions, matches, the Shop and tips were paused because the ledger looks edited. Check Admin -> Security, then resume in Admin -> Platform.' });
+  }
+}
 // Runs the checker, records new problems once and, if the ledger was edited by hand, pauses
 // Token transactions until the owner looks at it (switch on Admin -> Security).
 function runIntegrity(db) {
@@ -506,12 +540,8 @@ function runIntegrity(db) {
   let changed = false;
   for (const issue of issues) {
     if (seen.has(issue.key)) continue;
-    logEvent(db, { type: issue.key.split(':')[0], severity: issue.severity, detail: issue.text });
+    reportIssue(db, issue);
     changed = true;
-    if (issue.key === 'ledger_tampered' && db.settings?.security?.autoPauseOnTamper !== false) {
-      db.settings.maintenance = { ...(db.settings.maintenance || {}), transactions: true, matchCreate: true, matchJoin: true, shop: true, tips: true };
-      logEvent(db, { type: 'transactions_paused', severity: 'critical', detail: 'Token transactions, matches, the Shop and tips were paused because the ledger looks edited. Check Admin -> Security, then resume in Admin -> Platform.' });
-    }
   }
   db.securityState.knownIssues = issues.map((i) => i.key).slice(0, 500);
   db.securityState.lastCheckAt = new Date().toISOString();
@@ -632,6 +662,6 @@ module.exports = { crossSiteNavigation,
   normalizeIp, isPrivateAddress, isSharedAddress, edgeVerified, edgeRequired, edgeSecret, EDGE_HEADER, clientIp, isBlocked, blockIp, unblockIp, blockedList, strike, trackConnection,
   filterRequest, sameOriginRequest, readBody, serialize, queueLength, connectionCount, logEvent, sealLedger, verifyLedger, entrySeal,
   integrityCheck, runIntegrity, backupNow, listBackups, backupFile, backupDir, hashToken, discordAccountCreatedAt,
-  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, resealLedger, resealAllowed, derivedKey,
+  networkKey, useKeyFile, ledgerKeySource, hasPermanentKey, readLedgerHead, writeLedgerHead, ledgerHeadExists, clearLedgerHead, guardLedgerHead, resealLedger, resealAllowed, derivedKey,
   staffMintedCents, staffMintCheck, isLocalPath, strikesFor, attachmentHeaders
 };
