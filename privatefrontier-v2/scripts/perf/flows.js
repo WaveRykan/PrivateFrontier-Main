@@ -9,8 +9,9 @@
 //        label back and can be pressed again, and the next choice is a new order (not a replay)
 //   B. A player sees no Crypto option and cannot continue while sales are closed.
 //   C. Match room: Join Server is visible without scrolling on a desktop and a phone.
-// Plisio's API is a local stand-in and plisio.net is answered by the browser itself: nothing
-// leaves the machine and no payment is made. Needs playwright-core and a Chromium (browser.js:
+// Plisio's API is a local stand-in, and the browser cannot reach plisio.net at all (its name does
+// not resolve, no proxy): the check is that the browser sets off for the invoice address without
+// refusing it. Nothing leaves the machine and no payment is made. Needs playwright-core and a Chromium (browser.js:
 // skipped locally without them, a failure in CI or with PF_REQUIRE_BROWSER=1).
 //
 //   node scripts/perf/flows.js
@@ -28,7 +29,9 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
   let checks = 0;
   const problems = [];
   const expect = (ok, text) => { checks++; if (!ok) problems.push(text); };
-  const browser = await chromium.launch({ executablePath: exe });
+  // plisio.net never resolves and no proxy is used, so a checkout cannot reach the real site
+  // (route() does not see the redirects a form submit follows).
+  const browser = await chromium.launch({ executablePath: exe, args: ['--no-proxy-server', '--host-resolver-rules=MAP plisio.net ~NOTFOUND, MAP *.plisio.net ~NOTFOUND'] });
 
   // ---------------- A + B. Checkout ----------------
   {
@@ -65,9 +68,10 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
     const open = async (who) => {
       const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, extraHTTPHeaders: { 'cf-ipcountry': 'IL', 'x-tokenblox-edge': EDGE, 'cf-connecting-ip': '203.0.113.50' } });
       await ctx.addCookies([{ name: 'pf_session', value: sessions[who], url: base }]);
-      const plisioHits = [];
-      await ctx.route('https://plisio.net/**', (route) => { plisioHits.push(route.request().url()); route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Plisio stand-in</title><h1>Plisio invoice stand-in</h1>' }); });
       const page = await ctx.newPage();
+      // Every address the browser set off for, redirects included.
+      const plisioHits = [];
+      page.on('request', (r) => { if (/^https:\/\/([a-z0-9-]+\.)*plisio\.net\//.test(r.url())) plisioHits.push(r.url()); });
       const violations = [];
       await page.exposeFunction('__pfViolation', (v) => violations.push(v));
       await page.addInitScript(() => document.addEventListener('securitypolicyviolation', (e) => window.__pfViolation && window.__pfViolation(e.violatedDirective + ' ' + e.blockedURI)));
@@ -109,17 +113,23 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       expect(orders().length === 1 && orders()[0].coin === 'BTC', 'the refused attempt left one BTC order: ' + JSON.stringify(orders()));
 
       // USDT after a failed Bitcoin attempt: a new USDT order, and Plisio's page opens.
-      await Promise.all([o.page.waitForURL(/^https:\/\/plisio\.net\/invoice\//, { timeout: 20000 }).catch(() => {}), o.page.locator('button[value="plisio:USDT"]').click()]);
-      expect(/^https:\/\/plisio\.net\/invoice\/f1f2f3f4f5f6/.test(o.page.url()), 'USDT opens Plisio\'s payment page: ' + o.page.url());
+      const toPlisio = (n) => o.page.waitForRequest((r) => /^https:\/\/plisio\.net\/invoice\/f1f2f3f4f5f6/.test(r.url()) && o.plisioHits.length >= n, { timeout: 20000 }).then(() => true).catch(() => false);
+      const usdtGo = toPlisio(1);
+      await o.page.locator('button[value="plisio:USDT"]').click();
+      expect(await usdtGo, 'USDT sets off for Plisio\'s payment page: ' + o.plisioHits.join(' | '));
+      // The address does not resolve here: wait for the browser's error page before moving on.
+      await o.page.waitForURL((u) => !String(u).startsWith(base), { timeout: 15000 }).catch(() => {});
+      await o.page.waitForLoadState().catch(() => {});
       expect(orders().length === 2 && orders()[1].coin === 'USDT', 'USDT made its own order (not a replay of Bitcoin): ' + JSON.stringify(orders()));
 
       // Bitcoin from a fresh pop-up opens Plisio too.
       await toChoose(o.page);
-      await Promise.all([o.page.waitForURL(/^https:\/\/plisio\.net\/invoice\//, { timeout: 20000 }).catch(() => {}), o.page.locator('button[value="plisio:BTC"]').click()]);
-      expect(/^https:\/\/plisio\.net\/invoice\//.test(o.page.url()), 'Bitcoin opens Plisio\'s payment page: ' + o.page.url());
+      const btcGo = toPlisio(2);
+      await o.page.locator('button[value="plisio:BTC"]').click();
+      expect(await btcGo, 'Bitcoin sets off for Plisio\'s payment page: ' + o.plisioHits.join(' | '));
       // Only the deliberate refusal above (Chrome reports it under the form's own address).
       expect(o.violations.filter((v) => /form-action/.test(v)).length === 1, 'the browser never refused Plisio: ' + o.violations.join(' | '));
-      expect(o.plisioHits.length === 2, 'two Plisio pages opened: ' + o.plisioHits.length);
+      expect(o.plisioHits.length === 2 && o.plisioHits.every((u) => /^https:\/\/plisio\.net\/invoice\/f1f2f3f4f5f6/.test(u)), 'exactly the two invoice addresses, nothing else of Plisio\'s: ' + o.plisioHits.join(' | '));
       expect(!o.errors.length, 'no page errors: ' + o.errors.join(' | '));
       await o.ctx.close();
 
