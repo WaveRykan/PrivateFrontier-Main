@@ -7,7 +7,8 @@
 //   no fade:    a reload (live match rooms reload themselves), a tab or filter on the same page
 //               (also when it loads the page again), a form post that comes back to the same
 //               page, a #section jump, a tab inside an open pop-up, a drop-down inside it,
-//               typing, live data swapped into the page, reduced motion
+//               typing, live data swapped into the page, reduced motion, and phones (owner
+//               decision: no fade on a phone, portrait or landscape)
 // It also checks the fade never holds content back: the content is in place and laid out
 // when the fade starts. Needs playwright-core and a Chromium (skipped without them).
 //
@@ -175,6 +176,27 @@ if (!exe) { console.log('No Chromium found: opening fade check skipped'); proces
       expect(f.length === 0, say('opening a #section in place must not fade', f));
 
       expect(errors.length === 0, 'page errors: ' + errors.join('; '));
+      await ctx.close();
+    }
+    // Phones (owner decision): no opening fade at all, in portrait or landscape.
+    for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+      const ctx = await browser.newContext({ viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      await ctx.addCookies([{ name: 'pf_session', value: sessions.player, url: base }]);
+      await ctx.addInitScript(WATCH);
+      const page = await ctx.newPage();
+      const label = viewport.width + 'x' + viewport.height + ' phone';
+      await page.goto(base + '/matches', { waitUntil: 'load' });
+      await settle(page);
+      let f = await fades(page);
+      expect(f.length === 0, label + ': opening a page must not fade: ' + JSON.stringify(f));
+      await page.evaluate(() => document.getElementById('tokenPop').showModal());
+      await settle(page);
+      f = await fades(page);
+      expect(f.length === 0, label + ': opening a pop-up must not fade: ' + JSON.stringify(f));
+      await page.evaluate(() => { document.getElementById('tokenPop').close(); const m = document.querySelector('details.mobile-nav'); if (m) m.open = true; });
+      await settle(page);
+      f = await fades(page);
+      expect(f.length === 0, label + ': opening the phone menu must not fade: ' + JSON.stringify(f));
       await ctx.close();
     }
   } finally {
