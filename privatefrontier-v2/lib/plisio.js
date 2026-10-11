@@ -291,7 +291,7 @@ function bookFee(db, order, n, nowMs = Date.now()) {
   order.feeBookedCents = fee.feeCents;
   order.feeCents = fee.feeCents;
   const total = Number(order.totalCents || order.priceCents);
-  require('./economy').recordOrderMargin(db, order, { settlementCents: total - fee.feeCents - Number(order.taxCents || 0), source: 'plisio_invoice' });
+  try { require('./economy').recordOrderMargin(db, order, { settlementCents: total - fee.feeCents - Number(order.taxCents || 0), source: 'plisio_invoice' }); } catch (e) { console.error('[plisio] margin record', String(e?.message || e).slice(0, 120)); }
   return fee;
 }
 
@@ -301,6 +301,9 @@ function bookFee(db, order, n, nowMs = Date.now()) {
 // later save can never write them out. (Newer builds of the one-at-a-time queue do this
 // themselves; doing it here as well is harmless.)
 function dropFailedStep() { try { require('./store').discardUncommitted(); } catch {} }
+// A queued step whose half-made changes are dropped the moment it fails, before the next queued
+// request (or a timer) can load and save them.
+const atomic = (fn) => async () => { try { return await fn(); } catch (e) { dropFailedStep(); throw e; } };
 // One run at a time: a slow Plisio answer never lets two runs overlap (the payout tick runs
 // every minute).
 let syncRunning = false;
@@ -337,7 +340,7 @@ async function syncOnce(loadDb, saveDb, opts = {}) {
   let applied = 0;
   for (const a of answers) {
     try {
-      applied += await security.serialize(async () => { const db = loadDb(); const r = applyAnswer(db, payments, a, nowMs); saveDb(db); return r; });
+      applied += await security.serialize(atomic(async () => { const db = loadDb(); const r = applyAnswer(db, payments, a, nowMs); saveDb(db); return r; }));
     } catch (e) {
       const why = String(e?.message || e).slice(0, 120);
       await security.serialize(async () => {
@@ -492,7 +495,7 @@ async function settleWaiting(loadDb, saveDb, opts = {}) {
   for (let i = 0; i < 200; i++) {
     let step;
     try {
-      step = await security.serialize(async () => {
+      step = await security.serialize(atomic(async () => {
         const db = loadDb(), next = nextSettlement(db, held);
         if (next?.shortfall) {
           const o = next.order;
@@ -513,7 +516,7 @@ async function settleWaiting(loadDb, saveDb, opts = {}) {
         }
         saveDb(db);
         return { done: false, settled: true };
-      });
+      }));
     } catch (e) {
       await security.serialize(async () => {
         dropFailedStep();
@@ -528,7 +531,7 @@ async function settleWaiting(loadDb, saveDb, opts = {}) {
   // The settled payments' Tokens become usable now (their own step: a failure here drops only
   // its own changes; the clearing job on the server tick tries again).
   if (settled) {
-    await security.serialize(async () => { const db = loadDb(); payments.clearDue(db, nowMs); saveDb(db); })
+    await security.serialize(atomic(async () => { const db = loadDb(); payments.clearDue(db, nowMs); saveDb(db); }))
       .catch((e) => { dropFailedStep(); console.error('[plisio] clearing after settlement', String(e?.message || e).slice(0, 120)); });
   }
   return settled;
@@ -544,11 +547,10 @@ function ownerAudit(db, actor, action, o, why, before, after) {
   require('./security').logEvent(db, { type: 'finance_plisio_' + action, severity: 'high', userId: o.userId, detail: '@' + actor.username + ' ' + action.replace(/_/g, ' ') + ' for order ' + o.id + ': ' + why });
 }
 // A refund the owner made by hand in Plisio, for the order's full total. It goes through the
-// same refund path as every provider (payments.applyVerified → reverseOrder): the order's own
-// Tokens come back first (clearing or usable), then only final Tokens, never another purchase's
-// clearing Tokens; anything spent becomes a debt plus a payment hold. Clearing or settled money
-// at Plisio goes down by the total. Once per order (event plisio:<txn>:refunded); a refunded
-// order never settles.
+// same refund path as every provider (payments.applyVerified → reverseOrder), so the site's
+// refund rule decides which Tokens come back and how the payment hold ends (PR #88 brings the
+// agreed hybrid rule and hold lifting). Clearing or settled money at Plisio goes down by the
+// total. Once per order (event plisio:<txn>:refunded); a refunded order never settles.
 function recordManualRefund(db, actor, orderId, reason, nowMs = Date.now()) {
   if (!isOwner(actor)) return { error: 'Only the owner can record a Plisio refund.' };
   const o = plisioOrder(db, orderId);
@@ -579,7 +581,10 @@ function resolveFee(db, actor, orderId, feeDollars, reason, nowMs = Date.now()) 
   const why = cleanReason(reason);
   if (why.length < 10) return { error: 'Write where the figure comes from (at least 10 characters).' };
   const before = { fee: o.plisio.fee || null };
-  if (cents > 0) require('./journal').post(db, { kind: 'payment_fee', idemKey: 'order:' + o.id + ':fee', refs: { orderId: o.id, provider: 'plisio' }, lines: [{ account: 'expense:provider_fees', currency: 'USD', amount: cents }, { account: 'provider:plisio:clearing', currency: 'USD', amount: -cents }] });
+  // A fee entry already booked for this order (an earlier, interrupted booking) must match.
+  const booked = (db.finance?.journal || []).find((e) => e.idemKey === 'order:' + o.id + ':fee');
+  if (booked) { const amt = (booked.lines || []).find((l) => l.account === 'expense:provider_fees')?.amount || 0; if (amt !== cents) return { error: 'A fee of ' + (amt / 100).toFixed(2) + ' USD is already booked for this payment; enter that figure.' }; }
+  else if (cents > 0) require('./journal').post(db, { kind: 'payment_fee', idemKey: 'order:' + o.id + ':fee', refs: { orderId: o.id, provider: 'plisio' }, lines: [{ account: 'expense:provider_fees', currency: 'USD', amount: cents }, { account: 'provider:plisio:clearing', currency: 'USD', amount: -cents }] });
   o.plisio.fee = { status: 'ok', payer: cents > 0 ? 'shop' : 'client_or_none', feeCents: cents, buyerFeeCents: null, source: 'owner', invoiceSum: o.plisio.fee?.invoiceSum || null, at: new Date(nowMs).toISOString(), byUserId: actor.id };
   o.feeBookedCents = cents;
   o.feeCents = cents;

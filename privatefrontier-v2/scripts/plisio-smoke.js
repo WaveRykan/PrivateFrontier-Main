@@ -472,6 +472,18 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       ok(db.auditLog.some((e) => e.action === 'finance_plisio_fee_recorded' && e.targetId === o.id), 'audited');
       books(db, 'unknown fee then recorded');
     }
+    // A fee booked before an interruption (journal entry exists, fee still marked unknown) can be
+    // recorded with the same figure, never booked twice; a different figure is refused.
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await paidUsdt(db, api, { source_rate: undefined, invoice_sum: '9.500000', invoice_commission: '0.500000', invoice_total_sum: '10.000000' });
+      await runSync(db, api);
+      journal.post(db, { kind: 'payment_fee', idemKey: 'order:' + o.id + ':fee', refs: { orderId: o.id, provider: 'plisio' }, lines: [{ account: 'expense:provider_fees', currency: 'USD', amount: 50 }, { account: 'provider:plisio:clearing', currency: 'USD', amount: -50 }] });
+      ok(/0.50 USD is already booked/.test(plisio.resolveFee(db, U(db, OWNER), o.id, '0.40', 'Plisio shows 0.40 USDT commission').error), 'a different figure is refused');
+      ok(plisio.resolveFee(db, U(db, OWNER), o.id, '0.50', 'Plisio shows 0.50 USDT commission').ok, 'the same figure is accepted');
+      eq([USD(db, 'expense:provider_fees'), o.feeBookedCents, o.plisio.fee.status], [50, 50, 'ok'], 'booked once');
+      books(db, 'interrupted fee booking');
+    }
     // Owner review 2a: refunded in Plisio before it settled. Plisio's balance no longer holds it,
     // so it never settles (the race), and recording the refund takes its clearing Tokens back.
     {
@@ -605,12 +617,17 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       const store = require('../lib/store'), discard = store.discardUncommitted, av = payments.applyVerified;
       store.discardUncommitted = () => { current = structuredClone(saved); };
       payments.applyVerified = (d, prov, ev, now) => {
-        if (ev.orderId === bad.id) { d.finance.orders.find((o) => o.id === bad.id).tampered = true; d.ledger.push({ id: 'led_halfway', userId: OWNER.id, amountCents: 999 }); throw new Error('test: failed half way'); }
+        if (ev.orderId === bad.id) {
+          d.finance.orders.find((o) => o.id === bad.id).tampered = true; d.ledger.push({ id: 'led_halfway', userId: OWNER.id, amountCents: 999 });
+          // Another request queued meanwhile (a player's POST) runs right after this step fails and saves.
+          require('../lib/security').serialize(async () => { const x = current; saved = structuredClone(x); });
+          throw new Error('test: failed half way');
+        }
         return av(d, prov, ev, now);
       };
       try { await plisio.sync(() => current, (d) => { saved = structuredClone(d); current = d; }, { fetchImpl: api.fetchImpl }); } finally { payments.applyVerified = av; store.discardUncommitted = discard; }
       const B = saved.finance.orders.find((o) => o.id === bad.id), G = saved.finance.orders.find((o) => o.id === good.id);
-      eq([Boolean(B.tampered), saved.ledger.some((e) => e.id === 'led_halfway'), B.status, G.status], [false, false, 'created', 'captured'], 'the failed step left nothing behind; the other order was credited');
+      eq([Boolean(B.tampered), saved.ledger.some((e) => e.id === 'led_halfway'), B.status, G.status], [false, false, 'created', 'captured'], 'the failed step left nothing behind, even for a request queued meanwhile; the other order was credited');
       ok((saved.finance.riskFlags || []).some((f) => f.detail.includes(bad.id) && /checking Plisio's answer failed/.test(f.detail)), 'the owner is told');
     }
     // Review L3: two runs never overlap.

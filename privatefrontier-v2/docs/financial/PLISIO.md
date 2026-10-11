@@ -129,6 +129,21 @@ dashboard values are a fallback.
    Plisio confirming the payment. Check Wallet and Admin → Finance.
 7. Delete `PLISIO_OWNER_TEST` in Railway to close Plisio again.
 
+Before step 4, check (each one otherwise blocks the test, safely, with nothing charged):
+- **Country:** Buy Tokens needs your residence set, the country allowed for "Buy Tokens", and a
+  verified Cloudflare edge (`TRUST_PROXY=cloudflare`, matching `CF_EDGE_SECRET`) whose
+  `CF-IPCountry` is the same country.
+- **Production mode:** `NODE_ENV=production` on Railway, so the Plisio API address and callback
+  URLs are locked to Plisio's own https host.
+- **Settlement limit:** Admin → Finance → Holds and reserves → "Plisio: most settled money left at
+  Plisio". At $0 the payment is credited but never settles, so its Tokens stay clearing unless
+  business funds already cover them.
+- **Signature check:** if Plisio's callbacks are refused ("verify_hash does not match" security
+  events), nothing is credited and you are told after 30 minutes. Check the secret key.
+- **Refunds on this build (without PR #88):** a refund recorded in Admin → Finance puts a payment
+  hold on the buyer's account (yours, in this test) that cannot be lifted until PR #88's hold
+  tools are merged; it blocks your further purchases. Test a refund last, or after PR #88.
+
 ## Settlement (owner decision, October 2026: option A with safeguards)
 
 A confirmed Plisio payment counts as **settled** (`provider:plisio:settled`, business money that
