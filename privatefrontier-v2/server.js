@@ -660,9 +660,12 @@ function serveStatic(req, res, asset) {
   return res.end(req.method === 'HEAD' ? undefined : body);
 }
 
-// 429 answer. Each one is a strike against the address; enough of them block it for a while.
+// 429 answer. A guest's 429 is a strike against the address; enough of them block it for a
+// while. A signed-in player over their own budget (`user`) only gets the 429: many players can
+// share one address (a school, a LAN event, a mobile carrier), and one of them must never get
+// the address blocked for the others.
 function tooManyRequests(req, res, ip, wait, user = null) {
-  const blockedNow = security.strike(ip, 1);
+  const blockedNow = user ? false : security.strike(ip, 1);
   if (blockedNow) {
     try { const db = loadDb(); security.logEvent(db, { type: 'ip_blocked', severity: 'high', ip, userId: user?.id || null, detail: 'Blocked for 15 minutes after repeated rate-limit hits (' + req.method + ' ' + String(req.url || '').slice(0, 80) + ').' }); saveDb(db); } catch {}
   }
@@ -734,23 +737,24 @@ async function handler(req, res) {
     return res.end('Not available ahead of a click.');
   }
 
-  // Per-address request budgets. Going over them repeatedly blocks the address for a while
-  // (lib/security.js strikes). TokenBlox Bot's authenticated API is exempt.
+  // Request budgets. TokenBlox Bot's authenticated API is exempt.
+  // - A signed-in player (a valid, live session; looked up without renewing it) always has their
+  //   own budget, whatever the address: many players can share one public address (a school, a
+  //   LAN event, a mobile carrier). Going over it is a 429 for that player only, never a strike
+  //   against the address.
+  // - Guests have a budget per address. Going over it repeatedly blocks the address for a while
+  //   (lib/security.js strikes). An internal address (Railway's proxy, or Cloudflare without the
+  //   edge header) is shared by every visitor, so guests there share a much larger budget.
   const limitIp = clientIp(req) || 'unknown';
   if (!pathname.startsWith('/api/bot/')) {
-    // An internal address (Railway's proxy, or Cloudflare without the edge header) is shared
-    // by every visitor, so it never gets one budget for the whole site: signed-in players get
-    // their own budget and guests share a much larger one.
+    const limitUser = currentUser(req, loadDb()).user;
     let key = security.networkKey(limitIp), scale = 1;
-    if (limitIp === 'unknown' || security.isPrivateAddress(limitIp)) {
-      const sharedUser = currentUser(req, loadDb()).user;
-      if (sharedUser) key = 'usr:' + sharedUser.id;
-      else { key = 'shared:' + limitIp; scale = SHARED_ADDRESS_SCALE; }
-    }
+    if (limitUser) key = 'usr:' + limitUser.id;
+    else if (limitIp === 'unknown' || security.isPrivateAddress(limitIp)) { key = 'shared:' + limitIp; scale = SHARED_ADDRESS_SCALE; }
     const wait = pathname.startsWith('/auth/discord') ? rateLimitWait('auth:' + key, 20 * scale, 60000)
       : req.method === 'POST' ? rateLimitWait('post:' + key, 120 * scale, 60000)
       : rateLimitWait('get:' + key, 600 * scale, 60000);
-    if (wait) return tooManyRequests(req, res, limitIp, wait);
+    if (wait) return tooManyRequests(req, res, limitIp, wait, limitUser);
   }
 
   let db = loadDb();

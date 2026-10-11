@@ -200,6 +200,87 @@ async function sharedProxyAddress() {
   } finally { stop(child); }
 }
 
+// Many signed-in players behind one PUBLIC address (a school, a LAN event, a mobile carrier):
+// each player has their own request budget, so 30 open match rooms polling for a minute all
+// work and the address is never blocked; one player who floods is limited alone. Guests behind
+// one address still share its budget and get it blocked by repeated overflow, and a made-up or
+// expired session cookie counts as a guest.
+async function sharedPublicAddress() {
+  const PLAYERS = 30, POLLS = 24; // an open match room polls /live every 2.5 s
+  const hash = require(path.join(APP, 'lib', 'auth.js')).hashToken;
+  const tokens = [];
+  const { box, ids, dbFile } = makeBox((db, seededIds) => {
+    const now = Date.now();
+    db.matches.find((m) => m.id === seededIds.live1v1).spectatorVisible = true;
+    for (let i = 0; i < PLAYERS; i++) {
+      const id = 'usr_c' + i.toString(16).padStart(14, '0'), name = 'Crowd' + i;
+      db.users.push({ id, username: name, displayName: name, discordId: String(600000000000000000n + BigInt(i)), discordUsername: name.toLowerCase(), isAdmin: false,
+        createdAt: new Date(now - 30 * 86400000).toISOString(), onboarding: { completedAt: new Date(now - 29 * 86400000).toISOString(), platform: 'pc', region: 'EU' },
+        connections: { roblox: { connected: true, userId: String(8000000 + i), username: name, connectedAt: new Date(now - 29 * 86400000).toISOString(), verifiedVia: 'bloxlink' } }, profileCosmetics: {}, knownIps: [] });
+      const token = 'crowd-' + i + '-' + require('crypto').randomBytes(12).toString('hex');
+      tokens.push(token);
+      db.sessions.push({ id: 'ses_c' + i.toString(16), tokenHash: hash(token), userId: id, ip: null, userAgent: 'smoke', lastSeenAt: new Date(now).toISOString(), createdAt: new Date(now - 86400000).toISOString(), expiresAt: new Date(now + 6 * 86400000).toISOString() });
+    }
+    // An expired session of a real player: it must count as a guest.
+    db.sessions.push({ id: 'ses_expired_smoke', tokenHash: hash('expired-smoke-session-token'), userId: seededIds.vortex.id, ip: null, userAgent: 'smoke', lastSeenAt: new Date(now - 9 * 86400000).toISOString(), createdAt: new Date(now - 10 * 86400000).toISOString(), expiresAt: new Date(now - 86400000).toISOString() });
+  });
+  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET });
+  const blockedText = /Too many blocked requests came from your network/;
+  try {
+    // 30 signed-in players, one match room each, one minute of polling (720 requests, more than
+    // one address budget of 600) from one public address: every poll works.
+    const SCHOOL = '198.51.100.90';
+    const statuses = {};
+    const live = '/matches/' + ids.live1v1 + '/live';
+    await Promise.all(tokens.map(async (tok) => {
+      for (let k = 0; k < POLLS; k++) {
+        const r = await send(port, 'GET', live, edge(SCHOOL, { cookie: 'pf_session=' + tok, accept: 'application/json' }));
+        statuses[r.status] = (statuses[r.status] || 0) + 1;
+      }
+    }));
+    assert.deepEqual(statuses, { 200: PLAYERS * POLLS }, 'every signed-in player behind one public address gets their own budget: ' + JSON.stringify(statuses));
+    assert.equal((await send(port, 'GET', '/login', edge(SCHOOL))).status, 200, 'the shared address is not limited or blocked for guests');
+
+    // One signed-in player floods from a shared public address: only that player is limited.
+    const LAN = '198.51.100.91';
+    let last;
+    for (let i = 0; i < 640; i++) last = await send(port, 'GET', '/no-such-page', edge(LAN, { cookie: 'pf_session=' + tokens[0] }));
+    assert.equal(last.status, 429, 'a flooding signed-in player is still limited by their own budget');
+    assert.doesNotMatch(last.body, blockedText);
+    const mate = await send(port, 'GET', live, edge(LAN, { cookie: 'pf_session=' + tokens[1], accept: 'application/json' }));
+    assert.equal(mate.status, 200, 'another signed-in player on the same address is not limited');
+    const guest = await send(port, 'GET', '/login', edge(LAN));
+    assert.equal(guest.status, 200, 'guests on that address are not limited or blocked by one player');
+    assert.equal((await send(port, 'GET', '/matches', edge('203.0.113.91', { cookie: 'pf_session=' + tokens[0] }))).status, 429, 'the budget follows the player, not the address');
+    let db = readDb(dbFile);
+    assert.ok(!(db.securityEvents || []).some((e) => e.type === 'ip_blocked' && [SCHOOL, LAN].includes(e.ip)), 'no address is blocked because of signed-in players');
+
+    // A made-up session cookie and an expired session count as guests: they share the address's
+    // guest budget with a guest that sends no cookie at all.
+    const CAFE = '198.51.100.93';
+    for (let i = 0; i < 300; i++) last = await send(port, 'GET', '/no-such-page', edge(CAFE, { cookie: 'pf_session=' + require('crypto').randomBytes(16).toString('hex') }));
+    assert.notEqual(last.status, 429);
+    for (let i = 0; i < 300; i++) last = await send(port, 'GET', '/no-such-page', edge(CAFE, { cookie: 'pf_session=expired-smoke-session-token' }));
+    assert.notEqual(last.status, 429);
+    assert.equal((await send(port, 'GET', '/login', edge(CAFE))).status, 429, 'forged and expired cookies used up the shared guest budget');
+
+    // Guests behind one public address share its budget, and repeated overflow blocks the
+    // address as before (then even a signed-in player there is refused until the block ends).
+    const HALL = '198.51.100.92';
+    for (let i = 0; i < 600; i++) last = await send(port, 'GET', '/no-such-page', edge(HALL));
+    assert.notEqual(last.status, 429);
+    const other = await send(port, 'GET', '/login', edge(HALL));
+    assert.equal(other.status, 429, 'a second guest on the same address shares the guest budget');
+    assert.doesNotMatch(other.body, blockedText);
+    for (let i = 0; i < 30; i++) last = await send(port, 'GET', '/login', edge(HALL));
+    assert.equal(last.status, 429); assert.match(last.body, blockedText, 'repeated guest overflow blocks the address');
+    const signedIn = await send(port, 'GET', live, edge(HALL, { cookie: 'pf_session=' + tokens[2], accept: 'application/json' }));
+    assert.equal(signedIn.status, 429); assert.match(signedIn.body, blockedText, 'a blocked address is still refused first, signed in or not');
+    db = readDb(dbFile);
+    assert.ok((db.securityEvents || []).some((e) => e.type === 'ip_blocked' && e.ip === HALL), 'the guest block is recorded');
+  } finally { stop(child); }
+}
+
 // Anti-spam cooldowns: repeating the same action too fast is refused with a short message, other
 // players are not affected, and the test-only switch never works in production.
 async function actionCooldowns() {
@@ -359,6 +440,7 @@ async function siteBlockedCountry() {
   await cloudflareOnly();
   await cloudflareWithoutLock();
   await sharedProxyAddress();
+  await sharedPublicAddress();
   await actionCooldowns();
   await signInAndLinking();
   await oddRequests();
