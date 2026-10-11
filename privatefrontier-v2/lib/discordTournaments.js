@@ -141,7 +141,8 @@ function gate(db, user, t) {
   // check in from Discord either (a suspension that just ended is lifted first).
   if (user.standingExpiresAt) require('./moderation').expireStandings({ ...db, users: [user] });
   if (user.bannedAt || user.accountStanding === 'suspended') return reply('Account restricted', ['Your TokenBlox account can\'t take part in tournaments right now. Contact support if you think this is a mistake.'], { color: COLORS.warn });
-  if (!require('./onboarding').robloxConnected(user)) return needsRoblox();
+  // Roblox is required whenever Roblox linking is switched on (owner decision, as on the website).
+  if (require('./connections').configured('roblox') && !require('./onboarding').robloxConnected(user)) return needsRoblox();
   if (!t || t.deletedAt) return reply('Tournament not found', ['This tournament no longer exists.'], { color: COLORS.error });
   if (t.status === 'cancelled') return reply('⛔ Tournament cancelled', ['**' + t.title + '** was cancelled.'], { color: COLORS.warn, buttons: [viewBtn(t)] });
   if (require('./store').featurePaused(db, 'tournaments')) return reply('Temporarily unavailable', ['Tournament registration and check-in are paused for maintenance. Please try again soon.'], { color: COLORS.warn });

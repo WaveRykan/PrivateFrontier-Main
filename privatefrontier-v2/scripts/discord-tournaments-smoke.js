@@ -84,7 +84,6 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   const t = cup(db, { maxEntrants: 2 });
   const join = 'tbx:tr:join:' + t.id;
   ok(title(press(db, '99999999999999999', join)) === 'TokenBlox Account Required', 'unknown account');
-  ok(title(press(db, 50, join)) === '🔗 Roblox Verification Required', 'no Roblox');
   let r = press(db, 1, join);
   ok(title(r) === '🏆 Registration Successful!' && r.changed && /IMPORTANT/.test(desc(r)), 'registered with the IMPORTANT notice');
   ok(r.body.reply.components[0].components.some((c) => c.custom_id === 'tbx:alerts:setup:' + t.id), 'offers private alert setup');
@@ -114,6 +113,27 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   db.settings.countryRules = db.settings.countryRules || {};
   const blocked = C.blockMessage(db, null, U(db, 5), 'tournaments');
   ok(blocked === '' || typeof blocked === 'string', 'country check runs without a request');
+}
+
+// ---- 3b. a linked Roblox account is required in Discord only while Roblox linking is switched on (as on the website) ----
+{
+  const pressIn = (db, n, customId) => discord.interact(db, { discordId: U(db, n).discordId, guildId: process.env.DISCORD_GUILD_ID || '1', customId });
+  for (const linkingOn of [true, false]) {
+    if (linkingOn) { process.env.BLOXLINK_API_KEY = 'test-only-key'; process.env.DISCORD_GUILD_ID = '600000000000000001'; }
+    try {
+      const db = world(2);
+      const t = cup(db, { maxEntrants: 4 }), site = cup(db, { maxEntrants: 4 });
+      const r = pressIn(db, 50, 'tbx:tr:join:' + t.id), web = T.registerEntrant(db, site, U(db, 50));
+      if (linkingOn) {
+        ok(title(r) === '🔗 Roblox Verification Required' && !t.entrants.length, 'linking on: no Roblox, no sign-up from Discord');
+        ok(web.code === 'roblox' && !site.entrants.length, 'linking on: the website refuses too');
+        ok(title(pressIn(db, 1, 'tbx:tr:join:' + t.id)) === '🏆 Registration Successful!', 'linking on: a linked player signs up');
+      } else {
+        ok(title(r) === '🏆 Registration Successful!' && t.entrants.length === 1, 'linking off: signed up from Discord without Roblox (nobody can link)');
+        ok(!web.error && site.entrants.length === 1, 'linking off: the website accepts too');
+      }
+    } finally { delete process.env.BLOXLINK_API_KEY; delete process.env.DISCORD_GUILD_ID; }
+  }
 }
 
 // ---- 4. 2v2: captain only, single team, team picker, invalid team ----
