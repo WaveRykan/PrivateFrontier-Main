@@ -1540,7 +1540,7 @@ async function page(who, pathname, expected = 200, check = null) {
       assert.ok(/class="token-pack"/.test(pop) && /\$\d+\.\d\d/.test(pop), 'packages and prices are visible while closed');
       assert.ok(/data-pay-step disabled/.test(pop) && /type="submit" name="provider" value="[^"]+" data-busy-label="[^"]+" disabled/.test(pop), 'the buy button and the payment option are disabled while closed');
       assert.ok(/<input type="hidden" name="kind" value="tokens">/.test(pop) && !/value="giftcard"|For my wallet|As a gift card code/.test(pop), 'Tokens go to the wallet; the gift card code choice is gone');
-      assert.ok(/data-pay-choose hidden/.test(pop) && pop.includes('Choose payment method') && pop.includes('Card or crypto payment'), 'the payment method step: card or crypto');
+      assert.ok(/data-pay-choose hidden/.test(pop) && pop.includes('Choose payment method') && pop.includes('Card and other methods') && pop.includes('id="payCardHead"'), 'the payment method step: card (its own group) or crypto');
       assert.ok(/class="pay-option is-off"[\s\S]*Kinguin · Coming soon/.test(pop), 'Kinguin shows Coming soon until the owner saves its page');
       assert.ok(!pop.includes('TEST MODE') && !r.body.includes('<b>TEST MODE</b>'), 'no TEST MODE bar');
       assert.ok(/data-required-msg="Accept the payment and wallet terms to continue."/.test(pop), 'the terms box has the site\'s own message');

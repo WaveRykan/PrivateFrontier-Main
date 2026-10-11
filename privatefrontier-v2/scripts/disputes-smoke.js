@@ -643,6 +643,7 @@ test('Join Server: this match\'s own valid link for its players; red and disable
   m.status = 'waiting'; { const w = await room(db, m, 'usr_1'); assert.ok(!/class="mr-join[ "]/.test(w) && !/Use Join Server/.test(w), 'not while waiting for an opponent'); }
   m.status = 'settled'; assert.ok(!/class="mr-join[ "]/.test(await room(db, m, 'usr_2')), 'not after the match');
   m.status = 'active'; assert.ok(/class="mr-join"/.test(await room(db, m, 'usr_2')), 'shown while live');
+  { const live = await room(db, m, 'usr_2'); const at = live.indexOf('class="mr-join-top"'); assert.ok(at > 0 && at < live.indexOf('class="mr-progress') && at < live.indexOf('class="mr-teams"') && !/class="mr-next-actions">[^]*?class="mr-join[ "]/.test(live.slice(live.indexOf('id="match-controls"'))), 'Join Server sits at the top of the room, above the progress line and the teams, not in the bottom controls'); }
   Object.assign(m, { tournamentId: 'trn_x', source: 'tournament', hostUserId: null });
   assert.ok(!/class="mr-join[ "]/.test(await room(db, m, 'usr_2')), 'not for a tournament match without a picked host');
   Object.assign(m, { hostUserId: 'usr_1', hostServerUrl: 'https://www.roblox.com/games/1001?privateServerLinkCode=TRNHOST01' });

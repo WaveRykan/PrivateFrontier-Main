@@ -7050,3 +7050,23 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 .crypto-invoice dt{font-size:12px;color:var(--muted)}
 .crypto-invoice dd{margin:0;font-weight:700;overflow-wrap:anywhere}
 @media (max-width:520px){.crypto-invoice{grid-template-columns:minmax(0,1fr)}}
+
+/* Checkout states (October 2026 integration fixes). An option that is not available looks and
+   behaves unavailable (no hover, no arrow). While one option opens its payment page it keeps its
+   label and shows a small spinner in place of the arrow, and the other options wait (dimmed).
+   The page-wide busy style (button.is-loading: hidden text + centred spinner) is not used here,
+   because it hid which option was opening. */
+.pay-option:disabled,.pay-option[aria-disabled="true"]{cursor:not-allowed;opacity:.55;filter:saturate(.4)}
+.pay-option:disabled:hover,.pay-option[aria-disabled="true"]:hover{border-color:rgba(255,255,255,.09);background:#18181d}
+.pay-option:disabled .pay-option-icon{background:rgba(255,255,255,.05);color:var(--ink-3)}
+.pay-option.is-loading{color:var(--ink)!important}
+.pay-option.is-loading::after{content:none}
+.pay-option.is-busy .pay-option-arrow{font-size:0;width:18px;height:18px;border-radius:50%;border:2px solid rgba(0,229,255,.25);border-top-color:var(--neon);animation:pf-spin .7s linear infinite}
+.token-pop-buy.is-paying .pay-option:not(.is-busy){opacity:.45;pointer-events:none}
+.pay-card+.pay-crypto{margin-top:2px}
+
+/* Join Server at the top of the match room (owner decision, October 2026): right under the match
+   header while the match is in Ready check or Live, so players see it without scrolling. */
+.mr-join-top{margin:0 0 12px}
+.mr-join-top .mr-join{display:grid}
+@media (max-width:1100px){.mr-join-top{margin:0 0 10px}}

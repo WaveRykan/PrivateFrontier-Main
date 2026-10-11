@@ -696,15 +696,17 @@
     if (!(form instanceof HTMLFormElement) || String(form.method).toLowerCase() !== 'post' || e.defaultPrevented) return;
     let key = form.querySelector('input[name="_idem"]');
     if (!key) { key = document.createElement('input'); key.type = 'hidden'; key.name = '_idem'; key.value = newKey(); form.appendChild(key); }
-    const buttons = [...form.querySelectorAll('button[type=submit],button:not([type]),input[type=submit]')];
-    setTimeout(() => buttons.forEach((b) => { b.disabled = true; }), 0);
-    setTimeout(() => buttons.forEach((b) => { b.disabled = false; }), 4000);
+    // Only buttons that were usable pause; a button the page sent disabled (for example a payment
+    // option that is not available yet) stays disabled.
+    const buttons = [...form.querySelectorAll('button[type=submit],button:not([type]),input[type=submit]')].filter((b) => !b.disabled);
+    setTimeout(() => buttons.forEach((b) => { b.disabled = true; b.dataset.pfHeld = '1'; }), 0);
+    setTimeout(() => buttons.forEach((b) => { if (b.dataset.pfHeld) { b.disabled = false; delete b.dataset.pfHeld; } }), 4000);
   });
   // Coming back with the Back button gives every form a fresh key.
   window.addEventListener('pageshow', (e) => {
     if (!e.persisted) return;
     document.querySelectorAll('input[name="_idem"]').forEach((i) => { i.value = newKey(); });
-    document.querySelectorAll('form button[disabled]').forEach((b) => { b.disabled = false; });
+    document.querySelectorAll('form button[data-pf-held]').forEach((b) => { b.disabled = false; delete b.dataset.pfHeld; });
   });
 })();
 
@@ -1148,8 +1150,8 @@
 })();
 
 // Checkout (Wallet pop-up): the button says what is happening while the payment page opens. If
-// the browser is still on TokenBlox after a while (no connection, or the page was blocked), the
-// button comes back and the pop-up says so, so a player never wonders whether anything happened.
+// the browser refuses the payment page, or is still on TokenBlox after a while, the options come
+// back and the pop-up says what happened, so a player never wonders whether anything happened.
 (() => {
   // The pay step (Choose payment method) opens after the package and the terms are picked. A
   // submit that did not come from a payment option (Enter in the form) opens the step instead.
@@ -1159,12 +1161,23 @@
     form.classList.toggle('is-choosing', on); step.hidden = !on;
     if (on) step.querySelector('.pay-option:not(.is-off)')?.focus();
   };
+  // Puts every option back as the page sent it (an option sent disabled stays disabled), and
+  // drops the form's one-time key so the next choice is a new request, not a replay of this one.
   const reset = (form) => {
     form.querySelectorAll('button[type=submit][data-busy-label]').forEach((b) => {
       const label = b.querySelector('.pay-option-text b');
-      if (b.dataset.label) { (label || b).textContent = b.dataset.label; b.disabled = false; b.classList.remove('is-busy'); }
+      if (b.dataset.label) (label || b).textContent = b.dataset.label;
+      b.classList.remove('is-busy', 'is-loading'); b.removeAttribute('aria-busy');
+      if (!b.hasAttribute('data-off')) { b.disabled = false; delete b.dataset.pfHeld; }
     });
+    form.classList.remove('is-paying');
+    form.querySelector('input[name="_idem"]')?.remove();
     clearTimeout(form._pfCheckoutTimer);
+  };
+  const fail = (form, text) => {
+    reset(form);
+    const box = form.querySelector('.token-pop-error');
+    if (box) { box.textContent = text; box.hidden = false; }
   };
   document.addEventListener('click', (e) => {
     const next = e.target.closest('[data-pay-step]'), back = e.target.closest('[data-pay-back]');
@@ -1191,11 +1204,17 @@
     const box = form.querySelector('.token-pop-error');
     if (box) box.hidden = true;
     if (b) { b.dataset.label = b.dataset.label || (label || b).textContent; (label || b).textContent = b.dataset.busyLabel; b.classList.add('is-busy'); }
+    // The other options wait while this one opens (one payment at a time).
+    form.classList.add('is-paying');
     clearTimeout(form._pfCheckoutTimer);
-    form._pfCheckoutTimer = setTimeout(() => {
-      reset(form);
-      if (box) { box.textContent = 'The payment page did not open. Nothing was charged. Check your connection and try again.'; box.hidden = false; }
-    }, 15000);
+    // Longer than the server's own provider calls (up to 15 s each), so a slow provider is not
+    // reported as a failure while its page is still on the way.
+    form._pfCheckoutTimer = setTimeout(() => fail(form, 'The payment page has not opened yet. Nothing has been charged. Try again, or contact Support if this keeps happening.'), 35000);
+  });
+  // The browser refused to continue to the payment page (Content Security Policy): say so at once.
+  document.addEventListener('securitypolicyviolation', (e) => {
+    if (!String(e.violatedDirective || '').startsWith('form-action')) return;
+    document.querySelectorAll('form[data-checkout].is-paying').forEach((f) => fail(f, 'Your browser blocked the secure payment page, so nothing was charged. Try again in a moment, or contact Support if this keeps happening.'));
   });
   window.addEventListener('pageshow', () => document.querySelectorAll('form[data-checkout]').forEach(reset));
 })();
