@@ -90,11 +90,13 @@ function noteMismatch(db, user, net, home) {
 
 // Paths that stay open in a country where the website is blocked: signing in, the legal
 // pages, support, and the wallet so players can still withdraw or get refunds they are owed.
-// Only the wallet page and the withdrawal steps are open there (not tips, gift card redeem or
-// buying): /wallet, /wallet/withdraw, /wallet/withdrawals/... and /wallet/payout-method.
+// Only the wallet page, the withdrawal steps and balance corrections are open there (not tips,
+// gift card redeem, buying or order pages): /wallet, /wallet/withdraw, /wallet/withdrawals/...,
+// /wallet/payout-method and /wallet/adjustments/adj_<id> (its appeal is sent to /support).
+// Provider calls (bot API, payment webhooks, PayDo IPN, Kinguin's webhook) are not visitors.
 function siteAllowedPath(pathname) {
   return /^\/(login|logout|auth\/|terms|privacy|rules|how-it-works|support|healthz|api\/bot\/|api\/payments\/webhook\/|api\/payments\/ipn\/|styles\.css|app\.js|fonts\/|brand\/|bg\/)/.test(pathname)
-    || /^\/wallet(\/withdraw|\/withdrawals\/.+|\/payout-method)?$/.test(pathname) || pathname === '/';
+    || /^\/wallet(\/withdraw|\/withdrawals\/.+|\/payout-method|\/adjustments\/adj_[a-f0-9]{16})?$/.test(pathname) || pathname === '/api/kinguin/webhook' || pathname === '/';
 }
 
 // Owner edits (route checks owner + two-step code). Codes not in the list are ignored.

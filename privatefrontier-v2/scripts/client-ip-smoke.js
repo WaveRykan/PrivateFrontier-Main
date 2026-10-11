@@ -330,14 +330,25 @@ async function oddRequests() {
 }
 
 // A country where the owner switched the website off (verified Cloudflare country): only the
-// wallet page and the withdrawal steps stay open there, not tips, gift card redeem or buying.
+// wallet page, the withdrawal steps and balance corrections stay open there, not tips, gift card
+// redeem, buying or order pages. Kinguin's webhook (its own secret) is not a visitor.
 async function siteBlockedCountry() {
-  const { box, sessions } = makeBox((db) => { db.settings.countries = { byCountry: { FR: { site: false } } }; });
-  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET });
+  const { box, sessions } = makeBox((db, ids) => {
+    db.settings.countries = { byCountry: { FR: { site: false } } };
+    db.finance = db.finance || {};
+    db.finance.adjustments = [...(db.finance.adjustments || []), { id: 'adj_0123456789abcdef', userId: ids.vortex.id, balanceType: 'tokens', direction: 'debit', amountCents: 500, appliedCents: 500, reasonCode: 'other', reasonText: 'Client IP smoke correction', status: 'done', byUserId: ids.admin.id, createdAt: new Date().toISOString() }];
+  });
+  const kinguinSecret = 'client-ip-smoke-kinguin-secret-0123456789';
+  const { port, child } = await boot(box, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: SECRET, KINGUIN_WEBHOOK_SECRET: kinguinSecret });
   try {
     const fr = edge('198.51.100.80', { 'cf-ipcountry': 'FR', cookie: 'pf_session=' + sessions.player });
     assert.equal((await send(port, 'GET', '/matches', fr)).status, 451);
     assert.equal((await send(port, 'GET', '/wallet', fr)).status, 200, 'the wallet page stays open');
+    const adj = await send(port, 'GET', '/wallet/adjustments/adj_0123456789abcdef', fr);
+    assert.ok(adj.status === 200 && adj.body.includes('action="/support"'), 'the balance correction page and its appeal form stay open (' + adj.status + ')');
+    assert.equal((await send(port, 'GET', '/wallet/orders/ord_0123456789abcdef', fr)).status, 451, 'order pages are closed in a blocked country');
+    const hook = edge('198.51.100.81', { 'cf-ipcountry': 'FR', 'content-type': 'application/json', 'x-event-name': 'order.status', 'x-event-secret': kinguinSecret });
+    assert.equal((await send(port, 'POST', '/api/kinguin/webhook', hook, JSON.stringify({ orderId: 'K1', orderExternalId: 'kgo_0000000000000000', status: 'completed', updatedAt: '2026-10-11T00:00:00+00:00' }))).status, 204, 'a Kinguin webhook from a blocked country still arrives');
     for (const p of ['/wallet/withdraw', '/wallet/payout-method']) assert.notEqual((await send(port, 'POST', p, fr, 'amount=1')).status, 451, p + ' stays open');
     for (const p of ['/wallet/tip', '/wallet/redeem', '/wallet/buy', '/wallet/token-request']) assert.equal((await send(port, 'POST', p, fr, 'code=x')).status, 451, p + ' is closed in a blocked country');
     assert.equal((await send(port, 'GET', '/walletx', fr)).status, 451);

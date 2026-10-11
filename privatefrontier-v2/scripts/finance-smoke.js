@@ -845,10 +845,12 @@ const termsLib = require('../lib/terms');
   assert.ok(/Choose at least one/.test(countries.setRules(db, owner(db), ['ZZ', '<script>'], 'site', false).error), 'unknown codes are ignored');
   assert.ok(countries.setRules(db, owner(db), ['IL'], 'site', false).ok);
   assert.ok(/Website access is not available/.test(countries.blockMessage(db, viaEdge('IL'), u, 'site')));
-  for (const path of ['/wallet', '/wallet/withdraw', '/wallet/withdrawals/wdr_0123456789abcdef/cancel', '/wallet/payout-method', '/terms/money/withdrawals/accept', '/support', '/terms', '/login']) assert.ok(countries.siteAllowedPath(path), path + ' stays reachable in a blocked country');
+  // The balance correction page (with its appeal, sent to /support) and Kinguin's webhook stay open too.
+  for (const path of ['/wallet', '/wallet/withdraw', '/wallet/withdrawals/wdr_0123456789abcdef/cancel', '/wallet/payout-method', '/wallet/adjustments/adj_0123456789abcdef', '/terms/money/withdrawals/accept', '/support', '/terms', '/login', '/api/kinguin/webhook']) assert.ok(countries.siteAllowedPath(path), path + ' stays reachable in a blocked country');
   assert.ok(!countries.siteAllowedPath('/matches'));
   // Only the wallet page and the withdrawal steps: tips, gift card redeem and buying stay closed.
-  for (const path of ['/wallet/tip', '/wallet/redeem', '/wallet/buy', '/wallet/token-request', '/wallet/verify', '/wallet/orders/ord_0123456789abcdef', '/walletXYZ', '/wallet/withdrawX', '/wallet/']) assert.ok(!countries.siteAllowedPath(path), path + ' is closed in a blocked country');
+  for (const path of ['/wallet/tip', '/wallet/redeem', '/wallet/buy', '/wallet/token-request', '/wallet/verify', '/wallet/orders/ord_0123456789abcdef', '/wallet/orders/ord_0123456789abcdef/pay', '/walletXYZ', '/wallet/withdrawX', '/wallet/',
+    '/wallet/adjustments/adj_0123', '/wallet/adjustments/adj_0123456789ABCDEF', '/wallet/adjustments/adj_0123456789abcdef/x', '/wallet/adjustments/', '/api/kinguin/webhookX', '/api/kinguin/other']) assert.ok(!countries.siteAllowedPath(path), path + ' is closed in a blocked country');
   assert.equal(countries.COUNTRIES.length, 250);
   delete process.env.CF_EDGE_SECRET;
 })();
