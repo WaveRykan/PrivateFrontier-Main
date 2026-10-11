@@ -479,7 +479,7 @@ function reverseOrder(db, order, label, fee, nowMs) {
   if (label === 'Chargeback' && fee) lines.push({ account: 'expense:chargebacks', currency: 'USD', amount: fee }, { account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -fee });
   journal.post(db, { kind: label === 'Chargeback' ? 'payment_chargeback' : 'payment_refunded', idemKey: 'order:' + order.id + ':reversed', refs: { orderId: order.id }, lines });
   if (shortfall > 0) {
-    const exposure = { id: id('exp'), userId: order.creditedUserId, orderId: order.id, tokens: shortfall, usdCents: backingCents(db, order) - Math.floor(backingCents(db, order) * (order.tokens - shortfall) / order.tokens), reason: label + ' after the Tokens were spent', createdAt: new Date(nowMs).toISOString(), resolvedAt: null };
+    const exposure = { id: id('exp'), userId: order.creditedUserId, orderId: order.id, tokens: shortfall, usdCents: backingCents(db, order) - Math.floor(backingCents(db, order) * (order.tokens - shortfall) / order.tokens), reason: label + ' after the Tokens were spent', createdAt: new Date(nowMs).toISOString(), resolvedAt: null, autoCollect: true };
     for (const rc of fin(db).receivables || []) if (rc.orderId === order.id && rc.settledBy === (label === 'Chargeback' ? 'chargeback' : 'refund') && !rc.exposureId) rc.exposureId = exposure.id;
     f.exposures.push(exposure);
     flag(db, order.creditedUserId, 'chargeback_exposure', label + ' of ' + order.id + ' with ' + money(shortfall) + ' already spent');
@@ -525,6 +525,8 @@ function clearReturned(db, userId, maxCents, { orderId = null, idemBase }) {
   const groupId = id('grp');
   appendLedger(db, { userId, amountCents: -move, type: 'payment_cleared', pool: 'funded_pending', groupId, idemKey: idemBase + ':out', note: 'Payment cleared' });
   appendLedger(db, { userId, amountCents: move, type: 'payment_cleared', pool: 'funded', groupId, ...(orderId ? { fundingRef: 'order:' + orderId } : {}), idemKey: idemBase + ':in', note: 'Payment cleared' });
+  const order = (db.finance?.orders || []).find((o) => o.id === orderId);
+  if (order && order.creditedUserId === userId) collectFromCleared(db, order, move, Date.now(), 'returned:' + idemBase);
   return move;
 }
 // Server tick: settled orders past the clearing window (and not disputed) become fully usable.
@@ -667,6 +669,9 @@ function liftHold(db, actor, holdId, reason, { ip = null } = {}) {
   const target = (db.users || []).find((u) => u.id === h.userId);
   endHold(db, h, { by: actor.id, reason: why });
   h.liftedWhileOwed = st.owedTokens > 0 || st.disputeOpen ? { owedTokens: st.owedTokens, disputeOpen: st.disputeOpen } : null;
+  // Lifted while Tokens were owed: staff settled it another way, so a later clearing never takes
+  // those Tokens automatically (the owner can still recover them by hand).
+  if (st.owedTokens > 0) for (const x of st.exposures) if (x.autoCollect) { x.autoCollect = false; x.autoCollectStoppedBy = { userId: actor.id, at: now(), holdId: h.id }; }
   audit(db, { actorUserId: actor.id, action: 'payment_hold_lifted', targetType: 'user', targetId: h.userId, reason: why, after: { holdId: h.id, orderId: h.orderId, kind: st.kind, automatic: false, owedTokens: st.owedTokens, disputeOpen: st.disputeOpen } });
   const owed = st.owedTokens > 0 ? ' with ' + money(st.owedTokens) + ' still owed' : st.disputeOpen ? ' while a dispute is still open' : '';
   require('./security').logEvent(db, { type: 'payment_hold_lifted', severity: owed ? 'high' : 'medium', userId: h.userId, ip, detail: '@' + actor.username + ' lifted the payment hold on @' + (target?.username || h.userId) + (h.orderId ? ' (order ' + h.orderId + ')' : '') + owed + ': ' + why });
@@ -679,12 +684,14 @@ function liftHold(db, actor, holdId, reason, { ip = null } = {}) {
 // When a purchase clears, its Tokens become final: what the player still owes for an earlier
 // refund or chargeback (open exposures, oldest first) is taken from them, up to what cleared.
 // These are the Tokens a refund was not allowed to take while they could still be reversed.
-function collectFromCleared(db, order, maxTokens, nowMs = Date.now()) {
+// Only exposures made under this rule (autoCollect) are collected; one whose hold staff lifted
+// while Tokens were still owed (paid back another way) never is.
+function collectFromCleared(db, order, maxTokens, nowMs = Date.now(), tag = 'cleared:' + order.id) {
   const uid = order.creditedUserId;
   let left = maxTokens, took = 0;
-  for (const x of fin(db).exposures.filter((e) => e.userId === uid && exposureOpenTokens(e) > 0).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
+  for (const x of fin(db).exposures.filter((e) => e.userId === uid && e.autoCollect === true && exposureOpenTokens(e) > 0).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
     if (left <= 0) break;
-    const r = collectExposure(db, x, left, { key: 'exposure:' + x.id + ':cleared:' + order.id, reason: 'Order ' + order.id + ' cleared', note: 'Tokens spent before the payment of order ' + x.orderId + ' was reversed (taken from order ' + order.id + ' when it cleared)' });
+    const r = collectExposure(db, x, left, { key: 'exposure:' + x.id + ':' + tag, reason: 'Order ' + order.id + ' cleared', note: 'Tokens spent before the payment of order ' + x.orderId + ' was reversed (taken from order ' + order.id + ' when it cleared)' });
     left -= r.tokens; took += r.tokens;
   }
   if (took) liftSettledHolds(db, nowMs);
