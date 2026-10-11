@@ -1300,4 +1300,130 @@ const A = require('../lib/analytics');
     if (saved === undefined) delete process.env.TOKENBLOX_SANDBOX; else process.env.TOKENBLOX_SANDBOX = saved;
   }
 })();
+
+// Owner decision (October 2026): a payment hold set because of a refund, chargeback or dispute
+// ends on its own once the player owes nothing for that order (no open exposure, no open
+// dispute). Anything still owed keeps it; only the owner or finance_risk lift it by hand, with a
+// reason, audited. The tick job is payments.liftSettledHolds.
+function holdWorld() {
+  const db = cashDb();
+  fundBusiness(db, 500);
+  for (const u of db.users) {
+    u.payoutDestinations = [{ id: 'dest_' + u.id, provider: 'testpayout', account: 'acct-' + u.id, verifiedAt: new Date(Date.now() - 10 * 86400000).toISOString(), createdAt: new Date(Date.now() - 10 * 86400000).toISOString() }];
+    termsLib.accept(db, u, 'withdrawals');
+  }
+  return db;
+}
+const withSandbox = (fn) => { const saved = process.env.TOKENBLOX_SANDBOX; process.env.TOKENBLOX_SANDBOX = '1'; try { fn(); } finally { if (saved === undefined) delete process.env.TOKENBLOX_SANDBOX; else process.env.TOKENBLOX_SANDBOX = saved; } };
+const HELD = /payment hold/;
+const openHolds = (db, uid) => db.finance.holds.filter((h) => h.userId === uid && !h.releasedAt);
+
+withSandbox(function chargebackHoldStaysUntilTheExposureIsRecovered() {
+  const db = holdWorld();
+  const alpha = db.users.find((u) => u.id === 'usr_01');
+  const o = buyFunded(db, 'usr_01', 5); buyFunded(db, 'usr_02', 5);
+  const m = cashMatch(db, 'usr_01', 'usr_02', 5); // Alpha's 5 purchased Tokens are staked
+  giveCash(db, 'usr_01', 3000);
+  const withdraw = () => cash.withdrawalProblem(db, alpha, 2000);
+  assert.equal(withdraw(), '', 'withdrawals work before the chargeback');
+  const lossesBefore = journalLib.balance(db, 'expense:chargeback_losses');
+  webhook(db, { type: 'chargeback', orderId: o.id, amountCents: payments.totalOf(o) });
+  const exp = db.finance.exposures.find((x) => x.orderId === o.id);
+  assert.equal(exp.tokens, 500, 'the staked Tokens could not be taken back: 5 Tokens owed');
+  assert.match(withdraw(), HELD);
+  assert.equal(payments.liftSettledHolds(db, Date.now() + 365 * 86400000), false, 'a year of ticks: the hold protects what is owed');
+  assert.match(withdraw(), HELD, 'still held while the exposure is open');
+  assert.equal(payments.holdStatus(db, openHolds(db, 'usr_01')[0]).owedTokens, 500);
+  // Recovery is the owner's, from Tokens the player holds now; never below zero.
+  assert.match(payments.recoverExposure(db, owner(db), exp.id, 'Tokens spent before the chargeback').error, /no cleared backed Tokens/);
+  _test.refund(db, m, 'Cancelled');
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 500, 'the stake came back as purchased Tokens');
+  assert.match(payments.recoverExposure(db, db.users.find((u) => u.id === 'usr_08'), exp.id, 'Tokens spent before the chargeback').error, /Only the owner/);
+  assert.match(payments.recoverExposure(db, owner(db), exp.id, 'short').error, /at least 10/);
+  const r = payments.recoverExposure(db, owner(db), exp.id, 'Stake returned by the cancelled match');
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.tokens, 500);
+  assert.ok(exp.resolvedAt && exp.resolution === 'recovered', 'nothing more is owed');
+  assert.equal(finance.poolBalances(db, 'usr_01').funded, 0);
+  assert.equal(journalLib.balance(db, 'expense:chargeback_losses'), lossesBefore, 'the recovered Tokens undo the chargeback loss');
+  assert.equal(payments.recoverExposure(db, owner(db), exp.id, 'Stake returned by the cancelled match').error, 'That exposure is not open.', 'recovered once');
+  // The hold ended on its own (right after the recovery), and withdrawals work again.
+  assert.deepEqual(openHolds(db, 'usr_01'), []);
+  const h = db.finance.holds.find((x) => x.userId === 'usr_01' && x.orderId === o.id);
+  assert.equal(h.releasedBy, 'auto');
+  assert.ok(db.auditLog.some((e) => e.action === 'payment_hold_lifted' && e.after?.holdId === h.id && e.after.automatic === true));
+  assert.ok(db.auditLog.some((e) => e.action === 'payment_exposure_recovered' && e.actorUserId === 'usr_09' && e.reason));
+  assert.ok(db.notifications.some((n) => n.userId === 'usr_01' && n.title === 'Payment hold lifted' && /open again/.test(n.message)));
+  assert.equal(withdraw(), '', 'withdrawals work once nothing is owed');
+  assert.deepEqual(cashIssues(db), []);
+  assert.deepEqual(require('../lib/economy').backingIssues(db), []);
+});
+
+withSandbox(function refundWithNothingOwedLiftsTheHold() {
+  const db = holdWorld();
+  const bravo = db.users.find((u) => u.id === 'usr_02');
+  giveCash(db, 'usr_02', 3000);
+  const o = buyFunded(db, 'usr_02', 5);
+  webhook(db, { type: 'refunded', orderId: o.id, amountCents: payments.totalOf(o) });
+  assert.equal(db.finance.exposures.length, 0, 'every Token was still there');
+  assert.match(cash.withdrawalProblem(db, bravo, 2000), HELD, 'held at the refund');
+  assert.equal(payments.liftSettledHolds(db), true, 'the next tick lifts it');
+  assert.deepEqual(openHolds(db, 'usr_02'), []);
+  assert.equal(cash.withdrawalProblem(db, bravo, 2000), '');
+  assert.equal(payments.liftSettledHolds(db), false, 'lifted once');
+  assert.equal(db.auditLog.filter((e) => e.action === 'payment_hold_lifted' && e.targetId === 'usr_02').length, 1);
+  // A hold written before holds had a kind is recognised by its reason.
+  db.finance.holds.push({ id: 'hold_0000000000000001', userId: 'usr_02', reason: 'Refund on order ' + o.id, orderId: o.id, createdAt: new Date().toISOString(), releasedAt: null });
+  assert.equal(payments.liftSettledHolds(db), true);
+  assert.equal(cash.withdrawalProblem(db, bravo, 2000), '');
+});
+
+withSandbox(function openDisputeKeepsTheHold() {
+  const db = holdWorld();
+  const charlie = db.users.find((u) => u.id === 'usr_03');
+  giveCash(db, 'usr_03', 3000);
+  const o = buyFunded(db, 'usr_03', 5);
+  webhook(db, { type: 'dispute_opened', orderId: o.id, amountCents: payments.totalOf(o) });
+  assert.equal(payments.liftSettledHolds(db, Date.now() + 90 * 86400000), false, 'an open dispute keeps the hold');
+  assert.match(cash.withdrawalProblem(db, charlie, 2000), HELD);
+  webhook(db, { type: 'dispute_won', orderId: o.id, amountCents: payments.totalOf(o) });
+  assert.ok(o.disputeWonAt, 'a won dispute is recorded on the order');
+  assert.equal(cash.withdrawalProblem(db, charlie, 2000), '', 'a won dispute ends its hold');
+  // Dispute, then a chargeback with every Token still there: nothing owed, both holds end.
+  const o2 = buyFunded(db, 'usr_03', 5);
+  webhook(db, { type: 'dispute_opened', orderId: o2.id, amountCents: payments.totalOf(o2) });
+  webhook(db, { type: 'chargeback', orderId: o2.id, amountCents: payments.totalOf(o2) });
+  assert.equal(openHolds(db, 'usr_03').length, 2);
+  assert.equal(payments.liftSettledHolds(db), true);
+  assert.equal(cash.withdrawalProblem(db, charlie, 2000), '');
+  // A payment the owner must check (Xsolla review) never ends on its own.
+  payments.hold(db, 'usr_03', 'Xsolla sent a partial refund; the order needs the owner review (' + o.id + ')', o.id, 'review');
+  assert.equal(payments.liftSettledHolds(db, Date.now() + 365 * 86400000), false);
+  assert.match(cash.withdrawalProblem(db, charlie, 2000), HELD);
+});
+
+withSandbox(function manualLiftNeedsPermissionAndReason() {
+  const db = holdWorld();
+  const mod = db.users.find((u) => u.id === 'usr_08');
+  const o = buyFunded(db, 'usr_01', 5);
+  finance.debit(db, { userId: 'usr_01', amountCents: 300, type: 'shop_purchase' }); // 3 Tokens spent
+  webhook(db, { type: 'chargeback', orderId: o.id, amountCents: payments.totalOf(o) });
+  const h = openHolds(db, 'usr_01')[0];
+  assert.equal(payments.holdStatus(db, h).owedTokens, 300);
+  assert.match(payments.liftHold(db, mod, h.id, 'Player paid back by bank transfer').error, /cannot lift/, 'a Mod without finance_risk cannot');
+  mod.permissionOverrides = { grant: ['finance_risk'] };
+  assert.match(payments.liftHold(db, mod, h.id, 'ok').error, /at least 10/, 'a reason is required');
+  const own = payments.hold(db, 'usr_08', 'Refund on order ord_x', null, 'refund');
+  assert.match(payments.liftHold(db, mod, own.id, 'Lifting my own hold here').error, /own account/);
+  const r = payments.liftHold(db, mod, h.id, 'Player paid back by bank transfer, ticket 42', { ip: '203.0.113.9' });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(h.releasedBy, 'usr_08');
+  assert.deepEqual(h.liftedWhileOwed, { owedTokens: 300, disputeOpen: false }, 'lifted while money was owed: recorded');
+  assert.ok(db.auditLog.some((e) => e.action === 'payment_hold_lifted' && e.actorUserId === 'usr_08' && e.reason === 'Player paid back by bank transfer, ticket 42' && e.after.automatic === false && e.after.owedTokens === 300));
+  assert.ok(db.securityEvents.some((e) => e.type === 'payment_hold_lifted' && e.severity === 'high' && e.userId === 'usr_01' && /still owed/.test(e.detail)));
+  assert.ok(db.notifications.some((n) => n.userId === 'usr_01' && n.title === 'Payment hold lifted'));
+  assert.equal(payments.liftHold(db, owner(db), h.id, 'Lifting it a second time').error, 'That payment hold is not active.');
+  assert.ok(db.finance.exposures.some((x) => x.orderId === o.id && !x.resolvedAt), 'the exposure stays on record');
+  assert.ok(payments.liftHold(db, owner(db), own.id, 'Owner lifts the staff member hold').ok, 'the owner can lift any hold');
+});
 console.log('TokenBlox finance core tests passed');

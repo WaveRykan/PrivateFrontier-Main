@@ -104,7 +104,7 @@ function overview(db, r) {
     pendingWithdrawalsCents: withdrawals.filter((w) => ['requested', 'pending_review', 'on_hold', 'approved', 'processing', 'unknown'].includes(w.status)).reduce((s, w) => s + w.amountCents, 0),
     refundsCents: orders.filter((o) => o.status === 'refunded' && inRange((o.history || []).find((h) => h.status === 'refunded')?.at, r)).reduce((s, o) => s + o.priceCents, 0),
     chargebacksCents: orders.filter((o) => o.status === 'charged_back' && inRange((o.history || []).find((h) => h.status === 'charged_back')?.at, r)).reduce((s, o) => s + o.priceCents, 0),
-    chargebackExposureTokens: (f.exposures || []).filter((x) => !x.resolvedAt).reduce((s, x) => s + x.tokens, 0),
+    chargebackExposureTokens: (f.exposures || []).reduce((s, x) => s + require('./payments').exposureOpenTokens(x), 0),
     liabilitiesCents: reserves.liabilities,
     reservedPrizeCents: -(Object.entries(journal.balances(db)).filter(([k]) => k.startsWith('match:')).reduce((s, [, v]) => s + v, 0)),
     payoutReserveCents: reserves.needed,

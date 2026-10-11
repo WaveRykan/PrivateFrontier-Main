@@ -3276,6 +3276,8 @@ const TICK_JOBS = [
   ['VIP renewals', (db) => require('./lib/shop').renewVips(db)],
   ['reserve watch', (db) => require('./lib/cash').reserveWatch(db)],
   ['cash hold release', (db) => require('./lib/cash').releaseHolds(db)],
+  // Payment holds from a refund, chargeback or dispute end once nothing is owed for the order.
+  ['payment hold lift', (db) => require('./lib/payments').liftSettledHolds(db)],
   ['stale withdrawals', (db) => require('./lib/cash').markStale(db)]
 ];
 // Jobs that failed and have not succeeded since: name -> { count, reported }.

@@ -498,6 +498,56 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.match(msgOf(await post('owner', '/admin/finance/xsolla/settle', { payoutRef: 'XS-PAYOUT-2026-10-A', from: today, to: today })), /already/);
   });
 
+  await step('settlement: a dispute won after its payout was reconciled is settled by a later payout, after Xsolla\'s check', async () => {
+    // Echo's refund during a dispute (above) left nothing owed: the tick ends that hold on its own.
+    await waitFor(() => !live().finance.holds.some((h) => h.userId === U.echo.id && !h.releasedAt), 15000, 'the refund hold to end');
+    const won = await paidOrder('echo', 'pkg_5', 975001);
+    const plain = await paidOrder('foxtrot', 'pkg_5', 975002);
+    const dispute = (status) => ({ notification_type: 'dispute', settings: { project_id: Number(X.projectId) }, transaction: { id: 975001, external_id: won.id, dry_run: 1 }, user: { id: won.userId }, dispute: { status } });
+    assert.equal((await webhook(dispute('new'))).status, 204);
+    assert.equal(order(live(), won.id).status, 'disputed');
+    // Both were paid ten days ago, so their own payout period lies before the next payout's.
+    await stop();
+    const d0 = live(), back = new Date(Date.now() - 10 * DAY).toISOString();
+    for (const id of [won.id, plain.id]) { const o = order(d0, id); o.createdAt = back; for (const h of o.history) if (h.status !== 'disputed') h.at = back; }
+    fs.writeFileSync(dbFile, JSON.stringify(d0, null, 2));
+    await boot();
+    assert.equal((await webhook(dispute('won'))).status, 204);
+    let d = live();
+    assert.equal(order(d, won.id).status, 'captured', 'a won dispute returns the order to clearing');
+    assert.ok(order(d, won.id).disputeWonAt, 'and records when it was won');
+    assert.ok(!d.finance.holds.some((h) => h.orderId === won.id && !h.releasedAt), 'the dispute hold ended');
+    const today = new Date().toISOString().slice(0, 10);
+    const reconcile = async (ref) => {
+      paidPayoutRefs.push(ref);
+      assert.match(msgOf(await post('owner', '/admin/finance/xsolla/settle', { payoutRef: ref, from: today, to: today })), /queued/);
+      await waitFor(() => live().finance.xsollaSettlements.find((x) => x.ref === ref)?.status === 'done', 15000, 'payout ' + ref + ' reconciled');
+      return live().finance.xsollaSettlements.find((x) => x.ref === ref);
+    };
+    // Xsolla still shows the transaction as disputed: nothing settles without its check.
+    details.set('975001', { transaction_details: { status: 'dispute', project: 317537, user_id: U.echo.id }, finance_details: { payout: { amount: 6.74, currency: 'USD' } } });
+    details.set('975002', { transaction_details: { status: 'done', project: 317537, user_id: U.foxtrot.id }, finance_details: { payout: { amount: 6.74, currency: 'USD' } } });
+    let s = await reconcile('XS-PAYOUT-2026-10-B');
+    d = live();
+    assert.equal(order(d, won.id).status, 'captured', 'Xsolla says dispute: not settled');
+    assert.ok(s.skipped.some((k) => k.orderId === won.id && /dispute/.test(k.why)), 'the won-dispute order was checked with Xsolla');
+    assert.equal(order(d, plain.id).status, 'captured', 'an earlier order without a won dispute is not looked at, even though Xsolla says done');
+    assert.ok(!s.skipped.some((k) => k.orderId === plain.id));
+    // Xsolla's check now says done: the next payout settles it, once.
+    details.set('975001', { transaction_details: { status: 'done', project: 317537, user_id: U.echo.id }, finance_details: { payout: { amount: 6.74, currency: 'USD' } } });
+    s = await reconcile('XS-PAYOUT-2026-10-C');
+    d = live();
+    assert.equal(order(d, won.id).status, 'cleared', 'settled by the later payout');
+    assert.equal(order(d, won.id).settlementRef, 'XS-PAYOUT-2026-10-C');
+    assert.equal(order(d, won.id).feeCents, 729 - 674, 'Xsolla\'s real fee booked');
+    assert.equal(order(d, plain.id).status, 'captured');
+    s = await reconcile('XS-PAYOUT-2026-10-D');
+    d = live();
+    assert.equal(journal.journal(d).filter((e) => e.kind === 'payment_settled' && e.refs?.orderId === won.id).length, 1, 'never settled twice');
+    assert.ok(!s.skipped.some((k) => k.orderId === won.id), 'a settled order is not checked again');
+    assert.deepEqual(journal.verify(d), []);
+  });
+
   await step('history, Admin pages and no credentials in pages', async () => {
     assert.equal((await get('alpha', '/transactions')).status, 200);
     const f = await get('owner', '/admin/finance');
