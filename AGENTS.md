@@ -113,8 +113,8 @@ tabs → 6 / 3 + 3 / 2 + 2 + 2).
   on reloads, and not when the page came from itself: a form post's 303 back to it, or a tab that
   loads the page again), `main.pf-enter` when `app.js` opens another path in place (not for a
   `#section` jump), and `dialog[open]` / the notification, phone-menu and sticker panels. Tabs,
-  filters (same path, other query), drop-downs, typing and live updates never fade, and reduced
-  motion turns it off. Never animate children of an opened container or put the animation on
+  filters (same path, other query), drop-downs, typing and live updates never fade; reduced
+  motion and phones (760px and below, or a touch-first screen) turn it off (owner decision). Never animate children of an opened container or put the animation on
   something that is re-shown by tabs. `npm run test:fade` checks every case.
 
 ## Verify changes
