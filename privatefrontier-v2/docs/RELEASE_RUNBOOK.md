@@ -1,14 +1,14 @@
 # Release runbook: PRs #48–#59 to tokenblox.site
 
 One merge (#59 into `main`, which contains #48–#58), one production deploy. Nothing here
-switches on real money, cash matches, withdrawals, Xsolla or legacy Tokens.
+switches on real money, cash matches, withdrawals or legacy Tokens.
 
 ## 1. Before the merge (owner)
 
 1. **Railway production service** (thorough-solace), Variables:
    - `NODE_ENV=production`
    - `LEDGER_SECRET` set and unchanged (if it is not set, the key is `data/ledger.key`; keep that file).
-   - Not set: `TOKENBLOX_SANDBOX`, `TESTPAY_WEBHOOK_SECRET`, `XSOLLA_*`, `PAYDO_*`, `FINANCE_DATABASE_URL`.
+   - Not set: `TOKENBLOX_SANDBOX`, `TESTPAY_WEBHOOK_SECRET`, `PAYDO_*` (`XSOLLA_*` are no longer used: Xsolla was removed), `FINANCE_DATABASE_URL`.
 2. **Volume**: the service's data folder (`privatefrontier-v2/data`) is on a Railway volume.
    After the deploy the site checks this and logs `data_not_persistent` (critical) in
    Admin → Security if it is not.

@@ -1153,11 +1153,8 @@ async function page(who, pathname, expected = 200, check = null) {
       const crossDl = await request('GET', '/admin/security/backups/' + backupName, { who: 'admin', headers: { 'sec-fetch-site': 'cross-site' } });
       if (crossDl.status === 200) problems.push('a backup download started from another website must be refused');
     }
-    // Same for the Xsolla diagnostic (it creates orders at Xsolla).
-    { const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8')); const before = (readLive().finance?.xsollaDiagnostics || []).length;
-      const crossDiag = await request('GET', '/admin/finance/xsolla/diagnose', { who: 'admin', headers: { referer: 'https://evil.example/' } });
-      if (crossDiag.status === 200 || (readLive().finance?.xsollaDiagnostics || []).length !== before) problems.push('the Xsolla diagnostic must not run from another website');
-    }
+    // Xsolla was removed: its admin pages are gone (nothing there can run any more).
+    for (const p of ['/admin/finance/xsolla/diagnose', '/admin/finance/xsolla/check']) { const r = await request('GET', p, { who: 'admin' }); if (r.status === 200) problems.push(p + ' must be gone (Xsolla was removed)'); }
     // Uploads are only read for a signed-in player.
     { const anon = await request('POST', '/support', { headers: { origin, 'content-type': 'multipart/form-data; boundary=x', 'content-length': '20' } });
       if (anon.status !== 401) problems.push('an upload without a session must be refused before it is read (got ' + anon.status + ')'); }

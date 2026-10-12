@@ -438,7 +438,7 @@ module.exports = function buildPreviewDb(appDir) {
   db.settings.shop = shopBeforeSeed;
   db.settings.finance = financeBeforeSeed;
   // The owner's Token packages (October 2026), so the Buy Tokens page shows the real shop.
-  db.settings.finance = { ...(db.settings.finance || {}), packages: [[5, 599], [10, 1299], [20, 2399], [50, 5699], [100, 11099]].map(([n, cents]) => ({ id: 'pkg_' + n, tokens: n * 100, priceCents: cents, bonusTokens: 0, active: true, xsollaSku: 'tokenblox_' + n })) };
+  db.settings.finance = { ...(db.settings.finance || {}), packages: [[5, 599], [10, 1299], [20, 2399], [50, 5699], [100, 11099]].map(([n, cents]) => ({ id: 'pkg_' + n, tokens: n * 100, priceCents: cents, bonusTokens: 0, active: true })) };
   if (db.settings.shop === undefined) delete db.settings.shop;
 
   // The seed moves dates and match ids after writing ledger entries, so their seals no longer

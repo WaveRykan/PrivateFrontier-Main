@@ -44,16 +44,10 @@ const PROVIDERS = {
     },
     checkoutUrl(order) { return '/wallet/orders/' + order.id; }
   },
-  // Xsolla Pay Station (lib/xsolla.js): off until XSOLLA_PROJECT_ID, XSOLLA_MERCHANT_ID,
-  // XSOLLA_API_KEY and XSOLLA_WEBHOOK_SECRET are set. Its signed webhooks are answered in
-  // Xsolla's own format by xsolla.handleWebhook (204 / 400 with an error code).
-  xsolla: {
-    label: 'Card, PayPal or local method (Xsolla)',
-    get live() { return !require('./xsolla').config().sandbox; },
-    enabled: () => require('./xsolla').configured(),
-    verify() { return { error: 'Xsolla webhooks are handled by lib/xsolla.js' }; },
-    checkoutUrl(order) { return '/wallet/orders/' + order.id + '/pay'; }
-  },
+  // Xsolla was removed (October 2026: Xsolla declined TokenBlox). It is not a provider any more,
+  // so nothing can be bought, paid or confirmed through it. Orders, payment events and journal
+  // entries it made before stay as they are and are read like any other provider's
+  // ("provider:xsolla:…" accounts, order.provider 'xsolla').
   // PayDo (lib/paydo.js): off until PAYDO_PUBLIC_KEY, PAYDO_SECRET_KEY and PAYDO_API_TOKEN are
   // set. Its notifications are unsigned, so they never reach receiveWebhook: they are recorded
   // as hints at /api/payments/ipn/paydo and confirmed through PayDo's authenticated API.
@@ -137,9 +131,6 @@ function setPackages(db, owner, list) {
   const clean = [];
   for (const raw of list) {
     const p = { id: /^pkg_[a-z0-9]{1,20}$/.test(String(raw.id || '')) ? raw.id : id('pkg').slice(0, 20), priceCents: Math.round(Number(raw.price) * 100), tokens: Math.round(Number(raw.tokens) * 100), bonusTokens: Math.round(Number(raw.bonus || 0) * 100), active: raw.active !== false };
-    // The SKU of the matching item in Xsolla's catalog (optional; default <prefix><id>).
-    const sku = String(raw.xsollaSku || '').trim();
-    if (sku) { if (!/^[A-Za-z0-9._-]{1,255}$/.test(sku)) return { error: 'An Xsolla SKU may only use letters, numbers, periods, dashes and underscores.' }; p.xsollaSku = sku; }
     const err = validatePackage(db, p);
     if (err) return { error: err };
     clean.push(p);
@@ -206,9 +197,7 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   // A fee TokenBlox absorbs must be paid from money it really has, so the Tokens stay fully backed.
   if (kind !== 'capital' && fee.absorbedCents > 0) { const problem = economy.fundingProblem(db, fee.absorbedCents); if (problem) return { error: 'Purchases are paused: TokenBlox cannot cover the payment fee right now.' }; }
   const tax = kind === 'capital' ? { cents: 0, country: null } : economy.taxFor(db, user, base, kind === 'giftcard' ? 'giftcards' : kind === 'product' ? 'products' : 'tokens');
-  if (providerName === 'xsolla') { const p = require('./xsolla').orderProblem({ kind, packageId: pkg?.id || null, surchargeCents: surcharge, taxCents: tax.cents }); if (p) return { error: p }; }
-  const xsollaSku = providerName === 'xsolla' ? require('./xsolla').skuForPackage(pkg) : null;
-  const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, buyerCountry: require('./countries').residence(user) || null, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, ...(xsollaSku ? { xsollaSku } : {}), ...(cryptoCoin ? { cryptoCoin: cryptoCoin.id } : {}), status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
+  const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, buyerCountry: require('./countries').residence(user) || null, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, ...(cryptoCoin ? { cryptoCoin: cryptoCoin.id } : {}), status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
   f.orders.push(order);
   audit(db, { actorUserId: user.id, action: 'order_created', targetType: 'order', targetId: order.id, after: { kind: order.kind, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, totalCents: order.totalCents, tokens: order.tokens, sku: order.sku, provider: providerName } });
   return { order, url: PROVIDERS[providerName].checkoutUrl(order) };
@@ -338,7 +327,7 @@ function applyEvent(db, ev, nowMs = Date.now()) {
     flag(db, order.userId, 'payment_dispute', 'Dispute opened on order ' + order.id);
   } else if (ev.type === 'dispute_won') {
     // Recorded so a payout reconciliation can still settle an order whose payout period was
-    // already reconciled while it was disputed (lib/xsolla.js sync).
+    // already reconciled while it was disputed.
     order.disputeWonAt = new Date(nowMs).toISOString();
     releaseHolds(db, order.id, nowMs);
     setStatus(order, order.statusBeforeDispute && order.statusBeforeDispute !== 'disputed' ? order.statusBeforeDispute : 'settled', nowMs);
@@ -566,7 +555,7 @@ function clearDue(db, nowMs = Date.now()) {
   return changed;
 }
 
-// Provider refund jobs (PayDo, Xsolla): a refund marked "sending" whose answer was never
+// Provider refund jobs (PayDo): a refund marked "sending" whose answer was never
 // recorded (the server stopped during the call) becomes "unknown" after 30 minutes, with one
 // security event for the owner. It is never sent again: the owner checks the provider's panel.
 const REFUND_ANSWER_MS = 30 * 60000;
@@ -587,7 +576,7 @@ function markStuckRefunds(db, providerName, label, nowMs = Date.now()) {
 // ---------------- holds and risk flags ----------------
 // A payment hold stops purchases, gift card redemption, tips, cash matches and withdrawals.
 // kind: 'dispute' or 'refund' (lifted on its own once nothing is owed for the order, see
-// liftSettledHolds), 'chargeback' or 'review' (an Xsolla payment the owner must check): only the
+// liftSettledHolds), 'chargeback' or 'review' (a payment the owner must check): only the
 // owner lifts those (owner decision, October 2026: a chargeback is a fraud signal).
 function hold(db, userId, reason, orderId = null, kind = null) {
   if (!userId) return null;

@@ -5449,9 +5449,6 @@ details.td-dq>summary:hover{background:rgba(255,107,125,.1)!important;border-col
 .fin-fee{width:6rem}
 @media (max-width:640px){.cash-setup{grid-template-columns:1fr}}
 
-/* Xsolla SKU column in Admin → Finance → Token packages (5 columns) */
-.fin-packages .fin-pkg-head,.fin-packages .fin-pkg-row{grid-template-columns:repeat(5,minmax(0,1fr))}
-@media(max-width:700px){.fin-packages .fin-pkg-head,.fin-packages .fin-pkg-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .xs-check td small{display:block;color:var(--ink-3)}
 
 /* ==========================================================================
@@ -6878,7 +6875,7 @@ button.sidebar-tokens:focus-visible{outline:2px solid var(--neon);outline-offset
   .hw-band{margin-top:8px;padding-top:8px;gap:6px}
 }
 
-/* Wallet pop-up, Buy: Choose payment method (card or crypto through Xsolla, or Kinguin), shown
+/* Wallet pop-up, Buy: Choose payment method (card, crypto or Kinguin), shown
    after the package and terms are picked (public/app.js). Footer links light up on hover. */
 .token-pop-buy.is-choosing>:not(.pay-choose):not(.token-pop-error){display:none!important}
 .pay-choose{display:flex;flex-direction:column;gap:10px}

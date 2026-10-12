@@ -564,15 +564,15 @@ These replace the earlier decisions where they differ. Earlier sections are kept
 | Area | Decision | Where |
 |---|---|---|
 | Token value | 1 Token = $1 of redeemable value (unchanged) | `finance.backingOf` |
-| Packages | At least 5 Tokens; no package below its Tokens' value; prices only by the owner (October 2026: 5 for **$5.99**, 10 for **$12.99**, 20 for **$23.99**, 50 for **$56.99**, 100 for **$110.99**, Xsolla SKUs `tokenblox_5` … `tokenblox_100`) | `payments.validatePackage`, `forSale` |
+| Packages | At least 5 Tokens; no package below its Tokens' value; prices only by the owner (October 2026: 5 for **$5.99**, 10 for **$12.99**, 20 for **$23.99**, 50 for **$56.99**, 100 for **$110.99**) | `payments.validatePackage`, `forSale` |
 | Booking a sale | $1 per Token is backing owed to the player (never profit); the rest is `revenue:token_markup`, shown to buyers as the package fee | `payments.backingCents`, `markupCents`, `packageFeeCents` |
 | Withdrawals | Minimum $20 (floor); fee **$2 + 5%** of the amount, rounded half up ($20 → $3 fee, $17 paid); shown live before confirming; the server refuses a payout that differs from what the player confirmed | `economy.withdrawalQuote`, `/wallet/withdraw` (`quotedPayoutCents`) |
 | Payout provider cost | Paid by TokenBlox from the fee (`expense:provider_fees`); a payout that costs more than its fee alerts the owner | `cash.applyPayoutResult` (`feeModel: 'platform_v1'`) |
 | Identity checks | **No KYC** for withdrawals. Kept: risk review, payment holds, limits, new-account wait, payout-method cooldown, country blocks, terms | `cash.withdrawalProblem` |
 | Match fee | 10% of the prize pool (unchanged: $10 + $10 → $18 winner, $2 TokenBlox) | `cashFeePercent` |
 | Launch checklist | Removed: lawyer approval, written provider approval, "identity and sanctions checks are connected". Kept: Token price, reserves, live payment provider, connected payout provider, cash country, PostgreSQL, two-step codes | `financeAdmin.launchChecklist`, `tokenSalesChecklist` |
-| Taxes | Each rule says who charges it: `provider_included` / `provider_added` (Xsolla, merchant of record: never added again by TokenBlox) or `tokenblox_added`. No rate is ever assumed | `economy.taxFor`, Admin → Finance → Taxes |
-| Profitability | Margin = provider settlement − backing − other costs. Estimates per package × country from the owner's Xsolla fees (percent, fixed, payment method, conversion, settlement), tax rules, expected refunds/chargebacks and business tax; missing inputs are listed. Actual margins come from Xsolla's reported payout (at capture) and the verified settlement. Losses alert the owner once; prices are never changed automatically | `economy.marginEstimates`, `actualMargins`, `recordOrderMargin`, `checkPriceProfitability`; Admin → Finance → Margins |
+| Taxes | Each rule says who charges it: `provider_included` / `provider_added` (the provider as merchant of record: never added again by TokenBlox) or `tokenblox_added`. No rate is ever assumed | `economy.taxFor`, Admin → Finance → Taxes |
+| Profitability | Margin = provider settlement − backing − other costs. Estimates per package × country from the owner's Plisio fee estimate (percent, fixed, payment method, conversion, settlement), tax rules, expected refunds/chargebacks and business tax; missing inputs are listed. Actual margins come from the verified settlement. Losses alert the owner once; prices are never changed automatically | `economy.marginEstimates`, `actualMargins`, `recordOrderMargin`, `checkPriceProfitability`; Admin → Finance → Margins |
 
 Sanctions: TokenBlox blocks countries (fail closed) but does no name screening. The payment and payout providers' own screening applies.
 

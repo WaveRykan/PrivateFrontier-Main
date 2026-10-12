@@ -5,8 +5,6 @@
 //   GET  /wallet/orders/:id                the player's own order (and a bought gift card code)
 //   GET  /wallet/orders/:id/pay            PayDo: creates the invoice and opens PayDo's checkout
 //   POST /api/payments/ipn/paydo           PayDo notifications (recorded, then confirmed by API)
-//   POST /api/payments/webhook/xsolla      Xsolla signed webhooks (lib/xsolla.js)
-//   GET  /wallet/orders/:id/pay            also opens Xsolla Pay Station (server-side token)
 //   GET  /wallet/adjustments/:id           the player's own balance correction and its appeal
 //   POST /api/payments/webhook/plisio      Plisio status callbacks (hash-checked hints; lib/plisio.js
 //                                          confirms each payment through Plisio's API before crediting)
@@ -22,16 +20,6 @@ async function handle(ctx) {
   const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser } = ctx;
 
   const hook = pathname.match(/^\/api\/payments\/webhook\/([a-z0-9_-]{2,30})$/);
-  // Xsolla answers in its own format: 204 when handled, 400 + {"error":{"code":...}} otherwise.
-  if (hook && req.method === 'POST' && hook[1] === 'xsolla') {
-    const raw = await readRawBody(req);
-    const r = require('./xsolla').handleWebhook(db, raw, req.headers, require('./security').clientIp(req));
-    saveDb(db);
-    if (r.status === 204) { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return true; }
-    res.writeHead(r.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(r.body || {}));
-    return true;
-  }
   // Plisio: the callback is checked (verify_hash) and recorded; nothing is credited here.
   if (hook && req.method === 'POST' && hook[1] === 'plisio') {
     const raw = await readRawBody(req);
@@ -145,24 +133,8 @@ async function handle(ctx) {
       });
       return redirect(res, url2), true;
     }
-    if (order.provider === 'xsolla' && order.status === 'created') {
-      // Xsolla: a server-side Pay Station token (valid 24 hours), reused while it is fresh.
-      const xsolla = require('./xsolla');
-      if (order.xsollaToken && Date.now() - Date.parse(order.xsollaTokenAt || 0) < 23 * 3600000) return redirect(res, xsolla.payStationUrl(order.xsollaToken)), true;
-      if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
-      invoiceInFlight.add(order.id);
-      let r;
-      try { r = await xsolla.createToken(order, auth.user, { req, profile: fa.settings(db).xsollaRequestProfile }); } finally { invoiceInFlight.delete(order.id); }
-      if (r.error) {
-        // Xsolla's own error (code, message, request id) is kept on the order for the owner and
-        // Xsolla support; the player sees a plain message.
-        console.error('[xsolla] checkout for ' + order.id + ' failed:', JSON.stringify(r.detail || r.error));
-        await require('./security').serialize(async () => { const { live, o } = fresh(); if (!o) return; o.xsollaError = { at: new Date().toISOString(), message: r.error, ...(r.detail || {}) }; saveDb(live); });
-        return back(xsolla.playerMessage(r, order.id));
-      }
-      await require('./security').serialize(async () => { const { live, o } = fresh(); if (!o) return; o.xsollaToken = r.token; o.xsollaTokenAt = new Date().toISOString(); delete o.xsollaError; if (r.orderId && !o.xsollaOrderId) o.xsollaOrderId = r.orderId; saveDb(live); });
-      return redirect(res, r.url), true;
-    }
+    // An order made with Xsolla before it was removed never opens a payment page again.
+    if (order.provider === 'xsolla') return back(order.status === 'created' ? 'Card payments through Xsolla are no longer available. Nothing was charged for this order; start a new purchase from the wallet.' : '');
     if (order.provider !== 'paydo' || order.status !== 'created') return back('');
     if (order.providerInvoiceId) return redirect(res, paydo.checkoutUrl(order.providerInvoiceId)), true;
     if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');

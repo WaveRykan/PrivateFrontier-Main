@@ -58,8 +58,7 @@ const DEFAULTS = {
   tokenSalesEnabled: false,
   // Plisio (owner decision, October 2026): the most settled money that may sit at Plisio and
   // count as business money. 0 until the owner sets it: no Plisio payment settles.
-  plisioHeldCapCents: 0,
-  xsollaRequestProfile: 'full' // lib/xsolla.js REQUEST_PROFILES; chosen after the checkout diagnostic
+  plisioHeldCapCents: 0
 };
 
 // [key, label, min, max, unit] for the numeric settings form. Money is entered in dollars or
@@ -207,10 +206,6 @@ function saveSettings(db, owner, body) {
     const want = body.realMoneyEnabled === '1';
     if (want && !launchChecklist(db).every((c) => c.ok)) return { error: 'Real money cannot be switched on yet: every launch condition must be met first.' };
     next.realMoneyEnabled = want;
-  }
-  if (body.xsollaRequestProfile !== undefined) {
-    if (!require('./xsolla').REQUEST_PROFILES[body.xsollaRequestProfile]) return { error: 'Unknown Xsolla request profile.' };
-    next.xsollaRequestProfile = body.xsollaRequestProfile;
   }
   if (body.tokenSalesEnabled !== undefined) {
     const want = body.tokenSalesEnabled === '1';

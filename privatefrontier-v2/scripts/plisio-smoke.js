@@ -269,7 +269,7 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
     ok(!html.includes('<img src=x id=pwn>') && !html.includes('<svg id=pwn2>') && html.includes('&lt;img src=x id=pwn&gt;'), 'callback text is escaped');
     // The owner's business deposit never picks Plisio (it takes Token packages only).
     const fr = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'financeRoutes.js'), 'utf8');
-    ok(/k !== 'xsolla' && k !== 'plisio'/.test(fr), 'business deposits skip Plisio');
+    ok(/filter\(\(k\) => k !== 'plisio'\)/.test(fr), 'business deposits skip Plisio');
     books(db, 'review findings');
   }
 
@@ -766,7 +766,7 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
     // form-action allows it (the live bug: Bitcoin/USDT did nothing and the pop-up timed out).
     ok(/form-action [^;]*https:\/\/plisio\.net[ ;][^;]*https:\/\/\*\.plisio\.net/.test(String(ownerPage.headers['content-security-policy'] || '') + ';'), 'checkout may continue to Plisio\'s payment page (CSP form-action)');
     ok(ownerPage.body.includes('value="plisio:BTC"') && ownerPage.body.includes('value="plisio:USDT"') && ownerPage.body.includes('Owner live test'), 'the owner sees Crypto (BTC, USDT ERC-20)');
-    ok(!ownerPage.body.includes('Card or crypto payment') && (ownerPage.body.includes('Card and other methods') || !ownerPage.body.includes('value="xsolla"')), 'Card (Xsolla) is its own group, never labelled as crypto');
+    ok(!ownerPage.body.includes('Card or crypto payment') && !ownerPage.body.includes('value="xsolla"'), 'card payments are never labelled as crypto, and there is no Xsolla option');
     const playerPage = await request('GET', '/wallet', { who: 'player' });
     ok(!playerPage.body.includes('plisio:') && playerPage.body.includes('Not on sale yet'), 'a player sees no Crypto option, and sales stay closed');
     // A player posting the Crypto option by hand is refused on the server.

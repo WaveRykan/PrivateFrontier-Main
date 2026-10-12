@@ -858,7 +858,7 @@ function staffMintCheck(db, staff, cents, what = 'this') {
 
 // ---------- Safe local links ----------
 // Only paths on this site: "/x", never "//other.site" or "/\\other.site".
-// A GET that changes something (a backup download, the Xsolla diagnostic) must come from a
+// A GET that changes something (a backup download) must come from a
 // TokenBlox page: browsers mark navigations started by another website (Sec-Fetch-Site), and
 // a Referer from another host counts too. No header at all (old browsers) is allowed.
 function crossSiteNavigation(req) {

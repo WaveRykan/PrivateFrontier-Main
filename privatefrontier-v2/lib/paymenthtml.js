@@ -37,7 +37,8 @@ function orderPage(db, user, order, message = '') {
     <section class="panel"><div class="panel-body">
       <table class="sec-table order-total"><tbody><tr><td>Price</td><td>${usd(order.priceCents)}</td></tr>${order.surchargeCents ? `<tr><td>Payment fee</td><td>${usd(order.surchargeCents)}</td></tr>` : ''}${order.taxCents ? `<tr><td>Tax</td><td>${usd(order.taxCents)}</td></tr>` : ''}<tr><th>Total</th><th>${usd(order.totalCents || order.priceCents)}</th></tr></tbody></table>
       ${order.status === 'created' ? '<p>We are waiting for the payment provider to confirm your payment. This page updates when it does; the browser saying "paid" is not enough on its own.</p>' : ''}
-      ${order.status === 'created' && ['xsolla', 'paydo'].includes(order.provider) ? `<p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Continue to the secure payment page</a></p>` : ''}
+      ${order.status === 'created' && order.provider === 'paydo' ? `<p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Continue to the secure payment page</a></p>` : ''}
+      ${order.status === 'created' && order.provider === 'xsolla' ? '<p class="muted">Card payments through Xsolla are no longer available. Nothing was charged for this order; start a new purchase from the wallet.</p>' : ''}
       ${order.provider === 'plisio' ? cryptoPanel(order) : ''}
       ${order.status === 'created' && sandboxOn && order.provider === 'testpay' ? `<div class="sandbox-pay"><p><b>Sandbox:</b> no real money moves. The test provider sends a signed payment event to TokenBlox, exactly like a real provider would.</p><form method="post" action="/wallet/orders/${esc(order.id)}/sandbox" class="fin-inline"><button class="primary" type="submit" name="action" value="pay">Pay ${usd(order.totalCents || order.priceCents)} with a test card</button><button class="secondary" type="submit" name="action" value="fail">Decline the test payment</button></form></div>` : ''}
       ${order.kind === 'tokens' && order.status === 'captured' ? `<p>${order.instant ? 'Your Tokens are in your wallet and ready to use.' : 'Your Tokens are in your wallet as "clearing" and become usable when the payment settles.'}</p>` : ''}
@@ -48,6 +49,7 @@ function orderPage(db, user, order, message = '') {
 // The player's own purchases, newest first, with what TokenBlox knows about each payment. Opened
 // from the checkout pop-up when a payment page did not open, so the player can see whether an
 // order is still waiting for payment (or was paid) before starting another one.
+// 'xsolla' stays here only to name orders made before Xsolla was removed.
 const METHOD = { xsolla: 'Card (Xsolla)', plisio: 'Crypto (Plisio)', paydo: 'PayDo', testpay: 'Test provider' };
 function ordersPage(db, user) {
   const plisio = require('./plisio');

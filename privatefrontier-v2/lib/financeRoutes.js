@@ -60,25 +60,6 @@ async function handle(ctx) {
     const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
     return send(res, 200, views.financePage(db, auth.user, auth.session, url.searchParams.get('msg') || '')), true;
   }
-  // Owner check of the Xsolla setup (GET, so it may call Xsolla): configuration, every
-  // package's catalog item, and where this request would be placed. No credential is shown.
-  if (req.method === 'GET' && pathname === '/admin/finance/xsolla/check') {
-    const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
-    if (!roles.isOwner(auth.user)) return back('Only the owner can run the Xsolla check.', '#providers');
-    const report = await require('./xsolla').setupReport(db, auth.user, req);
-    return send(res, 200, views.xsollaCheckPage(db, auth.user, report)), true;
-  }
-  // Owner checkout diagnostic (GET, so it may call Xsolla): six token requests, their answers
-  // and what they mean. Creates only unpaid orders at Xsolla; charges nothing.
-  if (req.method === 'GET' && pathname === '/admin/finance/xsolla/diagnose') {
-    const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
-    if (!roles.isOwner(auth.user)) return back('Only the owner can run the Xsolla diagnostic.', '#providers');
-    // It creates orders at Xsolla, so a link from another website must not start it.
-    if (require('./security').crossSiteNavigation(req)) return back('Open the diagnostic from Admin → Finance.', '#providers');
-    const report = await require('./xsolla').diagnose(db, auth.user, req);
-    await require('./security').serialize(async () => { const db = require('./store').loadDb(); fa.ensure(db).xsollaDiagnostics = [...(fa.ensure(db).xsollaDiagnostics || []), { at: new Date().toISOString(), byUserId: auth.user.id, verdict: report.verdict, results: report.results }].slice(-10); saveDb(db); });
-    return send(res, 200, views.xsollaDiagnosePage(db, auth.user, auth.session, report)), true;
-  }
   // Owner-only player finance dashboard (Bonus Tokens, separate balances, adjustments).
   if (req.method === 'GET' && (pathname === '/admin/finance/players' || /^\/admin\/finance\/players\/usr_[a-zA-Z0-9]+$/.test(pathname))) {
     const auth = requirePermission(req, res, db, 'finance_view'); if (!auth) return true;
@@ -213,11 +194,6 @@ async function handle(ctx) {
     if (!r.error) saveDb(db);
     return back(r.error || (body.realMoneyEnabled === '1' ? 'Real money switched on.' : 'Real money switched off.'), '#launch');
   }
-  if (pathname === '/admin/finance/xsolla/profile') {
-    const r = fa.saveSettings(db, auth.user, { xsollaRequestProfile: String(body.profile || '') });
-    if (!r.error) saveDb(db);
-    return back(r.error || 'Xsolla checkout now uses: ' + require('./xsolla').REQUEST_PROFILES[body.profile].label + '.', '#providers');
-  }
   if (pathname === '/admin/finance/token-sales') {
     const r = fa.saveSettings(db, auth.user, { tokenSalesEnabled: body.tokenSalesEnabled === '1' ? '1' : '0' });
     if (!r.error) saveDb(db);
@@ -259,8 +235,8 @@ async function handle(ctx) {
     if (!/^[A-Z]{2}$/.test(cc) || !kind || !(pct > 0 && pct <= 50)) return back('A tax rule needs a 2-letter country, a type and a rate above 0% and up to 50%.', '#taxes');
     if (kind !== 'withholding' && !applies.length) return back('Choose what the tax applies to.', '#taxes');
     const before = fa.settings(db).taxRules;
-    // Who collects it: the provider inside the price (VAT kept by Xsolla as merchant of record), the
-    // provider on top at checkout, or TokenBlox on top at checkout (never with Xsolla).
+    // Who collects it: the provider inside the price (a merchant of record keeps the VAT), the
+    // provider on top at checkout, or TokenBlox on top at checkout.
     const collection = kind === 'withholding' ? null : ['provider_included', 'provider_added', 'tokenblox_added'].includes(body.collection) ? body.collection : 'tokenblox_added';
     const next = [...before.filter((r) => !(r.country === cc && r.kind === kind)), { country: cc, kind, basisPoints: Math.round(pct * 100), appliesTo: kind === 'withholding' ? [] : applies, ...(collection ? { collection } : {}), source: String(body.source || '').slice(0, 200), addedAt: new Date().toISOString(), addedBy: auth.user.id }];
     db.settings.finance = { ...(db.settings.finance || {}), taxRules: next };
@@ -279,11 +255,10 @@ async function handle(ctx) {
   }
   // Owner pays business money in (only through a verified payment provider).
   if (pathname === '/admin/finance/capital') {
-    // Xsolla sells catalog packages only, so business deposits use a provider that takes any
-    // amount: Plisio when the owner picked a coin ("plisio:USDT" / "plisio:BTC"), else the first
-    // other connected provider.
+    // Business deposits use a provider that takes any amount: Plisio when the owner picked a coin
+    // ("plisio:USDT" / "plisio:BTC"), else the first other connected provider.
     const [picked, coin] = String(body.provider || '').split(':');
-    const providerName = picked === 'plisio' ? 'plisio' : Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla' && k !== 'plisio').find((k) => require('./payments').provider(k)) || '';
+    const providerName = picked === 'plisio' ? 'plisio' : Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'plisio').find((k) => require('./payments').provider(k)) || '';
     const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, coin: coin || null, termsVersion: 'owner' });
     if (r.error) return back(r.error, '#position');
     saveDb(db);
@@ -294,7 +269,7 @@ async function handle(ctx) {
   const orderRefund = pathname.match(/^\/admin\/finance\/orders\/(ord_[a-f0-9]{16})\/refund$/);
   if (orderRefund) {
     const order = (fa.ensure(db).orders || []).find((o) => o.id === orderRefund[1]);
-    if (!order || !['paydo', 'xsolla'].includes(order.provider)) return back('Only PayDo and Xsolla orders are refunded from here.', '#orders');
+    if (!order || order.provider !== 'paydo') return back('Only PayDo orders are refunded from here.', '#orders');
     if (!['captured', 'settled', 'cleared'].includes(order.status) || !order.providerTxnId) return back('This order cannot be refunded now.', '#orders');
     if (order.refundRequest && ['queued', 'sending', 'sent', 'unknown'].includes(order.refundRequest.status)) return back('A refund for this order is already ' + order.refundRequest.status + '.', '#orders');
     const reason = String(body.reason || '').trim().slice(0, 300);
@@ -302,15 +277,7 @@ async function handle(ctx) {
     order.refundRequest = { status: 'queued', byUserId: auth.user.id, reason, at: new Date().toISOString() };
     ctx.audit(db, { actorUserId: auth.user.id, action: 'payment_refund_requested', targetType: 'order', targetId: order.id, after: { reason } });
     saveDb(db);
-    return back('Refund queued. It is sent to ' + (order.provider === 'xsolla' ? 'Xsolla within a minute and applied when Xsolla\'s signed refund webhook arrives.' : 'PayDo within a minute and applied when PayDo accepts it.'), '#orders');
-  }
-  // Xsolla payout report: captured Xsolla payments up to a date become settled money.
-  // Xsolla payout: queued for verification with Xsolla (payout report + every transaction);
-  // nothing counts as settled until that check passes (lib/xsolla.js sync).
-  if (pathname === '/admin/finance/xsolla/settle') {
-    const r = require('./xsolla').requestSettlement(db, auth.user, { payoutRef: body.payoutRef, fromIso: body.from, toIso: body.to });
-    if (!r.error) saveDb(db);
-    return back(r.error || 'Payout queued. TokenBlox checks it with Xsolla within a minute; only verified payments become settled.', '#providers');
+    return back('Refund queued. It is sent to PayDo within a minute and applied when PayDo accepts it.', '#orders');
   }
   const saleRefund = pathname.match(/^\/admin\/finance\/sales\/(sho_[a-f0-9]{16})\/refund$/);
   if (saleRefund) {
@@ -326,7 +293,7 @@ async function handle(ctx) {
     const rows = [];
     for (let i = 0; i < 6; i++) {
       if (!String(body['price' + i] || '').trim()) continue;
-      rows.push({ id: body['id' + i], price: body['price' + i], tokens: body['tokens' + i], bonus: body['bonus' + i] || 0, active: body['active' + i] === '1', xsollaSku: body['sku' + i] || '' });
+      rows.push({ id: body['id' + i], price: body['price' + i], tokens: body['tokens' + i], bonus: body['bonus' + i] || 0, active: body['active' + i] === '1' });
     }
     const r = require('./payments').setPackages(db, auth.user, rows);
     const lossNote = r.error ? '' : profitNote(require('./economy').checkPriceProfitability(db));
