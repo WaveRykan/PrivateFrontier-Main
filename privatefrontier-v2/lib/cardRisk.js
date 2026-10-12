@@ -62,8 +62,9 @@ function declines(db, test, nowMs) {
 }
 
 // Tests that open many checkouts on purpose switch the limits off with
-// PF_TEST_NO_CARD_LIMITS=1, which is ignored in production. scripts/card-limits-smoke.js tests
-// them over HTTP.
+// PF_TEST_NO_CARD_LIMITS=1, which is ignored in production. A7 in scripts/payment-retry-smoke.js
+// tests them with a stand-in card provider (the HTTP test went with PayDo; add one with the next
+// card provider).
 const switchedOff = () => process.env.PF_TEST_NO_CARD_LIMITS === '1' && process.env.NODE_ENV !== 'production';
 
 // '' when a new card checkout may be opened, otherwise the reason (for the player).

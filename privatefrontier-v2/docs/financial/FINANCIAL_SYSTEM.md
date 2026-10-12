@@ -352,7 +352,7 @@ flow. Any reversal that can't be recovered becomes recorded exposure, never a ne
 | unknown | completed or failed (by reconciliation only) |
 
 **Payout destinations** (PayPal email, bank and so on) are verified by the provider. A change
-needs MFA or email confirmation and starts a cooldown (for example 72 hours) before any payout.
+needs MFA or email confirmation and starts a cooldown before any payout (10 minutes since October 2026, owner decision).
 
 ## 10. Owner grants and staff permissions
 
