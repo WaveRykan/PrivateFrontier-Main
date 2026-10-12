@@ -428,6 +428,16 @@ Piece 18 Match Results & Dispute Management (`lib/disputes.js` rules, `lib/dispu
 
 Staff link controls: `user.connectionBlocks[roblox|twitch|x|all] = {until|null, reason, byUserId, at}`. Use `linked.activeBlock` / `blockMessage` / `staffDisconnect` from `lib/connections.js`. Routes are `/admin/users/:id/connections/(disconnect|block|unblock)` (permission `connections`).
 
+Admin pages on phones (October 2026): Admin → Countries shows each country as a card under 760px
+(`styles.css`, labels from `countryhtml.js` `phoneLabels`), only the first `PHONE_ROWS` (40) until
+"Show all" is ticked (CSS only, every row stays in the page), and "Apply to all shown" sends
+`scope=shown` + the search (`shownCountries`) instead of every code. Desktop keeps the table.
+Admin → Players renders a row's management tools only when it is open: closed rows carry a
+`data-load-on-open` placeholder that `public/app.js` fills from `GET /admin/players/:id/tools`
+(read only, `admin_panel`, same HTML as an open row; mouse hover preloads it), and its link opens
+`?open=<id>` without JavaScript or if loading fails. Tests and benchmark: `npm run test:admin-mobile`,
+`node scripts/perf/admin-mobile.js --bench [runs] [appDir]`.
+
 Piece 10 modules: `lib/roles.js` (roles stored as admin < mod < owner, shown as Staff < Moderator < Admin, permission keys, `can`, `canActOn`,
 `staffWith`; staff routes use `requirePermission(req,res,db,key)`, and `user.isAdmin` still
 means "any staff"), `lib/staffhtml.js` (Roles page, Owner window, staff search),

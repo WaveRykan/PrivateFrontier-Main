@@ -395,6 +395,12 @@ function playerManage(db, u, returnTo, viewer) {
   return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }
 
+// A closed row carries only a placeholder: its tools (forms, item and country lists) are loaded
+// from /admin/players/:id/tools when it is opened (public/app.js, data-load-on-open). The link
+// opens the page with that row's tools for anyone without JavaScript, or if loading fails.
+function lazyManage(u, returnTo) {
+  return `<div class="player-manage-lazy" data-load-on-open="/admin/players/${esc(u.id)}/tools?returnTo=${esc(encodeURIComponent(returnTo))}"><a class="button secondary small" href="${esc(returnTo)}#p-${esc(u.id)}">Show the tools</a></div>`;
+}
 function playersPage(db, user, message = '', filters = {}) {
   const filter = ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff'].includes(filters.filter) ? filters.filter : 'all';
   const seesBalances = roles.can(db, user, 'view_balances');
@@ -427,7 +433,7 @@ function playersPage(db, user, message = '', filters = {}) {
       <span class="player-row-seen"><b>${u.lastSeenAt ? t(u.lastSeenAt, 'relative') : '—'}</b><small>last seen</small></span>
       <span class="player-row-flags">${playerFlags(u) || '<span class="flag ok">GOOD STANDING</span>'}</span>
       <span class="player-row-actions"><a class="button ghost small" href="/players/${encodeURIComponent(u.username)}">Profile</a><span class="button secondary small player-manage-toggle">Manage</span></span>
-    </summary>${playerManage(db, u, qs({ open: u.id }), user)}<p class="muted player-ip">${roles.canActOn(user, u) && roles.can(db, user, 'view_ips') ? 'IP ' + esc(u.lastIp || 'not recorded') + ' · ' : ''}ID ${esc(u.id)}</p></details>`;
+    </summary>${open ? playerManage(db, u, qs({ open: u.id }), user) : lazyManage(u, qs({ open: u.id }))}<p class="muted player-ip">${roles.canActOn(user, u) && roles.can(db, user, 'view_ips') ? 'IP ' + esc(u.lastIp || 'not recorded') + ' · ' : ''}ID ${esc(u.id)}</p></details>`;
   };
   return base.layout({ title: 'Players · Admin', user, active: 'admin', body: `<main class="app-shell admin-shell">${notice(message)}
     ${pageHead(base.staffEyebrow(user), 'Players', 'Search any player, then open Manage for standing, blocks, Tokens, notes and history.')}
@@ -554,4 +560,4 @@ function supportQueuePage(db, user, message = '', filters = {}) {
   </main>` });
 }
 
-module.exports = { matchesAdminPage, overviewPage, overviewLive, playersPage, tournamentsAdminPage, supportQueuePage, attentionItems, maintenancePausedList };
+module.exports = { matchesAdminPage, overviewPage, overviewLive, playersPage, playerManage, tournamentsAdminPage, supportQueuePage, attentionItems, maintenancePausedList };

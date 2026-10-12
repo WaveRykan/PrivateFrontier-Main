@@ -1372,3 +1372,37 @@
   start();
   document.addEventListener('pf:page', start);
 })();
+
+// Parts of a page loaded only when they are opened (Admin → Players: a row's management tools).
+// A <details> holding [data-load-on-open="<url>"] fetches that HTML when it opens (from the press
+// on its summary, so it starts as early as possible) and puts it in place of the placeholder. If
+// loading fails, the placeholder's link opens the page with that part already rendered.
+(() => {
+  // Without this script (or if loading fails) the placeholder shows its link instead.
+  document.documentElement.classList.add('pf-lazy-on');
+  const load = (box) => {
+    if (!box || box.dataset.loading) return;
+    box.dataset.loading = '1';
+    fetch(box.dataset.loadOnOpen, { credentials: 'same-origin', headers: { Accept: 'text/html' } })
+      .then((r) => (r.ok && !r.redirected && /text\/html/.test(r.headers.get('content-type') || '') ? r.text() : Promise.reject(new Error('not loaded'))))
+      .then((html) => {
+        if (!box.isConnected) return;
+        const t = document.createElement('template');
+        t.innerHTML = html;
+        box.replaceWith(t.content);
+      })
+      .catch(() => { delete box.dataset.loading; box.classList.add('load-failed'); });
+  };
+  const boxIn = (d) => d.querySelector(':scope > [data-load-on-open]');
+  // With a mouse, resting on a closed row for 80 ms starts loading it, so the network wait is
+  // over by the time it is clicked (only the rows actually hovered are loaded, each once).
+  let hoverTimer = 0;
+  document.addEventListener('pointerover', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    const s = e.target.closest && e.target.closest('summary'); const d = s && s.parentElement;
+    clearTimeout(hoverTimer);
+    if (d instanceof HTMLDetailsElement && !d.open && boxIn(d)) hoverTimer = setTimeout(() => load(boxIn(d)), 80);
+  });
+  document.addEventListener('pointerdown', (e) => { const s = e.target.closest && e.target.closest('summary'); const d = s && s.parentElement; if (d instanceof HTMLDetailsElement && !d.open && s === d.querySelector(':scope > summary')) load(boxIn(d)); }, true);
+  document.addEventListener('toggle', (e) => { if (e.target instanceof HTMLDetailsElement && e.target.open) load(boxIn(e.target)); }, true);
+})();

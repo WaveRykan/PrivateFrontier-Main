@@ -175,7 +175,8 @@ async function page(who, pathname, expected = 200, check = null) {
     const text = visibleText(res.body);
     const broken = text.match(/\bundefined\b|\bNaN\b|\[object Object\]|Invalid Date/);
     if (broken) problems.push(`${label}: visible "${broken[0]}" near "${text.slice(Math.max(0, broken.index - 60), broken.index + 40).replace(/\s+/g, ' ').trim()}"`);
-    if (who && pathname !== '/admin/live' && !res.body.includes('class="sidebar"')) problems.push(`${label}: missing the signed-in app shell`);
+    // Fragments (the live attention list, a player's tools on Admin → Players) have no page shell.
+    if (who && pathname !== '/admin/live' && !/^\/admin\/players\/[^/]+\/tools(\?|$)/.test(pathname) && !res.body.includes('class="sidebar"')) problems.push(`${label}: missing the signed-in app shell`);
     // Content-Security-Policy: every inline script carries this response's nonce, and the
     // template marker never leaks into the page.
     const policy = String(res.headers['content-security-policy'] || '');
@@ -414,11 +415,18 @@ async function page(who, pathname, expected = 200, check = null) {
   await page('admin', '/admin/roles', 200, (r) => { assert.match(visibleText(r.body), /Roles and permissions/); assert.match(r.body, /role-tag role-owner/); assert.match(r.body, /Sentinel/); });
   await page('admin', '/admin/activity', 200, (r) => assert.match(visibleText(r.body), /Owner window/));
   await page('admin', '/admin/search?q=' + ids.vortex.username, 200, (r) => assert.ok(r.body.includes('@' + ids.vortex.username), 'staff search finds the player'));
-  await page('mod', '/admin/players', 200, (r) => { assert.ok(!r.body.includes('href="/admin/roles"'), 'a Mod does not see the Roles tab'); assert.match(r.body, /Grant from my budget/, 'Mods grant backed Tokens only from a funded budget'); assert.ok(!/Remove legacy Tokens/.test(r.body), 'only the owner removes legacy Tokens'); });
+  await page('mod', '/admin/players', 200, (r) => { assert.ok(!r.body.includes('href="/admin/roles"'), 'a Mod does not see the Roles tab'); assert.ok(r.body.includes('data-load-on-open="/admin/players/' + ids.vortex.id + '/tools?returnTo='), 'a closed row loads its tools when opened'); assert.ok(!/Grant from my budget/.test(r.body), 'closed rows carry no tools'); });
+  // A row's tools: the same HTML as an open row, as a fragment, under the same permission.
+  const toolsUrl = '/admin/players/' + ids.vortex.id + '/tools?returnTo=' + encodeURIComponent('/admin/players?open=' + ids.vortex.id);
+  await page('mod', toolsUrl, 200, (r) => { assert.ok(!r.body.includes('<html'), 'tools fragment only'); assert.match(r.body, /Grant from my budget/, 'Mods grant backed Tokens only from a funded budget'); assert.ok(!/Remove legacy Tokens/.test(r.body), 'only the owner removes legacy Tokens'); assert.ok(r.body.includes('name="returnTo" value="/admin/players?open=' + ids.vortex.id + '"'), 'its forms return to the open row'); });
+  await page('admin', toolsUrl, 200, (r) => assert.match(r.body, /Remove legacy Tokens/, 'the owner sees the owner tools'));
+  await page('mod', '/admin/players/' + ids.vortex.id + '/tools?returnTo=' + encodeURIComponent('https://evil.example/'), 200, (r) => assert.ok(r.body.includes('name="returnTo" value="/admin/players?open=' + ids.vortex.id + '"') && !r.body.includes('evil.example'), 'a foreign return address is replaced'));
+  await page('player', toolsUrl, 403);
+  await page('mod', '/admin/players/usr_doesnotexist/tools', 404);
   await page('mod', '/admin/roles', 403);
   await page('mod', '/admin/activity', 403);
   await page('helper', '/admin/gift-cards', 403, (r) => assert.match(visibleText(r.body), /Not part of your role/));
-  await page('helper', '/admin/players', 200, (r) => assert.ok(!/Adjust Tokens/.test(r.body), 'Admins cannot give money by default'));
+  await page('helper', '/admin/players/' + ids.vortex.id + '/tools', 200, (r) => assert.ok(!/Adjust Tokens|Grant from my budget/.test(r.body), 'Admins cannot give money by default'));
   const helperMoney = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'helper', form: { amountTokens: '50', reason: 'Trying to give money' } });
   if (helperMoney.status !== 403) problems.push('an Admin without the Tokens permission must not give Tokens: ' + helperMoney.status);
   const modOnOwner = await request('POST', '/admin/users/' + ids.admin.id + '/chat-restrict', { who: 'mod', form: { hours: '24', reason: 'Testing rank', returnTo: '/admin/players' } });
@@ -1738,7 +1746,7 @@ async function page(who, pathname, expected = 200, check = null) {
   flowsRun++; // ---- Flow: Finance F7 (countries, residence, money terms)
   {
     await page('mod', '/admin/countries', 403);
-    await page('admin', '/admin/countries?q=isra', 200, (r) => assert.ok(r.body.includes('Israel') && !r.body.includes('>Germany<'), 'country search works'));
+    await page('admin', '/admin/countries?q=isra', 200, (r) => assert.ok(r.body.includes('Israel') && !r.body.includes('>Germany<') && r.body.includes('name="scope" value="shown"') && !/<input type="hidden" name="code"/.test(r.body), 'country search works; "Apply to all shown" sends the search, not every code'));
     await page('player', '/terms/money/cash', 200, (r) => assert.ok(r.body.includes('Cash-prize matches') && !/draft|\[LAWYER/i.test(r.body.split('legal-body')[1] || ''), 'the cash terms are shown without a draft notice or review markers'));
     const acc = await request('POST', '/terms/money/cash/accept', { who: 'player', form: { agree: '1' } });
     if (!/accepted/.test(decodeURIComponent(acc.headers.location || ''))) problems.push('accepting terms failed: ' + acc.headers.location);
@@ -1754,6 +1762,11 @@ async function page(who, pathname, expected = 200, check = null) {
     if ((await request('GET', '/support', { who: 'player' })).status !== 200) problems.push('support must stay reachable in a blocked country');
     await request('POST', '/admin/countries/rules', { who: 'admin', form: { code: 'IL', feature: 'site', allow: '1' } });
     if ((await request('GET', '/matches', { who: 'player' })).status !== 200) problems.push('unblocking must restore access');
+    // "Apply to all shown" applies to exactly the countries the search shows.
+    const shownAll = await request('POST', '/admin/countries/rules', { who: 'admin', form: { scope: 'shown', q: 'guinea', feature: 'tips', allow: '0' } });
+    if (!/Saved for 4 countries/.test(decodeURIComponent(shownAll.headers.location || ''))) problems.push('"Apply to all shown" must cover the 4 countries named Guinea: ' + decodeURIComponent(shownAll.headers.location || ''));
+    { const ctry = require('../lib/countries'), saved = JSON.parse(fs.readFileSync(dbFile, 'utf8')); const blocked = ctry.COUNTRIES.filter((c) => !ctry.allowed(saved, c.code, 'tips')).map((c) => c.code).sort(); if (JSON.stringify(blocked) !== JSON.stringify(['GN', 'GQ', 'GW', 'PG'])) problems.push('"Apply to all shown" changed other countries: ' + blocked.join(',')); }
+    await request('POST', '/admin/countries/rules', { who: 'admin', form: { scope: 'shown', q: 'guinea', feature: 'tips', allow: '1' } });
     const live = JSON.parse(fs.readFileSync(dbFile, 'utf8'));
     if (!(live.finance?.termsAcceptances || []).some((a) => a.doc === 'cash')) problems.push('the acceptance must be recorded');
     if (!(live.auditLog || []).some((e) => e.action === 'country_rules_changed')) problems.push('country changes must be audited');
