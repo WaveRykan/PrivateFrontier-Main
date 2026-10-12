@@ -6,12 +6,18 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const assert = require('node:assert/strict');
-const { siteHosts, validMatchLink, queueRoomOverwrites, sentLog } = require('../src/tickets');
+const { siteHosts, validMatchLink, isTicketConversation, queueRoomOverwrites, sentLog } = require('../src/tickets');
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tbx-bot-tickets-'));
 try {
+  // ---- Which messages sync to the website: ticket conversations only, never ordinary channels.
+  for (const room of [{ isText: true, name: 'ticket-sup_abc123' }, { isText: true, name: 'resolved-sup_abc123' }, { isText: true, name: 'emergency-sup_abc123' }, { isThread: true, name: 'old ticket thread' }])
+    ok(isTicketConversation(room), 'syncs: ' + JSON.stringify(room));
+  for (const room of [{ isText: true, name: 'general' }, { isText: true, name: 'announcements' }, { isText: true, name: 'support-queue-system' }, { isText: true, name: 'closed-sup_abc123' }, { isText: true, name: 'my-ticket-room' }, { isText: false, name: 'ticket-voice' }, {}])
+    ok(!isTicketConversation(room), 'never syncs: ' + JSON.stringify(room));
+
   // ---- Match links: only this site's own address and /matches/mat_…
   const SITE = 'https://tokenblox.site';
   for (const good of [

@@ -93,8 +93,11 @@ function searchPlayers(db, { q = '', filter = 'all', sort = 'recent', actor = nu
   const test = PLAYER_FILTERS[filter] || PLAYER_FILTERS.all;
   let list = (db.users || []).filter((u) => (filter === 'staff' || !u.isAdmin) && test(u));
   if (query) {
-    // IP addresses only match for players the searcher outranks.
-    const ipsOf = (u) => (!actor || require('./roles').canActOn(actor, u) ? [u.lastIp, ...(u.knownIps || [])] : []);
+    // IP addresses only match for players the searcher outranks, and only with view_ips (the
+    // page hides them otherwise, so a search must not confirm who uses an address either).
+    const roles = require('./roles');
+    const seesIps = !actor || roles.can(db, actor, 'view_ips');
+    const ipsOf = (u) => (!actor || (seesIps && roles.canActOn(actor, u)) ? [u.lastIp, ...(u.knownIps || [])] : []);
     list = list.filter((u) => [u.username, u.displayName, u.discordUsername, u.discordId, u.id, ...ipsOf(u)]
       .some((value) => String(value || '').toLowerCase().includes(query)));
   }
@@ -104,6 +107,8 @@ function searchPlayers(db, { q = '', filter = 'all', sort = 'recent', actor = nu
     name: (a, b) => String(a.username).localeCompare(String(b.username)),
     balance: (a, b) => balanceOf(db, b.id) - balanceOf(db, a.id)
   };
+  // Sorting by balance would reveal the balances: only with view_balances.
+  if (sort === 'balance' && actor && !require('./roles').can(db, actor, 'view_balances')) sort = 'recent';
   return list.sort(sorters[sort] || sorters.recent);
 }
 

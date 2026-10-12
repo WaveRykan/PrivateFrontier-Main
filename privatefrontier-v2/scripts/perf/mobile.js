@@ -13,9 +13,7 @@ const path = require('path');
 const { sandbox, startServer, stopServer, randomPort } = require('./harness');
 
 const args = require('./harness').parseArgs();
-let chromium;
-try { ({ chromium } = require('playwright-core')); } catch { try { ({ chromium } = require(path.join(process.env.PLAYWRIGHT_CORE_DIR || '', 'playwright-core'))); } catch { console.log('playwright-core is not installed; skipping the mobile check'); process.exit(0); } }
-const exe = process.env.PW_CHROMIUM || ['/opt/pw-browsers/chromium-1194/chrome-linux/chrome', '/opt/pw-browsers/chromium/chrome-linux/chrome'].find((p) => fs.existsSync(p));
+const { chromium, exe } = require('./browser')('mobile check');
 
 const DEVICES = [
   { name: 'iPhone 13', width: 390, height: 844, mobile: true, scale: 3 },

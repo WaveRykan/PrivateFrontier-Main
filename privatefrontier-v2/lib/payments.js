@@ -14,7 +14,8 @@
 // Captured: Tokens arrive as "Purchased (clearing)" (funded_pending). Settled + the clearing
 // window with no dispute: they become "Purchased" (funded). A refund or chargeback takes the
 // order's Tokens back as far as the player still has them; anything already spent becomes a
-// recorded exposure and the account goes on hold. Balances are never edited by hand.
+// recorded exposure and the account goes on hold until nothing is owed (or staff lift it).
+// Balances are never edited by hand.
 const crypto = require('crypto');
 const { id, now, money, audit, notify, appendLedger } = require('./store');
 const journal = require('./journal');
@@ -325,11 +326,14 @@ function applyEvent(db, ev, nowMs = Date.now()) {
     require('./economy').recordOrderMargin(db, order, { settlementCents: totalOf(order) - booked - extra - Number(order.taxCents || 0), source: 'settled' });
   } else if (ev.type === 'dispute_opened') {
     order.statusBeforeDispute = order.status;
-    hold(db, order.userId, 'Payment dispute on order ' + order.id, order.id);
-    if (order.creditedUserId && order.creditedUserId !== order.userId) hold(db, order.creditedUserId, 'Payment dispute on a gift card you redeemed (' + order.id + ')', order.id);
+    hold(db, order.userId, 'Payment dispute on order ' + order.id, order.id, 'dispute');
+    if (order.creditedUserId && order.creditedUserId !== order.userId) hold(db, order.creditedUserId, 'Payment dispute on a gift card you redeemed (' + order.id + ')', order.id, 'dispute');
     flag(db, order.userId, 'payment_dispute', 'Dispute opened on order ' + order.id);
   } else if (ev.type === 'dispute_won') {
-    releaseHolds(db, order.id);
+    // Recorded so a payout reconciliation can still settle an order whose payout period was
+    // already reconciled while it was disputed (lib/xsolla.js sync).
+    order.disputeWonAt = new Date(nowMs).toISOString();
+    releaseHolds(db, order.id, nowMs);
     setStatus(order, order.statusBeforeDispute && order.statusBeforeDispute !== 'disputed' ? order.statusBeforeDispute : 'settled', nowMs);
     return { ok: true };
   } else if (ev.type === 'refunded' || ev.type === 'chargeback') {
@@ -373,9 +377,11 @@ function fulfilProduct(db, order, saleId, nowMs) {
   order.saleId = sale.id;
   try {
     if (!user) throw new Error('player not found');
+    // VIP bought on top of VIP that has not ended pays for the days after it, so it is earned then.
+    const earnFromMs = order.sku === 'vip' ? Math.max(nowMs, Date.parse(user.vipUntil || 0) || 0) : nowMs;
     shop.deliverSku(db, user, order.sku);
     sale.status = 'delivered'; sale.deliveredAt = new Date(nowMs).toISOString();
-    if (sale.deferDays) { sale.earnFrom = sale.deliveredAt; sale.earnUntil = new Date(nowMs + sale.deferDays * 86400000).toISOString(); }
+    if (sale.deferDays) { sale.earnFrom = new Date(earnFromMs).toISOString(); sale.earnUntil = new Date(earnFromMs + sale.deferDays * 86400000).toISOString(); }
     else economy.recognizeSale(db, sale, order.priceCents);
     notify(db, order.userId, 'shop', 'Purchase delivered', prod.name + ' is on your account.', '/shop');
   } catch (e) {
@@ -397,7 +403,10 @@ function createPaidCard(db, order) {
 }
 
 // Refund or chargeback: the order's Tokens come back out of the wallet that got them, as far as
-// they are still there; the rest is an exposure, and the account goes on hold. An unredeemed
+// they are still there; the rest is an exposure, and the account goes on hold. Tokens the owner
+// already took back for this order with a linked correction (lib/adjustments.js) are not taken
+// again: their backing comes back from revenue:corrections, and what the correction recorded as
+// owed becomes part of the exposure instead. An unredeemed
 // paid gift card is disabled; a product is taken back. Only the Tokens actually taken back
 // release their backing; the part already spent was earned or staked, so it becomes a
 // chargeback loss (never a negative liability). Tax collected and the surcharge go back too.
@@ -422,42 +431,104 @@ function reverseOrder(db, order, label, fee, nowMs) {
     const card = (db.giftCards || []).find((c) => c.id === order.giftCardId);
     if (card && !card.disabledAt) { card.disabledAt = new Date(nowMs).toISOString(); card.disabledReason = label + ' on the payment'; }
     if (card && !card.refundedAt) card.refundedAt = new Date(nowMs).toISOString();
+    // Extra value the owner added is never paid now: its business money is released.
+    if (card) require('./economy').release(db, 'giftcard:' + card.id, { reason: label + ' on the payment of a paid gift card' });
     lines.push({ account: 'giftcard:' + order.id + ':backing', currency: 'USD', amount: backingCents(db, order) });
   } else if (order.creditedUserId) {
     const uid = order.creditedUserId;
     const have = finance.poolBalances(db, uid);
-    const fromPending = Math.min(order.tokens, Math.max(0, have.funded_pending));
-    const fromFunded = Math.min(order.tokens - fromPending, Math.max(0, have.funded));
+    const corr = require('./adjustments').orderCorrections(db, order);
+    const corrected = Math.min(order.tokens, corr.applied);
+    const due = order.tokens - corrected;
+    // The order's own Tokens first: funded once it was instant, cleared or redeemed as funded,
+    // otherwise still clearing. Then only Tokens that are final (funded). Clearing Tokens that
+    // another purchase still clearing is owed are never taken (owner decision, October 2026:
+    // that payment can itself still be reversed); what is missing becomes an exposure, collected
+    // when those purchases clear (collectFromCleared) or by the owner (recoverExposure).
+    const ownFunded = creditedAsFunded(db, order);
+    const avail = { funded: Math.max(0, have.funded), funded_pending: Math.max(0, have.funded_pending - owedClearing(db, order)) };
+    const [first, second] = ownFunded ? ['funded', 'funded_pending'] : ['funded_pending', 'funded'];
+    const fromFirst = Math.min(due, avail[first]);
+    const fromSecond = Math.min(due - fromFirst, avail[second]);
+    const fromPending = ownFunded ? fromSecond : fromFirst, fromFunded = ownFunded ? fromFirst : fromSecond;
     const groupId = id('grp');
     if (fromPending) appendLedger(db, { userId: uid, amountCents: -fromPending, type: 'payment_reversal', pool: 'funded_pending', groupId, idemKey: 'order:' + order.id + ':reverse:pending', note: label + ' of order ' + order.id });
     if (fromFunded) appendLedger(db, { userId: uid, amountCents: -fromFunded, type: 'payment_reversal', pool: 'funded', groupId, idemKey: 'order:' + order.id + ':reverse:funded', note: label + ' of order ' + order.id });
-    shortfall = order.tokens - fromPending - fromFunded;
+    shortfall = due - fromPending - fromFunded;
     // A bonus TokenBlox backed goes back too, as far as it is still there.
     if (order.bonusGiven > 0) {
       const after = finance.poolBalances(db, uid);
       bonusTaken = Math.min(order.bonusGiven, Math.max(0, after.funded));
       if (bonusTaken) appendLedger(db, { userId: uid, amountCents: -bonusTaken, type: 'payment_reversal', pool: 'funded', groupId, idemKey: 'order:' + order.id + ':reverse:bonus', note: label + ': purchase bonus' });
     }
-    const backed = backingCents(db, order);
-    const released = Math.floor(backed * (order.tokens - shortfall) / order.tokens);
+    const backed = backingCents(db, order), taken = fromPending + fromFunded;
+    const released = Math.floor(backed * taken / order.tokens);
+    const fromCorrections = Math.floor(backed * (taken + corrected) / order.tokens) - released;
     if (released) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: released });
-    if (backed - released) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: backed - released });
+    if (fromCorrections) lines.push({ account: 'revenue:corrections', currency: 'USD', amount: fromCorrections });
+    if (backed - released - fromCorrections) lines.push({ account: 'expense:chargeback_losses', currency: 'USD', amount: backed - released - fromCorrections });
+    order.correctedTokens = corrected;
+    // What the corrections recorded as owed is now part of this order's exposure (or was taken
+    // back just now), so it is never counted twice.
+    for (const rc of fin(db).receivables || []) if (rc.orderId === order.id && !rc.settledAt) { rc.settledAt = now(); rc.settledBy = label === 'Chargeback' ? 'chargeback' : 'refund'; }
     if (bonusTaken) lines.push({ account: 'player:' + uid + ':token_backing', currency: 'USD', amount: finance.backingOf(db, bonusTaken) }, { account: 'expense:purchase_bonus', currency: 'USD', amount: -finance.backingOf(db, bonusTaken) });
-    hold(db, uid, label + ' on order ' + order.id, order.id);
+    hold(db, uid, label + ' on order ' + order.id, order.id, label === 'Chargeback' ? 'chargeback' : 'refund');
   }
   // The margin earned on the purchase goes back with the money.
   if ((order.kind === 'tokens' || order.kind === 'giftcard') && markupCents(db, order) > 0) lines.push({ account: 'revenue:token_markup', currency: 'USD', amount: markupCents(db, order) });
   if (label === 'Chargeback' && fee) lines.push({ account: 'expense:chargebacks', currency: 'USD', amount: fee }, { account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -fee });
   journal.post(db, { kind: label === 'Chargeback' ? 'payment_chargeback' : 'payment_refunded', idemKey: 'order:' + order.id + ':reversed', refs: { orderId: order.id }, lines });
   if (shortfall > 0) {
-    const exposure = { id: id('exp'), userId: order.creditedUserId, orderId: order.id, tokens: shortfall, usdCents: backingCents(db, order) - Math.floor(backingCents(db, order) * (order.tokens - shortfall) / order.tokens), reason: label + ' after the Tokens were spent', createdAt: new Date(nowMs).toISOString(), resolvedAt: null };
+    const exposure = { id: id('exp'), userId: order.creditedUserId, orderId: order.id, tokens: shortfall, usdCents: backingCents(db, order) - Math.floor(backingCents(db, order) * (order.tokens - shortfall) / order.tokens), reason: label + ' after the Tokens were spent', createdAt: new Date(nowMs).toISOString(), resolvedAt: null, autoCollect: true };
+    for (const rc of fin(db).receivables || []) if (rc.orderId === order.id && rc.settledBy === (label === 'Chargeback' ? 'chargeback' : 'refund') && !rc.exposureId) rc.exposureId = exposure.id;
     f.exposures.push(exposure);
     flag(db, order.creditedUserId, 'chargeback_exposure', label + ' of ' + order.id + ' with ' + money(shortfall) + ' already spent');
   }
   if (label === 'Chargeback') flag(db, order.userId, 'chargeback', 'Chargeback on order ' + order.id);
-  audit(db, { action: label === 'Chargeback' ? 'payment_charged_back' : 'payment_refunded', targetType: 'order', targetId: order.id, after: { shortfallTokens: shortfall, creditedUserId: order.creditedUserId || null, kind: order.kind } });
+  audit(db, { action: label === 'Chargeback' ? 'payment_charged_back' : 'payment_refunded', targetType: 'order', targetId: order.id, after: { shortfallTokens: shortfall, correctedTokens: order.correctedTokens || 0, creditedUserId: order.creditedUserId || null, kind: order.kind } });
 }
 
+// Did this order put its Tokens in the clearing pool (funded_pending)?
+function creditedAsClearing(db, order) {
+  const ref = 'order:' + order.id;
+  return (db.ledger || []).some((e) => e.fundingRef === ref && e.userId === order.creditedUserId && e.pool === 'funded_pending' && Number(e.amountCents) > 0);
+}
+// Did this order give the player funded Tokens (bought instant, cleared, or a card redeemed
+// after its payment settled)?
+function creditedAsFunded(db, order) {
+  const ref = 'order:' + order.id;
+  return (db.ledger || []).some((e) => e.fundingRef === ref && e.userId === order.creditedUserId && e.pool === 'funded' && Number(e.amountCents) > 0);
+}
+// Clearing Tokens the player's other purchases are still owed (paid, not yet cleared).
+const STILL_CLEARING = ['captured', 'settled', 'disputed', 'dispute_won'];
+function stillClearing(db, o) {
+  if (o.instant || !STILL_CLEARING.includes(o.status)) return false;
+  if (o.status === 'disputed' && o.statusBeforeDispute === 'cleared') return false;
+  return creditedAsClearing(db, o) && !creditedAsFunded(db, o);
+}
+function owedClearing(db, order) {
+  return (db.finance?.orders || []).filter((o) => o !== order && o.creditedUserId === order.creditedUserId && stillClearing(db, o))
+    .reduce((sum, o) => sum + uncorrected(db, o), 0);
+}
+// Tokens of an order that the owner's linked corrections have not taken from the wallet.
+function uncorrected(db, o) { return Math.max(0, (Number(o.tokens) || 0) - require('./adjustments').orderCorrections(db, o).applied); }
+// Clearing Tokens that came back to a player (an owner correction undone) after the purchase
+// they belonged to had already cleared: whatever no purchase still clearing needs moves to the
+// usable pool, as the clearing job would have done. Never more than `maxCents`. Only for a
+// correction that named its purchase: the moved Tokens keep that order as their funding source.
+function clearReturned(db, userId, maxCents, { orderId = null, idemBase }) {
+  if (!orderId) return 0;
+  const have = require('./finance').poolBalances(db, userId);
+  const needed = (db.finance?.orders || []).filter((o) => o.creditedUserId === userId && stillClearing(db, o)).reduce((s, o) => s + uncorrected(db, o), 0);
+  const move = Math.min(maxCents, Math.max(0, have.funded_pending - needed));
+  if (move <= 0) return 0;
+  const groupId = id('grp');
+  appendLedger(db, { userId, amountCents: -move, type: 'payment_cleared', pool: 'funded_pending', groupId, idemKey: idemBase + ':out', note: 'Payment cleared' });
+  appendLedger(db, { userId, amountCents: move, type: 'payment_cleared', pool: 'funded', groupId, ...(orderId ? { fundingRef: 'order:' + orderId } : {}), idemKey: idemBase + ':in', note: 'Payment cleared' });
+  const order = (db.finance?.orders || []).find((o) => o.id === orderId);
+  if (order && order.creditedUserId === userId) collectFromCleared(db, order, move, Date.now(), 'returned:' + idemBase);
+  return move;
+}
 // Server tick: settled orders past the clearing window (and not disputed) become fully usable.
 function clearDue(db, nowMs = Date.now()) {
   const f = db.finance;
@@ -467,13 +538,19 @@ function clearDue(db, nowMs = Date.now()) {
   for (const order of f.orders) {
     if (!['settled', 'dispute_won'].includes(order.status) || !order.settledAt) continue;
     if (Date.parse(order.settledAt) + days * 86400000 > nowMs) continue;
-    if (order.creditedUserId && !order.instant) {
+    // A paid gift card redeemed after its payment settled was credited as funded straight away:
+    // there is nothing of this order left to clear, and the redeemer's clearing Tokens belong to
+    // another purchase that has not settled.
+    if (order.creditedUserId && !order.instant && creditedAsClearing(db, order)) {
       const have = require('./finance').poolBalances(db, order.creditedUserId);
-      const move = Math.min(order.tokens, Math.max(0, have.funded_pending));
+      // When this order's own clearing Tokens already left the pool (an owner correction, a
+      // refund), what is left belongs to the player's later purchases that have not settled.
+      const move = Math.min(uncorrected(db, order), Math.max(0, have.funded_pending - owedClearing(db, order)));
       if (move > 0) {
         const groupId = id('grp');
         appendLedger(db, { userId: order.creditedUserId, amountCents: -move, type: 'payment_cleared', pool: 'funded_pending', groupId, idemKey: 'order:' + order.id + ':clear:out', note: 'Payment cleared' });
         appendLedger(db, { userId: order.creditedUserId, amountCents: move, type: 'payment_cleared', pool: 'funded', groupId, fundingRef: 'order:' + order.id, idemKey: 'order:' + order.id + ':clear:in', note: 'Payment cleared' });
+        collectFromCleared(db, order, move, nowMs);
       }
     }
     setStatus(order, 'cleared', nowMs);
@@ -482,15 +559,178 @@ function clearDue(db, nowMs = Date.now()) {
   return changed;
 }
 
+// Provider refund jobs (PayDo, Xsolla): a refund marked "sending" whose answer was never
+// recorded (the server stopped during the call) becomes "unknown" after 30 minutes, with one
+// security event for the owner. It is never sent again: the owner checks the provider's panel.
+const REFUND_ANSWER_MS = 30 * 60000;
+function markStuckRefunds(db, providerName, label, nowMs = Date.now()) {
+  let marked = 0;
+  for (const o of db.finance?.orders || []) {
+    const rr = o.provider === providerName ? o.refundRequest : null;
+    if (!rr || rr.status !== 'sending') continue;
+    const at = Date.parse(rr.sentAt || '');
+    if (Number.isFinite(at) && nowMs - at <= REFUND_ANSWER_MS) continue;
+    rr.status = 'unknown'; rr.error = 'No answer was recorded (the server stopped during the call). Check ' + label + '; it is never sent again.';
+    require('./security').logEvent(db, { type: 'finance_refund_problem', severity: 'high', detail: label + ' refund for ' + o.id + ': ' + rr.error });
+    marked++;
+  }
+  return marked;
+}
+
 // ---------------- holds and risk flags ----------------
-function hold(db, userId, reason, orderId = null) {
+// A payment hold stops purchases, gift card redemption, tips, cash matches and withdrawals.
+// kind: 'dispute' or 'refund' (lifted on its own once nothing is owed for the order, see
+// liftSettledHolds), 'chargeback' or 'review' (an Xsolla payment the owner must check): only the
+// owner lifts those (owner decision, October 2026: a chargeback is a fraud signal).
+function hold(db, userId, reason, orderId = null, kind = null) {
   if (!userId) return null;
-  const h = { id: id('hold'), userId, reason, orderId, createdAt: now(), releasedAt: null };
+  const h = { id: id('hold'), userId, reason, orderId, kind, createdAt: now(), releasedAt: null };
   fin(db).holds.push(h);
   notify(db, userId, 'security', 'Payment hold', 'Some payment features on your account are on hold: ' + reason + '. Support can explain.', '/support');
   return h;
 }
-function releaseHolds(db, orderId) { for (const h of fin(db).holds) if (h.orderId === orderId && !h.releasedAt) h.releasedAt = now(); }
+// Holds written before holds had a kind are recognised by their reason.
+function holdKind(h) {
+  if (h.kind) return h.kind;
+  const r = String(h.reason || '');
+  return /^Payment dispute on /.test(r) ? 'dispute' : /^Refund on order /.test(r) ? 'refund' : /^Chargeback on order /.test(r) ? 'chargeback' : null;
+}
+const AUTO_LIFT_KINDS = ['dispute', 'refund'];
+// Tokens of an exposure not recovered yet.
+function exposureOpenTokens(x) { return x.resolvedAt ? 0 : Math.max(0, Number(x.tokens || 0) - Number(x.recoveredTokens || 0)); }
+// What a payment hold still protects: an open dispute on its order, and Tokens from that order
+// the player spent and has not paid back (open exposures).
+function holdStatus(db, h) {
+  const f = fin(db);
+  const kind = holdKind(h);
+  const order = h.orderId ? f.orders.find((o) => o.id === h.orderId) || null : null;
+  const exposures = order ? f.exposures.filter((x) => x.orderId === order.id && x.userId === h.userId && exposureOpenTokens(x) > 0) : [];
+  const owedTokens = exposures.reduce((s, x) => s + exposureOpenTokens(x), 0);
+  const disputeOpen = order?.status === 'disputed';
+  const autoLift = AUTO_LIFT_KINDS.includes(kind) && !!order;
+  return { kind, order, exposures, owedTokens, disputeOpen, autoLift, settled: autoLift && !disputeOpen && owedTokens === 0 };
+}
+function endHold(db, h, { by, reason, nowMs = Date.now() }) {
+  h.releasedAt = new Date(nowMs).toISOString();
+  h.releasedBy = by;
+  h.releaseReason = String(reason || '').slice(0, 300);
+}
+// Tells each player whose holds ended which payment features are open again.
+function notifyLifted(db, lifted) {
+  for (const uid of new Set(lifted.map((h) => h.userId))) {
+    const still = onHold(db, uid);
+    notify(db, uid, 'security', 'Payment hold lifted', still
+      ? 'A payment hold on your account has ended. Another payment hold is still in place; Support can explain.'
+      : 'The payment hold on your account has ended. Withdrawals, purchases, tips and cash matches are open again.', still ? '/support' : '/wallet');
+  }
+}
+// A won dispute ends the dispute holds of its order (other holds on the order stay).
+function releaseHolds(db, orderId, nowMs = Date.now()) {
+  const lifted = [];
+  for (const h of fin(db).holds) {
+    if (h.orderId !== orderId || h.releasedAt || holdKind(h) !== 'dispute') continue;
+    endHold(db, h, { by: 'dispute_won', reason: 'The payment dispute was decided in TokenBlox\'s favour.', nowMs });
+    audit(db, { action: 'payment_hold_lifted', targetType: 'user', targetId: h.userId, after: { holdId: h.id, orderId, kind: 'dispute', automatic: true, why: 'dispute_won' } });
+    lifted.push(h);
+  }
+  notifyLifted(db, lifted);
+  return lifted.length;
+}
+// Server tick (and right after an exposure is recovered): a hold set because of a refund or a
+// dispute ends on its own once the player owes nothing for its order (no open exposure) and no
+// dispute on it is open. Holds that still protect money owed stay; chargeback holds never end on
+// their own.
+function liftSettledHolds(db, nowMs = Date.now()) {
+  const f = db.finance;
+  if (!f || !Array.isArray(f.holds) || !f.holds.some((h) => !h.releasedAt)) return false;
+  const lifted = [];
+  for (const h of f.holds) {
+    if (h.releasedAt) continue;
+    const st = holdStatus(db, h);
+    if (!st.settled) continue;
+    endHold(db, h, { by: 'auto', reason: 'Nothing is owed for order ' + h.orderId + ' and no dispute is open.', nowMs });
+    audit(db, { action: 'payment_hold_lifted', targetType: 'user', targetId: h.userId, after: { holdId: h.id, orderId: h.orderId, kind: st.kind, automatic: true, orderStatus: st.order.status } });
+    lifted.push(h);
+  }
+  notifyLifted(db, lifted);
+  return lifted.length > 0;
+}
+// The owner lifts a payment hold by hand, with a reason (owner decision, October 2026: only the
+// owner). This is the only way to end a chargeback or review hold, or a hold that still protects
+// money owed or an open dispute. Audited, with a security event.
+function liftHold(db, actor, holdId, reason, { ip = null } = {}) {
+  const roles = require('./roles');
+  if (!actor || !roles.isOwner(actor)) return { error: 'Only the owner can lift payment holds.' };
+  const h = fin(db).holds.find((x) => x.id === holdId);
+  if (!h || h.releasedAt) return { error: 'That payment hold is not active.' };
+  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (why.length < 10) return { error: 'Write why you are lifting this hold (at least 10 characters).' };
+  const st = holdStatus(db, h);
+  const target = (db.users || []).find((u) => u.id === h.userId);
+  endHold(db, h, { by: actor.id, reason: why });
+  h.liftedWhileOwed = st.owedTokens > 0 || st.disputeOpen ? { owedTokens: st.owedTokens, disputeOpen: st.disputeOpen } : null;
+  // Lifted while Tokens were owed: staff settled it another way, so a later clearing never takes
+  // those Tokens automatically (the owner can still recover them by hand).
+  if (st.owedTokens > 0) for (const x of st.exposures) if (x.autoCollect) { x.autoCollect = false; x.autoCollectStoppedBy = { userId: actor.id, at: now(), holdId: h.id }; }
+  audit(db, { actorUserId: actor.id, action: 'payment_hold_lifted', targetType: 'user', targetId: h.userId, reason: why, after: { holdId: h.id, orderId: h.orderId, kind: st.kind, automatic: false, owedTokens: st.owedTokens, disputeOpen: st.disputeOpen } });
+  const owed = st.owedTokens > 0 ? ' with ' + money(st.owedTokens) + ' still owed' : st.disputeOpen ? ' while a dispute is still open' : '';
+  require('./security').logEvent(db, { type: 'payment_hold_lifted', severity: owed ? 'high' : 'medium', userId: h.userId, ip, detail: '@' + actor.username + ' lifted the payment hold on @' + (target?.username || h.userId) + (h.orderId ? ' (order ' + h.orderId + ')' : '') + owed + ': ' + why });
+  notifyLifted(db, [h]);
+  return { ok: true, hold: h };
+}
+// The owner takes back Tokens the player holds now (backed, cleared) for an open exposure: the
+// Tokens they spent before a refund or chargeback. Never below zero; what is recovered reduces
+// the chargeback loss. When nothing is left owed, the order's holds end on their own.
+// When a purchase clears, its Tokens become final: what the player still owes for an earlier
+// refund or chargeback (open exposures, oldest first) is taken from them, up to what cleared.
+// These are the Tokens a refund was not allowed to take while they could still be reversed.
+// Only exposures made under this rule (autoCollect) are collected; one whose hold staff lifted
+// while Tokens were still owed (paid back another way) never is.
+function collectFromCleared(db, order, maxTokens, nowMs = Date.now(), tag = 'cleared:' + order.id) {
+  const uid = order.creditedUserId;
+  let left = maxTokens, took = 0;
+  for (const x of fin(db).exposures.filter((e) => e.userId === uid && e.autoCollect === true && exposureOpenTokens(e) > 0).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
+    if (left <= 0) break;
+    const r = collectExposure(db, x, left, { key: 'exposure:' + x.id + ':' + tag, reason: 'Order ' + order.id + ' cleared', note: 'Tokens spent before the payment of order ' + x.orderId + ' was reversed (taken from order ' + order.id + ' when it cleared)' });
+    left -= r.tokens; took += r.tokens;
+  }
+  if (took) liftSettledHolds(db, nowMs);
+  return took;
+}
+// Takes up to maxTokens of the player's funded Tokens toward exposure x, with the matching
+// backing (journal), once per key.
+function collectExposure(db, x, maxTokens, { key, reason, note, actorUserId = null }) {
+  const finance = require('./finance');
+  const open = exposureOpenTokens(x);
+  const backingHeld = -journal.balance(db, 'player:' + x.userId + ':token_backing');
+  const take = Math.min(open, maxTokens, Math.max(0, finance.poolBalances(db, x.userId).funded));
+  const usdLeft = Math.max(0, Number(x.usdCents || 0) - Number(x.recoveredUsdCents || 0));
+  const usd = Math.min(finance.backingOf(db, take), usdLeft, Math.max(0, backingHeld));
+  if (take <= 0 || usd <= 0) return { tokens: 0, usdCents: 0 };
+  appendLedger(db, { userId: x.userId, amountCents: -take, type: 'exposure_recovery', pool: 'funded', idemKey: key, ...(actorUserId ? { actorUserId } : {}), note });
+  journal.post(db, { kind: 'exposure_recovered', idemKey: key, refs: { exposureId: x.id, orderId: x.orderId }, lines: [{ account: 'player:' + x.userId + ':token_backing', currency: 'USD', amount: usd }, { account: 'expense:chargeback_losses', currency: 'USD', amount: -usd }] });
+  x.recoveredTokens = Number(x.recoveredTokens || 0) + take;
+  x.recoveredUsdCents = Number(x.recoveredUsdCents || 0) + usd;
+  x.recoveries = [...(x.recoveries || []), { at: now(), tokens: take, usdCents: usd, byUserId: actorUserId, automatic: !actorUserId, reason: String(reason).slice(0, 300) }];
+  if (exposureOpenTokens(x) <= 0) { x.resolvedAt = now(); x.resolution = 'recovered'; }
+  audit(db, { ...(actorUserId ? { actorUserId } : {}), action: 'payment_exposure_recovered', targetType: 'user', targetId: x.userId, reason, after: { exposureId: x.id, orderId: x.orderId, tokens: take, usdCents: usd, stillOwedTokens: exposureOpenTokens(x), automatic: !actorUserId } });
+  notify(db, x.userId, 'wallet', 'Tokens taken back', 'TokenBlox took back ' + money(take) + ' for Tokens you spent before the payment of order ' + x.orderId + ' was reversed. ' + (x.resolvedAt ? 'Nothing more is owed for it.' : money(exposureOpenTokens(x)) + ' still owed.'), '/wallet');
+  return { tokens: take, usdCents: usd };
+}
+function recoverExposure(db, actor, exposureId, reason) {
+  if (!actor || !require('./roles').isOwner(actor)) return { error: 'Only the owner can recover an exposure.' };
+  const f = fin(db);
+  const x = f.exposures.find((e) => e.id === exposureId);
+  if (!x || exposureOpenTokens(x) <= 0) return { error: 'That exposure is not open.' };
+  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (why.length < 10) return { error: 'Write why the Tokens are taken back (at least 10 characters).' };
+  if (!(db.users || []).some((u) => u.id === x.userId)) return { error: 'Player not found.' };
+  const n = (x.recoveries || []).length + 1;
+  const r = collectExposure(db, x, Infinity, { key: 'exposure:' + x.id + ':recover:' + n, reason: why, note: 'Tokens spent before the payment of order ' + x.orderId + ' was reversed', actorUserId: actor.id });
+  if (r.tokens <= 0) return { error: 'The player has no cleared backed Tokens to take back right now.' };
+  liftSettledHolds(db);
+  return { ok: true, exposure: x, tokens: r.tokens, usdCents: r.usdCents };
+}
 function onHold(db, userId) { return fin(db).holds.some((h) => h.userId === userId && !h.releasedAt); }
 function flag(db, userId, type, detail) {
   if (!userId) return;
@@ -528,4 +768,4 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, product, totalOf, hold, onHold, releaseHolds, integrityIssues, TRANSITIONS };
+module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, clearReturned, TRANSITIONS };

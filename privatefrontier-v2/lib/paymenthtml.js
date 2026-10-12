@@ -42,7 +42,22 @@ function orderPage(db, user, order, message = '') {
       ${order.status === 'created' && sandboxOn && order.provider === 'testpay' ? `<div class="sandbox-pay"><p><b>Sandbox:</b> no real money moves. The test provider sends a signed payment event to TokenBlox, exactly like a real provider would.</p><form method="post" action="/wallet/orders/${esc(order.id)}/sandbox" class="fin-inline"><button class="primary" type="submit" name="action" value="pay">Pay ${usd(order.totalCents || order.priceCents)} with a test card</button><button class="secondary" type="submit" name="action" value="fail">Decline the test payment</button></form></div>` : ''}
       ${order.kind === 'tokens' && order.status === 'captured' ? `<p>${order.instant ? 'Your Tokens are in your wallet and ready to use.' : 'Your Tokens are in your wallet as "clearing" and become usable when the payment settles.'}</p>` : ''}
       ${order.kind === 'giftcard' ? (code ? `<p>Your gift card code (works once):</p><p class="fin-secret"><code>${esc(code)}</code></p>` : card ? `<p class="muted">Gift card ••••${esc(card.last4)}: ${card.disabledAt ? 'disabled' : 'already redeemed'}.</p>` : '') : ''}
-      <a class="button secondary" href="/wallet">Back to the wallet</a></div></section></main>` });
+      <p class="order-links"><a class="button secondary" href="/wallet">Back to the wallet</a> <a class="button secondary" href="/wallet/orders">Your orders</a></p></div></section></main>` });
 }
 
-module.exports = { orderPage };
+// The player's own purchases, newest first, with what TokenBlox knows about each payment. Opened
+// from the checkout pop-up when a payment page did not open, so the player can see whether an
+// order is still waiting for payment (or was paid) before starting another one.
+const METHOD = { xsolla: 'Card (Xsolla)', plisio: 'Crypto (Plisio)', paydo: 'PayDo', testpay: 'Test provider' };
+function ordersPage(db, user) {
+  const plisio = require('./plisio');
+  const mine = (db.finance?.orders || []).filter((o) => o.userId === user.id && ['tokens', 'giftcard', 'product'].includes(o.kind)).slice().reverse().slice(0, 25);
+  const what = (o) => o.kind === 'tokens' ? money(o.tokens || 0) + ' Tokens' : o.kind === 'giftcard' ? 'Gift card' : (o.productName || 'Purchase');
+  const how = (o) => (METHOD[o.provider] || o.provider) + (o.provider === 'plisio' && o.cryptoCoin ? ' · ' + ((plisio.coin(o.cryptoCoin) || {}).psys || o.cryptoCoin) : '');
+  const rows = mine.map((o) => `<tr><td>${base.localTime(o.createdAt, 'short')}</td><td>${esc(what(o))}</td><td>${esc(how(o))}</td><td>${esc(usd(o.totalCents || o.priceCents))}</td><td>${esc(o.status === 'captured' && o.instant ? 'Paid' : STATUS[o.status] || o.status)}</td><td><a href="/wallet/orders/${esc(o.id)}">View</a></td></tr>`).join('');
+  return base.layout({ title: 'Your orders', user, active: 'wallet', body: `<main class="app-shell wallet-shell"><section class="page-head"><div><div class="eyebrow">WALLET</div><h1>Your orders</h1><p class="muted">"Waiting for payment" means the payment provider has not confirmed a payment for that order yet. If you paid and it still says so, wait a few minutes before trying again, or contact Support with the order.</p></div></section>
+    <section class="panel"><div class="panel-body">${rows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Started</th><th>What</th><th>Method</th><th>Total</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">You have not started any purchases yet.</p>'}
+      <p><a class="button secondary" href="/wallet">Back to the wallet</a></p></div></section></main>` });
+}
+
+module.exports = { orderPage, ordersPage };

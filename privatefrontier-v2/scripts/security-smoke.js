@@ -300,6 +300,12 @@ function makeDb() {
   for (const url of ['/x?q=<script>alert(1)</script>', '/x?id=1%20UNION%20SELECT%20password', '/x?a=${jndi:ldap://e}', '/fonts/..%2f..%2fserver.js']) assert.ok(f('GET', url), 'blocks ' + url);
   assert.equal(f('PUT', '/dashboard').status, 405);
   for (const url of ['/dashboard', '/matches?region=EU&q=vortex', '/players/Vortex', '/support/sup_1?msg=Ticket%20sent', '/fonts/rubik-latin.woff2']) assert.equal(f('GET', url), null, 'allows ' + url);
+  // Usernames that are also scanner words are valid player pages (and never strike the viewer).
+  for (const url of ['/players/Actuator', '/players/PMA', '/players/HNAP1', '/players/Boaform', '/players/phpMyAdmin', '/api/players/Actuator/card', '/api/players/pma/compare', '/players/HNAP1/marker']) assert.equal(f('GET', url), null, 'allows ' + url);
+  for (const url of ['/pma/', '/phpmyadmin', '/actuator/health', '/admin/phpmyadmin/', '/players/Vortex/actuator', '/players/x/phpmyadmin/index.php', '/HNAP1/', '/boaform/admin']) assert.ok(f('GET', url), 'still blocks ' + url);
+  // A Host header that is not a host name is a 400 here, never a server error later.
+  for (const host of ['a b', 'x:99999', '[::1']) assert.equal(security.filterRequest({ method: 'GET', headers: { host } }, '/login')?.status, 400, 'refuses Host ' + host);
+  for (const host of ['tokenblox.example', '127.0.0.1:3000', '[::1]:3000', undefined]) assert.equal(security.filterRequest({ method: 'GET', headers: { host } }, '/login'), null, 'allows Host ' + host);
 })();
 
 (function csrfOriginCheck() {
@@ -373,6 +379,47 @@ function makeDb() {
   security.logEvent(db, { type: 'ip_blocked', severity: 'high', ip: '203.0.113.7', detail: 'x' });
   security.logEvent(db, { type: 'ip_blocked', severity: 'high', ip: '203.0.113.8', detail: 'y' });
   assert.equal(db.notifications.filter((n) => n.userId === 'usr_a1' && /ip blocked/.test(n.title)).length >= 2, true, 'other alert types still alert per address');
+})();
+
+// Admin -> Security: a ledger whose seals all check out but which no longer ends where TokenBlox
+// saved it offers "Accept current ledger end" (scope=head, allowed with paid Tokens too); a broken
+// seal keeps the full "Accept the current ledger" only.
+(() => {
+  const os = require('os'), fs = require('fs'), path = require('path');
+  const backups = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-sec-page-'));
+  const prev = process.env.BACKUP_DIR;
+  process.env.BACKUP_DIR = backups; // never list the real data folder
+  try {
+    const page = require('../lib/securityhtml').securityPage;
+    const db = makeDb();
+    const owner = db.users.find((u) => u.id === 'usr_a1');
+    db.ledger[1].amountCents += 1;
+    const sealIssue = security.integrityCheck(db).find((i) => i.key === 'ledger_tampered');
+    assert.ok(sealIssue && !sealIssue.head, 'an edited entry is not a head-only problem');
+    db.securityState = { lastIssues: [sealIssue] };
+    let html = page(db, owner);
+    assert.match(html, />Accept the current ledger</);
+    assert.ok(!html.includes('name="scope" value="head"'), 'no head-only action for a broken seal');
+    db.securityState = { lastIssues: [{ key: 'ledger_tampered', severity: 'critical', head: true, text: 'The ledger is shorter than, or different from, the last one TokenBlox saved.' }] };
+    html = page(db, owner);
+    assert.match(html, />Accept current ledger end</);
+    assert.ok(html.includes('name="scope" value="head"'));
+    assert.match(html, /Every transaction still has a valid seal/);
+    assert.ok(!html.includes('>Accept the current ledger<'), 'only the head-only action is offered');
+    // The backups list shows how many uploaded files each backup holds.
+    const zlib = require('zlib'), h = 'a'.repeat(64);
+    fs.writeFileSync(path.join(backups, 'db-2026-10-01T10-00-00-000Z.json.gz'), zlib.gzipSync('{}'));
+    fs.writeFileSync(path.join(backups, 'files-db-2026-10-01T10-00-00-000Z.json.gz'), zlib.gzipSync(JSON.stringify({ version: 1, files: { 'uploads/a.png': { sha256: h, bytes: 1 }, 'backgrounds/bgc_0123456789abcdef.png': { sha256: h, bytes: 1 }, 'giftcard-images/b.png': { sha256: h, bytes: 1 } } })));
+    fs.writeFileSync(path.join(backups, 'db-2026-09-01T10-00-00-000Z.json.gz'), zlib.gzipSync('{}')); // made before files were kept
+    html = page(db, owner);
+    assert.match(html, /<th>Files<\/th>/);
+    assert.match(html, /KB<\/td><td>3<\/td>/, 'the backup with a file list shows 3 files');
+    assert.match(html, /Database only/, 'an older backup shows it has no files');
+    assert.ok(!html.includes('files-db-'), 'file lists are not offered as backups');
+  } finally {
+    if (prev === undefined) delete process.env.BACKUP_DIR; else process.env.BACKUP_DIR = prev;
+    fs.rmSync(backups, { recursive: true, force: true });
+  }
 })();
 
 console.log('TokenBlox security smoke tests passed');

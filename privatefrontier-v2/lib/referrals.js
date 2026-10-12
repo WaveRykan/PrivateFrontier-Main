@@ -24,6 +24,13 @@ function finishedMatches(db, userId) {
   return (db.matches || []).filter((m) => m.status === 'settled' && !m.free && Number(m.entryCents || 0) > 0 && matchPlayerIds(m).includes(userId)).length;
 }
 function robloxLinked(user) { return Boolean(user?.connections?.roblox?.connected); }
+// The Roblox account a qualified referral counted (older records: the friend's current or last
+// linked Roblox account).
+function referralRobloxId(db, referral) {
+  if (referral.robloxUserId) return String(referral.robloxUserId);
+  const c = (db.users || []).find((u) => u.id === referral.referredUserId)?.connections?.roblox || {};
+  return String((c.connected ? c.userId : c.previousUserId) || '');
+}
 function qualifiedCount(db, referrerId) {
   return (db.referrals || []).filter((r) => r.referrerUserId === referrerId && r.status === 'qualified').length;
 }
@@ -64,7 +71,11 @@ function qualify(db, userId) {
   if (!referral) return false;
   const user = (db.users || []).find((u) => u.id === userId);
   if (!user?.discordId || !robloxLinked(user) || finishedMatches(db, userId) < MATCHES_NEEDED) return false;
+  // One Roblox account qualifies one referral, even after it is unlinked and linked to another account.
+  const robloxUserId = String(user.connections.roblox.userId || '');
+  if (robloxUserId && (db.referrals || []).some((r) => r.id !== referral.id && r.status === 'qualified' && referralRobloxId(db, r) === robloxUserId)) return false;
   referral.status = 'qualified'; referral.qualifiedAt = now();
+  if (robloxUserId) referral.robloxUserId = robloxUserId;
   referral.rewardCents = Math.max(0, Number(db.settings?.referralRewardCents || 0));
   if (referral.rewardCents > 0) {
     // A Token reward is a backed grant from business funds. When TokenBlox cannot back it, it is

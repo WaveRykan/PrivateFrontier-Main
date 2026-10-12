@@ -421,4 +421,128 @@ function playOneVsOne(db, a, b, winner) {
   assert.equal(JSON.stringify(db.ledger), before, 'the ledger is never touched');
 })();
 
+// Bug fix: when a 2v2 joining side is removed for not pressing Ready in time, only the players
+// who had not pressed Ready count as no-shows.
+(function testReadyKickCountsOnlyUnready() {
+  const v9 = require('../lib/v9');
+  const db = seed();
+  db.users.push(user('usr_4', 'Delta'));
+  db.teams = [
+    { id: 'team_a', name: 'A Team', ownerId: 'usr_1', memberIds: ['usr_1', 'usr_2'], roles: { usr_1: 'owner', usr_2: 'member' }, activity: [], maxMembers: 5 },
+    { id: 'team_b', name: 'C Team', ownerId: 'usr_3', memberIds: ['usr_3', 'usr_4'], roles: { usr_3: 'owner', usr_4: 'member' }, activity: [], maxMembers: 5 }
+  ];
+  const a = db.users[0];
+  for (let round = 1; round <= 3; round++) {
+    const m = _test.createMatch(db, a, { mode: '2v2', region: 'EU', ruleset: 'Standard', firstTo: 5, entryPreset: 'free', platformPreference: 'both', visibility: 'public', rosterChoice: 'team_a|usr_2' }).match;
+    assert.ok(m, 'match ' + round);
+    m.joinerId = 'usr_3'; m.joinerPlayerIds = ['usr_3', 'usr_4']; m.joinerTeamId = 'team_b'; m.status = 'ready';
+    m.readyUserIds = ['usr_1', 'usr_2', 'usr_3']; m.readyExpiresAt = new Date(Date.now() - 1000).toISOString();
+    assert.equal(v9.applyDeadlines(db, m), true);
+    assert.equal(m.status, 'waiting', 'the whole joining side is still removed');
+    assert.deepEqual(m.readyKicks.map((k) => k.userIds), [['usr_4']], 'only the player who did not press Ready is recorded');
+    _test.refund(db, m, 'cleanup');
+  }
+  assert.equal(progression.reliability(db, 'usr_3').noShows, 0, 'the captain who pressed Ready is not a no-show');
+  assert.equal(progression.reliability(db, 'usr_4').noShows, 3);
+})();
+
+// Bug fix: the player card, Compare and head-to-head count what each player really put in and got
+// back: a cash-prize match's stake and Real Money prize (cashStakes / cashPayouts), and 2v2 Cover
+// (the captain paid both entries, the covered teammate nothing), like the Token ledger (userStats).
+(function testPlayerCardRealEntries() {
+  const card = require('../lib/playercard'), journal = require('../lib/journal'), cash = require('../lib/cash');
+  const { userStats } = require('../lib/store');
+  { // Cash-prize 1v1: $5 each, 10% fee, the winner gets $9.
+    const db = seed(), [a, b] = db.users;
+    for (const u of [a, b]) journal.post(db, { kind: 'test_cash', lines: [{ account: 'provider:testpay:settled', currency: 'USD', amount: 1000 }, { account: 'player:' + u.id + ':cash:available', currency: 'USD', amount: -1000 }] });
+    const m = _test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: '5' }, { testCash: true }).match;
+    m.joinerId = b.id; m.joinerPlayerIds = [b.id]; m.status = 'active'; m.startedAt = new Date().toISOString();
+    assert.ok(cash.lockStake(db, m, b, m.entryCents, { testOverride: true }).ok);
+    assert.equal(_test.settle(db, m, a.id, 'players', 'test'), true);
+    const w = card.playerStats(db, a.id), l = card.playerStats(db, b.id);
+    assert.deepEqual([w.playedCents, w.earnedCents, w.profitCents], [500, 900, 400], 'winner: paid $5, got $9');
+    assert.deepEqual([l.playedCents, l.earnedCents, l.profitCents], [500, 0, -500], 'loser: paid $5');
+    assert.equal(card.headToHead(db, a.id, b.id).profitCents, 400);
+    assert.equal(card.cardData(db, a, b).versus.profitCents, 400, 'card head-to-head from the winner side');
+    const cmp = card.compareData(db, a, b);
+    assert.deepEqual([cmp.you.profitCents, cmp.them.profitCents], [400, -500]);
+  }
+  { // Token 2v2 Cover: the captain paid 2 entries and got the whole 3.6-Token prize.
+    const db = seed();
+    db.users.push(user('usr_4', 'Delta'));
+    for (const id of ['usr_4']) appendLedger(db, { legacySeed: true, userId: id, amountCents: 10000, type: 'test_credit', note: 'Seed' });
+    db.teams = [
+      { id: 'team_a', name: 'A Team', ownerId: 'usr_1', memberIds: ['usr_1', 'usr_2'], roles: { usr_1: 'owner', usr_2: 'member' }, activity: [], maxMembers: 5 },
+      { id: 'team_b', name: 'C Team', ownerId: 'usr_3', memberIds: ['usr_3', 'usr_4'], roles: { usr_3: 'owner', usr_4: 'member' }, activity: [], maxMembers: 5 }
+    ];
+    const [a, b] = db.users;
+    const m = _test.createMatch(db, a, { mode: '2v2', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100, platformPreference: 'both', visibility: 'public', rosterChoice: 'team_a|usr_2', teammateEntry: 'cover' }).match;
+    assert.ok(m && m.coveredBy && m.coveredBy.usr_2 === a.id);
+    m.joinerId = 'usr_3'; m.joinerPlayerIds = ['usr_3', 'usr_4']; m.joinerTeamId = 'team_b'; m.status = 'active';
+    for (const id of ['usr_3', 'usr_4']) appendLedger(db, { legacySeed: true, userId: id, amountCents: -100, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+    assert.equal(_test.settle(db, m, a.id, 'players', 'test'), true);
+    const cap = card.playerStats(db, a.id), mate = card.playerStats(db, b.id);
+    assert.deepEqual([cap.playedCents, cap.earnedCents, cap.profitCents], [200, 360, 160], 'captain: paid both entries');
+    assert.deepEqual([mate.playedCents, mate.earnedCents, mate.profitCents], [0, 0, 0], 'covered teammate: paid nothing');
+    assert.equal(cap.profitCents, userStats(db, a.id).profitCents, 'same as the Token ledger');
+    assert.equal(mate.profitCents, userStats(db, b.id).profitCents);
+    assert.equal(card.headToHead(db, a.id, 'usr_3').profitCents, 160);
+    assert.equal(card.headToHead(db, b.id, 'usr_3').profitCents, 0);
+  }
+})();
+
+// Social hunt B4: "Tournament champion" goes to the roster that won, never to a player who joins
+// the team afterwards (also for tournaments completed before the roster was stored).
+(function teamChampionIsTheRosterThatPlayed() {
+  const tournaments = require('../lib/tournaments');
+  const db = seed();
+  for (const [id, name] of [['usr_4', 'Delta'], ['usr_5', 'Echo']]) { db.users.push(user(id, name)); appendLedger(db, { legacySeed: true, userId: id, amountCents: 10000, type: 'test_credit', note: 'Seed' }); }
+  normalizeDb(db);
+  db.users.forEach((u, i) => { u.connections = { roblox: { connected: true, userId: String(7100 + i), username: 'Rbx' + u.username } }; }); // sign-up needs Roblox when linking is on
+  db.teams = [
+    { id: 'team_a', name: 'Alpha Team', ownerId: 'usr_1', memberIds: ['usr_1', 'usr_2'], roles: { usr_1: 'owner', usr_2: 'member' }, activity: [], maxMembers: 2 },
+    { id: 'team_b', name: 'Charlie Team', ownerId: 'usr_3', memberIds: ['usr_3', 'usr_4'], roles: { usr_3: 'owner', usr_4: 'member' }, activity: [], maxMembers: 2 }
+  ];
+  const t = { id: 'trn_champ', title: 'Duo Cup', format: 'single_elimination', mode: '2v2', region: 'EU', ruleset: 'Standard', firstTo: 5, maxEntrants: 2, maxPlayers: 2, prizeCents: 0, seeding: 'registration', status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: new Date().toISOString() };
+  tournaments.ensureTournament(t); db.tournaments.push(t);
+  assert.ok(tournaments.registerEntrant(db, t, db.users[0], 'team_a').entrant);
+  assert.ok(tournaments.registerEntrant(db, t, db.users[2], 'team_b').entrant);
+  assert.ok(tournaments.startTournament(db, t, 'usr_admin').tournament);
+  const final = db.matches.find((m) => m.tournamentId === t.id);
+  final.status = 'settled'; final.winnerId = final.creatorTeamId === 'team_a' ? final.creatorId : final.joinerId; final.winnerPlayerIds = ['usr_1', 'usr_2']; final.settledAt = new Date().toISOString();
+  tournaments.syncTournament(db, t);
+  assert.equal(t.status, 'completed'); assert.equal(t.championEntrantId, 'team_a');
+  // Bravo leaves the winning team and Echo joins it.
+  const team = db.teams[0];
+  team.memberIds = ['usr_1', 'usr_5']; delete team.roles.usr_2; team.roles.usr_5 = 'member';
+  const [alpha, bravo, charlie] = db.users;
+  const echo = db.users.find((u) => u.id === 'usr_5');
+  playOneVsOne(db, charlie, echo, charlie);
+  assert.ok(!(echo.achievements || []).some((x) => x.id === 'champion'), 'a player who joined the team later is not a champion');
+  assert.ok(!(echo.ownedTitles || []).includes('champion') && !(echo.ownedBorders || []).includes('scarlet'), 'and gets no champion title or border');
+  assert.equal(progression.championships(db, 'usr_5'), 0);
+  assert.equal(progression.championships(db, 'usr_2'), 1, 'the player who won keeps the title after leaving');
+  assert.equal(progression.championships(db, 'usr_1'), 1);
+  // Social A1: the public profile's tournament history follows the rosters that played too, for
+  // the champion and the other teams alike.
+  const v9html = require('../lib/v9html');
+  db.users.push(user('usr_6', 'Foxtrot'));
+  db.teams[1].memberIds = ['usr_3', 'usr_6']; delete db.teams[1].roles.usr_4; db.teams[1].roles.usr_6 = 'member'; // Delta leaves Charlie Team, Foxtrot joins
+  const [delta, fox] = ['usr_4', 'usr_6'].map((uid) => db.users.find((u) => u.id === uid));
+  const history = (u) => (v9html.profilePage(db, alpha, u).match(/<section class="panel profile-tournament-history">[\s\S]*?<\/section>/) || [''])[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const profiles = () => {
+    assert.equal(history(echo), '', 'joining the champion team later adds no tournament to the profile');
+    assert.match(history(bravo), /1 championship .*Duo Cup.* CHAMPION/, 'the player who won and left keeps the championship');
+    assert.equal(history(fox), '', 'joining the runner-up team later adds nothing either');
+    assert.match(history(delta), /0 championships .*Duo Cup.* #2/, 'the runner-up who left keeps the entry');
+    assert.match(history(alpha), /1 championship .*CHAMPION/);
+  };
+  profiles();
+  delete t.championPlayerIds; // completed before the roster was stored
+  assert.equal(progression.championships(db, 'usr_5'), 0, 'older tournaments use the roster that played');
+  assert.equal(progression.championships(db, 'usr_2'), 1);
+  profiles();
+  void bravo;
+})();
+
 console.log('TokenBlox progression + challenge smoke tests passed');

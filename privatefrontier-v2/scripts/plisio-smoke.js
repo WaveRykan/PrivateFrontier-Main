@@ -548,6 +548,22 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       ok(/already recorded/.test(plisio.recordManualRefund(db, U(db, OWNER), A.id, 'Refunded A by hand in Plisio, ticket 9').error), 'no double recovery');
       eq(finance.poolBalances(db, OWNER.id), after, 'a second click takes nothing');
       books(db, 'refund of instant Tokens partly spent');
+      // The rest of the hybrid rule (PR #88), end to end on Plisio: the hold stays while Tokens are
+      // owed, the 7 owed are taken when B settles at Plisio and clears, and the hold then ends on
+      // its own. Plisio's settlement and the fee stay as they were.
+      if (typeof payments.liftSettledHolds === 'function') {
+        payments.liftSettledHolds(db);
+        ok(payments.onHold(db, OWNER.id), 'the hold stays while 7 Tokens are owed');
+        db.settings.finance.plisioHeldCapCents = 5000;
+        api.balances.USDT = '10.050000';
+        await runSync(db, api, Date.now() + 10 * 60000);
+        eq([B.status, r.exposure.resolvedAt ? 'resolved' : 'open', r.exposure.recoveredTokens], ['cleared', 'resolved', 700], 'B settled at Plisio and cleared; the 7 owed were taken from it');
+        eq(finance.poolBalances(db, OWNER.id), { promo: 0, funded_pending: 0, funded: 300 }, 'the player keeps B\'s other 3 Tokens');
+        payments.liftSettledHolds(db);
+        ok(!payments.onHold(db, OWNER.id), 'nothing is owed any more: the refund hold ended on its own');
+        ok((db.auditLog || []).some((a) => a.action === 'payment_hold_lifted' && a.after?.automatic), 'the automatic lift is audited');
+        books(db, 'refund debt collected from the next Plisio purchase');
+      }
     }
     // Refund of a payment where TokenBlox paid Plisio's fee: the buyer gets the full $10 back, so
     // the $0.50 fee stays TokenBlox's cost and Plisio's clearing money ends $0.50 lower.
@@ -736,7 +752,7 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
   child.stderr.on('data', (d) => { const t = String(d); if (/Error|TypeError|ReferenceError/.test(t) && !/^\{"security"/.test(t)) serverErrors.push(t.slice(0, 600)); if (t.includes(SECRET)) serverErrors.push('the secret key appeared in the server log'); });
   const request = (method, p, { who = null, form = null, raw = null, headers = {} } = {}) => new Promise((resolve, reject) => {
     const body = form ? new URLSearchParams(form).toString() : raw;
-    const rq = http.request({ host: '127.0.0.1', port: PORT, method, path: p, headers: { 'cf-ipcountry': 'IL', 'x-tokenblox-edge': EDGE, 'cf-connecting-ip': '203.0.113.50', ...(who ? { cookie: 'pf_session=' + sessions[who] } : {}), ...(form ? { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + PORT } : {}), ...(body ? { 'content-length': Buffer.byteLength(body) } : {}), ...headers } }, (res) => { let data = ''; res.setEncoding('utf8'); res.on('data', (c) => { data += c; }); res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location || '', body: data })); });
+    const rq = http.request({ host: '127.0.0.1', port: PORT, method, path: p, headers: { 'cf-ipcountry': 'IL', 'x-tokenblox-edge': EDGE, 'cf-connecting-ip': '203.0.113.50', ...(who ? { cookie: 'pf_session=' + sessions[who] } : {}), ...(form ? { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + PORT } : {}), ...(body ? { 'content-length': Buffer.byteLength(body) } : {}), ...headers } }, (res) => { let data = ''; res.setEncoding('utf8'); res.on('data', (c) => { data += c; }); res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location || '', headers: res.headers, body: data })); });
     rq.on('error', reject); if (body) rq.write(body); rq.end();
   });
   const waitFor = async (fn, ms, what) => { const end = Date.now() + ms; while (Date.now() < end) { try { if (await fn()) return; } catch {} await new Promise((r) => setTimeout(r, 150)); } throw new Error('timed out waiting for ' + what); };
@@ -746,8 +762,11 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
     await waitFor(async () => (await request('GET', '/login')).status === 200, 20000, 'server start');
     // The Crypto option is in the owner's checkout only.
     const ownerPage = await request('GET', '/wallet', { who: 'owner' });
+    // The checkout form's redirect chain ends on plisio.net: the browser refuses it unless CSP
+    // form-action allows it (the live bug: Bitcoin/USDT did nothing and the pop-up timed out).
+    ok(/form-action [^;]*https:\/\/plisio\.net[ ;][^;]*https:\/\/\*\.plisio\.net/.test(String(ownerPage.headers['content-security-policy'] || '') + ';'), 'checkout may continue to Plisio\'s payment page (CSP form-action)');
     ok(ownerPage.body.includes('value="plisio:BTC"') && ownerPage.body.includes('value="plisio:USDT"') && ownerPage.body.includes('Owner live test'), 'the owner sees Crypto (BTC, USDT ERC-20)');
-    ok(ownerPage.body.includes('Card or crypto payment') || !ownerPage.body.includes('value="xsolla"'), 'the existing Card choice is unchanged');
+    ok(!ownerPage.body.includes('Card or crypto payment') && (ownerPage.body.includes('Card and other methods') || !ownerPage.body.includes('value="xsolla"')), 'Card (Xsolla) is its own group, never labelled as crypto');
     const playerPage = await request('GET', '/wallet', { who: 'player' });
     ok(!playerPage.body.includes('plisio:') && playerPage.body.includes('Not on sale yet'), 'a player sees no Crypto option, and sales stay closed');
     // A player posting the Crypto option by hand is refused on the server.

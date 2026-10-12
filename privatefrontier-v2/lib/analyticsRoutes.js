@@ -18,7 +18,7 @@ async function handle(ctx) {
   if (one) {
     const u = (db.users || []).find((x) => x.id === one[1]);
     if (!u) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
-    return send(res, 200, views.playerPage(db, auth.user, u)), true;
+    return send(res, 200, views.playerPage(db, auth.user, u, { session: auth.session, message: params.msg || '' })), true;
   }
   if (pathname === '/admin/analytics/audit') return send(res, 200, views.auditPage(db, auth.user, r, { actor: params.actor, action: params.action })), true;
   if (pathname === '/admin/analytics/export.csv') {

@@ -425,6 +425,9 @@ function runDueActions(db, nowMs = Date.now()) {
     if (a.status !== 'waiting' || Date.parse(a.executeAfter) > nowMs) continue;
     if (a.needsApproval && !a.approvedBy) continue; // waits for the independent approver
     const g = fin.grants.find((x) => x.id === a.grantId);
+    // Real Money is paid only while real money is on and not paused (as grant() checks); until
+    // then the grant keeps waiting, its money set aside, and can still be cancelled.
+    if (g && g.status === 'waiting' && g.kind === 'cash' && !realMoneyActive(db)) continue;
     const r = g && g.status === 'waiting' ? executeGrant(db, g) : { error: 'Grant not found.' };
     a.status = r.ok ? 'done' : 'failed'; a.ranAt = new Date(nowMs).toISOString(); if (r.error) a.error = r.error;
     changed = true;

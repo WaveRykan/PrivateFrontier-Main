@@ -1,0 +1,200 @@
+'use strict';
+// Browser checks of whole player flows that unit tests cannot see (October 2026 integration):
+//   A. Wallet → Buy → Choose payment method, as the owner in the Plisio live test:
+//      - Card (Xsolla) and Crypto (Plisio) are separate groups; Card is visibly unavailable while
+//        Token sales are closed, and stays disabled (the double-submit guard never re-enables it)
+//      - Bitcoin and USDT really open Plisio's payment page (the browser's Content Security Policy
+//        lets the form continue to plisio.net)
+//      - when the browser refuses a payment page, the pop-up says so at once, the option gets its
+//        label back and can be pressed again, and the next choice is a new order (not a replay)
+//   B. A player sees no Crypto option and cannot continue while sales are closed.
+//   C. Match room: Join Server is visible without scrolling on a desktop and a phone.
+// Plisio's API is a local stand-in, and the browser cannot reach plisio.net at all (its name does
+// not resolve, no proxy): the check is that the browser sets off for the invoice address without
+// refusing it. Nothing leaves the machine and no payment is made. Needs playwright-core and a Chromium (browser.js:
+// skipped locally without them, a failure in CI or with PF_REQUIRE_BROWSER=1).
+//
+//   node scripts/perf/flows.js
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { sandbox, startServer, stopServer, randomPort } = require('./harness');
+
+const { chromium, exe } = require('./browser')('flow check');
+
+const DAY = 86400000;
+const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String(n).padStart(2, '0'), username, displayName: username, discordId: '93000000000000' + String(n).padStart(4, '0'), accountStanding: 'good', connections: { roblox: { connected: true, userId: String(77000 + n), username: username + 'RBX' } }, onboarding: { completedAt: new Date(Date.now() - 30 * DAY).toISOString() }, notificationPreferences: {}, createdAt: new Date(Date.now() - 40 * DAY).toISOString(), ...extra });
+
+(async () => {
+  let checks = 0;
+  const problems = [];
+  const expect = (ok, text) => { checks++; if (!ok) problems.push(text); };
+  // plisio.net never resolves and no proxy is used, so a checkout cannot reach the real site
+  // (route() does not see the redirects a form submit follows).
+  const browser = await chromium.launch({ executablePath: exe, args: ['--no-proxy-server', '--host-resolver-rules=MAP plisio.net ~NOTFOUND, MAP *.plisio.net ~NOTFOUND'] });
+
+  // ---------------- A + B. Checkout ----------------
+  {
+    const SECRET = 'flows-plisio-secret-0123456789';
+    const EDGE = 'flows-edge-secret-0123456789abcdef';
+    const box = sandbox('pf-flows-pay-');
+    process.on('exit', box.cleanup);
+    const store = require(path.join(box.dir, 'lib', 'store.js'));
+    const auth = require(path.join(box.dir, 'lib', 'auth.js'));
+    const OWNER = person(1, 'Boss', { isAdmin: true, staffRole: 'owner', residency: { code: 'IL', setAt: new Date().toISOString() } });
+    const PLAYER = person(11, 'Alpha', { residency: { code: 'IL', setAt: new Date().toISOString() } });
+    const seed = store.defaultDb();
+    seed.users.push(OWNER, PLAYER);
+    store.normalizeDb(seed);
+    seed.settings.finance = { ...(seed.settings.finance || {}), packages: [{ id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true }] };
+    seed.settings.countries = { byCountry: { IL: { token_purchase: true } } };
+    const sessions = { owner: auth.createSession(seed, OWNER.id, { ip: '127.0.0.1', userAgent: 'flows' }), player: auth.createSession(seed, PLAYER.id, { ip: '127.0.0.1', userAgent: 'flows' }) };
+    fs.writeFileSync(box.dbFile, JSON.stringify(seed));
+    // Plisio's API stand-in: invoices only.
+    let n = 0;
+    const api = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://x');
+      const json = (s, b) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
+      if (u.searchParams.get('api_key') !== SECRET) return json(401, { status: 'error', data: {} });
+      if (u.pathname.endsWith('/invoices/new')) { const id = 'f1f2f3f4f5f6' + String(++n).padStart(12, '0'); return json(200, { status: 'success', data: { txn_id: id, invoice_url: 'https://plisio.net/invoice/' + id, invoice_total_sum: u.searchParams.get('currency') === 'BTC' ? '0.00016080' : '10.050000' } }); }
+      return json(404, { status: 'error', data: {} });
+    });
+    await new Promise((r) => api.listen(0, '127.0.0.1', r));
+    const port = randomPort();
+    const base = 'http://127.0.0.1:' + port;
+    // Xsolla is "configured" with dummy values so the Card option is drawn; nothing calls it.
+    const server = await startServer(box.dir, port, { PF_TEST_NO_COOLDOWNS: '1', PUBLIC_URL: base, TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, PLISIO_SECRET_KEY: SECRET, PLISIO_OWNER_TEST: '1', PLISIO_API_BASE: 'http://127.0.0.1:' + api.address().port + '/api/v1', XSOLLA_PROJECT_ID: '123456', XSOLLA_API_KEY: 'dummy-key-not-used', XSOLLA_WEBHOOK_SECRET: 'dummy-secret-not-used' });
+    const orders = () => (JSON.parse(fs.readFileSync(box.dbFile, 'utf8')).finance?.orders || []).map((o) => ({ id: o.id, coin: o.cryptoCoin, provider: o.provider }));
+    const open = async (who) => {
+      const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, extraHTTPHeaders: { 'cf-ipcountry': 'IL', 'x-tokenblox-edge': EDGE, 'cf-connecting-ip': '203.0.113.50' } });
+      await ctx.addCookies([{ name: 'pf_session', value: sessions[who], url: base }]);
+      const page = await ctx.newPage();
+      // Every address the browser set off for, redirects included.
+      const plisioHits = [];
+      page.on('request', (r) => { if (/^https:\/\/([a-z0-9-]+\.)*plisio\.net\//.test(r.url())) plisioHits.push(r.url()); });
+      const violations = [];
+      await page.exposeFunction('__pfViolation', (v) => violations.push(v));
+      await page.addInitScript(() => document.addEventListener('securitypolicyviolation', (e) => window.__pfViolation && window.__pfViolation(e.violatedDirective + ' ' + e.blockedURI)));
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(String(e.message)));
+      return { ctx, page, plisioHits, violations, errors };
+    };
+    const toChoose = async (page) => {
+      await page.goto(base + '/wallet?buy=1');
+      await page.locator('form[data-checkout] input[name=acceptTerms]').check();
+      await page.locator('[data-pay-step]').click();
+      await page.locator('[data-pay-choose]').waitFor({ state: 'visible' });
+    };
+    try {
+      // A. The owner.
+      const o = await open('owner');
+      await toChoose(o.page);
+      const card = o.page.locator('button.pay-option[value="xsolla"]');
+      const cardInfo = await card.evaluate((b) => ({ disabled: b.disabled, aria: b.getAttribute('aria-disabled'), cursor: getComputedStyle(b).cursor, opacity: Number(getComputedStyle(b).opacity), group: b.closest('[role=group]')?.querySelector('b')?.textContent, text: b.innerText }));
+      expect(cardInfo.disabled && cardInfo.aria === 'true' && cardInfo.cursor === 'not-allowed' && cardInfo.opacity < 0.7, 'Card looks unavailable while Token sales are closed: ' + JSON.stringify(cardInfo));
+      expect(cardInfo.group === 'Card' && !/crypto/i.test(cardInfo.text), 'Card is its own group and never says crypto: ' + JSON.stringify(cardInfo));
+      const cryptoGroup = await o.page.locator('#payCryptoHead').innerText();
+      expect(/Crypto/.test(cryptoGroup) && /Plisio/.test(cryptoGroup), 'Crypto (Plisio) has its own group: ' + cryptoGroup);
+
+      // A browser refusal: the server takes the order (and remembers the form's one-time key), but
+      // the address the browser is sent to is one the page may not continue to.
+      await o.page.route('**/wallet/buy', async (route) => { const r = await route.fetch({ maxRedirects: 0 }); await route.fulfill({ status: r.status(), headers: { location: 'https://refused.example/pay' } }); });
+      await o.page.locator('button[value="plisio:BTC"]').click();
+      const err = o.page.locator('form[data-checkout] .token-pop-error');
+      await err.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+      const afterBlock = await o.page.evaluate(() => { const b = document.querySelector('button[value="plisio:BTC"]'); const f = b.form; return { error: f.querySelector('.token-pop-error').hidden ? '' : f.querySelector('.token-pop-error').textContent, label: b.querySelector('.pay-option-text b').textContent, disabled: b.disabled, loading: b.classList.contains('is-loading') || b.classList.contains('is-busy'), pointer: getComputedStyle(b).pointerEvents, idem: Boolean(f.querySelector('input[name="_idem"]')), paying: f.classList.contains('is-paying') }; });
+      // The pop-up cannot see the provider's side: it never claims anything was or was not paid,
+      // and points to the player's orders before a retry.
+      expect(/did not open the secure payment page/.test(afterBlock.error) && /Check your orders/.test(afterBlock.error) && !/charged|connection/i.test(afterBlock.error), 'a refused payment page is reported as such, at once, without a payment claim: ' + JSON.stringify(afterBlock));
+      const ordersHref = await o.page.locator('form[data-checkout] .token-pop-error a').getAttribute('href').catch(() => null);
+      expect(ordersHref === '/wallet/orders', 'the message links to the player\'s orders: ' + ordersHref);
+      expect(afterBlock.label === 'Bitcoin (BTC)' && !afterBlock.loading && afterBlock.pointer !== 'none' && !afterBlock.paying, 'Bitcoin gets its label back and can be pressed again: ' + JSON.stringify(afterBlock));
+      expect(!afterBlock.idem, 'the form drops its one-time key, so the next choice is a new request');
+      await o.page.waitForTimeout(4500);
+      expect(await card.evaluate((b) => b.disabled), 'Card is still disabled after the double-submit pause');
+      expect(!(await o.page.locator('button[value="plisio:BTC"]').evaluate((b) => b.disabled)), 'Bitcoin is usable again after the pause');
+      await o.page.unroute('**/wallet/buy');
+      expect(orders().length === 1 && orders()[0].coin === 'BTC', 'the refused attempt left one BTC order: ' + JSON.stringify(orders()));
+      // "Check your orders" shows that Bitcoin order as still waiting for payment.
+      const list = await o.ctx.newPage();
+      await list.goto(base + '/wallet/orders');
+      const listText = await list.locator('main').innerText();
+      expect(/Crypto \(Plisio\) · BTC/.test(listText) && /Waiting for payment/.test(listText) && (await list.locator('a[href^="/wallet/orders/ord_"]').count()) === 1, 'Your orders lists the Bitcoin order as waiting for payment: ' + listText.replace(/\s+/g, ' ').slice(0, 300));
+      await list.close();
+
+      // USDT after a failed Bitcoin attempt: a new USDT order, and Plisio's page opens.
+      const toPlisio = (n) => o.page.waitForRequest((r) => /^https:\/\/plisio\.net\/invoice\/f1f2f3f4f5f6/.test(r.url()) && o.plisioHits.length >= n, { timeout: 20000 }).then(() => true).catch(() => false);
+      const usdtGo = toPlisio(1);
+      await o.page.locator('button[value="plisio:USDT"]').click();
+      expect(await usdtGo, 'USDT sets off for Plisio\'s payment page: ' + o.plisioHits.join(' | '));
+      // The address does not resolve here: wait for the browser's error page before moving on.
+      await o.page.waitForURL((u) => !String(u).startsWith(base), { timeout: 15000 }).catch(() => {});
+      await o.page.waitForLoadState().catch(() => {});
+      expect(orders().length === 2 && orders()[1].coin === 'USDT', 'USDT made its own order (not a replay of Bitcoin): ' + JSON.stringify(orders()));
+
+      // Bitcoin from a fresh pop-up opens Plisio too.
+      await toChoose(o.page);
+      const btcGo = toPlisio(2);
+      await o.page.locator('button[value="plisio:BTC"]').click();
+      expect(await btcGo, 'Bitcoin sets off for Plisio\'s payment page: ' + o.plisioHits.join(' | '));
+      // Only the deliberate refusal above (Chrome reports it under the form's own address).
+      expect(o.violations.filter((v) => /form-action/.test(v)).length === 1, 'the browser never refused Plisio: ' + o.violations.join(' | '));
+      expect(o.plisioHits.length === 2 && o.plisioHits.every((u) => /^https:\/\/plisio\.net\/invoice\/f1f2f3f4f5f6/.test(u)), 'exactly the two invoice addresses, nothing else of Plisio\'s: ' + o.plisioHits.join(' | '));
+      expect(!o.errors.length, 'no page errors: ' + o.errors.join(' | '));
+      await o.ctx.close();
+
+      // B. A player.
+      const p = await open('player');
+      await p.page.goto(base + '/wallet?buy=1');
+      expect(!(await p.page.locator('button[value^="plisio:"]').count()) && !(await p.page.locator('#payCryptoHead').count()), 'a player sees no Crypto option');
+      const cont = p.page.locator('[data-pay-step]');
+      expect(await cont.isDisabled() && /Not on sale yet/.test(await cont.innerText()), 'a player cannot continue while sales are closed');
+      // A player's order list never shows another account's orders.
+      await p.page.goto(base + '/wallet/orders');
+      expect((await p.page.locator('a[href^="/wallet/orders/ord_"]').count()) === 0 && /not started any purchases/.test(await p.page.locator('main').innerText()), 'a player sees only their own orders (none)');
+      await p.ctx.close();
+    } finally {
+      await stopServer(server);
+      api.close();
+    }
+  }
+
+  // ---------------- C. Join Server placement ----------------
+  {
+    const box = sandbox('pf-flows-room-');
+    process.on('exit', box.cleanup);
+    const { db, sessions, ids } = require(path.join(__dirname, '..', '..', 'preview', 'seed.js'))(box.dir);
+    // The live match has a posted server link, as in a real match.
+    const live = db.matches.find((m) => m.id === ids.live1v1);
+    live.hostServerUrl = 'https://www.roblox.com/share?code=abc123def456&type=Server';
+    live.hostServerSetAt = new Date().toISOString();
+    fs.writeFileSync(box.dbFile, JSON.stringify(db));
+    const port = randomPort();
+    const base = 'http://127.0.0.1:' + port;
+    const server = await startServer(box.dir, port, { TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: 'flows-check-secret-0123456789abcdef', PF_TEST_NO_COOLDOWNS: '1' });
+    try {
+      for (const [name, device] of [['desktop', { viewport: { width: 1440, height: 900 } }], ['laptop', { viewport: { width: 1280, height: 720 } }], ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]]) {
+        const ctx = await browser.newContext(device);
+        await ctx.addCookies([{ name: 'pf_session', value: sessions.player, url: base }]);
+        const page = await ctx.newPage();
+        for (const id of [ids.live1v1, ids.ready2v2]) {
+          await page.goto(base + '/matches/' + id);
+          const j = await page.evaluate(() => { const el = document.querySelector('.mr-join'); if (!el) return null; const btn = el.querySelector('.mr-join-btn'); const r = btn.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight, link: btn.tagName === 'A' ? btn.getAttribute('href') : null, inTop: Boolean(el.closest('.mr-join-top')) }; });
+          expect(j && j.inTop && j.bottom <= j.vh && j.top >= 0, name + ': Join Server is visible without scrolling in ' + id + ': ' + JSON.stringify(j));
+          if (id === ids.live1v1) expect(j && j.link === 'https://www.roblox.com/share?code=abc123def456&type=Server', name + ': Join Server opens the posted server link: ' + JSON.stringify(j));
+        }
+        await ctx.close();
+      }
+    } finally {
+      await stopServer(server);
+    }
+  }
+
+  await browser.close();
+  if (problems.length) {
+    console.error('TokenBlox flow check FAILED (' + problems.length + ' of ' + checks + '):\n - ' + problems.join('\n - '));
+    process.exit(1);
+  }
+  console.log('TokenBlox flow check passed (' + checks + ' checks: checkout Card/Crypto, refused page, USDT after Bitcoin, player view, Join Server on desktop, laptop and phone)');
+  process.exit(0);
+})().catch((e) => { console.error('TokenBlox flow check FAILED:', e); process.exit(1); });

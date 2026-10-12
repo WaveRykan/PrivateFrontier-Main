@@ -68,6 +68,7 @@ const item = (sku, usd) => ({ sku, name: { en: sku }, type: 'virtual_good', is_e
 const OWNER_PACKAGES = [[5, '5.99', 'tokenblox_5'], [10, '12.99', 'tokenblox_10'], [20, '23.99', 'tokenblox_20'], [50, '56.99', 'tokenblox_50'], [100, '110.99', 'tokenblox_100']];
 const CATALOG = { ...Object.fromEntries(OWNER_PACKAGES.map(([, price, sku]) => [sku, item(sku, Number(price))])), tokenblox_pkg_5: item('tokenblox_pkg_5', 7.29), tokenblox_pkg_20: item('tokenblox_pkg_20', 20), TB_1_TOKEN: item('TB_1_TOKEN', 10), tokenblox_pkg_3: item('tokenblox_pkg_3', 40), tokenblox_broken: item('tokenblox_broken', 7) };
 const refundCalls = [];
+let refundHang = false;            // the stand-in takes a refund call and never answers
 const details = new Map();         // transaction id → Get transaction answer
 let paidPayoutRefs = [];           // references the payout report lists as paid
 let xOrderSeq = 4400;
@@ -98,7 +99,7 @@ const fake = http.createServer((req, res) => {
     }
     if (req.headers.authorization !== basic(X.merchantId)) return send(401, { message: 'Invalid credentials' });
     let m = req.url.match(/^\/merchant\/v2\/merchants\/900001\/reports\/transactions\/(\d+)\/refund$/);
-    if (req.method === 'PUT' && m) { refundCalls.push({ txid: m[1], body: JSON.parse(body) }); return send(204); }
+    if (req.method === 'PUT' && m) { refundCalls.push({ txid: m[1], body: JSON.parse(body) }); return refundHang ? undefined : send(204); }
     m = req.url.match(/^\/merchant\/v2\/merchants\/900001\/reports\/transactions\/(\d+)\/details$/);
     if (req.method === 'GET' && m) return details.has(m[1]) ? send(200, details.get(m[1])) : send(404, { message: 'Transaction ID not valid.' });
     if (req.method === 'GET' && req.url.startsWith('/merchant/v2/merchants/900001/reports/transfers?')) {
@@ -289,7 +290,7 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     const before = tokenCalls.length;
     const tryPay = async (pkg) => { const id = await buy('bravo', pkg); const r = await get('bravo', '/wallet/orders/' + id + '/pay'); return { id, r }; };
     let x = await tryPay('pkg_9');
-    assert.match(msgOf(x.r), /This package cannot be bought right now\. Nothing was charged\./, 'a package missing from the catalog says so');
+    assert.match(msgOf(x.r), /This package cannot be bought right now\. No payment has been confirmed for this order\./, 'a package missing from the catalog says so');
     assert.match(order(live(), x.id).xsollaError.reason, /no catalog item with SKU "tokenblox_pkg_9"/);
     x = await tryPay('pkg_3');
     assert.match(order(live(), x.id).xsollaError.reason, /no enabled USD price of \$30\.00 \(it has 40 USD\)/);
@@ -497,6 +498,56 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.match(msgOf(await post('owner', '/admin/finance/xsolla/settle', { payoutRef: 'XS-PAYOUT-2026-10-A', from: today, to: today })), /already/);
   });
 
+  await step('settlement: a dispute won after its payout was reconciled is settled by a later payout, after Xsolla\'s check', async () => {
+    // Echo's refund during a dispute (above) left nothing owed: the tick ends that hold on its own.
+    await waitFor(() => !live().finance.holds.some((h) => h.userId === U.echo.id && !h.releasedAt), 15000, 'the refund hold to end');
+    const won = await paidOrder('echo', 'pkg_5', 975001);
+    const plain = await paidOrder('foxtrot', 'pkg_5', 975002);
+    const dispute = (status) => ({ notification_type: 'dispute', settings: { project_id: Number(X.projectId) }, transaction: { id: 975001, external_id: won.id, dry_run: 1 }, user: { id: won.userId }, dispute: { status } });
+    assert.equal((await webhook(dispute('new'))).status, 204);
+    assert.equal(order(live(), won.id).status, 'disputed');
+    // Both were paid ten days ago, so their own payout period lies before the next payout's.
+    await stop();
+    const d0 = live(), back = new Date(Date.now() - 10 * DAY).toISOString();
+    for (const id of [won.id, plain.id]) { const o = order(d0, id); o.createdAt = back; for (const h of o.history) if (h.status !== 'disputed') h.at = back; }
+    fs.writeFileSync(dbFile, JSON.stringify(d0, null, 2));
+    await boot();
+    assert.equal((await webhook(dispute('won'))).status, 204);
+    let d = live();
+    assert.equal(order(d, won.id).status, 'captured', 'a won dispute returns the order to clearing');
+    assert.ok(order(d, won.id).disputeWonAt, 'and records when it was won');
+    assert.ok(!d.finance.holds.some((h) => h.orderId === won.id && !h.releasedAt), 'the dispute hold ended');
+    const today = new Date().toISOString().slice(0, 10);
+    const reconcile = async (ref) => {
+      paidPayoutRefs.push(ref);
+      assert.match(msgOf(await post('owner', '/admin/finance/xsolla/settle', { payoutRef: ref, from: today, to: today })), /queued/);
+      await waitFor(() => live().finance.xsollaSettlements.find((x) => x.ref === ref)?.status === 'done', 15000, 'payout ' + ref + ' reconciled');
+      return live().finance.xsollaSettlements.find((x) => x.ref === ref);
+    };
+    // Xsolla still shows the transaction as disputed: nothing settles without its check.
+    details.set('975001', { transaction_details: { status: 'dispute', project: 317537, user_id: U.echo.id }, finance_details: { payout: { amount: 6.74, currency: 'USD' } } });
+    details.set('975002', { transaction_details: { status: 'done', project: 317537, user_id: U.foxtrot.id }, finance_details: { payout: { amount: 6.74, currency: 'USD' } } });
+    let s = await reconcile('XS-PAYOUT-2026-10-B');
+    d = live();
+    assert.equal(order(d, won.id).status, 'captured', 'Xsolla says dispute: not settled');
+    assert.ok(s.skipped.some((k) => k.orderId === won.id && /dispute/.test(k.why)), 'the won-dispute order was checked with Xsolla');
+    assert.equal(order(d, plain.id).status, 'captured', 'an earlier order without a won dispute is not looked at, even though Xsolla says done');
+    assert.ok(!s.skipped.some((k) => k.orderId === plain.id));
+    // Xsolla's check now says done: the next payout settles it, once.
+    details.set('975001', { transaction_details: { status: 'done', project: 317537, user_id: U.echo.id }, finance_details: { payout: { amount: 6.74, currency: 'USD' } } });
+    s = await reconcile('XS-PAYOUT-2026-10-C');
+    d = live();
+    assert.equal(order(d, won.id).status, 'cleared', 'settled by the later payout');
+    assert.equal(order(d, won.id).settlementRef, 'XS-PAYOUT-2026-10-C');
+    assert.equal(order(d, won.id).feeCents, 729 - 674, 'Xsolla\'s real fee booked');
+    assert.equal(order(d, plain.id).status, 'captured');
+    s = await reconcile('XS-PAYOUT-2026-10-D');
+    d = live();
+    assert.equal(journal.journal(d).filter((e) => e.kind === 'payment_settled' && e.refs?.orderId === won.id).length, 1, 'never settled twice');
+    assert.ok(!s.skipped.some((k) => k.orderId === won.id), 'a settled order is not checked again');
+    assert.deepEqual(journal.verify(d), []);
+  });
+
   await step('history, Admin pages and no credentials in pages', async () => {
     assert.equal((await get('alpha', '/transactions')).status, 200);
     const f = await get('owner', '/admin/finance');
@@ -565,6 +616,35 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.equal(journal.balance(d, 'revenue:token_markup') - before, -(99 + 399 + 1099), 'their markup is reversed');
     assert.deepEqual(economy.backingIssues(d), [], 'every Token is backed');
     assert.deepEqual(journal.verify(d), []);
+  });
+
+  await step('owner refund left "sending" by a crash: unknown after 30 minutes, once, never resent', async () => {
+    const o = await paidOrder('foxtrot', 'pkg_5', 960002);
+    refundHang = true;
+    assert.match(msgOf(await post('owner', '/admin/finance/orders/' + o.id + '/refund', { reason: 'Bought by mistake' })), /Refund queued/);
+    await waitFor(() => refundCalls.some((c) => c.txid === '960002'), 15000, 'refund sent');
+    assert.equal(order(live(), o.id).refundRequest.status, 'sending', 'saved as sending before the call');
+    // The server stops while Xsolla's answer is on its way (redeploy, out-of-memory kill).
+    const c = child; child = null;
+    await new Promise((r) => { c.once('exit', r); c.kill('SIGKILL'); });
+    refundHang = false;
+    const problems = (d) => (d.securityEvents || []).filter((e) => e.type === 'finance_refund_problem' && (e.detail || '').includes(o.id));
+    await boot();
+    await new Promise((r) => setTimeout(r, 2500)); // two payout ticks
+    assert.equal(order(live(), o.id).refundRequest.status, 'sending', 'within 30 minutes an answer may still come');
+    await stop();
+    const d0 = live(), rr = order(d0, o.id).refundRequest;
+    rr.sentAt = new Date(Date.parse(rr.sentAt) - 31 * 60000).toISOString(); // 31 minutes later
+    fs.writeFileSync(dbFile, JSON.stringify(d0, null, 2));
+    await boot();
+    await waitFor(() => order(live(), o.id).refundRequest?.status === 'unknown', 15000, 'refund marked unknown');
+    await new Promise((r) => setTimeout(r, 2500));
+    const d = live();
+    assert.match(order(d, o.id).refundRequest.error, /never sent again/);
+    assert.equal(problems(d).length, 1, 'one security event for the owner');
+    assert.equal(problems(d)[0].count, 1);
+    assert.equal(refundCalls.filter((x) => x.txid === '960002').length, 1, 'never sent again');
+    assert.equal(order(d, o.id).status, 'captured', 'not refunded on our side until Xsolla confirms');
   });
 
   await step('restart: records intact and consistent', async () => {

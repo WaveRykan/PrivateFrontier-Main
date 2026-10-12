@@ -120,6 +120,27 @@ async function handle(ctx) {
     if (!r.error) saveDb(db);
     return back(r.error || 'Review cleared; the winnings release on schedule.', '#withdrawals');
   }
+  // Payment holds: the owner lifts one with a reason (owner only; audited, security event);
+  // the owner recovers an open exposure from the player's cleared Tokens.
+  const holdBack = (msg, uid) => {
+    const page = { analytics: '/admin/analytics/players/', players: '/admin/finance/players/' }[String(body.next || '')];
+    if (!page || !/^usr_[a-zA-Z0-9]+$/.test(String(uid || ''))) return back(msg, '#payment-holds');
+    return (redirect(res, page + uid + '?msg=' + encodeURIComponent(msg) + '#payment-holds'), true);
+  };
+  const pLift = pathname.match(/^\/admin\/finance\/payment-holds\/(hold_[a-f0-9]{16})\/lift$/);
+  if (pLift) {
+    const h = (db.finance?.holds || []).find((x) => x.id === pLift[1]);
+    const r = require('./payments').liftHold(db, auth.user, pLift[1], body.reason, { ip: require('./security').clientIp(req) });
+    if (!r.error) saveDb(db);
+    return holdBack(r.error || 'Payment hold lifted. The player was told.', h?.userId);
+  }
+  const xRecover = pathname.match(/^\/admin\/finance\/exposures\/(exp_[a-f0-9]{16})\/recover$/);
+  if (xRecover) {
+    const x = (db.finance?.exposures || []).find((e) => e.id === xRecover[1]);
+    const r = require('./payments').recoverExposure(db, auth.user, xRecover[1], body.reason);
+    if (!r.error) saveDb(db);
+    return holdBack(r.error || 'Took back ' + require('./store').money(r.tokens) + (r.exposure.resolvedAt ? '; nothing more is owed for that order.' : '; ' + require('./store').money(require('./payments').exposureOpenTokens(r.exposure)) + ' still owed.'), x?.userId);
+  }
   if (!owner) return back('Only the owner can change finance.');
 
   // Plisio settlement: record a refund made by hand in Plisio, record an unclear fee, confirm a

@@ -40,6 +40,13 @@ const cosmeticField={avatar:'ownedAvatars',title:'ownedTitles',border:'ownedBord
 const knownCosmetic=(type,itemId)=>Boolean(cosmeticCatalog[type]&&cosmeticCatalog[type].has(itemId))||(type==='background'&&Boolean(require('./shop').findItem('background',itemId)));
 // Private matches: staff who handle matches (support, decisions, match control, tournaments).
 const staffSeesMatches=(db,user)=>['support','disputes','match_control','tournaments'].some(k=>require('./roles').can(db,user,k));
+// Spectators off hides a match from watchers, never from a possible opponent: an open public
+// match waiting for one can be opened (to press Join) by any signed-in player.
+const openForOpponents=(m)=>m.visibility!=='private'&&!m.invitedUserId&&m.status==='waiting';
+// Who may watch the match room (its events and chat): anyone while spectators are on, otherwise
+// the players, the invited player, code holders and staff who handle matches. Someone let in only
+// by openForOpponents sees the match and Join, never what was said or done in it.
+const watchesMatch=(db,m,user)=>Boolean(m.spectatorVisible)||participant(m,user.id)||m.invitedUserId===user.id||(m.codeAccessUserIds||[]).includes(user.id)||staffSeesMatches(db,user);
 const matchOfferTtlMs=5*60*1000;
 
 // Only this player's notifications, written with the next save (lib/store.js): the match room
@@ -74,7 +81,14 @@ function nameFor(db,match,recipientId,actor){
 }
 const STAFF_CALL_STATUSES=new Set(['active','confirming','disputed','staff_review']);
 function callStaff(db,match,user,{reason='other',details=''}={}){
-  if(match.staffCall&&match.staffCall.open){if(String(details||'').trim())messageForMatch(match,user.id,String(details).trim());return {already:true};}
+  if(match.staffCall&&match.staffCall.open){
+    // Staff are already here: the text is an ordinary chat message, so it follows the chat
+    // rules (no posting while the chat is restricted, at most 6 messages per 10 seconds).
+    const text=String(details||'').trim();if(!text)return {already:true};
+    if(user.chatRestrictedUntil&&Date.parse(user.chatRestrictedUntil)>Date.now())return {already:true,restricted:true};
+    if((match.chat||[]).filter(x=>x.userId===user.id&&Date.now()-new Date(x.createdAt).getTime()<10000).length>=6)return {already:true,slowDown:true};
+    messageForMatch(match,user.id,text);return {already:true,posted:true};
+  }
   // Call staff is for a match being played right now: not before it starts, not after it ends
   // (then players open a ticket). Each player can call staff once per match.
   if(!user.isAdmin&&!STAFF_CALL_STATUSES.has(String(match.status)))return {notLive:true};
@@ -156,11 +170,13 @@ function resolveRosterChoice(db,user,value){
   return {team,teammate,rosterChoice:team.id+'|'+teammate.id};
 }
 
-function eligibleCompetitiveUser(user,entryCents,db){
+// cash: which balance pays the entry. A Rematch / Double passes the old match's kind (a cash
+// match is replayed as a cash match even while legacy Tokens are usable).
+function eligibleCompetitiveUser(user,entryCents,db,cash=backedMatchesNow(db)){
   if(!user||user.bannedAt||['restricted','suspended'].includes(String(user.accountStanding||'good')))return false;
   const globalMax=Number(db.settings.maximumEntryCents||100000);
   const personalMax=globalMax; // personal maximum entries were removed with Match preferences (owner decision)
-  return Number(entryCents)<=Math.min(globalMax,personalMax)&&entryBalance(db,user.id,backedMatchesNow(db))>=Number(entryCents);
+  return Number(entryCents)<=Math.min(globalMax,personalMax)&&entryBalance(db,user.id,Boolean(cash))>=Number(entryCents);
 }
 function queuePlatformCompatible(a,b){
   const x=String(a||'both'),y=String(b||'both');
@@ -205,7 +221,7 @@ function createMatchOffer(db,old,fromUser,type='rematch'){
   const fromSide=sideForUser(old,fromUser.id),fromPlayers=sideIds(old,fromSide);
   for(const uid of fromPlayers){
     const u=db.users.find(x=>x.id===uid);
-    if(!eligibleCompetitiveUser(u,entryCents,db))return {error:'Your side is not currently eligible for '+money(entryCents)+' per player.'};
+    if(!eligibleCompetitiveUser(u,entryCents,db,isCashMatch(old)))return {error:'Your side is not currently eligible for '+money(entryCents)+' per player.'};
   }
   const offer={
     id:id('mof'),sourceMatchId:old.id,type,fromUserId:fromUser.id,toUserId,
@@ -245,7 +261,7 @@ function buildFollowUpMatch(db,old,{type,creatorCaptainId,joinerCaptainId,entryC
   if(offerLimit)return {error:matchLimitMessage(offerLimit,actor.id),limit:offerLimit};
   for(const uid of all){
     const p=db.users.find(x=>x.id===uid);
-    if(!eligibleCompetitiveUser(p,entryCents,db))return {error:'Every player must still be eligible and have '+money(entryCents)+' available.'};
+    if(!eligibleCompetitiveUser(p,entryCents,db,isCashMatch(old)))return {error:'Every player must still be eligible and have '+money(entryCents)+' available.'};
   }
   const creatorTeamId=fromSide==='creator'?old.creatorTeamId:old.joinerTeamId;
   const joinerTeamId=toSide==='creator'?old.creatorTeamId:old.joinerTeamId;
@@ -301,7 +317,7 @@ function voteNextMatch(db,old,user,type,req=null){
   if(isFreeMatch(old)&&type==='double')return {error:'Double is not available in free matches. Pick Rematch.'};
   const entryCents=nextMatchEntry(old,type);
   if(entryCents>Number(db.settings.maximumEntryCents||100000))return {error:'Double would go over the highest allowed entry ('+money(Number(db.settings.maximumEntryCents||100000))+').'};
-  if(!eligibleCompetitiveUser(user,entryCents,db))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
+  if(!eligibleCompetitiveUser(user,entryCents,db,isCashMatch(old)))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
   if(isCashMatch(old)){const problem=require('./cash').stakeProblem(db,user,entryCents,{req,testOverride:Boolean(old.cashTest)});if(problem)return {error:problem};old.nextVoteChecks={...(old.nextVoteChecks||{}),[user.id]:now()};}
   const votes=old.nextVotes=old.nextVotes&&typeof old.nextVotes==='object'?old.nextVotes:{rematch:[],double:[]};
   for(const k of ['rematch','double'])votes[k]=(Array.isArray(votes[k])?votes[k]:[]).filter(uid=>uid!==user.id);
@@ -352,7 +368,10 @@ function coverTeammate(db,m,captain,mateId,req=null){
 function hasEntryLock(db,matchId,userId){
   const m=db.matches.find(x=>x.id===matchId);
   if(isCashMatch(m))return Boolean(m.cashStakes?.[userId]);
-  return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_lock');
+  // Entries given back when the joining side left or was removed before the start
+  // (removeJoiners) no longer count: a side that joins again pays again.
+  const voided=new Set(m?.voidedLockIds||[]);
+  return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_lock'&&!voided.has(e.id));
 }
 function hasEntryRefund(db,matchId,userId){
   return db.ledger.some(e=>e.matchId===matchId&&e.userId===userId&&e.type==='match_refund');
@@ -409,7 +428,7 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
     for(const [i,uid] of winners.entries()){
       const extra=remainder>0&&(shareTotal===0||shares[i]>0)?1:0;remainder-=extra;
       const payout=parts[i]+extra;
-      if(payout<=0){winnerPayouts.push({userId:uid,amountCents:0,covered:true});continue;}
+      if(payout<=0){winnerPayouts.push({userId:uid,amountCents:0,covered:Boolean(coveredBy(match,uid))});continue;}
       // Own stake back in its own funding pools, the rest (won from opponents) as promo.
       const paid=require('./finance').payPrize(db,{matchId:match.id,userId:uid,payout,note:'Match prize'});
       winnerPayouts.push({userId:uid,amountCents:payout,pools:paid.pools});
@@ -418,13 +437,23 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
   }
   match.status='settled';match.winnerId=winnerId;match.winnerPlayerIds=[...winners];match.winnerPayouts=winnerPayouts;match.prizeCents=prize;match.feeCents=fee;match.settledBy=by;match.settledAt=now();
   const label=match.mode==='2v2'?'Winning team':'Winner';
+  // Cash-prize matches pay Real Money (match.cashPayouts, lib/cash.js); Token matches pay winnerPayouts.
+  const usd=(c)=>'$'+(Number(c||0)/100).toFixed(2);
+  const cashPrize=cashMatch?(match.cashPayouts||[]).reduce((sum,x)=>sum+Number(x.amountCents||0),0):0;
   addSystem(match,tournamentMatch
     ?'Tournament match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. The bracket will advance automatically.'
-    :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+(isFreeMatch(match)?'Free match: no prize, the result counts for ranks.':money(prize)+' paid across the winning side.'),
+    :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+(isFreeMatch(match)?'Free match: no prize, the result counts for ranks.':cashMatch?usd(cashPrize)+' Real Money paid across the winning side.':money(prize)+' paid across the winning side.'),
     'settled',winnerId,{feeCents:fee,reason,tournamentId:match.tournamentId||null});
   audit(db,{actorUserId:by==='players'?winnerId:null,action:tournamentMatch?'tournament_match_settled':'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason,tournamentId:match.tournamentId||null}});
   progression.onMatchSettled(db,match);
-  for(const uid of winners)notify(db,uid,tournamentMatch?'tournament':'match_result',tournamentMatch?'Tournament match won':'Match won',tournamentMatch?'Your result was confirmed. The bracket will advance shortly.':(winnerPayouts.find(x=>x.userId===uid)?.amountCents?money(winnerPayouts.find(x=>x.userId===uid).amountCents)+' was added to your available Token balance.':'Your captain covered your entry, so your share of the prize went to them.'),tournamentMatch?'/tournaments/'+match.tournamentId:'/matches/'+match.id);
+  const wonText=(uid)=>{
+    if(isFreeMatch(match))return 'You won. Free match: no prize; the result counts for your rating and rank.';
+    const paid=Number(((cashMatch?match.cashPayouts:winnerPayouts)||[]).find(x=>x.userId===uid)?.amountCents||0);
+    if(paid>0)return cashMatch?'You won '+usd(paid)+' Real Money. See your Wallet.':money(paid)+' was added to your available Token balance.';
+    if(coveredBy(match,uid))return 'Your captain covered your entry, so your share of the prize went to them.';
+    return 'You won this match.';
+  };
+  for(const uid of winners)notify(db,uid,tournamentMatch?'tournament':'match_result',tournamentMatch?'Tournament match won':'Match won',tournamentMatch?'Your result was confirmed. The bracket will advance shortly.':wonText(uid),tournamentMatch?'/tournaments/'+match.tournamentId:'/matches/'+match.id);
   for(const uid of players.filter(uid=>!winners.includes(uid)))notify(db,uid,tournamentMatch?'tournament':'match_result',tournamentMatch?'Tournament match settled':'Match settled',tournamentMatch?'Your tournament result was confirmed.':'The result for '+match.id+' has been settled.',tournamentMatch?'/tournaments/'+match.tournamentId:'/matches/'+match.id);
   if(!tournamentMatch){
     for(const captainId of [match.creatorId,match.joinerId].filter(Boolean)){
@@ -570,9 +599,16 @@ const NO_OPEN_SLOT=(match)=>Boolean(match.invitedUserId||match.challenge||match.
 function removeJoiners(db,match,{left=false,actor=null}={}){
   const joiners=sideIds(match,'joiner');
   if(match.status!=='ready'||!joiners.length)return false;
+  // Their locks are given back below, so they no longer count as paid (hasEntryLock).
+  const voided=db.ledger.filter(e=>e.matchId===match.id&&joiners.includes(e.userId)&&e.type==='match_lock').map(e=>e.id);
+  if(voided.length)match.voidedLockIds=[...new Set([...(match.voidedLockIds||[]),...voided])];
   for(const uid of joiners)if(entryHeld(db,match.id,uid)>0)require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:left?'Left the match before the start':'Removed: did not press Ready in time'});
   if(match.coveredBy)for(const uid of joiners)delete match.coveredBy[uid];
-  if(!left)match.readyKicks=[...(match.readyKicks||[]),{userIds:joiners,at:now()}];
+  // Only the players who had not pressed Ready count as no-shows (lib/progression.js reliability).
+  const noShows=joiners.filter(uid=>!(match.readyUserIds||[]).includes(uid));
+  if(!left&&noShows.length)match.readyKicks=[...(match.readyKicks||[]),{userIds:noShows,at:now()}];
+  // A side that left before the start stays hidden for good (lib/identity.js), so leaving cannot be used to peek.
+  match.formerJoinerIds=[...new Set([...(match.formerJoinerIds||[]),...joiners])];
   match.joinerId=null;match.joinerPlayerIds=[];match.joinerTeamId=null;match.status='waiting';match.readyExpiresAt=null;
   match.readyUserIds=(match.readyUserIds||[]).filter(uid=>!joiners.includes(uid));
   addSystem(match,left?'The opponent left before the start. Their entry was returned and the match is open for a new opponent.':'The opponent did not press Ready in time and was removed. Their entry was returned and the match is open for a new opponent.',left?'opponent_left':'ready_kick');
@@ -601,8 +637,10 @@ function applyDeadlines(db,match){
     changed=refund(db,match,'Nobody joined in time, so the match expired')||changed;
   }
   // The host's match time also runs while someone sits in the ready check: a match that has not
-  // started when its time runs out ends, and everyone gets their entry back.
-  if(match.visibility!=='private'&&match.status==='ready'&&!match.tournamentId&&!NO_OPEN_SLOT(match)&&Date.now()>openMatchExpiryMs(db,match)){
+  // started when its time runs out ends, and everyone gets their entry back. For a private match
+  // that time is its code's time (privateExpiresAt).
+  const hostTimeEnds=match.visibility==='private'?Date.parse(match.privateExpiresAt||''):openMatchExpiryMs(db,match);
+  if(match.status==='ready'&&!match.tournamentId&&!NO_OPEN_SLOT(match)&&Date.now()>hostTimeEnds){
     changed=refund(db,match,'The match did not start before its time ran out')||changed;
   }
   if(match.status==='ready'&&match.readyExpiresAt&&Date.now()>new Date(match.readyExpiresAt).getTime()){
@@ -1018,17 +1056,17 @@ async function handle(ctx){
     const body=await parseBody(req);
     const displayName=String(body.displayName||'').trim();
     const vipNow=shop.isVip(auth.user);
-    // VIP perk: a name style for the gold username.
-    let styleChanged=false;
-    if(vipNow&&body.vipNameStyle!==undefined){const style=shop.VIP_NAME_STYLES.some(([k])=>k===String(body.vipNameStyle))?String(body.vipNameStyle):'gold';styleChanged=style!==shop.vipNameStyle(auth.user);auth.user.vipNameStyle=style;}
+    // VIP perk: a name style for the gold username. It is only applied once the name is accepted.
+    let style=null,styleChanged=false;
+    if(vipNow&&body.vipNameStyle!==undefined){style=shop.VIP_NAME_STYLES.some(([k])=>k===String(body.vipNameStyle))?String(body.vipNameStyle):'gold';styleChanged=style!==shop.vipNameStyle(auth.user);}
     if(displayName.length<2||displayName.length>28)return redirect(res,'/settings?msg='+encodeURIComponent('Display name must be 2–28 characters.')),true;
     if(require('./badwords').badName(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('That name cannot be used. Pick another display name.')+'&popup=bad_name'),true;
     // No hidden or text-direction characters, no markup, and nothing that poses as staff.
     if(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f<>]/.test(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('Display names cannot contain hidden characters or < >.')),true;
-    {const plainName=displayName.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g,'');if(!auth.user.isAdmin&&/^(owner|admin|mod|moderator|staff|support|tokenblox|system)/.test(plainName))return redirect(res,'/settings?msg='+encodeURIComponent('That display name looks like a staff or TokenBlox name. Pick another one.')),true;
+    {if(!auth.user.isAdmin&&require('./badwords').looksLikeStaff(displayName))return redirect(res,'/settings?msg='+encodeURIComponent('That display name looks like a staff or TokenBlox name. Pick another one.')),true;
      if(db.users.some(u=>u.id!==auth.user.id&&String(u.username||'').toLowerCase()===displayName.toLowerCase()))return redirect(res,'/settings?msg='+encodeURIComponent('That is another player\'s username. Pick another display name.')),true;}
     const before=auth.user.displayName||auth.user.username;
-    if(displayName===before){if(styleChanged){saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Name style saved.')),true;}return redirect(res,'/settings?msg='+encodeURIComponent('Display name is already set to that value.')),true;}
+    if(displayName===before){if(styleChanged){auth.user.vipNameStyle=style;saveDb(db);return redirect(res,'/settings?msg='+encodeURIComponent('Name style saved.')),true;}return redirect(res,'/settings?msg='+encodeURIComponent('Display name is already set to that value.')),true;}
     const lastChange=new Date(auth.user.displayNameChangedAt||0).getTime();
     const cooldownMs=DISPLAY_NAME_COOLDOWN_MS;
     // VIP perk: no waiting between display name changes.
@@ -1036,6 +1074,7 @@ async function handle(ctx){
       const left=cooldownMs-(Date.now()-lastChange),days=Math.floor(left/86400000),hours=Math.max(1,Math.ceil((left%86400000)/3600000));
       return redirect(res,'/settings?msg='+encodeURIComponent('You can change your display name once every 7 days (VIP: any time). Try again in '+(days?days+' day(s) and ':'')+hours+' hour(s).')+'&popup=vip_only'),true;
     }
+    if(style)auth.user.vipNameStyle=style;
     auth.user.displayName=displayName;auth.user.displayNameChangedAt=now();
     audit(db,{actorUserId:auth.user.id,action:'display_name_updated',targetType:'user',targetId:auth.user.id,before,after:displayName});
     notify(db,auth.user.id,'security','Display name changed','Your TokenBlox display name changed from '+before+' to '+displayName+'.','/settings');
@@ -1101,13 +1140,16 @@ async function handle(ctx){
     if(cookieKey!==key||!cookieState||cookieState!==url.searchParams.get('state'))return finish('That '+label+' sign-in expired. Try Connect again.');
     try{
       const account=await linkedAccounts.finishLink(key,req,String(url.searchParams.get('code')||''),verifier);
-      const blocked=linkedAccounts.activeBlock(auth.user,key);
+      // After the network wait: change and save the current copy of the data, not the one read before it.
+      const live=require('./store').loadDb(),me=live.users.find(u=>u.id===auth.user.id);
+      if(!me)return finish('Could not link your '+label+' account.');
+      const blocked=linkedAccounts.activeBlock(me,key);
       if(blocked)return finish(linkedAccounts.blockMessage(blocked,label));
-      const result=linkedAccounts.applyLink(db,auth.user,key,account);
-      if(result.error){audit(db,{actorUserId:auth.user.id,action:key+'_link_refused',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,reason:result.error}});saveDb(db);return finish(result.error)}
-      audit(db,{actorUserId:auth.user.id,action:key+'_linked',targetType:'connection',targetId:auth.user.id,after:{accountId:account.userId,username:account.username}});
-      notify(db,auth.user.id,'security',label+' account connected','@'+account.username+' is now linked to your TokenBlox account.',from);
-      saveDb(db);return finish(label+' account @'+account.username+' connected.');
+      const result=linkedAccounts.applyLink(live,me,key,account);
+      if(result.error){audit(live,{actorUserId:me.id,action:key+'_link_refused',targetType:'connection',targetId:me.id,after:{accountId:account.userId,reason:result.error}});saveDb(live);return finish(result.error)}
+      audit(live,{actorUserId:me.id,action:key+'_linked',targetType:'connection',targetId:me.id,after:{accountId:account.userId,username:account.username}});
+      notify(live,me.id,'security',label+' account connected','@'+account.username+' is now linked to your TokenBlox account.',from);
+      saveDb(live);return finish(label+' account @'+account.username+' connected.');
     }catch(err){return finish(err.message||('Could not link your '+label+' account.'))}
   }
   const linkRemove=pathname.match(/^\/connections\/(roblox|twitch|x)\/remove$/);
@@ -1202,7 +1244,7 @@ async function handle(ctx){
     {const cb=require('./countries').blockMessage(db,req,auth.user,'giftcard_redeem');if(cb)return redirect(res,'/wallet?msg='+encodeURIComponent(cb)+'#redeem'),true;}
     const body=await parseBody(req),result=giftCards.redeemGiftCard(db,auth.user,body.code);
     if(result.error){if(result.counted)saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent(result.error)+'#redeem'),true}
-    saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redeemed: '+money(result.card.amountCents)+' added to your wallet.')),true;
+    saveDb(db);return redirect(res,'/wallet?msg='+encodeURIComponent('Gift card redeemed: '+money(result.creditedCents??result.card.amountCents)+' added to your wallet.')),true;
   }
 
   if(req.method==='GET'&&pathname==='/admin/gift-cards'){
@@ -1364,7 +1406,7 @@ async function handle(ctx){
     const days=[0,7,30].includes(Number(body.days))?Number(body.days):30,reason=String(body.reason||'').trim().slice(0,300);
     if(reason.length<3)return redirect(res,moderation.withMsg(back,'Add a short reason.')),true;
     const before=target.vipUntil||null;
-    if(days===0)target.vipUntil=null;
+    if(days===0){target.vipUntil=null;shop.stopVipRenewal(target,'VIP removed by staff');}
     else target.vipUntil=new Date(Math.max(Date.now(),Date.parse(target.vipUntil||0)||0)+days*86400000).toISOString();
     target.vipReminderFor=null;
     moderation.addHistory(target,{action:days?'vip_granted':'vip_removed',reason:(days?days+' days · ':'')+reason,byUserId:auth.user.id});
@@ -1457,7 +1499,7 @@ async function handle(ctx){
     const type=['avatar','title','border','background'].includes(String(body.type))?String(body.type):'avatar',back='/shop?tab='+type+'s';
     if(featurePaused(db,'shop'))return redirect(res,back+'&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,back+'&msg='+encodeURIComponent('Your account cannot buy items right now.')),true;
-    const result=shop.buyItem(db,auth.user,type,String(body.itemId||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey});
+    const result=shop.buyItem(db,auth.user,type,String(body.itemId||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey,confirmedPriceCents:body.priceCents});
     if(result.error)return redirect(res,back+'&msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,back+'&msg='+encodeURIComponent(result.item.name+' is yours. Equip it with Customize Profile.')),true;
   }
@@ -1472,12 +1514,12 @@ async function handle(ctx){
     if(featurePaused(db,'shop'))return go('The shop is paused for maintenance.'),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return go('Your account cannot buy items right now.'),true;
     let result;
-    if(pathname==='/shop/sticker'){result=shop.buySticker(db,auth.user,String(body.stickerId||''),{payWith:body.payWith,requestKey:body.requestKey});if(!result.error){saveDb(db);return go('The '+result.item.name+' sticker is yours. Send it from the sticker button next to Send in match chat.'),true;}}
-    else if(pathname==='/shop/tool'){result=shop.useTool(db,auth.user,String(body.tool||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey});if(!result.error){saveDb(db);return go(result.tool.name+' done.',result.tool.id==='streak_shield'?'&popup=streak_shield':''),true;}}
+    if(pathname==='/shop/sticker'){result=shop.buySticker(db,auth.user,String(body.stickerId||''),{payWith:body.payWith,requestKey:body.requestKey,confirmedPriceCents:body.priceCents});if(!result.error){saveDb(db);return go('The '+result.item.name+' sticker is yours. Send it from the sticker button next to Send in match chat.'),true;}}
+    else if(pathname==='/shop/tool'){result=shop.useTool(db,auth.user,String(body.tool||''),Date.now(),{payWith:body.payWith,requestKey:body.requestKey,confirmedPriceCents:body.priceCents});if(!result.error){saveDb(db);return go(result.tool.name+' done.',result.tool.id==='streak_shield'?'&popup=streak_shield':''),true;}}
     else{
       const name=String(body.username||'').trim().replace(/^@/,'');const recipient=db.users.find(u=>String(u.username).toLowerCase()===name.toLowerCase());
       if(!recipient)return go('No player is called @'+name+'.'),true;
-      result=shop.giftItem(db,auth.user,recipient,String(body.kind||''),String(body.itemId||''),{sharedNetwork:sharedNetworkConflict(db,[auth.user.id],[recipient.id]),payWith:body.payWith,requestKey:body.requestKey});
+      result=shop.giftItem(db,auth.user,recipient,String(body.kind||''),String(body.itemId||''),{sharedNetwork:sharedNetworkConflict(db,[auth.user.id],[recipient.id]),payWith:body.payWith,requestKey:body.requestKey,confirmedPriceCents:body.priceCents});
       if(result.code==='vip')return go(result.error,'&popup=vip_only'),true;
       if(!result.error){saveDb(db);return go('Gift sent: @'+recipient.username+' got '+result.name+'.'),true;}
     }
@@ -1548,15 +1590,17 @@ async function handle(ctx){
     if(featurePaused(db,'shop'))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('The shop is paused for maintenance.')),true;
     if(['restricted','suspended'].includes(String(auth.user.accountStanding||'')))return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('Your account cannot buy VIP right now.')),true;
     const body=await parseBody(req);
-    const result=shop.buyVip(db,auth.user,Date.now(),{payWith:body.payWith,requestKey:body.requestKey,autoRenew:body.autoRenew==='1'?true:undefined});
+    const result=shop.buyVip(db,auth.user,Date.now(),{payWith:body.payWith,requestKey:body.requestKey,autoRenew:body.autoRenew==='1'?true:undefined,confirmedPriceCents:body.priceCents});
     if(result.error)return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent('VIP is active. Your username is gold now.')),true;
   }
   // VIP subscription: turn automatic renewal on or off (off keeps the period already paid).
   if(req.method==='POST'&&pathname==='/shop/vip/autorenew'){
     const auth=requireUser(req,res,db);if(!auth)return true;const body=await parseBody(req);
-    shop.setVipAutoRenew(db,auth.user,body.on==='1');saveDb(db);
-    return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(body.on==='1'?'VIP will renew automatically from your wallet.':'Automatic VIP renewal is off. Your current VIP stays until it ends.')),true;
+    const result=shop.setVipAutoRenew(db,auth.user,body.on==='1');
+    if(result.error)return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(result.error)),true;
+    saveDb(db);
+    return redirect(res,'/shop?tab=vip&msg='+encodeURIComponent(body.on==='1'?'VIP will renew automatically from your wallet when it ends.':'Automatic VIP renewal is off. Your current VIP stays until it ends.')),true;
   }
   // Tips: VIP only, daily limit, never between accounts on the same internet connection.
   // Answers JSON for the player-card pop-up and redirects for the Wallet form.
@@ -1678,7 +1722,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(auth.user.accountStanding==='restricted')return redirect(res,'/matches?msg='+encodeURIComponent('Your account is restricted from creating competitive matches.')),true;
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchCreate)return redirect(res,'/matches?msg='+encodeURIComponent('Match creation is temporarily unavailable.')),true;
-    if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings);if(result.limit)return redirect(res,'/matches?'+matchLimitQuery(result.limit,auth.user.id)),true;if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
+    if(!auth.user.lastMatchSettings)return redirect(res,'/matches/create?msg='+encodeURIComponent('Create one match first so Quick Match has settings to reuse.')),true;const result=createMatch(db,auth.user,auth.user.lastMatchSettings,{req});if(result.limit)return redirect(res,'/matches?'+matchLimitQuery(result.limit,auth.user.id)),true;if(result.error)return redirect(res,'/matches/create?msg='+encodeURIComponent(result.error)),true;saveDb(db);return redirect(res,'/matches/'+result.match.id+'?msg='+encodeURIComponent('Quick Match created with your previous settings.')),true;
   }
   // Join by code. The code only opens the match (so the player can check it); joining is the
   // normal Join button. Entering a valid code is remembered on the match, which lets that
@@ -1710,14 +1754,15 @@ async function handle(ctx){
 
   const matchView=pathname.match(/^\/matches\/(mat_[a-f0-9]+)$/);
   if(req.method==='GET'&&matchView){
-    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;const changed=applyDeadlines(db,match);markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);if(changed)saveDb(db);if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!staffSeesMatches(db,auth.user))return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const match=db.matches.find(m=>m.id===matchView[1]);if(!match)return send(res,404,errorView({status:404,title:'Match not found',message:'This match does not exist or the link is out of date.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;const changed=applyDeadlines(db,match);markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);if(changed)saveDb(db);const watcher=watchesMatch(db,match,auth.user);if(!watcher&&!openForOpponents(match))return send(res,403,errorView({status:403,title:'Private match',message:'Only the players in this match can open it.',user:auth.user,actions:'<a class="button primary" href="/matches">Browse matches</a>'})),true;return send(res,200,v.matchPage(db,auth.user,match,url.searchParams.get('msg')||'',{watcher})),true;
   }
   const matchLive=pathname.match(/^\/matches\/(mat_[a-f0-9]+)\/live$/);
   if(req.method==='GET'&&matchLive){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const match=db.matches.find(m=>m.id===matchLive[1]);
     if(!match)return sendJson(res,404,{message:'Match not found'}),true;
-    if(!match.spectatorVisible&&!participant(match,auth.user.id)&&match.invitedUserId!==auth.user.id&&!(match.codeAccessUserIds||[]).includes(auth.user.id)&&!staffSeesMatches(db,auth.user))return sendJson(res,403,{message:'Private match'}),true;
+    const watcher=watchesMatch(db,match,auth.user);
+    if(!watcher&&!openForOpponents(match))return sendJson(res,403,{message:'Private match'}),true;
     // Deadlines that moved the match are saved at once; read marks go out with the next save.
     const changed=applyDeadlines(db,match);
     if(participant(match,auth.user.id))markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);
@@ -1726,8 +1771,9 @@ async function handle(ctx){
     return sendJson(res,200,{
       id:match.id,
       controls:identity.liveControls(db,match,viewer),
-      events:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:identity.maskText(db,match,viewer,e.text),createdAt:e.createdAt})),
-      chat:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(db.users.find(u=>u.id===m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(db.users.find(u=>u.id===m.userId)):null,content:identity.maskText(db,match,viewer,m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
+      // A possible opponent who is not allowed to watch gets the controls only (Join).
+      events:!watcher?[]:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:identity.maskText(db,match,viewer,e.text),createdAt:e.createdAt})),
+      chat:!watcher?[]:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(db.users.find(u=>u.id===m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(db.users.find(u=>u.id===m.userId)):null,content:identity.maskText(db,match,viewer,m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
     }),true;
   }
 
@@ -1753,7 +1799,8 @@ async function handle(ctx){
     }
     const joinLimit=matchLimitBlock(db,joinerPlayerIds,match.id);
     if(joinLimit)return redirect(res,'/matches/'+match.id+'?'+matchLimitQuery(joinLimit,auth.user.id)),true;
-    const coverMate=match.mode==='2v2'&&String(body.teammateEntry||'')==='cover'&&joinerTeammate;
+    // A free match has no entry, so there is nothing to cover.
+    const coverMate=!isFreeMatch(match)&&match.mode==='2v2'&&String(body.teammateEntry||'')==='cover'&&joinerTeammate;
     if(isCashMatch(match)){const problem=require('./cash').stakeProblem(db,auth.user,Number(match.entryCents)*(coverMate?2:1),{req,testOverride:Boolean(match.cashTest)});if(problem)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(problem)),true;}
     if(coverMate&&entryBalance(db,auth.user.id,isCashMatch(match))<Number(match.entryCents)*2)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('To cover your teammate you need '+money(Number(match.entryCents)*2)+' available (both entries).')),true;
     if(!coverMate&&joinerPlayerIds.some(uid=>entryBalance(db,uid,isCashMatch(match))<match.entryCents))return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent('Every player on your roster needs '+money(match.entryCents)+' available. Your teammate has too little? Choose Cover to pay both entries.')),true;
@@ -1791,6 +1838,8 @@ async function handle(ctx){
   if(req.method==='POST'&&cancelBeforeStart){
     const auth=requireUser(req,res,db);if(!auth)return true;
     const m=db.matches.find(x=>x.id===cancelBeforeStart[1]);
+    // An ended ready timer counts first (no-show), the same as Ready and Join.
+    if(m&&applyDeadlines(db,m)){saveDb(db)}
     if(!m||!participant(m,auth.user.id)||!['waiting','ready'].includes(m.status))return redirect(res,'/matches?msg='+encodeURIComponent('This match can no longer be cancelled before start.')),true;
     if(m.source==='tournament'||m.tournamentId)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Tournament matches cannot be cancelled by players. Staff can resolve a no-show or forfeit.')),true;
     if(m.status==='waiting'&&m.creatorId!==auth.user.id)return redirect(res,'/matches/'+m.id),true;
@@ -1843,14 +1892,20 @@ async function handle(ctx){
     if(!staffHere&&!(isPlayer&&(activeStatuses.has(m.status)||staffOpen)))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Chat is closed for this match.')),true;
     if(!staffHere&&auth.user.chatRestrictedUntil&&Date.parse(auth.user.chatRestrictedUntil)>Date.now())return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Your chat is restricted right now.')),true;
     // Text, or proof files (screenshots and short videos) sent from the chat's attach button.
-    let text='',attachments=[];
+    // Files are written only after every check passed, so a refused message leaves nothing on disk.
+    let text='',attachments=[],parts=null;
     if(String(req.headers['content-type']||'').startsWith('multipart/form-data')){
-      try{const parts=await parseMultipart(req,matchUploadLimit(db)+1024*1024);text=fieldFromParts(parts,'message').trim();attachments=saveMatchAttachments(db,parts,m.id);}
+      try{parts=await parseMultipart(req,matchUploadLimit(db)+1024*1024);text=fieldFromParts(parts,'message').trim();}
       catch(err){return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(String(err.message||'The file could not be sent.'))),true;}
     }else{const body=await parseBody(req);text=String(body.message||'').trim();}
-    if((!text&&!attachments.length)||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;
+    const fileCount=parts?parts.filter(x=>x.name==='files'&&x.filename&&x.data.length).length:0;
+    if((!text&&!fileCount)||text.length>500)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Message must be 1–500 characters.')),true;
     const recent=(m.chat||[]).filter(x=>x.userId===auth.user.id&&Date.now()-new Date(x.createdAt).getTime()<10000);
     if(recent.length>=6)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Slow down for a moment.')),true;
+    if(fileCount){
+      try{attachments=saveMatchAttachments(db,parts,m.id);}
+      catch(err){return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(String(err.message||'The file could not be sent.'))),true;}
+    }
     const asStaff=staffHere;
     const sent=messageForMatch(m,auth.user.id,text,asStaff);
     if(attachments.length)sent.attachments=attachments;
@@ -1939,7 +1994,10 @@ async function handle(ctx){
     const body=await parseBody(req),details=String(body.details||'').trim();
     if(details.length<5)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Explain the problem in a few words so staff can help.')),true;
     const result=callStaff(db,m,auth.user,{reason:String(body.reason||'other'),details});
-    if(result.already)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff are already called. Keep talking in the match chat.')),true;
+    if(result.already){
+      if(result.posted)saveDb(db);
+      return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(result.restricted?'Staff are already called. Your chat is restricted right now, so your message was not posted.':result.slowDown?'Slow down for a moment.':'Staff are already called. Keep talking in the match chat.')),true;
+    }
     if(result.used)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You already called staff once in this match. You can call staff only once per match.')),true;
     if(result.notLive)return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Call staff works only while the match is being played. For anything else, open a ticket on the Support page.')),true;
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('Staff have been called. They will reply in the match chat.')),true;
@@ -1949,6 +2007,11 @@ async function handle(ctx){
   if(req.method==='POST'&&staffCallClose){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;const m=db.matches.find(x=>x.id===staffCallClose[1]);
     if(!m||!m.staffCall||!m.staffCall.open)return redirect(res,m?'/matches/'+m.id:'/admin'),true;
+    // The same two checks as every staff decision (staffMatchAction): never in a match you play
+    // in, never over a player ranked the same as you or higher.
+    const roles=require('./roles');
+    if(matchPlayerIds(m).includes(auth.user.id)&&!roles.isOwner(auth.user))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('You cannot close the staff call in a match you play in.')),true;
+    if(matchPlayerIds(m).some(uid=>uid!==auth.user.id&&!roles.canActOn(auth.user,db.users.find(u=>u.id===uid))))return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent('A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.')),true;
     m.staffCall.open=false;m.staffCall.closedAt=now();m.staffCall.closedByUserId=auth.user.id;
     addSystem(m,'Staff member @'+auth.user.username+' closed the staff call.','staff_close',auth.user.id);
     for(const uid of matchPlayerIds(m))notify(db,uid,'match_chat','Staff call closed','@'+auth.user.username+' closed the staff call in your match.','/matches/'+m.id);
@@ -2215,8 +2278,9 @@ async function handle(ctx){
         if(content.length>2000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Message is too long.')),true;
       }
     }catch(e){return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(e.message||'Attachment upload failed.')),true}
-    supportMessage(r,{user:auth.user,role:require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id?'staff':'user',content,attachments});
-    if(require('./roles').can(db,auth.user,'support')&&r.userId!==auth.user.id)notify(db,r.userId,'ticket_reply','Support replied','Staff replied to '+r.id+'.','/support/'+r.id);
+    const staffReply=require('./roles').can(db,auth.user,'support')&&!supportHelpers.isTicketOwner(r,auth.user);
+    supportMessage(r,{user:auth.user,role:staffReply?'staff':'user',content,attachments});
+    if(staffReply)notify(db,r.userId,'ticket_reply','Support replied','Staff replied to '+r.id+'.','/support/'+r.id);
     else for(const admin of require('./roles').staffWith(db,'support'))notify(db,admin.id,'ticket_reply','Player replied to support','@'+auth.user.username+' replied to '+r.id+'.','/support/'+r.id);
     audit(db,{actorUserId:auth.user.id,action:'support_reply',targetType:'support',targetId:r.id,meta:{attachmentCount:attachments.length}});saveDb(db);return redirect(res,'/support/'+r.id),true;
   }
@@ -2224,7 +2288,7 @@ async function handle(ctx){
   if(req.method==='POST'&&supportClaim){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;
     const r=db.supportRequests.find(x=>x.id===supportClaim[1]);
-    if(!r||supportHelpers.discordOnly(r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
+    if(!r||!supportHelpers.websiteAccess(db,auth.user,r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;
     const previousClaim=r.claimedByDiscordId||null;
     if(previousClaim&&previousClaim!==(auth.user.discordId||('web:'+auth.user.id))&&!require('./roles').can(db,auth.user,'ticket_takeover'))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Another staff member already claimed this ticket. Taking it over needs the Take over tickets permission.')),true;
     r.claimedByDiscordId=auth.user.discordId||('web:'+auth.user.id);
@@ -2266,7 +2330,7 @@ async function handle(ctx){
   const supportEmergency=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/emergency$/);
   if(req.method==='POST'&&supportEmergency){
     const auth=requireUser(req,res,db);if(!auth)return true;
-    const r=db.supportRequests.find(x=>x.id===supportEmergency[1]&&x.userId===auth.user.id&&!x.discordOnly);
+    const r=db.supportRequests.find(x=>x.id===supportEmergency[1]&&supportHelpers.isTicketOwner(x,auth.user));
     if(!r||!['resolved','closed'].includes(String(r.status||'').toLowerCase()))return redirect(res,'/support?msg='+encodeURIComponent('Emergency escalation is unavailable.')),true;
     const resolvedAt=new Date(r.resolvedAt||0).getTime();
     if(!Number.isFinite(resolvedAt)||resolvedAt<=0||Date.now()>resolvedAt+30000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('The 30-second Emergency Escalation window has expired. Use Request Reopen for normal follow-up.')),true;
@@ -2281,7 +2345,7 @@ async function handle(ctx){
   const supportCancel=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/cancel$/);
   if(req.method==='POST'&&supportCancel){
     const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportCancel[1]);
-    if(!r||r.userId!==auth.user.id||supportHelpers.discordOnly(r))return redirect(res,'/support'),true;
+    if(!r||!supportHelpers.isTicketOwner(r,auth.user))return redirect(res,'/support'),true;
     if(String(r.status)!=='open'||r.claimedByDiscordId)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A staff member already took this ticket, so it cannot be cancelled. Reply to them instead.')),true;
     r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory='Cancelled by player';r.resolutionReason='The player cancelled this ticket before staff claimed it.';r.cancelledByPlayerAt=now();r.discordStateVersion=Number(r.discordStateVersion||0)+1;
     supportMessage(r,{user:auth.user,role:'user',kind:'system',content:'Ticket cancelled by the player before it was claimed.'});
@@ -2292,6 +2356,28 @@ async function handle(ctx){
   const supportResolve=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/resolve$/);
   if(req.method==='POST'&&supportResolve){
     const auth=requirePermission(req,res,db,'support');if(!auth)return true;const r=db.supportRequests.find(x=>x.id===supportResolve[1]);if(!r||!supportHelpers.websiteAccess(db,auth.user,r)||!['open','escalated'].includes(String(r.status)))return redirect(res,'/admin/support'),true;const body=await parseBody(req),rawCategory=String(body.resolutionCategory||'').trim(),category=supportResolutionCategories.find(x=>x.toLowerCase()===rawCategory.toLowerCase()),reason=String(body.resolutionReason||'').trim();if(!category)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Choose a valid resolution category.')),true;if(reason.length<8||reason.length>1500)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('A clear resolution reason of 8–1500 characters is required.')),true;r.status='resolved';r.resolvedAt=now();r.resolvedByDiscordId=auth.user.discordId||null;r.resolutionCategory=category;r.resolutionReason=reason;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null;r.discordStateVersion=Number(r.discordStateVersion||0)+1;supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:'Ticket resolved — '+category+': '+reason});notify(db,r.userId,'ticket_resolved','Support ticket resolved',category+': '+reason,'/support/'+r.id);audit(db,{actorUserId:auth.user.id,action:'support_resolved',targetType:'support',targetId:r.id,after:{category,reason}});snapshotSupportTranscript(db,r);saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Ticket resolved with a recorded reason.')),true;
+  }
+  // Staff decide a player's reopen request on the website too (the same rules as the Discord
+  // review card). The decision reaches the Discord room as a system message and a state update,
+  // and TokenBlox Bot marks the Discord review card as decided (reopenRequest.discordReviewClosedAt).
+  const supportReopenDecision=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/reopen-(approve|deny)$/);
+  if(req.method==='POST'&&supportReopenDecision){
+    const auth=requirePermission(req,res,db,'support');if(!auth)return true;
+    const r=db.supportRequests.find(x=>x.id===supportReopenDecision[1]);
+    if(!r||!supportHelpers.websiteAccess(db,auth.user,r))return redirect(res,'/admin/support'),true;
+    if(r.reopenRequest?.status!=='pending')return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('There is no reopen request waiting for a decision.')),true;
+    if(supportHelpers.isTicketOwner(r,auth.user))return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Another staff member must decide your own reopen request.')),true;
+    const body=await parseBody(req),decision=supportReopenDecision[2]==='approve'?'approved':'denied',note=String(body.note||'').trim();
+    if(decision==='denied'&&note.length<5)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Give a short reason when denying a reopen request.')),true;
+    if(note.length>1000)return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Review note is too long.')),true;
+    const actorDiscordId=auth.user.discordId||('web:'+auth.user.id);
+    Object.assign(r.reopenRequest,{status:decision,reviewedByDiscordId:actorDiscordId,reviewedByUserId:auth.user.id,reviewedAt:now(),decisionNote:note||null});
+    if(decision==='approved'){r.status='open';r.claimClockAt=now();r.claimedByDiscordId=null;r.claimedAt=null;r.resolvedAt=null;r.resolvedByDiscordId=null;r.emergencyEscalatedAt=null;r.emergencyEscalatedByDiscordId=null}
+    supportMessage(r,{user:auth.user,role:'staff',kind:'system',content:decision==='approved'?'Reopen request approved by @'+auth.user.username+(note?': '+note:'.')+' The ticket is open again.':'Reopen request denied by @'+auth.user.username+': '+note});
+    r.discordStateVersion=Number(r.discordStateVersion||0)+1;r.discordQueueVersion=Number(r.discordQueueVersion||0)+1;r.updatedAt=now();
+    notify(db,r.userId,'ticket_reopen',decision==='approved'?'Reopen approved':'Reopen denied',decision==='approved'?'Your support ticket has been reopened.':('Your reopen request was denied: '+note),'/support/'+r.id);
+    audit(db,{actorUserId:auth.user.id,actorDiscordId:auth.user.discordId||null,action:'support_reopen_'+decision,targetType:'support',targetId:r.id,after:{note:note||null,source:'website'}});
+    saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent(decision==='approved'?'Reopen approved: the ticket is open again.':'Reopen request denied.')),true;
   }
   const transcript=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/transcript$/);
   if(req.method==='GET'&&transcript){
@@ -2342,7 +2428,7 @@ async function handle(ctx){
 
   const feedback=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/feedback$/);
   if(req.method==='POST'&&feedback){
-    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===feedback[1]&&x.userId===auth.user.id&&!x.discordOnly);if(!r||!['resolved','closed'].includes(String(r.status))||r.feedback)return redirect(res,'/support'),true;const body=await parseBody(req);r.feedback={resolved:String(body.resolved)==='yes',rating:[1,2,3,4,5].includes(Number(body.rating))?Number(body.rating):null,createdAt:now()};audit(db,{actorUserId:auth.user.id,action:'support_feedback',targetType:'support',targetId:r.id,after:r.feedback});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Thanks for the feedback.')),true;
+    const auth=requireUser(req,res,db);if(!auth)return true;const r=db.supportRequests.find(x=>x.id===feedback[1]&&supportHelpers.isTicketOwner(x,auth.user));if(!r||!['resolved','closed'].includes(String(r.status))||r.feedback)return redirect(res,'/support'),true;const body=await parseBody(req);r.feedback={resolved:String(body.resolved)==='yes',rating:[1,2,3,4,5].includes(Number(body.rating))?Number(body.rating):null,createdAt:now()};audit(db,{actorUserId:auth.user.id,action:'support_feedback',targetType:'support',targetId:r.id,after:r.feedback});saveDb(db);return redirect(res,'/support/'+r.id+'?msg='+encodeURIComponent('Thanks for the feedback.')),true;
   }
   const supportMessages=pathname.match(/^\/support\/(sup_[a-f0-9]+)\/messages$/);
   if(req.method==='GET'&&supportMessages){
@@ -2443,9 +2529,10 @@ async function handle(ctx){
     }else if(pathname==='/admin/shop/shuffle'){
       saved.shuffle=(Number(saved.shuffle)||0)+1;
     }else{
-      const items={},featured=[].concat(body.featured||[]).map(String);
+      const items={},kept={},featured=[].concat(body.featured||[]).map(String);
       for(const item of shop.ROTATION_TYPES.flatMap(t=>shop.catalog(t))){
-        if(item.hidden)continue;
+        // Hidden items are not on the form: they keep their saved status and price for when they come back.
+        if(item.hidden){const key=shop.itemKey(item);if(before.items[key])kept[key]=before.items[key];continue;}
         const key=shop.itemKey(item),status=String(body['status:'+key]||'rotation'),raw=String(body['price:'+key]??'').trim();
         if(!['always','rotation','off'].includes(status))return back('Unknown choice for '+item.name+'.');
         let priceCents=null;
@@ -2456,7 +2543,7 @@ async function handle(ctx){
       for(const t of shop.ROTATION_TYPES)if(Object.entries(items).filter(([k,v])=>k.startsWith(t+':')&&v.status==='always').length>shop.SHOP_SLOTS)return back('At most '+shop.SHOP_SLOTS+' items per tab can be always on sale.');
       if(pins.length>8)return back('Pin at most 8 featured items.');
       if(pins.some(k=>items[k]?.status==='off'))return back('An item that is off sale cannot be featured.');
-      saved.items=items;saved.featured=pins;
+      saved.items={...items,...kept};saved.featured=pins;
     }
     db.settings.shop={...(db.settings.shop||{}),rotation:saved};
     const after=shop.rotationSettings(db);
@@ -2748,6 +2835,8 @@ function staffDecideMatch(db,staff,m,outcome,reason){
   if(matchPlayerIds(m).some(uid=>uid!==staff.id&&!roles.canActOn(staff,db.users.find(u=>u.id===uid))))return {error:'A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.'};
   const before={status:m.status,winnerId:m.winnerId||null};
   const finished=['settled','cancelled','no_contest'].includes(m.status);
+  // An open case is decided by its owner only (an unowned case is claimed, a higher rank takes over).
+  if(!finished&&disputes.OPEN(m.case)){const who=disputes.ensureDecider(db,staff,m);if(who.error)return who;}
   if(finished){
     if(!roles.isOwner(staff))return {error:'This match is finished. Only the owner can change it.'};
     const r=changeMatchDecision(db,staff,m,outcome==='cancel'?'no_contest':outcome,reason);
@@ -2860,6 +2949,8 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     }
     case 'chat_restricted':case 'chat_restriction_lifted':
       if(!user)return {error:'Player not found.'};
+      // Only while the chat setting still holds what this decision set: a newer decision stays.
+      if((user.chatRestrictedUntil||null)!==(typeof event.after==='string'?event.after:null))return {error:'A newer decision changed this player\'s match chat since then, so it was not changed back. Change that decision instead.'};
       user.chatRestrictedUntil=typeof event.before==='string'?event.before:null;tellPlayer('Match chat changed by the owner',reason);return {ok:true,message:'Chat setting restored.'};
     case 'username_changed':{
       if(!user)return {error:'Player not found.'};const old=String(event.before||'');
@@ -2870,6 +2961,9 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
     }
     case 'account_standing_changed':
       if(!user)return {error:'Player not found.'};
+      // Only while the standing still is what this decision set: a newer decision (or the time
+      // limit ending) is never wiped out by undoing an older one.
+      if(moderation.standingKey(user.accountStanding)!==moderation.standingKey(a.standing)||(user.standingExpiresAt||null)!==(a.expiresAt||null))return {error:'The player\'s standing changed after this decision (a newer decision or the time limit ending), so it was not changed back. Change the newer decision instead.'};
       user.accountStanding=b.standing||'good';user.standingExpiresAt=b.expiresAt||null;user.standingReason=user.accountStanding==='good'?null:note;
       moderation.addHistory(user,{action:'standing',from:a.standing,to:user.accountStanding,reason:note,byUserId:owner.id});
       tellPlayer('Account standing changed by the owner',reason);return {ok:true,message:'Standing restored.'};
@@ -2878,7 +2972,12 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
       // Only fields that still hold what this decision set are put back.
       for(const f of ['profileHiddenAt','leaderboardHiddenAt'])if((user[f]||null)===(a[f]||null))user[f]=b[f]||null;
       if(event.action==='admin_user_ban'&&user.bannedAt&&user.bannedAt===a.bannedAt){user.bannedAt=null;user.bannedByUserId=null;user.banReason=null;db.bannedIps=(db.bannedIps||[]).filter(x=>x.userId!==user.id);}
-      if(event.action==='admin_user_unban'&&!user.bannedAt){user.bannedAt=b.bannedAt||now();user.banReason=note;db.sessions=db.sessions.filter(x=>x.userId!==user.id);}
+      if(event.action==='admin_user_unban'&&!user.bannedAt){
+        user.bannedAt=b.bannedAt||now();user.bannedByUserId=owner.id;user.banReason=note;db.sessions=db.sessions.filter(x=>x.userId!==user.id);
+        // The unblock lifted the IP bans too: put them back for the player's known public addresses, as a block does.
+        const security=require('./security');db.bannedIps=Array.isArray(db.bannedIps)?db.bannedIps:[];
+        for(const ip of new Set([...(user.knownIps||[]),user.lastIp].filter(ip=>ip&&!security.isPrivateAddress(ip))))if(!db.bannedIps.some(x=>x.ip===ip&&x.userId===user.id))db.bannedIps.push({id:id('ban'),ip,userId:user.id,createdByUserId:owner.id,createdAt:now()});
+      }
       tellPlayer('Account changed by the owner',reason);return {ok:true,message:'Account restored to how it was.'};
     case 'profile_cosmetic_granted':case 'profile_cosmetic_revoked':{
       if(!user)return {error:'Player not found.'};const field=cosmeticField[a.type||b.type];const item=a.item||b.item;

@@ -134,7 +134,7 @@ async function handle(ctx) {
       if (r.error) {
         console.error('[plisio] invoice for ' + order.id + ' failed: ' + r.error);
         await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (!o) return; o.plisioError = { at: new Date().toISOString(), message: String(r.error).slice(0, 300) }; saveDb(d); });
-        return back('The crypto payment page could not be opened. Nothing was charged. Try again in a minute, or contact Support if it keeps happening.');
+        return back('The crypto payment page could not be opened. No payment has been confirmed for this order. Try again in a minute, or contact Support if it keeps happening.');
       }
       const url2 = await require('./security').serialize(async () => {
         const { live: d, o } = fresh(); if (!o) return r.invoiceUrl;
@@ -167,7 +167,7 @@ async function handle(ctx) {
     invoiceInFlight.add(order.id);
     let r;
     try { r = await paydo.createInvoice(order); } finally { invoiceInFlight.delete(order.id); }
-    if (r.error) { console.error('[paydo]', r.error); return back('The payment page could not be opened. Nothing was charged. Try again in a minute, or contact Support if it keeps happening.'); }
+    if (r.error) { console.error('[paydo]', r.error); return back('The payment page could not be opened. No payment has been confirmed for this order. Try again in a minute, or contact Support if it keeps happening.'); }
     const invoiceId = await require('./security').serialize(async () => {
       const { live, o } = fresh(); if (!o) return r.invoiceId;
       if (!o.providerInvoiceId) { o.providerInvoiceId = r.invoiceId; o.invoiceCreatedAt = new Date().toISOString(); saveDb(live); }
@@ -176,6 +176,10 @@ async function handle(ctx) {
     return redirect(res, paydo.checkoutUrl(invoiceId)), true;
   }
 
+  if (pathname === '/wallet/orders' && req.method === 'GET') {
+    const auth = requireUser(req, res, db); if (!auth) return true;
+    return send(res, 200, views.ordersPage(db, auth.user)), true;
+  }
   const orderView = pathname.match(/^\/wallet\/orders\/(ord_[a-f0-9]{16})$/);
   if (orderView && req.method === 'GET') {
     const auth = requireUser(req, res, db); if (!auth) return true;

@@ -263,14 +263,26 @@ function normalizeDb(db) {
     if (!user.referralCode) user.referralCode = ('TB' + String(user.id || '').replace(/[^a-z0-9]/gi,'').slice(-6) + crypto.createHash('sha1').update(String(user.id || '')).digest('hex').slice(0,4)).toUpperCase();
   }
 
+  let usersByDiscordId = null;
   for (const request of db.supportRequests) {
     if (!Array.isArray(request.messages)) request.messages = [];
-    // Owner decision (October 2026): tickets opened in Discord that are not matchmaking tickets
-    // are Discord-only and never shown on the website (lib/support.js discordOnly).
-    if (request.discordOnly === undefined) {
-      const initial = request.messages.find((m) => m.kind === 'initial');
-      request.discordOnly = Boolean(initial && initial.source === 'discord' && !require('./support').syncedCategory(request.category));
+    // Every ticket is synced with the website now (owner decision, October 2026): the old
+    // Discord-only marker is dropped, and a ticket opened in Discord by a player who has a
+    // website account belongs to that account (lib/support.js attachTicketsToAccount).
+    if ('discordOnly' in request) delete request.discordOnly;
+    if (!request.userId && request.discordUserId) {
+      if (!usersByDiscordId) { usersByDiscordId = new Map(); for (const u of db.users) if (u.discordId) usersByDiscordId.set(String(u.discordId), u); }
+      const owner = usersByDiscordId.get(String(request.discordUserId));
+      if (owner) {
+        request.userId = owner.id;
+        for (const message of request.messages) if (!message.authorUserId && message.authorRole === 'user' && String(message.authorDiscordId || '') === String(owner.discordId)) message.authorUserId = owner.id;
+      }
     }
+    // A reopen request decided on its Discord card before the website could decide them (only
+    // website decisions carry reviewedByUserId): the bot already updated that card, so it is
+    // never queued for a "decided on the website" card update.
+    const rr = request.reopenRequest;
+    if (rr && rr.status !== 'pending' && rr.discordReviewMessageId && !rr.discordReviewClosedAt && !rr.reviewedByUserId) rr.discordReviewClosedAt = rr.reviewedAt || new Date(0).toISOString();
     if (!request.status) request.status = 'open';
     if (request.status === 'closed') request.status = 'resolved';
     if (!request.discordChannelId && request.discordThreadId) request.discordChannelId = request.discordThreadId;
@@ -452,10 +464,32 @@ function restoreFromBackup(reason) {
       const raw = require('zlib').gunzipSync(fs.readFileSync(path.join(security.backupDir(), b.name)));
       const parsed = JSON.parse(raw.toString('utf8'));
       if (!parsed || !Array.isArray(parsed.users)) continue;
-      parsed.securityState = { ...(parsed.securityState || {}), restoredFrom: { backup: b.name, reason, at: now() } };
+      const restoredFrom = { backup: b.name, reason, at: now() };
+      // The uploaded files of the same backup (missing or changed ones only; newer files stay).
+      // Checked before anything is written: a file list naming a path outside the upload
+      // folders is refused and the files are left as they are.
+      let files = null;
+      try {
+        const list = security.backupManifestFor(path.join(security.backupDir(), b.name));
+        files = list && fs.existsSync(list) ? security.readBackupManifest(list) : null;
+      } catch (err) { restoredFrom.filesError = String(err.message || err).slice(0, 200); }
+      parsed.securityState = { ...(parsed.securityState || {}), restoredFrom };
       if (fs.existsSync(DB_FILE)) fs.copyFileSync(DB_FILE, DB_FILE + '.broken-' + Date.now());
+      // A deliberate reset (as scripts/restore-backup.js does): the older ledger in the backup is
+      // expected, so the saved ledger head goes and the next save writes a fresh one. The owner is
+      // told through db_restored (critical); there is no false "ledger looks edited" alert, so
+      // Token actions are not paused automatically (the owner can pause them in Admin -> Platform).
+      // Cleared before the restored file is written: a crash in between leaves the broken file
+      // (restored again on the next start), never a restored ledger with the newer head.
+      security.clearLedgerHead();
+      if (files) {
+        try {
+          const r = security.restoreBackupFiles(path.join(security.backupDir(), b.name), { files });
+          restoredFrom.files = { total: r.total, written: r.written, unchanged: r.unchanged, missing: r.missing.length, skipped: r.skipped.length };
+        } catch (err) { restoredFrom.filesError = String(err.message || err).slice(0, 200); }
+      }
       writeDbFile(JSON.stringify(parsed, null, 2));
-      console.error('[store] db.json was ' + reason + '; restored from backup ' + b.name);
+      console.error('[store] db.json was ' + reason + '; restored from backup ' + b.name + (restoredFrom.files ? ' (' + restoredFrom.files.written + ' uploaded files written back)' : ''));
       return parsed;
     } catch (err) {
       console.error('[store] backup ' + b.name + ' could not be read:', err.message);
@@ -523,7 +557,14 @@ function shadowCheck() {
 let liveDb = null;
 let liveDbMtimeMs = 0;
 
+// An action cut off by the one-at-a-time lock (security.serialize) may not touch the database
+// again: its changes were dropped and the next action is already running.
+function refuseAbandoned() {
+  const task = require('./security').currentTask();
+  if (task && task.abandoned) throw Object.assign(new Error('This action took too long and was stopped. Nothing it changed was saved; please try again.'), { code: 'ACTION_ABANDONED', status: 503 });
+}
 function loadDb() {
+  refuseAbandoned();
   ensureDb();
   const mtimeMs = fs.statSync(DB_FILE).mtimeMs;
   if (liveDb && mtimeMs === liveDbMtimeMs) return liveDb;
@@ -552,9 +593,14 @@ function saveStats() {
 }
 
 function saveDb(db) {
+  refuseAbandoned();
   const startedAt = process.hrtime.bigint();
   ensureDb();
   const data = normalizeDb(db);
+  // A ledger that no longer continues the saved head (db.json swapped for an older copy) is
+  // recorded as ledger_tampered in this save; writeLedgerHead below then moves the head to the
+  // current end and keeps the departure until the owner accepts it (lib/security.js).
+  try { require('./security').guardLedgerHead(data); } catch {}
   // With PostgreSQL switched on (FINANCE_DATABASE_URL), money changes are committed there
   // first; if the database refuses, nothing is written and the request's changes are dropped.
   try { require('./financeStore').commit(data); } catch (err) { discardUncommitted(); throw err; }
@@ -595,6 +641,7 @@ function saveSoon(delayMs = SAVE_SOON_MS) {
   saveSoonTimer = setTimeout(flushSaveSoon, delayMs);
   if (saveSoonTimer.unref) saveSoonTimer.unref();
 }
+function saveSoonPending() { return Boolean(saveSoonTimer); }
 function flushSaveSoon() {
   if (!saveSoonTimer) return Promise.resolve();
   clearTimeout(saveSoonTimer);
@@ -828,6 +875,15 @@ function matchesByUser(db) {
   });
 }
 function matchesOf(db, userId) { return matchesByUser(db).get(userId) || []; }
+// A tournament's matches (same order as db.matches). A match never changes tournament.
+const tournamentMatchIndexes = new WeakMap();
+function matchesOfTournament(db, tournamentId) {
+  return savedIndex(tournamentMatchIndexes, db.matches || [], (list) => {
+    const map = new Map();
+    for (const m of list) if (m && m.tournamentId) pushTo(map, m.tournamentId, m);
+    return map;
+  }).get(tournamentId) || [];
+}
 
 // A player's ledger entries (same order as db.ledger). The ledger is append-only and sealed.
 const ledgerIndexes = new WeakMap();
@@ -977,4 +1033,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, saveSoonPending, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, matchesOfTournament, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

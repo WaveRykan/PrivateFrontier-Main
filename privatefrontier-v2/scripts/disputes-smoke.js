@@ -50,9 +50,9 @@ const ledgerOf = (db, m, type) => db.ledger.filter((e) => e.matchId === m.id && 
 const notes = (db, uid, type) => (db.notifications || []).filter((n) => n.userId === uid && (!type || n.type === type));
 
 // The real route handler with a fake request: returns { location, msg, status, body }.
-async function call(db, actor, method, pathname, body = {}, { multipart = null } = {}) {
+async function call(db, actor, method, pathname, body = {}, { multipart = null, headers = {} } = {}) {
   const out = {};
-  const req = { method, headers: multipart ? { 'content-type': 'multipart/form-data; boundary=' + multipart.boundary } : {}, preReadBody: multipart ? multipart.body : null, socket: {} };
+  const req = { method, headers: { ...headers, ...(multipart ? { 'content-type': 'multipart/form-data; boundary=' + multipart.boundary } : {}) }, preReadBody: multipart ? multipart.body : null, socket: {} };
   const res = new (require('stream').PassThrough)();
   res.writeHead = (st, h) => { out.status = st; out.headers = h; }; res.resume();
   const ctx = {
@@ -383,6 +383,25 @@ test('penalties for false claims use the existing standings and permissions', as
   assert.match(r3.msg, /Penalty issued/); assert.equal(U(db, 'usr_2').accountStanding, 'restricted');
 });
 
+test('case penalties follow the same conflict rules as every other case tool', async () => {
+  // A Moderator who plays in the match cannot penalise her opponent.
+  const db = seed(), mia = U(db, 'usr_8');
+  const m = _test.createMatch(db, mia, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100 }).match;
+  m.joinerId = 'usr_1'; m.joinerPlayerIds = ['usr_1']; m.status = 'staff_review';
+  disputes.openCase(db, m, 'both_defeat');
+  const r = await call(db, mia, 'POST', '/admin/disputes/' + m.id + '/penalty', { userId: 'usr_1', kind: 'restricted', reason: 'False victory claim' });
+  assert.match(r.msg, /play in/); assert.equal(U(db, 'usr_1').accountStanding, 'good'); assert.equal((m.case.penalties || []).length, 0);
+  // Staff cannot penalise anyone in a match where another player is ranked the same or higher.
+  const db2 = seed();
+  const m2 = _test.createMatch(db2, U(db2, 'usr_1'), { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 100 }).match;
+  m2.joinerId = 'usr_8'; m2.joinerPlayerIds = ['usr_8']; m2.status = 'staff_review';
+  disputes.openCase(db2, m2, 'both_defeat');
+  const r2 = await call(db2, U(db2, 'usr_7'), 'POST', '/admin/disputes/' + m2.id + '/penalty', { userId: 'usr_1', kind: 'warning', reason: 'False victory claim' });
+  assert.match(r2.msg, /ranked the same/); assert.equal(U(db2, 'usr_1').accountStanding, 'good');
+  const r3 = await call(db2, U(db2, 'usr_9'), 'POST', '/admin/disputes/' + m2.id + '/penalty', { userId: 'usr_1', kind: 'warning', reason: 'False victory claim' });
+  assert.match(r3.msg, /Penalty issued/, 'the Admin can'); assert.equal(U(db2, 'usr_1').accountStanding, 'warning');
+});
+
 test('a staff call open at the result deadline becomes a staff case instead of a win', async () => {
   const db = seed(); const m = live(db);
   await report(db, 'usr_1', m, 'victory', 'score');
@@ -406,6 +425,29 @@ test('matches already waiting for staff get a case; a case closes whoever decide
   const boss = U(db, 'usr_9');
   assert.ok(_test.staffDecideMatch(db, boss, m, 'award_creator', 'Checked the replay').ok);
   assert.equal(m.case.status, 'resolved'); assert.equal(m.case.decision.byUserId, boss.id);
+});
+
+test('Admin → Matches decides an open case only as its decider (claim, owner or a higher-ranked take-over)', async () => {
+  const db = seed(); const m = live(db);
+  await report(db, 'usr_1', m, 'victory', 'score'); await report(db, 'usr_2', m, 'victory', 'score');
+  for (const id of ['usr_7', 'usr_8']) U(db, id).permissionOverrides = { grant: ['match_control'], deny: [] };
+  assert.ok(disputes.claim(db, U(db, 'usr_6'), m).ok);
+  const decide = (d, who, mm, outcome) => call(d, U(d, who), 'POST', '/admin/matches/' + mm.id + '/decide', { outcome, reason: 'Bravo sent better proof' });
+  for (const outcome of ['award_joiner', 'cancel']) {
+    const r = await decide(db, 'usr_7', m, outcome);
+    assert.match(r.msg, /handled by @StaffTia/, 'another Staff member owns the case: ' + outcome);
+    assert.equal(m.status, 'disputed'); assert.ok(!m.case.decision); assert.equal(m.case.ownerId, 'usr_6');
+  }
+  const r = await decide(db, 'usr_8', m, 'award_joiner');
+  assert.match(r.msg, /Win given/);
+  assert.equal(m.status, 'settled'); assert.equal(m.winnerId, 'usr_2');
+  assert.equal(m.case.ownerId, 'usr_8', 'the Moderator took the case over first'); assert.equal(m.case.decision.byUserId, 'usr_8');
+  // An unowned case is claimed by the staff member who decides it.
+  const db2 = seed(); const m2 = live(db2);
+  await report(db2, 'usr_1', m2, 'victory', 'score'); await report(db2, 'usr_2', m2, 'victory', 'score');
+  U(db2, 'usr_7').permissionOverrides = { grant: ['match_control'], deny: [] };
+  assert.match((await decide(db2, 'usr_7', m2, 'award_creator')).msg, /Win given/);
+  assert.equal(m2.case.ownerId, 'usr_7'); assert.equal(m2.case.decision.byUserId, 'usr_7'); assert.equal(m2.case.status, 'resolved');
 });
 
 test('tournament matches: a dispute holds the bracket; only the decision moves it', async () => {
@@ -544,6 +586,27 @@ test('ready timer (4 minutes): an unready joining side is removed, refunded and 
   applyDeadlines(db4, m4); assert.equal(m4.status, 'cancelled', 'tournament ready expiry is unchanged');
 });
 
+test('Leave after the ready timer ended counts the no-show first, as Ready and Join do', async () => {
+  const readyMatch = (db, expires) => {
+    const m = _test.createMatch(db, U(db, 'usr_1'), { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 500 }).match;
+    m.joinerId = 'usr_2'; m.joinerPlayerIds = ['usr_2']; m.status = 'ready'; m.readyUserIds = ['usr_1']; m.readyExpiresAt = expires;
+    appendLedger(db, { legacySeed: true, userId: 'usr_2', amountCents: -500, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+    return m;
+  };
+  const leave = (db, m) => call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/cancel-before-start');
+  // The timer ended 2 seconds ago and nothing has run applyDeadlines yet.
+  const db = seed(), m = readyMatch(db, ago(2000)), bravo = userBalance(db, 'usr_2');
+  assert.match((await leave(db, m)).msg, /can no longer be cancelled/);
+  assert.equal(m.status, 'waiting'); assert.ok(!m.joinerId);
+  assert.equal(require('../lib/progression').reliability(db, 'usr_2').noShows, 1, 'counts as a no-show');
+  assert.ok((db.auditLog || []).some((a) => a.action === 'match_ready_kick' && a.targetId === m.id) && !(db.auditLog || []).some((a) => a.action === 'match_left_before_start'));
+  assert.equal(userBalance(db, 'usr_2'), bravo + 500, 'the entry still comes back');
+  // Leaving before the timer ends is still a plain leave.
+  const db2 = seed(), m2 = readyMatch(db2, ahead(5000));
+  assert.match((await leave(db2, m2)).msg, /You left/);
+  assert.equal(require('../lib/progression').reliability(db2, 'usr_2').noShows, 0, 'leaving in time is not a no-show');
+});
+
 test('Join Server: this match\'s own valid link for its players; red and disabled without one', async () => {
   const room = async (db, m, who) => (await call(db, U(db, who), 'GET', '/matches/' + m.id)).body;
   const joinBox = (html) => (/<div class="mr-join[\s\S]*?(?:<\/p><\/div>|hidden><\/div>)/.exec(html) || [''])[0];
@@ -580,6 +643,7 @@ test('Join Server: this match\'s own valid link for its players; red and disable
   m.status = 'waiting'; { const w = await room(db, m, 'usr_1'); assert.ok(!/class="mr-join[ "]/.test(w) && !/Use Join Server/.test(w), 'not while waiting for an opponent'); }
   m.status = 'settled'; assert.ok(!/class="mr-join[ "]/.test(await room(db, m, 'usr_2')), 'not after the match');
   m.status = 'active'; assert.ok(/class="mr-join"/.test(await room(db, m, 'usr_2')), 'shown while live');
+  { const live = await room(db, m, 'usr_2'); const at = live.indexOf('class="mr-join-top"'); assert.ok(at > 0 && at < live.indexOf('class="mr-progress') && at < live.indexOf('class="mr-teams"') && !/class="mr-next-actions">[^]*?class="mr-join[ "]/.test(live.slice(live.indexOf('id="match-controls"'))), 'Join Server sits at the top of the room, above the progress line and the teams, not in the bottom controls'); }
   Object.assign(m, { tournamentId: 'trn_x', source: 'tournament', hostUserId: null });
   assert.ok(!/class="mr-join[ "]/.test(await room(db, m, 'usr_2')), 'not for a tournament match without a picked host');
   Object.assign(m, { hostUserId: 'usr_1', hostServerUrl: 'https://www.roblox.com/games/1001?privateServerLinkCode=TRNHOST01' });
@@ -593,6 +657,136 @@ test('review fixes: an invalid saved link still alerts; How it works opens like 
   assert.equal(v9.regularHostLinkWatch(db2), true, 'a saved link that is not a valid server link counts as missing');
   const onboarding = require('../lib/onboarding'), countries = require('../lib/countries');
   assert.ok(onboarding.setupAllowed('/how-it-works') && countries.siteAllowedPath('/how-it-works'), 'How it works opens like the other Legal tabs');
+});
+
+// ---- Bug fixes (match area) ----
+const heldOf = (db, m, uid) => 0 - db.ledger.filter((e) => e.matchId === m.id && e.userId === uid && ['match_lock', 'match_refund'].includes(e.type)).reduce((s, e) => s + e.amountCents, 0);
+const ledgerTotal = (db) => db.ledger.reduce((s, e) => s + Number(e.amountCents || 0), 0);
+
+test('a 2v2 side that left before the start and joins again pays every entry again', async () => {
+  const db = seed(), a = U(db, 'usr_1'), totalBefore = ledgerTotal(db);
+  const m = _test.createMatch(db, a, { mode: '2v2', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 1000, platformPreference: 'both', visibility: 'public', spectatorVisible: '1', rosterChoice: 'team_a|usr_2', teammateEntry: 'split' }).match;
+  const go = (who, what, body = {}) => call(db, U(db, who), 'POST', '/matches/' + m.id + '/' + what, body);
+  assert.match((await go('usr_3', 'join', { rosterChoice: 'team_b|usr_4' })).msg, /Joined/);
+  await go('usr_4', 'ready');
+  assert.equal(heldOf(db, m, 'usr_4'), 1000, 'the teammate pays on Ready');
+  assert.match((await go('usr_3', 'cancel-before-start')).msg, /You left/);
+  assert.equal(heldOf(db, m, 'usr_4'), 0, 'entry returned when the side leaves');
+  assert.equal(_test.hasEntryLock(db, m.id, 'usr_4'), false, 'a returned entry no longer counts as paid');
+  assert.match((await go('usr_3', 'join', { rosterChoice: 'team_b|usr_4' })).msg, /Joined/);
+  await go('usr_4', 'ready');
+  for (const uid of ['usr_1', 'usr_2', 'usr_3']) await go(uid, 'ready');
+  assert.equal(m.status, 'active');
+  assert.deepEqual(['usr_1', 'usr_2', 'usr_3', 'usr_4'].map((uid) => heldOf(db, m, uid)), [1000, 1000, 1000, 1000], 'every player pays their own entry');
+  assert.equal(_test.settle(db, m, 'usr_1', 'players', 'test'), true);
+  assert.deepEqual([m.prizeCents, m.feeCents], [3600, 400]);
+  assert.equal(ledgerTotal(db), totalBefore, 'entries, prize and fee balance: no Tokens created or lost');
+});
+
+test('a public match with spectators off can be opened by a possible opponent while it waits', async () => {
+  const db = seed(), a = U(db, 'usr_1');
+  const m = _test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryPreset: 'free', platformPreference: 'both', visibility: 'public' }).match;
+  assert.equal(m.spectatorVisible, false);
+  let r = await call(db, U(db, 'usr_2'), 'GET', '/matches/' + m.id);
+  assert.equal(r.status, 200); assert.match(r.body, /Join match/);
+  r = await call(db, U(db, 'usr_2'), 'GET', '/matches/' + m.id + '/live');
+  assert.equal(r.status, 200);
+  assert.match((await call(db, U(db, 'usr_2'), 'POST', '/matches/' + m.id + '/join', {})).msg, /Joined/);
+  r = await call(db, U(db, 'usr_3'), 'GET', '/matches/' + m.id);
+  assert.equal(r.status, 403, 'once it has an opponent, spectators off keeps watchers out');
+  r = await call(db, U(db, 'usr_3'), 'GET', '/matches/' + m.id + '/live');
+  assert.equal(r.status, 403);
+  const p = _test.createMatch(db, U(db, 'usr_4'), { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryPreset: 'free', platformPreference: 'both', visibility: 'private' }).match;
+  assert.equal((await call(db, U(db, 'usr_5'), 'GET', '/matches/' + p.id)).status, 403, 'a private match still needs its code');
+});
+
+test('staff who play cannot close the staff call in their match, nor over a player of their rank', async () => {
+  const db = seed(), a = U(db, 'usr_1');
+  const m = _test.createMatch(db, a, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 500 }).match;
+  m.joinerId = 'usr_7'; m.joinerPlayerIds = ['usr_7'];
+  appendLedger(db, { legacySeed: true, userId: 'usr_7', amountCents: -500, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+  m.status = 'active'; m.startedAt = ago(3 * MIN); m.resultAvailableAt = ago(MIN); m.readyUserIds = ['usr_1', 'usr_7'];
+  await report(db, 'usr_7', m, 'victory', 'score');
+  assert.equal(m.status, 'confirming');
+  await call(db, a, 'POST', '/matches/' + m.id + '/call-staff', { reason: 'cheating', details: 'They used exploits all game' });
+  assert.equal(m.staffCall.open, true);
+  let r = await call(db, U(db, 'usr_7'), 'POST', '/matches/' + m.id + '/staff-call/close');
+  assert.match(r.msg, /match you play in/); assert.equal(m.staffCall.open, true);
+  r = await call(db, U(db, 'usr_6'), 'POST', '/matches/' + m.id + '/staff-call/close');
+  assert.match(r.msg, /ranked the same as you or higher/); assert.equal(m.staffCall.open, true);
+  assert.ok(!(await call(db, U(db, 'usr_7'), 'GET', '/matches/' + m.id)).body.includes('/staff-call/close'), 'no Close staff call button for staff who play');
+  assert.ok((await call(db, U(db, 'usr_8'), 'GET', '/matches/' + m.id)).body.includes('/staff-call/close'), 'other staff still get it');
+  m.reportAnswerBy = ago(1000);
+  applyDeadlines(db, m);
+  assert.equal(m.status, 'staff_review', 'the open call sends the match to staff, the one-sided report does not win');
+  assert.equal(m.winnerId || null, null);
+  r = await call(db, U(db, 'usr_8'), 'POST', '/matches/' + m.id + '/staff-call/close');
+  assert.match(r.msg, /Staff call closed/); assert.equal(m.staffCall.open, false);
+});
+
+test('Call staff while staff are already called follows the chat rules', async () => {
+  const db = seed(), m = live(db), b = U(db, 'usr_2');
+  await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/call-staff', { reason: 'cheating', details: 'They used exploits all game' });
+  assert.equal(m.staffCall.open, true);
+  const mine = () => (m.chat || []).filter((x) => x.userId === 'usr_2').length;
+  b.chatRestrictedUntil = ahead(60 * MIN);
+  for (let i = 0; i < 3; i++) assert.match((await call(db, b, 'POST', '/matches/' + m.id + '/call-staff', { reason: 'other', details: 'restricted message ' + i })).msg, /restricted/);
+  assert.equal(mine(), 0, 'nothing is posted while the chat is restricted');
+  b.chatRestrictedUntil = null;
+  for (let i = 0; i < 8; i++) await call(db, b, 'POST', '/matches/' + m.id + '/call-staff', { reason: 'other', details: 'more details ' + i });
+  assert.equal(mine(), 6, 'at most 6 messages per 10 seconds, as in the chat');
+});
+
+test('Quick Match sends the request, so a cash-prize Quick Match passes the country check', async () => {
+  const fa = require('../lib/financeAdmin'), journal = require('../lib/journal'), terms = require('../lib/terms');
+  const saved = { active: fa.realMoneyActive, edge: process.env.CF_EDGE_SECRET };
+  process.env.CF_EDGE_SECRET = 'smoke-edge-secret-0123456789abcdef';
+  fa.realMoneyActive = () => true; // stands in for "real money is switched on"
+  try {
+    const db = seed(); db.settings.finance.legacyTokensUsable = false;
+    journal.post(db, { kind: 'test_owner_capital', lines: [{ account: 'provider:testpay:settled', currency: 'USD', amount: 1000000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -1000000 }] });
+    journal.post(db, { kind: 'test_cash', lines: [{ account: 'provider:testpay:settled', currency: 'USD', amount: 5000 }, { account: 'player:usr_1:cash:available', currency: 'USD', amount: -5000 }] });
+    db.settings.countries = { byCountry: { US: { cash_match: true } } };
+    const a = U(db, 'usr_1'); a.residency = { code: 'US' };
+    const headers = { 'x-tokenblox-edge': process.env.CF_EDGE_SECRET, 'cf-ipcountry': 'US' };
+    terms.accept(db, a, 'cash', { headers, socket: {} });
+    a.lastMatchSettings = { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: '5', entryCents: 500, free: false, platformPreference: 'both', strictPlatformLock: false, visibility: 'public', spectatorVisible: true, rosterChoice: null };
+    const blocked = await call(db, a, 'POST', '/matches/quick', {});
+    assert.match(blocked.msg, /confirm your country/, 'control: without a verified country the check refuses');
+    const r = await call(db, a, 'POST', '/matches/quick', {}, { headers });
+    assert.match(r.msg, /Quick Match created/);
+    const m = db.matches.find((x) => x.creatorId === a.id && x.status === 'waiting');
+    assert.equal(m && m.prizeCurrency, 'USD');
+  } finally {
+    fa.realMoneyActive = saved.active;
+    if (saved.edge === undefined) delete process.env.CF_EDGE_SECRET; else process.env.CF_EDGE_SECRET = saved.edge;
+  }
+});
+
+test('joining a free 2v2 ignores Cover, and its join form has no Split / Cover choice', async () => {
+  const db = seed(), a = U(db, 'usr_1');
+  const base = { mode: '2v2', region: 'EU', ruleset: 'Standard', firstTo: 5, platformPreference: 'both', visibility: 'public', spectatorVisible: '1', rosterChoice: 'team_a|usr_2' };
+  const m = _test.createMatch(db, a, { ...base, entryPreset: 'free' }).match;
+  const page = await call(db, U(db, 'usr_3'), 'GET', '/matches/' + m.id);
+  assert.match(page.body, /name="rosterChoice"/); assert.ok(!/name="teammateEntry"/.test(page.body), 'no Split / Cover on a free match');
+  assert.match((await call(db, U(db, 'usr_3'), 'POST', '/matches/' + m.id + '/join', { rosterChoice: 'team_b|usr_4', teammateEntry: 'cover' })).msg, /Joined/);
+  assert.equal(Object.keys(m.coveredBy || {}).length, 0, 'nobody is covered');
+  assert.ok(!(m.events || []).some((e) => e.type === 'cover'));
+  assert.ok(!(db.notifications || []).some((n) => n.userId === 'usr_4' && /entry is covered/i.test(n.title)));
+  const db2 = seed(), paid = _test.createMatch(db2, U(db2, 'usr_1'), { ...base, entryCents: 100 }).match;
+  assert.match((await call(db2, U(db2, 'usr_3'), 'GET', '/matches/' + paid.id)).body, /name="teammateEntry"/, 'a paid 2v2 still offers it');
+});
+
+test('a refused chat upload leaves no file behind', async () => {
+  const db = seed(), m = live(db), dir = path.join(DATA_DIR, 'uploads');
+  const files = () => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
+  const before = files();
+  const send = (fields) => call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/chat', {}, { multipart: multipartBody(fields, [{ name: 'proof.png', mime: 'image/png', data: PNG }]) });
+  assert.match((await send({ message: 'x'.repeat(600) })).msg, /1–500 characters/);
+  assert.deepEqual(files(), before, 'too long: nothing written');
+  for (let i = 0; i < 6; i++) await call(db, U(db, 'usr_1'), 'POST', '/matches/' + m.id + '/chat', { message: 'message ' + i });
+  assert.match((await send({ message: 'one more' })).msg, /Slow down/);
+  assert.deepEqual(files(), before, 'slow down: nothing written');
 });
 
 (async () => {

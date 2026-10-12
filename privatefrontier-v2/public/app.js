@@ -164,12 +164,20 @@
     return preset === 'custom' ? Math.round(Number(form.amountTokens.value || 0) * 100) : Number(preset || 0);
   }
   async function confirmTip(username, cents) {
-    tipShell(username, `<div class="tb-confirm"><h3>Are you sure?</h3><p>Send <b>${tokens(cents)} Token${cents === 100 ? '' : 's'}</b> to <b>@${esc(username)}</b>? Tips cannot be undone.</p><p class="tb-tip-error" hidden></p><div class="tb-tip-actions"><button class="button secondary" type="button" data-close>Cancel</button><button class="button tip" type="button" data-send-tip="${esc(username)}" data-cents="${cents}">${coin} Tip</button></div></div>`);
+    tipShell(username, `<div class="tb-confirm"><h3>Are you sure?</h3><p>Send <b>${tokens(cents)} Token${cents === 100 ? '' : 's'}</b> to <b>@${esc(username)}</b>? Tips cannot be undone.</p><label class="check-inline tip-final"><input type="checkbox" name="acceptFinal" value="1" data-tip-final><span>I understand tips are final and can't be refunded.</span></label><p class="tb-tip-error" hidden></p><div class="tb-tip-actions"><button class="button secondary" type="button" data-close>Cancel</button><button class="button tip" type="button" data-send-tip="${esc(username)}" data-cents="${cents}">${coin} Tip</button></div></div>`);
   }
   async function sendTip(username, cents, button) {
+    // Owner decision: a tip is only sent after the player ticks that tips are final.
+    const final = dialog.querySelector('[data-tip-final]');
+    if (!final || !final.checked) {
+      const box = dialog.querySelector('.tb-tip-error');
+      if (box) { box.textContent = 'Tick "I understand tips are final and can\'t be refunded" to send a tip.'; box.hidden = false; }
+      final?.focus();
+      return;
+    }
     button.disabled = true;
     if (!button.dataset.requestKey) button.dataset.requestKey = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/[^a-z0-9]/gi, '');
-    const body = new URLSearchParams({ username, amountPreset: 'custom', amountTokens: String(cents / 100), requestKey: button.dataset.requestKey });
+    const body = new URLSearchParams({ username, amountPreset: 'custom', amountTokens: String(cents / 100), acceptFinal: '1', requestKey: button.dataset.requestKey });
     try {
       const res = await fetch('/wallet/tip', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } });
       const data = await res.json().catch(() => ({}));
@@ -190,6 +198,7 @@
     if (send) sendTip(send.dataset.sendTip, Number(send.dataset.cents), send);
   });
   document.addEventListener('change', (e) => {
+    if (e.target.matches('[data-tip-final]') && e.target.checked) { const box = dialog?.querySelector('.tb-tip-error'); if (box) box.hidden = true; }
     const form = e.target.closest('[data-tip-form]');
     if (form) form.querySelector('[data-tip-custom]').hidden = form.querySelector('input[name=amountPreset]:checked')?.value !== 'custom';
   });
@@ -252,6 +261,8 @@
     wrap.className = 'pf-select';
     sel.parentNode.insertBefore(wrap, sel);
     wrap.appendChild(sel);
+    // The real select stays in the form but is not a Tab stop of its own (the button is).
+    sel.tabIndex = -1;
     if (inline) wrap.classList.add('pf-inline');
     if (sel.classList.contains('tb-period')) wrap.classList.add('pf-compact');
     const btn = document.createElement('button');
@@ -281,6 +292,7 @@
     };
     const open = () => {
       if (openOne) openOne();
+      fillOptions(sel);
       list.innerHTML = [...sel.options].filter((o) => !o.hidden).map((o) => `<button type="button" role="option" class="pf-select-option${o.selected ? ' selected' : ''}" data-index="${o.index}" aria-selected="${o.selected}"${o.disabled ? ' disabled' : ''}>${esc(o.textContent)}</button>`).join('');
       list.hidden = false;
       btn.setAttribute('aria-expanded', 'true');
@@ -311,15 +323,30 @@
     });
     sel.addEventListener('change', label);
     sel.addEventListener('invalid', () => wrap.classList.add('invalid'));
+    sel.addEventListener('change', () => { if (sel.checkValidity()) wrap.classList.remove('invalid'); });
     new MutationObserver(label).observe(sel, { childList: true, subtree: true, attributes: true });
     label();
+  }
+  // Long option lists repeated on every row (Admin → Players: every item, every country) are
+  // sent once per page as a <template>; a select with data-fill="<template id>" carries only its
+  // current choice until it is opened. data-owned marks options the player already owns.
+  function fillOptions(sel) {
+    if (!sel.dataset.fill || sel.dataset.filled) return;
+    const tpl = document.getElementById(sel.dataset.fill);
+    if (!tpl) return;
+    const keep = sel.value, owned = new Set(String(sel.dataset.owned || '').split(' ').filter(Boolean));
+    sel.dataset.filled = '1';
+    sel.replaceChildren(tpl.content.cloneNode(true));
+    if (owned.size) sel.querySelectorAll('option').forEach((o) => { if (owned.has(o.value)) o.textContent += ' · owned'; });
+    sel.value = keep;
   }
   // One set of page listeners closes whichever drop-down is open (not one set per select).
   document.addEventListener('click', (e) => { if (openOne && !openOne.wrap.contains(e.target)) openOne(); });
   addEventListener('resize', () => openOne && openOne());
   document.addEventListener('scroll', (e) => { if (openOne && !openOne.list.contains(e.target)) openOne(); }, { capture: true, passive: true });
-  const run = (root = document) => {
-    const sels = [...root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])')].filter((sel) => !sel.dataset.pfReady);
+  const hiddenInClosedDetails = (sel, opening = null) => { const closed = sel.closest('details:not([open])'); return Boolean(closed) && closed !== opening; };
+  const run = (root = document, opening = null) => {
+    const sels = [...root.querySelectorAll('select:not([multiple]):not([data-native]):not([size])')].filter((sel) => !sel.dataset.pfReady && !hiddenInClosedDetails(sel, opening));
     const rows = sels.map(inRow);
     sels.forEach((sel, i) => enhance(sel, rows[i]));
   };
@@ -327,10 +354,14 @@
   new MutationObserver((records) => {
     for (const r of records) for (const node of r.addedNodes) {
       if (node.nodeType !== 1) continue;
-      if (node.matches?.('select')) { if (!node.multiple && !node.hasAttribute('data-native')) enhance(node); }
+      if (node.matches?.('select')) { if (!node.multiple && !node.hasAttribute('data-native') && !hiddenInClosedDetails(node)) enhance(node); }
       else if (node.querySelector?.('select')) run(node);
     }
   }).observe(document.body, { childList: true, subtree: true });
+  // Built just before a row opens (its summary is clicked), so the plain select never shows;
+  // the toggle event covers rows opened another way.
+  document.addEventListener('click', (e) => { const s = e.target.closest && e.target.closest('summary'); const d = s && s.parentElement; if (d instanceof HTMLDetailsElement && !d.open && s === d.querySelector(':scope > summary')) run(d, d); }, true);
+  document.addEventListener('toggle', (e) => { if (e.target instanceof HTMLDetailsElement && e.target.open) run(e.target); }, true);
   window.TokenBlox = Object.assign(window.TokenBlox || {}, { enhanceSelects: run });
 })();
 
@@ -665,15 +696,17 @@
     if (!(form instanceof HTMLFormElement) || String(form.method).toLowerCase() !== 'post' || e.defaultPrevented) return;
     let key = form.querySelector('input[name="_idem"]');
     if (!key) { key = document.createElement('input'); key.type = 'hidden'; key.name = '_idem'; key.value = newKey(); form.appendChild(key); }
-    const buttons = [...form.querySelectorAll('button[type=submit],button:not([type]),input[type=submit]')];
-    setTimeout(() => buttons.forEach((b) => { b.disabled = true; }), 0);
-    setTimeout(() => buttons.forEach((b) => { b.disabled = false; }), 4000);
+    // Only buttons that were usable pause; a button the page sent disabled (for example a payment
+    // option that is not available yet) stays disabled.
+    const buttons = [...form.querySelectorAll('button[type=submit],button:not([type]),input[type=submit]')].filter((b) => !b.disabled);
+    setTimeout(() => buttons.forEach((b) => { b.disabled = true; b.dataset.pfHeld = '1'; }), 0);
+    setTimeout(() => buttons.forEach((b) => { if (b.dataset.pfHeld) { b.disabled = false; delete b.dataset.pfHeld; } }), 4000);
   });
   // Coming back with the Back button gives every form a fresh key.
   window.addEventListener('pageshow', (e) => {
     if (!e.persisted) return;
     document.querySelectorAll('input[name="_idem"]').forEach((i) => { i.value = newKey(); });
-    document.querySelectorAll('form button[disabled]').forEach((b) => { b.disabled = false; });
+    document.querySelectorAll('form button[data-pf-held]').forEach((b) => { b.disabled = false; delete b.dataset.pfHeld; });
   });
 })();
 
@@ -733,7 +766,7 @@
   });
   window.addEventListener('pointerup', () => { if (!down) return; const t = down.track; dragged = moved ? t : null; down = null; setTimeout(() => t.classList.remove('is-dragging'), 0); });
   window.addEventListener('resize', () => updates.forEach((u) => (u.isConnected() ? u() : updates.delete(u))));
-  const init = () => document.querySelectorAll('[data-scroller]:not([data-ready])').forEach((box) => {
+  const init = () => { updates.forEach((u) => { if (!u.isConnected()) updates.delete(u); }); document.querySelectorAll('[data-scroller]:not([data-ready])').forEach((box) => {
     const track = box.querySelector('[data-drag-scroll]');
     if (!track) return;
     box.dataset.ready = '1';
@@ -765,7 +798,7 @@
     const active = track.querySelector('.active,[aria-current="page"]');
     if (active) track.scrollLeft = Math.max(0, active.offsetLeft - (track.clientWidth - active.offsetWidth) / 2);
     update();
-  });
+  }); };
   init();
   document.addEventListener('pf:page', init);
 })();
@@ -863,6 +896,7 @@
   let seq = 0;
   async function go(href, { push = true, scroll = 0, method = 'link' } = {}) {
     const mine = ++seq;
+    const fromPath = shown.split('?')[0];
     const full = (to) => { if (mine === seq) (push ? location.assign(to) : location.replace(to)); };
     if (!canLeave) return full(href);
     barStart();
@@ -902,6 +936,11 @@
     fresh.forEach((n) => document.body.insertBefore(document.adoptNode(n), keepFirst));
     shown = url.pathname + url.search;
     canLeave = true;
+    // Opening another page fades its content in once (styles.css, pf-enter). A tab, filter or
+    // search on the same page (same path, other ?query) swaps in place without fading, and so does
+    // a jump to a #section (the 4 px rise would leave it just off the top).
+    document.documentElement.classList.remove('pf-open');
+    if (method !== 'form' && url.pathname !== fromPath && !url.hash) document.querySelector('.main-wrap > main')?.classList.add('pf-enter');
     // Scripts parsed by DOMParser never run; recreate the marked ones in place.
     // (Checked before the swap: a browser hides the nonce attribute once the node is on the page.)
     scripts.forEach((old) => {
@@ -916,6 +955,8 @@
     // pushState does not update CSS :target, so the opened section is marked by hand.
     if (target) { target.classList.add('is-target'); target.scrollIntoView(); } else window.scrollTo(0, scroll || 0);
     document.dispatchEvent(new CustomEvent('pf:page'));
+    // pf:page listeners may tidy the address (replaceState), so the page shown is read again.
+    shown = location.pathname + location.search;
     barDone();
   }
   // A later #section link on the same page moves the browser's own :target; drop the hand mark.
@@ -1094,7 +1135,8 @@
     box.textContent = msgFor(el); box.hidden = false;
     at.classList.add('pf-invalid');
     const first = el.form.querySelector(':invalid');
-    if (first === el) { try { el.focus({ preventScroll: true }); } catch {} at.scrollIntoView({ block: 'nearest' }); }
+    const styled = el.tagName === 'SELECT' && el.parentElement && el.parentElement.classList.contains('pf-select') ? el.parentElement.querySelector('.pf-select-button') : null;
+    if (first === el) { try { (styled || el).focus({ preventScroll: true }); } catch {} at.scrollIntoView({ block: 'nearest' }); }
   }, true);
   const clear = (e) => {
     const el = e.target;
@@ -1108,8 +1150,8 @@
 })();
 
 // Checkout (Wallet pop-up): the button says what is happening while the payment page opens. If
-// the browser is still on TokenBlox after a while (no connection, or the page was blocked), the
-// button comes back and the pop-up says so, so a player never wonders whether anything happened.
+// the browser refuses the payment page, or is still on TokenBlox after a while, the options come
+// back and the pop-up says what happened, so a player never wonders whether anything happened.
 (() => {
   // The pay step (Choose payment method) opens after the package and the terms are picked. A
   // submit that did not come from a payment option (Enter in the form) opens the step instead.
@@ -1119,12 +1161,29 @@
     form.classList.toggle('is-choosing', on); step.hidden = !on;
     if (on) step.querySelector('.pay-option:not(.is-off)')?.focus();
   };
+  // Puts every option back as the page sent it (an option sent disabled stays disabled), and
+  // drops the form's one-time key so the next choice is a new request, not a replay of this one.
   const reset = (form) => {
     form.querySelectorAll('button[type=submit][data-busy-label]').forEach((b) => {
       const label = b.querySelector('.pay-option-text b');
-      if (b.dataset.label) { (label || b).textContent = b.dataset.label; b.disabled = false; b.classList.remove('is-busy'); }
+      if (b.dataset.label) (label || b).textContent = b.dataset.label;
+      b.classList.remove('is-busy', 'is-loading'); b.removeAttribute('aria-busy');
+      if (!b.hasAttribute('data-off')) { b.disabled = false; delete b.dataset.pfHeld; }
     });
+    form.classList.remove('is-paying');
+    form.querySelector('input[name="_idem"]')?.remove();
     clearTimeout(form._pfCheckoutTimer);
+  };
+  // The pop-up cannot see the provider's side, so it never says whether anything was paid: it
+  // says what happened in this window and links to the player's orders to check before retrying.
+  const fail = (form, text) => {
+    reset(form);
+    const box = form.querySelector('.token-pop-error');
+    if (!box) return;
+    const link = document.createElement('a');
+    link.href = '/wallet/orders'; link.textContent = 'Check your orders';
+    box.replaceChildren(text + ' ', link, ' before you try again, so you do not pay twice.');
+    box.hidden = false;
   };
   document.addEventListener('click', (e) => {
     const next = e.target.closest('[data-pay-step]'), back = e.target.closest('[data-pay-back]');
@@ -1151,11 +1210,17 @@
     const box = form.querySelector('.token-pop-error');
     if (box) box.hidden = true;
     if (b) { b.dataset.label = b.dataset.label || (label || b).textContent; (label || b).textContent = b.dataset.busyLabel; b.classList.add('is-busy'); }
+    // The other options wait while this one opens (one payment at a time).
+    form.classList.add('is-paying');
     clearTimeout(form._pfCheckoutTimer);
-    form._pfCheckoutTimer = setTimeout(() => {
-      reset(form);
-      if (box) { box.textContent = 'The payment page did not open. Nothing was charged. Check your connection and try again.'; box.hidden = false; }
-    }, 15000);
+    // Longer than the server's own provider calls (up to 15 s each), so a slow provider is not
+    // reported as a failure while its page is still on the way.
+    form._pfCheckoutTimer = setTimeout(() => fail(form, 'The payment page has not opened in this window yet, so we cannot tell whether a payment was started.'), 35000);
+  });
+  // The browser refused to continue to the payment page (Content Security Policy): say so at once.
+  document.addEventListener('securitypolicyviolation', (e) => {
+    if (!String(e.violatedDirective || '').startsWith('form-action')) return;
+    document.querySelectorAll('form[data-checkout].is-paying').forEach((f) => fail(f, 'Your browser did not open the secure payment page.'));
   });
   window.addEventListener('pageshow', () => document.querySelectorAll('form[data-checkout]').forEach(reset));
 })();
@@ -1190,6 +1255,7 @@
     if (!dlg || !card) return false;
     const d = card.dataset, f = dlg.querySelector('form');
     f.dataset.itemKind = d.buyKind; f.dataset.itemPrice = d.buyPrice;
+    field(f, 'priceCents').value = d.buyPrice;
     field(f, 'type').value = d.buyKind === 'sticker' ? '' : d.buyKind;
     field(f, 'itemId').value = d.buyId; field(f, 'stickerId').value = d.buyId; field(f, 'kind').value = d.buyKind;
     dlg.querySelector('#buyPopTitle').textContent = d.buyName;

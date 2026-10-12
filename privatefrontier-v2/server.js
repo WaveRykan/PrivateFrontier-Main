@@ -124,6 +124,37 @@ function requestOnly(obj, key, value) {
   Object.defineProperty(obj, key, { value, enumerable: false, configurable: true, writable: true });
 }
 
+// The signed-in shell's per-request details (balance, bell, live matches, staff search): set on
+// every page a signed-in player sees, the 404 page included.
+function decorateViewer(db, user) {
+  // Per-player lookups (lib/store.js) instead of scanning the whole ledger, notification list
+  // and match list on every request. These are for this request's page only: they are set as
+  // non-enumerable, so they are never saved into the player's record (store.REQUEST_ONLY_USER_FIELDS).
+  requestOnly(user, 'balanceCents', balanceOf(db, user.id));
+  const mine = notificationsOf(db, user.id);
+  const unread = mine.filter((n) => !n.readAt);
+  requestOnly(user, 'unreadNotificationsCount', unread.length);
+  // For the bell drop-down. Non-enumerable so it is never written back into db.json.
+  Object.defineProperty(user, 'recentNotifications', {
+    value: mine.slice().sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0)).slice(0, 6),
+    enumerable: false, configurable: true, writable: true
+  });
+  requestOnly(user, 'unreadMatchCount', unread.filter((n) => String(n.type || '').startsWith('match')).length);
+  // Unfinished matches show as "1v1" / "2v2" shortcuts under Matches in the sidebar.
+  // Not saved: lets the page layout check the viewer's staff permissions (footer settings search).
+  Object.defineProperty(user, '_db', { value: db, enumerable: false, configurable: true, writable: true });
+  Object.defineProperty(user, 'activeMatches', {
+    value: matchesOf(db, user.id).filter((m) => OPEN_STATUSES.has(m.status))
+      .slice(-3).map((m) => ({ id: m.id, mode: m.mode + (m.tournamentId || m.source === 'tournament' ? ' Tournament' : ''), status: m.status })),
+    enumerable: false, configurable: true, writable: true
+  });
+  requestOnly(user, 'unreadSupportCount', unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length);
+  requestOnly(user, 'unreadTeamCount', unread.filter((n) => String(n.type || '').startsWith('team')).length);
+  // A copy: the player record never shares an object with the platform settings.
+  const maintenance = db.settings?.maintenance;
+  requestOnly(user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance } : null);
+}
+
 function requireUser(req, res, db) {
   const auth = currentUser(req, db);
   if (!auth.user) {
@@ -160,32 +191,7 @@ function requireUser(req, res, db) {
   const placeChanged = require('./lib/location').observe(auth.user, req);
   // A player with no country chosen gets their connection's country automatically.
   const residenceSet = require('./lib/countries').autoResidence(auth.user, req);
-  // Per-player lookups (lib/store.js) instead of scanning the whole ledger, notification list
-  // and match list on every request. These are for this request's page only: they are set as
-  // non-enumerable, so they are never saved into the player's record (store.REQUEST_ONLY_USER_FIELDS).
-  requestOnly(auth.user, 'balanceCents', balanceOf(db, auth.user.id));
-  const mine = notificationsOf(db, auth.user.id);
-  const unread = mine.filter((n) => !n.readAt);
-  requestOnly(auth.user, 'unreadNotificationsCount', unread.length);
-  // For the bell drop-down. Non-enumerable so it is never written back into db.json.
-  Object.defineProperty(auth.user, 'recentNotifications', {
-    value: mine.slice().sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0)).slice(0, 6),
-    enumerable: false, configurable: true, writable: true
-  });
-  requestOnly(auth.user, 'unreadMatchCount', unread.filter((n) => String(n.type || '').startsWith('match')).length);
-  // Unfinished matches show as "1v1" / "2v2" shortcuts under Matches in the sidebar.
-  // Not saved: lets the page layout check the viewer's staff permissions (footer settings search).
-  Object.defineProperty(auth.user, '_db', { value: db, enumerable: false, configurable: true, writable: true });
-  Object.defineProperty(auth.user, 'activeMatches', {
-    value: matchesOf(db, auth.user.id).filter((m) => OPEN_STATUSES.has(m.status))
-      .slice(-3).map((m) => ({ id: m.id, mode: m.mode + (m.tournamentId || m.source === 'tournament' ? ' Tournament' : ''), status: m.status })),
-    enumerable: false, configurable: true, writable: true
-  });
-  requestOnly(auth.user, 'unreadSupportCount', unread.filter((n) => String(n.type || '').startsWith('ticket') || n.type === 'moderation').length);
-  requestOnly(auth.user, 'unreadTeamCount', unread.filter((n) => String(n.type || '').startsWith('team')).length);
-  // A copy: the player record never shares an object with the platform settings.
-  const maintenance = db.settings?.maintenance;
-  requestOnly(auth.user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance } : null);
+  decorateViewer(db, auth.user);
   const session = auth.session;
   let sessionChanged = false;
   if (session) {
@@ -442,6 +448,8 @@ function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = tru
   user.discordVerifiedAt = now();
   user.lastSeenAt = now();
   rememberUserIp(user, requestIp);
+  // Tickets this player opened in Discord before having a website account join the account now.
+  require('./lib/support').attachTicketsToAccount(db, user);
 
   return { user, created };
 }
@@ -616,7 +624,7 @@ function securityHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), display-capture=(), interest-cohort=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), display-capture=(), interest-cohort=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
@@ -660,9 +668,12 @@ function serveStatic(req, res, asset) {
   return res.end(req.method === 'HEAD' ? undefined : body);
 }
 
-// 429 answer. Each one is a strike against the address; enough of them block it for a while.
+// 429 answer. A guest's 429 is a strike against the address; enough of them block it for a
+// while. A signed-in player over their own budget (`user`) only gets the 429: many players can
+// share one address (a school, a LAN event, a mobile carrier), and one of them must never get
+// the address blocked for the others.
 function tooManyRequests(req, res, ip, wait, user = null) {
-  const blockedNow = security.strike(ip, 1);
+  const blockedNow = user ? false : security.strike(ip, 1);
   if (blockedNow) {
     try { const db = loadDb(); security.logEvent(db, { type: 'ip_blocked', severity: 'high', ip, userId: user?.id || null, detail: 'Blocked for 15 minutes after repeated rate-limit hits (' + req.method + ' ' + String(req.url || '').slice(0, 80) + ').' }); saveDb(db); } catch {}
   }
@@ -725,7 +736,7 @@ async function handler(req, res) {
     // socket address alone would show the details to everyone.
     const visitor = security.clientIp(req);
     const fromInside = Boolean(visitor) && security.isPrivateAddress(visitor) && !req.headers['x-forwarded-for'] && !req.headers['cf-connecting-ip'];
-    return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength(), inFlight, admitted: postsAdmitted, abandoned: abandonedPosts, actionMs: Math.round(actionMsAvg), rssMb: Math.round(process.memoryUsage().rss / 1048576), saves: require('./lib/store').saveStats(), slowRoutes: slowRoutes(5) } : { ok: true });
+    return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength(), inFlight, admitted: postsAdmitted, abandoned: abandonedPosts, stoppedActions: security.abandonedCount(), actionMs: Math.round(actionMsAvg), rssMb: Math.round(process.memoryUsage().rss / 1048576), saves: require('./lib/store').saveStats(), slowRoutes: slowRoutes(5) } : { ok: true });
   }
 
   // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click.
@@ -734,23 +745,24 @@ async function handler(req, res) {
     return res.end('Not available ahead of a click.');
   }
 
-  // Per-address request budgets. Going over them repeatedly blocks the address for a while
-  // (lib/security.js strikes). TokenBlox Bot's authenticated API is exempt.
+  // Request budgets. TokenBlox Bot's authenticated API is exempt.
+  // - A signed-in player (a valid, live session; looked up without renewing it) always has their
+  //   own budget, whatever the address: many players can share one public address (a school, a
+  //   LAN event, a mobile carrier). Going over it is a 429 for that player only, never a strike
+  //   against the address.
+  // - Guests have a budget per address. Going over it repeatedly blocks the address for a while
+  //   (lib/security.js strikes). An internal address (Railway's proxy, or Cloudflare without the
+  //   edge header) is shared by every visitor, so guests there share a much larger budget.
   const limitIp = clientIp(req) || 'unknown';
   if (!pathname.startsWith('/api/bot/')) {
-    // An internal address (Railway's proxy, or Cloudflare without the edge header) is shared
-    // by every visitor, so it never gets one budget for the whole site: signed-in players get
-    // their own budget and guests share a much larger one.
+    const limitUser = currentUser(req, loadDb()).user;
     let key = security.networkKey(limitIp), scale = 1;
-    if (limitIp === 'unknown' || security.isPrivateAddress(limitIp)) {
-      const sharedUser = currentUser(req, loadDb()).user;
-      if (sharedUser) key = 'usr:' + sharedUser.id;
-      else { key = 'shared:' + limitIp; scale = SHARED_ADDRESS_SCALE; }
-    }
+    if (limitUser) key = 'usr:' + limitUser.id;
+    else if (limitIp === 'unknown' || security.isPrivateAddress(limitIp)) { key = 'shared:' + limitIp; scale = SHARED_ADDRESS_SCALE; }
     const wait = pathname.startsWith('/auth/discord') ? rateLimitWait('auth:' + key, 20 * scale, 60000)
       : req.method === 'POST' ? rateLimitWait('post:' + key, 120 * scale, 60000)
       : rateLimitWait('get:' + key, 600 * scale, 60000);
-    if (wait) return tooManyRequests(req, res, limitIp, wait);
+    if (wait) return tooManyRequests(req, res, limitIp, wait, limitUser);
   }
 
   let db = loadDb();
@@ -931,27 +943,33 @@ async function handler(req, res) {
       if (!discordId || !/^\d{10,30}$/.test(discordId)) return sendJson(res, 400, { message: 'Valid Discord user ID required.' });
       if (requestKey) {
         const again = db.supportRequests.find((r) => r.requestKey === requestKey && r.discordUserId === discordId);
-        if (again) return sendJson(res, 200, { request: { id: again.id, categoryLabel: again.categoryLabel, status: again.status, discordOnly: supportLib.discordOnly(again) }, repeated: true });
+        if (again) return sendJson(res, 200, { request: { id: again.id, categoryLabel: again.categoryLabel, status: again.status }, repeated: true });
       }
       if (!categoryInfo) return sendJson(res, 400, { message: 'Unknown support category.' });
       if (details.length < 2 || details.length > 3500) return sendJson(res, 400, { message: 'Support details are invalid.' });
       if (evidenceUrl && !validStreamableUrl(evidenceUrl)) return sendJson(res, 400, { message: 'Evidence must be a Streamable link.' });
 
-      // Matchmaking tickets are synced with the website, so the link and the account must check
-      // out: a link to a TokenBlox match on this site, from the Discord account a player of that
-      // match signs in with. Every other type is a Discord-only ticket (no website account needed).
-      const synced = supportLib.syncedCategory(category);
+      // Every ticket is synced with the website (staff queue, replies, files, status). Match
+      // tickets also need the link and the account to check out: a link to a TokenBlox match on
+      // this site, from the Discord account a player of that match signs in with. No other type
+      // needs a match link or a website account; no website account is ever made here.
+      const needsMatch = supportLib.matchCategory(category);
       const MATCH_HELP = 'Paste the link of a TokenBlox match you played (https://tokenblox.site/matches/mat_…), from the Discord account you sign in to TokenBlox with.';
       const user = db.users.find((u) => u.discordId === discordId) || null;
       if (user?.bannedAt) return sendJson(res, 403, { message: 'TokenBlox access is restricted for this user.' });
       let match = null;
-      if (synced) {
+      if (needsMatch) {
         const matchId = supportLib.siteMatchId(rawMatchLink);
         if (!matchId) return sendJson(res, 400, { message: 'This ticket type needs a TokenBlox match link. ' + MATCH_HELP });
         match = db.matches.find((m) => m.id === matchId);
         if (!match) return sendJson(res, 404, { message: 'That TokenBlox match does not exist. ' + MATCH_HELP });
         if (!user) return sendJson(res, 403, { message: 'This Discord account is not linked to a TokenBlox account. Sign in at TokenBlox with this Discord account first. ' + MATCH_HELP });
         if (!v9._test.matchPlayerIds(match).includes(user.id) && !user.isAdmin) return sendJson(res, 403, { message: 'Your TokenBlox account did not play in that match. ' + MATCH_HELP });
+      } else if (rawMatchLink && user) {
+        // An optional match link on another category (a bug, a general question) is kept only when
+        // it is a match this player played; otherwise it is left out and never blocks the ticket.
+        const optional = db.matches.find((m) => m.id === supportLib.siteMatchId(rawMatchLink));
+        if (optional && (v9._test.matchPlayerIds(optional).includes(user.id) || user.isAdmin)) match = optional;
       }
       {
         // One open ticket at a time per person (website or Discord); a new one 15 seconds after the last one closed.
@@ -963,8 +981,7 @@ async function handler(req, res) {
 
       const request = {
         id: id('sup'),
-        userId: synced ? user.id : null,
-        discordOnly: !synced,
+        userId: user ? user.id : null,
         requestKey,
         discordUserId: discordId,
         discordUsername,
@@ -994,7 +1011,7 @@ async function handler(req, res) {
         updatedAt: now()
       };
       createSupportMessage(request, {
-        authorUserId: synced ? user.id : null,
+        authorUserId: user ? user.id : null,
         authorDiscordId: discordId,
         authorName: discordUsername,
         authorRole: 'user',
@@ -1004,11 +1021,10 @@ async function handler(req, res) {
         discordDeliveredAt: now()
       });
       db.supportRequests.push(request);
-      // Discord-only tickets are handled in Discord (their queue card); they never reach the website.
-      if (synced) for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_new', 'New support ticket', request.categoryLabel + ' · ' + request.id, '/support/' + request.id);
-      audit(db, { actorDiscordId: discordId, action: 'support_created', targetType: 'support', targetId: request.id, after: { category, matchId: request.matchId, source: 'discord', discordOnly: !synced } });
+      for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_new', 'New support ticket', request.categoryLabel + ' · ' + supportLib.requesterLabel(db, request) + ' · from Discord', '/support/' + request.id);
+      audit(db, { actorDiscordId: discordId, action: 'support_created', targetType: 'support', targetId: request.id, after: { category, matchId: request.matchId, source: 'discord', websiteAccount: Boolean(user) } });
       saveDb(db);
-      return sendJson(res, 201, { request: { id: request.id, categoryLabel: request.categoryLabel, status: request.status, discordOnly: !synced } });
+      return sendJson(res, 201, { request: { id: request.id, categoryLabel: request.categoryLabel, status: request.status } });
     }
 
     if (req.method === 'GET' && pathname === '/api/bot/support/outbox') {
@@ -1061,6 +1077,11 @@ async function handler(req, res) {
         .filter((request) => request.reopenRequest?.status === 'pending' && !request.reopenRequest.discordReviewMessageId)
         .slice(0, 50)
         .map((request) => ({ request: supportBotView(db, request) }));
+      // Reopen requests decided on the website: their Discord review card is marked as decided.
+      const reopenReviewUpdates = db.supportRequests
+        .filter((request) => request.reopenRequest && request.reopenRequest.status !== 'pending' && request.reopenRequest.discordReviewMessageId && !request.reopenRequest.discordReviewClosedAt)
+        .slice(0, 50)
+        .map((request) => ({ request: supportBotView(db, request), decision: request.reopenRequest.status, note: request.reopenRequest.decisionNote || '', reviewer: supportLib.staffNameForDiscordId(db, request.reopenRequest.reviewedByDiscordId) || 'staff' }));
 
       const queue = db.supportRequests
         .filter((r) => supportLib.inQueue(r) && !r.discordQueueMessageId)
@@ -1078,7 +1099,7 @@ async function handler(req, res) {
       let discordBox = { mode: 'off', posts: [], edits: [] };
       try { discordBox = discordSync.outbox(db); if (discordBox.changed) saveDb(db); } catch (err) { console.error('[discord outbox]', err?.message || err); }
       const { changed: _discordChanged, ...discordOut } = discordBox;
-      return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests, discord: discordOut });
+      return sendJson(res, 200, { tickets, queue, queueUpdates, messages: messages.slice(0, 50), updates, reopenRequests, reopenReviewUpdates, discord: discordOut });
     }
 
     // ---- Discord giveaway / tournament announcements and buttons (lib/discord.js) ----
@@ -1238,7 +1259,7 @@ async function handler(req, res) {
         // Not staff and not the player: kept in the transcript, nobody is told staff replied.
       } else if (message.authorRole === 'staff') {
         notify(db, request.userId, 'ticket_reply', 'New support reply', (message.authorName || 'Staff') + ' replied to ' + request.id + '.', '/support/' + request.id);
-      } else if (!request.discordOnly) {
+      } else {
         for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_reply', 'Player replied to support', '@' + (message.authorName || 'Player') + ' replied to ' + request.id + '.', '/support/' + request.id);
       }
       audit(db, { actorUserId: authorStaff?.id || null, actorDiscordId: message.authorDiscordId || null, action: 'support_discord_message', targetType: 'support', targetId: request.id, meta: { authorRole: message.authorRole, verifiedStaff, attachmentCount: attachments.length } });
@@ -1441,7 +1462,7 @@ async function handler(req, res) {
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
       if (status === 'resolved' && actorRole === 'staff') notify(db, request.userId, 'ticket_resolved', 'Support ticket resolved', (request.resolutionCategory || 'Resolved') + ': ' + (request.resolutionReason || ''), '/support/' + request.id);
-      if (status === 'escalated' && !request.discordOnly) for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_emergency', 'Emergency support escalation', request.id + ' needs higher-level review.', '/support/' + request.id);
+      if (status === 'escalated') for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_emergency', 'Emergency support escalation', request.id + ' needs higher-level review.', '/support/' + request.id);
       audit(db, { actorUserId: staffActor?.id || null, actorDiscordId, action: 'support_status_' + status, targetType: 'support', targetId: request.id, after: { status, resolutionCategory: request.resolutionCategory, resolutionReason: request.resolutionReason } });
       if (status === 'resolved') snapshotSupportTranscript(db, request);
       saveDb(db);
@@ -1507,7 +1528,7 @@ async function handler(req, res) {
       };
       request.discordStateVersion = Number(request.discordStateVersion || 0) + 1;
       request.updatedAt = now();
-      if (!request.discordOnly) for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_reopen', 'Reopen request pending', request.id + ' needs review.', '/support/' + request.id);
+      for (const admin of roles.staffWith(db, 'support')) notify(db, admin.id, 'ticket_reopen', 'Reopen request pending', request.id + ' needs review.', '/support/' + request.id);
       audit(db, { actorDiscordId: requestedByDiscordId, action: 'support_reopen_requested', targetType: 'support', targetId: request.id, after: { reason, whatChanged } });
       saveDb(db);
       return sendJson(res, 201, { request: supportBotView(db, request) });
@@ -1521,6 +1542,15 @@ async function handler(req, res) {
       request.reopenRequest.discordReviewChannelId = String(body.channelId || '');
       request.reopenRequest.discordReviewMessageId = String(body.messageId || '');
       request.updatedAt = now();
+      saveDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const reopenReviewDone = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/reopen-review-done$/);
+    if (req.method === 'POST' && reopenReviewDone) {
+      const request = db.supportRequests.find((r) => r.id === reopenReviewDone[1]);
+      if (!request || !request.reopenRequest || request.reopenRequest.status === 'pending') return sendJson(res, 404, { message: 'Decided reopen request not found.' });
+      request.reopenRequest.discordReviewClosedAt = request.reopenRequest.discordReviewClosedAt || now();
       saveDb(db);
       return sendJson(res, 200, { ok: true });
     }
@@ -1545,6 +1575,8 @@ async function handler(req, res) {
       request.reopenRequest.reviewedByDiscordId = reviewerDiscordId;
       request.reopenRequest.reviewedAt = now();
       request.reopenRequest.decisionNote = note || null;
+      // Decided from the Discord review card itself: the bot updates that card right away.
+      request.reopenRequest.discordReviewClosedAt = now();
 
       if (decision === 'approved') {
         request.status = 'open';
@@ -1581,7 +1613,9 @@ async function handler(req, res) {
     return sendJson(res, 404, { message: 'Bot API endpoint not found.' });
   }
 
-  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login') {
+  // Discord sign-in stays reachable: the callback runs its own network-ban check, which lets
+  // staff and the owner's first sign-in through and refuses everyone else.
+  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login' && pathname !== '/auth/discord' && pathname !== '/auth/discord/callback') {
     return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
   }
 
@@ -1756,11 +1790,12 @@ async function handler(req, res) {
           });
         }
       }
-      // A new sign-in replaces whatever session this browser had.
-      const oldToken = parseCookies(req).pf_session;
-      if (oldToken) destroySession(db, oldToken);
+      // A new sign-in replaces whatever session this browser had. The device is checked first:
+      // this browser's own old session is the record that it is a known device.
       const userAgent = String(req.headers['user-agent'] || '');
       const knownDevice = (db.sessions || []).some((s) => s.userId === user.id && s.ip === requestIp && s.userAgent === userAgent);
+      const oldToken = parseCookies(req).pf_session;
+      if (oldToken) destroySession(db, oldToken);
       const sessionToken = createSession(db, user.id, { ip: requestIp, userAgent });
       const session = findSession(db, sessionToken)?.session;
       if (!linked.created && !knownDevice) {
@@ -1832,7 +1867,7 @@ async function handler(req, res) {
       return back(n ? 'Check finished: ' + n + ' thing' + (n === 1 ? '' : 's') + ' to look at.' : 'Check finished: every Token is accounted for.');
     }
     if (pathname === '/admin/security/backup') {
-      try { const b = security.backupNow('manual'); audit(db, { actorUserId: auth.user.id, action: 'backup_created', targetType: 'backup', targetId: b.file }); saveDb(db); return back('Backup saved: ' + b.file + '.'); }
+      try { const b = security.backupNow('manual'); audit(db, { actorUserId: auth.user.id, action: 'backup_created', targetType: 'backup', targetId: b.file }); saveDb(db); return back('Backup saved: ' + b.file + '. ' + b.files + ' uploaded file' + (b.files === 1 ? '' : 's') + ' included (' + b.newFiles + ' new).'); }
       catch (err) { return back('The backup failed: ' + err.message); }
     }
     if (pathname === '/admin/security/unblock') {
@@ -1852,6 +1887,18 @@ async function handler(req, res) {
     }
     if (pathname === '/admin/security/reseal') {
       if (String(body.confirm || '').trim().toUpperCase() !== 'ACCEPT') return back('Type ACCEPT to accept the ledger. Nothing was changed.');
+      // "Accept current ledger end": every transaction seal checks out and only the saved end
+      // point (data/ledger.head) differs. Nothing is sealed again, so this is allowed with paid
+      // Tokens and real-money records too; a broken seal is still refused (security.acceptLedgerHead).
+      if (body.scope === 'head') {
+        const r = security.acceptLedgerHead(db);
+        if (r.error) return back(r.error + ' Nothing was changed.');
+        const was = r.before?.left || r.before || null, when = (iso) => String(iso || '').slice(0, 16).replace('T', ' ') + ' UTC';
+        security.logEvent(db, { type: 'ledger_head_accepted', severity: 'high', userId: auth.user.id, detail: '@' + auth.user.username + ' accepted the current end of the ledger (' + db.ledger.length + ' transactions). Every transaction seal checked out; only the saved end point differed' + (was ? ' (' + was.count + ' transactions on ' + when(was.at) + ')' : '') + '. No transaction was changed.' });
+        audit(db, { actorUserId: auth.user.id, action: 'ledger_head_accepted', targetType: 'ledger', targetId: String(db.ledger.length), before: r.before ? { count: r.before.count, at: r.before.at, left: r.before.left ? { count: r.before.left.count, at: r.before.left.at } : null, departures: r.before.departures || 0 } : null, after: r.after ? { count: r.after.count, at: r.after.at } : null });
+        security.runIntegrity(db); saveDb(db);
+        return back('The current end of the ledger was accepted. No transaction was changed. Resume Token actions in Admin → Platform when ready.');
+      }
       if (!security.resealAllowed(db)) return back('The ledger holds paid Tokens or real-money records, so it cannot be accepted as it is. Nothing was changed.');
       security.resealLedger(db);
       db.securityState = { ...(db.securityState || {}), knownIssues: [], lastIssues: [] };
@@ -2018,7 +2065,14 @@ async function handler(req, res) {
     }
     if (teamInviteAction[2] === 'accept') {
       if (featurePaused(db, 'teams')) return redirect(res, '/teams?msg=' + encodeURIComponent('Team changes are temporarily unavailable.'));
+      if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) {
+        invite.status = 'expired';
+        invite.respondedAt = now();
+        saveDb(db);
+        return redirect(res, '/teams?msg=' + encodeURIComponent('That invite has expired. Ask for a new one.'));
+      }
       if ((team.memberIds || []).length >= (team.maxMembers || 2)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
+      if (!team.memberIds.includes(auth.user.id) && db.teams.filter((t) => (t.memberIds || []).includes(auth.user.id)).length >= 12) return redirect(res, '/teams?msg=' + encodeURIComponent('You are already in the maximum number of teams.'));
       if (!team.memberIds.includes(auth.user.id)) team.memberIds.push(auth.user.id);
       team.roles = team.roles || {};
       team.roles[auth.user.id] = 'member';
@@ -2070,6 +2124,7 @@ async function handler(req, res) {
     const memberId = String(body.memberId || '');
     const newOwner = db.users.find((u) => u.id === memberId);
     if (!newOwner || memberId === team.ownerId || !(team.memberIds || []).includes(memberId)) return redirect(res, '/teams?msg=' + encodeURIComponent('Choose a current team member as the new owner.'));
+    if (db.teams.filter((t) => t.ownerId === memberId).length >= 5) return redirect(res, '/teams?msg=' + encodeURIComponent('@' + newOwner.username + ' already owns 5 teams, the most one player can own.'));
     const previousOwnerId = team.ownerId;
     team.ownerId = memberId;
     team.roles = team.roles || {};
@@ -2203,7 +2258,8 @@ async function handler(req, res) {
     const result = tournamentEngine.checkInEntrant(db, tournament, auth.user);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
-    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.entrant.checkedInAt ? 'Check-in complete.' : 'Your check-in was recorded. Your teammate must also check in.'));
+    const checkedIn = result.reserve || result.entrant;
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(checkedIn.checkedInAt ? (result.reserve ? 'Check-in complete. You are a checked-in reserve.' : 'Check-in complete.') : 'Your check-in was recorded. Your teammate must also check in.'));
   }
 
   const queueTournament = pathname.match(/^\/tournaments\/(trn_[a-f0-9]+)\/queue$/);
@@ -2263,12 +2319,11 @@ async function handler(req, res) {
     void latest;
 
     const supportLib = require('./lib/support');
-    // Only matchmaking tickets are opened on the website (owner decision, October 2026); every
-    // other type is opened in Discord. A full link must point to this site.
+    // Every category can be opened on the website (and gets its Discord queue card and room).
+    // Match categories need a TokenBlox match the player played; a full link must point to this site.
     let linkHost = ''; try { linkHost = /^https?:\/\//i.test(rawMatchLink) ? new URL(rawMatchLink).hostname.toLowerCase() : ''; } catch { linkHost = '?'; }
     const foreignLink = Boolean(linkHost) && !supportLib.siteHosts().has(linkHost) && linkHost !== String(req.headers.host || '').split(':')[0].toLowerCase();
-    let invalid = categoryInfo && !supportLib.syncedCategory(category) ? 'Open this kind of ticket in our Discord server: only match tickets are opened on the website.'
-      : !categoryInfo ? 'Choose a valid support category.'
+    let invalid = !categoryInfo ? 'Choose a valid support category.'
       : details.length < 8 ? 'Please explain the issue in a little more detail.'
       : details.length > 3500 ? 'Support details are too long.'
       : !validStreamableUrl(evidenceUrl) ? 'Evidence must be a Streamable link (streamable.com).'
@@ -2290,7 +2345,8 @@ async function handler(req, res) {
     }
 
     // One open ticket at a time.
-    if (!invalid && openCount) invalid = openRequests.some((r) => supportLib.discordOnly(r)) ? 'You already have an open ticket in Discord. Use that one, or wait until it is closed before opening a new one.' : 'You already have an open ticket. Use that conversation, or wait until it is closed before opening a new one.';
+    const openInDiscord = openCount ? openRequests.find((r) => (r.messages || []).some((m) => m.kind === 'initial' && m.source === 'discord')) : null;
+    if (!invalid && openCount) invalid = openInDiscord ? 'You already have an open ticket that you opened in Discord (' + openInDiscord.id + '). Use that one, or wait until it is closed before opening a new one.' : 'You already have an open ticket. Use that conversation, or wait until it is closed before opening a new one.';
     if (!invalid && cooldownActive) invalid = 'Please wait ' + Math.ceil((15000 - (Date.now() - lastClosedMs)) / 1000) + ' seconds after your last ticket closed before opening a new one.';
     if (invalid) return send(res, 400, views.supportPage(db, auth.user, invalid, matchId));
 
@@ -2552,16 +2608,24 @@ async function handler(req, res) {
     if (!tournament) return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
     tournamentEngine.ensureTournament(tournament);
     const body = await parseBody(req);
-    const parsed = tournamentSettings.parseTournamentSettings(db, body, tournament);
     const back = '/tournaments/' + tournament.id;
+    // Staff who play leave its settings to others; once it has started (prizes can still
+    // change), nobody ranked below one of its players may change them either.
+    const started = !['open', 'full', 'checkin'].includes(String(tournament.status));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, started ? 'all' : [], 'change its settings');
+    if (conflict) return redirect(res, back + '?msg=' + encodeURIComponent(conflict) + '#staff');
+    const parsed = tournamentSettings.parseTournamentSettings(db, body, tournament);
     if (parsed.error) return redirect(res, back + '?msg=' + encodeURIComponent(parsed.error) + '#staff');
     const before = { title: tournament.title, prizeCents: tournament.prizeCents, prizeSplit: tournament.prizeSplit, maxEntrants: tournament.maxEntrants, format: tournament.format };
+    // A refused edit changes nothing: the whole tournament is put back as it was (fundPrize
+    // itself changes no money when it refuses).
+    const unchanged = JSON.stringify(tournament);
     const { startsAt, ...changes } = parsed.values;
     Object.assign(tournament, changes, { maxPlayers: changes.maxEntrants, updatedAt: now(), updatedByUserId: auth.user.id });
     if (!parsed.started) tournament.phase = ['most_wins','points_race'].includes(tournament.format) ? 'ladder' : tournament.format === 'groups_bracket' ? 'groups' : 'competition';
     if (['open','full'].includes(tournament.status)) tournament.status = tournament.entrants.length >= tournament.maxEntrants ? 'full' : 'open';
     tournamentEngine.ensureTournament(tournament);
-    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { Object.assign(tournament, { prizeCents: before.prizeCents, prizeSplit: before.prizeSplit }); return redirect(res, back + '?msg=' + encodeURIComponent(funded.error) + '#staff'); } }
+    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { const old = JSON.parse(unchanged); for (const key of Object.keys(tournament)) if (!(key in old)) delete tournament[key]; Object.assign(tournament, old); return redirect(res, back + '?msg=' + encodeURIComponent(funded.error) + '#staff'); } }
     audit(db, { actorUserId: auth.user.id, action: 'tournament_settings_updated', targetType: 'tournament', targetId: tournament.id, before, after: { title: tournament.title, prizeCents: tournament.prizeCents, prizeSplit: tournament.prizeSplit, maxEntrants: tournament.maxEntrants, format: tournament.format } });
     saveDb(db);
     return redirect(res, back + '?msg=' + encodeURIComponent('Tournament settings saved.') + '#staff');
@@ -2605,6 +2669,8 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === setTournamentSeed[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     const body = await parseBody(req);
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'set the seeds');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.setManualSeed(db, tournament, decodeURIComponent(setTournamentSeed[2]), Number(body.seed), auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2617,7 +2683,10 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === removeTournamentEntrant[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     const body = await parseBody(req);
-    const result = tournamentEngine.removeEntrantBeforeStart(db, tournament, decodeURIComponent(removeTournamentEntrant[2]), String(body.reason || ''), auth.user.id);
+    const entrantId = decodeURIComponent(removeTournamentEntrant[2]);
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [entrantId], 'remove entrants');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
+    const result = tournamentEngine.removeEntrantBeforeStart(db, tournament, entrantId, String(body.reason || ''), auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Entrant removed. The slot is available again.'));
@@ -2628,6 +2697,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === reopenTournamentRegistration[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'reopen registration');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.reopenRegistration(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2640,6 +2711,8 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === scheduleTournament[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     const body = await parseBody(req);
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'change the start time');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const clearing = String(body.clear || '') === '1';
     const schedule = clearing ? { startsAt: null } : tournamentEngine.parseStartsAt(body);
     if (schedule.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(schedule.error));
@@ -2656,6 +2729,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === openTournamentCheckIn[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'open check-in');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.openCheckIn(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2667,6 +2742,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === startTournament[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'start it');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.startTournament(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2678,6 +2755,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === pauseTournament[1]);
     if (!tournament) return redirect(res, '/admin');
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'pause it');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.pauseTournament(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2689,6 +2768,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === resumeTournament[1]);
     if (!tournament) return redirect(res, '/admin');
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'resume it');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.resumeTournament(db, tournament, auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2710,6 +2791,8 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === finalizeTournament[1]);
     if (!tournament) return redirect(res, '/admin');
     const body = await parseBody(req);
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'finalize it');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.finalizeTournament(db, tournament, String(body.reason || ''), auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2722,8 +2805,10 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === disqualifyTournamentEntrant[1]);
     if (!tournament) return redirect(res, '/admin');
     const body = await parseBody(req);
-    if (!roles.isOwner(auth.user) && tournament.playerIds.includes(auth.user.id)) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('You play in this tournament, so another staff member has to disqualify players.'));
-    const result = tournamentEngine.disqualifyEntrant(db, tournament, decodeURIComponent(disqualifyTournamentEntrant[2]), String(body.reason || ''), auth.user.id);
+    const entrantId = decodeURIComponent(disqualifyTournamentEntrant[2]);
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [entrantId], 'disqualify players');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
+    const result = tournamentEngine.disqualifyEntrant(db, tournament, entrantId, String(body.reason || ''), auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Entrant disqualified.'));
@@ -2735,7 +2820,9 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === forceTournamentWinner[1]);
     if (!tournament) return redirect(res, '/admin');
     const body = await parseBody(req);
-    if (!roles.isOwner(auth.user) && tournament.playerIds.includes(auth.user.id)) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('You play in this tournament, so another staff member has to decide its matches.'));
+    const node = tournamentEngine.bracketMatchById(tournament, forceTournamentWinner[2])?.match;
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, node ? [node.entrantAId, node.entrantBId] : [], 'decide its matches');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.forceBracketWinner(db, tournament, forceTournamentWinner[2], String(body.winnerEntrantId || ''), String(body.reason || ''), auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2748,6 +2835,10 @@ async function handler(req, res) {
     const tournament = db.tournaments.find((item) => item.id === cancelTournament[1]);
     if (!tournament) return redirect(res, '/admin');
     const body = await parseBody(req);
+    // Cancelling undoes every result and releases the prize: never by staff who play, nor by
+    // anyone ranked below one of its players.
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, 'all', 'cancel it');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict));
     const result = tournamentEngine.cancelTournament(db, tournament, String(body.reason || ''), auth.user.id);
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
@@ -2774,7 +2865,9 @@ async function handler(req, res) {
 
   // Unknown address: show the 404 inside the app shell when the visitor is signed in.
   const lost = currentUser(req, db).user;
-  return send(res, 404, views.errorPage({ status: 404, user: lost && lost.discordId && !lost.bannedAt ? lost : null }));
+  const shell = lost && lost.discordId && !lost.bannedAt ? lost : null;
+  if (shell) decorateViewer(db, shell);
+  return send(res, 404, views.errorPage({ status: 404, user: shell }));
 }
 
 // ---------- The front door ----------
@@ -2921,21 +3014,30 @@ async function frontDoor(req, res) {
     try {
       await withIdempotency(req, res, () => handler(req, res));
     } catch (err) {
-      // Throw away half-made changes from the failed request before anything else saves.
-      require('./lib/store').discardUncommitted();
+      // The lock drops a failed request's half-made changes. One it already stopped was answered
+      // then; what it throws afterwards (loadDb/saveDb refuse it) has nowhere to go.
+      if (security.currentTask()?.abandoned) return;
       throw err;
     } finally {
       actionMsAvg = actionMsAvg * 0.9 + (Date.now() - startedAt) * 0.1;
     }
-  }).finally(releaseClient);
+  }, undefined, () => answerTooLong(req, res)).finally(releaseClient);
+}
+// The answer to an action the one-at-a-time lock stopped (nothing it changed was saved).
+const TOO_LONG = 'This action took too long and was stopped. Nothing it changed was saved; please try again.';
+function answerTooLong(req, res) {
+  if (res.headersSent) { try { res.end(); } catch {} return; }
+  if (String(req.url || '').startsWith('/api/')) return sendJson(res, 503, { message: TOO_LONG });
+  send(res, 503, views.errorPage({ status: 503, title: 'That took too long', message: TOO_LONG }));
 }
 const POST_QUEUE_MAX = 300, POST_WAIT_MAX_MS = 25000, POSTS_PER_CLIENT = 10, BOT_POSTS_PER_CLIENT = 50, UPLOADS_PER_CLIENT = 2;
 const postsInFlight = new Map();
 let postsAdmitted = 0, abandonedPosts = 0, actionMsAvg = 50;
-// One key per player when signed in, otherwise per network (an IPv6 /64 counts as one).
+// One key per player when signed in, otherwise per network (an IPv6 /64 counts as one). Only a
+// live session counts: a made-up cookie shares its network's limit.
 function postClientKey(req, ip) {
   const token = parseCookies(req).pf_session;
-  return token ? 'session:' + security.hashToken(token).slice(0, 24) : 'net:' + security.networkKey(ip);
+  return token && findSession(loadDb(), token) ? 'session:' + security.hashToken(token).slice(0, 24) : 'net:' + security.networkKey(ip);
 }
 
 // The ledger key must be in place before anything loads the database: the first load seals
@@ -3079,7 +3181,7 @@ function runProtectionJobs(nowMs = Date.now()) {
   }
   if (db.securityState?.restoredFrom && !db.securityState.restoredFrom.reportedAt) {
     const r = db.securityState.restoredFrom;
-    security.logEvent(db, { type: 'db_restored', severity: 'critical', detail: 'db.json was ' + r.reason + ', so it was restored from backup ' + r.backup + '. Changes made after that backup are missing; check recent matches and payments.' });
+    security.logEvent(db, { type: 'db_restored', severity: 'critical', detail: 'db.json was ' + r.reason + ', so it was restored from backup ' + r.backup + '. Changes made after that backup are missing; check recent matches and payments.' + (r.files ? ' Uploaded files: ' + r.files.written + ' written back, ' + r.files.unchanged + ' already there' + (r.files.missing ? ', ' + r.files.missing + ' missing from the backup' : '') + '.' : '') + (r.filesError ? ' Uploaded files were not restored: ' + r.filesError : '') });
     r.reportedAt = new Date(nowMs).toISOString();
     changed = true;
   }
@@ -3153,36 +3255,77 @@ setInterval(() => {
   }
 }, PAYOUT_TICK_MS).unref();
 
-setInterval(() => {
-  try {
-    const db = loadDb();
-    let changed = false;
-    for (const match of db.matches || []) {
-      if (v9.applyDeadlines(db, match)) changed = true;
+// The 5-second jobs, in this order. Each one runs on its own: a job that throws (for example on
+// one record it cannot handle) no longer stops the jobs after it.
+const TICK_JOBS = [
+  ['match deadlines', (db) => { let changed = false; for (const match of db.matches || []) if (v9.applyDeadlines(db, match)) changed = true; return changed; }],
+  // Matchmaking is retired; nothing can pair a leftover queue entry any more.
+  ['matchmaking queue', (db) => { if (!(db.matchmakingQueue || []).length) return false; db.matchmakingQueue = []; return true; }],
+  ['expire standings', (db) => moderation.expireStandings(db)],
+  ['tournaments', (db) => tournamentEngine.syncAllTournaments(db)],
+  ['tournament host links', (db) => tournamentEngine.hostLinkWatch(db)],
+  ['match host links', (db) => v9.regularHostLinkWatch(db)],
+  ['Discord tournament alerts', (db) => require('./lib/discordTournaments').scanAlerts(db)],
+  ['VIP reminders', (db) => shop.vipReminders(db)],
+  ['giveaways', (db) => require('./lib/giveaways').syncGiveaways(db)],
+  ['unclaimed tickets', (db) => v9.expireUnclaimedTickets(db)],
+  ['old notifications', (db) => require('./lib/store').pruneNotifications(db)],
+  ['old Discord alerts', (db) => Array.isArray(db.discordAlerts) && db.discordAlerts.length > 200 && require('./lib/discordTournaments').pruneAlerts(db)],
+  ['pending finance actions', (db) => require('./lib/financeAdmin').runDueActions(db)],
+  ['payment clearing', (db) => require('./lib/payments').clearDue(db)],
+  ['revenue recognition', (db) => require('./lib/economy').recognizeDue(db)],
+  ['expired gift card holds', (db) => require('./lib/giftcards').releaseExpired(db)],
+  ['VIP renewals', (db) => require('./lib/shop').renewVips(db)],
+  ['reserve watch', (db) => require('./lib/cash').reserveWatch(db)],
+  ['cash hold release', (db) => require('./lib/cash').releaseHolds(db)],
+  // Payment holds from a refund, chargeback or dispute end once nothing is owed for the order.
+  ['payment hold lift', (db) => require('./lib/payments').liftSettledHolds(db)],
+  ['stale withdrawals', (db) => require('./lib/cash').markStale(db)]
+];
+// Jobs that failed and have not succeeded since: name -> { count, reported }.
+const tickFailures = new Map();
+const TICK_FAILURES_REPORTED_AT = 3;
+function runTickJobs() {
+  const store = require('./lib/store');
+  let db = loadDb();
+  let changed = false;
+  // Marks waiting for saveSoon (security events of refused requests, last seen, read marks,
+  // session renewals) are saved first: a job failing for the first time drops everything unsaved
+  // (discardUncommitted below), and they must not go with it. Nothing waiting: no extra save.
+  if (store.saveSoonPending()) saveDb(db);
+  for (let i = 0; i < TICK_JOBS.length; i++) {
+    const [name, job] = TICK_JOBS[i];
+    const failing = tickFailures.get(name);
+    // A job that failed before runs only after everything before it (and any waiting marks) is
+    // saved, so failing again drops nothing but its own half-made changes.
+    if (failing && (changed || store.saveSoonPending())) { saveDb(db); changed = false; }
+    try {
+      if (job(db)) changed = true;
+      if (failing) tickFailures.delete(name);
+    } catch (err) {
+      console.error('[tick job: ' + name + ']', err);
+      // Drop the half-applied changes so no later save can write them out.
+      store.discardUncommitted();
+      db = loadDb();
+      changed = false;
+      const f = failing || { count: 0, reported: false };
+      f.count++;
+      tickFailures.set(name, f);
+      if (f.count >= TICK_FAILURES_REPORTED_AT && !f.reported) {
+        f.reported = true;
+        security.logEvent(db, { type: 'tick_job_failed', severity: 'high', detail: 'The background job "' + name + '" failed ' + f.count + ' times in a row: ' + String(err?.message || err).slice(0, 160) + '. The other background jobs keep running; see the server log.' });
+        changed = true;
+      }
+      // A first failure also dropped what the jobs before it did in this round: run them again
+      // (this job now waits for a save first, see above).
+      if (!failing) i = -1;
     }
-    // Matchmaking is retired; nothing can pair a leftover queue entry any more.
-    if ((db.matchmakingQueue || []).length) { db.matchmakingQueue = []; changed = true; }
-    if (moderation.expireStandings(db)) changed = true;
-    if (tournamentEngine.syncAllTournaments(db)) changed = true;
-    if (tournamentEngine.hostLinkWatch(db)) changed = true;
-    if (v9.regularHostLinkWatch(db)) changed = true;
-    if (require('./lib/discordTournaments').scanAlerts(db)) changed = true;
-    if (shop.vipReminders(db)) changed = true;
-    if (require('./lib/giveaways').syncGiveaways(db)) changed = true;
-    if (v9.expireUnclaimedTickets(db)) changed = true;
-    if (require('./lib/store').pruneNotifications(db)) changed = true;
-    if (Array.isArray(db.discordAlerts) && db.discordAlerts.length > 200 && require('./lib/discordTournaments').pruneAlerts(db)) changed = true;
-    if (require('./lib/financeAdmin').runDueActions(db)) changed = true;
-    if (require('./lib/payments').clearDue(db)) changed = true;
-    if (require('./lib/economy').recognizeDue(db)) changed = true;
-    if (require('./lib/giftcards').releaseExpired(db)) changed = true;
-    if (require('./lib/shop').renewVips(db)) changed = true;
-    if (require('./lib/cash').reserveWatch(db)) changed = true;
-    if (require('./lib/cash').releaseHolds(db)) changed = true;
-    if (require('./lib/cash').markStale(db)) changed = true;
-    if (changed) saveDb(db);
-  } catch (err) {
-    // Drop half-applied changes so the next save cannot write them out.
+  }
+  if (changed) saveDb(db);
+}
+setInterval(() => {
+  try { runTickJobs(); } catch (err) {
+    // Loading or saving failed: drop half-applied changes so the next save cannot write them out.
     require('./lib/store').discardUncommitted();
     console.error('[v9 match deadlines]', err);
   }
