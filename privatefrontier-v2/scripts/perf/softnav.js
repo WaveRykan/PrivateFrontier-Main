@@ -4,9 +4,10 @@
 // loads /cdn-cgi/challenge-platform/... . This check runs the real server on the preview dummy
 // data (throwaway copy) behind a small local stand-in for Cloudflare that adds exactly that
 // script to every HTML response, then clicks through the main sections in Chromium and counts
-// document requests (a full browser load). It also checks the exceptions that must stay full
-// loads: a Cloudflare challenge answer, the match room (its scripts need a normal load), and
-// leaving it again. Needs playwright-core and a Chromium (PW_CHROMIUM or /opt/pw-browsers).
+// document requests (a full browser load). After each move exactly the right sidebar entry is
+// current and no link still looks pressed. A match room and a support ticket open and are left
+// in place too, and their live polling stops once they are left. A Cloudflare challenge answer must still fall back to a full load. Needs playwright-core
+// and a Chromium (PW_CHROMIUM or /opt/pw-browsers).
 //
 //   node scripts/perf/softnav.js
 const fs = require('fs');
@@ -45,7 +46,7 @@ function edge(port, target, inject) {
 (async () => {
   const box = sandbox('pf-softnav-');
   process.on('exit', box.cleanup);
-  const { db, sessions } = require(path.join(__dirname, '..', '..', 'preview', 'seed.js'))(box.dir);
+  const { db, sessions, ids } = require(path.join(__dirname, '..', '..', 'preview', 'seed.js'))(box.dir);
   fs.writeFileSync(box.dbFile, JSON.stringify(db));
   const port = randomPort(), cfPort = port + 1, plainPort = port + 2;
   const server = await startServer(box.dir, port, { TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: 'softnav-check-secret-0123456789' });
@@ -93,6 +94,16 @@ function edge(port, target, inject) {
           const edges = await page.evaluate(() => { const b = document.querySelector('.sidebar-brand'), t = document.querySelector('.topbar'); return b && t && getComputedStyle(b).display !== 'none' ? [Math.round(b.getBoundingClientRect().bottom), Math.round(t.getBoundingClientRect().bottom)] : null; });
           if (edges && edges[0] !== edges[1]) problems.push(`${label} (${who}): on ${to} the sidebar logo row ends at ${edges[0]}px but the top bar at ${edges[1]}px`);
           if (docs.length || !state.stayed) problems.push(`${label} (${who}): ${route[i - 1]} → ${to} reloaded the whole page`);
+          // Exactly the right sidebar entry is current, and no link still looks pressed.
+          const frame = await page.evaluate((to) => {
+            const current = [...document.querySelectorAll('aside.sidebar a.nav-item.active')].map((a) => a.getAttribute('href'));
+            const aria = [...document.querySelectorAll('aside.sidebar a.nav-item[aria-current="page"]')].map((a) => a.getAttribute('href'));
+            const section = '/' + to.split('/')[1];
+            return { current, aria, section, opening: document.querySelectorAll('a.is-opening').length };
+          }, to);
+          const wantCurrent = ['/matches', '/history', '/tournaments', '/shop', '/wallet', '/profile', '/support', '/admin', '/leaderboard'].includes(frame.section) && !(frame.section === '/settings');
+          if (wantCurrent && (frame.current.length !== 1 || frame.current[0] !== frame.section || frame.aria.length !== 1 || frame.aria[0] !== frame.section)) problems.push(`${label} (${who}): on ${to} the current sidebar entry is ${JSON.stringify(frame.current)} (aria ${JSON.stringify(frame.aria)}), not ${frame.section}`);
+          if (frame.opening) problems.push(`${label} (${who}): a link still looks pressed after ${to} opened`);
         }
         if (errors.length) problems.push(`${label} (${who}): page errors: ${errors.join('; ')}`);
         console.log(`${label}, ${who}:\n  ` + moves.join('\n  '));
@@ -120,25 +131,39 @@ function edge(port, target, inject) {
           if (!(during > 0.5)) problems.push(label + ': a really slow page must still show the loading bar');
           if (after !== 0) problems.push(label + ': the loading bar must be gone once the page is in');
           await page.unroute('**/*');
-          // Exceptions that must stay normal loads.
+          // A Cloudflare challenge answer must still be a normal load.
           docs = [];
           await page.evaluate(() => window.pfGo('/leaderboard?cf-challenge=1'));
           await page.waitForTimeout(1500);
           const challenged = docs.includes('/leaderboard');
           console.log('  Cloudflare challenge answer → ' + (challenged ? 'full load (correct)' : 'NOT a full load'));
           if (!challenged) problems.push(label + ': a Cloudflare challenge answer did not fall back to a full page load');
-          if (live) {
-            await page.goto(base + '/matches', { waitUntil: 'load' });
+          // The match room and a support ticket open in place, and their live polling (match
+          // events every 2.5 s, ticket messages every 3 s) stops once they are left.
+          const polls = [];
+          page.on('request', (r) => { if (/\/(live|messages)$/.test(new URL(r.url()).pathname)) polls.push(Date.now()); });
+          for (const [what, href, poll] of [['match room', live && '/matches/' + live.id, 2500], ['support ticket', ids.supportOpen && '/support/' + ids.supportOpen, 3000]]) {
+            if (!href) continue;
+            await page.goto(base + (what === 'match room' ? '/matches' : '/support'), { waitUntil: 'load' });
             docs = [];
-            await page.evaluate((href) => window.pfGo(href), '/matches/' + live.id);
-            await page.waitForTimeout(1500);
-            const room = docs.length > 0;
+            await page.evaluate((href) => window.pfGo(href), href);
+            await page.waitForFunction((href) => location.pathname === href, href, { timeout: 15000 }).catch(() => {});
+            await page.waitForTimeout(poll + 700);
+            const opened = docs.length === 0 && new URL(page.url()).pathname === href;
+            const polling = polls.length > 0;
             docs = [];
             await page.evaluate(() => { const a = [...document.querySelectorAll('a[href="/history"]')].find((x) => x.offsetParent); if (a) a.click(); });
-            await page.waitForTimeout(1500);
-            const leave = docs.length > 0;
-            console.log('  match room → ' + (room ? 'full load (correct)' : 'NOT a full load') + '; leaving it → ' + (leave ? 'full load (correct)' : 'NOT a full load'));
-            if (!room || !leave) problems.push(label + ': the match room must open and be left with a normal load (its scripts need it)');
+            await page.waitForFunction(() => location.pathname === '/history', null, { timeout: 15000 }).catch(() => {});
+            const leftAt = Date.now();
+            await page.waitForTimeout(poll * 2 + 500);
+            const left = docs.length === 0;
+            const after = polls.filter((t) => t > leftAt + 100).length;
+            polls.length = 0;
+            console.log(`  ${what} → ${opened ? 'in place' : 'FULL LOAD'} (polling ${polling ? 'on' : 'OFF'}); leaving it → ${left ? 'in place' : 'FULL LOAD'}, ${after} poll(s) after leaving`);
+            if (!opened) problems.push(`${label}: the ${what} did not open in place`);
+            if (!polling) problems.push(`${label}: the ${what} did not start its live polling when opened in place`);
+            if (!left) problems.push(`${label}: leaving the ${what} reloaded the whole page`);
+            if (after) problems.push(`${label}: the ${what} kept polling ${after} time(s) after it was left`);
           }
         }
         await ctx.close();
