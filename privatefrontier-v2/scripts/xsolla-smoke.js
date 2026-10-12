@@ -179,9 +179,19 @@ function webhook(payload, { secret = X.secret, signed = true } = {}) {
 const codeOf = (r) => { try { return JSON.parse(r.body).error.code; } catch { return null; } };
 
 let mfaSecret = null;
+// The same purchase within the hour goes back to the order already waiting for it
+// (scripts/payment-retry-smoke.js); these checks want a new order each time, so the player cancels
+// the waiting one first ("Cancel this payment").
+const bought = new Set();
 async function buy(who, pkg, kind = 'tokens') {
-  const r = await post(who, '/wallet/buy', { packageId: pkg, kind, provider: 'xsolla', acceptTerms: '1' });
-  const id = (r.location.match(/ord_[a-f0-9]{16}/) || [])[0];
+  let r = await post(who, '/wallet/buy', { packageId: pkg, kind, provider: 'xsolla', acceptTerms: '1' });
+  let id = (r.location.match(/ord_[a-f0-9]{16}/) || [])[0];
+  if (id && bought.has(id)) {
+    await post(who, '/wallet/orders/' + id + '/cancel', {});
+    r = await post(who, '/wallet/buy', { packageId: pkg, kind, provider: 'xsolla', acceptTerms: '1' });
+    id = (r.location.match(/ord_[a-f0-9]{16}/) || [])[0];
+  }
+  if (id) bought.add(id);
   assert.ok(id && /\/pay$/.test(r.location), 'buy goes to the server-side checkout: ' + r.location + ' ' + msgOf(r));
   return id;
 }
