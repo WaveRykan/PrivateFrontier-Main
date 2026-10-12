@@ -3294,6 +3294,8 @@ const TICK_JOBS = [
   ['old Discord alerts', (db) => Array.isArray(db.discordAlerts) && db.discordAlerts.length > 200 && require('./lib/discordTournaments').pruneAlerts(db)],
   ['pending finance actions', (db) => require('./lib/financeAdmin').runDueActions(db)],
   ['payment clearing', (db) => require('./lib/payments').clearDue(db)],
+  // Purchases that never reached a payment page are cancelled after a day (nothing can be paid).
+  ['unopened orders', (db) => require('./lib/payments').expireUnopened(db) > 0],
   ['revenue recognition', (db) => require('./lib/economy').recognizeDue(db)],
   ['expired gift card holds', (db) => require('./lib/giftcards').releaseExpired(db)],
   ['VIP renewals', (db) => require('./lib/shop').renewVips(db)],
