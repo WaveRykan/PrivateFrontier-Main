@@ -7109,6 +7109,99 @@ a.is-opening{opacity:.72}
 .pf-lazy-on .player-manage-lazy:not(.load-failed) a{display:none}
 .pf-lazy-on .player-manage-lazy:not(.load-failed)::after{content:"Loading the tools…";color:var(--muted);font-size:12px}
 
+/* ---- Compact pages: Wallet and Shop, Support category colours (owner request, October 2026).
+   Same layouts, colours and controls; only spacing and sizes are tighter. ---- */
+/* Wallet: the six totals, Withdraw on the left and Transactions on the right stay where they are.
+   Nothing scrolls inside the Wallet any more: the transactions list grows with the page. */
+.wallet-v2 .page-head{margin-bottom:10px}
+.wallet-v2>.notice-bar{margin-bottom:10px;padding-top:8px;padding-bottom:8px}
+.wallet-v2 .wallet-totals{gap:10px;margin-bottom:12px}
+.wallet-v2 .wallet-totals>div{gap:2px;padding:8px 12px}
+.wallet-v2 .wallet-totals dd,.wallet-v2 .wallet-totals>.cash-avail dd{font-size:18px}
+.wallet-v2 .wallet-cols{gap:16px}
+.wallet-v2 .wallet-cols>.panel>.panel-head{min-height:0;padding:11px 16px}
+.wallet-v2 .cash-panel>.panel-body{gap:8px;padding:12px 16px 14px}
+.wallet-v2 .cash-withdraw{gap:8px}
+.wallet-v2 .cash-panel input:not([type=checkbox]):not([type=radio]),.wallet-v2 .cash-panel select{height:38px;min-height:38px;padding-top:0;padding-bottom:0}
+.wallet-v2 .cash-panel button,.wallet-v2 .cash-panel .button{min-height:36px;height:38px;padding-top:0;padding-bottom:0}
+.wallet-v2 .cash-panel .button.small,.wallet-v2 .cash-panel button.small{height:34px;min-height:34px}
+.wallet-v2 .cash-panel .cash-quote{font-size:12.5px;line-height:1.4}
+.wallet-v2 .cash-how summary{padding:8px 12px}
+.wallet-v2 .cash-setup{margin:2px 0 0;gap:8px}
+.wallet-v2 .cash-setup>div{gap:6px;padding:10px 12px}
+/* Only the "PAYOUT METHOD" label is spaced out; the explanation under it reads as normal text. */
+.wallet-v2 .cash-setup form small{font-size:12px;letter-spacing:0;line-height:1.45}
+.wallet-v2 .cash-setup .fin-stack{display:flex;flex-direction:column;gap:6px}
+.wallet-v2 .wallet-tx .transaction-table .transaction-row{gap:12px;padding:10px 16px}
+.wallet-v2 .wallet-tx .transaction-row button{height:32px;min-height:32px}
+@media (min-width:1001px){
+  .wallet-v2 .wallet-tx{height:auto;min-height:0}
+  .wallet-v2 .wallet-tx>.transaction-table{flex:none;overflow:visible}
+}
+@media (max-width:560px){
+  .wallet-v2 .wallet-totals{gap:8px}
+  .wallet-v2 .wallet-totals>div{padding:8px 10px}
+  .wallet-v2 .wallet-totals dd,.wallet-v2 .wallet-totals>.cash-avail dd{font-size:16px}
+  .wallet-v2 .wallet-cols>.panel>.panel-head{padding:10px 12px}
+  .wallet-v2 .cash-panel>.panel-body{padding:10px 12px 12px}
+  .wallet-v2 .wallet-tx .transaction-table .transaction-row{padding:10px 12px}
+}
+
+/* Support: each category name has its own colour, with a thin accent line on its card and the
+   same colour on the chosen card's border. Layout, order and selection are unchanged. */
+.support-category{--cat:var(--ink)}
+.support-category[data-cat=not_marking]{--cat:#ffb547}
+.support-category[data-cat=cheating]{--cat:#ff6b78}
+.support-category[data-cat=rules]{--cat:#b69cff}
+.support-category[data-cat=bugs]{--cat:#3fdcf5}
+.support-category[data-cat=payment]{--cat:#3fd99a}
+.support-category[data-cat=match_issue]{--cat:#6aa8ff}
+.support-category[data-cat=tournament]{--cat:#f2c94c}
+.support-category[data-cat=account]{--cat:#e48bff}
+.support-category[data-cat=general]{--cat:#c9d1dc}
+.support-category b{color:var(--cat)!important}
+.support-category>span{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--cat) 55%,transparent)}
+.support-category input:checked+span{border-color:color-mix(in srgb,var(--cat) 70%,transparent)!important;box-shadow:inset 3px 0 0 var(--cat),0 0 0 1px color-mix(in srgb,var(--cat) 28%,transparent)!important}
+.support-category input:focus-visible+span{outline:2px solid var(--cat);outline-offset:2px}
+
+/* Shop: smaller head, tabs, banners and cards, so two rows of cards fit on a laptop screen. */
+main.shop-page{padding-top:18px}
+.shop-page .shop-head{margin-bottom:10px;gap:10px}
+.shop-page .shop-icon{width:44px;height:44px;font-size:21px}
+.shop-page .shop-title h1{font-size:28px}
+.shop-page .shop-reset{gap:4px;padding:8px 12px}
+.shop-page .shop-reset .shop-manage{margin:0 0 4px}
+.shop-page .shop-timer b{min-width:38px;padding:4px 6px;font-size:17px}
+.shop-page .shop-timer i{font-size:17px;line-height:32px}
+.shop-page .shop-tabs{margin-bottom:10px}
+.shop-page .shop-tabs a{padding:8px}
+.shop-page .shop-banners{gap:10px;margin-bottom:10px}
+.shop-page .shop-banner{gap:12px;padding:10px 14px;border-radius:12px}
+.shop-page .shop-banner b{font-size:15px}
+.shop-page .shop-banner small{font-size:12.5px}
+.shop-page .shop-banner-art,.shop-page .shop-banner .vip-crown{width:40px;height:40px}
+.shop-page .shop-grid{gap:10px}
+.shop-page .shop-item{gap:4px;padding:12px 10px 10px;border-radius:12px}
+.shop-page .shop-preview{height:76px}
+.shop-page .shop-preview .avatar.xl{width:64px;height:64px}
+.shop-page .shop-preview .bg-preview{height:72px}
+.shop-page .shop-preview.sticker-preview svg{width:72px;height:72px}
+.shop-page .shop-item>b{font-size:14px}
+.shop-page .shop-buy{margin-top:2px;gap:5px}
+.shop-page .shop-buy .button.small,.shop-page .shop-buy button.small{height:32px;min-height:32px}
+.shop-page .shop-tab-intro{margin:0 0 10px}
+.shop-page .shop-note{margin-top:10px}
+@media (max-width:700px){
+  main.shop-page{padding-top:12px}
+  .shop-page .shop-item{padding:10px 8px 8px}
+  .shop-page .shop-preview{height:68px}
+  .shop-page .shop-preview .avatar.xl{width:58px;height:58px}
+}
+/* Phones: the eight Shop tabs sit in two rows of four instead of a row that scrolls sideways. */
+@media (max-width:620px){
+  .shop-page .shop-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))!important;overflow:visible}
+  .shop-page .shop-tabs a{display:flex;align-items:center;justify-content:center;min-height:36px;padding:6px 4px;font-size:12.5px;line-height:1.2;white-space:normal}
+
 /* ---- Staff role permissions (owner request, October 2026): View / Manage per role, view-only pages,
    Preview as role. ---- */
 .preview-banner{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;padding:8px 16px;background:linear-gradient(90deg,rgba(181,109,255,.22),rgba(0,229,255,.14));border-bottom:1px solid rgba(181,109,255,.55);color:#efe6ff;font-size:13px}
