@@ -89,6 +89,7 @@ function withHistory(store, payments, db) {
     const ph = require('../lib/paymenthtml');
     const orders = String(ph.ordersPage(db, alpha));
     ok(/Card \(Xsolla\)/.test(orders), 'the player\'s orders still name the method');
+    ok(!orders.includes(made.waiting.id + '/cancel'), 'and offer no way to cancel or change an unpaid one');
     const waitingPage = String(ph.orderPage(db, alpha, made.waiting));
     ok(/Xsolla card checkout has been discontinued/.test(waitingPage) && !waitingPage.includes('/pay"'), 'an unpaid Xsolla order offers no payment page');
     // Whether Xsolla charged the player cannot be checked any more: the page never claims they were
@@ -158,6 +159,10 @@ function withHistory(store, payments, db) {
     const page = await request('GET', '/wallet/orders/' + made.waiting.id, { who: 'alpha' });
     ok(page.status === 200 && /Xsolla card checkout has been discontinued/.test(page.body) && !/Nothing was charged/i.test(page.body), 'its order page explains it');
     eq(live().finance.orders.find((o) => o.id === made.waiting.id).status, 'created', 'and the order itself is unchanged');
+    // The player cannot cancel or otherwise change it either: it keeps its status and fields.
+    const cancelled = await request('POST', '/wallet/orders/' + made.waiting.id + '/cancel', { who: 'alpha', form: {} });
+    const still = live().finance.orders.find((o) => o.id === made.waiting.id);
+    ok(still.status === 'created' && !still.abandonedAt && !still.cancelledAt && cancelled.status !== 500, 'cancelling it changes nothing');
     const mine = await request('GET', '/wallet/orders', { who: 'alpha' });
     ok(mine.status === 200 && /Card \(Xsolla\)/.test(mine.body), 'historical orders still show with their method');
     // The webhook and the admin routes are gone; nothing changes.
