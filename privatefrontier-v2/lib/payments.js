@@ -190,20 +190,73 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   if (!termsVersion) return { error: 'Accept the payment terms first.' };
   if (onHold(db, user.id)) return { error: 'Your account has a payment hold. Contact support.' };
   const f = fin(db);
-  // Card-testing protection: at most 5 unpaid orders in an hour.
-  const hourAgo = Date.now() - 3600000;
-  if (f.orders.filter((o) => o.userId === user.id && o.status === 'created' && Date.parse(o.createdAt) > hourAgo).length >= 5) return { error: 'You started 5 payments in the last hour that were not finished. Nothing was charged for them. Wait an hour and try again, or contact Support.' };
+  // There is no limit on how often a player may try to pay (owner decision, October 2026). Spam
+  // is handled where it costs something: an identical retry reuses the order still waiting for
+  // it (below), and opening payment pages is paced in lib/paymentRoutes.js (checkoutGate).
   const fee = economy.purchaseFee(db, user, providerName, base);
   const surcharge = kind === 'capital' ? 0 : fee.surchargeCents;
   // A fee TokenBlox absorbs must be paid from money it really has, so the Tokens stay fully backed.
   if (kind !== 'capital' && fee.absorbedCents > 0) { const problem = economy.fundingProblem(db, fee.absorbedCents); if (problem) return { error: 'Purchases are paused: TokenBlox cannot cover the payment fee right now.' }; }
   const tax = kind === 'capital' ? { cents: 0, country: null } : economy.taxFor(db, user, base, kind === 'giftcard' ? 'giftcards' : kind === 'product' ? 'products' : 'tokens');
+  // Trying the same purchase again (same thing, method, coin, price, fee, tax and terms) goes
+  // back to the order already waiting for it while its payment page can still be paid, so a
+  // retry never makes a second invoice for the same purchase.
+  const same = f.orders.filter((o) => o.userId === user.id && o.status === 'created' && !o.abandonedAt && o.provider === providerName && o.kind === kind && (o.packageId || null) === (pkg?.id || null) && (o.sku || null) === (prod?.sku || null) && (o.cryptoCoin || null) === (cryptoCoin?.id || null) && o.priceCents === base && o.surchargeCents === surcharge && o.taxCents === tax.cents && totalOf(o) === base + surcharge + tax.cents && o.termsVersion === termsVersion && reusable(o)).pop();
+  if (same) return { order: same, url: PROVIDERS[providerName].checkoutUrl(same), reused: true };
+  // Other orders of this player that never reached a payment page are replaced by this one: no
+  // payment can arrive for them, so they are cancelled instead of staying "waiting" forever.
+  for (const o of f.orders) if (o.userId === user.id && o.status === 'created' && !checkoutOpened(o) && canMove(o, 'cancelled')) { setStatus(o, 'cancelled', Date.now()); o.cancelReason = 'replaced'; }
   const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, buyerCountry: require('./countries').residence(user) || null, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, ...(cryptoCoin ? { cryptoCoin: cryptoCoin.id } : {}), status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
   f.orders.push(order);
   audit(db, { actorUserId: user.id, action: 'order_created', targetType: 'order', targetId: order.id, after: { kind: order.kind, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, totalCents: order.totalCents, tokens: order.tokens, sku: order.sku, provider: providerName } });
   return { order, url: PROVIDERS[providerName].checkoutUrl(order) };
 }
 function totalOf(order) { return Number(order.totalCents || order.priceCents); }
+
+// ---------------- retries and unfinished orders ----------------
+// Has the provider been asked for a payment page (invoice, token) for this order? Until then no
+// payment can arrive for it. A request still being made counts as opened (lib/paymentRoutes.js
+// marks it before calling the provider). Only providers with a payment page of their own are
+// handled this way; the test provider (sandbox) is paid from the order page and never changes.
+// Historical Xsolla orders (Xsolla was removed) are not in the list, so no cleanup ever changes them.
+const CHECKOUT_PROVIDERS = ['plisio', 'paydo'];
+function checkoutOpened(o) { return !CHECKOUT_PROVIDERS.includes(o.provider) || Boolean(o.checkoutStartedAt || o.plisio?.txnId || o.providerInvoiceId); }
+// Can a retry of the same purchase go back to this order? Plisio: while its invoice can still be
+// paid (or before it exists). PayDo: within an hour of starting it.
+const REUSE_MS = 3600000;
+function reusable(o, nowMs = Date.now()) {
+  if (!CHECKOUT_PROVIDERS.includes(o.provider)) return false;
+  if (o.provider === 'plisio') return o.plisio?.txnId ? Boolean(require('./plisio').openInvoice(o, nowMs)) : nowMs - Date.parse(o.createdAt) < REUSE_MS;
+  return nowMs - Date.parse(o.createdAt) < REUSE_MS;
+}
+// The player gives up on a payment ("Cancel this payment" on the order page). An order whose
+// payment page was never opened is cancelled at once. One that has an invoice stays watched: a
+// payment the player already sent is still confirmed and credited once, as usual; it is only
+// never offered again, and it ends as failed when the provider says the invoice expired.
+function abandonOrder(db, user, orderId, nowMs = Date.now()) {
+  const o = fin(db).orders.find((x) => x.id === orderId && x.userId === user.id);
+  if (!o || o.status !== 'created') return { error: 'This payment can no longer be cancelled.' };
+  // A historical Xsolla order is never changed (Xsolla was removed; whether it was paid cannot be checked).
+  if (o.provider === 'xsolla') return { error: xsollaDiscontinued(o.id) };
+  if (!checkoutOpened(o)) {
+    setStatus(o, 'cancelled', nowMs); o.cancelReason = 'player';
+    audit(db, { actorUserId: user.id, action: 'order_cancelled', targetType: 'order', targetId: o.id, after: { status: o.status } });
+    return { ok: true, cancelled: true, order: o };
+  }
+  if (!o.abandonedAt) {
+    o.abandonedAt = new Date(nowMs).toISOString();
+    audit(db, { actorUserId: user.id, action: 'order_abandoned', targetType: 'order', targetId: o.id, after: { provider: o.provider } });
+  }
+  return { ok: true, cancelled: false, order: o };
+}
+// Server tick: orders that never reached a payment page are cancelled after a day (nothing can
+// be paid on them). Orders with an invoice are left to their provider's own checks.
+const UNOPENED_MS = 86400000;
+function expireUnopened(db, nowMs = Date.now()) {
+  let n = 0;
+  for (const o of fin(db).orders) if (o.status === 'created' && !checkoutOpened(o) && nowMs - Date.parse(o.createdAt) > UNOPENED_MS && canMove(o, 'cancelled')) { setStatus(o, 'cancelled', nowMs); o.cancelReason = 'never_opened'; n++; }
+  return n;
+}
 
 // ---------------- webhooks ----------------
 // Verifies, de-duplicates and applies one provider event. Returns { status, message } for the
@@ -772,4 +825,4 @@ function xsollaDiscontinued(orderId) {
   return 'Xsolla card checkout has been discontinued, so this order can no longer be paid or completed here. If you believe you were charged for it, contact Support with order ' + orderId + ' and we will check it. To buy Tokens, start a new purchase from the wallet.';
 }
 
-module.exports = { xsollaDiscontinued, packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, clearReturned, TRANSITIONS };
+module.exports = { xsollaDiscontinued, checkoutOpened, reusable, abandonOrder, expireUnopened, packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, clearReturned, TRANSITIONS };

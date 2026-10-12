@@ -94,7 +94,10 @@ function fakeApi() {
 // One in-memory database driven through sync with the stand-in (loadDb/saveDb are the db itself).
 async function runSync(db, api, nowMs = Date.now()) { return plisio.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs }); }
 async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
-  const r = payments.createOrder(db, U(db, OWNER), { packageId: pkg, providerName: 'plisio', coin, termsVersion: 'test' });
+  let r = payments.createOrder(db, U(db, OWNER), { packageId: pkg, providerName: 'plisio', coin, termsVersion: 'test' });
+  // The same purchase goes back to its open invoice (scripts/payment-retry-smoke.js); these checks
+  // want a new order each time, so the owner cancels the open one first, as a player would.
+  if (r.reused) { payments.abandonOrder(db, U(db, OWNER), r.order.id); r = payments.createOrder(db, U(db, OWNER), { packageId: pkg, providerName: 'plisio', coin, termsVersion: 'test' }); }
   assert.ok(r.order, JSON.stringify(r));
   const inv = await plisio.createInvoice(r.order, U(db, OWNER), { fetchImpl: api.fetchImpl });
   assert.ok(inv.record, JSON.stringify(inv));

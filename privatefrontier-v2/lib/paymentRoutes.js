@@ -9,12 +9,27 @@
 //   POST /api/payments/webhook/plisio      Plisio status callbacks (hash-checked hints; lib/plisio.js
 //                                          confirms each payment through Plisio's API before crediting)
 //   GET  /wallet/orders/:id/pay            also creates the Plisio invoice and opens Plisio's page
+//   POST /wallet/orders/:id/cancel         the player gives up on a payment and can start again
 // Purchases stay closed while real money is off (Admin → Finance launch conditions).
 const payments = require('./payments');
 const fa = require('./financeAdmin');
 const views = require('./paymenthtml');
+const cardRisk = require('./cardRisk');
 
 const invoiceInFlight = new Set();
+// Opening payment pages is paced instead of counted (there is no limit on payment attempts):
+// one page is prepared per player at a time, at most CHECKOUT_PARALLEL across the site, and a
+// player who opened BURST_COUNT pages within BURST_MS waits BURST_GAP_MS between new ones (an
+// ordinary player retrying never gets there; a script creating invoices does).
+const playersInFlight = new Set();
+const CHECKOUT_PARALLEL = 8, BURST_COUNT = 10, BURST_MS = 10 * 60000, BURST_GAP_MS = 30000;
+function checkoutGate(db, user, nowMs = Date.now()) {
+  if (playersInFlight.has(user.id)) return 'Your payment page is being prepared. Try again in a moment.';
+  if (invoiceInFlight.size >= CHECKOUT_PARALLEL) return 'Many payments are being started right now. Nothing was charged. Try again in a few seconds.';
+  const opened = (db.finance?.orders || []).filter((o) => o.userId === user.id && o.checkoutStartedAt && nowMs - Date.parse(o.checkoutStartedAt) < BURST_MS).map((o) => Date.parse(o.checkoutStartedAt));
+  if (opened.length >= BURST_COUNT) { const wait = Math.ceil((Math.max(...opened) + BURST_GAP_MS - nowMs) / 1000); if (wait > 0) return 'You opened many payment pages in a short time. Nothing was charged. Wait ' + wait + ' seconds before opening another one.'; }
+  return '';
+}
 
 async function handle(ctx) {
   const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, readRawBody, requireUser } = ctx;
@@ -61,6 +76,7 @@ async function handle(ctx) {
     const version = require('./terms').accept(db, auth.user, 'payments', req);
     const r = payments.createOrder(db, auth.user, { packageId: String(body.packageId || ''), kind: body.kind === 'giftcard' ? 'giftcard' : 'tokens', providerName, coin: coin || null, termsVersion: version });
     if (r.error) return redirect(res, popup(r.error)), true;
+    // r.reused: the same purchase was already waiting, so its payment page opens again.
     saveDb(db);
     return redirect(res, r.url), true;
   }
@@ -74,7 +90,19 @@ async function handle(ctx) {
     // settings changed meanwhile), nothing is withdrawn and the new figures are shown instead.
     const quote = require('./economy').withdrawalQuote(db, auth.user, cents);
     if (body.quotedPayoutCents !== undefined && String(body.quotedPayoutCents) !== String(quote.payoutCents)) return redirect(res, '/wallet?msg=' + encodeURIComponent('The fee changed. Withdrawing ' + require('./economy').usd(cents) + ' now costs ' + require('./economy').usd(quote.tokenbloxFeeCents + quote.withholdingCents) + ' and pays you ' + require('./economy').usd(quote.payoutCents) + '. Check and confirm again.') + '#real-money'), true;
-    const r = require('./cash').requestWithdrawal(db, auth.user, cents, { requestKey: String(body.requestKey || '').slice(0, 80) || null, req });
+    // Bitcoin payout method: the price the page showed must be signed, unexpired and give the same
+    // BTC amount the player confirmed (lib/btcPayout.js); otherwise the new amount is shown instead.
+    let btcQuote = null;
+    const dest = (auth.user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
+    if (dest?.provider === 'manual_btc') {
+      const btcPayout = require('./btcPayout'), btc = require('./btc');
+      const q = btcPayout.readQuote(auth.user, body.btcQuote);
+      if (q.error) return redirect(res, '/wallet?msg=' + encodeURIComponent(q.error) + '#real-money'), true;
+      const sats = btc.satsFor(quote.payoutCents, q.usdPerBtcCents);
+      if (String(body.quotedSats || '') !== String(sats)) return redirect(res, '/wallet?msg=' + encodeURIComponent('The Bitcoin amount changed. Withdrawing ' + require('./economy').usd(cents) + ' now pays you ' + btc.btcText(sats) + ' BTC. Check and confirm again.') + '#real-money'), true;
+      btcQuote = q;
+    }
+    const r = require('./cash').requestWithdrawal(db, auth.user, cents, { requestKey: String(body.requestKey || '').slice(0, 80) || null, req, btcQuote });
     if (!r.error || body.acceptWithdrawTerms === '1') saveDb(db);
     return redirect(res, '/wallet?msg=' + encodeURIComponent(r.error || (r.duplicate ? 'That withdrawal was already requested.' : 'Withdrawal requested. The money is reserved while it is processed.')) + '#real-money'), true;
   }
@@ -84,6 +112,20 @@ async function handle(ctx) {
     const r = require('./cash').cancelWithdrawal(db, auth.user, wCancel[1]);
     if (!r.error) saveDb(db);
     return redirect(res, '/wallet?msg=' + encodeURIComponent(r.error || 'Withdrawal cancelled. The money is available again.') + '#real-money'), true;
+  }
+
+  // "Cancel this payment" on the order page: the player can start again at once (lib/payments.js
+  // abandonOrder). A payment already sent on an open invoice is still credited once.
+  const oCancel = pathname.match(/^\/wallet\/orders\/(ord_[a-f0-9]{16})\/cancel$/);
+  if (req.method === 'POST' && oCancel) {
+    const auth = requireUser(req, res, db); if (!auth) return true;
+    await parseBody(req);
+    if (invoiceInFlight.has(oCancel[1])) return redirect(res, '/wallet/orders/' + oCancel[1] + '?msg=' + encodeURIComponent('The payment page is being prepared. Try again in a moment.')), true;
+    const r = payments.abandonOrder(db, auth.user, oCancel[1]);
+    if (r.error) return redirect(res, '/wallet/orders/' + oCancel[1] + '?msg=' + encodeURIComponent(r.error)), true;
+    saveDb(db);
+    const msg = r.cancelled ? 'Payment cancelled. Nothing was charged. Choose a package to try again.' : 'Payment cancelled. If you already sent money to that invoice, it is still added once it is confirmed. Choose a package to try again.';
+    return redirect(res, '/wallet?buy=1&msg=' + encodeURIComponent(msg)), true;
   }
 
   // PayDo: unsigned notifications are only recorded here (lib/paydo.js confirms them later).
@@ -110,6 +152,37 @@ async function handle(ctx) {
     const plisio = require('./plisio');
     const ownerTest = order.provider === 'plisio' && plisio.ownerBypass(db, auth.user);
     if (order.status === 'created' && ['tokens', 'giftcard'].includes(order.kind) && !fa.tokenSalesActive(db) && !ownerTest) return back('Buying Tokens is paused right now. Nothing was charged.');
+    if (order.status === 'created' && order.abandonedAt) return back('You cancelled this payment. Start a new one from the wallet.');
+    // Before asking a provider for a new payment page: pace it (checkoutGate), then mark the order
+    // as opened and save that first, so it is never cancelled as unopened while the provider may
+    // already hold an invoice for it. Afterwards the page is shown only if the order still waits.
+    // Card providers (lib/cardRisk.js) also have card-testing limits per player, sign-in, network
+    // and risk signals; crypto (Plisio) only has the pacing above.
+    const card = cardRisk.isCardProvider(order.provider);
+    const marks = card ? cardRisk.marksFor(req, auth) : {};
+    const startCheckout = async () => {
+      const why = checkoutGate(db, auth.user);
+      if (why) return why;
+      if (card) {
+        const risk = cardRisk.checkoutProblem(db, auth.user, marks);
+        if (risk) {
+          await require('./security').serialize(async () => { const { live: d } = fresh(); const u = d.users.find((x) => x.id === auth.user.id); if (u && cardRisk.noteRefusal(d, u, risk)) saveDb(d); });
+          return risk;
+        }
+      }
+      playersInFlight.add(auth.user.id); invoiceInFlight.add(order.id);
+      const okToGo = await require('./security').serialize(async () => {
+        const { live: d, o } = fresh(); if (!o || o.status !== 'created' || o.abandonedAt) return false;
+        // Checked again inside the one-at-a-time queue: two tabs cannot both pass the last free slot.
+        if (card && !o.checkoutStartedAt) { const u = d.users.find((x) => x.id === auth.user.id); const risk = u ? cardRisk.checkoutProblem(d, u, marks) : 'Sign in again.'; if (risk) return risk; }
+        if (!o.checkoutStartedAt) { o.checkoutStartedAt = new Date().toISOString(); if (card) { o.checkoutNet = marks.net || null; o.checkoutSession = marks.session || null; } saveDb(d); }
+        return true;
+      });
+      if (okToGo !== true) { playersInFlight.delete(auth.user.id); invoiceInFlight.delete(order.id); return typeof okToGo === 'string' ? okToGo : 'This payment was cancelled. Start a new one from the wallet.'; }
+      return '';
+    };
+    const endCheckout = () => { playersInFlight.delete(auth.user.id); invoiceInFlight.delete(order.id); };
+    const stillWaiting = (o) => o && o.status === 'created' && !o.abandonedAt;
     if (order.provider === 'plisio' && order.status === 'created') {
       // Plisio: one invoice per order (reused while it has not expired), created here on a GET.
       // Checked again now: Plisio switched off, money paused, or (Tokens) not allowed any more.
@@ -118,19 +191,22 @@ async function handle(ctx) {
       if (live) return redirect(res, live), true;
       if (order.plisio?.txnId) return back('This crypto invoice has expired. Nothing more can be paid on it; start a new purchase from the wallet.');
       if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
-      invoiceInFlight.add(order.id);
+      const gate = await startCheckout(); if (gate) return back(gate);
       let r;
-      try { r = await plisio.createInvoice(order, auth.user); } finally { invoiceInFlight.delete(order.id); }
+      try { r = await plisio.createInvoice(order, auth.user); } finally { endCheckout(); }
       if (r.error) {
         console.error('[plisio] invoice for ' + order.id + ' failed: ' + r.error);
         await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (!o) return; o.plisioError = { at: new Date().toISOString(), message: String(r.error).slice(0, 300) }; saveDb(d); });
         return back('The crypto payment page could not be opened. No payment has been confirmed for this order. Try again in a minute, or contact Support if it keeps happening.');
       }
+      // The invoice is stored even if the order was cancelled meanwhile (so a payment to it would
+      // still be recognised), but its page is only opened for an order that still waits.
       const url2 = await require('./security').serialize(async () => {
-        const { live: d, o } = fresh(); if (!o) return r.invoiceUrl;
-        if (!o.plisio?.txnId) { o.plisio = r.record; delete o.plisioError; saveDb(d); }
-        return o.plisio.invoiceUrl;
+        const { live: d, o } = fresh(); if (!o) return null;
+        if (!o.plisio?.txnId && o.status === 'created') { o.plisio = r.record; delete o.plisioError; saveDb(d); }
+        return stillWaiting(o) ? plisio.openInvoice(o) : null;
       });
+      if (!url2) return back('This payment was cancelled or has ended. Start a new one from the wallet.');
       return redirect(res, url2), true;
     }
     // An order made with Xsolla before it was removed never opens a payment page again.
@@ -138,15 +214,16 @@ async function handle(ctx) {
     if (order.provider !== 'paydo' || order.status !== 'created') return back('');
     if (order.providerInvoiceId) return redirect(res, paydo.checkoutUrl(order.providerInvoiceId)), true;
     if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
-    invoiceInFlight.add(order.id);
+    const gate = await startCheckout(); if (gate) return back(gate);
     let r;
-    try { r = await paydo.createInvoice(order); } finally { invoiceInFlight.delete(order.id); }
+    try { r = await paydo.createInvoice(order); } finally { endCheckout(); }
     if (r.error) { console.error('[paydo]', r.error); return back('The payment page could not be opened. No payment has been confirmed for this order. Try again in a minute, or contact Support if it keeps happening.'); }
     const invoiceId = await require('./security').serialize(async () => {
-      const { live, o } = fresh(); if (!o) return r.invoiceId;
+      const { live, o } = fresh(); if (!o) return null;
       if (!o.providerInvoiceId) { o.providerInvoiceId = r.invoiceId; o.invoiceCreatedAt = new Date().toISOString(); saveDb(live); }
-      return o.providerInvoiceId;
+      return stillWaiting(o) ? o.providerInvoiceId : null;
     });
+    if (!invoiceId) return back('This payment was cancelled or has ended. Start a new one from the wallet.');
     return redirect(res, paydo.checkoutUrl(invoiceId)), true;
   }
 

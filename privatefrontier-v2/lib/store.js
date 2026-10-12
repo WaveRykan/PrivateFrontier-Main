@@ -563,7 +563,20 @@ function refuseAbandoned() {
   const task = require('./security').currentTask();
   if (task && task.abandoned) throw Object.assign(new Error('This action took too long and was stopped. Nothing it changed was saved; please try again.'), { code: 'ACTION_ABANDONED', status: 503 });
 }
+// Preview as role (lib/rolePreview.js) is strictly read-only. The owner's GET requests during a
+// preview run inside runReadOnly: loadDb() hands them a private copy of the data and saveDb() /
+// saveSoon() do nothing, so a page that would normally update something as a side effect (match
+// deadlines, read marks, last-seen times) changes nothing at all. The server's own timers keep
+// running on the real data, so the site behaves normally for everyone else.
+const readOnlyScope = new (require('async_hooks').AsyncLocalStorage)();
+function runReadOnly(fn) { return readOnlyScope.run({ db: null, blockedSaves: 0 }, fn); }
+function readOnlyState() { return readOnlyScope.getStore() || null; }
 function loadDb() {
+  const scope = readOnlyScope.getStore();
+  if (scope) return scope.db || (scope.db = JSON.parse(JSON.stringify(loadLiveDb())));
+  return loadLiveDb();
+}
+function loadLiveDb() {
   refuseAbandoned();
   ensureDb();
   const mtimeMs = fs.statSync(DB_FILE).mtimeMs;
@@ -593,6 +606,8 @@ function saveStats() {
 }
 
 function saveDb(db) {
+  const scope = readOnlyScope.getStore();
+  if (scope) { scope.blockedSaves++; return; }
   refuseAbandoned();
   const startedAt = process.hrtime.bigint();
   ensureDb();
@@ -634,6 +649,8 @@ function markNotificationsRead(db, userId, test = () => true) {
 const SAVE_SOON_MS = 10000;
 let saveSoonTimer = null, saveSoonDue = 0;
 function saveSoon(delayMs = SAVE_SOON_MS) {
+  const scope = readOnlyScope.getStore();
+  if (scope) { scope.blockedSaves++; return; }
   const due = Date.now() + delayMs;
   if (saveSoonTimer && saveSoonDue <= due) return;
   if (saveSoonTimer) clearTimeout(saveSoonTimer);
@@ -656,6 +673,8 @@ function flushSaveSoon() {
 // save to write out: the next loadDb() reads the last saved file again. Safe because every
 // state-changing request runs on its own (lib/security.js serialize).
 function discardUncommitted() {
+  const scope = readOnlyScope.getStore();
+  if (scope) { scope.db = null; return; } // a preview request only had its own copy to drop
   dataVersion++;
   shadow = null;
   liveDb = null;
@@ -1033,4 +1052,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, saveSoonPending, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, matchesOfTournament, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { runReadOnly, readOnlyState, REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, saveSoonPending, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, matchesOfTournament, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

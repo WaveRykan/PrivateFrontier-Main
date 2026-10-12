@@ -34,8 +34,10 @@ async function handle(ctx) {
   if (pathname === '/wallet/payout-method') {
     const auth = requireUser(req, res, db); if (!auth) return true;
     const body = await parseBody(req);
-    const p = cash.payoutProvider();
-    if (!p) return redirect(res, '/wallet?msg=' + encodeURIComponent('Payout methods are not connected yet.') + '#real-money'), true;
+    // The player picks the method (USDT or Bitcoin) when more than one is switched on.
+    const methods = cash.payoutMethods();
+    const p = methods.find(([k]) => k === String(body.provider || '')) || (methods.length === 1 || !body.provider ? cash.payoutProvider() : null);
+    if (!p) return redirect(res, '/wallet?msg=' + encodeURIComponent(methods.length ? 'Choose a payout method.' : 'Payout methods are not connected yet.') + '#real-money'), true;
     // A crypto address is typed twice: a typo there sends the money to someone else.
     if (p[1].accountProblem && String(body.account || '').trim() !== String(body.accountConfirm || '').trim()) return redirect(res, '/wallet?msg=' + encodeURIComponent('The two addresses do not match. Nothing was saved.') + '#real-money'), true;
     const r = cash.setPayoutDestination(db, auth.user, { provider: p[0], label: String(body.label || p[1].label || ''), account: String(body.account || '') });

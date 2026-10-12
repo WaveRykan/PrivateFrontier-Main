@@ -15,21 +15,33 @@ function notice(message = '') {
 const head = (user, title, text, actions = '') => `<section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>${esc(title)}</h1><p class="muted">${text}</p></div>${actions ? `<div class="page-head-actions">${actions}</div>` : ''}</section>`;
 
 // Permissions grouped the way the owner thinks about them.
-const GROUPS = [
-  ['Money', ['tokens', 'token_requests', 'gift_cards', 'vip']],
-  ['Players', ['admin_panel', 'chat_restrict', 'suspend_ban', 'usernames', 'cosmetics', 'connections', 'shared_network']],
-  ['Matches & support', ['support', 'disputes']],
-  ['Events & news', ['tournaments', 'giveaways', 'announcements']],
-  ['Platform', ['platform', 'audit']]
+// Every permission a role can have is listed (saving the matrix keeps exactly what is ticked, so a
+// permission left off the page would be dropped from the role on save). Anything not grouped
+// below lands in "Other", never off the page.
+const GROUPED = [
+  ['Players', ['admin_panel', 'chat_restrict', 'suspend_ban', 'usernames', 'cosmetics', 'connections', 'shared_network', 'country_override', 'view_ips', 'view_balances']],
+  ['Matches & support', ['support', 'ticket_tools', 'ticket_takeover', 'disputes', 'match_control']],
+  ['Money', ['tokens', 'token_requests', 'gift_cards', 'gift_store', 'vip']],
+  ['Events & news', ['tournaments', 'giveaways', 'announcements', 'delete_content']],
+  ['Platform', ['platform', 'shop', 'audit']],
+  ['Finance (changes stay owner only)', ['finance_view', 'finance_withdrawal_review', 'finance_risk']]
 ];
+const GROUPS = (() => {
+  const listed = new Set(GROUPED.flatMap(([, keys]) => keys));
+  const rest = roles.PERMISSION_KEYS.filter((k) => !listed.has(k) && !roles.OWNER_ONLY.has(k));
+  return GROUPED.map(([g, keys]) => [g, keys.filter((k) => roles.PERMISSION_KEYS.includes(k))]).concat(rest.length ? [['Other', rest]] : []);
+})();
 const permLabel = (key) => roles.PERMISSIONS.find(([k]) => k === key) || [key, key, ''];
 
 function rolesPage(db, user, message = '') {
   const staff = (db.users || []).filter((u) => roles.isStaff(u)).sort((a, b) => roles.rankOf(b) - roles.rankOf(a) || String(a.username).localeCompare(String(b.username)));
-  const matrix = GROUPS.map(([group, keys]) => `<tr class="perm-group"><th colspan="3">${esc(group)}</th></tr>` + keys.map((key) => {
+  // Two switches per role: "View" (only for areas with a read-only page, roles.VIEWABLE) and
+  // "Manage" (the existing permission: opens the page and allows its actions).
+  const matrix = GROUPS.map(([group, keys]) => `<tr class="perm-group"><th colspan="5">${esc(group)}</th></tr>` + keys.map((key) => {
     const [, label, help] = permLabel(key);
-    const box = (role) => `<td><label class="perm-switch"><input type="checkbox" name="perm_${role}_${key}" value="1" ${roles.rolePermissions(db, role).includes(key) ? 'checked' : ''} aria-label="${esc(roles.ROLE_LABELS[role] + ': ' + label)}"></label></td>`;
-    return `<tr><td><b>${esc(label)}</b><small>${esc(help)}</small></td>${box('admin')}${box('mod')}</tr>`;
+    const box = (role) => `<td class="perm-manage"><label class="perm-switch"><input type="checkbox" name="perm_${role}_${key}" value="1" ${roles.rolePermissions(db, role).includes(key) ? 'checked' : ''} aria-label="${esc(roles.ROLE_LABELS[role] + ': manage ' + label)}"></label></td>`;
+    const view = (role) => roles.VIEWABLE.includes(key) ? `<td class="perm-view"><label class="perm-switch"><input type="checkbox" name="view_${role}_${key}" value="1" ${roles.roleViews(db, role).includes(key) || roles.rolePermissions(db, role).includes(key) ? 'checked' : ''} aria-label="${esc(roles.ROLE_LABELS[role] + ': view ' + label)}"></label></td>` : '<td class="perm-view perm-na" title="No read-only page: managing it is the only access">—</td>';
+    return `<tr><td><b>${esc(label)}</b><small>${esc(help)}${roles.VIEWABLE.includes(key) ? '<br><em>View only: ' + esc(roles.VIEW_HELP[key]) + '</em>' : ''}</small></td>${view('admin')}${box('admin')}${view('mod')}${box('mod')}</tr>`;
   }).join('')).join('');
   const staffRow = (u) => {
     const role = roles.roleOf(u);
@@ -59,9 +71,12 @@ function rolesPage(db, user, message = '') {
       <div class="role-lookup" id="roleLookup" aria-live="polite"><p class="muted">Type a username to see the player before you give the role.</p></div>
     </section>
     <section class="panel"><div class="panel-head"><div><h3>Staff (${staff.length})</h3><span>Open a person to change their role or their own permissions.</span></div></div><div class="staff-list">${staff.map(staffRow).join('') || '<p class="muted">No staff yet.</p>'}</div></section>
-    <form class="panel roles-matrix" method="post" action="/admin/roles/permissions" data-confirm="Save what Staff and Moderators may do? It applies to everyone with that role right away.">
-      <div class="panel-head"><div><h3>What each role may do</h3><span>The Admin (owner) always has everything. Roles and the Owner window are for the Admin only.</span></div><button class="primary small" type="submit">Save role permissions</button></div>
-      <div class="table-wrap"><table class="perm-table"><thead><tr><th>Permission</th><th>${base.roleTag({ staffRole: 'admin' }, true)}</th><th>${base.roleTag({ staffRole: 'mod' }, true)}</th></tr></thead><tbody>${matrix}</tbody></table></div>
+    <section class="panel roles-preview" id="preview"><div class="panel-head"><div><h3>Preview as role</h3><span>See TokenBlox exactly as a role sees it: its menu, pages and buttons, with the role's own permissions. Read-only and only for you: your account and role do not change, nothing can be done in the preview, and it ends after 30 minutes or when you press Exit preview.</span></div></div>
+      <form class="roles-preview-form" method="post" action="/admin/preview"><label><span>Role</span><select name="role">${['admin', 'mod'].map((r) => `<option value="${r}">${esc(roles.ROLE_LABELS[r])}</option>`).join('')}</select></label><button class="secondary" type="submit">Start preview</button></form>
+    </section>
+    <form class="panel roles-matrix" method="post" action="/admin/roles/permissions" data-confirm="Save what Staff and Moderators may see and do? It applies to everyone with that role right away.">
+      <div class="panel-head"><div><h3>What each role may see and do</h3><span><b>View</b> opens the area's page read-only (its buttons are off and the server refuses every change). <b>Manage</b> opens it and allows its actions, so it includes View. Areas without a read-only page show "—". The Admin (owner) always has everything; Roles, the Owner window and Security are for the Admin only.</span></div><button class="primary small" type="submit">Save role permissions</button></div>
+      <div class="table-wrap"><table class="perm-table perm-table-split"><thead><tr><th rowspan="2">Permission</th><th colspan="2">${base.roleTag({ staffRole: 'admin' }, true)}</th><th colspan="2">${base.roleTag({ staffRole: 'mod' }, true)}</th></tr><tr><th>View</th><th>Manage</th><th>View</th><th>Manage</th></tr></thead><tbody>${matrix}</tbody></table></div>
     </form>
   </main>` });
 }
