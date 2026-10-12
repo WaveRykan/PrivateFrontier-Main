@@ -136,6 +136,9 @@ function fail(db, actor, withdrawalId, reason) {
 
 // ---------------- the payout job ----------------
 const attemptInputs = (mp) => [...new Set((mp.attempts || []).flatMap((a) => a.inputs || []))];
+// The amounts this payout could have been sent as (the one shown to the owner, and the one locked
+// at the request): a payment of exactly one of them to the player, from anywhere, may be it.
+const payoutAmounts = (w) => [...new Set([w.manualPayout?.sats, w.btc?.sats].filter((x) => Number.isSafeInteger(x) && x > 0))];
 function rejectClaim(db, w, reason, detail = {}) {
   const mp = w.manualPayout;
   const a = (mp.attempts || []).find((x) => x.txHash === mp.claim.txHash); if (a) a.status = detail.replaced ? 'replaced' : 'rejected';
@@ -176,8 +179,11 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
     return {
       prep: open.filter((w) => w.manualPayout.phase === 'preparing').map((w) => w.id),
       claims: open.filter((w) => w.manualPayout.claim).map((w) => ({ id: w.id, txid: w.manualPayout.claim.txHash, address: w.manualPayout.address, sats: w.manualPayout.sats, notBeforeMs: Date.parse(w.createdAt), inputs: attemptInputs(w.manualPayout) })),
-      notSent: open.filter((w) => !w.manualPayout.claim && w.manualPayout.notSent && !w.manualPayout.notSent.refundedAt).map((w) => ({ id: w.id, at: w.manualPayout.notSent.at, address: w.manualPayout.address, sinceMs: Date.parse(w.createdAt), snapshot: w.manualPayout.notSent.snapshot || null, inputs: attemptInputs(w.manualPayout) })),
-      watch: all.filter((w) => w.status === 'failed' && isBtc(w) && w.manualPayout.notSent?.refundedAt && !w.manualPayout.lateTransfer && Date.parse(w.manualPayout.notSent.refundedAt) > nowMs - WATCH_AFTER_REFUND_MS).map((w) => ({ id: w.id, address: w.manualPayout.address, sinceMs: Date.parse(w.createdAt) }))
+      notSent: open.filter((w) => !w.manualPayout.claim && w.manualPayout.notSent && !w.manualPayout.notSent.refundedAt).map((w) => ({ id: w.id, at: w.manualPayout.notSent.at, address: w.manualPayout.address, sinceMs: Date.parse(w.createdAt), snapshot: w.manualPayout.notSent.snapshot || null, inputs: attemptInputs(w.manualPayout), attempts: (w.manualPayout.attempts || []).map((a) => ({ txid: a.txHash, inputs: a.inputs || [] })), amounts: payoutAmounts(w) })),
+      watch: all.filter((w) => w.status === 'failed' && isBtc(w) && w.manualPayout.notSent?.refundedAt && !w.manualPayout.lateTransfer && Date.parse(w.manualPayout.notSent.refundedAt) > nowMs - WATCH_AFTER_REFUND_MS).map((w) => ({ id: w.id, address: w.manualPayout.address, sinceMs: Date.parse(w.createdAt), amounts: payoutAmounts(w) })),
+      // Every Bitcoin transaction recorded for any payout: these are explained, all others from the
+      // payout wallet that send coins elsewhere are not.
+      known: all.filter(isBtc).flatMap((w) => { const mp = w.manualPayout || {}; return [mp.txHash, mp.claim?.txHash, ...(mp.attempts || []).map((a) => a.txHash), ...(mp.rejectedClaims || []).map((r) => r.txHash)]; }).filter(Boolean)
     };
   });
   if (!work.prep.length && !work.claims.length && !work.notSent.length && !work.watch.length) return 0;
@@ -224,6 +230,27 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
       const hist = await histories(x.sinceMs);
       const found = btcCheck.transfersTo(hist, x.address, from, x.sinceMs);
       if (found.length) { nsAnswers.push([x, { state: 'sent', found, reason: 'Bitcoin from the payout wallet reached the player\'s address after the request (' + found.map((f) => f.txid).join(', ') + '). Record that transaction instead.' }]); continue; }
+      // Every transaction ever recorded for this payout, rejected ones included: a rejected
+      // transaction (for example one spending coins of an address the payout list does not have)
+      // can still be mined. If either API still has one that pays the player, nothing is refunded.
+      let live = null;
+      for (const a of x.attempts) {
+        const seen = []; for (const api of apis) seen.push(await api.tx(a.txid));
+        const pays = seen.find((t) => t && t.vout.some((o) => btc.normalize(o.scriptpubkey_address || '') === btc.normalize(x.address) && Number(o.value) > 0));
+        if (pays) { live = { txid: a.txid, confirmed: Boolean(pays.status?.confirmed) }; break; }
+        if (!seen.some(Boolean) && !a.inputs.length) { live = { txid: a.txid, unknown: true }; break; }
+      }
+      if (live?.unknown) { nsAnswers.push([x, { state: 'unprovable', reason: 'Transaction ' + live.txid + ' was recorded for this payout but has never been read from Bitcoin, so the coins it could spend are unknown. Nothing can be refunded automatically.' }]); continue; }
+      if (live) { nsAnswers.push([x, { state: 'sent', found: [live], reason: 'Transaction ' + live.txid + ', recorded for this payout, pays the player and is ' + (live.confirmed ? 'confirmed' : 'still waiting to be mined') + ' on Bitcoin. Nothing is refunded.' }]); continue; }
+      // A payment of exactly this payout's amount to the player from any address (a second Phantom
+      // address, another wallet): it may be this payout, so nothing is refunded.
+      const playerHist = []; for (const api of apis) playerHist.push(await api.history(x.address, x.sinceMs));
+      const exact = btcCheck.exactAmountTo(playerHist, x.address, x.amounts, x.sinceMs);
+      if (exact.length) { nsAnswers.push([x, { state: 'sent', found: exact, reason: 'The player\'s address received exactly this payout\'s amount after the request (' + exact.map((f) => f.txid).join(', ') + '), possibly from an address the payout wallet list does not have. Record that transaction if it is the payout; nothing is refunded.' }]); continue; }
+      // Payout wallet transactions that sent coins anywhere unexplained (change to an address the
+      // list does not have, an unrecorded payment): those coins are out of sight, so no proof.
+      const odd = btcCheck.unexplained(hist, from, x.address, work.known, x.sinceMs);
+      if (odd.length) { nsAnswers.push([x, { state: 'sent', unexplained: odd, found: odd, reason: 'The payout wallet sent Bitcoin to an address that is neither the payout wallet nor a recorded payout (' + odd.map((f) => f.txid + ' → ' + f.to.join(', ')).join('; ') + '). Change may have gone to an address TokenBlox does not watch, so it cannot be proven that nothing can still be paid. Nothing is refunded automatically.' }]); continue; }
       // The coins that a payout could still spend: taken once, at the first check.
       let snapshot = x.snapshot, snapNew = false;
       if (!snapshot) {
@@ -244,7 +271,16 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
   }
   // Watch after a refund.
   const watchFound = [];
-  for (const x of work.watch) { try { const f = btcCheck.transfersTo(await histories(x.sinceMs), x.address, from, x.sinceMs); if (f.length) watchFound.push([x, f]); } catch {} }
+  // Detection only: it finds some payments after the fact (from the payout wallet, or exactly this
+  // payout's amount from anywhere) and puts the player on hold; it does not prevent a loss.
+  for (const x of work.watch) {
+    try {
+      const f = btcCheck.transfersTo(await histories(x.sinceMs), x.address, from, x.sinceMs);
+      const ph = []; for (const a of apis) ph.push(await a.history(x.address, x.sinceMs));
+      for (const e of btcCheck.exactAmountTo(ph, x.address, x.amounts, x.sinceMs)) if (!f.some((y) => y.txid === e.txid)) f.push(e);
+      if (f.length) watchFound.push([x, f]);
+    } catch {}
+  }
 
   return security.serialize(async () => {
     const db = loadDb();
@@ -265,7 +301,7 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
       const w = W(x.id); const mp = w?.manualPayout;
       if (!w || w.status !== 'processing' || mp?.claim?.txHash !== x.txid) continue;
       const a = (mp.attempts || []).find((y) => y.txHash === x.txid);
-      if (a && result.detail?.inputs && !(a.inputs || []).length) { a.inputs = result.detail.inputs; n++; }
+      if (a && result.detail?.inputs && !(a.inputs || []).length) { a.inputs = result.detail.inputs; a.toPlayerSats = result.detail.toPlayerSats; n++; }
       if (result.state === 'verified') { if (complete(db, w, result)) n++; continue; }
       if (result.state === 'rejected') { rejectClaim(db, w, result.reason, { txid: x.txid, replaced: Boolean(result.replaced) }); n++; continue; }
       const before = mp.verification || {};
@@ -286,7 +322,7 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
       if (result.snapshot && !ns.snapshot) { ns.snapshot = result.snapshot; ns.snapshotAt = at; }
       if (result.state === 'sent') {
         const first = ns.state !== 'blocked';
-        Object.assign(ns, { state: 'blocked', reason: result.reason, found: result.found, provenAt: null, provenKey: null });
+        Object.assign(ns, { state: 'blocked', reason: result.reason, found: result.found, ...(result.unexplained ? { unexplained: true } : {}), provenAt: null, provenKey: null });
         if (first) { log(db, null, 'not_sent_blocked', w, { found: result.found }, result.reason); require('./economy').alertOwners(db, 'finance_btc_payout_not_sent_blocked', 'A Bitcoin "not sent" refund was stopped', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + '): ' + result.reason); }
         continue;
       }

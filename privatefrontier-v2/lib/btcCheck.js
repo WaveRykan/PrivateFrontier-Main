@@ -155,13 +155,15 @@ function checkClaim({ txs, tips, address, sats, fromAddrs, notBeforeMs, minConf 
   if (txs.some((t) => !t)) return { state: 'pending', reason: 'Only one of the two Bitcoin APIs knows this transaction so far.' };
   if (!sameTx(txs[0], txs[1])) return { state: 'pending', reason: 'The two Bitcoin APIs report different contents for this transaction; waiting until they agree.' };
   const tx = txs[0];
-  const foreign = tx.vin.filter((v) => !from.has(btc.normalize(v.prevout?.scriptpubkey_address || '')));
-  if (foreign.length) return { state: 'rejected', reason: 'The transaction spends coins that are not from the payout wallet (PAYOUT_BTC_FROM_ADDRESSES).' };
   const toPlayer = tx.vout.filter((o) => btc.normalize(o.scriptpubkey_address || '') === to).reduce((s, o) => s + Number(o.value), 0);
-  if (toPlayer !== Number(sats)) return { state: 'rejected', reason: 'The transaction pays the player\'s address ' + btc.btcText(toPlayer) + ' BTC, not exactly ' + btc.btcText(sats) + ' BTC.' };
-  const other = tx.vout.filter((o) => { const a = btc.normalize(o.scriptpubkey_address || ''); return a !== to && !from.has(a); });
-  if (other.length) return { state: 'rejected', reason: 'The transaction also pays an address that is neither the player nor the payout wallet. Send each payout on its own.' };
-  const detail = { txid: tx.txid, fee: Number(tx.fee), inputs: tx.vin.map(outpoint) };
+  // Kept for every transaction both APIs agree on, rejected or not: its coins and whether it pays
+  // the player are what a later "Not sent" has to rule out (a rejected transaction can still be mined).
+  const detail = { txid: tx.txid, fee: Number(tx.fee), inputs: tx.vin.map(outpoint), toPlayerSats: toPlayer };
+  const foreign = tx.vin.filter((v) => !from.has(btc.normalize(v.prevout?.scriptpubkey_address || '')));
+  if (foreign.length) return { state: 'rejected', reason: 'The transaction spends coins that are not from the payout wallet (PAYOUT_BTC_FROM_ADDRESSES). If Phantom also uses another Bitcoin address (SegWit and Taproot each have one), add it there.', detail };
+  if (toPlayer !== Number(sats)) return { state: 'rejected', reason: 'The transaction pays the player\'s address ' + btc.btcText(toPlayer) + ' BTC, not exactly ' + btc.btcText(sats) + ' BTC.', detail };
+  const other = tx.vout.filter((o) => { const a = btc.normalize(o.scriptpubkey_address || ''); return a !== to && !from.has(a) && !(o.scriptpubkey_type === 'op_return' && !Number(o.value)); });
+  if (other.length) return { state: 'rejected', reason: 'The transaction also pays an address that is neither the player nor the payout wallet. Send each payout on its own.', detail };
   const rbf = tx.vin.some((v) => Number(v.sequence) < 0xfffffffe);
   if (!tx.status?.confirmed || !txs[1].status?.confirmed) return { state: 'pending', reason: 'In the mempool, not mined yet (0 confirmations)' + (rbf ? '; it can still be replaced (RBF)' : '') + '.', detail };
   if (tx.status.block_hash !== txs[1].status.block_hash) return { state: 'pending', reason: 'The two Bitcoin APIs see it in different blocks; waiting until they agree.', detail };
@@ -183,4 +185,32 @@ function transfersTo(histories, address, fromAddrs, sinceMs) {
   return [...seen.values()];
 }
 
-module.exports = { configured, enabled, setupProblem, apiUrls, fromAddresses, minConfirmations, MIN_CONFIRMATIONS, priceSources, PRICE_SOURCES, sourceUrl, maxSpreadBps, rateLockMs, refreshPrice, price, setPriceForTests, PRICE_FRESH_MS, api, TXID, checkClaim, transfersTo, sameTx, outpoint };
+// Payout wallet transactions since the request that sent Bitcoin somewhere unexplained: not back to
+// the payout wallet, not to this player, and not a payout recorded for any withdrawal. Change that
+// went to an address the payout wallet list does not have, or a payment nobody recorded, is such a
+// transaction; coins there are out of sight, so a "not sent" refund is never proven while one exists.
+function unexplained(histories, fromAddrs, playerAddress, knownTxids, sinceMs) {
+  const to = btc.normalize(playerAddress), from = new Set(fromAddrs.map(btc.normalize)), known = new Set(knownTxids), seen = new Map();
+  for (const list of histories) for (const t of list) {
+    if (t.status?.confirmed && t.status.block_time * 1000 < sinceMs - 2 * 3600000) continue;
+    if (known.has(t.txid) || seen.has(t.txid)) continue;
+    if (!t.vin.some((v) => from.has(btc.normalize(v.prevout?.scriptpubkey_address || '')))) continue;
+    const out = t.vout.filter((o) => { const a = btc.normalize(o.scriptpubkey_address || ''); return a !== to && !from.has(a) && !(o.scriptpubkey_type === 'op_return' && !Number(o.value)); });
+    if (out.length) seen.set(t.txid, { txid: t.txid, to: out.map((o) => o.scriptpubkey_address || o.scriptpubkey_type).slice(0, 3), sats: out.reduce((s, o) => s + Number(o.value), 0), confirmed: Boolean(t.status?.confirmed) });
+  }
+  return [...seen.values()];
+}
+// Any transaction since the request, from anyone, paying the player's address exactly one of the
+// amounts this payout could have sent: the payout may have gone out from an address the payout
+// wallet list does not have.
+function exactAmountTo(histories, playerAddress, satsList, sinceMs) {
+  const to = btc.normalize(playerAddress), want = new Set(satsList.filter((x) => Number.isSafeInteger(x) && x > 0)), seen = new Map();
+  for (const list of histories) for (const t of list) {
+    if (t.status?.confirmed && t.status.block_time * 1000 < sinceMs - 2 * 3600000) continue;
+    const paid = t.vout.filter((o) => btc.normalize(o.scriptpubkey_address || '') === to).reduce((s, o) => s + Number(o.value), 0);
+    if (want.has(paid) && !seen.has(t.txid)) seen.set(t.txid, { txid: t.txid, sats: paid, confirmed: Boolean(t.status?.confirmed) });
+  }
+  return [...seen.values()];
+}
+
+module.exports = { unexplained, exactAmountTo, configured, enabled, setupProblem, apiUrls, fromAddresses, minConfirmations, MIN_CONFIRMATIONS, priceSources, PRICE_SOURCES, sourceUrl, maxSpreadBps, rateLockMs, refreshPrice, price, setPriceForTests, PRICE_FRESH_MS, api, TXID, checkClaim, transfersTo, sameTx, outpoint };

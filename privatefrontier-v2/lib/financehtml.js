@@ -268,11 +268,11 @@ function btcPayoutsPanel(db, owner, off) {
     const actions = w.status === 'approved'
       ? `<form class="fin-inline" method="post" action="/admin/finance/btc-payouts/${esc(w.id)}/start" data-confirm="Start this payout? The player can no longer cancel it. Then send exactly the BTC amount shown from the payout wallet."><button class="primary small" type="submit"${act}>Start payout</button></form>`
       : (preparing ? '' : recordForm) + notSent;
-    const NS = { checking: 'not sent: checking', waiting: 'not sent: confirming', needs_proof: 'not sent: held (wallet coins not yet spent)', blocked: 'not sent: stopped (Bitcoin went out)', error: 'not sent: Bitcoin check failed' };
+    const NS = { checking: 'not sent: checking', waiting: 'not sent: confirming', needs_proof: 'not sent: held (wallet coins not yet spent)', unprovable: 'not sent: held (cannot be proven)', blocked: 'not sent: stopped (Bitcoin went out, or it cannot be ruled out)', error: 'not sent: Bitcoin check failed' };
     const state = w.status === 'approved' ? 'to send' : preparing ? 'pricing: do not send yet' : claim ? 'checking on Bitcoin' : ns ? NS[ns.state] || 'not sent' : v?.state === 'rejected' ? 'transaction rejected' : 'sending';
     const attempts = (mp.attempts || []).length ? `<small>Attempts: ${(mp.attempts || []).map((a) => txLink(a.txHash) + ' · ' + esc(a.status)).join('; ')}</small>` : '';
     const note = (preparing ? `<small>${esc(mp.prepareProblem || 'Reading the Bitcoin price from every source (every minute).')}</small>` : '') + (claim ? `<small>${txLink(claim.txHash)} · ${esc(v?.reason || 'Waiting for the payout check.')}</small>` : ns ? `<small>${esc(ns.reason || '')}</small>` : v?.state === 'rejected' ? `<small>${esc(v.reason)}</small>` : '') + attempts;
-    const bad = (v?.state === 'rejected' && !claim && !ns) || ['blocked', 'needs_proof', 'error'].includes(ns?.state);
+    const bad = (v?.state === 'rejected' && !claim && !ns) || ['blocked', 'needs_proof', 'unprovable', 'error'].includes(ns?.state);
     return `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}<small>fee ${usd(Number(w.tokenbloxFeeCents || 0) + Number(w.withholdingCents || 0))} · pays ${usd(w.payoutCents)}</small></td><td>${amount}<small>Bitcoin network</small></td><td>${where}</td><td><span class="fin-status ${bad ? 'fin-status-failed' : 'fin-status-waiting'}">${esc(state)}</span>${note}</td><td>${actions}</td></tr>`;
   }).join('') || '<tr><td colspan="7" class="sec-empty">No Bitcoin payouts waiting.</td></tr>';
   const p = btcCheck.price();

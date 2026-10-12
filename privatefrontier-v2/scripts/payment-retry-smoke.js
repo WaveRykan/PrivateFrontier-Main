@@ -159,6 +159,67 @@ async function withInvoice(db, api, r) {
     ok(c2r.reused && c2r.order.id === n2.id, 'n2 (opened, not paid) is the waiting order for this purchase');
   }
 
+  // A7. Card-testing limits (lib/cardRisk.js): card providers only. Plisio keeps unlimited retries.
+  {
+    const cardRisk = require('../lib/cardRisk');
+    eq([cardRisk.isCardProvider('xsolla'), cardRisk.isCardProvider('paydo'), cardRisk.isCardProvider('whop'), cardRisk.isCardProvider('plisio'), cardRisk.isCardProvider('testpay')], [true, true, true, false, false], 'card providers: Xsolla, PayDo and a future Whop; never Plisio');
+    const C = cardRisk.CARD, NOW = Date.now(), MIN = 60000;
+    const base = () => { const db = world(); db.finance.orders = []; db.finance.paymentEvents = []; return db; };
+    let seq = 0;
+    const card = (db, userId, ago, extra = {}) => { const o = { id: 'ord_' + (++seq).toString(16).padStart(16, '0'), userId, provider: 'xsolla', kind: 'tokens', status: 'cancelled', createdAt: new Date(NOW - ago).toISOString(), checkoutStartedAt: new Date(NOW - ago).toISOString(), ...extra }; db.finance.orders.push(o); return o; };
+    const decline = (db, o, ago) => db.finance.paymentEvents.push({ id: 'pev_' + seq, provider: o.provider, eventId: 'x:' + o.id + ':' + ago, type: 'failed', orderId: o.id, result: 'applied', receivedAt: new Date(NOW - ago).toISOString() });
+    const player = (db, ageMs = 40 * DAY) => { const u = { id: 'usr_card' + String(++seq).padStart(8, '0'), username: 'carder' + seq, createdAt: new Date(NOW - ageMs).toISOString() }; db.users.push(u); return u; };
+    // Per player, per hour and per day.
+    let db = base(), u = player(db);
+    for (let i = 0; i < C.userPerHour - 1; i++) card(db, u.id, i * MIN);
+    eq(cardRisk.checkoutProblem(db, u, {}, NOW), '', 'a player can retry a card payment several times in an hour');
+    card(db, u.id, 30 * MIN);
+    ok(/last hour/.test(cardRisk.checkoutProblem(db, u, {}, NOW)), 'the ' + (C.userPerHour + 1) + 'th card checkout in an hour waits');
+    eq(cardRisk.checkoutProblem(db, u, {}, NOW + 61 * MIN), '', 'an hour later it is allowed again');
+    for (let i = 0; i < C.userPerDay - C.userPerHour; i++) card(db, u.id, 2 * 3600000 + i * MIN);
+    ok(/today/.test(cardRisk.checkoutProblem(db, u, {}, NOW + 61 * MIN)), C.userPerDay + ' card checkouts a day at most');
+    ok(/crypto/.test(cardRisk.checkoutProblem(db, u, {}, NOW)) && /Nothing was charged/.test(cardRisk.checkoutProblem(db, u, {}, NOW)), 'every refusal says nothing was charged and that crypto still works');
+    // Per sign-in session (another player's orders do not count).
+    db = base(); u = player(db); const other = player(db);
+    for (let i = 0; i < C.sessionPerHour; i++) card(db, other.id, i * MIN, { checkoutSession: 'sessAAA' });
+    eq(cardRisk.checkoutProblem(db, u, { session: 'sessBBB' }, NOW), '', 'other sessions are not counted');
+    ok(/sign-in/.test(cardRisk.checkoutProblem(db, u, { session: 'sessAAA' }, NOW)), 'one sign-in session is limited even across accounts');
+    // Per network: checkouts per hour and accounts per day.
+    db = base(); u = player(db);
+    for (let i = 0; i < C.networkAccountsPerDay; i++) card(db, player(db).id, i * MIN, { checkoutNet: 'netX' });
+    ok(/accounts a day/.test(cardRisk.checkoutProblem(db, u, { net: 'netX' }, NOW)), 'a ' + (C.networkAccountsPerDay + 1) + 'th account on one network is refused');
+    eq(cardRisk.checkoutProblem(db, u, { net: 'netY' }, NOW), '', 'another network is fine');
+    eq(cardRisk.checkoutProblem(db, u, { net: null }, NOW), '', 'no network mark (private or shared address): never grouped');
+    const known = db.users.find((x) => x.id === db.finance.orders[0].userId);
+    eq(cardRisk.checkoutProblem(db, known, { net: 'netX' }, NOW), '', 'an account already using that network keeps going');
+    // Three accounts on one network, each below its own hourly limit, together reach the network's.
+    db = base();
+    const trio = [player(db), player(db), player(db)];
+    for (let i = 0; i < C.networkPerHour; i++) card(db, trio[i % 3].id, i * MIN, { checkoutNet: 'netZ' });
+    ok(trio.every((x) => /from your network in the last hour/.test(cardRisk.checkoutProblem(db, x, { net: 'netZ' }, NOW))), C.networkPerHour + ' card checkouts from one network in an hour slow that network down');
+    // Risk: new accounts.
+    db = base(); u = player(db, 2 * 3600000);
+    for (let i = 0; i < C.newAccountPerDay; i++) card(db, u.id, 2 * 3600000 - (i + 1) * 30 * MIN > 0 ? 70 * MIN + i * MIN : 70 * MIN);
+    ok(/New accounts/.test(cardRisk.checkoutProblem(db, u, {}, NOW)), 'an account under a day old gets ' + C.newAccountPerDay + ' card checkouts');
+    // Risk: declines.
+    db = base(); u = player(db);
+    for (let i = 0; i < C.declinesPerDay; i++) decline(db, card(db, u.id, 3 * 3600000 + i * MIN), 3 * 3600000);
+    ok(/paused on your account/.test(cardRisk.checkoutProblem(db, u, {}, NOW)), C.declinesPerDay + ' declined card payments in a day pause card checkouts for that player');
+    eq(cardRisk.checkoutProblem(db, u, {}, NOW + DAY), '', 'and a day later they work again');
+    db.finance.paymentEvents.forEach((e) => { e.result = 'refused: already failed'; });
+    ok(/paused on your account/.test(cardRisk.checkoutProblem(db, u, {}, NOW)), 'a decline recorded as refused (second failure on one order) still counts');
+    db = base(); u = player(db);
+    for (let i = 0; i < C.networkDeclinesPerDay; i++) decline(db, card(db, player(db).id, 5 * 3600000, { checkoutNet: 'netD' }), 5 * 3600000);
+    ok(/from your network are paused/.test(cardRisk.checkoutProblem(db, u, { net: 'netD' }, NOW)), 'many declines from one network pause card checkouts there');
+    // Plisio orders never count toward card limits.
+    db = base(); u = player(db);
+    for (let i = 0; i < 30; i++) card(db, u.id, i * MIN, { provider: 'plisio' });
+    eq(cardRisk.checkoutProblem(db, u, {}, NOW), '', 'thirty crypto checkouts do not limit card payments, and are never limited themselves');
+    // Marks are keyed hashes, never addresses.
+    const mark = cardRisk.hashMark('net', '203.0.113.5');
+    ok(/^[0-9a-f]{24}$/.test(mark) && mark !== cardRisk.hashMark('net', '203.0.113.6'), 'network marks are hashes');
+  }
+
   // A6. A cancelled invoice that is paid anyway is credited once; the retry gets its own order.
   {
     const db = world(), api = fakeApi();

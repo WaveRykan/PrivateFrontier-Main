@@ -405,6 +405,21 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     const a = pay(c, coin, 25373);
     btcPayout.confirm(db, U(db, OWNER), w.id, { txid: a.txid });
     ok(/being checked/.test(btcPayout.fail(db, U(db, OWNER), w.id, 'Changed my mind about it').error), '"not sent" is refused while a claim is checked');
+    // A recorded transaction that was never read from Bitcoin: its coins are unknown, so a "not sent"
+    // can never be proven (fail closed), whatever the wallet shows.
+    {
+      const probe = structuredClone(w);
+      probe.manualPayout.verification = { state: 'rejected' }; delete probe.manualPayout.claim;
+      probe.manualPayout.attempts = [{ txHash: 'ab'.repeat(32), status: 'rejected', inputs: [] }];
+      probe.manualPayout.address = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq'; // another player
+      probe.id = 'wd_' + 'f'.repeat(16); probe.manualPayout.notSent = { by: OWNER.id, at: new Date().toISOString(), why: 'never read from Bitcoin', state: 'checking' };
+      db.finance.withdrawals.push(probe);
+      await job();
+      eq(probe.manualPayout.notSent.state, 'unprovable', 'a recorded transaction never read from Bitcoin: "not sent" is never proven');
+      db.finance.withdrawals.splice(db.finance.withdrawals.indexOf(probe), 1);
+    }
+    await job(); // the job reads the attempt while it waits in the mempool: its coins are recorded
+    ok((w.manualPayout.attempts.find((x) => x.txHash === a.txid).inputs || []).includes(coin.txid + ':0'), 'the attempt\'s coins are recorded from Bitcoin');
     // The attempt never confirms and is evicted; the owner says nothing went out.
     c.apis.forEach((x) => x.seen.delete(a.txid));
     w.manualPayout.verification = { state: 'rejected' }; delete w.manualPayout.claim; // as after a rejection
@@ -454,11 +469,121 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     const { db: db2, c: c2, job: job2, coin: coin2 } = setup();
     const w2 = btcWithdrawal(db2, ALPHA);
     btcPayout.start(db2, U(db2, OWNER), w2.id);
-    const empty = c2.tx({ inputs: [coin2.txid + ':0'], outputs: [[OTHER, 499000]], fee: 1000 }); c2.mine(empty.txid, -10);
+    // The wallet was emptied before the request (to anywhere): nothing is left that a payout could spend.
+    const empty = c2.tx({ inputs: [coin2.txid + ':0'], outputs: [[OTHER, 499000]], fee: 1000 }); c2.mine(empty.txid, -10, Date.now() - 5 * 3600000);
     btcPayout.fail(db2, U(db2, OWNER), w2.id, 'Nothing was sent, wallet empty');
     await job2(t0); await job2(t0 + 31 * MIN); await job2(t0 + 37 * MIN);
     eq([w2.status, w2.manualPayout.notSent.snapshot], ['failed', []], 'an empty payout wallet (and nothing to the player): refunded after two checks');
     books(db2, 'A9b');
+  }
+  // ---------------- A9c. review findings: what "not sent" must rule out ----------------
+  // Phantom keeps a Native SegWit and a Taproot address, each with its own coins. Only listed
+  // addresses are "the payout wallet"; everything the proof cannot see blocks the refund.
+  const TAPROOT2 = 'bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0'; // a second, unlisted Phantom address
+  const sweepSelf = (c, coins, value) => { const t = c.tx({ inputs: coins, outputs: [[WALLET, value]], fee: 600 }); c.mine(t.txid); c.advance(3); return t; };
+  {
+    // 1. A payout sent from the unlisted second address and recorded: rejected (foreign coins), but it
+    //    still pays the player. "Not sent" must never refund while it can be mined.
+    const { db, c, job, coin } = setup();
+    const w = btcWithdrawal(db, ALPHA);
+    btcPayout.start(db, U(db, OWNER), w.id);
+    const other = c.fund(TAPROOT2, 400000);
+    const t = c.tx({ inputs: [other.txid + ':0'], outputs: [[PLAYER_ADDR, w.manualPayout.sats], [TAPROOT2, 400000 - w.manualPayout.sats - 500]], fee: 500 });
+    btcPayout.confirm(db, U(db, OWNER), w.id, { txid: t.txid });
+    await job();
+    ok(!w.manualPayout.claim && /not from the payout wallet/.test(w.manualPayout.verification.reason) && /Taproot/.test(w.manualPayout.verification.reason), 'rejected: coins from an unlisted address (the message points to the second Phantom address)');
+    eq((w.manualPayout.attempts.find((a) => a.txHash === t.txid).inputs || []), [other.txid + ':0'], 'its coins are still recorded');
+    btcPayout.fail(db, U(db, OWNER), w.id, 'Nothing was sent from the payout wallet');
+    sweepSelf(c, [coin.txid + ':0'], 499400);
+    const t0 = Date.now();
+    await job(t0 + 31 * MIN); await job(t0 + 37 * MIN); await job(t0 + 45 * MIN);
+    ok(w.status === 'processing' && w.manualPayout.notSent.state === 'blocked' && /recorded for this payout, pays the player/.test(w.manualPayout.notSent.reason), 'blocked: a recorded (rejected) transaction still pays the player, even with the listed wallet swept');
+    c.mine(t.txid); c.advance(3);
+    await job(t0 + 60 * MIN);
+    eq([w.status, w.manualPayout.notSent.state], ['processing', 'blocked'], 'and when it is mined the player was paid: never refunded');
+    books(db, 'A9c-1');
+  }
+  {
+    // 2. A payment of exactly this payout's amount reaches the player from an address nobody listed
+    //    or recorded: it may be this payout. Never refunded.
+    const { db, c, job, coin } = setup();
+    const w = btcWithdrawal(db, ALPHA);
+    btcPayout.start(db, U(db, OWNER), w.id);
+    btcPayout.fail(db, U(db, OWNER), w.id, 'Owner says nothing was sent');
+    const other = c.fund(TAPROOT2, 400000);
+    const t = c.tx({ inputs: [other.txid + ':0'], outputs: [[PLAYER_ADDR, w.manualPayout.sats], [TAPROOT2, 400000 - w.manualPayout.sats - 500]], fee: 500 });
+    c.mine(t.txid); c.advance(5);
+    sweepSelf(c, [coin.txid + ':0'], 499400);
+    const t0 = Date.now();
+    await job(t0 + 31 * MIN); await job(t0 + 37 * MIN);
+    ok(w.status === 'processing' && /exactly this payout's amount/.test(w.manualPayout.notSent.reason), 'blocked: exactly the payout amount reached the player from an unlisted address');
+    // A different amount from someone else (an exchange, a friend) does not stop a proven refund.
+    const { db: db2, c: c2, job: job2, coin: coin2 } = setup();
+    const w2 = btcWithdrawal(db2, ALPHA);
+    btcPayout.start(db2, U(db2, OWNER), w2.id);
+    btcPayout.fail(db2, U(db2, OWNER), w2.id, 'Owner says nothing was sent');
+    const gift = c2.fund(FOREIGN, 300000);
+    const g = c2.tx({ inputs: [gift.txid + ':0'], outputs: [[PLAYER_ADDR, 123456]], fee: 500, from: FOREIGN }); c2.mine(g.txid); c2.advance(3);
+    await job2(t0);
+    sweepSelf(c2, [coin2.txid + ':0'], 499400);
+    await job2(t0 + 31 * MIN); await job2(t0 + 37 * MIN);
+    eq(w2.status, 'failed', 'a payment of another amount from someone else: the proven refund still happens');
+    books(db2, 'A9c-2');
+  }
+  {
+    // 3. Change (or anything) sent to an address the payout wallet list does not have, after the
+    //    request: those coins are out of sight, so the refund is never proven.
+    const { db, c, job, coin } = setup();
+    const w = btcWithdrawal(db, ALPHA);
+    btcPayout.start(db, U(db, OWNER), w.id);
+    btcPayout.fail(db, U(db, OWNER), w.id, 'Owner says nothing was sent');
+    const moved = c.tx({ inputs: [coin.txid + ':0'], outputs: [[TAPROOT2, 300000], [WALLET, 199400]], fee: 600 }); c.mine(moved.txid); c.advance(4);
+    const t0 = Date.now();
+    await job(t0 + 31 * MIN); await job(t0 + 37 * MIN);
+    ok(w.status === 'processing' && w.manualPayout.notSent.state === 'blocked' && w.manualPayout.notSent.unexplained && /neither the payout wallet nor a recorded payout/.test(w.manualPayout.notSent.reason), 'blocked: the payout wallet sent coins to an unlisted address after the request');
+    ok((db.notifications || []).some((n) => /refund was stopped/.test(n.title || '')), 'the owner is alerted');
+    books(db, 'A9c-3');
+  }
+  {
+    // 4. Changing coins: a coin that arrived before the first check must be spent too; one that
+    //    arrives after it cannot be in an earlier signed transaction and is not required.
+    const { db, c, job, coin } = setup();
+    const w = btcWithdrawal(db, ALPHA);
+    btcPayout.start(db, U(db, OWNER), w.id);
+    const early = c.fund(WALLET, 70000);
+    btcPayout.fail(db, U(db, OWNER), w.id, 'Owner says nothing was sent');
+    const t0 = Date.now();
+    await job(t0);
+    eq(w.manualPayout.notSent.snapshot.slice().sort(), [coin.txid + ':0', early.txid + ':0'].sort(), 'the snapshot holds every coin present at the first check');
+    sweepSelf(c, [coin.txid + ':0'], 499400);
+    await job(t0 + 31 * MIN); await job(t0 + 37 * MIN);
+    ok(w.status === 'processing' && w.manualPayout.notSent.state === 'needs_proof', 'one coin left unspent: no refund');
+    sweepSelf(c, [early.txid + ':0'], 69400);
+    c.fund(WALLET, 50000); // arrives after the snapshot, stays unspent
+    await job(t0 + 41 * MIN); await job(t0 + 47 * MIN);
+    eq(w.status, 'failed', 'all snapshot coins swept: refunded; a later coin is not required');
+    books(db, 'A9c-4');
+  }
+  {
+    // 5. A sweep that is mined but replaced: a "proven" state is never kept from a reorganised or
+    //    still shallow chain. Confirmations are counted on both APIs.
+    const { db, c, job, coin } = setup();
+    const w = btcWithdrawal(db, ALPHA);
+    btcPayout.start(db, U(db, OWNER), w.id);
+    btcPayout.fail(db, U(db, OWNER), w.id, 'Owner says nothing was sent');
+    const t0 = Date.now();
+    await job(t0); // first check: the snapshot (the owner sweeps after it, as the guide says)
+    const sw = c.tx({ inputs: [coin.txid + ':0'], outputs: [[WALLET, 499400]], fee: 600, rbf: true });
+    await job(t0 + 31 * MIN);
+    eq(w.manualPayout.notSent.state, 'needs_proof', 'an unconfirmed sweep (replaceable) proves nothing');
+    c.mine(sw.txid); c.advance(1);
+    c.apis[1].lag = 2;
+    await job(t0 + 37 * MIN); await job(t0 + 43 * MIN);
+    eq([w.status, w.manualPayout.notSent.state], ['processing', 'needs_proof'], 'one API still behind: not enough confirmations on both, no refund');
+    c.apis[1].lag = 0; c.advance(2);
+    await job(t0 + 49 * MIN); await job(t0 + 55 * MIN);
+    eq(w.status, 'failed', 'confirmed deep on both APIs: refunded');
+    books(db, 'A9c-5');
   }
   // ---------------- A10. one at a time; USDT untouched; duplicate job runs ----------------
   {
@@ -480,6 +605,30 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     eq([usdtJob, w2.status, w2.manualPayout.asset], [0, 'processing', 'BTC'], 'the USDT payout job leaves Bitcoin payouts alone');
     for (const k of ['PAYOUTS_MANUAL_USDT', 'ETH_RPC_URL', 'PAYOUT_FROM_ADDRESS']) delete process.env[k];
     books(db, 'A10');
+  }
+  // ---------------- A11. real Bitcoin data (no network) ----------------
+  // One real mainnet transaction (block 971084), saved from mempool.space and blockstream.info as
+  // each returned it (scripts/fixtures/btc). A single-address wallet like Phantom's: three inputs from
+  // one Native SegWit address, the payment, a zero-value OP_RETURN, and change back to the same
+  // address. The checks must read both providers' real answers the same way.
+  {
+    const real = [require('./fixtures/btc/tx-mempool.json'), require('./fixtures/btc/tx-blockstream.json')];
+    const SENDER = 'bc1q5zuwkv9sr4qtm44ljc5k874t747jh3ua53ve95', PAID = 'bc1qjn7e2xk99m4g4d4j3hszxqfh4uk585jq5m6dt7';
+    const h = real[0].status.block_height, mined = real[0].status.block_time * 1000;
+    ok(btcCheck.sameTx(real[0], real[1]), 'both providers report the same transaction');
+    const claim = (over = {}) => btcCheck.checkClaim({ txs: real, tips: [h + 2, h + 2], address: PAID, sats: 180000, fromAddrs: [SENDER], notBeforeMs: mined - 60000, minConf: 3, ...over });
+    const v = claim();
+    eq([v.state, v.detail.confirmations, v.detail.fee, v.detail.inputs.length, v.detail.toPlayerSats], ['verified', 3, 1412, 3, 180000], 'a real payout with change to the same address and an OP_RETURN: verified');
+    eq(claim({ tips: [h + 1, h + 2] }).state, 'pending', 'one API a block behind: not yet (2 of 3 on it)');
+    eq(claim({ sats: 180001 }).state, 'rejected', 'one satoshi off: rejected');
+    ok(/not from the payout wallet/.test(claim({ fromAddrs: [WALLET] }).reason), 'coins from another address: rejected');
+    eq(claim({ fromAddrs: [WALLET] }).detail.toPlayerSats, 180000, 'and still recorded as paying the player (so "not sent" cannot refund it)');
+    eq(claim({ notBeforeMs: mined + 3 * 3600000 }).state, 'rejected', 'mined before the request: rejected');
+    eq(btcCheck.unexplained([real], [SENDER], PAID, [], mined).length, 0, 'paying the player and change to itself: nothing unexplained');
+    eq(btcCheck.unexplained([real], [SENDER], PLAYER_ADDR, [], mined).map((x) => x.to[0]), [PAID], 'a payment to someone else that is not a recorded payout: unexplained');
+    eq(btcCheck.unexplained([real], [SENDER], PLAYER_ADDR, [real[0].txid], mined).length, 0, 'unless it is a recorded payout');
+    eq(btcCheck.exactAmountTo([real], PAID, [180000], mined).map((x) => x.txid), [real[0].txid], 'an exact-amount payment to the player is found whoever sent it');
+    eq(btcCheck.exactAmountTo([real], PAID, [179999], mined).length, 0, 'another amount is not');
   }
   console.log('Part A passed (' + checks + ' checks)');
 

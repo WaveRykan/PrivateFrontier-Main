@@ -87,22 +87,75 @@ The price comes from public exchange tickers (Coinbase and Kraken by default). T
 
 ## "Not sent"
 
-A Bitcoin transaction cannot be shown never to have existed: it may be held privately, stuck, or broadcast later. So "Not sent" refunds the player only with **proof that nothing can still be paid**:
+A Bitcoin transaction cannot be shown never to have existed: it may be held privately, stuck, or broadcast later. So "Not sent" refunds the player only with proof that nothing can still be paid. If the proof is not possible, nothing is refunded automatically and the money stays held.
 
-- Every coin the payout wallet held at the first check, plus every input of every recorded attempt, is spent by a transaction with at least 3 confirmations on both APIs.
-- No payout-wallet transaction paid the player's address since the request. One seen anywhere, even unconfirmed, stops the refund for good.
-- The proof is the same in two checks at least 5 minutes apart, and at least 30 minutes after the request.
+### Order of steps
 
-In practice: **send everything in the payout wallet to the payout wallet's own address**, or have an empty wallet. Then wait for 3 confirmations. Without that proof the money stays held; there is no owner release.
+1. Click **Not sent**.
+2. Wait until the panel shows "held (wallet coins not yet spent)". That is the first check, which takes the snapshot.
+3. Then send everything in the payout wallet to the wallet's own address, and wait for 3 confirmations.
 
-For 30 days after a refund, the payout check watches for Bitcoin from the payout wallet reaching the player. If it finds any, the player gets a payment hold (no withdrawals) and you are alerted.
+A sweep made *before* the first check is part of the snapshot, and its output would have to be spent again.
 
-**Phantom and replacements.** As far as I know, Phantom does not offer "speed up" (RBF) or "cancel" for Bitcoin transactions. A stuck payout will either confirm, or be dropped by the network after about two weeks. Until then it stays "checking"; refunding it would risk paying twice. Importing the wallet's key into another wallet to replace a transaction is your decision, and it exposes the key to that software.
+### The proof
+
+All of these must hold, on both APIs, in two checks at least 5 minutes apart, and at least 30 minutes after the request:
+
+1. **Coins.** Every coin in the snapshot is spent by a transaction with at least 3 confirmations. The snapshot holds:
+   - every coin of the listed payout addresses at the first check, unconfirmed ones included;
+   - every coin of a payout wallet transaction that was still unconfirmed or shallow then;
+   - every input of every transaction ever recorded for this payout, rejected ones included.
+
+   A coin that arrives after the first check cannot be part of a transaction signed before it, so it is not required.
+2. **Recorded transactions.** No recorded transaction that pays the player is still on Bitcoin, confirmed or waiting. A transaction rejected because its coins came from an address that is not listed (for example Phantom's second address) still pays the player if it is mined. A recorded transaction that was never read from Bitcoin makes the proof impossible.
+3. **The payout wallet.** No payout wallet transaction paid the player's address after the request.
+4. **The player's address.** It received no payment of exactly this payout's amount (the locked amount or the repriced one) from **any** address after the request. That would cover a payout sent from an address that is not listed.
+5. **Nothing unexplained.** No payout wallet transaction after the request sent coins to an address that is neither listed nor a recorded payout. Change to an unlisted address, or a payment nobody recorded, moves coins out of sight. The proof is then impossible and the refund stops for good, with an alert.
+
+Each of 2–5, once found, stops the refund for good, even if the transaction later disappears. Missing or slow data from either API (including rate limits, HTTP 429) means "wait", never "not sent".
+
+### What is not covered
+
+- **Unknown addresses that pay a different amount.** A payout sent from a wallet address that is not listed, for a different amount than shown, and never recorded, is not detected before the refund. List every address the payout wallet uses, and send exactly the amount shown.
+- **Later signing.** Anyone holding the wallet key can sign a new payment after the refund. Nothing can prevent that.
+
+## The 30-day watch is detection, not protection
+
+For 30 days after a refund, the payout check looks for Bitcoin reaching the player:
+- from the payout wallet;
+- for exactly this payout's amount, from anywhere.
+
+If it finds any, the player gets a payment hold (no withdrawals) and you are alerted. It only **detects** some double payments after they happened. It does not prevent or recover a loss, and it sees nothing after 30 days or from unlisted addresses for other amounts. The protection is the proof above.
+
+## Phantom
+
+- **Two addresses.** Phantom keeps a **Native SegWit** (`bc1q…`, the default) and a **Taproot** (`bc1p…`) Bitcoin address, each with its own coins. If Taproot is switched on in Phantom (Settings → Preferences → Preferred Bitcoin Address), list **both** in `PAYOUT_BTC_FROM_ADDRESSES`. A payout sent from an unlisted address is rejected (and noted as paying the player), and blocks "Not sent".
+- **Change and RBF.** We found no Phantom documentation on where it sends change, or whether it can speed up (RBF) or cancel a Bitcoin transaction. TokenBlox assumes neither:
+  - Change to a listed address is fine. Change anywhere else blocks "Not sent".
+  - A stuck transaction stays "checking" until it confirms, or until a conflicting transaction is confirmed.
+- **Dry run before switching on.** Run this, read-only, with your real Phantom address(es). It reads both APIs and changes nothing:
+
+  ```
+  node scripts/btc-dryrun.js <your bc1q address>[,<your bc1p address>]
+  ```
+
+  It shows:
+  - the address type, its coins and whether both APIs agree;
+  - for each recent send, whether change went back to the same address and whether RBF was signalled;
+  - which transactions would block a "Not sent".
+
+  After your first real payout, run it again with `--tx <txid> --to <player address> --sats <amount>` to see exactly what the payout check concludes.
+- **Checked against real data.** The checks were run against a real mainnet transaction from a single-address wallet, read from both providers:
+  - three inputs;
+  - change back to the same address;
+  - a zero-value OP_RETURN output, which the earlier version wrongly counted as an extra recipient.
+
+  That transaction is kept as test data (`scripts/fixtures/btc`). Importing the wallet's key into another wallet to replace a transaction is your decision, and it exposes the key to that software.
 
 ## Security considerations
 
 - **No automatic sending.** TokenBlox has no wallet key and calls no send API. Every payout is your signed transaction.
-- **No refund on silence.** Missing or slow never refunds. A refund needs on-chain proof that the coins are gone. The residual risk is the same as for USDT: anyone holding the payout wallet's key can sign another payment after the sweep. The 30-day watch detects it, but cannot prevent it.
+- **No refund on silence.** Missing or slow never refunds. A refund needs on-chain proof (above) that no recorded, unrecorded or unexplained transaction can still pay the player. If that cannot be proven, nothing is refunded automatically. Anyone holding the payout wallet's key can still sign another payment after the refund. The 30-day watch may detect it afterwards; it does not prevent it.
 
   Keep only the float you need in the payout wallet. Use Phantom only for payouts. Never pay two withdrawals in one transaction.
 - **Independent sources.** Two Bitcoin APIs and two or more price sources must agree. Any failure holds the payout; nothing falls back to a single source.

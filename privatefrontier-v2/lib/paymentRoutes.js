@@ -16,6 +16,7 @@
 const payments = require('./payments');
 const fa = require('./financeAdmin');
 const views = require('./paymenthtml');
+const cardRisk = require('./cardRisk');
 
 const invoiceInFlight = new Set();
 // Opening payment pages is paced instead of counted (there is no limit on payment attempts):
@@ -167,12 +168,29 @@ async function handle(ctx) {
     // Before asking a provider for a new payment page: pace it (checkoutGate), then mark the order
     // as opened and save that first, so it is never cancelled as unopened while the provider may
     // already hold an invoice for it. Afterwards the page is shown only if the order still waits.
+    // Card providers (lib/cardRisk.js) also have card-testing limits per player, sign-in, network
+    // and risk signals; crypto (Plisio) only has the pacing above.
+    const card = cardRisk.isCardProvider(order.provider);
+    const marks = card ? cardRisk.marksFor(req, auth) : {};
     const startCheckout = async () => {
       const why = checkoutGate(db, auth.user);
       if (why) return why;
+      if (card) {
+        const risk = cardRisk.checkoutProblem(db, auth.user, marks);
+        if (risk) {
+          await require('./security').serialize(async () => { const { live: d } = fresh(); const u = d.users.find((x) => x.id === auth.user.id); if (u && cardRisk.noteRefusal(d, u, risk)) saveDb(d); });
+          return risk;
+        }
+      }
       playersInFlight.add(auth.user.id); invoiceInFlight.add(order.id);
-      const okToGo = await require('./security').serialize(async () => { const { live: d, o } = fresh(); if (!o || o.status !== 'created' || o.abandonedAt) return false; if (!o.checkoutStartedAt) { o.checkoutStartedAt = new Date().toISOString(); saveDb(d); } return true; });
-      if (!okToGo) { playersInFlight.delete(auth.user.id); invoiceInFlight.delete(order.id); return 'This payment was cancelled. Start a new one from the wallet.'; }
+      const okToGo = await require('./security').serialize(async () => {
+        const { live: d, o } = fresh(); if (!o || o.status !== 'created' || o.abandonedAt) return false;
+        // Checked again inside the one-at-a-time queue: two tabs cannot both pass the last free slot.
+        if (card && !o.checkoutStartedAt) { const u = d.users.find((x) => x.id === auth.user.id); const risk = u ? cardRisk.checkoutProblem(d, u, marks) : 'Sign in again.'; if (risk) return risk; }
+        if (!o.checkoutStartedAt) { o.checkoutStartedAt = new Date().toISOString(); if (card) { o.checkoutNet = marks.net || null; o.checkoutSession = marks.session || null; } saveDb(d); }
+        return true;
+      });
+      if (okToGo !== true) { playersInFlight.delete(auth.user.id); invoiceInFlight.delete(order.id); return typeof okToGo === 'string' ? okToGo : 'This payment was cancelled. Start a new one from the wallet.'; }
       return '';
     };
     const endCheckout = () => { playersInFlight.delete(auth.user.id); invoiceInFlight.delete(order.id); };

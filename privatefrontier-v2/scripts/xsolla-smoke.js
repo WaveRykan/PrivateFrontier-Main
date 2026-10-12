@@ -44,7 +44,9 @@ const DAY = 86400000;
 const iso = (ago) => new Date(Date.now() - ago).toISOString();
 const db = store.defaultDb();
 const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String(n).padStart(2, '0'), username, displayName: username, discordId: '92000000000000' + String(n).padStart(4, '0'), platformPreference: 'both', mainRegion: 'EU', accountStanding: 'good', connections: { roblox: { connected: true, userId: String(88000 + n), username: username + 'RBX', connectedAt: iso(30 * DAY) } }, onboarding: { completedAt: iso(30 * DAY) }, createdAt: iso(40 * DAY), ...extra });
-const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta'), echo: person(15, 'Echo'), foxtrot: person(16, 'Foxtrot'), golf: person(17, 'Golf') };
+const U = { owner: person(1, 'Boss', { isAdmin: true, staffRole: 'owner' }), alpha: person(11, 'Alpha'), bravo: person(12, 'Bravo'), charlie: person(13, 'Charlie'), delta: person(14, 'Delta'), echo: person(15, 'Echo'), foxtrot: person(16, 'Foxtrot'), golf: person(17, 'Golf'),
+  // Fresh players for the card-testing limits step.
+  hotel: person(18, 'Hotel'), india: person(19, 'India'), juliet: person(20, 'Juliet'), kilo: person(21, 'Kilo'), lima: person(22, 'Lima') };
 db.users.push(...Object.values(U));
 store.normalizeDb(db);
 db.settings.finance = { ...(db.settings.finance || {}), packages: [
@@ -112,9 +114,11 @@ const fake = http.createServer((req, res) => {
 });
 
 // ---------------- server ----------------
-function boot() {
+// These checks open many card checkouts per player on purpose, so the card-testing limits
+// (lib/cardRisk.js) are off, except in the step that tests them.
+function boot(extra = { PF_TEST_NO_CARD_LIMITS: '1' }) {
   child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: {
-    PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'https://tokenblox.example', TRUST_PROXY: '1',
+    ...extra, PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'https://tokenblox.example', TRUST_PROXY: '1',
     TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: 'xsolla-smoke-testpay-secret-01',
     XSOLLA_SANDBOX: '1', XSOLLA_PROJECT_ID: X.projectId, XSOLLA_MERCHANT_ID: X.merchantId, XSOLLA_API_KEY: X.apiKey, XSOLLA_WEBHOOK_SECRET: X.secret,
     XSOLLA_STORE_BASE: 'http://127.0.0.1:' + fake.address().port + '/api', XSOLLA_API_BASE: 'http://127.0.0.1:' + fake.address().port + '/merchant/v2' } });
@@ -663,6 +667,51 @@ async function step(name, fn) { try { await fn(); passed.push(name); } catch (e)
     assert.deepEqual(security.integrityCheck(d).filter((i) => i.severity === 'critical'), []);
     assert.deepEqual(economy.backingIssues(d), []);
     assert.deepEqual(journal.verify(d), []);
+  });
+
+  await step('card-testing limits: refused before Xsolla is asked, per player and per network', async () => {
+    await stop(); await boot({});
+    const lib2 = lib('cardRisk.js');
+    // A player who keeps opening card checkouts: the sixth in an hour is refused, Xsolla never sees it.
+    const opened = [];
+    for (let i = 0; i < lib2.CARD.userPerHour; i++) {
+      const id = await buy('hotel', 'pkg_20');
+      const r = await request('GET', '/wallet/orders/' + id + '/pay', { who: 'hotel', headers: { 'x-forwarded-for': '198.51.100.' + (10 + i) } });
+      assert.ok([302, 303].includes(r.status) && /xsolla\.com/.test(r.location), 'card checkout ' + (i + 1) + ' opens: ' + r.location);
+      opened.push(id);
+      await post('hotel', '/wallet/orders/' + id + '/cancel', {});
+    }
+    const calls = tokenCalls.length;
+    const id6 = await buy('hotel', 'pkg_20');
+    const r6 = await request('GET', '/wallet/orders/' + id6 + '/pay', { who: 'hotel', headers: { 'x-forwarded-for': '198.51.100.99' } });
+    assert.match(msgOf(r6), /several card payments in the last hour[\s\S]*Nothing was charged[\s\S]*crypto/);
+    assert.equal(tokenCalls.length, calls, 'Xsolla was not asked for the refused checkout');
+    assert.ok(!order(live(), id6).checkoutStartedAt, 'the refused order never reached a payment page');
+    assert.ok((live().securityEvents || []).some((e) => e.type === 'card_checkout_limited' && e.userId === U.hotel.id), 'the refusal is a security event');
+    // Reopening a checkout that is still valid is never limited (it creates nothing new).
+    const d1 = live(); const o1 = order(d1, opened[0]); o1.status = 'created'; delete o1.abandonedAt; delete o1.cancelledAt; delete o1.cancelReason; fs.writeFileSync(dbFile, JSON.stringify(d1, null, 2));
+    await stop(); await boot({});
+    const again = await request('GET', '/wallet/orders/' + opened[0] + '/pay', { who: 'hotel', headers: { 'x-forwarded-for': '198.51.100.10' } });
+    assert.ok([302, 303].includes(again.status) && /xsolla\.com/.test(again.location), 'a still-valid checkout reopens');
+    // One public network: three accounts may open card checkouts there in a day, the fourth may not.
+    const NET = { 'x-forwarded-for': '203.0.113.77' };
+    for (const who of ['india', 'juliet', 'kilo']) {
+      const id = await buy(who, 'pkg_20');
+      const r = await request('GET', '/wallet/orders/' + id + '/pay', { who, headers: NET });
+      assert.ok([302, 303].includes(r.status) && /xsolla\.com/.test(r.location), who + ' opens a card checkout from the shared network');
+    }
+    const before = tokenCalls.length;
+    const idB = await buy('lima', 'pkg_20');
+    const rb = await request('GET', '/wallet/orders/' + idB + '/pay', { who: 'lima', headers: NET });
+    assert.match(msgOf(rb), /limited to 3 accounts a day/);
+    assert.equal(tokenCalls.length, before, 'Xsolla was not asked');
+    // Behind a private or shared address (Railway's proxy, CGNAT) players are never grouped together.
+    const rp = await request('GET', '/wallet/orders/' + idB + '/pay', { who: 'lima', headers: { 'x-forwarded-for': '100.64.3.9' } });
+    assert.ok(!/accounts a day/.test(msgOf(rp)), 'a shared private address is not counted as one network: ' + msgOf(rp));
+    // The network mark on an order is a keyed hash, never the address.
+    const d2 = live();
+    assert.ok(d2.finance.orders.filter((o) => o.checkoutNet).every((o) => /^[0-9a-f]{24}$/.test(o.checkoutNet)) && !JSON.stringify(d2.finance.orders).includes('203.0.113.77'), 'no address is stored on orders');
+    await stop(); await boot();
   });
 
   await stop();
