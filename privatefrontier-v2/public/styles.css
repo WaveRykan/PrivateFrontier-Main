@@ -7117,6 +7117,8 @@ a.is-opening{opacity:.72}
 .view-only-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:9px 14px;border:1px solid rgba(255,181,71,.45);border-radius:10px;background:rgba(255,181,71,.08);color:#ffe2b0;font-size:13px}
 .view-only-bar b{letter-spacing:.08em;color:#ffb547}
 main[data-view-only] form[method=post] :is(button,input,select,textarea),main[data-view-only] form[method=POST] :is(button,input,select,textarea){pointer-events:none;opacity:.5;filter:grayscale(.4)}
+/* A form the viewer may still use on a view-only page (Platform → announcements). */
+main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointer-events:auto;opacity:1;filter:none}
 .perm-table-split th,.perm-table-split td.perm-view,.perm-table-split td.perm-manage{text-align:center}
 .perm-table-split thead tr:last-child th{font-size:12px;color:var(--ink-3);font-weight:600}
 .perm-table-split td.perm-view{background:rgba(0,229,255,.03)}

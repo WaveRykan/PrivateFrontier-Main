@@ -124,6 +124,10 @@ function verifiedRoleRequired(db) {
   return Boolean(db?.settings?.requireVerifiedRole);
 }
 
+// Is this request from an owner session that is previewing a role (lib/rolePreview.js)?
+function previewing(req) {
+  try { const found = findSession(loadDb(), parseCookies(req).pf_session); return Boolean(found && rolePreview.active(found.session, found.user)); } catch { return false; }
+}
 function currentUser(req, db) {
   const token = parseCookies(req).pf_session;
   const found = findSession(db, token);
@@ -3012,7 +3016,12 @@ async function frontDoor(req, res) {
     return plain(res, filtered.status, filtered.status === 404 ? 'Not found.' : 'This request was blocked.');
   }
 
-  if (req.method !== 'POST') return handler(req, res);
+  if (req.method !== 'POST') {
+    // Preview as role: the owner's page views run on a private copy of the data and can save
+    // nothing (lib/store.js runReadOnly). Every POST in a preview is refused in handler().
+    if (previewing(req)) return require('./lib/store').runReadOnly(() => handler(req, res));
+    return handler(req, res);
+  }
 
   const pathname = String(req.url || '').split('?')[0];
   // Payment provider webhooks come from the provider's servers (no browser, JSON body). They

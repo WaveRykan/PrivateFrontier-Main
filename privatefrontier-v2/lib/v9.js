@@ -2217,7 +2217,9 @@ async function handle(ctx){
   // Admin → Match Disputes: every case (no result, both Victory, both Defeat, staff decisions).
   if(req.method==='GET'&&pathname==='/admin/disputes'){
     const auth=requireView(req,res,db,'disputes');if(!auth)return true;
-    let changed=false;for(const m of db.matches)if(m.case&&disputes.OPEN(m.case)&&applyDeadlines(db,m))changed=true;if(changed)saveDb(db);
+    // Timers that ran out are applied here only for staff who manage disputes; for a view-only
+    // viewer the server tick applies them (every few seconds), so viewing never triggers a refund or payout.
+    if(!auth.viewOnly){let changed=false;for(const m of db.matches)if(m.case&&disputes.OPEN(m.case)&&applyDeadlines(db,m))changed=true;if(changed)saveDb(db);}
     return send(res,200,require('./disputeshtml').listPage(db,auth.user,{tab:url.searchParams.get('tab')||'',message:url.searchParams.get('msg')||''})),true;
   }
   const disputeView=pathname.match(/^\/admin\/disputes\/(mat_[a-f0-9]+)$/);
@@ -2225,7 +2227,7 @@ async function handle(ctx){
     const auth=requireView(req,res,db,'disputes');if(!auth)return true;
     const m=db.matches.find(x=>x.id===disputeView[1]);
     if(!m||!m.case)return redirect(res,'/admin/disputes?msg='+encodeURIComponent('This match has no case.')),true;
-    if(applyDeadlines(db,m))saveDb(db);
+    if(!auth.viewOnly&&applyDeadlines(db,m))saveDb(db);
     markNotificationsRead(db,auth.user.id,n=>n.href==='/admin/disputes/'+m.id);
     return send(res,200,require('./disputeshtml').casePage(db,auth.user,m,url.searchParams.get('msg')||'')),true;
   }
@@ -2443,7 +2445,7 @@ async function handle(ctx){
   }
 
   if(req.method==='GET'&&pathname==='/admin/platform'){
-    const auth=requireAdmin(req,res,db);if(!auth)return true;const roles=require('./roles');if(!roles.canView(db,auth.user,'platform')&&!roles.can(db,auth.user,'announcements'))return requirePermission(req,res,db,'platform'),true;if(!roles.can(db,auth.user,'platform')&&!roles.can(db,auth.user,'announcements'))res.pfViewOnly='Platform settings';return send(res,200,v.adminPlatformPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const roles=require('./roles');if(!roles.canView(db,auth.user,'platform')&&!roles.can(db,auth.user,'announcements'))return requirePermission(req,res,db,'platform'),true;if(!roles.can(db,auth.user,'platform'))res.pfViewOnly='Platform settings';return send(res,200,v.adminPlatformPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
   // Social links (owner only, audited). Nothing is shown until a real https link is saved.
   if(req.method==='POST'&&pathname==='/admin/platform/social'){

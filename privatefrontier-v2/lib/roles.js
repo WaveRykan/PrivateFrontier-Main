@@ -103,13 +103,14 @@ function can(db, user, permission) {
 // area's page opens read-only, its actions stay refused on the server (requirePermission), and
 // the page says so. Nothing else is viewable this way: finance, analytics, security, roles, the
 // owner window and money tools keep their own rules. No view list means no change: view = manage.
-const VIEWABLE = ['support', 'disputes', 'match_control', 'tournaments', 'gift_cards', 'gift_store', 'shop', 'platform'];
+// Support is not on this list: tickets are private (only the player, the claimer and the owner read
+// a claimed ticket), so there is no read-only version of the queue to give a role.
+const VIEWABLE = ['disputes', 'match_control', 'tournaments', 'gift_cards', 'gift_store', 'shop', 'platform'];
 const VIEW_HELP = {
-  support: 'Admin → Support: the ticket queue (opening and answering tickets stays "manage").',
   disputes: 'Admin → Match Disputes: the cases and their proof, without deciding them.',
   match_control: 'Admin → Matches: every match, without cancelling or giving wins.',
   tournaments: 'Admin → Tournaments: the tournaments list and settings, without changing them.',
-  gift_cards: 'Admin → Gift cards: codes and their status, without creating or disabling any.',
+  gift_cards: 'Admin → Gift cards: the list and status, codes masked to their last 4 characters, without creating, copying or disabling any.',
   gift_store: 'Admin → Gift card store: store cards and stock, without editing them.',
   shop: 'Admin → Shop: rotation and prices, without changing them.',
   platform: 'Admin → Platform: fees, limits, games and rules, without changing them.'

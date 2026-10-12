@@ -35,6 +35,7 @@ const OWNER = person(1, 'Boss', { isAdmin: true, staffRole: 'owner' });
 const STAFF = person(2, 'Stafford', { isAdmin: true, staffRole: 'admin' });
 const MOD = person(3, 'Moddy', { isAdmin: true, staffRole: 'mod' });
 const PLAYER = person(11, 'Alpha');
+const GIFT_CODE = 'VIEWTEST-AB12-CD34';
 
 (async () => {
   // ---------------- A. in memory ----------------
@@ -86,6 +87,35 @@ const PLAYER = person(11, 'Alpha');
     ok(!rolePreview.active(session, U(OWNER)), 'a preview ends by itself');
     ok((db.auditLog || []).some((e) => e.action === 'role_preview_started' && e.targetId === 'mod'), 'starting a preview is audited');
   }
+  // Gift cards (review finding): staff who may only VIEW gift cards never get a redeemable code.
+  // The page is masked on the server: no code in the HTML, a Copy button, a confirm text, the
+  // "just created" list or a search by code. Managers (the owner, Moderators by default) keep it.
+  {
+    const db = store.defaultDb();
+    db.users = [structuredClone(OWNER), structuredClone(STAFF), structuredClone(MOD)];
+    store.normalizeDb(db);
+    db.settings.roleViewPermissions.admin = ['gift_cards'];
+    store.normalizeDb(db);
+    db.giftCards = [{ id: 'gft_00000000000000a1', code: GIFT_CODE, amountCents: 1000, maxRedemptions: 1, redemptions: [], label: 'Launch prize', createdByUserId: OWNER.id, createdAt: new Date().toISOString() }];
+    const U = (p) => db.users.find((u) => u.id === p.id);
+    const page = (u, f = {}) => String(require('../lib/v9html').adminGiftCardsPage(db, u, '', f)).replace(/name="q" value="[^"]*"/g, '');
+    ok(roles.viewOnly(db, U(STAFF), 'gift_cards'), 'Staff: view gift cards only');
+    for (const f of [{}, { status: 'active' }, { q: GIFT_CODE }, { q: 'VIEWTEST' }, { q: 'AB12' }, { created: 'gft_00000000000000a1' }, { status: 'all', created: 'gft_00000000000000a1', q: 'Launch' }]) {
+      const html = page(U(STAFF), f);
+      ok(!html.includes('VIEWTEST') && !html.includes('AB12'), 'the view-only page never contains the code (' + JSON.stringify(f) + ')');
+      ok(!html.includes('data-copy="') && !html.includes('method="post" action="/admin/gift-cards"') && !/\/admin\/gift-cards\/gft_[0-9a-f]+\/(disable|enable)/.test(html), 'no Copy, create, disable or enable for a viewer (' + JSON.stringify(f) + ')');
+    }
+    ok(page(U(STAFF)).includes('••••CD34'), 'the viewer sees the last 4 characters only');
+    ok(!page(U(STAFF), { q: 'VIEWTEST' }).includes('••••CD34'), 'a viewer cannot search by code (no guessing)');
+    ok(page(U(STAFF), { q: 'Launch' }).includes('••••CD34'), 'searching by label still works');
+    const own = page(U(OWNER), { created: 'gft_00000000000000a1' });
+    ok(own.includes(GIFT_CODE) && own.includes('data-copy="' + GIFT_CODE + '"'), 'the owner still sees and copies the full code');
+    ok(page(U(MOD), { q: 'VIEWTEST' }).includes(GIFT_CODE), 'Moderators manage gift cards by default and keep the full code');
+    // Support is not viewable: tickets are private, so there is no read-only queue to give a role.
+    db.settings.roleViewPermissions.admin = ['support', 'gift_cards'];
+    store.normalizeDb(db);
+    eq(db.settings.roleViewPermissions.admin, ['gift_cards'], 'Support cannot be made view-only');
+  }
   console.log('Part A passed (' + checks + ' checks)');
 
   // ---------------- B. over HTTP ----------------
@@ -103,6 +133,28 @@ const PLAYER = person(11, 'Alpha');
   seed.users.push(structuredClone(OWNER), structuredClone(STAFF), structuredClone(MOD), structuredClone(PLAYER));
   sstore.normalizeDb(seed);
   seed.matches.push({ id: 'mat_0000000000000001', mode: '1v1', status: 'active', creatorId: PLAYER.id, createdAt: new Date().toISOString(), entryCents: 0 });
+  seed.giftCards = [{ id: 'gft_00000000000000a1', code: GIFT_CODE, amountCents: 1000, maxRedemptions: 1, redemptions: [], label: 'Launch prize', createdByUserId: OWNER.id, createdAt: new Date().toISOString() }];
+  // Unread notifications of the owner's that opening pages would mark as read.
+  seed.notifications = seed.notifications || [];
+  for (const [n, href] of [[1, '/matches/mat_0000000000000001'], [2, '/admin/disputes/mat_0000000000000001'], [3, '/admin']]) seed.notifications.push({ id: 'ntf_00000000000000' + n, userId: OWNER.id, type: 'admin', title: 'Preview test ' + n, message: '', href, createdAt: new Date().toISOString(), readAt: null });
+  // The read-only scope used by a preview: a private copy, no save of any kind.
+  fs.writeFileSync(path.resolve(sstore.DB_FILE), JSON.stringify(seed, null, 2));
+  {
+    const before = fs.readFileSync(path.resolve(sstore.DB_FILE), 'utf8');
+    const res = sstore.runReadOnly(() => {
+      const a = sstore.loadDb();
+      ok(a === sstore.loadDb(), 'one private copy per read-only request');
+      a.users.find((u) => u.id === OWNER.id).staffRole = 'admin';
+      a.giftCards = [];
+      sstore.saveDb(a); sstore.saveSoon(); sstore.markNotificationsRead(a, OWNER.id);
+      return sstore.readOnlyState().blockedSaves;
+    });
+    ok(res >= 2, 'saves inside a preview request are blocked (' + res + ')');
+    eq(fs.readFileSync(path.resolve(sstore.DB_FILE), 'utf8'), before, 'the data file is untouched');
+    const real = sstore.loadDb();
+    ok(real.users.find((u) => u.id === OWNER.id).staffRole === 'owner' && real.giftCards.length === 1 && real.notifications.every((n) => !n.readAt), 'the live data is untouched');
+    ok(!sstore.saveSoonPending(), 'no delayed save was scheduled');
+  }
   const sauth = require(path.join(SANDBOX, 'lib', 'auth.js'));
   const sessions = Object.fromEntries([['owner', OWNER], ['staff', STAFF], ['mod', MOD], ['player', PLAYER]].map(([k, u]) => [k, sauth.createSession(seed, u.id, { ip: '127.0.0.1', userAgent: 'roles-smoke' })]));
   fs.writeFileSync(dbFile, JSON.stringify(seed, null, 2));
@@ -159,6 +211,26 @@ const PLAYER = person(11, 'Alpha');
     eq(act.status, 403, 'deciding a match is refused (view only)');
     eq(live().matches.find((m) => m.id === 'mat_0000000000000001').status, 'active', 'the match is untouched');
     eq((await request('GET', '/admin/matches', { who: 'mod' })).status, 403, 'Moderators were not given it');
+    // B3b. Gift cards, view-only: the code is never sent to the viewer, and nothing can be done.
+    const gsave = await request('POST', '/admin/roles/permissions', { who: 'owner', form: matrix(live(), { view_admin_gift_cards: '1' }) });
+    ok(/saved/.test(msgOf(gsave)) && live().settings.roleViewPermissions.admin.includes('gift_cards'), 'Staff may now view gift cards');
+    const giftBodies = [];
+    for (const q of ['', '?status=active', '?q=' + encodeURIComponent(GIFT_CODE), '?q=VIEWTEST', '?created=gft_00000000000000a1', '?status=all&q=Launch&created=gft_00000000000000a1']) {
+      const r = await request('GET', '/admin/gift-cards' + q, { who: 'staff' });
+      eq(r.status, 200, 'Staff open Gift cards' + q);
+      giftBodies.push(r.body.replace(/name="q" value="[^"]*"/g, ''));
+    }
+    ok(giftBodies.every((b) => !b.includes('VIEWTEST') && !b.includes('AB12')), 'no response to the viewer contains the code, in any form');
+    ok(giftBodies.every((b) => !b.includes('data-copy=') || !/data-copy="[^"]*CD34/.test(b)), 'no Copy button carries it');
+    ok(giftBodies[0].includes('data-view-only="1"') && giftBodies[0].includes('••••CD34'), 'the page is marked view-only and shows the last 4 characters');
+    eq((await request('POST', '/admin/gift-cards', { who: 'staff', form: { amountTokens: '5', quantity: '1', maxRedemptions: '1' } })).status, 403, 'creating gift cards is refused');
+    eq((await request('POST', '/admin/gift-cards/gft_00000000000000a1/disable', { who: 'staff', form: { reason: 'view only' } })).status, 403, 'disabling is refused');
+    eq((await request('POST', '/admin/gift-cards/gft_00000000000000a1/enable', { who: 'staff', form: {} })).status, 403, 'enabling is refused');
+    // What the viewer saw is not enough to redeem the card.
+    for (const guess of ['••••CD34', 'CD34', '****CD34']) await request('POST', '/wallet/redeem', { who: 'staff', form: { code: guess } });
+    const card = live().giftCards.find((c) => c.id === 'gft_00000000000000a1');
+    ok(card.redemptions.length === 0 && !card.disabledAt, 'the card is untouched and unredeemed');
+    ok((await request('GET', '/admin/gift-cards', { who: 'owner' })).body.includes(GIFT_CODE), 'the owner still sees the full code');
     // The owner's own pages are never view-only.
     ok(!(await request('GET', '/admin/matches', { who: 'owner' })).body.includes('VIEW ONLY'), 'the owner always manages');
     // B4. Preview as role.
@@ -179,6 +251,9 @@ const PLAYER = person(11, 'Alpha');
     eq((await request('POST', '/matches/create', { who: 'owner', form: { mode: '1v1' } })).status, 403, 'nor anything as a player');
     eq((await request('GET', '/wallet/orders/ord_1234567890abcdef/pay', { who: 'owner' })).status, 403, 'payment pages do not open in a preview');
     eq((await request('GET', '/api/whatever', { who: 'owner', headers: { accept: 'application/json' } })).status, 404, 'reading is not refused');
+    // Pages that normally update something when opened (read marks, match timers) change nothing
+    // in a preview: they run on a private copy of the data (lib/store.js runReadOnly).
+    for (const p of ['/matches/mat_0000000000000001', '/admin/disputes', '/admin/disputes/mat_0000000000000001', '/notifications', '/admin', '/admin/gift-cards', '/wallet']) await request('GET', p, { who: 'owner' });
     db = live();
     eq([db.users.find((u) => u.id === OWNER.id).staffRole, db.users.find((u) => u.id === OWNER.id).isAdmin], ['owner', true], 'the owner\'s account is still the owner');
     ok(!JSON.stringify(db.users).includes('previewRole'), 'no account holds a preview mark');
@@ -187,11 +262,19 @@ const PLAYER = person(11, 'Alpha');
     eq((await request('GET', '/admin/matches', { who: 'staff' })).status, 200, 'other staff are unaffected');
     const exit = await request('POST', '/admin/preview/exit', { who: 'owner', form: {} });
     ok(/Preview ended/.test(msgOf(exit)), 'exit preview: ' + msgOf(exit));
+    ok(live().notifications.filter((n) => n.userId === OWNER.id && /^Preview test/.test(n.title)).every((n) => !n.readAt), 'nothing opened in the preview was marked read (the exit saved the live data)');
+    // Outside a preview the same page behaves as always.
+    await request('GET', '/matches/mat_0000000000000001', { who: 'owner' });
+    await request('POST', '/admin/preview', { who: 'owner', form: { role: 'mod' } });
+    ok(live().notifications.find((n) => n.id === 'ntf_000000000000001').readAt, 'without a preview, opening the match marks its notification read as before');
+    await request('POST', '/admin/preview/exit', { who: 'owner', form: {} });
     eq((await request('GET', '/admin/roles', { who: 'owner' })).status, 200, 'back to the owner\'s own access');
     ok((live().auditLog || []).some((e) => e.action === 'role_preview_ended'), 'the end is audited');
     // A preview ends by itself.
     await request('POST', '/admin/preview', { who: 'owner', form: { role: 'admin' } });
     ok((await request('GET', '/admin', { who: 'owner' })).body.includes('preview-banner'), 'previewing Staff');
+    const previewGift = await request('GET', '/admin/gift-cards?q=' + encodeURIComponent(GIFT_CODE) + '&created=gft_00000000000000a1', { who: 'owner' });
+    ok(previewGift.status === 200 && !previewGift.body.replace(/name="q" value="[^"]*"/g, '').includes('VIEWTEST') && previewGift.body.includes('VIEW ONLY'), 'a Staff preview gets the masked, view-only gift cards page');
     child.kill('SIGKILL');
     await new Promise((r) => setTimeout(r, 300));
     const d = live(); const s = d.sessions.find((x) => x.previewRole); ok(s, 'the preview is stored on the session only'); s.previewUntil = new Date(Date.now() - 1000).toISOString(); fs.writeFileSync(dbFile, JSON.stringify(d, null, 2));
