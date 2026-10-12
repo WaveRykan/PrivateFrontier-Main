@@ -898,7 +898,9 @@ function publicAttachments(list){return (Array.isArray(list)?list:[]).map(a=>({i
 function fieldFromParts(parts,name){const x=parts.find(p=>p.name===name&&!p.filename);return x?x.data.toString('utf8'):'';}
 
 async function handle(ctx){
-  const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin,requirePermission,requireView,botApiAuthorized}=ctx;
+  const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin,requirePermission,botApiAuthorized}=ctx;
+  // View-only pages (lib/roles.js VIEWABLE). A caller without requireView gets the stricter old check.
+  const requireView=ctx.requireView||requirePermission;
 
   const supportFile=pathname.match(/^\/support-files\/(att_[a-f0-9]+)$/);
   if(req.method==='GET'&&supportFile){

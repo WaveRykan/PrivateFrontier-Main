@@ -29,7 +29,8 @@ const TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const CARD = 'gcd_[a-f0-9]{16}';
 
 async function handle(ctx) {
-  const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, requireView, parseMultipart, attachmentContentLooksSafe } = ctx;
+  const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, parseMultipart, attachmentContentLooksSafe } = ctx;
+  const requireView = ctx.requireView || requirePermission;
   const go = (to, msg, ok = false) => (redirect(res, to + (to.includes('?') ? '&' : '?') + 'msg=' + encodeURIComponent(msg) + (ok ? '&ok=1' : '')), true);
   const msgOf = () => ({ message: url.searchParams.get('msg') || '', ok: url.searchParams.get('ok') === '1' });
 
