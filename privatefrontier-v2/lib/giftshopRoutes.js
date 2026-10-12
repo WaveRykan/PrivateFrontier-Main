@@ -29,7 +29,7 @@ const TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const CARD = 'gcd_[a-f0-9]{16}';
 
 async function handle(ctx) {
-  const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, parseMultipart, attachmentContentLooksSafe } = ctx;
+  const { req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, requireView, parseMultipart, attachmentContentLooksSafe } = ctx;
   const go = (to, msg, ok = false) => (redirect(res, to + (to.includes('?') ? '&' : '?') + 'msg=' + encodeURIComponent(msg) + (ok ? '&ok=1' : '')), true);
   const msgOf = () => ({ message: url.searchParams.get('msg') || '', ok: url.searchParams.get('ok') === '1' });
 
@@ -86,7 +86,8 @@ async function handle(ctx) {
   }
 
   if (!pathname.startsWith('/admin/gift-store')) return false;
-  const auth = requirePermission(req, res, db, 'gift_store'); if (!auth) return true;
+  // Viewing the admin pages may be a role's "can view" (lib/roles.js VIEWABLE); every change needs gift_store.
+  const auth = req.method === 'GET' ? requireView(req, res, db, 'gift_store') : requirePermission(req, res, db, 'gift_store'); if (!auth) return true;
   const admin = '/admin/gift-store';
   if (req.method === 'GET' && pathname === admin) {
     const edit = url.searchParams.get('edit') ? gs.cardById(db, url.searchParams.get('edit')) : null;

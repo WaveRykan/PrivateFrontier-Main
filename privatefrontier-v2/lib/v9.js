@@ -898,7 +898,7 @@ function publicAttachments(list){return (Array.isArray(list)?list:[]).map(a=>({i
 function fieldFromParts(parts,name){const x=parts.find(p=>p.name===name&&!p.filename);return x?x.data.toString('utf8'):'';}
 
 async function handle(ctx){
-  const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin,requirePermission,botApiAuthorized}=ctx;
+  const {req,res,url,pathname,db,saveDb,send,sendJson,redirect,parseBody,requireUser,requireAdmin,requirePermission,requireView,botApiAuthorized}=ctx;
 
   const supportFile=pathname.match(/^\/support-files\/(att_[a-f0-9]+)$/);
   if(req.method==='GET'&&supportFile){
@@ -1248,7 +1248,7 @@ async function handle(ctx){
   }
 
   if(req.method==='GET'&&pathname==='/admin/gift-cards'){
-    const auth=requirePermission(req,res,db,'gift_cards');if(!auth)return true;
+    const auth=requireView(req,res,db,'gift_cards');if(!auth)return true;
     return send(res,200,v.adminGiftCardsPage(db,auth.user,url.searchParams.get('msg')||'',{status:url.searchParams.get('status')||'all',q:url.searchParams.get('q')||'',created:url.searchParams.get('created')||''})),true;
   }
   if(req.method==='POST'&&pathname==='/admin/gift-cards'){
@@ -2189,7 +2189,7 @@ async function handle(ctx){
   }
   // Admin → Matches: every match, with cancel / give the win (reason required).
   if(req.method==='GET'&&pathname==='/admin/matches'){
-    const auth=requirePermission(req,res,db,'match_control');if(!auth)return true;
+    const auth=requireView(req,res,db,'match_control');if(!auth)return true;
     return send(res,200,require('./adminhtml').matchesAdminPage(db,auth.user,url.searchParams.get('msg')||'',{tab:url.searchParams.get('tab')||'',q:url.searchParams.get('q')||''})),true;
   }
   const adminDecide=pathname.match(/^\/admin\/matches\/(mat_[a-f0-9]+)\/decide$/);
@@ -2214,13 +2214,13 @@ async function handle(ctx){
 
   // Admin → Match Disputes: every case (no result, both Victory, both Defeat, staff decisions).
   if(req.method==='GET'&&pathname==='/admin/disputes'){
-    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    const auth=requireView(req,res,db,'disputes');if(!auth)return true;
     let changed=false;for(const m of db.matches)if(m.case&&disputes.OPEN(m.case)&&applyDeadlines(db,m))changed=true;if(changed)saveDb(db);
     return send(res,200,require('./disputeshtml').listPage(db,auth.user,{tab:url.searchParams.get('tab')||'',message:url.searchParams.get('msg')||''})),true;
   }
   const disputeView=pathname.match(/^\/admin\/disputes\/(mat_[a-f0-9]+)$/);
   if(req.method==='GET'&&disputeView){
-    const auth=requirePermission(req,res,db,'disputes');if(!auth)return true;
+    const auth=requireView(req,res,db,'disputes');if(!auth)return true;
     const m=db.matches.find(x=>x.id===disputeView[1]);
     if(!m||!m.case)return redirect(res,'/admin/disputes?msg='+encodeURIComponent('This match has no case.')),true;
     if(applyDeadlines(db,m))saveDb(db);
@@ -2441,7 +2441,7 @@ async function handle(ctx){
   }
 
   if(req.method==='GET'&&pathname==='/admin/platform'){
-    const auth=requireAdmin(req,res,db);if(!auth)return true;const roles=require('./roles');if(!roles.can(db,auth.user,'platform')&&!roles.can(db,auth.user,'announcements'))return requirePermission(req,res,db,'platform'),true;return send(res,200,v.adminPlatformPage(db,auth.user,url.searchParams.get('msg')||'')),true;
+    const auth=requireAdmin(req,res,db);if(!auth)return true;const roles=require('./roles');if(!roles.canView(db,auth.user,'platform')&&!roles.can(db,auth.user,'announcements'))return requirePermission(req,res,db,'platform'),true;if(!roles.can(db,auth.user,'platform')&&!roles.can(db,auth.user,'announcements'))res.pfViewOnly='Platform settings';return send(res,200,v.adminPlatformPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
   // Social links (owner only, audited). Nothing is shown until a real https link is saved.
   if(req.method==='POST'&&pathname==='/admin/platform/social'){
@@ -2509,7 +2509,7 @@ async function handle(ctx){
   }
   // Admin → Shop rotation (lib/shop.js rotationSettings / lineup).
   if(req.method==='GET'&&pathname==='/admin/shop'){
-    const auth=requirePermission(req,res,db,'shop');if(!auth)return true;
+    const auth=requireView(req,res,db,'shop');if(!auth)return true;
     return send(res,200,v.shopAdminPage(db,auth.user,url.searchParams.get('msg')||'')),true;
   }
   if(req.method==='POST'&&['/admin/shop/schedule','/admin/shop/shuffle','/admin/shop/items'].includes(pathname)){
@@ -2757,9 +2757,12 @@ async function handle(ctx){
   }
   if(req.method==='POST'&&pathname==='/admin/roles/permissions'){
     const auth=requirePermission(req,res,db,'roles');if(!auth)return true;const roles=require('./roles');
-    const body=await parseBody(req),before=JSON.parse(JSON.stringify(db.settings.rolePermissions||{}));
-    for(const role of ['admin','mod'])db.settings.rolePermissions[role]=roles.PERMISSION_KEYS.filter(k=>!roles.OWNER_ONLY.has(k)&&String(body['perm_'+role+'_'+k]||'')==='1');
-    audit(db,{actorUserId:auth.user.id,action:'role_permissions_updated',targetType:'settings',targetId:'rolePermissions',before,after:db.settings.rolePermissions});
+    const body=await parseBody(req),before=JSON.parse(JSON.stringify({manage:db.settings.rolePermissions||{},view:db.settings.roleViewPermissions||{}}));
+    // Owner-only permissions are never saved for a role, whatever the form sends; "view" is kept
+    // only for areas with a read-only page (roles.VIEWABLE) that the role cannot already manage.
+    db.settings.roleViewPermissions=db.settings.roleViewPermissions||{};
+    for(const role of ['admin','mod']){db.settings.rolePermissions[role]=roles.PERMISSION_KEYS.filter(k=>!roles.OWNER_ONLY.has(k)&&String(body['perm_'+role+'_'+k]||'')==='1');db.settings.roleViewPermissions[role]=roles.VIEWABLE.filter(k=>String(body['view_'+role+'_'+k]||'')==='1'&&!db.settings.rolePermissions[role].includes(k));}
+    audit(db,{actorUserId:auth.user.id,action:'role_permissions_updated',targetType:'settings',targetId:'rolePermissions',before,after:{manage:db.settings.rolePermissions,view:db.settings.roleViewPermissions}});
     saveDb(db);return redirect(res,'/admin/roles?msg='+encodeURIComponent('Role permissions saved.')),true;
   }
   const roleOverrides=pathname.match(/^\/admin\/roles\/(usr_[a-f0-9]+)\/overrides$/);

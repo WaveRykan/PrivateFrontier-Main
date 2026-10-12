@@ -97,6 +97,40 @@ function can(db, user, permission) {
   return permissionsOf(db, user).has(permission);
 }
 
+// ---------------- view-only access (owner decision, October 2026) ----------------
+// Every permission above is "can manage": it opens the page and allows its actions. For the staff
+// areas below the owner can also give a role "can view" only (settings.roleViewPermissions): the
+// area's page opens read-only, its actions stay refused on the server (requirePermission), and
+// the page says so. Nothing else is viewable this way: finance, analytics, security, roles, the
+// owner window and money tools keep their own rules. No view list means no change: view = manage.
+const VIEWABLE = ['support', 'disputes', 'match_control', 'tournaments', 'gift_cards', 'gift_store', 'shop', 'platform'];
+const VIEW_HELP = {
+  support: 'Admin → Support: the ticket queue (opening and answering tickets stays "manage").',
+  disputes: 'Admin → Match Disputes: the cases and their proof, without deciding them.',
+  match_control: 'Admin → Matches: every match, without cancelling or giving wins.',
+  tournaments: 'Admin → Tournaments: the tournaments list and settings, without changing them.',
+  gift_cards: 'Admin → Gift cards: codes and their status, without creating or disabling any.',
+  gift_store: 'Admin → Gift card store: store cards and stock, without editing them.',
+  shop: 'Admin → Shop: rotation and prices, without changing them.',
+  platform: 'Admin → Platform: fees, limits, games and rules, without changing them.'
+};
+function roleViews(db, role) {
+  if (role === 'owner') return VIEWABLE.slice();
+  const saved = db?.settings?.roleViewPermissions?.[role];
+  return (Array.isArray(saved) ? saved : []).filter((key) => VIEWABLE.includes(key));
+}
+// May this person open the area's page? Managing always includes viewing. A "never allow" for this
+// person (permissionOverrides.deny) removes viewing too.
+function canView(db, user, permission) {
+  if (!user || user.bannedAt) return false;
+  if (isOwner(user)) return true;
+  if (can(db, user, permission)) return true;
+  if (!VIEWABLE.includes(permission) || !isStaff(user)) return false;
+  if ((user.permissionOverrides?.deny || []).includes(permission)) return false;
+  return roleViews(db, roleOf(user)).includes(permission);
+}
+const viewOnly = (db, user, permission) => canView(db, user, permission) && !can(db, user, permission);
+
 // Staff may only act on players below their own rank: an Admin cannot touch a Mod, a Mod
 // cannot touch the Owner, nobody can act on the Owner. Acting on yourself is limited to
 // things that are not a conflict of interest (callers decide; see canActOnSelf).
@@ -110,6 +144,8 @@ function canActOn(actor, target) {
 function normalizeRoles(db) {
   const ownerDiscordId = String(process.env.DISCORD_OWNER_ID || '');
   db.settings.rolePermissions = db.settings.rolePermissions && typeof db.settings.rolePermissions === 'object' ? db.settings.rolePermissions : {};
+  db.settings.roleViewPermissions = db.settings.roleViewPermissions && typeof db.settings.roleViewPermissions === 'object' ? db.settings.roleViewPermissions : {};
+  for (const role of ['admin', 'mod']) db.settings.roleViewPermissions[role] = (Array.isArray(db.settings.roleViewPermissions[role]) ? db.settings.roleViewPermissions[role] : []).filter((key) => VIEWABLE.includes(key));
   for (const role of ['admin', 'mod']) {
     const saved = db.settings.rolePermissions[role];
     db.settings.rolePermissions[role] = Array.isArray(saved) ? saved.filter((key) => PERMISSION_KEYS.includes(key) && !OWNER_ONLY.has(key)) : DEFAULT_ROLE_PERMISSIONS[role].slice();
@@ -160,4 +196,4 @@ function setRole(user, role) {
   return user;
 }
 
-module.exports = { staffWith, setRole, ROLES, RANK, ROLE_LABELS, CHAT_BADGES, PERMISSIONS, PERMISSION_KEYS, OWNER_ONLY, DEFAULT_ROLE_PERMISSIONS, roleOf, rankOf, isStaff, isOwner, rolePermissions, permissionsOf, can, canActOn, normalizeRoles };
+module.exports = { VIEWABLE, VIEW_HELP, roleViews, canView, viewOnly, staffWith, setRole, ROLES, RANK, ROLE_LABELS, CHAT_BADGES, PERMISSIONS, PERMISSION_KEYS, OWNER_ONLY, DEFAULT_ROLE_PERMISSIONS, roleOf, rankOf, isStaff, isOwner, rolePermissions, permissionsOf, can, canActOn, normalizeRoles };
