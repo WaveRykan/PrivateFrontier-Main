@@ -7201,4 +7201,28 @@ main.shop-page{padding-top:18px}
 @media (max-width:620px){
   .shop-page .shop-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))!important;overflow:visible}
   .shop-page .shop-tabs a{display:flex;align-items:center;justify-content:center;min-height:36px;padding:6px 4px;font-size:12.5px;line-height:1.2;white-space:normal}
+
+/* ---- Staff role permissions (owner request, October 2026): View / Manage per role, view-only pages,
+   Preview as role. ---- */
+.preview-banner{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;padding:8px 16px;background:linear-gradient(90deg,rgba(181,109,255,.22),rgba(0,229,255,.14));border-bottom:1px solid rgba(181,109,255,.55);color:#efe6ff;font-size:13px}
+.preview-banner b{letter-spacing:.08em;color:#d8b8ff}
+.preview-banner form{margin:0}
+.view-only-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:9px 14px;border:1px solid rgba(255,181,71,.45);border-radius:10px;background:rgba(255,181,71,.08);color:#ffe2b0;font-size:13px}
+.view-only-bar b{letter-spacing:.08em;color:#ffb547}
+main[data-view-only] form[method=post] :is(button,input,select,textarea),main[data-view-only] form[method=POST] :is(button,input,select,textarea){pointer-events:none;opacity:.5;filter:grayscale(.4)}
+/* A form the viewer may still use on a view-only page (Platform → announcements). */
+main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointer-events:auto;opacity:1;filter:none}
+.perm-table-split th,.perm-table-split td.perm-view,.perm-table-split td.perm-manage{text-align:center}
+.perm-table-split thead tr:last-child th{font-size:12px;color:var(--ink-3);font-weight:600}
+.perm-table-split td.perm-view{background:rgba(0,229,255,.03)}
+.perm-table-split td.perm-na{color:var(--ink-4);font-size:12px}
+.perm-table-split td small em{font-style:normal;color:#8fd7e6}
+.roles-preview-form{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;padding:14px 18px}
+.roles-preview-form label{display:flex;flex-direction:column;gap:4px;min-width:180px}
+.roles-preview-form label span{font-size:12px;color:var(--ink-3)}
+@media (max-width:640px){
+  .perm-table-split{font-size:12.5px}
+  .perm-table-split td:first-child small{display:block;max-width:56vw}
+  .roles-preview-form{padding:12px}
+  .roles-preview-form label,.roles-preview-form button{width:100%}
 }

@@ -55,6 +55,8 @@ function listPage(db, user, { tab = '', message = '' } = {}) {
 }
 
 function casePage(db, user, m, message = '') {
+  // The unmasked text of a masked chat message is for staff who decide disputes, not view-only staff.
+  const manage = require('./roles').can(db, user, 'disputes');
   const c = m.case, open = disputes.OPEN(c), tour = tournamentOf(db, m);
   const me = user.id, rank = roles.rankOf(user), can = disputes.eligible(db, user);
   const owner = c.ownerId ? player(db, c.ownerId) : null, isOwner = c.ownerId === me;
@@ -111,7 +113,7 @@ function casePage(db, user, m, message = '') {
   const feed = [...(m.events || []).map((x) => ({ ...x, f: 'e' })), ...(m.chat || []).map((x) => ({ ...x, f: 'c' }))].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).slice(-300);
   const files = (list) => (Array.isArray(list) ? list : []).map((a) => a.kind === 'video' ? `<video class="chat-video" src="${esc(a.url)}" controls preload="metadata"></video>` : `<a class="chat-image" href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name || 'Picture')}" loading="lazy"></a>`).join('');
   const chat = feed.map((x) => x.f === 'e' ? `<div class="match-system-event"><span aria-hidden="true">●</span><p>${esc(x.text || x.type)}</p><small>${t(x.createdAt, 'time')}</small></div>`
-    : `<div class="match-chat-message${x.staff ? ' staff' : ''}"><b>${esc(at(db, x.userId))}${x.staff ? base.roleTag(player(db, x.userId), true, true) : ''}</b>${x.content ? `<p>${esc(x.maskedFrom || x.content)}</p>` : ''}${x.attachments ? `<div class="chat-files">${files(x.attachments)}</div>` : ''}<small>${t(x.createdAt, 'time')}</small></div>`).join('') || '<div class="empty">No messages.</div>';
+    : `<div class="match-chat-message${x.staff ? ' staff' : ''}"><b>${esc(at(db, x.userId))}${x.staff ? base.roleTag(player(db, x.userId), true, true) : ''}</b>${x.content ? `<p>${esc((manage && x.maskedFrom) || x.content)}</p>` : ''}${x.attachments ? `<div class="chat-files">${files(x.attachments)}</div>` : ''}<small>${t(x.createdAt, 'time')}</small></div>`).join('') || '<div class="empty">No messages.</div>';
   const log = (c.log || []).slice().reverse().map((l) => `<li class="dsp-log-${esc(l.type)}"><small>${t(l.at)}</small><span>${esc(l.text)}</span></li>`).join('');
   const history = [...(c.history || []).map((h) => `<li>Earlier case: ${esc(disputes.KIND_LABELS[h.kind] || h.kind)} · ${esc(outcomeText(h.decision?.outcome))}${h.resolvedAt ? ' · ' + t(h.resolvedAt) : ''}</li>`), ...(c.rematchHistory || []).map((x) => `<li>Rematch round ${x.round}: ${esc(x.outcome || 'open')} · ${esc(x.reason || '')}</li>`), ...(c.penalties || []).map((x) => `<li>Penalty: ${esc(x.action)} for ${esc(at(db, x.userId))} by ${esc(at(db, x.byUserId))} · ${esc(x.reason)} · ${t(x.at)}</li>`), ...(c.overrides || []).map((x) => `<li>Override by ${esc(at(db, x.byUserId))}: ${esc(outcomeText(x.outcome))} · ${esc(x.reason)} · ${t(x.at)}</li>`)].join('');
   return base.layout({ title: 'Case ' + m.id + ' · Match Disputes', user, active: 'admin', body: `<main class="app-shell admin-shell dsp-page dsp-case">${notice(message)}

@@ -25,6 +25,7 @@ const legal = require('./lib/legal');
 const tournamentSettings = require('./lib/tournamentSettings');
 const identity = require('./lib/identity');
 const roles = require('./lib/roles');
+const rolePreview = require('./lib/rolePreview');
 const onboarding = require('./lib/onboarding');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -68,6 +69,9 @@ function seedAdmin() {
 function send(res, status, body, headers = {}) {
   const nonce = res.cspNonce || csp.newNonce();
   const isHtml = !headers['Content-Type'] || /text\/html/i.test(headers['Content-Type']);
+  // A staff page opened with "can view" only (requireView): marked read-only for the browser. The
+  // actions themselves are refused on the server whatever the page shows.
+  if (isHtml && typeof body === 'string' && status === 200 && res.pfViewOnly) body = views.markViewOnly(body, res.pfViewOnly);
   if (isHtml && typeof body === 'string') {
     body = csp.applyNonce(body, nonce);
     res.setHeader('Content-Security-Policy', csp.policy(nonce));
@@ -120,9 +124,16 @@ function verifiedRoleRequired(db) {
   return Boolean(db?.settings?.requireVerifiedRole);
 }
 
+// Is this request from an owner session that is previewing a role (lib/rolePreview.js)?
+function previewing(req) {
+  try { const found = findSession(loadDb(), parseCookies(req).pf_session); return Boolean(found && rolePreview.active(found.session, found.user)); } catch { return false; }
+}
 function currentUser(req, db) {
   const token = parseCookies(req).pf_session;
   const found = findSession(db, token);
+  // Preview as role (lib/rolePreview.js): the owner's session shows the site as Staff or Moderator,
+  // through a stand-in that is never saved. realUser is the account itself.
+  if (found && rolePreview.active(found.session, found.user)) return { token, user: rolePreview.standIn(found.user, found.session), session: found.session, realUser: found.user, preview: true };
   return { token, user: found?.user || null, session: found?.session || null };
 }
 
@@ -263,6 +274,20 @@ function requireAdmin(req, res, db) {
 
 // Staff pages and actions each need one permission (lib/roles.js). The owner has all of them;
 // what Admins and Mods may do is set by the owner on Admin → Roles.
+// Staff pages that a role may be given "can view" for (roles.VIEWABLE): the page opens, and when the
+// person cannot manage it, it is marked read-only. Use only on GET routes; actions keep
+// requirePermission.
+function requireView(req, res, db, permission) {
+  const auth = requireAdmin(req, res, db);
+  if (!auth) return null;
+  if (!roles.canView(db, auth.user, permission)) {
+    send(res, 403, views.errorPage({ status: 403, user: auth.user, title: 'Not part of your role', message: 'Your staff role does not include this (' + (roles.PERMISSIONS.find(([k]) => k === permission)?.[1] || permission) + '). The owner can change what your role may do.', actions: '<a class="button primary" href="/admin">Staff overview</a>' }));
+    return null;
+  }
+  if (!roles.can(db, auth.user, permission)) { auth.viewOnly = true; res.pfViewOnly = roles.PERMISSIONS.find(([k]) => k === permission)?.[1] || permission; }
+  return auth;
+}
+
 function requirePermission(req, res, db, permission) {
   const auth = requireAdmin(req, res, db);
   if (!auth) return null;
@@ -776,6 +801,25 @@ async function handler(req, res) {
   let db = loadDb();
   const requestIp = clientIp(req);
   const preAuth = currentUser(req, db);
+
+  // Preview as role is read-only: nothing that could change something runs while it is on
+  // (lib/rolePreview.js), whatever the role being previewed could do.
+  if (preAuth.preview && rolePreview.refused(req.method, pathname)) {
+    if (pathname.startsWith('/api/') || /json/.test(String(req.headers.accept || ''))) return sendJson(res, 403, { message: 'Preview as role is read-only. Exit the preview to do this.' });
+    return send(res, 403, views.errorPage({ status: 403, user: preAuth.user, title: 'Preview is read-only', message: 'You are previewing the site as ' + roles.ROLE_LABELS[preAuth.session.previewRole] + '. Nothing can be changed, sent or linked from a preview. Exit the preview to act as yourself.', actions: '<form method="post" action="/admin/preview/exit"><button class="button primary" type="submit">Exit preview</button></form>' }));
+  }
+  // Start and end a preview (owner only; the real account is checked, not the stand-in).
+  if (req.method === 'POST' && (pathname === '/admin/preview' || pathname === '/admin/preview/exit')) {
+    const found = findSession(db, parseCookies(req).pf_session);
+    if (!found) return redirect(res, '/login');
+    const body = await parseBody(req);
+    if (pathname === '/admin/preview/exit') { rolePreview.stop(db, found.session, found.user); saveDb(db); return redirect(res, '/admin/roles?msg=' + encodeURIComponent('Preview ended. You are seeing TokenBlox as yourself again.')); }
+    if (!roles.isOwner(found.user)) return send(res, 403, views.errorPage({ status: 403, user: found.user, title: 'Owner only', message: 'Only the owner can preview a role.' }));
+    const r = rolePreview.start(db, found.session, found.user, String(body.role || ''));
+    if (r.error) return redirect(res, '/admin/roles?msg=' + encodeURIComponent(r.error));
+    saveDb(db);
+    return redirect(res, '/admin');
+  }
 
   // Country restrictions (lib/countries.js): a country where the website is blocked still
   // reaches sign-in, legal pages, support and the wallet (withdrawals and refunds owed).
@@ -1957,11 +2001,11 @@ async function handler(req, res) {
   })) return;
 
   if (await require('./lib/giftshopRoutes').handle({
-    req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, parseMultipart: v9.parseMultipart, attachmentContentLooksSafe: v9.attachmentContentLooksSafe
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, requireView, parseMultipart: v9.parseMultipart, attachmentContentLooksSafe: v9.attachmentContentLooksSafe
   })) return;
 
   if (await v9.handle({
-    req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin, requirePermission, botApiAuthorized
+    req, res, url, pathname, db, saveDb, send, sendJson, redirect, parseBody, requireUser, requireAdmin, requirePermission, requireView, botApiAuthorized
   })) return;
 
   // Home: signed-in players get their Home at /dashboard (the logo opens it; the sidebar shows
@@ -2472,7 +2516,7 @@ async function handler(req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/admin/support') {
-    const auth = requirePermission(req, res, db, 'support'); if (!auth) return;
+    const auth = requireView(req, res, db, 'support'); if (!auth) return;
     return send(res, 200, adminViews.supportQueuePage(db, auth.user, url.searchParams.get('msg') || '', {
       stage: url.searchParams.get('stage') || 'active',
       q: url.searchParams.get('q') || '',
@@ -2503,7 +2547,7 @@ async function handler(req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/admin/tournaments') {
-    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const auth = requireView(req, res, db, 'tournaments'); if (!auth) return;
     return send(res, 200, adminViews.tournamentsAdminPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
@@ -2972,7 +3016,12 @@ async function frontDoor(req, res) {
     return plain(res, filtered.status, filtered.status === 404 ? 'Not found.' : 'This request was blocked.');
   }
 
-  if (req.method !== 'POST') return handler(req, res);
+  if (req.method !== 'POST') {
+    // Preview as role: the owner's page views run on a private copy of the data and can save
+    // nothing (lib/store.js runReadOnly). Every POST in a preview is refused in handler().
+    if (previewing(req)) return require('./lib/store').runReadOnly(() => handler(req, res));
+    return handler(req, res);
+  }
 
   const pathname = String(req.url || '').split('?')[0];
   // Payment provider webhooks come from the provider's servers (no browser, JSON body). They

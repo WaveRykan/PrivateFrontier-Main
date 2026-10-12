@@ -37,7 +37,7 @@
     "test:plisio": "node scripts/plisio-smoke.js",
     "test:plisio-launch": "node scripts/plisio-launch-smoke.js",
     "test:badwords": "node scripts/badwords-smoke.js",
-    "verify": "npm run check && npm run test:badwords && npm run test:finance && npm run test:economy && npm run test:refunds && npm run test:giftshop && npm run test:kinguin && npm run test:paydo && npm run test:financepg && npm run test:v9 && npm run test:referrals && npm run test:discord && npm run test:promo && npm run test:discord-tournaments && npm run test:roblox-links && npm run test:discord-e2e && npm run test:disputes && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin && npm run test:progression && npm run test:security && npm run test:prefetch && npm run test:hardening && npm run test:releaseb && npm run test:ledgerkey && npm run test:clientip && npm run test:site && npm run test:tickets && npm run test:support-sync && npm run test:workflow && npm run test:xsolla && npm run test:appstore && npm run test:plisio && npm run test:plisio-launch && npm run test:appstorepg && npm run test:serialize && npm run test:fade && npm run test:frontend && npm run test:flows && npm run test:admin-mobile",
+    "verify": "npm run check && npm run test:badwords && npm run test:finance && npm run test:economy && npm run test:refunds && npm run test:giftshop && npm run test:kinguin && npm run test:paydo && npm run test:financepg && npm run test:v9 && npm run test:referrals && npm run test:discord && npm run test:promo && npm run test:discord-tournaments && npm run test:roblox-links && npm run test:discord-e2e && npm run test:disputes && npm run test:homepage && npm run test:tournaments && npm run test:giftcards && npm run test:admin && npm run test:progression && npm run test:security && npm run test:prefetch && npm run test:hardening && npm run test:releaseb && npm run test:ledgerkey && npm run test:clientip && npm run test:site && npm run test:tickets && npm run test:support-sync && npm run test:workflow && npm run test:xsolla && npm run test:appstore && npm run test:plisio && npm run test:plisio-launch && npm run test:appstorepg && npm run test:serialize && npm run test:fade && npm run test:frontend && npm run test:flows && npm run test:admin-mobile && npm run test:role-permissions",
     "preview": "node preview/run.js",
     "test:homepage": "node scripts/homepage-smoke.js",
     "test:tournaments": "node scripts/tournament-smoke.js && npm run test:tournament-leave",
@@ -58,6 +58,7 @@
     "test:fade": "node scripts/perf/fade.js",
     "test:frontend": "node scripts/perf/frontend.js",
     "test:flows": "node scripts/perf/flows.js",
+    "test:role-permissions": "node scripts/role-permissions-smoke.js",
     "test:admin-mobile": "node scripts/perf/admin-mobile.js",
     "perf:ux": "node scripts/perf/ux.js",
     "test:serialize": "node scripts/serialize-smoke.js"
