@@ -112,6 +112,7 @@ what is left in clearing and does not book the fee again (`order.feeBookedCents`
 | `ETH_RPC_URL` | an Ethereum **mainnet** JSON-RPC address (https; for example from Infura or Alchemy) | **required** for manual payouts: each payout is marked paid only after its transaction is checked on Ethereum. It may contain an API key; it is never logged or shown |
 | `PAYOUT_FROM_ADDRESS` | your payout wallet's Ethereum address | **required** for manual payouts: payouts must come from this wallet |
 | `ETH_MIN_CONFIRMATIONS` | number, default and minimum `12` | optional: ask for more confirmations (a lower value is ignored) |
+| `ETH_RPC_URL_2` | a second Ethereum mainnet JSON-RPC address from **another provider** (https) | recommended: payouts and "not sent" proofs must then be seen identically by both nodes |
 
 Optional: `PLISIO_EXPIRE_MIN` (invoice lifetime in minutes, default 60), `PLISIO_CALLBACK_IPS`
 (comma list of addresses allowed to send callbacks; Plisio does not publish its addresses, so
@@ -257,7 +258,7 @@ Money winnings are (1 Token = $1 stays fixed). Nothing here is switched on by de
    BTC. It counts once Plisio confirms and it settles. Reserves must cover 120% of what is owed
    to players plus the chargeback reserve, and package markups (11-20%) do not cover that alone.
 8. Railway: `PAYOUTS_MANUAL_USDT=1`, `ETH_RPC_URL` and `PAYOUT_FROM_ADDRESS` (all three are
-   required). Admin → Finance → real money → switch on (every launch condition must be ticked).
+   required), and preferably `ETH_RPC_URL_2` from a second provider. Admin → Finance → real money → switch on (every launch condition must be ticked).
    Then allow "Cash matches" and "Withdrawals" per country.
 
 **How purchased Tokens become usable:** a confirmed Plisio payment credits the Tokens at once
@@ -292,7 +293,9 @@ for the launch checklist, and nothing can be started, marked paid or refunded.
   2. Send **exactly** the USDT amount shown (the payout after the fee) on **Ethereum (ERC-20)** to
      the address shown, **from the payout wallet**.
   3. **Record the transaction:** the transaction hash (0x + 64 hex, used once), the USDT amount
-     sent (must equal the payout) and the network fee you paid in dollars. The payout stays "being
+     sent (must equal the payout), the network fee you paid in dollars and, optionally, the
+     transaction's nonce (your wallet shows it). Every recorded transaction is kept as a payout
+     attempt with its nonce (read from Ethereum; a nonce you typed must match). The payout stays "being
      sent" while the payout job (every minute) reads the transaction from Ethereum
      (`lib/usdtCheck.js`). It is marked paid only when all of these hold:
      - the node is Ethereum mainnet;
@@ -310,20 +313,49 @@ for the launch checklist, and nothing can be started, marked paid or refunded.
      The journal entry that moves the money out (payout:in_flight → provider:payouts:settled;
      TokenBlox's fee is revenue and the network fee is an expense) carries the transaction hash and
      `verified_onchain`. The player sees "paid" with an Etherscan link.
-  - **Not sent:** if you started a payout but sent nothing, record why. This only records a
-    request; the money goes back to the player's available Real Money only after the payout job
-    has checked Ethereum:
-    - no transaction from the payout wallet is still waiting to be mined (it could be this payout);
-    - since the request, no USDT went to the player's address from the payout wallet, and no
-      transfer of exactly the payout amount came from any wallet;
-    - the node is in sync (its newest block is less than 3 minutes old);
-    - at least 30 minutes have passed since the "not sent" request.
+     If you speed up or cancel a transaction in your wallet, it gets a new hash with the same
+     nonce. Once another transaction with that nonce is final (12 confirmations), the recorded one
+     can never be mined: its claim is rejected as "replaced or dropped". Record the replacement if
+     it paid the player. A transaction that is merely delayed (fee too low) keeps waiting for as
+     long as its nonce is still free; it is never rejected for being slow.
+  - **Not sent:** an Ethereum node can never prove that a transaction was *not* broadcast: it can
+    sit in another node's mempool, be sent privately, or be mined hours later. So "not found" is
+    never a reason to refund, however long it lasts. What the chain does prove is nonce use: once a
+    transaction from the payout wallet with nonce *n* is final, no other transaction from that wallet
+    with nonce *n* or lower can ever be mined. The refund is therefore tied to a **cancellation**:
+    1. Press **Not sent** with the reason. The money stays held ("held: no proven cancellation").
+    2. After the next payout check, the row shows the nonce the cancellation needs: the highest of
+       the wallet's next nonce when the payout started, every recorded attempt's nonce, and every
+       nonce the nodes saw waiting in the mempool at the first check.
+    3. Send **0 ETH from the payout wallet to itself** with that nonce (or higher), *after* pressing
+       Not sent, and enter its hash in **Update "Not sent"**.
+    4. The payout job refunds the player's available Real Money only when, on **every** configured
+       node (`ETH_RPC_URL`, and `ETH_RPC_URL_2` when set):
+       - the cancellation succeeded, comes from the payout wallet, was mined after the "not sent"
+         request, uses the required nonce or higher, and has 12 confirmations;
+       - the payout wallet has no transaction waiting to be mined;
+       - since the withdrawal request, no USDT went to the player's address from the payout wallet,
+         and no transfer of exactly the payout amount came from any wallet;
+       - the node is Ethereum mainnet and in sync (newest block less than 3 minutes old);
+       - the nodes agree on the cancellation's block;
+       - the same proof holds on two checks at least 5 minutes apart, and 30 minutes have passed
+         since the request.
 
-    If USDT did go out, the refund is **stopped** (you are alerted with the transaction); record
-    that transaction instead. While a recorded transaction is being checked, "Not sent" is refused.
-    Recording a transaction withdraws a "not sent" request that was not refunded yet. A refund
-    happens once.
+    If USDT did go out (on any node), the refund is **stopped** (you are alerted with the
+    transaction) and stays stopped even if a node later stops showing it: record that transaction
+    instead. Pressing Not sent again starts the checks over, and the transfer stops it again. A cancellation from another wallet, mined before
+    the request, with a nonce that is too low, or unknown to a node, proves nothing: the money stays
+    held. While a recorded transaction is being checked, "Not sent" is refused. Recording a
+    transaction withdraws a "not sent" request that was not refunded yet. A refund happens once.
+  - **Release by owner review** (only when no cancellation can be proven, for example the wallet's
+    key is gone): at least 24 hours after the "not sent" request, with a check from the last 15
+    minutes that found no transfer and no transaction waiting in the payout wallet, you type
+    "I confirm no transaction for this payout can still be mined" and a reason (20 characters or
+    more), with a two-step code. The money goes back to the player, the release is audited and
+    every owner is alerted. **This is your decision, not a proof:** if a payout transaction is
+    still mined later, the player is paid twice. Prefer a cancellation whenever the wallet works.
 - Every step is audited and raises a security event (started, claimed, claim replaced, claim
-  rejected, verified, not sent requested, not sent stopped, not sent refunded). Pay only from the
+  rejected, verified, not sent requested, not sent updated, not sent stopped, not sent refunded,
+  not sent owner release). Pay only from the
   payout wallet: sending straight from the Plisio balance lowers it (settlement then stops until you
   confirm the withdrawal in Plisio settlement), and a payout from another wallet is never verified.

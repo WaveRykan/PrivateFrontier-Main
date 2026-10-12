@@ -158,15 +158,17 @@ async function handle(ctx) {
 
   // Manual USDT payouts (owner + fresh two-step code, checked above): start an approved
   // withdrawal, then record the transaction (checked on Ethereum before it counts as paid), or record
-  // that nothing was sent.
-  const mPay = pathname.match(/^\/admin\/finance\/payouts\/(wdr_[a-f0-9]{16})\/(start|confirm|fail)$/);
+  // that nothing was sent with a cancellation transaction (refunded once Ethereum proves it), or,
+  // when no cancellation can be proven, release it by owner review.
+  const mPay = pathname.match(/^\/admin\/finance\/payouts\/(wdr_[a-f0-9]{16})\/(start|confirm|fail|release)$/);
   if (mPay) {
     const cash = require('./cash'), [, wid, act] = mPay;
     const r = act === 'start' ? cash.startManualPayout(db, auth.user, wid)
-      : act === 'confirm' ? cash.confirmManualPayout(db, auth.user, wid, { txHash: body.txHash, amountUsdt: body.amountUsdt, networkFee: body.networkFee })
-        : cash.failManualPayout(db, auth.user, wid, body.reason);
+      : act === 'confirm' ? cash.confirmManualPayout(db, auth.user, wid, { txHash: body.txHash, amountUsdt: body.amountUsdt, networkFee: body.networkFee, nonce: body.nonce })
+        : act === 'release' ? cash.releaseNotSent(db, auth.user, wid, { reason: body.reason, confirm: body.confirm })
+          : cash.failManualPayout(db, auth.user, wid, body.reason, { cancelTxHash: body.cancelTxHash });
     if (!r.error) saveDb(db);
-    const done = { start: 'Payout started: the player can no longer cancel it. Send exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT on Ethereum (ERC-20) to the address shown, then confirm it with the transaction hash.', confirm: 'Transaction recorded. The payout is marked paid once the payout check finds it on Ethereum (successful, exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT from the payout wallet to the player\'s address, ' + require('./usdtCheck').minConfirmations() + ' confirmations). It is checked every minute.', fail: '"Not sent" recorded. The money goes back to the player only after the payout check confirms on Ethereum that nothing was sent (at the earliest ' + Math.round(cash.notSentWaitMs() / 60000) + ' minutes from now).' }[act];
+    const done = { start: 'Payout started: the player can no longer cancel it. Send exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT on Ethereum (ERC-20) to the address shown, then confirm it with the transaction hash.', confirm: 'Transaction recorded. The payout is marked paid once the payout check finds it on Ethereum (successful, exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT from the payout wallet to the player\'s address, ' + require('./usdtCheck').minConfirmations() + ' confirmations). It is checked every minute.', fail: '"Not sent" recorded. ' + (r.needsCancellation ? 'The money stays held: to refund it, send a cancellation (0 ETH from the payout wallet to itself, with the nonce shown) and record its hash here. "Not found" on Ethereum is never enough.' : 'The money goes back to the player once the cancellation is final on Ethereum and nothing was sent (at the earliest ' + Math.round(cash.notSentWaitMs() / 60000) + ' minutes after the first "not sent" request).'), release: 'Released by owner review: the money went back to the player. This is recorded and the owners are alerted.' }[act];
     return back(r.error || done, '#payouts');
   }
 
