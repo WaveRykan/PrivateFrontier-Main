@@ -98,6 +98,9 @@ const { chromium, exe } = require('./browser')('opening fade check');
       await settle(page);
       await fades(page);
       await page.click('[data-open-dialog="tokenPop"] >> visible=true');
+      // The fade itself (owner request): 300 ms, an 8 px rise, a smooth ease-out curve.
+      const timing = await page.evaluate(() => { const a = document.getElementById('tokenPop').getAnimations().find((x) => x.animationName === 'pfOpen'); if (!a) return null; const k = a.effect.getKeyframes(); return { duration: a.effect.getTiming().duration, from: k[0].translate, easing: getComputedStyle(document.getElementById('tokenPop')).animationTimingFunction }; });
+      if (on) expect(timing && timing.duration === 300 && /^0px 8px$/.test(String(timing.from)) && /cubic-bezier\(0\.22, 1, 0\.36, 1\)/.test(timing.easing), 'the opening fade must be 300 ms with an 8 px rise and a smooth ease-out: ' + JSON.stringify(timing));
       await settle(page);
       f = await fades(page);
       expect(on ? f.length === 1 && f[0] === 'tokenPop' : f.length === 0, say('opening the Wallet pop-up should fade it once', f));
@@ -136,9 +139,13 @@ const { chromium, exe } = require('./browser')('opening fade check');
       f = await fades(page);
       expect(f.length === 0, say('a reload must not fade the page', f));
 
-      // The live match room, opened from the list (a normal load): fades once, its tabs do not.
+      // The live match room, opened from the list (in place now): fades once, its tabs do not.
       if (ids.live1v1) {
-        await page.goto(base + '/matches/' + ids.live1v1, { waitUntil: 'load' });
+        await page.goto(base + '/matches', { waitUntil: 'load' });
+        await settle(page);
+        await fades(page);
+        await page.evaluate((id) => window.pfGo('/matches/' + id), ids.live1v1);
+        await opened(page, '/matches/' + ids.live1v1);
         await settle(page);
         f = await fades(page);
         expect(on ? f.length === 1 : f.length === 0, say('opening the match room should fade it once', f));
@@ -166,7 +173,7 @@ const { chromium, exe } = require('./browser')('opening fade check');
         f = await fades(page);
         expect(f.length === 0, say('a full load of the same page (other ?query) must not fade', f));
       }
-      // A jump to a #section opened in place: no fade (the 4 px rise would leave it off the top).
+      // A jump to a #section opened in place: no fade (the 8 px rise would leave it off the top).
       await page.evaluate(() => window.pfGo('/history#top'));
       await opened(page, '/history');
       await settle(page);

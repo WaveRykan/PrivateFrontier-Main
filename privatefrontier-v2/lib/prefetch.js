@@ -7,10 +7,10 @@
 // the same list.
 
 const READ_ONLY_PAGES = new Set([
-  '/matches', '/matches/create', '/history', '/tournaments', '/leaderboard', '/giveaways', '/referrals',
+  '/dashboard', '/matches', '/matches/create', '/history', '/tournaments', '/leaderboard', '/giveaways', '/referrals',
   '/shop', '/vip', '/wallet', '/transactions', '/profile', '/support', '/settings', '/players', '/search',
-  '/rules', '/terms', '/privacy', '/how-it-works',
-  '/admin', '/admin/players', '/admin/matches', '/admin/support', '/admin/tournaments', '/admin/gift-cards',
+  '/rules', '/terms', '/privacy', '/how-it-works', '/gift-cards',
+  '/admin', '/admin/players', '/admin/matches', '/admin/support', '/admin/tournaments', '/admin/gift-cards', '/admin/gift-store',
   '/admin/platform', '/admin/audit', '/admin/roles', '/admin/activity', '/admin/finance', '/admin/analytics',
   '/admin/countries', '/admin/security', '/admin/shop'
 ]);

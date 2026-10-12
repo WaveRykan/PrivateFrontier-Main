@@ -830,8 +830,10 @@
 // and loads /cdn-cgi/... files) is left alone, so it no longer forces every click to reload.
 (() => {
   if (!window.fetch || !window.DOMParser || !history.pushState || !document.body.classList.contains('app-body')) return;
-  const SKIP = /^\/(logout|auth\/|connections(\/|$)|onboarding(\/|$)|wallet\/orders\/|__preview|ref\/|support-files\/|bg\/|fonts\/|brand\/|api\/|matches\/mat_|support\/sup_|admin\/security\/backups|terms\/money\/)|\.(csv|json|png|jpe?g|webp|svg|pdf|zip)$/i;
-  const AHEAD = /^\/(matches|matches\/create|history|tournaments|tournaments\/trn_[a-f0-9]+|leaderboard|giveaways|referrals|shop|vip|wallet|transactions|profile|support|settings|players|players\/[A-Za-z0-9_.-]{1,40}|search|rules|terms|privacy|admin|admin\/(players|matches|support|tournaments|gift-cards|platform|audit|roles|activity|finance|analytics|countries|security|shop))$/;
+  // A match room or support ticket opens in place too (its script stops its poll on 'pf:leave');
+  // the files, live data and actions below them do not.
+  const SKIP = /^\/(logout|auth\/|connections(\/|$)|onboarding(\/|$)|wallet\/orders\/|__preview|ref\/|support-files\/|bg\/|fonts\/|brand\/|api\/|matches\/mat_[^/]+\/|support\/sup_[^/]+\/|admin\/security\/backups|terms\/money\/)|\.(csv|json|png|jpe?g|webp|svg|pdf|zip)$/i;
+  const AHEAD = /^\/(dashboard|matches|matches\/create|history|tournaments|tournaments\/trn_[a-f0-9]+|leaderboard|giveaways|referrals|shop|vip|wallet|transactions|profile|support|settings|players|players\/[A-Za-z0-9_.-]{1,40}|search|rules|terms|privacy|gift-cards|admin|admin\/(players|matches|support|tournaments|gift-cards|gift-store|platform|audit|roles|activity|finance|analytics|countries|security|shop))$/;
   const VIEW_KEYS = new Set(['tab', 'mode', 'type', 'page', 'filter', 'sort', 'stage', 'range', 'period', 'view', 'status', 'region', 'game', 'q']);
   const MAX_AGE = 30000;
   const nonce = () => document.querySelector('script[nonce]')?.nonce || '';
@@ -850,9 +852,9 @@
   bar.className = 'pf-progress';
   bar.dataset.keep = '1';
   document.body.appendChild(bar);
-  // The loading bar shows only when a page is really slow to arrive (BAR_DELAY). A normal switch
-  // finishes before that, so nothing flashes; a slow one shows the bar and fades it out where it
-  // is (styles.css), never jumping to full width.
+  // The press itself answers at once (pressed() below: the menu entry turns current, any other
+  // link dims slightly). The loading bar shows only when a page is really slow to arrive
+  // (BAR_DELAY), so a normal switch never flashes it, and fades out where it is (styles.css).
   const BAR_DELAY = 450;
   let barTimer = 0, barHide = 0;
   const barStart = () => { clearTimeout(barTimer); clearTimeout(barHide); bar.classList.remove('done'); barTimer = setTimeout(() => bar.classList.add('on'), BAR_DELAY); };
@@ -893,12 +895,47 @@
   document.addEventListener('mouseout', () => clearTimeout(hoverTimer));
   document.addEventListener('touchstart', (e) => { const url = canLeave && fromLink(e.target.closest && e.target.closest('a[href]')); if (url) loadAhead(url); }, { passive: true });
 
+  // Immediate response to a press. A mouse press (not the click that follows the release) already
+  // starts loading a read-only page, and the pressed sidebar, phone-menu or staff-menu entry turns
+  // current at once (any other link dims slightly, styles.css a.is-opening); a touch does the same
+  // on the tap (a touch that starts a scroll is not a tap). If no page load follows (the pointer
+  // slid off the link), everything goes back as it was.
+  const MENU = 'a.nav-item, .admin-nav a';
+  let marked = null;
+  const unmark = () => { if (!marked) return; clearTimeout(marked.timer); marked.restore(); marked = null; };
+  const pressed = (a, url) => {
+    unmark();
+    if (!a.matches(MENU)) {
+      a.classList.add('is-opening');
+      marked = { href: url.href, timer: setTimeout(unmark, 800), restore: () => a.classList.remove('is-opening') };
+      return;
+    }
+    if (a.classList.contains('active')) return;
+    const box = a.closest('.sidebar-nav, .mobile-nav-panel, .admin-nav') || a.parentElement;
+    const was = [...box.querySelectorAll(MENU)].filter((x) => x.classList.contains('active'));
+    was.forEach((x) => x.classList.remove('active'));
+    a.classList.add('active');
+    marked = { href: url.href, timer: setTimeout(unmark, 800), restore: () => { if (!a.isConnected) return; a.classList.remove('active'); was.forEach((x) => x.isConnected && x.classList.add('active')); } };
+  };
+  // Back to a page kept by the browser (back/forward cache) after a normal load: as it was.
+  addEventListener('pageshow', (e) => { if (e.persisted) unmark(); });
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !canLeave) return;
+    const a = e.target.closest && e.target.closest('a[href]');
+    const url = fromLink(a);
+    if (!url || url.pathname + url.search === shown) return;
+    clearTimeout(hoverTimer);
+    loadAhead(url);
+    pressed(a, url);
+  }, { capture: true, passive: true });
+
   let seq = 0;
   async function go(href, { push = true, scroll = 0, method = 'link' } = {}) {
     const mine = ++seq;
     const fromPath = shown.split('?')[0];
     const full = (to) => { if (mine === seq) (push ? location.assign(to) : location.replace(to)); };
     if (!canLeave) return full(href);
+    if (marked && marked.href === href) clearTimeout(marked.timer); else unmark();
     barStart();
     let page = null;
     try { page = (method === 'link' && await takeAhead(href)) || await load(href, false); } catch { return full(href); }
@@ -934,11 +971,12 @@
     [...document.body.childNodes].forEach((n) => { if (!(n.nodeType === 1 && (n.matches('.reef-layer') || n.hasAttribute('data-keep')))) n.remove(); });
     const keepFirst = document.body.querySelector(':scope > [data-keep]');
     fresh.forEach((n) => document.body.insertBefore(document.adoptNode(n), keepFirst));
+    if (marked) { clearTimeout(marked.timer); marked = null; }
     shown = url.pathname + url.search;
     canLeave = true;
     // Opening another page fades its content in once (styles.css, pf-enter). A tab, filter or
     // search on the same page (same path, other ?query) swaps in place without fading, and so does
-    // a jump to a #section (the 4 px rise would leave it just off the top).
+    // a jump to a #section (the 8 px rise would leave it just off the top).
     document.documentElement.classList.remove('pf-open');
     if (method !== 'form' && url.pathname !== fromPath && !url.hash) document.querySelector('.main-wrap > main')?.classList.add('pf-enter');
     // Scripts parsed by DOMParser never run; recreate the marked ones in place.
@@ -971,6 +1009,7 @@
     // Same page, only a different #section: let the browser scroll.
     if (url.pathname + url.search === location.pathname + location.search && url.hash) return;
     e.preventDefault();
+    if (!marked || marked.href !== url.href) pressed(a, url);
     go(url.href);
   });
   document.addEventListener('submit', (e) => {
