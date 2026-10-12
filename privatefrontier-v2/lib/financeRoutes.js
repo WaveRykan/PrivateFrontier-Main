@@ -156,6 +156,21 @@ async function handle(ctx) {
     return back(r.error || done, '#plisio-settlement');
   }
 
+  // Manual USDT payouts (owner + fresh two-step code, checked above): start an approved
+  // withdrawal, then record the transaction (checked on Ethereum before it counts as paid), or record
+  // that nothing was sent with a cancellation transaction (refunded only once Ethereum proves it;
+  // without proof the money stays held).
+  const mPay = pathname.match(/^\/admin\/finance\/payouts\/(wdr_[a-f0-9]{16})\/(start|confirm|fail)$/);
+  if (mPay) {
+    const cash = require('./cash'), [, wid, act] = mPay;
+    const r = act === 'start' ? cash.startManualPayout(db, auth.user, wid)
+      : act === 'confirm' ? cash.confirmManualPayout(db, auth.user, wid, { txHash: body.txHash, amountUsdt: body.amountUsdt, networkFee: body.networkFee, nonce: body.nonce })
+        : cash.failManualPayout(db, auth.user, wid, body.reason, { cancelTxHash: body.cancelTxHash });
+    if (!r.error) saveDb(db);
+    const done = { start: 'Payout started: the player can no longer cancel it. Do not send anything yet: the payout check first reads the payout wallet\'s nonce from Ethereum (within a minute). Then the payout shows exactly what to send and with which nonce.', confirm: 'Transaction recorded. The payout is marked paid once the payout check finds it on Ethereum (successful, exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT from the payout wallet to the player\'s address, ' + require('./usdtCheck').minConfirmations() + ' confirmations). It is checked every minute.', fail: '"Not sent" recorded. ' + (r.needsCancellation ? 'The money stays held: to refund it, send a cancellation (0 ETH from the payout wallet to itself, with the nonce shown) and record its hash here. "Not found" on Ethereum is never enough.' : 'The money goes back to the player once the cancellation is final on Ethereum and nothing was sent (at the earliest ' + Math.round(cash.notSentWaitMs() / 60000) + ' minutes after the first "not sent" request).') }[act];
+    return back(r.error || done, '#payouts');
+  }
+
   // Bonus Tokens and balance adjustments (owner + fresh two-step code, checked above).
   const toPlayer = (uid, msg) => (redirect(res, '/admin/finance/players/' + encodeURIComponent(uid) + '?msg=' + encodeURIComponent(msg)), true);
   if (pathname === '/admin/finance/promo') {
@@ -264,9 +279,12 @@ async function handle(ctx) {
   }
   // Owner pays business money in (only through a verified payment provider).
   if (pathname === '/admin/finance/capital') {
-    // Xsolla sells catalog packages only, so business deposits use a provider that takes any amount.
-    const providerName = Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla' && k !== 'plisio').find((k) => require('./payments').provider(k)) || '';
-    const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, termsVersion: 'owner' });
+    // Xsolla sells catalog packages only, so business deposits use a provider that takes any
+    // amount: Plisio when the owner picked a coin ("plisio:USDT" / "plisio:BTC"), else the first
+    // other connected provider.
+    const [picked, coin] = String(body.provider || '').split(':');
+    const providerName = picked === 'plisio' ? 'plisio' : Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla' && k !== 'plisio').find((k) => require('./payments').provider(k)) || '';
+    const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, coin: coin || null, termsVersion: 'owner' });
     if (r.error) return back(r.error, '#position');
     saveDb(db);
     return redirect(res, r.url), true;

@@ -62,9 +62,10 @@ async function handle(ctx) {
     // "plisio:BTC" / "plisio:USDT": the Crypto option and the coin the player picked.
     const [providerName, coin] = String(body.provider || '').split(':');
     // The owner's Plisio live test is the one purchase allowed while Token sales are closed
-    // (lib/plisio.js allowedFor: owner only, PLISIO_OWNER_TEST on, not paused). createOrder
-    // checks the same rule again.
-    const ownerTest = providerName === 'plisio' && require('./plisio').allowedFor(db, auth.user);
+    // (lib/plisio.js ownerBypass: owner only, PLISIO_OWNER_TEST on, not paused). Public Plisio
+    // (PLISIO_PUBLIC) is a provider like any other: it needs Token sales on. createOrder checks
+    // the same rules again.
+    const ownerTest = providerName === 'plisio' && require('./plisio').ownerBypass(db, auth.user);
     if (!open && !ownerTest) return redirect(res, popup('Buying Tokens is not available yet. Nothing was charged.')), true;
     const blocked = countryBlock(db, req, auth.user, body.kind === 'giftcard' ? 'giftcard_purchase' : 'token_purchase');
     if (blocked) return redirect(res, popup(blocked)), true;
@@ -119,11 +120,12 @@ async function handle(ctx) {
     const back = (msg) => (redirect(res, '/wallet/orders/' + order.id + (msg ? '?msg=' + encodeURIComponent(msg) : '')), true);
     // Checkout never opens while Token sales are off (switched off or paused after the order was made).
     const plisio = require('./plisio');
-    const ownerTest = order.provider === 'plisio' && plisio.allowedFor(db, auth.user);
+    const ownerTest = order.provider === 'plisio' && plisio.ownerBypass(db, auth.user);
     if (order.status === 'created' && ['tokens', 'giftcard'].includes(order.kind) && !fa.tokenSalesActive(db) && !ownerTest) return back('Buying Tokens is paused right now. Nothing was charged.');
     if (order.provider === 'plisio' && order.status === 'created') {
       // Plisio: one invoice per order (reused while it has not expired), created here on a GET.
-      if (!ownerTest) return back('Crypto payments are not available right now. Nothing was charged.');
+      // Checked again now: Plisio switched off, money paused, or (Tokens) not allowed any more.
+      if (!plisio.allowedFor(db, auth.user, order.kind)) return back('Crypto payments are not available right now. Nothing was charged.');
       const live = plisio.openInvoice(order);
       if (live) return redirect(res, live), true;
       if (order.plisio?.txnId) return back('This crypto invoice has expired. Nothing more can be paid on it; start a new purchase from the wallet.');

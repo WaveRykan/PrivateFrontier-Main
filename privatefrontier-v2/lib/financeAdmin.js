@@ -117,7 +117,7 @@ function launchChecklist(db) {
     ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
     ['reserves', 'Settled money covers every obligation plus the reserve', require('./economy').position(db).healthy],
     ['payments', 'A payment provider is connected with live credentials', providers.liveProviderConfigured()],
-    ['payouts', 'A payout provider is connected (withdrawals)', providers.payoutProviderConfigured()],
+    ['payouts', 'Withdrawals can be paid: manual USDT payouts are on with on-chain checks (PAYOUTS_MANUAL_USDT, ETH_RPC_URL, PAYOUT_FROM_ADDRESS) or a payout provider is connected', providers.payoutProviderConfigured()],
     ['countries', 'At least one country allows cash play (Admin → Countries)', anyCashCountry(db)],
     ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
     ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
@@ -136,6 +136,10 @@ function tokenSalesChecklist(db) {
     ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
     ['countries', 'At least one country allows buying Tokens (Admin → Countries)', (() => { try { return require('./countries').anyCountryFor(db, 'token_purchase'); } catch { return false; } })()],
     ['edge', 'Buyer countries come from Cloudflare (TRUST_PROXY=cloudflare and CF_EDGE_SECRET)', String(process.env.TRUST_PROXY || '').toLowerCase() === 'cloudflare' && Boolean(security.edgeSecret())],
+    // A Plisio payment only becomes usable cash-match money once it settles, and it settles only
+    // within this limit (lib/plisio.js settleWaiting): at $0 bought Tokens would never clear
+    // unless business funds already cover them.
+    ['plisio_settlement', 'Plisio settlement limit is set above $0 (Holds and reserves → "Plisio: most settled money left at Plisio")', !require('./plisio').live() || Number(s.plisioHeldCapCents) > 0],
     ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
     ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
   ].map(([key, label, ok]) => ({ key, label, ok }));

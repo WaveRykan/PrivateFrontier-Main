@@ -126,7 +126,7 @@ function positionPanel(db, owner, lock) {
   return `<section class="panel" id="position"><div class="panel-head"><div><h3>Business money and player money</h3><span>Settled money must cover everything owed × ${p.reservePercent}% plus the chargeback reserve. Only what is left is available to the business.</span></div></div><div class="panel-body">
     <div class="fin-grid" style="--cols:4"><div><b>${usd(p.settled)}</b><small>Settled money</small></div><div><b>${usd(p.clearing)}</b><small>Still clearing (not counted)</small></div><div><b>${usd(p.required)}</b><small>Required (owed × ${p.reservePercent}% + ${usd(p.chargebackReserve)} chargeback reserve)</small></div><div><b class="${p.healthy ? 'fin-ok' : 'fin-bad'}">${usd(p.available)}</b><small>${p.healthy ? 'Available business funds' : 'SHORT by ' + usd(p.shortfall) + ' — new cash commitments are paused'}</small></div></div>
     <div class="sec-grid"><div class="table-wrap"><table class="sec-table"><thead><tr><th>Owed (player money and obligations)</th><th>USD</th></tr></thead><tbody>${ob}</tbody></table></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Earned revenue</th><th>USD</th></tr></thead><tbody>${rev}</tbody></table><table class="sec-table"><thead><tr><th>Costs</th><th>USD</th></tr></thead><tbody>${exp}</tbody></table><p><b>Estimated profit after recorded costs: ${usd(p.netEarned)}</b> · owner capital paid in: ${usd(p.ownerCapital)}</p></div></div>
-    ${owner ? `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="1" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}><button class="secondary small" type="submit"${lock}${require('./payments').liveProviderConfigured() || Object.keys(require('./payments').PROVIDERS).some((k) => k !== 'xsolla' && k !== 'plisio' && require('./payments').provider(k)) ? '' : ' disabled title="No payment provider is connected"'}>Pay business money in</button><small>Business money only counts once a payment provider confirms it.</small></form>` : ''}
+    ${owner ? capitalForm(db, lock) : ''}
   </div></section>`;
 }
 const COLLECTION = { provider_included: 'Provider, included in price', provider_added: 'Provider, added at checkout', tokenblox_added: 'TokenBlox, added at checkout' };
@@ -163,6 +163,17 @@ function historyPanel(db) {
   return `<details class="panel" id="history"><summary class="panel-body"><b>Change history</b> (${ev.length})</summary><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Who</th><th>Change</th><th>What changed</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
 }
 
+// The owner pays business money in through a verified provider: Plisio (BTC or USDT ERC-20) when
+// it is switched on, else the first other connected provider that takes any amount (not Xsolla).
+function capitalForm(db, lock) {
+  const payments = require('./payments'), plisio = require('./plisio');
+  const crypto = plisio.allowedFor(db, (db.users || []).find((u) => roles.isOwner(u)), 'capital');
+  const other = Object.keys(payments.PROVIDERS).some((k) => k !== 'xsolla' && k !== 'plisio' && payments.provider(k));
+  const pick = crypto ? `<select name="provider" aria-label="Pay with" data-native>${plisio.COINS.map((c) => `<option value="plisio:${esc(c.id)}">${esc(c.label)} · ${esc(c.network)}</option>`).join('')}</select>` : '';
+  const none = !crypto && !other;
+  return `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="${crypto ? 3 : 1}" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}>${pick}<button class="secondary small" type="submit"${lock}${none ? ' disabled title="No payment provider is connected"' : ''}>Pay business money in</button><small>Business money only counts once the payment provider confirms it${crypto ? ', and a Plisio deposit only once it settles (Plisio settlement below)' : ''}.</small></form>`;
+}
+
 function cashPanels(db, user, owner, mfaFresh) {
   const cash = require('./cash');
   const r = cash.reserves(db);
@@ -181,10 +192,53 @@ function cashPanels(db, user, owner, mfaFresh) {
       ${stat('COVERAGE', r.coverage === null ? '—' : Math.floor(r.coverage * 100) + '%', r.healthy ? 'healthy' : 'SHORT by ' + usd(r.shortfall), r.healthy ? 'good' : 'bad')}
     </section>
     ${plisioPanel(db, owner, off)}
+    ${payoutsPanel(db, owner, off)}
     <section class="panel" id="withdrawals"><div class="panel-head"><div><h3>Withdrawals</h3><span>Review can approve, hold or reject. Only the payout provider's confirmation marks a payout as paid.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
       <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
+}
+
+// Manual USDT payouts (owner decision, October 2026; lib/cash.js startManualPayout and
+// confirmManualPayout). Approved withdrawals wait here for the owner; a started one can no longer
+// be cancelled by the player and is completed only once its transaction checks out on Ethereum
+// (ETH_RPC_URL + PAYOUT_FROM_ADDRESS); "not sent" refunds only with a proven cancellation. Shown while manual
+// payouts are on or any manual payout is still open.
+function payoutsPanel(db, owner, off) {
+  const cash = require('./cash'), usdtCheck = require('./usdtCheck');
+  const wanted = /^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()), ready = usdtCheck.ready(), on = cash.PAYOUTS.manual_usdt.enabled();
+  const list = (db.finance?.withdrawals || []).filter((w) => (w.status === 'approved' && on) || (w.status === 'processing' && w.manualPayout));
+  if (!wanted && !list.length) return '';
+  const act = owner && ready ? off : ' disabled';
+  const address = (w) => w.manualPayout?.address || (player(db, w.userId)?.payoutDestinations || []).find((d) => d.id === w.destinationId && !d.removedAt)?.account || '';
+  const txLink = (h) => `<a href="https://etherscan.io/tx/${esc(h)}" target="_blank" rel="noopener noreferrer"><code>${esc(h.slice(0, 10) + '…' + h.slice(-6))}</code></a>`;
+  const rows = list.map((w) => {
+    const to = address(w), send = (w.payoutCents / 100).toFixed(2), mp = w.manualPayout || {}, claim = mp.claim, v = mp.verification, ns = mp.notSent && !mp.notSent.refundedAt ? mp.notSent : null;
+    const where = to ? `<code class="fin-address">${esc(to)}</code> <button type="button" class="secondary small" data-copy="${esc(to)}">Copy</button>` : '<span class="muted">No address on file</span>';
+    // Nothing may be sent until the payout check has stored the payout wallet's nonce.
+    const preparing = w.status === 'processing' && !(Number.isInteger(mp.startNonce) && mp.phase !== 'preparing');
+    const sendWith = preparing ? '' : `<small class="fin-ok">Send exactly ${esc(send)} USDT from the payout wallet with nonce <b>${esc(String(mp.startNonce))}</b>, one payout at a time.</small>`;
+    const recordForm = sendWith + `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/confirm" data-confirm="Record that ${esc(send)} USDT was sent on Ethereum from the payout wallet to ${esc(to)}?"><input name="txHash" placeholder="Transaction hash 0x…" pattern="0x[0-9a-fA-F]{64}" required aria-label="Transaction hash"${act}><input name="amountUsdt" value="${esc(send)}" inputmode="decimal" required aria-label="USDT sent"${act}><input name="networkFee" placeholder="Network fee $" inputmode="decimal" required aria-label="Network fee in dollars"${act}><input name="nonce" placeholder="Nonce (optional)" inputmode="numeric" pattern="[0-9]{1,9}" aria-label="Transaction nonce"${act}><button class="primary small" type="submit"${act}>${claim ? 'Record a different transaction' : 'Record transaction'}</button></form>`;
+    // "Not sent" needs a cancellation: 0 ETH from the payout wallet to itself with a nonce that
+    // covers every payout attempt. Without it the money stays held (owner review after 24 hours).
+    const need = cash.requiredCancelNonce(w);
+    const needText = need === null ? 'the nonce is shown here after the next payout check' : 'nonce ' + need + ' or higher';
+    const notSent = claim ? '' : `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/fail" data-confirm="Record that nothing was sent? The money stays held until a cancellation transaction (0 ETH from the payout wallet to itself, ${esc(needText)}) is final on Ethereum and nothing reached the player. There is no other way to return it." data-confirm-tone="danger"><input name="reason" placeholder="Why nothing was sent" minlength="10" required aria-label="Reason" value="${esc(ns?.why || '')}"${act}><input name="cancelTxHash" placeholder="Cancellation hash 0x… (${esc(needText)})" pattern="0x[0-9a-fA-F]{64}" aria-label="Cancellation transaction hash" value="${esc(ns?.cancelTxHash || '')}"${act}><button class="danger small" type="submit"${act}>${ns ? 'Update "Not sent"' : 'Not sent'}</button></form>`;
+    const actions = w.status === 'approved'
+      ? `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/start" data-confirm="Start this payout? The player can no longer cancel it. Then send exactly ${esc(send)} USDT on Ethereum (ERC-20) from the payout wallet."><button class="primary small" type="submit"${act}>Start payout</button></form>`
+      : (preparing ? '' : recordForm) + notSent;
+    const NS = { checking: 'not sent: checking', waiting: 'not sent: confirming the cancellation', needs_proof: 'not sent: held (no proven cancellation)', blocked: 'not sent: stopped (USDT went out)', error: 'not sent: Ethereum check failed' };
+    const state = w.status === 'approved' ? 'to send' : preparing ? 'preparing: do not send yet' : claim ? 'checking on Ethereum' : ns ? NS[ns.state] || 'not sent' : v?.state === 'rejected' ? 'transaction rejected' : 'sending';
+    const attempts = (mp.attempts || []).length ? `<small>Attempts: ${(mp.attempts || []).map((a) => txLink(a.txHash) + ' ' + esc((a.nonce ?? a.declaredNonce) === null || (a.nonce ?? a.declaredNonce) === undefined ? 'nonce ?' : 'nonce ' + (a.nonce ?? a.declaredNonce)) + ' · ' + esc(a.status)).join('; ')}</small>` : '';
+    const note = (preparing ? `<small>${esc(mp.prepareProblem || 'Reading the payout wallet\'s nonce from Ethereum (every minute). Do not send anything yet.')}</small>` : '') + (claim ? `<small>${txLink(claim.txHash)} · ${esc(v?.reason || 'Waiting for the payout check.')}</small>` : ns ? `<small>${esc(ns.reason || '')}${ns.cancelTxHash ? '' : ' Required cancellation: ' + esc(needText) + '.'}</small>` : v?.state === 'rejected' ? `<small>${esc(v.reason)}</small>` : '') + attempts;
+    const bad = (v?.state === 'rejected' && !claim && !ns) || ['blocked', 'needs_proof', 'error'].includes(ns?.state);
+    return `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}<small>fee ${usd(Number(w.tokenbloxFeeCents || 0) + Number(w.withholdingCents || 0))}</small></td><td><b>${esc(send)} USDT</b><small>Ethereum (ERC-20)</small></td><td>${where}</td><td><span class="fin-status ${bad ? 'fin-status-failed' : 'fin-status-waiting'}">${esc(state)}</span>${note}</td><td>${actions}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="sec-empty">No payouts waiting.</td></tr>';
+  const how = !ready ? 'Manual payouts are blocked until on-chain verification is set up: ' + usdtCheck.setupProblem() + ' Nothing can be started, recorded as paid or refunded as "not sent" until then.'
+    : !on ? 'Manual payouts are switched off (PAYOUTS_MANUAL_USDT). Finish the ones still open.'
+      : 'Paid by you by hand, from the payout wallet (PAYOUT_FROM_ADDRESS). Start a payout, send exactly the USDT amount shown on Ethereum (ERC-20) to the address shown, then record the transaction. Only the owner can do this, with a two-step code. A transaction hash alone is not proof: the payout counts as paid only once the payout check reads it from Ethereum (successful, the USDT contract, from the payout wallet to the player\'s address, the exact amount, sent after the request, ' + usdtCheck.minConfirmations() + ' confirmations). "Not sent" never refunds on "not found" alone: send a cancellation (0 ETH from the payout wallet to itself, with the nonce shown) and record its hash; the player is refunded once it is final (' + usdtCheck.minConfirmations() + ' confirmations), every Ethereum node agrees, nothing reached the player and ' + Math.round(cash.notSentWaitMs() / 60000) + ' minutes have passed. Without a proven cancellation the money stays held. Only one manual payout can be open at a time; after Start payout, wait until the payout shows the nonce to send with.';
+  return `<section class="panel" id="payouts"><div class="panel-head"><div><h3>Payouts to send (USDT, ERC-20)</h3><span>${esc(how)}</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Withdrawal</th><th>Send</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
 // Plisio settlement (owner decision: settled once Plisio confirms, within the owner's limit of
