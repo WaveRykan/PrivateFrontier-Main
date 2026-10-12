@@ -281,6 +281,13 @@ function activeEntrants(tournament) {
 
 function registeredPlayerIds(db, tournament) {
   ensureTournament(tournament);
+  return playerIdsOfEntrants(db, tournament);
+}
+// The players of the entrants still in the list, read without ensureTournament. After the last
+// entrant leaves, entrants is empty while playerIds still lists them, which is exactly what the
+// legacy migration in ensureTournament rebuilds entrants from: going through it re-registered the
+// player who had just left (still "registered", 1/16). Withdrawals and removals use this instead.
+function playerIdsOfEntrants(db, tournament) {
   return [...new Set(tournament.entrants.flatMap((entrant) => entrantPlayerIds(db, tournament, entrant.id)))];
 }
 
@@ -2009,7 +2016,7 @@ function withdrawEntrant(db, tournament, user) {
   const affected = entrantPlayerIds(db, tournament, entrant.id);
   tournament.entrants = tournament.entrants.filter((candidate) => candidate.id !== entrant.id);
   tournament.teamIds = (tournament.teamIds || []).filter((teamId) => teamId !== entrant.id);
-  tournament.playerIds = registeredPlayerIds(db, tournament);
+  tournament.playerIds = playerIdsOfEntrants(db, tournament);
   tournament.entrants.forEach((candidate, index) => { candidate.registrationIndex = index; });
   if (tournament.status === 'full') tournament.status = 'open';
   for (const uid of affected.filter((uid) => uid !== user.id)) {
@@ -2162,7 +2169,7 @@ function removeEntrantBeforeStart(db, tournament, entrantId, reason, actorUserId
   const affectedPlayers = entrantPlayerIds(db, tournament, entrant.id);
   tournament.entrants = tournament.entrants.filter((candidate) => candidate.id !== entrant.id);
   tournament.teamIds = (tournament.teamIds || []).filter((id) => id !== entrant.id);
-  tournament.playerIds = registeredPlayerIds(db, tournament);
+  tournament.playerIds = playerIdsOfEntrants(db, tournament);
   tournament.entrants.forEach((candidate,index)=>{ candidate.registrationIndex=index; });
   if (tournament.status === 'full') tournament.status = 'open';
   for (const uid of affectedPlayers) notify(db,uid,'tournament','Tournament registration removed','Staff removed your entry from '+tournament.title+'. '+cleanReason,'/tournaments/'+tournament.id);
