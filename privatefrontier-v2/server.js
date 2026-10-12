@@ -2491,6 +2491,17 @@ async function handler(req, res) {
     }));
   }
 
+  // One player's management tools, loaded when their row on Admin → Players is opened. Read only:
+  // the same HTML the page renders for an open row, under the same permission.
+  const playerTools = req.method === 'GET' && pathname.match(/^\/admin\/players\/(usr_[A-Za-z0-9]+)\/tools$/);
+  if (playerTools) {
+    const auth = requirePermission(req, res, db, 'admin_panel'); if (!auth) return;
+    const target = (db.users || []).find((u) => u.id === playerTools[1]);
+    if (!target) return send(res, 404, '<p class="muted">This player no longer exists.</p>');
+    const back = moderation.adminReturn({ returnTo: url.searchParams.get('returnTo') }, '/admin/players?open=' + target.id);
+    return send(res, 200, adminViews.playerManage(db, target, back, auth.user));
+  }
+
   if (req.method === 'GET' && pathname === '/admin/tournaments') {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     return send(res, 200, adminViews.tournamentsAdminPage(db, auth.user, url.searchParams.get('msg') || ''));

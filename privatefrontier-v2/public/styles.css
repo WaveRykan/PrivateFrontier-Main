@@ -7076,3 +7076,35 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
    next page loads. Sidebar, phone-menu and staff-menu entries turn current (app.js); any other
    link dims slightly until the page is in. Only the pressed link changes, so it costs nothing. */
 a.is-opening{opacity:.72}
+
+/* Phone admin speed (October 2026). Admin → Countries: under 760px each country is a card instead
+   of a 12-column table row (the labels come from countryhtml.js phoneLabels); only the first 40
+   cards are drawn until "Show all" is ticked, and cards off screen are not laid out until scrolled
+   to (content-visibility). Desktop keeps the table. Admin → Players:
+   a closed row holds only a placeholder until its tools are loaded (app.js data-load-on-open). */
+.ctry-more,.ctry-more-hide{display:none}
+@media (max-width:760px){
+  .ctry-table{display:block;min-width:0;width:100%}
+  .ctry-table thead{display:none}
+  .ctry-table tbody{display:block}
+  .ctry-table tbody tr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:12px 14px;border-bottom:1px solid var(--line);content-visibility:auto;contain-intrinsic-size:auto 160px}
+  .ctry-table tbody tr:last-child{border-bottom:0}
+  .ctry-table tbody td{display:block;border:0;padding:0}
+  .ctry-table tbody td:first-child{flex:0 0 auto}
+  .ctry-table tbody td:nth-child(2){flex:1 1 calc(100% - 90px);min-width:0;font-size:14px}
+  .ctry-table tbody td:nth-child(2) small{display:inline;margin:0 0 0 6px}
+  .ctry-table tbody td.ctry-cell{flex:0 0 calc(50% - 7px);display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;text-align:right}
+  .ctry-table tbody td.ctry-cell::before{color:var(--muted);font-weight:500;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ctry-table tbody td.sec-empty{flex:1 1 100%}
+  /* The first 40 cards until "Show all" is ticked (countryhtml.js PHONE_ROWS): hidden cards cost
+     no style or layout. */
+  .ctry-panel:has(.ctry-more input:not(:checked)) .ctry-table tbody tr:nth-child(n+41){display:none}
+  .ctry-more{display:flex;justify-content:center;padding:12px 14px 16px;position:relative}
+  .ctry-more input{position:absolute;opacity:0;width:1px;height:1px}
+  .ctry-more input:focus-visible+span{outline:2px solid var(--accent,#00e5ff);outline-offset:2px}
+  .ctry-more .ctry-more-hide,.ctry-more:has(input:checked) .ctry-more-show{display:none!important}
+  .ctry-more:has(input:checked) .ctry-more-hide{display:inline-flex!important}
+}
+.player-manage-lazy{padding:10px 18px 4px}
+.pf-lazy-on .player-manage-lazy:not(.load-failed) a{display:none}
+.pf-lazy-on .player-manage-lazy:not(.load-failed)::after{content:"Loading the tools…";color:var(--muted);font-size:12px}

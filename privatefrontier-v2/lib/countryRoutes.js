@@ -44,7 +44,8 @@ async function handle(ctx) {
   if (!mfa.enabled(auth.user)) return back('Set up two-step codes first (Admin → Finance).');
   if (!mfa.fresh(auth.session, require('./financeAdmin').settings(db).mfaWindowMinutes)) return back('Enter your two-step code first (Admin → Finance).');
   if (pathname === '/admin/countries/rules') {
-    const codes = [].concat(body.code || []);
+    // "Apply to all shown" sends the search; the list is rebuilt exactly as the page showed it.
+    const codes = body.scope === 'shown' ? html.shownCountries(body.q).map((c) => c.code) : [].concat(body.code || []);
     const r = countries.setRules(db, auth.user, codes, String(body.feature || ''), body.allow === '1');
     if (!r.error) saveDb(db);
     return back(r.error || 'Saved for ' + r.count + ' countr' + (r.count === 1 ? 'y' : 'ies') + '.');
