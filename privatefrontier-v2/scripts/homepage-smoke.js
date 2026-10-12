@@ -107,6 +107,25 @@ const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'pu
 const emptyRules = [...css.matchAll(/\.home-tournament-empty\{([^}]*)\}/g)].map((m) => m[1]).filter((body) => /position:/.test(body));
 assert.match(emptyRules[emptyRules.length - 1] || '', /position:static/, 'the last .home-tournament-empty position rule must be static');
 
+// Owner request (October 2026): the default game is shown as "Game". A saved copy of its old
+// built-in name (the same word as its id, which never changes) becomes "Game"; a name staff chose
+// stays. With two games the name is shown, so Home and Rules are checked that way too.
+{
+  const html = require('../lib/html');
+  const fresh = defaultDb(); normalizeDb(fresh);
+  const oldId = fresh.settings.games[0].id;
+  assert.equal(fresh.settings.games[0].name, 'Game', 'a new site calls the default game "Game"');
+  const saved = defaultDb();
+  saved.settings.games = [{ id: oldId, name: oldId[0].toUpperCase() + oldId.slice(1), platform: 'Roblox', enabled: true }, { id: 'arsenal', name: 'Arsenal', platform: 'Roblox', enabled: true }];
+  normalizeDb(saved);
+  assert.deepEqual(saved.settings.games.map((g) => [g.id, g.name]), [[oldId, 'Game'], ['arsenal', 'Arsenal']], 'the saved old name becomes "Game"; the id and other games stay');
+  const chosen = defaultDb(); chosen.settings.games[0].name = 'Battle Royale'; normalizeDb(chosen);
+  assert.equal(chosen.settings.games[0].name, 'Battle Royale', 'a name staff chose is kept');
+  const shown = (h) => h.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ') + ' ' + [...h.matchAll(/\b(?:title|aria-label|alt|placeholder)="([^"]*)"/gi)].map((m) => m[1]).join(' ');
+  for (const [where, page] of [['Home', html.dashboardPage(saved, null)], ['Rules', html.rulesPage(saved, null)]]) assert.ok(!new RegExp(oldId, 'i').test(shown(page)), where + ': the old game name is not shown');
+  assert.ok(/Game · Roblox/.test(shown(html.rulesPage(saved, null))), 'with two games the Rules page names the game "Game"');
+}
+
 // Owner request (October 2026): no game name under ROBLOX on the home card while there is one game;
 // the Rules page says "Game rules"; the rule lists are the current ones, and a stored copy of an
 // older shipped list moves to them while a list staff edited stays as it is.

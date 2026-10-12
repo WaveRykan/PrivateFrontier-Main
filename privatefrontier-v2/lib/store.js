@@ -52,7 +52,7 @@ function defaultDb() {
       teamInviteExpiryHours: 72,
       privateMatchExpiryMinutes: 60,
       openMatchExpiryMinutes: 20,
-      games: [{ id: 'frontier', name: 'Frontier', platform: 'Roblox', enabled: true }],
+      games: [{ id: 'frontier', name: 'Game', platform: 'Roblox', enabled: true }],
       requireRobloxForMatches: false,
       blockSameNetworkMatches: true,
       // Piece 11 protections, editable on Admin -> Security.
@@ -437,9 +437,12 @@ function normalizeDb(db) {
     if (match.serverNote === undefined) match.serverNote = null;
   }
 
-  // Every match and tournament belongs to a game; Frontier is the first and default one.
+  // Every match and tournament belongs to a game; the first one (id 'frontier') is the default.
   if (!Array.isArray(db.settings.games) || !db.settings.games.length) db.settings.games = base.settings.games.map((g) => ({ ...g }));
   for (const g of db.settings.games) { g.id = String(g.id || '').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'game'; g.name = String(g.name || g.id); g.platform = String(g.platform || 'Roblox'); g.enabled = g.enabled !== false; }
+  // Owner decision (October 2026): the default game is shown as "Game". Its old built-in name
+  // (the same word as its id) becomes "Game"; a name staff chose stays. The id never changes.
+  for (const g of db.settings.games) if (g.id === 'frontier' && g.name.trim().toLowerCase() === g.id) g.name = 'Game';
   // Rules lists still equal to an older shipped default follow the current defaults (lib/rules.js).
   require('./rules').upgradeStoredRules(db);
   // The ready timer is 4 minutes (owner decision, October 2026); a stored 10 minutes was the old
@@ -1039,11 +1042,11 @@ const MAINTENANCE_FEATURES = {
 };
 function enabledGames(db) {
   const games = (db?.settings?.games || []).filter((g) => g.enabled !== false);
-  return games.length ? games : [{ id: 'frontier', name: 'Frontier', platform: 'Roblox', enabled: true }];
+  return games.length ? games : [{ id: 'frontier', name: 'Game', platform: 'Roblox', enabled: true }];
 }
 function gameName(db, gameId) {
   const g = (db?.settings?.games || []).find((x) => x.id === gameId);
-  return g ? g.name : 'Frontier';
+  return g ? g.name : 'Game';
 }
 // What players see (owner decision, October 2026): no game name while only one game is on.
 function playerGameName(db, gameId) { return enabledGames(db).length > 1 ? gameName(db, gameId) : ''; }
