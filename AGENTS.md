@@ -445,7 +445,7 @@ templates). Single elimination and Groups → Bracket playoffs use a fixed brack
 Leaving or removing an entrant recomputes `playerIds` with `playerIdsOfEntrants` (never through
 `registeredPlayerIds`/`ensureTournament`): `ensureTournament` rebuilds entrants from `playerIds`
 when entrants is empty (legacy migration), which used to re-register the last player who left.
-Tests: `npm run test:tournament-leave` (engine, 2v2, staff removal, legacy migration, Discord
+Tests: `npm run test:tournament-leave`, also run by `npm run test:tournaments` (engine, 2v2, staff removal, legacy migration, Discord
 counts, and the real page in Chromium). Discord tournament announcements ship Off: they appear
 only with Admin → Platform → Discord announcements → Mode Live (or Test) and TokenBlox Bot
 running; creating a tournament tells staff which applies (`discordAnnouncementNote` in `server.js`).
