@@ -162,11 +162,11 @@ async function withInvoice(db, api, r) {
   // A7. Card-testing limits (lib/cardRisk.js): card providers only. Plisio keeps unlimited retries.
   {
     const cardRisk = require('../lib/cardRisk');
-    eq([cardRisk.isCardProvider('xsolla'), cardRisk.isCardProvider('paydo'), cardRisk.isCardProvider('whop'), cardRisk.isCardProvider('plisio'), cardRisk.isCardProvider('testpay')], [true, true, true, false, false], 'card providers: Xsolla, PayDo and a future Whop; never Plisio');
+    eq([cardRisk.isCardProvider('paydo'), cardRisk.isCardProvider('whop'), cardRisk.isCardProvider('plisio'), cardRisk.isCardProvider('testpay'), cardRisk.isCardProvider('xsolla')], [true, true, false, false, false], 'card providers: PayDo and a future Whop; never Plisio (Xsolla was removed)');
     const C = cardRisk.CARD, NOW = Date.now(), MIN = 60000;
     const base = () => { const db = world(); db.finance.orders = []; db.finance.paymentEvents = []; return db; };
     let seq = 0;
-    const card = (db, userId, ago, extra = {}) => { const o = { id: 'ord_' + (++seq).toString(16).padStart(16, '0'), userId, provider: 'xsolla', kind: 'tokens', status: 'cancelled', createdAt: new Date(NOW - ago).toISOString(), checkoutStartedAt: new Date(NOW - ago).toISOString(), ...extra }; db.finance.orders.push(o); return o; };
+    const card = (db, userId, ago, extra = {}) => { const o = { id: 'ord_' + (++seq).toString(16).padStart(16, '0'), userId, provider: 'paydo', kind: 'tokens', status: 'cancelled', createdAt: new Date(NOW - ago).toISOString(), checkoutStartedAt: new Date(NOW - ago).toISOString(), ...extra }; db.finance.orders.push(o); return o; };
     const decline = (db, o, ago) => db.finance.paymentEvents.push({ id: 'pev_' + seq, provider: o.provider, eventId: 'x:' + o.id + ':' + ago, type: 'failed', orderId: o.id, result: 'applied', receivedAt: new Date(NOW - ago).toISOString() });
     const player = (db, ageMs = 40 * DAY) => { const u = { id: 'usr_card' + String(++seq).padStart(8, '0'), username: 'carder' + seq, createdAt: new Date(NOW - ageMs).toISOString() }; db.users.push(u); return u; };
     // Per player, per hour and per day.

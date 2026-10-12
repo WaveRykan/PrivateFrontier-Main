@@ -2,7 +2,7 @@
 // Card-testing protection (owner review, October 2026). People who test stolen cards open many
 // card checkouts, from one account or many accounts on one network, and most attempts are
 // declined. Each card checkout also costs TokenBlox with the provider. So card payment providers
-// (Xsolla, PayDo and a future Whop) have limits that crypto (Plisio) does not need. Retrying a
+// (PayDo and a future Whop; Xsolla was removed) have limits that crypto (Plisio) does not need. Retrying a
 // Plisio purchase stays unlimited.
 //
 // A "card checkout" is a new payment session at a card provider: GET /wallet/orders/:id/pay
@@ -23,7 +23,7 @@
 // A refusal costs nothing and says so, and points to crypto, which these limits do not touch.
 const crypto = require('crypto');
 
-const CARD_PROVIDERS = new Set(['xsolla', 'paydo', 'whop']);
+const CARD_PROVIDERS = new Set(['paydo', 'whop']);
 const HOUR = 3600000, DAY = 24 * HOUR;
 const CARD = {
   userPerHour: 5, userPerDay: 10,
@@ -60,7 +60,7 @@ function declines(db, test, nowMs) {
   return (db.finance?.paymentEvents || []).filter((e) => e.type === 'failed' && within(e.receivedAt, DAY, nowMs) && byId.has(e.orderId) && test(byId.get(e.orderId))).length;
 }
 
-// Tests that open many checkouts on purpose (scripts/xsolla-smoke.js) switch the limits off with
+// Tests that open many checkouts on purpose switch the limits off with
 // PF_TEST_NO_CARD_LIMITS=1, which is ignored in production. scripts/card-limits-smoke.js tests
 // them over HTTP.
 const switchedOff = () => process.env.PF_TEST_NO_CARD_LIMITS === '1' && process.env.NODE_ENV !== 'production';

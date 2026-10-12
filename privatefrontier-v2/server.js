@@ -3302,8 +3302,6 @@ setInterval(() => {
   require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
   // PayDo: confirm recorded notifications and unpaid invoices through PayDo's API (lib/paydo.js).
   require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
-  // Xsolla: send owner refunds (applied when Xsolla's signed refund webhook arrives).
-  require('./lib/xsolla').sync(loadDb, saveDb).catch((err) => console.error('[xsolla]', err));
   // Plisio: confirms crypto invoices through Plisio's API (lib/plisio.js); never sends money.
   require('./lib/plisio').sync(loadDb, saveDb).catch((err) => console.error('[plisio]', String(err && err.message || err).replace(/api_key=[^&\s]+/g, 'api_key=…')));
   // Kinguin gift cards: ECB rate, product data, placing and following orders, keys (lib/kinguin.js).

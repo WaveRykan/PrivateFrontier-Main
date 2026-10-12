@@ -44,16 +44,11 @@ const PROVIDERS = {
     },
     checkoutUrl(order) { return '/wallet/orders/' + order.id; }
   },
-  // Xsolla Pay Station (lib/xsolla.js): off until XSOLLA_PROJECT_ID, XSOLLA_MERCHANT_ID,
-  // XSOLLA_API_KEY and XSOLLA_WEBHOOK_SECRET are set. Its signed webhooks are answered in
-  // Xsolla's own format by xsolla.handleWebhook (204 / 400 with an error code).
-  xsolla: {
-    label: 'Card, PayPal or local method (Xsolla)',
-    get live() { return !require('./xsolla').config().sandbox; },
-    enabled: () => require('./xsolla').configured(),
-    verify() { return { error: 'Xsolla webhooks are handled by lib/xsolla.js' }; },
-    checkoutUrl(order) { return '/wallet/orders/' + order.id + '/pay'; }
-  },
+  // Xsolla was removed (October 2026: Xsolla declined TokenBlox). It is not a provider any more,
+  // so nothing can be bought, paid or confirmed through it. Orders, payment events and journal
+  // entries it made before stay as they are and are read like any other provider's
+  // ("provider:xsolla:…" accounts, order.provider 'xsolla'). An unpaid one keeps its status: see
+  // xsollaDiscontinued.
   // PayDo (lib/paydo.js): off until PAYDO_PUBLIC_KEY, PAYDO_SECRET_KEY and PAYDO_API_TOKEN are
   // set. Its notifications are unsigned, so they never reach receiveWebhook: they are recorded
   // as hints at /api/payments/ipn/paydo and confirmed through PayDo's authenticated API.
@@ -137,9 +132,6 @@ function setPackages(db, owner, list) {
   const clean = [];
   for (const raw of list) {
     const p = { id: /^pkg_[a-z0-9]{1,20}$/.test(String(raw.id || '')) ? raw.id : id('pkg').slice(0, 20), priceCents: Math.round(Number(raw.price) * 100), tokens: Math.round(Number(raw.tokens) * 100), bonusTokens: Math.round(Number(raw.bonus || 0) * 100), active: raw.active !== false };
-    // The SKU of the matching item in Xsolla's catalog (optional; default <prefix><id>).
-    const sku = String(raw.xsollaSku || '').trim();
-    if (sku) { if (!/^[A-Za-z0-9._-]{1,255}$/.test(sku)) return { error: 'An Xsolla SKU may only use letters, numbers, periods, dashes and underscores.' }; p.xsollaSku = sku; }
     const err = validatePackage(db, p);
     if (err) return { error: err };
     clean.push(p);
@@ -206,8 +198,6 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   // A fee TokenBlox absorbs must be paid from money it really has, so the Tokens stay fully backed.
   if (kind !== 'capital' && fee.absorbedCents > 0) { const problem = economy.fundingProblem(db, fee.absorbedCents); if (problem) return { error: 'Purchases are paused: TokenBlox cannot cover the payment fee right now.' }; }
   const tax = kind === 'capital' ? { cents: 0, country: null } : economy.taxFor(db, user, base, kind === 'giftcard' ? 'giftcards' : kind === 'product' ? 'products' : 'tokens');
-  if (providerName === 'xsolla') { const p = require('./xsolla').orderProblem({ kind, packageId: pkg?.id || null, surchargeCents: surcharge, taxCents: tax.cents }); if (p) return { error: p }; }
-  const xsollaSku = providerName === 'xsolla' ? require('./xsolla').skuForPackage(pkg) : null;
   // Trying the same purchase again (same thing, method, coin, price, fee, tax and terms) goes
   // back to the order already waiting for it while its payment page can still be paid, so a
   // retry never makes a second invoice for the same purchase.
@@ -216,7 +206,7 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
   // Other orders of this player that never reached a payment page are replaced by this one: no
   // payment can arrive for them, so they are cancelled instead of staying "waiting" forever.
   for (const o of f.orders) if (o.userId === user.id && o.status === 'created' && !checkoutOpened(o) && canMove(o, 'cancelled')) { setStatus(o, 'cancelled', Date.now()); o.cancelReason = 'replaced'; }
-  const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, buyerCountry: require('./countries').residence(user) || null, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, ...(xsollaSku ? { xsollaSku } : {}), ...(cryptoCoin ? { cryptoCoin: cryptoCoin.id } : {}), status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
+  const order = { id: id('ord'), userId: user.id, kind, packageId: pkg?.id || null, sku: prod?.sku || null, productName: prod?.name || null, tokens, bonusTokens: bonus, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, taxCountry: tax.country, buyerCountry: require('./countries').residence(user) || null, feeEstimateCents: fee.estimateCents, totalCents: base + surcharge + tax.cents, currency: 'USD', provider: providerName, ...(cryptoCoin ? { cryptoCoin: cryptoCoin.id } : {}), status: 'created', termsVersion, createdAt: now(), history: [{ status: 'created', at: now() }] };
   f.orders.push(order);
   audit(db, { actorUserId: user.id, action: 'order_created', targetType: 'order', targetId: order.id, after: { kind: order.kind, priceCents: base, surchargeCents: surcharge, taxCents: tax.cents, totalCents: order.totalCents, tokens: order.tokens, sku: order.sku, provider: providerName } });
   return { order, url: PROVIDERS[providerName].checkoutUrl(order) };
@@ -228,10 +218,11 @@ function totalOf(order) { return Number(order.totalCents || order.priceCents); }
 // payment can arrive for it. A request still being made counts as opened (lib/paymentRoutes.js
 // marks it before calling the provider). Only providers with a payment page of their own are
 // handled this way; the test provider (sandbox) is paid from the order page and never changes.
-const CHECKOUT_PROVIDERS = ['plisio', 'xsolla', 'paydo'];
-function checkoutOpened(o) { return !CHECKOUT_PROVIDERS.includes(o.provider) || Boolean(o.checkoutStartedAt || o.plisio?.txnId || o.xsollaToken || o.providerInvoiceId); }
+// Historical Xsolla orders (Xsolla was removed) are not in the list, so no cleanup ever changes them.
+const CHECKOUT_PROVIDERS = ['plisio', 'paydo'];
+function checkoutOpened(o) { return !CHECKOUT_PROVIDERS.includes(o.provider) || Boolean(o.checkoutStartedAt || o.plisio?.txnId || o.providerInvoiceId); }
 // Can a retry of the same purchase go back to this order? Plisio: while its invoice can still be
-// paid (or before it exists). Xsolla and PayDo: within an hour of starting it.
+// paid (or before it exists). PayDo: within an hour of starting it.
 const REUSE_MS = 3600000;
 function reusable(o, nowMs = Date.now()) {
   if (!CHECKOUT_PROVIDERS.includes(o.provider)) return false;
@@ -245,6 +236,8 @@ function reusable(o, nowMs = Date.now()) {
 function abandonOrder(db, user, orderId, nowMs = Date.now()) {
   const o = fin(db).orders.find((x) => x.id === orderId && x.userId === user.id);
   if (!o || o.status !== 'created') return { error: 'This payment can no longer be cancelled.' };
+  // A historical Xsolla order is never changed (Xsolla was removed; whether it was paid cannot be checked).
+  if (o.provider === 'xsolla') return { error: xsollaDiscontinued(o.id) };
   if (!checkoutOpened(o)) {
     setStatus(o, 'cancelled', nowMs); o.cancelReason = 'player';
     audit(db, { actorUserId: user.id, action: 'order_cancelled', targetType: 'order', targetId: o.id, after: { status: o.status } });
@@ -388,7 +381,7 @@ function applyEvent(db, ev, nowMs = Date.now()) {
     flag(db, order.userId, 'payment_dispute', 'Dispute opened on order ' + order.id);
   } else if (ev.type === 'dispute_won') {
     // Recorded so a payout reconciliation can still settle an order whose payout period was
-    // already reconciled while it was disputed (lib/xsolla.js sync).
+    // already reconciled while it was disputed.
     order.disputeWonAt = new Date(nowMs).toISOString();
     releaseHolds(db, order.id, nowMs);
     setStatus(order, order.statusBeforeDispute && order.statusBeforeDispute !== 'disputed' ? order.statusBeforeDispute : 'settled', nowMs);
@@ -616,7 +609,7 @@ function clearDue(db, nowMs = Date.now()) {
   return changed;
 }
 
-// Provider refund jobs (PayDo, Xsolla): a refund marked "sending" whose answer was never
+// Provider refund jobs (PayDo): a refund marked "sending" whose answer was never
 // recorded (the server stopped during the call) becomes "unknown" after 30 minutes, with one
 // security event for the owner. It is never sent again: the owner checks the provider's panel.
 const REFUND_ANSWER_MS = 30 * 60000;
@@ -637,7 +630,7 @@ function markStuckRefunds(db, providerName, label, nowMs = Date.now()) {
 // ---------------- holds and risk flags ----------------
 // A payment hold stops purchases, gift card redemption, tips, cash matches and withdrawals.
 // kind: 'dispute' or 'refund' (lifted on its own once nothing is owed for the order, see
-// liftSettledHolds), 'chargeback' or 'review' (an Xsolla payment the owner must check): only the
+// liftSettledHolds), 'chargeback' or 'review' (a payment the owner must check): only the
 // owner lifts those (owner decision, October 2026: a chargeback is a fraud signal).
 function hold(db, userId, reason, orderId = null, kind = null) {
   if (!userId) return null;
@@ -825,4 +818,11 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { checkoutOpened, reusable, abandonOrder, expireUnopened, packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, clearReturned, TRANSITIONS };
+// What a player is told about an unpaid order made with Xsolla before it was removed. Whether
+// Xsolla charged them can no longer be checked here, so it never says they were not charged, and
+// the order keeps its status (it is never marked paid, failed or refunded for this).
+function xsollaDiscontinued(orderId) {
+  return 'Xsolla card checkout has been discontinued, so this order can no longer be paid or completed here. If you believe you were charged for it, contact Support with order ' + orderId + ' and we will check it. To buy Tokens, start a new purchase from the wallet.';
+}
+
+module.exports = { xsollaDiscontinued, checkoutOpened, reusable, abandonOrder, expireUnopened, packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, clearReturned, TRANSITIONS };

@@ -330,7 +330,7 @@ function refundSale(db, actor, orderId, reason, revokeFn = null) {
 function taxRules(db) { return Array.isArray(db.settings?.finance?.taxRules) ? db.settings.finance.taxRules : []; }
 function taxFor(db, user, baseCents, appliesTo) {
   const cc = (require('./countries').residence(user) || '');
-  // A tax the payment provider collects (Xsolla as merchant of record) is never added again here.
+  // A tax the payment provider collects (as merchant of record) is never added again here.
   const rule = taxRules(db).find((r) => r.country === cc && (r.appliesTo || []).includes(appliesTo) && r.kind !== 'withholding' && !PROVIDER_COLLECTS.has(r.collection));
   if (!rule) return { cents: 0, rule: null, country: cc || null };
   return { cents: Math.round(baseCents * Number(rule.basisPoints || 0) / 10000), rule, country: cc };
@@ -442,14 +442,15 @@ function recordOrderMargin(db, order, { settlementCents, source }) {
 // any country sells Tokens, in every country with a tax rule plus all the others together).
 function marginEstimates(db) {
   const s = fa().settings(db), payments = require('./payments'), countries = require('./countries'), finance = require('./finance');
-  const pf = s.providerFees?.xsolla || null;
+  // Token sales go through Plisio now (Xsolla was removed, October 2026): its fee estimate.
+  const pf = s.providerFees?.plisio || null;
   const selling = countries.COUNTRIES.filter((c) => countries.allowed(db, c.code, 'token_purchase')).map((c) => c.code);
   const rules = taxRules(db).filter((r) => r.kind !== 'withholding' && (r.appliesTo || []).includes('tokens'));
   const groups = rules.filter((r) => !selling.length || selling.includes(r.country)).map((r) => ({ label: countries.NAME.get(r.country) || r.country, countries: [r.country], rule: r }));
   const others = selling.filter((c) => !rules.some((r) => r.country === c));
   if (!selling.length || others.length) groups.push({ label: selling.length ? others.length + ' other countr' + (others.length === 1 ? 'y' : 'ies') + ' (no tax rule entered)' : 'Countries without a tax rule', countries: others, rule: null });
   const missing = [];
-  if (!pf) missing.push('Xsolla fees (Admin → Finance → Fees, provider "xsolla")');
+  if (!pf) missing.push('Plisio fees (Admin → Finance → Fees, provider "plisio")');
   if (!s.refundLossBps) missing.push('expected refunds and chargebacks');
   if (!s.businessTaxBps) missing.push('business tax');
   // No tax rule is never read as "no VAT": those countries are shown without tax and listed here.

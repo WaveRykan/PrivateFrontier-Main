@@ -63,7 +63,7 @@ function financePage(db, user, session, message = '') {
       <div class="field"><span>Saved fee estimates</span><small>${Object.entries({ ...s.providerFees }).map(([k, f]) => esc(k) + ': ' + (f.percentBps / 100) + '% + ' + usd(f.fixedCents) + (f.methodBps ? ', method ' + f.methodBps / 100 + '%' : '') + (f.fxBps ? ', conversion ' + f.fxBps / 100 + '%' : '') + (f.settlementCents ? ', settlement ' + usd(f.settlementCents) : '')).join(' · ') || 'Payments: none'}<br>${Object.entries({ ...s.payoutFees }).map(([k, f]) => esc(k) + ': ' + (f.percentBps / 100) + '% + ' + usd(f.fixedCents)).join(' · ') || 'Payouts: none'}</small></div>
       <label class="field"><span>Expected refunds and chargebacks (% of sales)</span><input type="number" name="refundLossPercent" min="0" max="50" step="0.01" value="${s.refundLossBps / 100}"${lock}></label>
       <label class="field"><span>Business tax (% of profit)</span><input type="number" name="businessTaxPercent" min="0" max="60" step="0.01" value="${s.businessTaxBps / 100}"${lock}></label>
-    </div><small>Payment estimates (enter the provider "xsolla" for Xsolla) feed the margin estimates below; the provider's real fee is what the books record. The payout fee estimate is TokenBlox's own cost: players pay only TokenBlox's withdrawal fee (${usd(s.withdrawFeeFixedCents)} + ${esc(s.withdrawFeePercent)}%).</small></fieldset>
+    </div><small>Payment estimates feed the margin estimates below; the provider's real fee is what the books record. The payout fee estimate is TokenBlox's own cost: players pay only TokenBlox's withdrawal fee (${usd(s.withdrawFeeFixedCents)} + ${esc(s.withdrawFeePercent)}%).</small></fieldset>
     ${groups.map(([title, keys]) => `<fieldset${lock}><legend>${esc(title)}</legend><div class="fin-grid" style="--cols:${keys.length % 3 === 0 ? 3 : keys.length}">${keys.map(field).join('')}</div></fieldset>`).join('')}
     <button class="primary" type="submit"${lock}>Save financial settings</button></form>`;
 
@@ -147,9 +147,9 @@ function marginsPanel(db) {
 function taxPanel(db, owner, lock) {
   const rules = fa.settings(db).taxRules;
   const rows = rules.map((r) => `<tr><td>${esc(r.country)}</td><td>${esc(r.kind)}</td><td>${(r.basisPoints / 100).toFixed(2)}%</td><td>${esc(COLLECTION[r.collection] || (r.kind === 'withholding' ? 'TokenBlox (withheld)' : COLLECTION.tokenblox_added))}</td><td>${esc((r.appliesTo || []).join(', ') || 'withdrawals')}</td><td>${esc(r.source || '')}</td><td>${owner ? `<form method="post" action="/admin/finance/taxes/remove"><input type="hidden" name="country" value="${esc(r.country)}"><input type="hidden" name="kind" value="${esc(r.kind)}"><button class="danger small" type="submit"${lock}>Remove</button></form>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="sec-empty">No tax rules. No tax is added anywhere until you enter rules your adviser confirmed. [LAWYER]</td></tr>';
-  return `<section class="panel" id="taxes"><div class="panel-head"><div><h3>Taxes</h3><span>VAT, sales tax and prize withholding are kept apart from revenue and owed to the authority. TokenBlox never invents a rate. When the provider is the merchant of record (Xsolla), it charges and pays VAT itself: TokenBlox never adds it again and only uses the rate to estimate margins.</span></div></div>
+  return `<section class="panel" id="taxes"><div class="panel-head"><div><h3>Taxes</h3><span>VAT, sales tax and prize withholding are kept apart from revenue and owed to the authority. TokenBlox never invents a rate. When the provider is the merchant of record, it charges and pays VAT itself: TokenBlox never adds it again and only uses the rate to estimate margins.</span></div></div>
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>Country</th><th>Type</th><th>Rate</th><th>Handled by</th><th>Applies to</th><th>Source</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-    ${owner ? `<form method="post" action="/admin/finance/taxes" class="fin-inline panel-body"><input name="country" maxlength="2" placeholder="CC" aria-label="Country code" required${lock}><select name="kind" aria-label="Type"${lock}><option value="vat">VAT</option><option value="sales">Sales tax</option><option value="withholding">Prize withholding</option></select><input type="number" name="percent" min="0.01" max="50" step="0.01" placeholder="%" aria-label="Rate" required${lock}><select name="collection" aria-label="Who handles this tax"${lock}><option value="provider_included">Included in the price, paid by the provider (Xsolla)</option><option value="provider_added">Added at checkout by the provider</option><option value="tokenblox_added">Added at checkout by TokenBlox (not for Xsolla)</option></select><label class="check-inline"><input type="checkbox" name="applies_tokens" value="1"${lock}> Tokens</label><label class="check-inline"><input type="checkbox" name="applies_giftcards" value="1"${lock}> Gift cards</label><label class="check-inline"><input type="checkbox" name="applies_products" value="1"${lock}> Products</label><input name="source" placeholder="Source (adviser, date)" maxlength="200" aria-label="Source"${lock}><button class="secondary small" type="submit"${lock}>Save rule</button></form>` : ''}</section>`;
+    ${owner ? `<form method="post" action="/admin/finance/taxes" class="fin-inline panel-body"><input name="country" maxlength="2" placeholder="CC" aria-label="Country code" required${lock}><select name="kind" aria-label="Type"${lock}><option value="vat">VAT</option><option value="sales">Sales tax</option><option value="withholding">Prize withholding</option></select><input type="number" name="percent" min="0.01" max="50" step="0.01" placeholder="%" aria-label="Rate" required${lock}><select name="collection" aria-label="Who handles this tax"${lock}><option value="provider_included">Included in the price, paid by the provider (merchant of record)</option><option value="provider_added">Added at checkout by the provider</option><option value="tokenblox_added">Added at checkout by TokenBlox</option></select><label class="check-inline"><input type="checkbox" name="applies_tokens" value="1"${lock}> Tokens</label><label class="check-inline"><input type="checkbox" name="applies_giftcards" value="1"${lock}> Gift cards</label><label class="check-inline"><input type="checkbox" name="applies_products" value="1"${lock}> Products</label><input name="source" placeholder="Source (adviser, date)" maxlength="200" aria-label="Source"${lock}><button class="secondary small" type="submit"${lock}>Save rule</button></form>` : ''}</section>`;
 }
 function salesPanel(db, owner, lock) {
   const list = require('./economy').sales(db).slice().reverse().slice(0, 40);
@@ -164,11 +164,11 @@ function historyPanel(db) {
 }
 
 // The owner pays business money in through a verified provider: Plisio (BTC or USDT ERC-20) when
-// it is switched on, else the first other connected provider that takes any amount (not Xsolla).
+// it is switched on, else the first other connected provider that takes any amount.
 function capitalForm(db, lock) {
   const payments = require('./payments'), plisio = require('./plisio');
   const crypto = plisio.allowedFor(db, (db.users || []).find((u) => roles.isOwner(u)), 'capital');
-  const other = Object.keys(payments.PROVIDERS).some((k) => k !== 'xsolla' && k !== 'plisio' && payments.provider(k));
+  const other = Object.keys(payments.PROVIDERS).some((k) => k !== 'plisio' && payments.provider(k));
   const pick = crypto ? `<select name="provider" aria-label="Pay with" data-native>${plisio.COINS.map((c) => `<option value="plisio:${esc(c.id)}">${esc(c.label)} · ${esc(c.network)}</option>`).join('')}</select>` : '';
   const none = !crypto && !other;
   return `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="${crypto ? 3 : 1}" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}>${pick}<button class="secondary small" type="submit"${lock}${none ? ' disabled title="No payment provider is connected"' : ''}>Pay business money in</button><small>Business money only counts once the payment provider confirms it${crypto ? ', and a Plisio deposit only once it settles (Plisio settlement below)' : ''}.</small></form>`;
@@ -361,11 +361,11 @@ function paymentsPanels(db, user, owner, lock) {
   const orderRows = orders.map((o) => {
     const card = o.giftCardId ? (db.giftCards || []).find((c) => c.id === o.giftCardId) : null;
     const override = owner && card && !(card.redemptions || []).length && !card.disabledAt ? `<form class="fin-inline" method="post" action="/admin/finance/giftcards/${esc(card.id)}/extra" data-confirm="Add value beyond what was paid? The extra is paid from available business funds and recorded permanently." data-confirm-tone="danger"><input type="number" name="totalTokens" min="0.01" step="0.01" placeholder="Total Tokens" aria-label="Total Tokens on the card"${lock}><input name="reason" placeholder="Reason" minlength="10" maxlength="300" aria-label="Reason"${lock}><label class="check-inline"><input type="checkbox" name="acknowledge" value="1"${lock}> ${esc(giftcards.OVERRIDE_TEXT)}</label><button class="danger small" type="submit"${lock}>Add value</button></form>` : '';
-    return `<tr><td>${t(o.createdAt)}</td><td>@${esc(player(db, o.userId)?.username || '?')}</td><td>${o.kind === 'giftcard' ? 'Gift card' + (card ? ' ••••' + esc(card.last4) : '') : o.kind === 'capital' ? 'Business deposit' : o.kind === 'product' ? esc(o.productName || 'Product') : 'Tokens'}</td><td>${esc(money(o.tokens))}${card && Number(card.extraCents || card.promoExtraCents) > 0 ? `<small>+ ${esc(money(card.extraCents || card.promoExtraCents))} extra (business-funded)</small>` : ''}</td><td>${usd(o.priceCents)}</td><td>${esc(o.provider)}</td><td><span class="fin-status fin-status-${esc(STATUS_TONE[o.status] || 'waiting')}">${esc(o.status.replace(/_/g, ' '))}</span>${o.refundRequest ? `<small>Refund ${esc(o.refundRequest.status)}${o.refundRequest.error ? ': ' + esc(o.refundRequest.error) : ''}</small>` : ''}${override}${owner && ['paydo', 'xsolla'].includes(o.provider) && ['captured', 'settled', 'cleared'].includes(o.status) && (!o.refundRequest || o.refundRequest.status === 'refused') ? `<form class="fin-inline" method="post" action="/admin/finance/orders/${esc(o.id)}/refund" data-confirm="Refund this payment through the payment provider? The Tokens are taken back as far as the player still has them." data-confirm-tone="danger"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" aria-label="Refund reason" required${lock}><button class="danger small" type="submit"${lock}>Refund</button></form>` : ''}</td></tr>`;
+    return `<tr><td>${t(o.createdAt)}</td><td>@${esc(player(db, o.userId)?.username || '?')}</td><td>${o.kind === 'giftcard' ? 'Gift card' + (card ? ' ••••' + esc(card.last4) : '') : o.kind === 'capital' ? 'Business deposit' : o.kind === 'product' ? esc(o.productName || 'Product') : 'Tokens'}</td><td>${esc(money(o.tokens))}${card && Number(card.extraCents || card.promoExtraCents) > 0 ? `<small>+ ${esc(money(card.extraCents || card.promoExtraCents))} extra (business-funded)</small>` : ''}</td><td>${usd(o.priceCents)}</td><td>${esc(o.provider)}</td><td><span class="fin-status fin-status-${esc(STATUS_TONE[o.status] || 'waiting')}">${esc(o.status.replace(/_/g, ' '))}</span>${o.refundRequest ? `<small>Refund ${esc(o.refundRequest.status)}${o.refundRequest.error ? ': ' + esc(o.refundRequest.error) : ''}</small>` : ''}${override}${owner && o.provider === 'paydo' && ['captured', 'settled', 'cleared'].includes(o.status) && (!o.refundRequest || o.refundRequest.status === 'refused') ? `<form class="fin-inline" method="post" action="/admin/finance/orders/${esc(o.id)}/refund" data-confirm="Refund this payment through the payment provider? The Tokens are taken back as far as the player still has them." data-confirm-tone="danger"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" aria-label="Refund reason" required${lock}><button class="danger small" type="submit"${lock}>Refund</button></form>` : ''}</td></tr>`;
   }).join('') || '<tr><td colspan="7" class="sec-empty">No orders yet. Purchases open only when real money is switched on.</td></tr>';
   const exposures = (db.finance?.exposures || []).filter((x) => !x.resolvedAt);
   return `<section class="panel" id="packages"><div class="panel-head"><div><h3>Token packages</h3><span>1 Token = $1 of value. The smallest package is 5 Tokens. A price may be above the Tokens' value: $1 per Token is set aside as backing (owed to the player, never profit); only the rest is TokenBlox's margin, before provider fees and taxes. Other package prices are only changed by you.</span></div></div><div class="panel-body">
-      ${owner ? `<form method="post" action="/admin/finance/packages" class="fin-packages"><div class="fin-pkg-head"><span>Price ($)</span><span>Tokens</span><span>Bonus Tokens</span><span>Xsolla SKU</span><span>On sale</span></div>${rows.map((p, i) => `<div class="fin-pkg-row"><input type="hidden" name="id${i}" value="${esc(p?.id || '')}"><input type="number" name="price${i}" min="1" max="1000" step="0.01" value="${p ? p.priceCents / 100 : ''}" aria-label="Price"${lock}><input type="number" name="tokens${i}" min="0" step="0.01" value="${p ? p.tokens / 100 : ''}" aria-label="Tokens"${lock}><input type="number" name="bonus${i}" min="0" step="0.01" value="${p ? (p.bonusTokens || 0) / 100 : ''}" aria-label="Bonus"${lock}><input name="sku${i}" maxlength="255" pattern="[A-Za-z0-9._-]+" value="${esc(p?.xsollaSku || '')}" placeholder="${esc(p ? require('./xsolla').skuForPackage(p) : 'Xsolla SKU')}" aria-label="Xsolla SKU"${lock}><label class="check-inline"><input type="checkbox" name="active${i}" value="1"${!p || p.active !== false ? ' checked' : ''}${lock}> On sale</label></div>`).join('')}<button class="primary" type="submit"${lock}>Save packages</button></form>` : ''}
+      ${owner ? `<form method="post" action="/admin/finance/packages" class="fin-packages"><div class="fin-pkg-head"><span>Price ($)</span><span>Tokens</span><span>Bonus Tokens</span><span>On sale</span></div>${rows.map((p, i) => `<div class="fin-pkg-row"><input type="hidden" name="id${i}" value="${esc(p?.id || '')}"><input type="number" name="price${i}" min="1" max="1000" step="0.01" value="${p ? p.priceCents / 100 : ''}" aria-label="Price"${lock}><input type="number" name="tokens${i}" min="0" step="0.01" value="${p ? p.tokens / 100 : ''}" aria-label="Tokens"${lock}><input type="number" name="bonus${i}" min="0" step="0.01" value="${p ? (p.bonusTokens || 0) / 100 : ''}" aria-label="Bonus"${lock}><label class="check-inline"><input type="checkbox" name="active${i}" value="1"${!p || p.active !== false ? ' checked' : ''}${lock}> On sale</label></div>`).join('')}<button class="primary" type="submit"${lock}>Save packages</button></form>` : ''}
     </div></section>
     <section class="panel" id="orders"><div class="panel-head"><div><h3>Orders</h3><span>Moved forward only by verified provider events. ${exposures.length ? esc(exposures.length) + ' open exposure(s) from refunds or chargebacks after spending.' : 'No open exposures.'}</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>What</th><th>Tokens</th><th>Price</th><th>Provider</th><th>Status</th></tr></thead><tbody>${orderRows}</tbody></table></div></section>`;
@@ -394,92 +394,23 @@ function sandboxPanel(db, owner, lock) {
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Payout</th><th>Status</th><th>Provider answer</th></tr></thead><tbody>${payoutRows}</tbody></table></div></div></section>`;
 }
 
-// Payment providers: what is configured (never the credentials themselves), the webhook
-// addresses to give each provider, and the Xsolla payout confirmation.
+// Payment providers: what is configured (never the credentials themselves) and the webhook
+// addresses to give each provider. Xsolla was removed (October 2026); orders it made before are
+// listed here read-only, for the books.
 function providersPanel(db, owner, lock) {
-  const x = require('./xsolla'), xc = x.config(), paydo = require('./paydo');
-  const site = xc.publicUrl || '<PUBLIC_URL>';
-  const yes = (v) => v ? '<span class="fin-status fin-status-done">set</span>' : '<span class="fin-status fin-status-waiting">missing</span>';
-  const captured = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.status === 'captured');
-  const capturedCents = captured.reduce((sum, o) => sum + Number(o.totalCents || o.priceCents), 0);
-  const pkgs = require('./payments').packages(db);
-  const runs = x.settlements(db).slice().reverse().slice(0, 8);
+  const paydo = require('./paydo');
+  const site = String(process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '') || '<PUBLIC_URL>';
+  const old = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla');
+  const byStatus = old.reduce((m, o) => { m[o.status] = (m[o.status] || 0) + 1; return m; }, {});
+  const unsettled = old.filter((o) => o.status === 'captured');
   return `<section class="panel" id="providers"><div class="panel-head"><div><h3>Payment providers</h3><span>Credentials live only in the server's environment variables. Nothing here shows them.</span></div></div><div class="panel-body">
-    <div class="table-wrap"><table class="sec-table"><thead><tr><th>Xsolla setting</th><th>Status</th></tr></thead><tbody>
-      <tr><td>XSOLLA_PROJECT_ID</td><td>${xc.projectId ? esc(xc.projectId) : yes(false)}</td></tr>
-      <tr><td>XSOLLA_API_KEY (company-wide key needed for refunds and payout checks)</td><td>${yes(xc.apiKey)}</td></tr>
-      <tr><td>XSOLLA_WEBHOOK_SECRET</td><td>${yes(xc.secret)}</td></tr>
-      <tr><td>XSOLLA_MERCHANT_ID</td><td>${yes(xc.merchantId)}</td></tr>
-      <tr><td>Mode</td><td>${xc.sandbox ? 'Sandbox (test payments only)' : 'Live (only when real money is switched on)'}</td></tr>
-      <tr><td>Webhook URL for Xsolla</td><td><code>${esc(site)}/api/payments/webhook/xsolla</code></td></tr>
-      <tr><td>Catalog items in Xsolla (SKU and USD price must match)</td><td>${pkgs.map((p) => `<code>${esc(x.skuForPackage(p))}</code> at ${usd(p.priceCents)}`).join(', ') || 'no packages'} · <a href="/admin/finance/xsolla/check">Check Xsolla setup</a> · <a href="/admin/finance/xsolla/diagnose">Diagnose checkout</a></td></tr>
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>Provider</th><th>Status</th></tr></thead><tbody>
       <tr><td>PayDo</td><td>${paydo.configured() ? 'configured' : 'not configured'} · IPN <code>${esc(site)}/api/payments/ipn/paydo</code></td></tr>
     </tbody></table></div>
-    <p class="muted">Xsolla payments count as clearing money until a payout is verified with Xsolla: the payout must be listed as paid in Xsolla's payout report, and each transaction is checked again with Xsolla. ${captured.length} payment(s), ${usd(capturedCents)}, are waiting.</p>
-    ${owner ? `<form method="post" action="/admin/finance/xsolla/settle" class="fin-inline" data-confirm="Ask TokenBlox to verify this payout with Xsolla?"><input name="payoutRef" maxlength="120" placeholder="Payout reference (Xsolla report)" aria-label="Payout reference" required${lock}><input type="date" name="from" aria-label="Payout period from" required${lock}><input type="date" name="to" aria-label="Payout period to" required${lock}><button class="secondary small" type="submit"${lock}>Verify Xsolla payout</button></form>` : ''}
-    ${runs.length ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Payout</th><th>Period</th><th>Status</th><th>Settled</th><th>Not settled</th></tr></thead><tbody>${runs.map((r) => `<tr><td>${esc(r.ref)}</td><td>${t(r.from)} – ${t(r.to)}</td><td>${esc(r.status)}${r.reason ? `<small>${esc(r.reason)}</small>` : ''}</td><td>${esc(r.settled || 0)}</td><td>${(r.skipped || []).map((k) => `<small>${esc(k.orderId)}: ${esc(k.why)}</small>`).join('') || '0'}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${old.length ? `<p class="muted">Xsolla is no longer a payment provider: nothing can be bought or confirmed through it. ${old.length} earlier Xsolla order(s) are kept as they were for the books (${Object.entries(byStatus).map(([k, n]) => esc(k) + ' ' + n).join(', ')})${unsettled.length ? '; ' + unsettled.length + ' captured payment(s), ' + usd(unsettled.reduce((sum, o) => sum + Number(o.totalCents || o.priceCents), 0)) + ', were never settled and stay as clearing money' : ''}.</p>` : ''}
   </div></section>`;
 }
 
-// Result of "Check Xsolla setup" (lib/xsolla.js setupReport).
-function xsollaCheckPage(db, user, r) {
-  const yes = (v) => v ? '<span class="fin-status fin-status-done">ok</span>' : '<span class="fin-status fin-status-failed">missing</span>';
-  const recent = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla' && o.xsollaError).slice(-5).reverse();
-  return base.layout({ title: 'Xsolla check · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">
-    <section class="page-head"><div><div class="eyebrow">FINANCE</div><h1>Xsolla setup check</h1><p class="muted">Read from the server's settings and Xsolla's Catalog API. Credentials are never shown.</p></div></section>
-    <section class="panel xs-check"><div class="table-wrap"><table class="sec-table"><tbody>
-      <tr><td>Project ID</td><td>${r.projectId ? esc(r.projectId) : yes(false)}</td></tr>
-      <tr><td>API key / webhook secret / merchant ID</td><td>${yes(r.apiKeySet)} ${yes(r.secretSet)} ${yes(r.merchantIdSet)}</td></tr>
-      <tr><td>Mode</td><td>${r.sandbox ? 'Sandbox (test payments only)' : 'Live'}</td></tr>
-      <tr><td>Webhook URL for Xsolla</td><td><code>${esc(r.webhookUrl)}</code></td></tr>
-      <tr><td>Your request would be placed by</td><td>${r.location.problem ? '<b>' + esc(r.location.problem) + '</b>' : esc(r.location.country ? 'country ' + r.location.country : r.location.ip) + `<small>source: ${esc(r.location.source)}</small>`}</td></tr>
-    </tbody></table></div></section>
-    <section class="panel xs-check"><div class="panel-head"><div><h3>Token packages in Xsolla's catalog</h3><span>Each package needs an enabled item with this SKU and the same USD price.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>SKU</th><th>Price</th><th>Result</th></tr></thead><tbody>${r.packages.map((p) => `<tr><td><code>${esc(p.sku)}</code></td><td>${usd(p.priceCents)}</td><td>${p.ok ? '<span class="fin-status fin-status-done">found (' + esc(p.kind) + ')</span>' : '<b>' + esc(p.problem || 'not checked') + '</b>'}</td></tr>`).join('') || '<tr><td colspan="3" class="sec-empty">No packages, or Xsolla is not configured.</td></tr>'}</tbody></table></div></section>
-    ${recent.length ? `<section class="panel xs-check"><div class="panel-head"><div><h3>Recent checkout errors from Xsolla</h3><span>Give the request id to Xsolla support if an error is unclear.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Order</th><th>Xsolla answer</th></tr></thead><tbody>${recent.map((o) => `<tr><td>${t(o.xsollaError.at)}</td><td>${esc(o.id)}</td><td>${esc([o.xsollaError.status, o.xsollaError.errorCode, o.xsollaError.errorMessage || o.xsollaError.reason].filter((v) => v != null && v !== '').join(' · '))}<small>${esc([o.xsollaError.sku && 'SKU ' + o.xsollaError.sku, o.xsollaError.location, o.xsollaError.transactionId && 'request id ' + o.xsollaError.transactionId].filter(Boolean).join(' · '))}</small></td></tr>`).join('')}</tbody></table></div></section>` : ''}
-    <p><a class="button primary" href="/admin/finance/xsolla/diagnose">Diagnose checkout</a> <a class="button secondary" href="/admin/finance#providers">Back to Finance</a></p>
-  </main>` });
-}
-
-// Owner checkout diagnostic: Xsolla's answer to six token requests, what it means, the request
-// profile switch and a ready message for Xsolla Support (request ids included).
-function xsollaDiagnosePage(db, user, session, r) {
-  const s = fa.settings(db);
-  const lock = mfa.enabled(user) && mfa.fresh(session, s.mfaWindowMinutes) ? '' : ' disabled';
-  const xs = require('./xsolla');
-  const v = r.verdict || { kind: 'config', text: '' };
-  const tone = v.kind === 'ok' ? 'fin-ok' : 'sec-alert';
-  const rows = (r.results || []).map((x) => `<tr><td>${esc(x.label)}<small>${esc(x.sentFields)}</small></td><td>${x.ok ? '<span class="fin-status fin-status-done">token issued</span>' : `<span class="fin-status fin-status-failed">HTTP ${esc(x.status)}${x.errorCode != null ? ' · ' + esc(x.errorCode) : ''}</span>`}</td><td>${esc(x.errorMessage || '')}</td><td><code>${esc(x.transactionId || '')}</code></td></tr>`).join('');
-  const ids = (r.results || []).filter((x) => x.transactionId).map((x) => '- ' + x.label + ': HTTP ' + x.status + ', code ' + x.errorCode + ', request ID ' + x.transactionId).join('\n');
-  const support = `Hello Xsolla Support,
-
-Project ID ${r.projectId || '317537'}, ${r.sandbox ? 'sandbox' : 'live'} mode. Creating a payment token with the Catalog API
-POST https://store.xsolla.com/api/v3/project/${r.projectId || '317537'}/admin/payment/token (Basic auth: project ID + API key)
-fails with HTTP 422, [0401-2000] "Exception with PayStation service".
-
-What we verified:
-- The API key is accepted (the Catalog admin API returns our items).
-- SKU ${r.sku || ''} exists, is enabled and has an enabled USD price of $${((r.priceCents || 0) / 100).toFixed(2)}.
-- We send sandbox: true, user.id, user.country (or the X-User-Ip header) and purchase.items [{sku, quantity: 1}].
-- Your own minimal documented example fails the same way.
-
-Our requests today:
-${ids || '- (no request IDs returned)'}
-
-Please tell us what Pay Station rejected, whether Pay Station is activated for this project (sandbox and live), and whether anything is pending on our account (licensing agreement, project verification, payment methods). We want to accept cards, PayPal and local methods for a virtual currency (1 Token = $1).
-
-Thank you.`;
-  return base.layout({ title: 'Xsolla checkout diagnostic · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell finance-page">
-    <section class="page-head"><div><div class="eyebrow">FINANCE</div><h1>Xsolla checkout diagnostic</h1><p class="muted">${r.sandbox ? 'Sandbox' : 'Live'} mode · project ${esc(r.projectId || '—')}. Each request below only creates an unpaid order at Xsolla; nothing is charged.</p></div><a class="button ghost small" href="/admin/finance#providers">← Finance</a></section>
-    <section class="${tone}" role="status"><b>${v.kind === 'ok' ? 'Checkout works' : v.kind === 'code' ? 'Fixable in TokenBlox' : v.kind === 'provider' ? 'Needs Xsolla' : 'Setup needed'}</b><span>${esc(v.text)}</span></section>
-    ${r.catalog ? `<section class="panel xs-check"><div class="table-wrap"><table class="sec-table"><tbody><tr><td>Catalog item ${esc(r.sku || '')}</td><td>${r.catalog.ok ? '<span class="fin-status fin-status-done">ok</span> ' + esc(r.catalog.kind || '') : '<span class="fin-status fin-status-failed">problem</span> ' + esc(r.catalog.problem || '')}</td></tr><tr><td>Checkout request profile in use</td><td>${esc((xs.REQUEST_PROFILES[s.xsollaRequestProfile] || xs.REQUEST_PROFILES.full).label)}</td></tr></tbody></table></div></section>` : ''}
-    ${rows ? `<section class="panel xs-check"><div class="panel-head"><div><h3>Token requests</h3><span>Request IDs identify each call for Xsolla Support.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Request</th><th>Answer</th><th>Message</th><th>Request ID</th></tr></thead><tbody>${rows}</tbody></table></div></section>` : ''}
-    <section class="panel"><div class="panel-head"><div><h3>Checkout request profile</h3><span>Use the shape Xsolla accepts. Webhooks match orders by Xsolla's order id either way.</span></div></div><div class="panel-body">
-      <form method="post" action="/admin/finance/xsolla/profile" class="fin-inline"><label class="field"><span>Profile</span><select name="profile"${lock}>${Object.entries(xs.REQUEST_PROFILES).map(([k, p]) => `<option value="${esc(k)}"${(v.profile || s.xsollaRequestProfile) === k ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label><button class="primary" type="submit"${lock}>Use this profile</button></form>
-      ${lock ? '<p class="muted">Enter your two-step code on the Finance page to change it.</p>' : ''}</div></section>
-    ${v.kind !== 'ok' ? `<section class="panel"><div class="panel-head"><div><h3>Message for Xsolla Support</h3><span>Copy it into Publisher Account → Support, or email your account manager.</span></div></div><div class="panel-body"><textarea class="xs-support" rows="18" readonly>${esc(support)}</textarea><button class="secondary small" type="button" data-copy="${esc(support)}">Copy message</button></div></section>` : ''}
-    <p><a class="button secondary" href="/admin/finance/xsolla/diagnose">Run again</a></p>
-  </main>` });
-}
 
 // Shown once while setting up two-step codes. The secret is never stored in plain text.
 // The two-step code box: set up, confirm a code, or "confirmed". Also used by the staff page
@@ -519,4 +450,4 @@ function mfaRecoveryPage(user, codes, doneHref = '/admin/finance') {
     <section class="panel"><div class="panel-body"><ul class="fin-recovery">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ul><a class="button primary" href="${esc(doneHref)}">Done</a></div></section></main>` });
 }
 
-module.exports = { paymentHoldsTable, xsollaDiagnosePage, financePage, mfaSetupPage, mfaRecoveryPage, xsollaCheckPage, twoStepPage };
+module.exports = { paymentHoldsTable, financePage, mfaSetupPage, mfaRecoveryPage, twoStepPage };

@@ -15,7 +15,7 @@ const { spawn, spawnSync, execFileSync } = require('child_process');
 const assert = require('node:assert/strict');
 
 const APP = path.join(__dirname, '..');
-const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'headOnlyImport', 'moneyFlow', 'xsolla', 'staleInstance', 'recovery', 'saveDb', 'unavailable', 'timeouts'];
+const ALL_SCENARIOS = ['migrate', 'importAndConstraints', 'tamperedImport', 'headOnlyImport', 'moneyFlow', 'xsollaHistory', 'staleInstance', 'recovery', 'saveDb', 'unavailable', 'timeouts'];
 const SCENARIOS = process.env.PG_SMOKE_ONLY ? ALL_SCENARIOS.filter((n) => process.env.PG_SMOKE_ONLY.split(',').includes(n)) : ALL_SCENARIOS;
 
 // ---------------------------------------------------------------- parent: the throwaway server
@@ -64,7 +64,7 @@ async function parent() {
     for (const name of SCENARIOS) {
       const dbName = 'tb_' + (++n) + '_' + name.toLowerCase();
       await admin.query('CREATE DATABASE ' + dbName);
-      const env = { ...process.env, FINANCE_DATABASE_URL: url(dbName), FINANCE_DB_ALLOW_RAW: '1', NODE_ENV: 'test', LEDGER_SECRET: 'finance-pg-smoke-key-0123456789abcdef', TESTPAY_WEBHOOK_SECRET: 'testpay-secret-for-pg-smoke', XSOLLA_PROJECT_ID: '317537', XSOLLA_MERCHANT_ID: '900001', XSOLLA_API_KEY: 'pg-smoke-xsolla-api-key', XSOLLA_WEBHOOK_SECRET: 'pg-smoke-xsolla-secret', XSOLLA_SANDBOX: '1', PG_SMOKE_ROOT: root };
+      const env = { ...process.env, FINANCE_DATABASE_URL: url(dbName), FINANCE_DB_ALLOW_RAW: '1', NODE_ENV: 'test', LEDGER_SECRET: 'finance-pg-smoke-key-0123456789abcdef', TESTPAY_WEBHOOK_SECRET: 'testpay-secret-for-pg-smoke', PG_SMOKE_ROOT: root };
       if (name === 'staleInstance') { await admin.query('CREATE DATABASE ' + dbName + '_race'); await race({ ...env, FINANCE_DATABASE_URL: url(dbName + '_race') }); }
       const r = spawnSync(process.execPath, [__filename, '--child', name], { env, stdio: 'inherit', timeout: 120000 });
       assert.equal(r.status, 0, 'scenario ' + name + ' failed');
@@ -300,30 +300,28 @@ async function runChild(name) {
       assert.deepEqual(security.integrityCheck(db).filter((i) => i.severity === 'critical'), []);
     },
 
-    // Xsolla: signed webhooks → orders, payment events, ledger and journal, all committed to
-    // PostgreSQL; a resent webhook adds nothing; a refund reverses it.
-    xsolla() {
-      const xsolla = require('../lib/xsolla');
+    // Xsolla was removed (October 2026). Orders, payment events, ledger and journal entries it made
+    // before stay valid: they commit to PostgreSQL, read back unchanged and pass every check. No new
+    // Xsolla order can be made, and a later Xsolla event never moves anything.
+    xsollaHistory() {
       const db = baseDb();
       assert.equal(fsx.init(db), 'in sync');
       const step = (what) => { try { fsx.commit(db); } catch (e) { throw new Error(what + ': ' + e.message); } assert.deepEqual(fsx.integrityIssues(db), [], what); };
-      const sign = (body) => { const raw = JSON.stringify({ settings: { project_id: 317537 }, ...body }); return [raw, { authorization: 'Signature ' + crypto.createHash('sha1').update(raw + process.env.XSOLLA_WEBHOOK_SECRET).digest('hex') }]; };
-      const r = payments.createOrder(db, db.users[0], { packageId: 'pkg_20', providerName: 'xsolla', termsVersion: 'v1' });
-      assert.ok(r.order, JSON.stringify(r)); step('order');
-      // Xsolla's documented combined payloads (scripts/fixtures/xsolla), filled in for this order.
-      const fx = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'xsolla', name), 'utf8'));
-      const combined = (name, extra) => { const d = fx(name); d.order = { ...d.order, id: 777, mode: 'sandbox', currency_type: 'real', currency: 'USD', amount: '20.00' }; d.user.external_id = 'usr_01'; d.billing.settings.project_id = 317537; d.billing.transaction = { ...d.billing.transaction, id: 5550001, external_id: r.order.id, dry_run: 1 }; Object.assign(d.billing, extra || {}); const raw = JSON.stringify(d); return [raw, { authorization: 'Signature ' + crypto.createHash('sha1').update(raw + process.env.XSOLLA_WEBHOOK_SECRET).digest('hex') }]; };
-      const pay = combined('order_paid.combined.json');
-      assert.equal(xsolla.handleWebhook(db, ...pay).status, 204); step('payment');
-      assert.equal(xsolla.handleWebhook(db, ...pay).status, 204); step('resent payment');
+      // A historical Xsolla order, as the removed integration wrote it: verified events applied once.
+      const r = payments.createOrder(db, db.users[0], { packageId: 'pkg_20', providerName: 'testpay', termsVersion: 'v1' });
+      assert.ok(r.order, JSON.stringify(r));
+      Object.assign(r.order, { provider: 'xsolla', xsollaSku: 'tokenblox_pkg_20', xsollaOrderId: 777 });
+      step('historical order');
+      const ev = (type, extra = {}) => ({ eventId: 'xsolla:960001:' + type, type, orderId: r.order.id, txnId: '960001', amountCents: 2000, currency: 'USD', ...extra });
+      assert.ok(payments.applyVerified(db, 'xsolla', ev('payment', { type: 'captured' })).applied); step('historical payment');
       assert.equal(finance.poolBalances(db, 'usr_01').funded_pending + finance.poolBalances(db, 'usr_01').funded, 2000, 'credited once');
-      assert.equal(Number(rawOk(fsx, "SELECT count(*) AS n FROM fin_records WHERE kind = 'paymentEvents' AND data->>'provider' = 'xsolla'")[0].n), 1, 'one Xsolla event stored in PostgreSQL');
-      assert.equal(r.order.xsollaDetails?.format, 'combined');
-      assert.equal(rawOk(fsx, "SELECT data->>'status' AS s FROM fin_records WHERE kind = 'orders' AND id = '" + r.order.id + "'")[0].s, 'captured');
-      assert.equal(xsolla.handleWebhook(db, ...combined('order_canceled.combined.json', { refund_details: { code: 1, reason: 'Requested by the game', author: 'API' } })).status, 204); step('refund');
-      assert.equal(xsolla.handleWebhook(db, ...combined('order_canceled.combined.json', { refund_details: { code: 1 } })).status, 204); step('resent refund');
-      assert.equal(Number(rawOk(fsx, "SELECT count(*) AS n FROM fin_records WHERE kind = 'paymentEvents' AND data->>'provider' = 'xsolla' AND data->>'result' = 'applied'")[0].n), 2, 'one payment and one refund applied');
+      assert.ok(payments.applyVerified(db, 'xsolla', ev('refund', { type: 'refunded' })).applied); step('historical refund');
       assert.equal(rawOk(fsx, "SELECT data->>'status' AS s FROM fin_records WHERE kind = 'orders' AND id = '" + r.order.id + "'")[0].s, 'refunded');
+      assert.equal(Number(rawOk(fsx, "SELECT count(*) AS n FROM fin_records WHERE kind = 'paymentEvents' AND data->>'provider' = 'xsolla'")[0].n), 2, 'both Xsolla events stored in PostgreSQL');
+      // Nothing new through Xsolla.
+      assert.equal(payments.createOrder(db, db.users[1], { packageId: 'pkg_20', providerName: 'xsolla', termsVersion: 'v1' }).error, 'That payment method is not available.');
+      assert.equal(payments.receiveWebhook(db, 'xsolla', '{}', {}).status, 404, 'an Xsolla webhook is an unknown provider');
+      step('after the refusals');
       const head = rawOk(fsx, "SELECT count FROM fin_chain_heads WHERE chain = 'ledger'")[0];
       assert.equal(Number(head.count), db.ledger.length, 'every ledger entry is in PostgreSQL');
       assert.deepEqual(security.integrityCheck(db).filter((i) => i.severity === 'critical'), []);

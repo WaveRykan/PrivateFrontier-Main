@@ -321,8 +321,8 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
   assert.ok(fa.saveSettings(db, owner(db), { purchaseFeeMode: 'absorb', providerFeeName: 'testpay', providerFeePercent: '3', providerFeeFixed: '0.30' }).ok);
   assert.deepEqual(fa.settings(db).providerFees.testpay, { percentBps: 300, fixedCents: 30 });
   // Purchase costs beyond the provider fee (for the margin estimates), stored as exact integers.
-  assert.ok(fa.saveSettings(db, owner(db), { providerFeeName: 'xsolla', providerFeePercent: '5', providerFeeFixed: '0', providerMethodPercent: '2.5', providerFxPercent: '1', providerSettlementFixed: '0.10', refundLossPercent: '1.5', businessTaxPercent: '23' }).ok);
-  assert.deepEqual(fa.settings(db).providerFees.xsolla, { percentBps: 500, fixedCents: 0, methodBps: 250, fxBps: 100, settlementCents: 10 });
+  assert.ok(fa.saveSettings(db, owner(db), { providerFeeName: 'plisio', providerFeePercent: '5', providerFeeFixed: '0', providerMethodPercent: '2.5', providerFxPercent: '1', providerSettlementFixed: '0.10', refundLossPercent: '1.5', businessTaxPercent: '23' }).ok);
+  assert.deepEqual(fa.settings(db).providerFees.plisio, { percentBps: 500, fixedCents: 0, methodBps: 250, fxBps: 100, settlementCents: 10 });
   assert.equal(fa.settings(db).refundLossBps, 150); assert.equal(fa.settings(db).businessTaxBps, 2300);
   assert.ok(/Business tax/.test(fa.saveSettings(db, owner(db), { businessTaxPercent: '80' }).error));
   // Withdrawal minimum floor: $20 (owner decision).
@@ -334,7 +334,7 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
 // approval tick since October 2026: the provider's own live credentials are the gate), PostgreSQL, Cloudflare countries, an allowed country and the owner's two-step codes.
 (function tokenSalesNeedEveryCondition() {
   const db = ownerSeed();
-  const keys = ['XSOLLA_PROJECT_ID', 'XSOLLA_API_KEY', 'XSOLLA_WEBHOOK_SECRET', 'XSOLLA_SANDBOX', 'TRUST_PROXY', 'CF_EDGE_SECRET'];
+  const keys = ['PAYDO_PUBLIC_KEY', 'PAYDO_SECRET_KEY', 'PAYDO_API_TOKEN', 'TESTPAY_WEBHOOK_SECRET', 'TRUST_PROXY', 'CF_EDGE_SECRET'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const fstore = require('../lib/financeStore'), realStatus = fstore.status;
   const open = () => fa.tokenSalesChecklist(db).filter((c) => !c.ok).map((c) => c.key);
@@ -343,11 +343,12 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
     assert.deepEqual(open(), ['provider', 'countries', 'edge', 'storage', 'mfa']);
     assert.equal(typeof fa.recordProviderApproval, 'undefined', 'the written-approval button is gone');
     assert.ok(/cannot be switched on/.test(fa.saveSettings(db, owner(db), { tokenSalesEnabled: '1' }).error), 'the switch is refused while conditions are open');
-    // A sandbox provider never counts as live.
-    Object.assign(process.env, { XSOLLA_PROJECT_ID: '317537', XSOLLA_API_KEY: 'k'.repeat(24), XSOLLA_WEBHOOK_SECRET: 's'.repeat(24), XSOLLA_SANDBOX: '1' });
-    assert.ok(open().includes('provider'), 'Xsolla in sandbox is not a live provider');
-    delete process.env.XSOLLA_SANDBOX;
-    assert.ok(!open().includes('provider'), 'Xsolla with live credentials counts');
+    // A test provider never counts as live.
+    Object.assign(process.env, { TESTPAY_WEBHOOK_SECRET: 't'.repeat(24) });
+    assert.ok(open().includes('provider'), 'the test provider is not a live provider');
+    delete process.env.TESTPAY_WEBHOOK_SECRET;
+    Object.assign(process.env, { PAYDO_PUBLIC_KEY: 'p'.repeat(24), PAYDO_SECRET_KEY: 's'.repeat(24), PAYDO_API_TOKEN: 'a'.repeat(24) });
+    assert.ok(!open().includes('provider'), 'a provider with live credentials counts');
     db.settings.countries = { byCountry: { IL: { token_purchase: true } } };
     Object.assign(process.env, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: 'e'.repeat(32) });
     owner(db).mfa = { enabledAt: new Date().toISOString(), secret: 'x' };
@@ -433,18 +434,17 @@ const finIssues = (db) => issueKeys(db).filter((k) => !k.startsWith('fast_gain')
 
 // The owner's five packages (October 2026): each saves, reloads, sells for its own price, backs
 // exactly $1 per Token, books the rest as markup, and refunds and chargebacks reverse both.
-const OWNER_PACKAGES = [[5, '5.99', 'tokenblox_5'], [10, '12.99', 'tokenblox_10'], [20, '23.99', 'tokenblox_20'], [50, '56.99', 'tokenblox_50'], [100, '110.99', 'tokenblox_100']];
+const OWNER_PACKAGES = [[5, '5.99'], [10, '12.99'], [20, '23.99'], [50, '56.99'], [100, '110.99']];
 (function ownerFivePackages() {
   const db = shopDb();
-  const r = payments.setPackages(db, owner(db), OWNER_PACKAGES.map(([tokens, price, sku]) => ({ id: 'pkg_' + tokens, price, tokens: String(tokens), bonus: '0', active: true, xsollaSku: sku })));
+  const r = payments.setPackages(db, owner(db), OWNER_PACKAGES.map(([tokens, price]) => ({ id: 'pkg_' + tokens, price, tokens: String(tokens), bonus: '0', active: true })));
   assert.ok(r.ok, 'all five packages save: ' + r.error);
   const saved = JSON.parse(JSON.stringify(db.settings.finance.packages)); // as stored in db.json
-  assert.deepEqual(saved.map((p) => [p.tokens, p.priceCents, p.xsollaSku, p.active]), [[500, 599, 'tokenblox_5', true], [1000, 1299, 'tokenblox_10', true], [2000, 2399, 'tokenblox_20', true], [5000, 5699, 'tokenblox_50', true], [10000, 11099, 'tokenblox_100', true]], 'saved exactly');
+  assert.deepEqual(saved.map((p) => [p.tokens, p.priceCents, p.active]), [[500, 599, true], [1000, 1299, true], [2000, 2399, true], [5000, 5699, true], [10000, 11099, true]], 'saved exactly');
   // Saving the same rows again (what the Admin form sends after a reload) changes nothing.
-  assert.ok(payments.setPackages(db, owner(db), saved.map((p) => ({ id: p.id, price: String(p.priceCents / 100), tokens: String(p.tokens / 100), bonus: '0', active: true, xsollaSku: p.xsollaSku }))).ok);
+  assert.ok(payments.setPackages(db, owner(db), saved.map((p) => ({ id: p.id, price: String(p.priceCents / 100), tokens: String(p.tokens / 100), bonus: '0', active: true }))).ok);
   assert.deepEqual(db.settings.finance.packages, saved, 'a reload and save keeps every value');
   assert.equal(payments.forSale(db).length, 5, 'all five are on sale');
-  assert.deepEqual(payments.forSale(db).map((p) => require('../lib/xsolla').skuForPackage(p)), OWNER_PACKAGES.map((x) => x[2]), 'each package uses its own Xsolla SKU');
   const buyers = ['usr_01', 'usr_02', 'usr_03', 'usr_08', 'usr_01'];
   const orders = OWNER_PACKAGES.map(([tokens, price], i) => {
     const before = finance.poolBalances(db, buyers[i]);
@@ -973,7 +973,7 @@ const A = require('../lib/analytics');
 (function ownerExampleAtOneTokenPerDollar() {
   const db = ownerSeed();
   for (const u of db.users) u.createdAt = new Date(Date.now() - 30 * 86400000).toISOString();
-  db.settings.finance = { packages: [{ id: 'pkg_5', priceCents: 599, tokens: 500, bonusTokens: 0, active: true, xsollaSku: 'tokenblox_5' }] };
+  db.settings.finance = { packages: [{ id: 'pkg_5', priceCents: 599, tokens: 500, bonusTokens: 0, active: true }] };
   const s = fa.settings(db);
   assert.deepEqual([s.tokensPerUsd, s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.newAccountWaitDays, s.destinationCooldownHours, s.clearingDays, s.winnerHoldDays, s.cashFeePercent, s.withdrawFeeFixedCents, s.withdrawFeePercent, s.reserveMinPercent, s.chargebackReservePercent, s.delayThresholdCents, s.delayHours],
     [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 7, 72, 0, 3, 10, 200, 5, 120, 10, 10000, 24], 'every setting matches the owner decisions');
@@ -1083,11 +1083,11 @@ const A = require('../lib/analytics');
   const db = shopDb();
   db.settings.finance.packages = [{ id: 'pkg_5', priceCents: 729, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1000, tokens: 1000, bonusTokens: 0, active: true }];
   let est = econ.marginEstimates(db);
-  assert.ok(est.missing.some((m) => /Xsolla fees/.test(m)) && est.missing.some((m) => /without a tax rule/.test(m)), 'missing fees and taxes are listed, never assumed');
+  assert.ok(est.missing.some((m) => /Plisio fees/.test(m)) && est.missing.some((m) => /without a tax rule/.test(m)), 'missing fees and taxes are listed, never assumed');
   const five = est.rows.find((r) => r.packageId === 'pkg_5');
   assert.deepEqual([five.taxCents, five.backingCents, five.marginCents], [0, 500, 229], 'no rule: no tax assumed; $5 backing is not profit');
-  // Xsolla 5% + 2.5% method fee, VAT 27% included in the price (Hungary) and handled by Xsolla.
-  fa.saveSettings(db, owner(db), { providerFeeName: 'xsolla', providerFeePercent: '5', providerFeeFixed: '0', providerMethodPercent: '2.5' });
+  // Provider 5% + 2.5% method fee, VAT 27% included in the price (Hungary) and handled by the provider.
+  fa.saveSettings(db, owner(db), { providerFeeName: 'plisio', providerFeePercent: '5', providerFeeFixed: '0', providerMethodPercent: '2.5' });
   db.settings.finance.taxRules = [{ country: 'HU', kind: 'vat', basisPoints: 2700, appliesTo: ['tokens'], collection: 'provider_included' }];
   est = econ.marginEstimates(db);
   const hu = est.rows.find((r) => r.packageId === 'pkg_5' && r.countries.includes('HU'));
@@ -1095,7 +1095,7 @@ const A = require('../lib/analytics');
   assert.deepEqual([hu.providerFeeCents, hu.methodFeeCents, hu.settlementCents, hu.marginCents], [36, 18, 520, 20], '$7.29 − $1.55 VAT − 36¢ − 18¢ = $5.20 settled; − $5 backing = 20¢');
   const ten = est.rows.find((r) => r.packageId === 'pkg_10' && r.countries.includes('HU'));
   assert.ok(ten.loses && ten.marginCents < 0, '$10 for 10 Tokens loses money once VAT and fees are taken');
-  // TokenBlox never adds VAT to an Xsolla order: a provider-collected rule adds nothing at checkout.
+  // TokenBlox never adds VAT the provider collects: a provider-collected rule adds nothing at checkout.
   assert.equal(econ.taxFor(db, { residence: { code: 'HU' } }, 'tokens', 729).cents || 0, 0);
   // The owner is told once; prices are never changed.
   econ.checkPriceProfitability(db); econ.checkPriceProfitability(db);
@@ -1409,8 +1409,8 @@ withSandbox(function openDisputeKeepsTheHold() {
   assert.equal(payments.liftSettledHolds(db), false);
   assert.match(cash.withdrawalProblem(db, charlie, 2000), HELD);
   payments.liftHold(db, owner(db), 'hold_0000000000000002', 'Old chargeback hold checked');
-  // A payment the owner must check (Xsolla review) never ends on its own.
-  payments.hold(db, 'usr_03', 'Xsolla sent a partial refund; the order needs the owner review (' + o.id + ')', o.id, 'review');
+  // A payment the owner must check (review) never ends on its own.
+  payments.hold(db, 'usr_03', 'The provider sent a partial refund; the order needs the owner review (' + o.id + ')', o.id, 'review');
   assert.equal(payments.liftSettledHolds(db, Date.now() + 365 * 86400000), false);
   assert.match(cash.withdrawalProblem(db, charlie, 2000), HELD);
 });
