@@ -61,7 +61,8 @@ function declines(db, test, nowMs) {
 }
 
 // Tests that open many checkouts on purpose (scripts/xsolla-smoke.js) switch the limits off with
-// PF_TEST_NO_CARD_LIMITS=1, which is ignored in production.
+// PF_TEST_NO_CARD_LIMITS=1, which is ignored in production. scripts/card-limits-smoke.js tests
+// them over HTTP.
 const switchedOff = () => process.env.PF_TEST_NO_CARD_LIMITS === '1' && process.env.NODE_ENV !== 'production';
 
 // '' when a new card checkout may be opened, otherwise the reason (for the player).
