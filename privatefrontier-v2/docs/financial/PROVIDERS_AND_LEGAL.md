@@ -43,9 +43,11 @@ lead to a cash prize are exactly the pattern these policies describe.
 
 ## 3. Identity, age and AML checks
 
-**Owner decision (October 2026): no KYC.** Players never send IDs, passports, selfies or documents,
-and none of the services below is integrated. Sign-in stays Discord (server membership) and Roblox
-stays Bloxlink. The research is kept for reference only.
+**Owner decision (October 2026): KYC is not mandatory.** Players buy Tokens, play cash matches and
+withdraw eligible winnings without sending identity documents. Identity may be asked for only where
+a law, a payment provider or a specific compliance requirement needs it. None of the services below
+is integrated. Sign-in stays Discord (server membership) and Roblox stays Bloxlink. The research is
+kept for reference only.
 
 - **Sumsub:**
   - iGaming and age verification products, with ID, liveness, and sanctions/PEP/adverse-media

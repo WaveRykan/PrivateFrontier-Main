@@ -10,8 +10,9 @@
 //      reserved); one approved before the switch-off can be rejected (the money goes back).
 //   D. TokenBlox's own USDT payout wallet can never be a player's address (as for Bitcoin).
 //   Rules: no waiting time for new accounts; withdrawals pause 10 minutes (not 72 hours) after a
-//   payout address change; old saved 7-day / 72-hour values no longer apply; the cash-match and
-//   withdrawal terms promise no identity, age or sanctions checks (owner decision: no KYC).
+//   payout address change; old saved 7-day / 72-hour values no longer apply. Terms (owner
+//   decisions): KYC is not routine, only where a law, a payment provider or a specific compliance
+//   requirement needs it; Tokens are never withdrawn as crypto, but may buy crypto gift cards.
 // Each part runs on its own and every failing part is listed (so the same file run against the
 // previous code shows which problems it had).
 //
@@ -121,13 +122,18 @@ const books = (db) => eq([...journal.verify(db), ...economy.backingIssues(db)].m
     books(db);
   });
 
-  await step('Rules: no KYC; the cash-match and withdrawal terms promise no identity, age or sanctions checks', async () => {
-    for (const doc of ['cash', 'withdrawals']) {
-      // What the player reads and accepts (title and text; the third item is a server-only lawyer note).
-      const shown = terms.DOCS[doc].sections.map(([title, html]) => title + ' ' + html).join(' ');
-      ok(!/identity|sanction|kyc|passport|selfie|document|verify your (age|identity)|specialised provider/i.test(shown), doc + ' terms make no identity, age or sanctions claim');
-    }
-    ok(/18 or older/.test(terms.DOCS.cash.sections.map((s) => s[1]).join(' ')), 'the age requirement itself stays in the cash-match terms');
+  await step('Rules: KYC only where required; gift cards (crypto too) are purchases, not withdrawals (terms)', async () => {
+    // What the player reads and accepts (title and text; the third item is a server-only lawyer note).
+    const shown = (doc) => terms.DOCS[doc].sections.map(([title, html]) => title + ' ' + html).join(' ');
+    const routine = /we verify your identity|pass identity checks|sanctions lists|specialised provider|before your first withdrawal we|identity checks before/i;
+    for (const doc of ['payments', 'cash', 'withdrawals']) ok(!routine.test(shown(doc)), doc + ' terms claim no routine identity, age or sanctions check');
+    ok(/do not normally need identity documents/.test(shown('withdrawals')) && /a law, a payment provider or a specific compliance requirement/.test(shown('withdrawals')), 'withdrawals: identity documents only where a law, a provider or compliance needs them');
+    ok(/18 or older/.test(shown('cash')), 'the age requirement itself stays in the cash-match terms');
+    ok(/cannot be withdrawn, sold or exchanged for money or cryptocurrency/.test(shown('payments')) && /Gift card store/.test(shown('payments')) && /cryptocurrency gift cards/.test(shown('payments')) && /not a withdrawal/.test(shown('payments')), 'payments: Tokens are never withdrawn as crypto, but can buy crypto gift cards (a purchase)');
+    ok(/not a withdrawal/.test(shown('withdrawals')), 'withdrawals: buying a gift card is not a withdrawal');
+    const tos = require('../lib/legal').termsPage(null), how = require('../lib/legal').howItWorksPage(null);
+    ok(!/no real-world monetary value|have no cash value|does not offer deposits or withdrawals|age or identity at any time/.test(tos + how), 'Terms of Service: no statement that the money features contradict');
+    ok(/not a withdrawal/.test(tos) && /a law, a payment provider or a specific compliance requirement/.test(tos) && /\/terms\/money\/withdrawals/.test(tos), 'Terms of Service: gift cards are purchases; identity only where required; links to the money terms');
   });
 
   await step('D. TokenBlox\'s own USDT payout wallet is refused as a player\'s address', async () => {
@@ -228,6 +234,6 @@ const books = (db) => eq([...journal.verify(db), ...economy.backingIssues(db)].m
     books(db);
   });
 
-  console.log(failed.length ? '\nWithdrawal safety checks FAILED: ' + failed.length + ' part(s): ' + failed.join(' | ') : 'TokenBlox withdrawal safety checks passed (' + checks + ' checks: payout start re-checks holds, restrictions and new risk signals; approved withdrawals can be held or rejected; switched-off coins refused; own payout wallet refused; no new-account wait; 10-minute address-change pause; no KYC promised in the terms)');
+  console.log(failed.length ? '\nWithdrawal safety checks FAILED: ' + failed.length + ' part(s): ' + failed.join(' | ') : 'TokenBlox withdrawal safety checks passed (' + checks + ' checks: payout start re-checks holds, restrictions and new risk signals; approved withdrawals can be held or rejected; switched-off coins refused; own payout wallet refused; no new-account wait; 10-minute address-change pause; terms: KYC only where required, gift cards are purchases)');
   process.exit(failed.length ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

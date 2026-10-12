@@ -32,7 +32,7 @@ function termsPage(user) {
         'have a Discord account in good standing and be a verified member of the TokenBlox Discord server;',
         'be legally allowed to use a service like this where you live, and follow all laws that apply to you;',
         'not have been banned from TokenBlox before (unless we have agreed in writing to let you back).'
-      ]) + p('We may ask you to confirm your age or identity at any time. If you do not, or if we reasonably believe you are under 18, we may suspend or close your account and cancel any Tokens or items on it.') },
+      ]) + p('We do not ask for identity documents as a normal step to use TokenBlox. We may ask you to confirm your age or identity where a law, a payment provider or a specific compliance requirement makes it necessary. If you do not, or if we reasonably believe you are under 18, we may suspend or close your account and cancel any Tokens or items on it.') },
     { title: 'Your account', html: ul([
       'You sign in with Discord. Each person may have <b>one</b> TokenBlox account. Creating, using or controlling more than one account is not allowed.',
       'You must not sell, lend, share, transfer or let anyone else use your account. You are responsible for everything that happens on it, so keep your Discord account secure and tell us straight away if you think someone else has accessed it.',
@@ -43,10 +43,10 @@ function termsPage(user) {
     { title: 'Tokens and virtual items', html:
       ul([
         'Tokens, profile items (avatars, titles, borders), VIP membership and anything else you get on TokenBlox ("Virtual Items") are a <b>limited, personal, revocable licence</b> to use inside the Service. They are not money, e-money, a deposit, an investment or property, and you do not own them.',
-        'Virtual Items have <b>no real-world monetary value</b> and cannot be exchanged for cash, sold, traded or transferred outside the Service. Any attempt to buy, sell or trade Tokens, items or accounts for money or anything else outside TokenBlox is prohibited and may lead to a permanent ban.',
+        'Tokens <b>cannot be withdrawn, cashed out or exchanged for money or cryptocurrency</b>, and Virtual Items cannot be sold, traded or transferred outside the Service. You can spend Tokens inside the Service, including on third-party gift cards in the Gift card store, some of which carry cryptocurrency value: that is a purchase of a product, not a withdrawal. Any attempt to buy, sell or trade Tokens, items or accounts for money or anything else outside TokenBlox is prohibited and may lead to a permanent ban.',
         'All Token spending (match entries, shop purchases, VIP, tips) is <b>final and non-refundable</b>, except where TokenBlox refunds an entry under its match rules or where the law requires a refund.',
         'We may correct any balance, ledger entry or item that was credited by mistake, through a bug, through fraud or in breach of these Terms, even if you have already used it.',
-        'TokenBlox currently does not offer deposits or withdrawals of real money. If that ever changes, it will only happen under separate terms that you must accept first.',
+        'Buying Tokens, cash-prize matches and withdrawals of Real Money winnings are covered by separate terms that you accept before using them: <a href="/terms/money/payments">Payments, Tokens and gift cards</a>, <a href="/terms/money/cash">Cash-prize matches</a> and <a href="/terms/money/withdrawals">Withdrawals</a>. Where they differ from these Terms on those features, they apply.',
         'If your account is closed or banned, all Virtual Items on it are cancelled with no compensation, unless the law says otherwise.'
       ]) },
     { title: 'Matches, tournaments and fees', html: ul([
@@ -111,7 +111,7 @@ function termsPage(user) {
     ]) }
   ];
   return legalLayout({ user, title: 'Terms of Service', eyebrow: 'LEGAL', active: 'terms', sections,
-    intro: 'Plain-English summary: you must be 18+, have one account, play fair and follow staff decisions. Tokens and items are for use on TokenBlox only, have no cash value and are non-refundable.' });
+    intro: 'Plain-English summary: you must be 18+, have one account, play fair and follow staff decisions. Tokens and items are for use on TokenBlox only: they cannot be withdrawn or cashed out, and they are non-refundable. Buying Tokens, cash-prize matches and withdrawing winnings have their own terms.' });
 }
 
 function privacyPage(user) {
@@ -182,7 +182,7 @@ function howItWorksPage(user) {
         'You sign in with your Discord account and must be a member of the TokenBlox Discord server.',
         'Before you can play, you link your Roblox account through Bloxlink. Your TokenBlox username follows your Roblox username.',
         'Each person may have one TokenBlox account. Accounts may not be shared.',
-        'TokenBlox may ask you to confirm your age or identity at any time.']) },
+        'TokenBlox does not ask for identity documents as a normal step. It may ask you to confirm your age or identity where a law, a payment provider or a specific compliance requirement makes it necessary.']) },
       { id: 'play', title: 'Matches and tournaments', html: ul([
         'You can create or join 1v1 and 2v2 matches, and register for tournaments while registration is open.',
         'Matches are played on the host\'s Roblox private server. The match room shows who the host is.',
