@@ -15,7 +15,9 @@
 //   proof of payment on Ethereum, and (A7) "not sent" safety: "not found" never refunds; payout
 //   attempts and wallet nonces are recorded; a refund needs a final cancellation that covers every
 //   attempt's nonce, seen identically by every node on two checks; delayed, replaced, privately
-//   broadcast and late transfers; nodes that disagree, lag, fork or fail; the owner's release.
+//   broadcast and late transfers; nodes that disagree, lag, fork or fail; one payout at a time with
+//   the wallet nonce stored before sending; the full cancellation procedure; no release without
+//   proof; and the address watched for 30 days after a refund.
 //   The books (journal, backing, pools, payments) are checked after every part.
 //   Part B (HTTP, the real server.js in a throw-away folder in sandbox money mode, which only
 //   replaces the launch checklist and the country rules; Plisio, matches and payouts are the real
@@ -133,10 +135,14 @@ function ethNode() {
   const node = { chainId: '0x1', latest: 1000, txs: new Map(), mempool: new Map(), blocks: new Map(), calls: 0, pendingNonce: 0, minedNonce: 0, headTime: null, down: false, blockHashSalt: '' };
   const hex = (n) => '0x' + Number(n).toString(16);
   node.blockHash = (bn) => '0x' + crypto.createHash('sha256').update(node.blockHashSalt + ':' + bn).digest('hex');
-  const build = (hash, { to, cents, token = usdtCheck.USDT_CONTRACT, status = '0x1', block = 990, time = Math.ceil(Date.now() / 1000), from = PAYOUT_WALLET, nonce = null, cancel = false }) => {
+  // A cancellation is 0 ETH from `from` to itself with no data, unless cancelTo / value / input
+  // say otherwise; a USDT transfer is a call to the token contract.
+  const build = (hash, { to, cents, token = usdtCheck.USDT_CONTRACT, status = '0x1', block = 990, time = Math.ceil(Date.now() / 1000), from = PAYOUT_WALLET, nonce = null, cancel = false, cancelTo = null, value = '0x0', input = null }) => {
     const blockNumber = block === null ? null : hex(block);
-    const logs = cancel ? [] : [{ address: token, topics: [usdtCheck.TRANSFER_TOPIC, usdtCheck.topicFor(from), usdtCheck.topicFor(to)], data: '0x' + (BigInt(cents) * 10000n).toString(16).padStart(64, '0'), removed: false, transactionHash: hash, blockNumber }];
-    return { from: from.toLowerCase(), nonce, time, receipt: { transactionHash: hash, status, blockNumber, blockHash: blockNumber && node.blockHash(blockNumber), logs } };
+    const amount = cancel ? '' : (BigInt(cents) * 10000n).toString(16).padStart(64, '0');
+    const logs = cancel ? [] : [{ address: token, topics: [usdtCheck.TRANSFER_TOPIC, usdtCheck.topicFor(from), usdtCheck.topicFor(to)], data: '0x' + amount, removed: false, transactionHash: hash, blockNumber }];
+    const tx = cancel ? { to: (cancelTo || from).toLowerCase(), value, input: input || '0x' } : { to: token.toLowerCase(), value: '0x0', input: '0xa9059cbb' + usdtCheck.topicFor(to).slice(2) + amount };
+    return { from: from.toLowerCase(), nonce, time, tx, receipt: { transactionHash: hash, status, blockNumber, blockHash: blockNumber && node.blockHash(blockNumber), logs } };
   };
   const place = (hash, t, block, time) => {
     const blockNumber = hex(block), blockData = { number: blockNumber, timestamp: hex(Math.floor(time)) };
@@ -169,7 +175,7 @@ function ethNode() {
       if (method === 'eth_chainId') result = node.chainId;
       else if (method === 'eth_blockNumber') result = hex(node.latest);
       else if (method === 'eth_getTransactionReceipt') result = tx(params[0])?.receipt || null;
-      else if (method === 'eth_getTransactionByHash') { const t = known(params[0]); result = t ? { hash: params[0], from: t.from, nonce: t.nonce === null ? undefined : hex(t.nonce), blockNumber: t.receipt.blockNumber } : null; }
+      else if (method === 'eth_getTransactionByHash') { const t = known(params[0]); result = t ? { hash: params[0], from: t.from, to: t.tx.to, value: t.tx.value, input: t.tx.input, nonce: t.nonce === null ? undefined : hex(t.nonce), blockNumber: t.receipt.blockNumber } : null; }
       else if (method === 'eth_getBlockByNumber') result = params[0] === hex(node.latest) && !node.blocks.has(params[0]) ? { number: params[0], timestamp: hex(node.headTime ?? Math.floor(Date.now() / 1000)) } : node.blocks.get(params[0]) || null;
       else if (method === 'eth_getTransactionCount') {
         const minedNow = walletCount(node.latest);
@@ -405,6 +411,16 @@ function launchReady(db) {
     }
     ok(cash.startManualPayout(db, U(db, OWNER), w.id).ok, 'owner starts the payout');
     eq([w.status, w.manualPayout.address, w.manualPayout.amountUsdt], ['processing', ADDR, '17.00'], 'sending exactly 17.00 USDT to the saved address');
+    // The payout wallet's nonce is stored before anything may be sent.
+    eq([w.manualPayout.phase, w.manualPayout.startNonce], ['preparing', undefined], 'a started payout is prepared first');
+    ok(/still being prepared/.test(cash.confirmManualPayout(db, U(db, OWNER), w.id, { txHash: '0x' + 'ab'.repeat(32), amountUsdt: '17.00', networkFee: '1' }).error || ''), 'no transaction can be recorded before the wallet\'s nonce is stored');
+    node.pendingNonce = 1;
+    await job();
+    ok(w.manualPayout.phase === 'preparing' && /waiting to be mined/.test(w.manualPayout.prepareProblem || ''), 'a payout wallet with a transaction waiting cannot be prepared');
+    node.pendingNonce = 0;
+    await job();
+    eq([w.manualPayout.phase, w.manualPayout.startNonce, w.manualPayout.prepareProblem], ['send', 0, undefined], 'prepared: nonce 0 is stored, then the owner is told to send');
+    ok((db.auditLog || []).some((e) => e.targetId === w.id && e.action === 'withdrawal_manual_prepared' && e.after.startNonce === 0), 'the stored nonce is audited');
     ok(cash.cancelWithdrawal(db, U(db, ALPHA), w.id).error, 'the player can no longer cancel it');
     ok(/transaction hash/.test(cash.confirmManualPayout(db, U(db, OWNER), w.id, { txHash: '0x123', amountUsdt: '17', networkFee: '1.20' }).error), 'a hash is 0x + 64 hex');
     const hash = '0x' + crypto.randomBytes(32).toString('hex');
@@ -438,6 +454,7 @@ function launchReady(db) {
       const ns = () => w2.manualPayout.notSent || {};
       const balance = () => cash.cashBalances(db, ALPHA.id).available;
       ok(cash.startManualPayout(db, U(db, OWNER), w2.id).ok, 'started');
+      await job();
       ok(/already recorded/.test(cash.confirmManualPayout(db, U(db, OWNER), w2.id, { txHash: hash, amountUsdt: '17.00', networkFee: '1' }).error), 'a transaction hash is used once');
       // A recorded transaction being checked blocks "not sent".
       const failedTx = '0x' + crypto.randomBytes(32).toString('hex');
@@ -455,8 +472,8 @@ function launchReady(db) {
       const jobAt = (min) => { node.headTime = at(min); return cash.verifyManualPayouts(() => db, () => {}, { nowMs: T + min * 60000 }); };
       await jobAt(31);
       eq([ns().state, w2.status, balance()], ['needs_proof', 'processing', 3200], 'nothing found after 31 minutes is not enough: no refund without a cancellation');
-      eq([w2.manualPayout.startNonce, w2.manualPayout.attempts.map((x) => [x.nonce, x.status])], [1, [[0, 'rejected']]], 'the wallet\'s next nonce at the start and the failed attempt\'s nonce are recorded');
-      eq(cash.requiredCancelNonce(w2), 1, 'the cancellation must use nonce 1 or higher');
+      eq([w2.manualPayout.startNonce, w2.manualPayout.attempts.map((x) => [x.nonce, x.status])], [0, [[0, 'rejected']]], 'the nonce stored before sending and the failed attempt\'s nonce are recorded');
+      eq(cash.requiredCancelNonce(w2), 0, 'the cancellation must use nonce 0 or higher');
       // The owner sends a cancellation (0 ETH from the payout wallet to itself, nonce 1) and records it.
       const cancel2 = '0x' + crypto.randomBytes(32).toString('hex');
       node.addTx(cancel2, { cancel: true, nonce: 1, block: 1011, time: at(32) });
@@ -476,7 +493,7 @@ function launchReady(db) {
     }
     books(db, 'A5');
     const steps = (db.auditLog || []).filter((e) => /^withdrawal_manual_/.test(e.action)).map((e) => e.action).sort();
-    eq(steps, ['withdrawal_manual_claim_rejected', 'withdrawal_manual_claimed', 'withdrawal_manual_claimed', 'withdrawal_manual_not_sent', 'withdrawal_manual_not_sent_requested', 'withdrawal_manual_not_sent_updated', 'withdrawal_manual_started', 'withdrawal_manual_started', 'withdrawal_manual_verified'], 'every payout step is audited');
+    eq(steps, ['withdrawal_manual_claim_rejected', 'withdrawal_manual_claimed', 'withdrawal_manual_claimed', 'withdrawal_manual_not_sent', 'withdrawal_manual_not_sent_requested', 'withdrawal_manual_not_sent_updated', 'withdrawal_manual_prepared', 'withdrawal_manual_prepared', 'withdrawal_manual_started', 'withdrawal_manual_started', 'withdrawal_manual_verified'], 'every payout step is audited');
 
     // ---------------- A6. proof of payment on Ethereum (ETH_RPC_URL) ----------------
     {
@@ -517,6 +534,7 @@ function launchReady(db) {
       ok(w3r.ok, 'third withdrawal: ' + (w3r.error || 'ok'));
       const w3 = w3r.withdrawal;
       ok(cash.startManualPayout(db, U(db, OWNER), w3.id).ok, 'started');
+      await job();
       const record = (h) => cash.confirmManualPayout(db, U(db, OWNER), w3.id, { txHash: h, amountUsdt: '17.00', networkFee: '0.90' });
       const H = () => '0x' + crypto.randomBytes(32).toString('hex');
       const state = () => [w3.status, w3.manualPayout.verification?.state, w3.payoutRef, paidEntries(w3.id).length];
@@ -574,6 +592,7 @@ function launchReady(db) {
       ok(w4r.ok, 'fourth withdrawal: ' + (w4r.error || 'ok'));
       const w4 = w4r.withdrawal, before4 = cash.cashBalances(db, ALPHA.id).available;
       ok(cash.startManualPayout(db, U(db, OWNER), w4.id).ok, 'started');
+      await job();
       const short = H();
       node.latest = 1100;
       node.addTx(short, { to: ADDR, cents: 1600, block: 1090 });
@@ -665,7 +684,6 @@ function launchReady(db) {
         c.n1.txs.delete(late.toLowerCase());
         c.advance(1); await c.job();
         eq(c.ns().state, 'blocked', 'it stays stopped even if the node no longer shows the transfer (re-org or a node that lost it)');
-        ok(/already went to the player/.test(cash.releaseNotSent(c.d, U(c.d, OWNER), c.w.id, { reason: 'x'.repeat(30), confirm: cash.RELEASE_SENTENCE }, c.clock + 2 * DAY).error || ''), 'and the owner cannot release it');
         c.n1.txs.set(late.toLowerCase(), keep);
         ok(c.record(late, '40').pending && !c.w.manualPayout.notSent, 'the owner records the transaction that went out');
         c.advance(3); await c.job();
@@ -748,7 +766,7 @@ function launchReady(db) {
         c.advance(5); await c.job();
         ok(c.ns().state === 'needs_proof' && /must use nonce 41 or higher/.test(c.ns().reason), 'nonce 40 does not cover nonce 41: held (' + c.ns().reason + ')');
         c.advance(24 * 60, 7200); await c.job();
-        ok(/waiting to be mined/.test(cash.releaseNotSent(c.d, U(c.d, OWNER), c.w.id, { reason: 'I am sure nothing was ever signed', confirm: cash.RELEASE_SENTENCE }, c.clock).error || ''), 'a day later the owner cannot release it: a payout wallet transaction is still pending');
+        eq(c.ns().state, 'needs_proof', 'a day later it is still held');
         c.held('a delayed transaction still pending');
         c.n1.latest += 1; c.n1.mineTx(stuck, c.n1.latest, c.now());
         c.advance(1); await c.job();
@@ -869,33 +887,91 @@ function launchReady(db) {
         c.close();
       }
 
-      // 8. Owner review when no cancellation can be proven.
+      // 8. No provable cancellation: the money stays held. There is no owner release.
+      {
+        const c = await open7();
+        await c.job();
+        ok(c.notSent().ok, '"not sent"');
+        for (let d = 0; d < 3; d++) { c.advance(24 * 60, 7200); await c.job(); }
+        eq(c.ns().state, 'needs_proof', 'three days later it is still held: no proven cancellation');
+        c.held('three days without a proven cancellation');
+        eq([cash.releaseNotSent, cash.RELEASE_SENTENCE], [undefined, undefined], 'there is no owner release that returns money without proof');
+        c.close();
+      }
+
+      // 9. One payout at a time, the nonce stored before sending, and a second node that fails closed.
+      {
+        const c = await open7({ twoNodes: true });
+        ok(/still being prepared/.test(c.record('0x' + 'cd'.repeat(32), '40').error || ''), 'nothing can be recorded while the payout is being prepared');
+        const other = { ...structuredClone(c.w), id: 'wdr_' + 'e'.repeat(16), status: 'approved', statusHistory: [] };
+        delete other.manualPayout;
+        c.d.finance.withdrawals.push(other);
+        ok(/Another manual payout/.test(cash.startManualPayout(c.d, U(c.d, OWNER), other.id).error || '') && other.status === 'approved', 'a second manual payout cannot start while one is unresolved (they share the payout wallet)');
+        c.d.finance.withdrawals.splice(c.d.finance.withdrawals.indexOf(other), 1);
+        c.n2.down = true;
+        await c.job();
+        ok(c.w.manualPayout.phase === 'preparing' && /every Ethereum node/.test(c.w.manualPayout.prepareProblem || ''), 'the second node does not answer: not prepared (fail closed)');
+        c.n2.down = false;
+        c.n2.minedNonce = 41; c.n2.pendingNonce = 41;
+        await c.job();
+        ok(c.w.manualPayout.phase === 'preparing' && /disagree/.test(c.w.manualPayout.prepareProblem || ''), 'the nodes disagree about the wallet\'s nonce: not prepared');
+        c.n2.minedNonce = 40; c.n2.pendingNonce = 40;
+        await c.job();
+        eq([c.w.manualPayout.phase, c.w.manualPayout.startNonce], ['send', 40], 'both nodes agree: nonce 40 is stored, and only now may the owner send');
+        const pay = rnd();
+        c.advance(1);
+        c.mine(pay, { to: ADDR, cents: 1700, nonce: 40 });
+        ok(c.record(pay, '40').pending, 'the payout is recorded');
+        c.advance(3);
+        c.n2.down = true; await c.job();
+        eq([c.w.status, c.w.payoutRef], ['processing', undefined], 'with the second node down it is never marked paid on one node\'s word');
+        c.n2.down = false; await c.job();
+        eq([c.w.status, c.w.payoutRef], ['completed', pay], 'both nodes verify it: paid once');
+        const saved = process.env.ETH_RPC_URL_2;
+        process.env.ETH_RPC_URL_2 = 'http://203.0.113.5:8545/';
+        ok(!usdtCheck.ready() && /ETH_RPC_URL_2/.test(usdtCheck.setupProblem()) && !cash.PAYOUTS.manual_usdt.enabled() && usdtCheck.nodeUrls().length === 0, 'an unusable ETH_RPC_URL_2 switches manual payouts off instead of being ignored');
+        process.env.ETH_RPC_URL_2 = process.env.ETH_RPC_URL;
+        ok(!usdtCheck.ready() && /same node/.test(usdtCheck.setupProblem()), 'ETH_RPC_URL_2 equal to ETH_RPC_URL is refused');
+        process.env.ETH_RPC_URL_2 = saved;
+        ok(usdtCheck.ready() && usdtCheck.nodeUrls().length === 2, 'both valid: on, with two nodes');
+        c.close();
+      }
+
+      // 10. The cancellation procedure is checked in full, and the address is watched after a refund.
       {
         const c = await open7();
         await c.job();
         ok(c.notSent().ok, '"not sent"');
         c.advance(1); await c.job();
-        const rel = (o = {}) => cash.releaseNotSent(c.d, U(c.d, o.who || OWNER), c.w.id, { reason: o.reason ?? 'The wallet never signed anything for this payout', confirm: o.confirm ?? cash.RELEASE_SENTENCE }, c.clock);
-        ok(/24 hours/.test(rel().error || ''), 'no owner release in the first 24 hours');
-        c.advance(24 * 60, 7200); await c.job();
-        ok(/Only the owner/.test(rel({ who: BRAVO }).error || ''), 'only the owner');
-        ok(/Type the sentence exactly/.test(rel({ confirm: 'yes' }).error || ''), 'the exact sentence is required');
-        ok(/at least 20/.test(rel({ reason: 'lost key' }).error || ''), 'a real reason is required');
-        const pend = rnd();
-        c.n1.addTx(pend, { to: OTHER, cents: 500, nonce: 40, block: null });
+        const bad = async (opts, re, what) => {
+          const h = rnd();
+          c.mine(h, { cancel: true, ...opts });
+          ok(c.notSent(h).ok, what + ': recorded');
+          c.advance(3); await c.job();
+          ok(c.ns().state === 'needs_proof' && re.test(c.ns().reason || ''), what + ' → held (' + c.ns().reason + ')');
+          c.held(what);
+        };
+        await bad({ cancelTo: OTHER, nonce: null }, /not sent to the payout wallet itself/, 'a cancellation sent to another address');
+        await bad({ value: '0x1', nonce: null }, /moves ETH/, 'a cancellation that moves ETH');
+        await bad({ input: '0xdeadbeef', nonce: null }, /carries data/, 'a cancellation with data (a contract call)');
+        await bad({ status: '0x0', nonce: null }, /failed on the chain/, 'a failed cancellation');
+        const cancel = rnd();
+        c.mine(cancel, { cancel: true, nonce: 40 });
+        ok(c.notSent(cancel).ok, 'the right cancellation');
+        for (let i = 0; i < 8; i++) { c.advance(5); await c.job(); }
+        eq([c.ns().state, c.refunds(), c.balance()], ['refunded', 1, 5200], 'refunded with the right cancellation');
+        // After the refund the player's address is watched for 30 days.
+        c.mine(rnd(), { to: ADDR, cents: 1700, from: OTHER });
         c.advance(1); await c.job();
-        ok(/waiting to be mined/.test(rel().error || ''), 'a pending payout wallet transaction blocks the release');
-        c.n1.dropTx(pend);
+        ok(!c.w.manualPayout.lateTransfer && !payments.onHold(c.d, ALPHA.id), 'USDT from someone else\'s wallet is not a late payout');
+        const late = rnd();
+        c.mine(late, { to: ADDR, cents: 1700, nonce: 41 });
         c.advance(1); await c.job();
-        c.clock += 20 * 60000;
-        ok(/last Ethereum check/.test(rel().error || ''), 'the last check must be from the last 15 minutes');
+        ok((c.w.manualPayout.lateTransfer?.found || []).some((f) => f.txHash === late), 'a payout signed with a higher nonce and mined after the refund is detected');
+        ok(payments.onHold(c.d, ALPHA.id) && /payment hold/.test(cash.withdrawalProblem(c.d, U(c.d, ALPHA), 2000, { req: REQ, nowMs: Date.now() + 9 * DAY }) || ''), 'the player gets a payment hold: the refunded money cannot be withdrawn again');
+        ok((c.d.notifications || []).some((n) => n.userId === OWNER.id && /after a "not sent" refund/.test(n.title || '')) && (c.d.auditLog || []).some((e) => e.targetId === c.w.id && e.action === 'withdrawal_manual_late_transfer_after_refund'), 'the owners are alerted and it is audited');
         c.advance(1); await c.job();
-        c.held('before the release');
-        ok(rel().ok, 'released by owner review');
-        eq([c.w.status, c.refunds(), c.balance(), c.ns().state], ['failed', 1, 5200, 'released_by_owner'], 'refunded once');
-        ok((c.d.auditLog || []).some((e) => e.targetId === c.w.id && e.action === 'withdrawal_manual_not_sent_owner_release') && (c.d.notifications || []).some((n) => n.userId === OWNER.id && /without on-chain proof/.test(n.title || '')), 'audited, and the owners are alerted');
-        ok(rel().error, 'released once');
-        eq(await c.job(), 0, 'nothing left to check');
+        eq(c.d.finance.holds.filter((h) => h.userId === ALPHA.id && !h.releasedAt).length, 1, 'one hold, not one per check');
         books(c.d, 'A7');
         c.close();
       }
@@ -1134,7 +1210,10 @@ async function partB() {
       await ownerCode();
       const page = await get('owner', '/admin/finance');
       ok(page.body.includes(ADDR) && /Payouts to send/.test(page.body) && page.body.includes('17.00 USDT'), 'Admin → Finance lists the payout with the full address and the exact USDT amount');
-      ok(/Started|started/.test(msgOf(await post('owner', '/admin/finance/payouts/' + wd.id + '/start', {}))), 'owner starts the payout');
+      ok(/Do not send anything yet/.test(msgOf(await post('owner', '/admin/finance/payouts/' + wd.id + '/start', {}))), 'owner starts the payout and is told not to send yet');
+      ok(/preparing: do not send yet/.test((await get('owner', '/admin/finance')).body), 'Admin → Finance shows the payout as preparing, with no transaction form');
+      await waitFor(() => live().finance.withdrawals.find((x) => x.id === wd.id).manualPayout.phase === 'send', 15000, 'payout prepared');
+      ok(/with nonce <b>0<\/b>/.test((await get('owner', '/admin/finance')).body), 'once the nonce is stored, Admin → Finance shows what to send and with which nonce');
       ok(/no longer be cancelled/.test(msgOf(await post('alpha', '/wallet/withdrawals/' + wd.id + '/cancel', {}))), 'the player can no longer cancel it');
       // "Not sent" over HTTP: held without a proven cancellation, and no owner release in the first 24 hours.
       const nsMsg = msgOf(await post('owner', '/admin/finance/payouts/' + wd.id + '/fail', { reason: 'Checking the not sent flow first' }));
@@ -1142,7 +1221,8 @@ async function partB() {
       await waitFor(() => { const x = live().finance.withdrawals.find((y) => y.id === wd.id).manualPayout; return x.notSent?.state === 'needs_proof' && Number.isInteger(x.startNonce) && Number.isInteger(x.notSent.pendingSeen); }, 15000, 'not-sent check');
       const held = (await get('owner', '/admin/finance')).body;
       ok(/held \(no proven cancellation\)/.test(held) && /name="cancelTxHash"/.test(held) && /nonce 0 or higher/.test(held), 'Admin → Finance shows the held request, the cancellation field and the nonce it needs');
-      ok(/24 hours/.test(msgOf(await post('owner', '/admin/finance/payouts/' + wd.id + '/release', { confirm: 'I confirm no transaction for this payout can still be mined', reason: 'Nothing was ever signed for this payout' }))), 'no owner release in the first 24 hours');
+      const rel = await post('owner', '/admin/finance/payouts/' + wd.id + '/release', { confirm: 'I confirm no transaction for this payout can still be mined', reason: 'Nothing was ever signed for this payout' });
+      ok(rel.status >= 400 || !/Released/.test(msgOf(rel)), 'there is no owner release route');
       eq([live().finance.withdrawals.find((x) => x.id === wd.id).status, cashOf(live(), 'alpha').available], ['processing', 1600], 'nothing refunded');
       const hash = '0x' + crypto.randomBytes(32).toString('hex');
       ok(/Transaction recorded/.test(msgOf(await post('owner', '/admin/finance/payouts/' + wd.id + '/confirm', { txHash: hash, amountUsdt: '17.00', networkFee: '0.85', nonce: '0' }))), 'owner records the transaction hash (and its nonce)');
@@ -1160,7 +1240,7 @@ async function partB() {
       eq([wd.status, wd.payoutRef, wd.actualFeeCents, cashOf(d2, 'alpha').available], ['completed', hash, 85, 1600], 'paid and recorded; $16 left');
       ok((await get('alpha', '/wallet')).body.includes('https://etherscan.io/tx/' + hash), 'the player sees the transaction');
       eq(sjournal.balance(d2, 'payout:in_flight'), 0, 'nothing in flight');
-      eq((d2.auditLog || []).filter((e) => e.targetId === wd.id && /^withdrawal_manual_/.test(e.action)).map((e) => e.action).sort(), ['withdrawal_manual_claimed', 'withdrawal_manual_not_sent_requested', 'withdrawal_manual_started', 'withdrawal_manual_verified'], 'started, "not sent", claimed and verified are audited');
+      eq((d2.auditLog || []).filter((e) => e.targetId === wd.id && /^withdrawal_manual_/.test(e.action)).map((e) => e.action).sort(), ['withdrawal_manual_claimed', 'withdrawal_manual_not_sent_requested', 'withdrawal_manual_prepared', 'withdrawal_manual_started', 'withdrawal_manual_verified'], 'started, prepared, "not sent", claimed and verified are audited');
       sbooks(d2, 'Part B');
       ok(seconomy.position(d2).healthy, 'reserves still healthy');
     }

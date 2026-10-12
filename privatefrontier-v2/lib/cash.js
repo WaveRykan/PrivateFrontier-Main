@@ -499,9 +499,13 @@ async function reconcileUnknownQueued(loadDb, saveDb) {
 // Manual payouts need ETH_RPC_URL and PAYOUT_FROM_ADDRESS (lib/usdtCheck.js); without both they
 // cannot be switched on, started or completed. There is no checklist-only way to mark one paid.
 // 1. startManualPayout: an approved withdrawal becomes "processing" (money → payout:in_flight) so
-//    the player can no longer cancel it while the owner sends it. The address it goes to is the
-//    player's verified payout address, copied onto the withdrawal at this moment.
-// 2. The owner sends exactly payoutCents in USDT on Ethereum to that address from the payout wallet.
+//    the player can no longer cancel it. The address it goes to is the player's verified payout
+//    address, copied onto the withdrawal at this moment. Only one manual payout can be unresolved
+//    at a time (the payout wallet is shared, and its nonces must belong to one payout).
+// 2. It starts as "preparing": the payout job reads the payout wallet's nonce from every node
+//    (all must agree, with nothing waiting to be mined) and stores it (startNonce) before the owner
+//    is shown what to send. Only then the owner sends exactly payoutCents in USDT on Ethereum to that
+//    address from the payout wallet, with that nonce.
 // 3. confirmManualPayout records the owner's claim: the transaction hash (used once), the USDT
 //    amount (must equal the payout) and the network fee TokenBlox paid. A hash alone is not proof
 //    of payment: the payout job (verifyManualPayouts) reads the transaction from Ethereum and
@@ -515,14 +519,17 @@ async function reconcileUnknownQueued(loadDb, saveDb) {
 //    taken for good by another transaction (replaced or dropped) is rejected.
 // 4. failManualPayout ("not sent") only records a request. No node can prove that a transaction was
 //    never broadcast (it may be private, stuck or mined much later), so the money goes back to the
-//    player automatically only with a cancellation transaction: from the payout wallet, mined after
-//    the request, with a nonce at or above every nonce a payout attempt could have used
-//    (requiredCancelNonce: the wallet's next nonce when the payout started, every attempt's nonce,
+//    player only with a cancellation transaction: 0 ETH from the payout wallet to itself, no data,
+//    succeeded, mined after the request, with a nonce at or above every nonce a payout attempt
+//    could have used (requiredCancelNonce: the nonce stored before sending, every attempt's nonce,
 //    every nonce a node saw pending at the request), final with 12 confirmations, seen identically
 //    by every node (ETH_RPC_URL_2 when set), in two checks 5 minutes apart, 30 minutes after the
 //    request, with no USDT to the player since the request. A transfer stops it for good. Without a
-//    provable cancellation the money stays held until the owner's explicit review (releaseNotSent).
+//    provable cancellation the money stays held; there is no other way to return it.
 //    A claim being checked blocks "not sent" until it is rejected.
+// 5. For 30 days after a refund the payout job keeps looking for USDT reaching the player (a payout
+//    signed with a higher nonce than the cancellation could still be mined): if it appears, the
+//    owners are alerted and the player gets a payment hold (no withdrawals) until the owner reviews.
 // Every step is audited and raises a security event.
 const usdtCheck = require('./usdtCheck');
 const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
@@ -553,9 +560,13 @@ function startManualPayout(db, actor, withdrawalId) {
   const dest = (user?.payoutDestinations || []).find((d) => d.id === w.destinationId && d.verifiedAt && !d.removedAt && d.provider === 'manual_usdt');
   if (!dest) return { error: 'The player\'s payout address changed or is missing since this withdrawal was requested. Reject it (the money goes back to the player) and ask them to request again.' };
   if (eth.addressProblem(dest.account)) return { error: 'The saved address is not a valid Ethereum address. Reject this withdrawal.' };
+  // One unresolved manual payout at a time: they share the payout wallet and its nonces.
+  const busy = fin(db).withdrawals.find((x) => x.id !== w.id && x.status === 'processing' && x.manualPayout);
+  if (busy) return { error: 'Another manual payout (' + busy.id + ') is not resolved yet. Finish it first: it must be paid on Ethereum or refunded with a proven cancellation.' };
   markProcessing(db, w);
   w.payoutProvider = 'manual_usdt';
-  w.manualPayout = { address: dest.account, network: 'ethereum', asset: 'USDT', amountUsdt: (w.payoutCents / 100).toFixed(2), startedBy: actor.id, startedAt: now() };
+  // "preparing" until the payout job has stored the wallet's nonce; nothing may be sent before.
+  w.manualPayout = { address: dest.account, network: 'ethereum', asset: 'USDT', amountUsdt: (w.payoutCents / 100).toFixed(2), startedBy: actor.id, startedAt: now(), phase: 'preparing' };
   manualAudit(db, actor, 'started', w, { address: dest.account });
   return { ok: true, withdrawal: w };
 }
@@ -575,6 +586,7 @@ function confirmManualPayout(db, actor, withdrawalId, { txHash, amountUsdt, netw
   const c = manualCheck(db, actor, withdrawalId, 'processing'); if (c.error) return c;
   const w = c.w;
   if (!w.manualPayout) return { error: 'This payout was not started as a manual payout.' };
+  if (!sendable(w)) return { error: 'This payout is still being prepared: the payout wallet\'s nonce is read from Ethereum first. Do not send anything until the payout shows what to send.' };
   const hash = String(txHash || '').trim();
   if (!TX_HASH.test(hash)) return { error: 'Enter the transaction hash: 0x followed by 64 letters and digits.' };
   if (hashUsed(db, w, hash)) return { error: 'That transaction hash is already recorded for another payout.' };
@@ -598,6 +610,8 @@ function confirmManualPayout(db, actor, withdrawalId, { txHash, amountUsdt, netw
   manualAudit(db, actor, replaced ? 'claim_replaced' : 'claimed', w, { txHash: hash, networkFeeCents: feeCents, ...(nonceRaw ? { declaredNonce: Number(nonceRaw) } : {}), ...(replaced ? { replacedTxHash: replaced } : {}), ...(withdrawnNotSent ? { withdrewNotSentFrom: withdrawnNotSent.at } : {}) });
   return { ok: true, withdrawal: w, pending: true };
 }
+// Ready to send: the wallet's nonce is stored (older records without a phase count once it is).
+const sendable = (w) => Number.isInteger(w.manualPayout?.startNonce) && w.manualPayout.phase !== 'preparing';
 const attemptOf = (w, hash) => (w.manualPayout.attempts || []).find((a) => a.txHash.toLowerCase() === String(hash).toLowerCase());
 function rejectClaim(db, w, txHash, reason, detail = {}) {
   w.manualPayout.rejectedClaims = [...(w.manualPayout.rejectedClaims || []), { ...w.manualPayout.claim, rejectedAt: now(), reason }].slice(-10);
@@ -694,22 +708,30 @@ async function verifyManualPayouts(loadDb, saveDb, { nowMs = Date.now() } = {}) 
   const work = await security.serialize(async () => {
     const list = fin(loadDb()).withdrawals.filter((w) => w.status === 'processing' && w.manualPayout);
     return {
-      starts: list.filter((w) => !Number.isInteger(w.manualPayout.startNonce)).map((w) => w.id),
+      starts: list.filter((w) => !sendable(w)).map((w) => w.id),
+      watch: fin(loadDb()).withdrawals.filter((w) => w.status === 'failed' && w.manualPayout?.notSent?.refundedAt && !w.manualPayout.lateTransfer && Date.parse(w.manualPayout.notSent.refundedAt) > nowMs - WATCH_AFTER_REFUND_MS).map((w) => ({ id: w.id, address: w.manualPayout.address, payoutCents: w.payoutCents, sinceMs: Date.parse(w.createdAt) })),
       claims: list.filter((w) => w.manualPayout.claim?.txHash).map((w) => ({ id: w.id, txHash: w.manualPayout.claim.txHash, address: w.manualPayout.address, payoutCents: w.payoutCents, notBeforeMs: Date.parse(w.createdAt) })),
       notSent: list.filter((w) => !w.manualPayout.claim && w.manualPayout.notSent && !w.manualPayout.notSent.refundedAt).map((w) => ({ id: w.id, at: w.manualPayout.notSent.at, cancelTxHash: w.manualPayout.notSent.cancelTxHash || null, address: w.manualPayout.address, payoutCents: w.payoutCents, sinceMs: Date.parse(w.createdAt), requestedAtMs: Date.parse(w.manualPayout.notSent.at) }))
     };
   });
-  if (!work.starts.length && !work.claims.length && !work.notSent.length) return 0;
+  if (!work.starts.length && !work.claims.length && !work.notSent.length && !work.watch.length) return 0;
   const urls = usdtCheck.nodeUrls();
-  let nonces = null;
-  try { nonces = await usdtCheck.walletNonces(urls[0]); } catch {}
+  // The payout wallet as every node sees it; any failing node leaves it unknown (nothing is
+  // prepared and no claim is rejected as replaced this round).
+  let nonces = null, nonceProblem = '';
+  try { nonces = await usdtCheck.walletState(urls); } catch (err) { nonceProblem = 'Could not read the payout wallet from every Ethereum node: ' + String(err.message || err).replace(/https?:\/\/\S+/g, '[node]').slice(0, 160); }
+  const watchFound = [];
+  for (const x of work.watch) { try { const r = await usdtCheck.transfersAfterRefund({ ...x, nowMs }); if (r.found.length) watchFound.push([x, r.found]); } catch {} }
   const answers = [];
   for (const x of work.claims) {
     let result, info = null;
     try {
       const results = [];
       for (const url of urls) results.push(usdtCheck.check(await usdtCheck.fetchEvidence(x.txHash, url), x));
-      info = await usdtCheck.txInfo(x.txHash, urls[0]);
+      // The transaction as every node knows it: its nonce counts only when all nodes report the same.
+      const infos = [];
+      for (const url of urls) infos.push(await usdtCheck.txInfo(x.txHash, url));
+      info = infos.every((i) => i && i.nonce === infos[0].nonce && i.from === infos[0].from) ? { ...infos[0], blockNumber: infos.every((i) => i.blockNumber) ? infos[0].blockNumber : null } : (infos.some(Boolean) ? { ...infos.find(Boolean), nonce: null } : null);
       // Every node must verify the same thing; a rejection on any node rejects.
       result = results.find((r) => r.state === 'rejected') || (results.every((r) => r.state === 'verified') ? results[0] : results.find((r) => r.state === 'error') || results.find((r) => r.state !== 'verified') || results[0]);
     } catch (err) { result = { state: 'error', reason: 'Could not read the transaction: ' + String(err.message || err).slice(0, 200) }; }
@@ -733,7 +755,29 @@ async function verifyManualPayouts(loadDb, saveDb, { nowMs = Date.now() } = {}) 
     let n = 0;
     for (const id of work.starts) {
       const w = fin(db).withdrawals.find((y) => y.id === id);
-      if (w && w.status === 'processing' && w.manualPayout && !Number.isInteger(w.manualPayout.startNonce) && nonces) { w.manualPayout.startNonce = nonces.mined; w.manualPayout.startNonceAt = new Date(nowMs).toISOString(); n++; }
+      if (!w || w.status !== 'processing' || !w.manualPayout || sendable(w)) continue;
+      // Prepared only when every node agrees on the wallet's nonce with nothing waiting to be mined.
+      const problem = !nonces ? nonceProblem : !nonces.agree ? (nonces.nodes.some((x) => x.pending > x.mined) ? 'The payout wallet has a transaction waiting to be mined. Wait until it is mined (or replaced) before this payout can be prepared.' : 'The Ethereum nodes disagree about the payout wallet\'s nonce; waiting until they agree.') : '';
+      if (problem) { if (w.manualPayout.prepareProblem !== problem) { w.manualPayout.prepareProblem = problem; n++; } continue; }
+      Object.assign(w.manualPayout, { startNonce: nonces.mined, startNonceAt: new Date(nowMs).toISOString(), phase: 'send' });
+      delete w.manualPayout.prepareProblem;
+      manualAudit(db, null, 'prepared', w, { startNonce: nonces.mined, nodes: urls.length });
+      n++;
+    }
+    // A transfer recorded for any payout is that payout, not a late one. While another payout to
+    // the same address is open, its transaction may not be recorded yet: wait until it resolves.
+    const known = new Set(fin(db).withdrawals.flatMap((y) => { const mp = y.manualPayout || {}; return [mp.txHash, mp.claim?.txHash, ...(mp.attempts || []).map((a) => a.txHash), ...(mp.rejectedClaims || []).map((r) => r.txHash)]; }).filter(Boolean).map((h) => String(h).toLowerCase()));
+    for (const [x, all] of watchFound) {
+      const w = fin(db).withdrawals.find((y) => y.id === x.id);
+      if (!w || w.manualPayout?.lateTransfer) continue;
+      if (fin(db).withdrawals.some((y) => y.id !== w.id && y.status === 'processing' && y.manualPayout && String(y.manualPayout.address).toLowerCase() === String(w.manualPayout.address).toLowerCase())) continue;
+      const found = all.filter((f) => !known.has(String(f.txHash).toLowerCase()));
+      if (!found.length) continue;
+      w.manualPayout.lateTransfer = { at: new Date(nowMs).toISOString(), found };
+      require('./payments').hold(db, w.userId, 'USDT reached your payout address after withdrawal ' + w.id + ' was returned to you; the owner is checking it', null, 'review');
+      manualAudit(db, null, 'late_transfer_after_refund', w, { found });
+      require('./economy').alertOwners(db, 'finance_manual_payout_late_transfer', 'USDT went out after a "not sent" refund', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + ') was refunded, but USDT then reached the player: ' + found.map((f) => f.txHash).join(', ') + '. The player may have been paid twice. Their account is on a payment hold (no withdrawals) until you review it.');
+      n++;
     }
     for (const [x, result, info] of answers) if (applyManualCheck(db, x.id, x.txHash, result, { info, nonces })) n++;
     for (const [x, result] of evidence) if (applyNotSentCheck(db, x.id, x.at, result, nowMs)) n++;
@@ -760,31 +804,7 @@ function failManualPayout(db, actor, withdrawalId, reason, { cancelTxHash } = {}
   manualAudit(db, actor, previous ? 'not_sent_updated' : 'not_sent_requested', w, { cancelTxHash: w.manualPayout.notSent.cancelTxHash, ...(previous ? { previousState: previous.state } : {}) }, why);
   return { ok: true, withdrawal: w, pending: true, needsCancellation: !w.manualPayout.notSent.cancelTxHash };
 }
-// Owner review when a cancellation cannot be proven: the money stays held unless the owner, with
-// a two-step code (checked by the route), at least 24 hours after the request, with a fresh check
-// that found no transfer, types the sentence and gives a reason. Recorded as an owner release.
-const RELEASE_SENTENCE = 'I confirm no transaction for this payout can still be mined';
-const RELEASE_AFTER_MS = 24 * 3600000;
-function releaseNotSent(db, actor, withdrawalId, { reason, confirm } = {}, nowMs = Date.now()) {
-  const c = manualCheck(db, actor, withdrawalId, 'processing'); if (c.error) return c;
-  const w = c.w, ns = w.manualPayout?.notSent;
-  if (!ns || ns.refundedAt) return { error: 'Record "Not sent" first.' };
-  if (w.manualPayout.claim) return { error: 'A transaction is recorded for this payout and is being checked.' };
-  if (ns.state === 'blocked' || ns.lastState === 'sent') return { error: 'USDT already went to the player since the request. Record that transaction instead; nothing can be released.' };
-  if (nowMs - Date.parse(ns.at) < RELEASE_AFTER_MS) return { error: 'An owner release is possible 24 hours after the "not sent" request at the earliest. Until then the money stays held.' };
-  if (!ns.checkedAt || nowMs - Date.parse(ns.checkedAt) > 15 * 60000 || ns.state !== 'needs_proof') return { error: ns.state === 'waiting' ? 'The cancellation is still being confirmed on Ethereum; it refunds by itself once final.' : 'The last Ethereum check is missing or failed. Wait for a successful check (every minute) first.' };
-  if (ns.walletPending) return { error: 'The payout wallet still has transactions waiting to be mined. One of them could be this payout, so nothing can be released.' };
-  if (String(confirm || '').trim() !== RELEASE_SENTENCE) return { error: 'Type the sentence exactly: ' + RELEASE_SENTENCE };
-  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
-  if (why.length < 20) return { error: 'Explain why no payout can still be mined (at least 20 characters).' };
-  const r = applyPayoutResult(db, w, 'failed', 'manual');
-  if (r.error) return r;
-  const at = new Date(nowMs).toISOString();
-  Object.assign(ns, { state: 'released_by_owner', refundedAt: at, releasedBy: actor.id, releaseReason: why.slice(0, 300) });
-  Object.assign(w.manualPayout, { failedBy: actor.id, failedAt: at, failReason: ns.why });
-  manualAudit(db, actor, 'not_sent_owner_release', w, { cancelTxHash: ns.cancelTxHash || null, lastState: ns.lastState }, why);
-  require('./economy').alertOwners(db, 'finance_manual_payout_owner_release', 'A USDT payout was released without on-chain proof', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + ') was returned to the player by owner review, without a proven cancellation: ' + why);
-  return { ok: true, withdrawal: w };
-}
+// After a "not sent" refund, the payout job keeps watching the player's address this long.
+const WATCH_AFTER_REFUND_MS = 30 * 86400000;
 
-module.exports = { startManualPayout, confirmManualPayout, failManualPayout, releaseNotSent, RELEASE_SENTENCE, requiredCancelNonce, verifyManualPayouts, applyManualCheck, applyNotSentCheck, notSentWaitMs, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };
+module.exports = { startManualPayout, confirmManualPayout, failManualPayout, requiredCancelNonce, WATCH_AFTER_REFUND_MS, verifyManualPayouts, applyManualCheck, applyNotSentCheck, notSentWaitMs, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };

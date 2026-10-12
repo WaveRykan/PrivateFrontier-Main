@@ -27,10 +27,14 @@ const TRANSFER_TOPIC = '0x' + eth.keccak256('Transfer(address,address,uint256)')
 const MAINNET = '0x1';
 
 function rpcUrl() { return String(process.env.ETH_RPC_URL || '').trim(); }
+function secondUrl() { return String(process.env.ETH_RPC_URL_2 || '').trim(); }
 // https only; a local http endpoint is accepted outside production (tests).
+const urlOk = (u) => /^https:\/\/[^\s]+$/i.test(u) || (process.env.NODE_ENV !== 'production' && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(u));
+// ETH_RPC_URL_2 is optional, but once set it must be a valid, different node: a second node that is
+// set but unusable switches manual payouts off (fail closed) instead of being ignored.
 function configured() {
-  const u = rpcUrl();
-  return /^https:\/\/[^\s]+$/i.test(u) || (process.env.NODE_ENV !== 'production' && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(u));
+  const second = secondUrl();
+  return urlOk(rpcUrl()) && (!second || (urlOk(second) && second !== rpcUrl()));
 }
 // 12 is the floor: ETH_MIN_CONFIRMATIONS can only ask for more.
 const MIN_CONFIRMATIONS = 12;
@@ -45,7 +49,9 @@ function fromAddress() {
 // Manual payouts can be started, verified and refunded only when both are set.
 function ready() { return configured() && Boolean(fromAddress()); }
 function setupProblem() {
-  if (!configured()) return 'ETH_RPC_URL is not set to an https Ethereum mainnet node, so payouts cannot be verified on chain.';
+  if (!urlOk(rpcUrl())) return 'ETH_RPC_URL is not set to an https Ethereum mainnet node, so payouts cannot be verified on chain.';
+  if (secondUrl() && !urlOk(secondUrl())) return 'ETH_RPC_URL_2 is set but is not an https Ethereum node. Fix it or remove it; payouts stay off until then.';
+  if (secondUrl() && secondUrl() === rpcUrl()) return 'ETH_RPC_URL_2 is the same node as ETH_RPC_URL. Use a node from a second provider, or remove it.';
   if (!fromAddress()) return 'PAYOUT_FROM_ADDRESS is not set to a valid Ethereum address (TokenBlox\'s payout wallet).';
   return '';
 }
@@ -119,10 +125,8 @@ function check(ev, { txHash, address, payoutCents, notBeforeMs, from = fromAddre
 // every nonce a payout attempt could have used, with 12 confirmations, seen identically by every
 // configured node (ETH_RPC_URL, and ETH_RPC_URL_2 when set). Anything less keeps the money held for
 // the owner's explicit review.
-function nodeUrls() {
-  const ok = (u) => /^https:\/\/[^\s]+$/i.test(u) || (process.env.NODE_ENV !== 'production' && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(u));
-  return [rpcUrl(), String(process.env.ETH_RPC_URL_2 || '').trim()].filter((u, i) => u && (i === 0 || ok(u)));
-}
+// Every configured node (configured() has refused an unusable second one).
+function nodeUrls() { return configured() ? [rpcUrl(), secondUrl()].filter(Boolean) : []; }
 // Payout wallet nonces on one node: mined (latest), pending (its mempool) and final (as of the block
 // MIN confirmations back).
 async function walletNonces(url = rpcUrl(), minConf = minConfirmations()) {
@@ -138,12 +142,23 @@ async function walletNonces(url = rpcUrl(), minConf = minConfirmations()) {
   const n = (h) => { const v = hexNum(h); if (v === null) throw new Error('The node did not return the payout wallet\'s transaction count.'); return Number(v); };
   return { pending: n(pending), mined: n(mined), final: n(final), latest: Number(latest) };
 }
-// A transaction's sender and nonce (null when the node does not know it).
+// The payout wallet as every node sees it. Throws when any node fails (callers keep waiting):
+// mined and final are the lowest any node reports, pending the highest, and `agree` says whether
+// every node reports the same mined count with nothing waiting to be mined.
+async function walletState(urls = nodeUrls(), minConf = minConfirmations()) {
+  if (!urls.length) throw new Error('No Ethereum node is configured.');
+  const each = [];
+  for (const url of urls) each.push(await walletNonces(url, minConf));
+  const mined = Math.min(...each.map((n) => n.mined)), pending = Math.max(...each.map((n) => n.pending));
+  return { mined, pending, final: Math.min(...each.map((n) => n.final)), latest: Math.min(...each.map((n) => n.latest)), agree: each.every((n) => n.mined === each[0].mined && n.pending === n.mined), nodes: each };
+}
+// A transaction as the node knows it (null when it does not): sender, recipient, ETH value, input
+// data and nonce.
 async function txInfo(hash, url = rpcUrl()) {
   const t = await rpcAt(url, 'eth_getTransactionByHash', [hash]);
   if (!t) return null;
-  const nonce = hexNum(t.nonce);
-  return { from: String(t.from || '').toLowerCase(), nonce: nonce === null ? null : Number(nonce), blockNumber: t.blockNumber ? Number(hexNum(t.blockNumber)) : null };
+  const nonce = hexNum(t.nonce), value = hexNum(t.value || '0x0');
+  return { from: String(t.from || '').toLowerCase(), to: t.to ? String(t.to).toLowerCase() : null, value: value === null ? null : value.toString(), input: String(t.input || t.data || '0x').toLowerCase(), nonce: nonce === null ? null : Number(nonce), blockNumber: t.blockNumber ? Number(hexNum(t.blockNumber)) : null };
 }
 // USDT transfers to the player's address mined since `sinceMs`: from the payout wallet (any amount)
 // or exactly the payout amount (from anyone). The search starts `elapsed / 12 s` blocks back plus
@@ -190,7 +205,12 @@ async function notSentAt(url, { address, payoutCents, sinceMs, requestedAtMs, ca
   const tx = await txInfo(cancelTxHash, url);
   const receipt = await rpcAt(url, 'eth_getTransactionReceipt', [cancelTxHash]);
   if (!tx || !receipt || !receipt.blockNumber) return { state: tx ? 'waiting' : 'unproven', reason: tx ? 'The cancellation transaction is not mined yet.' : 'This node does not know the cancellation transaction.', nonces };
+  // The cancellation procedure: 0 ETH from the payout wallet to itself, no data, succeeded.
   if (tx.from !== from) return { state: 'unproven', invalid: true, reason: 'The cancellation transaction does not come from the payout wallet.', nonces };
+  if (tx.to !== from) return { state: 'unproven', invalid: true, reason: 'The cancellation transaction is not sent to the payout wallet itself (it must be 0 ETH from the payout wallet to the payout wallet).', nonces };
+  if (tx.value !== '0') return { state: 'unproven', invalid: true, reason: 'The cancellation transaction moves ETH; it must send 0 ETH.', nonces };
+  if (tx.input !== '0x') return { state: 'unproven', invalid: true, reason: 'The cancellation transaction carries data (a contract call); it must be a plain 0 ETH transfer.', nonces };
+  if (String(receipt.status).toLowerCase() !== '0x1') return { state: 'unproven', invalid: true, reason: 'The cancellation transaction failed on the chain; send it again.', nonces };
   if (tx.nonce === null) return { state: 'error', reason: 'The cancellation transaction\'s nonce could not be read.' };
   const block = await rpcAt(url, 'eth_getBlockByNumber', [receipt.blockNumber, false]), blockTime = hexNum(block?.timestamp), blockNumber = Number(hexNum(receipt.blockNumber));
   if (blockTime === null) return { state: 'error', reason: 'The cancellation block could not be read.' };
@@ -224,6 +244,19 @@ async function notSentEvidence(args) {
   const worst = answers.find((a) => a.state === 'error') || answers.find((a) => a.state === 'unproven') || answers.find((a) => a.state === 'waiting') || answers[0];
   return out(worst, { reason: (urls.length > 1 && answers.some((a) => a.state === 'proven') ? 'The Ethereum nodes disagree: ' : '') + worst.reason });
 }
+// After a refund: USDT from the payout wallet that still reaches the player's address since the
+// withdrawal request, on any node. Nodes that fail are counted, not trusted.
+async function transfersAfterRefund({ address, payoutCents, sinceMs, nowMs }) {
+  const found = [], errors = [];
+  for (const url of nodeUrls()) {
+    try {
+      const latest = Number(hexNum(await rpcAt(url, 'eth_blockNumber', [])));
+      // Only transfers from the payout wallet: a late payout can come only from there.
+      for (const f of await transfersSince(url, { address, payoutCents, sinceMs, nowMs, latest })) if (f.from === fromAddress() && !found.some((x) => x.txHash === f.txHash)) found.push(f);
+    } catch (err) { errors.push(String(err.message || err).replace(/https?:\/\/\S+/g, '[node]').slice(0, 200)); }
+  }
+  return { found, errors };
+}
 function formatUnits(units) { const s = units.toString().padStart(7, '0'); return s.slice(0, -6) + '.' + s.slice(-6).replace(/0{1,4}$/, ''); }
 
-module.exports = { configured, ready, setupProblem, fromAddress, minConfirmations, MIN_CONFIRMATIONS, fetchEvidence, check, nodeUrls, walletNonces, txInfo, notSentEvidence, USDT_CONTRACT, TRANSFER_TOPIC, topicFor };
+module.exports = { configured, ready, setupProblem, fromAddress, minConfirmations, MIN_CONFIRMATIONS, fetchEvidence, check, nodeUrls, walletNonces, walletState, txInfo, notSentEvidence, transfersAfterRefund, USDT_CONTRACT, TRANSFER_TOPIC, topicFor };
