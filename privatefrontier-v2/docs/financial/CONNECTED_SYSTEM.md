@@ -30,8 +30,8 @@ The two records are tied together, and the integrity check enforces it (`backing
 
 | Feature | Connected through | Tested by |
 |---|---|---|
-| Token purchase (provider) | `payments.createOrder` → provider event → `applyVerified` → instant `funded` or `funded_pending` | finance, economy, workflow, paydo |
-| PayDo | `lib/paydo.js`: invoice, IPN hint, API-confirmed event, reconciliation, settlement, refunds | paydo |
+| Token purchase (provider) | `payments.createOrder` → provider event → `applyVerified` → instant `funded` or `funded_pending` | finance, economy, workflow, plisio |
+| PayDo | **Removed** (owner decision, October 2026): Plisio is the only payment provider. Earlier PayDo orders stay readable and are never changed (`payments.RETIRED`) | paydo-removal |
 | Sandbox provider | `lib/sandbox.js`: signed `testpay` events through the same handler | workflow |
 | Paid gift cards | order → hashed and encrypted code → redemption moves the card's backing to the redeemer | economy, workflow |
 | Staff and owner gift cards | value set aside from business funds or a staff budget when created | giftcards, economy |
@@ -44,7 +44,7 @@ The two records are tied together, and the integrity check enforces it (`backing
 | Tips (VIP only) | `finance.transfer` (backing moves); one per request key; refused on a hold | economy, workflow |
 | Owner grants and staff budgets | business funds → `reserved:staff:<id>` → `staffGrant` | finance, workflow |
 | Withdrawals and payouts | reserved at once → review rules → processing saved before sending → verified answer | economy, workflow |
-| Refunds and chargebacks | take back what is left; shortfall → exposure, hold, alert | finance, economy, workflow, paydo |
+| Refunds and chargebacks | take back what is left; shortfall → exposure, hold, alert | finance, economy, workflow, plisio |
 | Reserves | settled money only ≥ obligations × 120% + chargeback reserve; `open()` closes cash features when short | economy, workflow |
 | PostgreSQL | every request's money changes in one SERIALIZABLE transaction before the JSON file | financepg |
 | Admin → Finance and Analytics | read the same ledger and journal; owner actions need a fresh two-step code | site, workflow |
@@ -78,7 +78,7 @@ The two records are tied together, and the integrity check enforces it (`backing
 
 `npm run verify` runs 17 suites, all passing:
 
-- `check`, `badwords`, `finance`, `economy` (31 groups), `paydo` (10 groups);
+- `check`, `badwords`, `finance`, `economy` (31 groups) (the `paydo` suite was removed with PayDo in October 2026);
 - `financepg`: real PostgreSQL 16, 8 scenarios plus a two-server race;
 - `v9`, `homepage`, `tournaments`, `giftcards`, `admin`, `progression`, `security`, `ledgerkey`, `clientip`;
 - `site`: 180 pages and 29 flows;
@@ -108,29 +108,14 @@ Tournament prize funding and PostgreSQL recovery are covered by `economy` and `f
 
 ## 5. Needs credentials or approval (external, deferred)
 
-### PayDo payments
+### PayDo payments (removed)
 
-The owner adds three values in the Railway environment variables (never in the repository):
-
-- `PAYDO_PUBLIC_KEY` and `PAYDO_SECRET_KEY` (Projects → project details);
-- `PAYDO_API_TOKEN` (Add new token).
-
-In the PayDo panel, the owner also:
-
-- sets the IPN URL to `https://<site>/api/payments/ipn/paydo`;
-- allows USD.
-
-Questions for PayDo:
-
-- Does the account's real settlement schedule match `PAYDO_SETTLE_DAYS`? It defaults to 7 days until PayDo confirms.
-- Are dispute and chargeback notifications available? They are not in the public API.
-- Can IPNs be signed?
-- Are these still the IPN addresses: 52.49.204.201 and 54.229.170.212?
-- Does PayDo approve this business model?
+PayDo was removed in October 2026 (owner decision): Plisio (BTC and USDT ERC-20) is the only
+payment provider, and Card shows as "Soon" in the Buy pop-up. `PAYDO_*` is no longer read.
 
 ### Other external items
 
-- **Payouts.** PayDo's public API only moves money to another PayDo wallet, and needs a libsodium-encrypted payload. A bank or card payout provider still has to be chosen. The adapter shape is ready in `cash.PAYOUTS` (`send` and `lookup`, verified webhooks).
+- **Payouts.** Paid by the owner by hand in USDT (ERC-20) or Bitcoin, each verified on its chain (`docs/financial/PLISIO.md`, `BTC_PAYOUTS.md`). No automatic payout provider is connected.
 - **Identity checks.** Only the sandbox identity check exists. A KYC vendor (for example Sumsub or Veriff) needs an account and keys.
 - **Kinguin.** No API is connected. The owner exports codes as CSV and activates the sold ones by hand. A live integration needs a Kinguin merchant account and their API documentation.
 - **Production PostgreSQL.** Set `FINANCE_DATABASE_URL`.
@@ -138,9 +123,8 @@ Questions for PayDo:
 
 ## 6. Not finished
 
-- Card or bank payouts: they depend on the payout provider above.
-- Live chargeback and dispute events for PayDo. The provider doesn't document them yet.
-- An HTTP test of PayDo through a real PayDo sandbox. The adapter is tested against a local stand-in built from PayDo's documentation, and no PayDo test credentials exist.
+- Card or bank payouts: no payout provider is connected (manual USDT and Bitcoin payouts only).
+- Card payments: no card provider is connected (PayDo was removed); Card shows as "Soon".
 
 ## 7. What the owner does next
 
@@ -149,7 +133,7 @@ Questions for PayDo:
    1. In Admin → Finance, set up two-step codes and pay business money in.
    2. Settle it from the Sandbox panel.
    3. Then, as players, buy Tokens, play a cash match, and withdraw.
-3. Create the PayDo credentials and ask PayDo the questions in section 5.
+3. (PayDo was removed; Plisio is the payment provider: see `PLISIO.md`.)
 4. Choose a payout provider and a KYC vendor.
 5. Decide on the legacy-Token review (`scripts/finance-legacy-review.js`).
 6. Only after approval: merge, deploy, and switch real money on.

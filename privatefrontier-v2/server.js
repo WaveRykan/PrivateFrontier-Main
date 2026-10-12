@@ -3026,7 +3026,7 @@ async function frontDoor(req, res) {
   const pathname = String(req.url || '').split('?')[0];
   // Payment provider webhooks come from the provider's servers (no browser, JSON body). They
   // are checked by signature instead (lib/payments.js), like the bot API is checked by key.
-  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/') || pathname === '/api/payments/ipn/paydo' || pathname === '/api/kinguin/webhook';
+  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/') || pathname === '/api/kinguin/webhook';
   const type = String(req.headers['content-type'] || '').toLowerCase();
   if (!isBot && !security.sameOriginRequest(req)) {
     security.strike(ip, 2);
@@ -3300,8 +3300,6 @@ setInterval(() => {
   // Manual BTC payouts: the BTC price, each claimed transaction and each "not sent" request, read
   // from two Bitcoin APIs (lib/btcPayout.js, lib/btcCheck.js). Never sends money.
   require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
-  // PayDo: confirm recorded notifications and unpaid invoices through PayDo's API (lib/paydo.js).
-  require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
   // Plisio: confirms crypto invoices through Plisio's API (lib/plisio.js); never sends money.
   require('./lib/plisio').sync(loadDb, saveDb).catch((err) => console.error('[plisio]', String(err && err.message || err).replace(/api_key=[^&\s]+/g, 'api_key=…')));
   // Kinguin gift cards: ECB rate, product data, placing and following orders, keys (lib/kinguin.js).

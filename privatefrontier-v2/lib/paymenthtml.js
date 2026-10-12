@@ -15,7 +15,7 @@ const STATUS = { created: 'Waiting for payment', captured: 'Paid, clearing', set
 // stays watched (a payment already sent is still credited), but it reads as cancelled.
 const statusOf = (o) => o.status === 'captured' && o.instant ? 'Paid' : o.status === 'created' && o.abandonedAt ? 'Cancelled by you' : STATUS[o.status] || o.status;
 // "Cancel this payment": the player can start again at once (lib/payments.js abandonOrder).
-const cancelForm = (o) => o.status === 'created' && !o.abandonedAt && ['plisio', 'paydo'].includes(o.provider) ? `<form method="post" action="/wallet/orders/${esc(o.id)}/cancel" class="order-cancel" data-confirm="Cancel this payment? If you already sent money to it, it is still added once it is confirmed. You can start a new payment straight away." data-confirm-label="Cancel payment"><button class="secondary" type="submit">Cancel this payment</button></form>` : '';
+const cancelForm = (o) => o.status === 'created' && !o.abandonedAt && o.provider === 'plisio' ? `<form method="post" action="/wallet/orders/${esc(o.id)}/cancel" class="order-cancel" data-confirm="Cancel this payment? If you already sent money to it, it is still added once it is confirmed. You can start a new payment straight away." data-confirm-label="Cancel payment"><button class="secondary" type="submit">Cancel this payment</button></form>` : '';
 
 // Crypto (Plisio) invoice details: what Plisio reported (coin, network, amounts, fee,
 // confirmations). Only the server's verified record is shown; Tokens are added only when
@@ -41,9 +41,8 @@ function orderPage(db, user, order, message = '') {
   return base.layout({ title: 'Order', user, active: 'wallet', body: `<main class="app-shell wallet-shell">${notice(message)}<section class="page-head"><div><div class="eyebrow">ORDER</div><h1>${esc(statusOf(order))}</h1><p class="muted">${esc(order.kind === 'capital' ? 'Business deposit' : order.kind === 'product' ? order.productName || 'Product' : money(order.tokens) + (order.kind === 'giftcard' ? ' gift card' : ' Tokens'))} · ${esc(order.id)}</p></div></section>
     <section class="panel"><div class="panel-body">
       <table class="sec-table order-total"><tbody><tr><td>Price</td><td>${usd(order.priceCents)}</td></tr>${order.surchargeCents ? `<tr><td>Payment fee</td><td>${usd(order.surchargeCents)}</td></tr>` : ''}${order.taxCents ? `<tr><td>Tax</td><td>${usd(order.taxCents)}</td></tr>` : ''}<tr><th>Total</th><th>${usd(order.totalCents || order.priceCents)}</th></tr></tbody></table>
-      ${order.provider === 'xsolla' ? '' : order.status === 'created' && order.abandonedAt ? '<p>You cancelled this payment. If you had already sent money to it, it is still added to your wallet once the payment provider confirms it. You can start a new payment from the wallet at any time.</p>' : order.status === 'created' ? '<p>We are waiting for the payment provider to confirm your payment. This page updates when it does; the browser saying "paid" is not enough on its own.</p>' : ''}
-      ${order.status === 'created' && !order.abandonedAt && order.provider === 'paydo' ? `<p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Continue to the secure payment page</a></p>` : ''}
-      ${order.status === 'created' && order.provider === 'xsolla' ? `<p>${esc(payments.xsollaDiscontinued(order.id))}</p><p><a class="button secondary" href="/support">Contact Support</a></p>` : ''}
+      ${payments.RETIRED[order.provider] ? '' : order.status === 'created' && order.abandonedAt ? '<p>You cancelled this payment. If you had already sent money to it, it is still added to your wallet once the payment provider confirms it. You can start a new payment from the wallet at any time.</p>' : order.status === 'created' ? '<p>We are waiting for the payment provider to confirm your payment. This page updates when it does; the browser saying "paid" is not enough on its own.</p>' : ''}
+      ${order.status === 'created' && payments.RETIRED[order.provider] ? `<p>${esc(payments.discontinued(order))}</p><p><a class="button secondary" href="/support">Contact Support</a></p>` : ''}
       ${order.provider === 'plisio' ? cryptoPanel(order) : ''}
       ${order.status === 'created' && sandboxOn && order.provider === 'testpay' ? `<div class="sandbox-pay"><p><b>Sandbox:</b> no real money moves. The test provider sends a signed payment event to TokenBlox, exactly like a real provider would.</p><form method="post" action="/wallet/orders/${esc(order.id)}/sandbox" class="fin-inline"><button class="primary" type="submit" name="action" value="pay">Pay ${usd(order.totalCents || order.priceCents)} with a test card</button><button class="secondary" type="submit" name="action" value="fail">Decline the test payment</button></form></div>` : ''}
       ${order.kind === 'tokens' && order.status === 'captured' ? `<p>${order.instant ? 'Your Tokens are in your wallet and ready to use.' : 'Your Tokens are in your wallet as "clearing" and become usable when the payment settles.'}</p>` : ''}
@@ -55,8 +54,8 @@ function orderPage(db, user, order, message = '') {
 // The player's own purchases, newest first, with what TokenBlox knows about each payment. Opened
 // from the checkout pop-up when a payment page did not open, so the player can see whether an
 // order is still waiting for payment (or was paid) before starting another one.
-// 'xsolla' stays here only to name orders made before Xsolla was removed.
-const METHOD = { xsolla: 'Card (Xsolla)', plisio: 'Crypto (Plisio)', paydo: 'PayDo', testpay: 'Test provider' };
+// 'xsolla' and 'paydo' stay here only to name orders made before they were removed.
+const METHOD = { xsolla: 'Card (Xsolla)', plisio: 'Crypto (Plisio)', paydo: 'Card (PayDo)', testpay: 'Test provider' };
 function ordersPage(db, user) {
   const plisio = require('./plisio');
   const mine = (db.finance?.orders || []).filter((o) => o.userId === user.id && ['tokens', 'giftcard', 'product'].includes(o.kind)).slice().reverse().slice(0, 25);

@@ -20,7 +20,6 @@ function applyNonce(html, nonce) {
 // Only providers that are switched on (their credentials set) are listed.
 function checkoutOrigins() {
   const out = [];
-  try { const paydo = require('./paydo'); if (paydo.configured()) out.push(new URL(paydo.config().checkoutBase).origin); } catch {}
   // Plisio invoices live on plisio.net or a subdomain (lib/plisio.js checks the invoice address).
   try { if (require('./plisio').configured()) out.push('https://plisio.net', 'https://*.plisio.net'); } catch {}
   return out;

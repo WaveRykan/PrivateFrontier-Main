@@ -363,7 +363,7 @@ function paymentsPanels(db, user, owner, lock) {
   const orderRows = orders.map((o) => {
     const card = o.giftCardId ? (db.giftCards || []).find((c) => c.id === o.giftCardId) : null;
     const override = owner && card && !(card.redemptions || []).length && !card.disabledAt ? `<form class="fin-inline" method="post" action="/admin/finance/giftcards/${esc(card.id)}/extra" data-confirm="Add value beyond what was paid? The extra is paid from available business funds and recorded permanently." data-confirm-tone="danger"><input type="number" name="totalTokens" min="0.01" step="0.01" placeholder="Total Tokens" aria-label="Total Tokens on the card"${lock}><input name="reason" placeholder="Reason" minlength="10" maxlength="300" aria-label="Reason"${lock}><label class="check-inline"><input type="checkbox" name="acknowledge" value="1"${lock}> ${esc(giftcards.OVERRIDE_TEXT)}</label><button class="danger small" type="submit"${lock}>Add value</button></form>` : '';
-    return `<tr><td>${t(o.createdAt)}</td><td>@${esc(player(db, o.userId)?.username || '?')}</td><td>${o.kind === 'giftcard' ? 'Gift card' + (card ? ' ••••' + esc(card.last4) : '') : o.kind === 'capital' ? 'Business deposit' : o.kind === 'product' ? esc(o.productName || 'Product') : 'Tokens'}</td><td>${esc(money(o.tokens))}${card && Number(card.extraCents || card.promoExtraCents) > 0 ? `<small>+ ${esc(money(card.extraCents || card.promoExtraCents))} extra (business-funded)</small>` : ''}</td><td>${usd(o.priceCents)}</td><td>${esc(o.provider)}</td><td><span class="fin-status fin-status-${esc(STATUS_TONE[o.status] || 'waiting')}">${esc(o.status.replace(/_/g, ' '))}</span>${o.refundRequest ? `<small>Refund ${esc(o.refundRequest.status)}${o.refundRequest.error ? ': ' + esc(o.refundRequest.error) : ''}</small>` : ''}${override}${owner && o.provider === 'paydo' && ['captured', 'settled', 'cleared'].includes(o.status) && (!o.refundRequest || o.refundRequest.status === 'refused') ? `<form class="fin-inline" method="post" action="/admin/finance/orders/${esc(o.id)}/refund" data-confirm="Refund this payment through the payment provider? The Tokens are taken back as far as the player still has them." data-confirm-tone="danger"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" aria-label="Refund reason" required${lock}><button class="danger small" type="submit"${lock}>Refund</button></form>` : ''}</td></tr>`;
+    return `<tr><td>${t(o.createdAt)}</td><td>@${esc(player(db, o.userId)?.username || '?')}</td><td>${o.kind === 'giftcard' ? 'Gift card' + (card ? ' ••••' + esc(card.last4) : '') : o.kind === 'capital' ? 'Business deposit' : o.kind === 'product' ? esc(o.productName || 'Product') : 'Tokens'}</td><td>${esc(money(o.tokens))}${card && Number(card.extraCents || card.promoExtraCents) > 0 ? `<small>+ ${esc(money(card.extraCents || card.promoExtraCents))} extra (business-funded)</small>` : ''}</td><td>${usd(o.priceCents)}</td><td>${esc(o.provider)}</td><td><span class="fin-status fin-status-${esc(STATUS_TONE[o.status] || 'waiting')}">${esc(o.status.replace(/_/g, ' '))}</span>${o.refundRequest ? `<small>Refund ${esc(o.refundRequest.status)}${o.refundRequest.error ? ': ' + esc(o.refundRequest.error) : ''}</small>` : ''}${override}</td></tr>`;
   }).join('') || '<tr><td colspan="7" class="sec-empty">No orders yet. Purchases open only when real money is switched on.</td></tr>';
   const exposures = (db.finance?.exposures || []).filter((x) => !x.resolvedAt);
   return `<section class="panel" id="packages"><div class="panel-head"><div><h3>Token packages</h3><span>1 Token = $1 of value. The smallest package is 5 Tokens. A price may be above the Tokens' value: $1 per Token is set aside as backing (owed to the player, never profit); only the rest is TokenBlox's margin, before provider fees and taxes. Other package prices are only changed by you.</span></div></div><div class="panel-body">
@@ -396,20 +396,26 @@ function sandboxPanel(db, owner, lock) {
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Payout</th><th>Status</th><th>Provider answer</th></tr></thead><tbody>${payoutRows}</tbody></table></div></div></section>`;
 }
 
-// Payment providers: what is configured (never the credentials themselves) and the webhook
-// addresses to give each provider. Xsolla was removed (October 2026); orders it made before are
-// listed here read-only, for the books.
+// Payment providers: what is configured (never the credentials themselves) and the callback
+// address to give Plisio, the only payment provider. Xsolla and PayDo were removed (October 2026);
+// orders they made before are listed here read-only, for the books.
 function providersPanel(db, owner, lock) {
-  const paydo = require('./paydo');
+  const plisio = require('./plisio');
   const site = String(process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '') || '<PUBLIC_URL>';
-  const old = (db.finance?.orders || []).filter((o) => o.provider === 'xsolla');
-  const byStatus = old.reduce((m, o) => { m[o.status] = (m[o.status] || 0) + 1; return m; }, {});
-  const unsettled = old.filter((o) => o.status === 'captured');
+  const NAME = { xsolla: 'Xsolla', paydo: 'PayDo' };
+  const retired = Object.keys(NAME).map((p) => {
+    const old = (db.finance?.orders || []).filter((o) => o.provider === p);
+    if (!old.length) return '';
+    const byStatus = old.reduce((m, o) => { m[o.status] = (m[o.status] || 0) + 1; return m; }, {});
+    const unsettled = old.filter((o) => o.status === 'captured');
+    return `<p class="muted">${NAME[p]} is no longer a payment provider: nothing can be bought or confirmed through it. ${old.length} earlier ${NAME[p]} order(s) are kept as they were for the books (${Object.entries(byStatus).map(([k, n]) => esc(k) + ' ' + n).join(', ')})${unsettled.length ? '; ' + unsettled.length + ' captured payment(s), ' + usd(unsettled.reduce((sum, o) => sum + Number(o.totalCents || o.priceCents), 0)) + ', were never settled and stay as clearing money' : ''}.</p>`;
+  }).join('');
   return `<section class="panel" id="providers"><div class="panel-head"><div><h3>Payment providers</h3><span>Credentials live only in the server's environment variables. Nothing here shows them.</span></div></div><div class="panel-body">
     <div class="table-wrap"><table class="sec-table"><thead><tr><th>Provider</th><th>Status</th></tr></thead><tbody>
-      <tr><td>PayDo</td><td>${paydo.configured() ? 'configured' : 'not configured'} · IPN <code>${esc(site)}/api/payments/ipn/paydo</code></td></tr>
+      <tr><td>Plisio (crypto: BTC, USDT ERC-20)</td><td>${plisio.live() ? 'live for players' : plisio.enabled() ? 'owner live test only' : plisio.configured() ? 'configured, not switched on (PLISIO_PUBLIC)' : 'not configured'} · callbacks <code>${esc(site)}/api/payments/webhook/plisio?json=true</code></td></tr>
+      <tr><td>Card and other methods</td><td>Soon (no card provider is connected)</td></tr>
     </tbody></table></div>
-    ${old.length ? `<p class="muted">Xsolla is no longer a payment provider: nothing can be bought or confirmed through it. ${old.length} earlier Xsolla order(s) are kept as they were for the books (${Object.entries(byStatus).map(([k, n]) => esc(k) + ' ' + n).join(', ')})${unsettled.length ? '; ' + unsettled.length + ' captured payment(s), ' + usd(unsettled.reduce((sum, o) => sum + Number(o.totalCents || o.priceCents), 0)) + ', were never settled and stay as clearing money' : ''}.</p>` : ''}
+    ${retired}
   </div></section>`;
 }
 

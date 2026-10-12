@@ -50,7 +50,7 @@ The price comes from public exchange tickers (Coinbase and Kraken by default). T
    - It must be a Bitcoin mainnet address with a valid checksum: `bc1q…`, `bc1p…`, `1…` or `3…`.
    - Testnet, other networks, mixed-case and newer address kinds are refused.
    - The payout wallet itself cannot be used.
-   - Switching between USDT and Bitcoin is a change of payout method, so the usual 72-hour pause applies.
+   - Switching between USDT and Bitcoin is a change of payout method, so the usual 10-minute pause applies.
 2. **Quote.** The withdraw form shows, before the player confirms:
    - the $2 + 5% fee (unchanged);
    - the dollar payout;

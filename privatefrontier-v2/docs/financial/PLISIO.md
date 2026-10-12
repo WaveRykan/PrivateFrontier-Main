@@ -282,9 +282,10 @@ for the launch checklist, and nothing can be started, marked paid or refunded.
 
 - **The player's address:** Wallet → Real Money → payout address, typed twice. It must be an
   Ethereum address (0x + 40 hex); a mixed-case address must pass its EIP-55 checksum (a typo is
-  refused). The change cooldown (72 hours after a change) applies as before.
-- **The request:** the existing withdrawal rules apply unchanged (minimum, limits, new-account
-  wait, holds, risk review, payment holds, country rules, terms). The money is reserved at once.
+  refused). Withdrawals pause for 10 minutes after the address is changed (a first address can be
+  used at once).
+- **The request:** the existing withdrawal rules apply (minimum, limits, holds, risk review,
+  payment holds, country rules, terms; no waiting time for new accounts). The money is reserved at once.
   The player sees the fee ($2 + 5%) and the USDT amount they receive before confirming.
 - **Payouts to send** (Admin → Finance, owner + two-step code):
   1. **Start payout:** the withdrawal becomes "being sent"; the player can no longer cancel it.

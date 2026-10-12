@@ -2,8 +2,9 @@
 // Card-testing protection (owner review, October 2026). People who test stolen cards open many
 // card checkouts, from one account or many accounts on one network, and most attempts are
 // declined. Each card checkout also costs TokenBlox with the provider. So card payment providers
-// (PayDo and a future Whop; Xsolla was removed) have limits that crypto (Plisio) does not need. Retrying a
-// Plisio purchase stays unlimited.
+// have limits that crypto (Plisio) does not need. Retrying a Plisio purchase stays unlimited.
+// No card provider is connected today (Xsolla and PayDo were removed; Card shows as "Soon"), so
+// these limits apply to nothing until a card provider is added to CARD_PROVIDERS.
 //
 // A "card checkout" is a new payment session at a card provider: GET /wallet/orders/:id/pay
 // creating a Pay Station token or an invoice. Reopening one that is still valid creates nothing
@@ -23,7 +24,7 @@
 // A refusal costs nothing and says so, and points to crypto, which these limits do not touch.
 const crypto = require('crypto');
 
-const CARD_PROVIDERS = new Set(['paydo', 'whop']);
+const CARD_PROVIDERS = new Set();
 const HOUR = 3600000, DAY = 24 * HOUR;
 const CARD = {
   userPerHour: 5, userPerDay: 10,

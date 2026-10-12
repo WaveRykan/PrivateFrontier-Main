@@ -549,7 +549,7 @@ Each phase is its own pull request. Each one keeps every existing feature and ba
 | Starting balance | **0 Tokens and $0** for every new account; no registration, Discord, Bloxlink or referral bonus | `server.js` (no credit at sign-up or owner seed), `normalizeDb` forces `startingTestBalanceCents = 0`; the referral reward (default 0) is owner-only |
 | Clearing and holds | Purchases clear after **at least 7 days**; new winnings hold **at least 3 days**; suspicious winnings until a review | floors in `financeAdmin.settings` |
 | Fees | Cash-match fee 10%; Token-match fees unchanged; ~~TokenBlox withdrawal fee 0%~~ **replaced by $2 + 5% (see 18d)**; fees shown before confirming | `cashFeePercent`, `withdrawFeeFixedCents`, `withdrawFeePercent` |
-| Withdrawals | $20 minimum and $100 maximum per request; 1 request per 24 h; $100 a day, $300 a week, $1,000 a month; 1 pending; 7-day new-account wait; 72-hour cooldown after a payout method change | `financeAdmin.DEFAULTS`, floors, `cash.withdrawalProblem` |
+| Withdrawals | $20 minimum and $100 maximum per request; 1 request per 24 h; $100 a day, $300 a week, $1,000 a month; 1 pending; no new-account wait and a 10-minute pause after a payout address change (owner decision, October 2026) | `financeAdmin.DEFAULTS`, floors, `cash.withdrawalProblem` |
 | Reserves | **120%** minimum coverage plus a 10% chargeback reserve | `reserveMinPercent` (floor 120), `chargebackReservePercent` |
 | Manual payouts | **Disabled**: there is no code path that marks a payout paid without a verified provider confirmation | `cash.applyPayoutResult` (provider sources only) |
 | Database | PostgreSQL before any real money | `lib/financeStore.js` (phase G1) |
@@ -568,7 +568,7 @@ These replace the earlier decisions where they differ. Earlier sections are kept
 | Booking a sale | $1 per Token is backing owed to the player (never profit); the rest is `revenue:token_markup`, shown to buyers as the package fee | `payments.backingCents`, `markupCents`, `packageFeeCents` |
 | Withdrawals | Minimum $20 (floor); fee **$2 + 5%** of the amount, rounded half up ($20 → $3 fee, $17 paid); shown live before confirming; the server refuses a payout that differs from what the player confirmed | `economy.withdrawalQuote`, `/wallet/withdraw` (`quotedPayoutCents`) |
 | Payout provider cost | Paid by TokenBlox from the fee (`expense:provider_fees`); a payout that costs more than its fee alerts the owner | `cash.applyPayoutResult` (`feeModel: 'platform_v1'`) |
-| Identity checks | **No KYC** for withdrawals. Kept: risk review, payment holds, limits, new-account wait, payout-method cooldown, country blocks, terms | `cash.withdrawalProblem` |
+| Identity checks | **No KYC** for withdrawals. Kept: risk review, payment holds (re-checked when a payout starts), limits, payout-address pause, country blocks, terms | `cash.withdrawalProblem` |
 | Match fee | 10% of the prize pool (unchanged: $10 + $10 → $18 winner, $2 TokenBlox) | `cashFeePercent` |
 | Launch checklist | Removed: lawyer approval, written provider approval, "identity and sanctions checks are connected". Kept: Token price, reserves, live payment provider, connected payout provider, cash country, PostgreSQL, two-step codes | `financeAdmin.launchChecklist`, `tokenSalesChecklist` |
 | Taxes | Each rule says who charges it: `provider_included` / `provider_added` (the provider as merchant of record: never added again by TokenBlox) or `tokenblox_added`. No rate is ever assumed | `economy.taxFor`, Admin → Finance → Taxes |

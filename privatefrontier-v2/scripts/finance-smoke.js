@@ -334,7 +334,7 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
 // approval tick since October 2026: the provider's own live credentials are the gate), PostgreSQL, Cloudflare countries, an allowed country and the owner's two-step codes.
 (function tokenSalesNeedEveryCondition() {
   const db = ownerSeed();
-  const keys = ['PAYDO_PUBLIC_KEY', 'PAYDO_SECRET_KEY', 'PAYDO_API_TOKEN', 'TESTPAY_WEBHOOK_SECRET', 'TRUST_PROXY', 'CF_EDGE_SECRET'];
+  const keys = ['PLISIO_SECRET_KEY', 'PUBLIC_URL', 'PLISIO_PUBLIC', 'PLISIO_OWNER_TEST', 'TESTPAY_WEBHOOK_SECRET', 'TRUST_PROXY', 'CF_EDGE_SECRET'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const fstore = require('../lib/financeStore'), realStatus = fstore.status;
   const open = () => fa.tokenSalesChecklist(db).filter((c) => !c.ok).map((c) => c.key);
@@ -347,8 +347,11 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
     Object.assign(process.env, { TESTPAY_WEBHOOK_SECRET: 't'.repeat(24) });
     assert.ok(open().includes('provider'), 'the test provider is not a live provider');
     delete process.env.TESTPAY_WEBHOOK_SECRET;
-    Object.assign(process.env, { PAYDO_PUBLIC_KEY: 'p'.repeat(24), PAYDO_SECRET_KEY: 's'.repeat(24), PAYDO_API_TOKEN: 'a'.repeat(24) });
-    assert.ok(!open().includes('provider'), 'a provider with live credentials counts');
+    // Plisio (the only payment provider) in public mode is live; its settlement limit is then a condition.
+    Object.assign(process.env, { PLISIO_SECRET_KEY: 'p'.repeat(24), PUBLIC_URL: 'https://tokenblox.example', PLISIO_PUBLIC: '1' });
+    assert.ok(!open().includes('provider'), 'a provider with live credentials counts (Plisio, public mode)');
+    assert.ok(open().includes('plisio_settlement'), 'with Plisio live, its settlement limit must be set above $0');
+    db.settings.finance = { ...(db.settings.finance || {}), plisioHeldCapCents: 100000 };
     db.settings.countries = { byCountry: { IL: { token_purchase: true } } };
     Object.assign(process.env, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: 'e'.repeat(32) });
     owner(db).mfa = { enabledAt: new Date().toISOString(), secret: 'x' };
