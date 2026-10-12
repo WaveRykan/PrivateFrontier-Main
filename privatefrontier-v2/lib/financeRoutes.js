@@ -163,10 +163,10 @@ async function handle(ctx) {
   if (mPay) {
     const cash = require('./cash'), [, wid, act] = mPay;
     const r = act === 'start' ? cash.startManualPayout(db, auth.user, wid)
-      : act === 'confirm' ? cash.confirmManualPayout(db, auth.user, wid, { txHash: body.txHash, amountUsdt: body.amountUsdt, networkFee: body.networkFee, checks: body })
+      : act === 'confirm' ? cash.confirmManualPayout(db, auth.user, wid, { txHash: body.txHash, amountUsdt: body.amountUsdt, networkFee: body.networkFee })
         : cash.failManualPayout(db, auth.user, wid, body.reason);
     if (!r.error) saveDb(db);
-    const done = { start: 'Payout started: the player can no longer cancel it. Send exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT on Ethereum (ERC-20) to the address shown, then confirm it with the transaction hash.', confirm: r.pending ? 'Transaction recorded. The payout is marked paid once the payout check finds it on Ethereum (successful, exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT to the player\'s address, ' + require('./usdtCheck').minConfirmations() + ' confirmations). It is checked every minute.' : 'Payout recorded as checked by you on Etherscan. The player was told.', fail: 'Recorded as not sent. The money is back in the player\'s available Real Money.' }[act];
+    const done = { start: 'Payout started: the player can no longer cancel it. Send exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT on Ethereum (ERC-20) to the address shown, then confirm it with the transaction hash.', confirm: 'Transaction recorded. The payout is marked paid once the payout check finds it on Ethereum (successful, exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT from the payout wallet to the player\'s address, ' + require('./usdtCheck').minConfirmations() + ' confirmations). It is checked every minute.', fail: '"Not sent" recorded. The money goes back to the player only after the payout check confirms on Ethereum that nothing was sent (at the earliest ' + Math.round(cash.notSentWaitMs() / 60000) + ' minutes from now).' }[act];
     return back(r.error || done, '#payouts');
   }
 

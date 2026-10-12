@@ -1,19 +1,24 @@
 // Proof of a manual USDT (ERC-20) payout (lib/cash.js confirmManualPayout).
 //
 // A transaction hash alone proves nothing: it can belong to a failed transaction, another token,
-// another address or another amount. With ETH_RPC_URL set (an Ethereum mainnet JSON-RPC
-// endpoint, for example from Infura or Alchemy; it may contain an API key, so it is never logged
-// or shown), the payout job reads the transaction's receipt and block and marks the payout paid
-// only when all of these hold:
+// another address or another amount. Manual payouts therefore need both (owner decision, October
+// 2026; there is no checklist-only way to mark a payout paid):
+//   - ETH_RPC_URL: an Ethereum mainnet JSON-RPC endpoint (https; for example from Infura or
+//     Alchemy). It may contain an API key, so it is never logged or shown.
+//   - PAYOUT_FROM_ADDRESS: TokenBlox's payout wallet. Payouts must come from it.
+// The payout job reads the transaction's receipt and block and marks the payout paid only when all
+// of these hold:
 //   - the node is Ethereum mainnet (eth_chainId 0x1);
 //   - the receipt is for this hash and its status is success (0x1);
 //   - Transfer events of the USDT contract (0xdAC17F958D2ee523a2206206994597C13D831ec7, 6 decimals)
 //     to the player's payout address add up to exactly the payout (cents × 10,000 units);
-//   - when PAYOUT_FROM_ADDRESS is set, every one of those transfers comes from that address;
+//   - every one of those transfers comes from PAYOUT_FROM_ADDRESS;
 //   - the block is not older than the withdrawal request;
-//   - it has at least ETH_MIN_CONFIRMATIONS confirmations (default 12).
+//   - it has at least ETH_MIN_CONFIRMATIONS confirmations (never fewer than 12).
 // A transaction that is not found or not confirmed enough yet stays pending; one that breaks a rule
-// is rejected and never pays out. Network calls happen only in the payout job, never in a request.
+// is rejected and never pays out. Before a "not sent" refund, sentSince() checks that the payout
+// wallet has no transaction waiting to be mined and that no USDT went to the player's address since
+// the request. Network calls happen only in the payout job, never in a request.
 const eth = require('./eth');
 
 const USDT_CONTRACT = '0xdac17f958d2ee523a2206206994597c13d831ec7';
@@ -27,13 +32,22 @@ function configured() {
   const u = rpcUrl();
   return /^https:\/\/[^\s]+$/i.test(u) || (process.env.NODE_ENV !== 'production' && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(u));
 }
+// 12 is the floor: ETH_MIN_CONFIRMATIONS can only ask for more.
+const MIN_CONFIRMATIONS = 12;
 function minConfirmations() {
   const n = Number(process.env.ETH_MIN_CONFIRMATIONS);
-  return Number.isInteger(n) && n >= 1 && n <= 1000 ? n : 12;
+  return Number.isInteger(n) && n >= MIN_CONFIRMATIONS && n <= 1000 ? n : MIN_CONFIRMATIONS;
 }
 function fromAddress() {
   const a = String(process.env.PAYOUT_FROM_ADDRESS || '').trim();
   return a && !eth.addressProblem(a) ? a.toLowerCase() : '';
+}
+// Manual payouts can be started, verified and refunded only when both are set.
+function ready() { return configured() && Boolean(fromAddress()); }
+function setupProblem() {
+  if (!configured()) return 'ETH_RPC_URL is not set to an https Ethereum mainnet node, so payouts cannot be verified on chain.';
+  if (!fromAddress()) return 'PAYOUT_FROM_ADDRESS is not set to a valid Ethereum address (TokenBlox\'s payout wallet).';
+  return '';
 }
 const topicFor = (address) => '0x' + '0'.repeat(24) + String(address).slice(2).toLowerCase();
 const hexNum = (h) => (typeof h === 'string' && /^0x[0-9a-f]+$/i.test(h) ? BigInt(h) : null);
@@ -65,6 +79,8 @@ async function fetchEvidence(txHash) {
 
 // { state: 'verified' | 'pending' | 'rejected' | 'error', reason, detail }
 function check(ev, { txHash, address, payoutCents, notBeforeMs, from = fromAddress(), minConf = minConfirmations() }) {
+  if (!from) return { state: 'error', reason: 'PAYOUT_FROM_ADDRESS is not set, so the sender cannot be checked.' };
+  minConf = Math.max(MIN_CONFIRMATIONS, Number(minConf) || 0);
   if (!ev || String(ev.chainId).toLowerCase() !== MAINNET) return { state: 'error', reason: 'ETH_RPC_URL is not an Ethereum mainnet node (chain ' + String(ev?.chainId) + ').' };
   const r = ev.receipt;
   if (!r) return { state: 'pending', reason: 'The transaction is not on the chain yet (or the hash is wrong).' };
@@ -89,11 +105,55 @@ function check(ev, { txHash, address, payoutCents, notBeforeMs, from = fromAddre
   detail.from = [...new Set(usdt.map((l) => '0x' + String(l.topics[1]).slice(-40).toLowerCase()))];
   const expected = BigInt(payoutCents) * USDT_UNITS_PER_CENT;
   if (units !== expected) return { state: 'rejected', reason: 'The transaction sent ' + formatUnits(units) + ' USDT; the payout is ' + formatUnits(expected) + ' USDT.', detail };
-  if (from && detail.from.some((f) => f !== from)) return { state: 'rejected', reason: 'The USDT did not come from the payout wallet (PAYOUT_FROM_ADDRESS).', detail };
+  if (detail.from.some((f) => f !== from)) return { state: 'rejected', reason: 'The USDT did not come from the payout wallet (PAYOUT_FROM_ADDRESS).', detail };
   if (Number(blockTime) * 1000 < notBeforeMs) return { state: 'rejected', reason: 'The transaction is older than the withdrawal request, so it cannot be this payout.', detail };
   if (detail.confirmations < minConf) return { state: 'pending', reason: 'Waiting for confirmations (' + detail.confirmations + ' of ' + minConf + ').', detail };
   return { state: 'verified', reason: 'Verified on Ethereum: ' + formatUnits(units) + ' USDT to the payout address, ' + detail.confirmations + ' confirmations.', detail };
 }
+// Before a "not sent" refund: is any USDT on its way to, or already at, the player's address?
+//   wait  - the payout wallet has a transaction that is not mined yet (it could be this payout);
+//   sent  - since the request, USDT went to the address from the payout wallet, or exactly the
+//           payout amount from anyone: never refund, the owner records that transaction instead;
+//   clear - neither, up to the latest block (the node must be in sync);
+//   error - the node cannot be read or is not mainnet.
+// Ethereum makes one block every 12 seconds at most, so starting `elapsed / 12 s` blocks back
+// (plus 100) always reaches back before the request.
+async function sentSince({ address, payoutCents, sinceMs, nowMs = Date.now() }) {
+  const from = fromAddress();
+  if (!from) return { state: 'error', reason: 'PAYOUT_FROM_ADDRESS is not set.' };
+  if (String(await rpc('eth_chainId', [])).toLowerCase() !== MAINNET) return { state: 'error', reason: 'ETH_RPC_URL is not an Ethereum mainnet node.' };
+  const pending = hexNum(await rpc('eth_getTransactionCount', [from, 'pending'])), mined = hexNum(await rpc('eth_getTransactionCount', [from, 'latest']));
+  if (pending === null || mined === null) return { state: 'error', reason: 'The node did not return the payout wallet\'s transaction count.' };
+  if (pending > mined) return { state: 'wait', reason: 'The payout wallet has a transaction that is not mined yet; the refund waits until it is.' };
+  const latestHex = await rpc('eth_blockNumber', []), latest = hexNum(latestHex);
+  const head = await rpc('eth_getBlockByNumber', [latestHex, false]), headTime = hexNum(head?.timestamp);
+  if (latest === null || headTime === null) return { state: 'error', reason: 'The node\'s answer is incomplete.' };
+  if (nowMs - Number(headTime) * 1000 > 3 * 60000) return { state: 'error', reason: 'The Ethereum node is behind (its newest block is more than 3 minutes old).' };
+  const start = Math.max(0, Number(latest) - Math.ceil(Math.max(0, nowMs - sinceMs) / 12000) - 100);
+  const expected = BigInt(payoutCents) * USDT_UNITS_PER_CENT, found = [];
+  for (let a = start; a <= Number(latest); a += 10000) {
+    const b = Math.min(Number(latest), a + 9999);
+    const logs = await rpc('eth_getLogs', [{ address: USDT_CONTRACT, topics: [TRANSFER_TOPIC, null, topicFor(address)], fromBlock: '0x' + a.toString(16), toBlock: '0x' + b.toString(16) }]);
+    for (const l of logs || []) {
+      if (l.removed || (l.topics || []).length !== 3) continue;
+      const sender = '0x' + String(l.topics[1]).slice(-40).toLowerCase(), units = hexNum(l.data);
+      if (units === null) return { state: 'error', reason: 'A transfer amount could not be read.' };
+      if (sender === from || units === expected) found.push({ txHash: String(l.transactionHash || ''), from: sender, units: units.toString(), blockNumber: String(l.blockNumber || '') });
+    }
+  }
+  // The search starts a margin before the request; only transfers mined after it count (an earlier,
+  // genuine payout to the same address must not stop this refund). A block whose time cannot be
+  // read counts, to stay on the safe side.
+  const times = new Map();
+  for (const f of found) {
+    if (!times.has(f.blockNumber)) { const b = await rpc('eth_getBlockByNumber', [f.blockNumber, false]); times.set(f.blockNumber, hexNum(b?.timestamp)); }
+    f.blockTime = times.get(f.blockNumber);
+  }
+  const after = found.filter((f) => f.blockTime === null || Number(f.blockTime) * 1000 >= sinceMs).map((f) => ({ txHash: f.txHash, from: f.from, units: f.units, blockNumber: Number(hexNum(f.blockNumber) ?? -1) }));
+  found.length = 0; found.push(...after);
+  if (found.length) return { state: 'sent', reason: 'USDT already went to the player\'s address since the request (' + found.map((f) => formatUnits(BigInt(f.units)) + ' USDT in ' + f.txHash).join('; ') + '). Record that transaction instead; nothing is refunded.', found };
+  return { state: 'clear', reason: 'No USDT went to the player\'s address since the request (checked up to block ' + Number(latest) + ').', checkedTo: Number(latest) };
+}
 function formatUnits(units) { const s = units.toString().padStart(7, '0'); return s.slice(0, -6) + '.' + s.slice(-6).replace(/0{1,4}$/, ''); }
 
-module.exports = { configured, minConfirmations, fetchEvidence, check, USDT_CONTRACT, TRANSFER_TOPIC, topicFor };
+module.exports = { configured, ready, setupProblem, fromAddress, minConfirmations, MIN_CONFIRMATIONS, fetchEvidence, check, sentSince, USDT_CONTRACT, TRANSFER_TOPIC, topicFor };

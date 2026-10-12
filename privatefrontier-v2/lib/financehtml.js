@@ -201,36 +201,33 @@ function cashPanels(db, user, owner, mfaFresh) {
 
 // Manual USDT payouts (owner decision, October 2026; lib/cash.js startManualPayout and
 // confirmManualPayout). Approved withdrawals wait here for the owner; a started one can no longer
-// be cancelled by the player and is completed only once its transaction checks out (on Ethereum,
-// or by the owner on Etherscan without ETH_RPC_URL). Shown while manual
+// be cancelled by the player and is completed only once its transaction checks out on Ethereum
+// (ETH_RPC_URL + PAYOUT_FROM_ADDRESS); "not sent" refunds only after the same check. Shown while manual
 // payouts are on or any manual payout is still open.
 function payoutsPanel(db, owner, off) {
   const cash = require('./cash'), usdtCheck = require('./usdtCheck');
-  const on = cash.PAYOUTS.manual_usdt.enabled(), onchain = usdtCheck.configured();
+  const wanted = /^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()), ready = usdtCheck.ready(), on = cash.PAYOUTS.manual_usdt.enabled();
   const list = (db.finance?.withdrawals || []).filter((w) => (w.status === 'approved' && on) || (w.status === 'processing' && w.manualPayout));
-  if (!on && !list.length) return '';
-  const act = owner ? off : ' disabled';
+  if (!wanted && !list.length) return '';
+  const act = owner && ready ? off : ' disabled';
   const address = (w) => w.manualPayout?.address || (player(db, w.userId)?.payoutDestinations || []).find((d) => d.id === w.destinationId && !d.removedAt)?.account || '';
   const txLink = (h) => `<a href="https://etherscan.io/tx/${esc(h)}" target="_blank" rel="noopener noreferrer"><code>${esc(h.slice(0, 10) + '…' + h.slice(-6))}</code></a>`;
-  // Without ETH_RPC_URL the owner must tick every point of the manual check (cash.MANUAL_CHECKS).
-  // The boxes sit outside the form (form= attribute) so the form's inline input layout leaves them alone.
-  const checklist = (w) => onchain ? '' : `<ul class="fin-checklist"><li><b>Check on Etherscan first, then tick every point:</b></li>${Object.entries(cash.MANUAL_CHECKS).map(([k, label]) => `<li><label><input type="checkbox" form="pay-${esc(w.id)}" name="${k}" value="1" required${act}> ${esc(label)}</label></li>`).join('')}</ul>`;
   const rows = list.map((w) => {
-    const to = address(w), send = (w.payoutCents / 100).toFixed(2), mp = w.manualPayout || {}, claim = mp.claim, v = mp.verification;
+    const to = address(w), send = (w.payoutCents / 100).toFixed(2), mp = w.manualPayout || {}, claim = mp.claim, v = mp.verification, ns = mp.notSent && !mp.notSent.refundedAt ? mp.notSent : null;
     const where = to ? `<code class="fin-address">${esc(to)}</code> <button type="button" class="secondary small" data-copy="${esc(to)}">Copy</button>` : '<span class="muted">No address on file</span>';
-    const recordForm = `<form class="fin-inline" id="pay-${esc(w.id)}" method="post" action="/admin/finance/payouts/${esc(w.id)}/confirm" data-confirm="Record that ${esc(send)} USDT was sent on Ethereum to ${esc(to)}?"><input name="txHash" placeholder="Transaction hash 0x…" pattern="0x[0-9a-fA-F]{64}" required aria-label="Transaction hash"${act}><input name="amountUsdt" value="${esc(send)}" inputmode="decimal" required aria-label="USDT sent"${act}><input name="networkFee" placeholder="Network fee $" inputmode="decimal" required aria-label="Network fee in dollars"${act}><button class="primary small" type="submit"${act}>${claim ? 'Record a different transaction' : onchain ? 'Record transaction' : 'Confirm paid'}</button></form>`;
-    const notSent = `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/fail" data-confirm="Record that nothing was sent? The money goes back to the player." data-confirm-tone="danger"><input name="reason" placeholder="Why nothing was sent" minlength="10" required aria-label="Reason"${act}><button class="danger small" type="submit"${act}>Not sent</button></form>`;
+    const recordForm = `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/confirm" data-confirm="Record that ${esc(send)} USDT was sent on Ethereum from the payout wallet to ${esc(to)}?"><input name="txHash" placeholder="Transaction hash 0x…" pattern="0x[0-9a-fA-F]{64}" required aria-label="Transaction hash"${act}><input name="amountUsdt" value="${esc(send)}" inputmode="decimal" required aria-label="USDT sent"${act}><input name="networkFee" placeholder="Network fee $" inputmode="decimal" required aria-label="Network fee in dollars"${act}><button class="primary small" type="submit"${act}>${claim ? 'Record a different transaction' : 'Record transaction'}</button></form>`;
+    const notSent = claim || (ns && ns.state !== 'blocked') ? '' : `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/fail" data-confirm="Record that nothing was sent? The money goes back to the player only after Ethereum shows nothing was sent (at the earliest ${Math.round(cash.notSentWaitMs() / 60000)} minutes from now)." data-confirm-tone="danger"><input name="reason" placeholder="Why nothing was sent" minlength="10" required aria-label="Reason"${act}><button class="danger small" type="submit"${act}>Not sent</button></form>`;
     const actions = w.status === 'approved'
-      ? `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/start" data-confirm="Start this payout? The player can no longer cancel it. Then send exactly ${esc(send)} USDT on Ethereum (ERC-20)."><button class="primary small" type="submit"${act}>Start payout</button></form>`
-      : checklist(w) + recordForm + notSent;
-    const state = w.status === 'approved' ? 'to send' : claim ? 'checking on Ethereum' : v?.state === 'rejected' ? 'transaction rejected' : 'sending';
-    const note = claim ? `<small>${txLink(claim.txHash)} · ${esc(v?.reason || 'Waiting for the payout check.')}</small>` : v?.state === 'rejected' ? `<small>${esc(v.reason)}</small>` : '';
-    return `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}<small>fee ${usd(Number(w.tokenbloxFeeCents || 0) + Number(w.withholdingCents || 0))}</small></td><td><b>${esc(send)} USDT</b><small>Ethereum (ERC-20)</small></td><td>${where}</td><td><span class="fin-status ${v?.state === 'rejected' && !claim ? 'fin-status-failed' : 'fin-status-waiting'}">${esc(state)}</span>${note}</td><td>${actions}</td></tr>`;
+      ? `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/start" data-confirm="Start this payout? The player can no longer cancel it. Then send exactly ${esc(send)} USDT on Ethereum (ERC-20) from the payout wallet."><button class="primary small" type="submit"${act}>Start payout</button></form>`
+      : recordForm + notSent;
+    const state = w.status === 'approved' ? 'to send' : claim ? 'checking on Ethereum' : ns ? { checking: 'not sent: checking', waiting: 'not sent: waiting', wait: 'not sent: waiting', blocked: 'not sent: stopped', error: 'not sent: checking' }[ns.state] || 'not sent' : v?.state === 'rejected' ? 'transaction rejected' : 'sending';
+    const note = claim ? `<small>${txLink(claim.txHash)} · ${esc(v?.reason || 'Waiting for the payout check.')}</small>` : ns ? `<small>${esc(ns.reason || '')}</small>` : v?.state === 'rejected' ? `<small>${esc(v.reason)}</small>` : '';
+    const bad = (v?.state === 'rejected' && !claim && !ns) || ns?.state === 'blocked';
+    return `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}<small>fee ${usd(Number(w.tokenbloxFeeCents || 0) + Number(w.withholdingCents || 0))}</small></td><td><b>${esc(send)} USDT</b><small>Ethereum (ERC-20)</small></td><td>${where}</td><td><span class="fin-status ${bad ? 'fin-status-failed' : 'fin-status-waiting'}">${esc(state)}</span>${note}</td><td>${actions}</td></tr>`;
   }).join('') || '<tr><td colspan="7" class="sec-empty">No payouts waiting.</td></tr>';
-  const how = !on ? 'Manual payouts are switched off (PAYOUTS_MANUAL_USDT). Finish the ones still open.'
-    : 'Paid by you by hand. Start a payout, send exactly the USDT amount shown on Ethereum (ERC-20) to the address shown, then record the transaction. Only the owner can do this, with a two-step code. '
-      + (onchain ? 'A transaction hash alone is not proof: the payout counts as paid only once the payout check reads it from Ethereum (successful, the USDT contract, the player\'s address, the exact amount, sent after the request, ' + usdtCheck.minConfirmations() + ' confirmations).'
-        : 'Automatic checking is off (ETH_RPC_URL is not set), so you must check the transaction on Etherscan and tick every point before it is recorded. It is recorded as checked by you, not as verified on chain.');
+  const how = !ready ? 'Manual payouts are blocked until on-chain verification is set up: ' + usdtCheck.setupProblem() + ' Nothing can be started, recorded as paid or refunded as "not sent" until then.'
+    : !on ? 'Manual payouts are switched off (PAYOUTS_MANUAL_USDT). Finish the ones still open.'
+      : 'Paid by you by hand, from the payout wallet (PAYOUT_FROM_ADDRESS). Start a payout, send exactly the USDT amount shown on Ethereum (ERC-20) to the address shown, then record the transaction. Only the owner can do this, with a two-step code. A transaction hash alone is not proof: the payout counts as paid only once the payout check reads it from Ethereum (successful, the USDT contract, from the payout wallet to the player\'s address, the exact amount, sent after the request, ' + usdtCheck.minConfirmations() + ' confirmations). "Not sent" refunds the player only after Ethereum shows that nothing was sent.';
   return `<section class="panel" id="payouts"><div class="panel-head"><div><h3>Payouts to send (USDT, ERC-20)</h3><span>${esc(how)}</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Withdrawal</th><th>Send</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }

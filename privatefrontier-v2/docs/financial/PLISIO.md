@@ -9,8 +9,9 @@ modes, both off until the owner sets an environment variable:
 - **Owner live test** (`PLISIO_OWNER_TEST=1`): the owner alone can pay with Plisio while Token
   sales are closed to players. Not needed for the public launch; it changes nothing for players.
 
-Withdrawals are a separate step: they are paid by the owner, by hand, in USDT (ERC-20), and a
-payout counts as paid only after its Ethereum transaction is checked (see "Manual USDT payouts").
+Withdrawals are a separate step: they are paid by the owner, by hand, in USDT (ERC-20) from the
+payout wallet, and a payout counts as paid only after its Ethereum transaction is checked (see
+"Manual USDT payouts").
 
 Code: `lib/plisio.js`. Tests: `npm run test:plisio` (owner test and every payment outcome) and
 `npm run test:plisio-launch` (public launch: gates, purchases, cash matches, manual payouts).
@@ -108,9 +109,9 @@ what is left in clearing and does not book the fee again (`order.feeBookedCents`
 | `PLISIO_PUBLIC` | `1` | only when you approve the public launch: Plisio becomes a live provider for players (Token sales must still be switched on in Admin → Finance) |
 | `PLISIO_OWNER_TEST` | `1` | optional: the owner may pay with Plisio while Token sales are closed |
 | `PAYOUTS_MANUAL_USDT` | `1` | when you are ready to pay withdrawals by hand in USDT (ERC-20); without it, real money (cash matches and withdrawals) cannot be switched on |
-| `ETH_RPC_URL` | an Ethereum **mainnet** JSON-RPC address (for example from Infura or Alchemy; https) | strongly recommended with manual payouts: each payout is then marked paid only after its transaction is checked on Ethereum. It may contain an API key; it is never logged or shown |
-| `ETH_MIN_CONFIRMATIONS` | number, default `12` | optional: confirmations a payout transaction needs |
-| `PAYOUT_FROM_ADDRESS` | your payout wallet's Ethereum address | optional: payouts must come from this wallet |
+| `ETH_RPC_URL` | an Ethereum **mainnet** JSON-RPC address (https; for example from Infura or Alchemy) | **required** for manual payouts: each payout is marked paid only after its transaction is checked on Ethereum. It may contain an API key; it is never logged or shown |
+| `PAYOUT_FROM_ADDRESS` | your payout wallet's Ethereum address | **required** for manual payouts: payouts must come from this wallet |
+| `ETH_MIN_CONFIRMATIONS` | number, default and minimum `12` | optional: ask for more confirmations (a lower value is ignored) |
 
 Optional: `PLISIO_EXPIRE_MIN` (invoice lifetime in minutes, default 60), `PLISIO_CALLBACK_IPS`
 (comma list of addresses allowed to send callbacks; Plisio does not publish its addresses, so
@@ -235,7 +236,7 @@ Money winnings are (1 Token = $1 stays fixed). Nothing here is switched on by de
 | `PLISIO_PUBLIC=1` | Railway | Plisio counts as a live payment provider |
 | Token sales | Admin → Finance → Token sales (owner + two-step code) | buying Tokens, only when every Token sales condition is ticked: live provider, 1 Token = $1, a country allows buying, Cloudflare edge (`TRUST_PROXY=cloudflare` + `CF_EDGE_SECRET`), PostgreSQL in sync, owner two-step codes, and the Plisio settlement limit above $0 |
 | `PAYOUTS_MANUAL_USDT=1` | Railway | the manual USDT payout method (players can save an Ethereum address) |
-| `ETH_RPC_URL` | Railway | automatic proof of each payout on Ethereum (without it, you must check every payout on Etherscan and tick each point) |
+| `ETH_RPC_URL` + `PAYOUT_FROM_ADDRESS` | Railway | proof of each payout on Ethereum, from your payout wallet. Without both, manual payouts stay off: nothing can be started, marked paid or refunded as "not sent" |
 | Real money | Admin → Finance → launch conditions (owner + two-step code) | cash-prize matches and withdrawals, only when every launch condition is ticked: 1 Token = $1, reserves healthy, a live provider, a payout method, a country allows cash play, PostgreSQL in sync, owner two-step codes |
 | Countries | Admin → Countries (owner + two-step code) | per country: Buy Tokens, cash matches, withdrawals (all blocked by default) |
 
@@ -255,9 +256,9 @@ Money winnings are (1 Token = $1 stays fixed). Nothing here is switched on by de
 7. Pay business money in: Admin → Finance → Position → "Pay business money in" → choose USDT or
    BTC. It counts once Plisio confirms and it settles. Reserves must cover 120% of what is owed
    to players plus the chargeback reserve, and package markups (11-20%) do not cover that alone.
-8. Railway: `PAYOUTS_MANUAL_USDT=1` and `ETH_RPC_URL` (recommended; optionally
-   `PAYOUT_FROM_ADDRESS`). Admin → Finance → real money → switch on (every launch condition must
-   be ticked). Then allow "Cash matches" and "Withdrawals" per country.
+8. Railway: `PAYOUTS_MANUAL_USDT=1`, `ETH_RPC_URL` and `PAYOUT_FROM_ADDRESS` (all three are
+   required). Admin → Finance → real money → switch on (every launch condition must be ticked).
+   Then allow "Cash matches" and "Withdrawals" per country.
 
 **How purchased Tokens become usable:** a confirmed Plisio payment credits the Tokens at once
 as *clearing*. They are usable in cash matches when either business funds already cover them
@@ -268,10 +269,15 @@ package and flag the difference for you to return in Plisio.
 
 ## Manual USDT payouts (owner decision, October 2026)
 
-Withdrawals are paid by the owner, by hand, in USDT on Ethereum (ERC-20). Nothing is sent
-automatically and Plisio's withdrawal API is never called. **A transaction hash is not proof of
-payment** (it can belong to a failed transaction, another token, another address or another
-amount), so a payout is marked paid only after the transaction itself is checked.
+Withdrawals are paid by the owner, by hand, in USDT on Ethereum (ERC-20), from the payout wallet
+(`PAYOUT_FROM_ADDRESS`). Nothing is sent automatically and Plisio's withdrawal API is never called.
+**A transaction hash is not proof of payment** (it can belong to a failed transaction, another
+token, another address or another amount), so a payout is marked paid only after the transaction
+itself is checked on Ethereum. There is no checklist or manual way to mark one paid.
+
+Manual payouts are on only with all three of `PAYOUTS_MANUAL_USDT=1`, `ETH_RPC_URL` (https,
+Ethereum mainnet) and `PAYOUT_FROM_ADDRESS`. Without the last two the payout method does not count
+for the launch checklist, and nothing can be started, marked paid or refunded.
 
 - **The player's address:** Wallet → Real Money → payout address, typed twice. It must be an
   Ethereum address (0x + 40 hex); a mixed-case address must pass its EIP-55 checksum (a typo is
@@ -284,31 +290,40 @@ amount), so a payout is marked paid only after the transaction itself is checked
      The address is the one the player saved; if they changed it since the request, it cannot be
      started (reject it instead: the money goes back to the player).
   2. Send **exactly** the USDT amount shown (the payout after the fee) on **Ethereum (ERC-20)** to
-     the address shown, from your own wallet.
+     the address shown, **from the payout wallet**.
   3. **Record the transaction:** the transaction hash (0x + 64 hex, used once), the USDT amount
-     sent (must equal the payout) and the network fee you paid in dollars. Then:
-     - **With `ETH_RPC_URL` (automatic proof):** the payout stays "being sent" while the payout job
-       (every minute) reads the transaction from Ethereum (`lib/usdtCheck.js`). It is marked paid
-       only when the node is Ethereum mainnet, the transaction succeeded, Tether's USDT contract
-       (`0xdAC17F958D2ee523a2206206994597C13D831ec7`) moved **exactly** the payout to the
-       player's address, it was mined after the withdrawal request, it came from
-       `PAYOUT_FROM_ADDRESS` (when set) and it has `ETH_MIN_CONFIRMATIONS` (12) confirmations.
-       A transaction that is not found or not confirmed yet waits. One that breaks a rule is
-       rejected: nothing is paid, you are alerted, and you record the right transaction or
-       "Not sent". A node on another chain is a setup error and never verifies.
-     - **Without `ETH_RPC_URL` (manual check):** open the transaction on Etherscan and tick every
-       point before it is accepted: Status Success; the token is Tether USD (USDT) with the
-       contract above; the recipient is exactly the player's address; the amount equals the
-       payout; at least 12 confirmations and sent after the request. The server refuses the
-       confirmation unless every point is ticked, and records it as **checked by the owner**,
-       not as verified on chain.
+     sent (must equal the payout) and the network fee you paid in dollars. The payout stays "being
+     sent" while the payout job (every minute) reads the transaction from Ethereum
+     (`lib/usdtCheck.js`). It is marked paid only when all of these hold:
+     - the node is Ethereum mainnet;
+     - the transaction succeeded;
+     - Tether's USDT contract (`0xdAC17F958D2ee523a2206206994597C13D831ec7`) moved **exactly** the
+       payout to the player's address;
+     - every such transfer came from `PAYOUT_FROM_ADDRESS`;
+     - it was mined after the withdrawal request;
+     - it has at least 12 confirmations (`ETH_MIN_CONFIRMATIONS` can only ask for more).
+
+     A transaction that is not found or not confirmed yet waits. One that breaks a rule is
+     rejected: nothing is paid, you are alerted, and you record the right transaction or "Not
+     sent". A node on another chain is a setup error and never verifies.
+
      The journal entry that moves the money out (payout:in_flight → provider:payouts:settled;
-     TokenBlox's fee is revenue and the network fee is an expense) carries the transaction hash
-     and how it was checked (`verified_onchain` or `owner_checked`). The player sees "paid" with an
-     Etherscan link.
-  - **Not sent:** if you started a payout but sent nothing, record why; the money goes back to the
-    player's available Real Money.
+     TokenBlox's fee is revenue and the network fee is an expense) carries the transaction hash and
+     `verified_onchain`. The player sees "paid" with an Etherscan link.
+  - **Not sent:** if you started a payout but sent nothing, record why. This only records a
+    request; the money goes back to the player's available Real Money only after the payout job
+    has checked Ethereum:
+    - no transaction from the payout wallet is still waiting to be mined (it could be this payout);
+    - since the request, no USDT went to the player's address from the payout wallet, and no
+      transfer of exactly the payout amount came from any wallet;
+    - the node is in sync (its newest block is less than 3 minutes old);
+    - at least 30 minutes have passed since the "not sent" request.
+
+    If USDT did go out, the refund is **stopped** (you are alerted with the transaction); record
+    that transaction instead. While a recorded transaction is being checked, "Not sent" is refused.
+    Recording a transaction withdraws a "not sent" request that was not refunded yet. A refund
+    happens once.
 - Every step is audited and raises a security event (started, claimed, claim replaced, claim
-  rejected, verified or confirmed, not sent). Pay from your own wallet: sending straight from the
-  Plisio balance lowers it, and settlement then stops until you confirm the withdrawal in Plisio
-  settlement.
+  rejected, verified, not sent requested, not sent stopped, not sent refunded). Pay only from the
+  payout wallet: sending straight from the Plisio balance lowers it (settlement then stops until you
+  confirm the withdrawal in Plisio settlement), and a payout from another wallet is never verified.
