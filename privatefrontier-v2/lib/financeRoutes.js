@@ -171,6 +171,19 @@ async function handle(ctx) {
     return back(r.error || done, '#payouts');
   }
 
+  // Manual BTC payouts (owner + fresh two-step code, checked above; lib/btcPayout.js): start an
+  // approved Bitcoin withdrawal, record the transaction id (checked on Bitcoin before it counts as
+  // paid), or "not sent" (refunded only once Bitcoin proves nothing can still be paid).
+  const bPay = pathname.match(/^\/admin\/finance\/btc-payouts\/(wdr_[a-f0-9]{16})\/(start|confirm|fail)$/);
+  if (bPay) {
+    const btcPayout = require('./btcPayout'), [, wid, act] = bPay;
+    const r = act === 'start' ? btcPayout.start(db, auth.user, wid) : act === 'confirm' ? btcPayout.confirm(db, auth.user, wid, { txid: body.txid }) : btcPayout.fail(db, auth.user, wid, body.reason);
+    if (!r.error) saveDb(db);
+    const btcCheck = require('./btcCheck');
+    const done = { start: r.preparing ? 'Payout started: the player can no longer cancel it. The BTC amount the player confirmed is older than ' + Math.round(btcCheck.rateLockMs() / 3600000) + ' hours, so the payout check prices it again (within a minute). Do not send anything until the payout shows the exact BTC amount.' : 'Payout started: the player can no longer cancel it. Send exactly the BTC amount shown from the payout wallet, then record the transaction id.', confirm: 'Transaction recorded. The payout is marked paid once both Bitcoin APIs show it with ' + btcCheck.minConfirmations() + ' confirmations, paying exactly the amount shown to the player\'s address from the payout wallet. It is checked every minute.', fail: '"Not sent" recorded. The money stays held until Bitcoin proves nothing can still be paid: every coin the payout wallet held must be spent with ' + btcCheck.minConfirmations() + ' confirmations (send everything in the payout wallet to its own address), and nothing may have reached the player. "Not found" is never enough.' }[act];
+    return back(r.error || done, '#btc-payouts');
+  }
+
   // Bonus Tokens and balance adjustments (owner + fresh two-step code, checked above).
   const toPlayer = (uid, msg) => (redirect(res, '/admin/finance/players/' + encodeURIComponent(uid) + '?msg=' + encodeURIComponent(msg)), true);
   if (pathname === '/admin/finance/promo') {

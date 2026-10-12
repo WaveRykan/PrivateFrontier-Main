@@ -101,7 +101,19 @@ async function handle(ctx) {
     // settings changed meanwhile), nothing is withdrawn and the new figures are shown instead.
     const quote = require('./economy').withdrawalQuote(db, auth.user, cents);
     if (body.quotedPayoutCents !== undefined && String(body.quotedPayoutCents) !== String(quote.payoutCents)) return redirect(res, '/wallet?msg=' + encodeURIComponent('The fee changed. Withdrawing ' + require('./economy').usd(cents) + ' now costs ' + require('./economy').usd(quote.tokenbloxFeeCents + quote.withholdingCents) + ' and pays you ' + require('./economy').usd(quote.payoutCents) + '. Check and confirm again.') + '#real-money'), true;
-    const r = require('./cash').requestWithdrawal(db, auth.user, cents, { requestKey: String(body.requestKey || '').slice(0, 80) || null, req });
+    // Bitcoin payout method: the price the page showed must be signed, unexpired and give the same
+    // BTC amount the player confirmed (lib/btcPayout.js); otherwise the new amount is shown instead.
+    let btcQuote = null;
+    const dest = (auth.user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
+    if (dest?.provider === 'manual_btc') {
+      const btcPayout = require('./btcPayout'), btc = require('./btc');
+      const q = btcPayout.readQuote(auth.user, body.btcQuote);
+      if (q.error) return redirect(res, '/wallet?msg=' + encodeURIComponent(q.error) + '#real-money'), true;
+      const sats = btc.satsFor(quote.payoutCents, q.usdPerBtcCents);
+      if (String(body.quotedSats || '') !== String(sats)) return redirect(res, '/wallet?msg=' + encodeURIComponent('The Bitcoin amount changed. Withdrawing ' + require('./economy').usd(cents) + ' now pays you ' + btc.btcText(sats) + ' BTC. Check and confirm again.') + '#real-money'), true;
+      btcQuote = q;
+    }
+    const r = require('./cash').requestWithdrawal(db, auth.user, cents, { requestKey: String(body.requestKey || '').slice(0, 80) || null, req, btcQuote });
     if (!r.error || body.acceptWithdrawTerms === '1') saveDb(db);
     return redirect(res, '/wallet?msg=' + encodeURIComponent(r.error || (r.duplicate ? 'That withdrawal was already requested.' : 'Withdrawal requested. The money is reserved while it is processed.')) + '#real-money'), true;
   }

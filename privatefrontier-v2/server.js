@@ -3248,6 +3248,9 @@ setInterval(() => {
   cash.reconcileUnknownQueued(loadDb, saveDb).catch((err) => console.error('[payout reconcile]', err));
   // Manual USDT payouts: check each claimed transaction on Ethereum (ETH_RPC_URL, lib/usdtCheck.js).
   cash.verifyManualPayouts(loadDb, saveDb).catch((err) => console.error('[usdt payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[node]')));
+  // Manual BTC payouts: the BTC price, each claimed transaction and each "not sent" request, read
+  // from two Bitcoin APIs (lib/btcPayout.js, lib/btcCheck.js). Never sends money.
+  require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
   // PayDo: confirm recorded notifications and unpaid invoices through PayDo's API (lib/paydo.js).
   require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
   // Xsolla: send owner refunds (applied when Xsolla's signed refund webhook arrives).
