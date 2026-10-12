@@ -1119,14 +1119,20 @@
     if (form.dataset.quoteReady) return; form.dataset.quoteReady = '1';
     const amount = form.querySelector('input[name="amount"]'), line = form.querySelector('[data-quote-line]'), quoted = form.querySelector('input[name="quotedPayoutCents"]');
     const fixed = Number(form.dataset.feeFixed) || 0, pct = Number(form.dataset.feePercent) || 0, wBps = Number(form.dataset.withholdingBps) || 0;
+    // Bitcoin payout method: the BTC amount at the signed price on the page (lib/btc.js satsFor:
+    // cents × 100,000,000 / price, rounded half up). The server refuses a different figure.
+    const btcPrice = Number(form.dataset.btcPrice) || 0, satsField = form.querySelector('input[name="quotedSats"]');
+    const btcOf = (cents) => { const s = Math.floor((cents * 200000000 + btcPrice) / (2 * btcPrice)); return { sats: s, text: Math.floor(s / 1e8) + '.' + String(s % 1e8).padStart(8, '0') }; };
     const update = () => {
       const cents = Math.round(Number(amount.value) * 100);
-      if (!Number.isSafeInteger(cents) || cents <= 0) { quoted.value = ''; form.dataset.confirm = 'Enter an amount to see the fee and what you receive.'; return; }
+      if (!Number.isSafeInteger(cents) || cents <= 0) { quoted.value = ''; if (satsField) satsField.value = ''; form.dataset.confirm = 'Enter an amount to see the fee and what you receive.'; return; }
       const fee = Math.min(cents, fixed + Math.floor((cents * pct * 100 + 5000) / 10000));
       const withheld = Math.min(cents - fee, Math.round(cents * wBps / 10000));
       const payout = cents - fee - withheld;
       quoted.value = String(payout);
-      const text = 'Withdraw ' + usd(cents) + ': fee ' + usd(fee) + (withheld ? ', tax withholding ' + usd(withheld) : '') + ', you receive ' + usd(payout) + '.';
+      const b = btcPrice > 0 ? btcOf(payout) : null;
+      if (satsField) satsField.value = b ? String(b.sats) : '';
+      const text = 'Withdraw ' + usd(cents) + ': fee ' + usd(fee) + (withheld ? ', tax withholding ' + usd(withheld) : '') + ', you receive ' + usd(payout) + (b ? ' = ' + b.text + ' BTC (Bitcoin network fee paid by TokenBlox)' : '') + '.';
       if (line) line.textContent = text;
       form.dataset.confirmTitle = 'Confirm withdrawal';
       form.dataset.confirm = text + ' The amount is reserved at once and can\'t be used in matches while it is processed.';

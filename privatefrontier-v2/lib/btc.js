@@ -89,6 +89,6 @@ function centsFor(sats, usdPerBtcCents) {
   const s = BigInt(Math.round(Number(sats))), p = BigInt(Math.round(Number(usdPerBtcCents)));
   return Number((s * p + SATS_PER_BTC - 1n) / SATS_PER_BTC);
 }
-const btcText = (sats) => { const s = BigInt(Math.round(Number(sats))); return (s / SATS_PER_BTC).toString() + '.' + (s % SATS_PER_BTC).toString().padStart(8, '0'); };
+const btcText = (sats) => { if (!Number.isFinite(Number(sats))) return '—'; const s = BigInt(Math.round(Number(sats))); return (s / SATS_PER_BTC).toString() + '.' + (s % SATS_PER_BTC).toString().padStart(8, '0'); };
 
 module.exports = { addressProblem, normalize, hint, satsFor, centsFor, btcText };
