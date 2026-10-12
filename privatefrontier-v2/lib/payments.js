@@ -47,7 +47,8 @@ const PROVIDERS = {
   // Xsolla was removed (October 2026: Xsolla declined TokenBlox). It is not a provider any more,
   // so nothing can be bought, paid or confirmed through it. Orders, payment events and journal
   // entries it made before stay as they are and are read like any other provider's
-  // ("provider:xsolla:…" accounts, order.provider 'xsolla').
+  // ("provider:xsolla:…" accounts, order.provider 'xsolla'). An unpaid one keeps its status: see
+  // xsollaDiscontinued.
   // PayDo (lib/paydo.js): off until PAYDO_PUBLIC_KEY, PAYDO_SECRET_KEY and PAYDO_API_TOKEN are
   // set. Its notifications are unsigned, so they never reach receiveWebhook: they are recorded
   // as hints at /api/payments/ipn/paydo and confirmed through PayDo's authenticated API.
@@ -764,4 +765,11 @@ function integrityIssues(db) {
   return issues;
 }
 
-module.exports = { packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, clearReturned, TRANSITIONS };
+// What a player is told about an unpaid order made with Xsolla before it was removed. Whether
+// Xsolla charged them can no longer be checked here, so it never says they were not charged, and
+// the order keeps its status (it is never marked paid, failed or refunded for this).
+function xsollaDiscontinued(orderId) {
+  return 'Xsolla card checkout has been discontinued, so this order can no longer be paid or completed here. If you believe you were charged for it, contact Support with order ' + orderId + ' and we will check it. To buy Tokens, start a new purchase from the wallet.';
+}
+
+module.exports = { xsollaDiscontinued, packageFeeCents, MIN_PACKAGE_TOKENS, forSale, backingCents, markupCents, applyVerified, PROVIDERS, provider, liveProviderConfigured, payoutProviderConfigured, kycProviderConfigured, packages, validatePackage, setPackages, createOrder, receiveWebhook, applyEvent, creditOrder, clearDue, markStuckRefunds, product, totalOf, hold, onHold, releaseHolds, holdKind, holdStatus, exposureOpenTokens, liftSettledHolds, liftHold, recoverExposure, integrityIssues, creditedAsFunded, clearReturned, TRANSITIONS };

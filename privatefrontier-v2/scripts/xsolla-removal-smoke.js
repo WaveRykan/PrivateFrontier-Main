@@ -90,7 +90,12 @@ function withHistory(store, payments, db) {
     const orders = String(ph.ordersPage(db, alpha));
     ok(/Card \(Xsolla\)/.test(orders), 'the player\'s orders still name the method');
     const waitingPage = String(ph.orderPage(db, alpha, made.waiting));
-    ok(/no longer available/.test(waitingPage) && !waitingPage.includes('/pay"'), 'an unpaid Xsolla order offers no payment page');
+    ok(/Xsolla card checkout has been discontinued/.test(waitingPage) && !waitingPage.includes('/pay"'), 'an unpaid Xsolla order offers no payment page');
+    // Whether Xsolla charged the player cannot be checked any more: the page never claims they were
+    // not charged, never says it is still waiting for confirmation, and points to Support.
+    ok(!/Nothing was charged/i.test(waitingPage) && !/waiting for the payment provider to confirm/.test(waitingPage), 'it never claims nothing was charged, or that a confirmation may still come');
+    ok(new RegExp('If you believe you were charged for it, contact Support with order ' + made.waiting.id).test(waitingPage) && waitingPage.includes('href="/support"'), 'it tells the player to contact Support with the order number');
+    eq(made.waiting.status, 'created', 'the order keeps its status (never marked paid or refunded for this)');
     const fin = String(require('../lib/financehtml').financePage(db, owner, { mfaAt: new Date().toISOString() }, ''));
     ok(/earlier Xsolla order/.test(fin) && /captured 1/.test(fin) && /were never settled/.test(fin), 'Admin → Finance lists historical Xsolla orders read-only');
     ok(!/XSOLLA_|\/admin\/finance\/xsolla|Xsolla SKU|webhook\/xsolla/.test(fin), 'no Xsolla setup, links or SKU column');
@@ -149,9 +154,9 @@ function withHistory(store, payments, db) {
     ok(/\/wallet\/orders\/ord_[a-f0-9]{16}/.test(good.location), 'buying with another provider works: ' + good.location + ' ' + msgOf(good));
     // A historical unpaid Xsolla order never opens a payment page.
     const pay = await request('GET', '/wallet/orders/' + made.waiting.id + '/pay', { who: 'alpha' });
-    ok(/no longer available/.test(msgOf(pay)) && !/xsolla\.com/.test(pay.location), 'its payment page never opens: ' + msgOf(pay));
+    ok(/discontinued/.test(msgOf(pay)) && /contact Support/.test(msgOf(pay)) && !/Nothing was charged/i.test(msgOf(pay)) && !/xsolla\.com/.test(pay.location), 'its payment page never opens, and the message points to Support: ' + msgOf(pay));
     const page = await request('GET', '/wallet/orders/' + made.waiting.id, { who: 'alpha' });
-    ok(page.status === 200 && /no longer available/.test(page.body), 'its order page explains it');
+    ok(page.status === 200 && /Xsolla card checkout has been discontinued/.test(page.body) && !/Nothing was charged/i.test(page.body), 'its order page explains it');
     eq(live().finance.orders.find((o) => o.id === made.waiting.id).status, 'created', 'and the order itself is unchanged');
     const mine = await request('GET', '/wallet/orders', { who: 'alpha' });
     ok(mine.status === 200 && /Card \(Xsolla\)/.test(mine.body), 'historical orders still show with their method');

@@ -134,7 +134,7 @@ async function handle(ctx) {
       return redirect(res, url2), true;
     }
     // An order made with Xsolla before it was removed never opens a payment page again.
-    if (order.provider === 'xsolla') return back(order.status === 'created' ? 'Card payments through Xsolla are no longer available. Nothing was charged for this order; start a new purchase from the wallet.' : '');
+    if (order.provider === 'xsolla') return back(order.status === 'created' ? require('./payments').xsollaDiscontinued(order.id) : '');
     if (order.provider !== 'paydo' || order.status !== 'created') return back('');
     if (order.providerInvoiceId) return redirect(res, paydo.checkoutUrl(order.providerInvoiceId)), true;
     if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
