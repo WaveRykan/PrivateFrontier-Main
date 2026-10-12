@@ -127,7 +127,7 @@ Then:
   1. you are the owner, with a fresh two-step code;
   2. the payout is in "waiting for your decision", no transaction is recorded for it, and nothing stopped it;
   3. at least **24 hours** have passed since "Not sent" (`REVIEW_MIN_MS`), so that a payout broadcast late still shows up first;
-  4. the latest check showing the evidence is at most **15 minutes** old (`REVIEW_FRESH_MS`). A failed Bitcoin read makes it stale, and nothing can be returned until a fresh check;
+  4. the latest check showing the evidence is at most **15 minutes** old (`REVIEW_FRESH_MS`), and no check has failed since. A failed Bitcoin read withdraws the evidence at once, however recent the last successful check was, and nothing can be returned until a new check succeeds;
   5. the evidence is the one shown on the page you submitted from. If Bitcoin changed meanwhile, you must reload and look again;
   6. you type the sentence exactly: `No Bitcoin was sent for <withdrawal id>`;
   7. you write what you checked (at least 20 characters).

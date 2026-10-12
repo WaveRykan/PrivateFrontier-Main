@@ -650,7 +650,7 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
       cE.apis[0].down = true;
       await jobE(e0 + DAY + 10 * MIN); await jobE(e0 + DAY + 30 * MIN);
       ok(wE.manualPayout.notSent.state === 'review' && wE.manualPayout.notSent.checkError, 'a failed read keeps the review open');
-      ok(/older than 15 minutes/.test(btcPayout.refundNotSent(dbE, U(dbE, OWNER), wE.id, { sentence: btcPayout.refundSentence(wE), reason: OWNER_REASON, evidence: wE.manualPayout.notSent.provenKey }, e0 + DAY + 30 * MIN).error || ''), 'but nothing can be returned until a fresh check');
+      ok(/last Bitcoin check failed/.test(btcPayout.refundNotSent(dbE, U(dbE, OWNER), wE.id, { sentence: btcPayout.refundSentence(wE), reason: OWNER_REASON, evidence: wE.manualPayout.notSent.provenKey }, e0 + DAY + 30 * MIN).error || ''), 'but nothing can be returned until a fresh check');
       cE.apis[0].down = false;
       // Bitcoin to the player shows up during the review: stopped for good, nothing can be returned.
       const coinF = cE.fund(WALLET, 90000);
@@ -683,6 +683,55 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     eq(journal.journal(db).filter((e) => e.kind === 'payout_failed' && e.refs.withdrawalId === w.id).length, 1, 'booked once');
     eq((db.auditLog || []).filter((e) => e.action === 'withdrawal_btc_not_sent_refunded' && e.actorUserId === OWNER.id && e.reason === OWNER_REASON).length, 1, 'audited with the owner and the reason');
     books(db, 'A9d');
+  }
+  // ---------------- A9e. a failed check withdraws the evidence at once ----------------
+  // Review finding: a successful check, then an API failure moments later, must not leave the earlier
+  // (still recent) evidence usable. A new successful check is required first.
+  {
+    const { db, c, job, coin } = setup();
+    const w = btcWithdrawal(db, ALPHA);
+    btcPayout.start(db, U(db, OWNER), w.id);
+    btcPayout.fail(db, U(db, OWNER), w.id, 'Owner says nothing was sent');
+    const t0 = Date.parse(w.manualPayout.notSent.at);
+    await job(t0); sweepSelf(c, [coin.txid + ':0'], 499400); await job(t0 + 31 * MIN); await job(t0 + 37 * MIN);
+    const ns = w.manualPayout.notSent;
+    eq(ns.state, 'review', 'ready for the owner');
+    const T = t0 + btcPayout.REVIEW_MIN_MS + 10 * MIN;
+    const args = () => ({ sentence: btcPayout.refundSentence(w), reason: OWNER_REASON, evidence: ns.provenKey });
+    const journalBefore = journal.journal(db).length, inFlight = journal.balance(db, 'payout:in_flight');
+    // 1. A successful verification.
+    await job(T);
+    ok(ns.state === 'review' && ns.lastProvenAt === new Date(T).toISOString() && !ns.checkError, 'a successful check at T');
+    // 2. The API fails right after it.
+    c.apis[1].down = true;
+    await job(T + 20 * 1000);
+    // 3. A refund within a minute of the successful check is refused, and nothing moves.
+    const refused = btcPayout.refundNotSent(db, U(db, OWNER), w.id, args(), T + 50 * 1000);
+    ok(/last Bitcoin check failed/.test(refused.error || ''), 'refund 50 seconds after a successful check, but after a failed one: refused: ' + (refused.error || 'allowed'));
+    eq([w.status, journal.journal(db).length, journal.balance(db, 'payout:in_flight')], ['processing', journalBefore, inFlight], 'nothing moved');
+    ok(ns.state === 'review' && ns.checkError && ns.lastProvenAt === null, 'an API failure 20 seconds later withdraws the evidence (the review stays open)');
+    // The failure is enforced in the backend even if the evidence time were still set (a stale page).
+    ns.lastProvenAt = new Date(T).toISOString();
+    ok(/last Bitcoin check failed/.test(btcPayout.refundNotSent(db, U(db, OWNER), w.id, args(), T + 55 * 1000).error || ''), 'a recorded failure alone blocks the refund');
+    ns.lastProvenAt = null;
+    // The page offers no usable button while the last check failed.
+    {
+      const page = require('../lib/financehtml').financePage(db, U(db, OWNER), {});
+      const form = (page.match(new RegExp('<form[^>]*/btc-payouts/' + w.id + '/refund"[\\s\\S]*?</form>')) || [''])[0];
+      ok(/type="submit"[^>]*disabled/.test(form) && /Waiting for a fresh Bitcoin check/.test(page), 'the page shows the button disabled, waiting for a fresh check');
+    }
+    // 4. The API recovers; a later failure-free check is required.
+    c.apis[1].down = false;
+    await job(T + 2 * MIN);
+    ok(ns.state === 'review' && !ns.checkError && ns.lastProvenAt === new Date(T + 2 * MIN).toISOString(), 'a new successful check restores the evidence');
+    // 5. Allowed only when every safeguard passes.
+    ok(/sentence exactly/.test(btcPayout.refundNotSent(db, U(db, OWNER), w.id, { ...args(), sentence: 'yes' }, T + 3 * MIN).error || ''), 'the other safeguards still apply');
+    ok(/older than 15 minutes/.test(btcPayout.refundNotSent(db, U(db, OWNER), w.id, args(), T + 2 * MIN + 16 * MIN).error || ''), 'and the 15-minute limit still applies');
+    const done = btcPayout.refundNotSent(db, U(db, OWNER), w.id, args(), T + 3 * MIN);
+    ok(done.ok && w.status === 'failed', 'with a new successful check and every safeguard: returned: ' + (done.error || ''));
+    eq(ns.decision.lastProvenAt, new Date(T + 2 * MIN).toISOString(), 'the decision records the new check it relied on');
+    eq(journal.journal(db).filter((e) => e.kind === 'payout_failed' && e.refs.withdrawalId === w.id).length, 1, 'booked once');
+    books(db, 'A9e');
   }
   // ---------------- A10. one at a time; USDT untouched; duplicate job runs ----------------
   {

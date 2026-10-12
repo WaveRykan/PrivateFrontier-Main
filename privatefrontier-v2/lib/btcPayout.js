@@ -151,6 +151,7 @@ function refundNotSent(db, actor, withdrawalId, { sentence, reason, evidence } =
   if (mp.claim) return { error: 'A transaction is recorded for this payout and is being checked on Bitcoin. Nothing can be returned while it is checked.' };
   if (!ns || ns.refundedAt) return { error: 'There is no "Not sent" request waiting for your decision.' };
   if (ns.state !== 'review') return { error: 'The Bitcoin checks do not show that nothing can still be paid (' + String(ns.reason || ns.state) + '). The money stays held.' };
+  if (ns.checkError) return { error: 'The last Bitcoin check failed (' + String(ns.checkError).slice(0, 200) + '). Nothing can be returned until a new check succeeds.' };
   const earliest = Date.parse(ns.at) + REVIEW_MIN_MS;
   if (!(nowMs >= earliest)) return { error: 'The money can be returned at the earliest ' + Math.round(REVIEW_MIN_MS / 3600000) + ' hours after "Not sent" (from ' + new Date(earliest).toISOString() + '), so that a payout broadcast late still shows up first.' };
   if (!ns.lastProvenAt || nowMs - Date.parse(ns.lastProvenAt) > REVIEW_FRESH_MS) return { error: 'The last Bitcoin check that showed nothing was paid is older than ' + Math.round(REVIEW_FRESH_MS / 60000) + ' minutes. Wait for the next check (every minute) and try again.' };
@@ -366,7 +367,7 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
           // Never refunded here: the money stays held until the owner decides (refundNotSent).
           const first = ns.state !== 'review';
           Object.assign(ns, { state: 'review', lastProvenAt: at, reason: result.reason + ' The money stays held: only the owner can return it, after checking the payout wallet\'s full history.' });
-          delete ns.checkError;
+          delete ns.checkError; delete ns.checkErrorAt;
           if (first) {
             ns.reviewSince = at;
             log(db, null, 'not_sent_review', w, { coins: (ns.snapshot || []).length, evidence: ns.provenKey }, result.reason);
@@ -377,9 +378,9 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
         ns.reason = result.reason + ' Checking again before it goes to the owner (at the earliest ' + Math.round(cash.notSentWaitMs() / 60000) + ' minutes after the request, and after a second matching check).';
         continue;
       }
-      // A failed read keeps the owner's review open, but its evidence goes stale, so nothing can be
-      // returned until a fresh check shows it again.
-      if (ns.state === 'review' && result.state === 'error') { ns.checkError = result.reason; continue; }
+      // A failed read keeps the owner's review open but withdraws its evidence at once: nothing can
+      // be returned until a new check succeeds (however recent the last successful one was).
+      if (ns.state === 'review' && result.state === 'error') { Object.assign(ns, { checkError: result.reason, checkErrorAt: at, lastProvenAt: null }); continue; }
       Object.assign(ns, { state: result.state === 'unproven' ? 'needs_proof' : result.state, reason: result.reason, provenAt: null, provenKey: null, lastProvenAt: null });
     }
     const known = new Set(withdrawals(db).flatMap((y) => { const mp = y.manualPayout || {}; return [mp.txHash, mp.claim?.txHash, ...(mp.attempts || []).map((a) => a.txHash), ...(mp.rejectedClaims || []).map((r) => r.txHash)]; }).filter(Boolean));
