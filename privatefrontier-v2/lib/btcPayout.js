@@ -106,6 +106,7 @@ function start(db, actor, withdrawalId, nowMs = Date.now()) {
   if (btc.addressProblem(dest.account)) return { error: 'The saved address is not a valid Bitcoin address. Reject this withdrawal.' };
   if (btcCheck.fromAddresses().includes(btc.normalize(dest.account))) return { error: 'The player\'s address is the payout wallet itself. Reject this withdrawal.' };
   if (!w.btc) return { error: 'This withdrawal has no Bitcoin amount (it was requested for another payout method). Reject it and ask the player to request again.' };
+  const blocked = cash.payoutBlocker(db, w); if (blocked) return { error: blocked };
   const busy = withdrawals(db).find((x) => x.id !== w.id && x.status === 'processing' && isBtc(x));
   if (busy) return { error: 'Another Bitcoin payout (' + busy.id + ') is not resolved yet. Finish it first: it must be confirmed on Bitcoin, or returned by you after the "not sent" checks.' };
   cash.markProcessing(db, w);

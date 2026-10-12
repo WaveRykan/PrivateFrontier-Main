@@ -30,8 +30,9 @@ const DEFAULTS = {
   withdrawPerWeekCents: 30000,
   withdrawPerMonthCents: 100000,
   withdrawMaxPending: 1,
-  newAccountWaitDays: 7,
-  destinationCooldownHours: 72,
+  // Owner decision (October 2026): no waiting time for new accounts before a withdrawal, and
+  // withdrawals pause for 10 minutes (not 72 hours) after a payout address change.
+  destinationCooldownMinutes: 10,
   clearingDays: 0,             // owner decision: no waiting period; Tokens are usable at once when reserves cover them
   winnerHoldDays: 3,
   reserveMinPercent: 120,
@@ -73,8 +74,7 @@ const NUMERIC = [
   ['withdrawPerWeekCents', 'Withdrawal total per week', 100, 10000000, 'usd'],
   ['withdrawPerMonthCents', 'Withdrawal total per month', 100, 10000000, 'usd'],
   ['withdrawMaxPending', 'Pending withdrawals per player', 1, 10, 'count'],
-  ['newAccountWaitDays', 'Days before a new account can withdraw', 7, 90, 'days'],
-  ['destinationCooldownHours', 'Hours after a payout method change', 72, 720, 'hours'],
+  ['destinationCooldownMinutes', 'Minutes after a payout address change', 10, 4320, 'minutes'],
   ['clearingDays', 'Extra days before settled payments count as cleared', 0, 60, 'days'],
   ['winnerHoldDays', 'Days new winnings stay on hold', 3, 30, 'days'],
   ['reserveMinPercent', 'Minimum reserve coverage', 120, 300, 'percent'],
@@ -94,7 +94,7 @@ function ensure(db) {
 }
 // Settings with the defaults filled in. The owner's minimums (and the fixed Token price) are
 // enforced here too, so a lower value can never take effect even if one were saved.
-const FLOORS = { withdrawMinCents: 2000, clearingDays: 0, winnerHoldDays: 3, newAccountWaitDays: 7, destinationCooldownHours: 72, reserveMinPercent: 120, delayHours: 24 };
+const FLOORS = { withdrawMinCents: 2000, clearingDays: 0, winnerHoldDays: 3, destinationCooldownMinutes: 10, reserveMinPercent: 120, delayHours: 24 };
 function settings(db) {
   const s = { ...DEFAULTS, ...(db.settings?.finance || {}), staffBudgets: { ...(db.settings?.finance?.staffBudgets || {}) } };
   for (const [k, min] of Object.entries(FLOORS)) s[k] = Math.max(min, Number(s[k]) || 0);

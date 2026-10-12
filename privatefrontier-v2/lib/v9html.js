@@ -487,7 +487,7 @@ const CRYPTO_FORMS={
 };
 function payoutMethodBlock(user,st,cash){
   const methods=cash.payoutMethods(),dest=(user.payoutDestinations||[]).find(d=>!d.removedAt);
-  const confirm=(what)=>dest?' data-confirm="Change your payout '+what+'? For your safety, withdrawals pause for '+esc(st.destinationCooldownHours)+' hours after a change."':'';
+  const confirm=(what)=>dest?' data-confirm="Change your payout '+what+'? For your safety, withdrawals pause for '+esc(st.destinationCooldownMinutes)+' minutes after a change."':'';
   const cryptoForm=(key,f,many)=>`<form method="post" action="/wallet/payout-method" class="fin-stack"${confirm('address')}><input type="hidden" name="provider" value="${key}"><small class="muted">${esc(f.note)}</small><input name="account" maxlength="${f.max}" placeholder="${esc(f.placeholder)}" aria-label="${esc(f.aria)}" pattern="${f.pattern}" autocomplete="off" spellcheck="false" required><input name="accountConfirm" maxlength="${f.max}" placeholder="Type the address again" aria-label="${esc(f.aria)} again" pattern="${f.pattern}" autocomplete="off" spellcheck="false" required><button class="secondary small" type="submit">${dest&&(!many||dest.provider===key)?'Change address':dest?'Use '+esc(f.tab)+' instead':'Save address'}</button></form>`;
   const crypto=methods.filter(([k,p])=>p.accountProblem&&CRYPTO_FORMS[k]);
   let forms;

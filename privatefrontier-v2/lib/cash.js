@@ -91,6 +91,20 @@ function blockers(db, user, feature, req = null, { countryChecked = false } = {}
   return '';
 }
 
+// Checked again whenever a payout is started (USDT, Bitcoin or a payout provider): something that
+// happened after the withdrawal was approved (a payment hold, a restricted or banned account, a
+// new risk signal) stops it until staff review it in Withdrawals (hold or reject it, or hold and
+// approve it again). '' when the payout may start.
+function payoutBlocker(db, w) {
+  const user = (db.users || []).find((u) => u.id === w.userId);
+  if (!user) return 'The player\'s account was not found. Reject this withdrawal.';
+  if (require('./payments').onHold(db, user.id)) return 'The player has a payment hold. Hold or reject this withdrawal in Withdrawals (or lift the hold first).';
+  if (['restricted', 'suspended'].includes(String(user.accountStanding || '')) || user.bannedAt) return 'The player\'s account is restricted. Hold or reject this withdrawal in Withdrawals.';
+  const approvedAt = Date.parse([...(w.history || [])].reverse().find((h) => h.status === 'approved')?.at || w.createdAt);
+  if (fin(db).riskFlags.some((r) => r.userId === user.id && Date.parse(r.createdAt) > approvedAt)) return 'A risk signal was raised on the player after this withdrawal was approved. Review it in Withdrawals: hold it and approve it again, or reject it.';
+  return '';
+}
+
 // ---------------- cash stakes ----------------
 // Can this player stake `cents` in a cash match? Returns '' or the reason.
 function stakeProblem(db, user, cents, { req = null, testOverride = false, countryChecked = false } = {}) {
@@ -238,7 +252,7 @@ const W_TRANSITIONS = {
   requested: ['pending_review', 'approved', 'rejected', 'canceled', 'on_hold'],
   pending_review: ['approved', 'rejected', 'on_hold'],
   on_hold: ['pending_review', 'rejected'],
-  approved: ['processing', 'rejected'],
+  approved: ['processing', 'rejected', 'on_hold'],
   processing: ['completed', 'failed', 'unknown'],
   unknown: ['completed', 'failed'],
   completed: [], rejected: [], failed: [], canceled: []
@@ -263,11 +277,14 @@ function withdrawalProblem(db, user, cents, { req = null, testOverride = false, 
     // Owner decision (October 2026): no identity check (KYC) for withdrawals. Fraud protection stays:
     // risk review, payment holds, country blocks, limits and the payout-method cooldown.
   }
-  if (nowMs - Date.parse(user.createdAt || 0) < s.newAccountWaitDays * 86400000) return 'New accounts can withdraw after ' + s.newAccountWaitDays + ' days.';
+  // Owner decision (October 2026): new accounts do not wait before their first withdrawal.
   const dest = (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
   if (!dest && !testOverride) return 'Add and verify a payout method first.';
+  // A saved address whose coin was switched off since cannot be paid: refuse now rather than
+  // reserve money that no payout could ever send.
+  if (dest && !testOverride && !PAYOUTS[dest.provider]?.enabled()) return 'Withdrawals in ' + (PAYOUTS[dest.provider]?.label || 'that payout method') + ' are not available right now. Choose another payout method on the Wallet.';
   // The cooldown applies to a CHANGE of payout method (a first one can be used at once).
-  if (dest && dest.replacedId && nowMs - Date.parse(dest.verifiedAt) < s.destinationCooldownHours * 3600000) return 'Your payout method changed recently. Withdrawals open ' + s.destinationCooldownHours + ' hours after a change.';
+  if (dest && dest.replacedId && nowMs - Date.parse(dest.verifiedAt) < s.destinationCooldownMinutes * 60000) return 'Your payout method changed recently. Withdrawals open ' + s.destinationCooldownMinutes + ' minutes after a change.';
   const mine = fin(db).withdrawals.filter((w) => w.userId === user.id && !['rejected', 'failed', 'canceled'].includes(w.status));
   if (mine.filter((w) => OPEN_W.includes(w.status)).length >= s.withdrawMaxPending) return 'You already have a withdrawal in progress.';
   const within = (ms) => mine.filter((w) => nowMs - Date.parse(w.createdAt) < ms);
@@ -293,7 +310,7 @@ function setPayoutDestination(db, user, { provider, label, account }) {
   const d = { id: id('dest'), provider, label: String(label || provider).slice(0, 40), account: acc, accountHint: p.hint ? p.hint(acc) : acc.length > 6 ? acc.slice(0, 2) + '•••' + acc.slice(-3) : '•••', verifiedAt: p.verifiesInstantly ? now() : null, replacedId: prev ? prev.id : null, createdAt: now() };
   user.payoutDestinations = [...(user.payoutDestinations || []), d];
   audit(db, { actorUserId: user.id, action: prev ? 'payout_destination_changed' : 'payout_destination_added', targetType: 'user', targetId: user.id, after: { provider, accountHint: d.accountHint } });
-  if (prev) notify(db, user.id, 'security', 'Payout method changed', 'Your payout method was changed. For your safety, withdrawals open again in ' + fa.settings(db).destinationCooldownHours + ' hours.', '/wallet#real-money');
+  if (prev) notify(db, user.id, 'security', 'Payout method changed', 'Your payout method was changed. For your safety, withdrawals open again in ' + fa.settings(db).destinationCooldownMinutes + ' minutes.', '/wallet#real-money');
   return { ok: true, destination: d };
 }
 
@@ -335,7 +352,10 @@ function review(db, staff, withdrawalId, decision, reason) {
   if (w.userId === staff.id) return { error: 'You cannot review your own withdrawal.' };
   const r = String(reason || '').trim();
   if (r.length < 5) return { error: 'Write a reason.' };
-  if (!['requested', 'pending_review', 'on_hold'].includes(w.status)) return { error: 'This withdrawal is already ' + w.status + '.' };
+  // An approved withdrawal whose payout was not started yet can still be held or rejected (a
+  // payment hold or a risk signal that came later, or a coin that was switched off). Once a payout
+  // is started (processing) only the payout steps apply.
+  if (!['requested', 'pending_review', 'on_hold', 'approved'].includes(w.status)) return { error: 'This withdrawal is already ' + w.status + '.' };
   // A decision the withdrawal cannot take (for example holding one that is already on hold) is
   // answered, not thrown: nothing changes.
   const steps = { approve: w.status === 'on_hold' ? ['pending_review', 'approved'] : ['approved'], reject: ['rejected'], hold: ['on_hold'] }[decision];
@@ -365,6 +385,7 @@ function cancelWithdrawal(db, user, withdrawalId) {
 // lead to a second payment: a processing payout without an answer becomes "unknown" and is only
 // ever settled by asking the provider (reconcile), never re-sent.
 const eth = require('./eth');
+const isPayoutWallet = (acc) => { const own = require('./usdtCheck').fromAddress(); return Boolean(own) && String(acc || '').trim().toLowerCase() === own; };
 const PAYOUTS = {
   manual_usdt: {
     label: 'USDT (Ethereum, ERC-20)',
@@ -374,7 +395,8 @@ const PAYOUTS = {
     verifiesInstantly: true,
     // On only with PAYOUTS_MANUAL_USDT and on-chain verification set up (ETH_RPC_URL + PAYOUT_FROM_ADDRESS).
     enabled: () => /^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()) && require('./usdtCheck').ready(),
-    accountProblem: (acc) => eth.addressProblem(acc),
+    // TokenBlox's own payout wallet is refused, as for Bitcoin: a transfer to itself would look paid.
+    accountProblem: (acc) => eth.addressProblem(acc) || (isPayoutWallet(acc) ? 'That is TokenBlox\'s own payout wallet. Enter your own Ethereum address.' : ''),
     normalize: (acc) => eth.checksumAddress(acc),
     hint: (acc) => acc.slice(0, 6) + '…' + acc.slice(-4)
   },
@@ -482,7 +504,7 @@ async function processPayouts(loadDb, saveDb) {
   const ids = await security.serialize(async () => {
     const db = loadDb();
     if (open(db).error) return [];
-    const ready = fin(db).withdrawals.filter((w) => w.status === 'approved');
+    const ready = fin(db).withdrawals.filter((w) => w.status === 'approved' && !payoutBlocker(db, w));
     for (const w of ready) markProcessing(db, w);
     if (ready.length) saveDb(db);
     return ready.map((w) => w.id);
@@ -586,6 +608,8 @@ function startManualPayout(db, actor, withdrawalId) {
   const dest = anyDest?.provider === 'manual_usdt' ? anyDest : null;
   if (!dest) return { error: 'The player\'s payout address changed or is missing since this withdrawal was requested. Reject it (the money goes back to the player) and ask them to request again.' };
   if (eth.addressProblem(dest.account)) return { error: 'The saved address is not a valid Ethereum address. Reject this withdrawal.' };
+  if (isPayoutWallet(dest.account)) return { error: 'The player\'s address is the payout wallet itself. Reject this withdrawal.' };
+  const blocked = payoutBlocker(db, w); if (blocked) return { error: blocked };
   // One unresolved manual payout at a time: they share the payout wallet and its nonces.
   const busy = fin(db).withdrawals.find((x) => x.id !== w.id && x.status === 'processing' && x.manualPayout && x.manualPayout.asset !== 'BTC');
   if (busy) return { error: 'Another manual payout (' + busy.id + ') is not resolved yet. Finish it first: it must be paid on Ethereum or refunded with a proven cancellation.' };
@@ -833,4 +857,4 @@ function failManualPayout(db, actor, withdrawalId, reason, { cancelTxHash } = {}
 // After a "not sent" refund, the payout job keeps watching the player's address this long.
 const WATCH_AFTER_REFUND_MS = 30 * 86400000;
 
-module.exports = { payoutMethods, startManualPayout, confirmManualPayout, failManualPayout, requiredCancelNonce, WATCH_AFTER_REFUND_MS, verifyManualPayouts, applyManualCheck, applyNotSentCheck, notSentWaitMs, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };
+module.exports = { payoutMethods, startManualPayout, confirmManualPayout, failManualPayout, requiredCancelNonce, WATCH_AFTER_REFUND_MS, verifyManualPayouts, applyManualCheck, applyNotSentCheck, notSentWaitMs, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, payoutBlocker, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };

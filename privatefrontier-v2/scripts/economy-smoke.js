@@ -392,7 +392,7 @@ scenario(25, 'a valid withdrawal is processed once', () => {
 scenario(26, 'every withdrawal limit is enforced by the backend', () => {
   const db = world(); const a = U(db, 1);
   const s = fa.settings(db);
-  assert.deepEqual([s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.newAccountWaitDays, s.destinationCooldownHours], [2000, 10000, 1, 10000, 30000, 100000, 1, 7, 72], 'the owner\'s limits');
+  assert.deepEqual([s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.destinationCooldownMinutes], [2000, 10000, 1, 10000, 30000, 100000, 1, 10], 'the owner\'s limits');
   giveCash(db, 'usr_01', 200000);
   const at = (days) => Date.now() + days * DAY;
   const p = (c, days = 0) => cash.withdrawalProblem(db, a, c, { testOverride: true, nowMs: at(days) });
@@ -417,11 +417,15 @@ scenario(26, 'every withdrawal limit is enforced by the backend', () => {
   for (const d of [8, 9.1, 10.2, 15, 16.1, 17.2, 22]) done(10000, d); // $1,000 within 30 days
   assert.ok(/monthly/.test(p(5000, 23.1)), '$1,000 a month');
   const young = user('usr_07', 'Young', { createdAt: new Date().toISOString() }); db.users.push(young); giveCash(db, 'usr_07', 5000);
-  assert.ok(/New accounts/.test(cash.withdrawalProblem(db, young, 2000, { testOverride: true })), '7-day new-account wait');
+  assert.equal(cash.withdrawalProblem(db, young, 2000, { testOverride: true }), '', 'no waiting time for new accounts (owner decision)');
+  const MIN = 1 / 1440;
   a.payoutDestinations = [{ id: 'dest_1', verifiedAt: new Date(at(40)).toISOString() }];
-  assert.ok(!/changed recently/.test(p(2000, 41) || ''), 'a first payout method has no wait');
+  assert.ok(!/changed recently/.test(p(2000, 40 + MIN) || ''), 'a first payout method has no wait');
   a.payoutDestinations = [{ id: 'dest_0', removedAt: new Date(at(40)).toISOString() }, { id: 'dest_1', replacedId: 'dest_0', verifiedAt: new Date(at(40)).toISOString() }];
-  assert.ok(/changed recently/.test(p(2000, 41)), '72 hours after a payout method change');
+  assert.ok(/changed recently/.test(p(2000, 40 + 5 * MIN)) && /10 minutes/.test(p(2000, 40 + 5 * MIN)), '10 minutes after a payout address change: ' + p(2000, 40 + 5 * MIN));
+  assert.ok(!/changed recently/.test(p(2000, 40 + 11 * MIN) || ''), 'withdrawals open again 10 minutes after the change');
+  db.settings.finance = { ...(db.settings.finance || {}), destinationCooldownHours: 72, newAccountWaitDays: 7 };
+  assert.ok(!/changed recently/.test(p(2000, 40 + 11 * MIN) || '') && cash.withdrawalProblem(db, young, 2000, { testOverride: true }) === '', 'old saved 72-hour / 7-day values no longer apply');
 });
 
 scenario(27, 'provider fees never reduce the backing players are owed', () => {

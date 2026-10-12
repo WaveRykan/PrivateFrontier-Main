@@ -975,8 +975,8 @@ const A = require('../lib/analytics');
   for (const u of db.users) u.createdAt = new Date(Date.now() - 30 * 86400000).toISOString();
   db.settings.finance = { packages: [{ id: 'pkg_5', priceCents: 599, tokens: 500, bonusTokens: 0, active: true }] };
   const s = fa.settings(db);
-  assert.deepEqual([s.tokensPerUsd, s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.newAccountWaitDays, s.destinationCooldownHours, s.clearingDays, s.winnerHoldDays, s.cashFeePercent, s.withdrawFeeFixedCents, s.withdrawFeePercent, s.reserveMinPercent, s.chargebackReservePercent, s.delayThresholdCents, s.delayHours],
-    [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 7, 72, 0, 3, 10, 200, 5, 120, 10, 10000, 24], 'every setting matches the owner decisions');
+  assert.deepEqual([s.tokensPerUsd, s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.destinationCooldownMinutes, s.clearingDays, s.winnerHoldDays, s.cashFeePercent, s.withdrawFeeFixedCents, s.withdrawFeePercent, s.reserveMinPercent, s.chargebackReservePercent, s.delayThresholdCents, s.delayHours],
+    [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 10, 0, 3, 10, 200, 5, 120, 10, 10000, 24], 'every setting matches the owner decisions');
   // Player A and B each buy 5 Tokens for $5.99: $5 backs the Tokens, $0.99 is TokenBlox's.
 
   for (const uid of ['usr_01', 'usr_02']) {
@@ -1187,7 +1187,15 @@ const A = require('../lib/analytics');
   assert.equal(w.status, 'on_hold'); assert.equal(w.history.length, steps, 'nothing changed');
   assert.ok(cash.review(db, owner(db), w.id, 'approve', 'Everything checked').ok, 'a held withdrawal can still be approved');
   assert.equal(w.status, 'approved');
-  assert.match(cash.review(db, owner(db), w.id, 'hold', 'Too late').error, /already approved/);
+  // An approved withdrawal whose payout was not started can still be held (a payment hold or a
+  // risk signal that came later) and approved again; once the payout started it cannot.
+  assert.match(cash.review(db, owner(db), w.id, 'approve', 'Twice').error, /already approved/);
+  assert.ok(cash.review(db, owner(db), w.id, 'hold', 'A payment hold arrived after approval').ok, 'an approved, not started withdrawal can be held');
+  assert.equal(w.status, 'on_hold');
+  assert.ok(cash.review(db, owner(db), w.id, 'approve', 'Checked again').ok);
+  cash.markProcessing(db, w);
+  assert.match(cash.review(db, owner(db), w.id, 'hold', 'Too late').error, /already processing/);
+  assert.match(cash.review(db, owner(db), w.id, 'reject', 'Too late').error, /already processing/);
   assert.deepEqual(cashIssues(db), []);
 })();
 

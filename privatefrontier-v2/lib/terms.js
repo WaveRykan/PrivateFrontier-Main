@@ -41,11 +41,11 @@ const DOCS = {
     ]
   },
   withdrawals: {
-    version: '2026-10-10',
+    version: '2026-10-12',
     title: 'Withdrawals',
     sections: [
-      ['What can be withdrawn', P('Only Real Money from cash-prize winnings that passed every check. Tokens can never be withdrawn.')],
-      ['Limits', P('Each withdrawal is between the minimum and maximum shown on the wallet page (currently $20 and $100). Daily, weekly and monthly limits and waiting periods for new accounts and new payout methods apply.')],
+      ['What can be withdrawn', P('Only Real Money that passed every check: cash-prize winnings, and Real Money TokenBlox awards you (for example a Real-Money giveaway prize). Purchased and promotional Tokens can never be withdrawn.')],
+      ['Limits', P('Each withdrawal is between the minimum and maximum shown on the wallet page (currently $20 and $100). Daily, weekly and monthly limits apply, and withdrawals pause for a short time (currently 10 minutes) after you change your payout address.')],
       ['Identity, age and sanctions', P('Before your first withdrawal we verify your identity and age and check sanctions lists, through a specialised provider.'), 'KYC/AML, Israel Prohibition on Money Laundering Law, privacy'],
       ['Processing', P('The amount is reserved as soon as you ask. A withdrawal is complete only when the payout provider confirms it. If a payout fails, the money returns to your available balance. Fees, if any, are shown before you confirm.')],
       ['Holds', P('We may hold a withdrawal while we review unusual activity, a payment dispute or a chargeback. We tell you why and do not take legitimate winnings away.')],
