@@ -389,8 +389,11 @@ function markProcessing(db, w) {
 // Paid: the player receives payoutCents; withholding goes to the tax authority account; the
 // provider fee the player was shown leaves with the payout. If the provider's real fee is
 // lower, the difference goes back to the player (no hidden fee); if higher, TokenBlox pays it.
-function applyPayoutResult(db, w, result, source, { actualFeeCents = null } = {}) {
+// payoutRef (the provider's or the blockchain's transaction reference) goes into the journal entry
+// and is stored on the withdrawal only after that entry is written; extraRefs adds evidence to it.
+function applyPayoutResult(db, w, result, source, { actualFeeCents = null, payoutRef = null, extraRefs = null } = {}) {
   if (!['processing', 'unknown'].includes(w.status)) return { ok: true, noop: true };
+  const ref = payoutRef || w.payoutRef || null;
   if (result === 'paid' && w.feeModel === 'platform_v1') {
     // TokenBlox's fee is revenue; the provider's real cost is TokenBlox's expense (never the player's).
     wMove(w, 'completed', null, 'Confirmed by the payout provider (' + source + ')');
@@ -400,7 +403,8 @@ function applyPayoutResult(db, w, result, source, { actualFeeCents = null } = {}
     if (withheld) lines.push({ account: 'tax:withheld:' + (w.withholdingCountry || 'XX'), currency: 'USD', amount: -withheld });
     if (feeIn) lines.push({ account: 'revenue:withdrawal_fees', currency: 'USD', amount: -feeIn });
     if (realFee) lines.push({ account: 'expense:provider_fees', currency: 'USD', amount: realFee });
-    journal.post(db, { kind: 'payout_completed', idemKey: 'wdr:' + w.id + ':paid', refs: { withdrawalId: w.id, source, payoutRef: w.payoutRef || null }, lines });
+    journal.post(db, { kind: 'payout_completed', idemKey: 'wdr:' + w.id + ':paid', refs: { withdrawalId: w.id, source, payoutRef: ref, ...(extraRefs || {}) }, lines });
+    if (payoutRef) w.payoutRef = payoutRef;
     w.actualFeeCents = realFee; w.netFeeCents = feeIn - realFee;
     if (w.netFeeCents < 0) require('./economy').alertOwners(db, 'finance_withdrawal_loss', 'A withdrawal cost more than its fee', 'Withdrawal ' + w.id + ': the payout provider charged ' + usd(realFee) + ', more than the ' + usd(feeIn) + ' fee.');
     notify(db, w.userId, 'wallet', 'Withdrawal sent', usd(payout) + ' was paid out.', '/wallet');
@@ -413,7 +417,8 @@ function applyPayoutResult(db, w, result, source, { actualFeeCents = null } = {}
     if (withheld) lines.push({ account: 'tax:withheld:' + (w.withholdingCountry || 'XX'), currency: 'USD', amount: -withheld });
     if (shownFee > realFee) lines.push({ account: acct(w.userId, 'available'), currency: 'USD', amount: -(shownFee - realFee) });
     if (realFee > shownFee) lines.push({ account: 'expense:provider_fees', currency: 'USD', amount: realFee - shownFee });
-    journal.post(db, { kind: 'payout_completed', idemKey: 'wdr:' + w.id + ':paid', refs: { withdrawalId: w.id, source, payoutRef: w.payoutRef || null }, lines });
+    journal.post(db, { kind: 'payout_completed', idemKey: 'wdr:' + w.id + ':paid', refs: { withdrawalId: w.id, source, payoutRef: ref, ...(extraRefs || {}) }, lines });
+    if (payoutRef) w.payoutRef = payoutRef;
     w.actualFeeCents = realFee;
     notify(db, w.userId, 'wallet', 'Withdrawal sent', usd(payout) + ' was paid out' + (shownFee > realFee ? ' and ' + usd(shownFee - realFee) + ' of the estimated fee came back to your wallet' : '') + '.', '/wallet');
   } else if (result === 'failed') {
@@ -493,12 +498,29 @@ async function reconcileUnknownQueued(loadDb, saveDb) {
 //    the player can no longer cancel it while the owner sends it. The address it goes to is the
 //    player's verified payout address, copied onto the withdrawal at this moment.
 // 2. The owner sends exactly payoutCents in USDT on Ethereum to that address from their wallet.
-// 3. confirmManualPayout: the transaction hash (used once), the USDT amount (must equal the
-//    payout) and the network fee TokenBlox paid complete it through applyPayoutResult (journal:
-//    payout:in_flight → provider:payouts:settled, the TokenBlox fee to revenue, the network fee to
+// 3. confirmManualPayout records the owner's claim: the transaction hash (used once), the USDT
+//    amount (must equal the payout) and the network fee TokenBlox paid. A hash alone is not proof
+//    of payment, so the payout is marked paid only after the transaction itself is checked:
+//    - With ETH_RPC_URL set (lib/usdtCheck.js), the payout job (verifyManualPayouts) reads the
+//      transaction from Ethereum and completes the payout once it succeeded, moved exactly the
+//      payout in USDT to the player's address after the request, and has enough confirmations. A
+//      transaction that breaks a rule is rejected (the owner is alerted and records the right
+//      transaction or "not sent"); nothing is paid on a rejected or unconfirmed claim.
+//    - Without it, the owner must tick each point of the manual check on Etherscan
+//      (MANUAL_CHECKS); the payout is recorded as owner-checked, never as verified on chain.
+//    Completing goes through applyPayoutResult with the transaction hash in the journal entry
+//    (payout:in_flight → provider:payouts:settled, the TokenBlox fee to revenue, the network fee to
 //    expenses). failManualPayout returns the money to the player when nothing was sent.
 // Every step is audited and raises a security event.
+const usdtCheck = require('./usdtCheck');
 const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
+const MANUAL_CHECKS = {
+  chk_success: 'Etherscan shows Status: Success',
+  chk_token: 'The token is Tether USD (USDT), contract 0xdAC17F958D2ee523a2206206994597C13D831ec7',
+  chk_to: 'The USDT went to exactly the player\'s address shown here',
+  chk_amount: 'The USDT amount equals the payout exactly',
+  chk_confirmed: 'The transaction has at least 12 block confirmations and was sent after the withdrawal request'
+};
 // Starting a payout needs manual payouts switched on; one already started can always be finished.
 function manualCheck(db, actor, withdrawalId, status) {
   if (!require('./roles').isOwner(actor)) return { error: 'Only the owner records manual payouts.' };
@@ -510,8 +532,9 @@ function manualCheck(db, actor, withdrawalId, status) {
   return { w };
 }
 function manualAudit(db, actor, action, w, detail, reason = '') {
-  audit(db, { actorUserId: actor.id, action: 'withdrawal_manual_' + action, targetType: 'withdrawal', targetId: w.id, after: { status: w.status, amountCents: w.amountCents, payoutCents: w.payoutCents, ...detail }, reason });
-  require('./security').logEvent(db, { type: 'finance_manual_payout_' + action, severity: 'high', userId: w.userId, detail: '@' + actor.username + ' ' + action + ' manual payout ' + w.id + ' (' + usd(w.payoutCents) + ')' });
+  const who = actor ? '@' + actor.username : 'The payout check';
+  audit(db, { actorUserId: actor?.id || null, action: 'withdrawal_manual_' + action, targetType: 'withdrawal', targetId: w.id, after: { status: w.status, amountCents: w.amountCents, payoutCents: w.payoutCents, ...detail }, reason });
+  require('./security').logEvent(db, { type: 'finance_manual_payout_' + action, severity: 'high', userId: w.userId, detail: who + ' ' + action.replace(/_/g, ' ') + ' manual payout ' + w.id + ' (' + usd(w.payoutCents) + ')' });
 }
 function startManualPayout(db, actor, withdrawalId) {
   const c = manualCheck(db, actor, withdrawalId, 'approved'); if (c.error) return c;
@@ -527,24 +550,84 @@ function startManualPayout(db, actor, withdrawalId) {
   manualAudit(db, actor, 'started', w, { address: dest.account });
   return { ok: true, withdrawal: w };
 }
-function confirmManualPayout(db, actor, withdrawalId, { txHash, amountUsdt, networkFee } = {}) {
+const hashUsed = (db, w, hash) => fin(db).withdrawals.some((x) => x.id !== w.id && [x.manualPayout?.txHash, x.manualPayout?.claim?.txHash].some((h) => String(h || '').toLowerCase() === hash.toLowerCase()));
+// Completes a verified (or owner-checked) claim. The hash goes into the journal entry first and is
+// stored on the withdrawal only once that entry is written.
+function completeManualPayout(db, w, actor, mode, evidence) {
+  const claim = w.manualPayout.claim;
+  const r = applyPayoutResult(db, w, 'paid', 'manual', { actualFeeCents: claim.networkFeeCents, payoutRef: claim.txHash, extraRefs: { verification: mode, network: 'ethereum', asset: 'USDT' } });
+  if (r.error) return r;
+  Object.assign(w.manualPayout, { txHash: claim.txHash, amountUsdt: claim.amountUsdt, networkFeeCents: claim.networkFeeCents, confirmedBy: claim.by, confirmedAt: now(), verification: { state: mode, at: now(), ...evidence } });
+  delete w.manualPayout.claim;
+  manualAudit(db, actor, mode === 'verified_onchain' ? 'verified' : 'confirmed', w, { txHash: w.manualPayout.txHash, networkFeeCents: claim.networkFeeCents, verification: mode });
+  return { ok: true, withdrawal: w, completed: true };
+}
+function confirmManualPayout(db, actor, withdrawalId, { txHash, amountUsdt, networkFee, checks = {} } = {}) {
   const c = manualCheck(db, actor, withdrawalId, 'processing'); if (c.error) return c;
   const w = c.w;
   if (!w.manualPayout) return { error: 'This payout was not started as a manual payout.' };
   const hash = String(txHash || '').trim();
   if (!TX_HASH.test(hash)) return { error: 'Enter the transaction hash: 0x followed by 64 letters and digits.' };
-  if (fin(db).withdrawals.some((x) => x.id !== w.id && String(x.manualPayout?.txHash || '').toLowerCase() === hash.toLowerCase())) return { error: 'That transaction hash is already recorded for another payout.' };
+  if (hashUsed(db, w, hash)) return { error: 'That transaction hash is already recorded for another payout.' };
   const sent = String(amountUsdt ?? '').trim();
   if (!/^\d+(\.\d{1,6})?$/.test(sent) || !/^\d+(\.\d{1,2})?0*$/.test(sent) || Math.round(Number(sent) * 100) !== w.payoutCents) return { error: 'Send and record exactly ' + w.manualPayout.amountUsdt + ' USDT (the payout shown to the player).' };
   const feeRaw = String(networkFee ?? '').trim();
   const feeCents = /^\d+(\.\d{1,2})?$/.test(feeRaw) ? Math.round(Number(feeRaw) * 100) : NaN;
   if (!Number.isSafeInteger(feeCents) || feeCents < 0 || feeCents > 5000) return { error: 'Enter the network fee you paid in dollars (0 to 50).' };
-  const r = applyPayoutResult(db, w, 'paid', 'manual', { actualFeeCents: feeCents });
-  if (r.error) return r;
-  w.payoutRef = hash;
-  Object.assign(w.manualPayout, { txHash: hash, amountUsdt: Number(sent).toFixed(2), networkFeeCents: feeCents, confirmedBy: actor.id, confirmedAt: now() });
-  manualAudit(db, actor, 'confirmed', w, { txHash: hash, networkFeeCents: feeCents });
-  return { ok: true, withdrawal: w };
+  const onchain = usdtCheck.configured();
+  if (!onchain) {
+    const missing = Object.entries(MANUAL_CHECKS).filter(([k]) => !/^(1|on|true|yes)$/i.test(String(checks?.[k] ?? ''))).map(([, label]) => label);
+    if (missing.length) return { error: 'Check the transaction on Etherscan and tick every point first. Not ticked: ' + missing.join('; ') + '. Nothing was recorded.' };
+  }
+  const replaced = w.manualPayout.claim?.txHash || null;
+  w.manualPayout.claim = { txHash: hash, amountUsdt: Number(sent).toFixed(2), networkFeeCents: feeCents, by: actor.id, at: now() };
+  if (!onchain) return completeManualPayout(db, w, actor, 'owner_checked', { checks: Object.keys(MANUAL_CHECKS) });
+  w.manualPayout.verification = { state: 'pending', since: now(), reason: 'Waiting for the payout check to read the transaction from Ethereum.' };
+  manualAudit(db, actor, replaced ? 'claim_replaced' : 'claimed', w, { txHash: hash, networkFeeCents: feeCents, ...(replaced ? { replacedTxHash: replaced } : {}) });
+  return { ok: true, withdrawal: w, pending: true };
+}
+// Applies one answer of the Ethereum check (inside the request queue). The claim must still be
+// the one that was checked.
+function applyManualCheck(db, withdrawalId, txHash, result) {
+  const w = fin(db).withdrawals.find((x) => x.id === withdrawalId);
+  if (!w || w.status !== 'processing' || w.manualPayout?.claim?.txHash !== txHash) return false;
+  if (result.state === 'verified') return completeManualPayout(db, w, null, 'verified_onchain', { reason: result.reason, ...result.detail }).ok === true;
+  if (result.state === 'rejected') {
+    w.manualPayout.rejectedClaims = [...(w.manualPayout.rejectedClaims || []), { ...w.manualPayout.claim, rejectedAt: now(), reason: result.reason }].slice(-10);
+    delete w.manualPayout.claim;
+    w.manualPayout.verification = { state: 'rejected', at: now(), reason: result.reason };
+    manualAudit(db, null, 'claim_rejected', w, { txHash, ...(result.detail || {}) }, result.reason);
+    require('./economy').alertOwners(db, 'finance_manual_payout_rejected', 'A USDT payout did not check out', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + '): ' + result.reason + ' Record the right transaction, or "Not sent" if nothing was sent.');
+    return true;
+  }
+  const before = w.manualPayout.verification || {};
+  // Same answer as last time: nothing to save (the database is not rewritten every minute).
+  if (before.reason === result.reason && before.state === result.state) return false;
+  w.manualPayout.verification = { state: result.state, since: before.since || now(), checkedAt: now(), reason: result.reason, ...(result.detail ? { detail: result.detail } : {}) };
+  return true;
+}
+// Payout job (lib/usdtCheck.js): reads each claimed transaction outside the request queue, then
+// applies the answers inside it. Never sends money.
+async function verifyManualPayouts(loadDb, saveDb) {
+  if (!usdtCheck.configured()) return 0;
+  const security = require('./security');
+  const wanted = await security.serialize(async () => fin(loadDb()).withdrawals
+    .filter((w) => w.status === 'processing' && w.manualPayout?.claim?.txHash)
+    .map((w) => ({ id: w.id, txHash: w.manualPayout.claim.txHash, address: w.manualPayout.address, payoutCents: w.payoutCents, notBeforeMs: Date.parse(w.createdAt) })));
+  if (!wanted.length) return 0;
+  const answers = [];
+  for (const x of wanted) {
+    let result;
+    try { result = usdtCheck.check(await usdtCheck.fetchEvidence(x.txHash), x); } catch (err) { result = { state: 'error', reason: 'Could not read the transaction: ' + String(err.message || err).slice(0, 200) }; }
+    answers.push([x, result]);
+  }
+  return security.serialize(async () => {
+    const db = loadDb();
+    let n = 0;
+    for (const [x, result] of answers) if (applyManualCheck(db, x.id, x.txHash, result)) n++;
+    if (n) saveDb(db);
+    return answers.filter(([, r]) => r.state === 'verified').length;
+  });
 }
 function failManualPayout(db, actor, withdrawalId, reason) {
   const c = manualCheck(db, actor, withdrawalId, 'processing'); if (c.error) return c;
@@ -555,8 +638,8 @@ function failManualPayout(db, actor, withdrawalId, reason) {
   const r = applyPayoutResult(db, w, 'failed', 'manual');
   if (r.error) return r;
   Object.assign(w.manualPayout, { failedBy: actor.id, failedAt: now(), failReason: why.slice(0, 300) });
-  manualAudit(db, actor, 'not_sent', w, {}, why);
+  manualAudit(db, actor, 'not_sent', w, w.manualPayout.claim ? { claimedTxHash: w.manualPayout.claim.txHash } : {}, why);
   return { ok: true, withdrawal: w };
 }
 
-module.exports = { startManualPayout, confirmManualPayout, failManualPayout, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };
+module.exports = { startManualPayout, confirmManualPayout, failManualPayout, verifyManualPayouts, applyManualCheck, MANUAL_CHECKS, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };

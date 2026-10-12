@@ -38,7 +38,7 @@ process.env.PLISIO_SECRET_KEY = SECRET;
 process.env.PUBLIC_URL = 'https://tokenblox.example';
 process.env.TRUST_PROXY = 'cloudflare';
 process.env.CF_EDGE_SECRET = EDGE;
-for (const k of ['PLISIO_OWNER_TEST', 'PLISIO_PUBLIC', 'PAYOUTS_MANUAL_USDT', 'NODE_ENV', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET']) delete process.env[k];
+for (const k of ['PLISIO_OWNER_TEST', 'PLISIO_PUBLIC', 'PAYOUTS_MANUAL_USDT', 'NODE_ENV', 'TOKENBLOX_SANDBOX', 'TESTPAY_WEBHOOK_SECRET', 'ETH_RPC_URL', 'ETH_MIN_CONFIRMATIONS', 'PAYOUT_FROM_ADDRESS']) delete process.env[k];
 
 const APP = path.join(__dirname, '..');
 const store = require('../lib/store');
@@ -51,6 +51,7 @@ const cash = require('../lib/cash');
 const fa = require('../lib/financeAdmin');
 const mfa = require('../lib/mfa');
 const eth = require('../lib/eth');
+const usdtCheck = require('../lib/usdtCheck');
 const terms = require('../lib/terms');
 const financeStore = require('../lib/financeStore');
 
@@ -113,6 +114,32 @@ function plisioApi() {
   return { ops, balances, rates, answer, fetchImpl };
 }
 const runSync = (db, api, nowMs = Date.now()) => plisio.sync(() => db, () => {}, { fetchImpl: api.fetchImpl, nowMs });
+// Local stand-in for an Ethereum mainnet JSON-RPC node (ETH_RPC_URL): addTx records a transaction
+// with one Transfer event (USDT by default), answered by eth_getTransactionReceipt.
+function ethNode() {
+  const node = { chainId: '0x1', latest: 1000, txs: new Map(), blocks: new Map(), calls: 0 };
+  node.addTx = (hash, { to, cents, token = usdtCheck.USDT_CONTRACT, status = '0x1', block = 990, time = Math.floor(Date.now() / 1000) + 60, from = '0x' + '11'.repeat(20) }) => {
+    const log = { address: token, topics: [usdtCheck.TRANSFER_TOPIC, usdtCheck.topicFor(from), usdtCheck.topicFor(to)], data: '0x' + (BigInt(cents) * 10000n).toString(16).padStart(64, '0'), removed: false };
+    const blockNumber = '0x' + block.toString(16), blockData = { number: blockNumber, timestamp: '0x' + Math.floor(time).toString(16) };
+    node.blocks.set(blockNumber, blockData);
+    node.txs.set(hash.toLowerCase(), { receipt: { transactionHash: hash, status, blockNumber, logs: [log] }, block: blockData });
+  };
+  node.server = http.createServer((req, res) => {
+    let b = ''; req.on('data', (c) => { b += c; });
+    req.on('end', () => {
+      node.calls++;
+      const { id, method, params } = JSON.parse(b);
+      const tx = (h) => node.txs.get(String(h).toLowerCase());
+      const result = method === 'eth_chainId' ? node.chainId : method === 'eth_blockNumber' ? '0x' + node.latest.toString(16)
+        : method === 'eth_getTransactionReceipt' ? tx(params[0])?.receipt || null
+          : method === 'eth_getBlockByNumber' ? node.blocks.get(params[0]) || null : null;
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    });
+  });
+  node.listen = () => new Promise((r) => node.server.listen(0, '127.0.0.1', r)).then(() => 'http://127.0.0.1:' + node.server.address().port + '/');
+  return node;
+}
+
 async function order(db, api, user, pkg = 'pkg_10', kind = 'tokens', amountCents = null) {
   const r = payments.createOrder(db, U(db, user), { packageId: pkg, kind, amountCents, providerName: 'plisio', coin: 'USDT', termsVersion: 'test' });
   assert.ok(r.order, JSON.stringify(r));
@@ -314,8 +341,23 @@ function launchReady(db) {
     const hash = '0x' + crypto.randomBytes(32).toString('hex');
     ok(/exactly 17.00 USDT/.test(cash.confirmManualPayout(db, U(db, OWNER), w.id, { txHash: hash, amountUsdt: '16.99', networkFee: '1.20' }).error), 'the amount sent must be the payout');
     ok(/network fee/.test(cash.confirmManualPayout(db, U(db, OWNER), w.id, { txHash: hash, amountUsdt: '17', networkFee: 'lots' }).error), 'the network fee is a dollar amount');
-    ok(cash.confirmManualPayout(db, U(db, OWNER), w.id, { txHash: hash, amountUsdt: '17.00', networkFee: '1.20' }).ok, 'owner confirms with the transaction hash');
+    // Without ETH_RPC_URL a hash alone is not enough: the owner must tick every point checked on
+    // Etherscan, and a refused confirmation changes nothing.
+    ok(!usdtCheck.configured(), 'automatic checking is off without ETH_RPC_URL');
+    const ALL_CHECKS = Object.fromEntries(Object.keys(cash.MANUAL_CHECKS).map((k) => [k, '1']));
+    const paidEntries = (wid) => journal.journal(db).filter((e) => e.kind === 'payout_completed' && e.refs.withdrawalId === wid);
+    const before = JSON.stringify(w);
+    for (const k of Object.keys(ALL_CHECKS)) {
+      const r = cash.confirmManualPayout(db, U(db, OWNER), w.id, { txHash: hash, amountUsdt: '17.00', networkFee: '1.20', checks: { ...ALL_CHECKS, [k]: '' } });
+      ok(/tick every point/.test(r.error || '') && r.error.includes(cash.MANUAL_CHECKS[k]), 'refused without "' + cash.MANUAL_CHECKS[k] + '"');
+    }
+    ok(/tick every point/.test(cash.confirmManualPayout(db, U(db, OWNER), w.id, { txHash: hash, amountUsdt: '17.00', networkFee: '1.20' }).error || ''), 'a hash alone is refused');
+    eq([JSON.stringify(w), paidEntries(w.id).length], [before, 0], 'a refused confirmation changes nothing and writes no journal entry');
+    const confirmed = cash.confirmManualPayout(db, U(db, OWNER), w.id, { txHash: hash, amountUsdt: '17.00', networkFee: '1.20', checks: ALL_CHECKS });
+    ok(confirmed.ok && confirmed.completed, 'owner confirms after checking every point on Etherscan');
     eq([w.status, w.payoutRef, w.actualFeeCents, w.netFeeCents], ['completed', hash, 120, 180], 'paid; the $1.20 network fee is TokenBlox\'s cost out of the $3 fee');
+    eq([w.manualPayout.verification.state, w.manualPayout.claim], ['owner_checked', undefined], 'recorded as checked by the owner, not as verified on chain');
+    eq(paidEntries(w.id).map((e) => [e.refs.payoutRef, e.refs.verification, e.refs.source]), [[hash, 'owner_checked', 'manual']], 'the journal entry itself carries the transaction hash (finding: payoutRef was set after the entry)');
     eq(journal.balance(db, 'payout:in_flight'), 0, 'nothing left in flight');
     eq(cash.cashBalances(db, ALPHA.id).available, 5200, '$52 of winnings left');
     ok(/Started|processing|completed/.test(cash.confirmManualPayout(db, U(db, OWNER), w.id, { txHash: hash, amountUsdt: '17', networkFee: '1' }).error || ''), 'a payout is confirmed once');
@@ -334,6 +376,100 @@ function launchReady(db) {
     books(db, 'A5');
     const steps = (db.auditLog || []).filter((e) => /^withdrawal_manual_/.test(e.action)).map((e) => e.action).sort();
     eq(steps, ['withdrawal_manual_confirmed', 'withdrawal_manual_not_sent', 'withdrawal_manual_started', 'withdrawal_manual_started'], 'every payout step is audited');
+
+    // ---------------- A6. proof of payment on Ethereum (ETH_RPC_URL) ----------------
+    {
+      // The check itself, on hand-made node answers.
+      const base = { txHash: '0x' + 'ab'.repeat(32), address: ADDR, payoutCents: 1700, notBeforeMs: Date.now() - 60000, from: '', minConf: 12 };
+      const ev = (o = {}) => {
+        const node = ethNode(); node.latest = o.latest ?? 1010;
+        node.addTx(base.txHash, { to: o.to || ADDR, cents: o.cents ?? 1700, token: o.token, status: o.status, block: o.block ?? 990, time: o.time, from: o.from });
+        const t = node.txs.get(base.txHash);
+        if (o.removed) t.receipt.logs[0].removed = true;
+        if (o.extraLog) t.receipt.logs.push(o.extraLog);
+        return { chainId: o.chainId || '0x1', receipt: t.receipt, block: t.block, latest: '0x' + node.latest.toString(16) };
+      };
+      const st = (e, opts = {}) => usdtCheck.check(e, { ...base, ...opts });
+      eq(usdtCheck.TRANSFER_TOPIC, '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', 'Transfer(address,address,uint256) topic');
+      eq([st(ev()).state, st(ev()).detail.confirmations, st(ev()).detail.units], ['verified', 21, '17000000'], 'a successful 17.000000 USDT transfer to the address with 21 confirmations is verified');
+      ok(/failed on the chain/.test(st(ev({ status: '0x0' })).reason) && st(ev({ status: '0x0' })).state === 'rejected', 'a failed transaction is rejected');
+      ok(/another token/.test(st(ev({ token: '0x' + '22'.repeat(20) })).reason), 'another token to the right address is rejected');
+      ok(/another address/.test(st(ev({ to: '0x' + '33'.repeat(20) })).reason), 'USDT to another address is rejected');
+      ok(/sent 16.99 USDT; the payout is 17.00 USDT/.test(st(ev({ cents: 1699 })).reason), 'a smaller amount is rejected');
+      ok(/sent 17.01 USDT/.test(st(ev({ cents: 1701 })).reason), 'a larger amount is rejected too (exact payouts only)');
+      ok(/older than the withdrawal/.test(st(ev({ time: Math.floor((Date.now() - 3600000) / 1000) })).reason), 'a transaction from before the request is rejected');
+      eq([st(ev({ block: 1000 })).state, st(ev({ block: 1000 })).reason], ['pending', 'Waiting for confirmations (11 of 12).'], 'too few confirmations waits');
+      ok(st(ev({ removed: true })).state === 'rejected', 'a removed (re-orged) log does not count');
+      eq(st(ev({ extraLog: { ...ev().receipt.logs[0] } })).state, 'rejected', 'two transfers adding up to more than the payout are rejected');
+      ok(/PAYOUT_FROM_ADDRESS/.test(st(ev(), { from: '0x' + '44'.repeat(20) }).reason), 'a transfer from another wallet is rejected when PAYOUT_FROM_ADDRESS is set');
+      eq(st(ev(), { from: '0x' + '11'.repeat(20) }).state, 'verified', 'and accepted from the payout wallet');
+      eq(st(ev({ chainId: '0x5' })).state, 'error', 'a node that is not mainnet is a setup error, never a verification');
+      eq(st({ chainId: '0x1', receipt: null }).state, 'pending', 'a transaction not on the chain yet waits');
+      eq(st({ ...ev(), receipt: { ...ev().receipt, transactionHash: '0x' + 'cd'.repeat(32) } }).state, 'error', 'an answer for another transaction is an error');
+
+      // The whole flow through the payout job, against a local node.
+      const node = ethNode();
+      process.env.ETH_RPC_URL = await node.listen();
+      ok(usdtCheck.configured(), 'ETH_RPC_URL set: automatic checking on');
+      const w3r = cash.requestWithdrawal(db, U(db, ALPHA), 2000, { req: REQ, requestKey: 'wk_4', nowMs: Date.now() + 4 * DAY });
+      ok(w3r.ok, 'third withdrawal: ' + (w3r.error || 'ok'));
+      const w3 = w3r.withdrawal;
+      ok(cash.startManualPayout(db, U(db, OWNER), w3.id).ok, 'started');
+      const job = () => cash.verifyManualPayouts(() => db, () => {});
+      const record = (h) => cash.confirmManualPayout(db, U(db, OWNER), w3.id, { txHash: h, amountUsdt: '17.00', networkFee: '0.90' });
+      const H = () => '0x' + crypto.randomBytes(32).toString('hex');
+      const state = () => [w3.status, w3.manualPayout.verification?.state, w3.payoutRef, paidEntries(w3.id).length];
+      const h1 = H();
+      const r1 = record(h1);
+      ok(r1.ok && r1.pending && !r1.completed, 'with ETH_RPC_URL the hash is only a claim: no checklist, nothing paid yet');
+      eq(state(), ['processing', 'pending', undefined, 0], 'still sending; no payout reference, no journal entry');
+      eq(await job(), 0, 'job: the transaction is not on the chain yet');
+      ok(/not on the chain yet/.test(w3.manualPayout.verification.reason) && w3.manualPayout.claim.txHash === h1, 'waits, claim kept');
+      const rejectedWith = async (opts, re, what) => {
+        const h = H(); node.addTx(h, { to: ADDR, cents: 1700, block: 970 + (w3.manualPayout.rejectedClaims || []).length, ...opts });
+        ok(record(h).pending, what + ': recorded as a claim');
+        await job();
+        ok(w3.manualPayout.verification.state === 'rejected' && re.test(w3.manualPayout.verification.reason) && !w3.manualPayout.claim, what + ' → rejected (' + w3.manualPayout.verification.reason + ')');
+        eq([w3.status, w3.payoutRef, paidEntries(w3.id).length], ['processing', undefined, 0], what + ': nothing paid');
+      };
+      await rejectedWith({ cents: 1600 }, /sent 16.00 USDT; the payout is 17.00/, 'wrong amount');
+      await rejectedWith({ status: '0x0' }, /failed on the chain/, 'failed transaction');
+      await rejectedWith({ token: '0x' + '22'.repeat(20) }, /another token/, 'wrong token');
+      await rejectedWith({ to: '0x' + '33'.repeat(20) }, /another address/, 'wrong recipient');
+      await rejectedWith({ time: Math.floor(Date.parse(w3.createdAt) / 1000) - 3600 }, /older than the withdrawal/, 'old transaction');
+      eq(w3.manualPayout.rejectedClaims.length, 5, 'every rejected transaction is kept on the withdrawal');
+      ok((db.notifications || []).some((n) => n.userId === OWNER.id && /did not check out/.test(n.title || '')), 'the owner is alerted');
+      const good = H();
+      node.addTx(good, { to: ADDR, cents: 1700, block: 995 });
+      ok(record(good).pending, 'the right transaction is recorded');
+      await job();
+      eq([...state(), w3.manualPayout.verification.reason], ['processing', 'pending', undefined, 0, 'Waiting for confirmations (6 of 12).'], 'waits for 12 confirmations');
+      node.chainId = '0x5';
+      await job();
+      eq([w3.manualPayout.verification.state, w3.status, w3.manualPayout.claim?.txHash], ['error', 'processing', good], 'a node on another chain never verifies; the claim stays');
+      node.chainId = '0x1';
+      // Finding: the hash must reach the journal entry, and a failed write must leave nothing behind.
+      {
+        const copy = structuredClone(db), wc = copy.finance.withdrawals.find((x) => x.id === w3.id), real = journal.post;
+        journal.post = () => { throw new Error('journal write failed'); };
+        let threw = false;
+        try { cash.applyManualCheck(copy, w3.id, good, { state: 'verified', reason: 'ok', detail: {} }); } catch { threw = true; }
+        journal.post = real;
+        ok(threw && wc.payoutRef === undefined && wc.manualPayout.claim?.txHash === good && wc.manualPayout.txHash === undefined, 'a failed journal write stores no payout reference and keeps the claim (the request queue then drops the rest)');
+      }
+      node.latest = 1010;
+      eq(await job(), 1, 'job: verified');
+      eq([w3.status, w3.payoutRef, w3.manualPayout.txHash, w3.manualPayout.verification.state, w3.manualPayout.verification.confirmations, w3.actualFeeCents], ['completed', good, good, 'verified_onchain', 16, 90], 'paid only now, with the on-chain evidence');
+      eq(paidEntries(w3.id).map((e) => [e.refs.payoutRef, e.refs.verification]), [[good, 'verified_onchain']], 'the journal entry carries the verified hash');
+      eq(await job(), 0, 'nothing left to check');
+      ok(/completed, not processing/.test(cash.confirmManualPayout(db, U(db, OWNER), w3.id, { txHash: good, amountUsdt: '17', networkFee: '1' }).error || ''), 'a verified payout cannot be recorded again');
+      const a6 = (db.auditLog || []).filter((e) => e.targetId === w3.id && /^withdrawal_manual_/.test(e.action)).map((e) => e.action);
+      eq([a6.filter((x) => x === 'withdrawal_manual_claim_rejected').length, a6.includes('withdrawal_manual_verified'), a6.includes('withdrawal_manual_claim_replaced')], [5, true, true], 'claims, rejections and the verification are audited');
+      eq(journal.balance(db, 'payout:in_flight'), 0, 'nothing left in flight');
+      node.server.close();
+      delete process.env.ETH_RPC_URL;
+    }
+    books(db, 'A5/A6');
     delete process.env.PAYOUTS_MANUAL_USDT;
   }
 
@@ -363,6 +499,9 @@ async function partB() {
   const api = plisioApi();
   const apiServer = http.createServer((req, res) => { const [status, body] = api.answer(new URL(req.url, 'http://x')); res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); });
   await new Promise((r) => apiServer.listen(0, '127.0.0.1', r));
+  // Local Ethereum node: the owner's USDT payout is verified on it before it counts as paid.
+  const node = ethNode();
+  const ETH_RPC = await node.listen();
 
   const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString();
   const db = sstore.defaultDb();
@@ -382,7 +521,7 @@ async function partB() {
 
   const serverErrors = [];
   const boot = () => {
-    child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: TESTPAY, PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'http://127.0.0.1:' + PORT, PLISIO_SECRET_KEY: SECRET, PLISIO_PUBLIC: '1', PLISIO_API_BASE: 'http://127.0.0.1:' + apiServer.address().port + '/api/v1', PAYOUTS_MANUAL_USDT: '1' } });
+    child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1', TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: TESTPAY, PAYOUT_TICK_MS: '1000', PUBLIC_URL: 'http://127.0.0.1:' + PORT, PLISIO_SECRET_KEY: SECRET, PLISIO_PUBLIC: '1', PLISIO_API_BASE: 'http://127.0.0.1:' + apiServer.address().port + '/api/v1', PAYOUTS_MANUAL_USDT: '1', ETH_RPC_URL: ETH_RPC } });
     child.stderr.on('data', (d) => { const t = String(d); if (/Error|TypeError|ReferenceError/.test(t) && !/^\{"security"/.test(t)) serverErrors.push(t.slice(0, 600)); });
     return waitFor(async () => (await request('GET', '/login')).status === 200, 20000, 'server start');
   };
@@ -567,13 +706,22 @@ async function partB() {
       ok(/Started|started/.test(msgOf(await post('owner', '/admin/finance/payouts/' + wd.id + '/start', {}))), 'owner starts the payout');
       ok(/no longer be cancelled/.test(msgOf(await post('alpha', '/wallet/withdrawals/' + wd.id + '/cancel', {}))), 'the player can no longer cancel it');
       const hash = '0x' + crypto.randomBytes(32).toString('hex');
-      ok(/confirmed/.test(msgOf(await post('owner', '/admin/finance/payouts/' + wd.id + '/confirm', { txHash: hash, amountUsdt: '17.00', networkFee: '0.85' }))), 'owner confirms with the transaction hash');
+      ok(/Transaction recorded/.test(msgOf(await post('owner', '/admin/finance/payouts/' + wd.id + '/confirm', { txHash: hash, amountUsdt: '17.00', networkFee: '0.85' }))), 'owner records the transaction hash');
+      await new Promise((r) => setTimeout(r, 2500));
+      eq([live().finance.withdrawals.find((x) => x.id === wd.id).status, live().finance.withdrawals.find((x) => x.id === wd.id).payoutRef], ['processing', undefined], 'a hash that is not on Ethereum pays nothing');
+      ok(/checking on Ethereum/.test((await get('owner', '/admin/finance')).body), 'Admin → Finance shows the payout being checked on Ethereum');
+      node.addTx(hash, { to: ADDR, cents: 1700, block: 995 });
+      await new Promise((r) => setTimeout(r, 2500));
+      eq(live().finance.withdrawals.find((x) => x.id === wd.id).manualPayout.verification.reason, 'Waiting for confirmations (6 of 12).', 'found on Ethereum, waiting for confirmations');
+      node.latest = 1010;
+      await waitFor(() => live().finance.withdrawals.find((x) => x.id === wd.id).status === 'completed', 15000, 'on-chain verification');
       const d2 = live();
+      eq(d2.finance.withdrawals.find((x) => x.id === wd.id).manualPayout.verification.state, 'verified_onchain', 'verified on Ethereum by the payout job');
       wd = d2.finance.withdrawals.find((x) => x.id === wd.id);
       eq([wd.status, wd.payoutRef, wd.actualFeeCents, cashOf(d2, 'alpha').available], ['completed', hash, 85, 1600], 'paid and recorded; $16 left');
       ok((await get('alpha', '/wallet')).body.includes('https://etherscan.io/tx/' + hash), 'the player sees the transaction');
       eq(sjournal.balance(d2, 'payout:in_flight'), 0, 'nothing in flight');
-      ok((d2.auditLog || []).some((e) => e.action === 'withdrawal_manual_confirmed' && e.targetId === wd.id), 'audited');
+      eq((d2.auditLog || []).filter((e) => e.targetId === wd.id && /^withdrawal_manual_/.test(e.action)).map((e) => e.action).sort(), ['withdrawal_manual_claimed', 'withdrawal_manual_started', 'withdrawal_manual_verified'], 'started, claimed and verified are audited');
       sbooks(d2, 'Part B');
       ok(seconomy.position(d2).healthy, 'reserves still healthy');
     }
@@ -581,5 +729,6 @@ async function partB() {
   } finally {
     await stop();
     apiServer.close();
+    node.server.close();
   }
 }

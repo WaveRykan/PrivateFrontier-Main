@@ -7,7 +7,10 @@ modes, both off until the owner sets an environment variable:
   with Plisio, but only while Token sales are switched on in Admin → Finance (owner, two-step
   code, every Token sales condition met) and their country allows it. See "Public launch" below.
 - **Owner live test** (`PLISIO_OWNER_TEST=1`): the owner alone can pay with Plisio while Token
-  sales are closed to players.
+  sales are closed to players. Not needed for the public launch; it changes nothing for players.
+
+Withdrawals are a separate step: they are paid by the owner, by hand, in USDT (ERC-20), and a
+payout counts as paid only after its Ethereum transaction is checked (see "Manual USDT payouts").
 
 Code: `lib/plisio.js`. Tests: `npm run test:plisio` (owner test and every payment outcome) and
 `npm run test:plisio-launch` (public launch: gates, purchases, cash matches, manual payouts).
@@ -20,9 +23,14 @@ offered).
 
 ## How a payment is handled
 
-1. The owner picks a package, accepts the terms and chooses **Crypto → Bitcoin** or
-   **Crypto → Tether (USDT, ERC-20)**. The server checks that the account is the owner's and
-   that `PLISIO_OWNER_TEST` is on; anyone else is refused on the server, whatever the page shows.
+1. The buyer picks a package, accepts the terms and chooses **Crypto → Bitcoin** or
+   **Crypto → Tether (USDT, ERC-20)**. The server decides who may pay with Plisio
+   (`plisio.allowedFor`), whatever the page shows:
+   - public launch (`PLISIO_PUBLIC=1`): any player, but only while Token sales are on and the
+     player's country allows buying;
+   - owner live test (`PLISIO_OWNER_TEST=1`): the owner only, also while Token sales are closed;
+   - business deposits (`capital`): the owner only, in either mode.
+   Everyone else is refused and nothing is charged.
 2. `GET /wallet/orders/<order>/pay` asks Plisio for an invoice (`GET /invoices/new`) for the
    order's exact USD total, payable only in the chosen coin, numbered with the order id, and
    sends the browser to Plisio's payment page. A second visit reuses the same invoice until it
@@ -100,6 +108,9 @@ what is left in clearing and does not book the fee again (`order.feeBookedCents`
 | `PLISIO_PUBLIC` | `1` | only when you approve the public launch: Plisio becomes a live provider for players (Token sales must still be switched on in Admin → Finance) |
 | `PLISIO_OWNER_TEST` | `1` | optional: the owner may pay with Plisio while Token sales are closed |
 | `PAYOUTS_MANUAL_USDT` | `1` | when you are ready to pay withdrawals by hand in USDT (ERC-20); without it, real money (cash matches and withdrawals) cannot be switched on |
+| `ETH_RPC_URL` | an Ethereum **mainnet** JSON-RPC address (for example from Infura or Alchemy; https) | strongly recommended with manual payouts: each payout is then marked paid only after its transaction is checked on Ethereum. It may contain an API key; it is never logged or shown |
+| `ETH_MIN_CONFIRMATIONS` | number, default `12` | optional: confirmations a payout transaction needs |
+| `PAYOUT_FROM_ADDRESS` | your payout wallet's Ethereum address | optional: payouts must come from this wallet |
 
 Optional: `PLISIO_EXPIRE_MIN` (invoice lifetime in minutes, default 60), `PLISIO_CALLBACK_IPS`
 (comma list of addresses allowed to send callbacks; Plisio does not publish its addresses, so
@@ -125,6 +136,9 @@ Each invoice also sends its own callback URL and return links (the order page), 
 dashboard values are a fallback.
 
 ## The owner's live test (only after you authorise it)
+
+This is the owner-only mode (`PLISIO_OWNER_TEST`). It is not part of the public launch and is
+not needed for it; for players, see "Public launch" below.
 
 1. In Plisio, check the dashboard values above and that the shop is approved for payments.
 2. In TokenBlox: Settings → set your country of residence; Admin → Countries → allow "Buy
@@ -221,6 +235,7 @@ Money winnings are (1 Token = $1 stays fixed). Nothing here is switched on by de
 | `PLISIO_PUBLIC=1` | Railway | Plisio counts as a live payment provider |
 | Token sales | Admin → Finance → Token sales (owner + two-step code) | buying Tokens, only when every Token sales condition is ticked: live provider, 1 Token = $1, a country allows buying, Cloudflare edge (`TRUST_PROXY=cloudflare` + `CF_EDGE_SECRET`), PostgreSQL in sync, owner two-step codes, and the Plisio settlement limit above $0 |
 | `PAYOUTS_MANUAL_USDT=1` | Railway | the manual USDT payout method (players can save an Ethereum address) |
+| `ETH_RPC_URL` | Railway | automatic proof of each payout on Ethereum (without it, you must check every payout on Etherscan and tick each point) |
 | Real money | Admin → Finance → launch conditions (owner + two-step code) | cash-prize matches and withdrawals, only when every launch condition is ticked: 1 Token = $1, reserves healthy, a live provider, a payout method, a country allows cash play, PostgreSQL in sync, owner two-step codes |
 | Countries | Admin → Countries (owner + two-step code) | per country: Buy Tokens, cash matches, withdrawals (all blocked by default) |
 
@@ -240,8 +255,9 @@ Money winnings are (1 Token = $1 stays fixed). Nothing here is switched on by de
 7. Pay business money in: Admin → Finance → Position → "Pay business money in" → choose USDT or
    BTC. It counts once Plisio confirms and it settles. Reserves must cover 120% of what is owed
    to players plus the chargeback reserve, and package markups (11-20%) do not cover that alone.
-8. Railway: `PAYOUTS_MANUAL_USDT=1`. Admin → Finance → real money → switch on (every launch
-   condition must be ticked). Then allow "Cash matches" and "Withdrawals" per country.
+8. Railway: `PAYOUTS_MANUAL_USDT=1` and `ETH_RPC_URL` (recommended; optionally
+   `PAYOUT_FROM_ADDRESS`). Admin → Finance → real money → switch on (every launch condition must
+   be ticked). Then allow "Cash matches" and "Withdrawals" per country.
 
 **How purchased Tokens become usable:** a confirmed Plisio payment credits the Tokens at once
 as *clearing*. They are usable in cash matches when either business funds already cover them
@@ -253,7 +269,9 @@ package and flag the difference for you to return in Plisio.
 ## Manual USDT payouts (owner decision, October 2026)
 
 Withdrawals are paid by the owner, by hand, in USDT on Ethereum (ERC-20). Nothing is sent
-automatically and Plisio's withdrawal API is never called.
+automatically and Plisio's withdrawal API is never called. **A transaction hash is not proof of
+payment** (it can belong to a failed transaction, another token, another address or another
+amount), so a payout is marked paid only after the transaction itself is checked.
 
 - **The player's address:** Wallet → Real Money → payout address, typed twice. It must be an
   Ethereum address (0x + 40 hex); a mixed-case address must pass its EIP-55 checksum (a typo is
@@ -267,12 +285,30 @@ automatically and Plisio's withdrawal API is never called.
      started (reject it instead: the money goes back to the player).
   2. Send **exactly** the USDT amount shown (the payout after the fee) on **Ethereum (ERC-20)** to
      the address shown, from your own wallet.
-  3. **Confirm paid:** paste the transaction hash (0x + 64 hex, used once), the USDT amount sent
-     (must equal the payout) and the network fee you paid in dollars. The journal moves the money
-     out (payout:in_flight → provider:payouts:settled); TokenBlox's fee is revenue and the network
-     fee is an expense. The player sees "paid" with an Etherscan link.
+  3. **Record the transaction:** the transaction hash (0x + 64 hex, used once), the USDT amount
+     sent (must equal the payout) and the network fee you paid in dollars. Then:
+     - **With `ETH_RPC_URL` (automatic proof):** the payout stays "being sent" while the payout job
+       (every minute) reads the transaction from Ethereum (`lib/usdtCheck.js`). It is marked paid
+       only when the node is Ethereum mainnet, the transaction succeeded, Tether's USDT contract
+       (`0xdAC17F958D2ee523a2206206994597C13D831ec7`) moved **exactly** the payout to the
+       player's address, it was mined after the withdrawal request, it came from
+       `PAYOUT_FROM_ADDRESS` (when set) and it has `ETH_MIN_CONFIRMATIONS` (12) confirmations.
+       A transaction that is not found or not confirmed yet waits. One that breaks a rule is
+       rejected: nothing is paid, you are alerted, and you record the right transaction or
+       "Not sent". A node on another chain is a setup error and never verifies.
+     - **Without `ETH_RPC_URL` (manual check):** open the transaction on Etherscan and tick every
+       point before it is accepted: Status Success; the token is Tether USD (USDT) with the
+       contract above; the recipient is exactly the player's address; the amount equals the
+       payout; at least 12 confirmations and sent after the request. The server refuses the
+       confirmation unless every point is ticked, and records it as **checked by the owner**,
+       not as verified on chain.
+     The journal entry that moves the money out (payout:in_flight → provider:payouts:settled;
+     TokenBlox's fee is revenue and the network fee is an expense) carries the transaction hash
+     and how it was checked (`verified_onchain` or `owner_checked`). The player sees "paid" with an
+     Etherscan link.
   - **Not sent:** if you started a payout but sent nothing, record why; the money goes back to the
     player's available Real Money.
-- Every step is audited and raises a security event. Pay from your own wallet: sending straight
-  from the Plisio balance lowers it, and settlement then stops until you confirm the withdrawal in
-  Plisio settlement.
+- Every step is audited and raises a security event (started, claimed, claim replaced, claim
+  rejected, verified or confirmed, not sent). Pay from your own wallet: sending straight from the
+  Plisio balance lowers it, and settlement then stops until you confirm the withdrawal in Plisio
+  settlement.

@@ -157,15 +157,16 @@ async function handle(ctx) {
   }
 
   // Manual USDT payouts (owner + fresh two-step code, checked above): start an approved
-  // withdrawal, then confirm it with the transaction hash, or record that nothing was sent.
+  // withdrawal, then record the transaction (checked on Ethereum before it counts as paid), or record
+  // that nothing was sent.
   const mPay = pathname.match(/^\/admin\/finance\/payouts\/(wdr_[a-f0-9]{16})\/(start|confirm|fail)$/);
   if (mPay) {
     const cash = require('./cash'), [, wid, act] = mPay;
     const r = act === 'start' ? cash.startManualPayout(db, auth.user, wid)
-      : act === 'confirm' ? cash.confirmManualPayout(db, auth.user, wid, { txHash: body.txHash, amountUsdt: body.amountUsdt, networkFee: body.networkFee })
+      : act === 'confirm' ? cash.confirmManualPayout(db, auth.user, wid, { txHash: body.txHash, amountUsdt: body.amountUsdt, networkFee: body.networkFee, checks: body })
         : cash.failManualPayout(db, auth.user, wid, body.reason);
     if (!r.error) saveDb(db);
-    const done = { start: 'Payout started: the player can no longer cancel it. Send exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT on Ethereum (ERC-20) to the address shown, then confirm it with the transaction hash.', confirm: 'Payout confirmed and recorded. The player was told.', fail: 'Recorded as not sent. The money is back in the player\'s available Real Money.' }[act];
+    const done = { start: 'Payout started: the player can no longer cancel it. Send exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT on Ethereum (ERC-20) to the address shown, then confirm it with the transaction hash.', confirm: r.pending ? 'Transaction recorded. The payout is marked paid once the payout check finds it on Ethereum (successful, exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT to the player\'s address, ' + require('./usdtCheck').minConfirmations() + ' confirmations). It is checked every minute.' : 'Payout recorded as checked by you on Etherscan. The player was told.', fail: 'Recorded as not sent. The money is back in the player\'s available Real Money.' }[act];
     return back(r.error || done, '#payouts');
   }
 
