@@ -299,13 +299,21 @@ function setPayoutDestination(db, user, { provider, label, account }) {
 
 // Reserves the money at once (available → withdrawal) so it can't be spent or staked again.
 // requestKey (a one-time form token) makes a double click or a retried request a no-op.
-function requestWithdrawal(db, user, cents, { requestKey = null, ...opts } = {}) {
+function requestWithdrawal(db, user, cents, { requestKey = null, btcQuote = null, ...opts } = {}) {
   const f = fin(db);
   if (requestKey) { const same = f.withdrawals.find((w) => w.userId === user.id && w.requestKey === requestKey); if (same) return { ok: true, withdrawal: same, duplicate: true }; }
   const problem = withdrawalProblem(db, user, cents, opts);
   if (problem) return { error: problem };
   const quote = require('./economy').withdrawalQuote(db, user, cents);
-  const w = { id: id('wdr'), userId: user.id, amountCents: cents, feeModel: 'platform_v1', providerFeeCents: 0, providerCostCents: quote.providerCostCents, tokenbloxFeeCents: quote.tokenbloxFeeCents, withholdingCents: quote.withholdingCents, payoutCents: quote.payoutCents, withholdingCountry: require('./countries').residence(user), currency: 'USD', status: 'requested', requestKey: requestKey ? String(requestKey).slice(0, 80) : null, destinationId: (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt)?.id || null, createdAt: now(), history: [{ status: 'requested', at: now() }] };
+  // A Bitcoin payout method: the BTC amount the player confirmed (a signed, unexpired price from
+  // the Wallet page, lib/btcPayout.js) is locked on the withdrawal.
+  const activeDest = (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
+  let btcLock = null;
+  if (activeDest?.provider === 'manual_btc') {
+    if (!btcQuote || !(btcQuote.usdPerBtcCents > 0)) return { error: 'The Bitcoin price for this withdrawal is missing. Reload the page and confirm again.' };
+    btcLock = require('./btcPayout').lockFor(btcQuote, quote.payoutCents);
+  }
+  const w = { id: id('wdr'), userId: user.id, amountCents: cents, feeModel: 'platform_v1', providerFeeCents: 0, providerCostCents: quote.providerCostCents, tokenbloxFeeCents: quote.tokenbloxFeeCents, withholdingCents: quote.withholdingCents, payoutCents: quote.payoutCents, withholdingCountry: require('./countries').residence(user), currency: 'USD', status: 'requested', requestKey: requestKey ? String(requestKey).slice(0, 80) : null, destinationId: (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt)?.id || null, ...(btcLock ? { btc: btcLock } : {}), createdAt: now(), history: [{ status: 'requested', at: now() }] };
   journal.post(db, { kind: 'withdrawal_reserved', idemKey: 'wdr:' + w.id + ':reserve', refs: { withdrawalId: w.id }, lines: [{ account: acct(user.id, 'available'), currency: 'USD', amount: cents }, { account: acct(user.id, 'withdrawal'), currency: 'USD', amount: -cents }] });
   f.withdrawals.push(w);
   const s = fa.settings(db);
@@ -370,6 +378,18 @@ const PAYOUTS = {
     normalize: (acc) => eth.checksumAddress(acc),
     hint: (acc) => acc.slice(0, 6) + '…' + acc.slice(-4)
   },
+  // Manual BTC payouts (owner decision, October 2026; lib/btcPayout.js): a Bitcoin mainnet address,
+  // checked here (format and checksum) and typed twice by the player. On only with
+  // PAYOUTS_MANUAL_BTC and on-chain verification set up (lib/btcCheck.js).
+  manual_btc: {
+    label: 'Bitcoin (BTC)',
+    manual: true,
+    verifiesInstantly: true,
+    enabled: () => require('./btcCheck').enabled(),
+    accountProblem: (acc) => require('./btc').addressProblem(acc) || (require('./btcCheck').fromAddresses().includes(require('./btc').normalize(acc)) ? 'That is TokenBlox\'s own payout wallet. Enter your own Bitcoin address.' : ''),
+    normalize: (acc) => require('./btc').normalize(acc),
+    hint: (acc) => require('./btc').hint(acc)
+  },
   testpayout: {
     webhookProvider: 'testpay',
     verifiesInstantly: true,
@@ -380,6 +400,8 @@ const PAYOUTS = {
   }
 };
 function payoutProvider() { return Object.entries(PAYOUTS).find(([, p]) => p.enabled()) || null; }
+// Every payout method switched on, for the player's choice (USDT first, then Bitcoin).
+function payoutMethods() { return Object.entries(PAYOUTS).filter(([, p]) => p.enabled()); }
 
 // Step 1 (inside the serialized tick): approved → processing, money → payout:in_flight.
 function markProcessing(db, w) {
@@ -545,6 +567,8 @@ function manualCheck(db, actor, withdrawalId, status) {
   if (!w) return { error: 'Withdrawal not found.' };
   if (w.userId === actor.id) return { error: 'You cannot pay out your own withdrawal.' };
   if (w.status !== status) return { error: 'This withdrawal is ' + w.status.replace(/_/g, ' ') + ', not ' + status + '.' };
+  // Bitcoin payouts have their own steps (lib/btcPayout.js); these USDT steps never touch them.
+  if (w.manualPayout?.asset === 'BTC' || w.payoutProvider === 'manual_btc') return { error: 'This is a Bitcoin payout. Use the Bitcoin payout steps.' };
   return { w };
 }
 function manualAudit(db, actor, action, w, detail, reason = '') {
@@ -557,11 +581,13 @@ function startManualPayout(db, actor, withdrawalId) {
   const w = c.w;
   if (open(db).error) return { error: open(db).error };
   const user = (db.users || []).find((u) => u.id === w.userId);
-  const dest = (user?.payoutDestinations || []).find((d) => d.id === w.destinationId && d.verifiedAt && !d.removedAt && d.provider === 'manual_usdt');
+  const anyDest = (user?.payoutDestinations || []).find((d) => d.id === w.destinationId && d.verifiedAt && !d.removedAt);
+  if (anyDest?.provider === 'manual_btc') return { error: 'This withdrawal is paid in Bitcoin. Use the Bitcoin payout steps.' };
+  const dest = anyDest?.provider === 'manual_usdt' ? anyDest : null;
   if (!dest) return { error: 'The player\'s payout address changed or is missing since this withdrawal was requested. Reject it (the money goes back to the player) and ask them to request again.' };
   if (eth.addressProblem(dest.account)) return { error: 'The saved address is not a valid Ethereum address. Reject this withdrawal.' };
   // One unresolved manual payout at a time: they share the payout wallet and its nonces.
-  const busy = fin(db).withdrawals.find((x) => x.id !== w.id && x.status === 'processing' && x.manualPayout);
+  const busy = fin(db).withdrawals.find((x) => x.id !== w.id && x.status === 'processing' && x.manualPayout && x.manualPayout.asset !== 'BTC');
   if (busy) return { error: 'Another manual payout (' + busy.id + ') is not resolved yet. Finish it first: it must be paid on Ethereum or refunded with a proven cancellation.' };
   markProcessing(db, w);
   w.payoutProvider = 'manual_usdt';
@@ -706,10 +732,10 @@ async function verifyManualPayouts(loadDb, saveDb, { nowMs = Date.now() } = {}) 
   if (!usdtCheck.ready()) return 0;
   const security = require('./security');
   const work = await security.serialize(async () => {
-    const list = fin(loadDb()).withdrawals.filter((w) => w.status === 'processing' && w.manualPayout);
+    const list = fin(loadDb()).withdrawals.filter((w) => w.status === 'processing' && w.manualPayout && w.manualPayout.asset !== 'BTC');
     return {
       starts: list.filter((w) => !sendable(w)).map((w) => w.id),
-      watch: fin(loadDb()).withdrawals.filter((w) => w.status === 'failed' && w.manualPayout?.notSent?.refundedAt && !w.manualPayout.lateTransfer && Date.parse(w.manualPayout.notSent.refundedAt) > nowMs - WATCH_AFTER_REFUND_MS).map((w) => ({ id: w.id, address: w.manualPayout.address, payoutCents: w.payoutCents, sinceMs: Date.parse(w.createdAt) })),
+      watch: fin(loadDb()).withdrawals.filter((w) => w.status === 'failed' && w.manualPayout?.asset !== 'BTC' && w.manualPayout?.notSent?.refundedAt && !w.manualPayout.lateTransfer && Date.parse(w.manualPayout.notSent.refundedAt) > nowMs - WATCH_AFTER_REFUND_MS).map((w) => ({ id: w.id, address: w.manualPayout.address, payoutCents: w.payoutCents, sinceMs: Date.parse(w.createdAt) })),
       claims: list.filter((w) => w.manualPayout.claim?.txHash).map((w) => ({ id: w.id, txHash: w.manualPayout.claim.txHash, address: w.manualPayout.address, payoutCents: w.payoutCents, notBeforeMs: Date.parse(w.createdAt) })),
       notSent: list.filter((w) => !w.manualPayout.claim && w.manualPayout.notSent && !w.manualPayout.notSent.refundedAt).map((w) => ({ id: w.id, at: w.manualPayout.notSent.at, cancelTxHash: w.manualPayout.notSent.cancelTxHash || null, address: w.manualPayout.address, payoutCents: w.payoutCents, sinceMs: Date.parse(w.createdAt), requestedAtMs: Date.parse(w.manualPayout.notSent.at) }))
     };
@@ -755,7 +781,7 @@ async function verifyManualPayouts(loadDb, saveDb, { nowMs = Date.now() } = {}) 
     let n = 0;
     for (const id of work.starts) {
       const w = fin(db).withdrawals.find((y) => y.id === id);
-      if (!w || w.status !== 'processing' || !w.manualPayout || sendable(w)) continue;
+      if (!w || w.status !== 'processing' || !w.manualPayout || w.manualPayout.asset === 'BTC' || sendable(w)) continue;
       // Prepared only when every node agrees on the wallet's nonce with nothing waiting to be mined.
       const problem = !nonces ? nonceProblem : !nonces.agree ? (nonces.nodes.some((x) => x.pending > x.mined) ? 'The payout wallet has a transaction waiting to be mined. Wait until it is mined (or replaced) before this payout can be prepared.' : 'The Ethereum nodes disagree about the payout wallet\'s nonce; waiting until they agree.') : '';
       if (problem) { if (w.manualPayout.prepareProblem !== problem) { w.manualPayout.prepareProblem = problem; n++; } continue; }
@@ -770,7 +796,7 @@ async function verifyManualPayouts(loadDb, saveDb, { nowMs = Date.now() } = {}) 
     for (const [x, all] of watchFound) {
       const w = fin(db).withdrawals.find((y) => y.id === x.id);
       if (!w || w.manualPayout?.lateTransfer) continue;
-      if (fin(db).withdrawals.some((y) => y.id !== w.id && y.status === 'processing' && y.manualPayout && String(y.manualPayout.address).toLowerCase() === String(w.manualPayout.address).toLowerCase())) continue;
+      if (fin(db).withdrawals.some((y) => y.id !== w.id && y.status === 'processing' && y.manualPayout && y.manualPayout.asset !== 'BTC' && String(y.manualPayout.address).toLowerCase() === String(w.manualPayout.address).toLowerCase())) continue;
       const found = all.filter((f) => !known.has(String(f.txHash).toLowerCase()));
       if (!found.length) continue;
       w.manualPayout.lateTransfer = { at: new Date(nowMs).toISOString(), found };
@@ -807,4 +833,4 @@ function failManualPayout(db, actor, withdrawalId, reason, { cancelTxHash } = {}
 // After a "not sent" refund, the payout job keeps watching the player's address this long.
 const WATCH_AFTER_REFUND_MS = 30 * 86400000;
 
-module.exports = { startManualPayout, confirmManualPayout, failManualPayout, requiredCancelNonce, WATCH_AFTER_REFUND_MS, verifyManualPayouts, applyManualCheck, applyNotSentCheck, notSentWaitMs, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };
+module.exports = { payoutMethods, startManualPayout, confirmManualPayout, failManualPayout, requiredCancelNonce, WATCH_AFTER_REFUND_MS, verifyManualPayouts, applyManualCheck, applyNotSentCheck, notSentWaitMs, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };

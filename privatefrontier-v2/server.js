@@ -3297,6 +3297,9 @@ setInterval(() => {
   cash.reconcileUnknownQueued(loadDb, saveDb).catch((err) => console.error('[payout reconcile]', err));
   // Manual USDT payouts: check each claimed transaction on Ethereum (ETH_RPC_URL, lib/usdtCheck.js).
   cash.verifyManualPayouts(loadDb, saveDb).catch((err) => console.error('[usdt payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[node]')));
+  // Manual BTC payouts: the BTC price, each claimed transaction and each "not sent" request, read
+  // from two Bitcoin APIs (lib/btcPayout.js, lib/btcCheck.js). Never sends money.
+  require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
   // PayDo: confirm recorded notifications and unpaid invoices through PayDo's API (lib/paydo.js).
   require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
   // Xsolla: send owner refunds (applied when Xsolla's signed refund webhook arrives).
@@ -3343,6 +3346,8 @@ const TICK_JOBS = [
   ['old Discord alerts', (db) => Array.isArray(db.discordAlerts) && db.discordAlerts.length > 200 && require('./lib/discordTournaments').pruneAlerts(db)],
   ['pending finance actions', (db) => require('./lib/financeAdmin').runDueActions(db)],
   ['payment clearing', (db) => require('./lib/payments').clearDue(db)],
+  // Purchases that never reached a payment page are cancelled after a day (nothing can be paid).
+  ['unopened orders', (db) => require('./lib/payments').expireUnopened(db) > 0],
   ['revenue recognition', (db) => require('./lib/economy').recognizeDue(db)],
   ['expired gift card holds', (db) => require('./lib/giftcards').releaseExpired(db)],
   ['VIP renewals', (db) => require('./lib/shop').renewVips(db)],

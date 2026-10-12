@@ -193,6 +193,7 @@ function cashPanels(db, user, owner, mfaFresh) {
     </section>
     ${plisioPanel(db, owner, off)}
     ${payoutsPanel(db, owner, off)}
+    ${btcPayoutsPanel(db, owner, off)}
     <section class="panel" id="withdrawals"><div class="panel-head"><div><h3>Withdrawals</h3><span>Review can approve, hold or reject. Only the payout provider's confirmation marks a payout as paid.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
       <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
@@ -207,7 +208,8 @@ function cashPanels(db, user, owner, mfaFresh) {
 function payoutsPanel(db, owner, off) {
   const cash = require('./cash'), usdtCheck = require('./usdtCheck');
   const wanted = /^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()), ready = usdtCheck.ready(), on = cash.PAYOUTS.manual_usdt.enabled();
-  const list = (db.finance?.withdrawals || []).filter((w) => (w.status === 'approved' && on) || (w.status === 'processing' && w.manualPayout));
+  // Bitcoin withdrawals have their own panel (btcPayoutsPanel).
+  const list = (db.finance?.withdrawals || []).filter((w) => !w.btc && w.manualPayout?.asset !== 'BTC' && ((w.status === 'approved' && on) || (w.status === 'processing' && w.manualPayout)));
   if (!wanted && !list.length) return '';
   const act = owner && ready ? off : ' disabled';
   const address = (w) => w.manualPayout?.address || (player(db, w.userId)?.payoutDestinations || []).find((d) => d.id === w.destinationId && !d.removedAt)?.account || '';
@@ -217,7 +219,7 @@ function payoutsPanel(db, owner, off) {
     const where = to ? `<code class="fin-address">${esc(to)}</code> <button type="button" class="secondary small" data-copy="${esc(to)}">Copy</button>` : '<span class="muted">No address on file</span>';
     // Nothing may be sent until the payout check has stored the payout wallet's nonce.
     const preparing = w.status === 'processing' && !(Number.isInteger(mp.startNonce) && mp.phase !== 'preparing');
-    const sendWith = preparing ? '' : `<small class="fin-ok">Send exactly ${esc(send)} USDT from the payout wallet with nonce <b>${esc(String(mp.startNonce))}</b>, one payout at a time.</small>`;
+    const sendWith = preparing || w.status === 'approved' ? '' : `<small class="fin-ok">Send exactly ${esc(send)} USDT from the payout wallet with nonce <b>${esc(String(mp.startNonce))}</b>, one payout at a time.</small>`;
     const recordForm = sendWith + `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/confirm" data-confirm="Record that ${esc(send)} USDT was sent on Ethereum from the payout wallet to ${esc(to)}?"><input name="txHash" placeholder="Transaction hash 0x…" pattern="0x[0-9a-fA-F]{64}" required aria-label="Transaction hash"${act}><input name="amountUsdt" value="${esc(send)}" inputmode="decimal" required aria-label="USDT sent"${act}><input name="networkFee" placeholder="Network fee $" inputmode="decimal" required aria-label="Network fee in dollars"${act}><input name="nonce" placeholder="Nonce (optional)" inputmode="numeric" pattern="[0-9]{1,9}" aria-label="Transaction nonce"${act}><button class="primary small" type="submit"${act}>${claim ? 'Record a different transaction' : 'Record transaction'}</button></form>`;
     // "Not sent" needs a cancellation: 0 ETH from the payout wallet to itself with a nonce that
     // covers every payout attempt. Without it the money stays held (owner review after 24 hours).
@@ -238,6 +240,54 @@ function payoutsPanel(db, owner, off) {
     : !on ? 'Manual payouts are switched off (PAYOUTS_MANUAL_USDT). Finish the ones still open.'
       : 'Paid by you by hand, from the payout wallet (PAYOUT_FROM_ADDRESS). Start a payout, send exactly the USDT amount shown on Ethereum (ERC-20) to the address shown, then record the transaction. Only the owner can do this, with a two-step code. A transaction hash alone is not proof: the payout counts as paid only once the payout check reads it from Ethereum (successful, the USDT contract, from the payout wallet to the player\'s address, the exact amount, sent after the request, ' + usdtCheck.minConfirmations() + ' confirmations). "Not sent" never refunds on "not found" alone: send a cancellation (0 ETH from the payout wallet to itself, with the nonce shown) and record its hash; the player is refunded once it is final (' + usdtCheck.minConfirmations() + ' confirmations), every Ethereum node agrees, nothing reached the player and ' + Math.round(cash.notSentWaitMs() / 60000) + ' minutes have passed. Without a proven cancellation the money stays held. Only one manual payout can be open at a time; after Start payout, wait until the payout shows the nonce to send with.';
   return `<section class="panel" id="payouts"><div class="panel-head"><div><h3>Payouts to send (USDT, ERC-20)</h3><span>${esc(how)}</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Withdrawal</th><th>Send</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+
+// Manual BTC payouts (owner decision, October 2026; lib/btcPayout.js). Approved Bitcoin withdrawals
+// wait here; a started one is paid only once both Bitcoin APIs confirm the transaction. "Not sent"
+// is never refunded automatically: with fresh evidence that nothing can still be paid, only the
+// owner can return the money (lib/btcPayout.js refundNotSent). Shown while Bitcoin payouts are on
+// or any Bitcoin payout is open.
+function btcPayoutsPanel(db, owner, off) {
+  const btc = require('./btc'), btcCheck = require('./btcCheck');
+  const wanted = /^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_BTC || '').trim()), ready = btcCheck.configured(), on = btcCheck.enabled();
+  const list = (db.finance?.withdrawals || []).filter((w) => (w.status === 'approved' && w.btc && on) || (w.status === 'processing' && w.manualPayout?.asset === 'BTC'));
+  if (!wanted && !list.length) return '';
+  const act = owner && ready ? off : ' disabled';
+  const address = (w) => w.manualPayout?.address || (player(db, w.userId)?.payoutDestinations || []).find((d) => d.id === w.destinationId && !d.removedAt)?.account || '';
+  const txLink = (h) => `<a href="https://mempool.space/tx/${esc(h)}" target="_blank" rel="noopener noreferrer"><code>${esc(h.slice(0, 10) + '…' + h.slice(-6))}</code></a>`;
+  const price = (c) => '$' + (Number(c) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const rows = list.map((w) => {
+    const to = address(w), mp = w.manualPayout || {}, claim = mp.claim, v = mp.verification, ns = mp.notSent && !mp.notSent.refundedAt ? mp.notSent : null;
+    const preparing = w.status === 'processing' && mp.phase !== 'send';
+    const lockOk = w.btc && Date.parse(w.btc.lockedUntil) > Date.now();
+    const amount = w.status === 'approved' ? (lockOk ? `<b>${esc(btc.btcText(w.btc.sats))} BTC</b><small>at ${esc(price(w.btc.usdPerBtcCents))}, held until ${t(w.btc.lockedUntil)}</small>` : `<b>≈ ${esc(btc.btcText(w.btc.sats))} BTC</b><small>price hold ended: priced again when started</small>`) : preparing ? '<b>Being priced</b><small>do not send yet</small>' : `<b>${esc(btc.btcText(mp.sats))} BTC</b><small>${esc(String(mp.sats))} sats at ${esc(price(mp.usdPerBtcCents))}${mp.rateFrom === 'repriced' ? ' (priced again)' : ''}</small>`;
+    const where = to ? `<code class="fin-address">${esc(to)}</code> <button type="button" class="secondary small" data-copy="${esc(to)}">Copy</button>` : '<span class="muted">No address on file</span>';
+    const sendWith = preparing || w.status === 'approved' ? '' : `<small class="fin-ok">Send exactly ${esc(btc.btcText(mp.sats))} BTC (${esc(String(mp.sats))} sats) on the Bitcoin network from the payout wallet, as one transaction with no other recipients. TokenBlox pays the network fee.</small><button type="button" class="secondary small" data-copy="${esc(btc.btcText(mp.sats))}">Copy amount</button>`;
+    const recordForm = sendWith + `<form class="fin-inline" method="post" action="/admin/finance/btc-payouts/${esc(w.id)}/confirm" data-confirm="Record that ${esc(btc.btcText(mp.sats || 0))} BTC was sent on Bitcoin from the payout wallet to ${esc(to)}?"><input name="txid" placeholder="Transaction id (64 characters)" pattern="[0-9a-fA-F]{64}" required aria-label="Bitcoin transaction id"${act}><button class="primary small" type="submit"${act}>${claim ? 'Record a different transaction' : 'Record transaction'}</button></form>`;
+    const notSent = claim ? '' : `<form class="fin-inline" method="post" action="/admin/finance/btc-payouts/${esc(w.id)}/fail" data-confirm="Record that nothing was sent? The money stays held. Nothing is returned automatically: once every coin the payout wallet holds has been spent with ${btcCheck.minConfirmations()} confirmations (send everything in the payout wallet to its own address) and nothing reached the player, the payout waits for your decision." data-confirm-tone="danger"><input name="reason" placeholder="Why nothing was sent" minlength="10" required aria-label="Reason" value="${esc(ns?.why || '')}"${act}><button class="danger small" type="submit"${act}>${ns ? 'Update "Not sent"' : 'Not sent'}</button></form>`;
+    // The owner's decision on a "not sent" payout (never automatic): only with fresh evidence, after
+    // the waiting time, for the evidence shown here, with the exact sentence and a reason.
+    const btcPayout = require('./btcPayout');
+    const earliest = ns ? Date.parse(ns.at) + btcPayout.REVIEW_MIN_MS : 0;
+    const fresh = ns?.lastProvenAt && Date.now() - Date.parse(ns.lastProvenAt) <= btcPayout.REVIEW_FRESH_MS;
+    const decide = ns?.state !== 'review' ? '' : `<div class="fin-inline"><small>Nothing is returned automatically. Before returning the money, check the payout wallet's full history in Phantom (every address and account) and the player's address on a block explorer. If the payout did go out, record its transaction instead. ${ns.checkError ? 'The last Bitcoin check failed (' + esc(ns.checkError) + '). Waiting for a fresh Bitcoin check (every minute) to succeed.' : Date.now() < earliest ? 'Possible from ' + t(new Date(earliest).toISOString()) + '.' : fresh ? 'Last check ' + t(ns.lastProvenAt) + '.' : 'Waiting for a fresh Bitcoin check (every minute).'}</small>
+      <form class="fin-inline" method="post" action="/admin/finance/btc-payouts/${esc(w.id)}/refund" data-confirm="Return ${esc(usd(w.amountCents))} to @${esc(player(db, w.userId)?.username || '?')}? If any Bitcoin was sent for this payout, the player is paid twice." data-confirm-tone="danger"><input type="hidden" name="evidence" value="${esc(ns.provenKey || '')}"><input name="sentence" placeholder="Type: ${esc(btcPayout.refundSentence(w))}" required aria-label="Type the sentence: ${esc(btcPayout.refundSentence(w))}" autocomplete="off"${act}><input name="reason" placeholder="What you checked" minlength="20" maxlength="500" required aria-label="What you checked"${act}><button class="danger small" type="submit"${act}${Date.now() < earliest || !fresh || ns.checkError ? ' disabled' : ''}>Return money to player</button></form></div>`;
+    const actions = w.status === 'approved'
+      ? `<form class="fin-inline" method="post" action="/admin/finance/btc-payouts/${esc(w.id)}/start" data-confirm="Start this payout? The player can no longer cancel it. Then send exactly the BTC amount shown from the payout wallet."><button class="primary small" type="submit"${act}>Start payout</button></form>`
+      : (preparing ? '' : recordForm) + notSent + decide;
+    const NS = { checking: 'not sent: checking', waiting: 'not sent: confirming', review: 'not sent: held, waiting for your decision', needs_proof: 'not sent: held (wallet coins not yet spent)', unprovable: 'not sent: held (cannot be proven)', blocked: 'not sent: stopped (Bitcoin went out, or it cannot be ruled out)', error: 'not sent: Bitcoin check failed' };
+    const state = w.status === 'approved' ? 'to send' : preparing ? 'pricing: do not send yet' : claim ? 'checking on Bitcoin' : ns ? NS[ns.state] || 'not sent' : v?.state === 'rejected' ? 'transaction rejected' : 'sending';
+    const attempts = (mp.attempts || []).length ? `<small>Attempts: ${(mp.attempts || []).map((a) => txLink(a.txHash) + ' · ' + esc(a.status)).join('; ')}</small>` : '';
+    const note = (preparing ? `<small>${esc(mp.prepareProblem || 'Reading the Bitcoin price from every source (every minute).')}</small>` : '') + (claim ? `<small>${txLink(claim.txHash)} · ${esc(v?.reason || 'Waiting for the payout check.')}</small>` : ns ? `<small>${esc(ns.reason || '')}</small>` : v?.state === 'rejected' ? `<small>${esc(v.reason)}</small>` : '') + attempts;
+    const bad = (v?.state === 'rejected' && !claim && !ns) || ['blocked', 'needs_proof', 'unprovable', 'error', 'review'].includes(ns?.state);
+    return `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}<small>fee ${usd(Number(w.tokenbloxFeeCents || 0) + Number(w.withholdingCents || 0))} · pays ${usd(w.payoutCents)}</small></td><td>${amount}<small>Bitcoin network</small></td><td>${where}</td><td><span class="fin-status ${bad ? 'fin-status-failed' : 'fin-status-waiting'}">${esc(state)}</span>${note}</td><td>${actions}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="sec-empty">No Bitcoin payouts waiting.</td></tr>';
+  const p = btcCheck.price();
+  const how = !ready ? 'Bitcoin payouts are blocked until on-chain verification is set up: ' + btcCheck.setupProblem() + ' Nothing can be started, recorded as paid or refunded as "not sent" until then.'
+    : !on ? 'Bitcoin payouts are switched off (PAYOUTS_MANUAL_BTC). Finish the ones still open.'
+      : 'Paid by you by hand from the payout wallet (PAYOUT_BTC_FROM_ADDRESSES). Start a payout, send exactly the BTC shown to the address shown, then record the transaction id. It counts as paid only once both Bitcoin APIs show it with ' + btcCheck.minConfirmations() + ' confirmations, from the payout wallet, paying exactly that amount to the player and nothing else except your change. A slow or missing transaction is never refunded, and "Not sent" is never refunded automatically: once every coin the payout wallet held is spent with ' + btcCheck.minConfirmations() + ' confirmations (send everything to the wallet\'s own address) and nothing reached the player, checked twice, the money stays held until you decide; you can return it at the earliest ' + Math.round(require('./btcPayout').REVIEW_MIN_MS / 3600000) + ' hours after "Not sent". One Bitcoin payout at a time.' + (p ? ' Current price: ' + price(p.usdPerBtcCents) + ' (' + p.sources.map((x) => x.name).join(', ') + ').' : ' Price: not available right now.');
+  return `<section class="panel" id="btc-payouts"><div class="panel-head"><div><h3>Payouts to send (Bitcoin)</h3><span>${esc(how)}</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Withdrawal</th><th>Send</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 

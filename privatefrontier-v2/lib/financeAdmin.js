@@ -117,7 +117,7 @@ function launchChecklist(db) {
     ['rate', 'The Token price is fixed at 1 Token = $1', Number(s.tokensPerUsd) === 1],
     ['reserves', 'Settled money covers every obligation plus the reserve', require('./economy').position(db).healthy],
     ['payments', 'A payment provider is connected with live credentials', providers.liveProviderConfigured()],
-    ['payouts', 'Withdrawals can be paid: manual USDT payouts are on with on-chain checks (PAYOUTS_MANUAL_USDT, ETH_RPC_URL, PAYOUT_FROM_ADDRESS) or a payout provider is connected', providers.payoutProviderConfigured()],
+    ['payouts', 'Withdrawals can be paid: manual USDT payouts are on with on-chain checks (PAYOUTS_MANUAL_USDT, ETH_RPC_URL, PAYOUT_FROM_ADDRESS), manual Bitcoin payouts are on with on-chain checks (PAYOUTS_MANUAL_BTC, BTC_API_URL, BTC_API_URL_2, PAYOUT_BTC_FROM_ADDRESSES), or a payout provider is connected', providers.payoutProviderConfigured()],
     ['countries', 'At least one country allows cash play (Admin → Countries)', anyCashCountry(db)],
     ['storage', 'Finance data is committed to PostgreSQL first and the database is in sync', (() => { const st = require('./financeStore').status(); return st.enabled && st.ok; })()],
     ['mfa', 'The owner uses two-step codes', (db.users || []).some((u) => require('./roles').isOwner(u) && require('./mfa').enabled(u))]
