@@ -29,10 +29,10 @@ const DOCS = {
     ]
   },
   cash: {
-    version: '2026-10-10',
+    version: '2026-10-12',
     title: 'Cash-prize matches',
     sections: [
-      ['Eligibility', P('You must be 18 or older (or the age of majority where you live), live in a country where cash-prize matches are allowed, and pass identity checks before withdrawing. One account per person.'), 'skill-game rules per country'],
+      ['Eligibility', P('You must be 18 or older (or the age of majority where you live) and live in a country where cash-prize matches are allowed. One account per person.'), 'skill-game rules per country; no identity, age or sanctions checks are run (owner decision, October 2026)'],
       ['Entry and prize pool', P('Your entry is locked when you join and the prize pool is exactly the entries of all players. The platform fee (shown before you join, currently 10%) is taken from the pool, and the rest goes to the winner. TokenBlox never adds a prize it has not been paid for.')],
       ['What can be staked', P('Real Money winnings and backed, cleared Tokens (bought, won in funded tournaments or granted by TokenBlox) can be used as a cash entry; you choose which. Tokens still clearing and legacy Tokens cannot. The winner receives the pool minus the platform fee as Real Money, held for at least 3 days first.')],
       ['Results and disputes', P('Results follow the match rules, the result confirmation and the dispute process. Staff decisions can be appealed through support.'), 'review'],
@@ -44,9 +44,8 @@ const DOCS = {
     version: '2026-10-12',
     title: 'Withdrawals',
     sections: [
-      ['What can be withdrawn', P('Only Real Money that passed every check: cash-prize winnings, and Real Money TokenBlox awards you (for example a Real-Money giveaway prize). Purchased and promotional Tokens can never be withdrawn.')],
+      ['What can be withdrawn', P('Only Real Money that passed every check: cash-prize winnings, and Real Money TokenBlox awards you (for example a Real-Money giveaway prize). Purchased and promotional Tokens can never be withdrawn.'), 'no identity, age or sanctions checks (KYC) are run (owner decision, October 2026): KYC/AML, Israel Prohibition on Money Laundering Law'],
       ['Limits', P('Each withdrawal is between the minimum and maximum shown on the wallet page (currently $20 and $100). Daily, weekly and monthly limits apply, and withdrawals pause for a short time (currently 10 minutes) after you change your payout address.')],
-      ['Identity, age and sanctions', P('Before your first withdrawal we verify your identity and age and check sanctions lists, through a specialised provider.'), 'KYC/AML, Israel Prohibition on Money Laundering Law, privacy'],
       ['Processing', P('The amount is reserved as soon as you ask. A withdrawal is complete only when the payout provider confirms it. If a payout fails, the money returns to your available balance. Fees, if any, are shown before you confirm.')],
       ['Holds', P('We may hold a withdrawal while we review unusual activity, a payment dispute or a chargeback. We tell you why and do not take legitimate winnings away.')],
       ['Taxes', P('You are responsible for any taxes on your winnings. We may have to report payouts to tax authorities.'), 'tax reporting']
