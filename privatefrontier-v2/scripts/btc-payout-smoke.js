@@ -10,7 +10,8 @@
 //   again, player told); every rejection (amount, foreign coins, extra recipient, old transaction,
 //   reused id); replace-by-fee and double spends; a transaction never found or slow (never refunded,
 //   one alert); APIs that disagree or fail; "not sent" (held until every wallet coin is spent deep,
-//   blocked by a transfer, empty wallet, two checks); the watch after a refund; one BTC payout at a
+//   blocked by a transfer, empty wallet, two checks, never refunded automatically: only the owner
+//   returns the money, with every safeguard); the watch after a refund; one BTC payout at a
 //   time; manual USDT untouched; duplicate claims and job runs. The books are checked throughout.
 //   Part B (HTTP, the real server.js in a throw-away folder, sandbox money mode): the player picks
 //   Bitcoin, saves an address, sees the BTC amount, withdraws with the signed price; a stale or
@@ -147,6 +148,15 @@ function world() {
 }
 const U = (db, u) => db.users.find((x) => x.id === u.id);
 const books = (db, where) => { eq(journal.verify(db).map((i) => i.key), [], where + ': journal balanced'); };
+// "Not sent" is never refunded by the job: after its checks the payout waits for the owner, who can
+// return the money at the earliest REVIEW_MIN_MS after "not sent", right after a fresh check.
+const OWNER_REASON = 'Checked the payout wallet history in Phantom: nothing was sent';
+async function ownerRefund(db, job, w, extra = {}) {
+  const at = Date.parse(w.manualPayout.notSent.at) + btcPayout.REVIEW_MIN_MS + MIN;
+  await job(at);
+  const r = btcPayout.refundNotSent(db, U(db, OWNER), w.id, { sentence: btcPayout.refundSentence(w), reason: OWNER_REASON, evidence: w.manualPayout.notSent.provenKey, ...extra }, at);
+  return { r, at };
+}
 const priceNow = (c) => ({ usdPerBtcCents: c, sources: [{ name: 'coinbase', cents: c }, { name: 'kraken', cents: c }], at: Date.now() });
 function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000 } = {}) {
   btcCheck.setPriceForTests(priceNow(priceCents));
@@ -439,16 +449,21 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     await job(t0 + 44 * MIN);
     eq(w.status, 'processing', 'not before 5 minutes have passed');
     await job(t0 + 48 * MIN);
-    eq([w.status, w.manualPayout.notSent.state], ['failed', 'refunded'], 'second matching check: refunded');
+    eq([w.status, w.manualPayout.notSent.state], ['processing', 'review'], 'second matching check: never refunded automatically, it waits for the owner');
+    eq(cash.cashBalances(db, ALPHA.id).available, 8000, 'the $20 stays held');
+    eq(journal.journal(db).filter((e) => e.kind === 'payout_failed' && e.refs.withdrawalId === w.id).length, 0, 'nothing booked back');
+    const { r: refund, at: R } = await ownerRefund(db, job, w);
+    ok(refund.ok, 'the owner returns it after checking: ' + (refund.error || ''));
+    eq([w.status, w.manualPayout.notSent.state, w.manualPayout.notSent.refundedBy], ['failed', 'refunded', OWNER.id], 'returned by the owner');
     eq(cash.cashBalances(db, ALPHA.id).available, 10000, 'the $20 is back');
     eq(journal.journal(db).filter((e) => e.kind === 'payout_failed' && e.refs.withdrawalId === w.id).length, 1, 'once');
     // The watch: Bitcoin to the player afterwards puts the account on hold.
     const coin3 = c.fund(WALLET, 100000);
     const late = c.tx({ inputs: [coin3.txid + ':0'], outputs: [[PLAYER_ADDR, 25373], [WALLET, 74227]], fee: 400 });
-    await job(t0 + 50 * MIN);
+    await job(R + 2 * MIN);
     ok(w.manualPayout.lateTransfer && payments.onHold(db, ALPHA.id), 'Bitcoin reaching the player after the refund: payment hold');
     ok((db.notifications || []).some((n) => /went out after/.test(n.title || '')), 'and the owners are alerted');
-    await job(t0 + 51 * MIN);
+    await job(R + 3 * MIN);
     eq((db.auditLog || []).filter((e) => e.action === 'withdrawal_btc_late_transfer_after_refund').length, 1, 'once');
     void late;
     books(db, 'A9');
@@ -473,7 +488,8 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     const empty = c2.tx({ inputs: [coin2.txid + ':0'], outputs: [[OTHER, 499000]], fee: 1000 }); c2.mine(empty.txid, -10, Date.now() - 5 * 3600000);
     btcPayout.fail(db2, U(db2, OWNER), w2.id, 'Nothing was sent, wallet empty');
     await job2(t0); await job2(t0 + 31 * MIN); await job2(t0 + 37 * MIN);
-    eq([w2.status, w2.manualPayout.notSent.snapshot], ['failed', []], 'an empty payout wallet (and nothing to the player): refunded after two checks');
+    eq([w2.status, w2.manualPayout.notSent.state, w2.manualPayout.notSent.snapshot], ['processing', 'review', []], 'an empty payout wallet (and nothing to the player): after two checks it waits for the owner');
+    ok((await ownerRefund(db2, job2, w2)).r.ok && w2.status === 'failed', 'and the owner can return it');
     books(db2, 'A9b');
   }
   // ---------------- A9c. review findings: what "not sent" must rule out ----------------
@@ -527,7 +543,7 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     await job2(t0);
     sweepSelf(c2, [coin2.txid + ':0'], 499400);
     await job2(t0 + 31 * MIN); await job2(t0 + 37 * MIN);
-    eq(w2.status, 'failed', 'a payment of another amount from someone else: the proven refund still happens');
+    eq([w2.status, w2.manualPayout.notSent.state], ['processing', 'review'], 'a payment of another amount from someone else does not block it: it reaches the owner\'s review');
     books(db2, 'A9c-2');
   }
   {
@@ -561,7 +577,7 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     sweepSelf(c, [early.txid + ':0'], 69400);
     c.fund(WALLET, 50000); // arrives after the snapshot, stays unspent
     await job(t0 + 41 * MIN); await job(t0 + 47 * MIN);
-    eq(w.status, 'failed', 'all snapshot coins swept: refunded; a later coin is not required');
+    eq([w.status, w.manualPayout.notSent.state], ['processing', 'review'], 'all snapshot coins swept: ready for the owner; a later coin is not required');
     books(db, 'A9c-4');
   }
   {
@@ -582,8 +598,91 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     eq([w.status, w.manualPayout.notSent.state], ['processing', 'needs_proof'], 'one API still behind: not enough confirmations on both, no refund');
     c.apis[1].lag = 0; c.advance(2);
     await job(t0 + 49 * MIN); await job(t0 + 55 * MIN);
-    eq(w.status, 'failed', 'confirmed deep on both APIs: refunded');
+    eq([w.status, w.manualPayout.notSent.state], ['processing', 'review'], 'confirmed deep on both APIs: ready for the owner (still not refunded)');
     books(db, 'A9c-5');
+  }
+  // ---------------- A9d. the owner's decision: never automatic, every safeguard ----------------
+  {
+    const { db, c, job, coin } = setup();
+    const w = btcWithdrawal(db, ALPHA);
+    btcPayout.start(db, U(db, OWNER), w.id);
+    btcPayout.fail(db, U(db, OWNER), w.id, 'Owner says nothing was sent');
+    const t0 = Date.parse(w.manualPayout.notSent.at);
+    await job(t0);
+    sweepSelf(c, [coin.txid + ':0'], 499400);
+    await job(t0 + 31 * MIN); await job(t0 + 37 * MIN);
+    const ns = w.manualPayout.notSent;
+    eq(ns.state, 'review', 'evidence complete: waiting for the owner');
+    {
+      const page = require('../lib/financehtml').financePage(db, U(db, OWNER), {});
+      const form = (page.match(new RegExp('<form[^>]*/btc-payouts/' + w.id + '/refund"[\\s\\S]*?</form>')) || [''])[0];
+      ok(/waiting for your decision/.test(page) && /Nothing is returned automatically/.test(page), 'Admin → Finance shows the payout waiting for the owner\'s decision');
+      ok(form.includes('name="evidence" value="' + ns.provenKey + '"') && form.includes(btcPayout.refundSentence(w)) && /Possible from/.test(page) && /type="submit"[^>]*disabled/.test(form), 'the refund form carries the evidence and the sentence, and is locked during the first 24 hours');
+    }
+    const inFlight = journal.balance(db, 'payout:in_flight');
+    // The job never moves the money, however long it runs.
+    for (const d of [1, 2, 7, 30]) await job(t0 + d * DAY);
+    eq([w.status, ns.state, journal.balance(db, 'payout:in_flight')], ['processing', 'review', inFlight], 'days of checks: still held, nothing refunded');
+    eq((db.auditLog || []).filter((e) => e.action === 'withdrawal_btc_not_sent_review').length, 1, 'the review is logged once');
+    ok((db.notifications || []).some((n) => /needs your decision/.test(n.title || '')), 'the owners are alerted');
+    eq(journal.journal(db).filter((e) => e.kind === 'payout_failed').length, 0, 'no refund booked');
+    // Every safeguard, each on its own.
+    const base = () => ({ sentence: btcPayout.refundSentence(w), reason: OWNER_REASON, evidence: ns.provenKey });
+    const at = t0 + btcPayout.REVIEW_MIN_MS + 2 * MIN;
+    await job(at);
+    const tryRefund = (who, extra, when = at) => btcPayout.refundNotSent(db, U(db, who), w.id, { ...base(), ...extra }, when);
+    ok(/Only the owner/.test(tryRefund(ALPHA, {}).error || ''), 'only the owner');
+    ok(/sentence exactly/.test(tryRefund(OWNER, { sentence: 'no bitcoin was sent for ' + w.id }).error || ''), 'the exact sentence (case and all)');
+    ok(/at least 20/.test(tryRefund(OWNER, { reason: 'checked it' }).error || ''), 'a real reason');
+    ok(/changed since you opened/.test(tryRefund(OWNER, { evidence: 'x'.repeat(24) }).error || ''), 'the evidence the owner looked at');
+    ok(/older than 15 minutes/.test(tryRefund(OWNER, {}, at + 20 * MIN).error || ''), 'evidence older than 15 minutes is refused');
+    // Not before 24 hours after "not sent", even with fresh evidence.
+    {
+      const { db: dbE, c: cE, job: jobE, coin: coinE } = setup();
+      const wE = btcWithdrawal(dbE, ALPHA);
+      btcPayout.start(dbE, U(dbE, OWNER), wE.id);
+      btcPayout.fail(dbE, U(dbE, OWNER), wE.id, 'Owner says nothing was sent');
+      const e0 = Date.parse(wE.manualPayout.notSent.at);
+      await jobE(e0); sweepSelf(cE, [coinE.txid + ':0'], 499400); await jobE(e0 + 31 * MIN); await jobE(e0 + 37 * MIN);
+      eq(wE.manualPayout.notSent.state, 'review', 'ready for review');
+      ok(/at the earliest 24 hours/.test(btcPayout.refundNotSent(dbE, U(dbE, OWNER), wE.id, { sentence: btcPayout.refundSentence(wE), reason: OWNER_REASON, evidence: wE.manualPayout.notSent.provenKey }, e0 + 37 * MIN).error || ''), 'not before 24 hours after "not sent"');
+      // A failed Bitcoin read keeps the review but its evidence goes stale.
+      cE.apis[0].down = true;
+      await jobE(e0 + DAY + 10 * MIN); await jobE(e0 + DAY + 30 * MIN);
+      ok(wE.manualPayout.notSent.state === 'review' && wE.manualPayout.notSent.checkError, 'a failed read keeps the review open');
+      ok(/older than 15 minutes/.test(btcPayout.refundNotSent(dbE, U(dbE, OWNER), wE.id, { sentence: btcPayout.refundSentence(wE), reason: OWNER_REASON, evidence: wE.manualPayout.notSent.provenKey }, e0 + DAY + 30 * MIN).error || ''), 'but nothing can be returned until a fresh check');
+      cE.apis[0].down = false;
+      // Bitcoin to the player shows up during the review: stopped for good, nothing can be returned.
+      const coinF = cE.fund(WALLET, 90000);
+      cE.tx({ inputs: [coinF.txid + ':0'], outputs: [[PLAYER_ADDR, wE.manualPayout.sats], [WALLET, 90000 - wE.manualPayout.sats - 500]], fee: 500 });
+      await jobE(e0 + DAY + 40 * MIN);
+      eq([wE.status, wE.manualPayout.notSent.state], ['processing', 'blocked'], 'Bitcoin to the player during the review: stopped');
+      ok(/do not show that nothing can still be paid/.test(btcPayout.refundNotSent(dbE, U(dbE, OWNER), wE.id, { sentence: btcPayout.refundSentence(wE), reason: OWNER_REASON, evidence: wE.manualPayout.notSent.provenKey }, e0 + DAY + 40 * MIN).error || ''), 'and the owner cannot return it');
+      books(dbE, 'A9d-early');
+    }
+    // A recorded transaction (the owner found the payout): nothing can be returned while it is checked.
+    {
+      const { db: dbT, c: cT, job: jobT, coin: coinT } = setup();
+      const wT = btcWithdrawal(dbT, ALPHA);
+      btcPayout.start(dbT, U(dbT, OWNER), wT.id);
+      btcPayout.fail(dbT, U(dbT, OWNER), wT.id, 'Owner says nothing was sent');
+      const e0 = Date.parse(wT.manualPayout.notSent.at);
+      await jobT(e0); sweepSelf(cT, [coinT.txid + ':0'], 499400); await jobT(e0 + 31 * MIN); await jobT(e0 + 37 * MIN);
+      const evidence = wT.manualPayout.notSent.provenKey;
+      const found = pay(cT, cT.fund(WALLET, 80000), wT.manualPayout.sats);
+      ok(btcPayout.confirm(dbT, U(dbT, OWNER), wT.id, { txid: found.txid }).ok, 'the owner records the transaction instead');
+      ok(/being checked on Bitcoin/.test(btcPayout.refundNotSent(dbT, U(dbT, OWNER), wT.id, { sentence: btcPayout.refundSentence(wT), reason: OWNER_REASON, evidence }, e0 + DAY + MIN).error || ''), 'no refund while it is checked');
+      books(dbT, 'A9d-claim');
+    }
+    eq([w.status, journal.journal(db).filter((e) => e.kind === 'payout_failed').length], ['processing', 0], 'every refused attempt left the money held');
+    // All conditions met: returned once.
+    const done = tryRefund(OWNER, {});
+    ok(done.ok, 'the owner returns it: ' + (done.error || ''));
+    eq([w.status, ns.state, ns.decision.by, ns.decision.evidence], ['failed', 'refunded', OWNER.id, base().evidence], 'the decision records who, when and on what evidence');
+    ok(/This withdrawal is failed/.test(tryRefund(OWNER, {}).error || ''), 'a second click is refused');
+    eq(journal.journal(db).filter((e) => e.kind === 'payout_failed' && e.refs.withdrawalId === w.id).length, 1, 'booked once');
+    eq((db.auditLog || []).filter((e) => e.action === 'withdrawal_btc_not_sent_refunded' && e.actorUserId === OWNER.id && e.reason === OWNER_REASON).length, 1, 'audited with the owner and the reason');
+    books(db, 'A9d');
   }
   // ---------------- A10. one at a time; USDT untouched; duplicate job runs ----------------
   {
@@ -717,6 +816,8 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     await waitFor(() => live().finance.withdrawals[0].status === 'completed', 20000, 'the payout job to confirm it');
     w = live().finance.withdrawals[0];
     eq([w.payoutRef, w.manualPayout.networkFeeSats], [tx.txid, 600], 'paid with the transaction id; the fee read from Bitcoin');
+    const back = await request('POST', '/admin/finance/btc-payouts/' + w.id + '/refund', { who: 'owner', form: { sentence: btcPayout.refundSentence(w), reason: OWNER_REASON, evidence: 'x' } });
+    ok(/is completed, not processing/.test(msgOf(back)) && live().finance.withdrawals[0].status === 'completed', 'the refund route refuses a paid payout: ' + msgOf(back));
     const wallet = await request('GET', '/wallet', { who: 'alpha' });
     ok(wallet.body.includes('mempool.space/tx/' + tx.txid) && wallet.body.includes(btc.btcText(sats) + ' BTC'), 'the player sees the BTC amount and a link to the transaction');
     eq(serverErrors, [], 'no server errors');

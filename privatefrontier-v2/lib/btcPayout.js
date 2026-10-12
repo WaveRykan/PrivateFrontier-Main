@@ -23,14 +23,21 @@
 // (lib/btcCheck.js checkClaim). A replaced (RBF) or double-spent transaction is rejected once a
 // conflicting transaction is confirmed; the owner then records the transaction that really paid.
 // Nothing is ever refunded because a transaction is missing or slow.
-// 4. "Not sent" refunds only with proof that no payout can still happen: every coin the payout
-// wallet held when "not sent" was first checked (and every input of every recorded attempt) has
-// been spent by a transaction with BTC_MIN_CONFIRMATIONS confirmations on both APIs, no payout
-// wallet transaction paid the player's address since the request, seen in two checks five minutes
-// apart, at least 30 minutes after the request. In practice the owner sends everything in the
-// payout wallet to the wallet's own address (or it was empty). Without that proof the money stays
-// held. 5. For 30 days after a refund the job watches for Bitcoin reaching the player from the
-// payout wallet; if it appears, the player gets a payment hold and the owners are alerted.
+// 4. "Not sent" is never refunded automatically (owner review, October 2026): on-chain checks
+// cannot rule out every unknown or privately broadcast payout. The job only gathers evidence:
+// every coin the payout wallet held when "not sent" was first checked (and every input of every
+// recorded attempt) spent by a transaction with BTC_MIN_CONFIRMATIONS confirmations on both APIs,
+// nothing from the payout wallet, no recorded attempt and no payment of exactly this amount
+// reaching the player, and no payout wallet coins sent anywhere unexplained, seen in two checks
+// five minutes apart, at least 30 minutes after the request. In practice the owner sends everything
+// in the payout wallet to the wallet's own address (or it was empty). With that evidence the
+// withdrawal waits for the owner ("review"), the money stays held and the owners are alerted.
+// Without it the money stays held too. 5. Only the owner returns the money (refundNotSent, with a
+// fresh two-step code), and only while the latest check still shows that evidence (REVIEW_FRESH_MS),
+// at least REVIEW_MIN_MS after "not sent", for the evidence the owner looked at, with the exact
+// sentence and a reason. It is booked once. 6. For 30 days after a refund the job watches for
+// Bitcoin reaching the player; if it appears, the player gets a payment hold and the owners are
+// alerted.
 const crypto = require('crypto');
 const { id, now, audit, notify } = require('./store');
 const btc = require('./btc');
@@ -39,6 +46,9 @@ const btcCheck = require('./btcCheck');
 const usd = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 const QUOTE_MS = 10 * 60000;
 const PROOF_GAP_MS = 5 * 60000;
+const REVIEW_MIN_MS = 24 * 3600000;   // the earliest the owner can return the money after "not sent"
+const REVIEW_FRESH_MS = 15 * 60000;   // the evidence must come from a check this recent
+const refundSentence = (w) => 'No Bitcoin was sent for ' + w.id;
 const WATCH_AFTER_REFUND_MS = 30 * 86400000;
 const STUCK_ALERT_MS = 6 * 3600000;
 const withdrawals = (db) => { const f = require('./financeAdmin').ensure(db); if (!Array.isArray(f.withdrawals)) f.withdrawals = []; return f.withdrawals; };
@@ -97,7 +107,7 @@ function start(db, actor, withdrawalId, nowMs = Date.now()) {
   if (btcCheck.fromAddresses().includes(btc.normalize(dest.account))) return { error: 'The player\'s address is the payout wallet itself. Reject this withdrawal.' };
   if (!w.btc) return { error: 'This withdrawal has no Bitcoin amount (it was requested for another payout method). Reject it and ask the player to request again.' };
   const busy = withdrawals(db).find((x) => x.id !== w.id && x.status === 'processing' && isBtc(x));
-  if (busy) return { error: 'Another Bitcoin payout (' + busy.id + ') is not resolved yet. Finish it first: it must be confirmed on Bitcoin or refunded with proof that nothing can still be paid.' };
+  if (busy) return { error: 'Another Bitcoin payout (' + busy.id + ') is not resolved yet. Finish it first: it must be confirmed on Bitcoin, or returned by you after the "not sent" checks.' };
   cash.markProcessing(db, w);
   w.payoutProvider = 'manual_btc';
   const locked = lockValid(w, nowMs);
@@ -129,9 +139,32 @@ function fail(db, actor, withdrawalId, reason) {
   if (why.length < 10) return { error: 'Write why nothing was sent (at least 10 characters).' };
   if (mp.claim) return { error: 'A transaction is recorded for this payout and is being checked on Bitcoin. "Not sent" is possible only if that check rejects it.' };
   const previous = mp.notSent || null;
-  mp.notSent = { ...(previous || {}), by: actor.id, at: previous?.at || now(), why: why.slice(0, 300), state: 'checking', reason: 'Waiting for the payout check to look at Bitcoin.', provenAt: null, provenKey: null };
+  mp.notSent = { ...(previous || {}), by: actor.id, at: previous?.at || now(), why: why.slice(0, 300), state: 'checking', reason: 'Waiting for the payout check to look at Bitcoin.', provenAt: null, provenKey: null, lastProvenAt: null };
   log(db, actor, previous ? 'not_sent_updated' : 'not_sent_requested', w, { previousState: previous?.state || null }, why);
   return { ok: true, withdrawal: w, pending: true };
+}
+// The owner returns a "not sent" payout to the player (owner + fresh two-step code, checked by the
+// route). Every condition is checked here; any doubt keeps the money held.
+function refundNotSent(db, actor, withdrawalId, { sentence, reason, evidence } = {}, nowMs = Date.now()) {
+  const c = check(db, actor, withdrawalId, 'processing'); if (c.error) return c;
+  const w = c.w, mp = w.manualPayout, ns = mp.notSent;
+  if (mp.claim) return { error: 'A transaction is recorded for this payout and is being checked on Bitcoin. Nothing can be returned while it is checked.' };
+  if (!ns || ns.refundedAt) return { error: 'There is no "Not sent" request waiting for your decision.' };
+  if (ns.state !== 'review') return { error: 'The Bitcoin checks do not show that nothing can still be paid (' + String(ns.reason || ns.state) + '). The money stays held.' };
+  const earliest = Date.parse(ns.at) + REVIEW_MIN_MS;
+  if (!(nowMs >= earliest)) return { error: 'The money can be returned at the earliest ' + Math.round(REVIEW_MIN_MS / 3600000) + ' hours after "Not sent" (from ' + new Date(earliest).toISOString() + '), so that a payout broadcast late still shows up first.' };
+  if (!ns.lastProvenAt || nowMs - Date.parse(ns.lastProvenAt) > REVIEW_FRESH_MS) return { error: 'The last Bitcoin check that showed nothing was paid is older than ' + Math.round(REVIEW_FRESH_MS / 60000) + ' minutes. Wait for the next check (every minute) and try again.' };
+  if (!ns.provenKey || String(evidence || '') !== ns.provenKey) return { error: 'What Bitcoin shows changed since you opened this page. Reload it and check again.' };
+  if (String(sentence || '').trim() !== refundSentence(w)) return { error: 'Type the sentence exactly: ' + refundSentence(w) };
+  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (why.length < 20) return { error: 'Write what you checked (at least 20 characters), for example the payout wallet\'s history in Phantom.' };
+  const r = require('./cash').applyPayoutResult(db, w, 'failed', 'manual');
+  if (r.error) return { error: r.error };
+  const at = new Date(nowMs).toISOString();
+  Object.assign(ns, { state: 'refunded', refundedAt: at, refundedBy: actor.id, decision: { by: actor.id, at, reason: why.slice(0, 500), evidence: ns.provenKey, lastProvenAt: ns.lastProvenAt, reviewSince: ns.reviewSince || null, coins: (ns.snapshot || []).length } });
+  Object.assign(mp, { failedBy: actor.id, failedAt: at, failReason: ns.why });
+  log(db, actor, 'not_sent_refunded', w, { evidence: ns.provenKey, coins: (ns.snapshot || []).length, lastProvenAt: ns.lastProvenAt }, why);
+  return { ok: true, withdrawal: w };
 }
 
 // ---------------- the payout job ----------------
@@ -328,19 +361,26 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
       }
       if (ns.state === 'blocked') continue;
       if (result.state === 'proven') {
-        if (ns.provenKey !== result.key) { Object.assign(ns, { state: 'waiting', provenAt: at, provenKey: result.key, reason: result.reason + ' Checking again in 5 minutes before refunding.' }); continue; }
+        if (ns.provenKey !== result.key) { Object.assign(ns, { state: 'waiting', provenAt: at, provenKey: result.key, lastProvenAt: null, reason: result.reason + ' Checking again in 5 minutes.' }); continue; }
         if (nowMs - Date.parse(ns.provenAt) >= PROOF_GAP_MS && nowMs - Date.parse(ns.at) >= cash.notSentWaitMs()) {
-          const r = cash.applyPayoutResult(db, w, 'failed', 'manual');
-          if (r.error) continue;
-          Object.assign(ns, { state: 'refunded', refundedAt: at, reason: result.reason });
-          Object.assign(w.manualPayout, { failedBy: ns.by, failedAt: at, failReason: ns.why });
-          log(db, null, 'not_sent', w, { coins: (ns.snapshot || []).length }, ns.why);
+          // Never refunded here: the money stays held until the owner decides (refundNotSent).
+          const first = ns.state !== 'review';
+          Object.assign(ns, { state: 'review', lastProvenAt: at, reason: result.reason + ' The money stays held: only the owner can return it, after checking the payout wallet\'s full history.' });
+          delete ns.checkError;
+          if (first) {
+            ns.reviewSince = at;
+            log(db, null, 'not_sent_review', w, { coins: (ns.snapshot || []).length, evidence: ns.provenKey }, result.reason);
+            require('./economy').alertOwners(db, 'finance_btc_payout_not_sent_review', 'A Bitcoin "not sent" payout needs your decision', 'Withdrawal ' + w.id + ' (' + usd(w.payoutCents) + '): ' + result.reason + ' Nothing is returned automatically. Check the payout wallet\'s full history (every address and account in Phantom). If the payout did go out, record its transaction. If nothing went out, you can return the money from Admin → Finance → Payouts to send (Bitcoin), at the earliest ' + new Date(Date.parse(ns.at) + REVIEW_MIN_MS).toISOString() + '.');
+          }
           continue;
         }
-        ns.reason = result.reason + ' Refund after ' + Math.round(cash.notSentWaitMs() / 60000) + ' minutes from the request and a second matching check.';
+        ns.reason = result.reason + ' Checking again before it goes to the owner (at the earliest ' + Math.round(cash.notSentWaitMs() / 60000) + ' minutes after the request, and after a second matching check).';
         continue;
       }
-      Object.assign(ns, { state: result.state === 'unproven' ? 'needs_proof' : result.state, reason: result.reason, provenAt: null, provenKey: null });
+      // A failed read keeps the owner's review open, but its evidence goes stale, so nothing can be
+      // returned until a fresh check shows it again.
+      if (ns.state === 'review' && result.state === 'error') { ns.checkError = result.reason; continue; }
+      Object.assign(ns, { state: result.state === 'unproven' ? 'needs_proof' : result.state, reason: result.reason, provenAt: null, provenKey: null, lastProvenAt: null });
     }
     const known = new Set(withdrawals(db).flatMap((y) => { const mp = y.manualPayout || {}; return [mp.txHash, mp.claim?.txHash, ...(mp.attempts || []).map((a) => a.txHash), ...(mp.rejectedClaims || []).map((r) => r.txHash)]; }).filter(Boolean));
     for (const [x, all] of watchFound) {
@@ -359,4 +399,4 @@ async function verifyOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = glob
   });
 }
 
-module.exports = { QUOTE_MS, PROOF_GAP_MS, WATCH_AFTER_REFUND_MS, issueQuote, readQuote, lockFor, start, confirm, fail, verify, isBtc };
+module.exports = { QUOTE_MS, PROOF_GAP_MS, REVIEW_MIN_MS, REVIEW_FRESH_MS, WATCH_AFTER_REFUND_MS, refundSentence, issueQuote, readQuote, lockFor, start, confirm, fail, refundNotSent, verify, isBtc };

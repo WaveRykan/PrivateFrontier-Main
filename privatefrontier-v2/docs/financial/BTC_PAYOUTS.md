@@ -87,7 +87,7 @@ The price comes from public exchange tickers (Coinbase and Kraken by default). T
 
 ## "Not sent"
 
-A Bitcoin transaction cannot be shown never to have existed: it may be held privately, stuck, or broadcast later. So "Not sent" refunds the player only with proof that nothing can still be paid. If the proof is not possible, nothing is refunded automatically and the money stays held.
+A Bitcoin transaction cannot be shown never to have existed: it may be held privately, stuck, or broadcast later. So **"Not sent" is never refunded automatically.** The payout check only gathers evidence. The money stays held (in `payout:in_flight`) until you decide, and only you can return it, through the owner steps below.
 
 ### Order of steps
 
@@ -97,9 +97,9 @@ A Bitcoin transaction cannot be shown never to have existed: it may be held priv
 
 A sweep made *before* the first check is part of the snapshot, and its output would have to be spent again.
 
-### The proof
+### The evidence
 
-All of these must hold, on both APIs, in two checks at least 5 minutes apart, and at least 30 minutes after the request:
+All of these must hold, on both APIs, in two checks at least 5 minutes apart, and at least 30 minutes after the request. Then the payout shows **"not sent: held, waiting for your decision"** and you are alerted once:
 
 1. **Coins.** Every coin in the snapshot is spent by a transaction with at least 3 confirmations. The snapshot holds:
    - every coin of the listed payout addresses at the first check, unconfirmed ones included;
@@ -112,12 +112,36 @@ All of these must hold, on both APIs, in two checks at least 5 minutes apart, an
 4. **The player's address.** It received no payment of exactly this payout's amount (the locked amount or the repriced one) from **any** address after the request. That would cover a payout sent from an address that is not listed.
 5. **Nothing unexplained.** No payout wallet transaction after the request sent coins to an address that is neither listed nor a recorded payout. Change to an unlisted address, or a payment nobody recorded, moves coins out of sight. The proof is then impossible and the refund stops for good, with an alert.
 
-Each of 2–5, once found, stops the refund for good, even if the transaction later disappears. Missing or slow data from either API (including rate limits, HTTP 429) means "wait", never "not sent".
+Each of 2–5, once found, stops the refund for good, even if the transaction later disappears (the payout shows "stopped" and cannot be returned). Missing or slow data from either API (including rate limits, HTTP 429) means "wait", never "not sent". The checks keep running while the payout waits for you.
+
+### Your decision (owner only)
+
+Before deciding, check yourself:
+- the payout wallet's **full** history in Phantom: every Bitcoin address and every account, not only the listed ones;
+- the player's address on a block explorer (mempool.space), for any payment since the request;
+- whether you or anyone else with the wallet key signed a transaction for this payout anywhere (another device, another wallet app).
+
+Then:
+- **If the payout did go out:** record its transaction id. It is checked on Bitcoin and marked paid as usual.
+- **If nothing went out:** in Admin → Finance → Payouts to send (Bitcoin), use **Return money to player**. It works only when all of these hold, all checked on the server:
+  1. you are the owner, with a fresh two-step code;
+  2. the payout is in "waiting for your decision", no transaction is recorded for it, and nothing stopped it;
+  3. at least **24 hours** have passed since "Not sent" (`REVIEW_MIN_MS`), so that a payout broadcast late still shows up first;
+  4. the latest check showing the evidence is at most **15 minutes** old (`REVIEW_FRESH_MS`). A failed Bitcoin read makes it stale, and nothing can be returned until a fresh check;
+  5. the evidence is the one shown on the page you submitted from. If Bitcoin changed meanwhile, you must reload and look again;
+  6. you type the sentence exactly: `No Bitcoin was sent for <withdrawal id>`;
+  7. you write what you checked (at least 20 characters).
+- **If you are not sure:** do nothing. The money stays held, and other Bitcoin payouts wait (one at a time).
+
+The return is booked once (journal key `wdr:<id>:failed`). A second click is refused, and so is any later attempt, because the withdrawal is no longer open. The decision is stored on the withdrawal (`notSent.decision`: who, when, the reason, the evidence and the check it relied on), audited as `withdrawal_btc_not_sent_refunded`, and raises a security event. The 30-day watch below then starts.
+
+Payouts that are "held (wallet coins not yet spent)", "held (cannot be proven)" or "stopped" have no return button, by design. Resolve them by recording the real transaction, or by completing the evidence (sweep the payout wallet, or list an address the wallet really uses in `PAYOUT_BTC_FROM_ADDRESSES` and click "Update Not sent" so the checks run again).
 
 ### What is not covered
 
-- **Unknown addresses that pay a different amount.** A payout sent from a wallet address that is not listed, for a different amount than shown, and never recorded, is not detected before the refund. List every address the payout wallet uses, and send exactly the amount shown.
+- **Unknown addresses that pay a different amount.** A payout sent from a wallet address that is not listed, for a different amount than shown, and never recorded, is not detected by the checks. Your own check of the wallet's full history before returning the money is the safeguard. List every address the payout wallet uses, and send exactly the amount shown.
 - **Later signing.** Anyone holding the wallet key can sign a new payment after the refund. Nothing can prevent that.
+- **Your judgement.** Returning the money is your decision. If a payout did go out and was missed, the player is paid twice; the watch below may detect it afterwards, but cannot recover it.
 
 ## The 30-day watch is detection, not protection
 
@@ -125,7 +149,7 @@ For 30 days after a refund, the payout check looks for Bitcoin reaching the play
 - from the payout wallet;
 - for exactly this payout's amount, from anywhere.
 
-If it finds any, the player gets a payment hold (no withdrawals) and you are alerted. It only **detects** some double payments after they happened. It does not prevent or recover a loss, and it sees nothing after 30 days or from unlisted addresses for other amounts. The protection is the proof above.
+If it finds any, the player gets a payment hold (no withdrawals) and you are alerted. It only **detects** some double payments after they happened. It does not prevent or recover a loss, and it sees nothing after 30 days or from unlisted addresses for other amounts. The protection is the evidence above together with your own check before returning the money.
 
 ## Phantom
 
@@ -155,7 +179,7 @@ If it finds any, the player gets a payment hold (no withdrawals) and you are ale
 ## Security considerations
 
 - **No automatic sending.** TokenBlox has no wallet key and calls no send API. Every payout is your signed transaction.
-- **No refund on silence.** Missing or slow never refunds. A refund needs on-chain proof (above) that no recorded, unrecorded or unexplained transaction can still pay the player. If that cannot be proven, nothing is refunded automatically. Anyone holding the payout wallet's key can still sign another payment after the refund. The 30-day watch may detect it afterwards; it does not prevent it.
+- **No automatic refund.** Missing or slow never refunds, and neither does complete on-chain evidence: only the owner returns a "not sent" payout, with the safeguards above (fresh two-step code, 24 hours, fresh evidence that matches the page, the exact sentence, a reason, booked once). Anyone holding the payout wallet's key can still sign another payment after the refund. The 30-day watch may detect it afterwards; it does not prevent it.
 
   Keep only the float you need in the payout wallet. Use Phantom only for payouts. Never pay two withdrawals in one transaction.
 - **Independent sources.** Two Bitcoin APIs and two or more price sources must agree. Any failure holds the payout; nothing falls back to a single source.
