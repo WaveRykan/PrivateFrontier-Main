@@ -8,9 +8,12 @@
 //
 // Switched off until the owner sets, in the server environment (never in code or GitHub):
 //   PLISIO_SECRET_KEY   the shop's secret key (Plisio → API → API settings)
-//   PLISIO_OWNER_TEST   "1" opens the owner-only live test. Only the owner sees and can use
-//                       the Crypto option; players never can (allowedFor, enforced in
-//                       payments.createOrder and the routes). Leave unset until authorised.
+//   PLISIO_PUBLIC       "1" makes Plisio a live payment provider for players (owner decision,
+//                       October 2026: public launch). Players still buy only while Token sales
+//                       are switched on in Admin → Finance (owner, two-step code, every Token
+//                       sales condition met) and their country allows it; nothing else opens it.
+//   PLISIO_OWNER_TEST   "1" keeps the owner-only live test: the owner (alone) can pay with
+//                       Plisio while Token sales are closed (ownerBypass). Optional.
 //   PUBLIC_URL          https://tokenblox.site (already used by the other providers)
 // Optional: PLISIO_API_BASE (default https://api.plisio.net/api/v1), PLISIO_EXPIRE_MIN
 // (invoice lifetime, default 60), PLISIO_CALLBACK_IPS (comma list; when set, callbacks from
@@ -57,6 +60,7 @@ function config() {
     // The key travels in the query, so production only ever talks to Plisio's own https host.
     apiBase: (env.NODE_ENV === 'production' && !/^https:\/\/api\.plisio\.net\//.test(String(env.PLISIO_API_BASE || '') + '/') ? '' : String(env.PLISIO_API_BASE || '')).replace(/\/+$/, '') || 'https://api.plisio.net/api/v1',
     ownerTest: on(env.PLISIO_OWNER_TEST),
+    public: on(env.PLISIO_PUBLIC),
     expireMin: Number.isFinite(expire) ? Math.min(1440, Math.max(10, expire)) : 60,
     publicUrl: String(env.PUBLIC_URL || env.PRIVATEFRONTIER_URL || '').replace(/\/+$/, ''),
     callbackIps: String(env.PLISIO_CALLBACK_IPS || '').split(',').map((s) => s.trim()).filter(Boolean)
@@ -68,14 +72,25 @@ function configured() {
   const urlOk = process.env.NODE_ENV === 'production' ? /^https:\/\//.test(c.publicUrl) : /^https?:\/\//.test(c.publicUrl);
   return c.secretKey.length >= 16 && urlOk;
 }
-// Plisio is on only for the owner's live test (PLISIO_OWNER_TEST).
-function enabled() { return configured() && config().ownerTest; }
-// Who may pay with Plisio: the owner alone, while the test is on and money is not paused.
-function allowedFor(db, user) {
-  if (!user || !enabled()) return false;
-  if (!require('./roles').isOwner(user)) return false;
-  try { if (require('./financeAdmin').settings(db).emergencyPause) return false; } catch { return false; }
-  return true;
+// Plisio is on for players (PLISIO_PUBLIC) or for the owner's live test (PLISIO_OWNER_TEST).
+function enabled() { const c = config(); return configured() && (c.public || c.ownerTest); }
+// A live provider for the launch checklists (Token sales, real money): only in public mode.
+function live() { return configured() && config().public; }
+const paused = (db) => { try { return Boolean(require('./financeAdmin').settings(db).emergencyPause); } catch { return true; } };
+// Who may pay with Plisio. Tokens: every player in public mode (Token sales, countries and the
+// payment hold are checked as for any provider), else the owner alone in the live test. A
+// business deposit (kind 'capital'): the owner alone. Never while money is paused.
+function allowedFor(db, user, kind = 'tokens') {
+  if (!user || !enabled() || paused(db)) return false;
+  const owner = require('./roles').isOwner(user);
+  if (kind === 'capital') return owner;
+  // Other kinds (gift cards, products) get the same answer as Tokens here; createOrder then
+  // explains that crypto pays for Token packages only.
+  return config().public || owner;
+}
+// The owner's live test may buy Tokens with Plisio while Token sales are closed to players.
+function ownerBypass(db, user) {
+  return Boolean(user) && configured() && config().ownerTest && !paused(db) && require('./roles').isOwner(user);
 }
 function coin(idOrPsys) { return COINS.find((c) => c.id === String(idOrPsys || '').toUpperCase()) || null; }
 
@@ -115,7 +130,7 @@ function invoiceParams(order) {
     source_currency: 'USD',
     source_amount: usdText(order.totalCents || order.priceCents),
     order_number: order.id,
-    order_name: 'TokenBlox ' + (Number(order.tokens) / 100) + ' Tokens',
+    order_name: order.kind === 'capital' ? 'TokenBlox business deposit' : 'TokenBlox ' + (Number(order.tokens) / 100) + ' Tokens',
     description: 'TokenBlox order ' + order.id,
     currency: k.psys,
     allowed_psys_cids: k.psys,
@@ -637,4 +652,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { recordManualRefund, resolveFee, confirmSettlement, heldAtPlisio, settleWaiting, waitingSettlement, settlementView, reconcileFee, bookFee, COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };
+module.exports = { live, ownerBypass, recordManualRefund, resolveFee, confirmSettlement, heldAtPlisio, settleWaiting, waitingSettlement, settlementView, reconcileFee, bookFee, COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };

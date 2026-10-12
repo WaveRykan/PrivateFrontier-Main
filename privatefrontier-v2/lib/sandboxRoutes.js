@@ -5,7 +5,8 @@
 //   POST /wallet/orders/:id/sandbox      action=pay|fail   the test provider pays or declines
 // Player (real routes, also used by a real provider later):
 //   POST /wallet/verify                  identity check (sandbox: verified at once)
-//   POST /wallet/payout-method           add or change the payout method
+//   POST /wallet/payout-method           add or change the payout method (live too: the owner's
+//                                        manual USDT payouts, PAYOUTS_MANUAL_USDT)
 // Owner (Admin → Finance → Sandbox, owner with a fresh two-step code):
 //   POST /admin/finance/sandbox/order    action=settle|refund|chargeback|dispute|dispute_won
 //   POST /admin/finance/sandbox/payout   action=paid|failed
@@ -35,7 +36,9 @@ async function handle(ctx) {
     const body = await parseBody(req);
     const p = cash.payoutProvider();
     if (!p) return redirect(res, '/wallet?msg=' + encodeURIComponent('Payout methods are not connected yet.') + '#real-money'), true;
-    const r = cash.setPayoutDestination(db, auth.user, { provider: p[0], label: String(body.label || ''), account: String(body.account || '') });
+    // A crypto address is typed twice: a typo there sends the money to someone else.
+    if (p[1].accountProblem && String(body.account || '').trim() !== String(body.accountConfirm || '').trim()) return redirect(res, '/wallet?msg=' + encodeURIComponent('The two addresses do not match. Nothing was saved.') + '#real-money'), true;
+    const r = cash.setPayoutDestination(db, auth.user, { provider: p[0], label: String(body.label || p[1].label || ''), account: String(body.account || '') });
     if (!r.error) saveDb(db);
     return redirect(res, '/wallet?msg=' + encodeURIComponent(r.error || (r.unchanged ? 'That payout method is already saved.' : 'Payout method saved.')) + '#real-money'), true;
   }

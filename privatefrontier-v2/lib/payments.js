@@ -64,23 +64,25 @@ const PROVIDERS = {
     verify() { return { error: 'PayDo notifications are not signed; they are confirmed through the PayDo API instead' }; },
     checkoutUrl(order) { return '/wallet/orders/' + order.id + '/pay'; }
   },
-  // Plisio crypto invoices (lib/plisio.js): BTC and USDT ERC-20. Owner-only live test for now:
-  // on only with PLISIO_SECRET_KEY and PLISIO_OWNER_TEST=1, and only the owner can order with
-  // it (allowedFor, checked in createOrder). Not "live" for the launch checklists, so it never
-  // opens Token sales for players. Its signed callbacks are only hints; every payment is
-  // confirmed through Plisio's authenticated API by plisio.sync before Tokens are added.
+  // Plisio crypto invoices (lib/plisio.js): BTC and USDT ERC-20. A live provider for players
+  // only with PLISIO_PUBLIC=1 (and then still only while Token sales are on); with
+  // PLISIO_OWNER_TEST=1 alone it is the owner's live test and never counts as live. Business
+  // deposits (kind 'capital') are the owner's alone. Its signed callbacks are only hints; every
+  // payment is confirmed through Plisio's authenticated API by plisio.sync before Tokens are added.
   plisio: {
     label: 'Crypto (Plisio)',
-    live: false,
+    get live() { return require('./plisio').live(); },
     enabled: () => require('./plisio').enabled(),
-    allowedFor: (db, user) => require('./plisio').allowedFor(db, user),
+    allowedFor: (db, user, kind) => require('./plisio').allowedFor(db, user, kind),
     verify() { return { error: 'Plisio callbacks are handled by lib/plisio.js' }; },
     checkoutUrl(order) { return '/wallet/orders/' + order.id + '/pay'; }
   }
 };
 function provider(name) { const p = PROVIDERS[name]; return p && p.enabled() ? p : null; }
 function liveProviderConfigured() { return Object.values(PROVIDERS).some((p) => p.live && p.enabled()); }
-function payoutProviderConfigured() { return false; }
+// A payout method that really pays players: the owner's manual USDT payouts (PAYOUTS_MANUAL_USDT)
+// or a connected provider. The test payout never runs in production (cash.PAYOUTS).
+function payoutProviderConfigured() { return Boolean(require('./cash').payoutProvider()); }
 function kycProviderConfigured() { return require('./sandbox').on(); }
 
 // ---------------- state ----------------
@@ -179,13 +181,18 @@ function createOrder(db, user, { packageId, kind = 'tokens', providerName, terms
     base = pkg.priceCents; tokens = pkg.tokens; bonus = pkg.bonusTokens || 0;
   }
   if (!provider(providerName)) return { error: 'That payment method is not available.' };
-  // Providers limited to some accounts (Plisio: the owner's live test) are refused here, on the
-  // server, whatever the page showed.
-  if (PROVIDERS[providerName].allowedFor && !PROVIDERS[providerName].allowedFor(db, user)) return { error: 'That payment method is not available.' };
+  // Providers limited to some accounts or kinds (Plisio: business deposits are the owner's, and
+  // without public mode Tokens are the owner's live test) are refused here, on the server,
+  // whatever the page showed.
+  if (PROVIDERS[providerName].allowedFor && !PROVIDERS[providerName].allowedFor(db, user, kind)) return { error: 'That payment method is not available.' };
   let cryptoCoin = null;
   if (providerName === 'plisio') {
-    if (kind !== 'tokens') return { error: 'Crypto pays for Token packages only.' };
-    cryptoCoin = require('./plisio').coin(coin);
+    if (kind !== 'tokens' && kind !== 'capital') return { error: 'Crypto pays for Token packages only.' };
+    // Tokens for players only while Token sales are on (the routes check it first; this is the
+    // same rule again, on the server); the owner's live test is the one exception.
+    const plisio = require('./plisio');
+    if (kind === 'tokens' && !require('./financeAdmin').tokenSalesActive(db) && !plisio.ownerBypass(db, user)) return { error: 'Buying Tokens is not available yet. Nothing was charged.' };
+    cryptoCoin = plisio.coin(coin);
     if (!cryptoCoin) return { error: 'Choose Bitcoin (BTC) or Tether (USDT, ERC-20).' };
   }
   if (!termsVersion) return { error: 'Accept the payment terms first.' };

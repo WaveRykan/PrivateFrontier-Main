@@ -284,12 +284,13 @@ function withdrawalProblem(db, user, cents, { req = null, testOverride = false, 
 function setPayoutDestination(db, user, { provider, label, account }) {
   const p = PAYOUTS[provider];
   if (!p || !p.enabled()) return { error: 'That payout method is not available.' };
-  const acc = String(account || '').trim().slice(0, 120);
+  let acc = String(account || '').trim().slice(0, 120);
   if (acc.length < 3) return { error: 'Enter the account to pay out to.' };
+  if (p.accountProblem) { const why = p.accountProblem(acc); if (why) return { error: why }; acc = p.normalize ? p.normalize(acc) : acc; }
   const prev = (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
   if (prev && prev.provider === provider && prev.account === acc) return { ok: true, destination: prev, unchanged: true };
   for (const x of user.payoutDestinations || []) if (!x.removedAt && (x === prev || !x.verifiedAt)) x.removedAt = now();
-  const d = { id: id('dest'), provider, label: String(label || provider).slice(0, 40), account: acc, accountHint: acc.length > 6 ? acc.slice(0, 2) + '•••' + acc.slice(-3) : '•••', verifiedAt: p.verifiesInstantly ? now() : null, replacedId: prev ? prev.id : null, createdAt: now() };
+  const d = { id: id('dest'), provider, label: String(label || provider).slice(0, 40), account: acc, accountHint: p.hint ? p.hint(acc) : acc.length > 6 ? acc.slice(0, 2) + '•••' + acc.slice(-3) : '•••', verifiedAt: p.verifiesInstantly ? now() : null, replacedId: prev ? prev.id : null, createdAt: now() };
   user.payoutDestinations = [...(user.payoutDestinations || []), d];
   audit(db, { actorUserId: user.id, action: prev ? 'payout_destination_changed' : 'payout_destination_added', targetType: 'user', targetId: user.id, after: { provider, accountHint: d.accountHint } });
   if (prev) notify(db, user.id, 'security', 'Payout method changed', 'Your payout method was changed. For your safety, withdrawals open again in ' + fa.settings(db).destinationCooldownHours + ' hours.', '/wallet#real-money');
@@ -347,11 +348,26 @@ function cancelWithdrawal(db, user, withdrawalId) {
 }
 
 // ---------------- payouts ----------------
-// Payout providers (none is connected). "testpayout" exists for tests only. send() records the
-// intent first (processing, with the withdrawal id as the provider's idempotency key), so a
-// crash can never lead to a second payment: a processing payout without an answer becomes
-// "unknown" and is only ever settled by asking the provider (reconcile), never re-sent.
+// Payout methods. "manual_usdt" (owner decision, October 2026): the owner pays each approved
+// withdrawal by hand in USDT on Ethereum (ERC-20) and records it here (startManualPayout, then
+// confirmManualPayout with the transaction hash); nothing is sent automatically. It is on only
+// with PAYOUTS_MANUAL_USDT=1. "testpayout" exists for tests only. An automatic provider's send()
+// records the intent first (processing, with the withdrawal id as the provider's idempotency
+// key), so a crash can never lead to a second payment: a processing payout without an answer
+// becomes "unknown" and is only ever settled by asking the provider (reconcile), never re-sent.
+const eth = require('./eth');
 const PAYOUTS = {
+  manual_usdt: {
+    label: 'USDT (Ethereum, ERC-20)',
+    manual: true,
+    // The address is checked here (format and EIP-55 checksum) and confirmed by the player typing
+    // it twice; nobody else can verify it, so it counts as verified once it passes.
+    verifiesInstantly: true,
+    enabled: () => /^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()),
+    accountProblem: (acc) => eth.addressProblem(acc),
+    normalize: (acc) => eth.checksumAddress(acc),
+    hint: (acc) => acc.slice(0, 6) + '…' + acc.slice(-4)
+  },
   testpayout: {
     webhookProvider: 'testpay',
     verifiesInstantly: true,
@@ -410,13 +426,13 @@ function applyPayoutResult(db, w, result, source, { actualFeeCents = null } = {}
 // Processing payouts with no answer for 30 minutes become "unknown" (needs reconciliation).
 function markStale(db, nowMs = Date.now()) {
   let changed = false;
-  for (const w of fin(db).withdrawals) if (w.status === 'processing' && nowMs - Date.parse(w.sentAt || w.createdAt) > 30 * 60000) { wMove(w, 'unknown', null, 'No answer from the payout provider'); changed = true; }
+  for (const w of fin(db).withdrawals) if (w.status === 'processing' && !w.manualPayout && nowMs - Date.parse(w.sentAt || w.createdAt) > 30 * 60000) { wMove(w, 'unknown', null, 'No answer from the payout provider'); changed = true; }
   return changed;
 }
 // Asks the provider about every unknown payout. Never sends money again.
 async function reconcileUnknown(db) {
   const p = payoutProvider();
-  if (!p) return 0;
+  if (!p || p[1].manual) return 0;
   let n = 0;
   for (const w of fin(db).withdrawals.filter((x) => x.status === 'unknown')) {
     const found = await p[1].lookup(w.payoutKey || w.id);
@@ -433,7 +449,7 @@ async function reconcileUnknown(db) {
 async function processPayouts(loadDb, saveDb) {
   const security = require('./security');
   const p = payoutProvider();
-  if (!p) return;
+  if (!p || p[1].manual) return;
   const ids = await security.serialize(async () => {
     const db = loadDb();
     if (open(db).error) return [];
@@ -458,7 +474,7 @@ async function processPayouts(loadDb, saveDb) {
 async function reconcileUnknownQueued(loadDb, saveDb) {
   const security = require('./security');
   const p = payoutProvider();
-  if (!p) return 0;
+  if (!p || p[1].manual) return 0;
   const wanted = await security.serialize(async () => fin(loadDb()).withdrawals.filter((w) => w.status === 'unknown').map((w) => ({ id: w.id, key: w.payoutKey || w.id })));
   const answers = [];
   for (const x of wanted) { try { const found = await p[1].lookup(x.key); if (found && (found.status === 'paid' || found.status === 'failed')) answers.push([x.id, found.status]); } catch {} }
@@ -472,4 +488,75 @@ async function reconcileUnknownQueued(loadDb, saveDb) {
   });
 }
 
-module.exports = { setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };
+// ---------------- manual USDT payouts (owner, two-step code checked by the route) ----------------
+// 1. startManualPayout: an approved withdrawal becomes "processing" (money → payout:in_flight) so
+//    the player can no longer cancel it while the owner sends it. The address it goes to is the
+//    player's verified payout address, copied onto the withdrawal at this moment.
+// 2. The owner sends exactly payoutCents in USDT on Ethereum to that address from their wallet.
+// 3. confirmManualPayout: the transaction hash (used once), the USDT amount (must equal the
+//    payout) and the network fee TokenBlox paid complete it through applyPayoutResult (journal:
+//    payout:in_flight → provider:payouts:settled, the TokenBlox fee to revenue, the network fee to
+//    expenses). failManualPayout returns the money to the player when nothing was sent.
+// Every step is audited and raises a security event.
+const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
+// Starting a payout needs manual payouts switched on; one already started can always be finished.
+function manualCheck(db, actor, withdrawalId, status) {
+  if (!require('./roles').isOwner(actor)) return { error: 'Only the owner records manual payouts.' };
+  if (status === 'approved' && !PAYOUTS.manual_usdt.enabled()) return { error: 'Manual USDT payouts are not switched on (PAYOUTS_MANUAL_USDT).' };
+  const w = fin(db).withdrawals.find((x) => x.id === withdrawalId);
+  if (!w) return { error: 'Withdrawal not found.' };
+  if (w.userId === actor.id) return { error: 'You cannot pay out your own withdrawal.' };
+  if (w.status !== status) return { error: 'This withdrawal is ' + w.status.replace(/_/g, ' ') + ', not ' + status + '.' };
+  return { w };
+}
+function manualAudit(db, actor, action, w, detail, reason = '') {
+  audit(db, { actorUserId: actor.id, action: 'withdrawal_manual_' + action, targetType: 'withdrawal', targetId: w.id, after: { status: w.status, amountCents: w.amountCents, payoutCents: w.payoutCents, ...detail }, reason });
+  require('./security').logEvent(db, { type: 'finance_manual_payout_' + action, severity: 'high', userId: w.userId, detail: '@' + actor.username + ' ' + action + ' manual payout ' + w.id + ' (' + usd(w.payoutCents) + ')' });
+}
+function startManualPayout(db, actor, withdrawalId) {
+  const c = manualCheck(db, actor, withdrawalId, 'approved'); if (c.error) return c;
+  const w = c.w;
+  if (open(db).error) return { error: open(db).error };
+  const user = (db.users || []).find((u) => u.id === w.userId);
+  const dest = (user?.payoutDestinations || []).find((d) => d.id === w.destinationId && d.verifiedAt && !d.removedAt && d.provider === 'manual_usdt');
+  if (!dest) return { error: 'The player\'s payout address changed or is missing since this withdrawal was requested. Reject it (the money goes back to the player) and ask them to request again.' };
+  if (eth.addressProblem(dest.account)) return { error: 'The saved address is not a valid Ethereum address. Reject this withdrawal.' };
+  markProcessing(db, w);
+  w.payoutProvider = 'manual_usdt';
+  w.manualPayout = { address: dest.account, network: 'ethereum', asset: 'USDT', amountUsdt: (w.payoutCents / 100).toFixed(2), startedBy: actor.id, startedAt: now() };
+  manualAudit(db, actor, 'started', w, { address: dest.account });
+  return { ok: true, withdrawal: w };
+}
+function confirmManualPayout(db, actor, withdrawalId, { txHash, amountUsdt, networkFee } = {}) {
+  const c = manualCheck(db, actor, withdrawalId, 'processing'); if (c.error) return c;
+  const w = c.w;
+  if (!w.manualPayout) return { error: 'This payout was not started as a manual payout.' };
+  const hash = String(txHash || '').trim();
+  if (!TX_HASH.test(hash)) return { error: 'Enter the transaction hash: 0x followed by 64 letters and digits.' };
+  if (fin(db).withdrawals.some((x) => x.id !== w.id && String(x.manualPayout?.txHash || '').toLowerCase() === hash.toLowerCase())) return { error: 'That transaction hash is already recorded for another payout.' };
+  const sent = String(amountUsdt ?? '').trim();
+  if (!/^\d+(\.\d{1,6})?$/.test(sent) || !/^\d+(\.\d{1,2})?0*$/.test(sent) || Math.round(Number(sent) * 100) !== w.payoutCents) return { error: 'Send and record exactly ' + w.manualPayout.amountUsdt + ' USDT (the payout shown to the player).' };
+  const feeRaw = String(networkFee ?? '').trim();
+  const feeCents = /^\d+(\.\d{1,2})?$/.test(feeRaw) ? Math.round(Number(feeRaw) * 100) : NaN;
+  if (!Number.isSafeInteger(feeCents) || feeCents < 0 || feeCents > 5000) return { error: 'Enter the network fee you paid in dollars (0 to 50).' };
+  const r = applyPayoutResult(db, w, 'paid', 'manual', { actualFeeCents: feeCents });
+  if (r.error) return r;
+  w.payoutRef = hash;
+  Object.assign(w.manualPayout, { txHash: hash, amountUsdt: Number(sent).toFixed(2), networkFeeCents: feeCents, confirmedBy: actor.id, confirmedAt: now() });
+  manualAudit(db, actor, 'confirmed', w, { txHash: hash, networkFeeCents: feeCents });
+  return { ok: true, withdrawal: w };
+}
+function failManualPayout(db, actor, withdrawalId, reason) {
+  const c = manualCheck(db, actor, withdrawalId, 'processing'); if (c.error) return c;
+  const w = c.w;
+  if (!w.manualPayout) return { error: 'This payout was not started as a manual payout.' };
+  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (why.length < 10) return { error: 'Write why nothing was sent (at least 10 characters).' };
+  const r = applyPayoutResult(db, w, 'failed', 'manual');
+  if (r.error) return r;
+  Object.assign(w.manualPayout, { failedBy: actor.id, failedAt: now(), failReason: why.slice(0, 300) });
+  manualAudit(db, actor, 'not_sent', w, {}, why);
+  return { ok: true, withdrawal: w };
+}
+
+module.exports = { startManualPayout, confirmManualPayout, failManualPayout, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };

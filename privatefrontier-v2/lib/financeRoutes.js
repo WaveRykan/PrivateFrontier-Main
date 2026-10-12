@@ -156,6 +156,19 @@ async function handle(ctx) {
     return back(r.error || done, '#plisio-settlement');
   }
 
+  // Manual USDT payouts (owner + fresh two-step code, checked above): start an approved
+  // withdrawal, then confirm it with the transaction hash, or record that nothing was sent.
+  const mPay = pathname.match(/^\/admin\/finance\/payouts\/(wdr_[a-f0-9]{16})\/(start|confirm|fail)$/);
+  if (mPay) {
+    const cash = require('./cash'), [, wid, act] = mPay;
+    const r = act === 'start' ? cash.startManualPayout(db, auth.user, wid)
+      : act === 'confirm' ? cash.confirmManualPayout(db, auth.user, wid, { txHash: body.txHash, amountUsdt: body.amountUsdt, networkFee: body.networkFee })
+        : cash.failManualPayout(db, auth.user, wid, body.reason);
+    if (!r.error) saveDb(db);
+    const done = { start: 'Payout started: the player can no longer cancel it. Send exactly ' + (r.withdrawal?.manualPayout?.amountUsdt || '') + ' USDT on Ethereum (ERC-20) to the address shown, then confirm it with the transaction hash.', confirm: 'Payout confirmed and recorded. The player was told.', fail: 'Recorded as not sent. The money is back in the player\'s available Real Money.' }[act];
+    return back(r.error || done, '#payouts');
+  }
+
   // Bonus Tokens and balance adjustments (owner + fresh two-step code, checked above).
   const toPlayer = (uid, msg) => (redirect(res, '/admin/finance/players/' + encodeURIComponent(uid) + '?msg=' + encodeURIComponent(msg)), true);
   if (pathname === '/admin/finance/promo') {
@@ -264,9 +277,12 @@ async function handle(ctx) {
   }
   // Owner pays business money in (only through a verified payment provider).
   if (pathname === '/admin/finance/capital') {
-    // Xsolla sells catalog packages only, so business deposits use a provider that takes any amount.
-    const providerName = Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla' && k !== 'plisio').find((k) => require('./payments').provider(k)) || '';
-    const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, termsVersion: 'owner' });
+    // Xsolla sells catalog packages only, so business deposits use a provider that takes any
+    // amount: Plisio when the owner picked a coin ("plisio:USDT" / "plisio:BTC"), else the first
+    // other connected provider.
+    const [picked, coin] = String(body.provider || '').split(':');
+    const providerName = picked === 'plisio' ? 'plisio' : Object.keys(require('./payments').PROVIDERS).filter((k) => k !== 'xsolla' && k !== 'plisio').find((k) => require('./payments').provider(k)) || '';
+    const r = require('./payments').createOrder(db, auth.user, { kind: 'capital', amountCents: Math.round(Number(body.amount) * 100), providerName, coin: coin || null, termsVersion: 'owner' });
     if (r.error) return back(r.error, '#position');
     saveDb(db);
     return redirect(res, r.url), true;

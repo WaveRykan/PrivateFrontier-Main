@@ -126,7 +126,7 @@ function positionPanel(db, owner, lock) {
   return `<section class="panel" id="position"><div class="panel-head"><div><h3>Business money and player money</h3><span>Settled money must cover everything owed × ${p.reservePercent}% plus the chargeback reserve. Only what is left is available to the business.</span></div></div><div class="panel-body">
     <div class="fin-grid" style="--cols:4"><div><b>${usd(p.settled)}</b><small>Settled money</small></div><div><b>${usd(p.clearing)}</b><small>Still clearing (not counted)</small></div><div><b>${usd(p.required)}</b><small>Required (owed × ${p.reservePercent}% + ${usd(p.chargebackReserve)} chargeback reserve)</small></div><div><b class="${p.healthy ? 'fin-ok' : 'fin-bad'}">${usd(p.available)}</b><small>${p.healthy ? 'Available business funds' : 'SHORT by ' + usd(p.shortfall) + ' — new cash commitments are paused'}</small></div></div>
     <div class="sec-grid"><div class="table-wrap"><table class="sec-table"><thead><tr><th>Owed (player money and obligations)</th><th>USD</th></tr></thead><tbody>${ob}</tbody></table></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Earned revenue</th><th>USD</th></tr></thead><tbody>${rev}</tbody></table><table class="sec-table"><thead><tr><th>Costs</th><th>USD</th></tr></thead><tbody>${exp}</tbody></table><p><b>Estimated profit after recorded costs: ${usd(p.netEarned)}</b> · owner capital paid in: ${usd(p.ownerCapital)}</p></div></div>
-    ${owner ? `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="1" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}><button class="secondary small" type="submit"${lock}${require('./payments').liveProviderConfigured() || Object.keys(require('./payments').PROVIDERS).some((k) => k !== 'xsolla' && k !== 'plisio' && require('./payments').provider(k)) ? '' : ' disabled title="No payment provider is connected"'}>Pay business money in</button><small>Business money only counts once a payment provider confirms it.</small></form>` : ''}
+    ${owner ? capitalForm(db, lock) : ''}
   </div></section>`;
 }
 const COLLECTION = { provider_included: 'Provider, included in price', provider_added: 'Provider, added at checkout', tokenblox_added: 'TokenBlox, added at checkout' };
@@ -163,6 +163,17 @@ function historyPanel(db) {
   return `<details class="panel" id="history"><summary class="panel-body"><b>Change history</b> (${ev.length})</summary><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Who</th><th>Change</th><th>What changed</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
 }
 
+// The owner pays business money in through a verified provider: Plisio (BTC or USDT ERC-20) when
+// it is switched on, else the first other connected provider that takes any amount (not Xsolla).
+function capitalForm(db, lock) {
+  const payments = require('./payments'), plisio = require('./plisio');
+  const crypto = plisio.allowedFor(db, (db.users || []).find((u) => roles.isOwner(u)), 'capital');
+  const other = Object.keys(payments.PROVIDERS).some((k) => k !== 'xsolla' && k !== 'plisio' && payments.provider(k));
+  const pick = crypto ? `<select name="provider" aria-label="Pay with" data-native>${plisio.COINS.map((c) => `<option value="plisio:${esc(c.id)}">${esc(c.label)} · ${esc(c.network)}</option>`).join('')}</select>` : '';
+  const none = !crypto && !other;
+  return `<form method="post" action="/admin/finance/capital" class="fin-inline" data-confirm="Pay this business money in through the payment provider?"><input type="number" name="amount" min="${crypto ? 3 : 1}" step="0.01" placeholder="$ amount" aria-label="Business deposit" required${lock}>${pick}<button class="secondary small" type="submit"${lock}${none ? ' disabled title="No payment provider is connected"' : ''}>Pay business money in</button><small>Business money only counts once the payment provider confirms it${crypto ? ', and a Plisio deposit only once it settles (Plisio settlement below)' : ''}.</small></form>`;
+}
+
 function cashPanels(db, user, owner, mfaFresh) {
   const cash = require('./cash');
   const r = cash.reserves(db);
@@ -181,10 +192,34 @@ function cashPanels(db, user, owner, mfaFresh) {
       ${stat('COVERAGE', r.coverage === null ? '—' : Math.floor(r.coverage * 100) + '%', r.healthy ? 'healthy' : 'SHORT by ' + usd(r.shortfall), r.healthy ? 'good' : 'bad')}
     </section>
     ${plisioPanel(db, owner, off)}
+    ${payoutsPanel(db, owner, off)}
     <section class="panel" id="withdrawals"><div class="panel-head"><div><h3>Withdrawals</h3><span>Review can approve, hold or reject. Only the payout provider's confirmation marks a payout as paid.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
       <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
+}
+
+// Manual USDT payouts (owner decision, October 2026; lib/cash.js startManualPayout and
+// confirmManualPayout). Approved withdrawals wait here for the owner; a started one can no longer
+// be cancelled by the player and is completed only with the transaction hash. Shown while manual
+// payouts are on or any manual payout is still open.
+function payoutsPanel(db, owner, off) {
+  const cash = require('./cash');
+  const on = cash.PAYOUTS.manual_usdt.enabled();
+  const list = (db.finance?.withdrawals || []).filter((w) => (w.status === 'approved' && on) || (w.status === 'processing' && w.manualPayout));
+  if (!on && !list.length) return '';
+  const act = owner ? off : ' disabled';
+  const address = (w) => w.manualPayout?.address || (player(db, w.userId)?.payoutDestinations || []).find((d) => d.id === w.destinationId && !d.removedAt)?.account || '';
+  const rows = list.map((w) => {
+    const to = address(w), send = (w.payoutCents / 100).toFixed(2);
+    const where = to ? `<code class="fin-address">${esc(to)}</code> <button type="button" class="secondary small" data-copy="${esc(to)}">Copy</button>` : '<span class="muted">No address on file</span>';
+    const actions = w.status === 'approved'
+      ? `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/start" data-confirm="Start this payout? The player can no longer cancel it. Then send exactly ${esc(send)} USDT on Ethereum (ERC-20)."><button class="primary small" type="submit"${act}>Start payout</button></form>`
+      : `<form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/confirm" data-confirm="Confirm that ${esc(send)} USDT was sent on Ethereum to ${esc(to)}?"><input name="txHash" placeholder="Transaction hash 0x…" pattern="0x[0-9a-fA-F]{64}" required aria-label="Transaction hash"${act}><input name="amountUsdt" value="${esc(send)}" inputmode="decimal" required aria-label="USDT sent"${act}><input name="networkFee" placeholder="Network fee $" inputmode="decimal" required aria-label="Network fee in dollars"${act}><button class="primary small" type="submit"${act}>Confirm paid</button></form><form class="fin-inline" method="post" action="/admin/finance/payouts/${esc(w.id)}/fail" data-confirm="Record that nothing was sent? The money goes back to the player." data-confirm-tone="danger"><input name="reason" placeholder="Why nothing was sent" minlength="10" required aria-label="Reason"${act}><button class="danger small" type="submit"${act}>Not sent</button></form>`;
+    return `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}<small>fee ${usd(Number(w.tokenbloxFeeCents || 0) + Number(w.withholdingCents || 0))}</small></td><td><b>${esc(send)} USDT</b><small>Ethereum (ERC-20)</small></td><td>${where}</td><td><span class="fin-status fin-status-waiting">${w.status === 'approved' ? 'to send' : 'sending'}</span></td><td>${actions}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="sec-empty">No payouts waiting.</td></tr>';
+  return `<section class="panel" id="payouts"><div class="panel-head"><div><h3>Payouts to send (USDT, ERC-20)</h3><span>${on ? 'Paid by you by hand. Start a payout, send exactly the USDT amount shown on Ethereum (ERC-20) to the address shown, then confirm it with the transaction hash and the network fee you paid. Only the owner can do this, with a two-step code.' : 'Manual payouts are switched off (PAYOUTS_MANUAL_USDT). Finish the ones still open.'}</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Withdrawal</th><th>Send</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
 // Plisio settlement (owner decision: settled once Plisio confirms, within the owner's limit of
