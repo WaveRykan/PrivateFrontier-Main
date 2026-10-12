@@ -89,9 +89,9 @@ function withHistory(store, payments, db) {
     const ph = require('../lib/paymenthtml');
     const orders = String(ph.ordersPage(db, alpha));
     ok(/Card \(Xsolla\)/.test(orders), 'the player\'s orders still name the method');
-    ok(!orders.includes(made.waiting.id + '/cancel'), 'and offer no way to cancel or change an unpaid one');
     const waitingPage = String(ph.orderPage(db, alpha, made.waiting));
     ok(/Xsolla card checkout has been discontinued/.test(waitingPage) && !waitingPage.includes('/pay"'), 'an unpaid Xsolla order offers no payment page');
+    ok(!waitingPage.includes(made.waiting.id + '/cancel"'), 'and no way to cancel or change it');
     // Whether Xsolla charged the player cannot be checked any more: the page never claims they were
     // not charged, never says it is still waiting for confirmation, and points to Support.
     ok(!/Nothing was charged/i.test(waitingPage) && !/waiting for the payment provider to confirm/.test(waitingPage), 'it never claims nothing was charged, or that a confirmation may still come');
