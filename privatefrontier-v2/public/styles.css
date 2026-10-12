@@ -7015,18 +7015,19 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 @keyframes pfFadeIn{0%,100%{opacity:0}50%{opacity:1}}
 @media (prefers-reduced-motion:reduce){.dsp-alert::after{animation:none;opacity:0}}
 
-/* Opening fade (owner request, October 2026): a page, pop-up or menu fades in once as it opens,
-   160 ms with a 4 px rise. Only the opened container animates, never its children, so tabs,
+/* Opening fade (owner request, October 2026; made more visible on request): a page, pop-up or
+   menu fades in once as it opens, 300 ms with an 8 px rise on a smooth ease-out curve (fast at the
+   start, so the content is readable at once; settles gently). Only the opened container animates, never its children, so tabs,
    drop-downs, filters, live updates and clicks inside it never fade again. Closing and opening
    a pop-up again plays it again. html.pf-open is set for a page opened the normal way (not a
    reload); app.js adds pf-enter when it opens another page in place. Nothing waits for it:
    the content is already in place when the fade starts. */
-@keyframes pfOpen{from{opacity:0;translate:0 4px}to{opacity:1;translate:none}}
+@keyframes pfOpen{from{opacity:0;translate:0 8px}to{opacity:1;translate:none}}
 /* Not on phones (owner decision: on a slow phone the fade cost 2-30 ms per open): the phone
    layout (760px and below) and touch-first screens get content without a fade. */
 @media (prefers-reduced-motion:no-preference) and (min-width:761px) and (pointer:fine){
   html.pf-open .main-wrap>main,.main-wrap>main.pf-enter,
-  dialog[open],.notif-menu[open]>.notif-popover,.mobile-nav[open]>.mobile-nav-panel,.sticker-picker[open]>.sticker-pop{animation:pfOpen .16s cubic-bezier(.2,.7,.3,1)}
+  dialog[open],.notif-menu[open]>.notif-popover,.mobile-nav[open]>.mobile-nav-panel,.sticker-picker[open]>.sticker-pop{animation:pfOpen .3s cubic-bezier(.22,1,.36,1)}
 }
 
 /* Support tip dots: the same 8 px dots, with a taller invisible hit area for fingers. */
@@ -7070,3 +7071,8 @@ span.pf-token-icon.pf-token-icon::before{inset:calc(var(--coin) * .09);backgroun
 .mr-join-top{margin:0 0 12px}
 .mr-join-top .mr-join{display:grid}
 @media (max-width:1100px){.mr-join-top{margin:0 0 10px}}
+
+/* Panel switching (performance work, October 2026): a pressed link answers at once while the
+   next page loads. Sidebar, phone-menu and staff-menu entries turn current (app.js); any other
+   link dims slightly until the page is in. Only the pressed link changes, so it costs nothing. */
+a.is-opening{opacity:.72}

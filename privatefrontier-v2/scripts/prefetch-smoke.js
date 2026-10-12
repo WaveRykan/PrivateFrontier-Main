@@ -3,9 +3,9 @@
 const assert = require('assert');
 const p = require('../lib/prefetch');
 const ok = (u) => { const x = new URL(u, 'http://t'); return p.allowed(x.pathname, x.searchParams); };
-for (const u of ['/matches', '/shop?tab=titles', '/admin/countries', '/players/Vortex', '/tournaments/trn_ab12', '/transactions?type=shop', '/matches?mode=1v1'])
+for (const u of ['/matches', '/shop?tab=titles', '/admin/countries', '/players/Vortex', '/tournaments/trn_ab12', '/transactions?type=shop', '/matches?mode=1v1', '/dashboard', '/gift-cards', '/admin/gift-store'])
   assert.ok(ok(u), u + ' may be prefetched');
-for (const u of ['/notifications', '/notifications/ntf_1/open', '/teams', '/matches?reset=1', '/matches/mat_ab12', '/logout', '/auth/discord',
+for (const u of ['/notifications', '/notifications/ntf_1/open', '/teams', '/matches?reset=1', '/matches/mat_ab12', '/support/sup_ab12', '/admin/disputes', '/logout', '/auth/discord',
   '/wallet/orders/ord_1/pay', '/admin/security/backups/x', '/admin/analytics/export.csv?type=ledger', '/connections/roblox', '/onboarding', '/__preview/login', '/shop?tab=titles&buy=1'])
   assert.ok(!ok(u), u + ' must never be prefetched');
 assert.ok(p.isPrefetch({ headers: { 'sec-purpose': 'prefetch;prerender' } }));

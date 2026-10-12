@@ -50,7 +50,7 @@ function listPage(db, user, { tab = '', message = '' } = {}) {
     ${base.adminNav('disputes', db, user)}
     ${alert}${tabs}
     <section class="dsp-list">${rows.map(card).join('') || '<div class="empty">No cases here.</div>'}</section>
-    <script nonce="${CSP_MARK}" data-page>setTimeout(()=>{if(!document.activeElement||!document.activeElement.closest('form'))location.reload()},30000)</script>
+    <script nonce="${CSP_MARK}" data-soft>(()=>{const t=setTimeout(()=>{if(!document.activeElement||!document.activeElement.closest('form'))location.reload()},30000);document.addEventListener('pf:leave',()=>clearTimeout(t),{once:true})})()</script>
   </main>` });
 }
 
