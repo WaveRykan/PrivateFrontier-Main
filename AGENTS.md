@@ -442,6 +442,13 @@ Piece 9 modules: `lib/tournamenthtml.js` (tournament page tabs, bracket drawing,
 create/edit settings form) and `lib/tournamentSettings.js` (one parser for create, edit and
 templates). Single elimination and Groups → Bracket playoffs use a fixed bracket tree
 (`makeTreeStage` in `lib/tournaments.js`); prizes are `prizeCents` plus `prizeSplit` place ranges.
+Leaving or removing an entrant recomputes `playerIds` with `playerIdsOfEntrants` (never through
+`registeredPlayerIds`/`ensureTournament`): `ensureTournament` rebuilds entrants from `playerIds`
+when entrants is empty (legacy migration), which used to re-register the last player who left.
+Tests: `npm run test:tournament-leave`, also run by `npm run test:tournaments` (engine, 2v2, staff removal, legacy migration, Discord
+counts, and the real page in Chromium). Discord tournament announcements ship Off: they appear
+only with Admin → Platform → Discord announcements → Mode Live (or Test) and TokenBlox Bot
+running; creating a tournament tells staff which applies (`discordAnnouncementNote` in `server.js`).
 
 Piece 8 modules: `lib/legal.js` (Terms/Privacy), `lib/rules.js` (general + per-game match
 rules, editable in Admin â†’ Platform â†’ Games), `lib/playercard.js` (card/compare stats and

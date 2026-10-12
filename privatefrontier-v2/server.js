@@ -108,6 +108,14 @@ async function parseJsonBody(req) {
   }
 }
 
+// After staff create a tournament: whether its Discord announcement will appear (lib/discord.js).
+// Announcements ship Off, so a new tournament is silently not posted until the owner turns them on.
+function discordAnnouncementNote(db) {
+  const mode = require('./lib/discord').settings(db).mode, bot = require('./lib/runtime').botStatus();
+  if (mode === 'off') return ' Not posted in Discord: Discord announcements are Off (owner: Admin → Platform → Discord announcements → Mode Live and the tournaments channel ID).';
+  const where = mode === 'test' ? ' in the private Discord test channel only (Test mode)' : ' in Discord';
+  return bot.online ? ' It is posted' + where + ' within a few seconds.' : ' It will be posted' + where + ' once TokenBlox Bot is online (bot status: ' + bot.label + ').';
+}
 function verifiedRoleRequired(db) {
   return Boolean(db?.settings?.requireVerifiedRole);
 }
@@ -2596,7 +2604,7 @@ async function handler(req, res) {
     for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', v.title + ' is now open in ' + v.region + '.' + (v.startsAt ? ' It has a scheduled start time.' : ''), '/tournaments/' + tournament.id);
     audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { ...v, extraRules: v.extraRules.length } });
     saveDb(db);
-    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament created.'));
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament created.' + discordAnnouncementNote(db)));
   }
 
   // Edit an existing tournament's settings. Before it starts everything can change; once it
@@ -2648,7 +2656,7 @@ async function handler(req, res) {
     for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', v.title + ' is now open in ' + v.region + '.', '/tournaments/' + tournament.id);
     audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { title: v.title, fromTemplate: template.id } });
     saveDb(db);
-    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament created from the template.'));
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Tournament created from the template.' + discordAnnouncementNote(db)));
   }
 
   const deleteTournamentTemplate = pathname.match(/^\/admin\/tournament-templates\/(ttpl_[a-f0-9]+)\/delete$/);
