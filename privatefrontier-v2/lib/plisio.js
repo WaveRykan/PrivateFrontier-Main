@@ -103,6 +103,52 @@ function units(v) {
   const [i, f = ''] = s.split('.');
   return BigInt(i + (f + '0'.repeat(18)).slice(0, 18));
 }
+// The decimal text of an amount in those units (the reverse of units(), no trailing zeros).
+function unitsText(u) {
+  const s = u.toString().padStart(19, '0'), f = s.slice(-18).replace(/0+$/, '');
+  return s.slice(0, -18) + (f ? '.' + f : '');
+}
+
+// ---------------- money owed back to payers ----------------
+// Coin that Plisio reported received for an order but that TokenBlox did not use for it: more than
+// the invoice, a short or late payment, a second payment, a payment to another invoice of the
+// order. It is never credited: it is kept on the order (order.plisio.owedBack) as owed back to the
+// payer until the owner records that it was returned by hand in Plisio. Open amounts are left out
+// of Plisio's balance in the settlement check, so they can never hide money that left Plisio.
+// status: open | returned (owner, with the transaction) | applied (the order was later credited
+// through the normal check, which used this money).
+const FINAL = [...PAID, ...FAILED];
+const OWED_KINDS = { overpaid: 'paid more than the invoice', partial: 'the invoice ended with only part paid', late: 'paid after the order had ended', extra: 'paid again after the order was paid', other_invoice: 'paid to another Plisio invoice for this order', review: 'paid, but it could not be confirmed for the order' };
+function owedOf(order) { return Array.isArray(order?.plisio?.owedBack) ? order.plisio.owedBack : []; }
+// Records what `amount` (Plisio's received amount for invoice txnId, a total) shows beyond `used`
+// and beyond what is already recorded for that invoice (open or returned). Once per amount: a
+// repeated or lower figure records nothing. Returns the new entry or null.
+function recordOwed(db, order, { txnId, coin: c, amount, used = 0n, kind, nowMs = Date.now() }) {
+  const got = units(amount);
+  if (got === null || !order.plisio || !txnId) return null;
+  const list = owedOf(order);
+  const known = list.filter((x) => x.txnId === txnId && x.status !== 'applied').reduce((s, x) => s + (units(x.amount) ?? 0n), 0n);
+  const more = got - used - known;
+  if (more <= 0n) return null;
+  const entry = { id: require('./store').id('owe'), txnId: String(txnId), coin: String(c || order.cryptoCoin || '').toUpperCase().slice(0, 20), amount: unitsText(more), kind, status: 'open', recordedAt: new Date(nowMs).toISOString() };
+  order.plisio.owedBack = [...list, entry];
+  require('./store').audit(db, { action: 'finance_plisio_owed_recorded', targetType: 'order', targetId: order.id, after: { owedId: entry.id, txnId: entry.txnId, coin: entry.coin, amount: entry.amount, kind } });
+  // The payer is told once per amount, so money owed back is never silent (the order page says how it is returned).
+  require('./store').notify(db, order.userId, 'wallet', 'Crypto payment not added', entry.amount + ' ' + entry.coin + ' that Plisio received for order ' + order.id + ' was not added as Tokens. It is owed back to you and returned by hand: open the order to see how.', '/wallet/orders/' + order.id);
+  return entry;
+}
+// Coin still owed back to payers (open), for one coin: in Plisio's balance, not TokenBlox's money.
+function owedCoin(db, c) {
+  let sum = 0n;
+  for (const o of db.finance?.orders || []) if (o.provider === 'plisio') for (const x of owedOf(o)) if (x.status === 'open' && x.coin === c) sum += units(x.amount) ?? 0n;
+  return sum;
+}
+// The verified notice with the most received for an invoice (Plisio's amount is a running total).
+function mostReceived(db, txnId, statuses = null) {
+  let best = null;
+  for (const x of notices(db)) if (x.provider === 'plisio' && x.txid === txnId && (!statuses || statuses.includes(x.status)) && (units(x.amount) ?? -1n) > (units(best?.amount) ?? -1n)) best = x;
+  return best;
+}
 
 async function call(pathname, params, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
   const c = config();
@@ -206,13 +252,19 @@ function receiveCallback(db, raw, headers, ip) {
   if (!ours) {
     order.plisio.review = 'Plisio sent a payment for another invoice (' + txnId + ') of this order. Check it in Plisio; it is not credited automatically.';
     security.logEvent(db, { type: 'finance_plisio_review', severity: 'high', userId: order.userId, detail: 'Order ' + order.id + ': ' + order.plisio.review });
+    // Money on that invoice is owed back to its payer (never credited automatically).
+    if (FINAL.includes(n.status)) recordOwed(db, order, { txnId, coin: n.psysCid || n.currency, amount: n.amount, kind: 'other_invoice' });
   } else if (order.status !== 'created') {
-    // The order already ended (credited, or failed after expiring). A paid notice now means money
-    // arrived late: kept apart and sent to the owner, never credited and never shown as "Paid".
+    // The order already ended (credited, or failed after expiring). Money beyond what the order
+    // used (nothing, or the invoice total once credited) arrived late: recorded as owed back and
+    // sent to the owner, never credited and never shown as "Paid". A repeated notice for the
+    // payment that was credited records nothing.
     order.plisio.lateStatus = n.status;
-    if (PAID.includes(n.status) && order.status !== 'captured' && !order.plisio.lateFlagged) {
-      order.plisio.lateFlagged = new Date().toISOString();
-      flagOwner(db, order, 'plisio_late_payment', 'Order ' + order.id + ' is ' + order.status + ' but Plisio reports ' + n.status + ' (' + n.amount + ' ' + (n.currency || '') + '). No Tokens were added; return the money in Plisio by hand.');
+    if (FINAL.includes(n.status)) {
+      const credited = order.providerTxnId === txnId;
+      const used = credited ? units(order.plisio.invoiceTotalSum) ?? units(n.invoiceTotalSum) : 0n;
+      const e = used === null ? null : recordOwed(db, order, { txnId, coin: n.psysCid || n.currency, amount: n.amount, used, kind: credited ? 'extra' : 'late' });
+      if (e) flagOwner(db, order, 'plisio_late_payment', 'Order ' + order.id + ' is ' + order.status + ' but Plisio reports ' + n.status + ' (' + n.amount + ' ' + (n.currency || '') + '): ' + e.amount + ' ' + e.coin + ' was not added as Tokens. Return it in Plisio by hand, then record it in Admin → Finance → Plisio settlement → Owed back to payers.');
     }
   } else {
     // What the order page shows while the payment is under way (Plisio's own figures).
@@ -255,7 +307,7 @@ function decide(db, order, op) {
   const due = units(p.invoiceTotalSum) ?? units(n.invoiceTotalSum);
   if (due === null || received === null) return { review: 'Plisio did not report the amounts.' };
   if (received < due) return { review: 'Underpaid: received ' + n.amount + ' ' + k.psys + ' of ' + (p.invoiceTotalSum || n.invoiceTotalSum) + '.' };
-  return { notice: n, event: { provider: 'plisio', eventId: 'plisio:' + p.txnId + ':paid', type: 'captured', orderId: order.id, txnId: p.txnId, amountCents: Number(order.totalCents || order.priceCents), currency: 'USD', feeCents: 0 }, overpaid: status === 'mismatch' || received > due ? n.amount + ' ' + k.psys + ' received for ' + (p.invoiceTotalSum || n.invoiceTotalSum) : null };
+  return { notice: n, due, event: { provider: 'plisio', eventId: 'plisio:' + p.txnId + ':paid', type: 'captured', orderId: order.id, txnId: p.txnId, amountCents: Number(order.totalCents || order.priceCents), currency: 'USD', feeCents: 0 }, overpaid: status === 'mismatch' || received > due ? n.amount + ' ' + k.psys + ' received for ' + (p.invoiceTotalSum || n.invoiceTotalSum) : null };
 }
 
 // Plisio's commission on one paid invoice, from Plisio's own figures in its signed notice
@@ -386,17 +438,33 @@ function applyAnswer(db, payments, a, nowMs) {
   }
   if (d.event) {
     const r = payments.applyVerified(db, 'plisio', d.event, nowMs);
-    if (r.applied) { applied++; order.plisio.status = 'completed'; delete order.plisio.review; }
+    if (r.applied) {
+      applied++; order.plisio.status = 'completed'; delete order.plisio.review;
+      // Money recorded as owed back while the order waited (a short payment then topped up) is part
+      // of the payment Plisio has now confirmed in full.
+      for (const x of owedOf(order)) if (x.txnId === a.txnId && x.status === 'open') { x.status = 'applied'; x.appliedAt = new Date(nowMs).toISOString(); }
+    }
     // A problem with the fee never undoes the credit: the owner is told and checks the fee.
     if (order.status === 'captured') { try { bookFee(db, order, d.notice, nowMs); } catch (e) { order.plisio.fee = { status: 'unknown', reason: 'booking failed', at: new Date(nowMs).toISOString() }; flagOwner(db, order, 'plisio_fee_unknown', 'Order ' + order.id + ': booking Plisio\'s fee failed (' + String(e?.message || e).slice(0, 120) + '). No fee was booked; check the commission in Plisio.'); } }
-    if (d.overpaid) flagOwner(db, order, 'plisio_overpaid', 'Order ' + order.id + ' was overpaid (' + d.overpaid + '). The Tokens for the order were added; return the difference in Plisio by hand if needed.');
+    // What was received beyond the invoice total is owed back to the payer.
+    if (order.status === 'captured' && order.providerTxnId === a.txnId) recordOwed(db, order, { txnId: a.txnId, coin: d.notice.psysCid || d.notice.currency, amount: d.notice.amount, used: d.due, kind: 'overpaid', nowMs });
+    if (d.overpaid) flagOwner(db, order, 'plisio_overpaid', 'Order ' + order.id + ' was overpaid (' + d.overpaid + '). The Tokens for the order were added; the difference is recorded as owed back: return it in Plisio by hand, then record it in Admin → Finance → Plisio settlement.');
   } else if (d.fail) {
     payments.applyVerified(db, 'plisio', { provider: 'plisio', eventId: 'plisio:' + a.txnId + ':' + d.fail.replace(/\s+/g, '_'), type: 'failed', orderId: order.id, txnId: a.txnId, amountCents: Number(order.totalCents || order.priceCents), currency: 'USD', feeCents: 0 }, nowMs);
     order.plisio.status = d.fail;
-    if (d.partial) flagOwner(db, order, 'plisio_partial_payment', 'Order ' + order.id + ' ended ' + d.fail + ' after ' + d.partial + ' arrived. No Tokens were added; return the money in Plisio by hand.');
-  } else if (d.review && order.plisio.review !== d.review) {
-    order.plisio.review = d.review;
-    flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': ' + d.review + ' No Tokens were added.');
+    // Whatever arrived for the invoice is owed back (Plisio's own invoice has ended).
+    const m = mostReceived(db, a.txnId);
+    if (m) recordOwed(db, order, { txnId: a.txnId, coin: m.psysCid || m.currency, amount: m.amount, kind: 'partial', nowMs });
+    if (d.partial) flagOwner(db, order, 'plisio_partial_payment', 'Order ' + order.id + ' ended ' + d.fail + ' after ' + d.partial + ' arrived. No Tokens were added; it is recorded as owed back: return it in Plisio by hand, then record it in Admin → Finance → Plisio settlement.');
+  } else if (d.review) {
+    if (order.plisio.review !== d.review) {
+      order.plisio.review = d.review;
+      flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': ' + d.review + ' No Tokens were added.');
+    }
+    // Money Plisio reported as finally received but not credited (underpaid, paid after expiring,
+    // wrong total or coin) is owed back unless the order is later credited through this check.
+    const m = mostReceived(db, a.txnId, FINAL);
+    if (m) recordOwed(db, order, { txnId: a.txnId, coin: m.psysCid || m.currency, amount: m.amount, kind: 'review', nowMs });
   }
   return applied;
 }
@@ -473,7 +541,8 @@ function countedAt(db, held, others) {
   // out of it either.
   const stillHeld = others.filter((o) => !o.plisio?.withdrawnConfirmed);
   let cents = 0;
-  for (const c of held.coins) cents += usdCentsOf(c, units(c.balance) - keptSum(db, stillHeld, c.coin));
+  // Coin owed back to payers is not TokenBlox's money either.
+  for (const c of held.coins) cents += usdCentsOf(c, units(c.balance) - owedCoin(db, c.coin) - keptSum(db, stillHeld, c.coin));
   return cents;
 }
 // The oldest payment that may settle, and whether it can now. It must still be in Plisio's
@@ -488,9 +557,12 @@ function nextSettlement(db, held) {
   // payment the owner confirmed as withdrawn is no longer expected in the balance. The oldest
   // payment that is not held (or whose coin amount is unknown) is the one named to the owner.
   const expected = waiting.filter((x) => !x.plisio.withdrawnConfirmed);
+  // Coin owed back to payers (open) sits in the balance too, so it is taken out first: it can never
+  // stand in for a payment that left Plisio.
+  const owed = new Map(held.coins.map((y) => [y.coin, owedCoin(db, y.coin)]));
   for (const x of expected) {
     const kept = keptCoin(db, x), c = held.coins.find((y) => y.coin === coinOf(x));
-    if (!c || kept === null || kept <= 0n || units(c.balance) < keptSum(db, expected, c.coin)) return { order: x, fits: false, shortfall: true };
+    if (!c || kept === null || kept <= 0n || units(c.balance) - owed.get(c.coin) < keptSum(db, expected, c.coin)) return { order: x, fits: false, shortfall: true };
   }
   const counted = countedAt(db, held, waiting.slice(1));
   return { order: o, counted, fits: counted <= capCents(db) };
@@ -522,7 +594,7 @@ async function settleWaiting(loadDb, saveDb, opts = {}) {
         if (next?.shortfall) {
           const o = next.order;
           db.finance.plisioHeld.shortfallOrderId = o.id;
-          flagOwner(db, o, 'plisio_review', 'Order ' + o.id + ' has not settled: Plisio\'s ' + coinOf(o) + ' balance no longer holds the payments waiting to settle. If you refunded it in Plisio, record the refund in Admin → Finance → Plisio settlement; if you withdrew it, confirm the withdrawal there.');
+          flagOwner(db, o, 'plisio_review', 'Order ' + o.id + ' has not settled: Plisio\'s ' + coinOf(o) + ' balance no longer holds the payments waiting to settle (money owed back to payers is not counted as part of it). If you refunded it in Plisio, record the refund in Admin → Finance → Plisio settlement; if you withdrew it, confirm the withdrawal there; if you returned money owed back to a payer, record that there too.');
           saveDb(db);
           return { done: true };
         }
@@ -628,12 +700,35 @@ function confirmSettlement(db, actor, orderId, action, reason) {
     if (o.plisio.withdrawnConfirmed) return { error: 'Already confirmed.' };
     o.plisio.withdrawnConfirmed = { at: new Date().toISOString(), byUserId: actor.id, reason: why.slice(0, 300) };
   } else if (action === 'allow') {
-    if (!o.plisio.settleBlocked) return { error: 'This payment is not set aside.' };
-    delete o.plisio.settleBlocked;
-    o.plisio.settleAttempt = Number(o.plisio.settleAttempt || 0) + 1;
+    // Also ends a review left on a paid order by a payment to another invoice of it (that money
+    // is owed back on its own; the order's own payment was confirmed).
+    if (!o.plisio.settleBlocked && !o.plisio.review) return { error: 'This payment is not set aside.' };
+    before.review = o.plisio.review || null;
+    if (o.plisio.settleBlocked) { delete o.plisio.settleBlocked; o.plisio.settleAttempt = Number(o.plisio.settleAttempt || 0) + 1; }
+    delete o.plisio.review;
   } else return { error: 'Unknown action.' };
   ownerAudit(db, actor, 'settlement_' + action, o, why, before, { withdrawnConfirmed: o.plisio.withdrawnConfirmed || null, settleBlocked: o.plisio.settleBlocked || null });
   return { ok: true, order: o };
+}
+// The owner returned money owed back to a payer by hand (from Plisio's balance) and records it
+// with the return transaction. Owner + two-step code (the route), reason, audited. Nothing in the
+// books changes: that money was never TokenBlox's. Once only. Never blocked by the emergency pause
+// (or any shutdown mode): it only settles an existing obligation (finance review, October 2026).
+function recordOwedReturned(db, actor, orderId, owedId, txid, reason, nowMs = Date.now()) {
+  if (!isOwner(actor)) return { error: 'Only the owner can record a returned payment.' };
+  const o = plisioOrder(db, orderId), x = o ? owedOf(o).find((y) => y.id === owedId) : null;
+  if (!x) return { error: 'That amount owed back was not found.' };
+  if (x.status !== 'open') return { error: 'This amount is already ' + x.status + '.' };
+  const tx = String(txid || '').trim();
+  const okTx = x.coin === 'BTC' ? /^[0-9a-fA-F]{64}$/.test(tx) : x.coin === 'USDT' ? /^0x[0-9a-fA-F]{64}$/.test(tx) : /^(0x)?[0-9a-fA-F]{64}$/.test(tx);
+  if (!okTx) return { error: x.coin === 'BTC' ? 'Enter the Bitcoin transaction id of the return (64 characters).' : 'Enter the transaction hash of the return (0x and 64 characters).' };
+  const why = cleanReason(reason);
+  if (why.length < 10) return { error: 'Write what you returned and to which address (at least 10 characters).' };
+  const before = { owedId: x.id, status: x.status };
+  x.status = 'returned';
+  x.returned = { at: new Date(nowMs).toISOString(), byUserId: actor.id, txid: tx.toLowerCase(), reason: why.slice(0, 300) };
+  ownerAudit(db, actor, 'owed_returned', o, why, before, { owedId: x.id, status: x.status, coin: x.coin, amount: x.amount, txid: x.returned.txid });
+  return { ok: true, order: o, owed: x };
 }
 // For Admin → Finance: the limit, Plisio's last balance check, the payments waiting or stopped,
 // and recent paid payments (for recording a refund made in Plisio).
@@ -641,7 +736,12 @@ function settlementView(db) {
   const waiting = waitingSettlement(db), held = db.finance?.plisioHeld || null;
   const stopped = unsettled(db).filter((o) => settleStop(o)).map((o) => ({ order: o, why: settleStop(o) }));
   const refundable = (db.finance?.orders || []).filter((o) => o.provider === 'plisio' && REFUNDABLE.includes(o.status) && o.plisio?.txnId).slice(-50).reverse();
-  return { capCents: capCents(db), held, waiting, stopped, refundable, shortfallOrderId: held?.shortfallOrderId || null, waitingCount: waiting.length, waitingCents: waiting.reduce((s, o) => s + netOf(o), 0), countedCents: held?.ok ? countedAt(db, held, waiting) : null, settledBookedCents: require('./journal').balance(db, 'provider:plisio:settled') };
+  // Money owed back to payers: every open amount, and the last 20 returned or applied.
+  const owedAll = (db.finance?.orders || []).filter((o) => o.provider === 'plisio').flatMap((o) => owedOf(o).map((x) => ({ order: o, owed: x })));
+  const owedOpen = owedAll.filter((r) => r.owed.status === 'open');
+  const owedDone = owedAll.filter((r) => r.owed.status !== 'open').slice(-20).reverse();
+  const owedTotals = [...new Set(owedOpen.map((r) => r.owed.coin))].map((c) => unitsText(owedCoin(db, c)) + ' ' + c);
+  return { owedOpen, owedDone, owedTotals, capCents: capCents(db), held, waiting, stopped, refundable, shortfallOrderId: held?.shortfallOrderId || null, waitingCount: waiting.length, waitingCents: waiting.reduce((s, o) => s + netOf(o), 0), countedCents: held?.ok ? countedAt(db, held, waiting) : null, settledBookedCents: require('./journal').balance(db, 'provider:plisio:settled') };
 }
 
 function flagOwner(db, order, type, detail) {
@@ -652,4 +752,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { live, ownerBypass, recordManualRefund, resolveFee, confirmSettlement, heldAtPlisio, settleWaiting, waitingSettlement, settlementView, reconcileFee, bookFee, COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };
+module.exports = { OWED_KINDS, owedOf, owedCoin, recordOwedReturned, live, ownerBypass, recordManualRefund, resolveFee, confirmSettlement, heldAtPlisio, settleWaiting, waitingSettlement, settlementView, reconcileFee, bookFee, COINS, PAID, FAILED, WAITING, config, configured, enabled, allowedFor, coin, units, invoiceParams, callbackUrl, createInvoice, openInvoice, getOperation, verifyHash, receiveCallback, latestNotice, decide, sync, notices };
