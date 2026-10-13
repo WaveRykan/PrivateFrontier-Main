@@ -102,6 +102,13 @@ async function call(mod, db, auth, method, pathname, body = {}, { cookies = {} }
   return out;
 }
 const appealRoutes = require('../lib/appealRoutes');
+// Ban appeals are one system, lib/banAppeals.js (owner decision, October 2026); these helpers file
+// and decide an account appeal the way /appeal and Admin → Appeals → Ban appeals do.
+const banAppeals = require('../lib/banAppeals');
+const banAppealViews = require('../lib/banAppealshtml');
+const fileBan = (db, u, statement) => banAppeals.create(db, { discordUserId: u.discordId, discordUsername: u.username, kind: 'website', statement, source: 'website' });
+const decideBan = (db, staff, a, verdict, reason) => banAppeals.decide(db, a, staff, { decision: verdict === 'lift' ? 'approved' : 'rejected', reason });
+const appealPage = (db, u) => banAppealViews.publicPage({ db, identity: { discordUserId: u.discordId, discordUsername: u.username } });
 // A live 1v1 match between two players: a Token match (free, no entry) or a Real Money one.
 function liveMatch(db, a, b, { cashDollars = 0 } = {}) {
   const r = _test.createMatch(db, U(db, a), { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, ...(cashDollars ? { prizeType: 'cash', cashEntryDollars: String(cashDollars) } : { entryPreset: 'free', prizeType: 'free' }) }, { testCash: Boolean(cashDollars) });
@@ -497,27 +504,30 @@ const critical = (db) => security.integrityCheck(db).filter((i) => i.severity ==
   });
 
   console.log('D. Ban appeals and final settlement');
-  await step('D1 a blocked player appeals once within 14 days; staff who did not block review it', async () => {
+  await step('D1 a blocked player appeals on /appeal; staff who did not block review it', async () => {
     const db = world();
     const p = U(db, PLAYERS[0]);
     Object.assign(p, { bannedAt: iso(2 * DAY), bannedByUserId: MOD.id, banReason: 'Cheating' });
     db.bannedIps = [{ id: 'ban_1', ip: '203.0.113.9', userId: p.id, createdByUserId: MOD.id, createdAt: iso(2 * DAY) }];
-    const token = appeals.issueAppealLink(p);
-    ok(appeals.userForAppealLink(db, token) === p && !appeals.userForAppealLink(db, 'f'.repeat(64)), 'the one-time link finds only its account');
-    const page = await call(appealRoutes, db, null, 'GET', '/ban-appeal', {}, { cookies: { pf_ban_appeal: token } });
-    ok(page.status === 200 && /Appeal a block/.test(page.body) && /Cheating/.test(page.body) && /name="reason"/.test(page.body), 'the appeal page shows the block and the form');
-    ok((await call(appealRoutes, db, null, 'GET', '/ban-appeal', {}, {})).status === 403, 'without the link it asks to sign in with Discord');
-    const sent = await call(appealRoutes, db, null, 'POST', '/ban-appeal', { reason: 'It was my brother on my account, I can show proof' }, { cookies: { pf_ban_appeal: token } });
-    ok(/Appeal sent/.test(sent.msg) && appeals.banAppeals(p).length === 1, 'the appeal is recorded');
-    ok(/already appealed/.test((await call(appealRoutes, db, null, 'POST', '/ban-appeal', { reason: 'Second appeal for the same block please' }, { cookies: { pf_ban_appeal: token } })).msg), 'one appeal per block');
-    const a = appeals.banAppeals(p)[0];
-    ok(/blocked this account/.test(appeals.decideBanAppeal(db, U(db, MOD), p, a.id, { verdict: 'lift', note: 'Changed my mind' }).error || ''), 'the staff member who blocked cannot review it');
-    ok(appeals.decideBanAppeal(db, U(db, MOD2), p, a.id, { verdict: 'lift', note: 'Proof checked: account shared once, warning only.' }).ok, 'another Moderator lifts it');
-    ok(!p.bannedAt && !db.bannedIps.length && a.status === 'lifted', 'the account and its addresses are unblocked');
-    // After 14 days the appeal is closed.
+    const page = appealPage(db, p);
+    ok(/Appeal a ban/.test(page) && /Account blocked/.test(page) && /Cheating/.test(page) && /name="statement"/.test(page) && /value="website"/.test(page), 'the appeal page shows the block and the form');
+    ok(!/value="website"/.test(appealPage(db, U(db, PLAYERS[1]))), 'a player in good standing gets no account appeal');
+    ok((await call(appealRoutes, db, null, 'GET', '/ban-appeal', {}, {})).location === '/appeal', 'the old /ban-appeal address leads to /appeal');
+    const sent = fileBan(db, p, 'It was my brother on my account, I can show proof');
+    ok(sent.appeal && banAppeals.list(db).length === 1 && sent.appeal.websiteBan.by === MOD.id, 'the appeal is recorded with who blocked');
+    ok(/already have an appeal/.test(fileBan(db, p, 'Second appeal for the same block please, it is unfair').error || ''), 'one open appeal per kind');
+    const a = sent.appeal;
+    ok(/blocked this account/.test(decideBan(db, U(db, MOD), a, 'lift', 'Changed my mind').error || ''), 'the staff member who blocked cannot review it');
+    ok(decideBan(db, U(db, MOD2), a, 'lift', 'Proof checked: account shared once, warning only.').appeal, 'another Moderator lifts it');
+    ok(!p.bannedAt && !db.bannedIps.length && a.status === 'approved', 'the account and its addresses are unblocked');
+    ok((db.auditLog || []).some((e) => e.action === 'ban_appeal_approved' && e.targetId === a.id && e.actorUserId === MOD2.id), 'the decision is in the audit log');
+    // A rejected appeal can be sent again only after 7 days (owner decision; no 14-day limit any more).
     const q = U(db, PLAYERS[1]);
     Object.assign(q, { bannedAt: iso(15 * DAY), bannedByUserId: MOD.id });
-    ok(/14 days/.test(appeals.fileBanAppeal(db, q, 'Please unblock me, I did nothing wrong at all').error || ''), 'after 14 days it cannot be appealed');
+    const qa = fileBan(db, q, 'Please unblock me, I did nothing wrong at all').appeal;
+    ok(qa, 'an older block can still be appealed');
+    ok(decideBan(db, U(db, MOD2), qa, 'keep', 'The logs show the cheating clearly.').appeal && qa.status === 'rejected' && q.bannedAt, 'it is rejected and the block stays');
+    ok(/again in 7 days/.test(fileBan(db, q, 'Please look again, I have new proof now').error || ''), 'a new appeal waits 7 days after a rejection');
   });
 
   await step('D1b a suspended player (temporary ban) appeals the same way; lifting ends the suspension', async () => {
@@ -525,38 +535,35 @@ const critical = (db) => security.integrityCheck(db).filter((i) => i.severity ==
     const p = U(db, PLAYERS[2]);
     ok(require('../lib/moderation').setStanding(db, U(db, MOD), p, { standing: 'suspended', reason: 'Repeated false reports', durationHours: 168 }).target && p.accountStanding === 'suspended', 'a Moderator suspends the player for 7 days');
     ok(appeals.blockOf(p)?.kind === 'suspension' && !db.sessions?.some((s) => s.userId === p.id), 'it counts as a block that can be appealed');
-    const token = appeals.issueAppealLink(p);
-    const page = await call(appealRoutes, db, null, 'GET', '/ban-appeal', {}, { cookies: { pf_ban_appeal: token } });
-    ok(page.status === 200 && /Appeal a suspension/.test(page.body) && /Repeated false reports/.test(page.body) && /name="reason"/.test(page.body), 'the appeal page shows the suspension and the form');
-    const sent = await call(appealRoutes, db, null, 'POST', '/ban-appeal', { reason: 'The reports were true, here is the clip link' }, { cookies: { pf_ban_appeal: token } });
-    ok(/Appeal sent/.test(sent.msg) && appeals.banAppeals(p)[0]?.kind === 'suspension', 'the appeal is recorded as a suspension appeal');
-    ok(/already appealed this suspension/.test(appeals.fileBanAppeal(db, p, 'A second appeal for the same suspension').error || ''), 'one appeal per suspension');
-    const a = appeals.banAppeals(p)[0];
-    ok(/suspended this account/.test(appeals.decideBanAppeal(db, U(db, MOD), p, a.id, { verdict: 'lift', note: 'I was wrong about it' }).error || ''), 'the staff member who suspended cannot review it');
-    ok(appeals.decideBanAppeal(db, U(db, MOD2), p, a.id, { verdict: 'lift', note: 'Clip checked: the reports were true.' }).ok, 'another Moderator lifts it');
-    ok(p.accountStanding === 'good' && !p.standingExpiresAt && a.status === 'lifted' && !appeals.blockOf(p), 'the suspension ends at once');
+    const page = appealPage(db, p);
+    ok(/Account suspended/.test(page) && /Repeated false reports/.test(page) && /name="statement"/.test(page), 'the appeal page shows the suspension and the form');
+    const sent = fileBan(db, p, 'The reports were true, here is the clip link');
+    ok(sent.appeal?.websiteBan.type === 'suspended', 'the appeal is recorded as a suspension appeal');
+    ok(/already have an appeal/.test(fileBan(db, p, 'A second appeal for the same suspension').error || ''), 'one open appeal per kind');
+    const a = sent.appeal;
+    ok(/suspended this account/.test(decideBan(db, U(db, MOD), a, 'lift', 'I was wrong about it').error || ''), 'the staff member who suspended cannot review it');
+    ok(decideBan(db, U(db, MOD2), a, 'lift', 'Clip checked: the reports were true.').appeal, 'another Moderator lifts it');
+    ok(p.accountStanding === 'good' && !p.standingExpiresAt && a.status === 'approved' && !appeals.blockOf(p), 'the suspension ends at once');
     ok((db.auditLog || []).some((e) => e.action === 'account_standing_changed' && e.targetId === p.id && e.actorUserId === MOD2.id && /Appeal accepted/.test(e.after?.reason || '')), 'the change is in the audit log with the reviewer');
     // A restriction in place before the suspension comes back when the suspension is lifted.
     const r = U(db, PLAYERS[0]);
     const mod = require('../lib/moderation');
     ok(mod.setStanding(db, U(db, MOD), r, { standing: 'restricted', reason: 'Real Money abuse', durationHours: 720 }).target, 'restricted for 30 days');
     ok(mod.setStanding(db, U(db, MOD), r, { standing: 'suspended', reason: 'Spamming chat', durationHours: 24 }).target, 'then suspended for a day');
-    const ra = appeals.fileBanAppeal(db, r, 'The spam was my brother, please lift it').appeal;
-    ok(appeals.decideBanAppeal(db, U(db, MOD2), r, ra.id, { verdict: 'lift', note: 'Spam was a misunderstanding.' }).ok, 'the suspension is lifted on appeal');
+    const ra = fileBan(db, r, 'The spam was my brother, please lift it').appeal;
+    ok(decideBan(db, U(db, MOD2), ra, 'lift', 'Spam was a misunderstanding.').appeal, 'the suspension is lifted on appeal');
     ok(r.accountStanding === 'restricted' && r.standingReason === 'Real Money abuse' && r.standingExpiresAt, 'the earlier restriction is back: ' + r.accountStanding);
     // An appeal about a block that changed since it was filed lifts nothing.
     const q2 = U(db, PLAYERS[1]);
     ok(mod.setStanding(db, U(db, MOD), q2, { standing: 'suspended', reason: 'Spamming chat', durationHours: 24 }).target, 'another player is suspended');
-    const qa = appeals.fileBanAppeal(db, q2, 'Please lift this suspension, it is a mistake').appeal;
+    const qa = fileBan(db, q2, 'Please lift this suspension, it is a mistake').appeal;
     Object.assign(q2, { bannedAt: new Date().toISOString(), bannedByUserId: MOD.id, banReason: 'Cheating' });
-    const out = appeals.decideBanAppeal(db, U(db, MOD2), q2, qa.id, { verdict: 'lift', note: 'Lifting the suspension now.' });
-    ok(out.ok && out.outdated && qa.status === 'outdated' && q2.bannedAt && q2.accountStanding === 'suspended', 'the appeal is closed as outdated and nothing is lifted');
-    // A suspension that already ended is not appealable, and neither is an old one.
+    const out = decideBan(db, U(db, MOD2), qa, 'lift', 'Lifting the suspension now.');
+    ok(out.outdated && qa.status === 'closed' && qa.decision.outdated && q2.bannedAt && q2.accountStanding === 'suspended', 'the appeal is closed as outdated and nothing is lifted');
+    // A suspension that already ended has nothing to appeal.
     const q = U(db, PLAYERS[3]);
-    Object.assign(q, { accountStanding: 'suspended', standingSetAt: iso(20 * DAY), standingSetByUserId: MOD.id, standingExpiresAt: null });
-    ok(/14 days/.test(appeals.fileBanAppeal(db, q, 'Please lift it, it has been weeks now').error || ''), 'after 14 days it cannot be appealed');
-    Object.assign(q, { standingSetAt: iso(DAY), standingExpiresAt: iso(HOUR) });
-    ok(!appeals.blockOf(q) && /not blocked or suspended/.test(appeals.fileBanAppeal(db, q, 'It ended already but still asking').error || ''), 'an ended suspension has nothing to appeal');
+    Object.assign(q, { accountStanding: 'suspended', standingSetAt: iso(DAY), standingSetByUserId: MOD.id, standingExpiresAt: iso(HOUR) });
+    ok(!appeals.blockOf(q) && /not blocked or suspended/.test(fileBan(db, q, 'It ended already but still asking').error || ''), 'an ended suspension has nothing to appeal');
   });
 
   await step('D2 the owner pays a blocked account\'s Real Money; the account stays blocked', async () => {

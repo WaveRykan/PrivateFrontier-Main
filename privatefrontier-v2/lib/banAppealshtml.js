@@ -1,9 +1,9 @@
 'use strict';
 // Ban appeal pages: the public /appeal page (people banned from the Discord server or the
-// website appeal here) and Admin → Ban appeals. Rules live in lib/appeals.js.
+// website appeal here) and Admin → Appeals → Ban appeals. Rules live in lib/banAppeals.js.
 const crypto = require('crypto');
 const base = require('./html');
-const appeals = require('./appeals');
+const appeals = require('./banAppeals');
 const { esc } = base;
 
 const STATUS_LABEL = { pending: 'Waiting for staff', approved: 'Approved', rejected: 'Rejected', closed: 'Closed' };
@@ -40,8 +40,9 @@ function publicPage({ db, identity = null, message = '', configured = true }) {
         <button class="primary" type="submit">Send appeal</button>
       </form>` : '';
     inner = `<p>Signed in with Discord as <b>@${esc(identity.discordUsername || identity.discordUserId)}</b> <small class="muted">(${esc(identity.discordUserId)})</small>.</p>
-      ${form}${reasons.length && !form ? `<p class="muted">${reasons.map(esc).join('<br>')}</p>` : ''}${history}
-      <p class="muted tiny">Staff review every appeal by hand and always give a reason. Discord bans are lifted by TokenBlox Bot once an appeal is approved.</p>`;
+      ${reasons.length ? `<p class="muted">${reasons.map(esc).join('<br>')}</p>` : ''}${form}${history}
+      ${account && appeals.websiteBan(account) ? `<p class="tiny">A ${appeals.websiteBan(account).type === 'blocked' ? 'block' : 'suspension'} does not take away a legitimate balance: Real Money you won stays recorded.${appeals.websiteBan(account).type === 'blocked' ? ' The owner can pay it to your saved payout address. Ask in Discord support.' : ' You can withdraw it yourself once the suspension ends or is lifted.'}</p>` : ''}
+      <p class="muted tiny">Staff review every appeal by hand and always give a reason; the staff member who banned or suspended you does not decide it. Discord bans are lifted by TokenBlox Bot once an appeal is approved.</p>`;
   }
   const body = `<main class="access-shell apl-shell"><section class="access-card wide apl-card">${message ? `<div class="status-strip ${/sent|received/i.test(message) ? '' : 'status-error'}">${esc(message)}</div>` : ''}<div class="private-badge">BAN APPEALS</div><h1>Appeal a ban</h1>${inner}</section></main>`;
   // A standalone page like the blocked and login pages: no guest menu, whose script turns every
@@ -55,7 +56,7 @@ function appealCard(db, viewer, a, canDecide) {
     const problem = appeals.decideProblem(db, a, viewer, 'rejected');
     if (problem) return `<p class="muted">${esc(problem)}</p>`;
     const approveProblem = appeals.decideProblem(db, a, viewer, 'approved');
-    return `<form class="apl-decide" method="post" action="/admin/appeals/${esc(a.id)}/decide">
+    return `<form class="apl-decide" method="post" action="/admin/ban-appeals/${esc(a.id)}/decide">
       <label for="r-${esc(a.id)}">Reason <span class="field-note">Shown to the player · at least ${appeals.REASON_MIN} characters</span></label>
       <textarea id="r-${esc(a.id)}" name="reason" rows="2" minlength="${appeals.REASON_MIN}" maxlength="1000" required data-required-msg="Give a reason."></textarea>
       <div class="apl-actions"><button class="primary" type="submit" name="decision" value="approved"${approveProblem ? ` disabled title="${esc(approveProblem)}"` : ''}>Approve</button><button class="danger" type="submit" name="decision" value="rejected">Reject</button></div>
@@ -68,7 +69,7 @@ function appealCard(db, viewer, a, canDecide) {
       <div><dt>Discord</dt><dd>@${esc(a.discordUsername || '?')} <small>${esc(a.discordUserId)}</small></dd></div>
       <div><dt>TokenBlox account</dt><dd>${account ? `<a href="/admin/players?q=${encodeURIComponent(account.username)}">@${esc(account.username)}</a>` : 'None'}</dd></div>
       <div><dt>Sent</dt><dd>${when(a.createdAt)} · ${esc(a.source)}</dd></div>
-      ${a.kind === 'website' ? `<div><dt>Account ban when sent</dt><dd>${esc(banLine(a.websiteBan) || '—')}</dd></div>` : `<div><dt>Discord ban</dt><dd>${esc(discordBanLine(a.discordBan))}</dd></div>`}
+      ${a.kind === 'website' ? `<div><dt>Account ban when sent</dt><dd>${esc(banLine(a.websiteBan) || '—')}${a.websiteBan?.by ? ' · by @' + esc(require('./store').userById(db, a.websiteBan.by)?.username || 'staff') : ''}</dd></div>` : `<div><dt>Discord ban</dt><dd>${esc(discordBanLine(a.discordBan))}</dd></div>`}
       ${a.unban ? `<div><dt>Unban</dt><dd>${esc(a.unban.state)}${a.unban.error ? ' · ' + esc(a.unban.error) : ''}</dd></div>` : ''}
     </dl>
     <h3>Appeal</h3><p class="apl-text">${esc(a.statement)}</p>
@@ -85,8 +86,9 @@ function adminPage(db, user, { view = 'pending', msg = '' } = {}) {
   const all = appeals.list(db).slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   const pending = all.filter((a) => a.status === 'pending').reverse(); // oldest first
   const rows = view === 'decided' ? all.filter((a) => a.status !== 'pending').slice(0, 100) : pending;
-  const tab = (key, label, n) => `<a class="button ${view === key ? 'primary' : 'secondary'} small" href="/admin/appeals${key === 'pending' ? '' : '?view=' + key}"${view === key ? ' aria-current="page"' : ''}>${label}${n !== undefined ? ' (' + n + ')' : ''}</a>`;
-  return base.layout({ title: 'Ban Appeals', user, active: 'admin', flash: msg, body: `<main class="app-shell admin-shell"><section class="page-head"><div><div class="eyebrow">MODERATION</div><h1>Ban appeals</h1><p class="muted">Appeals against Discord server bans and blocked or suspended TokenBlox accounts. Every decision needs a reason; approving a Discord ban appeal makes TokenBlox Bot unban the person.</p></div></section>${base.adminNav('appeals', db, user)}
+  const tab = (key, label, n) => `<a class="button ${view === key ? 'primary' : 'secondary'} small" href="/admin/ban-appeals${key === 'pending' ? '' : '?view=' + key}"${view === key ? ' aria-current="page"' : ''}>${label}${n !== undefined ? ' (' + n + ')' : ''}</a>`;
+  return base.layout({ title: 'Ban Appeals', user, active: 'admin', flash: msg, body: `<main class="app-shell admin-shell"><section class="page-head"><div><div class="eyebrow">MODERATION</div><h1>Ban appeals</h1><p class="muted">Appeals against Discord server bans and blocked or suspended TokenBlox accounts. Every decision needs a reason the player sees; the staff member who placed a ban or suspension never decides its appeal. Approving a Discord ban appeal makes TokenBlox Bot unban the person.</p></div></section>${base.adminNav('appeals', db, user)}
+    ${require('./appealshtml').appealTabs('ban', roles.canView(db, user, 'disputes'), true)}
     <div class="apl-tabs">${tab('pending', 'Waiting', pending.length)}${tab('decided', 'Decided')}</div>
     ${rows.map((a) => appealCard(db, user, a, canDecide)).join('') || `<div class="empty-state"><b>${view === 'decided' ? 'No decided appeals yet.' : 'No appeals are waiting.'}</b></div>`}
   </main>` });

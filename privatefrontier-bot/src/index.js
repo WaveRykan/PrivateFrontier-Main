@@ -1596,7 +1596,7 @@ function appealCardEmbed(a) {
   if (a.extra) e.addFields({ name: 'Extra', value: truncate(a.extra, 1000), inline: false });
   if (a.decision) e.addFields({ name: 'Decision', value: String(a.status || '').toUpperCase() + ' by ' + truncate(a.decision.byName || 'staff', 80) + (a.decision.byDiscordId ? ' (<@' + a.decision.byDiscordId + '>)' : '') + '\n' + truncate(a.decision.reason || '', 900), inline: false });
   if (a.unban) e.addFields({ name: 'Unban', value: a.unban.state + (a.unban.error ? ' · ' + truncate(a.unban.error, 200) : ''), inline: true });
-  e.addFields({ name: 'Website', value: '[Open Ban appeals](' + WEBSITE_URL + '/admin/appeals#' + a.id + ')', inline: false });
+  e.addFields({ name: 'Website', value: '[Open Ban appeals](' + WEBSITE_URL + '/admin/ban-appeals#' + a.id + ')', inline: false });
   return e;
 }
 
@@ -1644,7 +1644,12 @@ async function syncAppeals() {
           if (ban instanceof Error) {
             if (Number(ban.code) === 10026) await api.appealAction(a.id, 'ban-check', { banned: false });
             else await api.appealAction(a.id, 'ban-check', { error: truncate(ban.message || 'Discord refused', 200) });
-          } else await api.appealAction(a.id, 'ban-check', { banned: true, reason: ban?.reason || '' });
+          } else {
+            // Who banned them, from the bot's own /ban records (the latest), so that moderator never
+            // decides the appeal (the website checks it).
+            const banRecord = (loadState().moderationActions || []).filter((x) => x.type === 'ban' && x.guildId === guild.id && String(x.targetUserId) === String(a.discordUserId)).pop();
+            await api.appealAction(a.id, 'ban-check', { banned: true, reason: ban?.reason || '', bannedByDiscordId: banRecord?.moderatorId || '' });
+          }
         }
         if (item.needsUnban) {
           const reason = 'Ban appeal ' + a.id + ' approved by ' + (a.decision?.byName || 'staff');

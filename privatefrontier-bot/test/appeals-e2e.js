@@ -154,7 +154,7 @@ G.guild.banned.set(BANNED, 'Spamming invites');
 
 const web = harness.client(port);
 const readDb = () => JSON.parse(fs.readFileSync(box.dbFile, 'utf8'));
-const appealsNow = () => readDb().banAppeals || [];
+const appealsNow = () => readDb().banAppealCases || [];
 const cardsIn = (roomId, appealId) => G.messagesIn(roomId).filter((m) => m.components.some((row) => row.components.some((c) => String(c.customId || '').endsWith(':' + appealId) && String(c.customId).startsWith('appealreview:'))));
 const logsText = () => G.messagesIn(LOGS).map((m) => textOf(m.payload || m)).join('\n');
 const stateFile = () => JSON.parse(fs.readFileSync(path.join(BOT_DATA, 'state.json'), 'utf8')).guilds[GUILD];
@@ -209,7 +209,7 @@ function check(label, fn) { checks++; try { fn(); } catch (err) { err.message = 
     check('3 a member in good standing is told there is nothing to appeal', () => { assert.match(ix.text(), /nothing to appeal/); assert.ok(!appealsNow().some((a) => a.discordUserId === STRANGER)); });
 
     // ---- 4. a Discord ban appeal from the website ----
-    const appeals = lib('appeals.js'), security = lib('security.js');
+    const appeals = lib('banAppeals.js'), security = lib('security.js');
     const cookie = 'pf_appeal=' + appeals.signIdentity(security.derivedKey('ban-appeal-identity-v1'), { discordUserId: BANNED, discordUsername: 'banned_one' });
     const sent = await web('POST', '/appeal', null, { kind: 'discord', statement: 'I posted an invite link by mistake and I am sorry, it will not happen again.', requestKey: 'w1' }, { cookie });
     const banAppeal = appealsNow().find((a) => a.discordUserId === BANNED);

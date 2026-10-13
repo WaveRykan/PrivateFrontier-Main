@@ -1,5 +1,7 @@
 'use strict';
-// Ban appeals (owner request, October 2026). One record per appeal in db.banAppeals.
+// Ban appeals (owner request, October 2026): the one ban appeal system (owner decision, October
+// 2026), for Discord-server bans and blocked or suspended TokenBlox accounts. One record per appeal
+// in db.banAppealCases (the older per-player user.banAppeals records are left as they were).
 //
 // Two kinds:
 // - `discord`: a ban from the TokenBlox Discord server. The person cannot see the server any
@@ -11,12 +13,19 @@
 // One open appeal per person and kind; after a rejection the same kind waits REAPPEAL_WAIT_MS.
 //
 // The website decides everything: staff with `suspend_ban` approve or reject with a reason, on
-// Admin → Ban appeals or with the review card's buttons in Discord (the bot only passes the
-// staff member's Discord ID; `botStaff` checks the linked account). Every step is written to the
-// appeal's own log and to the audit log; the bot copies the log to the Discord logs channel.
+// Admin → Appeals → Ban appeals or with the review card's buttons in Discord (the bot only passes
+// the staff member's Discord ID; `botStaff` checks the linked account). Nobody decides their own
+// appeal, one of a player ranked at or above them, or the appeal of a ban or suspension they
+// placed themselves; an account appeal is taken only while someone independent can review it.
+// Approving an account appeal unblocks it (like Unblock account) or ends the suspension, bringing
+// back a restriction or warning the suspension replaced; if the block changed since the appeal,
+// the appeal closes as outdated and nothing is lifted. Banned players never get a session. Every
+// step is written to the appeal's own log and to the audit log; the bot copies the log to the
+// Discord logs channel.
 const { id, now, audit, notify } = require('./store');
 const roles = require('./roles');
 const moderation = require('./moderation');
+const shared = require('./appeals'); // blockOf, standingBefore
 
 const KINDS = { discord: 'Discord server ban', website: 'TokenBlox account ban or suspension' };
 const STATUSES = ['pending', 'approved', 'rejected', 'closed'];
@@ -35,8 +44,8 @@ const validDiscordId = (v) => /^\d{10,30}$/.test(String(v || ''));
 const clean = (v, max) => String(v || '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
 
 function list(db) {
-  if (!Array.isArray(db.banAppeals)) db.banAppeals = [];
-  return db.banAppeals;
+  if (!Array.isArray(db.banAppealCases)) db.banAppealCases = [];
+  return db.banAppealCases;
 }
 function byId(db, appealId) { return list(db).find((a) => a.id === String(appealId || '')) || null; }
 function ofDiscordUser(db, discordUserId) {
@@ -45,12 +54,16 @@ function ofDiscordUser(db, discordUserId) {
 function accountOf(db, discordUserId) {
   return validDiscordId(discordUserId) ? (db.users || []).find((u) => u.discordId === String(discordUserId)) || null : null;
 }
-// What the website knows about the person's TokenBlox account (never Discord).
-function websiteBan(user) {
-  if (!user) return null;
-  if (user.bannedAt) return { type: 'blocked', since: user.bannedAt, reason: user.banReason || null };
-  if (String(user.accountStanding || '') === 'suspended') return { type: 'suspended', since: user.standingSetAt || null, reason: user.standingReason || null, until: user.standingExpiresAt || null };
-  return null;
+// What the website knows about the person's TokenBlox account (never Discord): the block or the
+// suspension that has not ended (lib/appeals.js blockOf), with who placed it.
+function websiteBan(user, nowMs = Date.now()) {
+  const b = shared.blockOf(user, nowMs);
+  if (!b) return null;
+  return { type: b.kind === 'ban' ? 'blocked' : 'suspended', since: b.at || null, by: b.by || null, reason: b.reason || null, until: b.until || null };
+}
+// Someone with Suspend and ban who did not place this block and outranks the player.
+function independentReviewer(db, user, ban) {
+  return roles.staffWith(db, 'suspend_ban').some((s) => !s.bannedAt && s.id !== ban?.by && roles.canActOn(s, user));
 }
 
 function addLog(appeal, action, { by = null, note = '' } = {}) {
@@ -71,7 +84,12 @@ function createProblem(db, { discordUserId, kind }, nowMs = Date.now()) {
   if (!KINDS[kind]) return 'Choose what you are appealing.';
   const mine = ofDiscordUser(db, discordUserId);
   if (mine.some((a) => a.kind === kind && a.status === 'pending')) return 'You already have an appeal for this waiting for staff. You will be told when it is decided.';
-  if (kind === 'website' && !websiteBan(accountOf(db, discordUserId))) return 'Your TokenBlox account is not blocked or suspended, so there is nothing to appeal.';
+  if (kind === 'website') {
+    const account = accountOf(db, discordUserId), ban = websiteBan(account, nowMs);
+    if (!ban) return 'Your TokenBlox account is not blocked or suspended, so there is nothing to appeal.';
+    // Without anyone allowed to review it, an appeal would sit open for good.
+    if (!independentReviewer(db, account, ban)) return 'No staff member can review this ' + (ban.type === 'blocked' ? 'block' : 'suspension') + ' independently, so it cannot be appealed here. Email us at the address in the Terms of Service.';
+  }
   const lastRejected = mine.find((a) => a.kind === kind && a.status === 'rejected');
   const wait = lastRejected ? Date.parse(lastRejected.decision?.at || lastRejected.updatedAt || 0) + REAPPEAL_WAIT_MS - nowMs : 0;
   if (wait > 0) return 'Your last appeal was rejected. You can appeal again in ' + Math.ceil(wait / 86400000) + ' day' + (Math.ceil(wait / 86400000) === 1 ? '' : 's') + '.';
@@ -128,6 +146,9 @@ function decideProblem(db, appeal, staff, decision) {
   if ((appeal.userId && appeal.userId === staff.id) || (staff.discordId && staff.discordId === appeal.discordUserId)) return 'You cannot decide your own appeal.';
   const target = appeal.userId ? (db.users || []).find((u) => u.id === appeal.userId) : null;
   if (target && !roles.canActOn(staff, target)) return 'You can only decide appeals of players ranked below you.';
+  // The staff member who placed a ban or suspension never decides its appeal.
+  if (appeal.kind === 'website' && appeal.websiteBan?.by && appeal.websiteBan.by === staff.id) return 'You ' + (appeal.websiteBan.type === 'suspended' ? 'suspended' : 'blocked') + ' this account, so another staff member decides the appeal.';
+  if (appeal.kind === 'discord' && appeal.discordBan?.bannedByDiscordId && staff.discordId && appeal.discordBan.bannedByDiscordId === staff.discordId) return 'You banned this person from the Discord server, so another staff member decides the appeal.';
   if (appeal.kind === 'discord' && decision === 'approved' && appeal.discordBan?.banned !== true) return 'TokenBlox Bot has not confirmed the Discord ban yet. Try again in a minute.';
   return '';
 }
@@ -139,23 +160,42 @@ function decide(db, appeal, staff, { decision, reason, via = 'website' } = {}) {
   if (problem) return { error: problem };
   if (why.length < REASON_MIN) return { error: 'Give a reason of at least ' + REASON_MIN + ' characters.' };
   const target = appeal.userId ? (db.users || []).find((u) => u.id === appeal.userId) : null;
+  // The block may have changed since the appeal was sent (it ended, or a new ban or suspension
+  // replaced it): the appeal is closed as outdated and nothing is lifted.
+  if (appeal.kind === 'website') {
+    const current = websiteBan(target);
+    if (!current || current.since !== appeal.websiteBan?.since || current.type !== appeal.websiteBan?.type) {
+      appeal.status = 'closed';
+      appeal.decision = { at: now(), byUserId: staff.id, byDiscordId: staff.discordId || null, byName: staff.username, reason: 'The ' + (appeal.websiteBan?.type === 'suspended' ? 'suspension' : 'block') + ' you appealed has ended or changed since you appealed, so nothing was lifted.' + (current ? ' You can appeal the current one.' : ''), via: via === 'discord' ? 'discord' : 'website', outdated: true, staffNote: why };
+      addLog(appeal, 'closed', { by: staffLabel(staff), note: 'Outdated: the block changed since the appeal. ' + why });
+      audit(db, { actorUserId: staff.id, actorDiscordId: staff.discordId || null, action: 'ban_appeal_outdated', targetType: 'ban_appeal', targetId: appeal.id, reason: why, after: { userId: appeal.userId } });
+      if (target) notify(db, target.id, 'security', 'Appeal closed', appeal.decision.reason, '/appeal');
+      return { appeal, lifted: [], outdated: true };
+    }
+  }
   appeal.status = value;
   appeal.decision = { at: now(), byUserId: staff.id, byDiscordId: staff.discordId || null, byName: staff.username, reason: why, via: via === 'discord' ? 'discord' : 'website' };
   const lifted = [];
   if (value === 'approved') {
     if (appeal.kind === 'website' && target) {
-      if (target.bannedAt) {
+      if (appeal.websiteBan.type === 'blocked') {
         // Same as Admin → Players → Unblock account.
+        const before = { bannedAt: target.bannedAt, banReason: target.banReason || null };
         target.bannedAt = null;
         target.bannedByUserId = null;
         target.banReason = null;
         db.bannedIps = (db.bannedIps || []).filter((x) => x.userId !== target.id);
         moderation.addHistory(target, { action: 'unban', reason: 'Ban appeal ' + appeal.id + ' approved: ' + why, byUserId: staff.id });
+        audit(db, { actorUserId: staff.id, action: 'admin_user_unban', targetType: 'user', targetId: target.id, before, after: { bannedAt: null, reason: 'Appeal accepted: ' + why } });
         lifted.push('account unblocked');
-      }
-      if (String(target.accountStanding || '') === 'suspended') {
-        const r = moderation.setStanding(db, staff, target, { standing: 'good', reason: 'Ban appeal ' + appeal.id + ' approved' });
-        if (!r.error) lifted.push('suspension lifted');
+      } else {
+        // The suspension ends; a restriction or warning it replaced (and that has not ended) comes back.
+        const restored = shared.standingBefore(target);
+        const before = { standing: 'suspended', expiresAt: target.standingExpiresAt || null };
+        Object.assign(target, { accountStanding: restored ? restored.standing : 'good', standingReason: restored ? restored.reason : null, standingExpiresAt: restored ? restored.expiresAt : null, standingSetByUserId: staff.id, standingSetAt: now() });
+        moderation.addHistory(target, { action: 'standing', from: 'suspended', to: target.accountStanding, reason: 'Ban appeal ' + appeal.id + ' approved: ' + why, expiresAt: target.standingExpiresAt, byUserId: staff.id });
+        audit(db, { actorUserId: staff.id, action: 'account_standing_changed', targetType: 'user', targetId: target.id, before, after: { standing: target.accountStanding, reason: 'Appeal accepted: ' + why, expiresAt: target.standingExpiresAt } });
+        lifted.push(restored ? 'suspension lifted (the earlier ' + (restored.standing === 'restricted' ? 'restriction' : 'warning') + ' applies again)' : 'suspension lifted');
       }
     }
     if (appeal.kind === 'discord') { appeal.unban = { state: 'pending', tries: 0, nextAt: null, at: null, error: null }; lifted.push('Discord unban requested'); }
@@ -168,14 +208,14 @@ function decide(db, appeal, staff, { decision, reason, via = 'website' } = {}) {
 
 // TokenBlox Bot read the Discord ban list. A `discord` appeal from someone who is not banned is
 // closed (nothing to lift); an unreadable list is tried again later.
-function recordBanCheck(db, appeal, { banned, reason, error } = {}) {
+function recordBanCheck(db, appeal, { banned, reason, error, bannedByDiscordId } = {}) {
   if (!appeal) return { error: 'Appeal not found.' };
   if (error) {
     appeal.discordBan = { checkedAt: now(), banned: null, reason: null, error: clean(error, 300) };
     appeal.updatedAt = now();
     return { appeal };
   }
-  appeal.discordBan = { checkedAt: now(), banned: Boolean(banned), reason: clean(reason, 500) || null, error: null };
+  appeal.discordBan = { checkedAt: now(), banned: Boolean(banned), reason: clean(reason, 500) || null, error: null, bannedByDiscordId: validDiscordId(bannedByDiscordId) ? String(bannedByDiscordId) : null };
   addLog(appeal, 'ban_checked', { by: 'TokenBlox Bot', note: banned ? 'Discord ban confirmed' + (reason ? ': ' + clean(reason, 300) : '') : 'No Discord server ban found' });
   if (!banned && appeal.kind === 'discord' && appeal.status === 'pending') {
     appeal.status = 'closed';

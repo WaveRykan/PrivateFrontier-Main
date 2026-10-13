@@ -30,7 +30,7 @@ function defaultDb() {
     announcements: [],
     bannedIps: [],
     giveaways: [],
-    banAppeals: [],
+    banAppealCases: [],
     settings: {
       platformFeePercent: 10,
       // No free Tokens at sign-up (owner decision): every new account starts at 0.
@@ -91,7 +91,7 @@ const REQUEST_ONLY_USER_FIELDS = ['balanceCents', 'unreadNotificationsCount', 'u
 function normalizeDb(db) {
   const base = defaultDb();
   const oldSchema = Number(db.schemaVersion || 0);
-  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','giftCards','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps','giveaways','banAppeals']) {
+  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','giftCards','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps','giveaways','banAppealCases']) {
     if (!Array.isArray(db[key])) db[key] = [];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
