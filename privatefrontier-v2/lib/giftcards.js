@@ -310,7 +310,7 @@ function setGiftCardDisabled(db, admin, cardId, disabled, reason = '') {
     }
     if (card.paid && Number(card.extraCents) > 0 && !(card.redemptions || []).length) {
       const left = require('./finance').backingOf(db, Number(card.extraCents)) - Math.max(0, require('./economy').reservedLeft(db, 'giftcard:' + card.id));
-      const held = left > 0 ? require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: left, from: 'business', actorUserId: admin.id, reason: 'Paid gift card enabled again (extra value)' }) : { ok: true };
+      const held = left > 0 ? require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: left, from: 'business', actorUserId: admin.id, reason: 'Paid gift card enabled again (extra value)', settles: true }) /* a card the buyer already paid for (wind-down) */ : { ok: true };
       if (held.error) return { error: 'The card\'s extra value needs funding again first. ' + held.error };
     }
     card.disabledAt = null;

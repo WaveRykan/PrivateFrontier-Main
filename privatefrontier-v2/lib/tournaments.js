@@ -1380,7 +1380,7 @@ function fundPrize(db, tournament, actor) {
   const before = have > 0 ? economy.releaseShares(db, key) : [];
   if (have > 0) economy.release(db, key, { actorUserId: actor?.id || null, reason: 'Prize changed' });
   if (want <= 0) { tournament.prizeFundedCents = 0; tournament.promoCommittedCents = 0; return { ok: true }; }
-  const r = economy.reserve(db, { key, amountCents: want, from, actorUserId: actor?.id || null, reason: 'Tournament prize: ' + tournament.title });
+  const r = economy.reserve(db, { key, amountCents: want, from, actorUserId: actor?.id || null, reason: 'Tournament prize: ' + tournament.title, settles: want < have }); // a lower prize is not new funding (wind-down)
   if (r.error) {
     // Not expected after the check above. The money just released goes back where it was, from
     // the same sources, so the prize that was already promised stays funded.
@@ -2148,6 +2148,7 @@ function syncAllTournaments(db, nowMs = Date.now()) {
     const failed = syncFailures.get(tournament.id);
     if (failed && nowMs - failed.at < SYNC_RETRY_MS) {
       if (tournament.syncIssue !== failed.message) {
+        if (failed.prevNeedsAdmin === undefined) failed.prevNeedsAdmin = Boolean(tournament.needsAdmin);
         tournament.syncIssue = failed.message; tournament.needsAdmin = true; changed = true;
         require('./security').logEvent(db, { type: 'tournament_sync_failed', severity: 'high', detail: 'Tournament "' + tournament.title + '" could not be updated (' + failed.message + '). The other tournaments keep running; it is retried every 10 minutes.' });
       }
@@ -2161,7 +2162,8 @@ function syncAllTournaments(db, nowMs = Date.now()) {
       throw err;
     }
     if (failed) syncFailures.delete(tournament.id);
-    if (tournament.syncIssue) { tournament.syncIssue = null; if (tournament.status === 'running') refreshTournamentNeedsAdmin(tournament); changed = true; }
+    // Recovered: put back the staff flag the tournament had before (a running one is worked out again).
+    if (tournament.syncIssue) { tournament.syncIssue = null; if (tournament.status === 'running') refreshTournamentNeedsAdmin(tournament); else tournament.needsAdmin = Boolean(failed ? failed.prevNeedsAdmin : tournament.phaseIssue); changed = true; }
   }
   return changed;
 }

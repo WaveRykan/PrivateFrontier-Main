@@ -436,6 +436,14 @@ function applyAnswer(db, payments, a, nowMs) {
     order.plisio.paidSeenAt = order.plisio.paidSeenAt || new Date(nowMs).toISOString();
     if (!order.plisio.noNoticeFlagged && nowMs - Date.parse(order.plisio.paidSeenAt) >= 30 * 60000) { order.plisio.noNoticeFlagged = new Date(nowMs).toISOString(); flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': Plisio says paid, but its signed notice with the amounts has not arrived. Check the Status URL in Plisio. No Tokens were added yet.'); }
   }
+  // Money from this invoice the owner already recorded as returned to the payer is not counted
+  // again: a later top-up does not credit the order; it goes to review instead (review finding, Oct 2026).
+  if (d.event && owedOf(order).some((x) => x.txnId === a.txnId && x.status === 'returned')) {
+    if (!order.plisio.review) { order.plisio.review = 'Part of this payment was already returned to the payer; check it in Plisio before doing anything.'; flagOwner(db, order, 'plisio_review', 'Order ' + order.id + ': Plisio now reports it paid, but money from this invoice was already recorded as returned to the payer. Not credited; check it in Plisio.'); }
+    // Anything received beyond what was already returned is owed back too.
+    if (d.notice) recordOwed(db, order, { txnId: a.txnId, coin: d.notice.psysCid || d.notice.currency, amount: d.notice.amount, kind: 'review', nowMs });
+    d.event = null;
+  }
   if (d.event) {
     const r = payments.applyVerified(db, 'plisio', d.event, nowMs);
     if (r.applied) {

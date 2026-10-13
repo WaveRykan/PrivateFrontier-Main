@@ -404,7 +404,8 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     eq(economy.reserve(db, { key: 'referral:ref_x', amountCents: 100, from: 'business', reason: 'Referral reward' }).error, W, 'a referral reward is refused (recorded unfunded)');
     ok(economy.reserve(db, { key: 'bonus:ord_x', amountCents: 100, from: 'business', reason: 'Purchase bonus' }).ok, 'the bonus of a payment already made is still honoured');
     ok(economy.reserve(db, { key: 'tournament:trn_y', amountCents: 100, from: 'business', reason: 'Prize kept', restore: true }).ok, 'a restore is allowed');
-    for (const k of ['shop', 'tips', 'tournaments', 'tokenRequests']) ok(store.featurePaused(db, k), k + ' is paused');
+    for (const k of ['shop', 'tips', 'tournamentJoin', 'tokenRequests']) ok(store.featurePaused(db, k), k + ' is paused');
+    ok(!store.featurePaused(db, 'tournaments'), 'check-in and play in tournaments that already exist go on (only new sign-ups close)');
     for (const k of ['giftCards', 'giftStore', 'support']) ok(!store.featurePaused(db, k), k + ' stays open');
     // Withdrawals: request and reject (money back).
     const w = cash.requestWithdrawal(db, B, 2000, { req: EDGE }).withdrawal;

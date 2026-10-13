@@ -1048,8 +1048,9 @@ function gameName(db, gameId) {
 // What players see (owner decision, October 2026): no game name while only one game is on.
 function playerGameName(db, gameId) { return enabledGames(db).length > 1 ? gameName(db, gameId) : ''; }
 // The wind-down (lib/financeAdmin.js) also pauses what creates new claims or moves claims between
-// players: tournament registration, Shop & VIP, tips and Token requests (finance review, Oct 2026).
-const WIND_DOWN_PAUSES = ['tournaments', 'shop', 'tips', 'tokenRequests'];
+// players: new tournament sign-ups ('tournamentJoin'; check-in and play in existing tournaments go on),
+// Shop & VIP, tips and Token requests (finance review, Oct 2026).
+const WIND_DOWN_PAUSES = ['tournamentJoin', 'shop', 'tips', 'tokenRequests'];
 function featurePaused(db, key) {
   const m = db?.settings?.maintenance || {};
   if (db?.settings?.finance?.windDown === true && WIND_DOWN_PAUSES.includes(key)) return true;

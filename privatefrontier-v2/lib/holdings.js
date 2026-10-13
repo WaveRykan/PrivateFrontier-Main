@@ -128,6 +128,9 @@ async function checkOnce(loadDb, saveDb, { nowMs = Date.now(), fetchImpl = globa
     const out = raw.map((r) => {
       const s = { key: r.key, label: LABELS[r.key], ok: false, cents: null, at, detail: '', error: r.error || null };
       if (!r.ok) return s;
+      // A Bitcoin payout in flight spends a confirmed coin and its change is unconfirmed, so the
+      // wallet reads low until the next block: shown as unverified, never as a shortfall (review, Oct 2026).
+      if (r.key === 'btc_wallets' && (db.finance?.withdrawals || []).some((w) => w.payoutProvider === 'manual_btc' && ['processing', 'unknown'].includes(w.status))) return { ...s, error: 'A Bitcoin payout is waiting for confirmation; the wallet is read again after it confirms.' };
       try {
         const v = r.key === 'plisio' ? plisioReading(db, r.value) : r.value;
         if (!Number.isSafeInteger(v.cents) || v.cents < 0) throw new Error('The reading is not a usable amount.');

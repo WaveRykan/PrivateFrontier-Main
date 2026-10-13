@@ -167,8 +167,9 @@ function releaseShares(db, key, limitCents = null) {
 function reserveProblem(db, { amountCents, from = 'business', releasing = null }) {
   const amount = Math.round(Number(amountCents));
   if (!Number.isSafeInteger(amount) || amount <= 0) return 'Nothing to set aside.';
-  if (require('./financeAdmin').windDownOn(db)) return require('./financeAdmin').WIND_DOWN;
   const back = releasing ? releaseShares(db, releasing) : [];
+  // The wind-down refuses new funding, not a smaller promise (what is released covers it).
+  if (require('./financeAdmin').windDownOn(db) && amount > back.reduce((sum, s) => sum + s.amountCents, 0)) return require('./financeAdmin').WIND_DOWN;
   const returned = (source) => back.filter((s) => s.from === source).reduce((sum, s) => sum + s.amountCents, 0);
   if (from === 'business') return fundingProblem(db, amount, returned('business'));
   if (String(from).startsWith('staff:')) {
@@ -443,7 +444,8 @@ function playerClaims(db, nowMs = Date.now()) {
   // Owed TO TokenBlox (not in the journal): open exposures and unsettled receivables.
   const payments = require('./payments');
   for (const x of f.exposures || []) { const t = payments.exposureOpenTokens(x); if (t > 0) row(x.userId).owedToTokenblox += finance.backingOf(db, t); }
-  for (const rc of f.receivables || []) if (!rc.settledAt && Number(rc.amountCents) > 0) row(rc.userId).owedToTokenblox += finance.backingOf(db, Number(rc.amountCents));
+  // Match receivables are for legacy (unbacked) Tokens: not a dollar debt (review finding, Oct 2026).
+  for (const rc of f.receivables || []) if (!rc.settledAt && !rc.matchId && Number(rc.amountCents) > 0) row(rc.userId).owedToTokenblox += finance.backingOf(db, Number(rc.amountCents));
   const out = [...rows.entries()].map(([userId, r]) => { const total = CLAIM_COLS.reduce((a, k) => a + r[k], 0); return { userId, ...r, total, net: total - r.owedToTokenblox }; });
   const sum = (o) => Object.values(o).reduce((a, x) => a + x, 0);
   const playersTotal = out.reduce((a, r) => a + r.total, 0), earmarksTotal = sum(earmarks), unattributedTotal = sum(unattributed);

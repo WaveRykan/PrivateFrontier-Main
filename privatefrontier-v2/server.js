@@ -2287,6 +2287,7 @@ async function handler(req, res) {
     const body = await parseBody(req);
     let result;
     if (reserveTournament[2]) result = tournamentEngine.leaveReserve(db, tournament, auth.user);
+    else if (featurePaused(db, 'tournamentJoin')) result = { error: 'New tournament sign-ups are closed: TokenBlox is winding down.' };
     else {
       const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments');
       if (trnBlock) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(trnBlock));
@@ -2299,6 +2300,7 @@ async function handler(req, res) {
   if (req.method === 'POST' && joinTournament) {
     const auth = requireUser(req, res, db); if (!auth) return;
     if (featurePaused(db, 'tournaments')) return redirect(res, '/tournaments/' + joinTournament[1] + '?msg=' + encodeURIComponent('Tournament registration and check-in are temporarily unavailable.'));
+    if (featurePaused(db, 'tournamentJoin')) return redirect(res, '/tournaments/' + joinTournament[1] + '?msg=' + encodeURIComponent('New tournament sign-ups are closed: TokenBlox is winding down.'));
     const tournament = db.tournaments.find((item) => item.id === joinTournament[1]);
     if (!tournament) return redirect(res, '/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments');
