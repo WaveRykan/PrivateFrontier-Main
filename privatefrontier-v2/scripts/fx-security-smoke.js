@@ -300,7 +300,7 @@ const tourney = (id, cents, by) => {
       cash.setPayoutDestination(db, p, { provider: 'manual_usdt', label: 'USDT', account: ADDR });
       db.settings.finance = { ...db.settings.finance, realMoneyEnabled: true };
       Object.assign(p, { bannedAt: iso(DAY), bannedByUserId: MOD.id, banReason: 'Abuse' });
-      const f1 = cash.ownerFinalSettlement(db, owner, p, 3000, 'Final payment of winnings'), f2 = cash.ownerFinalSettlement(db, owner, p, 3000, 'Final payment of winnings');
+      const f1 = cash.ownerFinalSettlement(db, owner, p, 3000, 'Final payment of winnings', { legalConfirm: true }), f2 = cash.ownerFinalSettlement(db, owner, p, 3000, 'Final payment of winnings', { legalConfirm: true });
       ok(f1.ok && /in progress|24 hours/.test(f2.error || '') && db.finance.withdrawals.length === 1, 'final settlement twice: one withdrawal'); }
     { const db = world(), p = U(db, PLAYERS[0]), owner = U(db, OWNER);
       const bought = require('../lib/shop').buyVip(db, p, Date.now(), { payWith: 'cash', requestKey: 'vip1' });
