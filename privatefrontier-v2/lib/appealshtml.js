@@ -80,7 +80,7 @@ function banAppealPage(db, user, message = '') {
     ? `<p class="muted">Blocked or suspended accounts can appeal once, within 14 days of the block or suspension. Sign in with Discord to open your appeal; the link from the sign-in works for 30 minutes.</p><a class="button primary" href="/login">Sign in with Discord</a>`
     : !b ? `<p class="muted">This account is no longer blocked or suspended. Sign in with Discord to continue.</p><a class="button primary" href="/login">Sign in with Discord</a>`
     : (() => {
-      const a = appeals.currentBanAppeal(user), problem = appeals.banAppealProblem(user);
+      const a = appeals.currentBanAppeal(user), problem = appeals.banAppealProblem(user, Date.now(), db);
       const until = new Date(Date.parse(b.at) + appeals.BAN_APPEAL_MS).toISOString();
       const past = appeals.banAppeals(user).filter((x) => x !== a && x.reviewedAt).pop();
       return `<p class="muted">@${esc(user.username)} was ${b.kind === 'suspension' ? 'suspended' : 'blocked'} ${t(b.at)}${b.until ? ' until ' + t(b.until) : ''}${b.reason ? '. Reason: ' + esc(b.reason) : ''}.</p>

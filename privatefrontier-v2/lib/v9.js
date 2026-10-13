@@ -2924,6 +2924,10 @@ function changeMatchDecision(db,owner,match,outcome,reason,opts={}){
   if(!['settled','no_contest','cancelled','staff_review','disputed','confirming','active'].includes(match.status))return {error:'This match has not reached a decision yet.'};
   if(newWinner&&matchPlayerIds(match).some(uid=>!entryPaid(db,match,uid)))return {error:'Not every player had paid an entry (the match never started), so it can only stay refunded.'};
   const before={status:match.status,winnerId:match.winnerId||null};
+  // What each player loses through this change, told to them at the end; the first decision time is kept (appeals review, October 2026).
+  const takenBack={},add=(uid,k,c)=>{if(c>0){takenBack[uid]=takenBack[uid]||{tokens:0,owed:0,cash:0};takenBack[uid][k]+=c;}};
+  const firstAt=match.settledAt||match.cancelledAt||null;
+  if(cashAppeal)for(const x of match.cashPayouts||[])add(x.userId,'cash',Number(x.amountCents||0));
   if(cashAppeal){const r=require('./cash').reverseSettlement(db,match,opts.appealId,owner.id);if(r.error)return r;}
   // An open case records this as its decision; a closed one records it as an override.
   const caseWasOpen=disputes.OPEN(match.case);
@@ -2933,6 +2937,7 @@ function changeMatchDecision(db,owner,match,outcome,reason,opts={}){
       const taken=require('./finance').reversePayout(db,{matchId:match.id,userId:pay.userId,amountCents:Number(pay.amountCents||0),pools:pay.pools||null,note:'The owner changed the result of this match',actorUserId:owner.id});
       // Already spent: recorded as owed, never as a negative balance.
       if(taken.shortfall>0)owed(db,pay.userId,taken.shortfall,match.id,'Prize taken back after the result changed');
+      add(pay.userId,'tokens',Number(pay.amountCents||0)-taken.shortfall);add(pay.userId,'owed',taken.shortfall);
     }
     if(match.feeCents)appendLedger(db,{userId:null,amountCents:-Number(match.feeCents),type:'platform_fee',matchId:match.id,note:'Fee returned (result changed)'});
     for(const [uid,delta] of Object.entries(match.ratingDeltas||{})){
@@ -2947,9 +2952,22 @@ function changeMatchDecision(db,owner,match,outcome,reason,opts={}){
     match.ratingApplied=false;match.ratingDeltas=null;match.winnerId=null;match.winnerPlayerIds=[];match.winnerPayouts=[];match.prizeCents=0;match.feeCents=0;
   }
   if(newWinner){
-    if(refunded)for(const uid of matchPlayerIds(match))if(hasEntryLock(db,match.id,uid)&&entryHeld(db,match.id,uid)<=0&&expectedEntry(match,uid)>0){const d=require('./finance').debit(db,{userId:uid,amountCents:expectedEntry(match,uid),type:'match_lock',matchId:match.id,partial:true,note:'Entry locked again (the owner changed the result)',actorUserId:owner.id});if(d.shortfall>0)owed(db,uid,d.shortfall,match.id,'Entry locked again after the result changed');}
+    if(refunded)for(const uid of matchPlayerIds(match))if(hasEntryLock(db,match.id,uid)&&entryHeld(db,match.id,uid)<=0&&expectedEntry(match,uid)>0){const d=require('./finance').debit(db,{userId:uid,amountCents:expectedEntry(match,uid),type:'match_lock',matchId:match.id,partial:true,note:'Entry locked again (the owner changed the result)',actorUserId:owner.id});if(d.shortfall>0)owed(db,uid,d.shortfall,match.id,'Entry locked again after the result changed');add(uid,'tokens',expectedEntry(match,uid)-d.shortfall);add(uid,'owed',d.shortfall);}
     match.status='staff_review';
     settle(db,match,newWinner,'owner','Owner changed the decision: '+reason);
+    // Tokens still owed on this match from an earlier change are kept back from the new prize, so a
+    // result changed back to the same player never pays it twice (appeals review, October 2026).
+    const rcv=require('./financeAdmin').ensure(db).receivables||[];
+    for(const pay of (match.winnerPayouts||[]).filter(x=>Number(x.amountCents||0)>0))
+      for(const rc of rcv.filter(r=>r.matchId===match.id&&r.userId===pay.userId&&!r.settledAt)){
+        const take=Math.min(Number(pay.amountCents||0),Number(rc.amountCents||0));if(take<=0)continue;
+        require('./finance').reversePayout(db,{matchId:match.id,userId:pay.userId,amountCents:take,note:'Kept back: Tokens still owed from an earlier change of this match',actorUserId:owner.id});
+        pay.amountCents-=take;if(pay.pools&&pay.pools.promo)pay.pools.promo=Math.max(0,pay.pools.promo-take);
+        if(take<Number(rc.amountCents))rcv.push({...rc,id:id('rcv'),amountCents:Number(rc.amountCents)-take});
+        Object.assign(rc,{amountCents:take,settledAt:now(),settledBy:'offset'});
+        add(pay.userId,'tokens',take);
+      }
+    if(firstAt)match.settledAt=firstAt;
   }else{
     const back=[];
     if(cashAppeal)require('./cash').refundCash(db,match);
@@ -2963,6 +2981,12 @@ function changeMatchDecision(db,owner,match,outcome,reason,opts={}){
     const c=match.case,text=outcome==='no_contest'?'No contest':outcome==='award_creator'?'Team A wins':'Team B wins';
     if(caseWasOpen)disputes.reconcile(db,match);
     else{c.overrides=[...(c.overrides||[]),{outcome,reason,byUserId:owner.id,at:now(),before}];c.decision={outcome,reason:'Override: '+reason,byUserId:owner.id,at:now()};disputes.log(c,'override','@'+owner.username+' changed the final decision: '+text+'. Reason: '+reason,owner.id);}
+  }
+  // Each player who lost winnings or an entry through this change is told what, and why.
+  const usd=(c)=>'$'+(Number(c||0)/100).toFixed(2),newText=outcome==='no_contest'?'No contest':outcome==='award_creator'?'Team A wins':'Team B wins';
+  for(const [uid,t] of Object.entries(takenBack)){
+    const parts=[t.cash>0?usd(t.cash)+' Real Money on hold from it was taken back':'',t.tokens>0?money(t.tokens)+' from it was taken back':'',t.owed>0?money(t.owed)+' had already been spent and is recorded as owed':''].filter(Boolean);
+    if(parts.length)notify(db,uid,'match_result','Match result changed','Match '+match.id+' is now "'+newText+'". Reason: '+String(reason||'').replace(/\.$/,'')+'. '+parts.join('; ')+'.','/matches/'+match.id);
   }
   return {ok:true,before,after:{status:match.status,winnerId:match.winnerId||null},message:'Match decision changed.'};
 }

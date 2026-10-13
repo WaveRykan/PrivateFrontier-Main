@@ -281,8 +281,8 @@ function playerManage(db, u, returnTo, viewer) {
       <h4>Visibility & access</h4>
       ${access.length ? `<div class="mod-actions">${access.join('')}</div>` : ''}
       ${!heavy ? '' : u.bannedAt
-        ? `<form method="post" action="/admin/users/${u.id}/unban" data-confirm="Unblock @${esc(u.username)} and lift their IP bans?">${ret}<p class="muted">Blocked ${t(u.bannedAt, 'short')}${u.banReason ? ' · ' + esc(u.banReason) : ''}</p><button class="secondary small" type="submit">Unblock account</button></form>${finalSettlementForm(db, viewer, u, ret)}`
-        : `<form class="mod-inline" method="post" action="/admin/users/${u.id}/ban" data-confirm="Block @${esc(u.username)}? They are signed out everywhere and their known IP addresses are banned." data-confirm-tone="danger" data-confirm-title="Block this account?">${ret}<input name="reason" minlength="5" maxlength="500" placeholder="Reason for blocking" required><button class="danger small" type="submit">Block account</button></form>`}
+        ? `<form method="post" action="/admin/users/${u.id}/unban" data-confirm="Unblock @${esc(u.username)} and lift their IP bans?">${ret}<p class="muted">Blocked ${t(u.bannedAt, 'short')}${u.banReason ? ' · ' + esc(u.banReason) : ''}</p><button class="secondary small" type="submit">Unblock account</button></form>`
+        : `<form class="mod-inline" method="post" action="/admin/users/${u.id}/ban" data-confirm="Block @${esc(u.username)}? They are signed out everywhere and their known IP addresses are banned." data-confirm-tone="danger" data-confirm-title="Block this account?">${ret}<input name="reason" minlength="5" maxlength="500" placeholder="Reason for blocking" required><button class="danger small" type="submit">Block account</button></form>`}${finalSettlementForm(db, viewer, u, ret)}
     </div>`);
   if (can('tokens')) {
     // 1 Token = $1: staff grant backed Tokens only from the budget the owner funded for them;
@@ -560,14 +560,18 @@ function supportQueuePage(db, user, message = '', filters = {}) {
   </main>` });
 }
 
-// Owner decision (October 2026): a blocked account keeps its Real Money; the owner can pay it to the
-// player's saved payout address (lib/cash.js ownerFinalSettlement, fresh two-step code). The
-// account stays blocked.
+// Owner decision (October 2026): a blocked, suspended or restricted account, or a player whose country
+// does not allow withdrawals, keeps its Real Money; the owner can pay it to the player's saved payout
+// address (lib/cash.js ownerFinalSettlement, fresh two-step code, legal confirmation). The account's
+// status does not change.
 function finalSettlementForm(db, viewer, u, ret) {
-  if (!roles.isOwner(viewer)) return '';
-  const available = require('./cash').cashBalances(db, u.id).available;
+  const cash = require('./cash'), ground = cash.settlementGround(db, u);
+  if (!roles.isOwner(viewer) || u.id === viewer.id || !ground) return '';
+  const available = cash.cashBalances(db, u.id).available;
   if (!(available > 0)) return '';
-  return `<form class="mod-inline" method="post" action="/admin/users/${u.id}/final-settlement" data-confirm="Pay @${esc(u.username)}'s Real Money to their saved payout address? The account stays blocked." data-confirm-title="Final settlement?">${ret}<p class="muted">Real Money available: $${(available / 100).toFixed(2)}. Pay it to their saved payout address (same limits and fee as any withdrawal; needs a fresh two-step code).</p><input type="number" name="amount" min="1" step="0.01" max="${(available / 100).toFixed(2)}" value="${(available / 100).toFixed(2)}" aria-label="Amount in USD" required><input name="reason" minlength="10" maxlength="300" placeholder="Reason (kept in the audit log)" required><button class="secondary small" type="submit">Create final settlement</button></form>`;
+  const c = require('./countries'), home = c.residence(u), place = home ? esc(c.NAME.get(home) || home) : 'their country of residence';
+  const why = { ban: 'Blocked account', suspended: 'Suspended account', restricted: 'Restricted account', country: 'Withdrawals are not allowed in the player\'s country' }[ground];
+  return `<form class="mod-inline" method="post" action="/admin/users/${u.id}/final-settlement" data-confirm="Pay @${esc(u.username)}'s Real Money to their saved payout address? Their account status does not change." data-confirm-title="Final settlement?">${ret}<p class="muted">${why}. Country of residence: ${home ? esc(c.NAME.get(home) || home) : 'not recorded'}. Real Money available: $${(available / 100).toFixed(2)}. Pay it to their saved payout address (same limits and fee as any withdrawal; needs a fresh two-step code).</p><input type="number" name="amount" min="1" step="0.01" max="${(available / 100).toFixed(2)}" value="${(available / 100).toFixed(2)}" aria-label="Amount in USD" required><input name="reason" minlength="10" maxlength="300" placeholder="Reason (kept in the audit log)" required><label class="check-inline"><input type="checkbox" name="legalConfirm" value="1" required> I confirm paying this player is legally permitted in ${place}</label><button class="secondary small" type="submit">Create final settlement</button></form>`;
 }
 
 module.exports = { matchesAdminPage, overviewPage, overviewLive, playersPage, playerManage, tournamentsAdminPage, supportQueuePage, attentionItems, maintenancePausedList };
