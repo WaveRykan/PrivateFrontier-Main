@@ -391,6 +391,16 @@ function playerManage(db, u, returnTo, viewer) {
     </div>`);
   }
   if (can('country_override')) cards.push(require('./giftshophtml').countryAdminCard(db, u, ret, { lazyOptions: true }));
+  // Privacy requests (owner only, closed accounts): lib/moderation.js removePersonalDetails.
+  if (roles.isOwner(viewer) && !u.isAdmin && (u.personalDataRemovedAt || u.bannedAt || (standing === 'suspended' && !u.standingExpiresAt))) cards.push(u.personalDataRemovedAt
+    ? `<div class="mod-card"><h4>Personal details</h4><p class="muted">Removed ${t(u.personalDataRemovedAt, 'short')}. Financial, moderation and match records are kept.</p></div>`
+    : `<form class="mod-card" method="post" action="/admin/users/${u.id}/remove-personal-details" data-confirm="Remove @${esc(u.username)}'s personal details? This cannot be undone." data-confirm-tone="danger" data-confirm-title="Remove personal details?">${ret}
+      <h4>Remove personal details</h4>
+      <p class="muted">For a privacy request on this closed account. Clears the name, Discord profile, linked accounts, IP and location history and preferences. Keeps the Discord ID, residence, balances and every financial, moderation and match record. Needs a fresh <a href="/admin/finance/two-step">two-step code</a>.</p>
+      <label><span>Reason</span><input name="reason" minlength="5" maxlength="500" placeholder="e.g. Privacy request in ticket" required></label>
+      <label><span>Type REMOVE @${esc(u.username)}</span><input name="confirm" autocomplete="off" required></label>
+      <button class="danger small" type="submit">Remove personal details</button>
+    </form>`);
   if (!cards.length) cards.push('<div class="mod-card mod-locked"><h4>View only</h4><p class="muted">Your staff role cannot change player accounts. The owner can add permissions on Admin → Roles.</p></div>');
   return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }

@@ -1358,7 +1358,8 @@ async function handler(req, res) {
     // checked for a while, looks them up on Discord and reports the current names.
     if (req.method === 'GET' && pathname === '/api/bot/users/discord-sync') {
       const staleBefore = Date.now() - 6 * 3600000;
-      const users = (db.users || []).filter((u) => u.discordId && !u.bannedAt && Date.parse(u.discordSyncedAt || 0) < staleBefore)
+      // Accounts whose personal details were removed (privacy request) are never synced again.
+      const users = (db.users || []).filter((u) => u.discordId && !u.bannedAt && !u.personalDataRemovedAt && Date.parse(u.discordSyncedAt || 0) < staleBefore)
         .sort((a, b) => Date.parse(a.discordSyncedAt || 0) - Date.parse(b.discordSyncedAt || 0)).slice(0, 40)
         .map((u) => ({ discordId: u.discordId, username: u.discordUsername || null }));
       return sendJson(res, 200, { users });
@@ -1368,7 +1369,7 @@ async function handler(req, res) {
       let changed = 0;
       for (const item of Array.isArray(body.users) ? body.users.slice(0, 100) : []) {
         const u = db.users.find((x) => x.discordId && x.discordId === String(item.discordId || ''));
-        if (!u) continue;
+        if (!u || u.personalDataRemovedAt) continue;
         u.discordSyncedAt = now();
         const name = cleanText(item.username || '', 40);
         if (name && name !== u.discordUsername) { u.discordUsername = name; changed++; }
@@ -2591,6 +2592,21 @@ async function handler(req, res) {
     return send(res, 200, adminViews.overviewPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
+  // Privacy requests: the owner removes a closed account's personal details (lib/moderation.js
+  // removePersonalDetails). Fresh two-step code, a reason and the typed confirmation.
+  const removeDetails = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/remove-personal-details$/);
+  if (req.method === 'POST' && removeDetails) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const back = (msg) => redirect(res, moderation.withMsg(moderation.adminReturn(body), msg));
+    if (!roles.isOwner(auth.user)) return back('Only the owner can remove personal details.');
+    const codeProblem = v9.freshCodeProblem(db, auth); if (codeProblem) return back(codeProblem);
+    const r = moderation.removePersonalDetails(db, auth.user, db.users.find((u) => u.id === removeDetails[1]), { reason: body.reason, confirm: body.confirm });
+    if (r.error) return back(r.error);
+    saveDb(db);
+    return back('Personal details removed.');
+  }
+
   const adminUserAction = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/(hide-leaderboard|show-leaderboard|hide-profile|show-profile|ban|unban)$/);
   if (req.method === 'POST' && adminUserAction) {
     const auth = requirePermission(req, res, db, 'suspend_ban'); if (!auth) return;
@@ -3427,7 +3443,8 @@ function runTickJobs() {
   if (changed) saveDb(db);
 }
 // Outages: a heartbeat file every 10 seconds (and at shutdown). On start, open Ready, result,
-// no-show and proof timers move on by the time TokenBlox was down (lib/v9.js extendForOutage).
+// no-show, proof and no-result timers (and check-in tournament starts) move on by the time
+// TokenBlox was down (lib/v9.js extendForOutage).
 const HEARTBEAT_FILE = path.join(require('./lib/store').DATA_DIR, 'heartbeat');
 const heartbeat = () => { try { fs.writeFileSync(HEARTBEAT_FILE, String(Date.now())); } catch (err) { console.error('[heartbeat]', err.message); } };
 try {
