@@ -691,26 +691,42 @@ const STATIC_FILES = {
 // Text files are also kept gzip-compressed (made once per change). Pages link the stylesheet and
 // the site script with ?v=N, which changes whenever the file does, so a versioned request may be
 // cached for a year; every answer carries an ETag, so a browser that asks again gets a short 304.
+// They are kept Brotli-compressed too, sent to browsers that accept br. Brotli at its best level
+// takes about a second for the stylesheet, so it is made on the thread pool (never on a request)
+// and gzip is sent until it is ready. The ETag is that of the uncompressed body for every
+// encoding (Vary: Accept-Encoding), so a 304 answers any of them (performance, October 2026).
 const COMPRESSIBLE = /^(text\/|application\/(javascript|json))/;
 const staticCache = new Map();
+const { stripCss } = require('./lib/cssStrip');
+function staticEntry(file, asset, stat) {
+  let hit = staticCache.get(file);
+  if (!hit || hit.mtimeMs !== stat.mtimeMs) {
+    let body = fs.readFileSync(file);
+    // The stylesheet is sent without its comments and indentation; the file keeps them.
+    if (/^text\/css/.test(asset.type)) body = Buffer.from(stripCss(body.toString('utf8')));
+    const zlib = require('zlib');
+    const gzip = COMPRESSIBLE.test(asset.type) ? zlib.gzipSync(body, { level: 9 }) : null;
+    hit = { mtimeMs: stat.mtimeMs, body, gzip, br: null, etag: '"' + crypto.createHash('sha1').update(body).digest('base64url').slice(0, 20) + '"' };
+    staticCache.set(file, hit);
+    const made = hit;
+    if (gzip) zlib.brotliCompress(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: body.length } }, (err, br) => { if (!err && br.length < gzip.length) made.br = br; });
+  }
+  return hit;
+}
 function serveStatic(req, res, asset) {
   const file = path.join(__dirname, asset.file);
   let stat;
   try { stat = fs.statSync(file); } catch { return send(res, 404, 'Not found'); }
-  let hit = staticCache.get(file);
-  if (!hit || hit.mtimeMs !== stat.mtimeMs) {
-    const body = fs.readFileSync(file);
-    const gzip = COMPRESSIBLE.test(asset.type) ? require('zlib').gzipSync(body, { level: 9 }) : null;
-    hit = { mtimeMs: stat.mtimeMs, body, gzip, etag: '"' + crypto.createHash('sha1').update(body).digest('base64url').slice(0, 20) + '"' };
-    staticCache.set(file, hit);
-  }
+  const hit = staticEntry(file, asset, stat);
   const versioned = /[?&]v=\w+/.test(String(req.url || ''));
   const headers = { 'Content-Type': asset.type, 'Cache-Control': versioned ? 'public,max-age=31536000,immutable' : asset.cache, ETag: hit.etag };
   if (hit.gzip) headers.Vary = 'Accept-Encoding';
   if (String(req.headers['if-none-match'] || '') === hit.etag) { res.writeHead(304, headers); return res.end(); }
-  const useGzip = hit.gzip && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
-  const body = useGzip ? hit.gzip : hit.body;
-  if (useGzip) headers['Content-Encoding'] = 'gzip';
+  const accepts = String(req.headers['accept-encoding'] || '');
+  const useBr = hit.br && /\bbr\b/.test(accepts);
+  const useGzip = !useBr && hit.gzip && /\bgzip\b/.test(accepts);
+  const body = useBr ? hit.br : useGzip ? hit.gzip : hit.body;
+  if (useBr || useGzip) headers['Content-Encoding'] = useBr ? 'br' : 'gzip';
   headers['Content-Length'] = body.length;
   res.writeHead(200, headers);
   return res.end(req.method === 'HEAD' ? undefined : body);
@@ -3255,6 +3271,9 @@ server.maxRequestsPerSocket = 1000;
 server.maxConnections = 4000;
 server.on('connection', (socket) => security.trackConnection(socket, 80));
 server.listen(PORT, '0.0.0.0', () => console.log(`TokenBlox V9 running on http://localhost:${PORT}`));
+// The versioned site files are read, gzipped and (on the thread pool) Brotli-compressed just after
+// start, so the first visitors already get the small copies (performance, October 2026).
+setImmediate(() => { for (const p of ['/styles.css', '/app.js']) try { const file = path.join(__dirname, STATIC_FILES[p].file); staticEntry(file, STATIC_FILES[p], fs.statSync(file)); } catch {} });
 
 // Graceful shutdown. Railway sends SIGTERM before it stops an instance (deploy, restart, scaling
 // down). Without this the process died at once: requests being handled got no answer and the
