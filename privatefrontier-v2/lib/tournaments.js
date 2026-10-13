@@ -1402,7 +1402,7 @@ function payUnpaidPrizes(db, tournament, actor) {
   // Bonus (promotional) prizes are credited as Bonus Tokens again, never as backed Tokens, so
   // only the Token prizes are set aside from business funds.
   const backedCents = list.filter((x) => !x.bonus).reduce((s, x) => s + x.amountCents, 0);
-  if (backedCents > 0) { const r = economy.reserve(db, { key, amountCents: backedCents, from: 'business', actorUserId: actor.id, reason: 'Unpaid prizes: ' + tournament.title }); if (r.error) return r; }
+  if (backedCents > 0) { const r = economy.reserve(db, { key, amountCents: backedCents, from: 'business', actorUserId: actor.id, reason: 'Unpaid prizes: ' + tournament.title, settles: true }); if (r.error) return r; }
   const rows = [];
   for (const x of list) {
     // Entries recorded before entry ids were kept (and 1v1 entries) keep the old key.

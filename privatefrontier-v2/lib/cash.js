@@ -50,21 +50,45 @@ function tokenStakeCents(db, userId) {
 // clearing at a provider is never counted.
 function reserves(db, nowMs = Date.now()) {
   const p = require('./economy').position(db, nowMs);
-  return { assets: p.settled, clearing: p.clearing, liabilities: p.obligationsTotal, obligations: p.obligations, chargebackReserve: p.chargebackReserve, promoReserve: 0, needed: p.required, coverage: p.obligationsTotal > 0 ? p.settled / p.obligationsTotal : null, healthy: p.healthy, shortfall: p.shortfall, available: p.available, revenue: p.revenueTotal, expenses: p.expensesTotal };
+  return { assets: p.settled, clearing: p.clearing, liabilities: p.obligationsTotal, obligations: p.obligations, chargebackReserve: p.chargebackReserve, promoReserve: 0, needed: p.required, coverage: p.obligationsTotal > 0 ? p.settled / p.obligationsTotal : null, healthy: p.healthy, shortfall: p.shortfall, available: p.available, revenue: p.revenueTotal, expenses: p.expensesTotal, verified: p.verified };
 }
 // Server tick: tells the owner once when reserves fall short (and once when they recover).
 function reserveWatch(db) {
   const r = reserves(db);
   const f = fin(db);
-  const was = f.reserveState?.healthy;
-  if (was === r.healthy) return false;
-  f.reserveState = { healthy: r.healthy, at: now(), shortfallCents: r.shortfall };
-  if (was === undefined && r.healthy) return true;
   const owner = (db.users || []).find((u) => require('./roles').isOwner(u));
+  const verifiedChanged = verifiedWatch(db, f, r.verified, owner);
+  const was = f.reserveState?.healthy;
+  if (was === r.healthy) return verifiedChanged;
+  f.reserveState = { ...(f.reserveState || {}), healthy: r.healthy, at: now(), shortfallCents: r.shortfall };
+  if (was === undefined && r.healthy) return true;
   if (!r.healthy) {
     require('./security').logEvent(db, { type: 'finance_reserve_short', severity: 'critical', detail: 'Reserves are ' + usd(r.shortfall) + ' short. New cash commitments are paused until they recover.' });
     if (owner) notify(db, owner.id, 'security', 'Reserves are short', 'TokenBlox needs ' + usd(r.shortfall) + ' more settled money to cover what it owes plus the reserve. New cash matches, grants and prizes are paused.', '/admin/finance');
   } else if (owner) notify(db, owner.id, 'security', 'Reserves recovered', 'Settled money covers every obligation and the reserve again.', '/admin/finance');
+  return true;
+}
+
+// Real balances (lib/holdings.js, finance review October 2026): the owner is told once when a
+// complete reading is short, once when readings stop while money is live, and once when they are
+// verified again. The first observation is recorded silently unless it is short.
+function verifiedWatch(db, f, v, owner) {
+  const state = v?.state || 'unverified', was = f.reserveState?.verifiedState;
+  if (state === was) return false;
+  const alerted = Boolean(f.reserveState?.verifiedAlerted);
+  f.reserveState = { ...(f.reserveState || {}), verifiedState: state, verifiedAt: now(), verifiedAlerted: false };
+  const s = fa.settings(db), live = !require('./sandbox').on() && Boolean(s.realMoneyEnabled || s.tokenSalesEnabled);
+  if (state === 'short') {
+    require('./security').logEvent(db, { type: 'finance_verified_short', severity: 'critical', detail: 'Real balances read ' + usd(v.cents) + '; ' + usd(v.cents + v.shortfall) + ' is required. New grants, prizes, gift cards and cash entries are paused. Withdrawals continue.' });
+    if (owner) notify(db, owner.id, 'security', 'Real balances are short', 'Real balances read ' + usd(v.cents) + '; ' + usd(v.cents + v.shortfall) + ' is required. New grants, prizes, gift cards and cash entries are paused until they cover it. Withdrawals continue.', '/admin/finance#position');
+    f.reserveState.verifiedAlerted = true;
+  } else if (state === 'unverified') {
+    if (was !== undefined && live) {
+      require('./security').logEvent(db, { type: 'finance_holdings_unverified', severity: 'high', detail: 'Real balances could not be verified: ' + String(v?.reason || '').slice(0, 200) + ' The book figures are used until they can.' });
+      if (owner) notify(db, owner.id, 'security', 'Real balances not verified', String(v?.reason || 'Real balances could not be read.').slice(0, 200) + ' The book figures are used until they can be read again.', '/admin/finance#position');
+      f.reserveState.verifiedAlerted = true;
+    }
+  } else if (alerted && owner) notify(db, owner.id, 'security', 'Balances verified again', 'Real balances cover what TokenBlox owes plus the reserve again.', '/admin/finance#position');
   return true;
 }
 
@@ -78,6 +102,19 @@ function open(db, { testOverride = false } = {}) {
   if (s.emergencyPause) return { error: 'Real-money activity is paused.' };
   if (!reserves(db).healthy) return { error: 'Real-money activity is paused while TokenBlox checks its reserves.' };
   if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real-money activity is paused while TokenBlox checks its records.' };
+  return { ok: true };
+}
+// Exits (withdrawal requests, payouts). Normal mode: exactly open(). During the wind-down
+// (lib/financeAdmin.js) players keep getting their money out even when real money, the reserve or
+// a country switch would close new activity: only the emergency pause or a critical integrity
+// issue closes exits, plus what a payout itself needs (payouts set up, finance storage in sync,
+// the owner's two-step codes). (Finance review, October 2026.)
+function exitOpen(db, { testOverride = false } = {}) {
+  if (!fa.windDownOn(db)) return open(db, { testOverride });
+  if (testOverride && process.env.NODE_ENV !== 'production') return { ok: true };
+  if (fa.settings(db).emergencyPause) return { error: 'Real-money activity is paused.' };
+  if ((db.securityState?.lastIssues || []).some((i) => i.severity === 'critical')) return { error: 'Real-money activity is paused while TokenBlox checks its records.' };
+  if (!require('./sandbox').on() && fa.launchChecklist(db).some((c) => ['payouts', 'storage', 'mfa'].includes(c.key) && !c.ok)) return { error: 'Real money is not available.' };
   return { ok: true };
 }
 
@@ -114,6 +151,8 @@ function payoutBlocker(db, w) {
 // Can this player stake `cents` in a cash match? Returns '' or the reason.
 function stakeProblem(db, user, cents, { req = null, testOverride = false, countryChecked = false } = {}) {
   const o = open(db, { testOverride }); if (o.error) return o.error;
+  // A complete, fresh reading of real balances below the requirement pauses new stakes (lib/holdings.js).
+  if (!testOverride && require('./economy').position(db).verified.state === 'short') return 'Cash-prize matches are paused while TokenBlox checks its balances.';
   if (!Number.isSafeInteger(cents) || cents < CASH_MIN_STAKE || cents > CASH_MAX_STAKE) return 'Cash entries are ' + usd(CASH_MIN_STAKE) + ' to ' + usd(CASH_MAX_STAKE) + '.';
   if (!testOverride) { const b = blockers(db, user, 'cash_match', req, { countryChecked }); if (b) return b; if (!require('./terms').accepted(db, user, 'cash')) return 'Accept the cash-prize match terms first (/terms/money/cash).'; }
   const have = cashBalances(db, user.id).available + tokenStakeCents(db, user.id);
@@ -294,7 +333,7 @@ function wMove(w, to, by = null, note = '') {
 const OPEN_W = ['requested', 'pending_review', 'on_hold', 'approved', 'processing', 'unknown'];
 
 function withdrawalProblem(db, user, cents, { req = null, testOverride = false, nowMs = Date.now(), finalSettlement = false } = {}) {
-  const o = open(db, { testOverride }); if (o.error) return o.error;
+  const o = exitOpen(db, { testOverride }); if (o.error) return o.error;
   const s = fa.settings(db);
   const bal = cashBalances(db, user.id);
   if (bal.available < s.withdrawMinCents) return 'You have ' + usd(bal.available) + ' available; the minimum withdrawal is ' + usd(s.withdrawMinCents) + ' (' + usd(s.withdrawMinCents - bal.available) + ' more to go).';
@@ -588,7 +627,7 @@ async function processPayouts(loadDb, saveDb) {
   if (!p || p[1].manual) return;
   const ids = await security.serialize(async () => {
     const db = loadDb();
-    if (open(db).error) return [];
+    if (exitOpen(db).error) return [];
     const ready = fin(db).withdrawals.filter((w) => w.status === 'approved' && !payoutBlocker(db, w));
     for (const w of ready) markProcessing(db, w);
     if (ready.length) saveDb(db);
@@ -686,7 +725,7 @@ function manualAudit(db, actor, action, w, detail, reason = '') {
 function startManualPayout(db, actor, withdrawalId) {
   const c = manualCheck(db, actor, withdrawalId, 'approved'); if (c.error) return c;
   const w = c.w;
-  if (open(db).error) return { error: open(db).error };
+  if (exitOpen(db).error) return { error: exitOpen(db).error };
   const user = (db.users || []).find((u) => u.id === w.userId);
   const anyDest = (user?.payoutDestinations || []).find((d) => d.id === w.destinationId && d.verifiedAt && !d.removedAt);
   if (anyDest?.provider === 'manual_btc') return { error: 'This withdrawal is paid in Bitcoin. Use the Bitcoin payout steps.' };
@@ -943,3 +982,4 @@ function failManualPayout(db, actor, withdrawalId, reason, { cancelTxHash } = {}
 const WATCH_AFTER_REFUND_MS = 30 * 86400000;
 
 module.exports = { reverseSettlement, ownerFinalSettlement, settlementGround, payoutMethods, startManualPayout, confirmManualPayout, failManualPayout, requiredCancelNonce, WATCH_AFTER_REFUND_MS, verifyManualPayouts, applyManualCheck, applyNotSentCheck, notSentWaitMs, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, payoutBlocker, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };
+module.exports.exitOpen = exitOpen; // wind-down exits (finance review, October 2026)

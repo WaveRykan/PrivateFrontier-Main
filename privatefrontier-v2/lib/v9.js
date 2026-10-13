@@ -210,6 +210,7 @@ function expireMatchOffers(db){
 function createMatchOffer(db,old,fromUser,type='rematch'){
   if(!old||old.status!=='settled'||!isCaptain(old,fromUser.id))return {error:'Only a captain from a settled match can send this offer.'};
   if(old.source==='tournament'||old.tournamentId)return {error:'Tournament matches advance the bracket and cannot create rematch or Double offers.'};
+  {const wd=windDownBlock(db);if(wd)return {error:wd};}
   type=type==='double'?'double':'rematch';
   const toUserId=opponentId(old,fromUser.id);
   if(!toUserId)return {error:'The opposing captain could not be found.'};
@@ -240,6 +241,7 @@ function acceptMatchOffer(db,offer,user){
   if(!offer||offer.status!=='pending')return {error:'This offer is no longer pending.'};
   if(offer.toUserId!==user.id)return {error:'This offer is for the opposing captain.'};
   if(offer.expiresAt&&Date.now()>new Date(offer.expiresAt).getTime()){offer.status='expired';offer.expiredAt=now();return {error:'This offer expired.'};}
+  {const wd=windDownBlock(db);if(wd)return {error:wd};}
   const old=db.matches.find(m=>m.id===offer.sourceMatchId);
   const result=buildFollowUpMatch(db,old,{type:offer.type,creatorCaptainId:offer.fromUserId,joinerCaptainId:offer.toUserId,entryCents:Number(offer.entryCents||old?.entryCents||0),offerId:offer.id,actor:user,
     lockedText:(offer.type==='double'?'Double':'Rematch')+' offer accepted. Both captains are locked in; every rostered player must Ready.',notifyText:'Both captains accepted. Complete the ready check.'});
@@ -316,6 +318,7 @@ function voteNextMatch(db,old,user,type,req=null){
   if(!nextMatchOpen(old))return {error:'Rematch and Double are open for 2 minutes after a match. Create a new match instead.'};
   if(isFreeMatch(old)&&type==='double')return {error:'Double is not available in free matches. Pick Rematch.'};
   if(featurePaused(db,'matchCreate'))return {error:'Creating matches is paused for maintenance right now.'};
+  {const wd=windDownBlock(db);if(wd)return {error:wd};}
   const entryCents=nextMatchEntry(old,type);
   if(entryCents>Number(db.settings.maximumEntryCents||100000))return {error:'Double would go over the highest allowed entry ('+money(Number(db.settings.maximumEntryCents||100000))+').'};
   if(!eligibleCompetitiveUser(user,entryCents,db,isCashMatch(old)))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
@@ -393,6 +396,9 @@ function isCashMatch(m){return m?.prizeCurrency==='USD'}
 // Free match: no entry and no prize (no Tokens or money move at all); it still counts for rating,
 // ranks, streaks and history. On unless the owner switches it off (settings.freeMatches=false).
 function isFreeMatch(m){return m?.free===true}
+// Wind-down (lib/financeAdmin.js, owner decision October 2026): no new match of any kind (create,
+// Quick Match, join, Rematch/Double, offers); matches already running finish, settle and refund as usual.
+function windDownBlock(db){return require('./financeAdmin').windDownOn(db)?'TokenBlox is winding down: new matches are closed. Matches already running finish as usual; your balance, withdrawals and refunds are not affected.':'';}
 function freeMatchesOn(db){return db.settings?.freeMatches!==false}
 // What a player can put into a match of this kind.
 function entryBalance(db,userId,cash){if(!cash)return matchBalance(db,userId);const c=require('./cash');return c.cashBalances(db,userId).available+c.tokenStakeCents(db,userId);}
@@ -757,6 +763,7 @@ function staffMatchAction(db,actor,m,action,reason,{extendMinutes=3}={}){
 function createMatch(db,user,raw={},opts={}){
   // opts.testCash (code only, never from a request): lets the unit tests open cash matches while real money is off.
   const testCash=Boolean(opts.testCash)&&process.env.NODE_ENV!=='production';
+  {const wd=windDownBlock(db);if(wd)return {error:wd};}
   const mode=String(raw.mode||'1v1'),region=String(raw.region||user.mainRegion||'EU'),ruleset=String(raw.ruleset||'Standard');
   const ftFormat=require('./score').parseLabel(raw.firstToLabel||raw.firstTo||5);
   const firstTo=ftFormat?ftFormat.firstTo:NaN,firstToLabel=ftFormat?ftFormat.label:'';
@@ -1830,6 +1837,7 @@ async function handle(ctx){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(auth.user.accountStanding==='restricted')return redirect(res,'/matches?msg='+encodeURIComponent('Your account is restricted from joining competitive matches.')),true;
     if(db.settings.maintenance?.enabled||db.settings.maintenance?.matchJoin)return redirect(res,'/matches?msg='+encodeURIComponent('Match joining is temporarily unavailable.')),true;
+    {const wd=windDownBlock(db);if(wd)return redirect(res,'/matches/'+join[1]+'?msg='+encodeURIComponent(wd)),true;}
     const match=db.matches.find(m=>m.id===join[1]);
     if(match?.invitedUserId&&match.invitedUserId!==auth.user.id)return redirect(res,'/matches/'+match.id+'?msg='+encodeURIComponent(match.challenge?'This challenge is only for the player who was challenged.':'This rematch invitation is reserved for the invited opponent.')),true;
     if(!match||match.status!=='waiting')return redirect(res,'/matches?msg='+encodeURIComponent('Match is not available.')),true;

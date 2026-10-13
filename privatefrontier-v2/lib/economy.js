@@ -72,6 +72,12 @@ function position(db, nowMs = Date.now()) {
   out.healthy = out.settled >= out.required;
   out.shortfall = Math.max(0, out.required - out.settled);
   out.netEarned = out.revenueTotal - out.expensesTotal; // estimated profit after recorded costs
+  // Checked against real balances (lib/holdings.js, finance review, October 2026): a complete,
+  // fresh reading can only lower what is available, never raise it above the books. Anything
+  // unverified changes nothing. healthy, shortfall and coverage stay book figures.
+  out.verified = require('./holdings').status(db, out, nowMs);
+  out.countedSettled = ['verified', 'short'].includes(out.verified.state) ? Math.min(out.settled, out.verified.cents) : out.settled;
+  out.available = Math.max(0, out.countedSettled - out.required);
   return out;
 }
 
@@ -91,7 +97,7 @@ function fundingProblemEach(db, amounts, freedCents = 0) {
   const requiredWith = (ob) => Math.ceil(Math.max(0, ob) * p.reservePercent / 100) + p.chargebackReserve;
   const freed = Math.max(0, Number(freedCents) || 0);
   const startOb = Math.max(0, p.obligationsTotal - freed);
-  const available = freed > 0 ? Math.max(0, p.settled - requiredWith(startOb)) : p.available;
+  const available = freed > 0 ? Math.max(0, p.countedSettled - requiredWith(startOb)) : p.available;
   const base = freed > 0 ? requiredWith(startOb) : p.required;
   let ob = startOb, need = 0;
   for (const a of list) { need = Math.max(need, requiredWith(ob) + Math.ceil(a * p.reservePercent / 100) - base); ob += a; }
@@ -109,7 +115,9 @@ const EXPENSE_FOR = { grant: 'expense:owner_grants', tournament: 'expense:tourna
 // restore: puts back a reservation that was released a moment ago in the same step (a refused
 // change), so the business funds check is skipped: that money was already set aside.
 const PAUSED = 'The emergency pause is on, so nothing new can be funded until it ends.';
-function reserve(db, { key, amountCents, from = 'business', actorUserId = null, reason = '', restore = false }) {
+// settles: the reservation pays a promise made earlier (an unpaid old prize, an owner balance
+// adjustment that corrects an existing claim), so the wind-down does not refuse it.
+function reserve(db, { key, amountCents, from = 'business', actorUserId = null, reason = '', restore = false, settles = false }) {
   const amount = Math.round(Number(amountCents));
   if (!Number.isSafeInteger(amount) || amount <= 0) return { error: 'Nothing to set aside.' };
   // The emergency pause stops new value that staff or the owner fund (grants, staff budgets, gift
@@ -117,6 +125,9 @@ function reserve(db, { key, amountCents, from = 'business', actorUserId = null, 
   // (purchase bonuses, referral rewards) carry on (finance review, October 2026).
   if (actorUserId && !restore && require('./financeAdmin').settings(db).emergencyPause) return { error: PAUSED };
   const kind = String(key).split(':')[0];
+  // Wind-down (lib/financeAdmin.js): no new promise is funded. The purchase bonus honours a payment
+  // already made, and a restore puts back money set aside a moment ago (finance review, October 2026).
+  if (!restore && !settles && kind !== 'bonus' && require('./financeAdmin').windDownOn(db)) return { error: require('./financeAdmin').WIND_DOWN };
   const lines = [{ account: 'reserved:' + key, currency: 'USD', amount: -amount }];
   if (from === 'business') {
     const problem = restore ? '' : fundingProblem(db, amount);
@@ -156,6 +167,7 @@ function releaseShares(db, key, limitCents = null) {
 function reserveProblem(db, { amountCents, from = 'business', releasing = null }) {
   const amount = Math.round(Number(amountCents));
   if (!Number.isSafeInteger(amount) || amount <= 0) return 'Nothing to set aside.';
+  if (require('./financeAdmin').windDownOn(db)) return require('./financeAdmin').WIND_DOWN;
   const back = releasing ? releaseShares(db, releasing) : [];
   const returned = (source) => back.filter((s) => s.from === source).reduce((sum, s) => sum + s.amountCents, 0);
   if (from === 'business') return fundingProblem(db, amount, returned('business'));
@@ -390,6 +402,78 @@ function backingIssues(db) {
   }
   return issues;
 }
+// ---------------- claims: who is owed what (finance review, October 2026) ----------------
+// Every obligation account in the journal, split per player (directly, or through the records of
+// pooled accounts), then non-player earmarks (prizes, budgets, taxes, payables), then whatever no
+// record explains. `difference` = obligations − players − earmarks: 0 when every dollar owed is
+// explained by a player's claim or an earmark (it equals the unattributed total otherwise). owedToTokenblox (open exposures, unsettled receivables) is outside the journal and
+// is only shown next to each claim.
+const CLAIM_COLS = ['backedTokens', 'cashAvailable', 'cashHold', 'cashWithdrawal', 'escrow', 'payoutInFlight', 'giftCards', 'paidNotDelivered', 'grantsWaiting'];
+function playerClaims(db, nowMs = Date.now()) {
+  const finance = require('./finance'), b = journal.balances(db, 'USD'), f = db.finance || {};
+  const rows = new Map(), earmarks = {}, unattributed = {};
+  const row = (uid) => { if (!rows.has(uid)) rows.set(uid, Object.fromEntries([...CLAIM_COLS, 'owedToTokenblox'].map((k) => [k, 0]))); return rows.get(uid); };
+  const loose = (acc, v) => { if (v) unattributed[acc] = (unattributed[acc] || 0) + v; };
+  const matches = new Map((db.matches || []).map((x) => [x.id, x]));
+  const shop = new Map(sales(db).map((x) => [x.id, x]));
+  const orders = new Map((f.orders || []).map((x) => [x.id, x]));
+  const grants = new Map((f.grants || []).map((x) => [x.id, x]));
+  let m;
+  for (const [acc, v0] of Object.entries(b)) {
+    const v = -v0; // obligations are negative in the journal
+    if (!v || !OBLIGATIONS.some(([, re]) => re.test(acc))) continue;
+    if ((m = /^player:(.+):token_backing$/.exec(acc))) row(m[1]).backedTokens += v;
+    else if ((m = /^player:(.+):cash:(available|hold|withdrawal)$/.exec(acc))) row(m[1])['cash' + m[2][0].toUpperCase() + m[2].slice(1)] += v;
+    else if ((m = /^match:(.+):escrow$/.exec(acc))) {
+      let split = 0;
+      for (const [uid, st] of Object.entries(matches.get(m[1])?.cashStakes || {})) { const c = Number(st?.totalCents || 0); row(uid).escrow += c; split += c; }
+      loose(acc, v - split);
+    } else if (acc === 'payout:in_flight') {
+      let split = 0;
+      for (const w of (f.withdrawals || []).filter((x) => ['processing', 'unknown'].includes(x.status))) { row(w.userId).payoutInFlight += Number(w.amountCents || 0); split += Number(w.amountCents || 0); }
+      loose(acc, v - split);
+    } else if ((m = /^giftcard:(.+):backing$/.exec(acc))) { const o = orders.get(m[1]); if (o) row(o.userId).giftCards += v; else loose(acc, v); }
+    else if ((m = /^deferred:sale:(.+)$/.exec(acc))) { const o = shop.get(m[1]); if (o) row(o.userId).paidNotDelivered += v; else loose(acc, v); }
+    else if ((m = /^reserved:grant:(.+)$/.exec(acc))) { const g = grants.get(m[1]); if (g && g.status === 'waiting') row(g.recipientId).grantsWaiting += v; else loose(acc, v); }
+    else if (acc.startsWith('reserved:')) earmarks['reserved:' + acc.split(':')[1]] = (earmarks['reserved:' + acc.split(':')[1]] || 0) + v;
+    else if (acc.startsWith('tax:')) earmarks.tax = (earmarks.tax || 0) + v;
+    else if (acc.startsWith('payable:')) earmarks.payable = (earmarks.payable || 0) + v;
+    else loose(acc, v);
+  }
+  // Owed TO TokenBlox (not in the journal): open exposures and unsettled receivables.
+  const payments = require('./payments');
+  for (const x of f.exposures || []) { const t = payments.exposureOpenTokens(x); if (t > 0) row(x.userId).owedToTokenblox += finance.backingOf(db, t); }
+  for (const rc of f.receivables || []) if (!rc.settledAt && Number(rc.amountCents) > 0) row(rc.userId).owedToTokenblox += finance.backingOf(db, Number(rc.amountCents));
+  const out = [...rows.entries()].map(([userId, r]) => { const total = CLAIM_COLS.reduce((a, k) => a + r[k], 0); return { userId, ...r, total, net: total - r.owedToTokenblox }; });
+  const sum = (o) => Object.values(o).reduce((a, x) => a + x, 0);
+  const playersTotal = out.reduce((a, r) => a + r.total, 0), earmarksTotal = sum(earmarks), unattributedTotal = sum(unattributed);
+  const obligationsTotal = position(db, nowMs).obligationsTotal;
+  return { rows: out, playersTotal, earmarks, earmarksTotal, unattributed, unattributedTotal, obligationsTotal, difference: obligationsTotal - playersTotal - earmarksTotal };
+}
+// The pooled accounts must match their records (finance review, October 2026): escrow against the
+// match's recorded stakes, payouts in flight against the payouts being sent, Real Money on hold
+// against the open holds. Severity high: the owner is alerted; nothing freezes (cash.open closes
+// only on a critical issue).
+function claimIssues(db) {
+  const b = journal.balances(db, 'USD'), f = db.finance || {}, issues = [];
+  const ids = new Set();
+  for (const mt of db.matches || []) {
+    ids.add(mt.id);
+    if (mt.prizeCurrency !== 'USD') continue;
+    const have = -(b['match:' + mt.id + ':escrow'] || 0);
+    const want = mt.cashSettledAt || mt.cashRefundedAt ? 0 : Object.values(mt.cashStakes || {}).reduce((a, x) => a + Number(x?.totalCents || 0), 0);
+    if (have !== want) issues.push({ key: 'escrow_mismatch:' + mt.id, severity: 'high', text: 'Cash match ' + mt.id + ' holds ' + usd(have) + ' in escrow but its recorded stakes are ' + usd(want) + '.' });
+  }
+  for (const [acc, v] of Object.entries(b)) { const mm = /^match:(.+):escrow$/.exec(acc); if (mm && v && !ids.has(mm[1])) issues.push({ key: 'escrow_mismatch:' + mm[1], severity: 'high', text: usd(-v) + ' is in escrow for a match that does not exist (' + mm[1] + ').' }); }
+  const inFlight = -(b['payout:in_flight'] || 0);
+  const sent = (f.withdrawals || []).filter((x) => ['processing', 'unknown'].includes(x.status)).reduce((a, x) => a + Number(x.amountCents || 0), 0);
+  if (inFlight !== sent) issues.push({ key: 'payout_in_flight_mismatch', severity: 'high', text: usd(inFlight) + ' is recorded as payouts in flight but the payouts being sent add up to ' + usd(sent) + '.' });
+  const held = new Map(), acct = new Map();
+  for (const h of f.cashHolds || []) if (!h.releasedAt) held.set(h.userId, (held.get(h.userId) || 0) + Number(h.amountCents || 0));
+  for (const [acc, v] of Object.entries(b)) { const mm = /^player:(.+):cash:hold$/.exec(acc); if (mm && v) acct.set(mm[1], -v); }
+  for (const uid of new Set([...held.keys(), ...acct.keys()])) if ((held.get(uid) || 0) !== (acct.get(uid) || 0)) issues.push({ key: 'cash_hold_mismatch:' + uid, severity: 'high', text: 'A player has ' + usd(acct.get(uid) || 0) + ' Real Money on hold but open holds add up to ' + usd(held.get(uid) || 0) + '.' });
+  return issues;
+}
 // Legacy Tokens can only shrink: their total may never rise above what existed when the backed
 // economy started (recorded once in settings.finance.legacyBaseline).
 // Legacy Tokens players hold, counting what is locked in unfinished matches as still theirs (so
@@ -503,4 +587,4 @@ function checkPriceProfitability(db) {
   return est;
 }
 
-module.exports = { shareOf, recordOrderMargin, marginEstimates, actualMargins, alertOwners, checkPriceProfitability, recognizeSale: recognize, OBLIGATIONS, position, fundingProblem, fundingProblemEach, reservedLeft, reserve, release, releaseShares, reserveProblem, payFromReserve, sales, sell, recognizeDue, refundSale, completeHeld, releaseHeld, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };
+module.exports = { shareOf, recordOrderMargin, marginEstimates, actualMargins, alertOwners, checkPriceProfitability, recognizeSale: recognize, OBLIGATIONS, position, playerClaims, claimIssues, CLAIM_COLS, fundingProblem, fundingProblemEach, reservedLeft, reserve, release, releaseShares, reserveProblem, payFromReserve, sales, sell, recognizeDue, refundSale, completeHeld, releaseHeld, cashAvailable, taxRules, taxFor, withholdingFor, purchaseFee, withdrawalQuote, feeEstimate, backingIssues, legacyTotal, ensureLegacyBaseline, legacyIssues, usd };
