@@ -31,7 +31,17 @@ function cryptoPanel(order) {
       ${order.status === 'created' && !order.abandonedAt && !p.txnId ? `<p><a class="button primary" href="/wallet/orders/${esc(order.id)}/pay">Continue to Plisio to pay in ${esc(k.label || 'crypto')}</a></p>` : ''}
       ${open ? `<p><a class="button primary" href="${esc(open)}" rel="noopener">Open the Plisio payment page</a></p>` : ''}
       <p class="muted">Send exactly the amount Plisio shows, on the ${esc(k.network || 'shown')} network only. A payment that is short is not accepted (the invoice expires and the money is returned by hand). Tokens are added once Plisio confirms the payment to TokenBlox, not when you return to this page.</p>
-      ${p.review ? `<p class="error">${esc('Under review: ' + p.review)}</p>` : ''}`;
+      ${p.review ? `<p class="error">${esc('Under review: ' + p.review)}</p>` : ''}
+      ${owedText(order, k)}`;
+}
+// Crypto that Plisio received for the order but that was not added as Tokens (lib/plisio.js
+// owedBack): what the player is told. It is returned by hand, never automatically.
+function owedText(order, k) {
+  return require('./plisio').owedOf(order).filter((x) => x.status !== 'applied').map((x) => {
+    const what = x.amount + ' ' + x.coin;
+    if (x.status === 'returned') return `<p>${esc(what + ' that was not used for this order was returned to you')} (${base.localTime(x.returned.at, 'datetime')}${esc(', transaction ' + x.returned.txid)}).</p>`;
+    return `<p class="error">${esc(what + ' that Plisio received for this order was not added as Tokens (' + (require('./plisio').OWED_KINDS[x.kind] || 'not used for the order') + '). It is recorded as owed back to you and is returned by hand, not automatically: contact Support with order ' + order.id + ' and an address of your own on the ' + (x.coin === k.psys ? k.network : 'network you paid on') + ' to receive it.')}</p>`;
+  }).join('');
 }
 
 function orderPage(db, user, order, message = '') {

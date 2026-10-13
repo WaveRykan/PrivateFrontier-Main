@@ -312,6 +312,7 @@ function plisioPanel(db, owner, off) {
     ['At Plisio now (Plisio\'s balances at its USD price)', checked],
     ['Settled money counted at Plisio', esc(v.countedCents === null ? '—' : usd(v.countedCents))],
     ['Confirmed payments waiting to settle', esc(v.waitingCount ? v.waitingCount + ' (' + usd(v.waitingCents) + ')' : 'None')],
+    ['Owed back to payers (open; not counted as part of Plisio\'s balance)', esc(v.owedTotals.length ? v.owedTotals.join(' · ') : 'None')],
     ['Plisio money settled in the books (at Plisio or withdrawn)', esc(usd(v.settledBookedCents))]
   ];
   const form = (o, action, label, tone, extra = '') => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(o.id)}/${action}">${extra}<input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="${tone} small" type="submit"${off}>${esc(label)}</button></form>` : '';
@@ -327,15 +328,22 @@ function plisioPanel(db, owner, off) {
     const st = v.stopped.find((x) => x.order === o)?.why;
     const out = [];
     if (st === 'fee') out.push(form(o, 'fee', 'Record fee', 'secondary', feeField));
-    if (st === 'blocked') out.push(form(o, 'allow', 'Allow settling', 'secondary'));
+    if (st === 'blocked' || st === 'review') out.push(form(o, 'allow', 'Allow settling', 'secondary'));
     if (o.status === 'captured' && !st && v.shortfallOrderId === o.id && !o.plisio.withdrawnConfirmed) out.push(form(o, 'withdrawn', 'I withdrew it: settle', 'secondary'));
     out.push(form(o, 'refund', 'Record refund made in Plisio', 'danger'));
     return out.join('');
   };
   const orderRows = v.refundable.map((o) => `<tr><td>${esc(o.id)}</td><td>${esc(usd(Number(o.totalCents || o.priceCents)))} · ${esc(o.cryptoCoin || '')}</td><td>${t(o.createdAt)}</td><td>${esc(state(o))}</td><td>${actions(o)}</td></tr>`).join('');
+  // Money owed back to payers: never credited; the owner returns it by hand and records it here.
+  const txPattern = (c) => c === 'BTC' ? '[0-9a-fA-F]{64}' : c === 'USDT' ? '0x[0-9a-fA-F]{64}' : '(0x)?[0-9a-fA-F]{64}';
+  const returnedForm = (r) => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(r.order.id)}/returned" data-confirm="Record that you returned ${esc(r.owed.amount + ' ' + r.owed.coin)} to the payer of order ${esc(r.order.id)}?"><input type="hidden" name="owed" value="${esc(r.owed.id)}"><input name="txid" placeholder="Return transaction" pattern="${txPattern(r.owed.coin)}" required aria-label="Return transaction id"${off}><input name="reason" placeholder="What you returned, to which address" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="secondary small" type="submit"${off}>Record returned</button></form>` : '';
+  const owedState = (x) => x.status === 'returned' ? 'Returned · ' + x.returned.txid.slice(0, 12) + '…' : x.status === 'applied' ? 'Used for the order' : 'Open';
+  const owedRows = [...v.owedOpen, ...v.owedDone].map((r) => `<tr><td>${esc(r.order.id)}</td><td>@${esc(player(db, r.order.userId)?.username || '?')}</td><td>${esc(r.owed.amount + ' ' + r.owed.coin)}</td><td>${esc((plisio.OWED_KINDS[r.owed.kind] || r.owed.kind) + ' · invoice ' + r.owed.txnId)}</td><td>${t(r.owed.recordedAt)}</td><td>${esc(owedState(r.owed))}</td><td>${r.owed.status === 'open' ? returnedForm(r) : ''}</td></tr>`).join('');
   return `<section class="panel" id="plisio-settlement"><div class="panel-head"><div><h3>Plisio settlement</h3><span>A confirmed crypto payment counts as settled while the settled money left at Plisio stays within your limit and Plisio's balance still holds it. Withdraw at most the settled money counted at Plisio; waiting payments then settle oldest first. If you refund a payment in Plisio, record it here: its Tokens are taken back (spent Tokens become a debt with a payment hold).</span></div></div>
       <div class="table-wrap"><table class="sec-table"><tbody>${rows.map(([a, b]) => `<tr><th>${esc(a)}</th><td>${b}</td></tr>`).join('')}</tbody></table></div>
-      ${orderRows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>State</th><th></th></tr></thead><tbody>${orderRows}</tbody></table></div>` : ''}</section>`;
+      ${orderRows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>State</th><th></th></tr></thead><tbody>${orderRows}</tbody></table></div>` : ''}
+      ${owedRows ? `<div class="panel-head" id="plisio-owed"><div><h3>Owed back to payers</h3><span>Crypto Plisio received that was not added as Tokens (more than the invoice, short, late, paid twice or to another invoice). It is never credited. Check it in Plisio, return it by hand to an address the payer gives Support, then record the return here. Open amounts are not counted as part of Plisio's balance.</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Player</th><th>Amount</th><th>Why</th><th>Recorded</th><th>State</th><th></th></tr></thead><tbody>${owedRows}</tbody></table></div>` : ''}</section>`;
 }
 
 // Open payment holds (all, or one player's) with what each still protects. The owner lifts one
