@@ -107,8 +107,12 @@ function invariants(db) {
   const msgs = [];
   for (const r of db.supportRequests || []) for (const m of r.messages || []) msgs.push([m.discordMessageId || null, r.id]);
   dupes('one stored copy per Discord message', msgs);
-  const overfull = (db.tournaments || []).filter((t) => Number(t.maxPlayers) > 0 && (t.playerIds || []).length > Number(t.maxPlayers));
-  out.push({ rule: 'tournament never over capacity', violations: overfull.length, examples: overfull.slice(0, 5).map((t) => ({ value: (t.playerIds || []).length + ' > ' + t.maxPlayers, records: [t.id] })) });
+  // A slot is an entry (a player in 1v1, a team in 2v2). A no-show replaced by a reserve and a
+  // withdrawn entry no longer hold one (the same count late joins use).
+  const cap = (t) => Number(t.maxEntrants || t.maxPlayers) || 0;
+  const used = (t) => (Array.isArray(t.entrants) && t.entrants.length ? t.entrants.filter((e) => !['withdrawn', 'no_show'].includes(String(e.status))).length : (t.mode === '2v2' ? (t.teamIds || []) : (t.playerIds || [])).length);
+  const overfull = (db.tournaments || []).filter((t) => cap(t) > 0 && used(t) > cap(t));
+  out.push({ rule: 'tournament never over capacity', violations: overfull.length, examples: overfull.slice(0, 5).map((t) => ({ value: used(t) + ' > ' + cap(t), records: [t.id] })) });
   const twice = (db.tournaments || []).filter((t) => new Set(t.playerIds || []).size !== (t.playerIds || []).length);
   out.push({ rule: 'nobody registered twice in a tournament', violations: twice.length, examples: twice.slice(0, 5).map((t) => ({ value: 'duplicate player', records: [t.id] })) });
   return out;

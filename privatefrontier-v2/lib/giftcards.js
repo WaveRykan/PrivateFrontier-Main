@@ -52,6 +52,10 @@ function decryptCode(blob) {
   } catch { return null; }
 }
 
+// The readable code of a staff/owner card: the old plain field, or the encrypted copy (S1,
+// security review, October 2026). Only the owner and the card's creator are ever shown it.
+function codeOf(card) { return card ? (card.code || decryptCode(card.codeEnc) || '') : ''; }
+
 function maskCode(code = '') {
   const clean = String(code || '');
   return clean.length <= 4 ? clean : '••••' + clean.slice(-4);
@@ -114,13 +118,16 @@ function createGiftCards(db, admin, input = {}, nowMs = Date.now()) {
   // sum of those per-card amounts: a batch is made in full or not at all.
   { const problem = fundFrom === 'business' ? require('./economy').fundingProblemEach(db, Array(quantity).fill(amountCents * maxRedemptions)) : (require('./economy').reservedLeft(db, fundFrom) < amountCents * maxRedemptions * quantity ? 'Your funded staff budget is too small for these cards.' : '');
     if (problem) return { error: 'Gift cards must be funded before they are created. ' + problem }; }
-  const cards = [];
+  const cards = [], codes = [];
+  // With a permanent key the code is stored only as a keyed hash plus an encrypted copy, like paid
+  // and reseller cards; without one (dev/tests) it stays plain and the tick seals it later.
+  const seal = Boolean(encryptCode('TEST'));
   for (let i = 0; i < quantity; i++) {
     let code = customCode || generateCode();
     while (!customCode && findGiftCard(db, code)) code = generateCode();
     const card = {
       id: id('gft'),
-      code,
+      ...(seal ? { codeHash: hashCode(code), codeEnc: encryptCode(code), last4: String(code).slice(-4) } : { code }),
       amountCents,
       maxRedemptions,
       redemptions: [],
@@ -143,7 +150,7 @@ function createGiftCards(db, admin, input = {}, nowMs = Date.now()) {
     }
     card.fundedFrom = fundFrom;
     db.giftCards.push(card);
-    cards.push(card);
+    cards.push(card); codes.push(code);
   }
   audit(db, {
     actorUserId: admin.id,
@@ -153,7 +160,24 @@ function createGiftCards(db, admin, input = {}, nowMs = Date.now()) {
     after: { quantity, amountCents, maxRedemptions, expiresAt, label: label || null, custom: Boolean(customCode), fundedFrom: fundFrom },
     reason
   });
-  return { cards };
+  return { cards, codes };
+}
+
+// Tick job: older staff/owner cards still hold their code in plain text. Each one gets a keyed hash
+// and an encrypted copy, and the plain code is removed only after both read back correctly, so no
+// card is ever lost. Without a permanent key nothing changes. Returns how many were sealed.
+function sealPlainCodes(db) {
+  if (!encryptCode('TEST')) return 0;
+  let n = 0;
+  for (const card of db.giftCards || []) {
+    if (!card || !card.code || card.paid || card.inventory) continue;
+    const code = String(card.code), codeHash = hashCode(code), codeEnc = encryptCode(code);
+    if (!codeEnc || decryptCode(codeEnc) !== code || hashCode(normalizeCode(code)) !== codeHash) continue;
+    Object.assign(card, { codeHash, codeEnc, last4: card.last4 || code.slice(-4) });
+    delete card.code;
+    n++;
+  }
+  return n;
 }
 
 function staffLimitProblem(db, staff, totalCents, nowMs = Date.now()) {
@@ -210,7 +234,7 @@ function redeemGiftCard(db, user, input, nowMs = Date.now()) {
     // Staff-made cards pay out of the money set aside when they were made; a card from before
     // the backed economy has nothing set aside and cannot be redeemed any more (it never
     // creates unbacked Tokens). The key makes a second credit impossible.
-    const paid = require('./economy').payFromReserve(db, 'giftcard:' + card.id, { userId: user.id, amountCents: card.amountCents, type: 'gift_card_redeem', fundingRef: 'giftcard:' + card.id, idemKey: 'giftcard:' + card.id + ':' + user.id, note: 'Gift card ' + maskCode(card.code) + ' redeemed' });
+    const paid = require('./economy').payFromReserve(db, 'giftcard:' + card.id, { userId: user.id, amountCents: card.amountCents, type: 'gift_card_redeem', fundingRef: 'giftcard:' + card.id, idemKey: 'giftcard:' + card.id + ':' + user.id, note: 'Gift card ••••' + (card.last4 || String(card.code || '').slice(-4)) + ' redeemed' });
     if (paid.error) return { error: 'This gift card is not funded, so it cannot be redeemed. Contact support.' };
     tx = paid.transaction;
   }
@@ -286,14 +310,15 @@ function setGiftCardDisabled(db, admin, cardId, disabled, reason = '') {
     }
     if (card.paid && Number(card.extraCents) > 0 && !(card.redemptions || []).length) {
       const left = require('./finance').backingOf(db, Number(card.extraCents)) - Math.max(0, require('./economy').reservedLeft(db, 'giftcard:' + card.id));
-      const held = left > 0 ? require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: left, from: 'business', actorUserId: admin.id, reason: 'Paid gift card enabled again (extra value)' }) : { ok: true };
+      const held = left > 0 ? require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: left, from: 'business', actorUserId: admin.id, reason: 'Paid gift card enabled again (extra value)', settles: true }) /* a card the buyer already paid for (wind-down) */ : { ok: true };
       if (held.error) return { error: 'The card\'s extra value needs funding again first. ' + held.error };
     }
     card.disabledAt = null;
     card.disabledByUserId = null;
     card.disabledReason = null;
   }
-  audit(db, { actorUserId: admin.id, action: disabled ? 'gift_card_disabled' : 'gift_card_enabled', targetType: 'gift_card', targetId: card.id, after: { reason: cleanReason || null } });
+  // The reason is kept on the row itself (Owner window search) with what is now set aside (audit review, October 2026).
+  audit(db, { actorUserId: admin.id, action: disabled ? 'gift_card_disabled' : 'gift_card_enabled', targetType: 'gift_card', targetId: card.id, after: { reason: cleanReason || null, reservedCents: Math.max(0, require('./economy').reservedLeft(db, 'giftcard:' + card.id)) }, reason: cleanReason || null });
   return { card };
 }
 
@@ -411,6 +436,8 @@ module.exports = {
   addExtraValue,
   OVERRIDE_TEXT,
   maskCode,
+  codeOf,
+  sealPlainCodes,
   giftCardStatus,
   findGiftCard,
   createGiftCards,

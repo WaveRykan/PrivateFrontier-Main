@@ -162,7 +162,7 @@ function legacyTemplateForm(template = {}) {
     firstTo: String(template.firstTo || 5), maxEntrants: String(template.maxEntrants || 16), prizeTokens: String(template.prizeTokens || 0),
     seeding: template.seeding || 'registration', checkInRequired: template.checkInRequired ? '1' : '', checkInLeadMinutes: String(template.checkInLeadMinutes || 15),
     spectatorVisible: template.spectatorVisible ? '1' : '', swissRounds: String(template.swissRounds || 4), openDurationMinutes: String(template.openDurationMinutes ?? 60),
-    maxOpponentRepeats: String(template.maxOpponentRepeats || 2), repeatCooldownMinutes: String(template.repeatCooldownMinutes || 10),
+    maxOpponentRepeats: String(template.maxOpponentRepeats || 2), repeatCooldownMinutes: String(template.repeatCooldownMinutes ?? 10),
     pointsPerWin: String(template.pointsPerWin ?? 3), pointsPerLoss: String(template.pointsPerLoss ?? 0), groupSize: String(template.groupSize || 4),
     advancePerGroup: String(template.advancePerGroup || 2), noShowForfeit: '1', readyMinutes: '10', lateJoinMinutes: '10'
   };

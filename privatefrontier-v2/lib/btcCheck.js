@@ -138,6 +138,29 @@ const api = (url, opts = {}) => ({
   }
 });
 const TXID = /^[0-9a-f]{64}$/;
+// Confirmed satoshis at `addresses`: for the check of real balances against the books
+// (lib/holdings.js, finance review, October 2026). Both APIs must answer and the lower total
+// counts; coins not confirmed yet never count.
+async function confirmedSats(addresses, { fetchImpl = globalThis.fetch } = {}) {
+  const urls = apiUrls();
+  if (!urls.every(urlOk) || urls[0] === urls[1]) throw new Error('BTC_API_URL and BTC_API_URL_2 are not set up.');
+  const totals = [];
+  for (const url of urls) {
+    let sum = 0;
+    for (const a of addresses) {
+      const list = await api(url, { fetchImpl }).utxos(a);
+      if (!Array.isArray(list)) throw new Error('the Bitcoin API gave no coin list');
+      for (const u of list) {
+        if (!u?.status?.confirmed) continue;
+        if (!Number.isSafeInteger(u.value) || u.value < 0) throw new Error('the Bitcoin API gave an unreadable amount');
+        sum += u.value;
+      }
+    }
+    totals.push(sum);
+  }
+  return Math.min(...totals);
+}
+
 
 // ---------------- checks (pure: the job gathers the answers, these decide) ----------------
 const outpoint = (v) => v.txid + ':' + v.vout;
@@ -213,4 +236,4 @@ function exactAmountTo(histories, playerAddress, satsList, sinceMs) {
   return [...seen.values()];
 }
 
-module.exports = { unexplained, exactAmountTo, configured, enabled, setupProblem, apiUrls, fromAddresses, minConfirmations, MIN_CONFIRMATIONS, priceSources, PRICE_SOURCES, sourceUrl, maxSpreadBps, rateLockMs, refreshPrice, price, setPriceForTests, PRICE_FRESH_MS, api, TXID, checkClaim, transfersTo, sameTx, outpoint };
+module.exports = { confirmedSats, unexplained, exactAmountTo, configured, enabled, setupProblem, apiUrls, fromAddresses, minConfirmations, MIN_CONFIRMATIONS, priceSources, PRICE_SOURCES, sourceUrl, maxSpreadBps, rateLockMs, refreshPrice, price, setPriceForTests, PRICE_FRESH_MS, api, TXID, checkClaim, transfersTo, sameTx, outpoint };

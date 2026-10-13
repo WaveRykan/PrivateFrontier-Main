@@ -26,6 +26,9 @@ function financePage(db, user, session, message = '') {
   const ready = checklist.every((c) => c.ok);
   const live = fa.realMoneyActive(db);
   const salesList = fa.tokenSalesChecklist(db), salesReady = salesList.every((c) => c.ok), salesOn = fa.tokenSalesActive(db);
+  // The Token sales switch as it works now (with real money on it is on until "Stop" is pressed).
+  const salesSwitch = live ? (s.tokenSalesChangedAt ? Boolean(s.tokenSalesEnabled) : true) : Boolean(s.tokenSalesEnabled);
+  const verified = require('./economy').position(db).verified, moneyLive = !require('./sandbox').on() && Boolean(s.realMoneyEnabled || s.tokenSalesEnabled);
   const lock = owner && mfaFresh ? '' : ' disabled';
   const stat = (label, value, sub, tone = '') => `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></article>`;
   const sources = fa.fundingSources(db);
@@ -76,6 +79,8 @@ function financePage(db, user, session, message = '') {
     <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Finance</h1><p class="muted">Financial settings, the real-money switch, grants and staff budgets. Every change needs the owner and a two-step code.</p></div>${owner ? '<a class="button secondary small" href="/admin/finance/players">Players &amp; Bonus Tokens</a>' : ''}</section>
     ${base.adminNav('finance', db, user)}
     ${s.emergencyPause ? '<section class="sec-alert" role="alert"><b>Real-money activity is paused.</b><span>New Token sales, cash matches, funded promotions and payouts are stopped. Balances and records are untouched.</span></section>' : ''}
+    ${s.windDown ? `<section class="sec-alert" role="alert"><b>Winding down since ${t(s.windDownSince, 'datetime')}.</b><span>Nothing new can be bought, staked or funded. Withdrawals, payouts, refunds and settlements continue.</span></section>` : ''}
+    ${verified.state === 'short' ? `<section class="sec-alert" role="alert"><b>Real balances are SHORT by ${usd(verified.shortfall)}.</b><span>New grants, prizes, gift cards, staff budgets and cash entries are paused until they cover what is owed plus the reserve. Withdrawals continue. See <a href="#position">Business money</a>.</span></section>` : verified.state === 'unverified' && moneyLive ? `<section class="sec-alert" role="alert"><b>Real balances are not verified.</b><span>${esc(verified.reason)} Book figures are used; nothing unverified is counted. See <a href="#position">Business money</a>.</span></section>` : ''}
     <section class="admin-command-stats sec-stats">
       ${stat('REAL MONEY', live ? 'On' : 'Off', ready ? 'all launch conditions met' : checklist.filter((c) => !c.ok).length + ' launch conditions open', live ? 'warn' : 'good')}
       ${stat('TOKEN SALES', salesOn ? 'On' : 'Off', '1 Token = $1 · ' + (salesOn ? 'players can buy' : salesList.filter((c) => !c.ok).length + ' conditions open'), salesOn ? 'good' : '')}
@@ -90,9 +95,10 @@ function financePage(db, user, session, message = '') {
     <section class="panel" id="token-sales"><div class="panel-head"><div><h3>Token sales: conditions</h3><span>Buying Tokens and paid gift cards for real money. Separate from cash-prize matches and withdrawals, which stay off until the full launch conditions above are met.</span></div><span class="pill ${salesOn ? 'good' : ''}">${salesOn ? 'On' : 'Off'}</span></div><div class="panel-body">
       <ul class="fin-checklist">${salesList.map((c) => `<li class="${c.ok ? 'ok' : 'todo'}"><span aria-hidden="true">${c.ok ? '✓' : '✕'}</span>${esc(c.label)}</li>`).join('')}</ul>
       ${owner ? `
-      <form method="post" action="/admin/finance/token-sales" data-confirm="${s.tokenSalesEnabled ? 'Stop Token sales?' : 'Start selling Tokens for real money?'}" class="fin-stack"><input type="hidden" name="tokenSalesEnabled" value="${s.tokenSalesEnabled ? '0' : '1'}"><button class="${s.tokenSalesEnabled ? 'danger' : 'primary'}" type="submit"${lock}${!s.tokenSalesEnabled && !salesReady ? ' disabled title="Every condition must be met first"' : ''}>${s.tokenSalesEnabled ? 'Stop Token sales' : 'Start Token sales'}</button></form>` : ''}
+      <form method="post" action="/admin/finance/token-sales" data-confirm="${salesSwitch ? 'Stop Token sales?' : 'Start selling Tokens for real money?'}" class="fin-stack"><input type="hidden" name="tokenSalesEnabled" value="${salesSwitch ? '0' : '1'}"><button class="${salesSwitch ? 'danger' : 'primary'}" type="submit"${lock}${!salesSwitch && !salesReady && !live ? ' disabled title="Every condition must be met first"' : ''}>${salesSwitch ? 'Stop Token sales' : 'Start Token sales'}</button></form>` : ''}
     </div></section>
     ${owner ? `<section class="panel" id="pause"><div class="panel-head"><div><h3>Emergency pause</h3><span>Stops new Token sales, cash matches, withdrawal requests and payouts, and any new value staff or you fund (grants, staff budgets, gift cards, giveaways, tournament prizes) at once. Nothing is deleted: prizes and gift cards already funded are still paid, and refunds keep working. Tips and other Token moves have their own switches in Admin → Platform (maintenance).</span></div></div><div class="panel-body"><form method="post" action="/admin/finance/pause" class="fin-inline" data-confirm="${s.emergencyPause ? 'Resume real-money activity?' : 'Pause all new real-money activity now?'}" data-confirm-tone="danger"><input type="hidden" name="paused" value="${s.emergencyPause ? '0' : '1'}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required${lock}><button class="${s.emergencyPause ? 'primary' : 'danger'}" type="submit"${lock}>${s.emergencyPause ? 'Resume' : 'Pause now'}</button></form></div></section>` : ''}
+    ${owner ? `<section class="panel" id="wind-down"><div class="panel-head"><div><h3>Wind-down (shutdown mode)</h3><span>Stops everything new: Token purchases and Plisio invoices, paid gift cards, every new match (create, join, Rematch/Double, offers), tournament registration and check-in, grants and staff budgets (balance adjustments still work), new gift cards and giveaways, referral rewards, Shop &amp; VIP, tips and Token requests. Keeps working: withdrawals and payouts (even with real money switched off, a country closed or the reserve short), every refund, matches and tournaments already running, appeals, gift card redemption and the gift card store. Only the emergency pause or a critical integrity issue stops withdrawals.</span></div><span class="pill ${s.windDown ? 'good' : ''}">${s.windDown ? 'On' : 'Off'}</span></div><div class="panel-body"><form method="post" action="/admin/finance/wind-down" class="fin-inline" data-confirm="${s.windDown ? 'End the wind-down and reopen new activity?' : 'Start the wind-down? Nothing new can be bought, staked or funded until it ends.'}" data-confirm-tone="danger"><input type="hidden" name="on" value="${s.windDown ? '0' : '1'}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required${lock}><button class="${s.windDown ? 'primary' : 'danger'}" type="submit"${lock}>${s.windDown ? 'End wind-down' : 'Start wind-down'}</button></form></div></section>` : ''}
     <section class="panel" id="settings"><div class="panel-head"><div><h3>Financial settings</h3><span>Limits for withdrawals, holds, reserves and owner safety. Saved values apply to new actions.</span></div></div><div class="panel-body">${settingsForm}</div></section>
     ${positionPanel(db, owner, lock)}
     ${sandboxPanel(db, owner, lock)}
@@ -124,10 +130,39 @@ function positionPanel(db, owner, lock) {
   const rev = Object.entries(p.revenue).filter(([, v]) => v).map(([k, v]) => `<tr><td>${esc(k.replace(/_/g, ' '))}</td><td>${usd(v)}</td></tr>`).join('') || '<tr><td colspan="2" class="sec-empty">No revenue yet.</td></tr>';
   const exp = Object.entries(p.expenses).filter(([, v]) => v).map(([k, v]) => `<tr><td>${esc(k.replace(/_/g, ' '))}</td><td>${usd(v)}</td></tr>`).join('') || '<tr><td colspan="2" class="sec-empty">No costs yet.</td></tr>';
   return `<section class="panel" id="position"><div class="panel-head"><div><h3>Business money and player money</h3><span>Settled money must cover everything owed × ${p.reservePercent}% plus the chargeback reserve. Only what is left is available to the business.</span></div></div><div class="panel-body">
-    <div class="fin-grid" style="--cols:4"><div><b>${usd(p.settled)}</b><small>Settled money</small></div><div><b>${usd(p.clearing)}</b><small>Still clearing (not counted)</small></div><div><b>${usd(p.required)}</b><small>Required (owed × ${p.reservePercent}% + ${usd(p.chargebackReserve)} chargeback reserve)</small></div><div><b class="${p.healthy ? 'fin-ok' : 'fin-bad'}">${usd(p.available)}</b><small>${p.healthy ? 'Available business funds' : 'SHORT by ' + usd(p.shortfall) + ' — new cash commitments are paused'}</small></div></div>
+    <div class="fin-grid" style="--cols:4"><div><b>${usd(p.settled)}</b><small>Settled money</small></div><div><b>${usd(p.clearing)}</b><small>Still clearing (not counted)</small></div><div><b>${usd(p.required)}</b><small>Required (owed × ${p.reservePercent}% + ${usd(p.chargebackReserve)} chargeback reserve)</small></div><div><b class="${p.healthy ? 'fin-ok' : 'fin-bad'}">${usd(p.available)}</b><small>${p.healthy ? 'Available business funds' : 'SHORT by ' + usd(p.shortfall) + ' — new cash commitments are paused'}${['verified', 'short'].includes(p.verified.state) ? ' (capped by verified balances)' : ' (unverified)'}</small></div></div>
+    ${verifiedBlock(db, p)}
+    ${reconciliationBlock(db)}
     <div class="sec-grid"><div class="table-wrap"><table class="sec-table"><thead><tr><th>Owed (player money and obligations)</th><th>USD</th></tr></thead><tbody>${ob}</tbody></table></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Earned revenue</th><th>USD</th></tr></thead><tbody>${rev}</tbody></table><table class="sec-table"><thead><tr><th>Costs</th><th>USD</th></tr></thead><tbody>${exp}</tbody></table><p><b>Estimated profit after recorded costs: ${usd(p.netEarned)}</b> · owner capital paid in: ${usd(p.ownerCapital)}</p></div></div>
     ${owner ? capitalForm(db, lock) : ''}
   </div></section>`;
+}
+// Checked against real balances (lib/holdings.js, finance review October 2026): each source, the
+// verified total against the books, and the state.
+function verifiedBlock(db, p) {
+  const h = require('./holdings'), v = p.verified, want = v.configured || [];
+  const rows = Object.entries(h.LABELS).map(([key, label]) => {
+    const r = (v.sources || []).find((x) => x.key === key);
+    const state = !want.includes(key) ? 'Not set up' : !r ? 'Not read yet' : r.ok ? 'Verified ' + t(r.at, 'datetime') : 'Unverified: ' + (r.error || 'not read');
+    return `<tr><td>${esc(label)}</td><td>${esc(state)}</td><td>${r && r.ok ? usd(r.cents) : '—'}</td><td><small>${esc(r?.detail || '')}</small></td></tr>`;
+  }).join('');
+  const pill = v.state === 'verified' ? '<span class="pill good">Verified</span>' : v.state === 'short' ? `<span class="pill">SHORT by ${usd(v.shortfall)} — new obligations paused</span>` : '<span class="pill">UNVERIFIED — using book figures only; nothing unverified is counted</span>';
+  return `<h4>Checked against real balances ${pill}</h4>${v.state === 'unverified' ? `<p class="muted">${esc(v.reason || '')}</p>` : ''}
+    <div class="table-wrap"><table class="sec-table"><thead><tr><th>Source</th><th>State</th><th>USD</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p>${v.cents !== null ? `Verified holdings ${usd(v.cents)}${v.clearing ? ' (after ' + usd(v.clearing) + ' still clearing at Plisio)' : ''}${v.partial ? ' (partial, not used)' : ''} · ` : ''}book settled money ${usd(p.settled)} · required ${usd(p.required)}${v.notWatched ? ' · <b>Not found in watched balances: ' + usd(v.notWatched) + '</b>' : ''}</p>
+    <small class="muted">A reading counts only when every source that is set up was read in the last 30 minutes, and it can only lower available business funds. A shortfall pauses new obligations, never withdrawals. Extra watch-only addresses: RESERVE_USDT_ADDRESSES, RESERVE_BTC_ADDRESSES (server environment).</small>`;
+}
+// Who is owed what: players' claims, business earmarks and anything unattributed, against the
+// obligations in the journal (lib/economy.js playerClaims; claims CSV in Analytics).
+function reconciliationBlock(db) {
+  const c = require('./economy').playerClaims(db);
+  const ear = Object.entries(c.earmarks).filter(([, v]) => v).map(([k, v]) => `<tr><td>Earmark: ${esc(k.replace(/^reserved:/, '').replace(/_/g, ' '))}</td><td>${usd(v)}</td></tr>`).join('');
+  const loose = Object.entries(c.unattributed).filter(([, v]) => v).map(([k, v]) => `<tr><td>Unattributed: ${esc(k)}</td><td class="fin-bad">${usd(v)}</td></tr>`).join('');
+  return `<h4>Reconciliation</h4><div class="table-wrap"><table class="sec-table"><thead><tr><th>Owed to</th><th>USD</th></tr></thead><tbody>
+    <tr><td>Players' claims (${c.rows.filter((r) => r.total).length} players)</td><td>${usd(c.playersTotal)}</td></tr>${ear}${loose}
+    <tr><td><b>Obligations in the books</b></td><td><b>${usd(c.obligationsTotal)}</b></td></tr>
+    <tr><td><b>Difference</b></td><td><b class="${c.difference ? 'fin-bad' : 'fin-ok'}">${usd(c.difference)}</b></td></tr></tbody></table></div>
+    <a class="button secondary small" href="/admin/analytics/export.csv?type=claims&amp;range=all">Claims CSV</a>`;
 }
 const COLLECTION = { provider_included: 'Provider, included in price', provider_added: 'Provider, added at checkout', tokenblox_added: 'TokenBlox, added at checkout' };
 // Estimated margin per package and country, real margins from settled orders, and withdrawal fees
@@ -183,7 +218,7 @@ function cashPanels(db, user, owner, mfaFresh) {
   const ws = (db.finance?.withdrawals || []).slice().reverse().slice(0, 50);
   const holds = (db.finance?.cashHolds || []).filter((h) => !h.releasedAt && h.review);
   const stat = (label, value, sub, tone = '') => `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></article>`;
-  const wRows = ws.map((w) => `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}${w.finalSettlement ? '<small>Final settlement by the owner (blocked account)</small>' : ''}</td><td><span class="fin-status fin-status-${['completed'].includes(w.status) ? 'done' : ['rejected', 'failed', 'canceled'].includes(w.status) ? 'failed' : 'waiting'}">${esc(w.status.replace(/_/g, ' '))}</span>${w.payoutRef ? `<small>${esc(w.payoutRef)}</small>` : ''}${w.status === 'approved' && cash.payoutBlocker(db, w) ? `<small>Payout blocked: ${esc(cash.payoutBlocker(db, w))}</small>` : ''}</td><td>${canReview ? (['requested', 'pending_review', 'on_hold'].includes(w.status) ? ['approve', 'hold', 'reject'] : w.status === 'approved' ? ['hold', 'reject'] : []).map((d) => `<form class="fin-inline" method="post" action="/admin/finance/withdrawals/${esc(w.id)}/${d}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required aria-label="Reason"${off}><button class="${d === 'reject' ? 'danger' : d === 'approve' ? 'primary' : 'secondary'} small" type="submit"${off}>${d[0].toUpperCase() + d.slice(1)}</button></form>`).join('') : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="sec-empty">No withdrawals yet.</td></tr>';
+  const wRows = ws.map((w) => `<tr><td>${t(w.createdAt)}</td><td>@${esc(player(db, w.userId)?.username || '?')}</td><td>${usd(w.amountCents)}${w.finalSettlement ? '<small>Final settlement by the owner (' + ({ suspended: 'suspended account', restricted: 'restricted account', country: 'withdrawals not allowed in the player\'s country' }[w.finalSettlement.ground] || 'blocked account') + ')</small>' : ''}</td><td><span class="fin-status fin-status-${['completed'].includes(w.status) ? 'done' : ['rejected', 'failed', 'canceled'].includes(w.status) ? 'failed' : 'waiting'}">${esc(w.status.replace(/_/g, ' '))}</span>${w.payoutRef ? `<small>${esc(w.payoutRef)}</small>` : ''}${w.status === 'approved' && cash.payoutBlocker(db, w) ? `<small>Payout blocked: ${esc(cash.payoutBlocker(db, w))}</small>` : ''}</td><td>${canReview ? (['requested', 'pending_review', 'on_hold'].includes(w.status) ? ['approve', 'hold', 'reject'] : w.status === 'approved' ? ['hold', 'reject'] : []).map((d) => `<form class="fin-inline" method="post" action="/admin/finance/withdrawals/${esc(w.id)}/${d}"><input name="reason" placeholder="Reason" minlength="5" maxlength="300" required aria-label="Reason"${off}><button class="${d === 'reject' ? 'danger' : d === 'approve' ? 'primary' : 'secondary'} small" type="submit"${off}>${d[0].toUpperCase() + d.slice(1)}</button></form>`).join('') : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="sec-empty">No withdrawals yet.</td></tr>';
   const hRows = holds.map((h) => `<tr><td>@${esc(player(db, h.userId)?.username || '?')}</td><td>${usd(h.amountCents)}</td><td>${esc(h.reason)}</td><td>${canRisk ? `<form class="fin-inline" method="post" action="/admin/finance/holds/${esc(h.id)}/clear"><input name="reason" placeholder="What you checked" minlength="5" required aria-label="Reason"${off}><button class="secondary small" type="submit"${off}>Clear review</button></form>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="sec-empty">No winnings under review.</td></tr>';
   return `<section class="admin-command-stats sec-stats" id="reserves">
       ${stat('SETTLED MONEY', usd(r.assets), usd(r.clearing) + ' more still clearing (not counted)')}
@@ -312,6 +347,7 @@ function plisioPanel(db, owner, off) {
     ['At Plisio now (Plisio\'s balances at its USD price)', checked],
     ['Settled money counted at Plisio', esc(v.countedCents === null ? '—' : usd(v.countedCents))],
     ['Confirmed payments waiting to settle', esc(v.waitingCount ? v.waitingCount + ' (' + usd(v.waitingCents) + ')' : 'None')],
+    ['Owed back to payers (open; not counted as part of Plisio\'s balance)', esc(v.owedTotals.length ? v.owedTotals.join(' · ') : 'None')],
     ['Plisio money settled in the books (at Plisio or withdrawn)', esc(usd(v.settledBookedCents))]
   ];
   const form = (o, action, label, tone, extra = '') => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(o.id)}/${action}">${extra}<input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="${tone} small" type="submit"${off}>${esc(label)}</button></form>` : '';
@@ -327,15 +363,22 @@ function plisioPanel(db, owner, off) {
     const st = v.stopped.find((x) => x.order === o)?.why;
     const out = [];
     if (st === 'fee') out.push(form(o, 'fee', 'Record fee', 'secondary', feeField));
-    if (st === 'blocked') out.push(form(o, 'allow', 'Allow settling', 'secondary'));
+    if (st === 'blocked' || st === 'review') out.push(form(o, 'allow', 'Allow settling', 'secondary'));
     if (o.status === 'captured' && !st && v.shortfallOrderId === o.id && !o.plisio.withdrawnConfirmed) out.push(form(o, 'withdrawn', 'I withdrew it: settle', 'secondary'));
     out.push(form(o, 'refund', 'Record refund made in Plisio', 'danger'));
     return out.join('');
   };
   const orderRows = v.refundable.map((o) => `<tr><td>${esc(o.id)}</td><td>${esc(usd(Number(o.totalCents || o.priceCents)))} · ${esc(o.cryptoCoin || '')}</td><td>${t(o.createdAt)}</td><td>${esc(state(o))}</td><td>${actions(o)}</td></tr>`).join('');
+  // Money owed back to payers: never credited; the owner returns it by hand and records it here.
+  const txPattern = (c) => c === 'BTC' ? '[0-9a-fA-F]{64}' : c === 'USDT' ? '0x[0-9a-fA-F]{64}' : '(0x)?[0-9a-fA-F]{64}';
+  const returnedForm = (r) => owner ? `<form class="fin-inline" method="post" action="/admin/finance/plisio/orders/${esc(r.order.id)}/returned" data-confirm="Record that you returned ${esc(r.owed.amount + ' ' + r.owed.coin)} to the payer of order ${esc(r.order.id)}?"><input type="hidden" name="owed" value="${esc(r.owed.id)}"><input name="txid" placeholder="Return transaction" pattern="${txPattern(r.owed.coin)}" required aria-label="Return transaction id"${off}><input name="reason" placeholder="What you returned, to which address" minlength="10" maxlength="300" required aria-label="Reason"${off}><button class="secondary small" type="submit"${off}>Record returned</button></form>` : '';
+  const owedState = (x) => x.status === 'returned' ? 'Returned · ' + x.returned.txid.slice(0, 12) + '…' : x.status === 'applied' ? 'Used for the order' : 'Open';
+  const owedRows = [...v.owedOpen, ...v.owedDone].map((r) => `<tr><td>${esc(r.order.id)}</td><td>@${esc(player(db, r.order.userId)?.username || '?')}</td><td>${esc(r.owed.amount + ' ' + r.owed.coin)}</td><td>${esc((plisio.OWED_KINDS[r.owed.kind] || r.owed.kind) + ' · invoice ' + r.owed.txnId)}</td><td>${t(r.owed.recordedAt)}</td><td>${esc(owedState(r.owed))}</td><td>${r.owed.status === 'open' ? returnedForm(r) : ''}</td></tr>`).join('');
   return `<section class="panel" id="plisio-settlement"><div class="panel-head"><div><h3>Plisio settlement</h3><span>A confirmed crypto payment counts as settled while the settled money left at Plisio stays within your limit and Plisio's balance still holds it. Withdraw at most the settled money counted at Plisio; waiting payments then settle oldest first. If you refund a payment in Plisio, record it here: its Tokens are taken back (spent Tokens become a debt with a payment hold).</span></div></div>
       <div class="table-wrap"><table class="sec-table"><tbody>${rows.map(([a, b]) => `<tr><th>${esc(a)}</th><td>${b}</td></tr>`).join('')}</tbody></table></div>
-      ${orderRows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>State</th><th></th></tr></thead><tbody>${orderRows}</tbody></table></div>` : ''}</section>`;
+      ${orderRows ? `<div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Amount</th><th>Created</th><th>State</th><th></th></tr></thead><tbody>${orderRows}</tbody></table></div>` : ''}
+      ${owedRows ? `<div class="panel-head" id="plisio-owed"><div><h3>Owed back to payers</h3><span>Crypto Plisio received that was not added as Tokens (more than the invoice, short, late, paid twice or to another invoice). It is never credited. Check it in Plisio, return it by hand to an address the payer gives Support, then record the return here. Open amounts are not counted as part of Plisio's balance.</span></div></div>
+      <div class="table-wrap"><table class="sec-table"><thead><tr><th>Order</th><th>Player</th><th>Amount</th><th>Why</th><th>Recorded</th><th>State</th><th></th></tr></thead><tbody>${owedRows}</tbody></table></div>` : ''}</section>`;
 }
 
 // Open payment holds (all, or one player's) with what each still protects. The owner lifts one
@@ -432,7 +475,7 @@ function providersPanel(db, owner, lock) {
 function mfaPanelHtml(mfaOn, mfaFresh, windowMinutes, what, next = '') {
   const hidden = next ? `<input type="hidden" name="next" value="${esc(next)}">` : '';
   return !mfaOn
-    ? `<p>${esc(what)} needs a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password…). Set it up once:</p><form method="post" action="/admin/finance/mfa/start">${hidden}<button class="primary" type="submit">Set up two-step codes</button></form>`
+    ? `<p>${esc(what)} needs a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password…). Set it up once:</p><p class="muted">For your safety, set-up works only within 15 minutes of signing in with Discord. <a href="/auth/discord?next=/admin/finance/two-step">Sign in again</a></p><form method="post" action="/admin/finance/mfa/start">${hidden}<button class="primary" type="submit">Set up two-step codes</button></form>`
     : mfaFresh
       ? `<p class="fin-ok">Code confirmed. Changes are open for ${esc(windowMinutes)} minutes after your last code.</p>`
       : `<form class="fin-mfa-form" method="post" action="/admin/finance/mfa/verify" autocomplete="off">${hidden}<label class="field"><span>6-digit code (or a recovery code)</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required autofocus></label><button class="primary" type="submit">Confirm</button></form>`;

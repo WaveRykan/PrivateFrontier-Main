@@ -24,6 +24,8 @@ const T = () => require('./tournaments');
 const ts = (iso, style = 'R') => { const t = Math.floor(Date.parse(iso || '') / 1000); return Number.isFinite(t) ? '<t:' + t + ':' + style + '>' : '—'; };
 const clip = (text, max) => { const t = String(text || ''); return t.length > max ? t.slice(0, max - 1) + '…' : t; };
 const money = (c) => (Number(c || 0) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' Tokens';
+// A prize amount of this tournament: Bonus Token prizes say "Bonus Tokens".
+const prizeMoney = (t, c) => (t.prizeType === 'bonus' ? money(c).replace(/ Tokens$/, ' Bonus Tokens') : money(c));
 const button = (label, customId, { style = 1, emoji = null, disabled = false } = {}) => ({ type: 2, style, label, custom_id: customId, ...(emoji ? { emoji: { name: emoji } } : {}), disabled: Boolean(disabled) });
 const linkButton = (label, url, emoji = null) => ({ type: 2, style: 5, label, url, ...(emoji ? { emoji: { name: emoji } } : {}) });
 const row = (...components) => ({ type: 1, components: components.filter(Boolean) });
@@ -52,7 +54,7 @@ function tournamentMessage(db, t) {
   const registered = t.entrants.filter((e) => !['withdrawn'].includes(String(e.status))).length;
   const unit = t.mode === '2v2' ? 'teams' : 'players';
   const rows = engine.prizeRows(t);
-  const split = rows.length ? rows.map((r) => r.label + ': ' + money(r.amountCents) + (r.places > 1 ? ' each' : '')).join(' · ') : '—';
+  const split = rows.length ? rows.map((r) => r.label + ': ' + prizeMoney(t, r.amountCents) + (r.places > 1 ? ' each' : '')).join(' · ') : '—';
   const rules = [...(t.extraRules || [])].slice(0, 4).map((r) => '• ' + r).join('\n');
   const fields = [
     { name: 'Game', value: clip((game && require('./store').playerGameName(db, game.id)) || (game && game.platform) || 'Roblox', 100), inline: true },
@@ -70,7 +72,7 @@ function tournamentMessage(db, t) {
   if (rules) fields.push({ name: 'Rules', value: clip(rules + '\nFull rules on TokenBlox.', 1024), inline: false });
   if (t.status === 'completed') {
     const placed = t.entrants.filter((e) => Number.isInteger(e.placement) && e.placement <= 3).sort((a, b) => a.placement - b.placement);
-    if (placed.length) fields.push({ name: 'Winners', value: clip(placed.map((e) => engine.placeLabel(e.placement, e.placementTo || e.placement) + ': ' + engine.entrantName(db, t, e.id) + (Number(e.prizeCents) > 0 ? ' (' + money(e.prizeCents) + ')' : '')).join('\n'), 1024), inline: false });
+    if (placed.length) fields.push({ name: 'Winners', value: clip(placed.map((e) => engine.placeLabel(e.placement, e.placementTo || e.placement) + ': ' + engine.entrantName(db, t, e.id) + (Number(e.prizeCents) > 0 ? ' (' + prizeMoney(t, e.prizeCents) + ')' : '')).join('\n'), 1024), inline: false });
   }
   const buttons = [];
   const joinable = ['open', 'full'].includes(t.status) || (t.status === 'running' && engine.lateJoinOpen(t));
@@ -135,7 +137,7 @@ function teamPicker(t, teams, action) {
   });
 }
 // Common checks before any registration step. Returns a reply when the player cannot go on.
-function gate(db, user, t) {
+function gate(db, user, t, { joining = false } = {}) {
   if (!user) return noAccount();
   // The same account rule as signing in on the website: banned or suspended players can't join or
   // check in from Discord either (a suspension that just ended is lifted first).
@@ -146,6 +148,7 @@ function gate(db, user, t) {
   if (!t || t.deletedAt) return reply('Tournament not found', ['This tournament no longer exists.'], { color: COLORS.error });
   if (t.status === 'cancelled') return reply('⛔ Tournament cancelled', ['**' + t.title + '** was cancelled.'], { color: COLORS.warn, buttons: [viewBtn(t)] });
   if (require('./store').featurePaused(db, 'tournaments')) return reply('Temporarily unavailable', ['Tournament registration and check-in are paused for maintenance. Please try again soon.'], { color: COLORS.warn });
+  if (joining && require('./store').featurePaused(db, 'tournamentJoin')) return reply('Sign-ups closed', ['New tournament sign-ups are closed: TokenBlox is winding down.'], { color: COLORS.warn });
   // No request here: the bot's own address is never used. Tournaments use the player's
   // country of residence (set from their verified website visits), as on the website.
   const block = require('./countries').blockMessage(db, null, user, 'tournaments');
@@ -160,7 +163,7 @@ function register(db, user, t, teamId, { reserve = false } = {}) {
   return { reply: registrationReply(db, user, t, r, { reserve }), changed: true };
 }
 function joinPress(db, user, t, { reserve = false } = {}) {
-  const stop = gate(db, user, t); if (stop) return { reply: stop };
+  const stop = gate(db, user, t, { joining: true }); if (stop) return { reply: stop };
   const engine = T();
   const full = ['open', 'full'].includes(t.status) && t.entrants.length >= t.maxEntrants;
   if (full && !reserve) {
@@ -288,7 +291,7 @@ function interact(db, user, area, action, targetId, values = []) {
   if (action === 'join') return joinPress(db, user, t);
   if (action === 'reserve') return joinPress(db, user, t, { reserve: true });
   if (action === 'team' || action === 'rteam') {
-    const stop = gate(db, user, t); if (stop) return { reply: stop };
+    const stop = gate(db, user, t, { joining: true }); if (stop) return { reply: stop };
     const teamId = String((values || [])[0] || '');
     if (!eligibleTeams(db, t, user).some((team) => team.id === teamId)) return { reply: reply('Invalid team', ['Choose one of your own eligible teams.'], { color: COLORS.warn, buttons: [linkButton('Manage Teams', D().siteUrl('/teams'))] }) };
     return register(db, user, t, teamId, { reserve: action === 'rteam' });

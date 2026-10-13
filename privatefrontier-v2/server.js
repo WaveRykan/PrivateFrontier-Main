@@ -183,7 +183,9 @@ function decorateViewer(db, user) {
   requestOnly(user, 'unreadTeamCount', unread.filter((n) => String(n.type || '').startsWith('team')).length);
   // A copy: the player record never shares an object with the platform settings.
   const maintenance = db.settings?.maintenance;
-  requestOnly(user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance } : null);
+  // The wind-down banner rides along (lib/html.js; finance review, October 2026).
+  const windDown = db.settings?.finance?.windDown === true;
+  requestOnly(user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance, ...(windDown ? { windDown } : {}) } : windDown ? { windDown } : null);
 }
 
 function requireUser(req, res, db) {
@@ -504,8 +506,9 @@ function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = tru
 function teamRosterLock(db, team) {
   const liveMatch = (db.matches || []).find((m) => (m.creatorTeamId === team.id || m.joinerTeamId === team.id) && ['waiting','ready','active','confirming','disputed','staff_review'].includes(String(m.status)));
   if (liveMatch) return 'Finish or cancel the team\'s current match first.';
-  const event = (db.tournaments || []).find((t) => ['open','full','checkin','running'].includes(String(t.status)) && (t.entrants || []).some((e) => e.id === team.id && !['withdrawn','disqualified','eliminated','no_show'].includes(String(e.status))));
-  if (event) return 'This team is entered in ' + event.title + '. Withdraw it from the tournament first' + (event.status === 'running' ? ', or wait until it is eliminated or the event ends.' : '.');
+  // An eliminated team stays locked until the event ends: its prize goes to the players who played.
+  const event = (db.tournaments || []).find((t) => ['open','full','checkin','running'].includes(String(t.status)) && (t.entrants || []).some((e) => e.id === team.id && !['withdrawn','disqualified','no_show'].includes(String(e.status))));
+  if (event) return 'This team is entered in ' + event.title + (event.status === 'running' ? '. Its roster is locked until the tournament ends.' : '. Withdraw it from the tournament first.');
   return '';
 }
 
@@ -984,8 +987,10 @@ async function handler(req, res) {
           mode: t.mode,
           region: t.region,
           maxPlayers: t.maxPlayers,
-          joined: Array.isArray(t.playerIds) ? t.playerIds.length : 0,
+          // Entries (a team counts once in 2v2), the same count as the website (tournament review, October 2026).
+          joined: Array.isArray(t.entrants) ? t.entrants.filter((e) => !['withdrawn', 'no_show'].includes(String(e.status))).length : Array.isArray(t.playerIds) ? t.playerIds.length : 0,
           prizeCents: t.prizeCents,
+          prizeType: t.prizeType === 'bonus' ? 'bonus' : 'tokens',
           status: t.status
         }))
       });
@@ -1356,7 +1361,8 @@ async function handler(req, res) {
     // checked for a while, looks them up on Discord and reports the current names.
     if (req.method === 'GET' && pathname === '/api/bot/users/discord-sync') {
       const staleBefore = Date.now() - 6 * 3600000;
-      const users = (db.users || []).filter((u) => u.discordId && !u.bannedAt && Date.parse(u.discordSyncedAt || 0) < staleBefore)
+      // Accounts whose personal details were removed (privacy request) are never synced again.
+      const users = (db.users || []).filter((u) => u.discordId && !u.bannedAt && !u.personalDataRemovedAt && Date.parse(u.discordSyncedAt || 0) < staleBefore)
         .sort((a, b) => Date.parse(a.discordSyncedAt || 0) - Date.parse(b.discordSyncedAt || 0)).slice(0, 40)
         .map((u) => ({ discordId: u.discordId, username: u.discordUsername || null }));
       return sendJson(res, 200, { users });
@@ -1366,7 +1372,7 @@ async function handler(req, res) {
       let changed = 0;
       for (const item of Array.isArray(body.users) ? body.users.slice(0, 100) : []) {
         const u = db.users.find((x) => x.discordId && x.discordId === String(item.discordId || ''));
-        if (!u) continue;
+        if (!u || u.personalDataRemovedAt) continue;
         u.discordSyncedAt = now();
         const name = cleanText(item.username || '', 40);
         if (name && name !== u.discordUsername) { u.discordUsername = name; changed++; }
@@ -2138,6 +2144,9 @@ async function handler(req, res) {
       return redirect(res, '/teams?msg=' + encodeURIComponent('That team no longer exists.'));
     }
     if (teamInviteAction[2] === 'accept') {
+      // A team in a running tournament keeps the roster that played (its prize goes to them); the invite stays pending.
+      const joinLock = teamRosterLock(db, team);
+      if (joinLock) return redirect(res, '/teams?msg=' + encodeURIComponent(joinLock));
       if (featurePaused(db, 'teams')) return redirect(res, '/teams?msg=' + encodeURIComponent('Team changes are temporarily unavailable.'));
       if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) {
         invite.status = 'expired';
@@ -2278,6 +2287,7 @@ async function handler(req, res) {
     const body = await parseBody(req);
     let result;
     if (reserveTournament[2]) result = tournamentEngine.leaveReserve(db, tournament, auth.user);
+    else if (featurePaused(db, 'tournamentJoin')) result = { error: 'New tournament sign-ups are closed: TokenBlox is winding down.' };
     else {
       const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments');
       if (trnBlock) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(trnBlock));
@@ -2290,6 +2300,7 @@ async function handler(req, res) {
   if (req.method === 'POST' && joinTournament) {
     const auth = requireUser(req, res, db); if (!auth) return;
     if (featurePaused(db, 'tournaments')) return redirect(res, '/tournaments/' + joinTournament[1] + '?msg=' + encodeURIComponent('Tournament registration and check-in are temporarily unavailable.'));
+    if (featurePaused(db, 'tournamentJoin')) return redirect(res, '/tournaments/' + joinTournament[1] + '?msg=' + encodeURIComponent('New tournament sign-ups are closed: TokenBlox is winding down.'));
     const tournament = db.tournaments.find((item) => item.id === joinTournament[1]);
     if (!tournament) return redirect(res, '/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments');
@@ -2307,6 +2318,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === closeLateJoins[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'close late joins');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict) + '#staff');
     const result = tournamentEngine.closeLateJoins(db, tournament, auth.user);
     if (!result.error) { tournamentEngine.syncTournament(db, tournament); saveDb(db); }
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error || 'Late joins closed. Waiting players go through on their bye.') + '#staff');
@@ -2582,6 +2595,21 @@ async function handler(req, res) {
   if (req.method === 'GET' && pathname === '/admin') {
     const auth = requirePermission(req, res, db, 'admin_panel'); if (!auth) return;
     return send(res, 200, adminViews.overviewPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  // Privacy requests: the owner removes a closed account's personal details (lib/moderation.js
+  // removePersonalDetails). Fresh two-step code, a reason and the typed confirmation.
+  const removeDetails = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/remove-personal-details$/);
+  if (req.method === 'POST' && removeDetails) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const back = (msg) => redirect(res, moderation.withMsg(moderation.adminReturn(body), msg));
+    if (!roles.isOwner(auth.user)) return back('Only the owner can remove personal details.');
+    const codeProblem = v9.freshCodeProblem(db, auth); if (codeProblem) return back(codeProblem);
+    const r = moderation.removePersonalDetails(db, auth.user, db.users.find((u) => u.id === removeDetails[1]), { reason: body.reason, confirm: body.confirm });
+    if (r.error) return back(r.error);
+    saveDb(db);
+    return back('Personal details removed.');
   }
 
   const adminUserAction = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/(hide-leaderboard|show-leaderboard|hide-profile|show-profile|ban|unban)$/);
@@ -2870,7 +2898,7 @@ async function handler(req, res) {
     if (codeProblem) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(codeProblem) + '#staff');
     const r = tournamentEngine.payUnpaidPrizes(db, tournament, auth.user);
     if (!r.error) saveDb(db);
-    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(r.error || 'Unpaid prizes paid from business funds.') + '#staff');
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(r.error || (r.paidCount + ' unpaid prize(s) paid.' + (r.failedCount ? ' ' + r.failedCount + ' could not be paid and stay on the list.' : ''))) + '#staff');
   }
   const finalizeTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/finalize$/);
   if (req.method === 'POST' && finalizeTournament) {
@@ -2914,6 +2942,23 @@ async function handler(req, res) {
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Bracket result updated.'));
+  }
+
+  // Owner only, fresh two-step code: correct a recorded result (lib/tournaments.js correctResult).
+  const correctTournamentResult = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/correct-result$/);
+  if (req.method === 'POST' && correctTournamentResult) {
+    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === correctTournamentResult[1]);
+    if (!tournament) return redirect(res, '/admin');
+    const body = await parseBody(req);
+    const back = (m) => redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(m) + '#staff');
+    if (!roles.isOwner(auth.user)) return back('Only the owner can correct a recorded result.');
+    const codeProblem = v9.freshCodeProblem(db, auth);
+    if (codeProblem) return back(codeProblem);
+    const result = tournamentEngine.correctResult(db, tournament, String(body.nodeId || ''), String(body.reason || ''), auth.user);
+    if (result.error) return back(result.error);
+    saveDb(db);
+    return back('Result corrected.' + (result.replay ? ' The next match starts again with the corrected player.' : ''));
   }
 
   const cancelTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/cancel$/);
@@ -3325,6 +3370,9 @@ setInterval(() => {
   // Manual BTC payouts: the BTC price, each claimed transaction and each "not sent" request, read
   // from two Bitcoin APIs (lib/btcPayout.js, lib/btcCheck.js). Never sends money.
   require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
+  // Real balances against the books (lib/holdings.js): Plisio and the payout wallets, read only when
+  // set up, at most every 10 minutes. Never sends money.
+  require('./lib/holdings').check(loadDb, saveDb).catch((err) => console.error('[holdings]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[url]').replace(/api_key=[^&\s]+/g, 'api_key=…')));
   // Plisio: confirms crypto invoices through Plisio's API (lib/plisio.js); never sends money.
   require('./lib/plisio').sync(loadDb, saveDb).catch((err) => console.error('[plisio]', String(err && err.message || err).replace(/api_key=[^&\s]+/g, 'api_key=…')));
   // Kinguin gift cards: ECB rate, product data, placing and following orders, keys (lib/kinguin.js).
@@ -3371,6 +3419,8 @@ const TICK_JOBS = [
   ['unopened orders', (db) => require('./lib/payments').expireUnopened(db) > 0],
   ['revenue recognition', (db) => require('./lib/economy').recognizeDue(db)],
   ['expired gift card holds', (db) => require('./lib/giftcards').releaseExpired(db)],
+  // Older staff/owner gift cards keep only a hash + encrypted copy of their code (security review, October 2026).
+  ['seal gift card codes', (db) => require('./lib/giftcards').sealPlainCodes(db) > 0],
   ['VIP renewals', (db) => require('./lib/shop').renewVips(db)],
   ['reserve watch', (db) => require('./lib/cash').reserveWatch(db)],
   ['cash hold release', (db) => require('./lib/cash').releaseHolds(db)],
@@ -3420,7 +3470,8 @@ function runTickJobs() {
   if (changed) saveDb(db);
 }
 // Outages: a heartbeat file every 10 seconds (and at shutdown). On start, open Ready, result,
-// no-show and proof timers move on by the time TokenBlox was down (lib/v9.js extendForOutage).
+// no-show, proof and no-result timers (and check-in tournament starts) move on by the time
+// TokenBlox was down (lib/v9.js extendForOutage).
 const HEARTBEAT_FILE = path.join(require('./lib/store').DATA_DIR, 'heartbeat');
 const heartbeat = () => { try { fs.writeFileSync(HEARTBEAT_FILE, String(Date.now())); } catch (err) { console.error('[heartbeat]', err.message); } };
 try {

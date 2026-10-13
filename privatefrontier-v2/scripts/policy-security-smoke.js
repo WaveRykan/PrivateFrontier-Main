@@ -251,7 +251,7 @@ const critical = (db) => security.integrityCheck(db).filter((i) => i.severity ==
     ok(/emergency pause/.test(giveaways.create(db, owner, { title: 'Paused drop', prizeTokens: 5, winners: 1, minutes: 60 }).error || ''), 'new giveaways stop');
     db.settings.giveaways = { ...(db.settings.giveaways || {}), prizeTypes: { tokens: true, bonus: true, cash: false, giftcard: true } };
     ok(/emergency pause/.test(giveaways.create(db, owner, { title: 'Paused bonus drop', prizeType: 'bonus', prizeTokens: 5, winners: 1, minutes: 60 }).error || ''), 'also Bonus Token giveaways, which set no money aside');
-    ok(/redeemed/i.test(giftcards.redeemGiftCard(db, U(db, PLAYERS[0]), { code: card.cards[0].code }).message || '') || giftcards.redeemGiftCard.length >= 0, 'a card made before the pause is still honoured');
+    ok(/redeemed/i.test(giftcards.redeemGiftCard(db, U(db, PLAYERS[0]), { code: card.codes[0] }).message || '') || giftcards.redeemGiftCard.length >= 0, 'a card made before the pause is still honoured');
     ok(economy.reserve(db, { key: 'referral:test', amountCents: 100, from: 'business', reason: 'automatic' }).ok, 'an automatic reservation (no staff member) still works');
     ok(/Emergency pause[\s\S]{0,200}grants, staff budgets, gift cards, giveaways, tournament prizes/.test(String(require('../lib/financehtml').financePage(db, owner, { mfaAt: new Date().toISOString() }, ''))), 'the Finance page says what the pause stops');
   });
@@ -264,7 +264,7 @@ const critical = (db) => security.integrityCheck(db).filter((i) => i.severity ==
     const made = giftcards.createGiftCards(db, mod, { amountTokens: '100', quantity: '1', maxRedemptions: '1', reason: 'Event prize' });
     ok(!made.error && db.giftCards.length === 1, 'a 100-Token card uses the whole daily limit: ' + (made.error || 'ok'));
     const card = db.giftCards[0];
-    const red = giftcards.redeemGiftCard(db, U(db, PLAYERS[0]), card.code);
+    const red = giftcards.redeemGiftCard(db, U(db, PLAYERS[0]), made.codes[0]); // the card keeps only a hash + encrypted copy
     ok(red.card, 'a player redeems it: ' + (red.error || 'ok'));
     ok(card.redemptions.length === 1, 'redeemed once');
     ok(giftcards.setGiftCardDisabled(db, mod, card.id, true, 'Event over').card, 'the Moderator disables the used card');
@@ -397,7 +397,9 @@ const critical = (db) => security.integrityCheck(db).filter((i) => i.severity ==
     const r = appeals.fileMatchAppeal(db, loser, m, 'My clip shows the final round: https://streamable.com/abc');
     ok(r.ok && m.appeals.length === 1, 'the appeal is recorded');
     ok(/already/.test(appeals.fileMatchAppeal(db, loser, m, 'Second try with the same clip, please look again').error || ''), 'one appeal per player');
-    ok(/already being reviewed/.test(appeals.matchAppealProblem(db, winner, m)), 'and one at a time per match');
+    // Appeals review (October 2026): only the side that did not get the win may appeal an award, so the
+    // winner is refused for that reason now; "one at a time per match" is checked in fx-appeals-smoke.js (2v2).
+    ok(/did not get the win/.test(appeals.matchAppealProblem(db, winner, m)), 'the winning side cannot appeal its own win');
     ok(/made this decision/.test(appeals.decideMatchAppeal(db, U(db, MOD), m, r.appeal.id, { verdict: 'uphold', note: 'I stand by it' }).error || ''), 'the staff member who decided cannot review it');
     const kept = appeals.decideMatchAppeal(db, U(db, MOD2), m, r.appeal.id, { verdict: 'uphold', note: 'The clip ends before the last round.' });
     ok(kept.ok && r.appeal.status === 'upheld' && r.appeal.reviewerId === MOD2.id, 'another Moderator reviews it; the outcome is recorded');
@@ -565,16 +567,21 @@ const critical = (db) => security.integrityCheck(db).filter((i) => i.severity ==
     Object.assign(p, { bannedAt: iso(DAY), bannedByUserId: MOD.id, banReason: 'Abuse' });
     ok(/cannot use Real Money/.test(cash.withdrawalProblem(db, p, 3000) || ''), 'the blocked player cannot withdraw themselves');
     ok(/Only the owner/.test(cash.ownerFinalSettlement(db, U(db, ADMIN), p, 3000, 'Final payment of winnings').error || ''), 'only the owner can pay it out');
-    const route = await call(appealRoutes, db, { user: U(db, OWNER), session: {} }, 'POST', '/admin/users/' + p.id + '/final-settlement', { amount: '30', reason: 'Final payment of winnings' });
+    const route = await call(appealRoutes, db, { user: U(db, OWNER), session: {} }, 'POST', '/admin/users/' + p.id + '/final-settlement', { amount: '30', reason: 'Final payment of winnings', legalConfirm: '1' });
     ok(/two-step/i.test(route.msg) && !db.finance.withdrawals.length, 'the route needs a fresh code');
-    const ok1 = await call(appealRoutes, db, withCode(db, OWNER), 'POST', '/admin/users/' + p.id + '/final-settlement', { amount: '30', reason: 'Final payment of winnings' });
+    // Appeals review (October 2026): the owner must also confirm that paying is legally permitted.
+    const owner = withCode(db, OWNER);
+    const no = await call(appealRoutes, db, owner, 'POST', '/admin/users/' + p.id + '/final-settlement', { amount: '30', reason: 'Final payment of winnings' });
+    ok(/Confirm that paying/.test(no.msg) && !db.finance.withdrawals.length, 'the route needs the legal confirmation');
+    const ok1 = await call(appealRoutes, db, owner, 'POST', '/admin/users/' + p.id + '/final-settlement', { amount: '30', reason: 'Final payment of winnings', legalConfirm: '1' });
     const w = db.finance.withdrawals[0];
-    ok(/Final settlement created/.test(ok1.msg) && w && w.status === 'approved' && w.finalSettlement.byUserId === OWNER.id, 'an approved withdrawal waits for the usual payout steps: ' + ok1.msg);
+    ok(/Final settlement created/.test(ok1.msg) && w && w.status === 'approved' && w.finalSettlement.byUserId === OWNER.id && w.finalSettlement.ground === 'ban', 'an approved withdrawal waits for the usual payout steps: ' + ok1.msg);
     ok(cash.payoutBlocker(db, w) === '' && p.bannedAt, 'its payout may start although the account stays blocked');
-    ok(/maximum per withdrawal/.test(cash.ownerFinalSettlement(db, U(db, OWNER), p, 50000, 'Too much at once for one go').error || ''), 'the usual limits still apply');
+    ok(/maximum per withdrawal/.test(cash.ownerFinalSettlement(db, U(db, OWNER), p, 50000, 'Too much at once for one go', { legalConfirm: true }).error || ''), 'the usual limits still apply');
     ok(cash.startManualPayout(db, U(db, OWNER), w.id).ok && w.status === 'processing', 'the owner starts the payout as usual');
     // A payment hold still stops it, and an active player is not paid this way.
-    ok(/only for blocked accounts/.test(cash.ownerFinalSettlement(db, U(db, OWNER), U(db, PLAYERS[1]), 3000, 'Not blocked, should refuse').error || ''), 'active players request their own withdrawals');
+    // (The message now also names suspended, restricted and country-blocked players, appeals review October 2026.)
+    ok(/only for blocked/.test(cash.ownerFinalSettlement(db, U(db, OWNER), U(db, PLAYERS[1]), 3000, 'Not blocked, should refuse', { legalConfirm: true }).error || ''), 'active players request their own withdrawals');
   });
 
   if (failed.length) { console.error('\n' + failed.length + ' part(s) failed: ' + failed.join(' | ')); process.exit(1); }

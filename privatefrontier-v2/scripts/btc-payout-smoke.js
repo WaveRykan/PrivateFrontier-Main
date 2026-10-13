@@ -311,6 +311,18 @@ function btcWithdrawal(db, who, cents = 2000, { key = null, priceCents = 6700000
     eq(await job(), 1, 'paid at the new amount');
     books(db, 'A5');
   }
+  // ---------------- A5b. owner final settlement in Bitcoin: no price held yet ----------------
+  {
+    const { db } = setup();
+    btcCheck.setPriceForTests(priceNow(6700000));
+    const d = cash.setPayoutDestination(db, U(db, ALPHA), { provider: 'manual_btc', label: 'Bitcoin (BTC)', account: PLAYER_ADDR });
+    assert.ok(d.ok, JSON.stringify(d));
+    U(db, ALPHA).bannedAt = new Date().toISOString();
+    const r = cash.ownerFinalSettlement(db, U(db, OWNER), U(db, ALPHA), 3000, 'Paying out the legitimate balance', { legalConfirm: true });
+    ok(r.ok && r.withdrawal.btc && r.withdrawal.btc.sats == null, 'a Bitcoin final settlement holds no price: ' + JSON.stringify(r.error || r.withdrawal.btc));
+    const page = require('../lib/v9html').walletPage(db, U(db, ALPHA));
+    ok(!page.includes('0.00000000 BTC') && page.includes('BTC, priced when sent'), 'the player\'s wallet says it is priced when sent, never "0.00000000 BTC" (final review, October 2026)');
+  }
   // ---------------- A6. rejections ----------------
   {
     const { db, c, job, coin } = setup();
