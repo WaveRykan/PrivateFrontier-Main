@@ -8,7 +8,7 @@ const { money } = require('./store');
 
 const esc = base.esc;
 const t = (iso, style = 'short') => base.localTime(iso, style);
-const player = (db, id) => (db.users || []).find((u) => u.id === id);
+const player = (db, id) => require('./store').userById(db, id) || undefined; // player index, not a scan (performance, October 2026)
 const usd = (cents) => '$' + (Number(cents || 0) / 100).toFixed(2);
 function notice(message = '') {
   if (!message) return '';

@@ -88,6 +88,7 @@ const PLAYER_FILTERS = {
   new: (u) => Date.now() - Date.parse(u.createdAt || 0) < 7 * 86400000
 };
 
+// sort 'none' (the tab counts) keeps db.users order: only the number is used (performance, October 2026).
 function searchPlayers(db, { q = '', filter = 'all', sort = 'recent', actor = null } = {}) {
   const query = String(q || '').trim().toLowerCase().replace(/^@/, '');
   const test = PLAYER_FILTERS[filter] || PLAYER_FILTERS.all;
@@ -107,6 +108,7 @@ function searchPlayers(db, { q = '', filter = 'all', sort = 'recent', actor = nu
     name: (a, b) => String(a.username).localeCompare(String(b.username)),
     balance: (a, b) => balanceOf(db, b.id) - balanceOf(db, a.id)
   };
+  if (sort === 'none') return list;
   // Sorting by balance would reveal the balances: only with view_balances.
   if (sort === 'balance' && actor && !require('./roles').can(db, actor, 'view_balances')) sort = 'recent';
   return list.sort(sorters[sort] || sorters.recent);

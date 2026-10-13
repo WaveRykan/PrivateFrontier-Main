@@ -13,7 +13,7 @@ const esc = base.esc;
 const t = base.localTime;
 // Plain-text "5 min ago" for text that is escaped later (the attention list).
 const ago = (iso, nowMs = Date.now()) => { const m = Math.max(0, Math.round((nowMs - Date.parse(iso || 0)) / 60000)); return !Number.isFinite(m) ? '' : m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; };
-const player = (db, id) => (db.users || []).find((u) => u.id === id);
+const player = (db, id) => require('./store').userById(db, id) || undefined; // player index, not a scan (performance, October 2026)
 const ACTIVE_MATCH = ['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review'];
 const DAY_MS = 86400000;
 
@@ -432,10 +432,11 @@ function playersPage(db, user, message = '', filters = {}) {
     return '/admin/players' + (s ? '?' + s : '');
   };
   const counts = {};
-  for (const key of ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff']) counts[key] = moderation.searchPlayers(db, { q, filter: key, actor: user }).length;
+  for (const key of ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff']) counts[key] = moderation.searchPlayers(db, { q, filter: key, actor: user, sort: 'none' }).length; // same filters, no sort (performance, October 2026)
   const tab = (key, label) => `<a class="${filter === key ? 'active' : ''}" href="${qs({ filter: key, page: 1 })}">${label}<span class="tab-count">${counts[key]}</span></a>`;
+  const idx = list.length ? require('./store').statsIndex(db) : null; // one index for the listed players (performance, October 2026)
   const row = (u) => {
-    const s = userStats(db, u.id);
+    const s = userStats(db, u.id, idx);
     const open = filters.open === u.id || (all.length === 1 && q);
     return `<details class="player-row" ${open ? 'open' : ''} id="p-${esc(u.id)}"><summary>
       <span class="player-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)}${base.roleTag(u, true)}</b><small>${u.discordUsername ? 'Discord @' + esc(u.discordUsername) : 'No Discord'} · joined ${t(u.createdAt, 'date')}</small></span></span>

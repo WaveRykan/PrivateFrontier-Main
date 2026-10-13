@@ -36,7 +36,7 @@ const inRange = (iso, r) => { const t = Date.parse(iso || 0); return t >= r.from
 const capturedAt = (o) => (o.history || []).find((h) => h.status === 'captured')?.at || o.createdAt;
 
 // ---- overview ----
-function overview(db, r) {
+function overview(db, r, integrity = null) {
   const f = db.finance || {};
   const orders = f.orders || [];
   const paid = orders.filter((o) => !['created', 'failed', 'cancelled'].includes(o.status) && inRange(capturedAt(o), r));
@@ -51,7 +51,7 @@ function overview(db, r) {
   const cash = require('./cash');
   const reserves = cash.reserves(db);
   const withdrawals = f.withdrawals || [];
-  const issues = require('./security').integrityCheck(db);
+  const issues = integrity || require('./security').integrityCheck(db);
   const economy = require('./economy');
   const pos2 = economy.position(db);
   const sales = economy.sales(db).filter((o) => o.status !== 'failed' && inRange(o.deliveredAt || o.createdAt, r));
@@ -148,8 +148,8 @@ function series(db, r) {
     if (ISSUE_TYPES.has(e.type) && finance.poolOf(e) === 'promo' && e.amountCents > 0) add(out.promo, e.createdAt, e.amountCents);
     if (e.type === 'platform_fee') add(out.fees, e.createdAt, e.amountCents);
   }
-  const active = new Map();
-  for (const m of db.matches || []) if (m.status === 'settled' && inRange(m.settledAt, r)) { const k = keyOf(Date.parse(m.settledAt)); if (!active.has(k)) active.set(k, new Set()); for (const uid of require('./store').matchPlayerIds(m)) active.get(k).add(uid); }
+  const active = new Map(), { matchPlayerIds } = require('./store'); // required once, not per match (performance, October 2026)
+  for (const m of db.matches || []) if (m.status === 'settled' && inRange(m.settledAt, r)) { const k = keyOf(Date.parse(m.settledAt)); if (!active.has(k)) active.set(k, new Set()); for (const uid of matchPlayerIds(m)) active.get(k).add(uid); }
   for (const [k, set] of active) if (k in out.players) out.players[k] = set.size;
   return { keys, byMonth, ...out };
 }
@@ -224,13 +224,13 @@ function auditRows(db, r, filters = {}) {
 }
 
 // ---- alerts ----
-function alerts(db, nowMs = Date.now()) {
+function alerts(db, nowMs = Date.now(), integrity = null) {
   const out = [];
   const add = (tone, title, text) => out.push({ tone, title, text });
   const f = db.finance || {};
   const res = require('./cash').reserves(db);
   if (!res.healthy) add('critical', 'Reserves are short', 'Verified money covers ' + (res.coverage === null ? '0' : Math.floor(res.coverage * 100)) + '% of what is owed and reserved. New cash activity is paused.');
-  const issues = require('./security').integrityCheck(db);
+  const issues = integrity || require('./security').integrityCheck(db);
   const crit = issues.filter((i) => i.severity === 'critical');
   if (crit.length) add('critical', 'Ledger or journal inconsistency', crit.slice(0, 3).map((i) => i.text).join(' '));
   if (issues.some((i) => /unfunded_credit|credit_without_payment|grant_without_funding/.test(i.key))) add('critical', 'Unfunded paid Tokens', 'Paid Tokens exist without a verified funding source.');

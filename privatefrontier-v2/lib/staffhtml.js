@@ -6,7 +6,7 @@ const { money, balanceOf } = require('./store');
 
 const esc = base.esc;
 const t = (iso, style = 'short') => base.localTime(iso, style);
-const player = (db, id) => (db.users || []).find((u) => u.id === id);
+const player = (db, id) => require('./store').userById(db, id) || undefined; // player index, not a scan (performance, October 2026)
 function notice(message = '') {
   if (!message) return '';
   const bad = /\b(not|cannot|must|invalid|too many|already|unavailable|failed|required|choose|only)\b/i.test(message);
@@ -213,7 +213,7 @@ function searchPage(db, user, rawQuery) {
 function roleLookupCard(db, u) {
   const roblox = u.connections?.roblox?.connected ? u.connections.roblox.username : null;
   const role = roles.roleOf(u);
-  const s = require('./store').userStats(db, u.id);
+  const s = require('./store').userStats(db, u.id, require('./store').statsIndex(db)); // the shared index, not full scans (performance, October 2026)
   return `<article class="role-lookup-card">${base.userAvatar(u, 'lg')}<div class="role-lookup-text"><b>${esc(u.displayName || u.username)}</b><small>@${esc(u.username)}${role ? ' · ' + esc(roles.ROLE_LABELS[role] || role) : ' · Player'}${u.bannedAt ? ' · <em class="danger-text">Blocked</em>' : ''}</small><span>${roblox ? 'Roblox @' + esc(roblox) : 'Roblox not linked'}${u.discordUsername ? ' · Discord @' + esc(u.discordUsername) : ''} · joined ${base.localTime(u.createdAt, 'date')} · ${s.wins}W ${s.losses}L</span></div><a class="button secondary small" href="/players/${encodeURIComponent(u.username)}" target="_blank" rel="noopener">View profile ↗</a></article>`;
 }
 
