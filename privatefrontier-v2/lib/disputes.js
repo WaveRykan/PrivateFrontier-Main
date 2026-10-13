@@ -105,10 +105,18 @@ function openCase(db, m, kind, byUserId = null, nowMs = Date.now()) {
 }
 
 // ---------- ownership ----------
+// Tournament matches: staff who play in the tournament (an entrant, a teammate or a reserve)
+// leave all of its matches to another staff member, as on the tournament page (staffConflict).
+function tournamentConflict(db, actor, m) {
+  if (!m || !m.tournamentId || !actor) return '';
+  const t = (db.tournaments || []).find((x) => x.id === m.tournamentId);
+  return t ? require('./tournaments').staffConflict(db, t, actor, [], 'decide its matches') : '';
+}
 const OWN_FAVOUR = 'You play in this match, so you cannot give your own side the win. Give the win to the other side, choose no contest, or ask another staff member.';
 function decisionProblem(db, actor, m) {
   if (!eligible(db, actor)) return 'You need the Match decisions permission.';
   if (H.matchPlayerIds(m).includes(actor.id) && !roles.isOwner(actor)) return 'You cannot handle a match you play in.';
+  const inTournament = tournamentConflict(db, actor, m); if (inTournament) return inTournament;
   if (H.matchPlayerIds(m).some((uid) => uid !== actor.id && !roles.canActOn(actor, userOf(db, uid)))) return 'A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.';
   return '';
 }
@@ -194,6 +202,7 @@ function release(db, actor, m, { auto = false, why = '' } = {}) {
 // higher than the owner) takes it over first.
 function ensureDecider(db, actor, m) {
   const c = m.case;
+  const inTournament = tournamentConflict(db, actor, m); if (inTournament) return { error: inTournament };
   if (!OPEN(c)) return { ok: true };
   if (c.ownerId === actor.id) { c.ownerLastActiveAt = now(); return { ok: true }; }
   if (!c.ownerId) return claim(db, actor, m);
@@ -454,4 +463,4 @@ function list(db) {
   return { all, counts };
 }
 
-module.exports = { OWN_FAVOUR, use, OPEN, KIND_LABELS, STATUS_LABELS, QUICK, PENALTIES, RESULT_WAIT_MS, VIP_RESULT_WAIT_MS, NO_RESULT_MS, CLAIM_MS, PROOF_MS, VOTE_MS, STAFF_AWAY_MS, JOIN_MS, anyVip, resultWaitMs, openCase, claim, join, takeOver, release, ensureDecider, touch, requestModerator, quickMessage, recordEvidence, evidenceSides, requireRematch, voteRematch, resolve, penalize, reconcile, tick, list, sideOf, caseStaff, eligible, log };
+module.exports = { OWN_FAVOUR, tournamentConflict, use, OPEN, KIND_LABELS, STATUS_LABELS, QUICK, PENALTIES, RESULT_WAIT_MS, VIP_RESULT_WAIT_MS, NO_RESULT_MS, CLAIM_MS, PROOF_MS, VOTE_MS, STAFF_AWAY_MS, JOIN_MS, anyVip, resultWaitMs, openCase, claim, join, takeOver, release, ensureDecider, touch, requestModerator, quickMessage, recordEvidence, evidenceSides, requireRematch, voteRematch, resolve, penalize, reconcile, tick, list, sideOf, caseStaff, eligible, log };

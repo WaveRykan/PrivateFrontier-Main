@@ -196,7 +196,7 @@ function prizeRowsHtml(db, t, { limit = 0, compact = false } = {}) {
     const tone = row.from === 1 ? 'gold' : row.from === 2 ? 'silver' : row.from === 3 ? 'bronze' : 'plain';
     const winners = t.status === 'completed' ? t.entrants.filter((e) => Number.isInteger(e.placement) && e.placement >= row.from && e.placement <= row.to && !['disqualified', 'withdrawn', 'no_show'].includes(String(e.status))) : [];
     if (compact) return `<div class="td-top-row"><span class="td-place ${tone}">${esc(row.label)}</span><b>${tokens(row.amountCents)} ${base().tokenIcon('tiny')}</b></div>`;
-    return `<div class="td-prize-row ${tone}"><span class="td-prize-icon">${row.from <= 3 ? ICONS.medal(tone) : ICONS.trophy}</span><div><b>${esc(row.label)} Place</b>${row.places > 1 ? `<small>${row.places} places · ${tokens(row.amountCents)} Tokens each</small>` : ''}${winners.length ? `<small class="td-winners">${winners.map((e) => entrantLink(db, t, e.id) + (Number(e.prizeCents) > 0 ? ' · ' + tokens(e.prizeCents) : '')).join(', ')}</small>` : ''}</div><strong>${base().tokenIcon('small')} ${tokens(row.amountCents)}</strong></div>`;
+    return `<div class="td-prize-row ${tone}"><span class="td-prize-icon">${row.from <= 3 ? ICONS.medal(tone) : ICONS.trophy}</span><div><b>${esc(row.label)} Place</b>${row.places > 1 ? `<small>${row.places} places · ${tokens(row.amountCents)} ${t.prizeType === 'bonus' ? 'Bonus Tokens' : 'Tokens'} each</small>` : ''}${winners.length ? `<small class="td-winners">${winners.map((e) => entrantLink(db, t, e.id) + (Number(e.prizeCents) > 0 ? ' · ' + tokens(e.prizeCents) : '')).join(', ')}</small>` : ''}</div><strong>${base().tokenIcon('small')} ${tokens(row.amountCents)}</strong></div>`;
   }).join('');
 }
 
@@ -337,7 +337,7 @@ function tournamentDetailPage(db, user, t, flash = '') {
     const out = ['eliminated', 'disqualified', 'no_show'].includes(String(entrant.status));
     action = `<div class="td-action${out ? '' : ' ok'}"><div><small>YOUR STATUS</small><b>${out ? 'You are out of this tournament.' : 'Still in. Your next match appears here when it is ready.'}</b></div></div>`;
   } else if (entrant && t.status === 'completed' && Number.isInteger(entrant.placement)) {
-    action = `<div class="td-action ok"><div><small>YOUR RESULT</small><b>${esc(tournamentEngine.placeLabel(entrant.placement, entrant.placementTo || entrant.placement))} place${Number(entrant.prizeCents) > 0 ? ' · won ' + money(entrant.prizeCents) : ''}</b></div></div>`;
+    action = `<div class="td-action ok"><div><small>YOUR RESULT</small><b>${esc(tournamentEngine.placeLabel(entrant.placement, entrant.placementTo || entrant.placement))} place${Number(entrant.prizeCents) > 0 ? ' · won ' + tournamentEngine.prizeMoney(t, entrant.prizeCents) : ''}</b></div></div>`;
   }
   if (t.status === 'running' && tournamentEngine.lateJoinOpen(t) && entrant && tournamentEngine.waitingNodes(t).some((n) => n.winnerEntrantId === entrant.id)) {
     action = `<div class="td-action ok"><div><small>WAITING FOR AN OPPONENT</small><b>You have a bye for now.</b><span>If a new player joins in the next ${B.countdown(tournamentEngine.lateJoinEndsAt(t), 'moment')}, you play them right away. Otherwise you go through to the next round.</span></div></div>`;
@@ -380,11 +380,11 @@ function tournamentDetailPage(db, user, t, flash = '') {
     ${t.description ? `<section class="panel td-card td-about"><h3>${ICONS.info} About this tournament</h3><p>${esc(t.description)}</p></section>` : ''}
     <section class="panel td-card td-format"><h3>${ICONS.users} ${esc(info.title)} Information</h3><p>${esc(info.intro)}</p><ol>${info.steps.map(([title, textValue]) => `<li><b>${esc(title)}.</b> ${esc(textValue)}</li>`).join('')}</ol></section>
     <div class="td-two"><section class="panel td-card td-settings"><h3>Tournament Settings</h3><dl>${settingsRows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('')}</dl></section>
-    <section class="panel td-card td-top"><div class="td-top-head"><h3>Top Prizing</h3><span>${ICONS.trophy} ${tokens(t.prizeCents)}</span></div>${prizeRowsHtml(db, t, { limit: 3, compact: true })}<button class="td-link" type="button" data-tab-jump="prizes">View all prizes</button></section></div>
+    <section class="panel td-card td-top"><div class="td-top-head"><h3>Top Prizing</h3><span>${ICONS.trophy} ${tokens(t.prizeCents)}${t.prizeType === 'bonus' ? ' Bonus Tokens' : ''}</span></div>${prizeRowsHtml(db, t, { limit: 3, compact: true })}<button class="td-link" type="button" data-tab-jump="prizes">View all prizes</button></section></div>
     <section class="panel td-card td-rules">${rules}</section>
     <section class="td-people-wrap"><h3>Participants (${participants.length})</h3>${participants.length ? `<div class="td-people">${participants.map(participantCard).join('')}</div>` : '<div class="panel td-empty">Nobody has registered yet. Be the first!</div>'}</section>`;
 
-  const prizes = `<section class="panel td-card td-prizes"><h3>${ICONS.trophy} Prize Distribution</h3><div class="td-pool"><small>TOTAL PRIZE POOL</small><b>${B.tokenIcon('large')}${tokens(t.prizeCents)}</b></div>${prizeRowsHtml(db, t)}${t.status === 'completed' ? '' : '<p class="td-note">Prizes are paid into the winners\' wallets automatically when the tournament ends. Players who share a place split those places\' prizes.</p>'}</section>`;
+  const prizes = `<section class="panel td-card td-prizes"><h3>${ICONS.trophy} Prize Distribution</h3><div class="td-pool"><small>${t.prizeType === 'bonus' ? 'TOTAL BONUS TOKEN PRIZE POOL' : 'TOTAL PRIZE POOL'}</small><b>${B.tokenIcon('large')}${tokens(t.prizeCents)}</b></div>${prizeRowsHtml(db, t)}${t.status === 'completed' ? '' : '<p class="td-note">Prizes are paid into the winners\' wallets automatically when the tournament ends. Players who share a place split those places\' prizes.</p>'}</section>`;
 
   const bracketLabel = t.format === 'groups_bracket' ? 'Groups & Bracket' : ['single_elimination', 'double_elimination'].includes(t.format) ? 'Bracket' : 'Standings';
   const tabs = [['overview', 'Overview', overview], ['prizes', 'Prizes', prizes], ['bracket', bracketLabel, bracketTab(db, t, user)]];

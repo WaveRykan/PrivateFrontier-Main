@@ -984,8 +984,10 @@ async function handler(req, res) {
           mode: t.mode,
           region: t.region,
           maxPlayers: t.maxPlayers,
-          joined: Array.isArray(t.playerIds) ? t.playerIds.length : 0,
+          // Entries (a team counts once in 2v2), the same count as the website (tournament review, October 2026).
+          joined: Array.isArray(t.entrants) ? t.entrants.filter((e) => !['withdrawn', 'no_show'].includes(String(e.status))).length : Array.isArray(t.playerIds) ? t.playerIds.length : 0,
           prizeCents: t.prizeCents,
+          prizeType: t.prizeType === 'bonus' ? 'bonus' : 'tokens',
           status: t.status
         }))
       });
@@ -2146,6 +2148,9 @@ async function handler(req, res) {
         return redirect(res, '/teams?msg=' + encodeURIComponent('That invite has expired. Ask for a new one.'));
       }
       if ((team.memberIds || []).length >= (team.maxMembers || 2)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
+      // A team entered in an unfinished tournament: the new teammate must be allowed to play tournaments in their country.
+      const enteredIn = (db.tournaments || []).find((t) => ['open', 'full', 'checkin', 'running'].includes(String(t.status)) && (t.entrants || []).some((e) => e.id === team.id));
+      if (enteredIn) { const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments'); if (trnBlock) return redirect(res, '/teams?msg=' + encodeURIComponent('This team is entered in ' + enteredIn.title + '. ' + trnBlock)); }
       if (!team.memberIds.includes(auth.user.id) && db.teams.filter((t) => (t.memberIds || []).includes(auth.user.id)).length >= 12) return redirect(res, '/teams?msg=' + encodeURIComponent('You are already in the maximum number of teams.'));
       if (!team.memberIds.includes(auth.user.id)) team.memberIds.push(auth.user.id);
       team.roles = team.roles || {};
@@ -2307,6 +2312,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === closeLateJoins[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'close late joins');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict) + '#staff');
     const result = tournamentEngine.closeLateJoins(db, tournament, auth.user);
     if (!result.error) { tournamentEngine.syncTournament(db, tournament); saveDb(db); }
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error || 'Late joins closed. Waiting players go through on their bye.') + '#staff');
