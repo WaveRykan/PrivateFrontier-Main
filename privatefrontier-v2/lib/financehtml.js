@@ -440,7 +440,7 @@ function providersPanel(db, owner, lock) {
 function mfaPanelHtml(mfaOn, mfaFresh, windowMinutes, what, next = '') {
   const hidden = next ? `<input type="hidden" name="next" value="${esc(next)}">` : '';
   return !mfaOn
-    ? `<p>${esc(what)} needs a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password…). Set it up once:</p><form method="post" action="/admin/finance/mfa/start">${hidden}<button class="primary" type="submit">Set up two-step codes</button></form>`
+    ? `<p>${esc(what)} needs a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password…). Set it up once:</p><p class="muted">For your safety, set-up works only within 15 minutes of signing in with Discord. <a href="/auth/discord?next=/admin/finance/two-step">Sign in again</a></p><form method="post" action="/admin/finance/mfa/start">${hidden}<button class="primary" type="submit">Set up two-step codes</button></form>`
     : mfaFresh
       ? `<p class="fin-ok">Code confirmed. Changes are open for ${esc(windowMinutes)} minutes after your last code.</p>`
       : `<form class="fin-mfa-form" method="post" action="/admin/finance/mfa/verify" autocomplete="off">${hidden}<label class="field"><span>6-digit code (or a recovery code)</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required autofocus></label><button class="primary" type="submit">Confirm</button></form>`;

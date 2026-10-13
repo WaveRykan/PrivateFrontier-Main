@@ -3394,6 +3394,8 @@ const TICK_JOBS = [
   ['unopened orders', (db) => require('./lib/payments').expireUnopened(db) > 0],
   ['revenue recognition', (db) => require('./lib/economy').recognizeDue(db)],
   ['expired gift card holds', (db) => require('./lib/giftcards').releaseExpired(db)],
+  // Older staff/owner gift cards keep only a hash + encrypted copy of their code (security review, October 2026).
+  ['seal gift card codes', (db) => require('./lib/giftcards').sealPlainCodes(db) > 0],
   ['VIP renewals', (db) => require('./lib/shop').renewVips(db)],
   ['reserve watch', (db) => require('./lib/cash').reserveWatch(db)],
   ['cash hold release', (db) => require('./lib/cash').releaseHolds(db)],

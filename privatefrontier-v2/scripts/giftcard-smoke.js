@@ -38,7 +38,7 @@ function seed() {
 
   const batch = giftCards.createGiftCards(db, admin, { amountTokens: 2.5, quantity: 5, label: 'Giveaway' });
   assert.equal(batch.cards.length, 5);
-  assert.equal(new Set(batch.cards.map((c) => c.code)).size, 5, 'batch codes are unique');
+  assert.equal(new Set(batch.codes).size, 5, 'batch codes are unique'); // codes come back from create (a card may keep only a hash + encrypted copy)
   assert.ok(batch.cards.every((c) => c.amountCents === 250 && c.batchId && c.label === 'Giveaway'));
   assert.ok(db.auditLog.some((a) => a.action === 'gift_cards_created' && a.after.quantity === 5));
 
@@ -48,61 +48,61 @@ function seed() {
 
 (function testRedeemAddsTokensOncePerPlayer() {
   const db = seed(), admin = db.users[2], alpha = db.users[0], bravo = db.users[1];
-  const [card] = giftCards.createGiftCards(db, admin, { amountTokens: 10, maxRedemptions: 2 }).cards;
+  const made = giftCards.createGiftCards(db, admin, { amountTokens: 10, maxRedemptions: 2 }), [card] = made.cards, [code] = made.codes;
   const before = userBalance(db, alpha.id);
 
-  const ok = giftCards.redeemGiftCard(db, alpha, card.code.toLowerCase().replaceAll('-', ' '));
+  const ok = giftCards.redeemGiftCard(db, alpha, code.toLowerCase().replaceAll('-', ' '));
   assert.ok(ok.transaction, 'lowercase code with spaces still redeems');
   assert.equal(userBalance(db, alpha.id), before + 1000);
   assert.equal(ok.transaction.type, 'gift_card_redeem');
-  assert.ok(!ok.transaction.note.includes(card.code), 'the full code is not written into the ledger note');
+  assert.ok(!ok.transaction.note.includes(code), 'the full code is not written into the ledger note');
   assert.ok(db.notifications.some((n) => n.userId === alpha.id && n.title === 'Gift card redeemed'));
 
-  assert.match(giftCards.redeemGiftCard(db, alpha, card.code).error, /already redeemed/i);
+  assert.match(giftCards.redeemGiftCard(db, alpha, code).error, /already redeemed/i);
   assert.equal(userBalance(db, alpha.id), before + 1000, 'no double credit');
 
-  assert.ok(giftCards.redeemGiftCard(db, bravo, card.code).transaction, 'a shared code works for a second player');
+  assert.ok(giftCards.redeemGiftCard(db, bravo, code).transaction, 'a shared code works for a second player');
   const third = user('usr_3', 'Charlie');
   db.users.push(third);
-  assert.match(giftCards.redeemGiftCard(db, third, card.code).error, /already been used/i, 'uses are capped');
+  assert.match(giftCards.redeemGiftCard(db, third, code).error, /already been used/i, 'uses are capped');
   assert.equal(giftCards.giftCardStatus(card), 'used_up');
 })();
 
 (function testExpiredAndDisabledCards() {
   const db = seed(), admin = db.users[2], alpha = db.users[0];
   const nowMs = Date.parse('2026-10-08T12:00:00Z');
-  const [expiring] = giftCards.createGiftCards(db, admin, { amountTokens: 1, expiresAt: '2026-10-09T12:00:00Z' }, nowMs).cards;
-  assert.match(giftCards.redeemGiftCard(db, alpha, expiring.code, Date.parse('2026-10-10T00:00:00Z')).error, /expired/i);
+  const { codes: [expiring] } = giftCards.createGiftCards(db, admin, { amountTokens: 1, expiresAt: '2026-10-09T12:00:00Z' }, nowMs);
+  assert.match(giftCards.redeemGiftCard(db, alpha, expiring, Date.parse('2026-10-10T00:00:00Z')).error, /expired/i);
 
-  const [card] = giftCards.createGiftCards(db, admin, { amountTokens: 1 }).cards;
+  const { cards: [card], codes: [code] } = giftCards.createGiftCards(db, admin, { amountTokens: 1 });
   assert.ok(giftCards.setGiftCardDisabled(db, admin, card.id, true, 'Leaked').card);
-  assert.match(giftCards.redeemGiftCard(db, alpha, card.code).error, /disabled/i);
+  assert.match(giftCards.redeemGiftCard(db, alpha, code).error, /disabled/i);
   assert.match(giftCards.setGiftCardDisabled(db, admin, card.id, true).error, /already disabled/i);
   assert.ok(giftCards.setGiftCardDisabled(db, admin, card.id, false).card);
-  assert.ok(giftCards.redeemGiftCard(db, alpha, card.code).transaction, 'enabled again works');
+  assert.ok(giftCards.redeemGiftCard(db, alpha, code).transaction, 'enabled again works');
 })();
 
 (function testWrongCodesAreRateLimited() {
   const db = seed(), admin = db.users[2], alpha = db.users[0];
-  const [card] = giftCards.createGiftCards(db, admin, { amountTokens: 1 }).cards;
+  const { codes: [code] } = giftCards.createGiftCards(db, admin, { amountTokens: 1 });
   const t0 = Date.parse('2026-10-08T12:00:00Z');
   for (let i = 0; i < giftCards.FAILED_ATTEMPT_LIMIT; i++) {
     const result = giftCards.redeemGiftCard(db, alpha, 'PF-WRNG-CODE-000' + i, t0 + i * 1000);
     assert.ok(result.counted, 'unknown codes count as failed attempts');
   }
-  const locked = giftCards.redeemGiftCard(db, alpha, card.code, t0 + 10000);
+  const locked = giftCards.redeemGiftCard(db, alpha, code, t0 + 10000);
   assert.ok(locked.locked, 'even a correct code waits during the lock');
   assert.match(locked.error, /try again in 15 minutes/i);
-  const later = giftCards.redeemGiftCard(db, alpha, card.code, t0 + 16 * 60 * 1000);
+  const later = giftCards.redeemGiftCard(db, alpha, code, t0 + 16 * 60 * 1000);
   assert.ok(later.transaction, 'the lock expires after the window');
   assert.deepEqual(alpha.giftCardFailedAttempts, [], 'a success clears the failed attempts');
 })();
 
 (function testTotalsAndPagesRender() {
   const db = seed(), admin = db.users[2], alpha = db.users[0];
-  const [a] = giftCards.createGiftCards(db, admin, { amountTokens: 5, maxRedemptions: 3 }).cards;
+  const { cards: [a], codes: [aCode] } = giftCards.createGiftCards(db, admin, { amountTokens: 5, maxRedemptions: 3 });
   giftCards.createGiftCards(db, admin, { amountTokens: 2 });
-  giftCards.redeemGiftCard(db, alpha, a.code);
+  giftCards.redeemGiftCard(db, alpha, aCode);
   const totals = giftCards.giftCardTotals(db);
   assert.equal(totals.count, 2);
   assert.equal(totals.redemptions, 1);
@@ -122,7 +122,7 @@ function seed() {
 
   const page = v9html.adminGiftCardsPage(db, admin, '', { status: 'active', created: a.id });
   assert.ok(page.includes('class="admin-nav admin-nav-grid"'), 'admin pages share the admin tab bar');
-  assert.ok(page.includes(a.code), 'admins can see and copy codes');
+  assert.ok(page.includes(aCode), 'admins can see and copy codes');
   assert.ok(page.includes('JUST CREATED'));
 })();
 

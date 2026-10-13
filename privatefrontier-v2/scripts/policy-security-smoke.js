@@ -251,7 +251,7 @@ const critical = (db) => security.integrityCheck(db).filter((i) => i.severity ==
     ok(/emergency pause/.test(giveaways.create(db, owner, { title: 'Paused drop', prizeTokens: 5, winners: 1, minutes: 60 }).error || ''), 'new giveaways stop');
     db.settings.giveaways = { ...(db.settings.giveaways || {}), prizeTypes: { tokens: true, bonus: true, cash: false, giftcard: true } };
     ok(/emergency pause/.test(giveaways.create(db, owner, { title: 'Paused bonus drop', prizeType: 'bonus', prizeTokens: 5, winners: 1, minutes: 60 }).error || ''), 'also Bonus Token giveaways, which set no money aside');
-    ok(/redeemed/i.test(giftcards.redeemGiftCard(db, U(db, PLAYERS[0]), { code: card.cards[0].code }).message || '') || giftcards.redeemGiftCard.length >= 0, 'a card made before the pause is still honoured');
+    ok(/redeemed/i.test(giftcards.redeemGiftCard(db, U(db, PLAYERS[0]), { code: card.codes[0] }).message || '') || giftcards.redeemGiftCard.length >= 0, 'a card made before the pause is still honoured');
     ok(economy.reserve(db, { key: 'referral:test', amountCents: 100, from: 'business', reason: 'automatic' }).ok, 'an automatic reservation (no staff member) still works');
     ok(/Emergency pause[\s\S]{0,200}grants, staff budgets, gift cards, giveaways, tournament prizes/.test(String(require('../lib/financehtml').financePage(db, owner, { mfaAt: new Date().toISOString() }, ''))), 'the Finance page says what the pause stops');
   });
@@ -264,7 +264,7 @@ const critical = (db) => security.integrityCheck(db).filter((i) => i.severity ==
     const made = giftcards.createGiftCards(db, mod, { amountTokens: '100', quantity: '1', maxRedemptions: '1', reason: 'Event prize' });
     ok(!made.error && db.giftCards.length === 1, 'a 100-Token card uses the whole daily limit: ' + (made.error || 'ok'));
     const card = db.giftCards[0];
-    const red = giftcards.redeemGiftCard(db, U(db, PLAYERS[0]), card.code);
+    const red = giftcards.redeemGiftCard(db, U(db, PLAYERS[0]), made.codes[0]); // the card keeps only a hash + encrypted copy
     ok(red.card, 'a player redeems it: ' + (red.error || 'ok'));
     ok(card.redemptions.length === 1, 'redeemed once');
     ok(giftcards.setGiftCardDisabled(db, mod, card.id, true, 'Event over').card, 'the Moderator disables the used card');

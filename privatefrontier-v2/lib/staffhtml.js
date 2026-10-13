@@ -110,6 +110,8 @@ function describeValue(v) {
 
 function activityPage(db, user, filters = {}, message = '') {
   const v9 = require('./v9');
+  // Many rows keep their reason inside "after"; it is shown and searched like a top-level one (audit review, October 2026).
+  const why = (e) => e.reason || (e.after && typeof e.after === 'object' && typeof e.after.reason === 'string' ? e.after.reason : '');
   const who = String(filters.who || 'all'), kind = KINDS[filters.kind] ? String(filters.kind) : 'all';
   const q = String(filters.q || '').trim().toLowerCase().slice(0, 60);
   const staffIds = new Set((db.users || []).filter((u) => roles.isStaff(u)).map((u) => u.id));
@@ -117,7 +119,7 @@ function activityPage(db, user, filters = {}, message = '') {
   if (who === 'staff') list = list.filter((e) => staffIds.has(e.actorUserId) || e.actorDiscordId);
   else if (who === 'players') list = list.filter((e) => e.actorUserId && !staffIds.has(e.actorUserId));
   else if (/^usr_/.test(who)) list = list.filter((e) => e.actorUserId === who);
-  if (q) list = list.filter((e) => [e.action, e.targetId, e.reason, player(db, e.actorUserId)?.username, e.targetType === 'user' ? player(db, e.targetId)?.username : ''].some((x) => String(x || '').toLowerCase().includes(q)));
+  if (q) list = list.filter((e) => [e.action, e.targetId, why(e), player(db, e.actorUserId)?.username, e.targetType === 'user' ? player(db, e.targetId)?.username : ''].some((x) => String(x || '').toLowerCase().includes(q)));
   const total = list.length, pages = Math.max(1, Math.ceil(total / 50));
   const page = Math.min(pages, Math.max(1, Math.floor(Number(filters.page) || 1)));
   list = list.slice((page - 1) * 50, page * 50);
@@ -142,7 +144,7 @@ function activityPage(db, user, filters = {}, message = '') {
       <time class="act-time" datetime="${esc(e.createdAt)}" data-local="short">${esc(String(e.createdAt || '').slice(0, 16).replace('T', ' '))}</time>
       <div class="act-main"><b>${actor ? '@' + esc(actor.username) + ' ' + base.roleTag(actor, true) : e.actorDiscordId ? 'Discord staff' : 'System'}</b> <span>${esc(words)}</span>${target ? ` <a href="${link}">@${esc(target.username)}</a>` : link ? ` <a href="${link}">${esc(e.targetId)}</a>` : ''}
         ${e.before !== undefined && e.before !== null || e.after ? `<small class="act-diff">${e.before !== undefined && e.before !== null ? '<em>Before</em> ' + esc(describeValue(e.before)) + ' → ' : ''}<em>After</em> ${esc(describeValue(e.after))}</small>` : ''}
-        ${e.reason ? `<small class="act-reason">Reason: ${esc(e.reason)}</small>` : ''}
+        ${why(e) ? `<small class="act-reason">Reason: ${esc(why(e))}</small>` : ''}
         ${e.reversedAt ? `<small class="act-reversed">Changed by the owner ${t(e.reversedAt, 'relative')}${e.reversedReason ? ': ' + esc(e.reversedReason) : ''}</small>` : ''}
       </div>${change}</div>`;
   };

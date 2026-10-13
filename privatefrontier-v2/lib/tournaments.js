@@ -1365,6 +1365,8 @@ function fundPrize(db, tournament, actor) {
   }
   if (want === have) { if (tournament.promoCommittedCents) tournament.promoCommittedCents = 0; return { ok: true }; }
   const from = want > 0 ? (require('./roles').isOwner(actor) ? 'business' : 'staff:' + actor.id) : null;
+  // A staff-funded prize follows the same staff limits as a grant, a gift card or a giveaway (security review, October 2026).
+  if (from && from !== 'business' && want > have) { const over = require('./security').staffMintCheck(db, actor, want - have, 'tournament prize'); if (over) return { error: over }; }
   // A refused change must leave the funded prize exactly as it was, so the new amount is checked
   // (counting the money the old reservation gives back) before anything is released.
   if (want > 0) {

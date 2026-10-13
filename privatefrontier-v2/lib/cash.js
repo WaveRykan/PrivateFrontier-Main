@@ -456,6 +456,7 @@ function cancelWithdrawal(db, user, withdrawalId) {
   if (!w || !['requested', 'pending_review', 'approved'].includes(w.status)) return { error: 'This withdrawal can no longer be cancelled.' };
   wMove(w, w.status === 'requested' ? 'canceled' : 'rejected', user.id, 'Cancelled by the player');
   releaseWithdrawal(db, w, 'canceled');
+  audit(db, { actorUserId: user.id, action: 'withdrawal_canceled', targetType: 'withdrawal', targetId: w.id, after: { amountCents: w.amountCents, status: w.status } }); // the request had a row too (audit review, October 2026)
   return { ok: true };
 }
 
