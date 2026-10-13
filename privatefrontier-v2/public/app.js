@@ -800,7 +800,9 @@
     update();
   }); };
   init();
-  document.addEventListener('pf:page', init);
+  // After an in-place switch it waits for the next frame (still before that frame is painted), so
+  // reading the bar's size does not force a layout in the middle of the swap (performance, October 2026).
+  document.addEventListener('pf:page', () => requestAnimationFrame(init));
 })();
 
 // Admin settings forms: the number fields get as many columns as divide them evenly (4, 5 or 3),
@@ -870,14 +872,16 @@
 
   // Pages loaded ahead (hover), kept 30 seconds.
   const ahead = new Map();
-  const load = (href, prefetch) => fetch(href, { credentials: 'same-origin', headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
-    .then(async (res) => ({ ok: !prefetch || res.ok, url: res.url || href, type: res.headers.get('content-type') || '', csp: res.headers.get('content-security-policy') || '', challenge: /challenge/i.test(res.headers.get('cf-mitigated') || ''), html: await res.text() }));
+  const load = (href, prefetch, at = Date.now()) => fetch(href, { credentials: 'same-origin', headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
+    .then(async (res) => ({ at, status: res.status, ok: !prefetch || res.ok, url: res.url || href, type: res.headers.get('content-type') || '', csp: res.headers.get('content-security-policy') || '', challenge: /challenge/i.test(res.headers.get('cf-mitigated') || ''), html: await res.text() }));
+  const readOnly = (url) => AHEAD.test(url.pathname) && [...url.searchParams.keys()].every((k) => VIEW_KEYS.has(k));
   const loadAhead = (url) => {
-    if (!AHEAD.test(url.pathname) || [...url.searchParams.keys()].some((k) => !VIEW_KEYS.has(k))) return;
+    if (!readOnly(url)) return;
     const hit = ahead.get(url.href);
     if (hit && Date.now() - hit.at < MAX_AGE) return;
     if (ahead.size > 20) ahead.delete(ahead.keys().next().value);
-    const entry = { at: Date.now(), page: load(url.href, true).catch(() => null) };
+    const at = Date.now();
+    const entry = { at, page: load(url.href, true, at).catch(() => null) };
     ahead.set(url.href, entry);
   };
   const takeAhead = (href) => {
@@ -885,15 +889,31 @@
     ahead.delete(href);
     return hit && Date.now() - hit.at < MAX_AGE ? hit.page.then((p) => (p && p.ok ? p : null)) : Promise.resolve(null);
   };
-  let hoverTimer = 0;
+  // A read-only page opened in place stays kept like a page loaded ahead (same list, same 30
+  // seconds from when it was asked for) once it is left, so going back to it soon opens at once.
+  // The page on screen is not kept: opening it again loads it again (performance, October 2026).
+  let left = null;
+  const keepLeft = (next) => {
+    ahead.forEach((v, k) => { if (Date.now() - v.at >= MAX_AGE) ahead.delete(k); });
+    if (left && left.path !== next && left.page.status >= 200 && left.page.status < 300 && Date.now() - left.page.at < MAX_AGE && !ahead.has(left.href)) {
+      if (ahead.size > 20) ahead.delete(ahead.keys().next().value);
+      ahead.set(left.href, { at: left.page.at, page: Promise.resolve(left.page) });
+    }
+    left = null;
+  };
+  let hoverTimer = 0, touchAt = 0;
   document.addEventListener('mouseover', (e) => {
     const a = e.target.closest && e.target.closest('a[href]');
     if (!a || !canLeave) return;
     clearTimeout(hoverTimer);
+    // The mouse events a phone sends after a tap are not a hover: the tap already loads the page
+    // (touchstart), and a second load would only fetch it twice (performance, October 2026).
+    if (Date.now() - touchAt < 1000) return;
     hoverTimer = setTimeout(() => { const url = fromLink(a); if (url && url.pathname + url.search !== shown) loadAhead(url); }, 70);
   });
   document.addEventListener('mouseout', () => clearTimeout(hoverTimer));
-  document.addEventListener('touchstart', (e) => { const url = canLeave && fromLink(e.target.closest && e.target.closest('a[href]')); if (url) loadAhead(url); }, { passive: true });
+  document.addEventListener('touchstart', (e) => { touchAt = Date.now(); const url = canLeave && fromLink(e.target.closest && e.target.closest('a[href]')); if (url) loadAhead(url); }, { passive: true });
+  document.addEventListener('touchend', () => { touchAt = Date.now(); }, { passive: true });
 
   // Immediate response to a press. A mouse press (not the click that follows the release) already
   // starts loading a read-only page, and the pressed sidebar, phone-menu or staff-menu entry turns
@@ -932,6 +952,7 @@
   let seq = 0;
   async function go(href, { push = true, scroll = 0, method = 'link' } = {}) {
     const mine = ++seq;
+    clearTimeout(hoverTimer);
     const fromPath = shown.split('?')[0];
     const full = (to) => { if (mine === seq) (push ? location.assign(to) : location.replace(to)); };
     if (!canLeave) return full(href);
@@ -996,6 +1017,11 @@
     // pf:page listeners may tidy the address (replaceState), so the page shown is read again.
     shown = location.pathname + location.search;
     barDone();
+    // The page left is kept (keepLeft above); this one is remembered for when it is left in turn.
+    keepLeft(shown);
+    ahead.delete(href);
+    const asked = new URL(href, location.href); asked.hash = '';
+    if (readOnly(asked) && page.url === asked.href) left = { href, path: asked.pathname + asked.search, page };
   }
   // A later #section link on the same page moves the browser's own :target; drop the hand mark.
   addEventListener('hashchange', () => document.querySelectorAll('.is-target').forEach((el) => el.classList.remove('is-target')));
@@ -1411,4 +1437,46 @@
   });
   document.addEventListener('pointerdown', (e) => { const s = e.target.closest && e.target.closest('summary'); const d = s && s.parentElement; if (d instanceof HTMLDetailsElement && !d.open && s === d.querySelector(':scope > summary')) load(boxIn(d)); }, true);
   document.addEventListener('toggle', (e) => { if (e.target instanceof HTMLDetailsElement && e.target.open) load(boxIn(e.target)); }, true);
+})();
+
+// Animated effects that are off screen (performance, October 2026): the item previews in
+// Admin → Shop, VIP names, Legendary/Mythical title shines, animated avatars and role tags keep
+// the page busy while nobody can see them. One observer pauses those more than 200 px off screen
+// (also inside a scrolling box). When one comes back, each of its animations gets its own start
+// time back, so it shows exactly the frame it would have shown had it never paused, in step with
+// every other shine. Anything on screen is never touched. With reduced motion the stylesheet
+// already stops them, so nothing is done.
+(() => {
+  if (!window.IntersectionObserver || !window.CSSAnimation || !Element.prototype.getAnimations || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const SEL = '.sa-item,.vip-name,.pf-title[class*="fx-"],.avatar,.role-tag', NEAR = 200;
+  const startedAt = new WeakMap(), paused = new Set(), scrolled = new WeakMap();
+  const anims = (els) => els.map((el) => [el, el.getAnimations({ subtree: true }).filter((a) => a instanceof CSSAnimation)]);
+  // An animation that has only just been created gets its start time on the next frame.
+  const hold = (el, a) => { if (!paused.has(el) || a.playState !== 'running' || startedAt.has(a)) return; if (a.startTime === null) return void a.ready.then(() => hold(el, a), () => {}); startedAt.set(a, a.startTime); a.pause(); };
+  const pause = (els) => { els.forEach((el) => paused.add(el)); anims(els).forEach(([el, list]) => list.forEach((a) => hold(el, a))); };
+  const resume = (els) => { els.forEach((el) => paused.delete(el)); anims(els).forEach(([, list]) => list.forEach((a) => { const t = startedAt.get(a); if (t === undefined) return; startedAt.delete(a); if (a.playState === 'paused') a.startTime = t; })); };
+  const io = new IntersectionObserver((entries) => {
+    const on = [], off = [];
+    entries.forEach((e) => { if (!e.target.isConnected) return; if (e.isIntersecting) { if (paused.has(e.target)) on.push(e.target); } else if (!paused.has(e.target)) off.push(e.target); });
+    if (on.length) resume(on);
+    if (off.length) pause(off);
+  }, { rootMargin: NEAR + 'px', scrollMargin: NEAR + 'px' });
+  // A jump further than the margin (a #section link, the scrollbar) is caught before that frame is
+  // painted; the observer then looks at those effects again.
+  document.addEventListener('scroll', (e) => {
+    if (!paused.size) return;
+    const box = e.target === document ? document.scrollingElement : e.target;
+    if (!box || box.nodeType !== 1) return;
+    const was = scrolled.get(box), x = box.scrollLeft, y = box.scrollTop;
+    scrolled.set(box, [x, y]);
+    if (was && Math.abs(x - was[0]) < NEAR && Math.abs(y - was[1]) < NEAR) return;
+    const near = [...paused].filter((el) => { if (!el.isConnected) { paused.delete(el); return false; } const r = el.getBoundingClientRect(); return (r.width || r.height) && r.bottom > -NEAR && r.top < innerHeight + NEAR && r.right > -NEAR && r.left < innerWidth + NEAR; });
+    if (!near.length) return;
+    resume(near);
+    near.forEach((el) => { io.unobserve(el); io.observe(el); });
+  }, { capture: true, passive: true });
+  const init = () => document.querySelectorAll(SEL).forEach((el) => { if (!el.parentElement || !el.parentElement.closest(SEL)) io.observe(el); });
+  init();
+  document.addEventListener('pf:page', init);
+  document.addEventListener('pf:leave', () => { io.disconnect(); paused.clear(); });
 })();

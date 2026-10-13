@@ -121,10 +121,12 @@ function edge(port, target, inject) {
           if (quick.max > 0) problems.push(`${label}: the loading bar flashed on 250 ms page switches (opacity ${quick.max.toFixed(2)})`);
           if (quick.at !== '/matches') problems.push(`${label}: quick consecutive clicks ended on ${quick.at}, not the last one clicked`);
           delay = 1500;
-          await page.evaluate(() => { window.__pfBarMax = 0; window.pfGo('/history'); });
+          // A page not opened in the last 30 seconds: one just left is kept like a hover prefetch
+          // and opens at once (app.js keepLeft, performance October 2026), so it would never be slow.
+          await page.evaluate(() => { window.__pfBarMax = 0; window.pfGo('/leaderboard'); });
           await page.waitForTimeout(1200);
           const during = await page.evaluate(() => window.__pfBarMax);
-          await page.waitForFunction(() => location.pathname === '/history', null, { timeout: 15000 }).catch(() => {});
+          await page.waitForFunction(() => location.pathname === '/leaderboard', null, { timeout: 15000 }).catch(() => {});
           await page.waitForTimeout(800);
           const after = await page.evaluate(() => +getComputedStyle(document.querySelector('.pf-progress')).opacity);
           console.log(`  loading bar: 250 ms switches and quick clicks → never shown; 1.5 s page → shown (${during.toFixed(2)}), then ${after === 0 ? 'hidden' : 'STILL SHOWN'}`);
