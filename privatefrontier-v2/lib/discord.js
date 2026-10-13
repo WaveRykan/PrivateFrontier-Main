@@ -15,6 +15,20 @@ const { now, audit } = require('./store');
 // The new TokenBlox server's #giveaways and #tournaments (both Discord Announcement Channels, which
 // take the same posts, edits and buttons as text channels). A saved setting always wins.
 const DEFAULT_CHANNELS = { giveaways: '1559509921131794512', tournaments: '1559462753742102618' };
+// The old server's built-in channels. saveSettings always stored the defaults, so a saved setting
+// equal to one of these is the old default, not an owner choice: it moves to the new one
+// (moveOldDefaults, run by normalizeDb).
+const OLD_DEFAULT_CHANNELS = { giveaways: '1558381352829591592', tournaments: '1558381305996124212' };
+function moveOldDefaults(db) {
+  const s = db.settings && db.settings.discord;
+  if (!s || typeof s !== 'object') return false;
+  const moved = {};
+  if (s.giveawayChannelId === OLD_DEFAULT_CHANNELS.giveaways) { s.giveawayChannelId = DEFAULT_CHANNELS.giveaways; moved.giveawayChannelId = DEFAULT_CHANNELS.giveaways; }
+  if (s.tournamentChannelId === OLD_DEFAULT_CHANNELS.tournaments) { s.tournamentChannelId = DEFAULT_CHANNELS.tournaments; moved.tournamentChannelId = DEFAULT_CHANNELS.tournaments; }
+  if (!Object.keys(moved).length) return false;
+  audit(db, { action: 'discord_default_channels_moved', targetType: 'platform', targetId: 'discord', before: OLD_DEFAULT_CHANNELS, after: moved, reason: 'The old server\'s default channels were replaced by the new server\'s.' });
+  return true;
+}
 const MODES = ['off', 'test', 'live'];
 const SNOWFLAKE = /^\d{15,25}$/;
 const testMs = (name, dflt) => (process.env.NODE_ENV !== 'production' && /^\d+$/.test(process.env[name] || '') ? Number(process.env[name]) : dflt);
@@ -278,4 +292,4 @@ function interact(db, { discordId, guildId, customId, values }) {
   return { status: 400, body: { message: 'Unknown button.' } };
 }
 
-module.exports = { DEFAULT_CHANNELS, MODES, KINDS, settings, saveSettings, channelFor, giveawayMessage, outbox, linked, edited, missing, failed, status, interact, hashOf, reply, siteUrl };
+module.exports = { DEFAULT_CHANNELS, OLD_DEFAULT_CHANNELS, moveOldDefaults, MODES, KINDS, settings, saveSettings, channelFor, giveawayMessage, outbox, linked, edited, missing, failed, status, interact, hashOf, reply, siteUrl };

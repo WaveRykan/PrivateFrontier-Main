@@ -49,6 +49,10 @@ Object.assign(halcyon, { bannedAt: new Date().toISOString(), banReason: 'Alt acc
 Object.assign(orbit, { accountStanding: 'suspended', standingReason: 'Abuse in chat', standingSetAt: new Date().toISOString() });
 sessions.orbit = createSession(db, orbit.id, {});
 sessions.warden = createSession(db, warden.id, {});
+const overseer = { ...JSON.parse(JSON.stringify(sentinel)), id: 'usr_f0000000000000000007', username: 'Overseer', displayName: 'Overseer', discordId: '900000000000000987', accountStanding: 'suspended', standingReason: 'Abusing staff tools', standingSetAt: new Date().toISOString() };
+const keeper = { ...JSON.parse(JSON.stringify(warden)), id: 'usr_f0000000000000000008', username: 'Keeper', displayName: 'Keeper', discordId: '900000000000000986', permissionOverrides: { grant: ['suspend_ban'], deny: ['disputes'] } };
+db.users.push(overseer, keeper);
+sessions.keeper = createSession(db, keeper.id, {});
 fs.writeFileSync(dbFile, JSON.stringify(db, null, 2));
 
 const OUTSIDER = '300000000000000001'; // banned from Discord, never signed in to TokenBlox
@@ -169,10 +173,17 @@ function check(label, fn) { checks++; try { fn(); } catch (err) { err.message = 
   // ---- C. bot outbox, review cards and ban checks ----
   r = await bot('GET', '/api/bot/appeals/outbox');
   const item = (id) => r.data.items.find((i) => i.appeal.id === id);
-  check('the outbox has every new appeal with its log', () => {
-    for (const id of [halcAppeal.id, outAppeal.id, freeAppeal.id, orbitAppeal.id]) assert.ok(item(id)?.needsCard, id);
-    assert.equal(item(outAppeal.id).needsCheck, true); assert.equal(item(halcAppeal.id).needsCheck, false);
+  check('the outbox has every new appeal; Discord ones are checked before staff see them', () => {
+    for (const id of [halcAppeal.id, orbitAppeal.id]) assert.ok(item(id)?.needsCard, id);
+    for (const id of [outAppeal.id, freeAppeal.id]) { assert.equal(item(id).needsCheck, true); assert.equal(item(id).needsCard, false); assert.equal(item(id).newLog.length, 0); }
+    assert.equal(item(halcAppeal.id).needsCheck, false);
     assert.equal(item(halcAppeal.id).newLog[0].action, 'submitted');
+    const firstRest = r.data.items.findIndex((i) => !i.needsCheck && !i.needsUnban);
+    assert.ok(firstRest > 0 && r.data.items.slice(firstRest).every((i) => !i.needsCheck && !i.needsUnban), 'ban checks and unbans come first');
+  });
+  check('staff who can decide are told on the website', () => {
+    const d = readDb(), seen = (u) => d.notifications.some((n) => n.userId === u.id && /appeal/i.test(n.title) && /\/admin\/ban-appeals#/.test(n.href || ''));
+    assert.ok(seen(sentinel), 'Sentinel is told'); assert.ok(!seen(overseer), 'a suspended Moderator is not'); assert.ok(!seen(warden), 'staff without Suspend and ban are not');
   });
   r = await bot('POST', '/api/bot/appeals/' + halcAppeal.id + '/link', { channelId: '710000000000000003', messageId: '730000000000000001' });
   check('a review card links once', () => assert.equal(r.status, 200));
@@ -192,6 +203,16 @@ function check(label, fn) { checks++; try { fn(); } catch (err) { err.message = 
     assert.equal(appealIn(outAppeal.id).discordBan.banned, true);
     assert.equal(appealIn(freeAppeal.id).status, 'closed');
   });
+  r = await bot('GET', '/api/bot/appeals/outbox');
+  check('a confirmed Discord ban gets its card; a closed "not banned" one never reaches the review room', () => {
+    assert.equal(r.data.items.find((i) => i.appeal.id === outAppeal.id).needsCard, true);
+    const free = r.data.items.find((i) => i.appeal.id === freeAppeal.id);
+    assert.ok(!free || (!free.needsCard && free.newLog.length === 0));
+  });
+  r = await request('POST', '/appeal', { cookie: appealCookie(NOT_BANNED, 'free'), form: { kind: 'discord', statement, requestKey: 'n2' } });
+  check('after "no ban found" a new Discord appeal waits an hour', () => { assert.match(msgOf(r), /No Discord server ban was found.*minutes/); assert.equal(appealsOf(NOT_BANNED).length, 1); });
+  r = await bot('POST', '/api/bot/appeals/' + outAppeal.id + '/decide', { decision: 'approved', reviewerDiscordId: overseer.discordId, reason: 'Approving from the card.' });
+  check('a suspended Moderator cannot decide from the Discord card', () => { assert.equal(r.status, 400); assert.match(r.data.message, /blocked or suspended/); assert.equal(appealIn(outAppeal.id).status, 'pending'); });
 
   // ---- D. staff decisions ----
   r = await bot('POST', '/api/bot/appeals/' + halcAppeal.id + '/decide', { decision: 'approved', reviewerDiscordId: warden.discordId, reason: 'ok then' });
@@ -223,6 +244,10 @@ function check(label, fn) { checks++; try { fn(); } catch (err) { err.message = 
   check('the owner sees Admin → Appeals → Ban appeals', () => { assert.equal(r.status, 200); assert.match(r.body, new RegExp(outAppeal.id)); assert.match(r.body, /href="\/admin\/appeals"/); assert.match(r.body, /aria-current="page">Ban appeals</); });
   r = await request('GET', '/admin/appeals', { who: 'admin' });
   check('Admin → Appeals keeps match appeals and links the Ban appeals tab', () => { assert.equal(r.status, 200); assert.match(r.body, /Match appeals/); assert.match(r.body, /href="\/admin\/ban-appeals"/); assert.doesNotMatch(r.body, /Block and suspension appeals/); });
+  r = await request('GET', '/admin/appeals', { who: 'keeper' });
+  check('staff with Suspend and ban but no match decisions are sent to the Ban appeals tab', () => { assert.equal(r.status, 303); assert.equal(r.headers.location, '/admin/ban-appeals'); });
+  r = await request('GET', '/admin/ban-appeals', { who: 'keeper' });
+  check('and can open it', () => { assert.equal(r.status, 200); assert.match(r.body, new RegExp(outAppeal.id)); });
   r = await request('GET', '/admin/ban-appeals', { who: 'warden' });
   check('staff without Suspend and ban cannot open it', () => assert.notEqual(r.status, 200));
   r = await request('POST', '/admin/ban-appeals/' + outAppeal.id + '/decide', { who: 'admin', form: { decision: 'approved', reason: 'One-time spam, apologised.' } });

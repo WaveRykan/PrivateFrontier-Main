@@ -1645,16 +1645,24 @@ async function syncAppeals() {
             if (Number(ban.code) === 10026) await api.appealAction(a.id, 'ban-check', { banned: false });
             else await api.appealAction(a.id, 'ban-check', { error: truncate(ban.message || 'Discord refused', 200) });
           } else {
-            // Who banned them, from the bot's own /ban records (the latest), so that moderator never
-            // decides the appeal (the website checks it).
-            const banRecord = (loadState().moderationActions || []).filter((x) => x.type === 'ban' && x.guildId === guild.id && String(x.targetUserId) === String(a.discordUserId)).pop();
-            await api.appealAction(a.id, 'ban-check', { banned: true, reason: ban?.reason || '', bannedByDiscordId: banRecord?.moderatorId || '' });
+            // Who banned them, from the bot's own /ban records, so that moderator never decides the
+            // appeal (the website checks it). Only the latest record counts, and only when it is a
+            // ban: after an unban the moderator is unknown (bans made outside /ban are unknown too).
+            const records = (loadState().moderationActions || []).filter((x) => ['ban', 'unban'].includes(x.type) && x.guildId === guild.id && String(x.targetUserId) === String(a.discordUserId));
+            const last = records[records.length - 1];
+            await api.appealAction(a.id, 'ban-check', { banned: true, reason: ban?.reason || '', bannedByDiscordId: last?.type === 'ban' ? (last.moderatorId || '') : '' });
           }
         }
         if (item.needsUnban) {
           const reason = 'Ban appeal ' + a.id + ' approved by ' + (a.decision?.byName || 'staff');
           const done = await guild.members.unban(a.discordUserId, truncate(reason, 400)).then(() => null).catch((err) => err);
-          if (!done) await api.appealAction(a.id, 'unban-result', { ok: true });
+          if (!done) {
+            // Recorded like /unban, so a later ban check never names the old moderator.
+            const state = loadState();
+            addModerationAction(state, { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), guildId: guild.id, targetUserId: a.discordUserId, moderatorId: a.decision?.byDiscordId || null, type: 'unban', reason: truncate(reason, 1000), createdAt: nowIso() });
+            try { saveState(state); } catch (err) { console.error('[appeals] could not record the unban', err?.message || err); }
+            await api.appealAction(a.id, 'unban-result', { ok: true });
+          }
           else if (Number(done.code) === 10026) await api.appealAction(a.id, 'unban-result', { notBanned: true });
           else await api.appealAction(a.id, 'unban-result', { error: truncate(done.message || 'Discord refused', 200) });
         }

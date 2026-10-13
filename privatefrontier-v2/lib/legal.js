@@ -97,7 +97,7 @@ function termsPage(user) {
       '<b>Match decisions</b> (regular matches): each player in the match can appeal a staff decision once, from the match page, within <b>48 hours</b> of the time the decision was made. A staff member who did not make the decision reviews it. While the appeal is open, the Real Money winnings from that match stay on hold. If the decision is overturned, only the owner applies the change, while the winnings are still on hold; otherwise the appeal is closed with a reason. A result changed after an appeal is final. If no staff member can review a decision independently (for example when the owner plays in the match), it cannot be appealed on the site: contact Support or email us.',
       '<b>Bans and suspensions:</b> appeal on the appeal page, <b>tokenblox.site/appeal</b>: sign in with Discord there (it also works while you are banned from the TokenBlox Discord server). It covers a blocked or suspended TokenBlox account and a ban from the Discord server. You can have one open appeal of each kind; after a rejection you can appeal the same again <b>7 days</b> later. A staff member other than the one who banned or suspended you decides it and always gives a reason. If the appeal page does not work for you, email us.',
       '<b>Other decisions</b> (for example tournament results, restrictions, warnings or a withdrawal hold): contact Support within 14 days, and a different staff member reviews it where possible.',
-      'Each person can appeal a decision once. The evidence, reasons, times, outcome and the staff involved are recorded, and you are told the outcome and the reason. After the review, the decision stays as decided.',
+      'Each person can appeal a match or other decision once (ban and suspension appeals follow the rule above). The evidence, reasons, times, outcome and the staff involved are recorded, and you are told the outcome and the reason. After the review, the decision stays as decided.',
       'Money corrections are separate from appeals: if a balance, payment or payout was wrong, you can ask Support to correct it even after the appeal deadline. A balance correction TokenBlox makes can be disputed within 30 days of its notice.'
     ]) },
     { title: 'Roblox, Discord and other services', html: ul([
@@ -209,7 +209,7 @@ function privacyPage(user) {
         '<b>pf_oauth_state</b> and <b>pf_oauth_next</b>: used for 10 minutes while you sign in with Discord (security check and the page to return to);',
         '<b>pf_link</b>: used for 10 minutes while you link a Twitch or X account;',
         '<b>pf_referral</b>: remembers a referral link you opened, for 7 days;',
-        '<b>pf_ban_appeal</b>: opens the appeal page for a blocked or suspended account, for 30 minutes.'
+        '<b>pf_appeal</b>: your Discord name and ID, signed, for one hour, only on the appeal page (tokenblox.site/appeal).'
       ]) + p('Your browser may also store small settings, such as a remembered filter, on your own device.') },
     { title: 'Children', html:
       p('TokenBlox is only for people aged 18 and over. If we learn that we hold data about someone under 18, we will block the account and delete or anonymise its data by hand, unless we must keep it for legal or safety reasons. If you think a child is using TokenBlox, please contact us.') },

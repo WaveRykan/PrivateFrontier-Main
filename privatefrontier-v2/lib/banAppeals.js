@@ -38,6 +38,8 @@ const REAPPEAL_WAIT_MS = 7 * 86400000;       // after a rejection, per kind
 const BAN_CHECK_RETRY_MS = 5 * 60000;        // the bot could not read the ban list
 const UNBAN_RETRY_MS = 10 * 60000;           // the bot could not unban
 const UNBAN_MAX_TRIES = 6;
+const NOT_BANNED_WAIT_MS = 60 * 60000;     // a Discord appeal closed because no ban was found
+const OUTBOX_MAX = 25;
 const LOG_KEEP = 200;
 
 const validDiscordId = (v) => /^\d{10,30}$/.test(String(v || ''));
@@ -62,8 +64,21 @@ function websiteBan(user, nowMs = Date.now()) {
   return { type: b.kind === 'ban' ? 'blocked' : 'suspended', since: b.at || null, by: b.by || null, reason: b.reason || null, until: b.until || null };
 }
 // Someone with Suspend and ban who did not place this block and outranks the player.
+// Staff who may review now: Suspend and ban, and not blocked or suspended themselves.
+const activeReviewers = (db) => roles.staffWith(db, 'suspend_ban').filter((s) => !s.bannedAt && !shared.blockOf(s));
 function independentReviewer(db, user, ban) {
-  return roles.staffWith(db, 'suspend_ban').some((s) => !s.bannedAt && s.id !== ban?.by && roles.canActOn(s, user));
+  return activeReviewers(db).some((s) => s.id !== ban?.by && roles.canActOn(s, user));
+}
+// Website notice to the staff who can decide this appeal (not the one who placed the ban).
+function tellReviewers(db, appeal) {
+  const target = appeal.userId ? (db.users || []).find((u) => u.id === appeal.userId) : null;
+  const who = '@' + (target?.username || appeal.discordUsername || appeal.discordUserId);
+  for (const s of activeReviewers(db)) {
+    if (s.id === appeal.userId || (s.discordId && s.discordId === appeal.discordUserId)) continue;
+    if (appeal.kind === 'website' && (s.id === appeal.websiteBan?.by || (target && !roles.canActOn(s, target)))) continue;
+    if (appeal.kind === 'discord' && s.discordId && s.discordId === appeal.discordBan?.bannedByDiscordId) continue;
+    notify(db, s.id, 'moderation', appeal.kind === 'discord' ? 'Discord ban appeal' : 'Ban appeal', who + ' appealed their ' + (appeal.kind === 'discord' ? 'Discord server ban' : (appeal.websiteBan?.type === 'suspended' ? 'suspension' : 'block')) + '. Review it in Admin → Appeals → Ban appeals.', '/admin/ban-appeals#' + appeal.id);
+  }
 }
 
 function addLog(appeal, action, { by = null, note = '' } = {}) {
@@ -90,6 +105,9 @@ function createProblem(db, { discordUserId, kind }, nowMs = Date.now()) {
     // Without anyone allowed to review it, an appeal would sit open for good.
     if (!independentReviewer(db, account, ban)) return 'No staff member can review this ' + (ban.type === 'blocked' ? 'block' : 'suspension') + ' independently, so it cannot be appealed here. Email us at the address in the Terms of Service.';
   }
+  const lastNotBanned = kind === 'discord' ? mine.find((a) => a.kind === 'discord' && a.status === 'closed' && a.discordBan?.banned === false) : null;
+  const notBannedWait = lastNotBanned ? Date.parse(lastNotBanned.decision?.at || lastNotBanned.updatedAt || 0) + NOT_BANNED_WAIT_MS - nowMs : 0;
+  if (notBannedWait > 0) return 'No Discord server ban was found for your account. You can try again in ' + Math.ceil(notBannedWait / 60000) + ' minute' + (Math.ceil(notBannedWait / 60000) === 1 ? '' : 's') + '.';
   const lastRejected = mine.find((a) => a.kind === kind && a.status === 'rejected');
   const wait = lastRejected ? Date.parse(lastRejected.decision?.at || lastRejected.updatedAt || 0) + REAPPEAL_WAIT_MS - nowMs : 0;
   if (wait > 0) return 'Your last appeal was rejected. You can appeal again in ' + Math.ceil(wait / 86400000) + ' day' + (Math.ceil(wait / 86400000) === 1 ? '' : 's') + '.';
@@ -134,6 +152,7 @@ function create(db, input = {}, nowMs = Date.now()) {
   addLog(appeal, 'submitted', { by: '@' + (appeal.discordUsername || discordUserId), note: KINDS[kind] + ' · from the ' + appeal.source });
   list(db).push(appeal);
   audit(db, { actorUserId: account?.id || null, actorDiscordId: discordUserId, action: 'ban_appeal_submitted', targetType: 'ban_appeal', targetId: appeal.id, after: { kind, source: appeal.source, userId: appeal.userId } });
+  if (kind === 'website') tellReviewers(db, appeal);
   return { appeal };
 }
 
@@ -143,6 +162,7 @@ function decideProblem(db, appeal, staff, decision) {
   if (appeal.status !== 'pending') return 'This appeal was already ' + appeal.status + '.';
   if (!['approved', 'rejected'].includes(decision)) return 'Choose approve or reject.';
   if (!staff || !roles.can(db, staff, 'suspend_ban')) return 'This needs the Suspend and ban permission.';
+  if (shared.blockOf(staff)) return 'Your own account is blocked or suspended, so you cannot decide appeals.';
   if ((appeal.userId && appeal.userId === staff.id) || (staff.discordId && staff.discordId === appeal.discordUserId)) return 'You cannot decide your own appeal.';
   const target = appeal.userId ? (db.users || []).find((u) => u.id === appeal.userId) : null;
   if (target && !roles.canActOn(staff, target)) return 'You can only decide appeals of players ranked below you.';
@@ -217,6 +237,7 @@ function recordBanCheck(db, appeal, { banned, reason, error, bannedByDiscordId }
   }
   appeal.discordBan = { checkedAt: now(), banned: Boolean(banned), reason: clean(reason, 500) || null, error: null, bannedByDiscordId: validDiscordId(bannedByDiscordId) ? String(bannedByDiscordId) : null };
   addLog(appeal, 'ban_checked', { by: 'TokenBlox Bot', note: banned ? 'Discord ban confirmed' + (reason ? ': ' + clean(reason, 300) : '') : 'No Discord server ban found' });
+  if (banned && appeal.kind === 'discord' && appeal.status === 'pending') tellReviewers(db, appeal);
   if (!banned && appeal.kind === 'discord' && appeal.status === 'pending') {
     appeal.status = 'closed';
     appeal.decision = { at: now(), byUserId: null, byDiscordId: null, byName: 'TokenBlox Bot', reason: 'No Discord server ban was found for this account, so there is nothing to appeal.', via: 'system' };
@@ -250,18 +271,22 @@ function recordUnban(db, appeal, { ok, notBanned, error } = {}, nowMs = Date.now
 
 // What TokenBlox Bot has to do. Each item is the appeal plus flags.
 function outbox(db, nowMs = Date.now()) {
-  const out = [];
+  const urgent = [], rest = [];
   for (const a of list(db)) {
     const d = a.discord || {};
+    // A Discord appeal is shown to staff (card and log lines) only once the bot confirmed the ban,
+    // so appeals from people who are not banned never reach the review room.
+    const shown = a.kind !== 'discord' || a.discordBan?.banned === true;
     const needsCheck = a.kind === 'discord' && a.status === 'pending' && (!a.discordBan || (a.discordBan.banned === null && nowMs - Date.parse(a.discordBan.checkedAt || 0) >= BAN_CHECK_RETRY_MS));
     const needsUnban = a.unban?.state === 'pending' && (!a.unban.nextAt || Date.parse(a.unban.nextAt) <= nowMs);
-    const needsCard = !d.messageId || Number(d.version || 0) > Number(d.deliveredVersion || 0);
+    const needsCard = shown && (!d.messageId || Number(d.version || 0) > Number(d.deliveredVersion || 0));
     const needsDm = a.status !== 'pending' && !a.notifiedAt && (a.status !== 'approved' || a.kind !== 'discord' || a.unban?.state !== 'pending');
-    if (!needsCheck && !needsUnban && !needsCard && !needsDm) continue;
-    out.push({ appeal: view(db, a), needsCheck, needsUnban, needsCard, needsDm, newLog: (a.log || []).slice(Number(d.loggedThrough || 0)), logCount: (a.log || []).length });
-    if (out.length >= 25) break;
+    const newLog = shown ? (a.log || []).slice(Number(d.loggedThrough || 0)) : [];
+    if (!needsCheck && !needsUnban && !needsCard && !needsDm && !newLog.length) continue;
+    (needsCheck || needsUnban ? urgent : rest).push({ appeal: view(db, a), needsCheck, needsUnban, needsCard, needsDm, newLog, logCount: (a.log || []).length });
   }
-  return out;
+  // Ban checks and unbans first: review cards that cannot be posted never hold them back.
+  return urgent.concat(rest).slice(0, OUTBOX_MAX);
 }
 
 // What is sent to the bot (and shown on the review card).

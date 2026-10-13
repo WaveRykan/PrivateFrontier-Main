@@ -443,6 +443,8 @@ function normalizeDb(db) {
   for (const g of db.settings.games) { g.id = String(g.id || '').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'game'; g.name = String(g.name || g.id); g.platform = String(g.platform || 'Roblox'); g.enabled = g.enabled !== false; }
   // Rules lists still equal to an older shipped default follow the current defaults (lib/rules.js).
   require('./rules').upgradeStoredRules(db);
+  // Discord announcement channels still equal to the old server's defaults move to the new ones.
+  require('./discord').moveOldDefaults(db);
   // The ready timer is 4 minutes (owner decision, October 2026); a stored 10 minutes was the old
   // built-in default, so it moves to 4. Any other value staff chose stays.
   if (db.settings && Number(db.settings.readyTimeoutSeconds) === 600) db.settings.readyTimeoutSeconds = 240;

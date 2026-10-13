@@ -41,6 +41,8 @@ async function handle(ctx) {
   if (!pathname.startsWith('/admin/appeals')) return false;
   if (req.method === 'GET' && pathname === '/admin/appeals') {
     const auth = requireAdmin(req, res, db); if (!auth) return true;
+    // Staff who handle bans but not match decisions go straight to the Ban appeals tab.
+    if (!roles.canView(db, auth.user, 'disputes') && roles.can(db, auth.user, 'suspend_ban')) return redirect(res, '/admin/ban-appeals'), true;
     if (!roles.canView(db, auth.user, 'disputes') && !roles.canView(db, auth.user, 'suspend_ban')) return send(res, 403, require('./html').errorPage({ status: 403, user: auth.user, title: 'Not part of your role', message: 'Appeals need the Match decisions or the Suspend and ban permission.' })), true;
     return send(res, 200, views.adminAppealsPage(db, auth.user, auth.session, url.searchParams.get('msg') || '')), true;
   }

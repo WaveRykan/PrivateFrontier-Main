@@ -272,6 +272,15 @@ function check(label, fn) { checks++; try { fn(); } catch (err) { err.message = 
       assert.ok(G.guild.banned.has(STRANGER));
       assert.match(G.dms.filter((d) => d.to === STRANGER).map((d) => textOf(d.payload)).join('\n'), new RegExp(SITE.replace(/[.]/g, '\\.') + '/appeal'));
     });
+    // The moderator who banned is taken from the bot's own /ban records, so they never decide it;
+    // an unban after an approved appeal is recorded, so it never names an old moderator later.
+    await web('POST', '/appeal', null, { kind: 'discord', statement: 'I was banned for a joke that went too far, I understand the rule now.', requestKey: 'w3' }, { cookie: 'pf_appeal=' + appeals.signIdentity(security.derivedKey('ban-appeal-identity-v1'), { discordUserId: STRANGER, discordUsername: 'stranger' }) });
+    await bot.poll();
+    check('6 the ban check names the moderator who used /ban', () => assert.equal(appealsNow().find((x) => x.discordUserId === STRANGER).discordBan.bannedByDiscordId, OWNER.discordId));
+    check('6 an unban after an approved appeal is recorded in the bot\'s moderation history', () => {
+      const actions = JSON.parse(fs.readFileSync(path.join(BOT_DATA, 'state.json'), 'utf8')).moderationActions || [];
+      assert.ok(actions.some((x) => x.type === 'unban' && x.targetUserId === BANNED && x.moderatorId === MOD.discordId));
+    });
 
     const errs = server.log().split('\n').filter((l) => /TypeError|ReferenceError/.test(l));
     check('the website logged no errors', () => assert.deepEqual(errs, []));
