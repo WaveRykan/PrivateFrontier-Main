@@ -168,7 +168,7 @@ function apply(db, owner, user, { type, direction, amount, reasonCode, reasonTex
   } else if (direction === 'credit') {
     // Backed Tokens or Real Money credit: the existing owner grant (business funds, reserve check,
     // delay and optional second approver for big grants).
-    const g = require('./financeAdmin').grant(db, owner, { kind: type === 'cash' ? 'cash' : 'funded_tokens', recipientId: user.id, amount: amount / 100, reason: note.slice(0, 500), reference: 'adjustment:' + a.id });
+    const g = require('./financeAdmin').grant(db, owner, { kind: type === 'cash' ? 'cash' : 'funded_tokens', recipientId: user.id, amount: amount / 100, reason: note.slice(0, 500), reference: 'adjustment:' + a.id, fromAdjustment: true });
     if (g.error) throw new Error(g.error);
     a.refs.grantId = g.grant.id; a.status = g.grant.status === 'waiting' ? 'waiting' : 'done'; a.appliedCents = a.status === 'done' ? amount : 0;
   } else {

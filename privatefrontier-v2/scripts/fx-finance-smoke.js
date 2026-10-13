@@ -385,6 +385,7 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     const capital = payments.createOrder(db, owner, { kind: 'capital', providerName: 'plisio', termsVersion: 't', amountCents: 10000, coin: 'USDT' });
     ok(capital.order && capital.order.kind === 'capital', 'an owner capital deposit can still be created: ' + JSON.stringify(capital.error || ''));
     eq(fa.grant(db, owner, { kind: 'funded_tokens', recipientId: A.id, amount: 5, reason: 'Wind-down test' }).error, W, 'an owner grant is refused');
+    eq(fa.grant(db, owner, { kind: 'funded_tokens', recipientId: A.id, amount: 5, reason: 'Wind-down test', reference: 'adjustment:adj_0123abcd', fromAdjustment: 'true' }).error, W, 'a grant form that types an adjustment reference is still refused');
     const adj = adjustments.create(db, owner, { requestKey: 'k-' + crypto.randomBytes(4).toString('hex'), userId: A.id, balanceType: 'backed', direction: 'credit', amount: '5', reasonCode: 'accounting_mistake', reasonText: 'A prize that was never credited', confirm: 'I confirm this balance adjustment is correct' });
     ok(adj.ok && adj.adjustment.status === 'done', 'a balance adjustment credit (correcting a claim) goes through: ' + JSON.stringify(adj.error || ''));
     eq(fa.staffGrant(db, admin, A, 1, 'Wind-down test').error, W, 'a staff grant is refused');

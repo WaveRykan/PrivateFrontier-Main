@@ -366,7 +366,7 @@ function grant(db, owner, input, nowMs = Date.now()) {
   const record = { id: id('grt'), kind, recipientId: recipient.id, amountCents: amount, valueCents, reason, reference: reference || null, byUserId: owner.id, createdAt: new Date(nowMs).toISOString(), status: 'done', fundingSourceId: 'business', transactionIds: [], mfa: true };
   // A balance adjustment credit (lib/adjustments.js) corrects an existing claim, so the wind-down
   // lets it through (owner only, two-step code, audited).
-  const held = economy.reserve(db, { key: 'grant:' + record.id, amountCents: valueCents, from: 'business', actorUserId: owner.id, reason, settles: /^adjustment:adj_[a-f0-9]+$/.test(reference) });
+  const held = economy.reserve(db, { key: 'grant:' + record.id, amountCents: valueCents, from: 'business', actorUserId: owner.id, reason, settles: input.fromAdjustment === true && /^adjustment:adj_[a-f0-9]+$/.test(reference) }); // only the balance-adjustment code path (a boolean a form post cannot send) settles an old promise during the wind-down
   if (held.error) return { error: held.error };
   record.reservationId = held.reservation.id;
   // Grants to the same player within 24 hours count together, so splitting a big grant into small
