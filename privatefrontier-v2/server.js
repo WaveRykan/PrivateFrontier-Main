@@ -2153,9 +2153,6 @@ async function handler(req, res) {
         return redirect(res, '/teams?msg=' + encodeURIComponent('That invite has expired. Ask for a new one.'));
       }
       if ((team.memberIds || []).length >= (team.maxMembers || 2)) return redirect(res, '/teams?msg=' + encodeURIComponent('That team is full.'));
-      // A team entered in an unfinished tournament: the new teammate must be allowed to play tournaments in their country.
-      const enteredIn = (db.tournaments || []).find((t) => ['open', 'full', 'checkin', 'running'].includes(String(t.status)) && (t.entrants || []).some((e) => e.id === team.id));
-      if (enteredIn) { const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments'); if (trnBlock) return redirect(res, '/teams?msg=' + encodeURIComponent('This team is entered in ' + enteredIn.title + '. ' + trnBlock)); }
       if (!team.memberIds.includes(auth.user.id) && db.teams.filter((t) => (t.memberIds || []).includes(auth.user.id)).length >= 12) return redirect(res, '/teams?msg=' + encodeURIComponent('You are already in the maximum number of teams.'));
       if (!team.memberIds.includes(auth.user.id)) team.memberIds.push(auth.user.id);
       team.roles = team.roles || {};

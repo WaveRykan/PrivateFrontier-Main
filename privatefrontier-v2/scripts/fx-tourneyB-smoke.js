@@ -333,7 +333,7 @@ const PLAYS = /You play in this tournament/;
       const b = await req('POST', '/admin/tournaments/' + late.id + '/close-late-joins', sessions.helper, { x: '1' });
       check('T9 staff who do not play still close late joins', /Late joins closed/.test(msg(b)) && Boolean(saved().tournaments.find((t) => t.id === late.id).lateJoinClosedAt), msg(b));
       const c = await req('POST', '/teams/invites/' + inv.id + '/accept', sessions.player, { x: '1' });
-      check('T12 joining a team entered in a tournament checks the joiner\'s country', /This team is entered in Duo Cup\. Tournaments is not available in Germany/.test(msg(c)) && !saved().teams.find((t) => t.id === q.id).memberIds.includes(vortex.id), msg(c));
+      check('T12 nobody joins a team entered in a tournament (the roster is locked; every teammate\'s country is checked at registration)', /This team is entered in Duo Cup\./.test(msg(c)) && !saved().teams.find((t) => t.id === q.id).memberIds.includes(vortex.id), msg(c));
       const d = await req('POST', '/teams/invites/' + inv2.id + '/accept', sessions.player, { x: '1' });
       check('T12 joining a team that is not entered anywhere is unchanged', /Team joined/.test(msg(d)), msg(d));
       const api = await req('GET', '/api/bot/tournaments', null, null, { authorization: 'Bearer perf-test-bot-key-0123456789abcdef0123' });
