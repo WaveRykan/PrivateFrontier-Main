@@ -419,12 +419,12 @@ const TICKET_CATEGORIES = {
   },
   payment: {
     label: 'Payment / Withdrawal',
-    description: 'Questions about future payment or withdrawal features.',
+    description: 'Token purchases, gift cards, withdrawals, refunds and payment problems.',
     emoji: '💰',
     matchLink: 'none',
     evidence: 'optional',
     detailLabel: 'Query',
-    detailPlaceholder: 'Explain your payment or withdrawal question. Real-money payments are disabled in this build.'
+    detailPlaceholder: 'Explain the problem. Include your order or withdrawal ID.'
   },
   match_issue: {
     label: 'Match Issue',
