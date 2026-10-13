@@ -7,7 +7,7 @@
 // newline, a run without a newline keeps its spaces and loses its comments, and a comment that
 // stood alone between two characters that could join into one token is kept as "/**/".
 const NAME = /[\w\-\u0080-\uffff]/;
-const JOINS = /[\w\-+.#@%\\!<>/*(\u0080-\uffff]/;
+const JOINS = /[\w\-+.#@%\\!<>/*(|~^$=\u0080-\uffff]/;
 const isWs = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f';
 
 function stripCss(src) {
@@ -26,7 +26,12 @@ function stripCss(src) {
       i = j < n && s[j] === c ? j + 1 : Math.min(j, n);
       continue;
     }
-    if (c === '\\') { i += i + 1 < n && !isWs(s[i + 1]) ? 2 : 1; continue; }
+    if (c === '\\') {
+      // A hex escape takes up to 6 hex digits and then one whitespace character (\r\n counts as one),
+      // which belongs to the escape: it is copied as it is, never merged into a following run.
+      if (/[0-9a-fA-F]/.test(s[i + 1] || '')) { let j = i + 1; while (j < n && j < i + 7 && /[0-9a-fA-F]/.test(s[j])) j++; if (s[j] === '\r' && s[j + 1] === '\n') j += 2; else if (isWs(s[j])) j++; i = j; continue; }
+      i += i + 1 < n && !isWs(s[i + 1]) ? 2 : 1; continue;
+    }
     if ((c === 'u' || c === 'U') && /^url\(/i.test(s.slice(i, i + 4)) && !(i > 0 && (NAME.test(s[i - 1]) || s[i - 1] === '\\'))) {
       // url( without a quote is one token up to ")": nothing inside it is a comment.
       let j = i + 4;

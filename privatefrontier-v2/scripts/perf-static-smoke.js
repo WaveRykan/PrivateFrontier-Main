@@ -54,6 +54,16 @@ check('escapes are copied, an escaped "/" does not start a comment', () => {
   assert.equal(S('.w-1\\/2{x:y}'), '.w-1\\/2{x:y}');
   assert.equal(S('.a\\/*b*/{x:y}'), '.a\\/*b*/{x:y}');
   assert.equal(S('.a{content:"\\2713"} /* c */\n'), '.a{content:"\\2713"}');
+  // A hex escape owns one whitespace after it: the space or newline that follows it stays, so a
+  // descendant combinator after it is not lost (review, October 2026).
+  assert.equal(S('.a\\31 \n .b{x:y}'), '.a\\31 \n.b{x:y}');
+  assert.equal(S('.a\\31 .b{x:y}'), '.a\\31 .b{x:y}');
+  assert.equal(S('.a\\31\r\n.b{x:y}'), '.a\\31\r\n.b{x:y}');
+});
+check('a comment between attribute matcher characters is kept', () => {
+  assert.equal(S('[a|/**/=b]{x:y}'), '[a|/**/=b]{x:y}');
+  assert.equal(S('[a~/* c */=b]{x:y}'), '[a~/**/=b]{x:y}');
+  assert.equal(S('[a^/**/=b],[a$/**/=b]{x:y}'), '[a^/**/=b],[a$/**/=b]{x:y}');
 });
 check('a broken string ends at its newline, an unclosed comment at the end', () => {
   assert.equal(S('.a{content:"open\n  .b{x:y}'), '.a{content:"open\n.b{x:y}');

@@ -4,8 +4,7 @@
 //      role tags) pause more than 200 px off screen and come back in exactly the phase they would
 //      have had without pausing; visible ones are never touched; nothing with reduced motion.
 //   2. A phone tap fetches the next page once (no second hover prefetch from the tap's mouse
-//      events); a read-only page opened in place is kept like a hover prefetch (same list, same
-//      30 seconds) once it is left; the page on screen and other pages are never reused.
+//      events); a page that was left is loaded again when reopened, never shown from a copy.
 //   3. The staff section bar sets itself up in the first frame after an in-place switch (not in
 //      the middle of the swap); the current section is in view in that first painted frame.
 //   4. pfLocalize keeps one formatter per format (made again if the time zone offset changes),
@@ -93,6 +92,8 @@ const INIT = () => {
     unobserve(t) { this.__set.delete(t); return super.unobserve(t); }
     disconnect() { this.__set.clear(); return super.disconnect(); }
   };
+  const RealRO = window.ResizeObserver;
+  if (RealRO) window.ResizeObserver = class extends RealRO { constructor(cb) { super((...a) => { window.__ro = (window.__ro || 0) + 1; return cb(...a); }); } };
 };
 
 (async () => {
@@ -168,6 +169,39 @@ const INIT = () => {
         check(9, t.equals(c), `frozen at the same moment, the shine that went off screen (${how}) and the one that never left must have identical pixels`);
         await page.evaluate(() => document.getAnimations().forEach((a) => a.play()));
       }
+      // Back on screen without any scroll (content above it collapses): running in the control's
+      // phase in the very first frame it can be seen (review, October 2026).
+      {
+        await page.evaluate(() => scrollTo(0, 0)); await frame(page);
+        await page.evaluate(() => {
+          document.querySelectorAll('#pfBox,#pfT,#pfC').forEach((el) => el.remove());
+          const mk = (id, css) => { const b = document.createElement('div'); b.id = id; b.style.cssText = 'background:#101014;padding:6px;width:252px;height:40px;z-index:2147483000;' + css; b.innerHTML = '<b class="vip-name vip-style-gold" style="font:800 22px/28px system-ui,sans-serif;display:inline-block;width:240px">Shine check</b> '; return b; };
+          // At the top of the page's content, under 3000 px that later collapse.
+          const box = document.createElement('div'); box.id = 'pfBox'; box.style.cssText = 'display:block;width:264px';
+          const sp = document.createElement('div'); sp.id = 'pfSp'; sp.style.height = '3000px';
+          // No scroll anchoring: the page must not scroll at all when the content above collapses.
+          document.documentElement.style.overflowAnchor = 'none'; document.body.style.overflowAnchor = 'none';
+          box.append(sp, mk('pfT', 'position:relative')); document.querySelector('main').prepend(box);
+          document.body.append(mk('pfC', 'position:fixed;left:24px;top:' + (innerHeight - 70) + 'px'));
+          document.dispatchEvent(new CustomEvent('pf:page'));
+        });
+        await wait(1500);
+        const off = await page.evaluate(() => document.querySelector('#pfT b').getAnimations()[0].playState);
+        const rec = await page.evaluate(() => new Promise((resolve) => {
+          const t = document.querySelector('#pfT b'), c = document.querySelector('#pfC b'), out = []; let n = 0, y0 = scrollY;
+          addEventListener('scroll', () => { out.scrolled = (out.scrolled || 0) + 1; }, { once: true, capture: true });
+          const tick = () => { const r = t.getBoundingClientRect(); const a = t.getAnimations()[0], b = c.getAnimations()[0]; out.push({ on: r.bottom > 0 && r.top < innerHeight, s: a.playState, dt: Math.abs(a.currentTime - b.currentTime) }); if (++n < 20) requestAnimationFrame(tick); else resolve(out); };
+          // What the collapse frame paints: read after layout, just before paint, by a resize observer
+          // made after the page's own (observers run in the order they were made).
+          let armed = false;
+          const probe = new ResizeObserver(() => { if (!armed) return; armed = false; const a = t.getAnimations()[0], b = c.getAnimations()[0]; out.painted = { s: a.playState, dt: Math.abs(a.currentTime - b.currentTime) }; });
+          probe.observe(document.querySelector('main'));
+          requestAnimationFrame(() => requestAnimationFrame(() => { armed = true; document.getElementById('pfSp').remove(); requestAnimationFrame(tick); }));
+        }).then((out) => ({ out, scrolled: out.scrolled || 0, painted: out.painted || null })));
+        const shown = rec.out.filter((x) => x.on);
+        check(25, off === 'paused' && rec.scrolled === 0 && rec.painted && rec.painted.s === 'running' && rec.painted.dt < 1e-6 && shown.length > 5 && shown.every((x) => x.s === 'running' && x.dt < 1e-6), `brought on screen by content above collapsing, the shine runs in the control's phase from the first frame (off screen: ${off}; ${shown.filter((x) => x.s !== 'running' || x.dt >= 1e-6).length}/${shown.length} frames wrong; scroll events ${rec.scrolled}; collapse frame ${JSON.stringify(rec.painted)}; next frames ${JSON.stringify(rec.out.slice(0, 3))}; resize observer ran ${await page.evaluate(() => window.__ro || 0)}×)`);
+        await page.evaluate(() => { document.querySelectorAll('#pfBox,#pfC').forEach((el) => el.remove()); document.documentElement.style.overflowAnchor = ''; document.body.style.overflowAnchor = ''; });
+      }
       // In-place page changes: re-attached on every page, nothing piles up.
       for (let i = 0; i < 6; i++) { await swapTo(page, '/admin'); await swapTo(page, '/admin/shop'); }
       const io = await page.evaluate(() => { const mine = window.__io.filter((o) => [...o.__set].some((t) => t.matches && t.matches('.sa-item,.vip-name,.avatar,.role-tag,.pf-title'))); return { observers: mine.length, observed: mine.reduce((s, o) => s + [...o.__set].filter((t) => t.isConnected).length, 0), stale: mine.reduce((s, o) => s + [...o.__set].filter((t) => !t.isConnected).length, 0), items: document.querySelectorAll('.sa-item').length }; });
@@ -186,7 +220,7 @@ const INIT = () => {
       await ctx.close();
     }
 
-    // ---------- 2. Phone taps: one fetch, revisits within 30 s reuse ----------
+    // ---------- 2. Phone taps: one fetch per tap; pages left are never reused ----------
     {
       const { ctx, page } = await open('player', PHONE);
       const cdp = await ctx.newCDPSession(page);
@@ -216,25 +250,13 @@ const INIT = () => {
       const second = await tap('/history');
       check(14, second === 1, `[new] a phone tap must fetch the page once (fetched /history ${second}×)`);
       const back = await tap('/leaderboard');
-      check(15, back === 0, `going back to a read-only page within 30 s reuses it like a prefetch (fetched /leaderboard ${back}×)`);
+      check(15, back === 1, `a page that was left is loaded again when reopened, never shown from a copy (fetched /leaderboard ${back}×)`);
       const again = await viaGo('/leaderboard');
       check(16, again === 1, `opening the page that is on screen again loads it again (fetched ${again}×)`);
-      // Not prefetch-allowed: a match room is never reused.
+      // A match room (never loaded ahead) is fetched every time too.
       const room = '/matches/' + ids.live1v1;
       const r1 = await viaGo(room); await viaGo('/history'); const r2 = await viaGo(room);
-      check(17, r1 === 1 && r2 === 1, `a page that may not be loaded ahead (match room) is fetched every time (${r1}, ${r2})`);
-      // Same 30-second limit as a prefetch.
-      await viaGo('/tournaments');
-      await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 31000; });
-      const stale = await viaGo('/history');
-      check(18, stale === 1, `after 30 seconds a kept page is loaded again (fetched /history ${stale}×)`);
-      // A change sent from the page (a tip, a marker: any POST through fetch) drops every kept page.
-      await viaGo('/leaderboard'); await viaGo('/history');
-      const kept = await viaGo('/leaderboard');
-      await viaGo('/history');
-      await page.evaluate(() => fetch('/__pf-change-test', { method: 'POST' }).catch(() => null));
-      const after = await viaGo('/leaderboard');
-      check(24, kept === 0 && after === 1, `after the page sends a change, a kept page is loaded again (kept ${kept}×, after the change ${after}×)`);
+      check(17, r1 === 1 && r2 === 1, `a match room is fetched every time (${r1}, ${r2})`);
       await ctx.close();
     }
 

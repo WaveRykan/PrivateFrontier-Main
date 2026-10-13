@@ -872,16 +872,14 @@
 
   // Pages loaded ahead (hover), kept 30 seconds.
   const ahead = new Map();
-  const load = (href, prefetch, at = Date.now()) => fetch(href, { credentials: 'same-origin', headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
-    .then(async (res) => ({ at, status: res.status, ok: !prefetch || res.ok, url: res.url || href, type: res.headers.get('content-type') || '', csp: res.headers.get('content-security-policy') || '', challenge: /challenge/i.test(res.headers.get('cf-mitigated') || ''), html: await res.text() }));
-  const readOnly = (url) => AHEAD.test(url.pathname) && [...url.searchParams.keys()].every((k) => VIEW_KEYS.has(k));
+  const load = (href, prefetch) => fetch(href, { credentials: 'same-origin', headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
+    .then(async (res) => ({ ok: !prefetch || res.ok, url: res.url || href, type: res.headers.get('content-type') || '', csp: res.headers.get('content-security-policy') || '', challenge: /challenge/i.test(res.headers.get('cf-mitigated') || ''), html: await res.text() }));
   const loadAhead = (url) => {
-    if (!readOnly(url)) return;
+    if (!AHEAD.test(url.pathname) || [...url.searchParams.keys()].some((k) => !VIEW_KEYS.has(k))) return;
     const hit = ahead.get(url.href);
     if (hit && Date.now() - hit.at < MAX_AGE) return;
     if (ahead.size > 20) ahead.delete(ahead.keys().next().value);
-    const at = Date.now();
-    const entry = { at, page: load(url.href, true, at).catch(() => null) };
+    const entry = { at: Date.now(), page: load(url.href, true).catch(() => null) };
     ahead.set(url.href, entry);
   };
   const takeAhead = (href) => {
@@ -889,28 +887,6 @@
     ahead.delete(href);
     return hit && Date.now() - hit.at < MAX_AGE ? hit.page.then((p) => (p && p.ok ? p : null)) : Promise.resolve(null);
   };
-  // A read-only page opened in place stays kept like a page loaded ahead (same list, same 30
-  // seconds from when it was asked for) once it is left, so going back to it soon opens at once.
-  // The page on screen is not kept: opening it again loads it again (performance, October 2026).
-  let left = null;
-  const keepLeft = (next) => {
-    ahead.forEach((v, k) => { if (Date.now() - v.at >= MAX_AGE) ahead.delete(k); });
-    if (left && left.path !== next && left.page.status >= 200 && left.page.status < 300 && Date.now() - left.page.at < MAX_AGE && !ahead.has(left.href)) {
-      if (ahead.size > 20) ahead.delete(ahead.keys().next().value);
-      ahead.set(left.href, { at: left.page.at, page: Promise.resolve(left.page) });
-    }
-    left = null;
-  };
-  // Anything this page changes on the server (a tip, a marker) or a page brought back from the
-  // browser's back/forward cache drops every kept page, so none can show an old balance or state.
-  const forget = () => { ahead.clear(); left = null; };
-  const realFetch = window.fetch;
-  window.fetch = function (input, init) {
-    const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-    if (method !== 'GET' && method !== 'HEAD' && !/\/session\/presence$/.test(String((input && input.url) || input))) forget();
-    return realFetch.apply(this, arguments);
-  };
-  addEventListener('pageshow', (e) => { if (e.persisted) forget(); });
   let hoverTimer = 0, touchAt = 0;
   document.addEventListener('mouseover', (e) => {
     const a = e.target.closest && e.target.closest('a[href]');
@@ -1027,11 +1003,6 @@
     // pf:page listeners may tidy the address (replaceState), so the page shown is read again.
     shown = location.pathname + location.search;
     barDone();
-    // The page left is kept (keepLeft above); this one is remembered for when it is left in turn.
-    keepLeft(shown);
-    ahead.delete(href);
-    const asked = new URL(href, location.href); asked.hash = '';
-    if (readOnly(asked) && page.url === asked.href) left = { href, path: asked.pathname + asked.search, page };
   }
   // A later #section link on the same page moves the browser's own :target; drop the hand mark.
   addEventListener('hashchange', () => document.querySelectorAll('.is-target').forEach((el) => el.classList.remove('is-target')));
@@ -1465,9 +1436,15 @@
   const hold = (el, a) => { if (!paused.has(el) || a.playState !== 'running' || startedAt.has(a)) return; if (a.startTime === null) return void a.ready.then(() => hold(el, a), () => {}); startedAt.set(a, a.startTime); a.pause(); };
   const pause = (els) => { els.forEach((el) => paused.add(el)); anims(els).forEach(([el, list]) => list.forEach((a) => hold(el, a))); };
   const resume = (els) => { els.forEach((el) => paused.delete(el)); anims(els).forEach(([, list]) => list.forEach((a) => { const t = startedAt.get(a); if (t === undefined) return; startedAt.delete(a); if (a.playState === 'paused') a.startTime = t; })); };
+  const wake = () => {
+    const near = [...paused].filter((el) => { if (!el.isConnected) { paused.delete(el); return false; } const r = el.getBoundingClientRect(); return (r.width || r.height) && r.bottom > -NEAR && r.top < innerHeight + NEAR && r.right > -NEAR && r.left < innerWidth + NEAR; });
+    if (!near.length) return;
+    resume(near);
+    near.forEach((el) => { io.unobserve(el); io.observe(el); });
+  };
   const io = new IntersectionObserver((entries) => {
     const on = [], off = [];
-    entries.forEach((e) => { if (!e.target.isConnected) return; if (e.isIntersecting) { if (paused.has(e.target)) on.push(e.target); } else if (!paused.has(e.target)) off.push(e.target); });
+    entries.forEach((e) => { if (!e.target.isConnected) return; if (e.isIntersecting) { if (paused.has(e.target)) on.push(e.target); } else if (!paused.has(e.target) && (e.boundingClientRect.width || e.boundingClientRect.height)) off.push(e.target); });
     if (on.length) resume(on);
     if (off.length) pause(off);
   }, { rootMargin: NEAR + 'px', scrollMargin: NEAR + 'px' });
@@ -1480,13 +1457,14 @@
     const was = scrolled.get(box), x = box.scrollLeft, y = box.scrollTop;
     scrolled.set(box, [x, y]);
     if (was && Math.abs(x - was[0]) < NEAR && Math.abs(y - was[1]) < NEAR) return;
-    const near = [...paused].filter((el) => { if (!el.isConnected) { paused.delete(el); return false; } const r = el.getBoundingClientRect(); return (r.width || r.height) && r.bottom > -NEAR && r.top < innerHeight + NEAR && r.right > -NEAR && r.left < innerWidth + NEAR; });
-    if (!near.length) return;
-    resume(near);
-    near.forEach((el) => { io.unobserve(el); io.observe(el); });
+    wake();
   }, { capture: true, passive: true });
+  // The page changing size without a scroll (content above collapses, the window is resized) is
+  // also caught before the next frame is painted (resize observers run after layout, before paint).
+  const ro = window.ResizeObserver ? new ResizeObserver(() => { if (paused.size) wake(); }) : null;
+  const watch = () => { if (!ro) return; ro.disconnect(); ro.observe(document.documentElement); document.querySelectorAll('main').forEach((m) => ro.observe(m)); };
   const init = () => document.querySelectorAll(SEL).forEach((el) => { if (!el.parentElement || !el.parentElement.closest(SEL)) io.observe(el); });
-  init();
-  document.addEventListener('pf:page', init);
+  init(); watch();
+  document.addEventListener('pf:page', () => { init(); watch(); });
   document.addEventListener('pf:leave', () => { io.disconnect(); paused.clear(); });
 })();
