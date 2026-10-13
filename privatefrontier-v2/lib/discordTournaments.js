@@ -24,6 +24,8 @@ const T = () => require('./tournaments');
 const ts = (iso, style = 'R') => { const t = Math.floor(Date.parse(iso || '') / 1000); return Number.isFinite(t) ? '<t:' + t + ':' + style + '>' : '—'; };
 const clip = (text, max) => { const t = String(text || ''); return t.length > max ? t.slice(0, max - 1) + '…' : t; };
 const money = (c) => (Number(c || 0) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' Tokens';
+// A prize amount of this tournament: Bonus Token prizes say "Bonus Tokens".
+const prizeMoney = (t, c) => (t.prizeType === 'bonus' ? money(c).replace(/ Tokens$/, ' Bonus Tokens') : money(c));
 const button = (label, customId, { style = 1, emoji = null, disabled = false } = {}) => ({ type: 2, style, label, custom_id: customId, ...(emoji ? { emoji: { name: emoji } } : {}), disabled: Boolean(disabled) });
 const linkButton = (label, url, emoji = null) => ({ type: 2, style: 5, label, url, ...(emoji ? { emoji: { name: emoji } } : {}) });
 const row = (...components) => ({ type: 1, components: components.filter(Boolean) });
@@ -52,7 +54,7 @@ function tournamentMessage(db, t) {
   const registered = t.entrants.filter((e) => !['withdrawn'].includes(String(e.status))).length;
   const unit = t.mode === '2v2' ? 'teams' : 'players';
   const rows = engine.prizeRows(t);
-  const split = rows.length ? rows.map((r) => r.label + ': ' + money(r.amountCents) + (r.places > 1 ? ' each' : '')).join(' · ') : '—';
+  const split = rows.length ? rows.map((r) => r.label + ': ' + prizeMoney(t, r.amountCents) + (r.places > 1 ? ' each' : '')).join(' · ') : '—';
   const rules = [...(t.extraRules || [])].slice(0, 4).map((r) => '• ' + r).join('\n');
   const fields = [
     { name: 'Game', value: clip((game && require('./store').playerGameName(db, game.id)) || (game && game.platform) || 'Roblox', 100), inline: true },
@@ -70,7 +72,7 @@ function tournamentMessage(db, t) {
   if (rules) fields.push({ name: 'Rules', value: clip(rules + '\nFull rules on TokenBlox.', 1024), inline: false });
   if (t.status === 'completed') {
     const placed = t.entrants.filter((e) => Number.isInteger(e.placement) && e.placement <= 3).sort((a, b) => a.placement - b.placement);
-    if (placed.length) fields.push({ name: 'Winners', value: clip(placed.map((e) => engine.placeLabel(e.placement, e.placementTo || e.placement) + ': ' + engine.entrantName(db, t, e.id) + (Number(e.prizeCents) > 0 ? ' (' + money(e.prizeCents) + ')' : '')).join('\n'), 1024), inline: false });
+    if (placed.length) fields.push({ name: 'Winners', value: clip(placed.map((e) => engine.placeLabel(e.placement, e.placementTo || e.placement) + ': ' + engine.entrantName(db, t, e.id) + (Number(e.prizeCents) > 0 ? ' (' + prizeMoney(t, e.prizeCents) + ')' : '')).join('\n'), 1024), inline: false });
   }
   const buttons = [];
   const joinable = ['open', 'full'].includes(t.status) || (t.status === 'running' && engine.lateJoinOpen(t));
