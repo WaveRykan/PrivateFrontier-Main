@@ -31,18 +31,19 @@ async function handle(ctx) {
     return redirect(res, '/ban-appeal?msg=' + encodeURIComponent(r.error || 'Appeal sent. A staff member other than the one who blocked or suspended you will review it. Sign in with Discord again later to see the outcome.')), true;
   }
 
-  // Owner: pays a blocked player's Real Money to their saved payout address (fresh two-step code).
+  // Owner: pays a blocked, suspended or restricted player's Real Money (or one whose country does not
+  // allow withdrawals) to their saved payout address (fresh two-step code, legal confirmation).
   const settle = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/final-settlement$/);
   if (settle && req.method === 'POST') {
     const auth = requireAdmin(req, res, db); if (!auth) return true;
     const body = await parseBody(req);
     const back = (msg) => (redirect(res, require('./moderation').withMsg(require('./moderation').adminReturn(body), msg)), true);
-    if (!roles.isOwner(auth.user)) return back('Only the owner can pay out a blocked account.');
+    if (!roles.isOwner(auth.user)) return back('Only the owner can make a final settlement.');
     const codeProblem = require('./v9').freshCodeProblem(db, auth); if (codeProblem) return back(codeProblem);
     const target = (db.users || []).find((u) => u.id === settle[1]);
-    const r = require('./cash').ownerFinalSettlement(db, auth.user, target, Math.round(Number(body.amount) * 100), body.reason);
+    const r = require('./cash').ownerFinalSettlement(db, auth.user, target, Math.round(Number(body.amount) * 100), body.reason, { legalConfirm: body.legalConfirm === '1' });
     if (r.error) return back(r.error);
-    saveDb(db); return back('Final settlement created for @' + target.username + ': it waits in Admin → Finance → payouts like any approved withdrawal.');
+    saveDb(db); return back(r.withdrawal.status === 'approved' ? 'Final settlement created for @' + target.username + ': it waits in Admin → Finance → payouts like any approved withdrawal.' : 'Final settlement created for @' + target.username + '. The account has risk signals: check them, then approve it in Admin → Finance → Withdrawals.');
   }
 
   if (!pathname.startsWith('/admin/appeals')) return false;

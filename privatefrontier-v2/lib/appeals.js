@@ -50,6 +50,10 @@ function matchAppealProblem(db, user, m, nowMs = Date.now()) {
   // A result changed after an appeal is final: applying it records a new decision, which must not
   // open another round (policy review, October 2026).
   if (matchAppeals(m).some((a) => a.appliedAt)) return 'This result was already changed after an appeal, so it is final.';
+  // A refunded Real Money match cannot be given a winner later (lib/v9.js changeMatchDecision), and the
+  // winning side must not lock the other side out by appealing first (appeals review, October 2026).
+  if (m.prizeCurrency === 'USD' && m.status !== 'settled') return 'The entries of this Real Money match were returned, so it cannot be appealed here. Contact Support or email us.';
+  if (m.status === 'settled' && (m.winnerPlayerIds?.length ? m.winnerPlayerIds : [m.winnerId]).includes(user.id)) return 'Only the side that did not get the win can appeal this decision.';
   if (nowMs - Date.parse(d.at) > MATCH_APPEAL_MS) return 'The 48 hours to appeal this decision have passed.';
   if (matchAppeals(m).some((a) => a.userId === user.id && a.decisionAt === d.at)) return 'You already appealed this decision.';
   if (openMatchAppeal(m)) return 'An appeal on this match is already being reviewed.';
@@ -161,11 +165,15 @@ function blockOf(user, nowMs = Date.now()) {
   return set ? { kind: 'suspension', word: 'suspension', at: set, by: user.standingSetByUserId || null, reason: user.standingReason || null, until: user.standingExpiresAt || null } : null;
 }
 const currentBanAppeal = (u, nowMs = Date.now()) => { const b = blockOf(u, nowMs); return b ? banAppeals(u).find((a) => a.banAt === b.at) || null : null; };
-function banAppealProblem(user, nowMs = Date.now()) {
+// Someone with Suspend and ban who did not block the player and outranks them (appeals review, October 2026).
+function banReviewerExists(db, user, b) { return roles.staffWith(db, 'suspend_ban').some((s) => !banReviewProblem(db, s, user, { bannedBy: b.by, kind: b.kind })); }
+function banAppealProblem(user, nowMs = Date.now(), db = null) {
   const b = blockOf(user, nowMs);
   if (!b) return 'This account is not blocked or suspended.';
   if (currentBanAppeal(user, nowMs)) return 'You already appealed this ' + b.word + '.';
   if (nowMs - Date.parse(b.at) > BAN_APPEAL_MS) return 'The 14 days to appeal this ' + b.word + ' have passed.';
+  // Without anyone allowed to review it, an appeal would sit open for good.
+  if (db && !banReviewerExists(db, user, b)) return 'No staff member can review this ' + b.word + ' independently, so it cannot be appealed here. Email us at the address in the Terms of Service.';
   return '';
 }
 // A one-time link for the appeal page, given at Discord sign-in instead of a session.
@@ -182,7 +190,7 @@ function userForAppealLink(db, token, nowMs = Date.now()) {
   return u && Date.parse(u.banAppealLink.expiresAt) > nowMs ? u : null;
 }
 function fileBanAppeal(db, user, text, nowMs = Date.now()) {
-  const problem = banAppealProblem(user, nowMs); if (problem) return { error: problem };
+  const problem = banAppealProblem(user, nowMs, db); if (problem) return { error: problem };
   const reason = clean(text, 2000);
   if (reason.length < 20) return { error: 'Explain the appeal in at least 20 characters.' };
   const b = blockOf(user, nowMs);
