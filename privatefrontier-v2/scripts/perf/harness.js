@@ -85,7 +85,9 @@ function stopServer(child, signal = 'SIGTERM') {
   });
 }
 
-const randomPort = () => 5000 + Math.floor(Math.random() * 3000);
+// Chromium never opens some ports (net::ERR_UNSAFE_PORT), so a browser test on one of them fails.
+const UNSAFE_PORTS = new Set([5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697]);
+const randomPort = () => { let port; do port = 5000 + Math.floor(Math.random() * 3000); while (UNSAFE_PORTS.has(port)); return port; };
 
 // --name value / --flag command-line options.
 function parseArgs(argv = process.argv.slice(2)) {
