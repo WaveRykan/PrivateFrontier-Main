@@ -1989,6 +1989,27 @@ function applySchedule(db, tournament, nowMs = Date.now()) {
   return changed;
 }
 
+// Outages (lib/v9.js extendForOutage): a scheduled tournament with check-in whose check-in window
+// ran while TokenBlox was down (and whose start had not passed when it went down) starts later by
+// the time TokenBlox was down, so nobody loses their slot because they could not check in.
+function extendScheduleForOutage(db, downMs, nowMs = Date.now()) {
+  const downSince = nowMs - downMs;
+  let count = 0;
+  for (const tournament of db.tournaments || []) {
+    ensureTournament(tournament);
+    if (!tournament.startsAt || tournament.scheduleMissedAt || !tournament.checkInRequired || !PRE_START_STATUSES.includes(String(tournament.status))) continue;
+    const startMs = Date.parse(tournament.startsAt);
+    if (!(startMs > downSince) || startMs - tournament.checkInLeadMinutes * 60000 >= nowMs) continue;
+    const before = tournament.startsAt;
+    tournament.startsAt = new Date(startMs + downMs).toISOString();
+    const mins = Math.max(1, Math.round(downMs / 60000));
+    for (const uid of registeredPlayerIds(db, tournament)) notify(db, uid, 'tournament', 'Tournament start moved', 'TokenBlox was offline for about ' + mins + ' minute' + (mins === 1 ? '' : 's') + ', so ' + tournament.title + ' starts that much later. Check in on the tournament page.', '/tournaments/' + tournament.id);
+    audit(db, { action: 'tournament_start_extended', targetType: 'tournament', targetId: tournament.id, before: { startsAt: before }, after: { startsAt: tournament.startsAt, downSeconds: Math.round(downMs / 1000) } });
+    count++;
+  }
+  return count;
+}
+
 function rescheduleTournament(db, tournament, startsAt, actorUserId = null) {
   ensureTournament(tournament);
   if (!PRE_START_STATUSES.includes(String(tournament.status))) return { error: 'Only tournaments that have not started can be rescheduled.' };
@@ -2502,6 +2523,7 @@ module.exports = {
   startTournament,
   parseStartsAt,
   applySchedule,
+  extendScheduleForOutage,
   rescheduleTournament,
   withdrawEntrant,
   syncTournament,

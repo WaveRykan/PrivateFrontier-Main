@@ -112,6 +112,45 @@ function searchPlayers(db, { q = '', filter = 'all', sort = 'recent', actor = nu
   return list.sort(sorters[sort] || sorters.recent);
 }
 
+// Privacy requests (owner, October 2026): "Remove personal details" for a closed account (blocked,
+// or suspended until staff lift it). Clears the profile, Discord profile, linked accounts, IP and
+// location history and preferences; keeps the account ID, Discord ID (ban evasion, links the
+// records), residence, standing and moderation history, connection blocks, saved payout addresses
+// and every financial, terms, audit, ticket and match record. Balances are never touched. The
+// audit row lists field names only, never the old values. The route checks the fresh code.
+const PERSONAL_FIELDS = {
+  discordUsername: null, discordGlobalName: null, discordAvatar: null, discordRoleIds: [], previousUsernames: [], connections: {},
+  knownIps: [], lastIp: null, signupIp: null, location: null, locationOverride: null, countryMismatches: [],
+  streamerMode: {}, notificationPreferences: {}, lastMatchSettings: null, savedMatchPresets: [], favoritePresetIndex: null
+};
+const OPEN_WITHDRAWAL = ['requested', 'pending_review', 'on_hold', 'approved', 'processing', 'unknown']; // lib/cash.js OPEN_W
+function removePersonalDetails(db, owner, target, { reason = '', confirm = '' } = {}) {
+  if (!require('./roles').isOwner(owner)) return { error: 'Only the owner can remove personal details.' };
+  if (!target) return { error: 'Player not found.' };
+  if (target.isAdmin || target.id === owner.id) return { error: 'Staff accounts cannot be cleared here.' };
+  if (target.personalDataRemovedAt) return { error: 'Personal details were already removed from this account.' };
+  const closed = target.bannedAt || (standingKey(target.accountStanding) === 'suspended' && !target.standingExpiresAt);
+  if (!closed) return { error: 'Close the account first (suspend it until staff lift it, or block it).' };
+  const why = String(reason || '').trim().slice(0, 500);
+  if (why.length < 5) return { error: 'Give a reason of at least 5 characters.' };
+  if (String(confirm || '').trim() !== 'REMOVE @' + target.username) return { error: 'Type REMOVE @' + target.username + ' to confirm.' };
+  const { matchPlayerIds } = require('./store');
+  if ((db.matches || []).some((m) => !['settled', 'cancelled', 'no_contest'].includes(m.status) && matchPlayerIds(m).includes(target.id))) return { error: 'The player is still in an unfinished match. Wait until it is decided.' };
+  if ((db.finance?.withdrawals || []).some((w) => w.userId === target.id && OPEN_WITHDRAWAL.includes(w.status))) return { error: 'The player has a withdrawal that is not finished yet.' };
+  const fields = Object.keys(PERSONAL_FIELDS).filter((k) => target[k] !== undefined && JSON.stringify(target[k]) !== JSON.stringify(PERSONAL_FIELDS[k]));
+  for (const [k, v] of Object.entries(PERSONAL_FIELDS)) target[k] = structuredClone(v);
+  const name = 'closed_' + String(target.id).slice(-8);
+  fields.push('username', 'displayName');
+  target.username = name; target.displayName = name;
+  target.profileHiddenAt = target.profileHiddenAt || now(); target.leaderboardHiddenAt = target.leaderboardHiddenAt || now();
+  target.personalDataRemovedAt = now(); target.personalDataRemovedBy = owner.id;
+  db.sessions = (db.sessions || []).filter((s) => s.userId !== target.id);
+  db.playerMarkers = (db.playerMarkers || []).filter((x) => x.ownerUserId !== target.id && x.targetUserId !== target.id);
+  addHistory(target, { action: 'personal_data_removed', reason: why, byUserId: owner.id });
+  audit(db, { actorUserId: owner.id, action: 'personal_data_removed', targetType: 'user', targetId: target.id, after: { fields, reason: why } });
+  return { ok: true, fields };
+}
+
 function adminReturn(body, fallback = '/admin/players') {
   const target = String(body?.returnTo || '');
   return /^\/admin(\/[a-z-]+)?(\?[A-Za-z0-9=&%._+-]*)?$/.test(target) && !/[?&]msg=/.test(target) ? target : fallback;
@@ -133,6 +172,7 @@ module.exports = {
   setStanding,
   expireStandings,
   searchPlayers,
+  removePersonalDetails,
   adminReturn,
   withMsg
 };

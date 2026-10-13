@@ -676,15 +676,18 @@ function applyDeadlines(db,match){
     else{const rep=match.reports[0],reporter=db.users.find(u=>u.id===rep.reporterId);match.finalScore=rep.score||null;
       changed=settle(db,match,rep.winnerId,'no-response','@'+(reporter?.username||'The team host')+' reported '+(rep.result==='defeat'?'Defeat':'Victory')+' and the other team host did not answer in time')||changed;}
   }
-  // Nothing else ends a match by itself: no result after 25 minutes, the proof time after a
-  // dispute, unclaimed cases, inactive staff and rematch votes are all handled as staff cases.
+  // Nothing else decides a match by itself: no result after 25 minutes, the proof time after a
+  // dispute, unclaimed cases, inactive staff and rematch votes are all handled as staff cases. A
+  // regular match with no result and no staff decision 24 hours after its no-result case ends as
+  // no contest with every entry returned (lib/disputes.js NO_RESULT_END_MS).
   if(disputes.tick(db,match))changed=true;
   return changed;
 }
 // Outages (owner decision, October 2026): while TokenBlox is down nobody can press Ready, report a
 // result, answer a no-show claim or send proof. When it starts again, each of those timers that was
-// still running moves on by the time TokenBlox was down, so no result comes from the outage itself.
-// downMs: now minus the last heartbeat (server.js). Returns how many matches were changed.
+// still running moves on by the time TokenBlox was down, so no result comes from the outage itself
+// (the 24-hour no-result end and a scheduled tournament's check-in start included).
+// downMs: now minus the last heartbeat (server.js). Returns how many matches and tournaments were changed.
 const OUTAGE_MIN_MS=20000;
 function extendForOutage(db,downMs,nowMs=Date.now()){
   if(!(downMs>=OUTAGE_MIN_MS))return 0;
@@ -704,12 +707,14 @@ function extendForOutage(db,downMs,nowMs=Date.now()){
     if(['active','confirming'].includes(m.status)&&m.noShowClaim&&!m.noShowClaim.answeredAt&&!m.noShowClaim.resolvedAt)moved=move(m.noShowClaim,'answerBy')||moved;
     if(m.status==='confirming'&&(m.reports||[]).length===1)moved=move(m,'reportAnswerBy')||moved;
     if(m.status==='disputed'&&!m.disputePausedAt)moved=move(m,'disputeDeadlineAt')||moved;
+    if(m.status==='active'&&!(m.reports||[]).length)moved=move(m,'noResultEndsAt')||moved;
     if(!moved)continue;
     count++;
     addSystem(m,'TokenBlox was offline for about '+mins+' minute'+(mins===1?'':'s')+'. This match\'s timer was extended by the same time.','outage');
   }
   if(count)audit(db,{action:'match_timers_extended',targetType:'platform',targetId:'matches',after:{matches:count,downSeconds:Math.round(downMs/1000)}});
-  return count;
+  // Scheduled tournaments whose check-in ran during the outage start later by the same time.
+  return count+require('./tournaments').extendScheduleForOutage(db,downMs,nowMs);
 }
 // Staff tools for a match being reviewed (match room and Admin → Match Disputes). Staff never
 // decide a match they play in or one with a player of their rank or higher; when the match has an
