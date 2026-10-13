@@ -97,8 +97,8 @@ function overview(db, r) {
     fundedOutstanding: pools.funded + pools.funded_pending,
     unfundedOutstanding: pools.promo,
     restrictedTokens: restricted,
-    cashWinningsCents: -sumLines(jl('cash_prize', (l) => l.account.startsWith('player:'))),
-    cashMatchFeesCents: -sumLines(jl('cash_prize', (l) => l.account === 'revenue:match_fees')),
+    cashWinningsCents: -sumLines(jl('cash_prize', (l) => l.account.startsWith('player:'))) - sumLines(jl('cash_prize_reversed', (l) => l.account.startsWith('player:'))),
+    cashMatchFeesCents: -sumLines(jl('cash_prize', (l) => l.account === 'revenue:match_fees')) - sumLines(jl('cash_prize_reversed', (l) => l.account === 'revenue:match_fees')),
     tokenMatchFees: ledger.filter((e) => e.type === 'platform_fee').reduce((sum, e) => sum + Number(e.amountCents || 0), 0),
     completedPayoutsCents: withdrawals.filter((w) => w.status === 'completed' && inRange((w.history || []).find((h) => h.status === 'completed')?.at, r)).reduce((s, w) => s + w.amountCents, 0),
     pendingWithdrawalsCents: withdrawals.filter((w) => ['requested', 'pending_review', 'on_hold', 'approved', 'processing', 'unknown'].includes(w.status)).reduce((s, w) => s + w.amountCents, 0),
@@ -141,7 +141,7 @@ function series(db, r) {
   const out = { purchases: zero(), payouts: zero(), promo: zero(), fees: zero(), players: zero(), cashPrizes: zero() };
   const add = (bucket, iso, v) => { if (!inRange(iso, r)) return; const k = keyOf(Date.parse(iso)); if (k in bucket) bucket[k] += v; };
   function add2(e) { add(out.cashPrizes, e.createdAt, -e.lines.filter((l) => l.account.startsWith('player:')).reduce((x, l) => x + l.amount, 0)); }
-  for (const e of db.finance?.journal || []) if (e.kind === 'cash_prize') add2(e);
+  for (const e of db.finance?.journal || []) if (e.kind === 'cash_prize' || e.kind === 'cash_prize_reversed') add2(e);
   for (const o of db.finance?.orders || []) if (!['created', 'failed', 'cancelled'].includes(o.status)) add(out.purchases, capturedAt(o), o.priceCents);
   for (const w of db.finance?.withdrawals || []) if (w.status === 'completed') add(out.payouts, (w.history || []).find((h) => h.status === 'completed')?.at, w.amountCents);
   for (const e of db.ledger || []) {

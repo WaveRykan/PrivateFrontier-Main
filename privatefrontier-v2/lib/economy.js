@@ -108,9 +108,14 @@ function reservedLeft(db, key) { return 0 - journal.balance(db, 'reserved:' + ke
 const EXPENSE_FOR = { grant: 'expense:owner_grants', tournament: 'expense:tournament_prizes', giveaway: 'expense:giveaway_prizes', staff: 'expense:staff_budgets', giftcard: 'expense:giftcard_value', referral: 'expense:referrals', bonus: 'expense:purchase_bonus' };
 // restore: puts back a reservation that was released a moment ago in the same step (a refused
 // change), so the business funds check is skipped: that money was already set aside.
+const PAUSED = 'The emergency pause is on, so nothing new can be funded until it ends.';
 function reserve(db, { key, amountCents, from = 'business', actorUserId = null, reason = '', restore = false }) {
   const amount = Math.round(Number(amountCents));
   if (!Number.isSafeInteger(amount) || amount <= 0) return { error: 'Nothing to set aside.' };
+  // The emergency pause stops new value that staff or the owner fund (grants, staff budgets, gift
+  // cards, giveaways, prizes). Money already set aside is still paid out, and automatic steps
+  // (purchase bonuses, referral rewards) carry on (finance review, October 2026).
+  if (actorUserId && !restore && require('./financeAdmin').settings(db).emergencyPause) return { error: PAUSED };
   const kind = String(key).split(':')[0];
   const lines = [{ account: 'reserved:' + key, currency: 'USD', amount: -amount }];
   if (from === 'business') {

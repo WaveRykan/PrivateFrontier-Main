@@ -833,7 +833,8 @@ function staffMintedCents(db, staffId, nowMs = Date.now(), windowMs = 86400000) 
   const since = nowMs - windowMs;
   let total = 0;
   for (const e of db.ledger || []) if (e.actorUserId === staffId && MINT_TYPES.has(e.type) && Number(e.amountCents) > 0 && Date.parse(e.createdAt || 0) >= since) total += Number(e.amountCents);
-  for (const c of db.giftCards || []) if (c.createdByUserId === staffId && Date.parse(c.createdAt || 0) >= since && !c.disabledAt) total += Number(c.amountCents || 0) * Number(c.maxRedemptions || 1);
+  // A disabled card still counts for what was redeemed from it (policy review, October 2026).
+  for (const c of db.giftCards || []) if (c.createdByUserId === staffId && Date.parse(c.createdAt || 0) >= since) total += Number(c.amountCents || 0) * (c.disabledAt ? (c.redemptions || []).length : Number(c.maxRedemptions || 1));
   for (const g of db.giveaways || []) if (g.createdByUserId === staffId && Date.parse(g.createdAt || 0) >= since && g.status !== 'cancelled') total += Number(g.prizeCents || 0) * Number(g.winnerCount || 1);
   return total;
 }

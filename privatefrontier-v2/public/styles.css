@@ -7223,3 +7223,30 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
   .roles-preview-form{padding:12px}
   .roles-preview-form label,.roles-preview-form button{width:100%}
 }
+/* Appeals (match and block appeals) and published giveaway rules (policy update, October 2026). */
+.match-appeal{margin-top:10px}
+.match-appeal>summary{list-style:none;cursor:pointer;display:inline-flex}
+.match-appeal>summary::-webkit-details-marker{display:none}
+.match-appeal-form,.ban-appeal-form,.appeal-form{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.match-appeal-form label,.ban-appeal-form label,.appeal-form label{display:flex;flex-direction:column;gap:4px}
+.match-appeal-form label span,.ban-appeal-form label span,.appeal-form label span{font-size:12px;color:var(--ink-3)}
+.match-appeal-form textarea,.ban-appeal-form textarea,.appeal-form textarea{width:100%;box-sizing:border-box}
+.appeals-section{display:flex;flex-direction:column;gap:12px;margin-top:14px}
+.appeals-section>h3{margin:0}
+.appeal-card{padding:14px 18px;display:flex;flex-direction:column;gap:8px}
+.appeal-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.appeal-card blockquote{margin:0;padding:8px 12px;border-left:3px solid var(--hairline-2);color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.appeal-card p{margin:0}
+.appeal-apply{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.gw-details{margin-top:8px;font-size:12px;color:var(--ink-3)}
+.gw-details>summary{cursor:pointer;color:var(--ink-2)}
+.gw-details dl{margin:8px 0 0;display:flex;flex-direction:column;gap:6px}
+.gw-details dt{font-weight:600;color:var(--ink-2)}
+.gw-details dd{margin:2px 0 0;line-height:1.4;overflow-wrap:anywhere}
+.gw-rules{margin-top:16px}
+.gw-rule-list{margin:0;padding:4px 18px 16px 34px;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--ink-2);line-height:1.45}
+@media (max-width:640px){
+  .appeal-card{padding:12px}
+  .appeal-apply>*{width:100%}
+  .gw-rule-list{padding:4px 12px 12px 28px}
+}

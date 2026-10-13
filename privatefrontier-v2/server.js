@@ -120,6 +120,18 @@ function discordAnnouncementNote(db) {
   const where = mode === 'test' ? ' in the private Discord test channel only (Test mode)' : ' in Discord';
   return bot.online ? ' It is posted' + where + ' within a few seconds.' : ' It will be posted' + where + ' once TokenBlox Bot is online (bot status: ' + bot.label + ').';
 }
+// Promising a tournament prize (more than is already set aside) needs a fresh two-step code, as
+// grants and gift cards do (security review, October 2026). Returns { error } or null.
+function prizeCodeRefusal(db, auth, tournament) {
+  // Bonus pools are owner only: fundPrize refuses anyone else with its own message.
+  if (tournament.prizeType === 'bonus' && !roles.isOwner(auth.user)) return null;
+  // Token pools are stopped by the emergency pause where the money is set aside (economy.reserve);
+  // a new Bonus pool sets nothing aside, so it is stopped here.
+  if (tournament.prizeType === 'bonus' && tournamentEngine.prizeTotal(tournament) > Number(tournament.promoCommittedCents || 0) && require('./lib/financeAdmin').settings(db).emergencyPause) return { error: 'The emergency pause is on, so no new prize can be promised until it ends.' };
+  const committed = tournament.prizeType === 'bonus' ? Number(tournament.promoCommittedCents || 0) : require('./lib/economy').reservedLeft(db, 'tournament:' + tournament.id);
+  const problem = tournamentEngine.prizeTotal(tournament) > committed ? v9.freshCodeProblem(db, auth) : '';
+  return problem ? { error: problem } : null;
+}
 function verifiedRoleRequired(db) {
   return Boolean(db?.settings?.requireVerifiedRole);
 }
@@ -191,7 +203,7 @@ function requireUser(req, res, db) {
   if (auth.user.bannedAt || auth.user.accountStanding === 'suspended') {
     const until = auth.user.standingExpiresAt ? ' until ' + new Date(auth.user.standingExpiresAt).toUTCString().replace(' GMT', ' UTC') : '';
     const why = auth.user.bannedAt ? (auth.user.banReason ? ' Reason: ' + auth.user.banReason : '') : (auth.user.standingReason ? ' Reason: ' + auth.user.standingReason : '');
-    send(res, 403, views.bannedPage((auth.user.bannedAt ? 'This account has been blocked by the owner.' : 'This account is suspended' + until + '.') + why + ' Contact support in Discord if you believe this is a mistake.'));
+    send(res, 403, views.bannedPage((auth.user.bannedAt ? 'This account has been blocked by TokenBlox staff.' : 'This account is suspended' + until + '.') + why + ' You can appeal once within 14 days of the ' + (auth.user.bannedAt ? 'block' : 'suspension') + ': sign in with Discord again to open the appeal form.'));
     return null;
   }
   // New players finish account setup first (lib/onboarding.js). Setup, support, help and
@@ -209,7 +221,7 @@ function requireUser(req, res, db) {
   // features such as the gift card store (lib/location.js).
   const placeChanged = require('./lib/location').observe(auth.user, req);
   // A player with no country chosen gets their connection's country automatically.
-  const residenceSet = require('./lib/countries').autoResidence(auth.user, req);
+  const residenceSet = require('./lib/countries').autoResidence(auth.user, req, db);
   decorateViewer(db, auth.user);
   const session = auth.session;
   let sessionChanged = false;
@@ -1667,8 +1679,8 @@ async function handler(req, res) {
 
   // Discord sign-in stays reachable: the callback runs its own network-ban check, which lets
   // staff and the owner's first sign-in through and refuses everyone else.
-  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login' && pathname !== '/auth/discord' && pathname !== '/auth/discord/callback') {
-    return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
+  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login' && pathname !== '/auth/discord' && pathname !== '/auth/discord/callback' && pathname !== '/ban-appeal') {
+    return send(res, 403, views.bannedPage('Access from this network has been blocked by TokenBlox staff.'));
   }
 
   // Per-player budgets for actions, on top of the per-address ones (several players can share
@@ -1798,10 +1810,14 @@ async function handler(req, res) {
       // Every check happens before anything is created or changed.
       const existing = db.users.find((u) => u.discordId === identity.id) || null;
       const ownerLink = !existing && DISCORD_OWNER_ID && identity.id === DISCORD_OWNER_ID;
-      if (existing?.bannedAt) {
-        security.logEvent(db, { type: 'banned_signin', severity: 'info', ip: requestIp, userId: existing.id, detail: '@' + existing.username + ' tried to sign in while blocked.' });
+      const block = require('./lib/appeals').blockOf(existing);
+      if (block) {
+        security.logEvent(db, { type: 'banned_signin', severity: 'info', ip: requestIp, userId: existing.id, detail: '@' + existing.username + ' tried to sign in while ' + (block.kind === 'ban' ? 'blocked' : 'suspended') + '.' });
+        // Owner decision (October 2026): a blocked or suspended player gets the appeal page
+        // (lib/appeals.js), through a one-time link that opens only that page. No session is created.
+        const appealToken = require('./lib/appeals').issueAppealLink(existing);
         saveDb(db);
-        return send(res, 403, views.discordAccessDeniedPage('Your TokenBlox access is restricted. Contact staff through the Discord server if you believe this is a mistake.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
+        return redirect(res, '/ban-appeal', { 'Set-Cookie': [clearOauthStateCookie(), 'pf_ban_appeal=' + appealToken + '; HttpOnly; SameSite=Lax; Path=/ban-appeal; Max-Age=' + Math.round(require('./lib/appeals').APPEAL_LINK_MS / 1000) + secureFlag()] });
       }
       if (isIpBanned(db, requestIp) && !existing?.isAdmin && !ownerLink) {
         security.logEvent(db, { type: 'banned_network_signin', severity: 'medium', ip: requestIp, userId: existing?.id || null, detail: 'Sign-in from a blocked network' + (existing ? ' by @' + existing.username : ' (new Discord account ' + identity.id + ')') + '.' });
@@ -1937,6 +1953,8 @@ async function handler(req, res) {
       audit(db, { actorUserId: auth.user.id, action: 'ip_blocked', targetType: 'ip', targetId: ip, after: { minutes } }); saveDb(db);
       return back(ip + ' is blocked for ' + minutes + ' minutes.' + (security.isPrivateAddress(ip) ? ' (Private network addresses are never blocked.)' : ''));
     }
+    // Accepting the ledger and changing the security limits need a fresh two-step code (security review, October 2026).
+    if (pathname === '/admin/security/reseal' || pathname === '/admin/security/settings') { const codeProblem = v9.freshCodeProblem(db, auth); if (codeProblem) return back(codeProblem + ' Nothing was changed.'); }
     if (pathname === '/admin/security/reseal') {
       if (String(body.confirm || '').trim().toUpperCase() !== 'ACCEPT') return back('Type ACCEPT to accept the ledger. Nothing was changed.');
       // "Accept current ledger end": every transaction seal checks out and only the saved end
@@ -2002,6 +2020,10 @@ async function handler(req, res) {
 
   if (await require('./lib/giftshopRoutes').handle({
     req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, requireView, parseMultipart: v9.parseMultipart, attachmentContentLooksSafe: v9.attachmentContentLooksSafe
+  })) return;
+
+  if (await require('./lib/appealRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, parseCookies, requireUser, requireAdmin, requirePermission
   })) return;
 
   if (await v9.handle({
@@ -2645,7 +2667,7 @@ async function handler(req, res) {
     };
     tournamentEngine.ensureTournament(tournament);
     db.tournaments.push(tournament);
-    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error) + '#tournamentBuilder'); } }
+    { const funded = prizeCodeRefusal(db, auth, tournament) || tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error) + '#tournamentBuilder'); } }
     const templateName = String(body.templateName || v.title || '').trim().slice(0, 60);
     if (String(body.saveTemplate || '') === '1' && templateName) {
       db.tournamentTemplates = Array.isArray(db.tournamentTemplates) ? db.tournamentTemplates : [];
@@ -2688,7 +2710,7 @@ async function handler(req, res) {
     if (!parsed.started) tournament.phase = ['most_wins','points_race'].includes(tournament.format) ? 'ladder' : tournament.format === 'groups_bracket' ? 'groups' : 'competition';
     if (['open','full'].includes(tournament.status)) tournament.status = tournament.entrants.length >= tournament.maxEntrants ? 'full' : 'open';
     tournamentEngine.ensureTournament(tournament);
-    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { const old = JSON.parse(unchanged); for (const key of Object.keys(tournament)) if (!(key in old)) delete tournament[key]; Object.assign(tournament, old); return redirect(res, back + '?msg=' + encodeURIComponent(funded.error) + '#staff'); } }
+    { const funded = prizeCodeRefusal(db, auth, tournament) || tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { const old = JSON.parse(unchanged); for (const key of Object.keys(tournament)) if (!(key in old)) delete tournament[key]; Object.assign(tournament, old); return redirect(res, back + '?msg=' + encodeURIComponent(funded.error) + '#staff'); } }
     audit(db, { actorUserId: auth.user.id, action: 'tournament_settings_updated', targetType: 'tournament', targetId: tournament.id, before, after: { title: tournament.title, prizeCents: tournament.prizeCents, prizeSplit: tournament.prizeSplit, maxEntrants: tournament.maxEntrants, format: tournament.format } });
     saveDb(db);
     return redirect(res, back + '?msg=' + encodeURIComponent('Tournament settings saved.') + '#staff');
@@ -2707,7 +2729,7 @@ async function handler(req, res) {
     const tournament = { id: id('trn'), ...v, ruleset: 'Standard', maxPlayers: v.maxEntrants, status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: now(), createdByUserId: auth.user.id, needsAdmin: false, ladderQueue: [], ladderMatches: [], opponentHistory: [], roundSchedule: [], groups: [], groupRoundSchedule: [], pausedAt: null, endsAt: null };
     tournamentEngine.ensureTournament(tournament);
     db.tournaments.push(tournament);
-    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error)); } }
+    { const funded = prizeCodeRefusal(db, auth, tournament) || tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error)); } }
     for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', v.title + ' is now open in ' + v.region + '.', '/tournaments/' + tournament.id);
     audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { title: v.title, fromTemplate: template.id } });
     saveDb(db);
@@ -2844,6 +2866,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === payUnpaidTournament[1]);
     if (!tournament) return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
+    const codeProblem = v9.freshCodeProblem(db, auth);
+    if (codeProblem) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(codeProblem) + '#staff');
     const r = tournamentEngine.payUnpaidPrizes(db, tournament, auth.user);
     if (!r.error) saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(r.error || 'Unpaid prizes paid from business funds.') + '#staff');
@@ -3197,6 +3221,7 @@ server.listen(PORT, '0.0.0.0', () => console.log(`TokenBlox V9 running on http:/
 function shutdown(signal) {
   if (shuttingDown) { console.error('[shutdown] second ' + signal + '; exiting now'); process.exit(1); }
   shuttingDown = true;
+  heartbeat();
   const graceMs = Math.max(1000, Number(process.env.SHUTDOWN_GRACE_MS) || 20000);
   shutdownDeadline = Date.now() + graceMs;
   console.log('[shutdown] ' + signal + ': finishing ' + inFlight + ' open request(s) and ' + security.queueLength() + ' queued action(s)');
@@ -3394,6 +3419,16 @@ function runTickJobs() {
   }
   if (changed) saveDb(db);
 }
+// Outages: a heartbeat file every 10 seconds (and at shutdown). On start, open Ready, result,
+// no-show and proof timers move on by the time TokenBlox was down (lib/v9.js extendForOutage).
+const HEARTBEAT_FILE = path.join(require('./lib/store').DATA_DIR, 'heartbeat');
+const heartbeat = () => { try { fs.writeFileSync(HEARTBEAT_FILE, String(Date.now())); } catch (err) { console.error('[heartbeat]', err.message); } };
+try {
+  const last = Number(fs.existsSync(HEARTBEAT_FILE) ? fs.readFileSync(HEARTBEAT_FILE, 'utf8') : 0) || 0;
+  if (last) { const db = loadDb(), moved = v9.extendForOutage(db, Date.now() - last); if (moved) { saveDb(db); console.log('[outage] ' + moved + ' match timer(s) extended by ' + Math.round((Date.now() - last) / 1000) + ' s'); } }
+} catch (err) { console.error('[outage]', err); }
+heartbeat();
+setInterval(heartbeat, 10000).unref();
 setInterval(() => {
   try { runTickJobs(); } catch (err) {
     // Loading or saving failed: drop half-applied changes so the next save cannot write them out.

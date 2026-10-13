@@ -105,6 +105,7 @@ function openCase(db, m, kind, byUserId = null, nowMs = Date.now()) {
 }
 
 // ---------- ownership ----------
+const OWN_FAVOUR = 'You play in this match, so you cannot give your own side the win. Give the win to the other side, choose no contest, or ask another staff member.';
 function decisionProblem(db, actor, m) {
   if (!eligible(db, actor)) return 'You need the Match decisions permission.';
   if (H.matchPlayerIds(m).includes(actor.id) && !roles.isOwner(actor)) return 'You cannot handle a match you play in.';
@@ -337,6 +338,9 @@ function resolve(db, actor, m, outcome, reason) {
   if (['settled', 'cancelled', 'no_contest'].includes(m.status)) return { error: 'This match is already decided.' };
   if (['waiting', 'ready'].includes(m.status)) return { error: 'This match has not started yet.' };
   const problem = decisionProblem(db, actor, m); if (problem) return { error: problem };
+  // Only the owner can handle a match they play in (nobody ranks above the owner), and never in
+  // their own favour: a win for the other side or no contest (policy review, October 2026).
+  if (sideOf(m, actor.id) && outcome === 'award_' + sideOf(m, actor.id)) return { error: OWN_FAVOUR };
   const who = ensureDecider(db, actor, m); if (who.error) return who;
   if (OPEN(c)) c.decision = { outcome, reason: why, byUserId: actor.id, at: now() };
   const ok = outcome === 'no_contest' ? H.refund(db, m, 'No contest: ' + why, 'no_contest') : H.settle(db, m, outcome === 'award_creator' ? m.creatorId : m.joinerId, 'staff', why);
@@ -351,6 +355,7 @@ function penalize(db, actor, m, targetId, kind, reason) {
   if (!p) return { error: 'Choose a penalty.' };
   if (!eligible(db, actor)) return { error: 'You need the Match decisions permission.' };
   const problem = decisionProblem(db, actor, m); if (problem) return { error: problem };
+  if (sideOf(m, actor.id)) return { error: 'You cannot penalise players in a match you play in.' };
   if (!roles.can(db, actor, p[2])) return { error: 'Your role does not include this penalty.' };
   if (!H.matchPlayerIds(m).includes(targetId)) return { error: 'Choose a player from this match.' };
   const target = userOf(db, targetId);
@@ -449,4 +454,4 @@ function list(db) {
   return { all, counts };
 }
 
-module.exports = { use, OPEN, KIND_LABELS, STATUS_LABELS, QUICK, PENALTIES, RESULT_WAIT_MS, VIP_RESULT_WAIT_MS, NO_RESULT_MS, CLAIM_MS, PROOF_MS, VOTE_MS, STAFF_AWAY_MS, JOIN_MS, anyVip, resultWaitMs, openCase, claim, join, takeOver, release, ensureDecider, touch, requestModerator, quickMessage, recordEvidence, evidenceSides, requireRematch, voteRematch, resolve, penalize, reconcile, tick, list, sideOf, caseStaff, eligible, log };
+module.exports = { OWN_FAVOUR, use, OPEN, KIND_LABELS, STATUS_LABELS, QUICK, PENALTIES, RESULT_WAIT_MS, VIP_RESULT_WAIT_MS, NO_RESULT_MS, CLAIM_MS, PROOF_MS, VOTE_MS, STAFF_AWAY_MS, JOIN_MS, anyVip, resultWaitMs, openCase, claim, join, takeOver, release, ensureDecider, touch, requestModerator, quickMessage, recordEvidence, evidenceSides, requireRematch, voteRematch, resolve, penalize, reconcile, tick, list, sideOf, caseStaff, eligible, log };

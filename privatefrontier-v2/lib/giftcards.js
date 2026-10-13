@@ -84,6 +84,7 @@ function createGiftCards(db, admin, input = {}, nowMs = Date.now()) {
   const quantity = Math.floor(Number(input.quantity || 1));
   const maxRedemptions = Math.floor(Number(input.maxRedemptions || 1));
   const label = String(input.label || '').trim().slice(0, 80);
+  const reason = String(input.reason || '').trim().slice(0, 300);
   const customCode = String(input.customCode || '').trim().toUpperCase();
   let expiresAt = null;
 
@@ -105,6 +106,10 @@ function createGiftCards(db, admin, input = {}, nowMs = Date.now()) {
   db.giftCards = Array.isArray(db.giftCards) ? db.giftCards : [];
   const batchId = quantity > 1 ? id('gfb') : null;
   const fundFrom = require('./roles').isOwner(admin) ? 'business' : 'staff:' + admin.id;
+  // Staff cards are paid from the staff member's budget, so they follow the same limits as a staff
+  // grant: the largest single grant, the budget's daily and monthly limits (grants and cards count
+  // together) and the daily limit for creating Tokens (finance review, October 2026).
+  if (fundFrom !== 'business') { const problem = staffLimitProblem(db, admin, amountCents * maxRedemptions * quantity, nowMs); if (problem) return { error: problem }; }
   // Each card is set aside on its own, and each rounds its own reserve up, so the check is the
   // sum of those per-card amounts: a batch is made in full or not at all.
   { const problem = fundFrom === 'business' ? require('./economy').fundingProblemEach(db, Array(quantity).fill(amountCents * maxRedemptions)) : (require('./economy').reservedLeft(db, fundFrom) < amountCents * maxRedemptions * quantity ? 'Your funded staff budget is too small for these cards.' : '');
@@ -145,9 +150,18 @@ function createGiftCards(db, admin, input = {}, nowMs = Date.now()) {
     action: 'gift_cards_created',
     targetType: 'gift_card',
     targetId: cards.length === 1 ? cards[0].id : batchId,
-    after: { quantity, amountCents, maxRedemptions, expiresAt, label: label || null, custom: Boolean(customCode) }
+    after: { quantity, amountCents, maxRedemptions, expiresAt, label: label || null, custom: Boolean(customCode), fundedFrom: fundFrom },
+    reason
   });
   return { cards };
+}
+
+function staffLimitProblem(db, staff, totalCents, nowMs = Date.now()) {
+  const fa = require('./financeAdmin'), s = fa.settings(db), b = fa.staffBudget(db, staff.id);
+  if (totalCents > s.staffGrantMaxCents) return 'Staff gift cards can hold at most ' + money(s.staffGrantMaxCents) + ' in total per batch (the largest staff grant). Ask the owner for more.';
+  if (b && b.dailyCents && fa.staffGrantedSince(db, staff.id, nowMs - 86400000) + totalCents > b.dailyCents) return 'This would pass your daily grant limit (grants and gift cards count together).';
+  if (b && b.monthlyCents && fa.staffGrantedSince(db, staff.id, nowMs - 30 * 86400000) + totalCents > b.monthlyCents) return 'This would pass your monthly grant limit (grants and gift cards count together).';
+  return require('./security').staffMintCheck(db, staff, totalCents, 'gift cards');
 }
 
 function redeemGiftCard(db, user, input, nowMs = Date.now()) {
@@ -266,6 +280,7 @@ function setGiftCardDisabled(db, admin, cardId, disabled, reason = '') {
     if (!card.paid && !(card.inventory && !card.activatedAt)) {
       const left = (Number(card.maxRedemptions || 1) - (card.redemptions || []).length) * Number(card.amountCents || 0);
       const from = require('./roles').isOwner(admin) ? 'business' : 'staff:' + admin.id;
+      if (from !== 'business' && left > 0) { const problem = staffLimitProblem(db, admin, left); if (problem) return { error: problem }; }
       const held = left > 0 ? require('./economy').reserve(db, { key: 'giftcard:' + card.id, amountCents: left, from, actorUserId: admin.id, reason: 'Gift card enabled again' }) : { ok: true };
       if (held.error) return { error: 'The card needs funding again first. ' + held.error };
     }

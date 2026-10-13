@@ -264,7 +264,14 @@ function defundStaffBudget(db, owner, staff, reason) {
   audit(db, { actorUserId: owner.id, action: 'finance_staff_budget_returned', targetType: 'user', targetId: staff.id, after: { releasedCents: r.releasedCents } });
   return { ok: true, releasedCents: r.releasedCents };
 }
-function staffGrantedSince(db, staffId, sinceMs) { return (ensure(db).grants || []).filter((g) => g.kind === 'staff_tokens' && g.byUserId === staffId && Date.parse(g.createdAt) >= sinceMs && g.status === 'done').reduce((s2, g) => s2 + g.amountCents, 0); }
+// Staff grants and gift cards funded from the same staff budget count together, so splitting value
+// between the two never passes a limit (finance review, October 2026).
+function staffGrantedSince(db, staffId, sinceMs) {
+  const grants = (ensure(db).grants || []).filter((g) => g.kind === 'staff_tokens' && g.byUserId === staffId && Date.parse(g.createdAt) >= sinceMs && g.status === 'done').reduce((s2, g) => s2 + g.amountCents, 0);
+  // A disabled card still counts for what was redeemed from it before it was disabled.
+  const cards = (db.giftCards || []).filter((c) => c.fundedFrom === 'staff:' + staffId && Date.parse(c.createdAt) >= sinceMs).reduce((s2, c) => s2 + Number(c.amountCents || 0) * (c.disabledAt ? (c.redemptions || []).length : Number(c.maxRedemptions || 1)), 0);
+  return grants + cards;
+}
 // A staff grant: backed Tokens from the staff member's funded budget, within their caps.
 function staffGrant(db, staff, recipient, tokens, reason, nowMs = Date.now()) {
   const amount = Math.round(Number(tokens) * 100);
@@ -276,6 +283,7 @@ function staffGrant(db, staff, recipient, tokens, reason, nowMs = Date.now()) {
   if (amount > s.staffGrantMaxCents) return { error: 'One staff grant can be at most ' + money(s.staffGrantMaxCents) + '.' };
   if (r.length < 5) return { error: 'Write a reason (5 characters or more).' };
   if (!b) return { error: 'You have no grant budget. The owner sets and funds staff budgets.' };
+  if (s.emergencyPause) return { error: 'The emergency pause is on, so nothing new can be funded until it ends.' };
   if (b.dailyCents && staffGrantedSince(db, staff.id, nowMs - 86400000) + amount > b.dailyCents) return { error: 'This would pass your daily grant limit.' };
   if (b.monthlyCents && staffGrantedSince(db, staff.id, nowMs - 30 * 86400000) + amount > b.monthlyCents) return { error: 'This would pass your monthly grant limit.' };
   const record = { id: id('grt'), kind: 'staff_tokens', recipientId: recipient.id, amountCents: amount, valueCents: amount, reason: r, byUserId: staff.id, createdAt: new Date(nowMs).toISOString(), status: 'done', fundingSourceId: 'staff:' + staff.id, transactionIds: [] };
@@ -332,7 +340,10 @@ function grant(db, owner, input, nowMs = Date.now()) {
   const held = economy.reserve(db, { key: 'grant:' + record.id, amountCents: valueCents, from: 'business', actorUserId: owner.id, reason });
   if (held.error) return { error: held.error };
   record.reservationId = held.reservation.id;
-  if (valueCents >= s.delayThresholdCents) {
+  // Grants to the same player within 24 hours count together, so splitting a big grant into small
+  // ones does not skip the waiting period (security review, October 2026).
+  const recentCents = fin.grants.filter((g) => g.recipientId === recipient.id && g.kind !== 'staff_tokens' && ['done', 'waiting'].includes(g.status) && Date.parse(g.createdAt) > nowMs - 86400000).reduce((sum, g) => sum + Number(g.valueCents || 0), 0);
+  if (valueCents + recentCents >= s.delayThresholdCents) {
     record.status = 'waiting';
     record.executeAfter = new Date(nowMs + s.delayHours * 3600000).toISOString();
     fin.grants.push(record);
@@ -342,7 +353,7 @@ function grant(db, owner, input, nowMs = Date.now()) {
     audit(db, { actorUserId: owner.id, action: 'finance_grant_queued', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind, amountCents: amount, valueCents, executeAfter: record.executeAfter, fundingSource: 'business funds' }, reason });
     notify(db, owner.id, 'security', 'Big grant waiting', KINDS[kind] + ' for @' + recipient.username + ' runs at ' + record.executeAfter + ' unless you cancel it.', '/admin/finance#pending');
     tellRecipient(db, record, needsApproval ? 'waiting_approval' : 'waiting');
-    return { ok: true, grant: record, message: 'Grant waiting ' + s.delayHours + ' hours (it can be cancelled until then).' };
+    return { ok: true, grant: record, message: 'Grant waiting ' + s.delayHours + ' hours (it can be cancelled until then).' + (valueCents < s.delayThresholdCents ? ' Grants to this player in the last 24 hours count together.' : '') };
   }
   fin.grants.push(record);
   return executeGrant(db, record);
@@ -409,6 +420,7 @@ function decidePending(db, approver, actionId, approve, reason) {
   const r = String(reason || '').trim();
   if (r.length < 5) return { error: 'Write a reason.' };
   const g = fin.grants.find((x) => x.id === a.grantId);
+  if (approve && g && g.recipientId === approver.id) return { error: 'Nobody can approve a grant to themselves.' };
   if (approve) { a.approvedBy = approver.id; a.approvedAt = now(); if (g && g.status === 'waiting') tellRecipient(db, g, 'approved'); }
   else { a.status = 'cancelled'; a.cancelledAt = now(); a.cancelledBy = approver.id; if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; require('./economy').release(db, 'grant:' + g.id, { actorUserId: approver.id, reason: 'grant rejected' }); grantSettled(db, g); tellRecipient(db, g, 'cancelled', ' It was not approved.'); } }
   audit(db, { actorUserId: approver.id, action: approve ? 'finance_pending_approved' : 'finance_pending_rejected', targetType: 'finance_action', targetId: a.id, reason: r });
@@ -434,4 +446,4 @@ function runDueActions(db, nowMs = Date.now()) {
   return changed;
 }
 
-module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, tokenSalesChecklist, tokenSalesActive, paidTokensExist, saveSettings, setEmergencyPause, fundingSources, fundingLeft, setStaffBudget, staffBudget, fundStaffBudget, defundStaffBudget, staffGrant, grant, executeGrant, cancelPending, runDueActions };
+module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, tokenSalesChecklist, tokenSalesActive, paidTokensExist, saveSettings, setEmergencyPause, fundingSources, fundingLeft, setStaffBudget, staffBudget, staffGrantedSince, fundStaffBudget, defundStaffBudget, staffGrant, grant, executeGrant, cancelPending, runDueActions };

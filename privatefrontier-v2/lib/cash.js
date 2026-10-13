@@ -34,7 +34,8 @@ function cashBalances(db, userId) {
   const get = (part) => -journal.balance(db, acct(userId, part)) || 0;
   const locked = (db.matches || []).filter((m) => m.prizeCurrency === 'USD' && (m.cashStakes || {})[userId] && !['settled', 'cancelled', 'no_contest'].includes(m.status)).reduce((s, m) => s + m.cashStakes[userId].totalCents, 0);
   const withdrawn = fin(db).withdrawals.filter((w) => w.userId === userId && w.status === 'completed').reduce((s, w) => s + w.amountCents, 0);
-  const won = (db.finance?.journal || []).filter((e) => e.kind === 'cash_prize').reduce((s, e) => s + e.lines.filter((l) => l.account.startsWith('player:' + userId + ':cash:')).reduce((a, l) => a - l.amount, 0), 0);
+  // Winnings moved away by an applied appeal (cash_prize_reversed) no longer count.
+  const won = (db.finance?.journal || []).filter((e) => e.kind === 'cash_prize' || e.kind === 'cash_prize_reversed').reduce((s, e) => s + e.lines.filter((l) => l.account.startsWith('player:' + userId + ':cash:')).reduce((a, l) => a - l.amount, 0), 0);
   return { available: get('available'), hold: get('hold'), withdrawal: get('withdrawal'), locked, withdrawn, totalWon: won };
 }
 function tokenStakeCents(db, userId) {
@@ -99,7 +100,8 @@ function payoutBlocker(db, w) {
   const user = (db.users || []).find((u) => u.id === w.userId);
   if (!user) return 'The player\'s account was not found. Reject this withdrawal.';
   if (require('./payments').onHold(db, user.id)) return 'The player has a payment hold. Hold or reject this withdrawal in Withdrawals (or lift the hold first).';
-  if (['restricted', 'suspended'].includes(String(user.accountStanding || '')) || user.bannedAt) return 'The player\'s account is restricted. Hold or reject this withdrawal in Withdrawals.';
+  // An owner final settlement (ownerFinalSettlement) pays a blocked account on purpose.
+  if (!w.finalSettlement && (['restricted', 'suspended'].includes(String(user.accountStanding || '')) || user.bannedAt)) return 'The player\'s account is restricted. Hold or reject this withdrawal in Withdrawals.';
   const approvedAt = Date.parse([...(w.history || [])].reverse().find((h) => h.status === 'approved')?.at || w.createdAt);
   if (fin(db).riskFlags.some((r) => r.userId === user.id && Date.parse(r.createdAt) > approvedAt)) return 'A risk signal was raised on the player after this withdrawal was approved. Review it in Withdrawals: hold it and approve it again, or reject it.';
   return '';
@@ -137,6 +139,9 @@ function lockStake(db, match, user, cents, opts = {}) {
   if (fromTokensCents) lines.push({ account: 'player:' + user.id + ':token_backing', currency: 'USD', amount: fromTokensCents });
   journal.post(db, { kind: 'cash_stake', idemKey: key, refs: { matchId: match.id, userId: user.id }, lines });
   if (tokens) appendLedger(db, { userId: user.id, amountCents: -tokens, type: 'cash_stake', pool: 'funded', matchId: match.id, idemKey: key, note: 'Purchased Tokens used for a ' + usd(cents) + ' cash entry' });
+  // The platform fee is fixed by the first entry (shown on the create page and the match page),
+  // so a later settings change never applies to a match already running (policy review, Oct 2026).
+  if (match.cashFeePercent === undefined || match.cashFeePercent === null) match.cashFeePercent = Number(fa.settings(db).cashFeePercent);
   match.cashStakes = { ...(match.cashStakes || {}), [user.id]: prev ? { cashCents: prev.cashCents + fromCash, tokenCents: prev.tokenCents + fromTokensCents, tokens: prev.tokens + tokens, totalCents: prev.totalCents + cents, locks: (prev.locks || 1) + 1, at: now() } : { cashCents: fromCash, tokenCents: fromTokensCents, tokens, totalCents: cents, locks: 1, at: now() } };
   return { ok: true };
 }
@@ -148,7 +153,8 @@ function settleCash(db, match, winners, nowMs = Date.now()) {
   const escrow = -journal.balance(db, 'match:' + match.id + ':escrow');
   if (escrow <= 0) return { error: 'Nothing is locked in this match.' };
   const s = fa.settings(db);
-  const fee = Math.round(escrow * s.cashFeePercent / 100);
+  const feePercent = Number.isFinite(Number(match.cashFeePercent)) && match.cashFeePercent !== null && match.cashFeePercent !== undefined ? Number(match.cashFeePercent) : s.cashFeePercent;
+  const fee = Math.round(escrow * feePercent / 100);
   const prize = escrow - fee;
   const stakes = winners.map((uid) => Number(match.cashStakes?.[uid]?.totalCents || 0));
   const total = stakes.reduce((a, b) => a + b, 0);
@@ -165,13 +171,34 @@ function settleCash(db, match, winners, nowMs = Date.now()) {
     lines.push({ account: acct(uid, holdMs > 0 ? 'hold' : 'available'), currency: 'USD', amount: -parts[i] });
     if (holdMs > 0) f.cashHolds.push({ id: id('chold'), userId: uid, amountCents: parts[i], matchId: match.id, reason: flagged ? 'Match under review' : 'New winnings', releaseAt: new Date(nowMs + holdMs).toISOString(), releasedAt: null, review: flagged });
   });
-  journal.post(db, { kind: 'cash_prize', idemKey: 'cash:' + match.id + ':settle', refs: { matchId: match.id, winners }, lines });
+  journal.post(db, { kind: 'cash_prize', idemKey: 'cash:' + match.id + ':settle' + (match.cashSettleRound ? ':' + match.cashSettleRound : ''), refs: { matchId: match.id, winners }, lines });
   match.cashSettledAt = new Date(nowMs).toISOString();
   match.cashPayouts = winners.map((uid, i) => ({ userId: uid, amountCents: parts[i] }));
   match.cashFeeCents = fee;
   if (flagged) flagRisk(db, winners[0], 'cash_match_review', 'Cash match ' + match.id + ' looks unusual: ' + riskScore(db, match).reasons.join(', '));
   for (const [i, uid] of winners.entries()) notify(db, uid, 'match_result', 'Cash prize', usd(parts[i]) + ' Real Money' + (holdMs > 0 ? ' (on hold until ' + new Date(nowMs + holdMs).toISOString().slice(0, 10) + ')' : '') + '.', '/wallet');
   return { ok: true, fee, prize };
+}
+
+// An accepted match appeal (lib/appeals.js, applied by the owner): the winnings still on hold go
+// back into the match, with the fee, so the match can be settled again for the new winner or
+// refunded. Only while every winning of the match is still on hold; money already released is
+// corrected through a balance adjustment instead.
+function reverseSettlement(db, match, appealId, actorUserId) {
+  if (!match.cashSettledAt) return { error: 'This cash match has no settlement to change.' };
+  const holds = fin(db).cashHolds.filter((h) => h.matchId === match.id && !h.reversedAt);
+  const paid = (match.cashPayouts || []).filter((x) => Number(x.amountCents) > 0);
+  const held = (uid) => holds.filter((h) => h.userId === uid && !h.releasedAt).reduce((a, h) => a + h.amountCents, 0);
+  if (!paid.length || paid.some((x) => held(x.userId) !== Number(x.amountCents))) return { error: 'Some of these winnings were already released, so they cannot be moved here. Correct the balances in Admin → Finance (adjustments) instead.' };
+  const fee = Number(match.cashFeeCents || 0), total = paid.reduce((a, x) => a + Number(x.amountCents), 0);
+  const lines = paid.map((x) => ({ account: acct(x.userId, 'hold'), currency: 'USD', amount: Number(x.amountCents) }));
+  if (fee) lines.push({ account: 'revenue:match_fees', currency: 'USD', amount: fee });
+  lines.push({ account: 'match:' + match.id + ':escrow', currency: 'USD', amount: -(total + fee) });
+  journal.post(db, { kind: 'cash_prize_reversed', idemKey: 'cash:' + match.id + ':appeal:' + appealId, refs: { matchId: match.id, appealId }, actorUserId, lines });
+  for (const h of holds) if (!h.releasedAt) { h.reversedAt = now(); h.releasedAt = h.reversedAt; h.reversedByAppeal = appealId; }
+  match.cashSettleRound = Number(match.cashSettleRound || 0) + 1;
+  match.cashSettledAt = null; match.cashPayouts = []; match.cashFeeCents = 0;
+  return { ok: true, movedCents: total, feeCents: fee };
 }
 
 // Cancel or refund: each player gets back exactly what they put in, in the same form.
@@ -198,7 +225,7 @@ function releaseHolds(db, nowMs = Date.now()) {
   if (!f || !Array.isArray(f.cashHolds)) return false;
   let changed = false;
   for (const h of f.cashHolds) {
-    if (h.releasedAt || h.review || Date.parse(h.releaseAt) > nowMs) continue;
+    if (h.releasedAt || h.review || h.appealFrozen || Date.parse(h.releaseAt) > nowMs) continue;
     journal.post(db, { kind: 'cash_hold_release', idemKey: 'chold:' + h.id, refs: { holdId: h.id }, lines: [{ account: acct(h.userId, 'hold'), currency: 'USD', amount: h.amountCents }, { account: acct(h.userId, 'available'), currency: 'USD', amount: -h.amountCents }] });
     h.releasedAt = new Date(nowMs).toISOString();
     changed = true;
@@ -263,7 +290,7 @@ function wMove(w, to, by = null, note = '') {
 }
 const OPEN_W = ['requested', 'pending_review', 'on_hold', 'approved', 'processing', 'unknown'];
 
-function withdrawalProblem(db, user, cents, { req = null, testOverride = false, nowMs = Date.now() } = {}) {
+function withdrawalProblem(db, user, cents, { req = null, testOverride = false, nowMs = Date.now(), finalSettlement = false } = {}) {
   const o = open(db, { testOverride }); if (o.error) return o.error;
   const s = fa.settings(db);
   const bal = cashBalances(db, user.id);
@@ -271,7 +298,14 @@ function withdrawalProblem(db, user, cents, { req = null, testOverride = false, 
   if (!Number.isSafeInteger(cents) || cents < s.withdrawMinCents) return 'The minimum withdrawal is ' + usd(s.withdrawMinCents) + '.';
   if (cents > s.withdrawMaxCents) return 'The maximum per withdrawal is ' + usd(s.withdrawMaxCents) + '.';
   if (bal.available < cents) return bal.available < s.withdrawMinCents ? 'You have ' + usd(bal.available) + ' available; the minimum withdrawal is ' + usd(s.withdrawMinCents) + ' (' + usd(s.withdrawMinCents - bal.available) + ' more to go).' : 'You have only ' + usd(bal.available) + ' available to withdraw.';
-  if (!testOverride) {
+  if (finalSettlement) {
+    // The owner pays a blocked player's own Real Money (ownerFinalSettlement): a payment hold still
+    // stops it, and the player's country of residence must allow withdrawals.
+    if (require('./payments').onHold(db, user.id)) return 'The player has a payment hold. Lift or settle it first.';
+    // (Sandbox test money skips country rules, as every withdrawal does there.)
+    const c = require('./countries'), home = c.residence(user);
+    if (!require('./sandbox').on() && (!home || !c.allowed(db, home, 'withdrawal'))) return 'Withdrawals are not allowed in the player\'s country of residence' + (home ? ' (' + (c.NAME.get(home) || home) + ')' : '') + '.';
+  } else if (!testOverride) {
     const b = blockers(db, user, 'withdrawal', req); if (b) return b;
     if (!require('./terms').accepted(db, user, 'withdrawals')) return 'Accept the withdrawal terms first (/terms/money/withdrawals).';
     // Owner decision (October 2026): no identity check (KYC) for withdrawals. Fraud protection stays:
@@ -316,6 +350,25 @@ function setPayoutDestination(db, user, { provider, label, account }) {
 
 // Reserves the money at once (available → withdrawal) so it can't be spent or staked again.
 // requestKey (a one-time form token) makes a double click or a retried request a no-op.
+// Owner decision (October 2026): a blocked account keeps its Real Money. The owner (fresh two-step
+// code, checked by the route) can pay it to the player's saved payout address: the same limits, fee
+// and payout steps as any withdrawal, approved by the owner. The account stays blocked.
+function ownerFinalSettlement(db, owner, user, cents, reason) {
+  if (!require('./roles').isOwner(owner)) return { error: 'Only the owner can pay out a blocked account.' };
+  if (!user || !user.bannedAt) return { error: 'This is only for blocked accounts. Active players request their own withdrawals.' };
+  const why = String(reason || '').trim().slice(0, 300);
+  if (why.length < 10) return { error: 'Write a reason (10 characters or more).' };
+  const dest = (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
+  const r = requestWithdrawal(db, user, cents, { finalSettlement: true, btcQuote: dest?.provider === 'manual_btc' ? { usdPerBtcCents: 0, quotedAt: Date.now() } : null });
+  if (r.error) return r;
+  const w = r.withdrawal;
+  w.finalSettlement = { byUserId: owner.id, reason: why, at: now() };
+  if (w.btc) w.btc.lockedUntil = w.btc.lockedAt; // no price was locked: it is priced when the payout starts
+  if (w.status === 'pending_review') wMove(w, 'approved', owner.id, 'Final settlement by the owner: ' + why);
+  audit(db, { actorUserId: owner.id, action: 'withdrawal_final_settlement', targetType: 'withdrawal', targetId: w.id, after: { userId: user.id, amountCents: cents, payoutCents: w.payoutCents, status: w.status }, reason: why });
+  notify(db, user.id, 'wallet', 'Real Money paid out', usd(cents) + ' of your Real Money is being paid to your saved payout address (the fee is taken as usual). Your account stays blocked.', '/ban-appeal');
+  return { ok: true, withdrawal: w };
+}
 function requestWithdrawal(db, user, cents, { requestKey = null, btcQuote = null, ...opts } = {}) {
   const f = fin(db);
   if (requestKey) { const same = f.withdrawals.find((w) => w.userId === user.id && w.requestKey === requestKey); if (same) return { ok: true, withdrawal: same, duplicate: true }; }
@@ -327,7 +380,7 @@ function requestWithdrawal(db, user, cents, { requestKey = null, btcQuote = null
   const activeDest = (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt);
   let btcLock = null;
   if (activeDest?.provider === 'manual_btc') {
-    if (!btcQuote || !(btcQuote.usdPerBtcCents > 0)) return { error: 'The Bitcoin price for this withdrawal is missing. Reload the page and confirm again.' };
+    if (!btcQuote || !(btcQuote.usdPerBtcCents > 0 || opts.finalSettlement)) return { error: 'The Bitcoin price for this withdrawal is missing. Reload the page and confirm again.' };
     btcLock = require('./btcPayout').lockFor(btcQuote, quote.payoutCents);
   }
   const w = { id: id('wdr'), userId: user.id, amountCents: cents, feeModel: 'platform_v1', providerFeeCents: 0, providerCostCents: quote.providerCostCents, tokenbloxFeeCents: quote.tokenbloxFeeCents, withholdingCents: quote.withholdingCents, payoutCents: quote.payoutCents, withholdingCountry: require('./countries').residence(user), currency: 'USD', status: 'requested', requestKey: requestKey ? String(requestKey).slice(0, 80) : null, destinationId: (user.payoutDestinations || []).find((d) => d.verifiedAt && !d.removedAt)?.id || null, ...(btcLock ? { btc: btcLock } : {}), createdAt: now(), history: [{ status: 'requested', at: now() }] };
@@ -336,7 +389,7 @@ function requestWithdrawal(db, user, cents, { requestKey = null, btcQuote = null
   const s = fa.settings(db);
   const risky = f.riskFlags.some((r) => r.userId === user.id && Date.now() - Date.parse(r.createdAt) < 30 * 86400000) || require('./payments').onHold(db, user.id);
   wMove(w, risky || cents > s.withdrawMaxCents / 2 ? 'pending_review' : 'approved', null, risky ? 'Risk signals on the account' : 'Automatic checks passed');
-  audit(db, { actorUserId: user.id, action: 'withdrawal_requested', targetType: 'withdrawal', targetId: w.id, after: { amountCents: cents, status: w.status } });
+  if (!opts.finalSettlement) audit(db, { actorUserId: user.id, action: 'withdrawal_requested', targetType: 'withdrawal', targetId: w.id, after: { amountCents: cents, status: w.status } });
   return { ok: true, withdrawal: w };
 }
 
@@ -360,6 +413,12 @@ function review(db, staff, withdrawalId, decision, reason) {
   // answered, not thrown: nothing changes.
   const steps = { approve: w.status === 'on_hold' ? ['pending_review', 'approved'] : ['approved'], reject: ['rejected'], hold: ['on_hold'] }[decision];
   if (steps && !steps.every((to, i) => (W_TRANSITIONS[i ? steps[i - 1] : w.status] || []).includes(to))) return { error: 'This withdrawal is already ' + w.status.replace(/_/g, ' ') + '.' };
+  // A hold the owner placed is decided only by the owner (security review, October 2026): a
+  // rejection would let the player ask again at once and skip the hold.
+  if (['approve', 'reject'].includes(decision) && w.status === 'on_hold' && !roles.isOwner(staff)) {
+    const hold = (w.history || []).filter((h) => h.status === 'on_hold').pop();
+    if (hold && roles.isOwner((db.users || []).find((u) => u.id === hold.by))) return { error: 'The owner put this withdrawal on hold, so only the owner can ' + decision + ' it.' };
+  }
   if (decision === 'approve') { if (w.status === 'on_hold') wMove(w, 'pending_review', staff.id, r); wMove(w, 'approved', staff.id, r); }
   else if (decision === 'reject') { wMove(w, 'rejected', staff.id, r); releaseWithdrawal(db, w, 'rejected'); notify(db, w.userId, 'wallet', 'Withdrawal rejected', usd(w.amountCents) + ' is back in your available Real Money. ' + r, '/wallet'); }
   else if (decision === 'hold') wMove(w, 'on_hold', staff.id, r);
@@ -857,4 +916,4 @@ function failManualPayout(db, actor, withdrawalId, reason, { cancelTxHash } = {}
 // After a "not sent" refund, the payout job keeps watching the player's address this long.
 const WATCH_AFTER_REFUND_MS = 30 * 86400000;
 
-module.exports = { payoutMethods, startManualPayout, confirmManualPayout, failManualPayout, requiredCancelNonce, WATCH_AFTER_REFUND_MS, verifyManualPayouts, applyManualCheck, applyNotSentCheck, notSentWaitMs, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, payoutBlocker, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };
+module.exports = { reverseSettlement, ownerFinalSettlement, payoutMethods, startManualPayout, confirmManualPayout, failManualPayout, requiredCancelNonce, WATCH_AFTER_REFUND_MS, verifyManualPayouts, applyManualCheck, applyNotSentCheck, notSentWaitMs, TX_HASH, setPayoutDestination, reconcileUnknownQueued, processPayouts, CASH_MIN_STAKE, CASH_MAX_STAKE, cashBalances, tokenStakeCents, reserves, reserveWatch, open, stakeProblem, lockStake, settleCash, refundCash, releaseHolds, clearReview, riskScore, requestWithdrawal, review, cancelWithdrawal, withdrawalProblem, payoutBlocker, markProcessing, applyPayoutResult, markStale, reconcileUnknown, PAYOUTS, payoutProvider, W_TRANSITIONS };

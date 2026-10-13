@@ -457,7 +457,12 @@ function reverseOrder(db, order, label, fee, nowMs) {
   const f = fin(db);
   let shortfall = 0, bonusTaken = 0;
   const source = order.settledAt ? 'settled' : 'clearing';
-  const lines = [{ account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -totalOf(order) }];
+  // Before settlement, clearing holds the order total less any provider fee already booked out of
+  // it (Plisio): the payer gets the whole total back, so the fee part leaves the provider's settled
+  // money and clearing ends at zero for this order (policy review, October 2026).
+  const feeOut = source === 'clearing' ? Math.min(totalOf(order), Math.max(0, Number(order.feeBookedCents || 0))) : 0;
+  const lines = [{ account: 'provider:' + order.provider + ':' + source, currency: 'USD', amount: -(totalOf(order) - feeOut) }];
+  if (feeOut) lines.push({ account: 'provider:' + order.provider + ':settled', currency: 'USD', amount: -feeOut });
   if (order.taxCents) lines.push({ account: 'tax:payable:' + (order.taxCountry || 'XX'), currency: 'USD', amount: order.taxCents });
   if (order.surchargeCents) lines.push({ account: 'revenue:purchase_fees', currency: 'USD', amount: order.surchargeCents });
   if (order.kind === 'capital') {

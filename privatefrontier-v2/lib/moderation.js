@@ -7,8 +7,8 @@ const STANDING_LABELS = { good: 'Good standing', warning: 'Warning', restricted:
 const STANDING_EFFECTS = {
   good: 'No limits.',
   warning: 'A recorded warning. No limits yet.',
-  restricted: 'Cannot create, join or register for competitive play.',
-  suspended: 'Cannot sign in until the suspension ends.'
+  restricted: 'No matches, tournaments, shop items, VIP, tips, Real Money or giveaways. Balances stay recorded.',
+  suspended: 'Cannot sign in until it ends or is lifted. Balances stay recorded.'
 };
 const DURATIONS_HOURS = [0, 1, 24, 72, 168, 720];
 

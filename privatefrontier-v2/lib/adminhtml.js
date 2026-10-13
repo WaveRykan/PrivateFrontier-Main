@@ -281,7 +281,7 @@ function playerManage(db, u, returnTo, viewer) {
       <h4>Visibility & access</h4>
       ${access.length ? `<div class="mod-actions">${access.join('')}</div>` : ''}
       ${!heavy ? '' : u.bannedAt
-        ? `<form method="post" action="/admin/users/${u.id}/unban" data-confirm="Unblock @${esc(u.username)} and lift their IP bans?">${ret}<p class="muted">Blocked ${t(u.bannedAt, 'short')}${u.banReason ? ' · ' + esc(u.banReason) : ''}</p><button class="secondary small" type="submit">Unblock account</button></form>`
+        ? `<form method="post" action="/admin/users/${u.id}/unban" data-confirm="Unblock @${esc(u.username)} and lift their IP bans?">${ret}<p class="muted">Blocked ${t(u.bannedAt, 'short')}${u.banReason ? ' · ' + esc(u.banReason) : ''}</p><button class="secondary small" type="submit">Unblock account</button></form>${finalSettlementForm(db, viewer, u, ret)}`
         : `<form class="mod-inline" method="post" action="/admin/users/${u.id}/ban" data-confirm="Block @${esc(u.username)}? They are signed out everywhere and their known IP addresses are banned." data-confirm-tone="danger" data-confirm-title="Block this account?">${ret}<input name="reason" minlength="5" maxlength="500" placeholder="Reason for blocking" required><button class="danger small" type="submit">Block account</button></form>`}
     </div>`);
   if (can('tokens')) {
@@ -558,6 +558,16 @@ function supportQueuePage(db, user, message = '', filters = {}) {
     <nav class="tab-row" aria-label="Ticket stage">${tab('active', 'All open')}${tab('new', 'New')}${tab('on_hold', 'On hold')}${tab('waiting_staff', 'Waiting on staff')}${tab('waiting_player', 'Waiting on player')}${tab('escalated', 'Escalated')}${tab('resolved', 'Resolved')}</nav>
     <section class="panel ticket-list">${list.length ? list.map(row).join('') : emptyState(stage === 'resolved' ? 'No resolved tickets match.' : 'No tickets here.', stage === 'active' ? 'The queue is empty. New tickets from the website and Discord appear here.' : 'Try another tab.')}</section>
   </main>` });
+}
+
+// Owner decision (October 2026): a blocked account keeps its Real Money; the owner can pay it to the
+// player's saved payout address (lib/cash.js ownerFinalSettlement, fresh two-step code). The
+// account stays blocked.
+function finalSettlementForm(db, viewer, u, ret) {
+  if (!roles.isOwner(viewer)) return '';
+  const available = require('./cash').cashBalances(db, u.id).available;
+  if (!(available > 0)) return '';
+  return `<form class="mod-inline" method="post" action="/admin/users/${u.id}/final-settlement" data-confirm="Pay @${esc(u.username)}'s Real Money to their saved payout address? The account stays blocked." data-confirm-title="Final settlement?">${ret}<p class="muted">Real Money available: $${(available / 100).toFixed(2)}. Pay it to their saved payout address (same limits and fee as any withdrawal; needs a fresh two-step code).</p><input type="number" name="amount" min="1" step="0.01" max="${(available / 100).toFixed(2)}" value="${(available / 100).toFixed(2)}" aria-label="Amount in USD" required><input name="reason" minlength="10" maxlength="300" placeholder="Reason (kept in the audit log)" required><button class="secondary small" type="submit">Create final settlement</button></form>`;
 }
 
 module.exports = { matchesAdminPage, overviewPage, overviewLive, playersPage, playerManage, tournamentsAdminPage, supportQueuePage, attentionItems, maintenancePausedList };

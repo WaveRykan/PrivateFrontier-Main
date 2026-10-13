@@ -1,11 +1,15 @@
 # TokenBlox financial system: design and plan
 
-Status: **design for owner review**. Nothing in this document is switched on. Real-money
-features stay off until the owner approves them, the legal review is done and a payment
-provider has approved TokenBlox in writing (section 15).
+Status: **original design document** (kept for its reasoning). The owner has since decided
+(October 2026): 1 Token = $1; Plisio is the only payment provider (BTC and USDT ERC-20);
+Real Money withdrawals are paid by hand by the owner in USDT (ERC-20) or BTC; purchased Tokens
+are never withdrawn but can buy gift cards, including cryptocurrency gift cards; cash matches
+are 1v1 and 2v2 with a 10% fee; identity checks are not routine. Real-money features are behind
+owner switches. Where this document differs, the code and the money terms (`lib/terms.js`) are
+current, and the legal, licensing and tax reviews remain open.
 
-All money examples use a **hypothetical** rate of **10 Tokens = $1.00**, chosen only to make
-the arithmetic easy. The real rate is an owner decision (section 18).
+The money examples below still use a **hypothetical** rate of **10 Tokens = $1.00**, chosen
+only to make the arithmetic easy; the real rate is 1 Token = $1.
 
 Contents
 

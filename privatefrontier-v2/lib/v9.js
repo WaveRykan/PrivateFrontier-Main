@@ -315,6 +315,7 @@ function voteNextMatch(db,old,user,type,req=null){
   if(old.nextMatchId)return {match:db.matches.find(x=>x.id===old.nextMatchId)||null,already:true};
   if(!nextMatchOpen(old))return {error:'Rematch and Double are open for 2 minutes after a match. Create a new match instead.'};
   if(isFreeMatch(old)&&type==='double')return {error:'Double is not available in free matches. Pick Rematch.'};
+  if(featurePaused(db,'matchCreate'))return {error:'Creating matches is paused for maintenance right now.'};
   const entryCents=nextMatchEntry(old,type);
   if(entryCents>Number(db.settings.maximumEntryCents||100000))return {error:'Double would go over the highest allowed entry ('+money(Number(db.settings.maximumEntryCents||100000))+').'};
   if(!eligibleCompetitiveUser(user,entryCents,db,isCashMatch(old)))return {error:'You need '+money(entryCents)+' available to play this '+(type==='double'?'Double':'Rematch')+'.'};
@@ -679,6 +680,36 @@ function applyDeadlines(db,match){
   // dispute, unclaimed cases, inactive staff and rematch votes are all handled as staff cases.
   if(disputes.tick(db,match))changed=true;
   return changed;
+}
+// Outages (owner decision, October 2026): while TokenBlox is down nobody can press Ready, report a
+// result, answer a no-show claim or send proof. When it starts again, each of those timers that was
+// still running moves on by the time TokenBlox was down, so no result comes from the outage itself.
+// downMs: now minus the last heartbeat (server.js). Returns how many matches were changed.
+const OUTAGE_MIN_MS=20000;
+function extendForOutage(db,downMs,nowMs=Date.now()){
+  if(!(downMs>=OUTAGE_MIN_MS))return 0;
+  const downSince=nowMs-downMs,mins=Math.max(1,Math.round(downMs/60000));
+  // Only a timer that was still running when TokenBlox went down moves.
+  const move=(obj,key)=>{const t=Date.parse(obj?.[key]||'');if(!t||t<=downSince)return false;obj[key]=new Date(t+downMs).toISOString();return true;};
+  let count=0;
+  for(const m of db.matches||[]){
+    let moved=false;
+    if(m.status==='ready')moved=move(m,'readyExpiresAt')||moved;
+    // The open match time too (nobody joined yet, or the Ready check is running), or the outage
+    // would end the match at restart (reviewer finding, October 2026).
+    if(['waiting','ready'].includes(m.status)&&!m.tournamentId){
+      if(m.visibility==='private')moved=move(m,'privateExpiresAt')||moved;
+      else{const t=openMatchExpiryMs(db,m);if(t>downSince){m.openExpiresAt=new Date(t+downMs).toISOString();moved=true;}}
+    }
+    if(['active','confirming'].includes(m.status)&&m.noShowClaim&&!m.noShowClaim.answeredAt&&!m.noShowClaim.resolvedAt)moved=move(m.noShowClaim,'answerBy')||moved;
+    if(m.status==='confirming'&&(m.reports||[]).length===1)moved=move(m,'reportAnswerBy')||moved;
+    if(m.status==='disputed'&&!m.disputePausedAt)moved=move(m,'disputeDeadlineAt')||moved;
+    if(!moved)continue;
+    count++;
+    addSystem(m,'TokenBlox was offline for about '+mins+' minute'+(mins===1?'':'s')+'. This match\'s timer was extended by the same time.','outage');
+  }
+  if(count)audit(db,{action:'match_timers_extended',targetType:'platform',targetId:'matches',after:{matches:count,downSeconds:Math.round(downMs/1000)}});
+  return count;
 }
 // Staff tools for a match being reviewed (match room and Admin → Match Disputes). Staff never
 // decide a match they play in or one with a player of their rank or higher; when the match has an
@@ -1256,6 +1287,8 @@ async function handle(ctx){
   if(req.method==='POST'&&pathname==='/admin/gift-cards'){
     const auth=requirePermission(req,res,db,'gift_cards');if(!auth)return true;
     const body=await parseBody(req);
+    // Gift cards hold Tokens: a fresh two-step code and a reason, like a grant (security review, October 2026).
+    const problem=freshCodeProblem(db,auth)||reasonProblem(body.reason);if(problem)return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(problem)),true;
     const result=giftCards.createGiftCards(db,auth.user,body);
     if(result.error)return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(result.error)),true;
     saveDb(db);
@@ -1291,6 +1324,7 @@ async function handle(ctx){
   if(req.method==='POST'&&giftCardToggle){
     const auth=requirePermission(req,res,db,'gift_cards');if(!auth)return true;
     const body=await parseBody(req);
+    if(giftCardToggle[2]==='enable'){const codeProblem=freshCodeProblem(db,auth);if(codeProblem)return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(codeProblem)),true;}
     const result=giftCards.setGiftCardDisabled(db,auth.user,giftCardToggle[1],giftCardToggle[2]==='disable',body.reason);
     if(result.error)return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(result.error)),true;
     saveDb(db);return redirect(res,'/admin/gift-cards?msg='+encodeURIComponent(giftCardToggle[2]==='disable'?'Gift card disabled.':'Gift card enabled again.')),true;
@@ -1542,13 +1576,16 @@ async function handle(ctx){
   }
   if(req.method==='POST'&&pathname==='/admin/giveaways'){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);
-    const result=require('./giveaways').create(db,auth.user,{title:body.title,description:body.description,prizeType:body.prizeType||'tokens',prizeTokens:body.prizeTokens,prizeUsd:body.prizeUsd,giftCardId:body.giftCardId,cardsPerWinner:body.cardsPerWinner,winners:body.winners,vipOnly:String(body.vipOnly||'1')==='1',minutes:body.minutes});
+    const problem=freshCodeProblem(db,auth)||reasonProblem(body.reason);if(problem)return redirect(res,'/giveaways?msg='+encodeURIComponent(problem)),true;
+    const result=require('./giveaways').create(db,auth.user,{title:body.title,description:body.description,prizeType:body.prizeType||'tokens',prizeTokens:body.prizeTokens,prizeUsd:body.prizeUsd,giftCardId:body.giftCardId,cardsPerWinner:body.cardsPerWinner,winners:body.winners,vipOnly:String(body.vipOnly||'1')==='1',minutes:body.minutes,reason:body.reason});
     if(!result.error)saveDb(db);
     return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Giveaway started.')),true;
   }
   // Owner: which prize types staff may use for new giveaways (audited).
   if(req.method==='POST'&&pathname==='/admin/giveaways/prize-types'){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const body=await parseBody(req);
+    // Only the owner switches prize types (setPrizeTypes refuses anyone else), with a fresh code.
+    const codeProblem=require('./roles').isOwner(auth.user)?freshCodeProblem(db,auth):'';if(codeProblem)return redirect(res,'/giveaways?msg='+encodeURIComponent(codeProblem)+'#gw-prize-types'),true;
     const result=require('./giveaways').setPrizeTypes(db,auth.user,body);
     if(!result.error)saveDb(db);
     return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Prize types saved.')+'#gw-prize-types'),true;
@@ -1576,6 +1613,7 @@ async function handle(ctx){
   const giveawayLate=pathname.match(/^\/admin\/giveaways\/(gvw_[a-f0-9]+)\/pay-unpaid$/);
   if(req.method==='POST'&&giveawayLate){
     const auth=requirePermission(req,res,db,'giveaways');if(!auth)return true;const g=(db.giveaways||[]).find(x=>x.id===giveawayLate[1]);
+    const codeProblem=freshCodeProblem(db,auth);if(codeProblem)return redirect(res,'/giveaways?msg='+encodeURIComponent(codeProblem)),true;
     const result=g?require('./giveaways').payUnpaid(db,g,auth.user):{error:'Giveaway not found.'};
     if(!result.error)saveDb(db);
     return redirect(res,'/giveaways?msg='+encodeURIComponent(result.error||'Unpaid winners paid from business funds.')),true;
@@ -2754,19 +2792,23 @@ async function handle(ctx){
     if(role==='')return back('Choose Admin, Mod or Remove from staff.'),true;
     const before=roles.roleOf(target);
     if(before===role)return back('@'+target.username+' already has that role.'),true;
+    // Giving or changing a role needs a fresh two-step code and a reason; removing someone from
+    // staff stays one click, so a compromised staff account can be shut out at once (security review, October 2026).
+    if(role){const problem=freshCodeProblem(db,auth)||reasonProblem(body.reason);if(problem)return back(problem),true;}
     roles.setRole(target,role);
-    audit(db,{actorUserId:auth.user.id,action:'staff_role_changed',targetType:'user',targetId:target.id,before:{role:before},after:{role:role||null}});
+    audit(db,{actorUserId:auth.user.id,action:'staff_role_changed',targetType:'user',targetId:target.id,before:{role:before},after:{role:role||null},reason:String(body.reason||'').trim().slice(0,300)||(role?'':'Removed from staff')});
     notify(db,target.id,'security',role?'You are now '+roles.ROLE_LABELS[role]:'Staff role removed',role?'The owner made you '+roles.ROLE_LABELS[role]+' on TokenBlox. Open Admin from the sidebar.':'You are no longer TokenBlox staff.',role?'/admin':'/dashboard');
     saveDb(db);return back(role?'@'+target.username+' is now '+roles.ROLE_LABELS[role]+'.':'@'+target.username+' is no longer staff.'),true;
   }
   if(req.method==='POST'&&pathname==='/admin/roles/permissions'){
     const auth=requirePermission(req,res,db,'roles');if(!auth)return true;const roles=require('./roles');
     const body=await parseBody(req),before=JSON.parse(JSON.stringify({manage:db.settings.rolePermissions||{},view:db.settings.roleViewPermissions||{}}));
+    {const problem=freshCodeProblem(db,auth)||reasonProblem(body.reason);if(problem)return redirect(res,'/admin/roles?msg='+encodeURIComponent(problem)),true;}
     // Owner-only permissions are never saved for a role, whatever the form sends; "view" is kept
     // only for areas with a read-only page (roles.VIEWABLE) that the role cannot already manage.
     db.settings.roleViewPermissions=db.settings.roleViewPermissions||{};
     for(const role of ['admin','mod']){db.settings.rolePermissions[role]=roles.PERMISSION_KEYS.filter(k=>!roles.OWNER_ONLY.has(k)&&String(body['perm_'+role+'_'+k]||'')==='1');db.settings.roleViewPermissions[role]=roles.VIEWABLE.filter(k=>String(body['view_'+role+'_'+k]||'')==='1'&&!db.settings.rolePermissions[role].includes(k));}
-    audit(db,{actorUserId:auth.user.id,action:'role_permissions_updated',targetType:'settings',targetId:'rolePermissions',before,after:{manage:db.settings.rolePermissions,view:db.settings.roleViewPermissions}});
+    audit(db,{actorUserId:auth.user.id,action:'role_permissions_updated',targetType:'settings',targetId:'rolePermissions',before,after:{manage:db.settings.rolePermissions,view:db.settings.roleViewPermissions},reason:String(body.reason).trim().slice(0,300)});
     saveDb(db);return redirect(res,'/admin/roles?msg='+encodeURIComponent('Role permissions saved.')),true;
   }
   const roleOverrides=pathname.match(/^\/admin\/roles\/(usr_[a-f0-9]+)\/overrides$/);
@@ -2775,10 +2817,11 @@ async function handle(ctx){
     const target=db.users.find(u=>u.id===roleOverrides[1]);
     if(!target||!roles.isStaff(target)||roles.isOwner(target))return redirect(res,'/admin/roles?msg='+encodeURIComponent('Choose an Admin or Mod.')),true;
     const body=await parseBody(req),before=JSON.parse(JSON.stringify(target.permissionOverrides||{grant:[],deny:[]}));
+    {const problem=freshCodeProblem(db,auth)||reasonProblem(body.reason);if(problem)return redirect(res,'/admin/roles?msg='+encodeURIComponent(problem)),true;}
     const grant=[],deny=[];
     for(const key of roles.PERMISSION_KEYS.filter(k=>!roles.OWNER_ONLY.has(k))){const v=String(body['ov_'+key]||'default');if(v==='grant')grant.push(key);else if(v==='deny')deny.push(key);}
     target.permissionOverrides={grant,deny};
-    audit(db,{actorUserId:auth.user.id,action:'staff_overrides_updated',targetType:'user',targetId:target.id,before,after:target.permissionOverrides});
+    audit(db,{actorUserId:auth.user.id,action:'staff_overrides_updated',targetType:'user',targetId:target.id,before,after:target.permissionOverrides,reason:String(body.reason).trim().slice(0,300)});
     saveDb(db);return redirect(res,'/admin/roles?msg='+encodeURIComponent('Saved @'+target.username+'\'s permissions.')),true;
   }
   if(req.method==='GET'&&pathname==='/admin/activity'){
@@ -2839,6 +2882,7 @@ function staffDecideMatch(db,staff,m,outcome,reason){
   if(reason.length<5)return {error:'Write a reason (at least 5 characters). The players see it.'};
   if(m.source==='tournament'||m.tournamentId)return {error:'Tournament matches are decided on the tournament page.'};
   if(matchPlayerIds(m).includes(staff.id)&&!roles.isOwner(staff))return {error:'You cannot decide a match you play in.'};
+  if(disputes.sideOf(m,staff.id)&&outcome==='award_'+disputes.sideOf(m,staff.id))return {error:disputes.OWN_FAVOUR};
   if(matchPlayerIds(m).some(uid=>uid!==staff.id&&!roles.canActOn(staff,db.users.find(u=>u.id===uid))))return {error:'A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.'};
   const before={status:m.status,winnerId:m.winnerId||null};
   const finished=['settled','cancelled','no_contest'].includes(m.status);
@@ -2862,11 +2906,16 @@ function staffDecideMatch(db,staff,m,outcome,reason){
   return {ok:true,message:outcome==='cancel'?'Match cancelled. Every locked entry was refunded.':'Win given. Winnings were paid.'};
 }
 
-function changeMatchDecision(db,owner,match,outcome,reason){
-  if(match.prizeCurrency==='USD'&&['settled','cancelled','no_contest'].includes(match.status))return {error:'A finished cash-prize match cannot be changed here. Use the payment dispute process.'};
+// opts.appealId: an accepted match appeal (lib/appeals.js). For a cash match the Real Money still
+// on hold moves to the new result (lib/cash.js reverseSettlement); nothing else may change one.
+function changeMatchDecision(db,owner,match,outcome,reason,opts={}){
+  const cashAppeal=Boolean(opts.appealId)&&isCashMatch(match);
+  if(match.prizeCurrency==='USD'&&['settled','cancelled','no_contest'].includes(match.status)&&!cashAppeal)return {error:'A finished cash-prize match cannot be changed here. Use the payment dispute process.'};
+  if(cashAppeal&&match.status!=='settled')return {error:'This cash match was refunded, so it cannot be given a winner here. Correct the balances in Admin → Finance (adjustments) instead.'};
   if(match.source==='tournament'||match.tournamentId)return {error:'Change tournament results on the tournament page (Staff tab).'};
   if(!['award_creator','award_joiner','no_contest'].includes(outcome))return {error:'Choose a new decision.'};
   if(!match.joinerId)return {error:'Nobody joined this match, so there is no decision to change.'};
+  if(disputes.sideOf(match,owner.id)&&outcome==='award_'+disputes.sideOf(match,owner.id))return {error:disputes.OWN_FAVOUR};
   const newWinner=outcome==='award_creator'?match.creatorId:outcome==='award_joiner'?match.joinerId:null;
   const refunded=['no_contest','cancelled'].includes(match.status);
   if(match.status==='settled'&&newWinner&&newWinner===match.winnerId)return {error:'That side already won this match.'};
@@ -2874,6 +2923,7 @@ function changeMatchDecision(db,owner,match,outcome,reason){
   if(!['settled','no_contest','cancelled','staff_review','disputed','confirming','active'].includes(match.status))return {error:'This match has not reached a decision yet.'};
   if(newWinner&&matchPlayerIds(match).some(uid=>!entryPaid(db,match,uid)))return {error:'Not every player had paid an entry (the match never started), so it can only stay refunded.'};
   const before={status:match.status,winnerId:match.winnerId||null};
+  if(cashAppeal){const r=require('./cash').reverseSettlement(db,match,opts.appealId,owner.id);if(r.error)return r;}
   // An open case records this as its decision; a closed one records it as an override.
   const caseWasOpen=disputes.OPEN(match.case);
   if(caseWasOpen)match.case.decision={outcome,reason,byUserId:owner.id,at:now()};
@@ -2901,6 +2951,7 @@ function changeMatchDecision(db,owner,match,outcome,reason){
     settle(db,match,newWinner,'owner','Owner changed the decision: '+reason);
   }else{
     const back=[];
+    if(cashAppeal)require('./cash').refundCash(db,match);
     for(const uid of matchPlayerIds(match)){const held=entryHeld(db,match.id,uid);if(held>0){require('./finance').refundHeld(db,{matchId:match.id,userId:uid,note:'Refunded (the owner changed the result)'});back.push(uid);}}
     match.status='no_contest';match.cancelledAt=now();match.cancelReason='Owner decision: '+reason;
     addSystem(match,'The owner changed the result to no contest. Every locked entry was refunded.','no_contest',owner.id);
@@ -3020,9 +3071,11 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
 }
 // Owner decision 13: moving Tokens from the staff pages needs a fresh two-step code, like
 // Admin → Finance (any staff member sets one up at /admin/finance/two-step).
+// Actions that create value or change staff access record why (security review, October 2026).
+function reasonProblem(reason){return String(reason||'').trim().length<5?'Write a reason (5 characters or more). It is kept in the audit log.':'';}
 function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(auth.user))return 'Set up two-step codes first (Admin → Two-step codes at /admin/finance/two-step).';if(!mfa.fresh(auth.session,require('./financeAdmin').settings(db).mfaWindowMinutes))return 'Enter your two-step code first (/admin/finance/two-step).';return '';}
 // Decision changes that move Tokens or money: they need a fresh two-step code (owner decision 13).
 const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
-module.exports={safeSupportTypes,regularHostLinkWatch,removeJoiners,readyTimerEnded,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};
+module.exports={freshCodeProblem,extendForOutage,safeSupportTypes,regularHostLinkWatch,removeJoiners,readyTimerEnded,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

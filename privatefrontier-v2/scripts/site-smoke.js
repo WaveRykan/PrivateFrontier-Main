@@ -60,6 +60,9 @@ Object.assign(db.sessions.at(-1), { createdAt: new Date(Date.now() - 31 * 864000
 // lowest rarity to the highest.
 Object.assign(db.users.find((u) => u.id === ids.jinx.id), { ownedAvatars: ['myth_phoenix', 'blox_king', 'gold_core', 'blox_classic', 'starter_cap', 'blox_pirate'], ownedBorders: ['galaxy', 'myth_storm', 'steel', 'aurora'] });
 const logoutToken = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.vortex.id, {});
+// A second owner session that never enters a two-step code: actions that need a fresh code are
+// refused there even after the owner turned codes on (security review, October 2026).
+sessions.adminNoCode = require(path.join(SANDBOX, 'lib', 'auth.js')).createSession(db, ids.admin.id, { ip: '127.0.0.1', userAgent: 'smoke' });
 // Players a staff member will ban or suspend (their sessions must end at once).
 for (const [who, username, discordId] of [['banned', 'BanTarget', '100000000000009101'], ['suspended', 'SuspendTarget', '100000000000009102'], ['later', 'LaterLinker', '100000000000009103']]) {
   const u = { id: 'usr_ba5e' + discordId.slice(-4), username, displayName: username, discordId, discordUsername: username.toLowerCase(), isAdmin: false, createdAt: new Date().toISOString(), onboarding: { completedAt: new Date().toISOString(), grandfatheredAt: new Date().toISOString() }, connections: {} };
@@ -411,6 +414,35 @@ async function page(who, pathname, expected = 200, check = null) {
   for (const p of adminPages) await page('admin', p, 200, p.startsWith('/admin') ? (r) => assert.ok(r.body.includes('class="admin-nav admin-nav-grid"'), 'admin tab bar') : null);
   await page('admin', '/admin/live', 200, (r) => assert.ok(r.body.includes('Needs attention') && !r.body.includes('<html'), 'live fragment only'));
 
+  flowsRun++; // ---- Flow: two-step codes first (security review, October 2026). The owner's role, giveaway,
+  // tournament prize, gift card and security changes need a fresh code, so the owner turns codes on
+  // here, before those flows; the Finance flow below goes on with the same code.
+  const mfaLib = require('../lib/mfa');
+  let ownerMfaSecret = '';
+  {
+    const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
+    await page('mod', '/admin/finance', 403);
+    await page('admin', '/admin/finance', 200, (r) => assert.ok(r.body.includes('Set up two-step codes') && r.body.includes('launch conditions'), 'the owner sees the finance page'));
+    const early = await request('POST', '/admin/finance/settings', { who: 'admin', form: { withdrawMinCents: '25' } });
+    if (!/two-step/.test(decodeURIComponent(early.headers.location || ''))) problems.push('finance changes must need a two-step code: ' + early.headers.location);
+    const roleEarly = await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant', reason: 'Smoke: gift card helper' } });
+    if (!/two-step/.test(decodeURIComponent(roleEarly.headers.location || ''))) problems.push('role changes must need a two-step code: ' + roleEarly.headers.location);
+    const giveawayEarly = await request('POST', '/admin/giveaways', { who: 'admin', form: { title: 'No code drop', prizeTokens: '3', winners: '1', minutes: '60', vipOnly: '1', reason: 'Smoke: no code yet' } });
+    if (!/two-step/.test(decodeURIComponent(giveawayEarly.headers.location || ''))) problems.push('giveaways must need a two-step code: ' + giveawayEarly.headers.location);
+    const modPost = await request('POST', '/admin/finance/grants', { who: 'mod', form: { username: ids.vortex.username, kind: 'cash', amount: '100000', reason: 'free money' } });
+    if (modPost.status !== 403) problems.push('a moderator must not reach finance actions (' + modPost.status + ')');
+    const start = await request('POST', '/admin/finance/mfa/start', { who: 'admin', form: {} });
+    ownerMfaSecret = ((start.body.match(/fin-secret"><code>([A-Z2-7 ]+)<\/code>/) || [])[1] || '').replace(/\s+/g, '');
+    if (!ownerMfaSecret) problems.push('the setup page should show the key');
+    else {
+      if (JSON.stringify(readLive().users).includes(ownerMfaSecret)) problems.push('the two-step key must never be stored in plain text');
+      const wrong = await request('POST', '/admin/finance/mfa/confirm', { who: 'admin', form: { code: '000000' } });
+      if (wrong.status !== 400) problems.push('a wrong setup code must be refused');
+      const ok = await request('POST', '/admin/finance/mfa/confirm', { who: 'admin', form: { code: mfaLib.codeAt(ownerMfaSecret, mfaLib.stepAt()) } });
+      if (ok.status !== 200 || !/fin-recovery/.test(ok.body)) problems.push('a right setup code should turn two-step codes on: ' + ok.status);
+    }
+  }
+
   flowsRun++; // ---- Flow: staff roles. Owner > Mod > Admin; each role only reaches what it is allowed
   await page('admin', '/admin/roles', 200, (r) => { assert.match(visibleText(r.body), /Roles and permissions/); assert.match(r.body, /role-tag role-owner/); assert.match(r.body, /Sentinel/); });
   await page('admin', '/admin/activity', 200, (r) => assert.match(visibleText(r.body), /Owner window/));
@@ -433,13 +465,13 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/ranked%20below%20you/.test(modOnOwner.headers.location || '')) problems.push('a Mod must not act on the owner: ' + (modOnOwner.headers.location || modOnOwner.status));
   const helperOnMod = await request('POST', '/admin/users/' + ids.mod.id + '/chat-restrict', { who: 'helper', form: { hours: '24', reason: 'Testing rank', returnTo: '/admin/players' } });
   if (!/ranked%20below%20you/.test(helperOnMod.headers.location || '')) problems.push('an Admin must not act on a Mod: ' + (helperOnMod.headers.location || helperOnMod.status));
-  const grant = await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
+  const grant = await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant', reason: 'Smoke: gift card helper' } });
   if (grant.status !== 303) problems.push('the owner could not change one person\'s permissions: ' + grant.status);
   await page('helper', '/admin/gift-cards', 200);
-  await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant', ov_support: 'deny' } });
+  await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant', ov_support: 'deny', reason: 'Smoke: no support for now' } });
   await page('helper', '/support/' + ids.supportOpen, 404);
   await page('helper', '/admin/support', 403);
-  await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant' } });
+  await request('POST', '/admin/roles/' + ids.helper.id + '/overrides', { who: 'admin', form: { ov_gift_cards: 'grant', reason: 'Smoke: support back on' } });
   await page('helper', '/admin/support', 200);
   // The open sample ticket is claimed by the owner account: other staff no longer see it (owner
   // decision, October 2026: after a claim only the player, the claimer and the owner).
@@ -449,7 +481,7 @@ async function page(who, pathname, expected = 200, check = null) {
   if (!/can%20no%20longer%20be%20added/.test(give.headers.location || '')) problems.push('a Mod must not be able to add Tokens: ' + give.headers.location);
   // Removing legacy Tokens needs a fresh two-step code (owner decision 13); the removal and its
   // reversal run in the Finance flow once the owner has a code.
-  const takeEarly = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'admin', form: { amountTokens: '-7', reason: 'Smoke test removal', returnTo: '/admin/players' } });
+  const takeEarly = await request('POST', '/admin/users/' + ids.vortex.id + '/tokens', { who: 'adminNoCode', form: { amountTokens: '-7', reason: 'Smoke test removal', returnTo: '/admin/players' } });
   if (!/two-step/.test(decodeURIComponent(takeEarly.headers.location || ''))) problems.push('removing legacy Tokens must need a two-step code: ' + takeEarly.headers.location);
   const giveAll = await request('POST', '/admin/users/' + ids.helper.id + '/cosmetics', { who: 'admin', form: { item: 'all:all', action: 'grant', returnTo: '/admin/players' } });
   if (!/now%20owns%20everything/.test(giveAll.headers.location || '')) problems.push('the owner could not give everything: ' + giveAll.headers.location);
@@ -458,7 +490,7 @@ async function page(who, pathname, expected = 200, check = null) {
   const modAll = await request('POST', '/admin/users/' + ids.jinx.id + '/cosmetics', { who: 'mod', form: { item: 'all:all', action: 'grant', returnTo: '/admin/players' } });
   if (!/Only%20the%20owner/.test(modAll.headers.location || '')) problems.push('only the owner can give everything at once');
   await page('admin', '/players/' + ids.jinx.username, 200, (r) => assert.match(r.body, /Give items/, 'staff see Give items on a profile'));
-  const assign = await request('POST', '/admin/roles/assign', { who: 'admin', form: { username: ids.jinx.username, role: 'mod' } });
+  const assign = await request('POST', '/admin/roles/assign', { who: 'admin', form: { username: ids.jinx.username, role: 'mod', reason: 'Smoke: new moderator' } });
   if (!/is%20now%20Mod/.test(assign.headers.location || '')) problems.push('the owner could not give a role: ' + (assign.headers.location || assign.status));
   await page('rival', '/admin/players', 200);
   await request('POST', '/admin/roles/' + ids.jinx.id + '/role', { who: 'admin', form: { role: 'none' } });
@@ -1013,7 +1045,7 @@ async function page(who, pathname, expected = 200, check = null) {
   const gift = await request('POST', '/shop/gift', { who: 'player', form: { kind: 'sticker', itemId: 'ez', username: ids.jinx.username } });
   if (!/Gift%20sent/.test(gift.headers.location || '')) problems.push('a VIP gift should go through: ' + gift.headers.location);
   await page('player', '/giveaways', 200);
-  const gwMake = await request('POST', '/admin/giveaways', { who: 'admin', form: { title: 'Smoke drop', prizeTokens: '3', winners: '1', minutes: '60', vipOnly: '1' } });
+  const gwMake = await request('POST', '/admin/giveaways', { who: 'admin', form: { title: 'Smoke drop', prizeTokens: '3', winners: '1', minutes: '60', vipOnly: '1', reason: 'Smoke: weekly drop' } });
   if (!/Giveaway%20started/.test(gwMake.headers.location || '')) problems.push('staff could not start a giveaway: ' + gwMake.headers.location);
   const gwPage = (await request('GET', '/giveaways', { who: 'player' })).body;
   const gwId = (gwPage.match(/\/giveaways\/(gvw_[a-f0-9]+)\/enter/) || [])[1];
@@ -1166,9 +1198,22 @@ async function page(who, pathname, expected = 200, check = null) {
       const ownerSale = await request('POST', '/admin/shop/schedule', { who: 'admin', form: { timezone: 'Asia/Jerusalem', resetTime: '00:00', everyDays: '1', featuredCount: '3', featuredDiscountPercent: '20' } });
       if (!/schedule%20saved/.test(ownerSale.headers.location || '')) problems.push('the owner sets the schedule: ' + ownerSale.headers.location);
     }
-    // A Mod cannot create more than the daily staff limit (3,000 Tokens after the save above).
-    const bigCard = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1000', quantity: '4', maxRedemptions: '1', label: 'Too much' } });
-    if (!/funded%20staff%20budget/.test(bigCard.headers.location || '')) problems.push('staff gift cards must be funded from a staff budget first: ' + bigCard.headers.location);
+    // Staff gift cards need a fresh two-step code (any staff member sets one up), then follow the
+    // staff grant limits: a batch above the largest staff grant is refused (security review, October 2026).
+    const modNoCode = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1', quantity: '1', maxRedemptions: '1', reason: 'Smoke: no code yet' } });
+    if (!/two-step/.test(decodeURIComponent(modNoCode.headers.location || ''))) problems.push('staff gift cards must need a two-step code: ' + modNoCode.headers.location);
+    {
+      const st = await request('POST', '/admin/finance/mfa/start', { who: 'mod', form: {} });
+      const sec = ((st.body.match(/fin-secret"><code>([A-Z2-7 ]+)<\/code>/) || [])[1] || '').replace(/\s+/g, '');
+      const c = sec ? await request('POST', '/admin/finance/mfa/confirm', { who: 'mod', form: { code: mfaLib.codeAt(sec, mfaLib.stepAt()) } }) : { status: 0 };
+      if (c.status !== 200) problems.push('a Moderator could not turn on two-step codes: ' + c.status);
+    }
+    const noReason = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1', quantity: '1', maxRedemptions: '1' } });
+    if (!/reason/.test(decodeURIComponent(noReason.headers.location || ''))) problems.push('gift cards need a reason: ' + noReason.headers.location);
+    const bigCard = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '1000', quantity: '4', maxRedemptions: '1', label: 'Too much', reason: 'Smoke: too much at once' } });
+    if (!/at%20most/.test(bigCard.headers.location || '')) problems.push('staff gift cards above the largest staff grant must be refused: ' + bigCard.headers.location);
+    const unfunded = await request('POST', '/admin/gift-cards', { who: 'mod', form: { amountTokens: '5', quantity: '1', maxRedemptions: '1', label: 'Unfunded', reason: 'Smoke: no budget' } });
+    if (!/funded%20staff%20budget/.test(unfunded.headers.location || '')) problems.push('staff gift cards must be funded from a staff budget first: ' + unfunded.headers.location);
     // Races: approvals of a Token request sent at the same moment never pay (Token requests can no
     // longer add Tokens at all: every Token needs a verified payment).
     await request('POST', '/wallet/token-request', { who: 'player', form: { amountTokens: '10' } });
@@ -1229,7 +1274,7 @@ async function page(who, pathname, expected = 200, check = null) {
     await page('player', '/tournaments', 200, (r) => assert.ok(!r.body.includes(pastTrn.id), 'a deleted tournament is not listed'));
     if (readLive().ledger.length < ledgerBefore) problems.push('deleting must never remove ledger entries');
     // The staff section bar can show every section: arrows, drag and wheel (public/app.js).
-    await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:5"/.test(r.body), 'the owner\'s 15 sections show as three rows of 5'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
+    await page('admin', '/admin/countries', 200, (r) => { assert.ok(r.body.includes('data-drag-scroll') && r.body.includes('admin-nav-arrow next'), 'the staff bar has scroll arrows'); assert.ok(r.body.includes('aria-current="page">Country Restrictions<'), 'the current section is marked'); assert.ok(/admin-nav-grid" aria-label="Staff sections" data-drag-scroll style="--nav-cols:8"/.test(r.body), 'the owner\'s 16 sections (with Appeals) show as two rows of 8'); assert.ok(r.body.includes("setProperty('--pf-clock'"), 'the background continues across pages'); });
     await page('player', '/wallet', 200, (r) => assert.ok(!/Tokens? Tokens/.test(visibleText(r.body)), 'no doubled "Tokens" in Get Tokens'));
     // /healthz: details for the platform's own checks only; a visitor through a proxy gets just ok.
     { const inside = await request('GET', '/healthz'); const outside = await request('GET', '/healthz', { headers: { 'x-forwarded-for': '203.0.113.5' } });
@@ -1482,22 +1527,10 @@ async function page(who, pathname, expected = 200, check = null) {
   flowsRun++; // ---- Flow: Finance F3 (owner two-step codes, settings, grants, access)
   {
     const readLive = () => JSON.parse(fs.readFileSync(dbFile, 'utf8'));
-    const mfa = require('../lib/mfa');
+    // Two-step codes were turned on in the first flow (the code is still fresh).
     await page('mod', '/admin/finance', 403);
-    await page('admin', '/admin/finance', 200, (r) => assert.ok(r.body.includes('Set up two-step codes') && r.body.includes('launch conditions'), 'the owner sees the finance page'));
-    const early = await request('POST', '/admin/finance/settings', { who: 'admin', form: { withdrawMinCents: '25' } });
-    if (!/two-step/.test(decodeURIComponent(early.headers.location || ''))) problems.push('finance changes must need a two-step code: ' + early.headers.location);
-    const modPost = await request('POST', '/admin/finance/grants', { who: 'mod', form: { username: ids.vortex.username, kind: 'cash', amount: '100000', reason: 'free money' } });
-    if (modPost.status !== 403) problems.push('a moderator must not reach finance actions (' + modPost.status + ')');
-    const start = await request('POST', '/admin/finance/mfa/start', { who: 'admin', form: {} });
-    const secret = ((start.body.match(/fin-secret"><code>([A-Z2-7 ]+)<\/code>/) || [])[1] || '').replace(/\s+/g, '');
-    if (!secret) problems.push('the setup page should show the key');
+    if (!ownerMfaSecret) problems.push('the owner has no two-step code (see the first flow)');
     else {
-      if (JSON.stringify(readLive().users).includes(secret)) problems.push('the two-step key must never be stored in plain text');
-      const wrong = await request('POST', '/admin/finance/mfa/confirm', { who: 'admin', form: { code: '000000' } });
-      if (wrong.status !== 400) problems.push('a wrong setup code must be refused');
-      const ok = await request('POST', '/admin/finance/mfa/confirm', { who: 'admin', form: { code: mfa.codeAt(secret, mfa.stepAt()) } });
-      if (ok.status !== 200 || !/fin-recovery/.test(ok.body)) problems.push('a right setup code should turn two-step codes on: ' + ok.status);
       const promo = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'promo_tokens', amount: '5', reason: 'Unbacked attempt' } });
       if (!/Unbacked Tokens no longer exist/.test(decodeURIComponent(promo.headers.location || ''))) problems.push('an unbacked grant must be refused: ' + promo.headers.location);
       const backed = await request('POST', '/admin/finance/grants', { who: 'admin', form: { username: ids.vortex.username, kind: 'funded_tokens', amount: '5', reason: 'Finance smoke grant' } });

@@ -137,14 +137,15 @@ function setResidence(db, user, code) {
 // Cloudflare through our edge; unknown, Tor and "XX" give nothing), so restrictions are never
 // bypassed: the country checked is still the one the player connects from. An automatic
 // country follows the connection until the player picks one themselves (residency.auto is then
-// cleared). Returns true when the record changed.
-function autoResidence(user, req) {
+// cleared). Returns true when the record changed; every change goes to the audit log.
+function autoResidence(user, req, db = null) {
   const net = networkCountry(req);
   if (!user || !net || !NAME.has(net)) return false;
   const cur = user.residency;
   if (cur && cur.code && !cur.auto) return false;
   if (cur && cur.code === net) return false;
   user.residency = { code: net, setAt: new Date().toISOString(), auto: true };
+  if (db) require('./store').audit(db, { actorUserId: null, action: 'residency_auto_set', targetType: 'user', targetId: user.id, before: cur || null, after: user.residency, meta: { source: 'network country' } });
   return true;
 }
 

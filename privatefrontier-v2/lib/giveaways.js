@@ -51,11 +51,14 @@ function prizeText(g) {
 }
 function valueText(g) { return typeOf(g) === 'tokens' || typeOf(g) === 'bonus' ? prizeText(g) : '$' + (g.prizeCents / 100).toFixed(2); }
 
-function create(db, staff, { title, description = '', prizeType = 'tokens', prizeTokens, prizeUsd, giftCardId, cardsPerWinner = 1, winners = 1, vipOnly = true, minutes = 60 } = {}) {
+function create(db, staff, { title, description = '', prizeType = 'tokens', prizeTokens, prizeUsd, giftCardId, cardsPerWinner = 1, winners = 1, vipOnly = true, minutes = 60, reason = '' } = {}) {
   const roles = require('./roles'), economy = require('./economy');
   const owner = roles.isOwner(staff);
   const type = PRIZE_TYPES.includes(String(prizeType)) ? String(prizeType) : 'tokens';
   if (!prizeTypes(db)[type]) return { error: PRIZE_LABEL[type] + ' giveaways are switched off.' };
+  // The emergency pause stops every new giveaway, also the ones that set no money aside (Bonus
+  // Tokens, stocked gift cards); running giveaways still draw and pay.
+  if (require('./financeAdmin').settings(db).emergencyPause) return { error: 'The emergency pause is on, so no new giveaway can start until it ends.' };
   if (type !== 'tokens' && !owner) return { error: 'Only the owner can create ' + PRIZE_LABEL[type] + ' giveaways.' };
   const cleanTitle = String(title || '').trim().slice(0, 60);
   const cleanDescription = String(description || '').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 300);
@@ -101,7 +104,7 @@ function create(db, staff, { title, description = '', prizeType = 'tokens', priz
     g.prizeCents = held.card.priceCents * per; // value per winner (1 Token = $1)
   }
   db.giveaways.push(g);
-  audit(db, { actorUserId: staff.id, action: 'giveaway_created', targetType: 'giveaway', targetId: g.id, after: { title: g.title, prizeType: type, prizeCents: g.prizeCents, winnerCount, vipOnly: g.vipOnly, endsAt: g.endsAt, giftCardId: g.giftCardId || null, cardsPerWinner: g.cardsPerWinner || null } });
+  audit(db, { actorUserId: staff.id, action: 'giveaway_created', targetType: 'giveaway', targetId: g.id, after: { title: g.title, prizeType: type, prizeCents: g.prizeCents, winnerCount, vipOnly: g.vipOnly, endsAt: g.endsAt, giftCardId: g.giftCardId || null, cardsPerWinner: g.cardsPerWinner || null }, reason: String(reason || '').trim().slice(0, 300) });
   for (const u of db.users || []) {
     if (u.bannedAt || u.isAdmin) continue;
     if (g.vipOnly && !shop.isVip(u)) continue;
@@ -126,16 +129,19 @@ function canEnter(user, g, nowMs = Date.now()) { return entryProblem(user, g, no
 // entrants who no longer meet them are left out before the random draw. A Roblox account is
 // required whenever Roblox linking is switched on (the same rule as every website action).
 const robloxRequired = () => { try { return require('./connections').configured('roblox'); } catch { return false; } };
-function drawProblem(user, g, nowMs = Date.now()) {
+function drawProblem(user, g, nowMs = Date.now(), db = null) {
   if (!user || user.bannedAt || ['restricted', 'suspended'].includes(String(user.accountStanding || 'good'))) return 'restricted';
   if (user.isAdmin) return 'staff';
   if (g.vipOnly && !shop.isVip(user, nowMs)) return 'vip';
   if (robloxRequired() && !user.connections?.roblox?.connected) return 'roblox';
+  // Real Money: the winner's country of residence must still allow Real-Money giveaways when the
+  // draw runs, in case the country rules changed after they entered (policy review, October 2026).
+  if (db && typeOf(g) === 'cash' && !require('./sandbox').on()) { const c = require('./countries'), home = c.residence(user); if (!home || !c.allowed(db, home, 'giveaway_cash')) return 'country'; }
   return '';
 }
 // What every entrant is told before entering (website card, Discord announcement and reply).
 function drawRuleText(g) {
-  const need = [g.vipOnly ? 'an active VIP membership' : '', robloxRequired() ? 'a linked Roblox account' : '', 'an account in good standing'].filter(Boolean);
+  const need = [g.vipOnly ? 'an active VIP membership' : '', robloxRequired() ? 'a linked Roblox account' : '', typeOf(g) === 'cash' ? 'Real-Money giveaways still allowed in your country of residence' : '', 'an account that is not restricted, suspended or banned'].filter(Boolean);
   return 'Checked again when the giveaway ends: ' + need.join(', ').replace(/, ([^,]*)$/, ' and $1') + '. Entrants who no longer qualify are left out before the random draw.';
 }
 
@@ -218,7 +224,7 @@ function draw(db, g, actor = null) {
   // Entrants who no longer meet the conditions (VIP lapsed, Roblox unlinked, banned, restricted,
   // suspended or made staff since they entered) are left out before the shuffle.
   const nowMs = Date.now(), excluded = {};
-  const pool = g.entrantIds.filter((uid) => { const why = drawProblem(users.get(uid), g, nowMs); if (why) excluded[uid] = why; return !why; });
+  const pool = g.entrantIds.filter((uid) => { const why = drawProblem(users.get(uid), g, nowMs, db); if (why) excluded[uid] = why; return !why; });
   for (let i = pool.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [pool[i], pool[j]] = [pool[j], pool[i]]; }
   g.winnerIds = pool.slice(0, g.winnerCount);
   g.status = 'ended'; g.endedAt = now(); g.endedByUserId = actor?.id || null;
@@ -233,7 +239,7 @@ function draw(db, g, actor = null) {
     }
     notify(db, uid, 'giveaway_won', 'You won a giveaway!', wonText(g), href);
   }
-  const leftOut = { vip: 'your VIP membership had ended', roblox: 'your Roblox account was no longer linked', restricted: 'your account could not take part', staff: 'staff cannot win giveaways' };
+  const leftOut = { vip: 'your VIP membership had ended', roblox: 'your Roblox account was no longer linked', restricted: 'your account could not take part', staff: 'staff cannot win giveaways', country: 'Real-Money giveaways were no longer available in your country' };
   for (const uid of g.entrantIds.filter((x) => !g.winnerIds.includes(x))) notify(db, uid, 'announcement', 'Giveaway ended', '"' + g.title + '" has ended. ' + (excluded[uid] ? 'You were not in the draw because ' + leftOut[excluded[uid]] + ' when it ended.' : 'Better luck next time!'), '/giveaways');
   if (Object.keys(excluded).length) g.drawExcluded = Object.entries(excluded).map(([userId, reason]) => ({ userId, reason }));
   releaseLeftover(db, g, actor, 'Giveaway ended: prize not won');
