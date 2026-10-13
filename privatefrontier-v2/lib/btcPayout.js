@@ -99,7 +99,7 @@ const lockValid = (w, nowMs) => w.btc && Number.isSafeInteger(w.btc.sats) && Dat
 function start(db, actor, withdrawalId, nowMs = Date.now()) {
   const c = check(db, actor, withdrawalId, 'approved'); if (c.error) return c;
   const w = c.w, cash = require('./cash');
-  if (cash.open(db).error) return { error: cash.open(db).error };
+  if (cash.exitOpen(db).error) return { error: cash.exitOpen(db).error };
   const user = (db.users || []).find((u) => u.id === w.userId);
   const dest = (user?.payoutDestinations || []).find((d) => d.id === w.destinationId && d.verifiedAt && !d.removedAt && d.provider === 'manual_btc');
   if (!dest) return { error: 'The player\'s Bitcoin address changed or is missing since this withdrawal was requested. Reject it (the money goes back to the player) and ask them to request again.' };

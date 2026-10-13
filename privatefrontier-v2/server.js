@@ -183,7 +183,9 @@ function decorateViewer(db, user) {
   requestOnly(user, 'unreadTeamCount', unread.filter((n) => String(n.type || '').startsWith('team')).length);
   // A copy: the player record never shares an object with the platform settings.
   const maintenance = db.settings?.maintenance;
-  requestOnly(user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance } : null);
+  // The wind-down banner rides along (lib/html.js; finance review, October 2026).
+  const windDown = db.settings?.finance?.windDown === true;
+  requestOnly(user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance, ...(windDown ? { windDown } : {}) } : windDown ? { windDown } : null);
 }
 
 function requireUser(req, res, db) {
@@ -3325,6 +3327,9 @@ setInterval(() => {
   // Manual BTC payouts: the BTC price, each claimed transaction and each "not sent" request, read
   // from two Bitcoin APIs (lib/btcPayout.js, lib/btcCheck.js). Never sends money.
   require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
+  // Real balances against the books (lib/holdings.js): Plisio and the payout wallets, read only when
+  // set up, at most every 10 minutes. Never sends money.
+  require('./lib/holdings').check(loadDb, saveDb).catch((err) => console.error('[holdings]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[url]').replace(/api_key=[^&\s]+/g, 'api_key=…')));
   // Plisio: confirms crypto invoices through Plisio's API (lib/plisio.js); never sends money.
   require('./lib/plisio').sync(loadDb, saveDb).catch((err) => console.error('[plisio]', String(err && err.message || err).replace(/api_key=[^&\s]+/g, 'api_key=…')));
   // Kinguin gift cards: ECB rate, product data, placing and following orders, keys (lib/kinguin.js).

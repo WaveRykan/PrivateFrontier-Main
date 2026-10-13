@@ -59,6 +59,7 @@ function create(db, staff, { title, description = '', prizeType = 'tokens', priz
   // The emergency pause stops every new giveaway, also the ones that set no money aside (Bonus
   // Tokens, stocked gift cards); running giveaways still draw and pay.
   if (require('./financeAdmin').settings(db).emergencyPause) return { error: 'The emergency pause is on, so no new giveaway can start until it ends.' };
+  if (require('./financeAdmin').windDownOn(db)) return { error: require('./financeAdmin').WIND_DOWN };
   if (type !== 'tokens' && !owner) return { error: 'Only the owner can create ' + PRIZE_LABEL[type] + ' giveaways.' };
   const cleanTitle = String(title || '').trim().slice(0, 60);
   const cleanDescription = String(description || '').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 300);
@@ -255,7 +256,7 @@ function payUnpaid(db, g, actor) {
   if (!require('./roles').isOwner(actor)) return { error: 'Only the owner can fund old prizes.' };
   const economy = require('./economy');
   const key = 'giveaway:' + g.id + ':late';
-  const r = economy.reserve(db, { key, amountCents: g.prizeCents * list.length, from: 'business', actorUserId: actor.id, reason: 'Unpaid giveaway prizes: ' + g.title });
+  const r = economy.reserve(db, { key, amountCents: g.prizeCents * list.length, from: 'business', actorUserId: actor.id, reason: 'Unpaid giveaway prizes: ' + g.title, settles: true });
   if (r.error) return r;
   for (const uid of list) {
     const paid = economy.payFromReserve(db, key, { userId: uid, amountCents: g.prizeCents, type: 'giveaway_prize', fundingRef: 'giveaway:' + g.id, idemKey: 'giveaway:' + g.id + ':' + uid, note: 'Giveaway: ' + g.title, actorUserId: actor.id, ledgerRefs: { giveawayId: g.id } });

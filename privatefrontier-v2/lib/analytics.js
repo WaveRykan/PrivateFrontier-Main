@@ -266,6 +266,19 @@ function exportRows(db, type, r) {
   if (type === 'journal') return [['id', 'time_utc', 'kind', 'account', 'currency', 'amount', 'refs'], ...(db.finance?.journal || []).filter((e) => inRange(e.createdAt, r)).flatMap((e) => e.lines.map((l) => [e.id, e.createdAt, e.kind, l.account, l.currency, (l.amount / 100).toFixed(2), JSON.stringify(e.refs || {})]))];
   if (type === 'audit') return [['id', 'time_utc', 'actor', 'role', 'action', 'target', 'reason', 'after'], ...auditRows(db, r).map((e) => [e.id, e.createdAt, name(e.actorUserId), e.actorRole || '', e.action, (e.targetType || '') + ':' + (e.targetId || ''), e.reason || '', JSON.stringify(e.after || {})])];
   if (type === 'players') return [['user', 'id', 'promo', 'purchased_clearing', 'purchased', 'real_money_available', 'on_hold', 'pending_withdrawal', 'purchases_usd', 'winnings_usd', 'withdrawn_usd', 'chargebacks'], ...(db.users || []).map((u) => { const p = playerFinance(db, u); return [u.username, u.id, (p.pools.promo / 100).toFixed(2), (p.pools.funded_pending / 100).toFixed(2), (p.pools.funded / 100).toFixed(2), (p.cash.available / 100).toFixed(2), (p.cash.hold / 100).toFixed(2), (p.cash.withdrawal / 100).toFixed(2), (p.purchasesCents / 100).toFixed(2), (p.winningsCents / 100).toFixed(2), (p.withdrawnCents / 100).toFixed(2), p.chargebacks]; })];
+  // Who is owed what, from every obligation in the journal (lib/economy.js playerClaims), then the
+  // earmarks, anything unattributed and the reconciliation (finance review, October 2026). Balances
+  // now, not a range.
+  if (type === 'claims') {
+    const c = require('./economy').playerClaims(db), d = (v) => (Number(v || 0) / 100).toFixed(2);
+    const head = ['user', 'id', 'backed_tokens_usd', 'real_money_available', 'real_money_on_hold', 'real_money_withdrawal_reserved', 'cash_stakes_escrow', 'payouts_in_flight', 'paid_gift_cards_unredeemed', 'paid_not_delivered', 'grants_waiting', 'total_claim_usd', 'owed_to_tokenblox_usd', 'net_usd'];
+    const blank = (label, id, amount) => [label, id, ...Array(9).fill(''), d(amount), '', ''];
+    return [head,
+      ...c.rows.filter((x) => x.total || x.owedToTokenblox).map((x) => [name(x.userId) || '', x.userId, ...['backedTokens', 'cashAvailable', 'cashHold', 'cashWithdrawal', 'escrow', 'payoutInFlight', 'giftCards', 'paidNotDelivered', 'grantsWaiting'].map((k) => d(x[k])), d(x.total), d(x.owedToTokenblox), d(x.net)]),
+      ...Object.entries(c.earmarks).map(([k, v]) => blank('EARMARK', k, v)),
+      ...Object.entries(c.unattributed).map(([k, v]) => blank('UNATTRIBUTED', k, v)),
+      blank('PLAYERS_TOTAL', '', c.playersTotal), blank('OBLIGATIONS_TOTAL', '', c.obligationsTotal), blank('DIFFERENCE', '', c.difference)];
+  }
   return null;
 }
 

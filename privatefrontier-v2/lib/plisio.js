@@ -90,7 +90,7 @@ function allowedFor(db, user, kind = 'tokens') {
 }
 // The owner's live test may buy Tokens with Plisio while Token sales are closed to players.
 function ownerBypass(db, user) {
-  return Boolean(user) && configured() && config().ownerTest && !paused(db) && require('./roles').isOwner(user);
+  return Boolean(user) && configured() && config().ownerTest && !paused(db) && !require('./financeAdmin').windDownOn(db) && require('./roles').isOwner(user);
 }
 function coin(idOrPsys) { return COINS.find((c) => c.id === String(idOrPsys || '').toUpperCase()) || null; }
 

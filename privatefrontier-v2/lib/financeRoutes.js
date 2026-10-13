@@ -219,6 +219,12 @@ async function handle(ctx) {
     if (!r.error) saveDb(db);
     return back(r.error || (body.paused === '1' ? 'Real-money activity paused.' : 'Real-money activity resumed.'), '#pause');
   }
+  // Wind-down (owner + fresh two-step code, checked above; finance review, October 2026).
+  if (pathname === '/admin/finance/wind-down') {
+    const r = fa.setWindDown(db, auth.user, body.on === '1', body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || (body.on === '1' ? 'Wind-down started: nothing new can be bought, staked or funded. Withdrawals and refunds continue.' : 'Wind-down ended.'), '#wind-down');
+  }
   if (pathname === '/admin/finance/grants') {
     const name = String(body.username || '').trim().replace(/^@/, '').toLowerCase();
     const recipient = (db.users || []).find((u) => String(u.username || '').toLowerCase() === name);

@@ -72,7 +72,7 @@ function overviewPage(db, user, r) {
       ${barChart('ch-players', 'Active players per day (player-days)', s.keys, s.players, (v) => String(v))}
       ${barChart('ch-cash', 'Real Money prizes awarded', s.keys, s.cashPrizes, usd)}
     </section>
-    ${owner ? `<section class="panel"><div class="panel-body fin-inline"><b>Export this range:</b>${['ledger', 'journal', 'audit', 'players'].map(exp).join('')}</div></section>` : ''}`);
+    ${owner ? `<section class="panel"><div class="panel-body fin-inline"><b>Export this range:</b>${['ledger', 'journal', 'audit', 'players', 'claims'].map(exp).join('')}</div></section>` : ''}`);
 }
 
 function playersPage(db, user, q = '', pageNo = 1) {

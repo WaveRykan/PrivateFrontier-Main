@@ -342,7 +342,7 @@ function tokenPopup(db,user){
     <div data-tab-panel="buy">${buy}</div><div data-tab-panel="tip" hidden>${tip}</div><div data-tab-panel="redeem" hidden>${redeem}</div></div>
     <div class="token-pop-foot"><a href="/wallet">Wallet & transactions</a><a href="/gift-cards">Gift card store</a></div></dialog>`;
 }
-const featurePausedView=(db,key)=>Boolean(db.settings?.maintenance?.enabled||db.settings?.maintenance?.[key]);
+const featurePausedView=(db,key)=>require('./store').featurePaused(db,key);
 const SHOP_TABS=[['avatars','Avatars','avatar'],['titles','Titles','title'],['borders','Borders','border'],['backgrounds','Backgrounds','background'],['stickers','Stickers',null],['tools','Profile tools',null],['vip','VIP',null],['tokens','Tokens',null]];
 // VIP perk: buy an item for another player. A small pop-over under the item.
 function giftPop(kind,itemId,name,priceCents){
@@ -541,7 +541,7 @@ function walletPage(db,user,message='',filter='all'){
   <section class="page-head"><div><div class="eyebrow">ACCOUNT</div><h1>Wallet</h1></div><div class="wallet-head-actions"><span class="wallet-head-bal" title="Your Tokens">${base.tokenIcon('small')}${hideBalance?'•••• Tokens':esc(money(user.balanceCents||0))}</span><button class="button primary" type="button" data-open-dialog="tokenPop">${base.tokenIcon('small')} Buy Tokens</button></div></section>
   ${require('./sandbox').on()?'<div class="notice-bar"><b>SANDBOX</b><span>Test money only. Payments and payouts go through the test provider; nothing real is charged or paid.</span></div>':''}
   ${(()=>{const v=require('./promo').walletView(db,user);if(!v.balanceCents)return '';return `<div class="notice-bar bonus-bar" id="bonus-tokens"><b>BONUS TOKENS · ${hideBalance?'••••':esc((v.balanceCents/100).toLocaleString('en-US',{maximumFractionDigits:2}))}</b><span>Promotional: they can't be withdrawn, cashed out or transferred, and they are not part of your Tokens. ${esc(v.line)}</span></div>`;})()}
-  ${(()=>{const cash=require('./cash'),fa=require('./financeAdmin'),st=fa.settings(db),c=cash.cashBalances(db,user.id),o=cash.open(db),usd=v=>hideBalance?'$ ••••':'$'+(Number(v||0)/100).toFixed(2);
+  ${(()=>{const cash=require('./cash'),fa=require('./financeAdmin'),st=fa.settings(db),c=cash.cashBalances(db,user.id),o=cash.exitOpen(db),usd=v=>hideBalance?'$ ••••':'$'+(Number(v||0)/100).toFixed(2);
     const mine=(db.finance?.withdrawals||[]).filter(w=>w.userId===user.id).slice().reverse().slice(0,10);
     const key=require('crypto').randomBytes(12).toString('hex');
     const short=Math.max(0,st.withdrawMinCents-c.available);

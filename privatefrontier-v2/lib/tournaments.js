@@ -1357,7 +1357,7 @@ function payUnpaidPrizes(db, tournament, actor) {
   if (!require('./roles').isOwner(actor)) return { error: 'Only the owner can fund old prizes.' };
   const economy = require('./economy');
   const key = 'tournament:' + tournament.id + ':late';
-  const r = economy.reserve(db, { key, amountCents: list.reduce((s, x) => s + x.amountCents, 0), from: 'business', actorUserId: actor.id, reason: 'Unpaid prizes: ' + tournament.title });
+  const r = economy.reserve(db, { key, amountCents: list.reduce((s, x) => s + x.amountCents, 0), from: 'business', actorUserId: actor.id, reason: 'Unpaid prizes: ' + tournament.title, settles: true });
   if (r.error) return r;
   for (const x of list) {
     const paid = economy.payFromReserve(db, key, { userId: x.userId, amountCents: x.amountCents, type: 'tournament_prize', fundingRef: 'tournament:' + tournament.id, idemKey: 'tournament:' + tournament.id + ':' + x.userId + ':' + x.label + ':late', note: 'Tournament prize (' + x.label + '): ' + tournament.title, actorUserId: actor.id, ledgerRefs: { tournamentId: tournament.id } });
