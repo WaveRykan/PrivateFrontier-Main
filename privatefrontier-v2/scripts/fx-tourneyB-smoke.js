@@ -11,6 +11,8 @@
 //   T12 2v2 teammates are checked against the Tournaments country rule; joining a team entered in
 //       a tournament checks the joiner's country.
 //   T13 Bonus Token prizes say "Bonus Tokens" everywhere.
+//   WD  wind-down: new sign-ups (join, reserve; Discord and website) close; check-in for tournaments
+//       that already exist goes on.
 //
 //   node scripts/fx-tourneyB-smoke.js
 process.env.LEDGER_SECRET = process.env.LEDGER_SECRET || 'fx-tourneyB-ledger-key-0123456789abcdef';
@@ -287,6 +289,29 @@ const PLAYS = /You play in this tournament/;
     check('T13 "Your result" says won ... Bonus Tokens', /won 20 Bonus Tokens/.test(page3), (page3.match(/won [^<]*/) || [''])[0]);
   });
 
+  // ---------------- Wind-down: only new sign-ups close (review, October 2026) ----------------
+  await part('Wind-down Discord', () => {
+    const DT = require('../lib/discordTournaments');
+    const db = baseDb([user('usr_w1', 'Wone'), user('usr_w2', 'Wtwo'), user('usr_w3', 'Wthree')]);
+    const now = Date.now();
+    const t = add(db, tournament('trn_wind', { maxEntrants: 4, maxPlayers: 4, checkInRequired: true, checkInLeadMinutes: 30, startsAt: new Date(now + 10 * 60000).toISOString() }));
+    for (const id of ['usr_w1', 'usr_w2']) { const r = T.registerEntrant(db, t, U(db, id)); if (r.error) throw new Error(r.error); }
+    const open = add(db, tournament('trn_windopen', { maxEntrants: 4, maxPlayers: 4 }));
+    T.syncAllTournaments(db, now);
+    check('Wind-down setup: check-in is open; another tournament is open for sign-ups', t.status === 'checkin' && open.status === 'open', t.status + ' ' + open.status);
+    const on = require('../lib/financeAdmin').setWindDown(db, U(db, 'usr_owner'), true, 'Closing the site');
+    check('Wind-down setup: the owner starts the wind-down', on.ok === true, JSON.stringify(on));
+    check('Wind-down: tournaments are not paused, new sign-ups are', !store.featurePaused(db, 'tournaments') && store.featurePaused(db, 'tournamentJoin'));
+    const title = (r) => r && r.reply && r.reply.embeds && r.reply.embeds[0].title;
+    const text = (r) => JSON.stringify(r && r.reply || r);
+    const j = DT.interact(db, U(db, 'usr_w3'), 'tr', 'join', open.id);
+    check('Wind-down: a Discord join press is refused ("sign-ups are closed")', title(j) === 'Sign-ups closed' && /sign-ups are closed/.test(text(j)) && open.entrants.length === 0, text(j));
+    const rs = DT.interact(db, U(db, 'usr_w3'), 'tr', 'reserve', open.id);
+    check('Wind-down: a Discord reserve press is refused too', title(rs) === 'Sign-ups closed', text(rs));
+    const ci = DT.interact(db, U(db, 'usr_w1'), 'tr', 'checkin', t.id);
+    check('Wind-down: Discord check-in for a tournament that already exists goes on', title(ci) === '✅ Checked in' && !/Sign-ups closed|Temporarily unavailable/.test(title(ci)), text(ci));
+  });
+
   // ---------------- HTTP (local sandbox server): T9, T12 invite accept, T10/T13 bot API ----------------
   await part('HTTP routes', async () => {
     const harness = require('./perf/harness');
@@ -319,6 +344,14 @@ const PLAYS = /You play in this tournament/;
       db.teams.push(free);
       const inv2 = { id: 'tinv_' + 'fe'.repeat(8), teamId: free.id, invitedUserId: vortex.id, invitedByUserId: mate.id, status: 'pending', createdAt: at, expiresAt: new Date(Date.now() + 86400000).toISOString() };
       db.teamInvites.push(inv, inv2);
+      // Wind-down: an existing tournament in check-in with one entrant (Jinx); new sign-ups are closed.
+      const wind = cup('trn_' + 'bc'.repeat(8), 'Wind Cup', { checkInRequired: true, checkInLeadMinutes: 30, startsAt: new Date(Date.now() + 10 * 60000).toISOString() });
+      engine.ensureTournament(wind); db.tournaments.push(wind);
+      { const r = engine.registerEntrant(db, wind, db.users.find((u) => u.id === ids.jinx.id)); if (r.error) throw new Error('wind: ' + r.error); }
+      { const r = engine.openCheckIn(db, wind, ids.admin.id); if (r.error) throw new Error('wind: ' + r.error); }
+      const windOpen = cup('trn_' + 'bd'.repeat(8), 'Wind Open Cup', {});
+      engine.ensureTournament(windOpen); db.tournaments.push(windOpen);
+      db.settings.finance = { ...(db.settings.finance || {}), windDown: true, windDownSince: at };
       for (const e of db.finance?.journal || []) delete e.seal;
       fs.writeFileSync(box.dbFile, JSON.stringify(db));
       const port = harness.randomPort();
@@ -341,6 +374,13 @@ const PLAYS = /You play in this tournament/;
       const duoRow = list.find((t) => t.id === duo.id), lateRow = list.find((t) => t.id === late.id);
       check('T13 the bot API tells the bot the prize type', duoRow?.prizeType === 'bonus' && lateRow?.prizeType === 'tokens', JSON.stringify(list.slice(0, 2)));
       check('T10 the bot API counts a 2v2 team once (joined 1, not 2)', duoRow?.joined === 1 && lateRow?.joined === 3, JSON.stringify([duoRow?.joined, lateRow?.joined]));
+      check('Wind-down HTTP setup: check-in is open; another tournament is open for sign-ups', wind.status === 'checkin' && windOpen.status === 'open', wind.status + ' ' + windOpen.status);
+      const wj = await req('POST', '/tournaments/' + windOpen.id + '/join', sessions.helper, { x: '1' });
+      check('Wind-down: POST /tournaments/:id/join is refused (sign-ups are closed)', /New tournament sign-ups are closed: TokenBlox is winding down/.test(msg(wj)) && saved().tournaments.find((t) => t.id === windOpen.id).entrants.length === 0, msg(wj));
+      const wr = await req('POST', '/tournaments/' + windOpen.id + '/reserve', sessions.helper, { x: '1' });
+      check('Wind-down: POST /tournaments/:id/reserve is refused too', /New tournament sign-ups are closed/.test(msg(wr)), msg(wr));
+      const wc = await req('POST', '/tournaments/' + wind.id + '/check-in', sessions.rival, { x: '1' });
+      check('Wind-down: POST /tournaments/:id/check-in for an existing entrant is not refused', /Check-in complete/.test(msg(wc)) && !/winding down|temporarily unavailable/i.test(msg(wc)), msg(wc));
     } finally {
       await harness.stopServer(server).catch(() => {});
       box.cleanup();

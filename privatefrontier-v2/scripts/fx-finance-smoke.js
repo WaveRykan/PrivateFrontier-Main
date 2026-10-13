@@ -52,6 +52,8 @@ const tournaments = require('../lib/tournaments');
 const adjustments = require('../lib/adjustments');
 const analytics = require('../lib/analytics');
 const financeStore = require('../lib/financeStore');
+const finance = require('../lib/finance');
+const disputes = require('../lib/disputes');
 const { _test } = v9;
 let holdings = null; try { holdings = require('../lib/holdings'); } catch {}
 const needHoldings = () => { assert.ok(holdings, 'lib/holdings.js exists'); return holdings; };
@@ -227,6 +229,28 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     const badAddr = await h.check(() => db, () => {}, { nowMs: nowMs + 44 * MIN, fetchImpl: net.fetchImpl });
     delete process.env.RESERVE_USDT_ADDRESSES;
     ok(!badAddr.sources.find((s) => s.key === 'usdt_wallets').ok, 'an invalid RESERVE_USDT_ADDRESSES fails the USDT source');
+  });
+  await step('A5 a Bitcoin payout waiting for confirmation: the Bitcoin reading is unverified, never a shortfall', async () => {
+    goLive();
+    const h = needHoldings();
+    btcCheck.setPriceForTests(null);
+    // The wallet reads low (its change is unconfirmed): Plisio $200 + USDT $300 + BTC $6 is below what is owed.
+    const conf = { plisio: { BTC: '0', USDT: '200.00' }, usdtUnits: [300000000, 300000000], utxos: [{ value: 10000, status: { confirmed: true } }], coinbase: '60000.00', kraken: '60100.00' };
+    const run = async (inFlight) => {
+      const db = prodWorld({ capital: 50000, cashOf: { [CHARLIE.id]: 50000 } });
+      const f = fa.ensure(db); f.withdrawals = Array.isArray(f.withdrawals) ? f.withdrawals : [];
+      if (inFlight) f.withdrawals.push({ id: 'wd_btc_in_flight', userId: CHARLIE.id, amountCents: 2000, payoutProvider: 'manual_btc', status: 'processing', createdAt: iso(MIN) });
+      const nowMs = Date.now();
+      const out = await h.check(() => db, () => {}, { nowMs, fetchImpl: fakeNet(conf).fetchImpl });
+      return { db, nowMs, btc: out.sources.find((s) => s.key === 'btc_wallets') };
+    };
+    const plain = await run(false);
+    eq([plain.btc.ok, plain.btc.cents], [true, 600], 'no payout in flight: the BTC reading is used ($6)');
+    eq(h.status(plain.db, economy.position(plain.db, plain.nowMs), plain.nowMs).state, 'short', 'and the low reading is a shortfall');
+    const busy = await run(true);
+    ok(!busy.btc.ok && busy.btc.cents === null && /waiting for confirmation/.test(busy.btc.error || ''), 'a manual_btc payout in processing: stored as not read: ' + busy.btc.error);
+    eq(h.status(busy.db, economy.position(busy.db, busy.nowMs), busy.nowMs).state, 'unverified', 'unverified, not short (no false shortfall alarm)');
+    eq(economy.position(busy.db, busy.nowMs).verified.state, 'unverified', 'the position says the same');
   });
 
   console.log('B. FIN-1 real balances against the books');
@@ -421,6 +445,48 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     const plain = html.layout({ title: 'Home', body: '<main></main>', user: { ...structuredClone(ALPHA), platformMaintenance: null } });
     ok(!/Winding down/.test(plain), 'not without the wind-down');
   });
+  await step('C6 a funded prize can be lowered (never raised) and a paid gift card enabled again', async () => {
+    goOffline();
+    process.env.TOKENBLOX_SANDBOX = '1';
+    try {
+      const db = store.defaultDb();
+      db.users = [OWNER, ...PLAYERS].map((u) => structuredClone(u));
+      store.normalizeDb(db);
+      db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_10', priceCents: 1299, tokens: 1000, bonusTokens: 0, active: true }] };
+      economy.ensureLegacyBaseline(db);
+      post(db, [{ account: 'provider:testpay:settled', currency: 'USD', amount: 100000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -100000 }]);
+      const owner = U(db, OWNER), B = U(db, BRAVO), W = fa.WIND_DOWN;
+      // Before the wind-down: a 20 Token prize, and Bravo's paid 10 Token gift card raised to 15 by the owner, then disabled.
+      const t = { id: 'trn_' + crypto.randomBytes(8).toString('hex'), title: 'Wind-down cup', format: 'single_elimination', mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, maxEntrants: 4, maxPlayers: 4, prizeCents: 2000, seeding: 'registration', checkInRequired: false, spectatorVisible: true, status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: iso(DAY), lateJoinMinutes: 0 };
+      tournaments.ensureTournament(t); db.tournaments.push(t);
+      assert.ok(tournaments.fundPrize(db, t, owner).ok);
+      const prizeLeft = () => economy.reservedLeft(db, 'tournament:' + t.id);
+      eq(prizeLeft(), 2000, 'baseline: 20 Tokens set aside');
+      const gc = payments.createOrder(db, B, { packageId: 'pkg_10', kind: 'giftcard', providerName: 'testpay', termsVersion: 't' }).order;
+      const raw = JSON.stringify({ id: 'evt_gc_' + crypto.randomBytes(3).toString('hex'), currency: 'USD', type: 'captured', orderId: gc.id, txnId: 'tx_' + gc.id, amountCents: payments.totalOf(gc) });
+      const ts = Math.floor(Date.now() / 1000), sig = crypto.createHmac('sha256', process.env.TESTPAY_WEBHOOK_SECRET).update(ts + '.' + raw).digest('hex');
+      payments.receiveWebhook(db, 'testpay', raw, { 'x-testpay-signature': 't=' + ts + ',v1=' + sig });
+      const card = db.giftCards.find((c) => c.orderId === gc.id);
+      assert.ok(card && card.paid, 'a paid gift card');
+      assert.ok(giftcards.addExtraValue(db, owner, card, 15, { acknowledged: true, reason: 'Apology for an outage', mfaFresh: true }).ok);
+      assert.ok(giftcards.setGiftCardDisabled(db, owner, card.id, true, 'Checking the purchase').card && card.disabledAt);
+      assert.ok(fa.setWindDown(db, owner, true, 'Closing the site').ok);
+      // Lowering the prize: what the old reservation gives back covers it.
+      t.prizeCents = 1000;
+      const lower = tournaments.fundPrize(db, t, owner);
+      ok(lower.ok, 'lowering 20 -> 10 Tokens is allowed: ' + JSON.stringify(lower.error || ''));
+      eq([prizeLeft(), t.prizeFundedCents], [1000, 1000], '10 Tokens stay set aside');
+      t.prizeCents = 3000;
+      const raise = tournaments.fundPrize(db, t, owner);
+      ok(String(raise.error || '').includes(W), 'raising it is refused: ' + raise.error);
+      eq([prizeLeft(), t.prizeFundedCents], [1000, 1000], 'the 10 Token prize is unchanged');
+      t.prizeCents = 1000;
+      // The buyer already paid for the card: enabling it again sets its extra value aside again.
+      const en = giftcards.setGiftCardDisabled(db, owner, card.id, false, 'Purchase checked, all fine');
+      ok(en.card && !card.disabledAt, 'a paid gift card is enabled again: ' + JSON.stringify(en.error || ''));
+      eq(economy.reservedLeft(db, 'giftcard:' + card.id), finance.backingOf(db, card.extraCents), 'its extra value is set aside again');
+    } finally { delete process.env.TOKENBLOX_SANDBOX; }
+  });
 
   console.log('D. FIN-2 the Token sales switch while real money is on');
   await step('D1 "Stop Token sales" works while real money is on; old data unchanged', async () => {
@@ -545,6 +611,39 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
       assert.ok(fa.grant(db, owner, { kind: 'cash', recipientId: A.id, amount: 5, reason: 'test cash grant' }).ok); clean('a Real Money grant on hold');
       cash.releaseHolds(db, Date.now() + 30 * DAY); clean('and released');
       eq(economy.playerClaims(db).difference, 0, 'the reconciliation still balances');
+    } finally { delete process.env.TOKENBLOX_SANDBOX; }
+  });
+  await step('E3 a match receivable for legacy Tokens is not a dollar debt in the claims statement', async () => {
+    goOffline();
+    process.env.TOKENBLOX_SANDBOX = '1';
+    try {
+      // Every player has 100 legacy Tokens; legacy-Token matches are on.
+      const db = store.defaultDb();
+      db.users = [OWNER, ADMIN, ...PLAYERS].map((u) => structuredClone(u));
+      for (const u of db.users) store.appendLedger(db, { legacySeed: true, userId: u.id, amountCents: 10000, type: 'test_credit', note: 'test seed' });
+      store.normalizeDb(db);
+      db.settings.finance = { ...(db.settings.finance || {}), legacyTokensUsable: true };
+      economy.ensureLegacyBaseline(db);
+      post(db, [{ account: 'provider:testpay:settled', currency: 'USD', amount: 100000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -100000 }]);
+      const owner = U(db, OWNER), A = U(db, ALPHA), B = U(db, BRAVO);
+      const legacyBal = (u) => (db.ledger || []).filter((e) => e.userId === u.id).reduce((s, e) => s + Number(e.amountCents || 0), 0);
+      // A 5 Token legacy match: staff award Alpha, Alpha spends the prize, the owner changes the result.
+      const m = _test.createMatch(db, A, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, entryCents: 500, prizeType: 'legacy' }).match;
+      assert.ok(m, 'legacy match created');
+      m.joinerId = B.id; m.joinerPlayerIds = [B.id];
+      for (const u of [A, B]) if (!_test.hasEntryLock(db, m.id, u.id)) finance.debit(db, { userId: u.id, amountCents: 500, type: 'match_lock', matchId: m.id, note: 'Entry locked' });
+      m.status = 'active'; m.startedAt = iso(10 * MIN); m.readyUserIds = [A.id, B.id];
+      disputes.openCase(db, m, 'staff_call');
+      assert.ok(disputes.resolve(db, U(db, ADMIN), m, 'award_creator', 'Staff checked the proof in the chat').ok);
+      finance.debit(db, { userId: A.id, amountCents: legacyBal(A), type: 'shop_purchase', order: ['promo'], note: 'spent' });
+      assert.ok(_test.changeMatchDecision(db, owner, m, 'award_joiner', 'Owner looked at the VOD').ok);
+      const rc = (db.finance.receivables || []).filter((r) => r.matchId === m.id && r.userId === A.id && !r.settledAt);
+      ok(rc.length === 1 && rc[0].amountCents > 0, 'Alpha owes the spent legacy prize back (a match receivable)');
+      const row = (c, u) => c.rows.find((r) => r.userId === u.id) || { owedToTokenblox: 0 };
+      eq(row(economy.playerClaims(db), A).owedToTokenblox, 0, 'not counted as owed to TokenBlox in dollars (before: $' + (rc[0].amountCents / 100).toFixed(2) + ')');
+      // A receivable that is not from a match (a balance adjustment) is still a dollar debt.
+      fa.ensure(db).receivables.push({ id: 'rcv_test_adjustment', userId: B.id, amountCents: 300, adjustmentId: 'adj_test', reason: 'test', createdAt: new Date().toISOString(), settledAt: null });
+      eq(row(economy.playerClaims(db), B).owedToTokenblox, finance.backingOf(db, 300), 'an adjustment receivable is still counted');
     } finally { delete process.env.TOKENBLOX_SANDBOX; }
   });
 

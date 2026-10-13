@@ -268,6 +268,26 @@ async function post(db, auth, pathname, body) {
     books(db, 'btc');
   });
 
+  await step('12 underpaid, owed amount recorded as returned, then topped up: never credited; to review, the extra owed back', async () => {
+    const db = world(), api = fakeApi();
+    db.settings.finance.plisioHeldCapCents = 100000;
+    const G = await newOrder(db, api); send(db, G, 'completed', '9.500000'); paidOk(api, G); await runSync(db, api, T0);
+    eq(owedList(G), [['review', '9.5', 'open']], '9.5 USDT owed back while under review');
+    ok(plisio.recordOwedReturned(db, owner(db), G.id, G.plisio.owedBack[0].id, '0x' + 'ab'.repeat(32), 'Returned 9.5 USDT to the payer address from Support').ok, 'the owner records the 9.5 USDT as returned');
+    send(db, G, 'mismatch', '10.000000'); paidOk(api, G, 'mismatch');
+    await runSync(db, api, T0 + 5 * MIN);
+    const credited = (db.ledger || []).filter((e) => e.userId === G.userId && e.type === 'payment_credit').reduce((s, e) => s + e.amountCents, 0);
+    eq([G.status, credited, finance.poolBalances(db, G.userId).funded_pending + finance.poolBalances(db, G.userId).funded], ['created', 0, 0], 'not credited (before: captured, 10 Tokens for the 0.5 USDT kept)');
+    ok(G.plisio.review, 'the order stays in review');
+    eq(owedList(G), [['review', '9.5', 'returned'], ['review', '0.5', 'open']], 'the new 0.5 USDT is owed back too');
+    eq(plisio.owedCoin(db, 'USDT'), 500000000000000000n, 'only the 0.5 USDT is left out of the balance');
+    const flags = () => (db.finance.riskFlags || []).filter((f) => f.type === 'plisio_review' && f.detail.includes(G.id));
+    eq(flags().length, 1, 'the owner is flagged once');
+    send(db, G, 'mismatch', '10.000000', { confirmations: '9' }); await runSync(db, api, T0 + 15 * MIN);
+    eq([flags().length, owedList(G).length, G.status], [1, 2, 'created'], 'checking again flags and records nothing more');
+    books(db, 'returned then topped up');
+  });
+
   if (failed.length) { console.error('\n' + failed.length + ' part(s) failed: ' + failed.join(' | ')); process.exit(1); }
   console.log('\nTokenBlox plisio fix checks passed (' + checks + ' checks)');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -199,6 +199,25 @@ const swapPlayed = (db, t, map) => { for (const m of db.matches.filter((x) => x.
     ok(html.includes('Automatic updates for this tournament failed (boom)'), 'the Staff tab says so');
   });
 
+  await step('2f. T2: a tournament not started yet gets its earlier staff flag back after it recovers', () => {
+    const db = baseDb([user('usr_t2fa', 'Fa'), user('usr_t2fb', 'Fb')]);
+    const t = addFunded(db, tournament('trn_t2open', { maxEntrants: 4, maxPlayers: 4 }));
+    ok(!T.registerEntrant(db, t, U(db, 'usr_t2fa')).error, 'one player signed up');
+    eq([t.status, Boolean(t.needsAdmin)], ['open', false], 'open, nothing for staff');
+    let boom = true; const real = t.startsAt;
+    Object.defineProperty(t, 'startsAt', { get() { if (boom) throw new Error('transient'); return real; }, set() {}, configurable: true, enumerable: true });
+    const t0 = Date.now();
+    let err = null; try { T.syncAllTournaments(db, t0); } catch (e) { err = e; }
+    eq(err && err.message, 'transient', 'the first run throws');
+    T.syncAllTournaments(db, t0 + 1000);
+    eq([t.syncIssue, t.needsAdmin], ['transient', true], 'quarantined and marked for staff');
+    boom = false;
+    T.syncAllTournaments(db, t0 + 11 * 60000);
+    eq([t.status, t.syncIssue, t.needsAdmin], ['open', null, false], 'recovered: the staff flag is back to false (before: stuck on true)');
+    const html = require('../lib/tournamenthtml').tournamentDetailPage(db, ownerOf(db), t, '');
+    ok(!/A match needs a staff result/.test(html), 'the Staff tab asks for nothing');
+  });
+
   await step('2e. T2: 1v1 prize keys are unchanged; Bonus 2v2 shares for one account on two entries are both credited', () => {
     const db = baseDb(['a', 'b'].map((s) => user('usr_' + s, s.toUpperCase())));
     const t = addFunded(db, tournament('trn_t2one', { maxEntrants: 2, maxPlayers: 2, prizeCents: 300, prizeSplit: [{ from: 1, to: 1, amountCents: 200 }, { from: 2, to: 2, amountCents: 100 }] }));
