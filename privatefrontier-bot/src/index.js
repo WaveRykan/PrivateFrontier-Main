@@ -44,6 +44,9 @@ const TICKET_QUEUE_ROOMS = {
   tournament: process.env.TICKET_ROOM_TOURNAMENT || '1557732263108812910',
   system: process.env.TICKET_ROOM_SYSTEM || '1557734705636442173'
 };
+// The reopen review room: /setup set reopen_channel, else this variable, else (old behaviour) the
+// bot makes #reopen-requests itself the first time one is needed.
+const TICKET_REOPEN_ROOM = process.env.TICKET_ROOM_REOPEN || '';
 
 if (!TOKEN || !CLIENT_ID) {
   console.error('Missing DISCORD_TOKEN or DISCORD_CLIENT_ID. Copy .env.example to .env and fill them in.');
@@ -359,6 +362,19 @@ class PlatformApi {
       method: 'POST',
       body: JSON.stringify({ decision, reviewerDiscordId, note })
     });
+  }
+
+  // Ban appeals (website lib/appeals.js).
+  appealOutbox() {
+    return this.request('/api/bot/appeals/outbox');
+  }
+
+  appealCreate(payload) {
+    return this.request('/api/bot/appeals/create', { method: 'POST', body: JSON.stringify(payload) });
+  }
+
+  appealAction(appealId, action, payload = {}) {
+    return this.request('/api/bot/appeals/' + encodeURIComponent(appealId) + '/' + action, { method: 'POST', body: JSON.stringify(payload) });
   }
 }
 
@@ -894,13 +910,25 @@ async function syncTicketRoomMembers(room, guild, config, ticket) {
   }
 }
 
+// True when @everyone can open this channel (a public channel). Ticket cards, reopen reviews and
+// ban appeal reviews are never posted in one.
+function visibleToEveryone(channel, guild) {
+  try { return Boolean(channel?.permissionsFor?.(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)); } catch { return false; }
+}
+
 async function ticketQueueRoom(guild, config, group) {
   const id = TICKET_QUEUE_ROOMS[group] || TICKET_QUEUE_ROOMS.system;
   const room = id ? await guild.channels.fetch(id).catch(() => null) : null;
   if (room?.isTextBased?.()) return room;
-  // Fall back to the configured support channel so tickets are never lost.
+  // Fall back to the configured support channel so tickets are never lost, but never to a public
+  // channel (players would see every ticket card).
   const hub = config.supportChannelId ? await guild.channels.fetch(config.supportChannelId).catch(() => null) : null;
-  return hub?.isTextBased?.() ? hub : null;
+  if (!hub?.isTextBased?.()) return null;
+  if (visibleToEveryone(hub, guild)) {
+    console.error('[support queue] queue room ' + id + ' not found, and the support channel is public: not posting ticket cards there. Check TICKET_ROOM_* and /setup set.');
+    return null;
+  }
+  return hub;
 }
 
 function queueCardEmbed(ticket) {
@@ -968,16 +996,19 @@ async function postQueueCard(ticket) {
   return true;
 }
 
-// Owner decision (October 2026): the three ticket queue rooms are for staff only. On start the
-// bot sets @everyone (no view), the staff and higher-ups roles from /setup, and itself; every
-// other permission on those rooms stays as it is. Without a staff role in /setup nothing changes.
+// Owner decision (October 2026): the three ticket queue rooms are for staff only. On start (and
+// after /setup set) the bot sets @everyone (no view), the staff and higher-ups roles from /setup,
+// and itself; every other permission on those rooms stays as it is. Without a staff role in
+// /setup nothing changes. The reopen review and ban appeal review rooms get the same treatment.
 async function lockQueueRooms() {
   const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID).catch(() => null);
   if (!guild) return;
   const config = guildConfig(loadState(), guild.id);
   if (!config.staffRoleId) { console.log('[support queue] not locking the queue rooms: run /setup set with the staff role first.'); return; }
   const overwrites = tickets.queueRoomOverwrites({ everyoneId: guild.roles.everyone?.id || guild.id, staffRoleId: config.staffRoleId, higherUpsRoleId: config.higherUpsRoleId, botId: client.user?.id });
-  for (const roomId of new Set(Object.values(TICKET_QUEUE_ROOMS))) {
+  // The chosen reopen review and ban appeal review rooms are staff only in the same way.
+  const staffRooms = [...Object.values(TICKET_QUEUE_ROOMS), config.reopenChannelId || TICKET_REOPEN_ROOM, config.appealReviewChannelId].filter(Boolean);
+  for (const roomId of new Set(staffRooms)) {
     const room = await guild.channels.fetch(roomId).catch(() => null);
     if (!room?.permissionOverwrites) { console.error('[support queue] queue room', roomId, 'not found'); continue; }
     for (const [id, perms, kind] of overwrites) {
@@ -1142,6 +1173,15 @@ function reviewRoomOverwrites(guild, config) {
 }
 
 async function ensureReopenRequestsRoom(guild, config) {
+  // A room chosen by staff (/setup set reopen_channel, or TICKET_ROOM_REOPEN) is always used, and
+  // when it cannot be found nothing is created: the request waits for the next poll.
+  const chosen = config.reopenChannelId || TICKET_REOPEN_ROOM;
+  if (chosen) {
+    const room = await guild.channels.fetch(chosen).catch(() => null);
+    if (room?.type === ChannelType.GuildText && !visibleToEveryone(room, guild)) return room;
+    console.error('[support sync] reopen review room ' + chosen + (room ? ' is visible to everyone' : ' not found or not a text channel') + '; check /setup set reopen_channel and the staff role.');
+    return null;
+  }
   if (config.reopenRequestsChannelId) {
     const existing = await guild.channels.fetch(config.reopenRequestsChannelId).catch(() => null);
     if (existing?.type === ChannelType.GuildText) return existing;
@@ -1524,6 +1564,149 @@ async function syncSupportOutbox() {
   }
 }
 
+// ---------------- Ban appeals (website lib/appeals.js) ----------------
+// The website decides. The bot posts each appeal as a review card in the appeal review room
+// (/setup set appeal_review_channel, else the system ticket room; never a public channel), checks
+// Discord bans, unbans after an approval, copies each appeal's log to the logs channel and tells
+// the person the result by DM when Discord allows it.
+const APPEAL_COLORS = { pending: COLORS.yellow, approved: COLORS.green, rejected: COLORS.red, closed: COLORS.navy };
+
+async function appealReviewRoom(guild, config) {
+  const room = config.appealReviewChannelId
+    ? await guild.channels.fetch(config.appealReviewChannelId).catch(() => null)
+    : await ticketQueueRoom(guild, config, 'system');
+  if (!room?.isTextBased?.()) { console.error('[appeals] no appeal review room: run /setup set appeal_review_channel.'); return null; }
+  if (visibleToEveryone(room, guild)) { console.error('[appeals] the appeal review room is visible to everyone: not posting appeals there.'); return null; }
+  return room;
+}
+
+function appealCardEmbed(a) {
+  const e = embed('Ban appeal · ' + (a.kindLabel || a.kind), truncate(a.statement || 'No statement.', 3000), APPEAL_COLORS[a.status] || COLORS.navy).addFields(
+    { name: 'Appeal', value: a.id, inline: true },
+    { name: 'Discord user', value: '<@' + a.discordUserId + '> · ' + a.discordUserId + (a.discordUsername ? '\n@' + truncate(a.discordUsername, 40) : ''), inline: true },
+    { name: 'Status', value: String(a.status || 'pending').toUpperCase(), inline: true },
+    { name: 'TokenBlox account', value: a.username ? '[@' + truncate(a.username, 40) + '](' + WEBSITE_URL + '/admin/players?q=' + encodeURIComponent(a.username) + ')' : 'None', inline: true }
+  );
+  if (a.kind === 'discord') {
+    const d = a.discordBan;
+    e.addFields({ name: 'Discord ban', value: !d ? 'Checking…' : d.error ? 'Could not check: ' + truncate(d.error, 200) : d.banned ? 'Banned' + (d.reason ? ' · ' + truncate(d.reason, 300) : '') : 'Not banned', inline: true });
+  } else if (a.websiteBan) {
+    e.addFields({ name: 'Account', value: (a.websiteBan.type === 'blocked' ? 'Blocked' : 'Suspended') + (a.websiteBan.reason ? ' · ' + truncate(a.websiteBan.reason, 300) : ''), inline: true });
+  }
+  if (a.extra) e.addFields({ name: 'Extra', value: truncate(a.extra, 1000), inline: false });
+  if (a.decision) e.addFields({ name: 'Decision', value: String(a.status || '').toUpperCase() + ' by ' + truncate(a.decision.byName || 'staff', 80) + (a.decision.byDiscordId ? ' (<@' + a.decision.byDiscordId + '>)' : '') + '\n' + truncate(a.decision.reason || '', 900), inline: false });
+  if (a.unban) e.addFields({ name: 'Unban', value: a.unban.state + (a.unban.error ? ' · ' + truncate(a.unban.error, 200) : ''), inline: true });
+  e.addFields({ name: 'Website', value: '[Open Ban appeals](' + WEBSITE_URL + '/admin/appeals#' + a.id + ')', inline: false });
+  return e;
+}
+
+function appealCardRow(a) {
+  const closed = a.status !== 'pending';
+  const notConfirmed = a.kind === 'discord' && a.discordBan?.banned !== true;
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('appealreview:approve:' + a.id).setLabel('Approve Appeal').setStyle(ButtonStyle.Success).setDisabled(closed || notConfirmed),
+    new ButtonBuilder().setCustomId('appealreview:reject:' + a.id).setLabel('Reject Appeal').setStyle(ButtonStyle.Danger).setDisabled(closed)
+  );
+}
+
+function appealPanelEmbed() {
+  return embed(
+    'TokenBlox Ban Appeals',
+    'Is your **TokenBlox account** blocked or suspended? Press **Appeal Account Ban** and explain why it should be lifted. Staff review every appeal by hand and always give a reason.\n\n' +
+    'Banned from this Discord server? You cannot see this channel then: appeal at **' + WEBSITE_URL + '/appeal** (sign in with Discord there; it works while you are banned).',
+    COLORS.navy
+  );
+}
+
+function appealPanelRow() {
+  const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('appeal:new').setLabel('Appeal Account Ban').setStyle(ButtonStyle.Primary));
+  if (/^https?:\/\//.test(WEBSITE_URL)) row.addComponents(new ButtonBuilder().setURL(WEBSITE_URL + '/appeal').setLabel('Appeal page').setStyle(ButtonStyle.Link));
+  return row;
+}
+
+const APPEAL_LOG_TITLES = { submitted: 'Ban appeal submitted', ban_checked: 'Ban appeal: Discord ban checked', approved: 'Ban appeal approved', rejected: 'Ban appeal rejected', closed: 'Ban appeal closed', unbanned: 'Ban appeal: user unbanned', unban_failed: 'Ban appeal: unban failed' };
+
+let appealSyncBusy = false;
+async function syncAppeals() {
+  if (appealSyncBusy) return;
+  appealSyncBusy = true;
+  try {
+    const { items = [] } = await api.appealOutbox();
+    if (!items.length) return;
+    const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID).catch(() => null);
+    if (!guild) return;
+    const config = guildConfig(loadState(), guild.id);
+    for (const item of items) {
+      const a = item.appeal || {};
+      try {
+        if (item.needsCheck) {
+          const ban = await guild.bans.fetch({ user: a.discordUserId, force: true }).catch((err) => err);
+          if (ban instanceof Error) {
+            if (Number(ban.code) === 10026) await api.appealAction(a.id, 'ban-check', { banned: false });
+            else await api.appealAction(a.id, 'ban-check', { error: truncate(ban.message || 'Discord refused', 200) });
+          } else await api.appealAction(a.id, 'ban-check', { banned: true, reason: ban?.reason || '' });
+        }
+        if (item.needsUnban) {
+          const reason = 'Ban appeal ' + a.id + ' approved by ' + (a.decision?.byName || 'staff');
+          const done = await guild.members.unban(a.discordUserId, truncate(reason, 400)).then(() => null).catch((err) => err);
+          if (!done) await api.appealAction(a.id, 'unban-result', { ok: true });
+          else if (Number(done.code) === 10026) await api.appealAction(a.id, 'unban-result', { notBanned: true });
+          else await api.appealAction(a.id, 'unban-result', { error: truncate(done.message || 'Discord refused', 200) });
+        }
+        const report = {};
+        if (item.needsCard) {
+          const room = await appealReviewRoom(guild, config);
+          const payload = { embeds: [appealCardEmbed(a)], components: [appealCardRow(a)], allowedMentions: { parse: [] } };
+          if (a.discord?.messageId) {
+            const ch = await guild.channels.fetch(a.discord.channelId).catch(() => null);
+            const msg = ch?.isTextBased?.() ? await ch.messages.fetch(a.discord.messageId).catch(() => null) : null;
+            if (msg) { if (await msg.edit(payload).catch(() => null)) report.version = a.discord.version; }
+            else report.version = a.discord.version; // the card was deleted by hand: nothing to edit
+          } else if (room) {
+            // A card posted before a restart whose link never reached the website is linked again.
+            const earlier = sentLog.get('appeals', a.id);
+            let card = earlier ? await room.messages.fetch(earlier.messageId).catch(() => null) : null;
+            if (!card) card = await room.send(payload).catch((err) => { console.error('[appeals] could not post', a.id, err?.message || err); return null; });
+            if (card) {
+              try { sentLog.remember('appeals', a.id, { channelId: room.id, messageId: card.id }); } catch {}
+              const linked = await api.appealAction(a.id, 'link', { channelId: room.id, messageId: card.id }).then(() => true).catch(async (err) => {
+                if (Number(err?.status) === 409) await card.delete().catch(() => {});
+                return false;
+              });
+              if (linked) { try { sentLog.forget('appeals', a.id); } catch {} report.version = a.discord?.version || 0; }
+            }
+          }
+        }
+        if (item.newLog?.length) {
+          for (const line of item.newLog) {
+            await sendGuildLog(guild, config, embed(
+              APPEAL_LOG_TITLES[line.action] || 'Ban appeal update',
+              '**' + a.id + '** · <@' + a.discordUserId + '> (' + a.discordUserId + ') · ' + (a.kindLabel || a.kind) + (line.by ? '\nBy: ' + truncate(line.by, 200) : '') + (line.note ? '\n' + truncate(line.note, 900) : ''),
+              line.action === 'approved' || line.action === 'unbanned' ? COLORS.green : line.action === 'rejected' || line.action === 'unban_failed' ? COLORS.red : COLORS.navy
+            ));
+          }
+          report.loggedThrough = item.logCount;
+        }
+        if (item.needsDm) {
+          const user = await client.users.fetch(a.discordUserId).catch(() => null);
+          const text = a.status === 'approved'
+            ? 'Your ban appeal **' + a.id + '** was **approved**.' + (a.kind === 'discord' ? ' You can join the TokenBlox Discord server again.' : ' You can sign in to TokenBlox again.')
+            : a.status === 'rejected' ? 'Your ban appeal **' + a.id + '** was **rejected**.' : 'Your ban appeal **' + a.id + '** was closed.';
+          await user?.send({ embeds: [embed('TokenBlox ban appeal', text + (a.decision?.reason ? '\n\n**Reason:** ' + truncate(a.decision.reason, 900) : '') + '\n\nDetails: ' + WEBSITE_URL + '/appeal', APPEAL_COLORS[a.status] || COLORS.navy)] }).catch(() => {});
+          report.notified = true; // a closed DM is fine: the appeal page shows the result too
+        }
+        if (Object.keys(report).length) await api.appealAction(a.id, 'delivered', report).catch(() => {});
+      } catch (err) {
+        console.error('[appeals]', a.id, err?.message || err);
+      }
+    }
+  } catch (err) {
+    if (err.code !== 'API_NOT_CONFIGURED') console.error('[appeals]', err.message || err);
+  } finally {
+    appealSyncBusy = false;
+  }
+}
+
 const builders = [
   new SlashCommandBuilder()
     .setName('help')
@@ -1707,7 +1890,15 @@ const builders = [
       .addChannelOption(o => o.setName('logs_channel').setDescription('Channel for moderation logs').addChannelTypes(ChannelType.GuildText).setRequired(false))
       .addChannelOption(o => o.setName('announcements_channel').setDescription('Default announcement channel').addChannelTypes(ChannelType.GuildText).setRequired(false))
       .addRoleOption(o => o.setName('staff_role').setDescription('Role allowed to handle normal support tickets').setRequired(false))
-      .addRoleOption(o => o.setName('higher_ups_role').setDescription('Role notified for emergency ticket escalations').setRequired(false))),
+      .addRoleOption(o => o.setName('higher_ups_role').setDescription('Role notified for emergency ticket escalations').setRequired(false))
+      .addChannelOption(o => o.setName('reopen_channel').setDescription('Staff-only room for ticket reopen requests').addChannelTypes(ChannelType.GuildText).setRequired(false))
+      .addChannelOption(o => o.setName('appeal_review_channel').setDescription('Staff-only room for ban appeal reviews').addChannelTypes(ChannelType.GuildText).setRequired(false))),
+
+  new SlashCommandBuilder()
+    .setName('appealpanel')
+    .setDescription('Post the TokenBlox ban appeal panel')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption(o => o.setName('channel').setDescription('Channel for the appeal panel').addChannelTypes(ChannelType.GuildText).setRequired(false)),
 
   new SlashCommandBuilder()
     .setName('warn')
@@ -1863,6 +2054,7 @@ client.once('clientReady', () => {
   lockQueueRooms().catch((err) => console.error('[support queue]', err?.message || err));
   syncSupportOutbox().catch(() => {});
   setInterval(() => syncSupportOutbox().catch(() => {}), 3000);
+  setInterval(() => syncAppeals().catch(() => {}), 5000);
   setInterval(() => syncNotificationDms().catch(() => {}), 5000);
   syncDiscordNames().catch(() => {});
   setInterval(() => syncDiscordNames().catch(() => {}), 10 * 60000);
@@ -2392,6 +2584,69 @@ client.on('interactionCreate', async interaction => {
       }
     }
 
+    // Ban appeals: the #ban-appeal panel (members whose TokenBlox account is blocked or suspended;
+    // people banned from this server appeal on the website) and the staff review card.
+    if (interaction.isButton() && interaction.customId === 'appeal:new') {
+      const modal = new ModalBuilder().setCustomId('appeal:submit').setTitle('Appeal your TokenBlox account ban');
+      modal.addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('statement').setLabel('Why should the ban be lifted?').setStyle(TextInputStyle.Paragraph).setMinLength(30).setMaxLength(2000).setRequired(true)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('extra').setLabel('Anything else staff should know? (optional)').setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(false))
+      );
+      return interaction.showModal(modal);
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId === 'appeal:submit') {
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        const result = await api.appealCreate({
+          discordUserId: interaction.user.id,
+          discordUsername: interaction.user.username,
+          kind: 'website',
+          statement: getModalValue(interaction, 'statement'),
+          extra: getModalValue(interaction, 'extra'),
+          requestKey: 'discord:' + interaction.id
+        });
+        return interaction.editReply({ embeds: [embed('Appeal sent', 'Your appeal **' + result.appeal.id + '** is waiting for staff. You will get the decision and the reason by DM (keep DMs from this server open) and on ' + WEBSITE_URL + '/appeal.', COLORS.green)] });
+      } catch (err) {
+        return interaction.editReply({ embeds: [errorEmbed(err.message || 'I could not send your appeal.')] });
+      }
+    }
+
+    if (interaction.isButton() && interaction.customId.startsWith('appealreview:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const [, action, appealId] = interaction.customId.split(':');
+      const config = guildConfig(loadState(), interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Support staff access required.', ephemeral: true });
+      if (!['approve', 'reject'].includes(action) || !/^apl_[a-f0-9]+$/.test(String(appealId || ''))) return safeReply(interaction, { content: 'Unknown appeal action.', ephemeral: true });
+      const modal = new ModalBuilder()
+        .setCustomId('appealreview:submit:' + (action === 'approve' ? 'approved' : 'rejected') + ':' + appealId)
+        .setTitle(action === 'approve' ? 'Approve Ban Appeal' : 'Reject Ban Appeal');
+      modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+        .setCustomId('reason')
+        .setLabel(action === 'approve' ? 'Why are you approving it?' : 'Why are you rejecting it?')
+        .setStyle(TextInputStyle.Paragraph)
+        .setPlaceholder('Shown to the player and kept in the audit log.')
+        .setRequired(true).setMinLength(5).setMaxLength(1000)));
+      return interaction.showModal(modal);
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('appealreview:submit:')) {
+      if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
+      const [, , decision, appealId] = interaction.customId.split(':');
+      const config = guildConfig(loadState(), interaction.guildId);
+      if (!hasStaffAccess(interaction, config)) return safeReply(interaction, { content: 'Support staff access required.', ephemeral: true });
+      if (!['approved', 'rejected'].includes(decision)) return safeReply(interaction, { content: 'Invalid appeal decision.', ephemeral: true });
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        // The website checks the linked account's Suspend and ban permission.
+        await api.appealAction(appealId, 'decide', { decision, reviewerDiscordId: interaction.user.id, reason: getModalValue(interaction, 'reason') });
+        syncAppeals().catch(() => {});
+        return interaction.editReply({ embeds: [embed(decision === 'approved' ? 'Appeal approved' : 'Appeal rejected', decision === 'approved' ? 'Saved. The ban is being lifted and the player is told the reason.' : 'Saved. The player is told the reason.', decision === 'approved' ? COLORS.green : COLORS.yellow)] });
+      } catch (err) {
+        return interaction.editReply({ embeds: [errorEmbed(err.message || 'I could not save this decision.')] });
+      }
+    }
+
     if (interaction.isButton() && interaction.customId.startsWith('reopenreview:')) {
       if (!interaction.inGuild()) return safeReply(interaction, { content: 'This action only works inside the server.', ephemeral: true });
       const [, action, requestId] = interaction.customId.split(':');
@@ -2764,6 +3019,7 @@ client.on('interactionCreate', async interaction => {
         { name: 'Competition', value: '`/matches` `/match` `/leaderboard` `/tournaments`' },
         { name: 'Support', value: '`/support` `/report` `/case`' },
         { name: 'Ticket panel', value: '`/ticketpanel` posts the category selector for players.' },
+        { name: 'Ban appeal panel', value: '`/appealpanel` posts the ban appeal button (for #ban-appeal).' },
         { name: 'Staff cases', value: '`/cases` `/case_note` `/case_reply`' },
         { name: 'Competition staff', value: '`/matchpost` `/tournamentpost`' },
         { name: 'Moderation', value: '`/warn` `/warnings` `/clearwarnings` `/modhistory` `/timeout` `/untimeout` `/kick` `/ban` `/unban` `/purge`' },
@@ -2865,6 +3121,14 @@ client.on('interactionCreate', async interaction => {
         content: 'Support panel posted in <#' + target.id + '>.',
         ephemeral: true
       });
+    }
+
+    if (interaction.commandName === 'appealpanel') {
+      if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return interaction.reply({ content: 'Manage Server permission required.', ephemeral: true });
+      const target = interaction.options.getChannel('channel') || interaction.channel;
+      if (!target?.isTextBased()) return interaction.reply({ content: 'Choose a text channel for the appeal panel.', ephemeral: true });
+      await target.send({ embeds: [appealPanelEmbed()], components: [appealPanelRow()] });
+      return interaction.reply({ content: 'Ban appeal panel posted in <#' + target.id + '>.', ephemeral: true });
     }
 
     if (interaction.commandName === 'support') {
@@ -3014,7 +3278,8 @@ client.on('interactionCreate', async interaction => {
         return interaction.reply({
           embeds: [embed('TokenBlox Bot Setup',
             '**Support channel:** ' + (config.supportChannelId ? '<#' + config.supportChannelId + '>' : 'Not set') +
-            '\n**Reopen review room:** ' + (config.reopenRequestsChannelId ? '<#' + config.reopenRequestsChannelId + '>' : 'Created automatically when first needed') +
+            '\n**Reopen review room:** ' + ((config.reopenChannelId || TICKET_REOPEN_ROOM) ? '<#' + (config.reopenChannelId || TICKET_REOPEN_ROOM) + '>' : config.reopenRequestsChannelId ? '<#' + config.reopenRequestsChannelId + '> (made by the bot)' : 'Created automatically when first needed') +
+            '\n**Ban appeal review room:** ' + (config.appealReviewChannelId ? '<#' + config.appealReviewChannelId + '>' : 'The system ticket room') +
             '\n**Logs channel:** ' + (config.logsChannelId ? '<#' + config.logsChannelId + '>' : 'Not set') +
             '\n**Announcements:** ' + (config.announcementsChannelId ? '<#' + config.announcementsChannelId + '>' : 'Not set') +
             '\n**Staff role:** ' + (config.staffRoleId ? '<@&' + config.staffRoleId + '>' : 'Not set') +
@@ -3022,6 +3287,7 @@ client.on('interactionCreate', async interaction => {
           ephemeral: true
         });
       }
+      await interaction.deferReply({ ephemeral: true });
       const support = interaction.options.getChannel('support_channel');
       const logs = interaction.options.getChannel('logs_channel');
       const announcements = interaction.options.getChannel('announcements_channel');
@@ -3032,8 +3298,19 @@ client.on('interactionCreate', async interaction => {
       if (announcements) config.announcementsChannelId = announcements.id;
       if (staffRole) config.staffRoleId = staffRole.id;
       if (higherUpsRole) config.higherUpsRoleId = higherUpsRole.id;
+      const reopenRoom = interaction.options.getChannel('reopen_channel');
+      const appealRoom = interaction.options.getChannel('appeal_review_channel');
+      if (reopenRoom) config.reopenChannelId = reopenRoom.id;
+      if (appealRoom) config.appealReviewChannelId = appealRoom.id;
       saveState(state, { setupGuildId: interaction.guildId });
-      return interaction.reply({ embeds: [embed('Setup updated', 'TokenBlox Bot server configuration has been saved.', COLORS.green)], ephemeral: true });
+      // Staff rooms are made staff only again (they need the staff role), then checked.
+      await lockQueueRooms().catch((err) => console.error('[support queue]', err?.message || err));
+      const warnings = [];
+      for (const [label, cid] of [['Support channel', config.supportChannelId], ['Reopen review room', config.reopenChannelId], ['Ban appeal review room', config.appealReviewChannelId]]) {
+        const ch = cid ? await interaction.guild.channels.fetch(cid).catch(() => null) : null;
+        if (ch && visibleToEveryone(ch, interaction.guild)) warnings.push('⚠️ **' + label + '** <#' + cid + '> is visible to everyone. Use a staff-only channel' + (config.staffRoleId ? '.' : ' and set staff_role so the bot can lock it.'));
+      }
+      return interaction.editReply({ embeds: [embed('Setup updated', 'TokenBlox Bot server configuration has been saved.' + (warnings.length ? '\n\n' + warnings.join('\n') : ''), warnings.length ? COLORS.yellow : COLORS.green)] });
     }
 
     if (interaction.commandName === 'warn') {
@@ -3109,6 +3386,8 @@ client.on('interactionCreate', async interaction => {
       if (target.id === interaction.user.id) return interaction.reply({ content: 'You cannot ban yourself.', ephemeral: true });
       const member = await interaction.guild.members.fetch(target.id).catch(() => null);
       if (member && !member.bannable) return interaction.reply({ content: 'I cannot ban this member. Check role hierarchy and bot permissions.', ephemeral: true });
+      // Discord only lets the bot DM people who share a server with it, so this goes out first.
+      if (member) await target.send({ embeds: [embed('Banned from ' + truncate(interaction.guild.name, 80), 'Reason: ' + truncate(reason, 1000) + '\n\nYou can appeal at ' + WEBSITE_URL + '/appeal (sign in with Discord there).', COLORS.red)] }).catch(() => {});
       await interaction.guild.members.ban(target.id, { reason });
       recordModeration(state, interaction, target.id, 'ban', reason);
       saveState(state);

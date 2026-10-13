@@ -176,7 +176,7 @@ function discordLoginPage({message='',inviteUrl='',configured=true}={}){
 }
 
 function discordAccessDeniedPage(message='Discord access required.',inviteUrl=''){
-  return layout({title:'Discord Access Required',body:`<main class="access-shell"><section class="access-card banned-card">${logoMark('card-emblem')}<div class="private-badge danger-badge">ACCESS RESTRICTED</div><h2>TokenBlox access unavailable</h2><p class="muted">${esc(message)}</p>${inviteUrl?`<a class="button secondary big" href="${esc(inviteUrl)}" target="_blank" rel="noopener">Open TokenBlox Discord</a>`:''}<a class="button primary big" href="/login">Try Discord login again</a></section></main>`});
+  return layout({title:'Discord Access Required',body:`<main class="access-shell"><section class="access-card banned-card">${logoMark('card-emblem')}<div class="private-badge danger-badge">ACCESS RESTRICTED</div><h2>TokenBlox access unavailable</h2><p class="muted">${esc(message)}</p>${inviteUrl?`<a class="button secondary big" href="${esc(inviteUrl)}" target="_blank" rel="noopener">Open TokenBlox Discord</a>`:''}<a class="button primary big" href="/login">Try Discord login again</a><a class="button ghost big" href="/appeal">Appeal a ban</a></section></main>`});
 }
 
 // One friendly page for every "could not show this" case, inside the normal app shell when
@@ -193,7 +193,7 @@ function errorPage({status=404,title='',message='',user=null,actions=''}={}){
   const buttons=actions||`<a class="button primary" href="${user?'/dashboard':'/'}">Go home</a>${user?'<a class="button secondary" href="/support">Contact support</a>':''}`;
   return layout({title:title||defTitle,user,body:`<main class="${user?'app-shell narrow':'access-shell'} error-shell"><section class="${user?'panel':'access-card'} error-card"><span class="error-code">${esc(String(status))}</span><h1>${esc(title||defTitle)}</h1><p class="muted">${esc(message||defMessage)}</p><div class="error-actions">${buttons}</div></section></main>`});
 }
-function bannedPage(message='Access blocked'){ return layout({title:'Access Blocked',body:`<main class="access-shell"><section class="access-card banned-card">${logoMark('card-emblem')}<div class="private-badge danger-badge">ACCESS BLOCKED</div><h2>TokenBlox access denied</h2><p class="muted">${esc(message)}</p><p class="tiny">If you think this is a mistake, contact TokenBlox support in Discord.</p></section></main>`}); }
+function bannedPage(message='Access blocked'){ return layout({title:'Access Blocked',body:`<main class="access-shell"><section class="access-card banned-card">${logoMark('card-emblem')}<div class="private-badge danger-badge">ACCESS BLOCKED</div><h2>TokenBlox access denied</h2><p class="muted">${esc(message)}</p><p class="tiny">If you think this is a mistake, contact TokenBlox support in Discord.</p><a class="button secondary big" href="/appeal">Appeal this ban</a></section></main>`}); }
 function statCard(label,value,sub='',tone=''){ return `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div>${sub?`<div class="stat-sub">${esc(sub)}</div>`:''}</article>`; }
 // Brand icons for linked accounts (Discord, Roblox, Twitch, X), drawn in the current colour.
 const BRAND_PATHS={

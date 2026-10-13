@@ -8,7 +8,7 @@
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "check": "node --check src/index.js && node --check src/storage.js && node --check src/tickets.js && node --check src/sync/announcements.js && node --check src/sync/interactions.js && node --check src/sync/alerts.js",
-    "test": "node test/storage-smoke.js && node test/tickets-smoke.js && node test/discord-e2e.js && node test/discord-tournament-e2e.js && node test/support-sync-e2e.js"
+    "test": "node test/storage-smoke.js && node test/tickets-smoke.js && node test/discord-e2e.js && node test/discord-tournament-e2e.js && node test/support-sync-e2e.js && node test/appeals-e2e.js"
   },
   "engines": {
     "node": ">=24.17.0"

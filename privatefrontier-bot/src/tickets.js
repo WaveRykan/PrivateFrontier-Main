@@ -46,12 +46,13 @@ function queueRoomOverwrites({ everyoneId, staffRoleId, higherUpsRoleId, botId }
 
 // What the bot already posted for the website, kept across restarts (data/sent.json), so a
 // restart between posting and the website's acknowledgement never posts the same thing twice:
-// `messages` are website replies posted into a ticket room, `cards` are queue cards.
+// `messages` are website replies posted into a ticket room, `cards` are queue cards, `appeals`
+// are ban appeal review cards.
 function sentLog(dataDir, { limit = 2000, maxAgeMs = 7 * 86400000 } = {}) {
   const file = path.join(dataDir, 'sent.json');
   const read = () => {
-    try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return { messages: v.messages || {}, cards: v.cards || {} }; }
-    catch { return { messages: {}, cards: {} }; }
+    try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return { messages: v.messages || {}, cards: v.cards || {}, appeals: v.appeals || {} }; }
+    catch { return { messages: {}, cards: {}, appeals: {} }; }
   };
   const write = (v) => {
     fs.mkdirSync(dataDir, { recursive: true });
