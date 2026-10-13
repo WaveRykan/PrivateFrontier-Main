@@ -901,6 +901,16 @@
     }
     left = null;
   };
+  // Anything this page changes on the server (a tip, a marker) or a page brought back from the
+  // browser's back/forward cache drops every kept page, so none can show an old balance or state.
+  const forget = () => { ahead.clear(); left = null; };
+  const realFetch = window.fetch;
+  window.fetch = function (input, init) {
+    const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD' && !/\/session\/presence$/.test(String((input && input.url) || input))) forget();
+    return realFetch.apply(this, arguments);
+  };
+  addEventListener('pageshow', (e) => { if (e.persisted) forget(); });
   let hoverTimer = 0, touchAt = 0;
   document.addEventListener('mouseover', (e) => {
     const a = e.target.closest && e.target.closest('a[href]');

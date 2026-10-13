@@ -228,6 +228,13 @@ const INIT = () => {
       await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 31000; });
       const stale = await viaGo('/history');
       check(18, stale === 1, `after 30 seconds a kept page is loaded again (fetched /history ${stale}×)`);
+      // A change sent from the page (a tip, a marker: any POST through fetch) drops every kept page.
+      await viaGo('/leaderboard'); await viaGo('/history');
+      const kept = await viaGo('/leaderboard');
+      await viaGo('/history');
+      await page.evaluate(() => fetch('/__pf-change-test', { method: 'POST' }).catch(() => null));
+      const after = await viaGo('/leaderboard');
+      check(24, kept === 0 && after === 1, `after the page sends a change, a kept page is loaded again (kept ${kept}×, after the change ${after}×)`);
       await ctx.close();
     }
 
