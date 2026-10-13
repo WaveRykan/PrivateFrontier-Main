@@ -1294,6 +1294,8 @@ async function page(who, pathname, expected = 200, check = null) {
       if (!/immutable/.test(css.headers['cache-control'] || '') || css.headers['content-encoding'] !== 'gzip' || !css.headers.etag) problems.push('versioned stylesheet: ' + JSON.stringify([css.headers['cache-control'], css.headers['content-encoding'], css.headers.etag]));
       const again = await request('GET', '/styles.css?v=1', { headers: { 'if-none-match': css.headers.etag } });
       if (again.status !== 304) problems.push('an unchanged stylesheet should answer 304, got ' + again.status);
+      // Every block in the stylesheet is closed: an unclosed @media once hid desktop styles (October 2026).
+      { let depth = 0, low = 0; for (const ch of fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""')) { if (ch === '{') depth++; else if (ch === '}') low = Math.min(low, --depth); } if (depth !== 0 || low < 0) problems.push('styles.css braces do not balance (depth ' + depth + ')'); }
       const plain = await request('GET', '/app.js');
       if (/immutable/.test(plain.headers['cache-control'] || '') || plain.headers['content-encoding']) problems.push('an unversioned script keeps the short cache and plain body');
       const logo = await request('GET', '/brand/logo-256.png');
