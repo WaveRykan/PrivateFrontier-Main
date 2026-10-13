@@ -445,7 +445,9 @@ function settle(db,match,winnerId,by='players',reason='Confirmed result'){
     ?'Tournament match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. The bracket will advance automatically.'
     :'Match settled. '+label+': '+winners.map(uid=>'@'+(db.users.find(u=>u.id===uid)?.username||'player')).join(' + ')+'. '+(isFreeMatch(match)?'Free match: no prize, the result counts for ranks.':cashMatch?usd(cashPrize)+' Real Money paid across the winning side.':money(prize)+' paid across the winning side.'),
     'settled',winnerId,{feeCents:fee,reason,tournamentId:match.tournamentId||null});
-  audit(db,{actorUserId:by==='players'?winnerId:null,action:tournamentMatch?'tournament_match_settled':'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason,tournamentId:match.tournamentId||null}});
+  // A staff decision on a case names that staff member, so the row is theirs (and the owner's change reaches them) (audit review, October 2026).
+  const staffBy=by==='staff'&&match.case?.decision?.outcome===(winningSide==='creator'?'award_creator':'award_joiner')?(match.case.decision.byUserId||null):null;
+  audit(db,{actorUserId:by==='players'?winnerId:staffBy,action:tournamentMatch?'tournament_match_settled':'match_settled',targetType:'match',targetId:match.id,after:{winnerId,winnerPlayerIds:winners,winnerPayouts,prizeCents:prize,feeCents:fee,by,reason,tournamentId:match.tournamentId||null}});
   progression.onMatchSettled(db,match);
   const wonText=(uid)=>{
     if(isFreeMatch(match))return 'You won. Free match: no prize; the result counts for your rating and rank.';
@@ -514,7 +516,7 @@ function refund(db,match,reason='Match cancelled',status='cancelled'){
   }
   match.status=status;match.cancelledAt=now();match.cancelReason=reason;
   addSystem(match,reason+'. Locked Tokens were returned to every player who had committed an entry.',status,null);
-  audit(db,{action:'match_refund',targetType:'match',targetId:match.id,after:{reason,status,refundedPlayerIds:refunded}});
+  audit(db,{actorUserId:status==='no_contest'&&match.case?.decision?.outcome==='no_contest'?(match.case.decision.byUserId||null):null,action:'match_refund',targetType:'match',targetId:match.id,after:{reason,status,refundedPlayerIds:refunded}});
   for(const uid of players)notify(db,uid,'match_cancelled','Match cancelled',reason+(refunded.includes(uid)?' Your locked entry was refunded.':' No Token entry had been locked from your account.'),'/matches/'+match.id);
   disputes.reconcile(db,match);
   return true;
@@ -2518,6 +2520,8 @@ async function handle(ctx){
     // The referral reward creates free Tokens, so only the owner can change it (default 0).
     const referralChange=referral!==Number(db.settings.referralRewardCents||0);
     if(referralChange&&!require('./roles').isOwner(auth.user))return redirect(res,'/admin/platform?msg='+encodeURIComponent('Only the owner can change the referral reward (it gives free Tokens).')),true;
+    // Raising it pays more business-backed Tokens per referral: a fresh two-step code (security review, October 2026). Lowering needs none.
+    if(referralChange&&referral>Number(db.settings.referralRewardCents||0)){const p=freshCodeProblem(db,auth);if(p)return redirect(res,'/admin/platform?msg='+encodeURIComponent(p)),true;}
     db.settings.minimumEntryCents=min;db.settings.maximumEntryCents=max;db.settings.referralRewardCents=referral;db.settings.platformFeePercent=10;
     audit(db,{actorUserId:auth.user.id,action:'economy_limits_updated',targetType:'platform',targetId:'token_economy',before,after:{minimumEntryCents:min,maximumEntryCents:max,referralRewardCents:referral,platformFeePercent:10}});
     saveDb(db);return redirect(res,'/admin/platform?msg='+encodeURIComponent('Token economy limits updated. Platform fee remains 10%.')),true;
@@ -3075,7 +3079,8 @@ function reverseStaffAction(db,owner,event,reason,extra={}){
 function reasonProblem(reason){return String(reason||'').trim().length<5?'Write a reason (5 characters or more). It is kept in the audit log.':'';}
 function freshCodeProblem(db,auth){const mfa=require('./mfa');if(!mfa.enabled(auth.user))return 'Set up two-step codes first (Admin → Two-step codes at /admin/finance/two-step).';if(!mfa.fresh(auth.session,require('./financeAdmin').settings(db).mfaWindowMinutes))return 'Enter your two-step code first (/admin/finance/two-step).';return '';}
 // Decision changes that move Tokens or money: they need a fresh two-step code (owner decision 13).
-const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
+// gift_card_disabled: undoing it enables the card and sets its money aside again (security review, October 2026).
+const MONEY_REVERSALS=new Set(['token_admin_adjustment','token_request_approve','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund','gift_card_disabled']);
 const REVERSIBLE_ACTIONS=new Set(['token_admin_adjustment','token_request_approve','token_request_reject','vip_granted','vip_removed','chat_restricted','chat_restriction_lifted','username_changed','account_standing_changed','admin_user_ban','admin_user_unban','admin_user_hide_profile','admin_user_show_profile','admin_user_hide_leaderboard','admin_user_show_leaderboard','profile_cosmetic_granted','profile_cosmetic_revoked','token_requests_blocked','token_requests_unblocked','shared_network_allowed','shared_network_blocked','gift_card_disabled','gift_card_enabled','support_resolved','staff_match_award_creator','staff_match_award_joiner','staff_match_no_contest','match_settled','match_refund']);
 
 module.exports={freshCodeProblem,extendForOutage,safeSupportTypes,regularHostLinkWatch,removeJoiners,readyTimerEnded,HOST_LINK_STAFF_MS,parseMultipart,staffMatchAction,publicAttachments,attachmentContentLooksSafe,STAFF_CALL_STATUSES,holdTicket,closeUnclaimedTicket,expireUnclaimedTickets,nextMatchOpen,nextMatchClosesAt,nextMatchEntry,handle,qualifyReferrals,applyDeadlines,callStaff,liveMatchesFor,matchLimitBlock,changeMatchDecision,reverseStaffAction,REVERSIBLE_ACTIONS,MONEY_REVERSALS,_test:{tournamentServerUrl,coverTeammate,expectedEntry,staffDecideMatch,voteNextMatch,nextMatchOpen,NEXT_MATCH_WINDOW_MS,changeMatchDecision,reverseStaffAction,createMatch,settle,refund,sharedNetworkConflict,openMatchExpiryMs,resolveRosterChoice,matchPlayerIds,sideIds,hasEntryLock,regionAccepted,createMatchOffer,acceptMatchOffer,expireMatchOffers}};

@@ -257,10 +257,13 @@ function payUnpaid(db, g, actor) {
   const key = 'giveaway:' + g.id + ':late';
   const r = economy.reserve(db, { key, amountCents: g.prizeCents * list.length, from: 'business', actorUserId: actor.id, reason: 'Unpaid giveaway prizes: ' + g.title });
   if (r.error) return r;
+  const paidUserIds = [];
   for (const uid of list) {
     const paid = economy.payFromReserve(db, key, { userId: uid, amountCents: g.prizeCents, type: 'giveaway_prize', fundingRef: 'giveaway:' + g.id, idemKey: 'giveaway:' + g.id + ':' + uid, note: 'Giveaway: ' + g.title, actorUserId: actor.id, ledgerRefs: { giveawayId: g.id } });
-    if (paid.ok) { g.latePaidIds = [...(g.latePaidIds || []), uid]; notify(db, uid, 'giveaway_won', 'Giveaway prize paid', money(g.prizeCents) + ' from "' + g.title + '" was added.', '/wallet'); }
+    if (paid.ok) { paidUserIds.push(uid); g.latePaidIds = [...(g.latePaidIds || []), uid]; notify(db, uid, 'giveaway_won', 'Giveaway prize paid', money(g.prizeCents) + ' from "' + g.title + '" was added.', '/wallet'); }
   }
+  // The owner spent business funds: one audit row, not only journal and ledger entries (audit review, October 2026).
+  audit(db, { actorUserId: actor.id, action: 'giveaway_unpaid_paid', targetType: 'giveaway', targetId: g.id, after: { paidUserIds, prizeCents: g.prizeCents, totalCents: g.prizeCents * paidUserIds.length } });
   economy.release(db, key, { actorUserId: actor.id, reason: 'Unpaid giveaway prizes settled' });
   return { ok: true };
 }

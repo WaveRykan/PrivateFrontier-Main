@@ -261,7 +261,7 @@ function fundStaffBudget(db, owner, staff, dollars, reason) {
 function defundStaffBudget(db, owner, staff, reason) {
   if (!require('./roles').isOwner(owner)) return { error: 'Only the owner can do this.' };
   const r = require('./economy').release(db, 'staff:' + staff.id, { actorUserId: owner.id, reason: String(reason || 'Budget returned') });
-  audit(db, { actorUserId: owner.id, action: 'finance_staff_budget_returned', targetType: 'user', targetId: staff.id, after: { releasedCents: r.releasedCents } });
+  audit(db, { actorUserId: owner.id, action: 'finance_staff_budget_returned', targetType: 'user', targetId: staff.id, after: { releasedCents: r.releasedCents }, reason: String(reason || '').slice(0, 300) || null });
   return { ok: true, releasedCents: r.releasedCents };
 }
 // Staff grants and gift cards funded from the same staff budget count together, so splitting value

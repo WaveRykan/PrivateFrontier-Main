@@ -1268,7 +1268,10 @@ function adminGiftCardsPage(db,user,message='',filters={}){
   // A full code is shown only to the owner and to the staff member who made the card, so one
   // staff account cannot read and redeem another's codes (security review, October 2026).
   const owner=require('./roles').isOwner(user);
-  const seeCode=(card)=>manage&&Boolean(card.code)&&(owner||card.createdByUserId===user.id);
+  // Staff/owner codes may be stored sealed (hash + encrypted copy); codeOf reads either form and is
+  // called only when seeCode allows it. Paid and reseller cards are never decrypted here.
+  const seeCode=(card)=>manage&&!card.paid&&!card.inventory&&Boolean(card.code||card.codeEnc)&&(owner||card.createdByUserId===user.id);
+  const codeOf=(card)=>giftCards.codeOf(card);
   const totals=giftCards.giftCardTotals(db,nowMs);
   const status=['all','active','used_up','expired','disabled','inventory','refunded'].includes(filters.status)?filters.status:'all';
   const q=String(filters.q||'').trim().toLowerCase();
@@ -1278,7 +1281,7 @@ function adminGiftCardsPage(db,user,message='',filters={}){
   for(const card of all){const s=giftCards.giftCardStatus(card,nowMs);counts[s]=(counts[s]||0)+1}
   let list=status==='all'?all:all.filter(card=>giftCards.giftCardStatus(card,nowMs)===status);
   // Search by code only for those who manage gift cards; a viewer could otherwise test guesses.
-  if(q)list=list.filter(card=>(seeCode(card)&&giftCards.normalizeCode(card.code).includes(giftCards.normalizeCode(q)))||(last4(card)&&giftCards.normalizeCode(q).endsWith(giftCards.normalizeCode(last4(card))))||String(card.label||'').toLowerCase().includes(q));
+  if(q)list=list.filter(card=>(seeCode(card)&&giftCards.normalizeCode(codeOf(card)).includes(giftCards.normalizeCode(q)))||(last4(card)&&giftCards.normalizeCode(q).endsWith(giftCards.normalizeCode(last4(card))))||String(card.label||'').toLowerCase().includes(q));
   const shownList=list.slice(0,200);
   const created=createdIds.map(cid=>all.find(card=>card.id===cid)).filter(card=>card&&seeCode(card));
   const statusLabel={active:'Active',used_up:'Used',expired:'Expired',disabled:'Disabled',inventory:'Not sold yet',refunded:'Refunded'};
@@ -1286,12 +1289,12 @@ function adminGiftCardsPage(db,user,message='',filters={}){
   const row=(card)=>{
     const s=giftCards.giftCardStatus(card,nowMs),uses=(card.redemptions||[]).length,creator=p(db,card.createdByUserId);
     return `<article class="gift-card-row status-${s}">
-      <div class="gift-card-code"><code>${seeCode(card)?esc(card.code):'••••'+esc(last4(card))+(card.code?'':card.inventory?' · '+esc(card.reseller||'reseller'):' · paid')}</code><small>${card.label?esc(card.label)+' · ':''}by @${esc(creator?.username||'staff')} · ${base.localTime(card.createdAt,'short')}</small></div>
+      <div class="gift-card-code"><code>${seeCode(card)?esc(codeOf(card)):'••••'+esc(last4(card))+(card.paid?' · paid':card.inventory?' · '+esc(card.reseller||'reseller'):'')}</code><small>${card.label?esc(card.label)+' · ':''}by @${esc(creator?.username||'staff')} · ${base.localTime(card.createdAt,'short')}</small></div>
       <div class="gift-card-value"><b>${money(card.amountCents)}</b><small>per use</small></div>
       <div class="gift-card-uses"><b>${uses}/${Number(card.maxRedemptions||1)}</b><small>used</small></div>
       <div class="gift-card-expiry"><b>${card.expiresAt?base.localTime(card.expiresAt,'short'):'Never'}</b><small>expires</small></div>
       <span class="gift-status ${s}">${statusLabel[s]||s}</span>
-      <div class="gift-card-actions">${!manage?'':(seeCode(card)?`<button class="ghost small" type="button" data-copy="${esc(card.code)}">Copy</button>`:'')+(card.disabledAt?`<form method="post" action="/admin/gift-cards/${esc(card.id)}/enable"><button class="secondary small" type="submit">Enable</button></form>`:`<form method="post" action="/admin/gift-cards/${esc(card.id)}/disable" data-confirm="Disable ${esc(seeCode(card)?card.code:card.code?'the code ending '+last4(card):'this paid card')}? Nobody will be able to redeem it until you enable it again. Tokens already redeemed stay in players' wallets." data-confirm-tone="danger"><input type="hidden" name="reason" value="Disabled from the gift card list"><button class="danger-outline small" type="submit">Disable</button></form>`)}</div>
+      <div class="gift-card-actions">${!manage?'':(seeCode(card)?`<button class="ghost small" type="button" data-copy="${esc(codeOf(card))}">Copy</button>`:'')+(card.disabledAt?`<form method="post" action="/admin/gift-cards/${esc(card.id)}/enable"><button class="secondary small" type="submit">Enable</button></form>`:`<form method="post" action="/admin/gift-cards/${esc(card.id)}/disable" data-confirm="Disable ${esc(seeCode(card)?codeOf(card):!card.paid?'the code ending '+last4(card):'this paid card')}? Nobody will be able to redeem it until you enable it again. Tokens already redeemed stay in players' wallets." data-confirm-tone="danger"><input type="hidden" name="reason" value="Disabled from the gift card list"><button class="danger-outline small" type="submit">Disable</button></form>`)}</div>
       ${uses?`<details class="gift-card-redemptions"><summary>Redeemed by ${uses} player${uses===1?'':'s'}</summary><div>${(card.redemptions||[]).slice().reverse().map(r=>{const u=p(db,r.userId);return `<span><a href="/players/${encodeURIComponent(u?.username||'')}">@${esc(u?.username||'unknown')}</a><small>${base.localTime(r.redeemedAt,'short')} · ${esc(r.transactionId||'')}</small></span>`}).join('')}</div></details>`:''}
     </article>`;
   };
@@ -1319,7 +1322,7 @@ function adminGiftCardsPage(db,user,message='',filters={}){
         </div>
       </form>`:`<section class="panel gift-card-create"><div class="panel-head"><div><small class="eyebrow">VIEW ONLY</small><h3>Codes are hidden</h3></div></div><p class="muted panel-foot">Your role can see the gift card list but not create, copy, disable or search full codes. Each code shows only its last 4 characters.</p></section>`}
       <section class="panel gift-card-created">
-        ${created.length?`<div class="panel-head"><div><small class="eyebrow">JUST CREATED</small><h3>${created.length} new code${created.length===1?'':'s'}</h3></div><button class="secondary small" type="button" data-copy="${esc(created.map(c=>c.code).join('\n'))}">Copy all</button></div><div class="gift-card-created-list">${created.map(c=>`<span><code>${esc(c.code)}</code><b>${money(c.amountCents)}</b></span>`).join('')}</div><p class="muted panel-foot">Share these codes privately. Anyone with a code can redeem it.</p>`
+        ${created.length?`<div class="panel-head"><div><small class="eyebrow">JUST CREATED</small><h3>${created.length} new code${created.length===1?'':'s'}</h3></div><button class="secondary small" type="button" data-copy="${esc(created.map(c=>codeOf(c)).join('\n'))}">Copy all</button></div><div class="gift-card-created-list">${created.map(c=>`<span><code>${esc(codeOf(c))}</code><b>${money(c.amountCents)}</b></span>`).join('')}</div><p class="muted panel-foot">Share these codes privately. Anyone with a code can redeem it.</p>`
         :`<div class="panel-head"><div><small class="eyebrow">HOW IT WORKS</small><h3>Giving out Tokens</h3></div></div><ol class="admin-howto"><li><b>Create</b> one code per winner, or one shared code with several uses.</li><li><b>Share</b> the code privately, for example in a Discord DM.</li><li><b>Players redeem</b> it in Wallet → Redeem gift card. Tokens arrive instantly.</li><li><b>Disable</b> a code at any time if it leaks. Past redemptions are kept.</li></ol>`}
       </section>
     </section>

@@ -836,6 +836,8 @@ function staffMintedCents(db, staffId, nowMs = Date.now(), windowMs = 86400000) 
   // A disabled card still counts for what was redeemed from it (policy review, October 2026).
   for (const c of db.giftCards || []) if (c.createdByUserId === staffId && Date.parse(c.createdAt || 0) >= since) total += Number(c.amountCents || 0) * (c.disabledAt ? (c.redemptions || []).length : Number(c.maxRedemptions || 1));
   for (const g of db.giveaways || []) if (g.createdByUserId === staffId && Date.parse(g.createdAt || 0) >= since && g.status !== 'cancelled') total += Number(g.prizeCents || 0) * Number(g.winnerCount || 1);
+  // Tournament prizes funded from the staff member's budget count too, at their latest funding (security review, October 2026).
+  for (const t of db.tournaments || []) if (t.prizeFundedFrom === 'staff:' + staffId && t.status !== 'cancelled' && Date.parse(t.prizeFundedAt || 0) >= since) total += Number(t.prizeFundedCents || 0);
   return total;
 }
 function staffMintCheck(db, staff, cents, what = 'this') {

@@ -6,6 +6,13 @@ const roles = require('./roles');
 const views = require('./financehtml');
 
 // Prices are never changed automatically: the owner is told when a package would lose money.
+// Two-step set-up needs a Discord sign-in within the last 15 minutes: session.createdAt is set
+// only by the Discord sign-in, so an old (or stolen) session cannot enrol its own authenticator
+// (security review, October 2026). A missing createdAt is refused.
+const ENROL_SIGNIN_MS = 15 * 60000;
+const signedInRecently = (s) => Date.now() - Date.parse(s?.createdAt || 0) <= ENROL_SIGNIN_MS;
+const RESIGN_MSG = 'For your safety, sign in with Discord again, then set up two-step codes within 15 minutes: /auth/discord?next=/admin/finance/two-step';
+
 const profitNote = (est) => est.losing.length ? ' Warning: ' + est.losing.length + ' package/country combination' + (est.losing.length === 1 ? '' : 's') + ' would lose money at these prices (see Margins).' : '';
 
 async function handle(ctx) {
@@ -25,12 +32,14 @@ async function handle(ctx) {
     const mBack = (msg) => staffPage ? (redirect(res, '/admin/finance/two-step?msg=' + encodeURIComponent(msg)), true) : back(msg, '#mfa');
     if (pathname === '/admin/finance/mfa/start') {
       if (mfa.enabled(auth.user)) return mBack('Two-step codes are already on.');
+      if (!signedInRecently(auth.session)) return mBack(RESIGN_MSG);
       let setup;
       try { setup = mfa.beginSetup(auth.user); } catch (e) { return mBack(e.message); }
       saveDb(db);
       return send(res, 200, views.mfaSetupPage(auth.user, { ...setup, next })), true;
     }
     if (pathname === '/admin/finance/mfa/confirm') {
+      if (!signedInRecently(auth.session)) return mBack(RESIGN_MSG);
       const r = mfa.confirmSetup(auth.user, body.code);
       if (r.error) {
         saveDb(db);
@@ -39,17 +48,20 @@ async function handle(ctx) {
         return send(res, 400, views.mfaSetupPage(auth.user, { secret, uri: 'otpauth://totp/TokenBlox?secret=' + secret + '&issuer=TokenBlox&digits=6&period=30', next }, r.error)), true;
       }
       if (auth.session) auth.session.mfaAt = new Date().toISOString();
-      ctx.audit(db, { actorUserId: auth.user.id, action: 'mfa_enabled', targetType: 'user', targetId: auth.user.id });
+      ctx.audit(db, { actorUserId: auth.user.id, action: 'mfa_enabled', targetType: 'user', targetId: auth.user.id, meta: { ip: require('./security').clientIp(req), signedInAt: auth.session?.createdAt || null, sessionId: auth.session?.id || null } });
       // A security event (high) also reaches the owner's Discord, so a stolen session that sets up
       // codes does not go unnoticed.
       require('./security').logEvent(db, { type: 'mfa_enabled', severity: 'high', userId: auth.user.id, ip: require('./security').clientIp(req), detail: 'Two-step codes were switched on for @' + auth.user.username + '. If this was not you, sign out every session and contact support.' });
-      ctx.logEvent(db, { type: 'mfa_enabled', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' turned on two-step codes.' });
+      // The staff member is told too (a Discord DM), so codes set up by someone else are noticed.
+      require('./store').notify(db, auth.user.id, 'security_alert', 'Two-step codes turned on', 'Two-step codes were switched on for your TokenBlox staff account. If this was not you, tell the owner at once.', '/admin/finance/two-step');
       saveDb(db);
       return send(res, 200, views.mfaRecoveryPage(auth.user, r.recovery, staffPage ? '/admin/finance/two-step' : '/admin/finance')), true;
     }
     if (pathname === '/admin/finance/mfa/verify') {
       const r = mfa.verify(auth.user, auth.session, body.code);
       if (r.error) ctx.logEvent(db, { type: 'mfa_failed', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' typed a wrong two-step code.' });
+      // A recovery code is a one-time fallback: its use is recorded and reaches the owner (audit review, October 2026).
+      if (!r.error && r.how === 'recovery') ctx.logEvent(db, { type: 'mfa_recovery_used', severity: 'high', userId: auth.user.id, ip: require('./security').clientIp(req), detail: '@' + auth.user.username + ' used a two-step recovery code (' + r.recoveryLeft + ' left).' });
       saveDb(db);
       return mBack(r.error || (r.how === 'recovery' ? 'Recovery code used (' + r.recoveryLeft + ' left). Set up a new phone soon.' : 'Code confirmed.'));
     }

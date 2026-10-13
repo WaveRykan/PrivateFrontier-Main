@@ -341,9 +341,9 @@ function makeDb() {
   const db = makeDb();
   const mod = db.users.find((u) => u.id === 'usr_a2');
   require('./helpers/fund').fundBusiness(db, 100); require('./helpers/fund').fundStaff(db, mod, 10);
-  const card = giftCards.createGiftCards(db, mod, { amountTokens: 5 }).cards[0];
-  assert.match(giftCards.redeemGiftCard(db, mod, card.code).error, /you created/);
-  assert.ok(giftCards.redeemGiftCard(db, db.users.find((u) => u.id === 'usr_p1'), card.code).ok !== false);
+  const code = giftCards.createGiftCards(db, mod, { amountTokens: 5 }).codes[0]; // stored only as a hash + encrypted copy
+  assert.match(giftCards.redeemGiftCard(db, mod, code).error, /you created/);
+  assert.ok(giftCards.redeemGiftCard(db, db.users.find((u) => u.id === 'usr_p1'), code).ok !== false);
 })();
 
 (function ownerFromEnvironmentWins() {
