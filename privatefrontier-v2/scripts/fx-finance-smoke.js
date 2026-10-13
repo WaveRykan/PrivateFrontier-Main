@@ -391,7 +391,7 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     eq(fa.fundStaffBudget(db, owner, admin, 10, 'More budget').error, W, 'funding a staff budget is refused');
     ok(fa.defundStaffBudget(db, owner, admin, 'Budget returned').releasedCents === 2000, 'returning a staff budget works');
     eq(giftcards.createGiftCards(db, owner, { amountTokens: '5', quantity: 1, maxRedemptions: 1, reason: 'Event prize' }).error, W, 'a new gift card is refused');
-    const red = giftcards.redeemGiftCard(db, B, card.cards[0].code);
+    const red = giftcards.redeemGiftCard(db, B, (card.codes && card.codes[0]) || card.cards[0].code); // codes are stored sealed when a ledger key exists
     ok(!red.error, 'a gift card funded before is redeemed: ' + JSON.stringify(red.error || ''));
     eq(giveaways.create(db, owner, { title: 'Prize draw', prizeType: 'tokens', prizeTokens: '1', winners: 1, minutes: 60 }).error, W, 'a new giveaway is refused');
     const g = { id: 'gvw_' + crypto.randomBytes(8).toString('hex'), title: 'Old draw', prizeType: 'tokens', prizeCents: 100, unpaidWinnerIds: [B.id], latePaidIds: [] };
