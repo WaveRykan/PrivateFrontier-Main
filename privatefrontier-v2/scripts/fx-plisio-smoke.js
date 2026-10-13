@@ -282,9 +282,10 @@ async function post(db, auth, pathname, body) {
     eq(owedList(G), [['review', '9.5', 'returned'], ['review', '0.5', 'open']], 'the new 0.5 USDT is owed back too');
     eq(plisio.owedCoin(db, 'USDT'), 500000000000000000n, 'only the 0.5 USDT is left out of the balance');
     const flags = () => (db.finance.riskFlags || []).filter((f) => f.type === 'plisio_review' && f.detail.includes(G.id));
-    eq(flags().length, 1, 'the owner is flagged once');
+    eq(flags().length, 2, 'the owner is flagged for the underpayment and once more for the top-up on returned money');
+    ok(flags().some((f) => /already recorded as returned/.test(f.detail)), 'the second flag says money from this invoice was already returned');
     send(db, G, 'mismatch', '10.000000', { confirmations: '9' }); await runSync(db, api, T0 + 15 * MIN);
-    eq([flags().length, owedList(G).length, G.status], [1, 2, 'created'], 'checking again flags and records nothing more');
+    eq([flags().length, owedList(G).length, G.status], [2, 2, 'created'], 'checking again flags and records nothing more');
     books(db, 'returned then topped up');
   });
 
