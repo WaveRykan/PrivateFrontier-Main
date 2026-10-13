@@ -905,9 +905,11 @@ async function handler(req, res) {
         ? db.users.find((u) => u.discordId === discordId)
         : db.users.find((u) => u.username.toLowerCase() === username.toLowerCase());
       if (!user || user.bannedAt || user.profileHiddenAt) return sendJson(res, 404, { message: 'Player not found.' });
-      const stats = userStats(db, user.id);
+      // One index of every player's matches and ledger entries, not a scan per player (performance, October 2026).
+      const idx = require('./lib/store').statsIndex(db);
+      const stats = userStats(db, user.id, idx);
       const ranked = db.users.filter((u) => !u.isAdmin && !u.leaderboardHiddenAt && !u.profileHiddenAt && !u.bannedAt)
-        .map((u) => ({ u, s: userStats(db, u.id) }))
+        .map((u) => ({ u, s: userStats(db, u.id, idx) }))
         .sort((a,b) => b.s.earnedCents - a.s.earnedCents);
       const rankIndex = ranked.findIndex((row) => row.u.id === user.id);
       return sendJson(res, 200, {
@@ -924,8 +926,9 @@ async function handler(req, res) {
 
     if (req.method === 'GET' && pathname === '/api/bot/leaderboard') {
       const metric = ['earned','profit','wins'].includes(String(url.searchParams.get('metric') || '')) ? String(url.searchParams.get('metric')) : 'earned';
+      const idx = require('./lib/store').statsIndex(db); // one index, not a scan per player (performance, October 2026)
       const rows = db.users.filter((u) => !u.isAdmin && !u.leaderboardHiddenAt && !u.profileHiddenAt && !u.bannedAt)
-        .map((u) => ({ u, s: userStats(db, u.id) }));
+        .map((u) => ({ u, s: userStats(db, u.id, idx) }));
       const key = metric === 'wins' ? 'wins' : metric === 'profit' ? 'profitCents' : 'earnedCents';
       rows.sort((a,b) => b.s[key] - a.s[key]);
       return sendJson(res, 200, {

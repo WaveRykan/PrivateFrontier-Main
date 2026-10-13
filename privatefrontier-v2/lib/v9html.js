@@ -7,7 +7,7 @@ const tournamentEngine = require('./tournaments');
 const esc = base.esc;
 const usd = (cents) => '$' + (Number(cents || 0) / 100).toFixed(2);
 const fmt = (v) => { try { return new Date(v).toLocaleString(); } catch { return ''; } };
-const p = (db,id) => db.users.find(u=>u.id===id);
+const p = (db,id) => require('./store').userById(db,id)||undefined; // player index, not a scan (performance, October 2026)
 const initials = (name='TB') => String(name).slice(0,2).toUpperCase();
 const cosmeticLabels={
   avatar:{default:'Default',cyan:'Cyan Core',scarlet:'Scarlet Core',violet:'Violet Core',gold:'Gold Core',emerald:'Emerald Core',recruiter:'Recruiter'},
@@ -566,7 +566,7 @@ function walletPage(db,user,message='',filter='all'){
   </main>`});
 }
 function profilePage(db,user,target=user,message=''){
-  const self=user.id===target.id,s=userStats(db,target.id),m=markerFor(db,user.id,target.id);
+  const self=user.id===target.id,s=userStats(db,target.id,require('./store').statsIndex(db)),m=markerFor(db,user.id,target.id); // the match index this page builds anyway, not two scans (performance, October 2026)
   const streamer=self&&Boolean(user.streamerMode?.enabled),hideName=streamer&&user.streamerMode?.hideUsername,hideEarnings=streamer&&user.streamerMode?.hideEarnings;
   const shownDisplay=hideName?'Streamer':(target.displayName||target.username),shownUsername=hideName?'hidden':target.username,shownDiscord=hideName?'hidden':target.discordUsername;
   const encounters=matchesOf(db,target.id).filter(x=>x.status==='settled'&&participantForView(x,user.id)&&participantForView(x,target.id)&&sideFor(x,user.id)&&sideFor(x,target.id)&&sideFor(x,user.id)!==sideFor(x,target.id)).length;

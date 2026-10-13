@@ -6,7 +6,7 @@ const appeals = require('./appeals');
 
 const esc = base.esc;
 const t = (iso, style = 'short') => base.localTime(iso, style);
-const player = (db, id) => (db.users || []).find((u) => u.id === id) || null;
+const player = (db, id) => require('./store').userById(db, id) || null; // player index, not a scan (performance, October 2026)
 const at = (db, id) => '@' + (player(db, id)?.username || 'player');
 function notice(message = '') {
   if (!message) return '';
