@@ -212,7 +212,14 @@ function check(label, fn) { checks++; try { fn(); } catch (err) { err.message = 
   r = await request('POST', '/appeal', { cookie: appealCookie(NOT_BANNED, 'free'), form: { kind: 'discord', statement, requestKey: 'n2' } });
   check('after "no ban found" a new Discord appeal waits an hour', () => { assert.match(msgOf(r), /No Discord server ban was found.*minutes/); assert.equal(appealsOf(NOT_BANNED).length, 1); });
   r = await bot('POST', '/api/bot/appeals/' + outAppeal.id + '/decide', { decision: 'approved', reviewerDiscordId: overseer.discordId, reason: 'Approving from the card.' });
-  check('a suspended Moderator cannot decide from the Discord card', () => { assert.equal(r.status, 400); assert.match(r.data.message, /blocked or suspended/); assert.equal(appealIn(outAppeal.id).status, 'pending'); });
+  check('a suspended Moderator cannot decide from the Discord card', () => { assert.equal(r.status, 403); assert.match(r.data.message, /Suspend and ban permission/); assert.equal(appealIn(outAppeal.id).status, 'pending'); });
+  check('nor on the website rules themselves', () => { const d = readDb(); assert.match(appeals.decideProblem(d, d.banAppealCases.find((x) => x.id === outAppeal.id), d.users.find((u) => u.id === overseer.id), 'approved'), /blocked or suspended/); });
+  r = await bot('POST', '/api/bot/support/create', { discordId: '300000000000000009', discordUsername: 'asker', category: 'general', details: 'How do tournaments work?', requestKey: 'discord:ixsusp01' });
+  const askId = r.data?.request?.id;
+  r = await bot('POST', '/api/bot/support/' + askId + '/claim', { discordId: overseer.discordId });
+  check('a suspended Moderator cannot claim a ticket from Discord either', () => { assert.ok(askId); assert.equal(r.status, 403); assert.ok(!readDb().supportRequests.find((x) => x.id === askId).claimedByDiscordId); });
+  r = await bot('POST', '/api/bot/support/' + askId + '/claim', { discordId: sentinel.discordId });
+  check('an active Moderator still can', () => assert.equal(r.status, 200, r.body));
 
   // ---- D. staff decisions ----
   r = await bot('POST', '/api/bot/appeals/' + halcAppeal.id + '/decide', { decision: 'approved', reviewerDiscordId: warden.discordId, reason: 'ok then' });
@@ -287,6 +294,10 @@ function check(label, fn) { checks++; try { fn(); } catch (err) { err.message = 
   r = await bot('POST', '/api/bot/appeals/create', { discordUserId: sentinel.discordId, discordUsername: 'sentinel', kind: 'discord', statement, requestKey: 'discord:ix4' });
   const own = r.data.appeal;
   await bot('POST', '/api/bot/appeals/' + own.id + '/ban-check', { banned: true });
+  const toldAbout = (u, id) => readDb().notifications.filter((n) => n.userId === u.id && (n.href || '').endsWith('#' + id)).length;
+  check('a Discord appeal from a staff account is told only to staff ranked above them', () => { assert.equal(toldAbout(owner, own.id), 1); assert.equal(toldAbout(keeper, own.id), 0, 'Keeper (Staff) cannot act on a Moderator'); });
+  r = await bot('POST', '/api/bot/appeals/' + own.id + '/ban-check', { banned: true });
+  check('a repeated ban confirmation changes nothing and tells nobody again', () => { assert.equal(r.status, 200); assert.equal(toldAbout(owner, own.id), 1); assert.equal(appealIn(own.id).log.filter((l) => l.action === 'ban_checked').length, 1); });
   r = await bot('POST', '/api/bot/appeals/' + own.id + '/decide', { decision: 'approved', reviewerDiscordId: sentinel.discordId, reason: 'It was me, let me in' });
   check('nobody decides their own appeal', () => { assert.equal(r.status, 400); assert.match(r.data.message, /own appeal/); });
   check('a moderator cannot decide the appeal of an equal or higher rank', () => {

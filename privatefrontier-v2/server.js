@@ -28,6 +28,7 @@ const roles = require('./lib/roles');
 const rolePreview = require('./lib/rolePreview');
 const onboarding = require('./lib/onboarding');
 const banAppeals = require('./lib/banAppeals');
+const appealHelpers = require('./lib/appeals');
 const banAppealViews = require('./lib/banAppealshtml');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -588,7 +589,8 @@ function supportBotView(db, request) {
 function botStaff(db, discordId, permission) {
   if (!/^\d{10,30}$/.test(String(discordId || ''))) return null;
   const u = (db.users || []).find((x) => x.discordId === String(discordId));
-  return u && !u.bannedAt && roles.can(db, u, permission) ? u : null;
+  // Blocked or suspended staff act through Discord no more than on the website.
+  return u && !u.bannedAt && !appealHelpers.blockOf(u) && roles.can(db, u, permission) ? u : null;
 }
 const BOT_STAFF_ONLY = 'This needs a TokenBlox staff account with the Support permission, linked to this Discord account. Discord roles alone do not give website permissions.';
 function createSupportMessage(request, data = {}) {

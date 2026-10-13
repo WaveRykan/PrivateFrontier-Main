@@ -75,7 +75,8 @@ function tellReviewers(db, appeal) {
   const who = '@' + (target?.username || appeal.discordUsername || appeal.discordUserId);
   for (const s of activeReviewers(db)) {
     if (s.id === appeal.userId || (s.discordId && s.discordId === appeal.discordUserId)) continue;
-    if (appeal.kind === 'website' && (s.id === appeal.websiteBan?.by || (target && !roles.canActOn(s, target)))) continue;
+    if (target && !roles.canActOn(s, target)) continue;
+    if (appeal.kind === 'website' && s.id === appeal.websiteBan?.by) continue;
     if (appeal.kind === 'discord' && s.discordId && s.discordId === appeal.discordBan?.bannedByDiscordId) continue;
     notify(db, s.id, 'moderation', appeal.kind === 'discord' ? 'Discord ban appeal' : 'Ban appeal', who + ' appealed their ' + (appeal.kind === 'discord' ? 'Discord server ban' : (appeal.websiteBan?.type === 'suspended' ? 'suspension' : 'block')) + '. Review it in Admin → Appeals → Ban appeals.', '/admin/ban-appeals#' + appeal.id);
   }
@@ -235,6 +236,8 @@ function recordBanCheck(db, appeal, { banned, reason, error, bannedByDiscordId }
     appeal.updatedAt = now();
     return { appeal };
   }
+  // A repeated confirmation (two bot processes during a deploy, a retried request) changes nothing.
+  if (banned && appeal.discordBan?.banned === true) return { appeal };
   appeal.discordBan = { checkedAt: now(), banned: Boolean(banned), reason: clean(reason, 500) || null, error: null, bannedByDiscordId: validDiscordId(bannedByDiscordId) ? String(bannedByDiscordId) : null };
   addLog(appeal, 'ban_checked', { by: 'TokenBlox Bot', note: banned ? 'Discord ban confirmed' + (reason ? ': ' + clean(reason, 300) : '') : 'No Discord server ban found' });
   if (banned && appeal.kind === 'discord' && appeal.status === 'pending') tellReviewers(db, appeal);
