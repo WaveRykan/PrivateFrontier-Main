@@ -504,8 +504,9 @@ function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = tru
 function teamRosterLock(db, team) {
   const liveMatch = (db.matches || []).find((m) => (m.creatorTeamId === team.id || m.joinerTeamId === team.id) && ['waiting','ready','active','confirming','disputed','staff_review'].includes(String(m.status)));
   if (liveMatch) return 'Finish or cancel the team\'s current match first.';
-  const event = (db.tournaments || []).find((t) => ['open','full','checkin','running'].includes(String(t.status)) && (t.entrants || []).some((e) => e.id === team.id && !['withdrawn','disqualified','eliminated','no_show'].includes(String(e.status))));
-  if (event) return 'This team is entered in ' + event.title + '. Withdraw it from the tournament first' + (event.status === 'running' ? ', or wait until it is eliminated or the event ends.' : '.');
+  // An eliminated team stays locked until the event ends: its prize goes to the players who played.
+  const event = (db.tournaments || []).find((t) => ['open','full','checkin','running'].includes(String(t.status)) && (t.entrants || []).some((e) => e.id === team.id && !['withdrawn','disqualified','no_show'].includes(String(e.status))));
+  if (event) return 'This team is entered in ' + event.title + (event.status === 'running' ? '. Its roster is locked until the tournament ends.' : '. Withdraw it from the tournament first.');
   return '';
 }
 
@@ -2138,6 +2139,9 @@ async function handler(req, res) {
       return redirect(res, '/teams?msg=' + encodeURIComponent('That team no longer exists.'));
     }
     if (teamInviteAction[2] === 'accept') {
+      // A team in a running tournament keeps the roster that played (its prize goes to them); the invite stays pending.
+      const joinLock = teamRosterLock(db, team);
+      if (joinLock) return redirect(res, '/teams?msg=' + encodeURIComponent(joinLock));
       if (featurePaused(db, 'teams')) return redirect(res, '/teams?msg=' + encodeURIComponent('Team changes are temporarily unavailable.'));
       if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) {
         invite.status = 'expired';
@@ -2870,7 +2874,7 @@ async function handler(req, res) {
     if (codeProblem) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(codeProblem) + '#staff');
     const r = tournamentEngine.payUnpaidPrizes(db, tournament, auth.user);
     if (!r.error) saveDb(db);
-    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(r.error || 'Unpaid prizes paid from business funds.') + '#staff');
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(r.error || (r.paidCount + ' unpaid prize(s) paid.' + (r.failedCount ? ' ' + r.failedCount + ' could not be paid and stay on the list.' : ''))) + '#staff');
   }
   const finalizeTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/finalize$/);
   if (req.method === 'POST' && finalizeTournament) {
@@ -2914,6 +2918,23 @@ async function handler(req, res) {
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Bracket result updated.'));
+  }
+
+  // Owner only, fresh two-step code: correct a recorded result (lib/tournaments.js correctResult).
+  const correctTournamentResult = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/correct-result$/);
+  if (req.method === 'POST' && correctTournamentResult) {
+    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === correctTournamentResult[1]);
+    if (!tournament) return redirect(res, '/admin');
+    const body = await parseBody(req);
+    const back = (m) => redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(m) + '#staff');
+    if (!roles.isOwner(auth.user)) return back('Only the owner can correct a recorded result.');
+    const codeProblem = v9.freshCodeProblem(db, auth);
+    if (codeProblem) return back(codeProblem);
+    const result = tournamentEngine.correctResult(db, tournament, String(body.nodeId || ''), String(body.reason || ''), auth.user);
+    if (result.error) return back(result.error);
+    saveDb(db);
+    return back('Result corrected.' + (result.replay ? ' The next match starts again with the corrected player.' : ''));
   }
 
   const cancelTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/cancel$/);
