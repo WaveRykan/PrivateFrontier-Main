@@ -7198,6 +7198,7 @@ main.shop-page{padding-top:18px}
 @media (max-width:620px){
   .shop-page .shop-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))!important;overflow:visible}
   .shop-page .shop-tabs a{display:flex;align-items:center;justify-content:center;min-height:36px;padding:6px 4px;font-size:12.5px;line-height:1.2;white-space:normal}
+}
 
 /* ---- Staff role permissions (owner request, October 2026): View / Manage per role, view-only pages,
    Preview as role. ---- */
