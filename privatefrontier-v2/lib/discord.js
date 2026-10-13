@@ -12,7 +12,9 @@
 const crypto = require('crypto');
 const { now, audit } = require('./store');
 
-const DEFAULT_CHANNELS = { giveaways: '1558381352829591592', tournaments: '1558381305996124212' };
+// The new TokenBlox server's #giveaways and #tournaments (both Discord Announcement Channels, which
+// take the same posts, edits and buttons as text channels). A saved setting always wins.
+const DEFAULT_CHANNELS = { giveaways: '1559509921131794512', tournaments: '1559462753742102618' };
 const MODES = ['off', 'test', 'live'];
 const SNOWFLAKE = /^\d{15,25}$/;
 const testMs = (name, dflt) => (process.env.NODE_ENV !== 'production' && /^\d+$/.test(process.env[name] || '') ? Number(process.env[name]) : dflt);
@@ -35,6 +37,10 @@ function settings(db) {
     testChannelId: SNOWFLAKE.test(String(s.testChannelId || '')) ? String(s.testChannelId) : '',
     giveawayChannelId: SNOWFLAKE.test(String(s.giveawayChannelId || '')) ? String(s.giveawayChannelId) : DEFAULT_CHANNELS.giveaways,
     tournamentChannelId: SNOWFLAKE.test(String(s.tournamentChannelId || '')) ? String(s.tournamentChannelId) : DEFAULT_CHANNELS.tournaments,
+    // Where players' private tournament alert threads live in Live mode. Discord has no private
+    // threads in Announcement Channels, so with an announcement tournaments channel this must be a
+    // normal text channel; empty = the tournaments channel (as before).
+    alertChannelId: SNOWFLAKE.test(String(s.alertChannelId || '')) ? String(s.alertChannelId) : '',
     changedAt: s.changedAt || null, changedBy: s.changedBy || null
   };
 }
@@ -43,14 +49,14 @@ function saveSettings(db, owner, body) {
   const mode = String(body.mode || 'off');
   if (!MODES.includes(mode)) return { error: 'Choose Off, Test channel or Live.' };
   const ids = {};
-  for (const k of ['testChannelId', 'giveawayChannelId', 'tournamentChannelId']) {
+  for (const k of ['testChannelId', 'giveawayChannelId', 'tournamentChannelId', 'alertChannelId']) {
     const v = String(body[k] || '').trim();
     if (v && !SNOWFLAKE.test(v)) return { error: 'Channel IDs are long numbers (right-click the channel in Discord → Copy Channel ID).' };
     ids[k] = v;
   }
   if (mode === 'test' && !ids.testChannelId) return { error: 'Enter the private test channel ID first.' };
   const before = settings(db);
-  db.settings.discord = { mode, testChannelId: ids.testChannelId, giveawayChannelId: ids.giveawayChannelId || DEFAULT_CHANNELS.giveaways, tournamentChannelId: ids.tournamentChannelId || DEFAULT_CHANNELS.tournaments, changedAt: now(), changedBy: owner.id };
+  db.settings.discord = { mode, testChannelId: ids.testChannelId, giveawayChannelId: ids.giveawayChannelId || DEFAULT_CHANNELS.giveaways, tournamentChannelId: ids.tournamentChannelId || DEFAULT_CHANNELS.tournaments, alertChannelId: ids.alertChannelId, changedAt: now(), changedBy: owner.id };
   audit(db, { actorUserId: owner.id, action: 'discord_settings_updated', targetType: 'platform', targetId: 'discord', before, after: settings(db) });
   return { ok: true };
 }

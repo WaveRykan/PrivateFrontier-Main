@@ -1860,7 +1860,7 @@ const builders = [
     ))
     .addStringOption(o => o.setName('entry').setDescription('Entry amount or Free').setRequired(true).setMaxLength(50))
     .addStringOption(o => o.setName('details').setDescription('Optional match details').setRequired(false).setMaxLength(1000))
-    .addChannelOption(o => o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText).setRequired(false)),
+    .addChannelOption(o => o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false)),
 
   new SlashCommandBuilder()
     .setName('tournamentpost')
@@ -1878,7 +1878,7 @@ const builders = [
     .addStringOption(o => o.setName('prize').setDescription('Prize description').setRequired(true).setMaxLength(80))
     .addIntegerOption(o => o.setName('slots').setDescription('Maximum entrants or teams').setRequired(true).setMinValue(2).setMaxValue(512))
     .addStringOption(o => o.setName('start').setDescription('Start time text').setRequired(false).setMaxLength(100))
-    .addChannelOption(o => o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText).setRequired(false)),
+    .addChannelOption(o => o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false)),
 
   new SlashCommandBuilder()
     .setName('setup')
@@ -1888,7 +1888,7 @@ const builders = [
     .addSubcommand(s => s.setName('set').setDescription('Set bot channels and support roles')
       .addChannelOption(o => o.setName('support_channel').setDescription('Channel used as the support hub').addChannelTypes(ChannelType.GuildText).setRequired(false))
       .addChannelOption(o => o.setName('logs_channel').setDescription('Channel for moderation logs').addChannelTypes(ChannelType.GuildText).setRequired(false))
-      .addChannelOption(o => o.setName('announcements_channel').setDescription('Default announcement channel').addChannelTypes(ChannelType.GuildText).setRequired(false))
+      .addChannelOption(o => o.setName('announcements_channel').setDescription('Default announcement channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false))
       .addRoleOption(o => o.setName('staff_role').setDescription('Role allowed to handle normal support tickets').setRequired(false))
       .addRoleOption(o => o.setName('higher_ups_role').setDescription('Role notified for emergency ticket escalations').setRequired(false))
       .addChannelOption(o => o.setName('reopen_channel').setDescription('Staff-only room for ticket reopen requests').addChannelTypes(ChannelType.GuildText).setRequired(false))
@@ -1979,7 +1979,7 @@ const builders = [
       o.setName('message').setDescription('Announcement message').setRequired(true).setMaxLength(3500)
     )
     .addChannelOption(o =>
-      o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText).setRequired(false)
+      o.setName('channel').setDescription('Optional target channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false)
     )
 ];
 

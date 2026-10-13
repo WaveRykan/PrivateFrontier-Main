@@ -33,6 +33,10 @@ TokenBlox Bot V9 provides TokenBlox moderation, competition utilities, and the D
 - A website reply that was posted but whose delivery acknowledgement failed is only re-acknowledged on the next sync, never posted twice.
 - Every outbox poll counts as a heartbeat: Admin → Overview and the Support queue show whether TokenBlox Bot is online.
 
+## Announcement Channels
+
+Giveaway and tournament announcements (channels set on the website: Admin → Platform → Discord announcements) can go to Discord Announcement Channels: posting, editing results and updates, and buttons work as in text channels. Private tournament alert threads cannot be made in an Announcement Channel, so set a normal text channel as the **Tournament alerts channel** there. `/announce`, `/matchpost`, `/tournamentpost` and `/setup set announcements_channel` accept Announcement Channels.
+
 ## Discord usernames
 
 Every 10 minutes TokenBlox Bot asks the website which accounts have not been checked for 6 hours, looks them up on Discord and reports their current usernames, so players never edit their Discord name on the website.
