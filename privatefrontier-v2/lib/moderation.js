@@ -138,8 +138,14 @@ function removePersonalDetails(db, owner, target, { reason = '', confirm = '' } 
   if ((db.matches || []).some((m) => !['settled', 'cancelled', 'no_contest'].includes(m.status) && matchPlayerIds(m).includes(target.id))) return { error: 'The player is still in an unfinished match. Wait until it is decided.' };
   if ((db.finance?.withdrawals || []).some((w) => w.userId === target.id && OPEN_WITHDRAWAL.includes(w.status))) return { error: 'The player has a withdrawal that is not finished yet.' };
   const fields = Object.keys(PERSONAL_FIELDS).filter((k) => target[k] !== undefined && JSON.stringify(target[k]) !== JSON.stringify(PERSONAL_FIELDS[k]));
+  // Linked accounts keep only their account ID (no name, avatar or dates), like the Discord ID:
+  // the same Roblox/Twitch/X account then cannot be linked to a new account to get around a block.
+  const keptIds = Object.fromEntries(Object.entries(target.connections || {}).filter(([, c]) => c && c.userId).map(([key, c]) => [key, { connected: false, userId: String(c.userId), removedForPrivacy: true }]));
   for (const [k, v] of Object.entries(PERSONAL_FIELDS)) target[k] = structuredClone(v);
-  const name = 'closed_' + String(target.id).slice(-8);
+  target.connections = keptIds;
+  const taken = (n) => (db.users || []).some((u) => u.id !== target.id && String(u.username || '').toLowerCase() === n);
+  let name = 'closed_' + String(target.id).slice(-8);
+  for (let i = 2; taken(name.toLowerCase()); i++) name = 'closed_' + String(target.id).slice(-8) + '_' + i;
   fields.push('username', 'displayName');
   target.username = name; target.displayName = name;
   target.profileHiddenAt = target.profileHiddenAt || now(); target.leaderboardHiddenAt = target.leaderboardHiddenAt || now();

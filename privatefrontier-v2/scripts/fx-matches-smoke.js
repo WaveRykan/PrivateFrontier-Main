@@ -241,6 +241,13 @@ const critical = (db) => security.integrityCheck(db).filter((i) => i.severity ==
     ok(row && row.actorUserId === owner.id && row.targetId === p.id && row.after.fields.includes('knownIps') && row.after.reason, 'an audit row with the field names and the reason');
     ok(!/203\.0\.113\.5|alpha_real|Alpha Real|alpha_old/.test(JSON.stringify(row)), 'the audit row holds no old values');
     ok(/already removed/.test(moderation.removePersonalDetails(db, owner, p, req(p)).error), 'only once');
+    eq(p.connections.twitch, { connected: false, userId: '7001', removedForPrivacy: true }, 'a linked account keeps only its ID (no name or picture)');
+    ok(/already linked to another TokenBlox player/.test(require('../lib/connections').applyLink(db, U(db, PLAYERS[1]), 'twitch', { userId: '7001', username: 'alpha_streams' }).error || ''), 'that account cannot be linked to a new TokenBlox account (no way around the block)');
+    { const other = U(db, PLAYERS[2]), oldName = other.username; const target = U(db, PLAYERS[1]); other.username = 'closed_' + String(target.id).slice(-8);
+      Object.assign(target, { id: target.id, bannedAt: new Date().toISOString(), bannedByUserId: owner.id, banReason: 'Closed at request' });
+      const r2 = moderation.removePersonalDetails(db, owner, target, { reason: 'Player asked to close', confirm: 'REMOVE @' + target.username });
+      ok(r2.ok && target.username === other.username + '_2' && db.users.filter((u) => u.username.toLowerCase() === target.username.toLowerCase()).length === 1, 'the closed_ name never duplicates an existing username: ' + JSON.stringify(r2) + ' ' + target.username);
+      other.username = oldName; }
     const page = require('../lib/v9html').matchPage(db, U(db, PLAYERS[1]), won);
     ok(typeof page === 'string' && page.includes('closed_00000011'), 'the old match page still renders');
     const card = require('../lib/adminhtml').playerManage(db, p, '/admin/players', owner);
