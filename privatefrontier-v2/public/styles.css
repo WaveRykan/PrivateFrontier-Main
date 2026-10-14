@@ -7470,8 +7470,9 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .lm-v2 .lm-pill{padding:0 10px}
 
 /* ===== Match room like the owner's second picture (October 2026, choices R1-R14) ===== */
-/* R1: no left sidebar on the match page; the TokenBlox logo in the room leads back. */
-@media (min-width:901px){.app-body:has(.mr-v3) .sidebar{display:none}}
+/* The site sidebar stays on the match page (owner decision after R1). Its logo replaces the room's
+   own TokenBlox logo wherever the sidebar shows; phones (no sidebar) keep the room logo. */
+@media (min-width:761px){.mr-v3 .mr-brand{visibility:hidden}}
 .mr-v3 .mr-top.mr-hero{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:0;margin:0;background:none;border:0;box-shadow:none;min-height:0}
 .mr-v3 .mr-brand{display:inline-flex;align-items:center;gap:9px;justify-self:start;color:var(--ink,#fff);font-weight:800;font-size:21px;letter-spacing:.01em}
 .mr-v3 .mr-brand .pf-logo{width:30px;height:30px;flex:none}
@@ -7720,3 +7721,54 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
   .mr.mr-v3 .mr-details>.mr-tile.share{grid-column:span 2!important}
   .mr.mr-v3 .mr-details>.mr-tile.staff{grid-column:1/-1!important}
 }
+/* With the site sidebar on the match page, the room's width depends on the sidebar and the chat,
+   so the room adapts to its own width (the .mr-main container), not the window's. */
+@media (min-width:901px){
+  @container mrmain (max-width:1000px){
+    .mr.mr-v3 .mr-tile-icon{display:none!important}
+    .mr.mr-v3 .mr-details>.mr-tile{padding:7px 10px}
+    /* The right column is too narrow for Join Server and Copy link side by side: stack them. */
+    .mr.mr-v3 .mr-side .mr-join-buttons{grid-template-columns:1fr}
+  }
+  /* Narrow room: the two teams stack on the left, Join Server and the host server stay beside them. */
+  @container mrmain (max-width:820px){
+    .mr.mr-v3 .mr-board{grid-template-columns:minmax(0,1fr) minmax(240px,.8fr);grid-template-rows:auto auto auto auto 1fr;grid-template-areas:"steps steps" "a side" "mid side" "b side" "note side"}
+    .mr.mr-v3 .mr-board .mr-side{grid-row:2/span 4}
+    .mr.mr-v3 .mr-board .mr-vs{padding:0;line-height:1}
+  }
+}
+/* Avatar borders, one look everywhere (October 2026). Every ring was a fixed number of pixels, so it
+   looked heavy on the small match-room and chat avatars and thin on the big profile one; only the
+   top-right pill looked right because it is drawn at 72%. Each size now has a ring scale (--ring)
+   and every border's rings, glow and Legendary/Mythical effects scale with it: small avatars get
+   the pill's look, bigger ones the same look scaled up. Colours, animations and effects are kept. */
+.avatar{--ring:1} /* avatars without a size class (and the top-right pill, drawn at 72%) keep their ring */
+.avatar.sm{--ring:.72}
+.avatar.md{--ring:.8}
+.avatar.lg{--ring:1}
+.avatar.xl{--ring:1.2}
+.avatar.avatar-border-cyan{box-shadow:0 0 0 calc(3px*var(--ring)) #10cee6,0 0 calc(24px*var(--ring)) rgba(16,206,230,.28)!important}
+.avatar.avatar-border-scarlet{box-shadow:0 0 0 calc(3px*var(--ring)) #ef3150,0 0 calc(24px*var(--ring)) rgba(239,49,80,.28)!important}
+.avatar.avatar-border-gold{box-shadow:0 0 0 calc(3px*var(--ring)) #ffc400,0 0 calc(26px*var(--ring)) rgba(255,196,0,.3)!important}
+.avatar.avatar-border-diamond{box-shadow:0 0 0 calc(3px*var(--ring)) #d7f8ff,0 0 calc(9px*var(--ring)) #76ddff,0 0 calc(28px*var(--ring)) rgba(118,221,255,.38)!important}
+.avatar.avatar-border-steel{box-shadow:0 0 0 calc(3px*var(--ring)) #9aa4b2!important}
+.avatar.avatar-border-mint{box-shadow:0 0 0 calc(3px*var(--ring)) #5eead4,0 0 calc(12px*var(--ring)) rgba(94,234,212,.3)!important}
+.avatar.avatar-border-ocean{box-shadow:0 0 0 calc(3px*var(--ring)) #1e88e5,0 0 calc(16px*var(--ring)) rgba(30,136,229,.45)!important}
+.avatar.avatar-border-ember{box-shadow:0 0 0 calc(3px*var(--ring)) #ff7a1a,0 0 calc(16px*var(--ring)) rgba(255,122,26,.45)!important}
+.avatar.avatar-border-amethyst{box-shadow:0 0 0 calc(3px*var(--ring)) #a259ff,0 0 calc(18px*var(--ring)) rgba(162,89,255,.5)!important}
+.avatar.avatar-border-neon_pulse{box-shadow:0 0 0 calc(3px*var(--ring)) #00e5ff,0 0 calc(18px*var(--ring)) rgba(0,229,255,.55)!important}
+.avatar.avatar-border-inferno{box-shadow:0 0 0 calc(2px*var(--ring)) #ffd34d,0 0 0 calc(5px*var(--ring)) #ff3d00,0 0 calc(22px*var(--ring)) rgba(255,61,0,.55)!important}
+.avatar.avatar-border-aurora{box-shadow:0 0 0 calc(3px*var(--ring)) #2ee6a6,0 0 0 calc(6px*var(--ring)) #7b61ff,0 0 calc(24px*var(--ring)) rgba(123,97,255,.5)!important}
+.avatar.avatar-border-galaxy{box-shadow:0 0 0 calc(3px*var(--ring)) #8f7bff,0 0 0 calc(6px*var(--ring)) #1b1240,0 0 0 calc(8px*var(--ring)) #6a5cff,0 0 calc(28px*var(--ring)) rgba(170,120,255,.6)!important}
+.avatar.avatar-border-royal_gold{box-shadow:0 0 0 calc(3px*var(--ring)) #ffe08a,0 0 0 calc(6px*var(--ring)) #c99400,0 0 calc(28px*var(--ring)) rgba(255,211,77,.6)!important}
+.avatar.avatar-border-myth_storm{box-shadow:0 0 0 calc(2px*var(--ring)) #0a2a55,0 0 calc(18px*var(--ring)) rgba(0,229,255,.65)!important}
+.avatar.avatar-border-myth_hellfire{box-shadow:0 0 0 calc(2px*var(--ring)) #3d0800,0 0 calc(20px*var(--ring)) rgba(255,90,0,.7)!important}
+.avatar.avatar-border-myth_void{box-shadow:0 0 0 calc(2px*var(--ring)) #12002a,0 0 calc(20px*var(--ring)) rgba(143,60,255,.7)!important}
+.avatar.avatar-border-myth_frost{box-shadow:0 0 0 calc(2px*var(--ring)) #0d3550,0 0 calc(18px*var(--ring)) rgba(127,214,255,.65)!important}
+.avatar.avatar-border-myth_celestial{box-shadow:0 0 0 calc(2px*var(--ring)) #3a2a00,0 0 calc(22px*var(--ring)) rgba(255,211,77,.65)!important}
+.avatar.avatar-border-recruiter{box-shadow:0 0 0 calc(2px*var(--ring)) #00e5ff,0 0 0 calc(5px*var(--ring)) #120f2b,0 0 0 calc(7px*var(--ring)) #7b5cff,0 0 calc(22px*var(--ring)) rgba(0,229,255,.35)!important}
+.avatar.avatar-border-galaxy::before,.avatar.avatar-border-royal_gold::before{inset:calc(-4px*var(--ring))}
+.avatar[class*="avatar-border-myth_"]::before{inset:calc(-5px*var(--ring))}
+.avatar[class*="avatar-border-myth_"]::after{inset:calc(-10px*var(--ring))}
+/* The match-room team card no longer cuts the glow off on its left side. */
+.mr-v3 .mr-team{overflow:visible}

@@ -183,6 +183,11 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
           const j = await page.evaluate(() => { const el = document.querySelector('.mr-join'); if (!el) return null; const btn = el.querySelector('.mr-join-btn'); const r = btn.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight, link: btn.tagName === 'A' ? btn.getAttribute('href') : null, inTop: Boolean(el.closest('.mr-join-top')) }; });
           expect(j && j.inTop && j.bottom <= j.vh && j.top >= 0, name + ': Join Server is visible without scrolling in ' + id + ': ' + JSON.stringify(j));
           if (id === ids.live1v1) expect(j && j.link === 'https://www.roblox.com/share?code=abc123def456&type=Server', name + ': Join Server opens the posted server link: ' + JSON.stringify(j));
+          // The site sidebar (with Get Tokens) stays beside the room on desktop and laptop; phones use the menu.
+          // The room, the sidebar and the chat fit without sideways scrolling or a cut-off team card.
+          const l = await page.evaluate(() => { const sb = document.querySelector('.sidebar'), r = sb && sb.getBoundingClientRect(), clipped = [...document.querySelectorAll('.mr-team, .mr-join-btn')].filter((e) => e.scrollWidth > e.clientWidth + 1).length; return { sidebar: Boolean(r && r.width > 0 && getComputedStyle(sb).display !== 'none'), getTokens: Boolean(sb && sb.querySelector('.sidebar-tokens, [href*="tokens"], [data-open-wallet], .get-tokens')) || /Get Tokens/.test(sb ? sb.textContent : ''), overflowX: document.documentElement.scrollWidth > innerWidth + 1, clipped }; });
+          if (name === 'phone') expect(l && !l.sidebar && !l.overflowX, name + ': phones keep the menu instead of the sidebar, no sideways scroll in ' + id + ': ' + JSON.stringify(l));
+          else expect(l && l.sidebar && l.getTokens && !l.overflowX && !l.clipped, name + ': the sidebar with Get Tokens shows beside the room, nothing cut off, no sideways scroll in ' + id + ': ' + JSON.stringify(l));
         }
         await ctx.close();
       }
@@ -196,6 +201,6 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
     console.error('TokenBlox flow check FAILED (' + problems.length + ' of ' + checks + '):\n - ' + problems.join('\n - '));
     process.exit(1);
   }
-  console.log('TokenBlox flow check passed (' + checks + ' checks: checkout Card/Crypto, refused page, USDT after Bitcoin, player view, Join Server on desktop, laptop and phone)');
+  console.log('TokenBlox flow check passed (' + checks + ' checks: checkout Card/Crypto, refused page, USDT after Bitcoin, player view, Join Server and the sidebar on desktop, laptop and phone)');
   process.exit(0);
 })().catch((e) => { console.error('TokenBlox flow check FAILED:', e); process.exit(1); });
