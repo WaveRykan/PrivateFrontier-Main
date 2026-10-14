@@ -152,6 +152,10 @@ const ALL = { 'accept-encoding': 'gzip, deflate, br, zstd' };
       assert.ok(font.raw.equals(fs.readFileSync(path.join(APP, 'public', 'fonts', 'rubik-latin.woff2'))));
       assert.equal(css5.headers['cache-control'], 'public,max-age=300'); assert.equal(css5.headers['content-encoding'], 'gzip');
     });
+    const icons = await Promise.all(['/favicon.ico', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'].map((p) => get(port, p, ALL)));
+    check('[new] the fixed icon addresses browsers ask for give the logo (they were 404s)', () => {
+      for (const r of icons) { assert.equal(r.status, 200); assert.equal(r.headers['content-type'], 'image/png'); assert.equal(r.headers['cache-control'], 'public,max-age=86400'); assert.ok(r.raw.equals(logo.raw)); }
+    });
     // A changed stylesheet (a deploy): the next answer is gzip at once, br follows from the thread
     // pool, and the server keeps answering quickly meanwhile (Brotli 11 takes ~1 s for this file).
     const file = path.join(box.dir, 'public', 'styles.css');

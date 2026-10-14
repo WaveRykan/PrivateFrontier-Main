@@ -697,7 +697,12 @@ const STATIC_FILES = {
   '/app.js': { file: path.join('public', 'app.js'), type: 'text/javascript; charset=utf-8', cache: 'public,max-age=300' },
   '/brand/logo.png': { file: path.join('public', 'brand', 'logo.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' },
   // The same logo at 256 px (it is never shown larger than 80 px): 71 KB instead of 978 KB.
-  '/brand/logo-256.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' }
+  '/brand/logo-256.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' },
+  // Browsers and phones ask for these fixed addresses whatever the page links (they were 404s in
+  // the Railway logs). Same logo; a day of caching, since the address never changes with it.
+  '/favicon.ico': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=86400' },
+  '/apple-touch-icon.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=86400' },
+  '/apple-touch-icon-precomposed.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=86400' }
 };
 // Text files are also kept gzip-compressed (made once per change). Pages link the stylesheet and
 // the site script with ?v=N, which changes whenever the file does, so a versioned request may be
