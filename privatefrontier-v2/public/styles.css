@@ -7772,3 +7772,21 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .avatar[class*="avatar-border-myth_"]::after{inset:calc(-10px*var(--ring))}
 /* The match-room team card no longer cuts the glow off on its left side. */
 .mr-v3 .mr-team{overflow:visible}
+/* Tablets (761-900px): the 240px sidebar is still there, so the top bar has about 480px. The search
+   box was squeezed to an unusable 52px and the buttons on the right ran past the screen edge.
+   Hide the search here (as phones do), tighten the spacing and shorten a long name in the profile pill. */
+@media (min-width:761px) and (max-width:900px){
+  .topbar{padding:0 14px}
+  .topbar-search{display:none}
+  .topbar-right{min-width:0;gap:6px}
+  .user-pill>span:last-child{max-width:84px}
+}
+/* Tablets: the Live Matches drop-downs wrap to a second line instead of running past the edge. */
+@media (min-width:621px) and (max-width:900px){.lm-v2 .lm-dds{flex-wrap:wrap;max-width:100%;min-width:0}}
+/* Tablets and small laptops (sidebar showing): the Live Matches title gets its own line and the
+   buttons sit under it, instead of the description being squeezed to one word per line. */
+@media (min-width:761px) and (max-width:1100px){
+  .lm-v2 .matches-page-head{flex-wrap:wrap;align-items:flex-start;row-gap:14px}
+  .lm-v2 .matches-page-head>:first-child{flex:1 1 100%}
+  .lm-v2 .page-head-actions{flex-wrap:wrap;margin-left:0;justify-content:flex-start}
+}
