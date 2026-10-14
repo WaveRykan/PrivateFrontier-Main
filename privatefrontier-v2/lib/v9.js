@@ -1720,18 +1720,19 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/matches'){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(url.searchParams.get('reset')==='1'){
-      auth.user.matchFilters={mode:'',region:'',platform:'',entry:'',game:''};
+      auth.user.matchFilters={mode:'',region:'',platform:'',entry:'',game:'',sort:auth.user.matchFilters?.sort||''};
       saveDb(db);
       return redirect(res,'/matches'),true;
     }
-    const hasFilter=['mode','region','platform','entry','game'].some(k=>url.searchParams.has(k));
+    const hasFilter=['mode','region','platform','entry','game','sort'].some(k=>url.searchParams.has(k));
     if(hasFilter){
       auth.user.matchFilters={
         mode:String(url.searchParams.get('mode')||''),
         region:String(url.searchParams.get('region')||''),
         platform:String(url.searchParams.get('platform')||''),
         entry:String(url.searchParams.get('entry')||''),
-        game:String(url.searchParams.get('game')||'')
+        game:String(url.searchParams.get('game')||''),
+        sort:String(url.searchParams.get('sort')||'')
       };
       saveDb(db);
     }

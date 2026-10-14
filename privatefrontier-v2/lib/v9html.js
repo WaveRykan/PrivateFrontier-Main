@@ -646,41 +646,79 @@ function matchesPage(db,user,message='',filters={}){
     if(recentMap.size>=5)break;
   }
   const recent=[...recentMap.entries()].map(([userId,match])=>({player:p(db,userId),match,marker:markerFor(db,user.id,userId)})).filter(x=>x.player);
-  const rosterLabel=(m,side,showPrivateMarkers=false)=>{
-    const users=sideIds(m,side).map(uid=>p(db,uid)).filter(Boolean);
-    if(!users.length)return side==='joiner'?'Open side':'Unknown';
-    const hid=identity.hiddenIds(db,m,user);
-    if(users.some(x=>hid.has(x.id)))return '<span class="mcard-hidden">'+(users.length>1?'Hidden team':'Hidden player')+'</span>';
-    return users.map(x=>{
-      const mark=showPrivateMarkers?markerFor(db,user.id,x.id):null;
-      return '@'+esc(x.username)+(mark?' <em class="private-marker">★ MARKED</em>':'');
-    }).join(' + ');
+  // Live Matches, owner's picture (October 2026): one bar with the tabs, region buttons and
+  // drop-downs (they apply at once and are remembered), cards like the picture, and recent
+  // opponents beside the last five matches.
+  const svg=(d,fill=false)=>`<svg viewBox="0 0 24 24" fill="${fill?'currentColor':'none'}" stroke="${fill?'none':'currentColor'}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const LM={
+    bolt:svg('<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'),link:svg('<path d="M10 14a4 4 0 0 0 5.6 0l3-3a4 4 0 0 0-5.6-5.6l-1 1M14 10a4 4 0 0 0-5.6 0l-3 3a4 4 0 0 0 5.6 5.6l1-1"/>'),plus:svg('<path d="M12 5v14M5 12h14"/>'),
+    pad:svg('<rect x="2.5" y="7" width="19" height="11" rx="5"/><path d="M7 11v3M5.5 12.5h3M16 11.5h.01M18 13.8h.01"/>'),layers:svg('<path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/>'),
+    sliders:svg('<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>'),sort:svg('<path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/>'),
+    clock:svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),crown:svg('<path d="M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z"/>',true)
   };
+  const SORTS={newest:'Newest',ending:'Ending soon',high:'Highest entry',low:'Lowest entry'};
+  const sort=SORTS[filters.sort]?String(filters.sort):'newest';
+  const sorted=(list)=>{
+    const out=list.slice();
+    if(sort==='ending')out.sort((a,b)=>Date.parse(openExpiryIso(db,a))-Date.parse(openExpiryIso(db,b)));
+    else if(sort==='high')out.sort((a,b)=>Number(b.entryCents||0)-Number(a.entryCents||0));
+    else if(sort==='low')out.sort((a,b)=>Number(a.entryCents||0)-Number(b.entryCents||0));
+    return out;
+  };
+  const listed=sorted(shown);
+  const platLabel=m=>m.platformPreference==='pc'?(m.strictPlatformLock?'PC only':'PC'):m.platformPreference==='mobile'?(m.strictPlatformLock?'Mobile only':'Mobile'):'PC + Mobile';
+  const STATE={ready:['Ready check','ready'],active:['Live','live'],confirming:['Confirming','live'],disputed:['Dispute','alert'],staff_review:['Staff review','alert']};
   const card=m=>{
     const mismatch=user.platformPreference!=='both'&&m.platformPreference!=='both'&&user.platformPreference!==m.platformPreference;
     const expectedPlayers=m.mode==='2v2'?4:2,pool=Number(m.entryCents||0)*expectedPlayers,win=pool-Math.round(pool*.10);
-    const creator=rosterLabel(m,'creator',true),joiner=rosterLabel(m,'joiner',true),open=joiner==='Open side';
-    const plat=m.platformPreference==='pc'?(m.strictPlatformLock?'PC only':'PC'):m.platformPreference==='mobile'?(m.strictPlatformLock?'Mobile only':'Mobile'):'PC + mobile';
-    const stateLabel={waiting:'Open',ready:'Ready check',active:'Live',confirming:'Confirming',disputed:'Dispute',staff_review:'Staff review'}[m.status]||m.status;
-    // Simple card: title, tags, First to + time left, entry → prize, one button.
-    const clock='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
-    const crown='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z"/></svg>';
-    let timeTile;
-    if(tab==='ongoing')timeTile=`<div class="mc-tile"><small>STATUS</small><b>${esc(stateLabel)}</b></div>`;
-    else{const end=Date.parse(openExpiryIso(db,m)),start=Date.parse(m.createdAt||0)||end,total=Math.max(1,end-start),left=Math.max(0,end-Date.now());
-      timeTile=`<div class="mc-tile"><small>EXPIRES IN</small><b>${clock}<span data-countdown="${new Date(end).toISOString()}" data-done="Closing">${Math.ceil(left/60000)}m</span></b><i class="mc-bar"><i style="width:${Math.round(left/total*100)}%"></i></i></div>`;}
+    const ft=esc(m.firstToLabel||String(Number(m.firstTo||5)));
+    const title=matchTitle(m)+(m.tournamentId||m.source==='tournament'?'':' Match');
+    let badge,timeTile;
+    if(tab==='ongoing'){
+      const [label,cls]=STATE[m.status]||[String(m.status||''),'live'];
+      badge=`<span class="lm-badge state ${cls}"><i></i>${cls==='live'?'LIVE':esc(label.toUpperCase())}</span>`;
+      timeTile=`<div class="mc-tile"><small>STATUS</small><b class="lm-state ${cls}">${esc(label)}</b></div>`;
+    }else{
+      badge=`<span class="lm-badge">${esc(platLabel(m))}</span>`;
+      const end=Date.parse(openExpiryIso(db,m)),start=Date.parse(m.createdAt||0)||end,total=Math.max(1,end-start),left=Math.max(0,end-Date.now());
+      timeTile=`<div class="mc-tile"><small>EXPIRES IN</small><b>${LM.clock}<span data-countdown="${new Date(end).toISOString()}" data-done="Closing">${Math.ceil(left/60000)}m</span></b><i class="mc-bar"><i style="width:${Math.round(left/total*100)}%"></i></i></div>`;
+    }
     const cta=tab==='ongoing'?'Watch match':mismatch&&m.strictPlatformLock?'View match':'Join match';
-    return `<a class="mcard mc-simple" href="/matches/${esc(m.id)}"><div class="mc-head"><b class="mc-title">${esc(matchTitle(m))}</b>${mismatch?`<span class="mc-warn" title="The creator prefers ${esc(m.platformPreference==='pc'?'PC':'mobile')} players">${m.strictPlatformLock?'Not your platform':'Platform warning'}</span>`:''}</div><div class="mc-tags">${enabledGames(db).length>1?`<span>${esc(gameName(db,m.gameId))}</span>`:''}<span>${esc(m.region)}</span><span>${esc(plat)}</span></div><div class="mc-tiles"><div class="mc-tile"><small>FIRST TO</small><b>${MR_ICONS.flag}${esc(m.firstToLabel||String(Number(m.firstTo||5)))}</b></div>${timeTile}</div><div class="mc-money">${m.free?`<span><small>ENTRY FEE</small><b>Free</b></span><span class="mc-arrow" aria-hidden="true">→</span><span class="mc-prize"><small>PRIZE</small><b>Rank only</b></span>`:`<span><small>ENTRY FEE</small><b>${base.tokenIcon('small')}${tokenNumber(m.entryCents)}</b></span><span class="mc-arrow" aria-hidden="true">→</span><span class="mc-prize"><small>PRIZE</small><b>${crown}${tokenNumber(win)}</b></span>`}</div><span class="mc-join">${cta}</span></a>`;
+    const price=m.free?`<span><small>ENTRY FEE</small><b>Free</b></span><span class="mc-arrow" aria-hidden="true">→</span><span class="mc-prize"><small>PRIZE</small><b>Rank only</b></span>`:`<span><small>ENTRY FEE</small><b>${base.tokenIcon('small')}${tokenNumber(m.entryCents)}</b></span><span class="mc-arrow" aria-hidden="true">→</span><span class="mc-prize"><small>PRIZE</small><b>${LM.crown}${tokenNumber(win)}</b></span>`;
+    return `<a class="mcard mc-simple lm-card" href="/matches/${esc(m.id)}"><div class="mc-head"><b class="mc-title">${esc(title)}</b>${badge}<span class="lm-game" title="Roblox">${base.brandIcon('roblox')}</span></div><div class="mc-tags"><span>${esc(m.region)}</span>${enabledGames(db).length>1?`<span>${esc(gameName(db,m.gameId))}</span>`:''}<span class="v">First to ${ft}</span>${mismatch?`<span class="mc-warn" title="The creator prefers ${esc(m.platformPreference==='pc'?'PC':'mobile')} players">${m.strictPlatformLock?'Not your platform':'Platform warning'}</span>`:''}</div><div class="mc-tiles"><div class="mc-tile"><small>FIRST TO</small><b>${MR_ICONS.flag}${ft}</b></div>${timeTile}</div><div class="mc-money">${price}</div><span class="mc-join${tab==='ongoing'?' watch':''}">${cta}</span></a>`;
   };
-  const tabHref=(next)=>`/matches?tab=${next}${mode?'&mode='+encodeURIComponent(mode):''}${region?'&region='+encodeURIComponent(region):''}${platform?'&platform='+encodeURIComponent(platform):''}${entry?'&entry='+encodeURIComponent(entry):''}`;
-  return base.layout({title:'Matches',user,active:'matches',body:`<main class="app-shell live-matches-shell">${notice(message)}
-    <section class="page-head matches-page-head"><div><div class="eyebrow">PLAY NOW</div><h1>Live Matches</h1><p class="muted">Browse open challenges or follow public matches already underway.</p></div><div class="page-head-actions"><form method="post" action="/matches/quick"><button class="secondary" type="submit">Quick Match</button></form><a class="button secondary" href="/matches/code">Join by code</a><a class="button primary" href="/matches/create">+ Create match</a></div></section>
-    <div class="live-match-tabs"><a class="${tab==='available'?'active':''}" href="${tabHref('available')}">Available <span>${availableAll.length}</span></a><a class="${tab==='ongoing'?'active':''}" href="${tabHref('ongoing')}">Ongoing <span>${ongoingAll.length}</span></a></div>
-    <form class="filter-bar" method="get" action="/matches"><input type="hidden" name="tab" value="${tab}">${enabledGames(db).length>1?`<select name="game" aria-label="Game"><option value="">All games</option>${enabledGames(db).map(g=>`<option value="${esc(g.id)}" ${game===g.id?'selected':''}>${esc(g.name)}</option>`).join('')}</select>`:''}<select name="mode" aria-label="Mode"><option value="">All modes</option>${db.settings.modes.map(x=>`<option value="${esc(x)}" ${mode===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="region" aria-label="Region"><option value="">All regions</option>${db.settings.regions.map(x=>`<option value="${esc(x)}" ${region===x?'selected':''}>${esc(x)}</option>`).join('')}</select><select name="platform" aria-label="Platform"><option value="">All platforms</option><option value="pc" ${platform==='pc'?'selected':''}>PC</option><option value="mobile" ${platform==='mobile'?'selected':''}>Mobile</option><option value="both" ${platform==='both'?'selected':''}>Both</option></select><select name="entry" aria-label="Entry size"><option value="">Any entry</option><option value="low" ${entry==='low'?'selected':''}>Up to 1 Token</option><option value="mid" ${entry==='mid'?'selected':''}>1 – 5 Tokens</option><option value="high" ${entry==='high'?'selected':''}>More than 5 Tokens</option></select><button class="secondary" type="submit">Save & apply</button><a class="filter-clear" href="/matches?reset=1&tab=${tab}">Reset</a></form>
-    <div class="section-title compact"><h2>${tab==='ongoing'?'Ongoing matches':'Available matches'} <span class="count-badge">${shown.length}</span></h2><span class="field-note">${tab==='ongoing'?'Ready checks, active games and staff reviews':'Your filters are remembered.'}</span></div>
-    ${shown.length?`<section class="mcard-grid">${shown.map(card).join('')}</section>`:`<section class="panel empty-state"><b>${tab==='ongoing'?'No ongoing public matches right now.':'No public matches fit these filters.'}</b><span>${tab==='ongoing'?'Matches appear here as soon as a ready check begins.':'Try another filter, join by code, use Quick Match, or create a match.'}</span></section>`}
-    ${recent.length?`<div class="section-title"><h2>Recent opponents</h2><span class="field-note">Your private markers are visible only to you.</span><form class="recent-clear" method="post" action="/recent-opponents/clear" data-confirm="Clear your recent opponents list? Your match history stays." data-confirm-title="Clear recent opponents?" data-confirm-label="Clear"><button class="link-btn" type="submit">Clear</button></form></div><section class="opponent-grid">${recent.map(x=>`<a class="opponent-card" href="/players/${encodeURIComponent(x.player.username)}">${avatar(x.player,'md')}<span><b>@${esc(x.player.username)}</b><small>Last played ${base.localTime(x.match.settledAt||x.match.createdAt,'relative')}</small></span>${x.marker?'<em class="tag marked">★ Marked</em>':''}</a>`).join('')}</section>`:''}
-    <div class="section-title"><div><div class="eyebrow">YOU</div><h2>Your last 5 matches</h2></div><a href="/history">Full match history →</a></div><section class="panel match-rows">${mine.length?mine.map(m=>matchRow(db,m,user)).join(''):'<div class="empty-state"><b>You have not played yet.</b><span>Join an open match above or create your own.</span></div>'}</section>
+  // Every link and drop-down carries all the current filters, so changing one keeps the others.
+  const current={tab,game,mode,region,platform,entry,sort};
+  const href=(change)=>{const q=new URLSearchParams();for(const [k,v] of Object.entries({...current,...change}))q.set(k,v||'');return '/matches?'+q.toString();};
+  const tabLink=(key,label,count)=>`<a class="${tab===key?'active':''}" href="${href({tab:key})}"${tab===key?' aria-current="page"':''}>${label} <span>${count}</span></a>`;
+  const opt=(value,label,sel)=>`<option value="${esc(value)}" ${sel===value?'selected':''}>${esc(label)}</option>`;
+  const dd=(icon,name,label,options)=>`<span class="lm-dd">${icon}<select name="${name}" aria-label="${label}" data-autosubmit>${options}</select></span>`;
+  const games=enabledGames(db);
+  const bar=`<div class="lm-bar"><nav class="live-match-tabs" aria-label="Match lists">${tabLink('available','Available',availableAll.length)}${tabLink('ongoing','Ongoing',ongoingAll.length)}</nav><span class="lm-sep" aria-hidden="true"></span>
+    <div class="lm-strip"><div class="lm-regions" role="group" aria-label="Region"><span class="lm-label">REGION</span><a class="lm-pill ${region?'':'on'}" href="${href({region:''})}">All</a>${db.settings.regions.map(r=>`<a class="lm-pill ${region===r?'on':''}" href="${href({region:r})}">${esc(r)}</a>`).join('')}</div>
+    <form class="lm-dds" method="get" action="/matches"><input type="hidden" name="tab" value="${tab}"><input type="hidden" name="region" value="${esc(region)}">${games.length>1?dd(LM.layers,'game','Game',opt('','Game',game)+games.map(g=>opt(g.id,g.name,game)).join('')):`<input type="hidden" name="game" value="${esc(game)}">`}
+      ${dd(LM.pad,'platform','Platform',opt('','Platform',platform)+opt('pc','PC',platform)+opt('mobile','Mobile',platform)+opt('both','PC + Mobile',platform))}
+      ${dd(LM.layers,'mode','Mode',opt('','Mode',mode)+db.settings.modes.map(x=>opt(x,x,mode)).join(''))}
+      ${dd(LM.sliders,'entry','Entry',opt('','Entry',entry)+opt('low','Up to 1 Token',entry)+opt('mid','1 – 5 Tokens',entry)+opt('high','More than 5 Tokens',entry))}
+      ${dd(LM.sort,'sort','Sort',Object.entries(SORTS).map(([k,l])=>opt(k,'Sort: '+l,sort)).join(''))}
+      <noscript><button class="secondary" type="submit">Apply</button></noscript>${mode||region||platform||entry||game?`<a class="lm-reset" href="/matches?reset=1&tab=${tab}">Reset</a>`:''}</form></div></div>`;
+  const resultWord={won:'Victory',lost:'Defeat'};
+  const lastRow=m=>{
+    const o=matchOutcomeFor(db,m,user.id),t=tournamentRowResult(db,m,user.id,o);
+    const amt=(c)=>o.cash?usd(c):tokenNumber(c);
+    const amount=t?t.amount:o.finished?(o.net>0?'+'+amt(o.net):o.net<0?'−'+amt(-o.net):'±0'):(o.net<0?amt(-o.net)+' locked':'');
+    const cls=t?t.cls:o.net>0&&o.finished?'up':o.net<0&&o.finished?'down':'';
+    const word=resultWord[o.key]||(o.key==='refunded'?(m.status==='no_contest'?'No contest':'Cancelled'):o.tag);
+    const side=o.key==='refunded'?'<span class="lm-row-pill">Refunded</span>':`<span class="lm-row-view">${o.finished?'View':'Open'}</span>`;
+    return `<a class="lm-row outcome-${o.key}" href="/matches/${esc(m.id)}"><span class="lm-row-mode">${esc(String(m.mode||'1v1'))}</span><span class="lm-row-main"><b class="${o.key}">${esc(word)}</b><small>${esc(m.region)} · ${o.cash?usd(m.entryCents):tokenNumber(m.entryCents)+' Token'} entry · ${base.localTime(m.settledAt||m.cancelledAt||m.createdAt,'short')}</small></span>${side}<span class="lm-row-net ${cls}">${amount}</span></a>`;
+  };
+  const opponents=recent.length?`<section class="lm-panel lm-opponents"><div class="lm-panel-head"><h2>Recent opponents</h2><small>Your private markers are visible only to you.</small><form class="recent-clear" method="post" action="/recent-opponents/clear" data-confirm="Clear your recent opponents list? Your match history stays." data-confirm-title="Clear recent opponents?" data-confirm-label="Clear"><button class="link-btn" type="submit">Clear</button></form></div><div class="opponent-grid">${recent.map(x=>`<a class="opponent-card" href="/players/${encodeURIComponent(x.player.username)}">${avatar(x.player,'md')}<span><b>@${esc(x.player.username)}</b><small>${x.marker?'<em class="private-marker">★ Marked</em>':'Last played'}</small><small>${base.localTime(x.match.settledAt||x.match.createdAt,'relative')}</small></span></a>`).join('')}</div></section>`:'';
+  const lastFive=`<section class="lm-panel lm-last"><div class="lm-panel-head"><h2>Your last 5 matches</h2><a href="/history">Full match history →</a></div><div class="lm-rows">${mine.length?mine.map(lastRow).join(''):'<div class="empty-state"><b>You have not played yet.</b><span>Join an open match above or create your own.</span></div>'}</div></section>`;
+  return base.layout({title:'Matches',user,active:'matches',body:`<main class="app-shell live-matches-shell lm-v2">${notice(message)}
+    <section class="page-head matches-page-head"><div><div class="eyebrow">PLAY NOW</div><h1>Live Matches</h1><p class="muted">Browse open challenges or follow public matches already underway.</p></div><div class="page-head-actions"><form method="post" action="/matches/quick"><button class="secondary lm-head-btn" type="submit">${LM.bolt}Quick Match</button></form><a class="button secondary lm-head-btn" href="/matches/code">${LM.link}Join by code</a><a class="button primary lm-head-btn lm-create" href="/matches/create">${LM.plus}Create match</a></div></section>
+    ${bar}
+    ${listed.length?`<section class="mcard-grid lm-grid" aria-label="${tab==='ongoing'?'Ongoing matches':'Available matches'}">${listed.map(card).join('')}</section>`:`<section class="panel empty-state"><b>${tab==='ongoing'?'No ongoing public matches right now.':'No public matches fit these filters.'}</b><span>${tab==='ongoing'?'Matches appear here as soon as a ready check begins.':'Try another filter, join by code, use Quick Match, or create a match.'}</span></section>`}
+    <div class="lm-bottom${opponents?'':' single'}">${opponents}${lastFive}</div>
   </main>`});
 }
 function participantForView(match,userId){return matchPlayerIds(match).includes(userId);}
