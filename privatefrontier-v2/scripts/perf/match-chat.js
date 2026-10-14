@@ -13,7 +13,7 @@
 //     room's main column scrolls;
 //   - when the opponent joins, the host's open room plays the sound once, and never again after the
 //     reload that follows or a refresh; a watcher's room has no sound;
-//   - when both players are Ready, the chat shows one "Match started" banner, also after a refresh.
+//   - when both players are Ready, the chat shows one start banner, also after a refresh.
 // Needs playwright-core and a Chromium (PW_CHROMIUM or /opt/pw-browsers).
 //   node scripts/perf/match-chat.js
 const fs = require('fs');
@@ -116,7 +116,7 @@ const check = async (name, fn) => { await fn(); checks++; };
   } finally {
     await browser.close();
   }
-  console.log('match chat check passed (' + checks + ' checks: chat dock open by default, collapse, reopen, per match; join sound silent until used, one-time joins, watchers and other pages silent; the real room: dock, rail, phone bar, fixed chat, one join sound, one Match started banner)');
+  console.log('match chat check passed (' + checks + ' checks: chat dock open by default, collapse, reopen, per match; join sound silent until used, one-time joins, watchers and other pages silent; the real room: dock, rail, phone bar, fixed chat, one join sound, one start banner)');
 })().catch((err) => { console.error('match chat check FAILED:', err.stack || err.message); process.exit(1); });
 async function realRoom(browser) {
   const box = sandbox('pf-matchchat-');
@@ -196,19 +196,20 @@ async function realRoom(browser) {
     await watcher.page.goto(base + '/matches/' + matchId);
     await check('a watcher\'s room has no join sound', async () => assert.equal(await watcher.page.evaluate(() => document.querySelector('[data-chat-dock]')?.hasAttribute('data-join-sound')), false));
 
-    // Both Ready: one "Match started" banner.
+    // Both Ready: one start banner.
     for (const tab of [hostTab, rival]) {
       await tab.page.goto(base + '/matches/' + matchId);
       await tab.page.click('form[action$="/ready"] button[type=submit]');
       await tab.page.waitForLoadState('load');
     }
     await check('the match started', async () => { const m = read(); assert.equal(m.status, 'active'); assert.equal(m.events.filter((e) => e.type === 'started').length, 1); });
-    const banners = (p) => p.evaluate(() => [...document.querySelectorAll('.match-system-event.start')].map((e) => e.querySelector('b')?.textContent));
+    const START = "The match has started. You have 7 minutes to join the host's Roblox server. Failure to join within this period may result in a forfeit after staff review.";
+    const banners = (p) => p.evaluate(() => [...document.querySelectorAll('.match-system-event.start')].map((e) => e.querySelector('p')?.textContent));
     await page.goto(base + '/matches/' + matchId);
-    await check('the chat shows one "Match started" banner', async () => assert.deepEqual(await banners(page), ['Match started']));
+    await check('the chat shows one start banner with the owner\'s wording', async () => assert.deepEqual(await banners(page), [START]));
     await page.waitForTimeout(3000);
     await page.reload();
-    await check('still one after the live updates and a refresh', async () => { assert.deepEqual(await banners(page), ['Match started']); assert.equal(read().events.filter((e) => e.type === 'started').length, 1); });
+    await check('still one after the live updates and a refresh', async () => { assert.deepEqual(await banners(page), [START]); assert.equal(read().events.filter((e) => e.type === 'started').length, 1); });
     await check('no page errors in the rooms', async () => assert.deepEqual([...hostTab.errors, ...rival.errors, ...watcher.errors], []));
     for (const t of [hostTab, rival, watcher]) await t.ctx.close();
   } finally {

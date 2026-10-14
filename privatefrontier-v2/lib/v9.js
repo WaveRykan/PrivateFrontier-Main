@@ -1936,7 +1936,7 @@ async function handle(ctx){
     const required=matchPlayerIds(m);
     if(required.length>=2&&required.every(uid=>m.readyUserIds.includes(uid))){
       m.status='active';m.startedAt=now();m.resultAvailableAt=new Date(Date.now()+Number(db.settings.resultDelaySeconds||120)*1000).toISOString();m.resultSubmissionDeadlineAt=null;
-      addSystem(m,'Every rostered player is ready. Match started. Results unlock in 2 minutes.','started');
+      addSystem(m,disputes.START_MESSAGE,'started');
       for(const uid of required)notify(db,uid,'match_started','Match started','Victory and Defeat unlock after 2 minutes. Each team host reports the result.','/matches/'+m.id);
     }
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='active'?'Everyone ready. Match started.':'Ready submitted.')),true;

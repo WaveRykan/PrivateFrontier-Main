@@ -7280,7 +7280,8 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .apl-log{margin:12px 0 0}
 .apl-log ol{margin:8px 0 0;padding-left:20px;font-size:13px}
 
-/* ===================================================================   Match room and Create Match, Elite-style layout (owner choices, October 2026)
+/* ==========================================================================
+   Match room and Create Match, Elite-style layout (owner choices, October 2026)
    Top: centered title with one row of compact info chips and the recording tip under them.
    Middle: both teams side by side, then the status text, then Host server / Rules full width.
    Bottom: one action bar pinned to the bottom of the match column (sticky inside the column
@@ -7327,7 +7328,7 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 }
 /* Create Match: the same two columns, a little tighter. */
 .cm-page .cm-row{padding-top:8px;padding-bottom:8px}
-=======
+
 /* Match chat dock (October 2026, owner request): the chat sits on the right of the match room,
    open when the room opens. The arrow (data-chat-toggle, public/app.js) folds it into a slim rail
    on the right and opens it again; below 1100px, where the chat sits under the room, it folds into
@@ -7362,10 +7363,10 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 /* The start of play stands out in the chat (written once by the server when the match starts). */
 .match-system-event.start{background:rgba(52,232,158,.08);border:1px solid rgba(52,232,158,.35)}
 .match-system-event.start>span{color:#34e89e}
-.match-system-event.start b{display:block;margin-bottom:2px;color:#34e89e;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}
+.match-system-event.start p{color:var(--ink)}
 
-/* Sidebar spacing (October 2026, owner request): only the gaps between entries and between the
-   sections grow; every button keeps its size. The extra space follows the screen height, so a
-   laptop screen keeps today's spacing (and its sidebar needs no more scrolling) while a tall screen
-   gets room to breathe. */
-.sidebar-section{display:flex;flex-direction:column;gap:clamp(0px,calc((100vh - 860px) / 32),7px);margin-bottom:clamp(16px,calc((100vh - 760px) / 14),26px)}
+/* Sidebar spacing (October 2026, owner request): a more compact menu. Only the gaps shrink (between
+   sections, under each heading, between entries); every button keeps its size. */
+.sidebar-nav{gap:0}
+.sidebar-section{margin-bottom:10px}
+.sidebar-section small{padding-bottom:4px}
