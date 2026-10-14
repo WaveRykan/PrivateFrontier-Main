@@ -7709,3 +7709,9 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .mr-v3 .mr-status.card .notice-info,.mr-v3 .mr-status.card .success,.mr-v3 .mr-status.card .error{font-size:13px;line-height:1.45;padding:9px 11px}
 .mr-v3 .mr-status.card .proof-status span{font-size:12.5px;padding:7px 9px}
 .mr-v3 .mr-status.card .match-outcome-card b{font-size:18px}
+/* Phones: the right column is one row in the stack (never spans the steps and teams rows). */
+@media (max-width:900px){
+  .mr-v3 .mr-board .mr-side{grid-row:auto}
+  .mr.mr-v3 .mr-details>.mr-tile.share{grid-column:span 2!important}
+  .mr.mr-v3 .mr-details>.mr-tile.staff{grid-column:1/-1!important}
+}

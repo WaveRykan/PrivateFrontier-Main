@@ -614,6 +614,13 @@ function seed() {
   assert.equal(identity.maskText(db,m,a,'@Bravo is ready.'),'@Opponent is ready.');
   const page=v9html.matchPage(db,a,m,'');
   assert.ok(!page.includes('Bravo'),'the match room never prints the hidden name');
+  // Chat faces (review, October 2026): keyed like /live, so the hidden player's real ID is not in
+  // the page, and a player who joined and left before the start shows "?", never their initials.
+  assert.ok(!page.includes('"'+b.id+'"'),'the chat faces never carry a hidden player\'s real ID');
+  m.formerJoinerIds=[c.id];m.chat=[{id:'mch_left',userId:c.id,content:'hi',createdAt:new Date().toISOString()}];
+  const withLeaver=v9html.matchPage(db,a,m,'');
+  assert.ok(!/<span class="avatar sm"><span>CH<\/span>/.test(withLeaver)&&/match-chat-message[^"]*"><span class="avatar sm mr-hidden-avatar"><span>\?<\/span><\/span><b>Opponent/.test(withLeaver),'a player who left before the start is "?" in the chat, not their initials');
+  m.formerJoinerIds=[];m.chat=[];
   m.startedAt=new Date().toISOString();m.status='active';
   assert.ok(!identity.isHidden(db,m,a,b.id),'names show once both sides are ready');
   db.settings.hideOpponentNames=false;m.startedAt=null;
