@@ -157,6 +157,13 @@ const { chromium, exe } = require('./browser')('frontend check');
       el.remove(); return out;
     });
     expect(/18px/.test(neon.shadow) && neon.animation === 'none' && neon.layers.every((c) => c === 'none' || c === 'normal'), 'the Neon Pulse border must keep its steady 18 px glow with nothing animating: ' + JSON.stringify(neon));
+    // One avatar border look everywhere: the ring and glow scale with the avatar's size (small
+    // chat and match-room avatars like the top-right pill, the big profile one in proportion).
+    const rings = await page.evaluate(() => Object.fromEntries(['sm', 'md', 'xl'].map((size) => {
+      const el = document.createElement('span'); el.className = 'avatar ' + size + ' avatar-border-cyan'; document.querySelector('main').appendChild(el);
+      const shadow = getComputedStyle(el).boxShadow; el.remove(); return [size, (shadow.match(/0px 0px 0px ([\d.]+)px/) || [])[1]];
+    })));
+    expect(rings.sm === '2.16' && rings.md === '2.4' && rings.xl === '3.6', 'avatar borders must scale with the avatar size (3px ring x .72 / .8 / 1.2): ' + JSON.stringify(rings));
     expect(errors.length === 0, 'player page errors: ' + errors.join('; '));
     await ctx.close();
 

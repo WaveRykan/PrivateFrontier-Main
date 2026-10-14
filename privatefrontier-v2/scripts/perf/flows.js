@@ -174,7 +174,7 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
     const base = 'http://127.0.0.1:' + port;
     const server = await startServer(box.dir, port, { TOKENBLOX_SANDBOX: '1', TESTPAY_WEBHOOK_SECRET: 'flows-check-secret-0123456789abcdef', PF_TEST_NO_COOLDOWNS: '1' });
     try {
-      for (const [name, device] of [['desktop', { viewport: { width: 1440, height: 900 } }], ['laptop', { viewport: { width: 1280, height: 720 } }], ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]]) {
+      for (const [name, device] of [['desktop', { viewport: { width: 1440, height: 900 } }], ['laptop', { viewport: { width: 1280, height: 720 } }], ['tablet', { viewport: { width: 768, height: 1024 } }], ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]]) {
         const ctx = await browser.newContext(device);
         await ctx.addCookies([{ name: 'pf_session', value: sessions.player, url: base }]);
         const page = await ctx.newPage();
@@ -183,6 +183,16 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
           const j = await page.evaluate(() => { const el = document.querySelector('.mr-join'); if (!el) return null; const btn = el.querySelector('.mr-join-btn'); const r = btn.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight, link: btn.tagName === 'A' ? btn.getAttribute('href') : null, inTop: Boolean(el.closest('.mr-join-top')) }; });
           expect(j && j.inTop && j.bottom <= j.vh && j.top >= 0, name + ': Join Server is visible without scrolling in ' + id + ': ' + JSON.stringify(j));
           if (id === ids.live1v1) expect(j && j.link === 'https://www.roblox.com/share?code=abc123def456&type=Server', name + ': Join Server opens the posted server link: ' + JSON.stringify(j));
+          // The site sidebar (with Get Tokens) stays beside the room on desktop and laptop; phones use the menu.
+          // The room, the sidebar and the chat fit without sideways scrolling or a cut-off team card.
+          const l = await page.evaluate(() => { const sb = document.querySelector('.sidebar'), r = sb && sb.getBoundingClientRect(), clipped = [...document.querySelectorAll('.mr-team, .mr-join-btn')].filter((e) => e.scrollWidth > e.clientWidth + 1).length; return { sidebar: Boolean(r && r.width > 0 && getComputedStyle(sb).display !== 'none'), getTokens: Boolean(sb && sb.querySelector('.sidebar-tokens, [href*="tokens"], [data-open-wallet], .get-tokens')) || /Get Tokens/.test(sb ? sb.textContent : ''), overflowX: document.documentElement.scrollWidth > innerWidth + 1, clipped }; });
+          if (name === 'tablet') {
+            // Worst case for the top bar beside the sidebar: a long name and a six-digit balance.
+            const t = await page.evaluate(() => { const b = document.querySelector('.user-pill b'), bal = document.querySelector('.balance-pill'); if (b) b.textContent = 'AVeryLongRobloxName_RBX'; if (bal) { const n = [...bal.childNodes].reverse().find((c) => c.nodeType === 3 && c.textContent.trim()); if (n) n.textContent = ' 123456.7 Tokens'; else bal.append(' 123456.7 Tokens'); } const r = document.querySelector('.topbar-right').getBoundingClientRect(); return { right: Math.round(r.right), vw: innerWidth, scroll: document.documentElement.scrollWidth }; });
+            expect(t.right <= t.vw && t.scroll <= t.vw + 1, name + ': the top bar fits beside the sidebar with a long name and a big balance in ' + id + ': ' + JSON.stringify(t));
+          }
+          if (name === 'phone') expect(l && !l.sidebar && !l.overflowX, name + ': phones keep the menu instead of the sidebar, no sideways scroll in ' + id + ': ' + JSON.stringify(l));
+          else expect(l && l.sidebar && l.getTokens && !l.overflowX && !l.clipped, name + ': the sidebar with Get Tokens shows beside the room, nothing cut off, no sideways scroll in ' + id + ': ' + JSON.stringify(l));
         }
         await ctx.close();
       }
@@ -196,6 +206,6 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
     console.error('TokenBlox flow check FAILED (' + problems.length + ' of ' + checks + '):\n - ' + problems.join('\n - '));
     process.exit(1);
   }
-  console.log('TokenBlox flow check passed (' + checks + ' checks: checkout Card/Crypto, refused page, USDT after Bitcoin, player view, Join Server on desktop, laptop and phone)');
+  console.log('TokenBlox flow check passed (' + checks + ' checks: checkout Card/Crypto, refused page, USDT after Bitcoin, player view, Join Server and the sidebar on desktop, laptop, tablet and phone)');
   process.exit(0);
 })().catch((e) => { console.error('TokenBlox flow check FAILED:', e); process.exit(1); });
