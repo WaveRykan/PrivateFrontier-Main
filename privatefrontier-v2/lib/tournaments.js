@@ -1559,6 +1559,7 @@ function completeTournament(db, tournament, championEntrantId, reason = 'Bracket
   if (tournament.status === 'completed') return false;
   const champion = entrantRecord(tournament, championEntrantId);
   if (!champion) return false;
+  require('./store').markCritical('tournament result');
   champion.status = 'champion';
   champion.placement = 1;
   tournament.status = 'completed';
@@ -2660,6 +2661,7 @@ function cancelTournament(db, tournament, reason, actorUserId = null) {
   if (tournament.status === 'completed' || tournament.status === 'cancelled') return { error: 'Tournament is already closed.' };
   const cleanReason = String(reason || '').trim().slice(0, 300);
   if (cleanReason.length < 5) return { error: 'Provide a cancellation reason of at least 5 characters.' };
+  require('./store').markCritical('tournament cancelled');
   tournament.status = 'cancelled';
   tournament.cancelledAt = now();
   tournament.cancelReason = cleanReason;

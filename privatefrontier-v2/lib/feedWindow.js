@@ -31,9 +31,13 @@ function feedWindow(events, chat, { endEv = events.length, endCh = chat.length, 
 // Changes when names may be shown differently: the hidden players (the match starting reveals
 // them), file access, and the players' current usernames. The page and /live use the same key, so
 // a feed rendered before the match started is redrawn with real names after it.
+// It also changes with every server start: the /live cursors are positions in the lists, and after
+// a restart (a crash can undo the newest lines, then new lines take their positions) an open room
+// must redraw once instead of keeping a line that is gone and missing the one that replaced it.
+const BOOT_ID = crypto.randomBytes(6).toString('hex');
 function viewKey(match, hiddenIds, fileViewer, usernameOf) {
   const players = [...new Set([...(match.creatorPlayerIds || []), ...(match.joinerPlayerIds || []), match.creatorId, match.joinerId, ...(match.formerJoinerIds || [])])].filter(Boolean).sort();
-  return crypto.createHash('sha1').update(JSON.stringify([[...hiddenIds].sort(), Boolean(fileViewer), players.map((uid) => usernameOf(uid) || '')])).digest('hex').slice(0, 12);
+  return crypto.createHash('sha1').update(JSON.stringify([BOOT_ID, [...hiddenIds].sort(), Boolean(fileViewer), players.map((uid) => usernameOf(uid) || '')])).digest('hex').slice(0, 12);
 }
 
 module.exports = { feedWindow, viewKey };

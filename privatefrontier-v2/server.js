@@ -229,7 +229,7 @@ function requireUser(req, res, db) {
   const residenceSet = require('./lib/countries').autoResidence(auth.user, req, db);
   decorateViewer(db, auth.user);
   const session = auth.session;
-  let sessionChanged = false;
+  let sessionChanged = false, renewedHere = false;
   if (session) {
     const last = new Date(session.lastSeenAt || session.createdAt || 0).getTime();
     if (!Number.isFinite(last) || Date.now() - last > 5 * 60 * 1000) {
@@ -240,12 +240,15 @@ function requireUser(req, res, db) {
     // play in), which keeps a staff session alive (lib/auth.js). Players are never signed out for
     // inactivity: any visit renews their session, and its cookie with it (at most once a day).
     if (countsAsPresence(req, auth.user, db) && markPresent(session)) sessionChanged = true;
-    if (renewSession(session, auth.user)) { sessionChanged = true; renewSessionCookie(res, auth); }
+    if (renewSession(session, auth.user)) { sessionChanged = renewedHere = true; renewSessionCookie(res, auth); }
   }
   // A new sign-in address is saved at once (bans and shared-connection checks rely on it; it is
-  // rare). "Last seen" only rides on the next save, at most a few seconds later (saveSoon).
+  // rare). "Last seen" and presence ride on the next save, at most PRESENCE_SAVE_MS later (owner
+  // decision: a crash may lose up to that much of them); a renewed session, a new country or
+  // residence within the usual 10 s.
   if (ipChanged) saveDb(db);
-  else if (sessionChanged || placeChanged || residenceSet) require('./lib/store').saveSoon();
+  else if (renewedHere || placeChanged || residenceSet) require('./lib/store').saveSoon();
+  else if (sessionChanged) require('./lib/store').saveSoon(require('./lib/store').PRESENCE_SAVE_MS);
   return auth;
 }
 
@@ -832,7 +835,7 @@ async function handler(req, res) {
     // socket address alone would show the details to everyone.
     const visitor = security.clientIp(req);
     const fromInside = Boolean(visitor) && security.isPrivateAddress(visitor) && !req.headers['x-forwarded-for'] && !req.headers['cf-connecting-ip'];
-    return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength(), inFlight, admitted: postsAdmitted, abandoned: abandonedPosts, stoppedActions: security.abandonedCount(), actionMs: Math.round(actionMsAvg), rssMb: Math.round(process.memoryUsage().rss / 1048576), saves: require('./lib/store').saveStats(), slowRoutes: slowRoutes(5) } : { ok: true });
+    return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength(), inFlight, admitted: postsAdmitted, abandoned: abandonedPosts, stoppedActions: security.abandonedCount(), actionMs: Math.round(actionMsAvg), rssMb: Math.round(process.memoryUsage().rss / 1048576), saves: require('./lib/store').saveStats(), groupCommit: require('./lib/store').gcState(), slowRoutes: slowRoutes(5) } : { ok: true });
   }
 
   // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click. Refused
@@ -2036,7 +2039,8 @@ async function handler(req, res) {
     if (!session) return sendJson(res, 401, { ok: false });
     const present = markPresent(session), renewed = renewSession(session, auth.user);
     if (renewed) renewSessionCookie(res, auth);
-    if (present || renewed) require('./lib/store').saveSoon();
+    if (renewed) require('./lib/store').saveSoon();
+    else if (present) require('./lib/store').saveSoon(require('./lib/store').PRESENCE_SAVE_MS);
     return sendJson(res, 200, { ok: true });
   }
 
@@ -3198,6 +3202,7 @@ function withIdempotency(req, res, run) {
   const seen = idemSeen.get(id);
   if (seen && Date.now() - seen.at < 10 * 60000 && seen.location) return redirect(res, seen.location);
   idemSeen.set(id, { at: Date.now(), location: null });
+  res.pfIdemId = id; // forgotten again if a held answer turns into "try again" (holdAnswer)
   const writeHead = res.writeHead;
   res.writeHead = function (status, ...rest) {
     const headers = rest.find((x) => x && typeof x === 'object') || {};
@@ -3236,6 +3241,12 @@ async function frontDoor(req, res) {
   }
 
   if (req.method !== 'POST') {
+    // TokenBlox Bot acts in Discord on what it reads (support rooms, DMs, unbans), so with group
+    // commit it only ever reads data that is already on disk.
+    const store = require('./lib/store');
+    if (store.groupCommitOn() && String(req.url || '').startsWith('/api/bot/')) {
+      try { await store.whenDurable(store.pendingGeneration()); } catch { return sendJson(res, 503, { message: 'Try again in a moment.' }, { 'Retry-After': '2' }); }
+    }
     // Preview as role: the owner's page views run on a private copy of the data and can save
     // nothing (lib/store.js runReadOnly). Every POST in a preview is refused in handler().
     if (previewing(req)) return require('./lib/store').runReadOnly(() => handler(req, res));
@@ -3298,6 +3309,14 @@ async function frontDoor(req, res) {
   return security.serialize(async () => {
     if (clientGone) { abandonedPosts++; return; }
     const startedAt = Date.now();
+    const store = require('./lib/store');
+    if (store.groupCommitOn()) {
+      // Group commit (lib/store.js): every action's answer waits until what it changed, and
+      // everything it could have seen, is on disk. Only the low-risk actions listed below may
+      // share one write; anything else saves at once as before.
+      holdAnswer(req, res, security.currentTask());
+      if (!isBot && GROUP_COMMIT_ROUTES.some((r) => r.test(pathname))) store.beginDeferrable(security.currentTask(), loadDb());
+    }
     try {
       await withIdempotency(req, res, () => handler(req, res));
     } catch (err) {
@@ -3313,9 +3332,61 @@ async function frontDoor(req, res) {
 // The answer to an action the one-at-a-time lock stopped (nothing it changed was saved).
 const TOO_LONG = 'This action took too long and was stopped. Nothing it changed was saved; please try again.';
 function answerTooLong(req, res) {
+  if (res.pfReleaseHold) res.pfReleaseHold();
   if (res.headersSent) { try { res.end(); } catch {} return; }
   if (String(req.url || '').startsWith('/api/')) return sendJson(res, 503, { message: TOO_LONG });
   send(res, 503, views.errorPage({ status: 503, title: 'That took too long', message: TOO_LONG }));
+}
+// Group commit (owner decision, October 2026): the only actions whose save may be shared with
+// other actions. All are low-risk and can simply be repeated: a chat line or sticker, Ready,
+// creating or joining a match, read marks, profile looks and personal settings. Any of them that
+// moves Tokens or money (a Token-entry match locks the entry), decides a match or touches staff
+// decisions still saves at once (lib/store.js markCritical and the critical-list check).
+// Results, reports, the shop, wallet, withdrawals, tips, gift cards, support, appeals, bans,
+// roles and every staff page are deliberately not listed.
+const GROUP_COMMIT_ROUTES = [
+  /^\/matches\/mat_[a-f0-9]+\/(chat|sticker|ready|join)$/,
+  /^\/matches\/(create|quick)$/,
+  /^\/notifications\/(read-all|ntf_[a-f0-9]+\/read)$/,
+  /^\/profile\/customize$/,
+  /^\/(guide\/dismiss|recent-opponents\/clear)$/,
+  /^\/settings\/(notifications|streamer)$/,
+];
+// Holds an action's answer (status, headers, body) until the write that covers it is on disk.
+// If that write fails, or an action in the same batch failed and its changes were dropped, the
+// player gets "try again" (503) instead, and the form key is forgotten so the retry runs anew:
+// nobody is ever told an action succeeded that was not saved.
+function holdAnswer(req, res, task) {
+  const store = require('./lib/store');
+  const real = { writeHead: res.writeHead, write: res.write, end: res.end };
+  const queued = [];
+  let ended = false;
+  const restore = () => { res.writeHead = real.writeHead; res.write = real.write; res.end = real.end; res.pfReleaseHold = null; };
+  res.writeHead = function (...args) { if (!ended) queued.push(['writeHead', args]); return res; };
+  res.write = function (...args) { if (!ended) queued.push(['write', args]); return true; };
+  res.end = function (...args) {
+    if (ended) return res;
+    ended = true;
+    queued.push(['end', args]);
+    const gen = Math.max(task?.needGen || 0, store.pendingGeneration());
+    store.whenDurable(gen).then(() => {
+      if (!res.pfReleaseHold) return;
+      restore();
+      for (const [method, a] of queued) real[method].apply(res, a);
+    }, () => {
+      if (!res.pfReleaseHold) return;
+      restore();
+      if (res.pfIdemId) idemSeen.delete(res.pfIdemId);
+      // Nothing of the held answer goes out: no redirect, cookie or download of a success.
+      for (const h of ['location', 'set-cookie', 'content-type', 'content-length', 'content-disposition', 'content-encoding']) res.removeHeader(h);
+      const message = 'This action could not be saved, so it did not happen. Please try again.';
+      if (String(req.url || '').startsWith('/api/')) return sendJson(res, 503, { message }, { 'Retry-After': '1' });
+      send(res, 503, views.errorPage({ status: 503, title: 'Please try again', message }), { 'Retry-After': '1' });
+    });
+    return res;
+  };
+  // An answer sent outside the normal path (the lock stopped the action) goes out directly.
+  res.pfReleaseHold = restore;
 }
 const POST_QUEUE_MAX = 300, POST_WAIT_MAX_MS = 25000, POSTS_PER_CLIENT = 10, BOT_POSTS_PER_CLIENT = 50, UPLOADS_PER_CLIENT = 2;
 const postsInFlight = new Map();
@@ -3597,10 +3668,12 @@ function runTickJobs() {
   let changed = false;
   // Security events of refused requests waiting for saveSoon are saved first: a job failing for
   // the first time drops everything unsaved (discardUncommitted below), and they must not go with
-  // it. Last seen, presence, read marks and session renewals wait for their own save (10 s):
+  // it. Last seen, presence, read marks and session renewals wait for their own save (10 s, presence 45 s):
   // saving them here wrote the whole database every 5 s once a dozen players were online
   // (performance, October 2026). Nothing waiting: no extra save.
-  if (store.saveSoonMustKeep()) saveDb(db);
+  // Group commit: low-risk actions still waiting for their write are saved before the jobs run
+  // (jobs talk to Discord and payment providers, and a failing job must not drop them).
+  if (store.saveSoonMustKeep() || store.gcState().pending) saveDb(db);
   for (let i = 0; i < TICK_JOBS.length; i++) {
     const [name, job] = TICK_JOBS[i];
     const failing = tickFailures.get(name);

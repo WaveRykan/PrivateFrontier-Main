@@ -608,10 +608,93 @@ function saveStats() {
   return { recent: list.length, avgMs: Math.round(avg), maxMs: Math.round(list.length ? Math.max(...list) : 0) };
 }
 
+// ===== Group commit (owner decision, October 2026; switch PF_GROUP_COMMIT=1, off by default) =====
+// Low-risk player actions (chat, stickers, Ready, creating or joining a free match, read marks,
+// profile looks; server.js GROUP_COMMIT_ROUTES) no longer each write the whole file. Their save
+// is recorded as "in memory" (pendingGen) and ONE write is queued behind the actions already
+// waiting; that write covers all of them. Each player's answer is held until the write that
+// covers everything their action could have seen is on disk (server.js holdAnswer), so nobody is
+// told "done" for something a crash could still undo. If that write fails, every held player gets
+// "try again" (503), never a success.
+// Everything else saves exactly as before, at once and durably, before anyone is answered: every
+// action that is not on the list, and any listed action that moved Tokens, money, a match result,
+// a ban or anything staff decide (markCritical below, plus a cheap check of the money and staff
+// lists in case a new code path forgets to mark itself). Such a save also writes whatever low-risk
+// changes were waiting. Ticks, payout jobs, provider syncs, the bot API, webhooks and page side
+// effects never defer.
+// Not with the finance PostgreSQL store (FINANCE_DATABASE_URL): it commits money per action,
+// before the batch, and the two would have to commit in one transaction first (owner decision 3).
+const GROUP_REQUESTED = process.env.PF_GROUP_COMMIT === '1';
+const GROUP = GROUP_REQUESTED && !process.env.FINANCE_DATABASE_URL;
+if (GROUP_REQUESTED && !GROUP) console.error('[group commit] PF_GROUP_COMMIT=1 is ignored while FINANCE_DATABASE_URL is set: every action saves at once.');
+// Generations count deferred saves and are never reused. A generation is durable once a write
+// covered it, or lost when an action failure or a failed write dropped it before that.
+let pendingGen = 0, durableGen = 0, settledGen = 0, flushQueued = false, batchActions = 0;
+const waiters = []; // { gen, resolve, reject }
+const lost = []; // [from, to] generations dropped before they were written (rare; capped)
+const gcStats = { writes: 0, flushes: 0, actions: 0, maxBatch: 0, dropped: 0, critical: 0 };
+function groupCommitOn() { return GROUP; }
+// What a held answer must wait for: everything changed in memory so far.
+function pendingGeneration() { return pendingGen; }
+function lostError() { return Object.assign(new Error('This action could not be saved. Please try again.'), { code: 'BATCH_DROPPED' }); }
+function whenDurable(gen) {
+  if (lost.some(([a, b]) => gen >= a && gen <= b)) return Promise.reject(lostError());
+  if (gen <= durableGen) return Promise.resolve();
+  return new Promise((resolve, reject) => waiters.push({ gen, resolve, reject }));
+}
+// Drops the low-risk changes that were only in memory (the caller drops the data itself); their
+// players, and everyone whose answer depended on them, are told to try again.
+function dropPending(reason) {
+  if (pendingGen <= settledGen) return;
+  gcStats.dropped += batchActions;
+  console.error('[group commit] ' + batchActions + ' unsaved low-risk action(s) dropped (' + reason + '); their players are told to try again');
+  lost.push([settledGen + 1, pendingGen]);
+  if (lost.length > 200) lost.shift();
+  settledGen = pendingGen; batchActions = 0;
+  for (const w of waiters.splice(0)) w.reject(lostError());
+}
+// Called by code that moves Tokens or money, decides a match or changes what staff control: the
+// running action then saves at once, durably, like every action did before group commit.
+function markCritical(reason = 'critical') {
+  const task = require('./security').currentTask();
+  if (task && !task.critical) task.critical = reason;
+}
+// Lengths of the lists only money, results and staff decisions add to. A listed action that
+// changes any of them saves at once even if the code path forgot markCritical.
+function criticalPrint(db) {
+  let s = (db.ledger || []).length + '|' + (db.adminActions || []).length + '|' + (db.bannedIps || []).length + '|' + (db.tokenPurchaseRequests || []).length + '|' + (db.giftCards || []).length + '|' + (db.banAppealCases || []).length;
+  const f = db.finance;
+  if (f && typeof f === 'object') for (const k of Object.keys(f)) if (Array.isArray(f[k])) s += '|' + k + ':' + f[k].length;
+  return s;
+}
+// server.js calls this when a listed action starts.
+function beginDeferrable(task, db) { task.deferrable = true; task.criticalPrint = criticalPrint(db); }
+function gcState() { return { on: GROUP, pending: pendingGen > settledGen, pendingGen, durableGen, waiting: waiters.length, batch: batchActions, ...gcStats }; }
+
 function saveDb(db) {
   const scope = readOnlyScope.getStore();
   if (scope) { scope.blockedSaves++; return; }
   refuseAbandoned();
+  const task = GROUP ? require('./security').currentTask() : null;
+  if (task && task.deferrable && !task.critical) {
+    if (criticalPrint(db) === task.criticalPrint) return deferSave(db, task);
+    task.critical = 'critical list changed';
+  }
+  if (task && task.critical && task.deferrable) gcStats.critical++;
+  fullSave(db);
+}
+function deferSave(db, task) {
+  liveDb = db; dataVersion++;
+  pendingGen++;
+  if (!task.needGen) batchActions++;
+  task.needGen = pendingGen;
+  if (!flushQueued) {
+    flushQueued = true;
+    require('./security').serialize(async () => { flushQueued = false; if (liveDb && pendingGen > settledGen) fullSave(liveDb); })
+      .catch((err) => console.error('[group commit] write failed:', err.message));
+  }
+}
+function fullSave(db) {
   const startedAt = process.hrtime.bigint();
   ensureDb();
   const data = normalizeDb(db);
@@ -622,8 +705,10 @@ function saveDb(db) {
   // With PostgreSQL switched on (FINANCE_DATABASE_URL), money changes are committed there
   // first; if the database refuses, nothing is written and the request's changes are dropped.
   try { require('./financeStore').commit(data); } catch (err) { discardUncommitted(); throw err; }
+  const gen = pendingGen, batch = batchActions;
   // Written without indentation: the same JSON at about half the size and write time.
-  writeDbFile(JSON.stringify(data));
+  // A failed write keeps the old file; held low-risk answers become "try again".
+  try { writeDbFile(JSON.stringify(data)); } catch (err) { if (gen > settledGen) discardUncommitted(); throw err; }
   if (APPSTORE_SHADOW) shadowCheck();
   liveDb = db;
   dataVersion++;
@@ -632,7 +717,15 @@ function saveDb(db) {
   // This save also wrote any small marks that were waiting (saveSoon).
   if (saveSoonTimer) { clearTimeout(saveSoonTimer); saveSoonTimer = null; }
   saveSoonKeep = false;
-  saveTimes.push(Number(process.hrtime.bigint() - startedAt) / 1e6);
+  gcStats.writes++;
+  const ms = Number(process.hrtime.bigint() - startedAt) / 1e6;
+  if (gen > settledGen) {
+    durableGen = settledGen = gen; batchActions -= batch;
+    gcStats.flushes++; gcStats.actions += batch; gcStats.maxBatch = Math.max(gcStats.maxBatch, batch);
+    for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].gen <= durableGen) waiters.splice(i, 1)[0].resolve();
+  }
+  // Per action: the "busy" estimate (server.js) divides the wait by the actions one write covers.
+  saveTimes.push(batch > 1 ? ms / batch : ms);
   if (saveTimes.length > 50) saveTimes.shift();
 }
 
@@ -654,6 +747,9 @@ function markNotificationsRead(db, userId, test = () => true) {
 // fails for the first time (server.js runTickJobs saves them before the jobs run); the others
 // (last seen, presence, read marks, session renewals) simply wait for their own save.
 const SAVE_SOON_MS = 10000;
+// "Last seen" and presence marks (owner decision, October 2026: up to 30–60 s may be lost in a
+// crash, never anything else).
+const PRESENCE_SAVE_MS = 45000;
 let saveSoonTimer = null, saveSoonDue = 0, saveSoonKeep = false;
 function saveSoon(delayMs = SAVE_SOON_MS, { keep = false } = {}) {
   const scope = readOnlyScope.getStore();
@@ -686,6 +782,7 @@ function discardUncommitted() {
   if (scope) { scope.db = null; return; } // a preview request only had its own copy to drop
   dataVersion++;
   shadow = null;
+  dropPending('an action failed and its changes were dropped');
   liveDb = null;
   liveDbMtimeMs = 0;
 }
@@ -725,6 +822,7 @@ const LEDGER_POOLS = ['promo', 'funded_pending', 'funded'];
 // dummy data and the tests and is refused in production.
 const LEGACY_RETURN_TYPES = new Set(['match_refund', 'match_prize', 'transfer_in', 'tip_received', 'shop_refund', 'legacy_restore', 'decision_reversal']);
 function appendLedger(db, { userId, amountCents, type, matchId = null, tournamentId = null, referralId = null, supportId = null, note = '', actorUserId = null, tipId = null, giveawayId = null, pool = 'promo', groupId = null, fundingRef = null, returnOf = null, idemKey = null, legacySeed = false }) {
+  markCritical('tokens');
   const amount = amountCents === undefined || amountCents === null ? 0 : Number(amountCents);
   if (!Number.isSafeInteger(amount) || Math.abs(amount) > LEDGER_LIMIT_CENTS) throw new Error('Ledger refused an invalid amount: ' + String(amountCents));
   if (!type || typeof type !== 'string') throw new Error('Ledger refused an entry without a type.');
@@ -1066,4 +1164,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { runReadOnly, readOnlyState, REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, saveSoonPending, saveSoonMustKeep, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, matchesOfTournament, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { PRESENCE_SAVE_MS, groupCommitOn, pendingGeneration, whenDurable, markCritical, beginDeferrable, gcState, runReadOnly, readOnlyState, REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, saveSoonPending, saveSoonMustKeep, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, matchesOfTournament, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

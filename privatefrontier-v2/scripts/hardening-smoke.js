@@ -265,9 +265,9 @@ function users(db, n, extra = {}) {
     } finally { box.cleanup(); }
   }
 
-  // 11. A presence mark ("last seen", heartbeat) waits for its own save (10 s) instead of making
-  // the 5-second background round save the whole database (performance, October 2026), and it is
-  // still saved.
+  // 11. A presence mark ("last seen", heartbeat) waits for its own save (45 s, owner decision:
+  // up to 30–60 s of such marks may be lost in a crash) instead of making the 5-second background
+  // round save the whole database (performance, October 2026), and it is still saved.
   {
     const box = sandbox('pf-hard-tick2-');
     try {
@@ -282,10 +282,10 @@ function users(db, n, extra = {}) {
         await sleep(7000);
         const before = fs.statSync(box.dbFile).mtimeMs, started = Date.now();
         assert.equal((await req('POST', '/session/presence', sessions.player, {}, { accept: 'application/json' })).status, 200);
-        await sleep(Math.max(0, 7500 - (Date.now() - started)));
-        assert.equal(fs.statSync(box.dbFile).mtimeMs, before, 'no whole-file save within 7.5 s of a presence mark');
-        await sleep(Math.max(0, 13000 - (Date.now() - started)));
-        assert.notEqual(fs.statSync(box.dbFile).mtimeMs, before, 'the mark is saved after its 10 s wait');
+        await sleep(Math.max(0, 30000 - (Date.now() - started)));
+        assert.equal(fs.statSync(box.dbFile).mtimeMs, before, 'no whole-file save within 30 s of a presence mark');
+        await sleep(Math.max(0, 50000 - (Date.now() - started)));
+        assert.notEqual(fs.statSync(box.dbFile).mtimeMs, before, 'the mark is saved after its 45 s wait');
       } finally { await stopServer(server); }
     } finally { box.cleanup(); }
   }

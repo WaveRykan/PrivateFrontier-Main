@@ -191,6 +191,7 @@ function lockStake(db, match, user, cents, opts = {}) {
 // Settles a cash match exactly once: the whole escrow is split into the fee and the prize.
 // New winnings (or flagged matches) go on hold first.
 function settleCash(db, match, winners, nowMs = Date.now()) {
+  require('./store').markCritical('cash settlement');
   if (match.cashSettledAt) return { ok: true, noop: true };
   const escrow = -journal.balance(db, 'match:' + match.id + ':escrow');
   if (escrow <= 0) return { error: 'Nothing is locked in this match.' };
@@ -245,6 +246,7 @@ function reverseSettlement(db, match, appealId, actorUserId) {
 
 // Cancel or refund: each player gets back exactly what they put in, in the same form.
 function refundCash(db, match) {
+  require('./store').markCritical('cash refund');
   if (match.cashRefundedAt || match.cashSettledAt) return { ok: true, noop: true };
   const lines = [];
   let total = 0;

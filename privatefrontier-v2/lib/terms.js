@@ -68,6 +68,7 @@ function list(db) {
 }
 function accepted(db, user, doc) { const d = DOCS[doc]; return Boolean(d && user) && list(db).some((a) => a.userId === user.id && a.doc === doc && a.version === d.version && a.hash === hashOf(doc)); }
 function accept(db, user, doc, req = null) {
+  require('./store').markCritical('terms accepted');
   const d = DOCS[doc];
   if (!d) throw new Error('Unknown terms document: ' + doc);
   if (accepted(db, user, doc)) return d.version;

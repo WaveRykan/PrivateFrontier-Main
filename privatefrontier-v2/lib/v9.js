@@ -407,6 +407,7 @@ function entryBalance(db,userId,cash){if(!cash)return matchBalance(db,userId);co
 // Locks one entry (or a covered teammate's) for any kind of match. Returns {error} or {ok}.
 function lockEntry(db,m,user,cents,note,opts={}){
   if(isFreeMatch(m))return {ok:true};
+  require('./store').markCritical('entry locked');
   // Owner decision, October 2026: players no longer pick the wallet. Every entry is taken the same
   // way (Real Money first, then purchased backed Tokens); a posted stakeSource is ignored.
   if(isCashMatch(m))return require('./cash').lockStake(db,m,user,cents,{testOverride:Boolean(m.cashTest),req:opts.req||null,source:'auto',countryChecked:Boolean(opts.countryChecked)});
@@ -415,6 +416,7 @@ function lockEntry(db,m,user,cents,note,opts={}){
   return {ok:true};
 }
 function settle(db,match,winnerId,by='players',reason='Confirmed result'){
+  require('./store').markCritical('match result');
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
   if(![match.creatorId,match.joinerId].includes(winnerId))return false;
   const winningSide=winnerId===match.creatorId?'creator':'joiner';
@@ -511,6 +513,7 @@ function openMatchExpiryMs(db,match){
   return Date.parse(match.createdAt||0)+minutes*60000;
 }
 function refund(db,match,reason='Match cancelled',status='cancelled'){
+  require('./store').markCritical('match refund');
   if(['settled','cancelled','no_contest'].includes(match.status))return false;
   const players=matchPlayerIds(match),refunded=[];
   if(match.prizeCurrency==='USD'){require('./cash').refundCash(db,match);refunded.push(...Object.keys(match.cashStakes||{}));}
@@ -693,6 +696,8 @@ function applyDeadlines(db,match){
   // regular match with no result and no staff decision 24 hours after its no-result case ends as
   // no contest with every entry returned (lib/disputes.js NO_RESULT_END_MS).
   if(disputes.tick(db,match))changed=true;
+  // A deadline that changed a match (expiry, auto-win, dispute, no contest) is saved at once.
+  if(changed)require('./store').markCritical('match deadline');
   return changed;
 }
 // Outages (owner decision, October 2026): while TokenBlox is down nobody can press Ready, report a
