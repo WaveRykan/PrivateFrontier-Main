@@ -650,7 +650,11 @@ function dropPending(reason) {
   console.error('[group commit] ' + batchActions + ' unsaved low-risk action(s) dropped (' + reason + '); their players are told to try again');
   lost.push([settledGen + 1, pendingGen]);
   if (lost.length > 200) lost.shift();
-  settledGen = pendingGen; batchActions = 0;
+  // A fresh generation for what remains: the data is read again from disk, so it is durable.
+  // (Without it, every answer and bot read would keep waiting on the lost generation until the
+  // next low-risk action, and a critical action saved durably meanwhile would be told "try again".)
+  pendingGen++;
+  durableGen = settledGen = pendingGen; batchActions = 0;
   for (const w of waiters.splice(0)) w.reject(lostError());
 }
 // Called by code that moves Tokens or money, decides a match or changes what staff control: the
@@ -660,9 +664,13 @@ function markCritical(reason = 'critical') {
   if (task && !task.critical) task.critical = reason;
 }
 // Lengths of the lists only money, results and staff decisions add to. A listed action that
-// changes any of them saves at once even if the code path forgot markCritical.
+// changes any of them saves at once even if the code path forgot markCritical. (Not the audit log:
+// creating and joining a match write ordinary audit rows too; staff actions are never listed.)
+// It only sees new entries: changes in place to critical records (a withdrawal's state, a ban, a
+// role) are kept out of group commit by the route list in server.js (GROUP_COMMIT_ROUTES), so
+// any route added there must be checked for them.
 function criticalPrint(db) {
-  let s = (db.ledger || []).length + '|' + (db.adminActions || []).length + '|' + (db.bannedIps || []).length + '|' + (db.tokenPurchaseRequests || []).length + '|' + (db.giftCards || []).length + '|' + (db.banAppealCases || []).length;
+  let s = (db.ledger || []).length + '|' + (db.promoLedger || []).length + '|' + (db.adminActions || []).length + '|' + (db.bannedIps || []).length + '|' + (db.tokenPurchaseRequests || []).length + '|' + (db.giftCards || []).length + '|' + (db.banAppealCases || []).length + '|' + ((db.giftShop && db.giftShop.deliveries) || []).length;
   const f = db.finance;
   if (f && typeof f === 'object') for (const k of Object.keys(f)) if (Array.isArray(f[k])) s += '|' + k + ':' + f[k].length;
   return s;

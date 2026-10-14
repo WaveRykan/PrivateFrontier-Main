@@ -190,6 +190,14 @@ async function httpChecks() {
     const refused = await Promise.all(failing.map((c) => request('POST', '/matches/' + c.id + '/chat', tokens[c.p], { message: c.text, _idem: c.key })));
     fs.unlinkSync(path.join(box.dir, 'data', 'FAIL_WRITES'));
     assert.ok(refused.every((r) => r.status === 503), 'every held answer became "try again": ' + JSON.stringify(refused.map((r) => r.status)));
+    // Right after the failure, before any other player action: TokenBlox Bot reads again, and an
+    // action that saves at once is answered as done (the dropped batch holds up nothing else).
+    const botAfter = await request('GET', '/api/bot/notifications/outbox', null, null, { authorization: 'Bearer ' + BOT_KEY, accept: 'application/json' });
+    assert.equal(botAfter.status, 200, 'the bot reads normally right after a failed write');
+    assert.ok(botAfter.ms < 1500, 'and without waiting (' + Math.round(botAfter.ms) + ' ms)');
+    const direct = await request('POST', '/onboarding/roblox/later', tokens[failing[0].p], {});
+    assert.equal(direct.status, 303, 'an action that saves at once is answered as done after a failed write (' + direct.status + ')');
+    assert.ok(refused.every((r) => /Not saved, please try again/.test(r.body)), 'form posts get the "Not saved, please try again" page');
     assert.ok(refused.every((r) => !r.location), 'no success redirect leaked');
     assert.ok(failing.every((c) => !onDisk().includes(c.text)), 'nothing of the failed batch is on disk');
     const room = await request('GET', '/matches/' + failing[0].id, tokens[failing[0].p]);

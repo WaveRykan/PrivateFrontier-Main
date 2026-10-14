@@ -3353,6 +3353,8 @@ const GROUP_COMMIT_ROUTES = [
   /^\/settings\/(notifications|streamer)$/,
 ];
 // Holds an action's answer (status, headers, body) until the write that covers it is on disk.
+// There is deliberately no time limit (only shutdown ends it): a "try again" for an action that
+// is then saved would invite a duplicate.
 // If that write fails, or an action in the same batch failed and its changes were dropped, the
 // player gets "try again" (503) instead, and the form key is forgotten so the retry runs anew:
 // nobody is ever told an action succeeded that was not saved.
@@ -3377,11 +3379,16 @@ function holdAnswer(req, res, task) {
       if (!res.pfReleaseHold) return;
       restore();
       if (res.pfIdemId) idemSeen.delete(res.pfIdemId);
-      // Nothing of the held answer goes out: no redirect, cookie or download of a success.
-      for (const h of ['location', 'set-cookie', 'content-type', 'content-length', 'content-disposition', 'content-encoding']) res.removeHeader(h);
+      // Nothing of the held answer goes out (no redirect, cookie, security policy or download of a
+      // success); Retry-After tells the browser's fetch actions they may send again (public/app.js).
+      for (const h of res.getHeaderNames()) res.removeHeader(h);
       const message = 'This action could not be saved, so it did not happen. Please try again.';
-      if (String(req.url || '').startsWith('/api/')) return sendJson(res, 503, { message }, { 'Retry-After': '1' });
-      send(res, 503, views.errorPage({ status: 503, title: 'Please try again', message }), { 'Retry-After': '1' });
+      const accept = String(req.headers.accept || '');
+      if (String(req.url || '').startsWith('/api/') || (/application\/json/i.test(accept) && !/text\/html/i.test(accept))) return sendJson(res, 503, { message }, { 'Retry-After': '1' });
+      let back = '/', user = null;
+      try { const u = new URL(String(req.headers.referer || '')); if (u.host === req.headers.host) back = u.pathname + u.search; } catch {}
+      try { user = currentUser(req, loadDb()).user || null; } catch {}
+      send(res, 503, views.notSavedPage({ user, back }), { 'Retry-After': '1' });
     });
     return res;
   };
