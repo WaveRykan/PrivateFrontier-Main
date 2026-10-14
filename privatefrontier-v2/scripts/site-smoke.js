@@ -1302,7 +1302,9 @@ async function page(who, pathname, expected = 200, check = null) {
       if (/immutable/.test(plain.headers['cache-control'] || '') || plain.headers['content-encoding']) problems.push('an unversioned script keeps the short cache and plain body');
       const logo = await request('GET', '/brand/logo-256.png');
       if (logo.status !== 200 || Number(logo.headers['content-length']) > 120000) problems.push('the small logo is served: ' + logo.status + ' ' + logo.headers['content-length']);
-      await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('/brand/logo-256.png') && !r.body.includes('/brand/logo.png"'), 'pages use the small logo'));
+      const webp = await request('GET', '/brand/logo-144.webp');
+      if (webp.status !== 200 || !/image\/webp/.test(webp.headers['content-type'] || '') || Number(webp.headers['content-length']) > 20000) problems.push('the 144 px page logo is served: ' + webp.status + ' ' + webp.headers['content-length']);
+      await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('src="/brand/logo-144.webp"') && !r.body.includes('/brand/logo.png"') && !r.body.includes('<img src="/brand/logo-256.png"'), 'pages use the 144 px logo'));
     }
     // Release B: the getting-started guide is for new players and is hidden with one click.
     {
