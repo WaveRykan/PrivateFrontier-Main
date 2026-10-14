@@ -698,6 +698,9 @@ const STATIC_FILES = {
   '/brand/logo.png': { file: path.join('public', 'brand', 'logo.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' },
   // The same logo at 256 px (it is never shown larger than 80 px): 71 KB instead of 978 KB.
   '/brand/logo-256.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' },
+  // The logo at 144 px for the pages (shown at most 48 px wide, so 3x screens stay sharp): about
+  // 13 KB instead of 71 KB. The 256 px PNG stays for outside links.
+  '/brand/logo-144.webp': { file: path.join('public', 'brand', 'logo-144.webp'), type: 'image/webp', cache: 'public,max-age=31536000,immutable' },
   // Browsers and phones ask for these fixed addresses whatever the page links (they were 404s in
   // the Railway logs). Same logo; a day of caching, since the address never changes with it.
   '/favicon.ico': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=86400' },
