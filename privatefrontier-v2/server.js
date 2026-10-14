@@ -527,13 +527,14 @@ const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket
 // Tournament notices are never Discord DMs (owner decision, October 2026): players who opt in
 // get them in their private alert thread instead (lib/discordTournaments.js), and notices about
 // a tournament match (host link, joined, dispute) are skipped too.
-function dmWorthy(n, db = null) {
+// `tournamentMatchIds` (optional): a Set of tournament match IDs the caller built once, instead of
+// a scan of every match for each notification (performance, October 2026). Same answer.
+function dmWorthy(n, db = null, tournamentMatchIds = null) {
   if (n.type === 'tournament' || n.type === 'tournament_staff') return false;
+  if (!DM_TYPES.has(String(n.type || '')) && !(n.type === 'security' && n.title === 'New sign-in')) return false;
   const matchId = (String(n.href || '').match(/^\/matches\/(mat_[a-f0-9]+)/) || [])[1];
-  if (matchId && db && (db.matches || []).some((m) => m.id === matchId && m.source === 'tournament')) return false;
-  if (DM_TYPES.has(String(n.type || ''))) return true;
-  if (n.type === 'security' && n.title === 'New sign-in') return true;
-  return false;
+  if (matchId && db && (tournamentMatchIds ? tournamentMatchIds().has(matchId) : (db.matches || []).some((m) => m.id === matchId && m.source === 'tournament'))) return false;
+  return true;
 }
 
 function supportRequestForUser(db, requestId, user) {
@@ -1384,10 +1385,12 @@ async function handler(req, res) {
       const list = db.notifications || [];
       let from = list.length;
       while (from > 0 && Date.parse(list[from - 1].createdAt || 0) >= since - 60000) from--;
+      let tournamentIds = null;
+      const tournamentMatchIds = () => tournamentIds || (tournamentIds = new Set((db.matches || []).filter((m) => m.source === 'tournament').map((m) => m.id)));
       for (let i = from; i < list.length; i++) {
         const n = list[i];
         if (items.length >= 25) break;
-        if (n.dmDeliveredAt || n.dmFailedAt || Date.parse(n.createdAt || 0) < since || !dmWorthy(n, db)) continue;
+        if (n.dmDeliveredAt || n.dmFailedAt || Date.parse(n.createdAt || 0) < since || !dmWorthy(n, db, tournamentMatchIds)) continue;
         const u = userById(db, n.userId);
         if (!u?.discordId || u.bannedAt || u.notificationPreferences?.discordDms === false) continue;
         items.push({ id: n.id, discordUserId: u.discordId, title: n.title, message: n.message || '', href: n.href || '/notifications' });
