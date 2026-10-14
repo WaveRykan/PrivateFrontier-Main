@@ -51,7 +51,7 @@ function listPage(db, user, { tab = '', message = '' } = {}) {
     ${base.adminNav('disputes', db, user)}
     ${alert}${tabs}
     <section class="dsp-list">${rows.map(card).join('') || '<div class="empty">No cases here.</div>'}</section>
-    <script nonce="${CSP_MARK}" data-soft>(()=>{const go=()=>{if(!document.activeElement||!document.activeElement.closest('form'))location.reload()},vis=()=>{if(!document.hidden){document.removeEventListener('visibilitychange',vis);go()}};const t=setTimeout(()=>{if(document.hidden)document.addEventListener('visibilitychange',vis);else go()},30000);document.addEventListener('pf:leave',()=>{clearTimeout(t);document.removeEventListener('visibilitychange',vis)},{once:true})})()</script>
+    <script nonce="${CSP_MARK}" data-soft>(()=>{let t=0;const arm=ms=>{clearTimeout(t);t=setTimeout(due,ms)};const go=()=>{if(!document.activeElement||!document.activeElement.closest('form'))location.reload();else arm(30000)},vis=()=>{if(!document.hidden){document.removeEventListener('visibilitychange',vis);go()}};const due=()=>{if(document.hidden)document.addEventListener('visibilitychange',vis);else go()};arm(30000);document.addEventListener('pf:leave',()=>{clearTimeout(t);document.removeEventListener('visibilitychange',vis)},{once:true})})()</script>
   </main>` });
 }
 

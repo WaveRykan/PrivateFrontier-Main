@@ -7790,3 +7790,15 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
   .lm-v2 .matches-page-head>:first-child{flex:1 1 100%}
   .lm-v2 .page-head-actions{flex-wrap:wrap;margin-left:0;justify-content:flex-start}
 }
+
+/* Role tag shine, same look at a fraction of the cost (performance audit, October 2026).
+   The shine used to move background-position, which repaints the tag on every frame (one tag on
+   screen cost ~80 ms of main-thread work per second). Here the same gradient tile (2.5 × the tag's
+   width) is laid out three times on a wider ::after and slid with transform, so the graphics side
+   moves it; every frame matches the old background-position frame (offset −1.8 → +1.8 tag widths,
+   same timing and easing, the repeated tile included; pixel A/B at 9 times: max difference 5/255).
+   No will-change: a separate layer rounds the bottom edge differently. The pulsing box-shadow glow
+   is still the expensive part (~130 ms/s per tag on screen); changing it is the owner's call. */
+.role-tag.role-tag::after{left:0;right:auto;width:750%;background-size:33.3333% 100%;background-repeat:repeat-x;background-position:0 0;animation-name:roleShineMove}
+@keyframes roleShineMove{0%{transform:translateX(-57.3333%)}60%,100%{transform:translateX(-9.3333%)}}
+@media(prefers-reduced-motion:reduce){.role-tag.role-tag::after{animation:none;transform:translateX(-33.3333%)}}

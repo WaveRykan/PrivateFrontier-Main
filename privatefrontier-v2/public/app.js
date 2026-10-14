@@ -651,7 +651,7 @@
     const ref = e.target.closest('[data-copy-ref]');
     if (ref) {
       const field = document.getElementById(ref.dataset.copyRef);
-      if (field) navigator.clipboard?.writeText(location.origin + field.value).then(() => { ref.textContent = 'Copied!'; });
+      if (field) navigator.clipboard?.writeText(location.origin + field.value).then(() => { ref.textContent = 'Copied!'; }, () => { field.select(); });
     }
   });
   // /wallet#tokens-tip (settings search, links) opens the Wallet pop-up on that tab.
@@ -835,7 +835,7 @@
   // A match room or support ticket opens in place too (its script stops its poll on 'pf:leave');
   // the files, live data and actions below them do not.
   const SKIP = /^\/(logout|auth\/|connections(\/|$)|onboarding(\/|$)|wallet\/orders\/|__preview|ref\/|support-files\/|bg\/|fonts\/|brand\/|api\/|matches\/mat_[^/]+\/|support\/sup_[^/]+\/|admin\/security\/backups|terms\/money\/)|\.(csv|json|png|jpe?g|webp|svg|pdf|zip)$/i;
-  const AHEAD = /^\/(dashboard|matches|matches\/create|history|tournaments|tournaments\/trn_[a-f0-9]+|leaderboard|giveaways|referrals|shop|vip|wallet|transactions|profile|support|settings|players|players\/[A-Za-z0-9_.-]{1,40}|search|rules|terms|privacy|gift-cards|admin|admin\/(players|matches|support|tournaments|gift-cards|gift-store|platform|audit|roles|activity|finance|analytics|countries|security|shop))$/;
+  const AHEAD = /^\/(dashboard|matches|matches\/create|history|tournaments|tournaments\/trn_[a-f0-9]+|leaderboard|giveaways|referrals|shop|vip|wallet|transactions|profile|support|settings|players|players\/[A-Za-z0-9_.-]{1,40}|search|rules|terms|privacy|gift-cards|admin|admin\/(players|matches|support|tournaments|gift-cards|gift-store|platform|roles|countries|shop))$/;
   const VIEW_KEYS = new Set(['tab', 'mode', 'type', 'page', 'filter', 'sort', 'stage', 'range', 'period', 'view', 'status', 'region', 'game', 'q']);
   const MAX_AGE = 30000;
   const nonce = () => document.querySelector('script[nonce]')?.nonce || '';
@@ -872,7 +872,7 @@
 
   // Pages loaded ahead (hover), kept 30 seconds.
   const ahead = new Map();
-  const load = (href, prefetch) => fetch(href, { credentials: 'same-origin', headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
+  const load = (href, prefetch, signal) => fetch(href, { credentials: 'same-origin', signal, headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
     .then(async (res) => ({ ok: !prefetch || res.ok, url: res.url || href, type: res.headers.get('content-type') || '', csp: res.headers.get('content-security-policy') || '', challenge: /challenge/i.test(res.headers.get('cf-mitigated') || ''), html: await res.text() }));
   const loadAhead = (url) => {
     if (!AHEAD.test(url.pathname) || [...url.searchParams.keys()].some((k) => !VIEW_KEYS.has(k))) return;
@@ -935,9 +935,15 @@
     pressed(a, url);
   }, { capture: true, passive: true });
 
-  let seq = 0;
+  // A switch that a newer click overtakes is cancelled (the server stops sending it), and one that
+  // takes longer than SWITCH_TIMEOUT falls back to a normal page load instead of hanging.
+  let seq = 0, switching = null;
+  const SWITCH_TIMEOUT = 15000;
   async function go(href, { push = true, scroll = 0, method = 'link' } = {}) {
     const mine = ++seq;
+    if (switching) switching.abort();
+    const ctl = new AbortController();
+    switching = ctl;
     clearTimeout(hoverTimer);
     const fromPath = shown.split('?')[0];
     const full = (to) => { if (mine === seq) (push ? location.assign(to) : location.replace(to)); };
@@ -945,7 +951,10 @@
     if (marked && marked.href === href) clearTimeout(marked.timer); else unmark();
     barStart();
     let page = null;
-    try { page = (method === 'link' && await takeAhead(href)) || await load(href, false); } catch { return full(href); }
+    const slow = setTimeout(() => ctl.abort(), SWITCH_TIMEOUT);
+    try { page = (method === 'link' && await takeAhead(href)) || await load(href, false, ctl.signal); } catch { clearTimeout(slow); return full(href); }
+    clearTimeout(slow);
+    if (switching === ctl) switching = null;
     if (mine !== seq) return;
     // A Cloudflare challenge can only be solved by a normal page load.
     if (page.challenge) return full(href);
@@ -1503,29 +1512,39 @@
   apply();
   document.addEventListener('pf:page', apply);
 
-  let ctx = null;
+  // The audio engine is woken only to prime it and to play the chime, and put to sleep again
+  // right after (an engine left running keeps an audio thread busy for the whole visit). Waking it
+  // later needs no new press: the page was already used.
+  let ctx = null, nap = 0;
+  const sleep = (ms) => { clearTimeout(nap); nap = setTimeout(() => { if (ctx && ctx.state === 'running') ctx.suspend().catch(() => {}); }, ms); };
   const prime = () => {
-    if (ctx && ctx.state === 'running') return;
-    if (!document.querySelector('[data-join-sound]')) return;
+    if (ctx || !document.querySelector('[data-join-sound]')) return;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
-    try { if (!ctx) ctx = new AC(); if (ctx.state === 'suspended') ctx.resume().catch(() => {}); } catch { ctx = null; }
+    try { ctx = new AC(); if (ctx.state === 'suspended') ctx.resume().then(() => sleep(300)).catch(() => {}); else sleep(300); } catch { ctx = null; }
   };
   ['pointerdown', 'keydown'].forEach((t) => document.addEventListener(t, prime, { capture: true, passive: true }));
+  document.addEventListener('pf:leave', () => sleep(0));
+  const chime = () => {
+    const t = ctx.currentTime, gain = ctx.createGain();
+    gain.connect(ctx.destination);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.16, t + 0.02);
+    gain.gain.setValueAtTime(0.16, t + 0.26);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+    [[659.25, 0, 0.17], [987.77, 0.15, 0.35]].forEach(([hz, from, to]) => {
+      const o = ctx.createOscillator();
+      o.type = 'sine'; o.frequency.value = hz; o.connect(gain);
+      o.start(t + from); o.stop(t + to);
+    });
+    sleep(600);
+  };
   window.pfJoinSound = () => {
-    if (!ctx || ctx.state !== 'running') return false;
+    if (!ctx || ctx.state === 'closed') return false;
     try {
-      const t = ctx.currentTime, gain = ctx.createGain();
-      gain.connect(ctx.destination);
-      gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(0.16, t + 0.02);
-      gain.gain.setValueAtTime(0.16, t + 0.26);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
-      [[659.25, 0, 0.17], [987.77, 0.15, 0.35]].forEach(([hz, from, to]) => {
-        const o = ctx.createOscillator();
-        o.type = 'sine'; o.frequency.value = hz; o.connect(gain);
-        o.start(t + from); o.stop(t + to);
-      });
+      if (ctx.state === 'running') { chime(); return true; }
+      if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return false;
+      ctx.resume().then(chime).catch(() => {});
       return true;
     } catch { return false; }
   };
