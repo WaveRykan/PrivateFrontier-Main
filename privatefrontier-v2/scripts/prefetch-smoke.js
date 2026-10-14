@@ -26,8 +26,9 @@ assert.ok(p.isPrefetch({ headers: { 'x-pf-prefetch': '1' } }), 'the site script\
     }
   }
   const html = fs.readFileSync(path.join(dir, 'html.js'), 'utf8');
-  assert.ok(/<link rel="stylesheet" href="\/styles\.css\?v=\d+" data-pf-asset>/.test(html), 'the stylesheet is marked as the site\'s own file');
-  assert.ok(/<script src="\/app\.js\?v=\d+" defer data-pf-asset>/.test(html), 'app.js is marked as the site\'s own file');
+  // The ?v= is the content version from lib/assets.js (digits), never a hand-typed number.
+  assert.ok(html.includes('<link rel="stylesheet" href="/styles.css?v=${require(\'./assets\').version(\'/styles.css\')}" data-pf-asset>'), 'the stylesheet is marked as the site\'s own file, under its content version');
+  assert.ok(html.includes('<script src="/app.js?v=\'+require(\'./assets\').version(\'/app.js\')+\'" defer data-pf-asset>'), 'app.js is marked as the site\'s own file, under its content version');
   const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   assert.ok(app.includes("[data-pf-asset]") && app.includes("hasAttribute('data-page')") && app.includes('cf-mitigated'), 'app.js compares only marked scripts and files, and reloads on a Cloudflare challenge');
 }

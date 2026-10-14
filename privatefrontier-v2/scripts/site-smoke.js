@@ -1292,9 +1292,10 @@ async function page(who, pathname, expected = 200, check = null) {
       { const r = await request('GET', p, { who: 'player', headers: { 'x-pf-prefetch': '1' } }); if (r.status !== 412) problems.push('the site script may not load ' + p + ' ahead (412): ' + r.status); }
     // Release B: versioned site files are cached for a year, revalidated with an ETag and gzipped.
     {
-      const css = await request('GET', '/styles.css?v=1', { headers: { 'accept-encoding': 'gzip' } });
+      const cssV = require(path.join(__dirname, '..', 'lib', 'assets.js')).version('/styles.css');
+      const css = await request('GET', '/styles.css?v=' + cssV, { headers: { 'accept-encoding': 'gzip' } });
       if (!/immutable/.test(css.headers['cache-control'] || '') || css.headers['content-encoding'] !== 'gzip' || !css.headers.etag) problems.push('versioned stylesheet: ' + JSON.stringify([css.headers['cache-control'], css.headers['content-encoding'], css.headers.etag]));
-      const again = await request('GET', '/styles.css?v=1', { headers: { 'if-none-match': css.headers.etag } });
+      const again = await request('GET', '/styles.css?v=' + cssV, { headers: { 'if-none-match': css.headers.etag } });
       if (again.status !== 304) problems.push('an unchanged stylesheet should answer 304, got ' + again.status);
       // Every block in the stylesheet is closed: an unclosed @media once hid desktop styles (October 2026).
       { let depth = 0, low = 0; for (const ch of fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""')) { if (ch === '{') depth++; else if (ch === '}') low = Math.min(low, --depth); } if (depth !== 0 || low < 0) problems.push('styles.css braces do not balance (depth ' + depth + ')'); }

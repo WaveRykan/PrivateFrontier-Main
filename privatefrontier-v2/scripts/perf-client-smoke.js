@@ -71,7 +71,8 @@ const check = (n, ok, text) => { checks++; if (!ok) problems.push(n + '. ' + tex
   tzShift = new Date().getTimezoneOffset() + 60;
   vm.runInContext('window.pfLocalize()', ctx);
   check(23, dtf > made, '[new] pfLocalize makes its formatters again when the time zone offset changes');
-  check(3, /\/app\.js\?v=49"/.test(src) && /\/styles\.css\?v=151"/.test(src), '[new] app.js version is 49 (cancelled page switches, sleeping join sound, loads ahead never follow a redirect; stylesheet 151: role tag shine on the graphics side)');
+  { const assets = require(path.join(__dirname, '..', 'lib', 'assets.js'));
+    check(3, src.includes('/app.js?v=\'+require(\'./assets\').version(\'/app.js\')+\'') && src.includes('/styles.css?v=${require(\'./assets\').version(\'/styles.css\')}') && /^\d{1,15}$/.test(assets.version('/app.js')) && /^\d{1,15}$/.test(assets.version('/styles.css')), '[new] the pages link app.js and styles.css under their content versions (lib/assets.js), never a hand-typed number'); }
 }
 
 // ---------- Browser checks ----------

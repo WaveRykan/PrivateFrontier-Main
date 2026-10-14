@@ -738,8 +738,15 @@ function serveStatic(req, res, asset) {
   let stat;
   try { stat = fs.statSync(file); } catch { return send(res, 404, 'Not found'); }
   const hit = staticEntry(file, asset, stat);
-  const versioned = /[?&]v=\w+/.test(String(req.url || ''));
-  const headers = { 'Content-Type': asset.type, 'Cache-Control': versioned ? 'public,max-age=31536000,immutable' : asset.cache, ETag: hit.etag };
+  // The stylesheet and the site script are cached for a year only under the version made from
+  // their content (lib/assets.js), which is what the pages link. Any other ?v= (an old or
+  // hand-typed number) must be checked again each time, so a wrong copy can never be pinned in a
+  // browser or at Cloudflare for a year (frontend audit, October 2026). Other files keep their rule.
+  const [urlPath, query = ''] = String(req.url || '').split('?');
+  const requested = (/(?:^|&)v=([\w-]+)/.exec(query) || [])[1];
+  const assetVersion = require('./lib/assets').FILES[urlPath] ? require('./lib/assets').version(urlPath) : null;
+  const cache = !requested ? asset.cache : assetVersion === null || requested === assetVersion ? 'public,max-age=31536000,immutable' : 'no-cache';
+  const headers = { 'Content-Type': asset.type, 'Cache-Control': cache, ETag: hit.etag };
   if (hit.gzip) headers.Vary = 'Accept-Encoding';
   if (String(req.headers['if-none-match'] || '') === hit.etag) { res.writeHead(304, headers); return res.end(); }
   const accepts = String(req.headers['accept-encoding'] || '');
