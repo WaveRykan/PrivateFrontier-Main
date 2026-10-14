@@ -1,11 +1,15 @@
 # TokenBlox financial system: design and plan
 
-Status: **design for owner review**. Nothing in this document is switched on. Real-money
-features stay off until the owner approves them, the legal review is done and a payment
-provider has approved TokenBlox in writing (section 15).
+Status: **original design document** (kept for its reasoning). The owner has since decided
+(October 2026): 1 Token = $1; Plisio is the only payment provider (BTC and USDT ERC-20);
+Real Money withdrawals are paid by hand by the owner in USDT (ERC-20) or BTC; purchased Tokens
+are never withdrawn but can buy gift cards, including cryptocurrency gift cards; cash matches
+are 1v1 and 2v2 with a 10% fee; identity checks are not routine. Real-money features are behind
+owner switches. Where this document differs, the code and the money terms (`lib/terms.js`) are
+current, and the legal, licensing and tax reviews remain open.
 
-All money examples use a **hypothetical** rate of **10 Tokens = $1.00**, chosen only to make
-the arithmetic easy. The real rate is an owner decision (section 18).
+The money examples below still use a **hypothetical** rate of **10 Tokens = $1.00**, chosen
+only to make the arithmetic easy; the real rate is 1 Token = $1.
 
 Contents
 
@@ -352,7 +356,7 @@ flow. Any reversal that can't be recovered becomes recorded exposure, never a ne
 | unknown | completed or failed (by reconciliation only) |
 
 **Payout destinations** (PayPal email, bank and so on) are verified by the provider. A change
-needs MFA or email confirmation and starts a cooldown (for example 72 hours) before any payout.
+needs MFA or email confirmation and starts a cooldown before any payout (10 minutes since October 2026, owner decision).
 
 ## 10. Owner grants and staff permissions
 
@@ -437,6 +441,9 @@ Everything is computed from the two books and the provider records. Nothing is t
 - **Below the minimum:** new cash matches, funded promotions and automatic payouts pause by themselves, and the owner gets an alert. Existing obligations and records are untouched. Refunds keep working.
 - **Daily reconciliation:** provider balance against the journal, payments against orders, and payouts against withdrawals. Differences are listed and real money is paused until they are explained.
 - **Emergency pause:** one owner switch with MFA that stops new cash activity. It never deletes or changes anything.
+- **Checked against real balances (October 2026, `lib/holdings.js`):** every 10 minutes the server reads the Plisio balance, the USDT and BTC payout wallets and any watch-only addresses in `RESERVE_USDT_ADDRESSES` / `RESERVE_BTC_ADDRESSES` (only sources that are configured; nothing is read in the sandbox). Money Plisio still clears and amounts owed back to Plisio payers are left out. Admin → Finance shows *verified*, *short* or *unverified* (nothing set up, a failed source or a reading older than 30 minutes). A reading can only lower the money counted as available, never raise it above the books. A verified shortfall stops new obligations (funding, instant Tokens, new cash entries) and alerts the owner; it never stops withdrawals. Unverified readings are shown as unverified and never counted.
+- **Wind-down (October 2026):** one owner switch (two-step code, reason, audited) for closing TokenBlox. It stops Token purchases, all new matches (cash, Token and free), tournament registration, shop/VIP, tips, Token requests, grants, staff budgets, gift card creation, giveaways and new prize funding. Matches already running finish, settle and refund; unpaid prizes, owner balance adjustments, refunds, Plisio returns, appeals, gift card redemption and the gift store keep working. Withdrawals and payouts stay open and close only on the emergency pause or a critical integrity problem. There is no automatic refund-all.
+- **Per-player claims (October 2026):** Admin → Finance → Reconciliation and the `claims` CSV in Admin → Analytics split every obligation into player claims and business earmarks; the difference must be $0. The integrity check also compares match escrow with cash stakes, payouts in flight with processing withdrawals and Real Money on hold with open holds (high alerts, never a freeze).
 
 ### Safeguarding
 
@@ -549,7 +556,7 @@ Each phase is its own pull request. Each one keeps every existing feature and ba
 | Starting balance | **0 Tokens and $0** for every new account; no registration, Discord, Bloxlink or referral bonus | `server.js` (no credit at sign-up or owner seed), `normalizeDb` forces `startingTestBalanceCents = 0`; the referral reward (default 0) is owner-only |
 | Clearing and holds | Purchases clear after **at least 7 days**; new winnings hold **at least 3 days**; suspicious winnings until a review | floors in `financeAdmin.settings` |
 | Fees | Cash-match fee 10%; Token-match fees unchanged; ~~TokenBlox withdrawal fee 0%~~ **replaced by $2 + 5% (see 18d)**; fees shown before confirming | `cashFeePercent`, `withdrawFeeFixedCents`, `withdrawFeePercent` |
-| Withdrawals | $20 minimum and $100 maximum per request; 1 request per 24 h; $100 a day, $300 a week, $1,000 a month; 1 pending; 7-day new-account wait; 72-hour cooldown after a payout method change | `financeAdmin.DEFAULTS`, floors, `cash.withdrawalProblem` |
+| Withdrawals | $20 minimum and $100 maximum per request; 1 request per 24 h; $100 a day, $300 a week, $1,000 a month; 1 pending; no new-account wait and a 10-minute pause after a payout address change (owner decision, October 2026) | `financeAdmin.DEFAULTS`, floors, `cash.withdrawalProblem` |
 | Reserves | **120%** minimum coverage plus a 10% chargeback reserve | `reserveMinPercent` (floor 120), `chargebackReservePercent` |
 | Manual payouts | **Disabled**: there is no code path that marks a payout paid without a verified provider confirmation | `cash.applyPayoutResult` (provider sources only) |
 | Database | PostgreSQL before any real money | `lib/financeStore.js` (phase G1) |
@@ -568,7 +575,7 @@ These replace the earlier decisions where they differ. Earlier sections are kept
 | Booking a sale | $1 per Token is backing owed to the player (never profit); the rest is `revenue:token_markup`, shown to buyers as the package fee | `payments.backingCents`, `markupCents`, `packageFeeCents` |
 | Withdrawals | Minimum $20 (floor); fee **$2 + 5%** of the amount, rounded half up ($20 → $3 fee, $17 paid); shown live before confirming; the server refuses a payout that differs from what the player confirmed | `economy.withdrawalQuote`, `/wallet/withdraw` (`quotedPayoutCents`) |
 | Payout provider cost | Paid by TokenBlox from the fee (`expense:provider_fees`); a payout that costs more than its fee alerts the owner | `cash.applyPayoutResult` (`feeModel: 'platform_v1'`) |
-| Identity checks | **No KYC** for withdrawals. Kept: risk review, payment holds, limits, new-account wait, payout-method cooldown, country blocks, terms | `cash.withdrawalProblem` |
+| Identity checks | **No KYC** for withdrawals. Kept: risk review, payment holds (re-checked when a payout starts), limits, payout-address pause, country blocks, terms | `cash.withdrawalProblem` |
 | Match fee | 10% of the prize pool (unchanged: $10 + $10 → $18 winner, $2 TokenBlox) | `cashFeePercent` |
 | Launch checklist | Removed: lawyer approval, written provider approval, "identity and sanctions checks are connected". Kept: Token price, reserves, live payment provider, connected payout provider, cash country, PostgreSQL, two-step codes | `financeAdmin.launchChecklist`, `tokenSalesChecklist` |
 | Taxes | Each rule says who charges it: `provider_included` / `provider_added` (the provider as merchant of record: never added again by TokenBlox) or `tokenblox_added`. No rate is ever assumed | `economy.taxFor`, Admin → Finance → Taxes |

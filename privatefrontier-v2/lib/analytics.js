@@ -36,7 +36,7 @@ const inRange = (iso, r) => { const t = Date.parse(iso || 0); return t >= r.from
 const capturedAt = (o) => (o.history || []).find((h) => h.status === 'captured')?.at || o.createdAt;
 
 // ---- overview ----
-function overview(db, r) {
+function overview(db, r, integrity = null) {
   const f = db.finance || {};
   const orders = f.orders || [];
   const paid = orders.filter((o) => !['created', 'failed', 'cancelled'].includes(o.status) && inRange(capturedAt(o), r));
@@ -51,7 +51,7 @@ function overview(db, r) {
   const cash = require('./cash');
   const reserves = cash.reserves(db);
   const withdrawals = f.withdrawals || [];
-  const issues = require('./security').integrityCheck(db);
+  const issues = integrity || require('./security').integrityCheck(db);
   const economy = require('./economy');
   const pos2 = economy.position(db);
   const sales = economy.sales(db).filter((o) => o.status !== 'failed' && inRange(o.deliveredAt || o.createdAt, r));
@@ -97,8 +97,8 @@ function overview(db, r) {
     fundedOutstanding: pools.funded + pools.funded_pending,
     unfundedOutstanding: pools.promo,
     restrictedTokens: restricted,
-    cashWinningsCents: -sumLines(jl('cash_prize', (l) => l.account.startsWith('player:'))),
-    cashMatchFeesCents: -sumLines(jl('cash_prize', (l) => l.account === 'revenue:match_fees')),
+    cashWinningsCents: -sumLines(jl('cash_prize', (l) => l.account.startsWith('player:'))) - sumLines(jl('cash_prize_reversed', (l) => l.account.startsWith('player:'))),
+    cashMatchFeesCents: -sumLines(jl('cash_prize', (l) => l.account === 'revenue:match_fees')) - sumLines(jl('cash_prize_reversed', (l) => l.account === 'revenue:match_fees')),
     tokenMatchFees: ledger.filter((e) => e.type === 'platform_fee').reduce((sum, e) => sum + Number(e.amountCents || 0), 0),
     completedPayoutsCents: withdrawals.filter((w) => w.status === 'completed' && inRange((w.history || []).find((h) => h.status === 'completed')?.at, r)).reduce((s, w) => s + w.amountCents, 0),
     pendingWithdrawalsCents: withdrawals.filter((w) => ['requested', 'pending_review', 'on_hold', 'approved', 'processing', 'unknown'].includes(w.status)).reduce((s, w) => s + w.amountCents, 0),
@@ -141,15 +141,15 @@ function series(db, r) {
   const out = { purchases: zero(), payouts: zero(), promo: zero(), fees: zero(), players: zero(), cashPrizes: zero() };
   const add = (bucket, iso, v) => { if (!inRange(iso, r)) return; const k = keyOf(Date.parse(iso)); if (k in bucket) bucket[k] += v; };
   function add2(e) { add(out.cashPrizes, e.createdAt, -e.lines.filter((l) => l.account.startsWith('player:')).reduce((x, l) => x + l.amount, 0)); }
-  for (const e of db.finance?.journal || []) if (e.kind === 'cash_prize') add2(e);
+  for (const e of db.finance?.journal || []) if (e.kind === 'cash_prize' || e.kind === 'cash_prize_reversed') add2(e);
   for (const o of db.finance?.orders || []) if (!['created', 'failed', 'cancelled'].includes(o.status)) add(out.purchases, capturedAt(o), o.priceCents);
   for (const w of db.finance?.withdrawals || []) if (w.status === 'completed') add(out.payouts, (w.history || []).find((h) => h.status === 'completed')?.at, w.amountCents);
   for (const e of db.ledger || []) {
     if (ISSUE_TYPES.has(e.type) && finance.poolOf(e) === 'promo' && e.amountCents > 0) add(out.promo, e.createdAt, e.amountCents);
     if (e.type === 'platform_fee') add(out.fees, e.createdAt, e.amountCents);
   }
-  const active = new Map();
-  for (const m of db.matches || []) if (m.status === 'settled' && inRange(m.settledAt, r)) { const k = keyOf(Date.parse(m.settledAt)); if (!active.has(k)) active.set(k, new Set()); for (const uid of require('./store').matchPlayerIds(m)) active.get(k).add(uid); }
+  const active = new Map(), { matchPlayerIds } = require('./store'); // required once, not per match (performance, October 2026)
+  for (const m of db.matches || []) if (m.status === 'settled' && inRange(m.settledAt, r)) { const k = keyOf(Date.parse(m.settledAt)); if (!active.has(k)) active.set(k, new Set()); for (const uid of matchPlayerIds(m)) active.get(k).add(uid); }
   for (const [k, set] of active) if (k in out.players) out.players[k] = set.size;
   return { keys, byMonth, ...out };
 }
@@ -224,13 +224,13 @@ function auditRows(db, r, filters = {}) {
 }
 
 // ---- alerts ----
-function alerts(db, nowMs = Date.now()) {
+function alerts(db, nowMs = Date.now(), integrity = null) {
   const out = [];
   const add = (tone, title, text) => out.push({ tone, title, text });
   const f = db.finance || {};
   const res = require('./cash').reserves(db);
   if (!res.healthy) add('critical', 'Reserves are short', 'Verified money covers ' + (res.coverage === null ? '0' : Math.floor(res.coverage * 100)) + '% of what is owed and reserved. New cash activity is paused.');
-  const issues = require('./security').integrityCheck(db);
+  const issues = integrity || require('./security').integrityCheck(db);
   const crit = issues.filter((i) => i.severity === 'critical');
   if (crit.length) add('critical', 'Ledger or journal inconsistency', crit.slice(0, 3).map((i) => i.text).join(' '));
   if (issues.some((i) => /unfunded_credit|credit_without_payment|grant_without_funding/.test(i.key))) add('critical', 'Unfunded paid Tokens', 'Paid Tokens exist without a verified funding source.');
@@ -266,6 +266,19 @@ function exportRows(db, type, r) {
   if (type === 'journal') return [['id', 'time_utc', 'kind', 'account', 'currency', 'amount', 'refs'], ...(db.finance?.journal || []).filter((e) => inRange(e.createdAt, r)).flatMap((e) => e.lines.map((l) => [e.id, e.createdAt, e.kind, l.account, l.currency, (l.amount / 100).toFixed(2), JSON.stringify(e.refs || {})]))];
   if (type === 'audit') return [['id', 'time_utc', 'actor', 'role', 'action', 'target', 'reason', 'after'], ...auditRows(db, r).map((e) => [e.id, e.createdAt, name(e.actorUserId), e.actorRole || '', e.action, (e.targetType || '') + ':' + (e.targetId || ''), e.reason || '', JSON.stringify(e.after || {})])];
   if (type === 'players') return [['user', 'id', 'promo', 'purchased_clearing', 'purchased', 'real_money_available', 'on_hold', 'pending_withdrawal', 'purchases_usd', 'winnings_usd', 'withdrawn_usd', 'chargebacks'], ...(db.users || []).map((u) => { const p = playerFinance(db, u); return [u.username, u.id, (p.pools.promo / 100).toFixed(2), (p.pools.funded_pending / 100).toFixed(2), (p.pools.funded / 100).toFixed(2), (p.cash.available / 100).toFixed(2), (p.cash.hold / 100).toFixed(2), (p.cash.withdrawal / 100).toFixed(2), (p.purchasesCents / 100).toFixed(2), (p.winningsCents / 100).toFixed(2), (p.withdrawnCents / 100).toFixed(2), p.chargebacks]; })];
+  // Who is owed what, from every obligation in the journal (lib/economy.js playerClaims), then the
+  // earmarks, anything unattributed and the reconciliation (finance review, October 2026). Balances
+  // now, not a range.
+  if (type === 'claims') {
+    const c = require('./economy').playerClaims(db), d = (v) => (Number(v || 0) / 100).toFixed(2);
+    const head = ['user', 'id', 'backed_tokens_usd', 'real_money_available', 'real_money_on_hold', 'real_money_withdrawal_reserved', 'cash_stakes_escrow', 'payouts_in_flight', 'paid_gift_cards_unredeemed', 'paid_not_delivered', 'grants_waiting', 'total_claim_usd', 'owed_to_tokenblox_usd', 'net_usd'];
+    const blank = (label, id, amount) => [label, id, ...Array(9).fill(''), d(amount), '', ''];
+    return [head,
+      ...c.rows.filter((x) => x.total || x.owedToTokenblox).map((x) => [name(x.userId) || '', x.userId, ...['backedTokens', 'cashAvailable', 'cashHold', 'cashWithdrawal', 'escrow', 'payoutInFlight', 'giftCards', 'paidNotDelivered', 'grantsWaiting'].map((k) => d(x[k])), d(x.total), d(x.owedToTokenblox), d(x.net)]),
+      ...Object.entries(c.earmarks).map(([k, v]) => blank('EARMARK', k, v)),
+      ...Object.entries(c.unattributed).map(([k, v]) => blank('UNATTRIBUTED', k, v)),
+      blank('PLAYERS_TOTAL', '', c.playersTotal), blank('OBLIGATIONS_TOTAL', '', c.obligationsTotal), blank('DIFFERENCE', '', c.difference)];
+  }
   return null;
 }
 

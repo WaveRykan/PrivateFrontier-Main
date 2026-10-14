@@ -509,6 +509,22 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       ok(db.auditLog.some((e) => e.action === 'finance_plisio_manual_refund' && e.targetId === o.id), 'audited');
       books(db, 'refund before settlement');
     }
+    // Policy review (October 2026): refunded before it settled after Plisio's fee was booked out
+    // of clearing. The payer gets the whole total back, so clearing ends at zero and the fee part
+    // leaves the settled money (before the fix clearing kept -0.50 forever and the settled money
+    // read 0.50 too high once other payments settled).
+    {
+      const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
+      const o = await paidUsdt(db, api, { source_rate: undefined, invoice_sum: '9.500000', invoice_commission: '0.500000', invoice_total_sum: '10.000000' });
+      api.balances.USDT = '0';
+      await runSync(db, api);
+      ok(plisio.resolveFee(db, U(db, OWNER), o.id, '0.50', 'Plisio shows 0.50 USDT commission paid by the shop').ok, 'the fee is recorded');
+      eq([o.status, USD(db, 'provider:plisio:clearing'), USD(db, 'expense:provider_fees')], ['captured', 950, 50], 'clearing holds the total less the fee');
+      ok(plisio.recordManualRefund(db, U(db, OWNER), o.id, 'Refunded 10 USDT by hand in Plisio, ticket 9').ok, 'the refund is recorded');
+      eq([o.status, USD(db, 'provider:plisio:clearing'), USD(db, 'provider:plisio:settled'), USD(db, 'expense:provider_fees')], ['refunded', 0, -50, 50], 'no clearing residue; the fee part left the settled money');
+      eq(economy.position(db).clearing, 0, 'nothing is left clearing for a refunded order');
+      books(db, 'refund before settlement after a booked fee');
+    }
     // Owner review 2b: refunded after it settled (usable Tokens). The settled money goes down.
     {
       const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
@@ -569,7 +585,9 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       }
     }
     // Refund of a payment where TokenBlox paid Plisio's fee: the buyer gets the full $10 back, so
-    // the $0.50 fee stays TokenBlox's cost and Plisio's clearing money ends $0.50 lower.
+    // the $0.50 fee stays TokenBlox's cost and TokenBlox's money at Plisio ends $0.50 lower. That
+    // part comes out of the settled money, so clearing ends at zero (policy review, October 2026:
+    // a -$0.50 left in clearing made the settled money, and so the reserves, read $0.50 too high).
     {
       const db = world(), api = fakeApi(); db.settings.finance.plisioHeldCapCents = 5000;
       const o = await paidUsdt(db, api, { source_rate: '1.000000', invoice_sum: '9.500000', invoice_commission: '0.500000', invoice_total_sum: '10.000000' });
@@ -577,7 +595,7 @@ async function ownerOrder(db, api, coin = 'BTC', pkg = 'pkg_10') {
       await runSync(db, api);
       eq([o.status, o.feeBookedCents, USD(db, 'provider:plisio:clearing')], ['captured', 50, 950]);
       ok(plisio.recordManualRefund(db, U(db, OWNER), o.id, 'Refunded the full 10 USDT by hand in Plisio').ok);
-      eq([USD(db, 'provider:plisio:clearing'), USD(db, 'expense:provider_fees'), finance.poolBalances(db, OWNER.id).funded_pending], [-50, 50, 0], 'full refund: the fee stays a cost, the Tokens go back');
+      eq([USD(db, 'provider:plisio:clearing'), USD(db, 'provider:plisio:settled'), USD(db, 'expense:provider_fees'), finance.poolBalances(db, OWNER.id).funded_pending], [0, -50, 50, 0], 'full refund: the fee stays a cost, the Tokens go back, nothing is left clearing');
       books(db, 'refund with a TokenBlox-paid fee');
     }
     // Owner review (13 Oct): the balance check covers every coin, not only the oldest payment's.

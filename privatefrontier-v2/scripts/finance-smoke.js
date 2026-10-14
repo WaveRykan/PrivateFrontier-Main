@@ -334,7 +334,7 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
 // approval tick since October 2026: the provider's own live credentials are the gate), PostgreSQL, Cloudflare countries, an allowed country and the owner's two-step codes.
 (function tokenSalesNeedEveryCondition() {
   const db = ownerSeed();
-  const keys = ['PAYDO_PUBLIC_KEY', 'PAYDO_SECRET_KEY', 'PAYDO_API_TOKEN', 'TESTPAY_WEBHOOK_SECRET', 'TRUST_PROXY', 'CF_EDGE_SECRET'];
+  const keys = ['PLISIO_SECRET_KEY', 'PUBLIC_URL', 'PLISIO_PUBLIC', 'PLISIO_OWNER_TEST', 'TESTPAY_WEBHOOK_SECRET', 'TRUST_PROXY', 'CF_EDGE_SECRET'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const fstore = require('../lib/financeStore'), realStatus = fstore.status;
   const open = () => fa.tokenSalesChecklist(db).filter((c) => !c.ok).map((c) => c.key);
@@ -347,8 +347,11 @@ const owner = (db) => db.users.find((u) => u.id === 'usr_09');
     Object.assign(process.env, { TESTPAY_WEBHOOK_SECRET: 't'.repeat(24) });
     assert.ok(open().includes('provider'), 'the test provider is not a live provider');
     delete process.env.TESTPAY_WEBHOOK_SECRET;
-    Object.assign(process.env, { PAYDO_PUBLIC_KEY: 'p'.repeat(24), PAYDO_SECRET_KEY: 's'.repeat(24), PAYDO_API_TOKEN: 'a'.repeat(24) });
-    assert.ok(!open().includes('provider'), 'a provider with live credentials counts');
+    // Plisio (the only payment provider) in public mode is live; its settlement limit is then a condition.
+    Object.assign(process.env, { PLISIO_SECRET_KEY: 'p'.repeat(24), PUBLIC_URL: 'https://tokenblox.example', PLISIO_PUBLIC: '1' });
+    assert.ok(!open().includes('provider'), 'a provider with live credentials counts (Plisio, public mode)');
+    assert.ok(open().includes('plisio_settlement'), 'with Plisio live, its settlement limit must be set above $0');
+    db.settings.finance = { ...(db.settings.finance || {}), plisioHeldCapCents: 100000 };
     db.settings.countries = { byCountry: { IL: { token_purchase: true } } };
     Object.assign(process.env, { TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: 'e'.repeat(32) });
     owner(db).mfa = { enabledAt: new Date().toISOString(), secret: 'x' };
@@ -975,8 +978,8 @@ const A = require('../lib/analytics');
   for (const u of db.users) u.createdAt = new Date(Date.now() - 30 * 86400000).toISOString();
   db.settings.finance = { packages: [{ id: 'pkg_5', priceCents: 599, tokens: 500, bonusTokens: 0, active: true }] };
   const s = fa.settings(db);
-  assert.deepEqual([s.tokensPerUsd, s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.newAccountWaitDays, s.destinationCooldownHours, s.clearingDays, s.winnerHoldDays, s.cashFeePercent, s.withdrawFeeFixedCents, s.withdrawFeePercent, s.reserveMinPercent, s.chargebackReservePercent, s.delayThresholdCents, s.delayHours],
-    [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 7, 72, 0, 3, 10, 200, 5, 120, 10, 10000, 24], 'every setting matches the owner decisions');
+  assert.deepEqual([s.tokensPerUsd, s.withdrawMinCents, s.withdrawMaxCents, s.withdrawPerDayCount, s.withdrawPerDayCents, s.withdrawPerWeekCents, s.withdrawPerMonthCents, s.withdrawMaxPending, s.destinationCooldownMinutes, s.clearingDays, s.winnerHoldDays, s.cashFeePercent, s.withdrawFeeFixedCents, s.withdrawFeePercent, s.reserveMinPercent, s.chargebackReservePercent, s.delayThresholdCents, s.delayHours],
+    [1, 2000, 10000, 1, 10000, 30000, 100000, 1, 10, 0, 3, 10, 200, 5, 120, 10, 10000, 24], 'every setting matches the owner decisions');
   // Player A and B each buy 5 Tokens for $5.99: $5 backs the Tokens, $0.99 is TokenBlox's.
 
   for (const uid of ['usr_01', 'usr_02']) {
@@ -1187,7 +1190,15 @@ const A = require('../lib/analytics');
   assert.equal(w.status, 'on_hold'); assert.equal(w.history.length, steps, 'nothing changed');
   assert.ok(cash.review(db, owner(db), w.id, 'approve', 'Everything checked').ok, 'a held withdrawal can still be approved');
   assert.equal(w.status, 'approved');
-  assert.match(cash.review(db, owner(db), w.id, 'hold', 'Too late').error, /already approved/);
+  // An approved withdrawal whose payout was not started can still be held (a payment hold or a
+  // risk signal that came later) and approved again; once the payout started it cannot.
+  assert.match(cash.review(db, owner(db), w.id, 'approve', 'Twice').error, /already approved/);
+  assert.ok(cash.review(db, owner(db), w.id, 'hold', 'A payment hold arrived after approval').ok, 'an approved, not started withdrawal can be held');
+  assert.equal(w.status, 'on_hold');
+  assert.ok(cash.review(db, owner(db), w.id, 'approve', 'Checked again').ok);
+  cash.markProcessing(db, w);
+  assert.match(cash.review(db, owner(db), w.id, 'hold', 'Too late').error, /already processing/);
+  assert.match(cash.review(db, owner(db), w.id, 'reject', 'Too late').error, /already processing/);
   assert.deepEqual(cashIssues(db), []);
 })();
 

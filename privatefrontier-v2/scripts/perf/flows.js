@@ -1,7 +1,7 @@
 'use strict';
 // Browser checks of whole player flows that unit tests cannot see (October 2026 integration):
 //   A. Wallet → Buy → Choose payment method, as the owner in the Plisio live test:
-//      - Card (PayDo) and Crypto (Plisio) are separate groups; Card is visibly unavailable while
+//      - Card and Crypto (Plisio) are separate groups; Card shows "Soon" and is visibly unavailable while
 //        Token sales are closed, and stays disabled (the double-submit guard never re-enables it)
 //      - Bitcoin and USDT really open Plisio's payment page (the browser's Content Security Policy
 //        lets the form continue to plisio.net)
@@ -62,8 +62,8 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
     await new Promise((r) => api.listen(0, '127.0.0.1', r));
     const port = randomPort();
     const base = 'http://127.0.0.1:' + port;
-    // PayDo is "configured" with dummy values so the Card option is drawn; nothing calls it.
-    const server = await startServer(box.dir, port, { PF_TEST_NO_COOLDOWNS: '1', PUBLIC_URL: base, TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, PLISIO_SECRET_KEY: SECRET, PLISIO_OWNER_TEST: '1', PLISIO_API_BASE: 'http://127.0.0.1:' + api.address().port + '/api/v1', PAYDO_PUBLIC_KEY: 'dummy-public-key', PAYDO_SECRET_KEY: 'dummy-secret-not-used', PAYDO_API_TOKEN: 'dummy-api-token-not-used' });
+    // No card provider is connected: the Card option is drawn as "Soon" and cannot be chosen.
+    const server = await startServer(box.dir, port, { PF_TEST_NO_COOLDOWNS: '1', PUBLIC_URL: base, TRUST_PROXY: 'cloudflare', CF_EDGE_SECRET: EDGE, PLISIO_SECRET_KEY: SECRET, PLISIO_OWNER_TEST: '1', PLISIO_API_BASE: 'http://127.0.0.1:' + api.address().port + '/api/v1' });
     const orders = () => (JSON.parse(fs.readFileSync(box.dbFile, 'utf8')).finance?.orders || []).map((o) => ({ id: o.id, coin: o.cryptoCoin, provider: o.provider }));
     const open = async (who) => {
       const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 }, extraHTTPHeaders: { 'cf-ipcountry': 'IL', 'x-tokenblox-edge': EDGE, 'cf-connecting-ip': '203.0.113.50' } });
@@ -89,10 +89,11 @@ const person = (n, username, extra = {}) => ({ id: 'usr_00000000000000' + String
       // A. The owner.
       const o = await open('owner');
       await toChoose(o.page);
-      const card = o.page.locator('button.pay-option[value="paydo"]');
+      const card = o.page.locator('.pay-card button.pay-option');
       const cardInfo = await card.evaluate((b) => ({ disabled: b.disabled, aria: b.getAttribute('aria-disabled'), cursor: getComputedStyle(b).cursor, opacity: Number(getComputedStyle(b).opacity), group: b.closest('[role=group]')?.querySelector('b')?.textContent, text: b.innerText }));
       expect(cardInfo.disabled && cardInfo.aria === 'true' && cardInfo.cursor === 'not-allowed' && cardInfo.opacity < 0.7, 'Card looks unavailable while Token sales are closed: ' + JSON.stringify(cardInfo));
-      expect(cardInfo.group === 'Card' && !/crypto/i.test(cardInfo.text), 'Card is its own group and never says crypto: ' + JSON.stringify(cardInfo));
+      expect(cardInfo.group === 'Card' && !/crypto/i.test(cardInfo.text) && /Soon/.test(cardInfo.text), 'Card is its own group, says Soon and never says crypto: ' + JSON.stringify(cardInfo));
+      expect(await o.page.locator('.pay-card button.pay-option').evaluate((b) => !b.name && !b.value && b.type === 'button'), 'the Soon option sends nothing');
       const cryptoGroup = await o.page.locator('#payCryptoHead').innerText();
       expect(/Crypto/.test(cryptoGroup) && /Plisio/.test(cryptoGroup), 'Crypto (Plisio) has its own group: ' + cryptoGroup);
 

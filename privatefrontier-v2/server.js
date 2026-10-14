@@ -27,6 +27,9 @@ const identity = require('./lib/identity');
 const roles = require('./lib/roles');
 const rolePreview = require('./lib/rolePreview');
 const onboarding = require('./lib/onboarding');
+const banAppeals = require('./lib/banAppeals');
+const appealHelpers = require('./lib/appeals');
+const banAppealViews = require('./lib/banAppealshtml');
 
 const PORT = Number(process.env.PORT || 3000);
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
@@ -120,6 +123,18 @@ function discordAnnouncementNote(db) {
   const where = mode === 'test' ? ' in the private Discord test channel only (Test mode)' : ' in Discord';
   return bot.online ? ' It is posted' + where + ' within a few seconds.' : ' It will be posted' + where + ' once TokenBlox Bot is online (bot status: ' + bot.label + ').';
 }
+// Promising a tournament prize (more than is already set aside) needs a fresh two-step code, as
+// grants and gift cards do (security review, October 2026). Returns { error } or null.
+function prizeCodeRefusal(db, auth, tournament) {
+  // Bonus pools are owner only: fundPrize refuses anyone else with its own message.
+  if (tournament.prizeType === 'bonus' && !roles.isOwner(auth.user)) return null;
+  // Token pools are stopped by the emergency pause where the money is set aside (economy.reserve);
+  // a new Bonus pool sets nothing aside, so it is stopped here.
+  if (tournament.prizeType === 'bonus' && tournamentEngine.prizeTotal(tournament) > Number(tournament.promoCommittedCents || 0) && require('./lib/financeAdmin').settings(db).emergencyPause) return { error: 'The emergency pause is on, so no new prize can be promised until it ends.' };
+  const committed = tournament.prizeType === 'bonus' ? Number(tournament.promoCommittedCents || 0) : require('./lib/economy').reservedLeft(db, 'tournament:' + tournament.id);
+  const problem = tournamentEngine.prizeTotal(tournament) > committed ? v9.freshCodeProblem(db, auth) : '';
+  return problem ? { error: problem } : null;
+}
 function verifiedRoleRequired(db) {
   return Boolean(db?.settings?.requireVerifiedRole);
 }
@@ -171,7 +186,9 @@ function decorateViewer(db, user) {
   requestOnly(user, 'unreadTeamCount', unread.filter((n) => String(n.type || '').startsWith('team')).length);
   // A copy: the player record never shares an object with the platform settings.
   const maintenance = db.settings?.maintenance;
-  requestOnly(user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance } : null);
+  // The wind-down banner rides along (lib/html.js; finance review, October 2026).
+  const windDown = db.settings?.finance?.windDown === true;
+  requestOnly(user, 'platformMaintenance', maintenance && typeof maintenance === 'object' ? { ...maintenance, ...(windDown ? { windDown } : {}) } : windDown ? { windDown } : null);
 }
 
 function requireUser(req, res, db) {
@@ -191,7 +208,7 @@ function requireUser(req, res, db) {
   if (auth.user.bannedAt || auth.user.accountStanding === 'suspended') {
     const until = auth.user.standingExpiresAt ? ' until ' + new Date(auth.user.standingExpiresAt).toUTCString().replace(' GMT', ' UTC') : '';
     const why = auth.user.bannedAt ? (auth.user.banReason ? ' Reason: ' + auth.user.banReason : '') : (auth.user.standingReason ? ' Reason: ' + auth.user.standingReason : '');
-    send(res, 403, views.bannedPage((auth.user.bannedAt ? 'This account has been blocked by the owner.' : 'This account is suspended' + until + '.') + why + ' Contact support in Discord if you believe this is a mistake.'));
+    send(res, 403, views.bannedPage((auth.user.bannedAt ? 'This account has been blocked by TokenBlox staff.' : 'This account is suspended' + until + '.') + why + ' You can appeal it on the appeal page (tokenblox.site/appeal): sign in with Discord there to open the appeal form.'));
     return null;
   }
   // New players finish account setup first (lib/onboarding.js). Setup, support, help and
@@ -209,7 +226,7 @@ function requireUser(req, res, db) {
   // features such as the gift card store (lib/location.js).
   const placeChanged = require('./lib/location').observe(auth.user, req);
   // A player with no country chosen gets their connection's country automatically.
-  const residenceSet = require('./lib/countries').autoResidence(auth.user, req);
+  const residenceSet = require('./lib/countries').autoResidence(auth.user, req, db);
   decorateViewer(db, auth.user);
   const session = auth.session;
   let sessionChanged = false;
@@ -390,6 +407,13 @@ function oauthNextCookie(value, maxAge = 600) {
   return `pf_oauth_next=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${value ? maxAge : 0}${secureFlag()}`;
 }
 
+// Ban appeals: Discord's client ID and secret plus the site's permanent key (signs the cookie).
+function appealKey() { return security.derivedKey('ban-appeal-identity-v1'); }
+function appealsConfigured() { return Boolean(DISCORD_CLIENT_ID && DISCORD_CLIENT_SECRET && appealKey()); }
+function appealCookie(value) {
+  return `pf_appeal=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/appeal; Max-Age=${value ? banAppeals.IDENTITY_MAX_AGE_S : 0}${secureFlag()}`;
+}
+
 function clearOauthStateCookie() {
   return oauthStateCookie('', 0);
 }
@@ -492,8 +516,9 @@ function ensureDiscordUser(db, identity, member, requestIp, { grantStarter = tru
 function teamRosterLock(db, team) {
   const liveMatch = (db.matches || []).find((m) => (m.creatorTeamId === team.id || m.joinerTeamId === team.id) && ['waiting','ready','active','confirming','disputed','staff_review'].includes(String(m.status)));
   if (liveMatch) return 'Finish or cancel the team\'s current match first.';
-  const event = (db.tournaments || []).find((t) => ['open','full','checkin','running'].includes(String(t.status)) && (t.entrants || []).some((e) => e.id === team.id && !['withdrawn','disqualified','eliminated','no_show'].includes(String(e.status))));
-  if (event) return 'This team is entered in ' + event.title + '. Withdraw it from the tournament first' + (event.status === 'running' ? ', or wait until it is eliminated or the event ends.' : '.');
+  // An eliminated team stays locked until the event ends: its prize goes to the players who played.
+  const event = (db.tournaments || []).find((t) => ['open','full','checkin','running'].includes(String(t.status)) && (t.entrants || []).some((e) => e.id === team.id && !['withdrawn','disqualified','no_show'].includes(String(e.status))));
+  if (event) return 'This team is entered in ' + event.title + (event.status === 'running' ? '. Its roster is locked until the tournament ends.' : '. Withdraw it from the tournament first.');
   return '';
 }
 
@@ -564,7 +589,8 @@ function supportBotView(db, request) {
 function botStaff(db, discordId, permission) {
   if (!/^\d{10,30}$/.test(String(discordId || ''))) return null;
   const u = (db.users || []).find((x) => x.discordId === String(discordId));
-  return u && !u.bannedAt && roles.can(db, u, permission) ? u : null;
+  // Blocked or suspended staff act through Discord no more than on the website.
+  return u && !u.bannedAt && !appealHelpers.blockOf(u) && roles.can(db, u, permission) ? u : null;
 }
 const BOT_STAFF_ONLY = 'This needs a TokenBlox staff account with the Support permission, linked to this Discord account. Discord roles alone do not give website permissions.';
 function createSupportMessage(request, data = {}) {
@@ -676,26 +702,42 @@ const STATIC_FILES = {
 // Text files are also kept gzip-compressed (made once per change). Pages link the stylesheet and
 // the site script with ?v=N, which changes whenever the file does, so a versioned request may be
 // cached for a year; every answer carries an ETag, so a browser that asks again gets a short 304.
+// They are kept Brotli-compressed too, sent to browsers that accept br. Brotli at its best level
+// takes about a second for the stylesheet, so it is made on the thread pool (never on a request)
+// and gzip is sent until it is ready. The ETag is that of the uncompressed body for every
+// encoding (Vary: Accept-Encoding), so a 304 answers any of them (performance, October 2026).
 const COMPRESSIBLE = /^(text\/|application\/(javascript|json))/;
 const staticCache = new Map();
+const { stripCss } = require('./lib/cssStrip');
+function staticEntry(file, asset, stat) {
+  let hit = staticCache.get(file);
+  if (!hit || hit.mtimeMs !== stat.mtimeMs) {
+    let body = fs.readFileSync(file);
+    // The stylesheet is sent without its comments and indentation; the file keeps them.
+    if (/^text\/css/.test(asset.type)) body = Buffer.from(stripCss(body.toString('utf8')));
+    const zlib = require('zlib');
+    const gzip = COMPRESSIBLE.test(asset.type) ? zlib.gzipSync(body, { level: 9 }) : null;
+    hit = { mtimeMs: stat.mtimeMs, body, gzip, br: null, etag: '"' + crypto.createHash('sha1').update(body).digest('base64url').slice(0, 20) + '"' };
+    staticCache.set(file, hit);
+    const made = hit;
+    if (gzip) zlib.brotliCompress(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: body.length } }, (err, br) => { if (!err && br.length < gzip.length) made.br = br; });
+  }
+  return hit;
+}
 function serveStatic(req, res, asset) {
   const file = path.join(__dirname, asset.file);
   let stat;
   try { stat = fs.statSync(file); } catch { return send(res, 404, 'Not found'); }
-  let hit = staticCache.get(file);
-  if (!hit || hit.mtimeMs !== stat.mtimeMs) {
-    const body = fs.readFileSync(file);
-    const gzip = COMPRESSIBLE.test(asset.type) ? require('zlib').gzipSync(body, { level: 9 }) : null;
-    hit = { mtimeMs: stat.mtimeMs, body, gzip, etag: '"' + crypto.createHash('sha1').update(body).digest('base64url').slice(0, 20) + '"' };
-    staticCache.set(file, hit);
-  }
+  const hit = staticEntry(file, asset, stat);
   const versioned = /[?&]v=\w+/.test(String(req.url || ''));
   const headers = { 'Content-Type': asset.type, 'Cache-Control': versioned ? 'public,max-age=31536000,immutable' : asset.cache, ETag: hit.etag };
   if (hit.gzip) headers.Vary = 'Accept-Encoding';
   if (String(req.headers['if-none-match'] || '') === hit.etag) { res.writeHead(304, headers); return res.end(); }
-  const useGzip = hit.gzip && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
-  const body = useGzip ? hit.gzip : hit.body;
-  if (useGzip) headers['Content-Encoding'] = 'gzip';
+  const accepts = String(req.headers['accept-encoding'] || '');
+  const useBr = hit.br && /\bbr\b/.test(accepts);
+  const useGzip = !useBr && hit.gzip && /\bgzip\b/.test(accepts);
+  const body = useBr ? hit.br : useGzip ? hit.gzip : hit.body;
+  if (useBr || useGzip) headers['Content-Encoding'] = useBr ? 'br' : 'gzip';
   headers['Content-Length'] = body.length;
   res.writeHead(200, headers);
   return res.end(req.method === 'HEAD' ? undefined : body);
@@ -890,9 +932,11 @@ async function handler(req, res) {
         ? db.users.find((u) => u.discordId === discordId)
         : db.users.find((u) => u.username.toLowerCase() === username.toLowerCase());
       if (!user || user.bannedAt || user.profileHiddenAt) return sendJson(res, 404, { message: 'Player not found.' });
-      const stats = userStats(db, user.id);
+      // One index of every player's matches and ledger entries, not a scan per player (performance, October 2026).
+      const idx = require('./lib/store').statsIndex(db);
+      const stats = userStats(db, user.id, idx);
       const ranked = db.users.filter((u) => !u.isAdmin && !u.leaderboardHiddenAt && !u.profileHiddenAt && !u.bannedAt)
-        .map((u) => ({ u, s: userStats(db, u.id) }))
+        .map((u) => ({ u, s: userStats(db, u.id, idx) }))
         .sort((a,b) => b.s.earnedCents - a.s.earnedCents);
       const rankIndex = ranked.findIndex((row) => row.u.id === user.id);
       return sendJson(res, 200, {
@@ -909,8 +953,9 @@ async function handler(req, res) {
 
     if (req.method === 'GET' && pathname === '/api/bot/leaderboard') {
       const metric = ['earned','profit','wins'].includes(String(url.searchParams.get('metric') || '')) ? String(url.searchParams.get('metric')) : 'earned';
+      const idx = require('./lib/store').statsIndex(db); // one index, not a scan per player (performance, October 2026)
       const rows = db.users.filter((u) => !u.isAdmin && !u.leaderboardHiddenAt && !u.profileHiddenAt && !u.bannedAt)
-        .map((u) => ({ u, s: userStats(db, u.id) }));
+        .map((u) => ({ u, s: userStats(db, u.id, idx) }));
       const key = metric === 'wins' ? 'wins' : metric === 'profit' ? 'profitCents' : 'earnedCents';
       rows.sort((a,b) => b.s[key] - a.s[key]);
       return sendJson(res, 200, {
@@ -972,8 +1017,10 @@ async function handler(req, res) {
           mode: t.mode,
           region: t.region,
           maxPlayers: t.maxPlayers,
-          joined: Array.isArray(t.playerIds) ? t.playerIds.length : 0,
+          // Entries (a team counts once in 2v2), the same count as the website (tournament review, October 2026).
+          joined: Array.isArray(t.entrants) ? t.entrants.filter((e) => !['withdrawn', 'no_show'].includes(String(e.status))).length : Array.isArray(t.playerIds) ? t.playerIds.length : 0,
           prizeCents: t.prizeCents,
+          prizeType: t.prizeType === 'bonus' ? 'bonus' : 'tokens',
           status: t.status
         }))
       });
@@ -1344,7 +1391,8 @@ async function handler(req, res) {
     // checked for a while, looks them up on Discord and reports the current names.
     if (req.method === 'GET' && pathname === '/api/bot/users/discord-sync') {
       const staleBefore = Date.now() - 6 * 3600000;
-      const users = (db.users || []).filter((u) => u.discordId && !u.bannedAt && Date.parse(u.discordSyncedAt || 0) < staleBefore)
+      // Accounts whose personal details were removed (privacy request) are never synced again.
+      const users = (db.users || []).filter((u) => u.discordId && !u.bannedAt && !u.personalDataRemovedAt && Date.parse(u.discordSyncedAt || 0) < staleBefore)
         .sort((a, b) => Date.parse(a.discordSyncedAt || 0) - Date.parse(b.discordSyncedAt || 0)).slice(0, 40)
         .map((u) => ({ discordId: u.discordId, username: u.discordUsername || null }));
       return sendJson(res, 200, { users });
@@ -1354,7 +1402,7 @@ async function handler(req, res) {
       let changed = 0;
       for (const item of Array.isArray(body.users) ? body.users.slice(0, 100) : []) {
         const u = db.users.find((x) => x.discordId && x.discordId === String(item.discordId || ''));
-        if (!u) continue;
+        if (!u || u.personalDataRemovedAt) continue;
         u.discordSyncedAt = now();
         const name = cleanText(item.username || '', 40);
         if (name && name !== u.discordUsername) { u.discordUsername = name; changed++; }
@@ -1649,6 +1697,41 @@ async function handler(req, res) {
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
 
+    // Ban appeals (lib/banAppeals.js). The website decides; TokenBlox Bot posts the review card in
+    // the staff review room, checks and lifts Discord bans, and copies the log to the logs channel.
+    if (req.method === 'GET' && pathname === '/api/bot/appeals/outbox') {
+      return sendJson(res, 200, { items: banAppeals.outbox(db) });
+    }
+    if (req.method === 'POST' && pathname === '/api/bot/appeals/create') {
+      const body = await parseJsonBody(req);
+      const made = banAppeals.create(db, { discordUserId: body.discordUserId, discordUsername: body.discordUsername, kind: body.kind, statement: body.statement, extra: body.extra, requestKey: body.requestKey, source: 'discord' });
+      if (made.error) return sendJson(res, 400, { message: made.error });
+      if (!made.repeated) saveDb(db);
+      return sendJson(res, 200, { ok: true, appeal: banAppeals.view(db, made.appeal) });
+    }
+    const appealBot = pathname.match(/^\/api\/bot\/appeals\/(apl_[a-f0-9]+)\/(link|delivered|ban-check|unban-result|decide)$/);
+    if (req.method === 'POST' && appealBot) {
+      const appeal = banAppeals.byId(db, appealBot[1]);
+      if (!appeal) return sendJson(res, 404, { message: 'Appeal not found.' });
+      const body = await parseJsonBody(req);
+      let result;
+      if (appealBot[2] === 'link') {
+        result = banAppeals.linkCard(appeal, body);
+        if (result.duplicate) return sendJson(res, 409, { message: result.error });
+      } else if (appealBot[2] === 'delivered') result = banAppeals.delivered(appeal, body);
+      else if (appealBot[2] === 'ban-check') result = banAppeals.recordBanCheck(db, appeal, { banned: body.banned === true, reason: body.reason, error: body.error, bannedByDiscordId: body.bannedByDiscordId });
+      else if (appealBot[2] === 'unban-result') result = banAppeals.recordUnban(db, appeal, { ok: body.ok === true, notBanned: body.notBanned === true, error: body.error });
+      else {
+        // A Discord user is staff here only through their linked TokenBlox account.
+        const staff = botStaff(db, body.reviewerDiscordId, 'suspend_ban');
+        if (!staff) return sendJson(res, 403, { message: 'This needs a TokenBlox staff account with the Suspend and ban permission, linked to this Discord account. Discord roles alone do not give website permissions.' });
+        result = banAppeals.decide(db, appeal, staff, { decision: body.decision, reason: body.reason, via: 'discord' });
+      }
+      if (result.error) return sendJson(res, 400, { message: result.error });
+      saveDb(db);
+      return sendJson(res, 200, { ok: true, appeal: banAppeals.view(db, appeal) });
+    }
+
     const stateDelivered = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/state-delivered$/);
     if (req.method === 'POST' && stateDelivered) {
       const request = db.supportRequests.find((r) => r.id === stateDelivered[1]);
@@ -1667,8 +1750,10 @@ async function handler(req, res) {
 
   // Discord sign-in stays reachable: the callback runs its own network-ban check, which lets
   // staff and the owner's first sign-in through and refuses everyone else.
-  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login' && pathname !== '/auth/discord' && pathname !== '/auth/discord/callback') {
-    return send(res, 403, views.bannedPage('Access from this network has been blocked by the owner.'));
+  // Ban appeals (/appeal, its Discord sign-in and the old /ban-appeal address) stay reachable: a
+  // blocked account's network is blocked with it, and the appeal is the way back.
+  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login' && pathname !== '/auth/discord' && pathname !== '/auth/discord/callback' && pathname !== '/ban-appeal' && pathname !== '/auth/discord/appeal' && pathname !== '/appeal') {
+    return send(res, 403, views.bannedPage('Access from this network has been blocked by TokenBlox staff.'));
   }
 
   // Per-player budgets for actions, on top of the per-address ones (several players can share
@@ -1740,6 +1825,31 @@ async function handler(req, res) {
     }));
   }
 
+  // Ban appeals (lib/banAppeals.js). Signing in here uses Discord's `identify` scope only and never
+  // makes a session: it sets a signed, one-hour appeal cookie that opens /appeal and nothing else,
+  // so people banned from the Discord server or the website can still appeal.
+  if (req.method === 'GET' && pathname === '/auth/discord/appeal') {
+    if (!appealsConfigured()) return redirect(res, '/appeal');
+    const state = 'appeal.' + crypto.randomBytes(24).toString('hex');
+    const authorize = new URL('https://discord.com/oauth2/authorize');
+    authorize.searchParams.set('response_type', 'code');
+    authorize.searchParams.set('client_id', DISCORD_CLIENT_ID);
+    authorize.searchParams.set('scope', 'identify');
+    authorize.searchParams.set('state', state);
+    authorize.searchParams.set('redirect_uri', DISCORD_REDIRECT_URI);
+    return redirect(res, authorize.toString(), { 'Set-Cookie': [oauthStateCookie(state), oauthNextCookie('')] });
+  }
+  if (pathname === '/appeal' && (req.method === 'GET' || req.method === 'POST')) {
+    const who = appealsConfigured() ? banAppeals.readIdentity(appealKey(), parseCookies(req).pf_appeal) : null;
+    if (req.method === 'GET') return send(res, 200, banAppealViews.publicPage({ db, identity: who, configured: appealsConfigured(), message: url.searchParams.get('msg') || '' }));
+    const body = await parseBody(req);
+    if (!who) return redirect(res, '/appeal?msg=' + encodeURIComponent('Your appeal sign-in expired. Sign in with Discord again; nothing was sent.'));
+    const made = banAppeals.create(db, { discordUserId: who.discordUserId, discordUsername: who.discordUsername, kind: body.kind, statement: body.statement, extra: body.extra, requestKey: body.requestKey, source: 'website' });
+    if (made.error) return redirect(res, '/appeal?msg=' + encodeURIComponent(made.error));
+    if (!made.repeated) saveDb(db);
+    return redirect(res, '/appeal?msg=' + encodeURIComponent('Your appeal was sent. Staff will review it and give a reason.'));
+  }
+
   if (req.method === 'GET' && pathname === '/auth/discord') {
     if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_GUILD_ID || (verifiedRoleRequired(db) && !DISCORD_VERIFIED_ROLE_ID)) {
       return redirect(res, '/login?message=' + encodeURIComponent('Discord login is not configured yet.'));
@@ -1771,6 +1881,22 @@ async function handler(req, res) {
       return refuse('Discord sign-in expired or could not be verified.', 'oauth_state_failed', 'medium');
     }
 
+    // A ban appeal sign-in (/auth/discord/appeal): Discord identity only, no session, no server
+    // membership needed (the state, and so the mode, comes from our own cookie).
+    if (expectedState.startsWith('appeal.')) {
+      const back = (message) => redirect(res, '/appeal' + (message ? '?msg=' + encodeURIComponent(message) : ''), { 'Set-Cookie': clearOauthStateCookie() });
+      if (!appealsConfigured()) return back('');
+      try {
+        const token = await exchangeDiscordCode(code);
+        const identity = await discordApi('/users/@me', token.access_token);
+        if (!identity || !/^\d{10,30}$/.test(String(identity.id || '')) || identity.bot || identity.system) return back('Discord sign-in failed. Please try again.');
+        const value = banAppeals.signIdentity(appealKey(), { discordUserId: identity.id, discordUsername: identity.username });
+        return redirect(res, '/appeal', { 'Set-Cookie': [clearOauthStateCookie(), appealCookie(value)] });
+      } catch {
+        return back('Discord could not be reached. Please try again.');
+      }
+    }
+
     try {
       const token = await exchangeDiscordCode(code);
       const identity = await discordApi('/users/@me', token.access_token);
@@ -1779,7 +1905,7 @@ async function handler(req, res) {
         member = await discordApi('/users/@me/guilds/' + encodeURIComponent(DISCORD_GUILD_ID) + '/member', token.access_token);
       } catch (err) {
         if (err.status === 404 || err.status === 403) {
-          return redirect(res, '/login?message=' + encodeURIComponent('You are not in the TokenBlox Discord server yet. Join the server in Step 1, then sign in again.'), { 'Set-Cookie': clearOauthStateCookie() });
+          return redirect(res, '/login?message=' + encodeURIComponent('You are not in the TokenBlox Discord server yet. Join the server in Step 1, then sign in again. Banned from the server? Appeal at /appeal.'), { 'Set-Cookie': clearOauthStateCookie() });
         }
         throw err;
       }
@@ -1798,10 +1924,15 @@ async function handler(req, res) {
       // Every check happens before anything is created or changed.
       const existing = db.users.find((u) => u.discordId === identity.id) || null;
       const ownerLink = !existing && DISCORD_OWNER_ID && identity.id === DISCORD_OWNER_ID;
-      if (existing?.bannedAt) {
-        security.logEvent(db, { type: 'banned_signin', severity: 'info', ip: requestIp, userId: existing.id, detail: '@' + existing.username + ' tried to sign in while blocked.' });
+      const block = require('./lib/appeals').blockOf(existing);
+      if (block) {
+        security.logEvent(db, { type: 'banned_signin', severity: 'info', ip: requestIp, userId: existing.id, detail: '@' + existing.username + ' tried to sign in while ' + (block.kind === 'ban' ? 'blocked' : 'suspended') + '.' });
+        // Owner decision (October 2026): a blocked or suspended player goes to the one ban appeal
+        // page, /appeal (lib/banAppeals.js), signed in there by their Discord identity only. No
+        // session is created.
         saveDb(db);
-        return send(res, 403, views.discordAccessDeniedPage('Your TokenBlox access is restricted. Contact staff through the Discord server if you believe this is a mistake.', DISCORD_INVITE_URL), { 'Set-Cookie': clearOauthStateCookie() });
+        const appealId = appealKey() ? banAppeals.signIdentity(appealKey(), { discordUserId: identity.id, discordUsername: identity.username }) : '';
+        return redirect(res, '/appeal', { 'Set-Cookie': [clearOauthStateCookie(), ...(appealId ? [appealCookie(appealId)] : [])] });
       }
       if (isIpBanned(db, requestIp) && !existing?.isAdmin && !ownerLink) {
         security.logEvent(db, { type: 'banned_network_signin', severity: 'medium', ip: requestIp, userId: existing?.id || null, detail: 'Sign-in from a blocked network' + (existing ? ' by @' + existing.username : ' (new Discord account ' + identity.id + ')') + '.' });
@@ -1937,6 +2068,8 @@ async function handler(req, res) {
       audit(db, { actorUserId: auth.user.id, action: 'ip_blocked', targetType: 'ip', targetId: ip, after: { minutes } }); saveDb(db);
       return back(ip + ' is blocked for ' + minutes + ' minutes.' + (security.isPrivateAddress(ip) ? ' (Private network addresses are never blocked.)' : ''));
     }
+    // Accepting the ledger and changing the security limits need a fresh two-step code (security review, October 2026).
+    if (pathname === '/admin/security/reseal' || pathname === '/admin/security/settings') { const codeProblem = v9.freshCodeProblem(db, auth); if (codeProblem) return back(codeProblem + ' Nothing was changed.'); }
     if (pathname === '/admin/security/reseal') {
       if (String(body.confirm || '').trim().toUpperCase() !== 'ACCEPT') return back('Type ACCEPT to accept the ledger. Nothing was changed.');
       // "Accept current ledger end": every transaction seal checks out and only the saved end
@@ -2002,6 +2135,10 @@ async function handler(req, res) {
 
   if (await require('./lib/giftshopRoutes').handle({
     req, res, url, pathname, db, saveDb, send, redirect, parseBody, requireUser, requirePermission, requireView, parseMultipart: v9.parseMultipart, attachmentContentLooksSafe: v9.attachmentContentLooksSafe
+  })) return;
+
+  if (await require('./lib/appealRoutes').handle({
+    req, res, url, pathname, db, saveDb, send, redirect, parseBody, parseCookies, requireUser, requireAdmin, requirePermission
   })) return;
 
   if (await v9.handle({
@@ -2116,6 +2253,9 @@ async function handler(req, res) {
       return redirect(res, '/teams?msg=' + encodeURIComponent('That team no longer exists.'));
     }
     if (teamInviteAction[2] === 'accept') {
+      // A team in a running tournament keeps the roster that played (its prize goes to them); the invite stays pending.
+      const joinLock = teamRosterLock(db, team);
+      if (joinLock) return redirect(res, '/teams?msg=' + encodeURIComponent(joinLock));
       if (featurePaused(db, 'teams')) return redirect(res, '/teams?msg=' + encodeURIComponent('Team changes are temporarily unavailable.'));
       if (invite.expiresAt && Date.parse(invite.expiresAt) <= Date.now()) {
         invite.status = 'expired';
@@ -2256,6 +2396,7 @@ async function handler(req, res) {
     const body = await parseBody(req);
     let result;
     if (reserveTournament[2]) result = tournamentEngine.leaveReserve(db, tournament, auth.user);
+    else if (featurePaused(db, 'tournamentJoin')) result = { error: 'New tournament sign-ups are closed: TokenBlox is winding down.' };
     else {
       const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments');
       if (trnBlock) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(trnBlock));
@@ -2268,6 +2409,7 @@ async function handler(req, res) {
   if (req.method === 'POST' && joinTournament) {
     const auth = requireUser(req, res, db); if (!auth) return;
     if (featurePaused(db, 'tournaments')) return redirect(res, '/tournaments/' + joinTournament[1] + '?msg=' + encodeURIComponent('Tournament registration and check-in are temporarily unavailable.'));
+    if (featurePaused(db, 'tournamentJoin')) return redirect(res, '/tournaments/' + joinTournament[1] + '?msg=' + encodeURIComponent('New tournament sign-ups are closed: TokenBlox is winding down.'));
     const tournament = db.tournaments.find((item) => item.id === joinTournament[1]);
     if (!tournament) return redirect(res, '/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
     const trnBlock = countries.blockMessage(db, req, auth.user, 'tournaments');
@@ -2285,6 +2427,8 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === closeLateJoins[1]);
     if (!tournament) return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent('Tournament not found.'));
+    const conflict = tournamentEngine.staffConflict(db, tournament, auth.user, [], 'close late joins');
+    if (conflict) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(conflict) + '#staff');
     const result = tournamentEngine.closeLateJoins(db, tournament, auth.user);
     if (!result.error) { tournamentEngine.syncTournament(db, tournament); saveDb(db); }
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error || 'Late joins closed. Waiting players go through on their bye.') + '#staff');
@@ -2562,6 +2706,37 @@ async function handler(req, res) {
     return send(res, 200, adminViews.overviewPage(db, auth.user, url.searchParams.get('msg') || ''));
   }
 
+  // Admin → Appeals → Ban appeals (lib/banAppeals.js): staff with Suspend and ban read and decide
+  // ban appeals. Match appeals stay on /admin/appeals (lib/appealRoutes.js).
+  if (req.method === 'GET' && pathname === '/admin/ban-appeals') {
+    const auth = requirePermission(req, res, db, 'suspend_ban'); if (!auth) return;
+    return send(res, 200, banAppealViews.adminPage(db, auth.user, { view: url.searchParams.get('view') === 'decided' ? 'decided' : 'pending', msg: url.searchParams.get('msg') || '' }));
+  }
+  const appealDecide = pathname.match(/^\/admin\/ban-appeals\/(apl_[a-f0-9]+)\/decide$/);
+  if (req.method === 'POST' && appealDecide) {
+    const auth = requirePermission(req, res, db, 'suspend_ban'); if (!auth) return;
+    const body = await parseBody(req);
+    const done = banAppeals.decide(db, banAppeals.byId(db, appealDecide[1]), auth.user, { decision: body.decision, reason: body.reason, via: 'website' });
+    if (done.error) return redirect(res, '/admin/ban-appeals?msg=' + encodeURIComponent(done.error) + '#' + appealDecide[1]);
+    saveDb(db);
+    return redirect(res, '/admin/ban-appeals?msg=' + encodeURIComponent('Appeal ' + done.appeal.status + '.' + (done.lifted.length ? ' ' + done.lifted.join(', ') + '.' : '')));
+  }
+
+  // Privacy requests: the owner removes a closed account's personal details (lib/moderation.js
+  // removePersonalDetails). Fresh two-step code, a reason and the typed confirmation.
+  const removeDetails = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/remove-personal-details$/);
+  if (req.method === 'POST' && removeDetails) {
+    const auth = requireAdmin(req, res, db); if (!auth) return;
+    const body = await parseBody(req);
+    const back = (msg) => redirect(res, moderation.withMsg(moderation.adminReturn(body), msg));
+    if (!roles.isOwner(auth.user)) return back('Only the owner can remove personal details.');
+    const codeProblem = v9.freshCodeProblem(db, auth); if (codeProblem) return back(codeProblem);
+    const r = moderation.removePersonalDetails(db, auth.user, db.users.find((u) => u.id === removeDetails[1]), { reason: body.reason, confirm: body.confirm });
+    if (r.error) return back(r.error);
+    saveDb(db);
+    return back('Personal details removed.');
+  }
+
   const adminUserAction = pathname.match(/^\/admin\/users\/(usr_[a-f0-9]+)\/(hide-leaderboard|show-leaderboard|hide-profile|show-profile|ban|unban)$/);
   if (req.method === 'POST' && adminUserAction) {
     const auth = requirePermission(req, res, db, 'suspend_ban'); if (!auth) return;
@@ -2645,7 +2820,7 @@ async function handler(req, res) {
     };
     tournamentEngine.ensureTournament(tournament);
     db.tournaments.push(tournament);
-    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error) + '#tournamentBuilder'); } }
+    { const funded = prizeCodeRefusal(db, auth, tournament) || tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error) + '#tournamentBuilder'); } }
     const templateName = String(body.templateName || v.title || '').trim().slice(0, 60);
     if (String(body.saveTemplate || '') === '1' && templateName) {
       db.tournamentTemplates = Array.isArray(db.tournamentTemplates) ? db.tournamentTemplates : [];
@@ -2688,7 +2863,7 @@ async function handler(req, res) {
     if (!parsed.started) tournament.phase = ['most_wins','points_race'].includes(tournament.format) ? 'ladder' : tournament.format === 'groups_bracket' ? 'groups' : 'competition';
     if (['open','full'].includes(tournament.status)) tournament.status = tournament.entrants.length >= tournament.maxEntrants ? 'full' : 'open';
     tournamentEngine.ensureTournament(tournament);
-    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { const old = JSON.parse(unchanged); for (const key of Object.keys(tournament)) if (!(key in old)) delete tournament[key]; Object.assign(tournament, old); return redirect(res, back + '?msg=' + encodeURIComponent(funded.error) + '#staff'); } }
+    { const funded = prizeCodeRefusal(db, auth, tournament) || tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { const old = JSON.parse(unchanged); for (const key of Object.keys(tournament)) if (!(key in old)) delete tournament[key]; Object.assign(tournament, old); return redirect(res, back + '?msg=' + encodeURIComponent(funded.error) + '#staff'); } }
     audit(db, { actorUserId: auth.user.id, action: 'tournament_settings_updated', targetType: 'tournament', targetId: tournament.id, before, after: { title: tournament.title, prizeCents: tournament.prizeCents, prizeSplit: tournament.prizeSplit, maxEntrants: tournament.maxEntrants, format: tournament.format } });
     saveDb(db);
     return redirect(res, back + '?msg=' + encodeURIComponent('Tournament settings saved.') + '#staff');
@@ -2707,7 +2882,7 @@ async function handler(req, res) {
     const tournament = { id: id('trn'), ...v, ruleset: 'Standard', maxPlayers: v.maxEntrants, status: 'open', playerIds: [], teamIds: [], entrants: [], bracketStages: [], matchIds: [], prizeTransactionIds: [], createdAt: now(), createdByUserId: auth.user.id, needsAdmin: false, ladderQueue: [], ladderMatches: [], opponentHistory: [], roundSchedule: [], groups: [], groupRoundSchedule: [], pausedAt: null, endsAt: null };
     tournamentEngine.ensureTournament(tournament);
     db.tournaments.push(tournament);
-    { const funded = tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error)); } }
+    { const funded = prizeCodeRefusal(db, auth, tournament) || tournamentEngine.fundPrize(db, tournament, auth.user); if (funded.error) { db.tournaments.pop(); return redirect(res, '/admin/tournaments?msg=' + encodeURIComponent(funded.error)); } }
     for (const u of db.users) if (!u.bannedAt) notify(db, u.id, 'tournament', 'New tournament', v.title + ' is now open in ' + v.region + '.', '/tournaments/' + tournament.id);
     audit(db, { actorUserId: auth.user.id, action: 'tournament_created', targetType: 'tournament', targetId: tournament.id, after: { title: v.title, fromTemplate: template.id } });
     saveDb(db);
@@ -2844,9 +3019,11 @@ async function handler(req, res) {
     const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
     const tournament = db.tournaments.find((item) => item.id === payUnpaidTournament[1]);
     if (!tournament) return send(res, 404, views.errorPage({ status: 404, user: auth.user }));
+    const codeProblem = v9.freshCodeProblem(db, auth);
+    if (codeProblem) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(codeProblem) + '#staff');
     const r = tournamentEngine.payUnpaidPrizes(db, tournament, auth.user);
     if (!r.error) saveDb(db);
-    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(r.error || 'Unpaid prizes paid from business funds.') + '#staff');
+    return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(r.error || (r.paidCount + ' unpaid prize(s) paid.' + (r.failedCount ? ' ' + r.failedCount + ' could not be paid and stay on the list.' : ''))) + '#staff');
   }
   const finalizeTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/finalize$/);
   if (req.method === 'POST' && finalizeTournament) {
@@ -2890,6 +3067,23 @@ async function handler(req, res) {
     if (result.error) return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(result.error));
     saveDb(db);
     return redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent('Bracket result updated.'));
+  }
+
+  // Owner only, fresh two-step code: correct a recorded result (lib/tournaments.js correctResult).
+  const correctTournamentResult = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/correct-result$/);
+  if (req.method === 'POST' && correctTournamentResult) {
+    const auth = requirePermission(req, res, db, 'tournaments'); if (!auth) return;
+    const tournament = db.tournaments.find((item) => item.id === correctTournamentResult[1]);
+    if (!tournament) return redirect(res, '/admin');
+    const body = await parseBody(req);
+    const back = (m) => redirect(res, '/tournaments/' + tournament.id + '?msg=' + encodeURIComponent(m) + '#staff');
+    if (!roles.isOwner(auth.user)) return back('Only the owner can correct a recorded result.');
+    const codeProblem = v9.freshCodeProblem(db, auth);
+    if (codeProblem) return back(codeProblem);
+    const result = tournamentEngine.correctResult(db, tournament, String(body.nodeId || ''), String(body.reason || ''), auth.user);
+    if (result.error) return back(result.error);
+    saveDb(db);
+    return back('Result corrected.' + (result.replay ? ' The next match starts again with the corrected player.' : ''));
   }
 
   const cancelTournament = pathname.match(/^\/admin\/tournaments\/(trn_[a-f0-9]+)\/cancel$/);
@@ -3026,7 +3220,7 @@ async function frontDoor(req, res) {
   const pathname = String(req.url || '').split('?')[0];
   // Payment provider webhooks come from the provider's servers (no browser, JSON body). They
   // are checked by signature instead (lib/payments.js), like the bot API is checked by key.
-  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/') || pathname === '/api/payments/ipn/paydo' || pathname === '/api/kinguin/webhook';
+  const isBot = pathname.startsWith('/api/bot/') || pathname.startsWith('/api/payments/webhook/') || pathname === '/api/kinguin/webhook';
   const type = String(req.headers['content-type'] || '').toLowerCase();
   if (!isBot && !security.sameOriginRequest(req)) {
     security.strike(ip, 2);
@@ -3186,6 +3380,9 @@ server.maxRequestsPerSocket = 1000;
 server.maxConnections = 4000;
 server.on('connection', (socket) => security.trackConnection(socket, 80));
 server.listen(PORT, '0.0.0.0', () => console.log(`TokenBlox V9 running on http://localhost:${PORT}`));
+// The versioned site files are read, gzipped and (on the thread pool) Brotli-compressed just after
+// start, so the first visitors already get the small copies (performance, October 2026).
+setImmediate(() => { for (const p of ['/styles.css', '/app.js']) try { const file = path.join(__dirname, STATIC_FILES[p].file); staticEntry(file, STATIC_FILES[p], fs.statSync(file)); } catch {} });
 
 // Graceful shutdown. Railway sends SIGTERM before it stops an instance (deploy, restart, scaling
 // down). Without this the process died at once: requests being handled got no answer and the
@@ -3197,6 +3394,7 @@ server.listen(PORT, '0.0.0.0', () => console.log(`TokenBlox V9 running on http:/
 function shutdown(signal) {
   if (shuttingDown) { console.error('[shutdown] second ' + signal + '; exiting now'); process.exit(1); }
   shuttingDown = true;
+  heartbeat();
   const graceMs = Math.max(1000, Number(process.env.SHUTDOWN_GRACE_MS) || 20000);
   shutdownDeadline = Date.now() + graceMs;
   console.log('[shutdown] ' + signal + ': finishing ' + inFlight + ' open request(s) and ' + security.queueLength() + ' queued action(s)');
@@ -3300,8 +3498,9 @@ setInterval(() => {
   // Manual BTC payouts: the BTC price, each claimed transaction and each "not sent" request, read
   // from two Bitcoin APIs (lib/btcPayout.js, lib/btcCheck.js). Never sends money.
   require('./lib/btcPayout').verify(loadDb, saveDb).catch((err) => console.error('[btc payout check]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[api]')));
-  // PayDo: confirm recorded notifications and unpaid invoices through PayDo's API (lib/paydo.js).
-  require('./lib/paydo').sync(loadDb, saveDb).catch((err) => console.error('[paydo]', err));
+  // Real balances against the books (lib/holdings.js): Plisio and the payout wallets, read only when
+  // set up, at most every 10 minutes. Never sends money.
+  require('./lib/holdings').check(loadDb, saveDb).catch((err) => console.error('[holdings]', String(err && err.message || err).replace(/https?:\/\/\S+/g, '[url]').replace(/api_key=[^&\s]+/g, 'api_key=…')));
   // Plisio: confirms crypto invoices through Plisio's API (lib/plisio.js); never sends money.
   require('./lib/plisio').sync(loadDb, saveDb).catch((err) => console.error('[plisio]', String(err && err.message || err).replace(/api_key=[^&\s]+/g, 'api_key=…')));
   // Kinguin gift cards: ECB rate, product data, placing and following orders, keys (lib/kinguin.js).
@@ -3348,6 +3547,8 @@ const TICK_JOBS = [
   ['unopened orders', (db) => require('./lib/payments').expireUnopened(db) > 0],
   ['revenue recognition', (db) => require('./lib/economy').recognizeDue(db)],
   ['expired gift card holds', (db) => require('./lib/giftcards').releaseExpired(db)],
+  // Older staff/owner gift cards keep only a hash + encrypted copy of their code (security review, October 2026).
+  ['seal gift card codes', (db) => require('./lib/giftcards').sealPlainCodes(db) > 0],
   ['VIP renewals', (db) => require('./lib/shop').renewVips(db)],
   ['reserve watch', (db) => require('./lib/cash').reserveWatch(db)],
   ['cash hold release', (db) => require('./lib/cash').releaseHolds(db)],
@@ -3396,6 +3597,17 @@ function runTickJobs() {
   }
   if (changed) saveDb(db);
 }
+// Outages: a heartbeat file every 10 seconds (and at shutdown). On start, open Ready, result,
+// no-show, proof and no-result timers (and check-in tournament starts) move on by the time
+// TokenBlox was down (lib/v9.js extendForOutage).
+const HEARTBEAT_FILE = path.join(require('./lib/store').DATA_DIR, 'heartbeat');
+const heartbeat = () => { try { fs.writeFileSync(HEARTBEAT_FILE, String(Date.now())); } catch (err) { console.error('[heartbeat]', err.message); } };
+try {
+  const last = Number(fs.existsSync(HEARTBEAT_FILE) ? fs.readFileSync(HEARTBEAT_FILE, 'utf8') : 0) || 0;
+  if (last) { const db = loadDb(), moved = v9.extendForOutage(db, Date.now() - last); if (moved) { saveDb(db); console.log('[outage] ' + moved + ' match timer(s) extended by ' + Math.round((Date.now() - last) / 1000) + ' s'); } }
+} catch (err) { console.error('[outage]', err); }
+heartbeat();
+setInterval(heartbeat, 10000).unref();
 setInterval(() => {
   try { runTickJobs(); } catch (err) {
     // Loading or saving failed: drop half-applied changes so the next save cannot write them out.

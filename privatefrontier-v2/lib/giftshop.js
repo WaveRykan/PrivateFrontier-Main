@@ -359,6 +359,8 @@ function updateCard(db, actor, cardId, body, image = null) {
   const card = cardById(db, cardId); if (!card) return { error: 'Gift card not found.' };
   if (card.kinguin && !require('./roles').isOwner(actor)) return { error: KINGUIN_OWNER_ONLY };
   const c = cleanCard(db, body); if (c.error) return c;
+  // A lower price sells stocked codes for less: only the owner lowers prices (security review, October 2026).
+  if (c.fields.priceCents < card.priceCents && !require('./roles').isOwner(actor)) return { error: 'Only the owner can lower a gift card price.' };
   const before = { brand: card.brand, name: card.name, category: card.category, where: card.where, description: card.description, color: card.color, priceCents: card.priceCents, image: card.image };
   Object.assign(card, c.fields, image ? { image } : image === false ? { image: null } : {}, { updatedAt: now(), regionConfirmedAt: now(), regionConfirmedBy: actor.id });
   require('./store').audit(db, { actorUserId: actor.id, action: 'gift_store_card_changed', targetType: 'gift_store', targetId: card.id, before, after: { ...c.fields, image: card.image } });

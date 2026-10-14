@@ -104,6 +104,9 @@ async function handle(ctx) {
     const back = edit[1] ? admin + '?edit=' + edit[1] + '#edit' : admin;
     let parts; try { parts = await parseMultipart(req, MAX_IMAGE_BYTES + 64 * 1024); } catch (e) { return go(back.replace('#edit', ''), /too large/i.test(e.message) ? 'The picture is too big. Use one up to 2 MB.' : 'The form could not be read.'); }
     const body = {}; for (const p of parts) if (!p.filename) body[p.name] = String(p.data || '');
+    // The owner lowering a stocked card's price sells its codes for less: a fresh two-step code (security review, October 2026).
+    { const cur = edit[1] && gs.cardById(db, edit[1]), next = Math.round(Number(body.priceTokens) * 100);
+      if (cur && !cur.kinguin && next < cur.priceCents && require('./roles').isOwner(auth.user)) { const p = require('./v9').freshCodeProblem(db, auth); if (p) return go(admin + '?edit=' + edit[1], p); } }
     const file = parts.find((p) => p.name === 'image' && p.filename && p.data?.length);
     let image = null;
     if (file) {

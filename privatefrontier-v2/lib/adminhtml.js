@@ -13,7 +13,7 @@ const esc = base.esc;
 const t = base.localTime;
 // Plain-text "5 min ago" for text that is escaped later (the attention list).
 const ago = (iso, nowMs = Date.now()) => { const m = Math.max(0, Math.round((nowMs - Date.parse(iso || 0)) / 60000)); return !Number.isFinite(m) ? '' : m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; };
-const player = (db, id) => (db.users || []).find((u) => u.id === id);
+const player = (db, id) => require('./store').userById(db, id) || undefined; // player index, not a scan (performance, October 2026)
 const ACTIVE_MATCH = ['waiting', 'ready', 'active', 'confirming', 'disputed', 'staff_review'];
 const DAY_MS = 86400000;
 
@@ -282,7 +282,7 @@ function playerManage(db, u, returnTo, viewer) {
       ${access.length ? `<div class="mod-actions">${access.join('')}</div>` : ''}
       ${!heavy ? '' : u.bannedAt
         ? `<form method="post" action="/admin/users/${u.id}/unban" data-confirm="Unblock @${esc(u.username)} and lift their IP bans?">${ret}<p class="muted">Blocked ${t(u.bannedAt, 'short')}${u.banReason ? ' · ' + esc(u.banReason) : ''}</p><button class="secondary small" type="submit">Unblock account</button></form>`
-        : `<form class="mod-inline" method="post" action="/admin/users/${u.id}/ban" data-confirm="Block @${esc(u.username)}? They are signed out everywhere and their known IP addresses are banned." data-confirm-tone="danger" data-confirm-title="Block this account?">${ret}<input name="reason" minlength="5" maxlength="500" placeholder="Reason for blocking" required><button class="danger small" type="submit">Block account</button></form>`}
+        : `<form class="mod-inline" method="post" action="/admin/users/${u.id}/ban" data-confirm="Block @${esc(u.username)}? They are signed out everywhere and their known IP addresses are banned." data-confirm-tone="danger" data-confirm-title="Block this account?">${ret}<input name="reason" minlength="5" maxlength="500" placeholder="Reason for blocking" required><button class="danger small" type="submit">Block account</button></form>`}${finalSettlementForm(db, viewer, u, ret)}
     </div>`);
   if (can('tokens')) {
     // 1 Token = $1: staff grant backed Tokens only from the budget the owner funded for them;
@@ -391,6 +391,16 @@ function playerManage(db, u, returnTo, viewer) {
     </div>`);
   }
   if (can('country_override')) cards.push(require('./giftshophtml').countryAdminCard(db, u, ret, { lazyOptions: true }));
+  // Privacy requests (owner only, closed accounts): lib/moderation.js removePersonalDetails.
+  if (roles.isOwner(viewer) && !u.isAdmin && (u.personalDataRemovedAt || u.bannedAt || (standing === 'suspended' && !u.standingExpiresAt))) cards.push(u.personalDataRemovedAt
+    ? `<div class="mod-card"><h4>Personal details</h4><p class="muted">Removed ${t(u.personalDataRemovedAt, 'short')}. Financial, moderation and match records are kept.</p></div>`
+    : `<form class="mod-card" method="post" action="/admin/users/${u.id}/remove-personal-details" data-confirm="Remove @${esc(u.username)}'s personal details? This cannot be undone." data-confirm-tone="danger" data-confirm-title="Remove personal details?">${ret}
+      <h4>Remove personal details</h4>
+      <p class="muted">For a privacy request on this closed account. Clears the name, Discord profile, linked accounts, IP and location history and preferences. Keeps the Discord ID, residence, balances and every financial, moderation and match record. Needs a fresh <a href="/admin/finance/two-step">two-step code</a>.</p>
+      <label><span>Reason</span><input name="reason" minlength="5" maxlength="500" placeholder="e.g. Privacy request in ticket" required></label>
+      <label><span>Type REMOVE @${esc(u.username)}</span><input name="confirm" autocomplete="off" required></label>
+      <button class="danger small" type="submit">Remove personal details</button>
+    </form>`);
   if (!cards.length) cards.push('<div class="mod-card mod-locked"><h4>View only</h4><p class="muted">Your staff role cannot change player accounts. The owner can add permissions on Admin → Roles.</p></div>');
   return `<div class="player-manage">${cards.join('')}${history}</div>`;
 }
@@ -422,10 +432,11 @@ function playersPage(db, user, message = '', filters = {}) {
     return '/admin/players' + (s ? '?' + s : '');
   };
   const counts = {};
-  for (const key of ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff']) counts[key] = moderation.searchPlayers(db, { q, filter: key, actor: user }).length;
+  for (const key of ['all', 'flagged', 'blocked', 'restricted', 'warning', 'notes', 'new', 'staff']) counts[key] = moderation.searchPlayers(db, { q, filter: key, actor: user, sort: 'none' }).length; // same filters, no sort (performance, October 2026)
   const tab = (key, label) => `<a class="${filter === key ? 'active' : ''}" href="${qs({ filter: key, page: 1 })}">${label}<span class="tab-count">${counts[key]}</span></a>`;
+  const idx = list.length ? require('./store').statsIndex(db) : null; // one index for the listed players (performance, October 2026)
   const row = (u) => {
-    const s = userStats(db, u.id);
+    const s = userStats(db, u.id, idx);
     const open = filters.open === u.id || (all.length === 1 && q);
     return `<details class="player-row" ${open ? 'open' : ''} id="p-${esc(u.id)}"><summary>
       <span class="player-row-id">${base.userAvatar(u, 'sm')}<span><b>@${esc(u.username)}${base.roleTag(u, true)}</b><small>${u.discordUsername ? 'Discord @' + esc(u.discordUsername) : 'No Discord'} · joined ${t(u.createdAt, 'date')}</small></span></span>
@@ -558,6 +569,20 @@ function supportQueuePage(db, user, message = '', filters = {}) {
     <nav class="tab-row" aria-label="Ticket stage">${tab('active', 'All open')}${tab('new', 'New')}${tab('on_hold', 'On hold')}${tab('waiting_staff', 'Waiting on staff')}${tab('waiting_player', 'Waiting on player')}${tab('escalated', 'Escalated')}${tab('resolved', 'Resolved')}</nav>
     <section class="panel ticket-list">${list.length ? list.map(row).join('') : emptyState(stage === 'resolved' ? 'No resolved tickets match.' : 'No tickets here.', stage === 'active' ? 'The queue is empty. New tickets from the website and Discord appear here.' : 'Try another tab.')}</section>
   </main>` });
+}
+
+// Owner decision (October 2026): a blocked, suspended or restricted account, or a player whose country
+// does not allow withdrawals, keeps its Real Money; the owner can pay it to the player's saved payout
+// address (lib/cash.js ownerFinalSettlement, fresh two-step code, legal confirmation). The account's
+// status does not change.
+function finalSettlementForm(db, viewer, u, ret) {
+  const cash = require('./cash'), ground = cash.settlementGround(db, u);
+  if (!roles.isOwner(viewer) || u.id === viewer.id || !ground) return '';
+  const available = cash.cashBalances(db, u.id).available;
+  if (!(available > 0)) return '';
+  const c = require('./countries'), home = c.residence(u), place = home ? esc(c.NAME.get(home) || home) : 'their country of residence';
+  const why = { ban: 'Blocked account', suspended: 'Suspended account', restricted: 'Restricted account', country: 'Withdrawals are not allowed in the player\'s country' }[ground];
+  return `<form class="mod-inline" method="post" action="/admin/users/${u.id}/final-settlement" data-confirm="Pay @${esc(u.username)}'s Real Money to their saved payout address? Their account status does not change." data-confirm-title="Final settlement?">${ret}<p class="muted">${why}. Country of residence: ${home ? esc(c.NAME.get(home) || home) : 'not recorded'}. Real Money available: $${(available / 100).toFixed(2)}. Pay it to their saved payout address (same limits and fee as any withdrawal; needs a fresh two-step code).</p><input type="number" name="amount" min="1" step="0.01" max="${(available / 100).toFixed(2)}" value="${(available / 100).toFixed(2)}" aria-label="Amount in USD" required><input name="reason" minlength="10" maxlength="300" placeholder="Reason (kept in the audit log)" required><label class="check-inline"><input type="checkbox" name="legalConfirm" value="1" required> I confirm paying this player is legally permitted in ${place}</label><button class="secondary small" type="submit">Create final settlement</button></form>`;
 }
 
 module.exports = { matchesAdminPage, overviewPage, overviewLive, playersPage, playerManage, tournamentsAdminPage, supportQueuePage, attentionItems, maintenancePausedList };

@@ -319,10 +319,15 @@ const tokenTotals = (db) => JSON.stringify(db.users.map((u) => finance.poolBalan
   const pact4 = db.finance.pendingActions.find((x) => x.grantId === a4.refs.grantId);
   ok(fa.decidePending(db, mod, pact4.id, false, 'Evidence does not match').ok && a4.status === 'cancelled' && notesOf().slice(-1)[0] === 'Credit cancelled' && /not approved/.test(db.notifications.slice(-1)[0].message), 'rejected: adjustment cancelled and the player told');
   ok(finance.poolBalances(db, p.id).funded === 2000, 'nothing added for the rejected credit');
+  // Credits to the same player within 24 hours count together (security review, October 2026), so
+  // after the credits above even a small one waits: splitting never skips the waiting period.
+  const split = adj.create(db, owner, form({ amount: '2' })).adjustment;
+  ok(split.status === 'waiting' && finance.poolBalances(db, p.id).funded === 2000, 'a small credit right after big ones to the same player waits');
   // Small credits are immediate: one "received" notice, no extra "added" notice from the adjustment.
+  const q = U(db, 2), notesQ = () => db.notifications.filter((x) => x.userId === q.id).map((x) => x.title);
   const before = db.notifications.length;
-  const a5 = adj.create(db, owner, form({ amount: '2' })).adjustment;
-  ok(a5.status === 'done' && db.notifications.length === before + 1 && notesOf().slice(-1)[0] === 'You received Tokens', 'immediate credit: exactly one notice, after the credit');
+  const a5 = adj.create(db, owner, form({ amount: '2', userId: q.id })).adjustment;
+  ok(a5.status === 'done' && db.notifications.length === before + 1 && notesQ().slice(-1)[0] === 'You received Tokens', 'immediate credit: exactly one notice, after the credit');
 }
 
 // ---- 6d. Bonus Tokens never become withdrawable money or backed Tokens (owner rule) ----

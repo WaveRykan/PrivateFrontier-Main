@@ -23,7 +23,7 @@ const PERMISSIONS = [
   ['cosmetics', 'Profile items', 'Give or remove avatars, titles, borders and stickers.'],
   ['connections', 'Linked accounts', 'Disconnect players\' Roblox, Twitch and X accounts and block them from connecting.'],
   ['tournaments', 'Tournaments', 'Create, edit, start, decide and cancel tournaments.'],
-  ['giveaways', 'Giveaways', 'Create, end and redraw giveaways.'],
+  ['giveaways', 'Giveaways', 'Create, end and draw giveaways.'],
   ['announcements', 'Announcements', 'Post announcements to every player.'],
   ['usernames', 'Usernames', 'Change a player\'s TokenBlox username.'],
   ['shared_network', 'Shared connection', 'Allow or block two accounts on one internet connection.'],

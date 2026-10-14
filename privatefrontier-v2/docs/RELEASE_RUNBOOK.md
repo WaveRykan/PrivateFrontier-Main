@@ -8,7 +8,7 @@ switches on real money, cash matches, withdrawals or legacy Tokens.
 1. **Railway production service** (thorough-solace), Variables:
    - `NODE_ENV=production`
    - `LEDGER_SECRET` set and unchanged (if it is not set, the key is `data/ledger.key`; keep that file).
-   - Not set: `TOKENBLOX_SANDBOX`, `TESTPAY_WEBHOOK_SECRET`, `PAYDO_*` (`XSOLLA_*` are no longer used: Xsolla was removed), `FINANCE_DATABASE_URL`.
+   - Not set: `TOKENBLOX_SANDBOX`, `TESTPAY_WEBHOOK_SECRET`, `FINANCE_DATABASE_URL` (`XSOLLA_*` and `PAYDO_*` are no longer used: Xsolla and PayDo were removed).
 2. **Volume**: the service's data folder (`privatefrontier-v2/data`) is on a Railway volume.
    After the deploy the site checks this and logs `data_not_persistent` (critical) in
    Admin → Security if it is not.

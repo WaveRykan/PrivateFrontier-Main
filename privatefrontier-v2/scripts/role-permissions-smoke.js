@@ -110,7 +110,12 @@ const GIFT_CODE = 'VIEWTEST-AB12-CD34';
     ok(page(U(STAFF), { q: 'Launch' }).includes('••••CD34'), 'searching by label still works');
     const own = page(U(OWNER), { created: 'gft_00000000000000a1' });
     ok(own.includes(GIFT_CODE) && own.includes('data-copy="' + GIFT_CODE + '"'), 'the owner still sees and copies the full code');
-    ok(page(U(MOD), { q: 'VIEWTEST' }).includes(GIFT_CODE), 'Moderators manage gift cards by default and keep the full code');
+    // Security review (October 2026): managing gift cards shows the full code only of cards you
+    // made yourself; the owner's card shows its last 4 characters and cannot be found by its code.
+    ok(!page(U(MOD), { q: 'VIEWTEST' }).includes(GIFT_CODE) && page(U(MOD)).includes('••••CD34') && !page(U(MOD), { created: 'gft_00000000000000a1' }).includes(GIFT_CODE), 'a Moderator who manages gift cards does not see the owner\'s code');
+    db.giftCards.push({ id: 'gft_00000000000000a2', code: 'MODCARD-EF56-GH78', amountCents: 500, maxRedemptions: 1, redemptions: [], createdByUserId: MOD.id, createdAt: new Date().toISOString() });
+    ok(page(U(MOD), { q: 'MODCARD' }).includes('MODCARD-EF56-GH78') && page(U(OWNER)).includes('MODCARD-EF56-GH78'), 'the Moderator sees their own card\'s code, and the owner sees every code');
+    db.giftCards.pop();
     // Support is not viewable: tickets are private, so there is no read-only queue to give a role.
     db.settings.roleViewPermissions.admin = ['support', 'gift_cards'];
     store.normalizeDb(db);
@@ -156,7 +161,15 @@ const GIFT_CODE = 'VIEWTEST-AB12-CD34';
     ok(!sstore.saveSoonPending(), 'no delayed save was scheduled');
   }
   const sauth = require(path.join(SANDBOX, 'lib', 'auth.js'));
-  const sessions = Object.fromEntries([['owner', OWNER], ['staff', STAFF], ['mod', MOD], ['player', PLAYER]].map(([k, u]) => [k, sauth.createSession(seed, u.id, { ip: '127.0.0.1', userAgent: 'roles-smoke' })]));
+  const sessions = Object.fromEntries([['owner', OWNER], ['staff', STAFF], ['mod', MOD], ['player', PLAYER], ['ownerNoCode', OWNER]].map(([k, u]) => [k, sauth.createSession(seed, u.id, { ip: '127.0.0.1', userAgent: 'roles-smoke' })]));
+  // Security review (October 2026): changing roles needs a fresh two-step code. The owner has codes
+  // on; the 'owner' session entered one, 'ownerNoCode' did not.
+  {
+    const smfa = require(path.join(SANDBOX, 'lib', 'mfa.js')), o = seed.users.find((u) => u.id === OWNER.id), setup = smfa.beginSetup(o);
+    assert.ok(!smfa.confirmSetup(o, smfa.codeAt(setup.secret, smfa.stepAt())).error);
+    const ownerSessions = seed.sessions.filter((x) => x.userId === OWNER.id);
+    ownerSessions[0].mfaAt = new Date().toISOString();
+  }
   fs.writeFileSync(dbFile, JSON.stringify(seed, null, 2));
   const PORT = 8500 + Math.floor(Math.random() * 800);
   child = spawn(process.execPath, ['server.js'], { cwd: SANDBOX, stdio: ['ignore', 'ignore', 'pipe'], env: { PATH: process.env.PATH, NODE_ENV: 'development', PORT: String(PORT), LEDGER_SECRET: process.env.LEDGER_SECRET, PF_QUIET_SECURITY_LOG: '1', PF_TEST_NO_COOLDOWNS: '1' } });
@@ -195,14 +208,18 @@ const GIFT_CODE = 'VIEWTEST-AB12-CD34';
       eq((await request('POST', '/admin/roles/' + (who === 'staff' ? STAFF.id : MOD.id) + '/role', { who, form: { role: 'mod' } })).status, 403, who + ' cannot change their own role');
     }
     eq(live().settings.rolePermissions, seed.settings.rolePermissions, 'nothing changed');
-    const save = await request('POST', '/admin/roles/permissions', { who: 'owner', form: matrix(live(), { view_admin_match_control: '1', view_admin_disputes: '1', perm_admin_roles: '1', perm_admin_security: '1', perm_admin_owner_activity: '1', view_admin_finance_view: '1', view_mod_roles: '1' }) });
+    const change = { view_admin_match_control: '1', view_admin_disputes: '1', perm_admin_roles: '1', perm_admin_security: '1', perm_admin_owner_activity: '1', view_admin_finance_view: '1', view_mod_roles: '1' };
+    ok(/two-step code/.test(msgOf(await request('POST', '/admin/roles/permissions', { who: 'ownerNoCode', form: matrix(live(), { ...change, reason: 'Role test: wider staff access' }) }))), 'without a fresh two-step code the owner\'s change is refused');
+    ok(/reason/.test(msgOf(await request('POST', '/admin/roles/permissions', { who: 'owner', form: matrix(live(), change) }))), 'without a reason it is refused');
+    eq(live().settings.roleViewPermissions, seed.settings.roleViewPermissions, 'nothing changed by the refused saves');
+    const save = await request('POST', '/admin/roles/permissions', { who: 'owner', form: matrix(live(), { ...change, reason: 'Role test: wider staff access' }) });
     ok(/saved/.test(msgOf(save)), 'the owner saves: ' + msgOf(save));
     let db = live();
     eq([db.settings.roleViewPermissions.admin, db.settings.roleViewPermissions.mod], [['disputes', 'match_control'].filter((k) => !db.settings.rolePermissions.admin.includes(k)).sort((a, b) => roles.VIEWABLE.indexOf(a) - roles.VIEWABLE.indexOf(b)), []], 'Staff may now view Matches (and Disputes where not managed); forged view keys are dropped');
     ok(!db.settings.rolePermissions.admin.some((k) => roles.OWNER_ONLY.has(k)), 'owner-only permissions are never saved for a role, whatever the form sends');
     eq(db.settings.rolePermissions.admin, seed.settings.rolePermissions.admin, 'the manage list is exactly what was ticked');
     const entry = (db.auditLog || []).filter((e) => e.action === 'role_permissions_updated').pop();
-    ok(entry && entry.actorUserId === OWNER.id && entry.after.view.admin.includes('match_control') && entry.before.view.admin.length === 0, 'the change is in the audit log with before and after');
+    ok(entry && entry.actorUserId === OWNER.id && entry.after.view.admin.includes('match_control') && entry.before.view.admin.length === 0 && entry.reason === 'Role test: wider staff access', 'the change is in the audit log with before, after and the reason');
     // B3. View-only: the page opens, marked; every action is refused on the server.
     const page = await request('GET', '/admin/matches', { who: 'staff' });
     ok(page.status === 200 && page.body.includes('data-view-only="1"') && page.body.includes('VIEW ONLY') && /Match control/.test(page.body), 'Staff open Admin → Matches read-only, and the page says so');
@@ -212,7 +229,7 @@ const GIFT_CODE = 'VIEWTEST-AB12-CD34';
     eq(live().matches.find((m) => m.id === 'mat_0000000000000001').status, 'active', 'the match is untouched');
     eq((await request('GET', '/admin/matches', { who: 'mod' })).status, 403, 'Moderators were not given it');
     // B3b. Gift cards, view-only: the code is never sent to the viewer, and nothing can be done.
-    const gsave = await request('POST', '/admin/roles/permissions', { who: 'owner', form: matrix(live(), { view_admin_gift_cards: '1' }) });
+    const gsave = await request('POST', '/admin/roles/permissions', { who: 'owner', form: matrix(live(), { view_admin_gift_cards: '1', reason: 'Role test: gift card viewers' }) });
     ok(/saved/.test(msgOf(gsave)) && live().settings.roleViewPermissions.admin.includes('gift_cards'), 'Staff may now view gift cards');
     const giftBodies = [];
     for (const q of ['', '?status=active', '?q=' + encodeURIComponent(GIFT_CODE), '?q=VIEWTEST', '?created=gft_00000000000000a1', '?status=all&q=Launch&created=gft_00000000000000a1']) {

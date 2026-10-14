@@ -126,6 +126,8 @@ async function handle(ctx) {
   }
   const act = pathname.match(new RegExp('^' + base + '/orders/(kgo_[a-f0-9]{16})/(check|release|deliver|return)$'));
   if (act) {
+    // Giving Tokens back or delivering a stored key moves value: a fresh two-step code first (security review, October 2026).
+    if (act[2] !== 'check') { const codeProblem = require('./v9').freshCodeProblem(db, auth); if (codeProblem) return go(base + '#orders', codeProblem); }
     const r = kinguin.orderAction(db, auth.user, act[1], act[2], body.reason, Date.now(), { dashboardChecked: body.dashboardChecked === '1', absorbCost: body.absorbCost === '1' });
     if (r.error) return go(base + '#orders', r.error);
     saveDb(db); return go(base + '#orders', r.message, true);

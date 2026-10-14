@@ -360,6 +360,10 @@ function restoreClearsHeadFirst() {
 // permission cannot.
 async function ownerAcceptsLedgerEndOverHttp() {
   const { box, db, sessions, ids, dbFile } = makeBox();
+  // Accepting the ledger needs a fresh two-step code (security review, October 2026): the owner has
+  // codes on and this session entered one a moment ago.
+  db.users.find((u) => u.id === ids.admin.id).mfa = { enabledAt: new Date().toISOString(), secret: 'test-sealed-secret' };
+  for (const s of db.sessions.filter((x) => x.userId === ids.admin.id)) s.mfaAt = new Date().toISOString();
   fs.writeFileSync(dbFile, JSON.stringify(db));
   let run = await boot(box, dbFile, sessions.admin);
   await stop(run.child);

@@ -309,10 +309,18 @@ function launchReady(db) {
     plisio.receiveCallback(db, signed(other), {}, '127.0.0.1');
     await runSync(db, api);
     eq(o5.status, 'created', 'another invoice id is not credited');
-    // Settlement: within the $500 limit, once Plisio's balance holds the money (the two paid
-    // orders left 12.99 USDT each there; Plisio's commission was paid on top by the buyers).
+    // Money Plisio received but did not use for Tokens is owed back, never credited: o2's 12
+    // (underpaid), o3's 3 (expired), o4's 6.51 over its 13.49 invoice, o5's 13.49 (another invoice).
+    eq(plisio.settlementView(db).owedOpen.map((r) => [r.order.id, r.owed.kind, r.owed.amount]), [[o2.id, 'review', '12'], [o3.id, 'partial', '3'], [o4.id, 'overpaid', '6.51'], [o5.id, 'other_invoice', '13.49']], 'each received-but-unused amount is owed back');
+    // That money is in Plisio's balance but is not counted for settlement: the balance must still
+    // hold the two paid orders' 12.99 USDT each on top of the 35 USDT owed back.
     api.balances.USDT = '25.980000';
     await runSync(db, api, Date.now() + 3 * 60000);
+    ok(!o1.settledAt && db.finance.plisioHeld.shortfallOrderId === o1.id, 'owed-back money never stands in for a paid order\'s money');
+    // Settlement: within the $500 limit, once Plisio's balance holds the money (the two paid
+    // orders left 12.99 USDT each there; Plisio's commission was paid on top by the buyers).
+    api.balances.USDT = '60.980000';
+    await runSync(db, api, Date.now() + 6 * 60000);
     ok(o1.settledAt && o4.settledAt, 'both confirmed payments settled within the limit');
     eq([finance.poolBalances(db, ALPHA.id).funded, finance.poolBalances(db, ALPHA.id).funded_pending], [1000, 0], 'Alpha\'s Tokens are cleared: usable for cash matches');
     // A refund the owner made by hand in Plisio: the Tokens go back.

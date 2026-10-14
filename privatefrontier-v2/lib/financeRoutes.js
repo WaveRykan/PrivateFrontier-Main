@@ -6,6 +6,13 @@ const roles = require('./roles');
 const views = require('./financehtml');
 
 // Prices are never changed automatically: the owner is told when a package would lose money.
+// Two-step set-up needs a Discord sign-in within the last 15 minutes: session.createdAt is set
+// only by the Discord sign-in, so an old (or stolen) session cannot enrol its own authenticator
+// (security review, October 2026). A missing createdAt is refused.
+const ENROL_SIGNIN_MS = 15 * 60000;
+const signedInRecently = (s) => Date.now() - Date.parse(s?.createdAt || 0) <= ENROL_SIGNIN_MS;
+const RESIGN_MSG = 'For your safety, sign in with Discord again, then set up two-step codes within 15 minutes: /auth/discord?next=/admin/finance/two-step';
+
 const profitNote = (est) => est.losing.length ? ' Warning: ' + est.losing.length + ' package/country combination' + (est.losing.length === 1 ? '' : 's') + ' would lose money at these prices (see Margins).' : '';
 
 async function handle(ctx) {
@@ -25,12 +32,14 @@ async function handle(ctx) {
     const mBack = (msg) => staffPage ? (redirect(res, '/admin/finance/two-step?msg=' + encodeURIComponent(msg)), true) : back(msg, '#mfa');
     if (pathname === '/admin/finance/mfa/start') {
       if (mfa.enabled(auth.user)) return mBack('Two-step codes are already on.');
+      if (!signedInRecently(auth.session)) return mBack(RESIGN_MSG);
       let setup;
       try { setup = mfa.beginSetup(auth.user); } catch (e) { return mBack(e.message); }
       saveDb(db);
       return send(res, 200, views.mfaSetupPage(auth.user, { ...setup, next })), true;
     }
     if (pathname === '/admin/finance/mfa/confirm') {
+      if (!signedInRecently(auth.session)) return mBack(RESIGN_MSG);
       const r = mfa.confirmSetup(auth.user, body.code);
       if (r.error) {
         saveDb(db);
@@ -39,17 +48,20 @@ async function handle(ctx) {
         return send(res, 400, views.mfaSetupPage(auth.user, { secret, uri: 'otpauth://totp/TokenBlox?secret=' + secret + '&issuer=TokenBlox&digits=6&period=30', next }, r.error)), true;
       }
       if (auth.session) auth.session.mfaAt = new Date().toISOString();
-      ctx.audit(db, { actorUserId: auth.user.id, action: 'mfa_enabled', targetType: 'user', targetId: auth.user.id });
+      ctx.audit(db, { actorUserId: auth.user.id, action: 'mfa_enabled', targetType: 'user', targetId: auth.user.id, meta: { ip: require('./security').clientIp(req), signedInAt: auth.session?.createdAt || null, sessionId: auth.session?.id || null } });
       // A security event (high) also reaches the owner's Discord, so a stolen session that sets up
       // codes does not go unnoticed.
       require('./security').logEvent(db, { type: 'mfa_enabled', severity: 'high', userId: auth.user.id, ip: require('./security').clientIp(req), detail: 'Two-step codes were switched on for @' + auth.user.username + '. If this was not you, sign out every session and contact support.' });
-      ctx.logEvent(db, { type: 'mfa_enabled', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' turned on two-step codes.' });
+      // The staff member is told too (a Discord DM), so codes set up by someone else are noticed.
+      require('./store').notify(db, auth.user.id, 'security_alert', 'Two-step codes turned on', 'Two-step codes were switched on for your TokenBlox staff account. If this was not you, tell the owner at once.', '/admin/finance/two-step');
       saveDb(db);
       return send(res, 200, views.mfaRecoveryPage(auth.user, r.recovery, staffPage ? '/admin/finance/two-step' : '/admin/finance')), true;
     }
     if (pathname === '/admin/finance/mfa/verify') {
       const r = mfa.verify(auth.user, auth.session, body.code);
       if (r.error) ctx.logEvent(db, { type: 'mfa_failed', severity: 'medium', userId: auth.user.id, detail: '@' + auth.user.username + ' typed a wrong two-step code.' });
+      // A recovery code is a one-time fallback: its use is recorded and reaches the owner (audit review, October 2026).
+      if (!r.error && r.how === 'recovery') ctx.logEvent(db, { type: 'mfa_recovery_used', severity: 'high', userId: auth.user.id, ip: require('./security').clientIp(req), detail: '@' + auth.user.username + ' used a two-step recovery code (' + r.recoveryLeft + ' left).' });
       saveDb(db);
       return mBack(r.error || (r.how === 'recovery' ? 'Recovery code used (' + r.recoveryLeft + ' left). Set up a new phone soon.' : 'Code confirmed.'));
     }
@@ -126,15 +138,16 @@ async function handle(ctx) {
 
   // Plisio settlement: record a refund made by hand in Plisio, record an unclear fee, confirm a
   // withdrawal of unsettled money, or let a set-aside payment try again.
-  const pSettle = pathname.match(/^\/admin\/finance\/plisio\/orders\/(ord_[a-f0-9]{16})\/(refund|fee|withdrawn|allow)$/);
+  const pSettle = pathname.match(/^\/admin\/finance\/plisio\/orders\/(ord_[a-f0-9]{16})\/(refund|fee|withdrawn|allow|returned)$/);
   if (pSettle) {
     const plisio = require('./plisio'), [, oid, act] = pSettle;
     const r = act === 'refund' ? plisio.recordManualRefund(db, auth.user, oid, body.reason)
       : act === 'fee' ? plisio.resolveFee(db, auth.user, oid, body.fee, body.reason)
-        : plisio.confirmSettlement(db, auth.user, oid, act, body.reason);
+        : act === 'returned' ? plisio.recordOwedReturned(db, auth.user, oid, body.owed, body.txid, body.reason)
+          : plisio.confirmSettlement(db, auth.user, oid, act, body.reason);
     if (!r.error) saveDb(db);
-    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', withdrawn: 'Confirmed. The payment can settle without the balance check.', allow: 'That payment may settle again.' }[act];
-    return back(r.error || done, '#plisio-settlement');
+    const done = { refund: 'Refund recorded: the order\'s Tokens were taken back' + (r.exposure ? ' as far as possible; ' + require('./store').money(r.exposure.tokens) + ' is owed and the account is on hold.' : '.'), fee: 'Fee recorded. The payment can now settle.', withdrawn: 'Confirmed. The payment can settle without the balance check.', allow: 'That payment may settle again.', returned: 'Recorded as returned. It is no longer taken out of Plisio\'s balance in the settlement check.' }[act];
+    return back(r.error || done, act === 'returned' ? '#plisio-owed' : '#plisio-settlement');
   }
 
   // Manual USDT payouts (owner + fresh two-step code, checked above): start an approved
@@ -219,6 +232,12 @@ async function handle(ctx) {
     if (!r.error) saveDb(db);
     return back(r.error || (body.paused === '1' ? 'Real-money activity paused.' : 'Real-money activity resumed.'), '#pause');
   }
+  // Wind-down (owner + fresh two-step code, checked above; finance review, October 2026).
+  if (pathname === '/admin/finance/wind-down') {
+    const r = fa.setWindDown(db, auth.user, body.on === '1', body.reason);
+    if (!r.error) saveDb(db);
+    return back(r.error || (body.on === '1' ? 'Wind-down started: nothing new can be bought, staked or funded. Withdrawals and refunds continue.' : 'Wind-down ended.'), '#wind-down');
+  }
   if (pathname === '/admin/finance/grants') {
     const name = String(body.username || '').trim().replace(/^@/, '').toLowerCase();
     const recipient = (db.users || []).find((u) => String(u.username || '').toLowerCase() === name);
@@ -279,21 +298,8 @@ async function handle(ctx) {
     saveDb(db);
     return redirect(res, r.url), true;
   }
-  // Refund a provider payment (PayDo). Queued here; the PayDo job sends it once and applies
-  // the refund only after PayDo accepts it.
-  const orderRefund = pathname.match(/^\/admin\/finance\/orders\/(ord_[a-f0-9]{16})\/refund$/);
-  if (orderRefund) {
-    const order = (fa.ensure(db).orders || []).find((o) => o.id === orderRefund[1]);
-    if (!order || order.provider !== 'paydo') return back('Only PayDo orders are refunded from here.', '#orders');
-    if (!['captured', 'settled', 'cleared'].includes(order.status) || !order.providerTxnId) return back('This order cannot be refunded now.', '#orders');
-    if (order.refundRequest && ['queued', 'sending', 'sent', 'unknown'].includes(order.refundRequest.status)) return back('A refund for this order is already ' + order.refundRequest.status + '.', '#orders');
-    const reason = String(body.reason || '').trim().slice(0, 300);
-    if (reason.length < 5) return back('Write a reason (5 characters or more).', '#orders');
-    order.refundRequest = { status: 'queued', byUserId: auth.user.id, reason, at: new Date().toISOString() };
-    ctx.audit(db, { actorUserId: auth.user.id, action: 'payment_refund_requested', targetType: 'order', targetId: order.id, after: { reason } });
-    saveDb(db);
-    return back('Refund queued. It is sent to PayDo within a minute and applied when PayDo accepts it.', '#orders');
-  }
+  // Plisio payments are refunded by hand in Plisio and recorded with /admin/finance/plisio/orders/:id/refund.
+  // (The provider refund queue here was PayDo's; PayDo was removed in October 2026.)
   const saleRefund = pathname.match(/^\/admin\/finance\/sales\/(sho_[a-f0-9]{16})\/refund$/);
   if (saleRefund) {
     const economy = require('./economy'), shop = require('./shop');

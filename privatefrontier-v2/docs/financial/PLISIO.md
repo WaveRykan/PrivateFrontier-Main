@@ -54,14 +54,14 @@ offered).
 |---|---|
 | Waiting / partly paid / confirming (`new`, `pending`, `pending internal`) | Nothing yet; the order page shows Plisio's status, amounts and confirmations |
 | Paid in full | Tokens added once |
-| Overpaid (`mismatch`) | Tokens for the order added; the owner is told to return the difference in Plisio |
-| Underpaid, even if Plisio's tolerance marks it `completed` | No Tokens; flagged for the owner |
-| Expired with part of the money | Order failed, no Tokens; the owner is told to return it in Plisio |
+| Overpaid (`mismatch`) | Tokens for the order added; the extra is recorded as owed back to the payer (see *Owed back to payers*) |
+| Underpaid, even if Plisio's tolerance marks it `completed` | No Tokens; the amount is recorded as owed back to the payer and flagged |
+| Expired with part of the money | Order failed, no Tokens; the amount is recorded as owed back to the payer |
 | Expired / cancelled / error with no money | Order failed |
-| Wrong total, coin or currency; another invoice id | No Tokens; flagged for the owner |
+| Wrong total, coin or currency; another invoice id | No Tokens; flagged for the owner (money sent to another invoice of the order is recorded as owed back) |
 | Callbacks arriving out of order (a late "pending" after "completed") | Credited from the paid notice |
 | Plisio says paid but its signed notice never arrives | Not credited; the owner is told after 30 minutes |
-| Money arrives after the order already expired | Not credited, not shown as paid; the owner is told to return it |
+| Money arrives after the order already expired (or a second payment on a credited order) | Not credited, not shown as paid; recorded as owed back to the payer and flagged once |
 | Plisio called the invoice expired, then paid, before the job ran | Not credited automatically (the coin amount was set at the old rate); flagged for the owner |
 | One order's answer cannot be applied (an error) | Only that order is skipped and flagged; the other orders are still credited |
 | Invoice still open after 3 days | The owner is told once; it is no longer checked |
@@ -195,6 +195,14 @@ while the settled money still sitting at Plisio stays within your limit**:
   settled (a refund made by hand, or a withdrawal of unsettled money), so nothing settles and you
   are told. Record the refund (below), or, if you withdrew it, press "I withdrew it: settle"
   (owner + two-step code, reason, audited).
+- **Owed back to payers:** crypto Plisio received but did not turn into Tokens (overpaid, underpaid,
+  late, a second payment, another invoice) is recorded on the order as owed back to the payer and is
+  not counted as part of Plisio's balance in this check, so it cannot hide a refund that was not
+  recorded. It is never credited automatically. Return it by hand from Plisio's balance to an address
+  the payer gives Support, then record it under Admin → Finance → Plisio settlement → Owed back to
+  payers ("Record returned": owner + two-step code, transaction id, reason; audited, once). The
+  emergency pause and the wind-down never block this. The payer sees the amount and its status on
+  the order page.
 - **Fee must be known:** a payment whose Plisio fee could not be worked out keeps its Tokens
   (clearing) but never settles until you record the fee you see in Plisio ("Record fee": TokenBlox's
   part in dollars, 0 if the buyer paid it; owner + two-step code, reason, audited; booked once).
@@ -282,9 +290,10 @@ for the launch checklist, and nothing can be started, marked paid or refunded.
 
 - **The player's address:** Wallet → Real Money → payout address, typed twice. It must be an
   Ethereum address (0x + 40 hex); a mixed-case address must pass its EIP-55 checksum (a typo is
-  refused). The change cooldown (72 hours after a change) applies as before.
-- **The request:** the existing withdrawal rules apply unchanged (minimum, limits, new-account
-  wait, holds, risk review, payment holds, country rules, terms). The money is reserved at once.
+  refused). Withdrawals pause for 10 minutes after the address is changed (a first address can be
+  used at once).
+- **The request:** the existing withdrawal rules apply (minimum, limits, holds, risk review,
+  payment holds, country rules, terms; no waiting time for new accounts). The money is reserved at once.
   The player sees the fee ($2 + 5%) and the USDT amount they receive before confirming.
 - **Payouts to send** (Admin → Finance, owner + two-step code):
   1. **Start payout:** the withdrawal becomes "being sent"; the player can no longer cancel it.

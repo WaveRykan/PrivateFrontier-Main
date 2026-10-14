@@ -71,9 +71,14 @@ function maskText(db, match, viewer, text) {
   // "Opponent", in one pass.
   const players = new Set([...sidePlayers(match, 'creator'), ...sidePlayers(match, 'joiner')]);
   const byName = new Map();
-  for (const u of (db.users || []).filter((x) => players.has(x.id) || hidden.has(x.id))) {
+  // Only these few players, from the player index instead of a scan of every player (performance,
+  // October 2026). A name two of them share goes to the one first in db.users, as before.
+  const { userById } = require('./store');
+  const at = (u) => (db.users || []).indexOf(u);
+  for (const u of [...new Set([...players, ...hidden])].map((uid) => userById(db, uid)).filter(Boolean)) {
     for (const n of [u.username, ...(Array.isArray(u.previousUsernames) ? u.previousUsernames.map((p) => p && p.username) : [])]) {
-      if (n && !byName.has(String(n).toLowerCase())) byName.set(String(n).toLowerCase(), u);
+      const k = n ? String(n).toLowerCase() : '', had = k && byName.get(k);
+      if (k && (!had || (had !== u && at(u) < at(had)))) byName.set(k, u);
     }
   }
   if (!byName.size) return out;

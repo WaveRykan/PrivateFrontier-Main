@@ -24,7 +24,7 @@ function steps(db, user) {
   return [
     { title: 'Sign in with Discord', text: 'Done. TokenBlox uses your Discord account; no password to remember.', done: true },
     { title: 'Verify Roblox', text: 'Bloxlink confirms the Roblox account you play with. Opponents see your Roblox username.', done: Boolean(user.connections?.roblox?.connected), href: '/connections/roblox', cta: 'Verify' },
-    { title: 'Set up your profile', text: 'Pick an avatar, title and border. Platform and region help others find fair matches.', done: Boolean(user.profileCosmetics && Object.values(user.profileCosmetics).some(Boolean)), href: '/profile?customize=1', cta: 'Customize' },
+    { title: 'Set up your profile', text: 'Pick an avatar, title and border.', done: Boolean(user.profileCosmetics && Object.values(user.profileCosmetics).some(Boolean)), href: '/profile?customize=1', cta: 'Customize' },
     { title: 'Find or create a match', text: 'Join an open match on Matches, or create your own with the rules you want.', done: mine.length > 0, href: '/matches', cta: 'Matches' },
     { title: 'Join and press Ready', text: 'When both sides press Ready the match starts and the opponent is shown.', done: started, href: '/matches', cta: 'Open' },
     { title: 'Play and report the result', text: 'Record your game, then both captains report the winner. Disagreements go to staff.', done: finished, href: '/history', cta: 'History' },

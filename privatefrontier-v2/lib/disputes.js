@@ -6,8 +6,10 @@
 //   - both team hosts reported Victory                              (kind 'dispute')
 //   - both team hosts reported Defeat                               (kind 'both_defeat')
 //   - the result deadline passed while a staff call was open        (kind 'staff_call')
-// Nothing here ends, cancels or decides a match on its own: only player results that agree (or an
-// unanswered result after its deadline, handled in lib/v9.js) and staff decisions do. Every timer is
+// Nothing here decides a match on its own: only player results that agree (or an unanswered result
+// after its deadline, handled in lib/v9.js) and staff decisions do. One exception ends a match
+// without a winner: no result at all and no staff decision 24 hours after the no-result case
+// (NO_RESULT_END_MS) is a no contest, every entry returned, no fee. Every timer is
 // a timestamp stored on the match, checked by the server tick (applyDeadlines), so all of them
 // survive restarts.
 //
@@ -25,6 +27,7 @@ const MIN = 60000;
 const RESULT_WAIT_MS = 5 * MIN;      // the other host's time to report after the first result
 const VIP_RESULT_WAIT_MS = 3 * MIN;  // ... when anyone in the match has VIP
 const NO_RESULT_MS = 25 * MIN;       // no result at all since the match started
+const NO_RESULT_END_MS = 24 * 60 * MIN; // ... and still none, with no staff decision, this long after that: no contest (not tournament matches)
 const CLAIM_MS = 5 * MIN;            // unclaimed this long → IMPORTANT — MUST REVIEW
 const PROOF_MS = 5 * MIN;            // proof time after both hosts claim Victory
 const VOTE_MS = 5 * MIN;             // rematch vote time
@@ -105,9 +108,18 @@ function openCase(db, m, kind, byUserId = null, nowMs = Date.now()) {
 }
 
 // ---------- ownership ----------
+// Tournament matches: staff who play in the tournament (an entrant, a teammate or a reserve)
+// leave all of its matches to another staff member, as on the tournament page (staffConflict).
+function tournamentConflict(db, actor, m) {
+  if (!m || !m.tournamentId || !actor) return '';
+  const t = (db.tournaments || []).find((x) => x.id === m.tournamentId);
+  return t ? require('./tournaments').staffConflict(db, t, actor, [], 'decide its matches') : '';
+}
+const OWN_FAVOUR = 'You play in this match, so you cannot give your own side the win. Give the win to the other side, choose no contest, or ask another staff member.';
 function decisionProblem(db, actor, m) {
   if (!eligible(db, actor)) return 'You need the Match decisions permission.';
   if (H.matchPlayerIds(m).includes(actor.id) && !roles.isOwner(actor)) return 'You cannot handle a match you play in.';
+  const inTournament = tournamentConflict(db, actor, m); if (inTournament) return inTournament;
   if (H.matchPlayerIds(m).some((uid) => uid !== actor.id && !roles.canActOn(actor, userOf(db, uid)))) return 'A player in this match is ranked the same as you or higher. Ask a higher-ranked staff member.';
   return '';
 }
@@ -193,6 +205,7 @@ function release(db, actor, m, { auto = false, why = '' } = {}) {
 // higher than the owner) takes it over first.
 function ensureDecider(db, actor, m) {
   const c = m.case;
+  const inTournament = tournamentConflict(db, actor, m); if (inTournament) return { error: inTournament };
   if (!OPEN(c)) return { ok: true };
   if (c.ownerId === actor.id) { c.ownerLastActiveAt = now(); return { ok: true }; }
   if (!c.ownerId) return claim(db, actor, m);
@@ -316,7 +329,7 @@ function startRematch(db, m, c) {
   m.startedAt = iso(nowMs);
   m.resultAvailableAt = iso(nowMs + Number(db.settings?.resultDelaySeconds || 120) * 1000);
   m.resultSubmissionDeadlineAt = null;
-  m.reports = []; m.reportAnswerBy = null; m.finalScore = null;
+  m.reports = []; m.reportAnswerBy = null; m.finalScore = null; m.noResultEndsAt = null;
   m.disputeDeadlineAt = null; m.disputePausedAt = null;
   m.evidenceRound = Number(m.evidenceRound || 1) + 1;
   m.rematchRound = Number(m.rematchRound || 0) + 1;
@@ -337,6 +350,9 @@ function resolve(db, actor, m, outcome, reason) {
   if (['settled', 'cancelled', 'no_contest'].includes(m.status)) return { error: 'This match is already decided.' };
   if (['waiting', 'ready'].includes(m.status)) return { error: 'This match has not started yet.' };
   const problem = decisionProblem(db, actor, m); if (problem) return { error: problem };
+  // Only the owner can handle a match they play in (nobody ranks above the owner), and never in
+  // their own favour: a win for the other side or no contest (policy review, October 2026).
+  if (sideOf(m, actor.id) && outcome === 'award_' + sideOf(m, actor.id)) return { error: OWN_FAVOUR };
   const who = ensureDecider(db, actor, m); if (who.error) return who;
   if (OPEN(c)) c.decision = { outcome, reason: why, byUserId: actor.id, at: now() };
   const ok = outcome === 'no_contest' ? H.refund(db, m, 'No contest: ' + why, 'no_contest') : H.settle(db, m, outcome === 'award_creator' ? m.creatorId : m.joinerId, 'staff', why);
@@ -351,6 +367,7 @@ function penalize(db, actor, m, targetId, kind, reason) {
   if (!p) return { error: 'Choose a penalty.' };
   if (!eligible(db, actor)) return { error: 'You need the Match decisions permission.' };
   const problem = decisionProblem(db, actor, m); if (problem) return { error: problem };
+  if (sideOf(m, actor.id)) return { error: 'You cannot penalise players in a match you play in.' };
   if (!roles.can(db, actor, p[2])) return { error: 'Your role does not include this penalty.' };
   if (!H.matchPlayerIds(m).includes(targetId)) return { error: 'Choose a player from this match.' };
   const target = userOf(db, targetId);
@@ -399,6 +416,21 @@ function tick(db, m, nowMs = Date.now()) {
       log(c, 'no_result', 'No result 25 minutes after rematch ' + c.noResultRound + ' started.', null);
       tell(db, caseTeam(db, c), 'staff_dispute', 'No rematch result yet', 'Match ' + m.id + ': no result 25 minutes after the rematch started.', caseHref(m));
       changed = true;
+    }
+    // Still no result and no staff decision 24 hours after the no-result case: no contest, every
+    // entry returned, no fee, never a win. Tournament matches wait for staff (their own rules).
+    if (!(m.tournamentId || m.source === 'tournament') && OPEN(m.case)) {
+      if (!m.noResultEndsAt) {
+        m.noResultEndsAt = iso(nowMs + NO_RESULT_END_MS);
+        log(m.case, 'no_result_timer', 'If nobody reports a result and staff do not decide (or ask for proof) within 24 hours, the match ends as no contest and every entry is returned.', null);
+        H.addSystem(m, 'If no result is reported and staff do not decide within 24 hours, this match ends as no contest and every entry is returned.', 'no_result_timer');
+        changed = true;
+      } else if (nowMs >= ms(m.noResultEndsAt)) {
+        if (H.refund(db, m, 'No contest: no result was reported and staff did not decide within 24 hours', 'no_contest')) {
+          audit(db, { action: 'match_no_result_ended', targetType: 'match', targetId: m.id, after: { noResultEndsAt: m.noResultEndsAt, caseId: m.case?.id || null } });
+          return true;
+        }
+      }
     }
   }
   // A match already waiting for staff without a case (from before cases existed, or staff asked
@@ -449,4 +481,4 @@ function list(db) {
   return { all, counts };
 }
 
-module.exports = { use, OPEN, KIND_LABELS, STATUS_LABELS, QUICK, PENALTIES, RESULT_WAIT_MS, VIP_RESULT_WAIT_MS, NO_RESULT_MS, CLAIM_MS, PROOF_MS, VOTE_MS, STAFF_AWAY_MS, JOIN_MS, anyVip, resultWaitMs, openCase, claim, join, takeOver, release, ensureDecider, touch, requestModerator, quickMessage, recordEvidence, evidenceSides, requireRematch, voteRematch, resolve, penalize, reconcile, tick, list, sideOf, caseStaff, eligible, log };
+module.exports = { OWN_FAVOUR, tournamentConflict, use, OPEN, KIND_LABELS, STATUS_LABELS, QUICK, PENALTIES, RESULT_WAIT_MS, VIP_RESULT_WAIT_MS, NO_RESULT_MS, NO_RESULT_END_MS, CLAIM_MS, PROOF_MS, VOTE_MS, STAFF_AWAY_MS, JOIN_MS, anyVip, resultWaitMs, openCase, claim, join, takeOver, release, ensureDecider, touch, requestModerator, quickMessage, recordEvidence, evidenceSides, requireRematch, voteRematch, resolve, penalize, reconcile, tick, list, sideOf, caseStaff, eligible, log };

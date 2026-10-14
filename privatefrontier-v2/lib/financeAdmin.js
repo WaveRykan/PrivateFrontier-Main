@@ -14,6 +14,10 @@ const { id, now, money, audit, notify } = require('./store');
 const DEFAULTS = {
   realMoneyEnabled: false,
   emergencyPause: false,
+  // Wind-down (shutdown mode, finance review October 2026): no new purchases, matches or funded
+  // promises; balances, withdrawals, payouts, refunds and settlements carry on (setWindDown).
+  windDown: false,
+  windDownSince: null,
   tokensPerUsd: 1,             // owner decision: 1 Token = $1 (fixed)
   legacyTokensUsable: false,   // legacy (unbacked) Tokens are frozen (owner decision); kept and shown, never spendable
   purchaseFeeMode: 'surcharge', // 'surcharge' adds the provider fee to the price; 'absorb' pays it from business funds
@@ -30,8 +34,9 @@ const DEFAULTS = {
   withdrawPerWeekCents: 30000,
   withdrawPerMonthCents: 100000,
   withdrawMaxPending: 1,
-  newAccountWaitDays: 7,
-  destinationCooldownHours: 72,
+  // Owner decision (October 2026): no waiting time for new accounts before a withdrawal, and
+  // withdrawals pause for 10 minutes (not 72 hours) after a payout address change.
+  destinationCooldownMinutes: 10,
   clearingDays: 0,             // owner decision: no waiting period; Tokens are usable at once when reserves cover them
   winnerHoldDays: 3,
   reserveMinPercent: 120,
@@ -73,8 +78,7 @@ const NUMERIC = [
   ['withdrawPerWeekCents', 'Withdrawal total per week', 100, 10000000, 'usd'],
   ['withdrawPerMonthCents', 'Withdrawal total per month', 100, 10000000, 'usd'],
   ['withdrawMaxPending', 'Pending withdrawals per player', 1, 10, 'count'],
-  ['newAccountWaitDays', 'Days before a new account can withdraw', 7, 90, 'days'],
-  ['destinationCooldownHours', 'Hours after a payout method change', 72, 720, 'hours'],
+  ['destinationCooldownMinutes', 'Minutes after a payout address change', 10, 4320, 'minutes'],
   ['clearingDays', 'Extra days before settled payments count as cleared', 0, 60, 'days'],
   ['winnerHoldDays', 'Days new winnings stay on hold', 3, 30, 'days'],
   ['reserveMinPercent', 'Minimum reserve coverage', 120, 300, 'percent'],
@@ -94,7 +98,7 @@ function ensure(db) {
 }
 // Settings with the defaults filled in. The owner's minimums (and the fixed Token price) are
 // enforced here too, so a lower value can never take effect even if one were saved.
-const FLOORS = { withdrawMinCents: 2000, clearingDays: 0, winnerHoldDays: 3, newAccountWaitDays: 7, destinationCooldownHours: 72, reserveMinPercent: 120, delayHours: 24 };
+const FLOORS = { withdrawMinCents: 2000, clearingDays: 0, winnerHoldDays: 3, destinationCooldownMinutes: 10, reserveMinPercent: 120, delayHours: 24 };
 function settings(db) {
   const s = { ...DEFAULTS, ...(db.settings?.finance || {}), staffBudgets: { ...(db.settings?.finance?.staffBudgets || {}) } };
   for (const [k, min] of Object.entries(FLOORS)) s[k] = Math.max(min, Number(s[k]) || 0);
@@ -147,8 +151,11 @@ function tokenSalesChecklist(db) {
 // is fully on, or when the owner switched Token sales on with every condition above met.
 function tokenSalesActive(db) {
   const s = settings(db);
+  if (s.windDown) return false;
   if (s.emergencyPause) return false;
-  if (realMoneyActive(db)) return true;
+  // While real money is on, the "Stop Token sales" switch works too once it was pressed (finance
+  // review, October 2026); saved data from before has no tokenSalesChangedAt, so nothing changes.
+  if (realMoneyActive(db)) return s.tokenSalesChangedAt ? Boolean(s.tokenSalesEnabled) : true;
   return Boolean(s.tokenSalesEnabled && tokenSalesChecklist(db).every((c) => c.ok));
 }
 
@@ -209,11 +216,30 @@ function saveSettings(db, owner, body) {
   }
   if (body.tokenSalesEnabled !== undefined) {
     const want = body.tokenSalesEnabled === '1';
-    if (want && !tokenSalesChecklist(db).every((c) => c.ok)) return { error: 'Token sales cannot be switched on yet: every condition must be met first.' };
+    // With real money fully on, Token sales were on anyway: switching them back on needs nothing more.
+    if (want && !realMoneyActive(db) && !tokenSalesChecklist(db).every((c) => c.ok)) return { error: 'Token sales cannot be switched on yet: every condition must be met first.' };
     next.tokenSalesEnabled = want;
+    next.tokenSalesChangedAt = now();
   }
   db.settings.finance = { ...(db.settings.finance || {}), ...next };
   audit(db, { actorUserId: owner.id, action: 'finance_settings_updated', targetType: 'settings', targetId: 'finance', before, after: settings(db) });
+  return { ok: true };
+}
+
+// Wind-down (owner, fresh two-step code checked by the route): stops new obligations only. Exits
+// (withdrawals, payouts) stay open even when real money, a country or the reserve would close
+// them; only the emergency pause or a critical integrity issue closes them (cash.exitOpen).
+const WIND_DOWN = 'TokenBlox is winding down: nothing new can be bought, staked or funded. Balances, withdrawals and refunds are not affected.';
+function windDownOn(db) { return db?.settings?.finance?.windDown === true; }
+function setWindDown(db, owner, on, reason) {
+  if (!require('./roles').isOwner(owner)) return { error: 'Only the owner can start or end the wind-down.' };
+  const r = String(reason || '').trim().slice(0, 300);
+  if (r.length < 5) return { error: 'Write a short reason (5 characters or more).' };
+  const before = { windDown: windDownOn(db), windDownSince: db.settings?.finance?.windDownSince || null };
+  if (before.windDown === Boolean(on)) return { error: on ? 'The wind-down is already on.' : 'The wind-down is not on.' };
+  db.settings.finance = { ...(db.settings.finance || {}), windDown: Boolean(on), windDownSince: on ? now() : null };
+  audit(db, { actorUserId: owner.id, action: on ? 'finance_wind_down_on' : 'finance_wind_down_off', targetType: 'settings', targetId: 'finance', before, after: { windDown: Boolean(on), windDownSince: db.settings.finance.windDownSince }, reason: r });
+  require('./security').logEvent(db, { type: on ? 'finance_wind_down' : 'finance_wind_down_ended', severity: 'high', userId: owner.id, detail: '@' + owner.username + (on ? ' started the wind-down (no new purchases, matches or funded promises; withdrawals and refunds continue): ' : ' ended the wind-down: ') + r });
   return { ok: true };
 }
 
@@ -261,10 +287,17 @@ function fundStaffBudget(db, owner, staff, dollars, reason) {
 function defundStaffBudget(db, owner, staff, reason) {
   if (!require('./roles').isOwner(owner)) return { error: 'Only the owner can do this.' };
   const r = require('./economy').release(db, 'staff:' + staff.id, { actorUserId: owner.id, reason: String(reason || 'Budget returned') });
-  audit(db, { actorUserId: owner.id, action: 'finance_staff_budget_returned', targetType: 'user', targetId: staff.id, after: { releasedCents: r.releasedCents } });
+  audit(db, { actorUserId: owner.id, action: 'finance_staff_budget_returned', targetType: 'user', targetId: staff.id, after: { releasedCents: r.releasedCents }, reason: String(reason || '').slice(0, 300) || null });
   return { ok: true, releasedCents: r.releasedCents };
 }
-function staffGrantedSince(db, staffId, sinceMs) { return (ensure(db).grants || []).filter((g) => g.kind === 'staff_tokens' && g.byUserId === staffId && Date.parse(g.createdAt) >= sinceMs && g.status === 'done').reduce((s2, g) => s2 + g.amountCents, 0); }
+// Staff grants and gift cards funded from the same staff budget count together, so splitting value
+// between the two never passes a limit (finance review, October 2026).
+function staffGrantedSince(db, staffId, sinceMs) {
+  const grants = (ensure(db).grants || []).filter((g) => g.kind === 'staff_tokens' && g.byUserId === staffId && Date.parse(g.createdAt) >= sinceMs && g.status === 'done').reduce((s2, g) => s2 + g.amountCents, 0);
+  // A disabled card still counts for what was redeemed from it before it was disabled.
+  const cards = (db.giftCards || []).filter((c) => c.fundedFrom === 'staff:' + staffId && Date.parse(c.createdAt) >= sinceMs).reduce((s2, c) => s2 + Number(c.amountCents || 0) * (c.disabledAt ? (c.redemptions || []).length : Number(c.maxRedemptions || 1)), 0);
+  return grants + cards;
+}
 // A staff grant: backed Tokens from the staff member's funded budget, within their caps.
 function staffGrant(db, staff, recipient, tokens, reason, nowMs = Date.now()) {
   const amount = Math.round(Number(tokens) * 100);
@@ -276,6 +309,8 @@ function staffGrant(db, staff, recipient, tokens, reason, nowMs = Date.now()) {
   if (amount > s.staffGrantMaxCents) return { error: 'One staff grant can be at most ' + money(s.staffGrantMaxCents) + '.' };
   if (r.length < 5) return { error: 'Write a reason (5 characters or more).' };
   if (!b) return { error: 'You have no grant budget. The owner sets and funds staff budgets.' };
+  if (s.emergencyPause) return { error: 'The emergency pause is on, so nothing new can be funded until it ends.' };
+  if (s.windDown) return { error: WIND_DOWN };
   if (b.dailyCents && staffGrantedSince(db, staff.id, nowMs - 86400000) + amount > b.dailyCents) return { error: 'This would pass your daily grant limit.' };
   if (b.monthlyCents && staffGrantedSince(db, staff.id, nowMs - 30 * 86400000) + amount > b.monthlyCents) return { error: 'This would pass your monthly grant limit.' };
   const record = { id: id('grt'), kind: 'staff_tokens', recipientId: recipient.id, amountCents: amount, valueCents: amount, reason: r, byUserId: staff.id, createdAt: new Date(nowMs).toISOString(), status: 'done', fundingSourceId: 'staff:' + staff.id, transactionIds: [] };
@@ -329,10 +364,15 @@ function grant(db, owner, input, nowMs = Date.now()) {
   const s = settings(db), fin = ensure(db);
   const valueCents = amount; // 1 Token = $1, Real Money is already in cents
   const record = { id: id('grt'), kind, recipientId: recipient.id, amountCents: amount, valueCents, reason, reference: reference || null, byUserId: owner.id, createdAt: new Date(nowMs).toISOString(), status: 'done', fundingSourceId: 'business', transactionIds: [], mfa: true };
-  const held = economy.reserve(db, { key: 'grant:' + record.id, amountCents: valueCents, from: 'business', actorUserId: owner.id, reason });
+  // A balance adjustment credit (lib/adjustments.js) corrects an existing claim, so the wind-down
+  // lets it through (owner only, two-step code, audited).
+  const held = economy.reserve(db, { key: 'grant:' + record.id, amountCents: valueCents, from: 'business', actorUserId: owner.id, reason, settles: input.fromAdjustment === true && /^adjustment:adj_[a-f0-9]+$/.test(reference) }); // only the balance-adjustment code path (a boolean a form post cannot send) settles an old promise during the wind-down
   if (held.error) return { error: held.error };
   record.reservationId = held.reservation.id;
-  if (valueCents >= s.delayThresholdCents) {
+  // Grants to the same player within 24 hours count together, so splitting a big grant into small
+  // ones does not skip the waiting period (security review, October 2026).
+  const recentCents = fin.grants.filter((g) => g.recipientId === recipient.id && g.kind !== 'staff_tokens' && ['done', 'waiting'].includes(g.status) && Date.parse(g.createdAt) > nowMs - 86400000).reduce((sum, g) => sum + Number(g.valueCents || 0), 0);
+  if (valueCents + recentCents >= s.delayThresholdCents) {
     record.status = 'waiting';
     record.executeAfter = new Date(nowMs + s.delayHours * 3600000).toISOString();
     fin.grants.push(record);
@@ -342,7 +382,7 @@ function grant(db, owner, input, nowMs = Date.now()) {
     audit(db, { actorUserId: owner.id, action: 'finance_grant_queued', targetType: 'user', targetId: recipient.id, after: { grantId: record.id, kind, amountCents: amount, valueCents, executeAfter: record.executeAfter, fundingSource: 'business funds' }, reason });
     notify(db, owner.id, 'security', 'Big grant waiting', KINDS[kind] + ' for @' + recipient.username + ' runs at ' + record.executeAfter + ' unless you cancel it.', '/admin/finance#pending');
     tellRecipient(db, record, needsApproval ? 'waiting_approval' : 'waiting');
-    return { ok: true, grant: record, message: 'Grant waiting ' + s.delayHours + ' hours (it can be cancelled until then).' };
+    return { ok: true, grant: record, message: 'Grant waiting ' + s.delayHours + ' hours (it can be cancelled until then).' + (valueCents < s.delayThresholdCents ? ' Grants to this player in the last 24 hours count together.' : '') };
   }
   fin.grants.push(record);
   return executeGrant(db, record);
@@ -409,6 +449,7 @@ function decidePending(db, approver, actionId, approve, reason) {
   const r = String(reason || '').trim();
   if (r.length < 5) return { error: 'Write a reason.' };
   const g = fin.grants.find((x) => x.id === a.grantId);
+  if (approve && g && g.recipientId === approver.id) return { error: 'Nobody can approve a grant to themselves.' };
   if (approve) { a.approvedBy = approver.id; a.approvedAt = now(); if (g && g.status === 'waiting') tellRecipient(db, g, 'approved'); }
   else { a.status = 'cancelled'; a.cancelledAt = now(); a.cancelledBy = approver.id; if (g && g.status === 'waiting') { g.status = 'cancelled'; g.cancelledAt = a.cancelledAt; require('./economy').release(db, 'grant:' + g.id, { actorUserId: approver.id, reason: 'grant rejected' }); grantSettled(db, g); tellRecipient(db, g, 'cancelled', ' It was not approved.'); } }
   audit(db, { actorUserId: approver.id, action: approve ? 'finance_pending_approved' : 'finance_pending_rejected', targetType: 'finance_action', targetId: a.id, reason: r });
@@ -434,4 +475,4 @@ function runDueActions(db, nowMs = Date.now()) {
   return changed;
 }
 
-module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, tokenSalesChecklist, tokenSalesActive, paidTokensExist, saveSettings, setEmergencyPause, fundingSources, fundingLeft, setStaffBudget, staffBudget, fundStaffBudget, defundStaffBudget, staffGrant, grant, executeGrant, cancelPending, runDueActions };
+module.exports = { setSecondApprovers, decidePending, DEFAULTS, NUMERIC, KINDS, ensure, settings, launchChecklist, realMoneyActive, tokenSalesChecklist, tokenSalesActive, paidTokensExist, saveSettings, setEmergencyPause, WIND_DOWN, windDownOn, setWindDown, fundingSources, fundingLeft, setStaffBudget, staffBudget, staffGrantedSince, fundStaffBudget, defundStaffBudget, staffGrant, grant, executeGrant, cancelPending, runDueActions };

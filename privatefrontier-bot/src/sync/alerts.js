@@ -2,6 +2,7 @@
 // gets which alert and what it says; this module only creates the player's private thread,
 // posts the alerts it is given, deletes them when they expire (15 minutes) and reports back.
 const PRIVATE_THREAD = 12; // ChannelType.PrivateThread
+const ANNOUNCEMENT_CHANNEL = 5; // ChannelType.GuildAnnouncement: Discord allows no private threads there
 const UNKNOWN_CHANNEL = 10003, UNKNOWN_MESSAGE = 10008;
 const WEEK_MINUTES = 10080; // threads archive after a quiet week and reopen on the next alert
 
@@ -15,6 +16,7 @@ function createAlertSender({ client, api, log = console }) {
     let thread = null;
     try {
       const parent = await client.channels.fetch(t.parentChannelId);
+      if (parent?.type === ANNOUNCEMENT_CHANNEL) throw Object.assign(new Error('The tournaments channel is an Announcement Channel, which cannot hold private threads: set a normal text channel as the Tournament alerts channel (Admin → Platform → Discord announcements).'), { code: 'announcement_channel' });
       if (!parent?.threads?.create) throw Object.assign(new Error('The alerts channel cannot hold private threads (it must be a normal text channel).'), { code: 'not_text' });
       thread = await parent.threads.create({ name: t.name, type: PRIVATE_THREAD, invitable: false, autoArchiveDuration: WEEK_MINUTES, reason: 'TokenBlox private tournament alerts' });
       await thread.members.add(t.discordUserId);

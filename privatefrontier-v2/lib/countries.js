@@ -93,9 +93,9 @@ function noteMismatch(db, user, net, home) {
 // Only the wallet page, the withdrawal steps and balance corrections are open there (not tips,
 // gift card redeem, buying or order pages): /wallet, /wallet/withdraw, /wallet/withdrawals/...,
 // /wallet/payout-method and /wallet/adjustments/adj_<id> (its appeal is sent to /support).
-// Provider calls (bot API, payment webhooks, PayDo IPN, Kinguin's webhook) are not visitors.
+// Provider calls (bot API, payment webhooks, Kinguin's webhook) are not visitors.
 function siteAllowedPath(pathname) {
-  return /^\/(login|logout|auth\/|terms|privacy|rules|how-it-works|support|healthz|api\/bot\/|api\/payments\/webhook\/|api\/payments\/ipn\/|styles\.css|app\.js|fonts\/|brand\/|bg\/)/.test(pathname)
+  return /^\/(login|logout|auth\/|terms|privacy|rules|how-it-works|support|healthz|api\/bot\/|api\/payments\/webhook\/|styles\.css|app\.js|fonts\/|brand\/|bg\/)/.test(pathname)
     || /^\/wallet(\/withdraw|\/withdrawals\/.+|\/payout-method|\/adjustments\/adj_[a-f0-9]{16})?$/.test(pathname) || pathname === '/api/kinguin/webhook' || pathname === '/';
 }
 
@@ -137,14 +137,15 @@ function setResidence(db, user, code) {
 // Cloudflare through our edge; unknown, Tor and "XX" give nothing), so restrictions are never
 // bypassed: the country checked is still the one the player connects from. An automatic
 // country follows the connection until the player picks one themselves (residency.auto is then
-// cleared). Returns true when the record changed.
-function autoResidence(user, req) {
+// cleared). Returns true when the record changed; every change goes to the audit log.
+function autoResidence(user, req, db = null) {
   const net = networkCountry(req);
   if (!user || !net || !NAME.has(net)) return false;
   const cur = user.residency;
   if (cur && cur.code && !cur.auto) return false;
   if (cur && cur.code === net) return false;
   user.residency = { code: net, setAt: new Date().toISOString(), auto: true };
+  if (db) require('./store').audit(db, { actorUserId: null, action: 'residency_auto_set', targetType: 'user', targetId: user.id, before: cur || null, after: user.residency, meta: { source: 'network country' } });
   return true;
 }
 

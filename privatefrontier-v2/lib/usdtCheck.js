@@ -59,11 +59,11 @@ const topicFor = (address) => '0x' + '0'.repeat(24) + String(address).slice(2).t
 const hexNum = (h) => (typeof h === 'string' && /^0x[0-9a-f]+$/i.test(h) ? BigInt(h) : null);
 
 let rpcId = 0;
-async function rpcAt(url, method, params) {
+async function rpcAt(url, method, params, fetchImpl = globalThis.fetch) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 10000);
   try {
-    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }), signal: ctl.signal });
+    const res = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }), signal: ctl.signal });
     if (!res.ok) throw new Error('the Ethereum node answered HTTP ' + res.status);
     const body = await res.json();
     if (body.error) throw new Error('the Ethereum node refused ' + method + ' (' + String(body.error.message || body.error.code || 'error').slice(0, 120) + ')');
@@ -257,6 +257,25 @@ async function transfersAfterRefund({ address, payoutCents, sinceMs, nowMs }) {
   }
   return { found, errors };
 }
+// USDT (ERC-20) held by `address`, in units (6 decimals), as of 12 confirmations back: for the
+// check of real balances against the books (lib/holdings.js, finance review, October 2026). Every
+// configured node must answer on mainnet and the lowest answer counts.
+async function usdtBalance(address, urls = nodeUrls(), { fetchImpl = globalThis.fetch } = {}) {
+  if (eth.addressProblem(address)) throw new Error('Not a valid Ethereum address.');
+  if (!urls.length) throw new Error('No Ethereum node is configured.');
+  const data = '0x70a08231' + '0'.repeat(24) + String(address).slice(2).toLowerCase();
+  let low = null;
+  for (const url of urls) {
+    if (String(await rpcAt(url, 'eth_chainId', [], fetchImpl)).toLowerCase() !== MAINNET) throw new Error('An Ethereum node is not on mainnet.');
+    const latest = hexNum(await rpcAt(url, 'eth_blockNumber', [], fetchImpl));
+    if (latest === null) throw new Error('The node did not return its newest block.');
+    const block = latest - BigInt(MIN_CONFIRMATIONS - 1);
+    const v = hexNum(await rpcAt(url, 'eth_call', [{ to: USDT_CONTRACT, data }, '0x' + (block > 0n ? block : 0n).toString(16)], fetchImpl));
+    if (v === null) throw new Error('The node did not return a USDT balance.');
+    if (low === null || v < low) low = v;
+  }
+  return low;
+}
 function formatUnits(units) { const s = units.toString().padStart(7, '0'); return s.slice(0, -6) + '.' + s.slice(-6).replace(/0{1,4}$/, ''); }
 
-module.exports = { configured, ready, setupProblem, fromAddress, minConfirmations, MIN_CONFIRMATIONS, fetchEvidence, check, nodeUrls, walletNonces, walletState, txInfo, notSentEvidence, transfersAfterRefund, USDT_CONTRACT, TRANSFER_TOPIC, topicFor };
+module.exports = { usdtBalance, configured, ready, setupProblem, fromAddress, minConfirmations, MIN_CONFIRMATIONS, fetchEvidence, check, nodeUrls, walletNonces, walletState, txInfo, notSentEvidence, transfersAfterRefund, USDT_CONTRACT, TRANSFER_TOPIC, topicFor };

@@ -48,7 +48,9 @@ function shell(db, user, title, active, body) {
 }
 
 function overviewPage(db, user, r) {
-  const o = A.overview(db, r), s = A.series(db, r), al = A.alerts(db);
+  // One integrity check for both the figures and the alerts (performance, October 2026).
+  const integrity = require('./security').integrityCheck(db);
+  const o = A.overview(db, r, integrity), s = A.series(db, r), al = A.alerts(db, undefined, integrity);
   const owner = roles.isOwner(user);
   const stat = (label, value, sub = '', tone = '') => `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div><div class="stat-sub">${esc(sub)}</div></article>`;
   const group = (title, note, stats) => `<section class="panel an-group"><div class="panel-head"><div><h3>${esc(title)}</h3><span>${esc(note)}</span></div></div><div class="an-stats">${stats.join('')}</div></section>`;
@@ -72,7 +74,7 @@ function overviewPage(db, user, r) {
       ${barChart('ch-players', 'Active players per day (player-days)', s.keys, s.players, (v) => String(v))}
       ${barChart('ch-cash', 'Real Money prizes awarded', s.keys, s.cashPrizes, usd)}
     </section>
-    ${owner ? `<section class="panel"><div class="panel-body fin-inline"><b>Export this range:</b>${['ledger', 'journal', 'audit', 'players'].map(exp).join('')}</div></section>` : ''}`);
+    ${owner ? `<section class="panel"><div class="panel-body fin-inline"><b>Export this range:</b>${['ledger', 'journal', 'audit', 'players', 'claims'].map(exp).join('')}</div></section>` : ''}`);
 }
 
 function playersPage(db, user, q = '', pageNo = 1) {

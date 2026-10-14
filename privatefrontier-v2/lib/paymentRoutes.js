@@ -3,12 +3,10 @@
 //   GET  /wallet/buy                       opens the Wallet pop-up (the old page is gone)
 //   POST /wallet/buy                       creates an order and sends the player to the provider
 //   GET  /wallet/orders/:id                the player's own order (and a bought gift card code)
-//   GET  /wallet/orders/:id/pay            PayDo: creates the invoice and opens PayDo's checkout
-//   POST /api/payments/ipn/paydo           PayDo notifications (recorded, then confirmed by API)
 //   GET  /wallet/adjustments/:id           the player's own balance correction and its appeal
 //   POST /api/payments/webhook/plisio      Plisio status callbacks (hash-checked hints; lib/plisio.js
 //                                          confirms each payment through Plisio's API before crediting)
-//   GET  /wallet/orders/:id/pay            also creates the Plisio invoice and opens Plisio's page
+//   GET  /wallet/orders/:id/pay            creates the Plisio invoice and opens Plisio's page
 //   POST /wallet/orders/:id/cancel         the player gives up on a payment and can start again
 // Purchases stay closed while real money is off (Admin → Finance launch conditions).
 const payments = require('./payments');
@@ -57,7 +55,7 @@ async function handle(ctx) {
     const auth = requireUser(req, res, db); if (!auth) return true;
     const open = fa.tokenSalesActive(db);
     // Buying happens in the Wallet pop-up only: the old full page is gone, and its address (old
-    // links, the Shop's Tokens tab, PayDo's product link) opens the pop-up on the Wallet page.
+    // links, the Shop's Tokens tab) opens the pop-up on the Wallet page.
     const popup = (msg, pkg) => '/wallet?buy=1' + (pkg ? '&package=' + encodeURIComponent(pkg) : '') + (msg ? '&msg=' + encodeURIComponent(msg) : '');
     if (req.method === 'GET') return redirect(res, popup('', /^pkg_[A-Za-z0-9_]{1,40}$/.test(url.searchParams.get('package') || '') ? url.searchParams.get('package') : '')), true;
     if (req.method !== 'POST') return false;
@@ -128,23 +126,13 @@ async function handle(ctx) {
     return redirect(res, '/wallet?buy=1&msg=' + encodeURIComponent(msg)), true;
   }
 
-  // PayDo: unsigned notifications are only recorded here (lib/paydo.js confirms them later).
-  if (req.method === 'POST' && pathname === '/api/payments/ipn/paydo') {
-    const raw = await readRawBody(req);
-    const r = require('./paydo').receiveIpn(db, raw, require('./security').clientIp(req));
-    if (r.status === 200 || r.status === 403) saveDb(db);
-    res.writeHead(r.status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(r.status === 200 ? 'OK' : r.message);
-    return true;
-  }
-  // PayDo checkout: the invoice is created here, on a GET, because POST handlers never wait
-  // for the network. One invoice per order: a second visit reuses it.
+  // Checkout: the provider's payment page (a Plisio invoice) is created here, on a GET, because
+  // POST handlers never wait for the network. One invoice per order: a second visit reuses it.
   const payView = pathname.match(/^\/wallet\/orders\/(ord_[a-f0-9]{16})\/pay$/);
   if (payView && req.method === 'GET') {
     const auth = requireUser(req, res, db); if (!auth) return true;
     const order = (db.finance?.orders || []).find((o) => o.id === payView[1]);
     if (!order || order.userId !== auth.user.id) return send(res, 404, ctx.views.errorPage({ status: 404, user: auth.user })), true;
-    const paydo = require('./paydo');
     // After a network wait the shared data may have been reloaded: change and save the current copy.
     const fresh = () => { const live = require('./store').loadDb(); return { live, o: (live.finance?.orders || []).find((x) => x.id === order.id) }; };
     const back = (msg) => (redirect(res, '/wallet/orders/' + order.id + (msg ? '?msg=' + encodeURIComponent(msg) : '')), true);
@@ -209,22 +197,9 @@ async function handle(ctx) {
       if (!url2) return back('This payment was cancelled or has ended. Start a new one from the wallet.');
       return redirect(res, url2), true;
     }
-    // An order made with Xsolla before it was removed never opens a payment page again.
-    if (order.provider === 'xsolla') return back(order.status === 'created' ? require('./payments').xsollaDiscontinued(order.id) : '');
-    if (order.provider !== 'paydo' || order.status !== 'created') return back('');
-    if (order.providerInvoiceId) return redirect(res, paydo.checkoutUrl(order.providerInvoiceId)), true;
-    if (invoiceInFlight.has(order.id)) return back('Your payment page is being prepared. Try again in a moment.');
-    const gate = await startCheckout(); if (gate) return back(gate);
-    let r;
-    try { r = await paydo.createInvoice(order); } finally { endCheckout(); }
-    if (r.error) { console.error('[paydo]', r.error); return back('The payment page could not be opened. No payment has been confirmed for this order. Try again in a minute, or contact Support if it keeps happening.'); }
-    const invoiceId = await require('./security').serialize(async () => {
-      const { live, o } = fresh(); if (!o) return null;
-      if (!o.providerInvoiceId) { o.providerInvoiceId = r.invoiceId; o.invoiceCreatedAt = new Date().toISOString(); saveDb(live); }
-      return stillWaiting(o) ? o.providerInvoiceId : null;
-    });
-    if (!invoiceId) return back('This payment was cancelled or has ended. Start a new one from the wallet.');
-    return redirect(res, paydo.checkoutUrl(invoiceId)), true;
+    // An order made with a provider that was removed (Xsolla, PayDo) never opens a payment page again.
+    if (payments.RETIRED[order.provider]) return back(order.status === 'created' ? payments.discontinued(order) : '');
+    return back('');
   }
 
   if (pathname === '/wallet/orders' && req.method === 'GET') {

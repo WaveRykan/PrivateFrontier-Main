@@ -6,7 +6,7 @@ const { money, balanceOf } = require('./store');
 
 const esc = base.esc;
 const t = (iso, style = 'short') => base.localTime(iso, style);
-const player = (db, id) => (db.users || []).find((u) => u.id === id);
+const player = (db, id) => require('./store').userById(db, id) || undefined; // player index, not a scan (performance, October 2026)
 function notice(message = '') {
   if (!message) return '';
   const bad = /\b(not|cannot|must|invalid|too many|already|unavailable|failed|required|choose|only)\b/i.test(message);
@@ -57,17 +57,18 @@ function rolesPage(db, user, message = '') {
       <div class="staff-row-body">
         <form class="staff-role-form" method="post" action="/admin/roles/${esc(u.id)}/role" data-confirm="Change @${esc(u.username)}'s staff role?" data-confirm-tone="danger">
           <label><span>Role</span><select name="role"><option value="admin" ${role === 'admin' ? 'selected' : ''}>Staff</option><option value="mod" ${role === 'mod' ? 'selected' : ''}>Moderator</option><option value="none">Remove from staff</option></select></label>
+          <label class="role-reason"><span>Reason</span><input name="reason" maxlength="300" placeholder="Why (kept in the audit log)"></label>
           <button class="danger small" type="submit">Save role</button>
         </form>
         <form method="post" action="/admin/roles/${esc(u.id)}/role" data-confirm="Remove @${esc(u.username)} from staff? They lose every staff permission right away." data-confirm-tone="danger" data-confirm-title="Remove the role?"><input type="hidden" name="role" value="none"><button class="danger-outline small" type="submit">Remove role</button></form>
-        <form method="post" action="/admin/roles/${esc(u.id)}/overrides" class="override-form"><h4>Just for @${esc(u.username)}</h4><p class="muted">Give or take away single permissions for this person only. "Give or remove Tokens" decides who can give money.</p><div class="override-grid">${overrides}</div><button class="primary small" type="submit">Save @${esc(u.username)}'s permissions</button></form>
+        <form method="post" action="/admin/roles/${esc(u.id)}/overrides" class="override-form"><h4>Just for @${esc(u.username)}</h4><p class="muted">Give or take away single permissions for this person only. "Give or remove Tokens" decides who can give money.</p><div class="override-grid">${overrides}</div><label class="role-reason"><span>Reason</span><input name="reason" minlength="5" maxlength="300" required placeholder="Why (kept in the audit log)"></label><button class="primary small" type="submit">Save @${esc(u.username)}'s permissions</button></form>
       </div></details>`;
   };
   return base.layout({ title: 'Roles · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell roles-page">${notice(message)}
-    ${head(user, 'Roles and permissions', 'Staff ranks, lowest to highest: <b>Staff</b> &lt; <b>Moderator</b> &lt; <b>Admin</b>. Staff can only act on players ranked below them. You decide what each role may do, and can change it for single people.')}
+    ${head(user, 'Roles and permissions', 'Staff ranks, lowest to highest: <b>Staff</b> &lt; <b>Moderator</b> &lt; <b>Admin</b>. Staff can only act on players ranked below them. You decide what each role may do, and can change it for single people. Giving or changing access needs a fresh <a href="/admin/finance/two-step">two-step code</a> and a reason; removing someone from staff does not.')}
     ${base.adminNav('roles', db, user)}
     <section class="panel roles-add"><div class="panel-head"><div><h3>Give someone a role</h3><span>They get the role's permissions right away and a notification.</span></div></div>
-      <form class="roles-add-form" method="post" action="/admin/roles/assign" data-confirm="Give this player a staff role? They will be able to use the staff pages their role allows." data-confirm-tone="danger"><label><span>Username</span><input name="username" maxlength="20" placeholder="e.g. Vortex" required autocomplete="off" data-role-lookup></label><input type="hidden" name="userId" value=""><label><span>Role</span><select name="role"><option value="admin">Staff</option><option value="mod">Moderator</option></select></label><button class="danger" type="submit" data-role-submit disabled>Give role</button></form>
+      <form class="roles-add-form" method="post" action="/admin/roles/assign" data-confirm="Give this player a staff role? They will be able to use the staff pages their role allows." data-confirm-tone="danger"><label><span>Username</span><input name="username" maxlength="20" placeholder="e.g. Vortex" required autocomplete="off" data-role-lookup></label><input type="hidden" name="userId" value=""><label><span>Role</span><select name="role"><option value="admin">Staff</option><option value="mod">Moderator</option></select></label><label class="role-reason"><span>Reason</span><input name="reason" minlength="5" maxlength="300" required placeholder="Why (kept in the audit log)"></label><button class="danger" type="submit" data-role-submit disabled>Give role</button></form>
       <div class="role-lookup" id="roleLookup" aria-live="polite"><p class="muted">Type a username to see the player before you give the role.</p></div>
     </section>
     <section class="panel"><div class="panel-head"><div><h3>Staff (${staff.length})</h3><span>Open a person to change their role or their own permissions.</span></div></div><div class="staff-list">${staff.map(staffRow).join('') || '<p class="muted">No staff yet.</p>'}</div></section>
@@ -76,7 +77,7 @@ function rolesPage(db, user, message = '') {
     </section>
     <form class="panel roles-matrix" method="post" action="/admin/roles/permissions" data-confirm="Save what Staff and Moderators may see and do? It applies to everyone with that role right away.">
       <div class="panel-head"><div><h3>What each role may see and do</h3><span><b>View</b> opens the area's page read-only (its buttons are off and the server refuses every change). <b>Manage</b> opens it and allows its actions, so it includes View. Areas without a read-only page show "—". The Admin (owner) always has everything; Roles, the Owner window and Security are for the Admin only.</span></div><button class="primary small" type="submit">Save role permissions</button></div>
-      <div class="table-wrap"><table class="perm-table perm-table-split"><thead><tr><th rowspan="2">Permission</th><th colspan="2">${base.roleTag({ staffRole: 'admin' }, true)}</th><th colspan="2">${base.roleTag({ staffRole: 'mod' }, true)}</th></tr><tr><th>View</th><th>Manage</th><th>View</th><th>Manage</th></tr></thead><tbody>${matrix}</tbody></table></div>
+      <div class="panel-body"><label class="role-reason"><span>Reason</span><input name="reason" minlength="5" maxlength="300" required placeholder="Why (kept in the audit log)"></label></div><div class="table-wrap"><table class="perm-table perm-table-split"><thead><tr><th rowspan="2">Permission</th><th colspan="2">${base.roleTag({ staffRole: 'admin' }, true)}</th><th colspan="2">${base.roleTag({ staffRole: 'mod' }, true)}</th></tr><tr><th>View</th><th>Manage</th><th>View</th><th>Manage</th></tr></thead><tbody>${matrix}</tbody></table></div>
     </form>
   </main>` });
 }
@@ -109,6 +110,8 @@ function describeValue(v) {
 
 function activityPage(db, user, filters = {}, message = '') {
   const v9 = require('./v9');
+  // Many rows keep their reason inside "after"; it is shown and searched like a top-level one (audit review, October 2026).
+  const why = (e) => e.reason || (e.after && typeof e.after === 'object' && typeof e.after.reason === 'string' ? e.after.reason : '');
   const who = String(filters.who || 'all'), kind = KINDS[filters.kind] ? String(filters.kind) : 'all';
   const q = String(filters.q || '').trim().toLowerCase().slice(0, 60);
   const staffIds = new Set((db.users || []).filter((u) => roles.isStaff(u)).map((u) => u.id));
@@ -116,7 +119,7 @@ function activityPage(db, user, filters = {}, message = '') {
   if (who === 'staff') list = list.filter((e) => staffIds.has(e.actorUserId) || e.actorDiscordId);
   else if (who === 'players') list = list.filter((e) => e.actorUserId && !staffIds.has(e.actorUserId));
   else if (/^usr_/.test(who)) list = list.filter((e) => e.actorUserId === who);
-  if (q) list = list.filter((e) => [e.action, e.targetId, e.reason, player(db, e.actorUserId)?.username, e.targetType === 'user' ? player(db, e.targetId)?.username : ''].some((x) => String(x || '').toLowerCase().includes(q)));
+  if (q) list = list.filter((e) => [e.action, e.targetId, why(e), player(db, e.actorUserId)?.username, e.targetType === 'user' ? player(db, e.targetId)?.username : ''].some((x) => String(x || '').toLowerCase().includes(q)));
   const total = list.length, pages = Math.max(1, Math.ceil(total / 50));
   const page = Math.min(pages, Math.max(1, Math.floor(Number(filters.page) || 1)));
   list = list.slice((page - 1) * 50, page * 50);
@@ -141,7 +144,7 @@ function activityPage(db, user, filters = {}, message = '') {
       <time class="act-time" datetime="${esc(e.createdAt)}" data-local="short">${esc(String(e.createdAt || '').slice(0, 16).replace('T', ' '))}</time>
       <div class="act-main"><b>${actor ? '@' + esc(actor.username) + ' ' + base.roleTag(actor, true) : e.actorDiscordId ? 'Discord staff' : 'System'}</b> <span>${esc(words)}</span>${target ? ` <a href="${link}">@${esc(target.username)}</a>` : link ? ` <a href="${link}">${esc(e.targetId)}</a>` : ''}
         ${e.before !== undefined && e.before !== null || e.after ? `<small class="act-diff">${e.before !== undefined && e.before !== null ? '<em>Before</em> ' + esc(describeValue(e.before)) + ' → ' : ''}<em>After</em> ${esc(describeValue(e.after))}</small>` : ''}
-        ${e.reason ? `<small class="act-reason">Reason: ${esc(e.reason)}</small>` : ''}
+        ${why(e) ? `<small class="act-reason">Reason: ${esc(why(e))}</small>` : ''}
         ${e.reversedAt ? `<small class="act-reversed">Changed by the owner ${t(e.reversedAt, 'relative')}${e.reversedReason ? ': ' + esc(e.reversedReason) : ''}</small>` : ''}
       </div>${change}</div>`;
   };
@@ -210,7 +213,7 @@ function searchPage(db, user, rawQuery) {
 function roleLookupCard(db, u) {
   const roblox = u.connections?.roblox?.connected ? u.connections.roblox.username : null;
   const role = roles.roleOf(u);
-  const s = require('./store').userStats(db, u.id);
+  const s = require('./store').userStats(db, u.id, require('./store').statsIndex(db)); // the shared index, not full scans (performance, October 2026)
   return `<article class="role-lookup-card">${base.userAvatar(u, 'lg')}<div class="role-lookup-text"><b>${esc(u.displayName || u.username)}</b><small>@${esc(u.username)}${role ? ' · ' + esc(roles.ROLE_LABELS[role] || role) : ' · Player'}${u.bannedAt ? ' · <em class="danger-text">Blocked</em>' : ''}</small><span>${roblox ? 'Roblox @' + esc(roblox) : 'Roblox not linked'}${u.discordUsername ? ' · Discord @' + esc(u.discordUsername) : ''} · joined ${base.localTime(u.createdAt, 'date')} · ${s.wins}W ${s.losses}L</span></div><a class="button secondary small" href="/players/${encodeURIComponent(u.username)}" target="_blank" rel="noopener">View profile ↗</a></article>`;
 }
 

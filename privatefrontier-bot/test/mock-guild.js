@@ -33,13 +33,33 @@ function createGuild({ id, ownerId, roleIds = [] }) {
   const BOT_ID = discord.BOT_ID;
   const log = [];
   const members = new Map(); // userId → { roles: Set, manageGuild, name }
+  const banned = new Map(); // userId → reason (Discord server bans)
   const guild = {
-    id, ownerId,
+    id, ownerId, name: 'TokenBlox Test',
     botLacksManageChannels: false,
+    botLacksBanMembers: false,
+    banned,
+    // Ban list reads and unbans, as discord.js' GuildBanManager / GuildMemberManager answer them.
+    bans: {
+      async fetch(q) {
+        if (guild.botLacksBanMembers) throw discord.apiError(50013, 'Missing Permissions');
+        const uid = String(q?.user ?? q);
+        if (!banned.has(uid)) throw discord.apiError(10026, 'Unknown Ban');
+        return { user: { id: uid, tag: 'user' + uid.slice(-4) }, reason: banned.get(uid) };
+      }
+    },
     roles: { everyone: { id }, cache: new Map([[id, { id }], ...roleIds.map((r) => [r, { id: r }])]) },
     members: {
       me: { id: BOT_ID, permissions: { has: (bit) => !(guild.botLacksManageChannels && bit === PermissionFlagsBits.ManageChannels) } },
-      async fetchMe() { return guild.members.me; }
+      async fetchMe() { return guild.members.me; },
+      async fetch(uid) { if (!members.has(String(uid))) throw discord.apiError(10007, 'Unknown Member'); return { id: String(uid), bannable: true }; },
+      async ban(uid, { reason = '' } = {}) { if (guild.botLacksBanMembers) throw discord.apiError(50013, 'Missing Permissions'); banned.set(String(uid), reason); members.delete(String(uid)); log.push(['ban', String(uid)]); },
+      async unban(uid) {
+        if (guild.botLacksBanMembers) throw discord.apiError(50013, 'Missing Permissions');
+        if (!banned.has(String(uid))) throw discord.apiError(10026, 'Unknown Ban');
+        banned.delete(String(uid)); log.push(['unban', String(uid)]);
+        return { id: String(uid) };
+      }
     },
     channels: {
       fetch: (cid) => discord.client.channels.fetch(cid),
@@ -60,7 +80,10 @@ function createGuild({ id, ownerId, roleIds = [] }) {
     ch.isTextBased = () => true;
     ch.isThread = () => false;
     ch.botBlocked = false;
-    ch.permissionsFor = () => ({ has: () => !ch.botBlocked });
+    // For @everyone: whether its overwrite here hides the room. For anyone else: the bot's access.
+    ch.permissionsFor = (target) => (String(target?.id ?? target) === String(id)
+      ? { has: (bit) => bit !== PermissionFlagsBits.ViewChannel || !ch.permissionOverwrites.cache.get(String(id))?.deny.has('ViewChannel') }
+      : { has: () => !ch.botBlocked });
     ch.setName = async (n) => { ch.name = n; log.push(['rename', cid, n]); return ch; };
     const cache = new Map();
     ch.permissionOverwrites = {
@@ -122,7 +145,9 @@ function createGuild({ id, ownerId, roleIds = [] }) {
 
   let seq = 0;
   // A button press, menu choice or modal submit by a member, in a room (and on a message).
-  function interaction(kind, customId, userId, { channel = null, message = null, values = [], fields = {} } = {}) {
+  // kind 'command' is a slash command: customId is the command name, `sub` its subcommand and
+  // `options` its values (channels and roles as objects with an id).
+  function interaction(kind, customId, userId, { channel = null, message = null, values = [], fields = {}, sub = null, options = {} } = {}) {
     const m = members.get(String(userId)) || { roles: new Set(), manageGuild: false, name: 'user' + String(userId).slice(-4) };
     const i = {
       id: 'ix' + (++seq), customId, guildId: id, guild, channel, channelId: channel?.id || null, message, values,
@@ -132,7 +157,9 @@ function createGuild({ id, ownerId, roleIds = [] }) {
       deferred: false, replied: false, replies: [], modal: null,
       inGuild: () => true,
       isButton: () => kind === 'button', isStringSelectMenu: () => kind === 'select', isModalSubmit: () => kind === 'modal',
-      isChatInputCommand: () => false, isAutocomplete: () => false, isRepliable: () => true,
+      isChatInputCommand: () => kind === 'command', isAutocomplete: () => false, isRepliable: () => true,
+      commandName: kind === 'command' ? customId : undefined,
+      options: { getSubcommand: () => sub, getChannel: (k) => options[k] || null, getRole: (k) => options[k] || null, getString: (k) => (options[k] ?? null), getUser: (k) => options[k] || null, getInteger: (k) => (options[k] ?? null) },
       fields: { getTextInputValue: (k) => { if (!(k in fields)) throw new Error('no field ' + k); return String(fields[k]); } },
       async reply(p) { i.replied = true; i.replies.push(plain(p)); },
       async deferReply() { i.deferred = true; },
