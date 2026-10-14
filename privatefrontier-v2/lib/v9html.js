@@ -7,7 +7,7 @@ const tournamentEngine = require('./tournaments');
 const esc = base.esc;
 const usd = (cents) => '$' + (Number(cents || 0) / 100).toFixed(2);
 const fmt = (v) => { try { return new Date(v).toLocaleString(); } catch { return ''; } };
-const p = (db,id) => db.users.find(u=>u.id===id);
+const p = (db,id) => require('./store').userById(db,id)||undefined; // player index, not a scan (performance, October 2026)
 const initials = (name='TB') => String(name).slice(0,2).toUpperCase();
 const cosmeticLabels={
   avatar:{default:'Default',cyan:'Cyan Core',scarlet:'Scarlet Core',violet:'Violet Core',gold:'Gold Core',emerald:'Emerald Core',recruiter:'Recruiter'},
@@ -566,7 +566,7 @@ function walletPage(db,user,message='',filter='all'){
   </main>`});
 }
 function profilePage(db,user,target=user,message=''){
-  const self=user.id===target.id,s=userStats(db,target.id),m=markerFor(db,user.id,target.id);
+  const self=user.id===target.id,s=userStats(db,target.id,require('./store').statsIndex(db)),m=markerFor(db,user.id,target.id); // the match index this page builds anyway, not two scans (performance, October 2026)
   const streamer=self&&Boolean(user.streamerMode?.enabled),hideName=streamer&&user.streamerMode?.hideUsername,hideEarnings=streamer&&user.streamerMode?.hideEarnings;
   const shownDisplay=hideName?'Streamer':(target.displayName||target.username),shownUsername=hideName?'hidden':target.username,shownDiscord=hideName?'hidden':target.discordUsername;
   const encounters=matchesOf(db,target.id).filter(x=>x.status==='settled'&&participantForView(x,user.id)&&participantForView(x,target.id)&&sideFor(x,user.id)&&sideFor(x,target.id)&&sideFor(x,user.id)!==sideFor(x,target.id)).length;
@@ -1154,6 +1154,8 @@ function discordPanel(db){
     <label>Private test channel ID</label><input name="testChannelId" inputmode="numeric" maxlength="25" value="${esc(s.testChannelId)}" placeholder="Right-click the channel → Copy Channel ID">
     <label>Giveaways channel ID</label><input name="giveawayChannelId" inputmode="numeric" maxlength="25" value="${esc(s.giveawayChannelId)}">
     <label>Tournaments channel ID</label><input name="tournamentChannelId" inputmode="numeric" maxlength="25" value="${esc(s.tournamentChannelId)}">
+    <label>Tournament alerts channel ID <span class="field-note">Optional · a normal text channel</span></label><input name="alertChannelId" inputmode="numeric" maxlength="25" value="${esc(s.alertChannelId)}" placeholder="Empty = the tournaments channel">
+    <p class="muted tiny">The giveaways and tournaments channels can be Announcement Channels. Players' private alert threads cannot live in one: when the tournaments channel is an Announcement Channel, enter a normal text channel for alerts (players need to see it; their threads stay private).</p>
     ${items.length?`<div class="dc-status">${items.slice(-8).reverse().map(i=>`<div class="dc-item"><b>${esc(i.title||i.id)}</b><small>${i.linked?'Posted':'Waiting to post'}${i.lastError?' · last error: '+esc(i.lastError.message||i.lastError.code):''}</small></div>`).join('')}</div>`:''}
     <button class="primary" type="submit" data-confirm="Save the Discord settings? Test and Live post real Discord messages." data-confirm-title="Discord settings">Save Discord settings</button>
   </form>`;

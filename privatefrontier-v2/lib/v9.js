@@ -1823,12 +1823,13 @@ async function handle(ctx){
     if(participant(match,auth.user.id))markNotificationsRead(db,auth.user.id,n=>n.href==='/matches/'+match.id);
     if(changed)saveDb(db);
     const identity=require('./identity'),viewer=auth.user,hid=identity.hiddenIds(db,match,viewer),fileViewer=participant(match,viewer.id)||staffSeesMatches(db,viewer);
+    const author=(uid)=>require('./store').userById(db,uid)||undefined; // the player index, not a scan per message (performance, October 2026)
     return sendJson(res,200,{
       id:match.id,
       controls:identity.liveControls(db,match,viewer),
       // A possible opponent who is not allowed to watch gets the controls only (Join).
       events:!watcher?[]:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:identity.maskText(db,match,viewer,e.text),createdAt:e.createdAt})),
-      chat:!watcher?[]:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(db.users.find(u=>u.id===m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(db.users.find(u=>u.id===m.userId)):null,content:identity.maskText(db,match,viewer,m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
+      chat:!watcher?[]:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(author(m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(author(m.userId)):null,content:identity.maskText(db,match,viewer,m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
     }),true;
   }
 

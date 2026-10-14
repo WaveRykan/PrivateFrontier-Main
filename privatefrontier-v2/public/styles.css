@@ -7251,3 +7251,31 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
   .appeal-apply>*{width:100%}
   .gw-rule-list{padding:4px 12px 12px 28px}
 }
+
+
+/* ===== Ban appeals (October 2026): /appeal and Admin → Ban appeals (lib/appealshtml.js) ===== */
+.apl-card h2{font-size:18px;margin:22px 0 10px}
+.apl-card h1{font-size:32px}
+.apl-form{display:flex;flex-direction:column;gap:8px}
+.apl-form textarea,.apl-decide textarea{width:100%;resize:vertical}
+.apl-form button{align-self:flex-start;margin-top:6px}
+.apl-list{display:flex;flex-direction:column;gap:10px}
+.apl-item{padding:12px 14px;border:1px solid var(--line);border-radius:6px;background:var(--panel2)}
+.apl-item p{margin:6px 0 0}
+.apl-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.apl-head code{margin-left:auto;font-size:12px;color:var(--muted)}
+.apl-status{font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--text-2)}
+.apl-pending{color:#f2c75c;border-color:rgba(242,199,92,.45)}
+.apl-approved{color:#46d98b;border-color:rgba(70,217,139,.45)}
+.apl-rejected{color:#ed334b;border-color:rgba(237,51,75,.45)}
+.apl-tabs{display:flex;gap:8px;margin:0 0 14px}
+.apl-admin{margin:0 0 14px;padding:16px 18px}
+.apl-admin h3{font-size:14px;margin:14px 0 4px;color:var(--muted)}
+.apl-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:12px 0 0}
+.apl-facts dt{font-size:12px;color:var(--muted)}
+.apl-facts dd{margin:2px 0 0;overflow-wrap:anywhere}
+.apl-text{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.apl-decide{display:flex;flex-direction:column;gap:8px;margin:14px 0 0}
+.apl-actions{display:flex;gap:8px;justify-content:flex-end}
+.apl-log{margin:12px 0 0}
+.apl-log ol{margin:8px 0 0;padding-left:20px;font-size:13px}

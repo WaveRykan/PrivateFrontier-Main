@@ -500,9 +500,9 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   ok(discord.saveSettings(db, owner, { mode: 'live' }).ok, 'owner switches to live (in memory only)');
   const t = cup(db, { maxEntrants: 2 });
   const post = discord.outbox(db).posts.find((p) => p.kind === 'tournament' && p.id === t.id);
-  ok(post && post.channelId === '1558381305996124212', 'live tournament announcements go to 1558381305996124212');
+  ok(post && post.channelId === discord.DEFAULT_CHANNELS.tournaments, 'live tournament announcements go to the tournaments channel (' + discord.DEFAULT_CHANNELS.tournaments + ')');
   const gw = discord.outbox(db).posts.find((p) => p.kind === 'giveaway');
-  ok(!gw || gw.channelId === '1558381352829591592', 'live giveaway announcements go to 1558381352829591592');
+  ok(!gw || gw.channelId === discord.DEFAULT_CHANNELS.giveaways, 'live giveaway announcements go to the giveaways channel (' + discord.DEFAULT_CHANNELS.giveaways + ')');
   // Host links (full cases in scripts/roblox-links-smoke.js): the game's Roblox identity is
   // confirmed by Roblox first; share links are never accepted for tournaments.
   const rg = require('../lib/robloxGames');
@@ -537,7 +537,7 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
 {
   const db = world(6);
   const owner = U(db, 99);
-  const TEST = '511111111111111111', LIVE = '1558381305996124212';
+  const TEST = '511111111111111111', LIVE = discord.DEFAULT_CHANNELS.tournaments;
   const optIn = (n, th) => { press(db, n, 'tbx:alerts:setup:trn_0'); discord.outbox(db); return DT.threadCreated(db, U(db, n).id, { threadId: th, parentId: TEST }); };
   for (const n of [1, 2, 3, 4]) optIn(n, '6333333333333300' + String(n).padStart(2, '0'));
   press(db, 4, 'tbx:alerts:off:trn_0'); // player 4 turned alerts off (delete pending)
@@ -590,6 +590,15 @@ const expire = (db, m, readyIds) => { m.readyUserIds = readyIds; m.readyExpiresA
   const before = JSON.stringify(U(db, 1).discordAlerts);
   for (let k = 0; k < 3; k++) DT.outboxPart(db);
   ok(JSON.stringify(U(db, 1).discordAlerts) === before, 'the live thread stays put on later polls');
+  // The tournaments channel is a Discord Announcement Channel (no private threads there): the owner
+  // sets a normal text channel for alerts, and live threads move there the same way.
+  const ALERTS = '1559999999999999901';
+  ok(discord.saveSettings(db, owner, { mode: 'live', testChannelId: TEST, alertChannelId: ALERTS }).ok && discord.settings(db).alertChannelId === ALERTS && discord.settings(db).tournamentChannelId === LIVE, 'the alerts channel is saved next to the tournaments channel');
+  ok(discord.channelFor(db, 'tournament') === LIVE, 'tournament announcements still go to the tournaments channel');
+  const box3 = DT.outboxPart(db);
+  ok(box3.threads.some((x) => x.userId === U(db, 1).id && x.moved && x.parentChannelId === ALERTS), 'the live thread is recreated in the alerts channel');
+  ok(DT.threadCreated(db, U(db, 1).id, { threadId: '655555555555550001', parentId: ALERTS }).ok && U(db, 1).discordAlerts.parentId === ALERTS, 'and confirmed there');
+  ok(!discord.saveSettings(db, owner, { mode: 'live', alertChannelId: 'not-a-channel' }).ok, 'a bad alerts channel ID is refused');
   // Back to Test mode: live threads are not moved into the test channel.
   discord.saveSettings(db, owner, { mode: 'test', testChannelId: TEST });
   ok(!DT.outboxPart(db).threads.some((x) => x.userId === U(db, 1).id), 'switching back to Test never moves live threads');

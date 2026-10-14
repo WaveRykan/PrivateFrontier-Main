@@ -7,7 +7,9 @@ const path = require('path');
 const DATA_DIR = process.env.TOKENBLOX_BOT_DATA_DIR || path.join(__dirname, '..', 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 // Set only by /setup set (staff_role = staff roles, higher_ups_role = escalations).
-const SETUP_FIELDS = ['supportChannelId', 'logsChannelId', 'staffRoleId', 'higherUpsRoleId', 'announcementsChannelId'];
+// reopenChannelId / appealReviewChannelId are the staff rooms chosen with /setup set (the reopen
+// room the bot made itself, when none is chosen, stays reopenRequestsChannelId).
+const SETUP_FIELDS = ['supportChannelId', 'logsChannelId', 'staffRoleId', 'higherUpsRoleId', 'announcementsChannelId', 'reopenChannelId', 'appealReviewChannelId'];
 
 function defaultState() {
   return {
@@ -92,6 +94,8 @@ function guildConfig(state, guildId) {
   state.guilds[guildId] ||= {
     supportChannelId: null,
     reopenRequestsChannelId: null,
+    reopenChannelId: null,
+    appealReviewChannelId: null,
     logsChannelId: null,
     staffRoleId: null,
     higherUpsRoleId: null,

@@ -8,7 +8,7 @@ const { CSP_MARK } = require('./csp');
 
 const esc = base.esc;
 const t = (iso, style = 'short') => base.localTime(iso, style);
-const player = (db, id) => (db.users || []).find((u) => u.id === id) || null;
+const player = (db, id) => require('./store').userById(db, id) || null; // player index, not a scan (performance, October 2026)
 const at = (db, id) => '@' + (player(db, id)?.username || 'player');
 function notice(message = '') {
   if (!message) return '';
@@ -45,12 +45,13 @@ function listPage(db, user, { tab = '', message = '' } = {}) {
   };
   const tabs = `<nav class="dsp-tabs" aria-label="Case categories">${TABS.map(([k, label]) => `<a class="${k === current ? 'active' : ''}" href="/admin/disputes?tab=${k}">${esc(label)} <span>${counts[k] || 0}</span></a>`).join('')}</nav>`;
   const alert = counts.important ? `<div class="dsp-alert" role="alert"><b>${counts.important} case${counts.important === 1 ? '' : 's'} IMPORTANT — MUST REVIEW</b><span>Nobody claimed ${counts.important === 1 ? 'it' : 'them'} within 5 minutes. Claim now.</span></div>` : '';
+  // The list reloads every 30 s; a hidden tab reloads once when it is shown again (performance, October 2026).
   return base.layout({ title: 'Match Disputes · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell dsp-page">${notice(message)}
     ${head(user, 'Match Disputes', 'Matches waiting for staff: no result after 25 minutes, both teams reporting Victory or Defeat, and staff decisions. Claim a case to handle it; unclaimed cases become <b>IMPORTANT</b> after 5 minutes.')}
     ${base.adminNav('disputes', db, user)}
     ${alert}${tabs}
     <section class="dsp-list">${rows.map(card).join('') || '<div class="empty">No cases here.</div>'}</section>
-    <script nonce="${CSP_MARK}" data-soft>(()=>{const t=setTimeout(()=>{if(!document.activeElement||!document.activeElement.closest('form'))location.reload()},30000);document.addEventListener('pf:leave',()=>clearTimeout(t),{once:true})})()</script>
+    <script nonce="${CSP_MARK}" data-soft>(()=>{const go=()=>{if(!document.activeElement||!document.activeElement.closest('form'))location.reload()},vis=()=>{if(!document.hidden){document.removeEventListener('visibilitychange',vis);go()}};const t=setTimeout(()=>{if(document.hidden)document.addEventListener('visibilitychange',vis);else go()},30000);document.addEventListener('pf:leave',()=>{clearTimeout(t);document.removeEventListener('visibilitychange',vis)},{once:true})})()</script>
   </main>` });
 }
 

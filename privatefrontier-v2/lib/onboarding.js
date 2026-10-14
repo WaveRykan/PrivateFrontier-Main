@@ -96,7 +96,7 @@ function canDefer() { return true; }
 // itself, support, notifications, settings, their profile look, signing out and staff pages.
 // Everything else (matches, tournaments, teams, Shop, wallet and every money feature) waits for
 // Roblox. The same list is sent to the browser (layout() data-roblox-free) for the pop-up.
-const ROBLOX_FREE_ACTIONS = /^\/(session\/presence$|onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/|profile\/customize$|admin\/|guide\/dismiss$)/;
+const ROBLOX_FREE_ACTIONS = /^\/(session\/presence$|appeal$|onboarding(\/|$)|connections\/roblox(\/|$)|logout$|support(\/|$)|notifications\/|settings\/|profile\/customize$|admin\/|guide\/dismiss$)/;
 
 // A same-site path to come back to after the Roblox step (never another site or a sign-in URL).
 function safeReturn(value) {
