@@ -802,6 +802,11 @@ async function handler(req, res) {
   res.cspNonce = csp.newNonce();
   securityHeaders(req, res);
 
+  // A HEAD request (uptime monitors, link checkers) gets the headers a GET would get, without the
+  // body: Node drops the body of a HEAD response by itself. Before, every page answered HEAD with
+  // 404 (status audit, October 2026). HEAD is a safe method, like GET, for every check below.
+  if (req.method === 'HEAD') req.method = 'GET';
+
   // Site files come first and do not count against the request budgets below.
   const asset = STATIC_FILES[pathname];
   if ((req.method === 'GET' || req.method === 'HEAD') && asset) return serveStatic(req, res, asset);
@@ -823,9 +828,11 @@ async function handler(req, res) {
     return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength(), inFlight, admitted: postsAdmitted, abandoned: abandonedPosts, stoppedActions: security.abandonedCount(), actionMs: Math.round(actionMsAvg), rssMb: Math.round(process.memoryUsage().rss / 1048576), saves: require('./lib/store').saveStats(), slowRoutes: slowRoutes(5) } : { ok: true });
   }
 
-  // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click.
+  // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click. Refused
+  // with 412: the browser drops any prefetch that is not a 2xx, and a 503 here counted as a server
+  // error in the Railway figures although nothing was wrong (status audit, October 2026).
   if (prefetch.isPrefetch(req) && (req.method !== 'GET' || !prefetch.allowed(pathname, url.searchParams))) {
-    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(412, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end('Not available ahead of a click.');
   }
 

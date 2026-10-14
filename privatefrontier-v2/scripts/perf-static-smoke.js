@@ -152,6 +152,13 @@ const ALL = { 'accept-encoding': 'gzip, deflate, br, zstd' };
       assert.ok(font.raw.equals(fs.readFileSync(path.join(APP, 'public', 'fonts', 'rubik-latin.woff2'))));
       assert.equal(css5.headers['cache-control'], 'public,max-age=300'); assert.equal(css5.headers['content-encoding'], 'gzip');
     });
+    const headPages = await Promise.all(['/', '/robots.txt', '/leaderboard', '/no-such-page'].map((p) => get(port, p, ALL, 'HEAD')));
+    const getHome = await get(port, '/', ALL);
+    check('[new] HEAD gets the status and headers GET gets, with no body (it was 404 on every page)', () => {
+      assert.deepEqual(headPages.map((r) => r.status), [getHome.status, 200, 200, 404]);
+      for (const r of headPages) assert.equal(r.raw.length, 0);
+      assert.equal(headPages[0].headers['content-type'], getHome.headers['content-type']);
+    });
     const icons = await Promise.all(['/favicon.ico', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'].map((p) => get(port, p, ALL)));
     check('[new] the fixed icon addresses browsers ask for give the logo (they were 404s)', () => {
       for (const r of icons) { assert.equal(r.status, 200); assert.equal(r.headers['content-type'], 'image/png'); assert.equal(r.headers['cache-control'], 'public,max-age=86400'); assert.ok(r.raw.equals(logo.raw)); }
