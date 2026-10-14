@@ -7536,9 +7536,10 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .mr-v3 .mr-seat-line b{color:var(--ink-2);font-weight:600}
 .mr-v3 .mr-seat-line small{flex-basis:100%;font-size:12px}
 .mr-v3 .mr-seat-dot{width:30px;height:30px;border-radius:50%;border:1.5px dashed #4a5163;flex:none}
-/* R11: VS, or the card that needs this viewer, between the teams. */
-.mr-v3 .mr-vs{align-self:center;justify-self:center;padding:0 2px;font-size:24px;font-weight:900;font-style:italic;color:var(--neon);margin:0}
-.mr-v3 .mr-status.card{width:clamp(220px,20vw,300px);margin:0;padding:14px;border:1.5px solid rgba(0,229,255,.45);border-radius:12px;background:#0e1016;display:grid;gap:8px}
+/* Teams: a small VS between them (like Elite Tokens); the card that needs this viewer sits under them. */
+.mr-v3 .mr-vs{align-self:center;justify-self:center;padding:0 4px;font-size:15px;font-weight:800;font-style:italic;letter-spacing:.06em;color:var(--ink-3);opacity:.7;margin:0}
+.mr-v3 .mr-status.card{margin:0;padding:14px 16px;border:1.5px solid rgba(0,229,255,.45);border-radius:12px;background:#0e1016;display:grid;gap:8px}
+.mr-v3 .mr-status.card .mr-status-info>*{flex:1 1 240px}
 .mr-v3 .mr-status.card h2{margin:0;font-size:17px}
 .mr-v3 .mr-status .match-explain{margin:0;font-size:13px;line-height:1.45;color:var(--ink-2)}
 .mr-v3 .mr-note{display:grid;gap:4px;padding:10px 14px;border:1px solid var(--hairline);border-radius:10px;background:rgba(14,16,22,.6)}
@@ -7616,7 +7617,6 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
   .mr-v3 .mr-tile small{font-size:9.5px}
   .mr-v3 .mr-tile b{font-size:13px}
   .mr-v3 .mr-board{grid-template-columns:minmax(0,1fr);grid-template-areas:"side" "steps" "a" "mid" "b" "note"}
-  .mr-v3 .mr-status.card{width:auto}
   .app-shell.mr-v3 .mr-progress li span{width:34px!important;height:34px!important}
   .app-shell.mr-v3 .mr-progress::before,.app-shell.mr-v3 .mr-progress::after{top:16px!important}
   .app-shell.mr-v3 .mr-progress li b{font-size:11.5px!important}

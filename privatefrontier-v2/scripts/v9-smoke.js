@@ -495,7 +495,7 @@ function seed() {
   assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('id="match-controls"'),'what to do now sits under the team cards');
   assert.ok(output.indexOf('class="mr-board"')<output.indexOf('class="mr-bar" id="match-controls"'),'the buttons come last');
   // R11: something that needs this viewer (the result here) takes the VS spot between the teams.
-  assert.ok(/class="mr-team creator[^"]*"[\s\S]*class="panel mr-status mr-mid card"[\s\S]*class="mr-team joiner/.test(output),'the result card sits between the teams');
+  assert.ok(/class="mr-team creator[^"]*"[\s\S]*class="mr-vs mr-mid"[\s\S]*class="mr-team joiner[\s\S]*class="panel mr-status mr-note card"/.test(output),'a small VS sits between the teams and the result card sits under them');
   // R3: eight tiles, Share copies the link and Support is red; R12: Match Evidence Submit opens the chat upload.
   assert.ok(/<small>SHARE<\/small><b>Copy Link<\/b>/.test(output)&&/class="mr-tile staff"[^>]*href="\/support\?match=/.test(output),'Share and Support tiles (Support opens a ticket once Call staff is not available)');
   assert.ok(/class="mr-bar" id="match-controls"[\s\S]*Rematch <span class="next-count">/.test(output),'Rematch and Double are in the action bar');

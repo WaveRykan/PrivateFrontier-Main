@@ -1165,11 +1165,12 @@ function matchPage(db,user,m,message='',{watcher=true}={}){
   // Right column (owner choice R8): Join Server and the host server first, then staff tools, then
   // the rules folded. On phones it comes first, so Join Server is visible without scrolling.
   const side=`<aside class="mr-side">${joinBox?`<section class="mr-join-top" aria-label="Join the Roblox server">${joinBox}</section>`:''}${hostServer&&!finished?`<section class="mr-server"><h3>Host server</h3>${hostServer}</section>`:''}${staffPanels.trim()?`<details class="mr-fold mr-staff-fold" open><summary>Staff tools</summary>${staffPanels}</details>`:''}<details class="mr-fold mr-rules-fold"><summary>Game rules</summary>${rules}</details></aside>`;
-  // The middle of the teams (owner choice R11): VS, or a card when something needs this viewer.
+  // The middle of the teams is always a small VS (owner choice, like Elite Tokens). The status,
+  // and the card that needs this viewer (join, ready, result, dispute, rematch), sit under the teams.
   const statusBody=`${headline?`<h2>${headline}</h2>`:''}${explain?`<p class="match-explain">${explain}</p>`:''}${actions?`<div class="mr-status-info">${actions}</div>`:''}`;
   const needsYou=Boolean(actions.trim())||['disputed','staff_review','settled','cancelled','no_contest'].includes(status)||(status==='waiting'&&!participant&&Boolean(headline));
-  const middle=needsYou?`<section class="panel mr-status mr-mid card" aria-live="polite">${statusBody}</section>`:`<span class="mr-vs mr-mid" aria-hidden="true">VS</span>`;
-  const note=!needsYou&&(headline||explain)?`<section class="mr-status mr-note" aria-live="polite">${statusBody}</section>`:'';
+  const middle=`<span class="mr-vs mr-mid" aria-hidden="true">VS</span>`;
+  const note=needsYou?`<section class="panel mr-status mr-note card" aria-live="polite">${statusBody}</section>`:headline||explain?`<section class="mr-status mr-note" aria-live="polite">${statusBody}</section>`:'';
   const kind=tournamentMatch?'Tournament':m.challenge?'Challenge':m.visibility==='private'?'Private':m.free?'Free':'Ranked';
   return base.layout({title:`${matchTitle(m)} · ${m.region}`,user,active:'matches',body:`<main class="app-shell mr mr-fit mr-v2 mr-v3">${notice(message)}
   <div class="mr-grid">
