@@ -51,8 +51,8 @@ function queueRoomOverwrites({ everyoneId, staffRoleId, higherUpsRoleId, botId }
 function sentLog(dataDir, { limit = 2000, maxAgeMs = 7 * 86400000 } = {}) {
   const file = path.join(dataDir, 'sent.json');
   const read = () => {
-    try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return { messages: v.messages || {}, cards: v.cards || {}, appeals: v.appeals || {} }; }
-    catch { return { messages: {}, cards: {}, appeals: {} }; }
+    try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return { messages: v.messages || {}, cards: v.cards || {}, appeals: v.appeals || {}, dms: v.dms || {} }; }
+    catch { return { messages: {}, cards: {}, appeals: {}, dms: {} }; }
   };
   const write = (v) => {
     fs.mkdirSync(dataDir, { recursive: true });
