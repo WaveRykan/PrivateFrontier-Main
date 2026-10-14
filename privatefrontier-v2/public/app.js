@@ -5,6 +5,16 @@
   const tokens = (cents) => { const v = Number(cents || 0) / 100; return (Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0$/, '')); };
   const signed = (cents) => (Number(cents) > 0 ? '+' : Number(cents) < 0 ? '−' : '') + tokens(Math.abs(Number(cents || 0)));
   const coin = '<span class="pf-token-icon tiny" aria-hidden="true">TB</span>';
+  // A POST the server could not save answers 503 with Retry-After (nothing was kept): it is sent
+  // once more after that pause (at most 5 s). Safe to repeat: the tip carries its requestKey and
+  // the marker sets a state, so a second send never does anything twice.
+  const postRetry = async (url, init) => {
+    const res = await fetch(url, init);
+    if (res.status !== 503 || !res.headers.get('retry-after')) return res;
+    const wait = Math.min(5, Math.max(1, Number(res.headers.get('retry-after')) || 1));
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    return fetch(url, init);
+  };
   const icons = {
     discord: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.3 5.3A16.6 16.6 0 0 0 15.2 4l-.5 1a15 15 0 0 0-5.4 0l-.5-1a16.5 16.5 0 0 0-4.1 1.3C2.1 9.2 1.4 13 1.7 16.8a16.7 16.7 0 0 0 5 2.6l1.1-1.7a10.8 10.8 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11 0l.4.3c-.5.3-1.1.6-1.7.8l1.1 1.7a16.6 16.6 0 0 0 5-2.6c.4-4.4-.6-8.2-3-11.5zM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z"/></svg>',
     roblox: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5.2 2 2 18.8 18.8 22 22 5.2zm8.6 12.8-4.6-.9.9-4.6 4.6.9z"/></svg>',
@@ -111,7 +121,7 @@
   async function toggleMark(username, button) {
     const on = button.classList.contains('on');
     const body = new URLSearchParams({ action: on ? 'remove' : 'save', note: '' });
-    const res = await fetch('/players/' + encodeURIComponent(username) + '/marker', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } }).catch(() => null);
+    const res = await postRetry('/players/' + encodeURIComponent(username) + '/marker', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } }).catch(() => null);
     if (res && !res.ok) { const data = await res.json().catch(() => ({})); if (data.popup && window.pfShowPopup) return window.pfShowPopup(data.popup); }
     if (!res || !res.ok) return toast('Could not update the marker.');
     button.classList.toggle('on', !on);
@@ -179,7 +189,7 @@
     if (!button.dataset.requestKey) button.dataset.requestKey = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/[^a-z0-9]/gi, '');
     const body = new URLSearchParams({ username, amountPreset: 'custom', amountTokens: String(cents / 100), acceptFinal: '1', requestKey: button.dataset.requestKey });
     try {
-      const res = await fetch('/wallet/tip', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } });
+      const res = await postRetry('/wallet/tip', { method: 'POST', body, headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' } });
       const data = await res.json().catch(() => ({}));
       if (data.popup && window.pfShowPopup) { dialog.close(); return window.pfShowPopup(data.popup); }
       if (!res.ok || !data.ok) throw new Error(data.message || 'The tip could not be sent.');
@@ -648,6 +658,10 @@
     if (open) { document.getElementById(open.dataset.openDialog)?.showModal(); return; }
     const close = e.target.closest('[data-close-dialog]');
     if (close) { document.getElementById(close.dataset.closeDialog)?.close(); return; }
+    // "Go back and try again" on the not-saved page: back in history keeps what was typed in the
+    // form (and pageshow lets its buttons be pressed again); without history the link's own page.
+    const back = e.target.closest('[data-history-back]');
+    if (back && history.length > 1 && document.referrer && new URL(document.referrer).origin === location.origin) { e.preventDefault(); history.back(); return; }
     const ref = e.target.closest('[data-copy-ref]');
     if (ref) {
       const field = document.getElementById(ref.dataset.copyRef);

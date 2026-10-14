@@ -193,6 +193,15 @@ function errorPage({status=404,title='',message='',user=null,actions=''}={}){
   const buttons=actions||`<a class="button primary" href="${user?'/dashboard':'/'}">Go home</a>${user?'<a class="button secondary" href="/support">Contact support</a>':''}`;
   return layout({title:title||defTitle,user,body:`<main class="${user?'app-shell narrow':'access-shell'} error-shell"><section class="${user?'panel':'access-card'} error-card"><span class="error-code">${esc(String(status))}</span><h1>${esc(title||defTitle)}</h1><p class="muted">${esc(message||defMessage)}</p><div class="error-actions">${buttons}</div></section></main>`});
 }
+// The answer to an action whose save failed (group commit: the batch it was in could not be
+// written). Nothing it changed was kept, so the person goes back to the same form and presses the
+// button again; the form's _idem / requestKey is forgotten by the server, so that runs it fresh.
+// `back` is a same-site path (the page the form was on); with app.js loaded, the button goes back
+// in the browser's history instead, which keeps what was typed in the form.
+function notSavedPage({user=null,back='/'}={}){
+  const href=/^\/(?!\/)[^\s"'<>\\]*$/.test(String(back||''))?String(back):'/';
+  return errorPage({status:503,user,title:'Not saved, please try again',message:'Something went wrong while saving, so nothing from that action was kept. Go back and press the button again.',actions:`<a class="button primary" href="${esc(href)}" data-history-back>Go back and try again</a>${user?'<a class="button secondary" href="/support">Contact support</a>':''}`});
+}
 function bannedPage(message='Access blocked'){ return layout({title:'Access Blocked',body:`<main class="access-shell"><section class="access-card banned-card">${logoMark('card-emblem')}<div class="private-badge danger-badge">ACCESS BLOCKED</div><h2>TokenBlox access denied</h2><p class="muted">${esc(message)}</p><p class="tiny">If you think this is a mistake, contact TokenBlox support in Discord.</p><a class="button secondary big" href="/appeal">Appeal this ban</a></section></main>`}); }
 function statCard(label,value,sub='',tone=''){ return `<article class="stat ${tone}"><div class="stat-label">${esc(label)}</div><div class="stat-value">${esc(value)}</div>${sub?`<div class="stat-sub">${esc(sub)}</div>`:''}</article>`; }
 // Brand icons for linked accounts (Discord, Roblox, Twitch, X), drawn in the current colour.
@@ -791,4 +800,4 @@ function markViewOnly(html,label){
   const bar=`<div class="view-only-bar" role="note"><b>VIEW ONLY</b><span>Your role can see ${esc(label)} but not change it. Buttons on this page are switched off; ask the owner if you need more.</span></div>`;
   return html.slice(0,m.index)+'<main data-view-only="1"'+m[1]+'>'+bar+html.slice(m.index+m[0].length);
 }
-module.exports={ markViewOnly, recordTip, brandIcon, logoMark, roleTag, staffEyebrow,esc,layout,rulesTabs,tokenIcon,localTime,countdown,adminNav,statCard,userAvatar,tournamentAdminSection,errorPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,playersPage,leaderboardPage,teamsPage,createTeamPage,tournamentsPage,tournamentDetailPage,supportPage,rulesPage};
+module.exports={ notSavedPage, markViewOnly, recordTip, brandIcon, logoMark, roleTag, staffEyebrow,esc,layout,rulesTabs,tokenIcon,localTime,countdown,adminNav,statCard,userAvatar,tournamentAdminSection,errorPage,discordLoginPage,discordAccessDeniedPage,bannedPage,dashboardPage,playersPage,leaderboardPage,teamsPage,createTeamPage,tournamentsPage,tournamentDetailPage,supportPage,rulesPage};
