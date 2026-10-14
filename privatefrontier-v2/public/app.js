@@ -1486,6 +1486,7 @@
   const closedFor = (room) => { try { return sessionStorage.getItem(key(room)) === 'closed'; } catch { return false; } };
   const show = (room, closed) => {
     room.classList.toggle('chat-collapsed', closed);
+    if (!closed) room.classList.remove('chat-unread'); // set by the live poll while collapsed
     room.querySelectorAll('[data-chat-toggle]').forEach((b) => b.setAttribute('aria-expanded', String(!closed)));
   };
   const apply = () => document.querySelectorAll('[data-chat-dock]').forEach((room) => show(room, closedFor(room)));

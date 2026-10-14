@@ -71,7 +71,7 @@ const check = (n, ok, text) => { checks++; if (!ok) problems.push(n + '. ' + tex
   tzShift = new Date().getTimezoneOffset() + 60;
   vm.runInContext('window.pfLocalize()', ctx);
   check(23, dtf > made, '[new] pfLocalize makes its formatters again when the time zone offset changes');
-  check(3, /\/app\.js\?v=46"/.test(src) && /\/styles\.css\?v=146"/.test(src), '[new] app.js version is 46 (stylesheet 146: the match room layout)');
+  check(3, /\/app\.js\?v=47"/.test(src) && /\/styles\.css\?v=147"/.test(src), '[new] app.js version is 47 (match chat dock and join sound; stylesheet 147: chat dock, start banner, sidebar spacing)');
 }
 
 // ---------- Browser checks ----------

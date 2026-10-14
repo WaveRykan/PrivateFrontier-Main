@@ -7280,8 +7280,7 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .apl-log{margin:12px 0 0}
 .apl-log ol{margin:8px 0 0;padding-left:20px;font-size:13px}
 
-/* ==========================================================================
-   Match room and Create Match, Elite-style layout (owner choices, October 2026)
+/* ===================================================================   Match room and Create Match, Elite-style layout (owner choices, October 2026)
    Top: centered title with one row of compact info chips and the recording tip under them.
    Middle: both teams side by side, then the status text, then Host server / Rules full width.
    Bottom: one action bar pinned to the bottom of the match column (sticky inside the column
@@ -7328,3 +7327,45 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 }
 /* Create Match: the same two columns, a little tighter. */
 .cm-page .cm-row{padding-top:8px;padding-bottom:8px}
+=======
+/* Match chat dock (October 2026, owner request): the chat sits on the right of the match room,
+   open when the room opens. The arrow (data-chat-toggle, public/app.js) folds it into a slim rail
+   on the right and opens it again; below 1100px, where the chat sits under the room, it folds into
+   its title bar. The chat keeps its place while the room scrolls (the room's main column scrolls
+   inside itself on desktop). New messages while folded light a dot on the rail. */
+.mr-chat .panel-head{gap:10px}
+.mr-chat .mr-chat-title{flex:1;min-width:0}
+.mr-chat-body{flex:1;min-height:0;display:flex;flex-direction:column}
+.mr-chat-toggle{flex:none;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;width:32px;height:32px;padding:0;border:1px solid var(--hairline);border-radius:var(--r);background:rgba(255,255,255,.03);color:var(--ink-2);cursor:pointer}
+.mr-chat-toggle:hover{color:var(--ink);background:rgba(255,255,255,.07)}
+.mr-chat-toggle:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
+.mr-chat-arrow{display:inline-block;font-size:20px;line-height:1;transition:transform .2s}
+.mr-chat-rail{display:none}
+.mr-chat.chat-unread .mr-chat-toggle::after{content:"";position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:var(--neon);box-shadow:0 0 0 2px #0c0c0e}
+.mr-chat.chat-collapsed .mr-chat-body,.mr-chat.chat-collapsed .mr-chat-title{display:none}
+.mr-chat.chat-collapsed .mr-chat-arrow{transform:rotate(180deg)}
+@media (min-width:1100px){
+  .mr-grid:has(>.mr-chat.chat-collapsed){grid-template-columns:minmax(0,1fr) 52px!important}
+  .mr-chat.chat-collapsed{min-height:0;height:auto}
+  .mr-chat.chat-collapsed .panel-head{flex-direction:column;align-items:center;padding:10px 0!important;border-bottom:0}
+  .mr-chat.chat-collapsed .mr-chat-toggle{flex-direction:column;width:36px;height:auto;min-height:112px;padding:10px 0}
+  .mr-chat.chat-collapsed .mr-chat-rail{display:block;writing-mode:vertical-rl;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+}
+@media (max-width:1099px){
+  .mr-chat-arrow{transform:rotate(-90deg)}
+  .mr-chat.chat-collapsed{height:auto}
+  .mr-chat.chat-collapsed .mr-chat-arrow{transform:rotate(90deg)}
+  .mr-chat.chat-collapsed .mr-chat-title{display:block}
+  .mr-chat.chat-collapsed .panel-head{border-bottom:0}
+}
+@media (prefers-reduced-motion:reduce){.mr-chat-arrow{transition:none}}
+/* The start of play stands out in the chat (written once by the server when the match starts). */
+.match-system-event.start{background:rgba(52,232,158,.08);border:1px solid rgba(52,232,158,.35)}
+.match-system-event.start>span{color:#34e89e}
+.match-system-event.start b{display:block;margin-bottom:2px;color:#34e89e;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}
+
+/* Sidebar spacing (October 2026, owner request): only the gaps between entries and between the
+   sections grow; every button keeps its size. The extra space follows the screen height, so a
+   laptop screen keeps today's spacing (and its sidebar needs no more scrolling) while a tall screen
+   gets room to breathe. */
+.sidebar-section{display:flex;flex-direction:column;gap:clamp(0px,calc((100vh - 860px) / 32),7px);margin-bottom:clamp(16px,calc((100vh - 760px) / 14),26px)}
