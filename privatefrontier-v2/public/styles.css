@@ -7653,3 +7653,59 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .mr.mr-v3 .mr-details>.mr-tile{grid-column:auto!important;width:auto!important;flex:none!important}
 .mr-v3 .match-chat-message>b{grid-row:1;grid-column:2;padding-right:56px}
 .mr-v3 .match-chat-message>small{grid-row:1;grid-column:2;justify-self:end;align-self:center}
+
+/* ===== Final review against the Elite Tokens references (October 2026): sizes and spacing ===== */
+/* Live Matches cards: compact like the reference (about 185px tall instead of 286px). */
+.lm-v2 .lm-card{gap:8px;padding:12px}
+.lm-v2 .lm-card .mc-title{font-size:15px}
+.lm-v2 .lm-card .mc-tags span{padding:2px 9px;font-size:11px}
+.lm-v2 .lm-card .mc-tiles{gap:6px}
+.lm-v2 .lm-card .mc-tile{padding:6px 9px;gap:2px;border-radius:8px}
+.lm-v2 .lm-card .mc-tile small,.lm-v2 .lm-card .mc-money small{font-size:10.5px}
+.lm-v2 .lm-card .mc-tile b{font-size:15px}
+.lm-v2 .lm-card .mc-tile b svg{width:14px;height:14px}
+.lm-v2 .lm-card .mc-money b{font-size:15px}
+.lm-v2 .lm-card .mc-join{min-height:30px;font-size:12px}
+/* Match room: compact centred info boxes with icon squares, a smaller title, 36px steps,
+   42px buttons, chat time next to the name. */
+.mr.mr-v3 .mr-details{display:flex!important;flex-wrap:wrap;justify-content:center;gap:8px}
+.mr.mr-v3 .mr-details>.mr-tile{flex:0 0 auto!important;min-height:48px;padding:6px 14px 6px 7px;gap:10px;border-radius:10px}
+.mr.mr-v3 .mr-tile-icon{display:grid;width:32px;height:32px;border-radius:8px;background:#1a1f2a!important;border:1px solid var(--hairline-2)!important}
+.mr.mr-v3 .mr-tile-icon svg{width:17px;height:17px}
+.mr.mr-v3 .mr-tile-icon .pf-token-icon{--coin:18px}
+.mr.mr-v3 .mr-tile.prize .mr-tile-icon{background:rgba(47,227,154,.12)!important;border-color:rgba(47,227,154,.35)!important}
+.mr.mr-v3 .mr-tile.share .mr-tile-icon{color:var(--neon)}
+.mr.mr-v3 .mr-tile.staff .mr-tile-icon{background:rgba(255,79,99,.14)!important;border-color:rgba(255,79,99,.35)!important}
+.mr.mr-v3 .mr-tile small{font-size:10px}
+.mr.mr-v3 .mr-tile b{font-size:14px}
+.mr-v3 .mr-title{gap:6px}
+.mr-v3 .mr-title h1{font-size:clamp(28px,2.6vw,36px)}
+.mr-v3 .mr-game-pill{padding:2px 12px;font-size:12.5px}
+.mr-v3 .mr-created{padding:4px 12px;font-size:12.5px}
+.app-shell.mr-v3 .mr-progress li span{width:36px!important;height:36px!important}
+.app-shell.mr-v3 .mr-progress::before,.app-shell.mr-v3 .mr-progress::after{top:17px!important}
+.app-shell.mr-v3 .mr-progress li span svg{width:16px;height:16px}
+.mr-v3 .mr-bar-row button,.mr-v3 .mr-bar-row .button,.mr-v3 .mr-bar-pill{min-height:42px;padding:0 22px;font-size:14px}
+.mr-v3 .match-chat-message{grid-template-columns:34px auto minmax(0,1fr)}
+.mr-v3 .match-chat-message>:not(.avatar){grid-column:2/-1}
+.mr-v3 .match-chat-message>b{grid-column:2;padding-right:0}
+.mr-v3 .match-chat-message>small{grid-column:3;justify-self:start;margin-left:8px}
+@media (min-width:901px) and (max-width:1360px){.mr.mr-v3 .mr-tile-icon{display:grid}.mr.mr-v3 .mr-details>.mr-tile{padding:5px 10px 5px 6px}}
+@media (max-width:900px){.mr.mr-v3 .mr-details{display:grid!important}.mr.mr-v3 .mr-tile-icon{display:none}}
+.lm-v2 .lm-card .mc-tags span{padding:1px 9px;line-height:1.45}
+.lm-v2 .lm-card .mc-tile{padding:5px 9px 6px;align-content:start;background:rgba(255,255,255,.035);border-color:transparent}
+.lm-v2 .lm-card .mc-tile small,.lm-v2 .lm-card .mc-money small{line-height:1.25;font-weight:600}
+.lm-v2 .lm-card .mc-tile b{line-height:1.3}
+.lm-v2 .lm-card .mc-bar{margin-top:3px}
+.lm-v2 .lm-card .mc-money span{gap:1px}
+.lm-v2 .lm-card .mc-money b{line-height:1.3}
+.lm-v2 .lm-card .mc-join{min-height:28px}
+@media (min-width:901px){.mr.mr-v3 .mr-details>.mr-tile .mr-tile-icon{display:grid}}
+.mr-v3 .match-chat-message>small:not(.avatar){grid-column:3;grid-row:1;justify-self:start;margin-left:8px}
+.mr-v3 .match-chat-message>b:not(.avatar){grid-column:2;grid-row:1}
+.mr-v3 .mr-side .mr-join-buttons{gap:8px}
+.mr-v3 .mr-side .mr-join-btn,.mr-v3 .mr-side .mr-join-copy{white-space:nowrap;font-size:14px;padding:0 12px;min-height:42px}
+.mr-v3 .mr-side .mr-join-why,.mr-v3 .mr-side .mr-join-help{font-size:12px}
+.mr-v3 .mr-status.card .notice-info,.mr-v3 .mr-status.card .success,.mr-v3 .mr-status.card .error{font-size:13px;line-height:1.45;padding:9px 11px}
+.mr-v3 .mr-status.card .proof-status span{font-size:12.5px;padding:7px 9px}
+.mr-v3 .mr-status.card .match-outcome-card b{font-size:18px}

@@ -1161,7 +1161,7 @@ function matchPage(db,user,m,message='',{watcher=true}={}){
   const liveKey=JSON.stringify(identity.liveControls(db,m,user));
   // Right column (owner choice R8): Join Server and the host server first, then staff tools, then
   // the rules folded. On phones it comes first, so Join Server is visible without scrolling.
-  const side=`<aside class="mr-side">${joinBox?`<section class="mr-join-top" aria-label="Join the Roblox server">${joinBox}</section>`:''}${hostServer?`<section class="mr-server"><h3>Host server</h3>${hostServer}</section>`:''}${staffPanels.trim()?`<details class="mr-fold mr-staff-fold" open><summary>Staff tools</summary>${staffPanels}</details>`:''}<details class="mr-fold mr-rules-fold"><summary>Game rules</summary>${rules}</details></aside>`;
+  const side=`<aside class="mr-side">${joinBox?`<section class="mr-join-top" aria-label="Join the Roblox server">${joinBox}</section>`:''}${hostServer&&!finished?`<section class="mr-server"><h3>Host server</h3>${hostServer}</section>`:''}${staffPanels.trim()?`<details class="mr-fold mr-staff-fold" open><summary>Staff tools</summary>${staffPanels}</details>`:''}<details class="mr-fold mr-rules-fold"><summary>Game rules</summary>${rules}</details></aside>`;
   // The middle of the teams (owner choice R11): VS, or a card when something needs this viewer.
   const statusBody=`${headline?`<h2>${headline}</h2>`:''}${explain?`<p class="match-explain">${explain}</p>`:''}${actions?`<div class="mr-status-info">${actions}</div>`:''}`;
   const needsYou=Boolean(actions.trim())||['disputed','staff_review','settled','cancelled','no_contest'].includes(status)||(status==='waiting'&&!participant&&Boolean(headline));
