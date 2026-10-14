@@ -3163,7 +3163,7 @@ function noteEvent(event) {
   try {
     const db = loadDb(); security.logEvent(db, event);
     if (!EVENT_SAVE_DELAY_MS) return saveDb(db);
-    require('./lib/store').saveSoon(EVENT_SAVE_DELAY_MS);
+    require('./lib/store').saveSoon(EVENT_SAVE_DELAY_MS, { keep: true });
   } catch (err) { console.error('[security event]', err.message); }
 }
 // Tests can shorten the wait (never in production).
@@ -3571,10 +3571,12 @@ function runTickJobs() {
   const store = require('./lib/store');
   let db = loadDb();
   let changed = false;
-  // Marks waiting for saveSoon (security events of refused requests, last seen, read marks,
-  // session renewals) are saved first: a job failing for the first time drops everything unsaved
-  // (discardUncommitted below), and they must not go with it. Nothing waiting: no extra save.
-  if (store.saveSoonPending()) saveDb(db);
+  // Security events of refused requests waiting for saveSoon are saved first: a job failing for
+  // the first time drops everything unsaved (discardUncommitted below), and they must not go with
+  // it. Last seen, presence, read marks and session renewals wait for their own save (10 s):
+  // saving them here wrote the whole database every 5 s once a dozen players were online
+  // (performance, October 2026). Nothing waiting: no extra save.
+  if (store.saveSoonMustKeep()) saveDb(db);
   for (let i = 0; i < TICK_JOBS.length; i++) {
     const [name, job] = TICK_JOBS[i];
     const failing = tickFailures.get(name);
