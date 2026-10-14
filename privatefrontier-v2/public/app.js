@@ -872,7 +872,9 @@
 
   // Pages loaded ahead (hover), kept 30 seconds.
   const ahead = new Map();
-  const load = (href, prefetch, signal) => fetch(href, { credentials: 'same-origin', signal, headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
+  // A load ahead never follows a redirect (a guest's sign-in redirect would only be refused): it
+  // ends unused and the click loads the page normally.
+  const load = (href, prefetch, signal) => fetch(href, { credentials: 'same-origin', signal, ...(prefetch ? { redirect: 'manual' } : {}), headers: { accept: 'text/html', ...(prefetch ? { 'x-pf-prefetch': '1' } : {}) } })
     .then(async (res) => ({ ok: !prefetch || res.ok, url: res.url || href, type: res.headers.get('content-type') || '', csp: res.headers.get('content-security-policy') || '', challenge: /challenge/i.test(res.headers.get('cf-mitigated') || ''), html: await res.text() }));
   const loadAhead = (url) => {
     if (!AHEAD.test(url.pathname) || [...url.searchParams.keys()].some((k) => !VIEW_KEYS.has(k))) return;
@@ -936,7 +938,9 @@
   }, { capture: true, passive: true });
 
   // A switch that a newer click overtakes is cancelled (the server stops sending it), and one that
-  // takes longer than SWITCH_TIMEOUT falls back to a normal page load instead of hanging.
+  // takes longer than SWITCH_TIMEOUT falls back to a normal page load instead of hanging. Heavy
+  // pages (not in AHEAD) get no time limit: a normal load would only make the server build them
+  // twice. A page loaded ahead that has not arrived yet never holds up a newer click.
   let seq = 0, switching = null;
   const SWITCH_TIMEOUT = 15000;
   async function go(href, { push = true, scroll = 0, method = 'link' } = {}) {
@@ -951,8 +955,15 @@
     if (marked && marked.href === href) clearTimeout(marked.timer); else unmark();
     barStart();
     let page = null;
-    const slow = setTimeout(() => ctl.abort(), SWITCH_TIMEOUT);
-    try { page = (method === 'link' && await takeAhead(href)) || await load(href, false, ctl.signal); } catch { clearTimeout(slow); return full(href); }
+    let light = false;
+    try { light = AHEAD.test(new URL(href, location.href).pathname); } catch {}
+    const slow = light ? setTimeout(() => ctl.abort(), SWITCH_TIMEOUT) : 0;
+    const stopped = new Promise((resolve) => ctl.signal.addEventListener('abort', () => resolve(null), { once: true }));
+    try {
+      page = method === 'link' ? await Promise.race([takeAhead(href), stopped]) : null;
+      if (ctl.signal.aborted) throw new Error('aborted');
+      page = page || await load(href, false, ctl.signal);
+    } catch { clearTimeout(slow); if (switching === ctl) switching = null; return full(href); }
     clearTimeout(slow);
     if (switching === ctl) switching = null;
     if (mine !== seq) return;
@@ -1516,7 +1527,10 @@
   // right after (an engine left running keeps an audio thread busy for the whole visit). Waking it
   // later needs no new press: the page was already used.
   let ctx = null, nap = 0;
-  const sleep = (ms) => { clearTimeout(nap); nap = setTimeout(() => { if (ctx && ctx.state === 'running') ctx.suspend().catch(() => {}); }, ms); };
+  // Safari (GestureEvent exists only there, iPhone included) may refuse to wake a sound player
+  // outside a tap, so there it stays awake once prepared, as before; other browsers let it sleep.
+  const mayNap = typeof window.GestureEvent !== 'function';
+  const sleep = (ms) => { clearTimeout(nap); if (!mayNap) return; nap = setTimeout(() => { if (ctx && ctx.state === 'running') ctx.suspend().catch(() => {}); }, ms); };
   const prime = () => {
     if (ctx || !document.querySelector('[data-join-sound]')) return;
     const AC = window.AudioContext || window.webkitAudioContext;

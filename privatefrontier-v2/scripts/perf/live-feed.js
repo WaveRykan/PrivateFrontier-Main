@@ -1,11 +1,15 @@
 'use strict';
 // Match room live feed and the page timers against a player's wrong clock, in a real browser
 // (Chromium) on the real server with the preview dummy data (performance round, October 2026):
-//   - a room with 600 chat messages shows the newest 500 with "Load earlier messages";
+//   - a room with 900 chat messages newer than its events shows the newest 500 with "Load earlier
+//     messages", and the feed is always one unbroken stretch in time order (events never jump into
+//     the middle of the chat history);
 //   - a new message is added to the feed without rebuilding it, and the live updates after it
 //     carry only what is new (a few KB instead of every message);
-//   - "Load earlier messages" adds the older ones above, until none are left;
-//   - once the viewer is signed out the live updates stop (one reload, then nothing);
+//   - "Load earlier messages" adds 200 older ones above each time, until none are left;
+//   - once the viewer is signed out the live updates stop (one reload, then nothing), and a room
+//     whose live updates are refused (403) while the page itself still loads reloads once, not in
+//     a loop;
 //   - a clock 3 minutes ahead never reloads the match room in a loop, and a clock 40 days ahead
 //     never reloads the Shop in a loop (both count from the server's time).
 // Needs playwright-core and a Chromium (PW_CHROMIUM or /opt/pw-browsers).
@@ -29,10 +33,13 @@ const check = async (name, fn) => {
   const { db, sessions, ids } = require(path.join(__dirname, '..', '..', 'preview', 'seed.js'))(box.dir);
   const match = db.matches.find((m) => m.id === ids.live1v1);
   const players = [match.creatorId, match.joinerId].filter(Boolean);
-  const t0 = Date.now() - 3600000;
-  match.chat = match.chat || [];
-  const base0 = match.chat.length;
-  for (let i = 0; i < 600; i++) match.chat.push({ id: 'mmsg_lf' + String(i).padStart(4, '0'), userId: players[i % players.length], content: 'old message ' + i, createdAt: new Date(t0 + i * 1000).toISOString() });
+  // Time order: the match's events (2 h ago), its own chat (1.5 h ago), then 900 messages (from 1 h ago).
+  const ago = (ms) => new Date(Date.now() - ms).toISOString();
+  match.events = (match.events || []).map((e, k) => ({ ...e, createdAt: ago(2 * 3600000 - k * 1000) }));
+  match.chat = (match.chat || []).map((c, k) => ({ ...c, createdAt: ago(1.5 * 3600000 - k * 1000) }));
+  for (let i = 0; i < 900; i++) match.chat.push({ id: 'mmsg_lf' + String(i).padStart(4, '0'), userId: players[i % players.length], content: 'old message ' + i, createdAt: ago(3600000 - i * 1000) });
+  // Every line of the feed in time order, as the page should show it (text of each line).
+  const expected = [...match.events.map((e) => ({ t: e.createdAt, x: e.text || e.type })), ...match.chat.map((c) => ({ t: c.createdAt, x: c.content }))].sort((a, b) => a.t.localeCompare(b.t)).map((e) => e.x);
   // Results open in 2 minutes, so the host's room has its unlock timer.
   match.resultAvailableAt = new Date(Date.now() + 2 * 60000).toISOString();
   fs.writeFileSync(box.dbFile, JSON.stringify(db));
@@ -57,10 +64,14 @@ const check = async (name, fn) => {
     staff.page.on('response', async (r) => { if (r.url().includes('/live')) live.push({ url: r.url(), status: r.status(), bytes: (await r.body().catch(() => Buffer.alloc(0))).length }); });
     await staff.page.goto(roomUrl);
     const count = () => staff.page.evaluate(() => document.querySelectorAll('#matchFeed .match-chat-message').length);
-    await check('a long chat shows the newest 500 messages with Load earlier', async () => {
+    const lines = () => staff.page.evaluate(() => [...document.querySelectorAll('#matchFeed > .match-system-event p, #matchFeed > .match-chat-message p')].map((p) => p.textContent));
+    // The feed must be the newest stretch of the full history, in order, with nothing missing.
+    const inOrder = async (all) => { const got = await lines(); assert.deepEqual(got, all.slice(all.length - got.length)); return got.length; };
+    await check('a long chat shows the newest 500 messages with Load earlier, in time order', async () => {
       assert.equal(await count(), 500);
       assert.equal(await staff.page.locator('[data-feed-earlier]').count(), 1);
-      assert.equal(await staff.page.evaluate(() => document.querySelector('#matchFeed .match-chat-message p').textContent), 'old message 100');
+      assert.equal(await staff.page.evaluate(() => document.querySelector('#matchFeed .match-chat-message p').textContent), 'old message 400');
+      assert.equal(await inOrder(expected), 500, 'only the newest 500 lines (the older events wait behind Load earlier)');
     });
     await staff.page.evaluate(() => { document.querySelector('#matchFeed .match-chat-message').__kept = 1; });
     const poster = await open('player');
@@ -79,11 +90,21 @@ const check = async (name, fn) => {
       assert.ok(last.length === 2 && last.every((x) => /[?&]ev=\d+&ch=\d+/.test(x.url)), JSON.stringify(last));
       assert.ok(last.every((x) => x.bytes < 4000), 'bytes ' + last.map((x) => x.bytes).join(', '));
     });
-    await staff.page.click('[data-feed-earlier]');
-    await staff.page.waitForFunction(() => document.querySelectorAll('#matchFeed .match-chat-message').length === Number(document.getElementById('matchFeed').dataset.chTotal), null, { timeout: 10000 });
-    await check('Load earlier adds the older messages above, then is gone', async () => {
-      assert.equal(await count(), 600 + base0 + 1);
-      assert.ok(await staff.page.evaluate(() => [...document.querySelectorAll('#matchFeed .match-chat-message p')].some((p) => p.textContent === 'old message 0')));
+    const all = [...expected, 'a brand new message'];
+    const earlier = async (want) => {
+      const before = (await lines()).length;
+      await staff.page.click('[data-feed-earlier]');
+      await staff.page.waitForFunction((n) => document.querySelectorAll('#matchFeed > .match-system-event, #matchFeed > .match-chat-message').length >= n, Math.min(before + want, all.length), { timeout: 10000 });
+    };
+    await earlier(200);
+    await check('Load earlier adds 200 older lines above, in order, and stays while more are left', async () => {
+      assert.equal(await inOrder(all), 701);
+      assert.equal(await staff.page.locator('[data-feed-earlier]').count(), 1);
+    });
+    await earlier(200);
+    await earlier(200);
+    await check('after the last round everything is shown in order and Load earlier is gone', async () => {
+      assert.equal(await inOrder(all), all.length);
       assert.equal(await staff.page.locator('[data-feed-earlier]').count(), 0);
       assert.equal(await staff.page.evaluate(() => Boolean([...document.querySelectorAll('#matchFeed .match-chat-message')].find((n) => n.__kept))), true);
     });
@@ -97,6 +118,17 @@ const check = async (name, fn) => {
       assert.equal(live.length, after, 'live requests after sign-out: ' + JSON.stringify(live.slice(after)));
       assert.equal(staff.loads(), loadsAfter);
       assert.ok(loadsAfter <= 2, 'loads ' + loadsAfter);
+    });
+
+    // Live updates refused (403) while the page itself still loads: one reload, then quiet.
+    const refused = await open('player');
+    let refusedCalls = 0;
+    await refused.page.route('**/live*', (r) => { refusedCalls++; return r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' }); });
+    await refused.page.goto(roomUrl);
+    await refused.page.waitForTimeout(12000);
+    await check('live updates refused with 403: one reload, then they stop', async () => {
+      assert.equal(refused.loads(), 2, 'page loads');
+      assert.equal(refusedCalls, 2, 'live requests');
     });
 
     // Wrong clocks.
@@ -113,7 +145,7 @@ const check = async (name, fn) => {
       assert.notEqual(left, '00:00:00', 'the timer shows the server\'s time left');
     });
     await check('no page errors', async () => assert.deepEqual(errors, []));
-    for (const t of [staff, poster, host, shop]) await t.ctx.close();
+    for (const t of [staff, poster, refused, host, shop]) await t.ctx.close();
   } finally {
     await browser.close();
     await stopServer(server);
