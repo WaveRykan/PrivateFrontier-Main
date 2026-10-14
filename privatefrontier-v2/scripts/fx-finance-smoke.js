@@ -647,6 +647,44 @@ const reading = (db, minsAgo, plisioCents, usdtCents, btcCents) => {
     } finally { delete process.env.TOKENBLOX_SANDBOX; }
   });
 
+  await step('F1 no "Pay with" choice: every entry is Real Money first, then purchased Tokens (owner decision, October 2026)', async () => {
+    goOffline();
+    process.env.TOKENBLOX_SANDBOX = '1';
+    try {
+      const db = store.defaultDb();
+      db.users = [OWNER, ...PLAYERS].map((u) => structuredClone(u));
+      store.normalizeDb(db);
+      db.settings.finance = { ...(db.settings.finance || {}), packages: [{ id: 'pkg_10', priceCents: 1299, tokens: 1000, bonusTokens: 0, active: true }] };
+      economy.ensureLegacyBaseline(db);
+      post(db, [{ account: 'provider:testpay:settled', currency: 'USD', amount: 100000 }, { account: 'equity:owner_capital', currency: 'USD', amount: -100000 }]);
+      const A = U(db, ALPHA), C = U(db, CHARLIE);
+      let seq = 0;
+      const buy = (u) => {
+        const o = payments.createOrder(db, u, { packageId: 'pkg_10', kind: 'tokens', providerName: 'testpay', termsVersion: 't' }).order;
+        const raw = JSON.stringify({ id: 'evt_f1_' + (++seq), currency: 'USD', type: 'captured', orderId: o.id, txnId: 'tx_' + o.id, amountCents: payments.totalOf(o) });
+        const ts = Math.floor(Date.now() / 1000), sig = crypto.createHmac('sha256', process.env.TESTPAY_WEBHOOK_SECRET).update(ts + '.' + raw).digest('hex');
+        payments.receiveWebhook(db, 'testpay', raw, { 'x-testpay-signature': 't=' + ts + ',v1=' + sig });
+      };
+      buy(A); buy(C);
+      post(db, [{ account: 'provider:testpay:settled', currency: 'USD', amount: 500 }, { account: 'player:' + A.id + ':cash:available', currency: 'USD', amount: -500 }]);
+      const make = (u, source) => _test.createMatch(db, u, { mode: '1v1', region: 'EU', ruleset: 'Standard', firstTo: 5, prizeType: 'cash', cashEntryDollars: '5', stakeSource: source }, { testCash: true });
+      // Alpha has $5 Real Money and $10 of Tokens and still posts "tokens": the Real Money is used.
+      const a = make(A, 'tokens');
+      ok(a.match, 'Alpha creates a $5 match (' + (a.error || 'ok') + ')');
+      const sa = a.match.cashStakes[A.id];
+      ok(sa.cashCents === 500 && sa.tokenCents === 0, 'a posted "tokens" is ignored: Real Money first ($' + (sa.cashCents / 100) + ' Real Money, $' + (sa.tokenCents / 100) + ' Tokens)');
+      // Charlie only has Tokens and posts "cash": before, that was refused; now the Tokens pay.
+      const c = make(C, 'cash');
+      ok(c.match && c.match.cashStakes[C.id].tokenCents === 500, 'a posted "cash" is ignored: purchased Tokens pay when there is no Real Money (' + (c.error || 'ok') + ')');
+      // The pages no longer offer the choice.
+      const html = require('../lib/v9html');
+      const page = html.createMatchPage(db, U(db, BRAVO));
+      ok(/name="entryPreset" value="500"/.test(page) && !/stakeSource|>Pay with</.test(page), 'Create Match has paid entries and no Pay with choice');
+      const room = html.matchPage(db, U(db, BRAVO), a.match, '');
+      ok(/id="matchJoinForm"/.test(room) && /form="matchJoinForm"/.test(room) && !/stakeSource|>Pay with</.test(room), 'the join form has no Pay with choice; its button sits in the action bar');
+    } finally { delete process.env.TOKENBLOX_SANDBOX; }
+  });
+
   if (failed.length) { console.error('\n' + failed.length + ' part(s) failed: ' + failed.join(' | ')); process.exit(1); }
   console.log('\nTokenBlox finance fix checks passed (' + checks + ' checks)');
 })().catch((e) => { console.error(e); process.exit(1); });

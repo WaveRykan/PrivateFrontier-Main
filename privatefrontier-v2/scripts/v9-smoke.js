@@ -465,6 +465,24 @@ function seed() {
   assert.ok(/Double · [^<]*<span class="next-count">0\/2<\/span>/.test(output),'settled player has Double with a 0/2 counter');
   assert.ok(!output.includes('Double the stakes?')&&!output.includes('/offer"'),'no offer is sent any more');
   assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('id="match-controls"'),'what to do now sits under the team cards');
+  // Elite-style layout (owner choices, October 2026): teams, then Host server / Rules, then the action bar.
+  assert.ok(output.indexOf('class="panel mr-dock"')<output.indexOf('class="mr-bar" id="match-controls"'),'Host server / Rules sit under the teams, the action bar comes last');
+  assert.ok(/class="mr-bar" id="match-controls"[\s\S]*Rematch <span class="next-count">/.test(output),'Rematch and Double are in the action bar');
+  assert.ok(!output.includes('class="match-state'),'the status pill left the header');
+  assert.ok(/class="mr-bar"[\s\S]*Vote cancel[\s\S]*data-open-dialog="callStaffDialog"/.test(liveOutput),'a live match has Vote cancel and Call staff in the action bar');
+  {
+    // Waiting for an opponent: no big box; the countdown and Cancel are in the bar; the tip stays.
+    const w=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1'}).match;
+    assert.ok(w,'waiting match created');
+    const page=v9html.matchPage(db,a,w,'');
+    assert.ok(!/Your match is listed|come back automatically|WAITING FOR AN OPPONENT/i.test(page.replace(/Waiting for opponent/g,'')),'no big waiting box or explanation');
+    assert.ok(/class="mr-bar" id="match-controls"[\s\S]*Waiting for opponent · closes in <span class="countdown"[\s\S]*>Cancel match</.test(page),'countdown and Cancel match are in the action bar');
+    assert.ok(page.indexOf('pf-record-match')>0&&page.indexOf('pf-record-match')<page.indexOf('class="mr-teams"')&&page.indexOf('class="mr-details"')<page.indexOf('pf-record-match'),'the recording tip is a strip under the info chips');
+    assert.ok(/<li class=" current "><span>1<\/span><b>Waiting for opponent<\/b>/.test(page),'timeline step 1 says Waiting for opponent');
+    const other=v9html.matchPage(db,b,w,'');
+    assert.ok(!/>Cancel match</.test(other)&&/form="matchJoinForm"/.test(other),'another player sees Join, never Cancel');
+    _test.refund(db,w,'cleanup');
+  }
 
   const loserOutput=v9html.matchPage(db,b,m,'');
   assert.ok(loserOutput.includes('DEFEAT'),'loser should get an explicit defeat result');
@@ -709,6 +727,18 @@ function seed() {
   // Owner switch: free matches can be turned off.
   db.settings.freeMatches = false;
   assert.match(_test.createMatch(db, a, { ...opts, entryPreset: 'free' }).error, /switched off/);
+  // A Rematch of a free match is a new free match: refused too, and the room offers no Rematch.
+  {
+    db.settings.freeMatches = true;
+    const old = _test.createMatch(db, a, { ...opts, entryPreset: 'free' }).match;
+    old.joinerId = b.id; old.joinerPlayerIds = [b.id]; old.status = 'active';
+    assert.equal(_test.settle(db, old, a.id, 'players', 'Free match result'), true);
+    db.settings.freeMatches = false;
+    assert.match(_test.voteNextMatch(db, old, a, 'rematch').error || '', /switched off/, 'Rematch of a free match follows the Free matches switch');
+    assert.ok(!v9html.matchPage(db, a, old, '').includes('next-count'), 'no Rematch button while free matches are off');
+    db.settings.freeMatches = true;
+    assert.ok(v9html.matchPage(db, a, old, '').includes('next-count'), 'Rematch is back when free matches are on');
+  }
   db.settings.freeMatches = true;
   // The create page offers Free and hides paid entries while they cannot work.
   const page = v9html.createMatchPage(db, a);
