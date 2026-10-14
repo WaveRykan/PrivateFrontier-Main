@@ -1468,3 +1468,73 @@
   document.addEventListener('pf:page', () => { init(); watch(); });
   document.addEventListener('pf:leave', () => { io.disconnect(); paused.clear(); });
 })();
+
+// Match room (lib/v9html.js matchPage): the chat dock and the opponent-join sound.
+// - The chat is docked on the right and open when a room opens. [data-chat-toggle] buttons inside
+//   [data-chat-dock="<match id>"] collapse and reopen it (`chat-collapsed` on the dock's room); the
+//   choice holds for that match in this tab (sessionStorage), so a refresh keeps it and the next
+//   match opens with the chat open again.
+// - window.pfJoinSound() plays a short two-note chime (about 0.35 s). Browsers allow sound only after
+//   the person used the page, so the sound is prepared on their first press or key in a match room
+//   and is otherwise silent: it never asks for anything and never throws. In-place page loads keep
+//   it ready, because the page itself stays.
+// - window.pfNewJoin(room, events) tells the live poll whether a join arrived that the page has not
+//   shown yet. The server marks the room with data-join-sound (the match's players only) and lists
+//   the joins it rendered in data-join-seen, so a refresh or a page opened later never plays it.
+(() => {
+  const key = (room) => 'mrChat:' + (room.getAttribute('data-chat-dock') || '');
+  const closedFor = (room) => { try { return sessionStorage.getItem(key(room)) === 'closed'; } catch { return false; } };
+  const show = (room, closed) => {
+    room.classList.toggle('chat-collapsed', closed);
+    room.querySelectorAll('[data-chat-toggle]').forEach((b) => b.setAttribute('aria-expanded', String(!closed)));
+  };
+  const apply = () => document.querySelectorAll('[data-chat-dock]').forEach((room) => show(room, closedFor(room)));
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-chat-toggle]'), room = b && b.closest('[data-chat-dock]');
+    if (!room) return;
+    const closed = !room.classList.contains('chat-collapsed');
+    try { sessionStorage.setItem(key(room), closed ? 'closed' : 'open'); } catch {}
+    show(room, closed);
+    // Reopened: the newest messages are in view, as when the room opened.
+    const feed = !closed && room.querySelector('#matchFeed');
+    if (feed) feed.scrollTop = feed.scrollHeight;
+  });
+  apply();
+  document.addEventListener('pf:page', apply);
+
+  let ctx = null;
+  const prime = () => {
+    if (ctx && ctx.state === 'running') return;
+    if (!document.querySelector('[data-join-sound]')) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try { if (!ctx) ctx = new AC(); if (ctx.state === 'suspended') ctx.resume().catch(() => {}); } catch { ctx = null; }
+  };
+  ['pointerdown', 'keydown'].forEach((t) => document.addEventListener(t, prime, { capture: true, passive: true }));
+  window.pfJoinSound = () => {
+    if (!ctx || ctx.state !== 'running') return false;
+    try {
+      const t = ctx.currentTime, gain = ctx.createGain();
+      gain.connect(ctx.destination);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.16, t + 0.02);
+      gain.gain.setValueAtTime(0.16, t + 0.26);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+      [[659.25, 0, 0.17], [987.77, 0.15, 0.35]].forEach(([hz, from, to]) => {
+        const o = ctx.createOscillator();
+        o.type = 'sine'; o.frequency.value = hz; o.connect(gain);
+        o.start(t + from); o.stop(t + to);
+      });
+      return true;
+    } catch { return false; }
+  };
+  window.pfNewJoin = (room, events) => {
+    if (!room || !room.hasAttribute('data-join-sound')) return false;
+    const seen = new Set(String(room.getAttribute('data-join-seen') || '').split(' ').filter(Boolean));
+    const fresh = (Array.isArray(events) ? events : []).filter((e) => e && e.type === 'joined' && e.id && !seen.has(String(e.id)));
+    if (!fresh.length) return false;
+    fresh.forEach((e) => seen.add(String(e.id)));
+    room.setAttribute('data-join-seen', [...seen].join(' '));
+    return true;
+  };
+})();
