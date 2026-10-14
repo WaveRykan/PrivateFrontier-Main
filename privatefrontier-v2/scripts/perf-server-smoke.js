@@ -210,6 +210,14 @@ function oldMaskText(identity, db, match, viewer, text) {
     e = run({ hidden: true }); e.tick(); e.fire('pf:leave'); e.doc.hidden = false; e.fire('visibilitychange'); assert.equal(e.reloads, 0, 'leaving the page while waiting stops the reload');
   });
 
+  await check('[new] Admin → Analytics "All time" with 200,000 ledger entries starts at the oldest entry (no call-stack overflow)', () => {
+    const analytics = lib('analytics.js');
+    const big = store.normalizeDb(store.defaultDb()), t0 = Date.parse('2025-01-01T00:00:00Z');
+    for (let i = 0; i < 200000; i++) big.ledger.push({ id: 'l' + i, userId: 'u1', type: 'adjustment', amountCents: 1, createdAt: new Date(t0 + i * 60000).toISOString() });
+    const s = analytics.series(big, { from: 0, to: Date.now() });
+    assert.equal(s.keys[0], '2025-01');
+  });
+
   // The rest asks the running server (same data).
   const port = H.randomPort();
   const server = await H.startServer(box.dir, port, { TOKENBLOX_SANDBOX: '1', PF_TEST_NO_COOLDOWNS: '1', LEDGER_SECRET: process.env.LEDGER_SECRET });
