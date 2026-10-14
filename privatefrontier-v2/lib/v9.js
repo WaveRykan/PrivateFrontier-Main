@@ -1841,19 +1841,23 @@ async function handle(ctx){
     const at=k=>{const v=q.get(k);if(v===null||v==='')return null;const n=Number(v);return Number.isSafeInteger(n)&&n>=0?n:-1};
     // Changes when names may be shown differently (the match starts, a name changes, file access),
     // so the page redraws the whole feed instead of keeping lines masked the old way.
-    const view=crypto.createHash('sha1').update(JSON.stringify([[...hid].sort(),fileViewer,[...new Set([...(match.creatorPlayerIds||[]),...(match.joinerPlayerIds||[]),match.creatorId,match.joinerId,...(match.formerJoinerIds||[])])].filter(Boolean).sort().map(uid=>author(uid)?.username||'')])).digest('hex').slice(0,12);
+    const {feedWindow,viewKey}=require('./feedWindow');
+    const view=viewKey(match,hid,fileViewer,uid=>author(uid)?.username);
     const base={id:match.id,evTotal:evAll.length,chTotal:chAll.length,view};
     const bEv=at('before_ev'),bCh=at('before_ch');
     if(bEv!==null||bCh!==null){
       const limit=Math.min(500,Math.max(1,Number.parseInt(q.get('limit'),10)||200));
-      const older=(list,before)=>{if(before===null||before<0)return {from:Math.min(Math.max(before??0,0),list.length),items:[]};const end=Math.min(before,list.length),from=Math.max(0,end-limit);return {from,items:list.slice(from,end)}};
-      const e=older(evAll,bEv),c=older(chAll,bCh);
-      return sendJson(res,200,{...base,evFrom:e.from,chFrom:c.from,events:e.items.map(mapEvent),chat:c.items.map(mapChat)}),true;
+      // Both lists end at the given positions (a missing or bad one: nothing more from that list)
+      // and are cut at the same moment, so the older block is one unbroken stretch of the match.
+      const endEv=bEv===null||bEv<0?0:Math.min(bEv,evAll.length),endCh=bCh===null||bCh<0?0:Math.min(bCh,chAll.length);
+      const w=feedWindow(evAll,chAll,{endEv,endCh,limit});
+      return sendJson(res,200,{...base,evFrom:w.evFrom,chFrom:w.chFrom,events:evAll.slice(w.evFrom,endEv).map(mapEvent),chat:chAll.slice(w.chFrom,endCh).map(mapChat)}),true;
     }
     const ev=at('ev'),ch=at('ch');
     const reset=(ev!==null&&(ev<0||ev>evAll.length))||(ch!==null&&(ch<0||ch>chAll.length));
-    const after=(list,from)=>from===null||reset?Math.max(0,list.length-500):from;
-    const evFrom=after(evAll,ev),chFrom=after(chAll,ch);
+    // No cursor (or a reset): the newest window, both lists cut at the same moment (feedWindow).
+    const newest=feedWindow(evAll,chAll);
+    const evFrom=ev===null||reset?newest.evFrom:ev,chFrom=ch===null||reset?newest.chFrom:ch;
     return sendJson(res,200,{
       ...base,
       controls:identity.liveControls(db,match,viewer),

@@ -631,6 +631,7 @@ function saveDb(db) {
   try { require('./security').writeLedgerHead(db); } catch {}
   // This save also wrote any small marks that were waiting (saveSoon).
   if (saveSoonTimer) { clearTimeout(saveSoonTimer); saveSoonTimer = null; }
+  saveSoonKeep = false;
   saveTimes.push(Number(process.hrtime.bigint() - startedAt) / 1e6);
   if (saveTimes.length > 50) saveTimes.shift();
 }
@@ -649,11 +650,15 @@ function markNotificationsRead(db, userId, test = () => true) {
 // each: they go out with the next save, or after delayMs in one save through the same
 // one-at-a-time queue as player actions. A crash in that window can only lose such marks, never
 // a match, result, ticket or Token change.
+// `keep` marks (security events of refused requests) must also survive a background job that
+// fails for the first time (server.js runTickJobs saves them before the jobs run); the others
+// (last seen, presence, read marks, session renewals) simply wait for their own save.
 const SAVE_SOON_MS = 10000;
-let saveSoonTimer = null, saveSoonDue = 0;
-function saveSoon(delayMs = SAVE_SOON_MS) {
+let saveSoonTimer = null, saveSoonDue = 0, saveSoonKeep = false;
+function saveSoon(delayMs = SAVE_SOON_MS, { keep = false } = {}) {
   const scope = readOnlyScope.getStore();
   if (scope) { scope.blockedSaves++; return; }
+  if (keep) saveSoonKeep = true;
   const due = Date.now() + delayMs;
   if (saveSoonTimer && saveSoonDue <= due) return;
   if (saveSoonTimer) clearTimeout(saveSoonTimer);
@@ -662,6 +667,7 @@ function saveSoon(delayMs = SAVE_SOON_MS) {
   if (saveSoonTimer.unref) saveSoonTimer.unref();
 }
 function saveSoonPending() { return Boolean(saveSoonTimer); }
+function saveSoonMustKeep() { return Boolean(saveSoonTimer) && saveSoonKeep; }
 function flushSaveSoon() {
   if (!saveSoonTimer) return Promise.resolve();
   clearTimeout(saveSoonTimer);
@@ -1060,4 +1066,4 @@ function featurePaused(db, key) {
   return Boolean(m.enabled || m[key]);
 }
 
-module.exports = { runReadOnly, readOnlyState, REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, saveSoonPending, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, matchesOfTournament, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };
+module.exports = { runReadOnly, readOnlyState, REQUEST_ONLY_USER_FIELDS, NOTIFICATION_KEEP_MS, pruneNotifications, markNotificationsRead, OPEN_STATUSES, saveSoon, saveSoonPending, saveSoonMustKeep, flushSaveSoon, saveStats, memo, snapshot, openMatches, statsIndex, userById, balanceOf, notificationsOf, sessionByHash, matchesOf, matchesOfTournament, LEGACY_RETURN_TYPES, discardUncommitted, DB_FILE, DATA_DIR, MAINTENANCE_FEATURES, featurePaused, enabledGames, gameName, playerGameName, defaultDb, normalizeDb, loadDb, saveDb, id, now, money, userBalance, userLockedBalance, appendLedger, audit, notify, snapshotSupportTranscript, addMatchEvent, matchPlayerIds, userMatches, userStats, streakOf };

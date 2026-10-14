@@ -1285,11 +1285,11 @@ async function page(who, pathname, expected = 200, check = null) {
     // something when opened are refused, so a hover never marks notifications read.
     const unreadBefore = JSON.parse(fs.readFileSync(dbFile, 'utf8')).notifications.filter((n) => n.userId === ids.vortex.id && !n.readAt).length;
     for (const p of ['/notifications', '/teams', '/matches?reset=1', '/logout'])
-      { const r = await request('GET', p, { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 503) problems.push('prefetching ' + p + ' must be refused: ' + r.status); }
+      { const r = await request('GET', p, { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 412) problems.push('prefetching ' + p + ' must be refused (412): ' + r.status); }
     if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).notifications.filter((n) => n.userId === ids.vortex.id && !n.readAt).length !== unreadBefore) problems.push('a refused prefetch must not mark notifications read');
     { const r = await request('GET', '/shop?tab=titles', { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 200) problems.push('a read-only page should prefetch: ' + r.status); }
     for (const p of ['/notifications', '/matches/' + 'mat_x'])
-      { const r = await request('GET', p, { who: 'player', headers: { 'x-pf-prefetch': '1' } }); if (r.status !== 503) problems.push('the site script may not load ' + p + ' ahead: ' + r.status); }
+      { const r = await request('GET', p, { who: 'player', headers: { 'x-pf-prefetch': '1' } }); if (r.status !== 412) problems.push('the site script may not load ' + p + ' ahead (412): ' + r.status); }
     // Release B: versioned site files are cached for a year, revalidated with an ETag and gzipped.
     {
       const css = await request('GET', '/styles.css?v=1', { headers: { 'accept-encoding': 'gzip' } });

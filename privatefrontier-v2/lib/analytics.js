@@ -130,7 +130,10 @@ function series(db, r) {
   const byMonth = span > 62 * DAY;
   const keyOf = (t) => new Date(t).toISOString().slice(0, byMonth ? 7 : 10);
   const keys = [];
-  const startMs = r.from || Math.min(...[Date.now(), ...(db.ledger || []).map((e) => Date.parse(e.createdAt) || Date.now())]);
+  // The oldest ledger entry, in a loop: spreading every entry into Math.min overflowed the call
+  // stack (a 500 on "All time") past about 125,000 entries (bug audit, October 2026).
+  let startMs = r.from;
+  if (!startMs) { startMs = Date.now(); for (const e of db.ledger || []) { const t = Date.parse(e.createdAt) || Date.now(); if (t < startMs) startMs = t; } }
   for (let t = startMs, guard = 0; t <= r.to && guard < 400; guard++) {
     const k = keyOf(t);
     if (!keys.includes(k)) keys.push(k);
