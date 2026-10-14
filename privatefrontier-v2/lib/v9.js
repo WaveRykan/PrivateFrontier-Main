@@ -1829,12 +1829,38 @@ async function handle(ctx){
     if(changed)saveDb(db);
     const identity=require('./identity'),viewer=auth.user,hid=identity.hiddenIds(db,match,viewer),fileViewer=participant(match,viewer.id)||staffSeesMatches(db,viewer);
     const author=(uid)=>require('./store').userById(db,uid)||undefined; // the player index, not a scan per message (performance, October 2026)
+    const mask=identity.textMasker(db,match,viewer);
+    const mapEvent=e=>({id:e.id,type:e.type,text:mask(e.text),createdAt:e.createdAt});
+    const mapChat=m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(author(m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(author(m.userId)):null,content:mask(m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)});
+    // Events and chat only ever grow, so a position in each list is the cursor (performance, October
+    // 2026). ?ev=&ch= sends what came after those positions, ?before_ev=&before_ch= what came before
+    // them ("Load earlier"); with neither the newest 500 of each, as before. Nothing is removed, so
+    // every older message stays reachable. A possible opponent who is not allowed to watch gets the
+    // controls only (Join), and no counts.
+    const evAll=watcher?match.events||[]:[],chAll=watcher?match.chat||[]:[],q=url.searchParams;
+    const at=k=>{const v=q.get(k);if(v===null||v==='')return null;const n=Number(v);return Number.isSafeInteger(n)&&n>=0?n:-1};
+    // Changes when names may be shown differently (the match starts, a name changes, file access),
+    // so the page redraws the whole feed instead of keeping lines masked the old way.
+    const view=crypto.createHash('sha1').update(JSON.stringify([[...hid].sort(),fileViewer,[...new Set([...(match.creatorPlayerIds||[]),...(match.joinerPlayerIds||[]),match.creatorId,match.joinerId,...(match.formerJoinerIds||[])])].filter(Boolean).sort().map(uid=>author(uid)?.username||'')])).digest('hex').slice(0,12);
+    const base={id:match.id,evTotal:evAll.length,chTotal:chAll.length,view};
+    const bEv=at('before_ev'),bCh=at('before_ch');
+    if(bEv!==null||bCh!==null){
+      const limit=Math.min(500,Math.max(1,Number.parseInt(q.get('limit'),10)||200));
+      const older=(list,before)=>{if(before===null||before<0)return {from:Math.min(Math.max(before??0,0),list.length),items:[]};const end=Math.min(before,list.length),from=Math.max(0,end-limit);return {from,items:list.slice(from,end)}};
+      const e=older(evAll,bEv),c=older(chAll,bCh);
+      return sendJson(res,200,{...base,evFrom:e.from,chFrom:c.from,events:e.items.map(mapEvent),chat:c.items.map(mapChat)}),true;
+    }
+    const ev=at('ev'),ch=at('ch');
+    const reset=(ev!==null&&(ev<0||ev>evAll.length))||(ch!==null&&(ch<0||ch>chAll.length));
+    const after=(list,from)=>from===null||reset?Math.max(0,list.length-500):from;
+    const evFrom=after(evAll,ev),chFrom=after(chAll,ch);
     return sendJson(res,200,{
-      id:match.id,
+      ...base,
       controls:identity.liveControls(db,match,viewer),
-      // A possible opponent who is not allowed to watch gets the controls only (Join).
-      events:!watcher?[]:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:identity.maskText(db,match,viewer,e.text),createdAt:e.createdAt})),
-      chat:!watcher?[]:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(author(m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(author(m.userId)):null,content:identity.maskText(db,match,viewer,m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
+      ...(reset?{reset:true}:{}),
+      evFrom,chFrom,
+      events:evAll.slice(evFrom,evFrom+500).map(mapEvent),
+      chat:chAll.slice(chFrom,chFrom+500).map(mapChat)
     }),true;
   }
 
