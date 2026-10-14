@@ -526,7 +526,7 @@ function createTournamentMatch(db, tournament, stage, bracketMatch, opts = {}) {
     });
   }
   addMatchEvent(match, autoStart ? 'started' : 'tournament_match_created', autoStart
-    ? 'Tournament match for ' + tournament.title + ' started right away. Join your opponent now; if they do not show up within ' + NO_SHOW_CLAIM_MINUTES + ' minutes you can claim a no-show, and staff decide the match if they do not answer.'
+    ? require('./disputes').START_MESSAGE
     : 'Tournament match created for ' + tournament.title + '. Complete the ready check.', null, {
     tournamentId: tournament.id,
     bracketMatchId: bracketMatch.id,

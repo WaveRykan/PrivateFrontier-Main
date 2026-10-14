@@ -317,6 +317,8 @@ function voteNextMatch(db,old,user,type,req=null){
   if(old.nextMatchId)return {match:db.matches.find(x=>x.id===old.nextMatchId)||null,already:true};
   if(!nextMatchOpen(old))return {error:'Rematch and Double are open for 2 minutes after a match. Create a new match instead.'};
   if(isFreeMatch(old)&&type==='double')return {error:'Double is not available in free matches. Pick Rematch.'};
+  // A Rematch of a free match is a new free match, so it follows the Free matches switch (owner decision, October 2026).
+  if(isFreeMatch(old)&&!freeMatchesOn(db))return {error:'Free matches are switched off right now.'};
   if(featurePaused(db,'matchCreate'))return {error:'Creating matches is paused for maintenance right now.'};
   {const wd=windDownBlock(db);if(wd)return {error:wd};}
   const entryCents=nextMatchEntry(old,type);
@@ -405,7 +407,9 @@ function entryBalance(db,userId,cash){if(!cash)return matchBalance(db,userId);co
 // Locks one entry (or a covered teammate's) for any kind of match. Returns {error} or {ok}.
 function lockEntry(db,m,user,cents,note,opts={}){
   if(isFreeMatch(m))return {ok:true};
-  if(isCashMatch(m))return require('./cash').lockStake(db,m,user,cents,{testOverride:Boolean(m.cashTest),req:opts.req||null,source:opts.source,countryChecked:Boolean(opts.countryChecked)});
+  // Owner decision, October 2026: players no longer pick the wallet. Every entry is taken the same
+  // way (Real Money first, then purchased backed Tokens); a posted stakeSource is ignored.
+  if(isCashMatch(m))return require('./cash').lockStake(db,m,user,cents,{testOverride:Boolean(m.cashTest),req:opts.req||null,source:'auto',countryChecked:Boolean(opts.countryChecked)});
   if(matchBalance(db,user.id)<cents)return {error:'You need '+money(cents)+' available.'};
   require('./finance').debit(db,{userId:user.id,amountCents:cents,type:'match_lock',matchId:m.id,note});
   return {ok:true};
@@ -1716,18 +1720,19 @@ async function handle(ctx){
   if(req.method==='GET'&&pathname==='/matches'){
     const auth=requireUser(req,res,db);if(!auth)return true;
     if(url.searchParams.get('reset')==='1'){
-      auth.user.matchFilters={mode:'',region:'',platform:'',entry:'',game:''};
+      auth.user.matchFilters={mode:'',region:'',platform:'',entry:'',game:'',sort:auth.user.matchFilters?.sort||''};
       saveDb(db);
       return redirect(res,'/matches'),true;
     }
-    const hasFilter=['mode','region','platform','entry','game'].some(k=>url.searchParams.has(k));
+    const hasFilter=['mode','region','platform','entry','game','sort'].some(k=>url.searchParams.has(k));
     if(hasFilter){
       auth.user.matchFilters={
         mode:String(url.searchParams.get('mode')||''),
         region:String(url.searchParams.get('region')||''),
         platform:String(url.searchParams.get('platform')||''),
         entry:String(url.searchParams.get('entry')||''),
-        game:String(url.searchParams.get('game')||'')
+        game:String(url.searchParams.get('game')||''),
+        sort:String(url.searchParams.get('sort')||'')
       };
       saveDb(db);
     }
@@ -1932,7 +1937,7 @@ async function handle(ctx){
     const required=matchPlayerIds(m);
     if(required.length>=2&&required.every(uid=>m.readyUserIds.includes(uid))){
       m.status='active';m.startedAt=now();m.resultAvailableAt=new Date(Date.now()+Number(db.settings.resultDelaySeconds||120)*1000).toISOString();m.resultSubmissionDeadlineAt=null;
-      addSystem(m,'Every rostered player is ready. Match started. Results unlock in 2 minutes.','started');
+      addSystem(m,disputes.START_MESSAGE,'started');
       for(const uid of required)notify(db,uid,'match_started','Match started','Victory and Defeat unlock after 2 minutes. Each team host reports the result.','/matches/'+m.id);
     }
     saveDb(db);return redirect(res,'/matches/'+m.id+'?msg='+encodeURIComponent(m.status==='active'?'Everyone ready. Match started.':'Ready submitted.')),true;

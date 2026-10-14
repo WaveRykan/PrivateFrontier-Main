@@ -33,6 +33,9 @@ const PROOF_MS = 5 * MIN;            // proof time after both hosts claim Victor
 const VOTE_MS = 5 * MIN;             // rematch vote time
 const STAFF_AWAY_MS = 10 * MIN;      // the decision owner is gone this long → released
 const JOIN_MS = 7 * MIN;             // the existing join time on the host server ("By Time")
+// The message every match start writes once (owner's wording, October 2026): Ready by all
+// (lib/v9.js) and a tournament match that starts right away (lib/tournaments.js).
+const START_MESSAGE = 'The match has started. You have 7 minutes to join the host\'s Roblox server. Failure to join within this period may result in a forfeit after staff review.';
 
 const OPEN = (c) => Boolean(c && c.status !== 'resolved');
 const KIND_LABELS = { no_result: 'No result after 25 minutes', dispute: 'Both teams reported Victory', both_defeat: 'Both teams reported Defeat', staff_call: 'Staff were called before the result deadline', review: 'Waiting for a staff decision', no_show: 'Tournament no-show claim not answered' };
@@ -481,4 +484,4 @@ function list(db) {
   return { all, counts };
 }
 
-module.exports = { OWN_FAVOUR, tournamentConflict, use, OPEN, KIND_LABELS, STATUS_LABELS, QUICK, PENALTIES, RESULT_WAIT_MS, VIP_RESULT_WAIT_MS, NO_RESULT_MS, NO_RESULT_END_MS, CLAIM_MS, PROOF_MS, VOTE_MS, STAFF_AWAY_MS, JOIN_MS, anyVip, resultWaitMs, openCase, claim, join, takeOver, release, ensureDecider, touch, requestModerator, quickMessage, recordEvidence, evidenceSides, requireRematch, voteRematch, resolve, penalize, reconcile, tick, list, sideOf, caseStaff, eligible, log };
+module.exports = { OWN_FAVOUR, tournamentConflict, use, OPEN, KIND_LABELS, STATUS_LABELS, QUICK, PENALTIES, RESULT_WAIT_MS, VIP_RESULT_WAIT_MS, NO_RESULT_MS, NO_RESULT_END_MS, CLAIM_MS, PROOF_MS, VOTE_MS, STAFF_AWAY_MS, JOIN_MS, START_MESSAGE, anyVip, resultWaitMs, openCase, claim, join, takeOver, release, ensureDecider, touch, requestModerator, quickMessage, recordEvidence, evidenceSides, requireRematch, voteRematch, resolve, penalize, reconcile, tick, list, sideOf, caseStaff, eligible, log };

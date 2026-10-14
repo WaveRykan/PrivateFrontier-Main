@@ -7279,3 +7279,444 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .apl-actions{display:flex;gap:8px;justify-content:flex-end}
 .apl-log{margin:12px 0 0}
 .apl-log ol{margin:8px 0 0;padding-left:20px;font-size:13px}
+
+/* ==========================================================================
+   Match room and Create Match, Elite-style layout (owner choices, October 2026)
+   Top: centered title with one row of compact info chips and the recording tip under them.
+   Middle: both teams side by side, then the status text, then Host server / Rules full width.
+   Bottom: one action bar pinned to the bottom of the match column (sticky inside the column
+   that scrolls), with the buttons centered. Phones: the same order stacked, bar pinned.
+   ========================================================================== */
+.mr-v2 .mr-hero .match-id{top:4px}
+.mr.mr-v2 .mr-details{display:flex!important;flex-wrap:wrap!important;justify-content:center;gap:6px}
+.mr.mr-v2 .mr-details>.mr-tile{flex:0 1 auto;min-width:0;max-width:none;min-height:0;padding:5px 12px 5px 8px;gap:8px;border-radius:10px}
+.mr.mr-v2 .mr-tile-icon{width:24px;height:24px;border-radius:7px}
+.mr.mr-v2 .mr-tile-icon svg{width:14px;height:14px}
+.mr.mr-v2 .mr-tile-icon .pf-token-icon{--coin:16px}
+.mr.mr-v2 .mr-tile small{font-size:10.5px}
+.mr.mr-v2 .mr-tile b{font-size:13.5px}
+.mr.mr-v2>.mr-grid .mr-main>.pf-record-tip{margin:0;padding:6px 12px;font-size:12.5px;align-items:center;justify-content:center}
+.mr.mr-v2 .mr-join-top{margin:0}
+.mr-v2 .mr-status{display:grid;gap:6px;padding:12px 16px!important}
+.mr-v2 .mr-status h2{margin:0;font-size:17px;color:#fff}
+.mr-v2 .mr-status .match-explain{margin:0;color:var(--ink-2);font-size:13.5px;line-height:1.45}
+.mr-v2 .mr-status-info{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.mr-v2 .mr-status-info>*{flex:1 1 100%;margin:0!important}
+.mr-v2 .mr-status-info>.match-join-form:empty{display:none}
+.mr-v2 .mr-status-info .match-join-form{display:grid;gap:8px}
+.mr-v2 .mr-dock{min-height:220px}
+.mr-bar{position:sticky;bottom:0;z-index:6;margin-top:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px 12px;padding:10px 12px;border:1px solid var(--hairline-2);border-radius:14px;background:rgba(14,14,18,.97);box-shadow:0 -10px 24px rgba(0,0,0,.45);backdrop-filter:blur(6px)}
+.mr-bar-status,.mr-bar-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px}
+.mr-bar form{margin:0;display:flex}
+.mr-bar .button,.mr-bar button{min-height:42px;margin:0;width:auto}
+.mr-bar .big{min-height:44px!important;font-size:15px!important;padding-inline:22px!important}
+.mr-bar .match-cancel-vote .cancel-count{font-weight:800;margin-left:2px}
+.mr-bar .match-cancel-vote button.voted{opacity:.75}
+.mr-bar .is-picked{border-color:var(--neon)!important;color:var(--neon)!important}
+.mr-bar .next-count{opacity:.8;margin-left:4px}
+.mr-bar-pill{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 14px;border:1px solid var(--hairline-2);border-radius:10px;background:#1a1a20;color:var(--ink-2);font-size:13px;font-weight:700;white-space:nowrap}
+.mr-bar-pill.wait,.mr-bar-pill.timer{border-color:rgba(255,211,77,.45);background:rgba(255,211,77,.08);color:var(--gold)}
+.mr-bar-pill .countdown,.mr-bar-pill [data-countdown]{color:#fff;font-variant-numeric:tabular-nums}
+.mr-bar .noshow-box{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0;padding:6px 10px}
+@media (max-width:760px){
+  .mr-bar{border-radius:12px 12px 0 0;margin-inline:-4px;padding:8px}
+  .mr-bar-actions{width:100%}
+  .mr-bar-actions>*{flex:1 1 auto}
+  .mr-bar-actions>form>button{width:100%}
+  .mr-bar-pill{white-space:normal;text-align:center;justify-content:center}
+  .mr.mr-v2 .mr-details>.mr-tile{flex:1 1 30%}
+}
+/* Create Match: the same two columns, a little tighter. */
+.cm-page .cm-row{padding-top:8px;padding-bottom:8px}
+
+/* Match chat dock (October 2026, owner request): the chat sits on the right of the match room,
+   open when the room opens. The arrow (data-chat-toggle, public/app.js) folds it into a slim rail
+   on the right and opens it again; below 1100px, where the chat sits under the room, it folds into
+   its title bar. The chat keeps its place while the room scrolls (the room's main column scrolls
+   inside itself on desktop). New messages while folded light a dot on the rail. */
+.mr-chat .panel-head{gap:10px}
+.mr-chat .mr-chat-title{flex:1;min-width:0}
+.mr-chat-body{flex:1;min-height:0;display:flex;flex-direction:column}
+.mr-chat-toggle{flex:none;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;width:32px;height:32px;padding:0;border:1px solid var(--hairline);border-radius:var(--r);background:rgba(255,255,255,.03);color:var(--ink-2);cursor:pointer}
+.mr-chat-toggle:hover{color:var(--ink);background:rgba(255,255,255,.07)}
+.mr-chat-toggle:focus-visible{outline:2px solid var(--neon);outline-offset:2px}
+.mr-chat-arrow{display:inline-block;font-size:20px;line-height:1;transition:transform .2s}
+.mr-chat-rail{display:none}
+.mr-chat.chat-unread .mr-chat-toggle::after{content:"";position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:var(--neon);box-shadow:0 0 0 2px #0c0c0e}
+.mr-chat.chat-collapsed .mr-chat-body,.mr-chat.chat-collapsed .mr-chat-title{display:none}
+.mr-chat.chat-collapsed .mr-chat-arrow{transform:rotate(180deg)}
+@media (min-width:1100px){
+  .mr-grid:has(>.mr-chat.chat-collapsed){grid-template-columns:minmax(0,1fr) 52px!important}
+  .mr-chat.chat-collapsed{min-height:0;height:auto}
+  .mr-chat.chat-collapsed .panel-head{flex-direction:column;align-items:center;padding:10px 0!important;border-bottom:0}
+  .mr-chat.chat-collapsed .mr-chat-toggle{flex-direction:column;width:36px;height:auto;min-height:112px;padding:10px 0}
+  .mr-chat.chat-collapsed .mr-chat-rail{display:block;writing-mode:vertical-rl;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+}
+@media (max-width:1099px){
+  .mr-chat-arrow{transform:rotate(-90deg)}
+  .mr-chat.chat-collapsed{height:auto}
+  .mr-chat.chat-collapsed .mr-chat-arrow{transform:rotate(90deg)}
+  .mr-chat.chat-collapsed .mr-chat-title{display:block}
+  .mr-chat.chat-collapsed .panel-head{border-bottom:0}
+}
+@media (prefers-reduced-motion:reduce){.mr-chat-arrow{transition:none}}
+/* The start of play stands out in the chat (written once by the server when the match starts). */
+.match-system-event.start{background:rgba(52,232,158,.08);border:1px solid rgba(52,232,158,.35)}
+.match-system-event.start>span{color:#34e89e}
+.match-system-event.start p{color:var(--ink)}
+
+/* Sidebar spacing (October 2026, owner request): a more compact menu. Only the gaps shrink (between
+   sections, under each heading, between entries); every button keeps its size. */
+.sidebar-nav{gap:0}
+.sidebar-section{margin-bottom:10px}
+.sidebar-section small{padding-bottom:4px}
+
+/* ===== Live Matches like the owner's picture (October 2026, choices L1-L11) ===== */
+.lm-v2 .matches-page-head{align-items:flex-end;margin-bottom:16px}
+.lm-v2 .matches-page-head h1{font-size:clamp(30px,3.4vw,42px);text-transform:uppercase;letter-spacing:.01em;line-height:1}
+.lm-v2 .page-head-actions{gap:10px}
+.lm-v2 .lm-head-btn{display:inline-flex;align-items:center;gap:9px;min-height:46px;padding:0 20px;border-radius:10px;font-weight:600}
+.lm-v2 .lm-head-btn svg{width:17px;height:17px;flex:none}
+.lm-v2 .lm-create{font-weight:700;box-shadow:0 0 22px rgba(0,229,255,.35)}
+.lm-v2 .lm-bar{display:flex;align-items:center;gap:12px;padding:8px;margin-bottom:14px;border:1px solid var(--hairline,var(--line));border-radius:12px;background:rgba(14,14,16,.55)}
+.lm-v2 .lm-bar .live-match-tabs{margin:0;flex:none}
+.lm-v2 .lm-sep{width:1px;height:26px;background:var(--hairline-2,var(--line-2));flex:none}
+.lm-v2 .lm-strip{display:flex;align-items:center;gap:12px;flex:1;min-width:0}
+.lm-v2 .lm-regions{display:flex;align-items:center;gap:6px;flex:none}
+.lm-v2 .lm-label{color:var(--ink-3,var(--muted));font-size:11px;font-weight:700;letter-spacing:.12em;margin-right:4px}
+.lm-v2 .lm-pill{display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border:1px solid var(--hairline-2,var(--line-2));border-radius:8px;font-size:13px;font-weight:600;color:var(--ink,var(--text))}
+.lm-v2 .lm-pill:hover{border-color:var(--neon-line)}
+.lm-v2 .lm-pill.on{border-color:var(--neon);color:var(--neon);background:var(--neon-soft)}
+.lm-v2 .lm-dds{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none}
+.lm-v2 .lm-dd{position:relative;display:flex;align-items:center;flex:none}
+.lm-v2 .lm-dd>svg{position:absolute;left:11px;top:50%;width:15px;height:15px;margin-top:-7.5px;color:var(--ink-3,var(--muted));pointer-events:none;z-index:1}
+.lm-v2 .lm-dd .pf-select{width:auto}
+.lm-v2 .lm-dd .pf-select-button,.lm-v2 .lm-dd>select{min-height:36px!important;padding:0 10px 0 33px!important;border-radius:8px!important;font-size:13px!important;font-weight:500!important;gap:8px;background:rgba(10,10,12,.7)!important;width:auto}
+.lm-v2 .lm-bar .live-match-tabs{display:flex;gap:4px;padding:4px;border-radius:10px}
+.lm-v2 .lm-bar .live-match-tabs a{min-height:36px;padding:0 16px;font-size:14px!important;border-radius:8px}
+.lm-v2 .lm-reset{font-size:12px;color:var(--ink-3,var(--muted));padding:0 4px}
+.lm-v2 .lm-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.lm-v2 .lm-card{gap:11px;border-radius:12px;background:linear-gradient(180deg,#101318,#0c0e13)}
+.lm-v2 .lm-card .mc-title{flex:0 1 auto}
+.lm-v2 .lm-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 6px;border:1px solid rgba(0,229,255,.55);border-radius:4px;color:var(--neon);font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap}
+.lm-v2 .lm-badge.state i{width:7px;height:7px;border-radius:50%;background:currentColor}
+.lm-v2 .lm-badge.state.live{color:#2fe39a;border-color:rgba(47,227,154,.55)}
+.lm-v2 .lm-badge.state.ready{color:#ffc83d;border-color:rgba(255,200,61,.55)}
+.lm-v2 .lm-badge.state.alert{color:#ff8a9a;border-color:rgba(255,107,125,.55)}
+.lm-v2 .lm-game{margin-left:auto;display:grid;place-items:center;width:24px;height:24px;border-radius:6px;border:1px solid var(--hairline-2,var(--line-2));background:linear-gradient(135deg,#252b38,#13161d);color:var(--ink,var(--text));flex:none}
+.lm-v2 .lm-game svg{width:13px;height:13px}
+.lm-v2 .mc-warn{margin-left:0}
+.lm-v2 .mc-tags span.v{border-color:rgba(169,139,255,.45);color:#cbb9ff;background:rgba(169,139,255,.08)}
+.lm-v2 .lm-card .mc-tiles{grid-template-columns:1fr 1.25fr}
+.lm-v2 .lm-card .mc-tile{border:1px solid var(--hairline,var(--line))}
+.lm-v2 .lm-card .mc-money{background:none;padding:0 2px}
+.lm-v2 .lm-card .mc-money .mc-prize b{color:var(--neon)}
+.lm-v2 .lm-card .mc-arrow{color:var(--ink-3,var(--muted))}
+.lm-v2 .lm-card .mc-join{min-height:38px;border-radius:8px;font-size:13px;letter-spacing:.06em}
+.lm-v2 .lm-card .mc-join.watch{background:rgba(255,255,255,.06);color:var(--ink,var(--text));border:1px solid var(--hairline-2,var(--line-2))}
+.lm-v2 .lm-state{font-size:15px}
+.lm-v2 .lm-state.live{color:#2fe39a}.lm-v2 .lm-state.ready{color:#ffc83d}.lm-v2 .lm-state.alert{color:#ff8a9a}
+.lm-v2 .lm-bottom{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px;margin-top:18px;align-items:start}
+.lm-v2 .lm-bottom.single{grid-template-columns:minmax(0,1fr)}
+.lm-v2 .lm-panel{display:grid;gap:12px;padding:14px;border:1px solid var(--hairline,var(--line));border-radius:12px;background:rgba(14,14,16,.6);min-width:0}
+.lm-v2 .lm-panel-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.lm-v2 .lm-panel-head h2{margin:0;font-size:15px;font-weight:800;text-transform:uppercase;letter-spacing:.02em}
+.lm-v2 .lm-panel-head small{color:var(--ink-3,var(--muted));font-size:12px}
+.lm-v2 .lm-panel-head>a,.lm-v2 .lm-panel-head .recent-clear{margin-left:auto}
+.lm-v2 .lm-panel-head>a{color:var(--neon);font-size:12.5px;font-weight:600}
+.lm-v2 .lm-opponents .opponent-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.lm-v2 .lm-opponents .opponent-card{padding:12px;gap:10px;border-radius:10px}
+.lm-v2 .lm-opponents .opponent-card b{font-size:13.5px;white-space:nowrap}
+.lm-v2 .lm-opponents .opponent-card small{font-size:12px;line-height:1.35}
+.lm-v2 .lm-rows{display:grid;gap:6px}
+.lm-v2 .lm-row{display:grid;grid-template-columns:52px minmax(0,1fr) auto 64px;gap:12px;align-items:center;padding:8px 10px;border:1px solid var(--hairline,var(--line));border-radius:9px;background:rgba(255,255,255,.025);color:inherit}
+.lm-v2 .lm-row:hover{border-color:var(--neon-line)}
+.lm-v2 .lm-row-mode{display:grid;place-items:center;height:30px;border-radius:7px;background:rgba(255,255,255,.06);font-weight:700;font-size:12.5px}
+.lm-v2 .lm-row-main{display:grid;gap:1px;min-width:0}
+.lm-v2 .lm-row-main b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lm-v2 .lm-row-main b.won{color:#2fe39a}.lm-v2 .lm-row-main b.lost{color:#ff6b7d}.lm-v2 .lm-row-main b.live{color:var(--neon)}
+.lm-v2 .lm-row-main small{color:var(--ink-3,var(--muted));font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lm-v2 .lm-row-pill{padding:3px 11px;border:1px solid var(--hairline-2,var(--line-2));border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap}
+.lm-v2 .lm-row-view{padding:4px 11px;border:1px solid var(--hairline-2,var(--line-2));border-radius:7px;font-size:12px;font-weight:600}
+.lm-v2 .lm-row-net{text-align:right;font-weight:700;font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--ink-2,var(--text-2))}
+.lm-v2 .lm-row-net.up{color:#2fe39a}.lm-v2 .lm-row-net.down{color:#ff6b7d}
+/* Very wide screens: room for five cards of the picture's size instead of wider cards. */
+@media (min-width:1700px){.app-shell.lm-v2{width:min(100% - 48px,1480px);max-width:1480px}.lm-v2 .lm-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media (max-width:1280px){.lm-v2 .lm-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.lm-v2 .lm-bar{flex-wrap:wrap}.lm-v2 .lm-sep{display:none}.lm-v2 .lm-strip{flex:1 1 100%}}
+@media (max-width:1100px){.lm-v2 .lm-bottom{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:900px){.lm-v2 .lm-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Phone: one card per row; region buttons and drop-downs slide sideways in one strip. */
+@media (max-width:620px){
+  .lm-v2 .matches-page-head{align-items:stretch}
+  .lm-v2 .page-head-actions{display:grid;grid-template-columns:1fr 1fr;width:100%}
+  .lm-v2 .page-head-actions .lm-create{grid-column:1/-1}
+  .lm-v2 .page-head-actions form,.lm-v2 .page-head-actions form button{width:100%}
+  .lm-v2 .lm-head-btn{justify-content:center;padding:0 12px}
+  .lm-v2 .lm-bar{padding:6px;gap:8px}
+  .lm-v2 .lm-bar .live-match-tabs{width:100%}
+  .lm-v2 .lm-strip{overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+  .lm-v2 .lm-strip::-webkit-scrollbar{display:none}
+  .lm-v2 .lm-dds{margin-left:0}
+  .lm-v2 .lm-grid{grid-template-columns:minmax(0,1fr)}
+  .lm-v2 .lm-row{grid-template-columns:44px minmax(0,1fr) auto;gap:10px}
+  .lm-v2 .lm-row-pill,.lm-v2 .lm-row-view{display:none}
+}
+.lm-v2 .lm-bar{flex-wrap:wrap}
+.lm-v2 .lm-strip{flex-wrap:wrap;row-gap:8px}
+@media (max-width:620px){.lm-v2 .lm-strip{flex-wrap:nowrap}}
+.lm-v2 .lm-dd .pf-select,.lm-v2 .lm-dd .pf-select.pf-inline{flex:none!important;width:auto!important;min-width:0!important}
+.lm-v2 .lm-dds{flex-wrap:nowrap;gap:6px}
+.lm-v2 .lm-bar .live-match-tabs a{padding:0 13px}
+.lm-v2 .lm-pill{padding:0 10px}
+
+/* ===== Match room like the owner's second picture (October 2026, choices R1-R14) ===== */
+/* R1: no left sidebar on the match page; the TokenBlox logo in the room leads back. */
+@media (min-width:901px){.app-body:has(.mr-v3) .sidebar{display:none}}
+.mr-v3 .mr-top.mr-hero{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:0;margin:0;background:none;border:0;box-shadow:none;min-height:0}
+.mr-v3 .mr-brand{display:inline-flex;align-items:center;gap:9px;justify-self:start;color:var(--ink,#fff);font-weight:800;font-size:21px;letter-spacing:.01em}
+.mr-v3 .mr-brand .pf-logo{width:30px;height:30px;flex:none}
+.mr-v3 .mr-brand .pf-logo img{width:100%;height:100%}
+.mr-v3 .mr-brand b{color:var(--neon)}
+.mr-v3 .mr-created{display:inline-flex;align-items:center;gap:9px;padding:6px 14px;border:1px solid var(--hairline-2);border-radius:10px;background:rgba(13,15,21,.8);color:var(--ink-3);font-size:13px}
+.mr-v3 .mr-created i{width:9px;height:9px;border-radius:50%;background:#2fe39a;box-shadow:0 0 8px #2fe39a}
+.mr-v3 .mr-created i.mr-dot-open{background:var(--neon);box-shadow:0 0 8px var(--neon)}
+.mr-v3 .mr-created i.mr-dot-done{background:#6b7280;box-shadow:none}
+.mr-v3 .mr-top .match-id{justify-self:end;font-size:12px;color:var(--ink-3)}
+.mr-v3 .mr-title{display:grid;justify-items:center;gap:8px;text-align:center}
+.mr-v3 .mr-title h1{margin:0;font-size:clamp(30px,3.6vw,48px);font-weight:900;line-height:1;letter-spacing:.005em}
+.mr-v3 .mr-game-pill{display:inline-flex;gap:6px;padding:4px 16px;border:1.5px solid var(--neon);border-radius:999px;background:var(--neon-soft);color:var(--neon);font-weight:600;font-size:13.5px}
+.mr-v3 .mr-game-pill a{color:inherit;text-decoration:underline}
+/* R3: eight tiles with icons; Prize green, Share cyan, Support red. */
+.app-shell.mr-v3 .mr-details{display:grid;grid-template-columns:minmax(0,.75fr) repeat(5,minmax(0,1fr)) minmax(0,1.1fr) minmax(0,1.25fr)!important;gap:8px}
+.mr-v3 .mr-tile{display:flex;align-items:center;gap:9px;min-height:54px;padding:8px 10px;border:1px solid var(--hairline-2);border-radius:10px;background:#10131a;color:inherit;font:inherit;text-align:left;min-width:0}
+.mr-v3 .mr-tile>span:last-child{min-width:0}
+.mr-v3 .mr-tile-icon{display:grid;place-items:center;width:24px;height:24px;flex:none;background:none!important;border:0!important;color:var(--ink,#fff)}
+.mr-v3 .mr-tile-icon svg{width:21px;height:21px}
+.mr-v3 .mr-tile small{display:block;font-size:10.5px;letter-spacing:.07em;color:var(--ink-3);font-weight:600;white-space:nowrap}
+.mr-v3 .mr-tile b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mr-v3 .mr-tile.prize{border-color:rgba(47,227,154,.45);background:linear-gradient(180deg,rgba(47,227,154,.09),#10131a)}
+.mr-v3 .mr-tile.prize b,.mr-v3 .mr-tile.prize .mr-tile-icon{color:#2fe39a}
+.mr-v3 .mr-tile.share{cursor:pointer}
+.mr-v3 .mr-tile.share b{color:var(--neon)}
+.mr-v3 .mr-tile.share:hover{border-color:var(--neon-line)}
+.mr-v3 .mr-tile.staff{border-color:rgba(255,79,99,.5);background:rgba(255,79,99,.1);cursor:pointer}
+.mr-v3 .mr-tile.staff b,.mr-v3 .mr-tile.staff .mr-tile-icon{color:#ff4f63}
+.mr-v3 .mr-tile.staff:hover{background:rgba(255,79,99,.16)}
+.mr-v3 .mr-tile.staff.is-called{cursor:default;opacity:.8}
+/* Board: right column first in the page (Join Server), placed with grid areas. */
+.mr-v3 .mr-board{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) minmax(250px,1.05fr);grid-template-areas:"steps steps steps steps" "a mid b side" "note note note side";gap:12px 14px;align-items:start}
+.mr-v3 .mr-board>.mr-teams{display:contents}
+.mr-v3 .mr-board .mr-progress{grid-area:steps}
+.mr-v3 .mr-board .mr-team.creator{grid-area:a}
+.mr-v3 .mr-board .mr-team.joiner{grid-area:b}
+.mr-v3 .mr-board .mr-mid{grid-area:mid}
+.mr-v3 .mr-board .mr-note{grid-area:note}
+.mr-v3 .mr-board .mr-side{grid-area:side;grid-row:2/span 2}
+/* R4: big step circles with icons and a glowing current step. */
+.app-shell.mr-v3 .mr-progress{margin:2px 0 4px;padding:0}
+.app-shell.mr-v3 .mr-progress::before,.app-shell.mr-v3 .mr-progress::after{top:20px!important;height:3px}
+.app-shell.mr-v3 .mr-progress li{gap:8px}
+.app-shell.mr-v3 .mr-progress li span{display:grid;place-items:center;width:42px!important;height:42px!important;border-width:2px!important}
+.app-shell.mr-v3 .mr-progress li span svg{width:18px;height:18px}
+.app-shell.mr-v3 .mr-progress li.done span{background:var(--neon);border-color:var(--neon);color:#001318}
+.app-shell.mr-v3 .mr-progress li.current span{color:var(--neon);border-color:var(--neon);box-shadow:0 0 0 5px rgba(0,229,255,.14),0 0 18px rgba(0,229,255,.45)!important}
+.app-shell.mr-v3 .mr-progress li b{font-size:13.5px!important;font-weight:600}
+.app-shell.mr-v3 .mr-progress li.done b,.app-shell.mr-v3 .mr-progress li.current b{color:var(--neon)}
+/* R6/R7: picture team cards and the thin open-seat line. */
+.mr-v3 .mr-team{display:grid;align-content:start;gap:0;padding:0;border:1.5px solid var(--hairline-2);border-radius:12px;background:#0e1016;min-width:0;overflow:hidden}
+.mr-v3 .mr-team.mine{border-color:rgba(0,229,255,.55)}
+.mr-v3 .mr-team>header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:1px solid var(--hairline);margin:0}
+.mr-v3 .mr-team>header>div{min-width:0}
+.mr-v3 .mr-team>header small{display:block;color:var(--neon);font-size:11px;font-weight:700;letter-spacing:.08em}
+.mr-v3 .mr-team>header b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mr-v3 .mr-result{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--hairline-2);border-radius:8px;background:#141823;font-size:12.5px;font-weight:600;white-space:nowrap}
+.mr-v3 .mr-result svg{width:14px;height:14px}
+.mr-v3 .mr-result.host{color:var(--neon);border-color:rgba(0,229,255,.4)}
+.mr-v3 .mr-team .mr-player{padding:12px 14px}
+.mr-v3 .mr-team .mr-player .avatar.md{width:52px;height:52px}
+.mr-v3 .mr-seat-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px;color:var(--ink-3)}
+.mr-v3 .mr-seat-line b{color:var(--ink-2);font-weight:600}
+.mr-v3 .mr-seat-line small{flex-basis:100%;font-size:12px}
+.mr-v3 .mr-seat-dot{width:30px;height:30px;border-radius:50%;border:1.5px dashed #4a5163;flex:none}
+/* Teams: a small VS between them (like Elite Tokens); the card that needs this viewer sits under them. */
+.mr-v3 .mr-vs{align-self:center;justify-self:center;padding:0 4px;font-size:15px;font-weight:800;font-style:italic;letter-spacing:.06em;color:var(--ink-3);opacity:.7;margin:0}
+.mr-v3 .mr-status.card{margin:0;padding:14px 16px;border:1.5px solid rgba(0,229,255,.45);border-radius:12px;background:#0e1016;display:grid;gap:8px}
+.mr-v3 .mr-status.card .mr-status-info>*{flex:1 1 240px}
+.mr-v3 .mr-status.card h2{margin:0;font-size:17px}
+.mr-v3 .mr-status .match-explain{margin:0;font-size:13px;line-height:1.45;color:var(--ink-2)}
+.mr-v3 .mr-note{display:grid;gap:4px;padding:10px 14px;border:1px solid var(--hairline);border-radius:10px;background:rgba(14,16,22,.6)}
+.mr-v3 .mr-note h2{margin:0;font-size:15px}
+/* R8: Join Server and the host server first, rules folded. */
+.mr-v3 .mr-side{display:grid;gap:10px;align-content:start;padding:14px;border:1px solid var(--hairline-2);border-radius:12px;background:#0e1016;min-width:0}
+.mr-v3 .mr-side h3{margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+.mr-v3 .mr-side .mr-join-top{margin:0}
+.mr-v3 .mr-server{display:grid;gap:8px}
+.mr-v3 .mr-server .mr-host{padding:0;border:0;background:none}
+.mr-v3 .mr-server .mr-host-rule{font-size:12px;margin:0}
+.mr-v3 .mr-fold{border:1px solid var(--hairline);border-radius:10px;background:#141823}
+.mr-v3 .mr-fold>summary{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;cursor:pointer;font-weight:700;font-size:13.5px;text-transform:uppercase;letter-spacing:.04em;list-style:none}
+.mr-v3 .mr-fold>summary::-webkit-details-marker{display:none}
+.mr-v3 .mr-fold>summary::after{content:"";width:7px;height:7px;border-right:2px solid var(--ink-3);border-bottom:2px solid var(--ink-3);transform:rotate(45deg);margin-top:-3px}
+.mr-v3 .mr-fold[open]>summary::after{transform:rotate(-135deg);margin-top:3px}
+.mr-v3 .mr-fold>:not(summary){padding:0 12px 12px}
+/* R10: big centred buttons, no bar background; they stay at the bottom while the room scrolls. */
+.app-shell.mr-v3 .mr-bar{position:sticky;bottom:0;margin-top:auto;padding:12px 0 4px;background:linear-gradient(180deg,transparent,rgba(7,8,11,.92) 35%);border:0;box-shadow:none;z-index:3}
+.mr-v3 .mr-bar-row{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:12px}
+.mr-v3 .mr-bar-row>*{order:1;margin:0}
+.mr-v3 .mr-bar-row>.match-cancel-vote{order:0}
+.mr-v3 .mr-bar-row>.mr-bar-pill{order:2}
+.mr-v3 .mr-bar-row>form:has(.mr-leave),.mr-v3 .mr-bar-row>a.mr-leave{order:3}
+.mr-v3 .mr-bar-row button,.mr-v3 .mr-bar-row .button{min-height:48px;padding:0 26px;border-radius:9px;font-size:15px;font-weight:700}
+.mr-v3 .mr-bar-row .danger-outline,.mr-v3 .mr-bar-row .danger{background:#ff4f63!important;border-color:#ff4f63!important;color:#fff!important}
+.mr-v3 .mr-bar-row .danger-outline.voted{opacity:.7}
+.mr-v3 .mr-bar-row .mr-go{background:#2fe39a!important;border-color:#2fe39a!important;color:#00140c!important}
+.mr-v3 .mr-bar-row .ghost,.mr-v3 .mr-bar-row .mr-leave{background:#151923!important;border:1px solid var(--hairline-2)!important;color:var(--ink-2)!important}
+.mr-v3 .mr-bar-pill{display:inline-flex;align-items:center;gap:8px;min-height:48px;padding:0 18px;border:1px solid var(--hairline-2);border-radius:9px;background:#151923;color:var(--ink,#fff);font-weight:600;font-size:14px}
+/* R12/R13: chat like the picture, 280px wide. */
+/* Full width like the picture: the chat touches the right edge; on wide screens the room content
+   stays at most 1560px wide and centred in the space left of the chat. */
+@media (min-width:1100px) and (min-height:600px){
+  .app-shell.mr-v3{width:100%!important;margin:0!important;padding:0!important}
+  .mr-v3>.mr-grid{grid-template-columns:minmax(0,1fr) 280px!important;gap:0!important}
+  .mr-v3>.mr-grid>.mr-main{padding:12px max(14px,calc((100% - 1560px)/2)) 12px}
+}
+.mr-v3 .mr-chat{background:#0c0e13;border:0;border-left:1px solid var(--hairline-2);border-radius:0}
+.mr-v3 .mr-chat .panel-head{display:flex;align-items:center;gap:10px}
+.mr-v3 .mr-chat-title{flex:1;min-width:0;display:flex;align-items:center;gap:10px}
+.mr-v3 .mr-chat-title::before{content:"";width:3px;height:20px;border-radius:2px;background:var(--neon);flex:none}
+.mr-v3 .mr-chat-title h3{margin:0;font-size:18px;font-weight:800}
+.mr-v3 .mr-chat-title span{display:none}
+.mr-v3 .mr-chat-toggle{border:0;background:none}
+.mr-v3 .mr-evidence{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--hairline);color:var(--ink-3);font-size:12px;font-weight:600;letter-spacing:.1em}
+.mr-v3 .mr-evidence>span{display:inline-flex;align-items:center;gap:8px}
+.mr-v3 .mr-evidence svg{width:15px;height:15px}
+.mr-v3 .mr-evidence-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:7px;background:var(--neon);color:#001318;font-size:12.5px;font-weight:700;letter-spacing:0;cursor:pointer}
+.mr-v3 .match-system-event{margin:10px 12px 4px;padding:10px 12px;border:1px solid rgba(0,229,255,.35);border-left:3px solid var(--neon);border-radius:9px;background:rgba(0,229,255,.04)}
+.mr-v3 .match-system-event>span{display:none}
+.mr-v3 .match-chat-message{display:grid;grid-template-columns:34px minmax(0,1fr);column-gap:10px;align-items:start;padding:5px 12px}
+.mr-v3 .match-chat-message>.avatar{grid-row:1/span 3;width:34px;height:34px}
+.mr-v3 .match-chat-message>:not(.avatar){grid-column:2}
+.mr-v3 .match-chat-message.side-creator>b{color:#2fe39a}
+.mr-v3 .match-chat-message.side-joiner>b{color:var(--neon)}
+.mr-v3 .match-chat-message.staff>b{color:#a98bff}
+.mr-v3 .match-chat-form{border-radius:999px;margin:10px 12px 12px;padding:5px 5px 5px 12px}
+.mr-v3 .mr-send{display:grid;place-items:center;width:36px;height:36px;min-height:36px!important;padding:0!important;border-radius:50%!important;flex:none}
+.mr-v3 .mr-send svg{width:16px;height:16px}
+/* Laptops: the right column drops under the teams when the room is narrow. */
+/* Laptops: same layout, tighter; the tile icons step aside so the eight tiles stay in one row. */
+@media (min-width:901px) and (max-width:1360px){
+  .mr-v3 .mr-board{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) minmax(230px,.95fr);gap:10px}
+  .mr.mr-v3 .mr-tile-icon{display:none}
+  .mr.mr-v3 .mr-details>.mr-tile{padding:7px 9px}
+  .mr.mr-v3 .mr-tile b{font-size:14px}
+  .mr-v3 .mr-board .mr-side{grid-row:2/span 2}
+}
+/* Phones (R14 today): stacked, Join Server first, chat under the room. */
+@media (max-width:900px){
+  .mr-v3 .mr-top.mr-hero{grid-template-columns:1fr auto}
+  .mr-v3 .mr-top .match-id{display:none}
+  .mr-v3 .mr-brand{font-size:17px}
+  .app-shell.mr-v3 .mr-details{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:6px}
+  .mr-v3 .mr-tile{min-height:46px;padding:6px 7px;gap:6px}
+  .mr-v3 .mr-tile-icon{display:none}
+  .mr-v3 .mr-tile small{font-size:9.5px}
+  .mr-v3 .mr-tile b{font-size:13px}
+  .mr-v3 .mr-board{grid-template-columns:minmax(0,1fr);grid-template-areas:"side" "steps" "a" "mid" "b" "note"}
+  .app-shell.mr-v3 .mr-progress li span{width:34px!important;height:34px!important}
+  .app-shell.mr-v3 .mr-progress::before,.app-shell.mr-v3 .mr-progress::after{top:16px!important}
+  .app-shell.mr-v3 .mr-progress li b{font-size:11.5px!important}
+  .mr-v3 .mr-bar-row{gap:8px}
+  .mr-v3 .mr-bar-row button,.mr-v3 .mr-bar-row .button,.mr-v3 .mr-bar-pill{min-height:44px;padding:0 14px;font-size:14px}
+  .mr-v3 .mr-chat{border-left:0;border-top:1px solid var(--hairline-2)}
+}
+.mr.mr-v3 .mr-top.mr-hero{display:grid!important}
+.mr.mr-v3 .mr-hero .match-id{position:static}
+.mr.mr-v3 .mr-details{display:grid!important}
+.mr.mr-v3 .mr-details>.mr-tile{min-height:54px;padding:8px 10px;gap:9px}
+.mr.mr-v3 .mr-tile-icon{width:24px;height:24px}
+.mr.mr-v3 .mr-tile-icon svg{width:20px;height:20px}
+.mr.mr-v3 .mr-tile-icon .pf-token-icon{--coin:20px}
+.mr.mr-v3 .mr-tile small{font-size:10.5px}
+.mr.mr-v3 .mr-tile b{font-size:15px}
+.mr-v3 .mr-title h1{text-transform:none}
+.mr-v3 .match-system-event{grid-template-columns:minmax(0,1fr) auto}
+.mr-v3 .match-chat-form .mr-attach,.mr-v3 .match-chat-form .sticker-picker>summary{width:32px;height:32px;border:0;background:none}
+.mr-v3 .match-chat-form input[name=message]{min-width:0;flex:1;border:0;background:none;padding:0 4px}
+.mr-v3 .match-chat-form{border:1px solid var(--hairline-2)}
+@media (max-width:900px){.mr.mr-v3 .mr-details>.mr-tile{min-height:46px;padding:6px 7px}.mr.mr-v3 .mr-tile b{font-size:13px}.mr.mr-v3 .mr-tile-icon{display:none}}
+@media (min-width:901px){
+  .mr-v3 .mr-board{grid-template-areas:"steps steps steps steps" "a mid b side" "note note note side" ". . . side";grid-template-rows:auto auto auto 1fr}
+  .mr-v3 .mr-board .mr-side{grid-row:2/-1}
+}
+.mr-v3 .match-chat-message,.mr-v3 .match-chat-message.mine{margin:0;max-width:none;justify-self:stretch;align-self:auto;background:none;border:0;box-shadow:none;border-radius:0;text-align:left}
+.mr-v3 .match-chat-message>b{font-size:13px}
+.mr-v3 .match-chat-message>p{margin:1px 0 0;font-size:13.5px}
+.mr-v3 .match-chat-message>small{grid-row:1;justify-self:end}
+.mr-v3 .mr-team>header small{white-space:nowrap}
+.mr-v3 .mr-result{font-size:12px;padding:4px 9px}
+.mr-v3 .mr-team .mr-playing-as{white-space:normal;flex-wrap:wrap}
+.mr.mr-v3 .mr-details>.mr-tile{grid-column:auto!important;width:auto!important;flex:none!important}
+.mr-v3 .match-chat-message>b{grid-row:1;grid-column:2;padding-right:56px}
+.mr-v3 .match-chat-message>small{grid-row:1;grid-column:2;justify-self:end;align-self:center}
+
+/* ===== Final review against the Elite Tokens references (October 2026): sizes and spacing ===== */
+/* Live Matches cards: compact like the reference (about 185px tall instead of 286px). */
+.lm-v2 .lm-card{gap:8px;padding:12px}
+.lm-v2 .lm-card .mc-title{font-size:15px}
+.lm-v2 .lm-card .mc-tags span{padding:2px 9px;font-size:11px}
+.lm-v2 .lm-card .mc-tiles{gap:6px}
+.lm-v2 .lm-card .mc-tile{padding:6px 9px;gap:2px;border-radius:8px}
+.lm-v2 .lm-card .mc-tile small,.lm-v2 .lm-card .mc-money small{font-size:10.5px}
+.lm-v2 .lm-card .mc-tile b{font-size:15px}
+.lm-v2 .lm-card .mc-tile b svg{width:14px;height:14px}
+.lm-v2 .lm-card .mc-money b{font-size:15px}
+.lm-v2 .lm-card .mc-join{min-height:30px;font-size:12px}
+/* Match room: compact centred info boxes with icon squares, a smaller title, 36px steps,
+   42px buttons, chat time next to the name. */
+.mr.mr-v3 .mr-details{display:flex!important;flex-wrap:wrap;justify-content:center;gap:8px}
+.mr.mr-v3 .mr-details>.mr-tile{flex:0 0 auto!important;min-height:48px;padding:6px 14px 6px 7px;gap:10px;border-radius:10px}
+.mr.mr-v3 .mr-tile-icon{display:grid;width:32px;height:32px;border-radius:8px;background:#1a1f2a!important;border:1px solid var(--hairline-2)!important}
+.mr.mr-v3 .mr-tile-icon svg{width:17px;height:17px}
+.mr.mr-v3 .mr-tile-icon .pf-token-icon{--coin:18px}
+.mr.mr-v3 .mr-tile.prize .mr-tile-icon{background:rgba(47,227,154,.12)!important;border-color:rgba(47,227,154,.35)!important}
+.mr.mr-v3 .mr-tile.share .mr-tile-icon{color:var(--neon)}
+.mr.mr-v3 .mr-tile.staff .mr-tile-icon{background:rgba(255,79,99,.14)!important;border-color:rgba(255,79,99,.35)!important}
+.mr.mr-v3 .mr-tile small{font-size:10px}
+.mr.mr-v3 .mr-tile b{font-size:14px}
+.mr-v3 .mr-title{gap:6px}
+.mr-v3 .mr-title h1{font-size:clamp(28px,2.6vw,36px)}
+.mr-v3 .mr-game-pill{padding:2px 12px;font-size:12.5px}
+.mr-v3 .mr-created{padding:4px 12px;font-size:12.5px}
+.app-shell.mr-v3 .mr-progress li span{width:36px!important;height:36px!important}
+.app-shell.mr-v3 .mr-progress::before,.app-shell.mr-v3 .mr-progress::after{top:17px!important}
+.app-shell.mr-v3 .mr-progress li span svg{width:16px;height:16px}
+.mr-v3 .mr-bar-row button,.mr-v3 .mr-bar-row .button,.mr-v3 .mr-bar-pill{min-height:42px;padding:0 22px;font-size:14px}
+.mr-v3 .match-chat-message{grid-template-columns:34px auto minmax(0,1fr)}
+.mr-v3 .match-chat-message>:not(.avatar){grid-column:2/-1}
+.mr-v3 .match-chat-message>b{grid-column:2;padding-right:0}
+.mr-v3 .match-chat-message>small{grid-column:3;justify-self:start;margin-left:8px}
+@media (min-width:901px) and (max-width:1360px){.mr.mr-v3 .mr-tile-icon{display:grid}.mr.mr-v3 .mr-details>.mr-tile{padding:5px 10px 5px 6px}}
+@media (max-width:900px){.mr.mr-v3 .mr-details{display:grid!important}.mr.mr-v3 .mr-tile-icon{display:none}}
+.lm-v2 .lm-card .mc-tags span{padding:1px 9px;line-height:1.45}
+.lm-v2 .lm-card .mc-tile{padding:5px 9px 6px;align-content:start;background:rgba(255,255,255,.035);border-color:transparent}
+.lm-v2 .lm-card .mc-tile small,.lm-v2 .lm-card .mc-money small{line-height:1.25;font-weight:600}
+.lm-v2 .lm-card .mc-tile b{line-height:1.3}
+.lm-v2 .lm-card .mc-bar{margin-top:3px}
+.lm-v2 .lm-card .mc-money span{gap:1px}
+.lm-v2 .lm-card .mc-money b{line-height:1.3}
+.lm-v2 .lm-card .mc-join{min-height:28px}
+@media (min-width:901px){.mr.mr-v3 .mr-details>.mr-tile .mr-tile-icon{display:grid}}
+.mr-v3 .match-chat-message>small:not(.avatar){grid-column:3;grid-row:1;justify-self:start;margin-left:8px}
+.mr-v3 .match-chat-message>b:not(.avatar){grid-column:2;grid-row:1}
+.mr-v3 .mr-side .mr-join-buttons{gap:8px}
+.mr-v3 .mr-side .mr-join-btn,.mr-v3 .mr-side .mr-join-copy{white-space:nowrap;font-size:14px;padding:0 12px;min-height:42px}
+.mr-v3 .mr-side .mr-join-why,.mr-v3 .mr-side .mr-join-help{font-size:12px}
+.mr-v3 .mr-status.card .notice-info,.mr-v3 .mr-status.card .success,.mr-v3 .mr-status.card .error{font-size:13px;line-height:1.45;padding:9px 11px}
+.mr-v3 .mr-status.card .proof-status span{font-size:12.5px;padding:7px 9px}
+.mr-v3 .mr-status.card .match-outcome-card b{font-size:18px}
+/* Phones: the right column is one row in the stack (never spans the steps and teams rows). */
+@media (max-width:900px){
+  .mr-v3 .mr-board .mr-side{grid-row:auto}
+  .mr.mr-v3 .mr-details>.mr-tile.share{grid-column:span 2!important}
+  .mr.mr-v3 .mr-details>.mr-tile.staff{grid-column:1/-1!important}
+}
