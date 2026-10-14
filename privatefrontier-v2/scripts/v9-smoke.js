@@ -48,6 +48,32 @@ function seed() {
   assert.equal(db.settings.platformFeePercent,10,'legacy settings cannot lower the required 10% platform fee');
 })();
 
+// Live Matches like the owner's picture (October 2026, choices L1-L11): one bar with region
+// buttons and drop-downs that keep each other's values, a Sort menu, picture cards.
+(function testLiveMatchesPictureLayout() {
+  const db = seed();
+  const [a,b,c,d] = db.users;
+  const mk=(u,entryCents,region)=>{const r=_test.createMatch(db,u,{mode:'1v1',region,ruleset:'Standard',firstTo:5,entryCents,platformPreference:'both',visibility:'public',spectatorVisible:'1'});assert.ok(r.match,JSON.stringify(r));return r.match;};
+  const low=mk(b,50,'EU'),high=mk(c,500,'NA'),mid=mk(d,100,'EU');
+  const order=(page,ids)=>ids.map(id=>page.indexOf('/matches/'+id+'"'));
+  const newest=v9html.matchesPage(db,a,'',{});
+  const [n1,n2,n3]=order(newest,[mid.id,high.id,low.id]);
+  assert.ok(n1>0&&n1<n2&&n2<n3,'newest first by default');
+  const [h1,h2,h3]=order(v9html.matchesPage(db,a,'',{sort:'high'}),[high.id,mid.id,low.id]);
+  assert.ok(h1>0&&h1<h2&&h2<h3,'Sort: Highest entry');
+  const [l1,l2,l3]=order(v9html.matchesPage(db,a,'',{sort:'low'}),[low.id,mid.id,high.id]);
+  assert.ok(l1>0&&l1<l2&&l2<l3,'Sort: Lowest entry');
+  const eu=v9html.matchesPage(db,a,'',{region:'EU',sort:'high'});
+  assert.ok(!eu.includes('/matches/'+high.id+'"')&&eu.includes('/matches/'+low.id+'"'),'region button filters');
+  assert.ok(/<a class="lm-pill on" href="[^"]*region=EU[^"]*">EU<\/a>/.test(eu),'the chosen region button is lit');
+  assert.ok(/href="\/matches\?tab=available&amp;game=&amp;mode=&amp;region=NA&amp;platform=&amp;entry=&amp;sort=high"|href="\/matches\?tab=available&game=&mode=&region=NA&platform=&entry=&sort=high"/.test(eu),'another region button keeps the Sort choice');
+  assert.ok(/<select name="sort" aria-label="Sort" data-autosubmit>/.test(eu)&&/<option value="high" selected>Sort: Highest entry<\/option>/.test(eu),'Sort is a drop-down that applies at once');
+  assert.ok(/<input type="hidden" name="region" value="EU">/.test(eu),'the drop-downs keep the region');
+  assert.ok(/class="lm-badge">PC \+ Mobile</.test(newest)&&/class="lm-game"/.test(newest)&&/First to 5/.test(newest),'cards: platform badge, Roblox icon, First to');
+  assert.ok(newest.includes('class="lm-bottom'),'recent opponents and last 5 sit together at the bottom');
+  _test.refund(db,low,'cleanup');_test.refund(db,high,'cleanup');_test.refund(db,mid,'cleanup');
+})();
+
 (function testTwoVsTwoEconomy() {
   const db = seed();
   const a = db.users.find(u=>u.id==='usr_1');
@@ -451,8 +477,10 @@ function seed() {
   assert.ok(output.indexOf('class="mr-main"') < output.indexOf('class="panel mr-chat"'),'chat has its own column after the main content');
   assert.ok(output.includes('Victory')&&output.includes('Defeat'),'team cards show Victory and Defeat');
   assert.ok(output.includes('class="rules-tabs"')&&output.includes('data-tab="game"')&&output.includes('data-tab="general"'),'rules panel has a game tab and a General tab');
-  assert.ok(output.includes('mr-fit')&&output.includes('class="panel mr-dock"'),'the match room fits one screen with host server, rules and staff tools in one tabbed panel');
-  assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('class="panel mr-dock"'),'teams come before the tabbed panel');
+  // Owner's picture (October 2026, choices R5/R8): host server and folded rules in a right column
+  // that comes first in the page, so on phones Join Server shows before the teams.
+  assert.ok(output.includes('mr-fit')&&output.includes('<aside class="mr-side">')&&output.includes('class="mr-fold mr-rules-fold"')&&!output.includes('class="panel mr-dock"'),'host server and folded rules sit in the right column');
+  assert.ok(output.indexOf('<aside class="mr-side">')<output.indexOf('class="mr-progress')&&output.indexOf('class="mr-progress')<output.indexOf('class="mr-teams"'),'right column, then the steps, then the teams');
   // Call staff: reasons are cards, not a native drop-down
   // Call staff is only there while the match is being played.
   assert.ok(!output.includes('id="callStaffDialog"'),'no Call staff after the match ended');
@@ -465,11 +493,15 @@ function seed() {
   assert.ok(/Double · [^<]*<span class="next-count">0\/2<\/span>/.test(output),'settled player has Double with a 0/2 counter');
   assert.ok(!output.includes('Double the stakes?')&&!output.includes('/offer"'),'no offer is sent any more');
   assert.ok(output.indexOf('class="mr-teams"')<output.indexOf('id="match-controls"'),'what to do now sits under the team cards');
-  // Elite-style layout (owner choices, October 2026): teams, then Host server / Rules, then the action bar.
-  assert.ok(output.indexOf('class="panel mr-dock"')<output.indexOf('class="mr-bar" id="match-controls"'),'Host server / Rules sit under the teams, the action bar comes last');
+  assert.ok(output.indexOf('class="mr-board"')<output.indexOf('class="mr-bar" id="match-controls"'),'the buttons come last');
+  // R11: something that needs this viewer (the result here) takes the VS spot between the teams.
+  assert.ok(/class="mr-team creator[^"]*"[\s\S]*class="panel mr-status mr-mid card"[\s\S]*class="mr-team joiner/.test(output),'the result card sits between the teams');
+  // R3: eight tiles, Share copies the link and Support is red; R12: Match Evidence Submit opens the chat upload.
+  assert.ok(/<small>SHARE<\/small><b>Copy Link<\/b>/.test(output)&&/class="mr-tile staff"[^>]*href="\/support\?match=/.test(output),'Share and Support tiles (Support opens a ticket once Call staff is not available)');
   assert.ok(/class="mr-bar" id="match-controls"[\s\S]*Rematch <span class="next-count">/.test(output),'Rematch and Double are in the action bar');
   assert.ok(!output.includes('class="match-state'),'the status pill left the header');
-  assert.ok(/class="mr-bar"[\s\S]*Vote cancel[\s\S]*data-open-dialog="callStaffDialog"/.test(liveOutput),'a live match has Vote cancel and Call staff in the action bar');
+  assert.ok(/class="mr-bar"[\s\S]*Vote cancel/.test(liveOutput)&&/class="mr-tile staff" type="button" data-open-dialog="callStaffDialog"/.test(liveOutput)&&!(()=>{const at=liveOutput.indexOf('id="match-controls"');return liveOutput.slice(at,liveOutput.indexOf('</section>',at)).includes('Call staff')})(),'a live match has Vote cancel in the buttons and Call staff as the red Support tile');
+  assert.ok(/<label class="mr-evidence-btn" for="mrEvidenceFiles"/.test(liveOutput)&&/<input type="file" id="mrEvidenceFiles"/.test(liveOutput),'Match Evidence Submit opens the chat upload');
   {
     // Waiting for an opponent: no big box; the countdown and Cancel are in the bar; the tip stays.
     const w=_test.createMatch(db,a,{mode:'1v1',region:'EU',ruleset:'Standard',firstTo:5,entryCents:100,platformPreference:'both',visibility:'public',spectatorVisible:'1'}).match;
@@ -478,7 +510,9 @@ function seed() {
     assert.ok(!/Your match is listed|come back automatically|WAITING FOR AN OPPONENT/i.test(page.replace(/Waiting for opponent/g,'')),'no big waiting box or explanation');
     assert.ok(/class="mr-bar" id="match-controls"[\s\S]*Waiting for opponent · closes in <span class="countdown"[\s\S]*>Cancel match</.test(page),'countdown and Cancel match are in the action bar');
     assert.ok(page.indexOf('pf-record-match')>0&&page.indexOf('pf-record-match')<page.indexOf('class="mr-teams"')&&page.indexOf('class="mr-details"')<page.indexOf('pf-record-match'),'the recording tip is a strip under the info chips');
-    assert.ok(/<li class=" current "><span>1<\/span><b>Waiting for opponent<\/b>/.test(page),'timeline step 1 says Waiting for opponent');
+    assert.ok(/<li class=" current "><span><svg[^]*?<\/svg><\/span><b>Waiting for opponent<\/b>/.test(page),'timeline step 1 says Waiting for opponent, with an icon');
+    assert.ok(/<div class="mr-seat-line">[^]*?Waiting for opponent…/.test(page)&&!page.includes('match-open-seat'),'the open seat is one thin line');
+    assert.ok(/class="mr-result host"/.test(page)&&/class="mr-result looking"/.test(page),'Host and Looking for player tags on the team cards');
     const other=v9html.matchPage(db,b,w,'');
     assert.ok(!/>Cancel match</.test(other)&&/form="matchJoinForm"/.test(other),'another player sees Join, never Cancel');
     _test.refund(db,w,'cleanup');

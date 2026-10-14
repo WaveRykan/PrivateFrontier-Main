@@ -395,7 +395,9 @@ async function page(who, pathname, expected = 200, check = null) {
     if (!cards.length || cards.some((h) => !/^\/wallet\?buy=1&amp;package=[\w-]+$/.test(h))) problems.push('every Shop Token package card links to its own package: ' + JSON.stringify(cards));
     // The match filters are named for screen readers, and the support form labels point at their fields.
     const m = await request('GET', '/matches', { who: 'player' });
-    for (const name of ['mode', 'region', 'platform']) if (!new RegExp('<select name="' + name + '" aria-label=').test(m.body)) problems.push('matches filter ' + name + ' has an accessible name');
+    for (const name of ['mode', 'platform', 'entry', 'sort']) if (!new RegExp('<select name="' + name + '" aria-label=').test(m.body)) problems.push('matches filter ' + name + ' has an accessible name');
+    // Region is a row of buttons like the owner's picture; the row is named for screen readers.
+    if (!/<div class="lm-regions" role="group" aria-label="Region">/.test(m.body)) problems.push('matches region buttons have an accessible name');
     const sup = await request('GET', '/support', { who: 'player' });
     for (const id of ['supportMatchLink', 'supportEvidence', 'supportDetails']) if (!sup.body.includes('for="' + id + '"') || !sup.body.includes('id="' + id + '"')) problems.push('support form label is tied to #' + id);
     // The opening fade: set for a normal load, never for a reload (lib/html.js layout()).

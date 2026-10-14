@@ -7466,3 +7466,190 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .lm-v2 .lm-dds{flex-wrap:nowrap;gap:6px}
 .lm-v2 .lm-bar .live-match-tabs a{padding:0 13px}
 .lm-v2 .lm-pill{padding:0 10px}
+
+/* ===== Match room like the owner's second picture (October 2026, choices R1-R14) ===== */
+/* R1: no left sidebar on the match page; the TokenBlox logo in the room leads back. */
+@media (min-width:901px){.app-body:has(.mr-v3) .sidebar{display:none}}
+.mr-v3 .mr-top.mr-hero{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:0;margin:0;background:none;border:0;box-shadow:none;min-height:0}
+.mr-v3 .mr-brand{display:inline-flex;align-items:center;gap:9px;justify-self:start;color:var(--ink,#fff);font-weight:800;font-size:21px;letter-spacing:.01em}
+.mr-v3 .mr-brand .pf-logo{width:30px;height:30px;flex:none}
+.mr-v3 .mr-brand .pf-logo img{width:100%;height:100%}
+.mr-v3 .mr-brand b{color:var(--neon)}
+.mr-v3 .mr-created{display:inline-flex;align-items:center;gap:9px;padding:6px 14px;border:1px solid var(--hairline-2);border-radius:10px;background:rgba(13,15,21,.8);color:var(--ink-3);font-size:13px}
+.mr-v3 .mr-created i{width:9px;height:9px;border-radius:50%;background:#2fe39a;box-shadow:0 0 8px #2fe39a}
+.mr-v3 .mr-created i.mr-dot-open{background:var(--neon);box-shadow:0 0 8px var(--neon)}
+.mr-v3 .mr-created i.mr-dot-done{background:#6b7280;box-shadow:none}
+.mr-v3 .mr-top .match-id{justify-self:end;font-size:12px;color:var(--ink-3)}
+.mr-v3 .mr-title{display:grid;justify-items:center;gap:8px;text-align:center}
+.mr-v3 .mr-title h1{margin:0;font-size:clamp(30px,3.6vw,48px);font-weight:900;line-height:1;letter-spacing:.005em}
+.mr-v3 .mr-game-pill{display:inline-flex;gap:6px;padding:4px 16px;border:1.5px solid var(--neon);border-radius:999px;background:var(--neon-soft);color:var(--neon);font-weight:600;font-size:13.5px}
+.mr-v3 .mr-game-pill a{color:inherit;text-decoration:underline}
+/* R3: eight tiles with icons; Prize green, Share cyan, Support red. */
+.app-shell.mr-v3 .mr-details{display:grid;grid-template-columns:minmax(0,.75fr) repeat(5,minmax(0,1fr)) minmax(0,1.1fr) minmax(0,1.25fr)!important;gap:8px}
+.mr-v3 .mr-tile{display:flex;align-items:center;gap:9px;min-height:54px;padding:8px 10px;border:1px solid var(--hairline-2);border-radius:10px;background:#10131a;color:inherit;font:inherit;text-align:left;min-width:0}
+.mr-v3 .mr-tile>span:last-child{min-width:0}
+.mr-v3 .mr-tile-icon{display:grid;place-items:center;width:24px;height:24px;flex:none;background:none!important;border:0!important;color:var(--ink,#fff)}
+.mr-v3 .mr-tile-icon svg{width:21px;height:21px}
+.mr-v3 .mr-tile small{display:block;font-size:10.5px;letter-spacing:.07em;color:var(--ink-3);font-weight:600;white-space:nowrap}
+.mr-v3 .mr-tile b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mr-v3 .mr-tile.prize{border-color:rgba(47,227,154,.45);background:linear-gradient(180deg,rgba(47,227,154,.09),#10131a)}
+.mr-v3 .mr-tile.prize b,.mr-v3 .mr-tile.prize .mr-tile-icon{color:#2fe39a}
+.mr-v3 .mr-tile.share{cursor:pointer}
+.mr-v3 .mr-tile.share b{color:var(--neon)}
+.mr-v3 .mr-tile.share:hover{border-color:var(--neon-line)}
+.mr-v3 .mr-tile.staff{border-color:rgba(255,79,99,.5);background:rgba(255,79,99,.1);cursor:pointer}
+.mr-v3 .mr-tile.staff b,.mr-v3 .mr-tile.staff .mr-tile-icon{color:#ff4f63}
+.mr-v3 .mr-tile.staff:hover{background:rgba(255,79,99,.16)}
+.mr-v3 .mr-tile.staff.is-called{cursor:default;opacity:.8}
+/* Board: right column first in the page (Join Server), placed with grid areas. */
+.mr-v3 .mr-board{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) minmax(250px,1.05fr);grid-template-areas:"steps steps steps steps" "a mid b side" "note note note side";gap:12px 14px;align-items:start}
+.mr-v3 .mr-board>.mr-teams{display:contents}
+.mr-v3 .mr-board .mr-progress{grid-area:steps}
+.mr-v3 .mr-board .mr-team.creator{grid-area:a}
+.mr-v3 .mr-board .mr-team.joiner{grid-area:b}
+.mr-v3 .mr-board .mr-mid{grid-area:mid}
+.mr-v3 .mr-board .mr-note{grid-area:note}
+.mr-v3 .mr-board .mr-side{grid-area:side;grid-row:2/span 2}
+/* R4: big step circles with icons and a glowing current step. */
+.app-shell.mr-v3 .mr-progress{margin:2px 0 4px;padding:0}
+.app-shell.mr-v3 .mr-progress::before,.app-shell.mr-v3 .mr-progress::after{top:20px!important;height:3px}
+.app-shell.mr-v3 .mr-progress li{gap:8px}
+.app-shell.mr-v3 .mr-progress li span{display:grid;place-items:center;width:42px!important;height:42px!important;border-width:2px!important}
+.app-shell.mr-v3 .mr-progress li span svg{width:18px;height:18px}
+.app-shell.mr-v3 .mr-progress li.done span{background:var(--neon);border-color:var(--neon);color:#001318}
+.app-shell.mr-v3 .mr-progress li.current span{color:var(--neon);border-color:var(--neon);box-shadow:0 0 0 5px rgba(0,229,255,.14),0 0 18px rgba(0,229,255,.45)!important}
+.app-shell.mr-v3 .mr-progress li b{font-size:13.5px!important;font-weight:600}
+.app-shell.mr-v3 .mr-progress li.done b,.app-shell.mr-v3 .mr-progress li.current b{color:var(--neon)}
+/* R6/R7: picture team cards and the thin open-seat line. */
+.mr-v3 .mr-team{display:grid;align-content:start;gap:0;padding:0;border:1.5px solid var(--hairline-2);border-radius:12px;background:#0e1016;min-width:0;overflow:hidden}
+.mr-v3 .mr-team.mine{border-color:rgba(0,229,255,.55)}
+.mr-v3 .mr-team>header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:1px solid var(--hairline);margin:0}
+.mr-v3 .mr-team>header>div{min-width:0}
+.mr-v3 .mr-team>header small{display:block;color:var(--neon);font-size:11px;font-weight:700;letter-spacing:.08em}
+.mr-v3 .mr-team>header b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mr-v3 .mr-result{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--hairline-2);border-radius:8px;background:#141823;font-size:12.5px;font-weight:600;white-space:nowrap}
+.mr-v3 .mr-result svg{width:14px;height:14px}
+.mr-v3 .mr-result.host{color:var(--neon);border-color:rgba(0,229,255,.4)}
+.mr-v3 .mr-team .mr-player{padding:12px 14px}
+.mr-v3 .mr-team .mr-player .avatar.md{width:52px;height:52px}
+.mr-v3 .mr-seat-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px;color:var(--ink-3)}
+.mr-v3 .mr-seat-line b{color:var(--ink-2);font-weight:600}
+.mr-v3 .mr-seat-line small{flex-basis:100%;font-size:12px}
+.mr-v3 .mr-seat-dot{width:30px;height:30px;border-radius:50%;border:1.5px dashed #4a5163;flex:none}
+/* R11: VS, or the card that needs this viewer, between the teams. */
+.mr-v3 .mr-vs{align-self:center;justify-self:center;padding:0 2px;font-size:24px;font-weight:900;font-style:italic;color:var(--neon);margin:0}
+.mr-v3 .mr-status.card{width:clamp(220px,20vw,300px);margin:0;padding:14px;border:1.5px solid rgba(0,229,255,.45);border-radius:12px;background:#0e1016;display:grid;gap:8px}
+.mr-v3 .mr-status.card h2{margin:0;font-size:17px}
+.mr-v3 .mr-status .match-explain{margin:0;font-size:13px;line-height:1.45;color:var(--ink-2)}
+.mr-v3 .mr-note{display:grid;gap:4px;padding:10px 14px;border:1px solid var(--hairline);border-radius:10px;background:rgba(14,16,22,.6)}
+.mr-v3 .mr-note h2{margin:0;font-size:15px}
+/* R8: Join Server and the host server first, rules folded. */
+.mr-v3 .mr-side{display:grid;gap:10px;align-content:start;padding:14px;border:1px solid var(--hairline-2);border-radius:12px;background:#0e1016;min-width:0}
+.mr-v3 .mr-side h3{margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+.mr-v3 .mr-side .mr-join-top{margin:0}
+.mr-v3 .mr-server{display:grid;gap:8px}
+.mr-v3 .mr-server .mr-host{padding:0;border:0;background:none}
+.mr-v3 .mr-server .mr-host-rule{font-size:12px;margin:0}
+.mr-v3 .mr-fold{border:1px solid var(--hairline);border-radius:10px;background:#141823}
+.mr-v3 .mr-fold>summary{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;cursor:pointer;font-weight:700;font-size:13.5px;text-transform:uppercase;letter-spacing:.04em;list-style:none}
+.mr-v3 .mr-fold>summary::-webkit-details-marker{display:none}
+.mr-v3 .mr-fold>summary::after{content:"";width:7px;height:7px;border-right:2px solid var(--ink-3);border-bottom:2px solid var(--ink-3);transform:rotate(45deg);margin-top:-3px}
+.mr-v3 .mr-fold[open]>summary::after{transform:rotate(-135deg);margin-top:3px}
+.mr-v3 .mr-fold>:not(summary){padding:0 12px 12px}
+/* R10: big centred buttons, no bar background; they stay at the bottom while the room scrolls. */
+.app-shell.mr-v3 .mr-bar{position:sticky;bottom:0;margin-top:auto;padding:12px 0 4px;background:linear-gradient(180deg,transparent,rgba(7,8,11,.92) 35%);border:0;box-shadow:none;z-index:3}
+.mr-v3 .mr-bar-row{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:12px}
+.mr-v3 .mr-bar-row>*{order:1;margin:0}
+.mr-v3 .mr-bar-row>.match-cancel-vote{order:0}
+.mr-v3 .mr-bar-row>.mr-bar-pill{order:2}
+.mr-v3 .mr-bar-row>form:has(.mr-leave),.mr-v3 .mr-bar-row>a.mr-leave{order:3}
+.mr-v3 .mr-bar-row button,.mr-v3 .mr-bar-row .button{min-height:48px;padding:0 26px;border-radius:9px;font-size:15px;font-weight:700}
+.mr-v3 .mr-bar-row .danger-outline,.mr-v3 .mr-bar-row .danger{background:#ff4f63!important;border-color:#ff4f63!important;color:#fff!important}
+.mr-v3 .mr-bar-row .danger-outline.voted{opacity:.7}
+.mr-v3 .mr-bar-row .mr-go{background:#2fe39a!important;border-color:#2fe39a!important;color:#00140c!important}
+.mr-v3 .mr-bar-row .ghost,.mr-v3 .mr-bar-row .mr-leave{background:#151923!important;border:1px solid var(--hairline-2)!important;color:var(--ink-2)!important}
+.mr-v3 .mr-bar-pill{display:inline-flex;align-items:center;gap:8px;min-height:48px;padding:0 18px;border:1px solid var(--hairline-2);border-radius:9px;background:#151923;color:var(--ink,#fff);font-weight:600;font-size:14px}
+/* R12/R13: chat like the picture, 280px wide. */
+@media (min-width:1100px) and (min-height:600px){
+  .app-shell.mr-v3{width:min(100% - 24px,1680px)!important}
+  .mr-v3>.mr-grid{grid-template-columns:minmax(0,1fr) 280px!important;gap:14px!important}
+}
+.mr-v3 .mr-chat{background:#0c0e13;border:0;border-left:1px solid var(--hairline-2);border-radius:0}
+.mr-v3 .mr-chat .panel-head{display:flex;align-items:center;gap:10px}
+.mr-v3 .mr-chat-title{flex:1;min-width:0;display:flex;align-items:center;gap:10px}
+.mr-v3 .mr-chat-title::before{content:"";width:3px;height:20px;border-radius:2px;background:var(--neon);flex:none}
+.mr-v3 .mr-chat-title h3{margin:0;font-size:18px;font-weight:800}
+.mr-v3 .mr-chat-title span{display:none}
+.mr-v3 .mr-chat-toggle{border:0;background:none}
+.mr-v3 .mr-evidence{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--hairline);color:var(--ink-3);font-size:12px;font-weight:600;letter-spacing:.1em}
+.mr-v3 .mr-evidence>span{display:inline-flex;align-items:center;gap:8px}
+.mr-v3 .mr-evidence svg{width:15px;height:15px}
+.mr-v3 .mr-evidence-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:7px;background:var(--neon);color:#001318;font-size:12.5px;font-weight:700;letter-spacing:0;cursor:pointer}
+.mr-v3 .match-system-event{margin:10px 12px 4px;padding:10px 12px;border:1px solid rgba(0,229,255,.35);border-left:3px solid var(--neon);border-radius:9px;background:rgba(0,229,255,.04)}
+.mr-v3 .match-system-event>span{display:none}
+.mr-v3 .match-chat-message{display:grid;grid-template-columns:34px minmax(0,1fr);column-gap:10px;align-items:start;padding:5px 12px}
+.mr-v3 .match-chat-message>.avatar{grid-row:1/span 3;width:34px;height:34px}
+.mr-v3 .match-chat-message>:not(.avatar){grid-column:2}
+.mr-v3 .match-chat-message.side-creator>b{color:#2fe39a}
+.mr-v3 .match-chat-message.side-joiner>b{color:var(--neon)}
+.mr-v3 .match-chat-message.staff>b{color:#a98bff}
+.mr-v3 .match-chat-form{border-radius:999px;margin:10px 12px 12px;padding:5px 5px 5px 12px}
+.mr-v3 .mr-send{display:grid;place-items:center;width:36px;height:36px;min-height:36px!important;padding:0!important;border-radius:50%!important;flex:none}
+.mr-v3 .mr-send svg{width:16px;height:16px}
+/* Laptops: the right column drops under the teams when the room is narrow. */
+/* Laptops: same layout, tighter; the tile icons step aside so the eight tiles stay in one row. */
+@media (min-width:901px) and (max-width:1360px){
+  .mr-v3 .mr-board{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) minmax(230px,.95fr);gap:10px}
+  .mr.mr-v3 .mr-tile-icon{display:none}
+  .mr.mr-v3 .mr-details>.mr-tile{padding:7px 9px}
+  .mr.mr-v3 .mr-tile b{font-size:14px}
+  .mr-v3 .mr-board .mr-side{grid-row:2/span 2}
+}
+/* Phones (R14 today): stacked, Join Server first, chat under the room. */
+@media (max-width:900px){
+  .mr-v3 .mr-top.mr-hero{grid-template-columns:1fr auto}
+  .mr-v3 .mr-top .match-id{display:none}
+  .mr-v3 .mr-brand{font-size:17px}
+  .app-shell.mr-v3 .mr-details{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:6px}
+  .mr-v3 .mr-tile{min-height:46px;padding:6px 7px;gap:6px}
+  .mr-v3 .mr-tile-icon{display:none}
+  .mr-v3 .mr-tile small{font-size:9.5px}
+  .mr-v3 .mr-tile b{font-size:13px}
+  .mr-v3 .mr-board{grid-template-columns:minmax(0,1fr);grid-template-areas:"side" "steps" "a" "mid" "b" "note"}
+  .mr-v3 .mr-status.card{width:auto}
+  .app-shell.mr-v3 .mr-progress li span{width:34px!important;height:34px!important}
+  .app-shell.mr-v3 .mr-progress::before,.app-shell.mr-v3 .mr-progress::after{top:16px!important}
+  .app-shell.mr-v3 .mr-progress li b{font-size:11.5px!important}
+  .mr-v3 .mr-bar-row{gap:8px}
+  .mr-v3 .mr-bar-row button,.mr-v3 .mr-bar-row .button,.mr-v3 .mr-bar-pill{min-height:44px;padding:0 14px;font-size:14px}
+  .mr-v3 .mr-chat{border-left:0;border-top:1px solid var(--hairline-2)}
+}
+.mr.mr-v3 .mr-top.mr-hero{display:grid!important}
+.mr.mr-v3 .mr-hero .match-id{position:static}
+.mr.mr-v3 .mr-details{display:grid!important}
+.mr.mr-v3 .mr-details>.mr-tile{min-height:54px;padding:8px 10px;gap:9px}
+.mr.mr-v3 .mr-tile-icon{width:24px;height:24px}
+.mr.mr-v3 .mr-tile-icon svg{width:20px;height:20px}
+.mr.mr-v3 .mr-tile-icon .pf-token-icon{--coin:20px}
+.mr.mr-v3 .mr-tile small{font-size:10.5px}
+.mr.mr-v3 .mr-tile b{font-size:15px}
+.mr-v3 .mr-title h1{text-transform:none}
+.mr-v3 .match-system-event{grid-template-columns:minmax(0,1fr) auto}
+.mr-v3 .match-chat-form .mr-attach,.mr-v3 .match-chat-form .sticker-picker>summary{width:32px;height:32px;border:0;background:none}
+.mr-v3 .match-chat-form input[name=message]{min-width:0;flex:1;border:0;background:none;padding:0 4px}
+.mr-v3 .match-chat-form{border:1px solid var(--hairline-2)}
+@media (max-width:900px){.mr.mr-v3 .mr-details>.mr-tile{min-height:46px;padding:6px 7px}.mr.mr-v3 .mr-tile b{font-size:13px}.mr.mr-v3 .mr-tile-icon{display:none}}
+@media (min-width:901px){
+  .mr-v3 .mr-board{grid-template-areas:"steps steps steps steps" "a mid b side" "note note note side" ". . . side";grid-template-rows:auto auto auto 1fr}
+  .mr-v3 .mr-board .mr-side{grid-row:2/-1}
+}
+.mr-v3 .match-chat-message,.mr-v3 .match-chat-message.mine{margin:0;max-width:none;justify-self:stretch;align-self:auto;background:none;border:0;box-shadow:none;border-radius:0;text-align:left}
+.mr-v3 .match-chat-message>b{font-size:13px}
+.mr-v3 .match-chat-message>p{margin:1px 0 0;font-size:13.5px}
+.mr-v3 .match-chat-message>small{grid-row:1;justify-self:end}
+.mr-v3 .mr-team>header small{white-space:nowrap}
+.mr-v3 .mr-result{font-size:12px;padding:4px 9px}
+.mr-v3 .mr-team .mr-playing-as{white-space:normal;flex-wrap:wrap}
+.mr.mr-v3 .mr-details>.mr-tile{grid-column:auto!important;width:auto!important;flex:none!important}
+.mr-v3 .match-chat-message>b{grid-row:1;grid-column:2;padding-right:56px}
+.mr-v3 .match-chat-message>small{grid-row:1;grid-column:2;justify-self:end;align-self:center}
