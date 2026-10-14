@@ -51,11 +51,15 @@ const { chromium, exe } = require('./browser')('opening fade check');
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       const on = motion === 'no-preference';
+      // Where a fade is expected, wait until it has started (up to 5 s) before the usual pause: on a
+      // slow CI runner the first frame, and so animationstart, can come later than 350 ms after load,
+      // and a late event would then be counted against the next step. The counts stay exact.
+      const settleFade = async (page) => { if (on) await page.waitForFunction(() => (window.__fades || []).length > 0, null, { timeout: 5000 }).catch(() => {}); await settle(page); };
       const say = (what, list) => (on ? what : what + ' (reduced motion)') + ': ' + JSON.stringify(list);
 
       // A page opened the normal way.
       await page.goto(base + '/matches', { waitUntil: 'load' });
-      await settle(page);
+      await settleFade(page);
       let f = await fades(page);
       expect(on ? f.length === 1 && /app-shell/.test(f[0]) : f.length === 0, say('normal page load should fade the page content once', f));
       // The content is in place and laid out from the start (the fade never holds it back).
@@ -65,7 +69,7 @@ const { chromium, exe } = require('./browser')('opening fade check');
       // Another page opened in place: fades once.
       await clickLink(page, '/history');
       await opened(page, '/history');
-      await settle(page);
+      await settleFade(page);
       f = await fades(page);
       expect(on ? f.length === 1 : f.length === 0, say('opening another page in place should fade it once', f));
 
@@ -101,7 +105,7 @@ const { chromium, exe } = require('./browser')('opening fade check');
       // The fade itself (owner request): 300 ms, an 8 px rise, a smooth ease-out curve.
       const timing = await page.evaluate(() => { const a = document.getElementById('tokenPop').getAnimations().find((x) => x.animationName === 'pfOpen'); if (!a) return null; const k = a.effect.getKeyframes(); return { duration: a.effect.getTiming().duration, from: k[0].translate, easing: getComputedStyle(document.getElementById('tokenPop')).animationTimingFunction }; });
       if (on) expect(timing && timing.duration === 300 && /^0px 8px$/.test(String(timing.from)) && /cubic-bezier\(0\.22, 1, 0\.36, 1\)/.test(timing.easing), 'the opening fade must be 300 ms with an 8 px rise and a smooth ease-out: ' + JSON.stringify(timing));
-      await settle(page);
+      await settleFade(page);
       f = await fades(page);
       expect(on ? f.length === 1 && f[0] === 'tokenPop' : f.length === 0, say('opening the Wallet pop-up should fade it once', f));
       for (const t of ['tip', 'redeem', 'buy']) { await page.click('#tokenPop [data-tab="' + t + '"]'); await settle(page, 150); }
@@ -115,14 +119,14 @@ const { chromium, exe } = require('./browser')('opening fade check');
       // Closed and opened again: fades again.
       await page.evaluate(() => document.getElementById('tokenPop').close());
       await page.click('[data-open-dialog="tokenPop"] >> visible=true');
-      await settle(page);
+      await settleFade(page);
       f = await fades(page);
       expect(on ? f.length === 1 : f.length === 0, say('reopening a closed pop-up should fade it again', f));
       await page.evaluate(() => document.getElementById('tokenPop').close());
 
       // The notifications menu fades as it opens.
       await page.click('details.notif-menu > summary');
-      await settle(page);
+      await settleFade(page);
       f = await fades(page);
       expect(on ? f.length === 1 && /notif-popover/.test(f[0]) : f.length === 0, say('opening the notifications menu should fade it once', f));
       await page.evaluate(() => { document.querySelector('details.notif-menu').open = false; });
@@ -142,11 +146,11 @@ const { chromium, exe } = require('./browser')('opening fade check');
       // The live match room, opened from the list (in place now): fades once, its tabs do not.
       if (ids.live1v1) {
         await page.goto(base + '/matches', { waitUntil: 'load' });
-        await settle(page);
+        await settleFade(page);
         await fades(page);
         await page.evaluate((id) => window.pfGo('/matches/' + id), ids.live1v1);
         await opened(page, '/matches/' + ids.live1v1);
-        await settle(page);
+        await settleFade(page);
         f = await fades(page);
         expect(on ? f.length === 1 : f.length === 0, say('opening the match room should fade it once', f));
         const dockTab = await page.$('.mr-dock [data-tab]:not(.active) >> visible=true');
