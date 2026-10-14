@@ -1,5 +1,6 @@
-// Appeals pages (lib/appeals.js has the rules): the appeal box on a finished match, Admin →
-// Appeals for staff, and the page a blocked or suspended player reaches from Discord sign-in.
+// Appeals pages (lib/appeals.js has the rules): the appeal box on a finished match and Admin →
+// Appeals → Match appeals. Ban appeals (Discord-server bans and blocked or suspended accounts) are
+// lib/banAppeals.js and lib/banAppealshtml.js (/appeal, /admin/ban-appeals).
 const base = require('./html');
 const roles = require('./roles');
 const appeals = require('./appeals');
@@ -56,41 +57,21 @@ function adminAppealsPage(db, user, session, message = '') {
       ${a.closeNote ? `<p class="muted">Closed by ${esc(at(db, a.closedBy))}: ${esc(a.closeNote)}</p>` : ''}
       ${review}${apply}</article>`;
   };
-  const banCard = ({ u, a, can }) => { const word = a.kind === 'suspension' ? 'suspension' : 'block'; return `<article class="panel appeal-card" id="${esc(a.id)}"><div class="appeal-head"><b>${a.kind === 'suspension' ? 'Suspension' : 'Block'} of <a href="/admin/players?q=${encodeURIComponent(u.username)}&open=${esc(u.id)}">@${esc(u.username)}</a></b><span class="pill">${esc(statusOf(a))}</span></div>
-      <p class="muted">${a.kind === 'suspension' ? 'Suspended' : 'Blocked'} ${t(a.banAt)}${a.bannedBy ? ' by ' + esc(at(db, a.bannedBy)) : ''}${a.until ? ' until ' + t(a.until) : ''}${a.banReason ? ' · reason: ' + esc(a.banReason) : ''} · appealed ${t(a.createdAt)}</p>
-      <blockquote>${esc(a.reason)}</blockquote>
-      ${a.reviewerId ? `<p><b>Reviewed by ${esc(at(db, a.reviewerId))}</b> ${t(a.reviewedAt)}<br>${esc(a.reviewNote || '')}</p>` : ''}
-      ${can ? `<form method="post" action="/admin/appeals/ban/${esc(u.id)}/${esc(a.id)}/decide" class="appeal-form"><label><span>Outcome</span><select name="verdict" required><option value="keep">Keep the ${word}</option><option value="lift">Lift the ${word}</option></select></label><label class="appeal-note"><span>Reason (the player sees it)</span><textarea name="note" minlength="10" maxlength="1000" rows="2" required></textarea></label><button class="primary small" type="submit">Save outcome</button></form>`
-      : a.status === 'open' ? `<p class="muted">${esc(appeals.banReviewProblem(db, user, u, a) || 'Another staff member reviews this appeal.')}</p>` : ''}</article>`; };
-  const matches = seeMatches ? list.filter((x) => x.kind === 'match') : [], bans = seeBans ? list.filter((x) => x.kind === 'ban') : [];
+  const matches = seeMatches ? list.filter((x) => x.kind === 'match') : [];
   const waiting = (xs) => xs.filter((x) => x.a.status === 'open' || (x.a.status === 'overturned' && !x.a.appliedAt && !x.a.closedAt));
   return base.layout({ title: 'Appeals · Staff', user, active: 'admin', body: `<main class="app-shell admin-shell appeals-page">${notice(message)}
-    <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Appeals</h1><p class="muted">Match appeals (48 hours after a staff decision) and block appeals (14 days after a block or suspension). A staff member who did not make the decision reviews each one; every outcome is recorded and sent to the player. An accepted match appeal is applied by the owner with a two-step code.</p></div></section>
+    <section class="page-head"><div><div class="eyebrow">${esc(base.staffEyebrow(user))}</div><h1>Appeals</h1><p class="muted">Match appeals (48 hours after a staff decision): a staff member who did not make the decision reviews each one; every outcome is recorded and sent to the players. An accepted match appeal is applied by the owner with a two-step code. Ban appeals (Discord-server bans and blocked or suspended accounts) are on the Ban appeals tab.</p></div></section>
     ${base.adminNav('appeals', db, user)}
+    ${appealTabs('match', seeMatches, seeBans)}
     ${seeMatches ? `<section class="appeals-section"><h3>Match appeals · ${waiting(matches).length} waiting</h3>${matches.slice(0, 100).map(matchCard).join('') || '<div class="empty">No match appeals.</div>'}</section>` : ''}
-    ${seeBans ? `<section class="appeals-section"><h3>Block and suspension appeals · ${waiting(bans).length} waiting</h3>${bans.slice(0, 100).map(banCard).join('') || '<div class="empty">No block or suspension appeals.</div>'}</section>` : ''}
   </main>` });
 }
 
-// The blocked or suspended player's page (from the one-time Discord sign-in link; no session).
-function banAppealPage(db, user, message = '') {
-  const b = user ? appeals.blockOf(user) : null;
-  const word = b?.kind === 'suspension' ? 'suspension' : 'block';
-  const body = !user
-    ? `<p class="muted">Blocked or suspended accounts can appeal once, within 14 days of the block or suspension. Sign in with Discord to open your appeal; the link from the sign-in works for 30 minutes.</p><a class="button primary" href="/login">Sign in with Discord</a>`
-    : !b ? `<p class="muted">This account is no longer blocked or suspended. Sign in with Discord to continue.</p><a class="button primary" href="/login">Sign in with Discord</a>`
-    : (() => {
-      const a = appeals.currentBanAppeal(user), problem = appeals.banAppealProblem(user, Date.now(), db);
-      const until = new Date(Date.parse(b.at) + appeals.BAN_APPEAL_MS).toISOString();
-      const past = appeals.banAppeals(user).filter((x) => x !== a && x.reviewedAt).pop();
-      return `<p class="muted">@${esc(user.username)} was ${b.kind === 'suspension' ? 'suspended' : 'blocked'} ${t(b.at)}${b.until ? ' until ' + t(b.until) : ''}${b.reason ? '. Reason: ' + esc(b.reason) : ''}.</p>
-        ${a ? `<div class="notice-info"><b>Your appeal: ${esc(statusOf(a))}</b><span>${a.reviewNote ? esc(a.reviewNote) : 'A staff member who did not ' + (b.kind === 'suspension' ? 'suspend' : 'block') + ' you reviews it. Sign in with Discord again later to see the outcome.'}</span></div>`
-          : problem ? `<p class="muted">${esc(problem)}</p>`
-          : `<form method="post" action="/ban-appeal" class="ban-appeal-form"><p class="muted">You can appeal once, until ${t(until)}. Staff who did not ${b.kind === 'suspension' ? 'suspend' : 'block'} you review it and the outcome is recorded.</p><label><span>Why the ${word} should be lifted</span><textarea name="reason" minlength="20" maxlength="2000" rows="4" required></textarea></label><button class="primary" type="submit">Send appeal</button></form>`}
-        ${past ? `<p class="muted">Earlier appeal: ${esc(statusOf(past))}. ${esc(past.reviewNote || '')}</p>` : ''}
-        <p class="tiny">A ${word} does not take away a legitimate balance: Real Money you won stays recorded.${b.kind === 'ban' ? ' The owner can pay it to your saved payout address. Ask in Discord support.' : ' You can withdraw it yourself once the suspension ends or is lifted.'}</p>`;
-    })();
-  return base.layout({ title: 'Appeal a ' + word, body: `<main class="access-shell"><section class="access-card banned-card">${notice(message)}<div class="private-badge danger-badge">ACCOUNT ${b?.kind === 'suspension' ? 'SUSPENDED' : 'BLOCKED'}</div><h2>Appeal a ${word}</h2>${body}</section></main>` });
+// Admin → Appeals tabs: match appeals here, ban appeals on /admin/ban-appeals (lib/banAppealshtml.js).
+function appealTabs(active, seeMatches, seeBans) {
+  if (!(seeMatches && seeBans)) return '';
+  const tab = (key, href, label) => `<a class="button ${active === key ? 'primary' : 'secondary'} small" href="${href}"${active === key ? ' aria-current="page"' : ''}>${label}</a>`;
+  return `<nav class="apl-tabs" aria-label="Appeals">${tab('match', '/admin/appeals', 'Match appeals')}${tab('ban', '/admin/ban-appeals', 'Ban appeals')}</nav>`;
 }
 
-module.exports = { matchAppealBox, adminAppealsPage, banAppealPage };
+module.exports = { matchAppealBox, adminAppealsPage, appealTabs };

@@ -37,6 +37,13 @@ const countries = require('../lib/countries');
 const sandbox = require('../lib/sandbox');
 const fa = require('../lib/financeAdmin');
 const appealRoutes = require('../lib/appealRoutes');
+// Ban appeals are one system, lib/banAppeals.js (owner decision, October 2026); these helpers file
+// and decide an account appeal the way /appeal and Admin → Appeals → Ban appeals do.
+const banAppeals = require('../lib/banAppeals');
+const banAppealViews = require('../lib/banAppealshtml');
+const fileBan = (db, u, statement) => banAppeals.create(db, { discordUserId: u.discordId, discordUsername: u.username, kind: 'website', statement, source: 'website' });
+const decideBan = (db, staff, a, verdict, reason) => banAppeals.decide(db, a, staff, { decision: verdict === 'lift' ? 'approved' : 'rejected', reason });
+const appealPage = (db, u) => banAppealViews.publicPage({ db, identity: { discordUserId: u.discordId, discordUsername: u.username } });
 const { _test } = v9;
 
 let checks = 0;
@@ -223,16 +230,16 @@ const spendAll = (db, p) => finance.debit(db, { userId: p.id, amountCents: bal(d
     let db = world();
     for (const s of [ADMIN, MOD, MOD2]) U(db, s).permissionOverrides = { grant: [], deny: ['suspend_ban'] };
     const p = U(db, D); Object.assign(p, { bannedAt: iso(DAY), bannedByUserId: OWNER.id });
-    ok(/cannot be appealed here/.test(appeals.fileBanAppeal(db, p, 'Please review this block, it was a mistake').error || '') && appeals.banAppeals(p).length === 0, 'only the owner may ban and the owner blocked: refused, nothing recorded');
-    const page = await call(appealRoutes, db, null, 'GET', '/ban-appeal', {}, { cookies: { pf_ban_appeal: appeals.issueAppealLink(p) } });
-    ok(page.status === 200 && /cannot be appealed here/.test(page.body) && !/name="reason"/.test(page.body), 'the appeal page says so instead of showing the form');
+    ok(/cannot be appealed here/.test(fileBan(db, p, 'Please review this block, it was a mistake').error || '') && banAppeals.list(db).length === 0, 'only the owner may ban and the owner blocked: refused, nothing recorded');
+    const page = appealPage(db, p);
+    ok(/cannot be appealed here/.test(page) && !/value="website"/.test(page), 'the appeal page says so instead of offering an account appeal');
     // The owner blocked an Admin: nobody else outranks an Admin.
     const t = U(db, ADMIN); Object.assign(t, { bannedAt: iso(DAY), bannedByUserId: OWNER.id });
-    ok(/cannot be appealed here/.test(appeals.fileBanAppeal(db, t, 'Please review this, I did not abuse any tools').error || ''), 'an owner-blocked Admin is told too');
+    ok(/cannot be appealed here/.test(fileBan(db, t, 'Please review this, I did not abuse any tools').error || ''), 'an owner-blocked Admin is told too');
     // A Moderator blocked a player and another Moderator may review: unchanged.
     db = world();
     const q = U(db, A); Object.assign(q, { bannedAt: iso(DAY), bannedByUserId: MOD.id });
-    ok(appeals.fileBanAppeal(db, q, 'It was my brother on my account, I can show proof').ok, 'an appeal someone can review is accepted as before');
+    ok(fileBan(db, q, 'It was my brother on my account, I can show proof').appeal, 'an appeal someone can review is accepted as before');
   });
 
   // Final settlement world: every player has $100 available and a verified USDT address (sandbox on).

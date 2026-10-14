@@ -27,6 +27,9 @@ const identity = require('./lib/identity');
 const roles = require('./lib/roles');
 const rolePreview = require('./lib/rolePreview');
 const onboarding = require('./lib/onboarding');
+const banAppeals = require('./lib/banAppeals');
+const appealHelpers = require('./lib/appeals');
+const banAppealViews = require('./lib/banAppealshtml');
 
 const PORT = Number(process.env.PORT || 3000);
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
@@ -205,7 +208,7 @@ function requireUser(req, res, db) {
   if (auth.user.bannedAt || auth.user.accountStanding === 'suspended') {
     const until = auth.user.standingExpiresAt ? ' until ' + new Date(auth.user.standingExpiresAt).toUTCString().replace(' GMT', ' UTC') : '';
     const why = auth.user.bannedAt ? (auth.user.banReason ? ' Reason: ' + auth.user.banReason : '') : (auth.user.standingReason ? ' Reason: ' + auth.user.standingReason : '');
-    send(res, 403, views.bannedPage((auth.user.bannedAt ? 'This account has been blocked by TokenBlox staff.' : 'This account is suspended' + until + '.') + why + ' You can appeal once within 14 days of the ' + (auth.user.bannedAt ? 'block' : 'suspension') + ': sign in with Discord again to open the appeal form.'));
+    send(res, 403, views.bannedPage((auth.user.bannedAt ? 'This account has been blocked by TokenBlox staff.' : 'This account is suspended' + until + '.') + why + ' You can appeal it on the appeal page (tokenblox.site/appeal): sign in with Discord there to open the appeal form.'));
     return null;
   }
   // New players finish account setup first (lib/onboarding.js). Setup, support, help and
@@ -404,6 +407,13 @@ function oauthNextCookie(value, maxAge = 600) {
   return `pf_oauth_next=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${value ? maxAge : 0}${secureFlag()}`;
 }
 
+// Ban appeals: Discord's client ID and secret plus the site's permanent key (signs the cookie).
+function appealKey() { return security.derivedKey('ban-appeal-identity-v1'); }
+function appealsConfigured() { return Boolean(DISCORD_CLIENT_ID && DISCORD_CLIENT_SECRET && appealKey()); }
+function appealCookie(value) {
+  return `pf_appeal=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/appeal; Max-Age=${value ? banAppeals.IDENTITY_MAX_AGE_S : 0}${secureFlag()}`;
+}
+
 function clearOauthStateCookie() {
   return oauthStateCookie('', 0);
 }
@@ -579,7 +589,8 @@ function supportBotView(db, request) {
 function botStaff(db, discordId, permission) {
   if (!/^\d{10,30}$/.test(String(discordId || ''))) return null;
   const u = (db.users || []).find((x) => x.discordId === String(discordId));
-  return u && !u.bannedAt && roles.can(db, u, permission) ? u : null;
+  // Blocked or suspended staff act through Discord no more than on the website.
+  return u && !u.bannedAt && !appealHelpers.blockOf(u) && roles.can(db, u, permission) ? u : null;
 }
 const BOT_STAFF_ONLY = 'This needs a TokenBlox staff account with the Support permission, linked to this Discord account. Discord roles alone do not give website permissions.';
 function createSupportMessage(request, data = {}) {
@@ -1686,6 +1697,41 @@ async function handler(req, res) {
       return sendJson(res, 200, { request: supportBotView(db, request) });
     }
 
+    // Ban appeals (lib/banAppeals.js). The website decides; TokenBlox Bot posts the review card in
+    // the staff review room, checks and lifts Discord bans, and copies the log to the logs channel.
+    if (req.method === 'GET' && pathname === '/api/bot/appeals/outbox') {
+      return sendJson(res, 200, { items: banAppeals.outbox(db) });
+    }
+    if (req.method === 'POST' && pathname === '/api/bot/appeals/create') {
+      const body = await parseJsonBody(req);
+      const made = banAppeals.create(db, { discordUserId: body.discordUserId, discordUsername: body.discordUsername, kind: body.kind, statement: body.statement, extra: body.extra, requestKey: body.requestKey, source: 'discord' });
+      if (made.error) return sendJson(res, 400, { message: made.error });
+      if (!made.repeated) saveDb(db);
+      return sendJson(res, 200, { ok: true, appeal: banAppeals.view(db, made.appeal) });
+    }
+    const appealBot = pathname.match(/^\/api\/bot\/appeals\/(apl_[a-f0-9]+)\/(link|delivered|ban-check|unban-result|decide)$/);
+    if (req.method === 'POST' && appealBot) {
+      const appeal = banAppeals.byId(db, appealBot[1]);
+      if (!appeal) return sendJson(res, 404, { message: 'Appeal not found.' });
+      const body = await parseJsonBody(req);
+      let result;
+      if (appealBot[2] === 'link') {
+        result = banAppeals.linkCard(appeal, body);
+        if (result.duplicate) return sendJson(res, 409, { message: result.error });
+      } else if (appealBot[2] === 'delivered') result = banAppeals.delivered(appeal, body);
+      else if (appealBot[2] === 'ban-check') result = banAppeals.recordBanCheck(db, appeal, { banned: body.banned === true, reason: body.reason, error: body.error, bannedByDiscordId: body.bannedByDiscordId });
+      else if (appealBot[2] === 'unban-result') result = banAppeals.recordUnban(db, appeal, { ok: body.ok === true, notBanned: body.notBanned === true, error: body.error });
+      else {
+        // A Discord user is staff here only through their linked TokenBlox account.
+        const staff = botStaff(db, body.reviewerDiscordId, 'suspend_ban');
+        if (!staff) return sendJson(res, 403, { message: 'This needs a TokenBlox staff account with the Suspend and ban permission, linked to this Discord account. Discord roles alone do not give website permissions.' });
+        result = banAppeals.decide(db, appeal, staff, { decision: body.decision, reason: body.reason, via: 'discord' });
+      }
+      if (result.error) return sendJson(res, 400, { message: result.error });
+      saveDb(db);
+      return sendJson(res, 200, { ok: true, appeal: banAppeals.view(db, appeal) });
+    }
+
     const stateDelivered = pathname.match(/^\/api\/bot\/support\/(sup_[a-f0-9]+)\/state-delivered$/);
     if (req.method === 'POST' && stateDelivered) {
       const request = db.supportRequests.find((r) => r.id === stateDelivered[1]);
@@ -1704,7 +1750,9 @@ async function handler(req, res) {
 
   // Discord sign-in stays reachable: the callback runs its own network-ban check, which lets
   // staff and the owner's first sign-in through and refuses everyone else.
-  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login' && pathname !== '/auth/discord' && pathname !== '/auth/discord/callback' && pathname !== '/ban-appeal') {
+  // Ban appeals (/appeal, its Discord sign-in and the old /ban-appeal address) stay reachable: a
+  // blocked account's network is blocked with it, and the appeal is the way back.
+  if (isIpBanned(db, requestIp) && !preAuth.user?.isAdmin && pathname !== '/login' && pathname !== '/auth/discord' && pathname !== '/auth/discord/callback' && pathname !== '/ban-appeal' && pathname !== '/auth/discord/appeal' && pathname !== '/appeal') {
     return send(res, 403, views.bannedPage('Access from this network has been blocked by TokenBlox staff.'));
   }
 
@@ -1777,6 +1825,31 @@ async function handler(req, res) {
     }));
   }
 
+  // Ban appeals (lib/banAppeals.js). Signing in here uses Discord's `identify` scope only and never
+  // makes a session: it sets a signed, one-hour appeal cookie that opens /appeal and nothing else,
+  // so people banned from the Discord server or the website can still appeal.
+  if (req.method === 'GET' && pathname === '/auth/discord/appeal') {
+    if (!appealsConfigured()) return redirect(res, '/appeal');
+    const state = 'appeal.' + crypto.randomBytes(24).toString('hex');
+    const authorize = new URL('https://discord.com/oauth2/authorize');
+    authorize.searchParams.set('response_type', 'code');
+    authorize.searchParams.set('client_id', DISCORD_CLIENT_ID);
+    authorize.searchParams.set('scope', 'identify');
+    authorize.searchParams.set('state', state);
+    authorize.searchParams.set('redirect_uri', DISCORD_REDIRECT_URI);
+    return redirect(res, authorize.toString(), { 'Set-Cookie': [oauthStateCookie(state), oauthNextCookie('')] });
+  }
+  if (pathname === '/appeal' && (req.method === 'GET' || req.method === 'POST')) {
+    const who = appealsConfigured() ? banAppeals.readIdentity(appealKey(), parseCookies(req).pf_appeal) : null;
+    if (req.method === 'GET') return send(res, 200, banAppealViews.publicPage({ db, identity: who, configured: appealsConfigured(), message: url.searchParams.get('msg') || '' }));
+    const body = await parseBody(req);
+    if (!who) return redirect(res, '/appeal?msg=' + encodeURIComponent('Your appeal sign-in expired. Sign in with Discord again; nothing was sent.'));
+    const made = banAppeals.create(db, { discordUserId: who.discordUserId, discordUsername: who.discordUsername, kind: body.kind, statement: body.statement, extra: body.extra, requestKey: body.requestKey, source: 'website' });
+    if (made.error) return redirect(res, '/appeal?msg=' + encodeURIComponent(made.error));
+    if (!made.repeated) saveDb(db);
+    return redirect(res, '/appeal?msg=' + encodeURIComponent('Your appeal was sent. Staff will review it and give a reason.'));
+  }
+
   if (req.method === 'GET' && pathname === '/auth/discord') {
     if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET || !DISCORD_GUILD_ID || (verifiedRoleRequired(db) && !DISCORD_VERIFIED_ROLE_ID)) {
       return redirect(res, '/login?message=' + encodeURIComponent('Discord login is not configured yet.'));
@@ -1808,6 +1881,22 @@ async function handler(req, res) {
       return refuse('Discord sign-in expired or could not be verified.', 'oauth_state_failed', 'medium');
     }
 
+    // A ban appeal sign-in (/auth/discord/appeal): Discord identity only, no session, no server
+    // membership needed (the state, and so the mode, comes from our own cookie).
+    if (expectedState.startsWith('appeal.')) {
+      const back = (message) => redirect(res, '/appeal' + (message ? '?msg=' + encodeURIComponent(message) : ''), { 'Set-Cookie': clearOauthStateCookie() });
+      if (!appealsConfigured()) return back('');
+      try {
+        const token = await exchangeDiscordCode(code);
+        const identity = await discordApi('/users/@me', token.access_token);
+        if (!identity || !/^\d{10,30}$/.test(String(identity.id || '')) || identity.bot || identity.system) return back('Discord sign-in failed. Please try again.');
+        const value = banAppeals.signIdentity(appealKey(), { discordUserId: identity.id, discordUsername: identity.username });
+        return redirect(res, '/appeal', { 'Set-Cookie': [clearOauthStateCookie(), appealCookie(value)] });
+      } catch {
+        return back('Discord could not be reached. Please try again.');
+      }
+    }
+
     try {
       const token = await exchangeDiscordCode(code);
       const identity = await discordApi('/users/@me', token.access_token);
@@ -1816,7 +1905,7 @@ async function handler(req, res) {
         member = await discordApi('/users/@me/guilds/' + encodeURIComponent(DISCORD_GUILD_ID) + '/member', token.access_token);
       } catch (err) {
         if (err.status === 404 || err.status === 403) {
-          return redirect(res, '/login?message=' + encodeURIComponent('You are not in the TokenBlox Discord server yet. Join the server in Step 1, then sign in again.'), { 'Set-Cookie': clearOauthStateCookie() });
+          return redirect(res, '/login?message=' + encodeURIComponent('You are not in the TokenBlox Discord server yet. Join the server in Step 1, then sign in again. Banned from the server? Appeal at /appeal.'), { 'Set-Cookie': clearOauthStateCookie() });
         }
         throw err;
       }
@@ -1838,11 +1927,12 @@ async function handler(req, res) {
       const block = require('./lib/appeals').blockOf(existing);
       if (block) {
         security.logEvent(db, { type: 'banned_signin', severity: 'info', ip: requestIp, userId: existing.id, detail: '@' + existing.username + ' tried to sign in while ' + (block.kind === 'ban' ? 'blocked' : 'suspended') + '.' });
-        // Owner decision (October 2026): a blocked or suspended player gets the appeal page
-        // (lib/appeals.js), through a one-time link that opens only that page. No session is created.
-        const appealToken = require('./lib/appeals').issueAppealLink(existing);
+        // Owner decision (October 2026): a blocked or suspended player goes to the one ban appeal
+        // page, /appeal (lib/banAppeals.js), signed in there by their Discord identity only. No
+        // session is created.
         saveDb(db);
-        return redirect(res, '/ban-appeal', { 'Set-Cookie': [clearOauthStateCookie(), 'pf_ban_appeal=' + appealToken + '; HttpOnly; SameSite=Lax; Path=/ban-appeal; Max-Age=' + Math.round(require('./lib/appeals').APPEAL_LINK_MS / 1000) + secureFlag()] });
+        const appealId = appealKey() ? banAppeals.signIdentity(appealKey(), { discordUserId: identity.id, discordUsername: identity.username }) : '';
+        return redirect(res, '/appeal', { 'Set-Cookie': [clearOauthStateCookie(), ...(appealId ? [appealCookie(appealId)] : [])] });
       }
       if (isIpBanned(db, requestIp) && !existing?.isAdmin && !ownerLink) {
         security.logEvent(db, { type: 'banned_network_signin', severity: 'medium', ip: requestIp, userId: existing?.id || null, detail: 'Sign-in from a blocked network' + (existing ? ' by @' + existing.username : ' (new Discord account ' + identity.id + ')') + '.' });
@@ -2614,6 +2704,22 @@ async function handler(req, res) {
   if (req.method === 'GET' && pathname === '/admin') {
     const auth = requirePermission(req, res, db, 'admin_panel'); if (!auth) return;
     return send(res, 200, adminViews.overviewPage(db, auth.user, url.searchParams.get('msg') || ''));
+  }
+
+  // Admin → Appeals → Ban appeals (lib/banAppeals.js): staff with Suspend and ban read and decide
+  // ban appeals. Match appeals stay on /admin/appeals (lib/appealRoutes.js).
+  if (req.method === 'GET' && pathname === '/admin/ban-appeals') {
+    const auth = requirePermission(req, res, db, 'suspend_ban'); if (!auth) return;
+    return send(res, 200, banAppealViews.adminPage(db, auth.user, { view: url.searchParams.get('view') === 'decided' ? 'decided' : 'pending', msg: url.searchParams.get('msg') || '' }));
+  }
+  const appealDecide = pathname.match(/^\/admin\/ban-appeals\/(apl_[a-f0-9]+)\/decide$/);
+  if (req.method === 'POST' && appealDecide) {
+    const auth = requirePermission(req, res, db, 'suspend_ban'); if (!auth) return;
+    const body = await parseBody(req);
+    const done = banAppeals.decide(db, banAppeals.byId(db, appealDecide[1]), auth.user, { decision: body.decision, reason: body.reason, via: 'website' });
+    if (done.error) return redirect(res, '/admin/ban-appeals?msg=' + encodeURIComponent(done.error) + '#' + appealDecide[1]);
+    saveDb(db);
+    return redirect(res, '/admin/ban-appeals?msg=' + encodeURIComponent('Appeal ' + done.appeal.status + '.' + (done.lifted.length ? ' ' + done.lifted.join(', ') + '.' : '')));
   }
 
   // Privacy requests: the owner removes a closed account's personal details (lib/moderation.js

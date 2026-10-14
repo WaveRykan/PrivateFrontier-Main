@@ -126,7 +126,7 @@ const api = {
     // while the website is down (restart in the middle), Discord first refuses the new threads,
     // then a "thread created" answer is lost; in the end each player has exactly one private
     // thread in the live tournament channel, without setting anything up again.
-    const LIVE = '1558381305996124212';
+    const LIVE = '1559462753742102618'; // the website's default tournaments channel (lib/discord.js DEFAULT_CHANNELS)
     i = await click('tbx:alerts:setup:' + t.id, 2);
     await poll();
     const oldThreads = [...discord.channels.values()].filter((c) => c.parentId === CH && !c.deleted);

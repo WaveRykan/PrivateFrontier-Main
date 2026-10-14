@@ -403,14 +403,17 @@ function retire(u, threadId, parentId, nowMs) {
 // Part of the Discord outbox: threads to create or remove, alerts to send, alerts to delete.
 function outboxPart(db, nowMs = Date.now()) {
   const s = D().settings(db);
-  const parentChannelId = s.mode === 'test' ? s.testChannelId : s.mode === 'live' ? s.tournamentChannelId : '';
+  // Live: the alerts channel when one is set (an Announcement Channel cannot hold private threads),
+  // else the tournaments channel.
+  const parentChannelId = s.mode === 'test' ? s.testChannelId : s.mode === 'live' ? (s.alertChannelId || s.tournamentChannelId) : '';
   const out = { threads: [], threadDeletes: [], alerts: [], alertDeletes: [] };
   let changed = false;
   if (!parentChannelId) return { ...out, changed };
   for (const u of db.users || []) {
     let a = u.discordAlerts;
     if (!u.discordId) continue;
-    // Test → Live: a working thread outside the live tournament channel moves there by itself.
+    // Test → Live (or a new alerts channel): a working thread outside the live alerts channel moves
+    // there by itself.
     // The player keeps alerts on (no new setup), and the old thread is removed, never reopened.
     if (a && s.mode === 'live' && a.status === 'active' && a.threadId && a.parentId && a.parentId !== parentChannelId) {
       retire(u, a.threadId, a.parentId, nowMs);

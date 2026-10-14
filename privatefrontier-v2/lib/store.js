@@ -30,6 +30,7 @@ function defaultDb() {
     announcements: [],
     bannedIps: [],
     giveaways: [],
+    banAppealCases: [],
     settings: {
       platformFeePercent: 10,
       // No free Tokens at sign-up (owner decision): every new account starts at 0.
@@ -90,7 +91,7 @@ const REQUEST_ONLY_USER_FIELDS = ['balanceCents', 'unreadNotificationsCount', 'u
 function normalizeDb(db) {
   const base = defaultDb();
   const oldSchema = Number(db.schemaVersion || 0);
-  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','giftCards','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps','giveaways']) {
+  for (const key of ['users','inviteCodes','matches','matchmakingQueue','matchOffers','tournaments','tournamentTemplates','teams','teamInvites','supportRequests','tokenPurchaseRequests','giftCards','ledger','sessions','adminActions','auditLog','notifications','referrals','playerMarkers','announcements','bannedIps','giveaways','banAppealCases']) {
     if (!Array.isArray(db[key])) db[key] = [];
   }
   db.settings = { ...base.settings, ...(db.settings || {}) };
@@ -442,6 +443,8 @@ function normalizeDb(db) {
   for (const g of db.settings.games) { g.id = String(g.id || '').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'game'; g.name = String(g.name || g.id); g.platform = String(g.platform || 'Roblox'); g.enabled = g.enabled !== false; }
   // Rules lists still equal to an older shipped default follow the current defaults (lib/rules.js).
   require('./rules').upgradeStoredRules(db);
+  // Discord announcement channels still equal to the old server's defaults move to the new ones.
+  require('./discord').moveOldDefaults(db);
   // The ready timer is 4 minutes (owner decision, October 2026); a stored 10 minutes was the old
   // built-in default, so it moves to 4. Any other value staff chose stays.
   if (db.settings && Number(db.settings.readyTimeoutSeconds) === 600) db.settings.readyTimeoutSeconds = 240;
