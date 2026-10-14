@@ -3390,7 +3390,14 @@ server.timeout = 60000;
 server.maxRequestsPerSocket = 1000;
 server.maxConnections = 4000;
 server.on('connection', (socket) => security.trackConnection(socket, 80));
-server.listen(PORT, '0.0.0.0', () => console.log(`TokenBlox V9 running on http://localhost:${PORT}`));
+// '::' takes IPv4 and IPv6: Railway's private network (the bot calling the website directly) can be
+// IPv6-only. IPv4 visitors then show as ::ffff:a.b.c.d, which security.normalizeIp strips. A host
+// without IPv6 falls back to IPv4 as before.
+const announce = () => console.log(`TokenBlox V9 running on http://localhost:${PORT}`);
+const ipv4Fallback = (err) => { if (err && ['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes(err.code)) return server.listen(PORT, '0.0.0.0', announce); throw err; };
+server.once('error', ipv4Fallback);
+server.once('listening', () => server.removeListener('error', ipv4Fallback));
+server.listen(PORT, '::', announce);
 // The versioned site files are read, gzipped and (on the thread pool) Brotli-compressed just after
 // start, so the first visitors already get the small copies (performance, October 2026).
 setImmediate(() => { for (const p of ['/styles.css', '/app.js']) try { const file = path.join(__dirname, STATIC_FILES[p].file); staticEntry(file, STATIC_FILES[p], fs.statSync(file)); } catch {} });
