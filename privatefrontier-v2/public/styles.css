@@ -7802,3 +7802,15 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
 .role-tag.role-tag::after{left:0;right:auto;width:750%;background-size:33.3333% 100%;background-repeat:repeat-x;background-position:0 0;animation-name:roleShineMove}
 @keyframes roleShineMove{0%{transform:translateX(-57.3333%)}60%,100%{transform:translateX(-9.3333%)}}
 @media(prefers-reduced-motion:reduce){.role-tag.role-tag::after{animation:none;transform:translateX(-33.3333%)}}
+/* perf:mobile (October 2026): the picture layouts of Live Matches and the match room had labels under
+   the 11 px floor, the Support tip dots were 8 px touch targets, and on a 360 px phone the room's
+   logo row (TokenBlox + Created …) stuck out sideways. Same look, just the floor and room to fit. */
+.lm-v2 .lm-badge{font-size:11px}
+.lm-v2 .lm-card .mc-tile small,.lm-v2 .lm-card .mc-money small{font-size:11px}
+.mr.mr-v3 .mr-tile small{font-size:11px}
+@media (pointer:coarse){.sp-tip-dots button{position:relative}.sp-tip-dots button::after{content:"";position:absolute;top:-12px;bottom:-12px;left:-3px;right:-3px}}
+@media (max-width:420px){
+  .mr.mr-v3 .mr-top.mr-hero{grid-template-columns:auto minmax(0,1fr)}
+  .mr-v3 .mr-created{justify-self:end;min-width:0;max-width:100%;padding:4px 10px;font-size:12px;white-space:normal;line-height:1.25}
+  .mr-v3 .mr-created time{white-space:normal}
+}

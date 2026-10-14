@@ -71,7 +71,7 @@ const check = (n, ok, text) => { checks++; if (!ok) problems.push(n + '. ' + tex
   tzShift = new Date().getTimezoneOffset() + 60;
   vm.runInContext('window.pfLocalize()', ctx);
   check(23, dtf > made, '[new] pfLocalize makes its formatters again when the time zone offset changes');
-  check(3, /\/app\.js\?v=48"/.test(src) && /\/styles\.css\?v=150"/.test(src), '[new] app.js version is 48 (cancelled page switches, sleeping join sound; stylesheet 150: role tag shine on the graphics side)');
+  check(3, /\/app\.js\?v=48"/.test(src) && /\/styles\.css\?v=151"/.test(src), '[new] app.js version is 48 (cancelled page switches, sleeping join sound; stylesheet 151: role tag shine on the graphics side)');
 }
 
 // ---------- Browser checks ----------
