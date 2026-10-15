@@ -1285,16 +1285,17 @@ async function page(who, pathname, expected = 200, check = null) {
     // something when opened are refused, so a hover never marks notifications read.
     const unreadBefore = JSON.parse(fs.readFileSync(dbFile, 'utf8')).notifications.filter((n) => n.userId === ids.vortex.id && !n.readAt).length;
     for (const p of ['/notifications', '/teams', '/matches?reset=1', '/logout'])
-      { const r = await request('GET', p, { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 503) problems.push('prefetching ' + p + ' must be refused: ' + r.status); }
+      { const r = await request('GET', p, { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 412) problems.push('prefetching ' + p + ' must be refused (412): ' + r.status); }
     if (JSON.parse(fs.readFileSync(dbFile, 'utf8')).notifications.filter((n) => n.userId === ids.vortex.id && !n.readAt).length !== unreadBefore) problems.push('a refused prefetch must not mark notifications read');
     { const r = await request('GET', '/shop?tab=titles', { who: 'player', headers: { 'sec-purpose': 'prefetch' } }); if (r.status !== 200) problems.push('a read-only page should prefetch: ' + r.status); }
     for (const p of ['/notifications', '/matches/' + 'mat_x'])
-      { const r = await request('GET', p, { who: 'player', headers: { 'x-pf-prefetch': '1' } }); if (r.status !== 503) problems.push('the site script may not load ' + p + ' ahead: ' + r.status); }
+      { const r = await request('GET', p, { who: 'player', headers: { 'x-pf-prefetch': '1' } }); if (r.status !== 412) problems.push('the site script may not load ' + p + ' ahead (412): ' + r.status); }
     // Release B: versioned site files are cached for a year, revalidated with an ETag and gzipped.
     {
-      const css = await request('GET', '/styles.css?v=1', { headers: { 'accept-encoding': 'gzip' } });
+      const cssV = require(path.join(__dirname, '..', 'lib', 'assets.js')).version('/styles.css');
+      const css = await request('GET', '/styles.css?v=' + cssV, { headers: { 'accept-encoding': 'gzip' } });
       if (!/immutable/.test(css.headers['cache-control'] || '') || css.headers['content-encoding'] !== 'gzip' || !css.headers.etag) problems.push('versioned stylesheet: ' + JSON.stringify([css.headers['cache-control'], css.headers['content-encoding'], css.headers.etag]));
-      const again = await request('GET', '/styles.css?v=1', { headers: { 'if-none-match': css.headers.etag } });
+      const again = await request('GET', '/styles.css?v=' + cssV, { headers: { 'if-none-match': css.headers.etag } });
       if (again.status !== 304) problems.push('an unchanged stylesheet should answer 304, got ' + again.status);
       // Every block in the stylesheet is closed: an unclosed @media once hid desktop styles (October 2026).
       { let depth = 0, low = 0; for (const ch of fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""')) { if (ch === '{') depth++; else if (ch === '}') low = Math.min(low, --depth); } if (depth !== 0 || low < 0) problems.push('styles.css braces do not balance (depth ' + depth + ')'); }
@@ -1302,7 +1303,9 @@ async function page(who, pathname, expected = 200, check = null) {
       if (/immutable/.test(plain.headers['cache-control'] || '') || plain.headers['content-encoding']) problems.push('an unversioned script keeps the short cache and plain body');
       const logo = await request('GET', '/brand/logo-256.png');
       if (logo.status !== 200 || Number(logo.headers['content-length']) > 120000) problems.push('the small logo is served: ' + logo.status + ' ' + logo.headers['content-length']);
-      await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('/brand/logo-256.png') && !r.body.includes('/brand/logo.png"'), 'pages use the small logo'));
+      const webp = await request('GET', '/brand/logo-144.webp');
+      if (webp.status !== 200 || !/image\/webp/.test(webp.headers['content-type'] || '') || Number(webp.headers['content-length']) > 20000) problems.push('the 144 px page logo is served: ' + webp.status + ' ' + webp.headers['content-length']);
+      await page('player', '/matches', 200, (r) => assert.ok(r.body.includes('src="/brand/logo-144.webp"') && !r.body.includes('/brand/logo.png"') && !r.body.includes('<img src="/brand/logo-256.png"'), 'pages use the 144 px logo'));
     }
     // Release B: the getting-started guide is for new players and is hidden with one click.
     {

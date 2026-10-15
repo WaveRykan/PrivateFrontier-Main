@@ -1829,12 +1829,42 @@ async function handle(ctx){
     if(changed)saveDb(db);
     const identity=require('./identity'),viewer=auth.user,hid=identity.hiddenIds(db,match,viewer),fileViewer=participant(match,viewer.id)||staffSeesMatches(db,viewer);
     const author=(uid)=>require('./store').userById(db,uid)||undefined; // the player index, not a scan per message (performance, October 2026)
+    const mask=identity.textMasker(db,match,viewer);
+    const mapEvent=e=>({id:e.id,type:e.type,text:mask(e.text),createdAt:e.createdAt});
+    const mapChat=m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(author(m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(author(m.userId)):null,content:mask(m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)});
+    // Events and chat only ever grow, so a position in each list is the cursor (performance, October
+    // 2026). ?ev=&ch= sends what came after those positions, ?before_ev=&before_ch= what came before
+    // them ("Load earlier"); with neither the newest 500 of each, as before. Nothing is removed, so
+    // every older message stays reachable. A possible opponent who is not allowed to watch gets the
+    // controls only (Join), and no counts.
+    const evAll=watcher?match.events||[]:[],chAll=watcher?match.chat||[]:[],q=url.searchParams;
+    const at=k=>{const v=q.get(k);if(v===null||v==='')return null;const n=Number(v);return Number.isSafeInteger(n)&&n>=0?n:-1};
+    // Changes when names may be shown differently (the match starts, a name changes, file access),
+    // so the page redraws the whole feed instead of keeping lines masked the old way.
+    const {feedWindow,viewKey}=require('./feedWindow');
+    const view=viewKey(match,hid,fileViewer,uid=>author(uid)?.username);
+    const base={id:match.id,evTotal:evAll.length,chTotal:chAll.length,view};
+    const bEv=at('before_ev'),bCh=at('before_ch');
+    if(bEv!==null||bCh!==null){
+      const limit=Math.min(500,Math.max(1,Number.parseInt(q.get('limit'),10)||200));
+      // Both lists end at the given positions (a missing or bad one: nothing more from that list)
+      // and are cut at the same moment, so the older block is one unbroken stretch of the match.
+      const endEv=bEv===null||bEv<0?0:Math.min(bEv,evAll.length),endCh=bCh===null||bCh<0?0:Math.min(bCh,chAll.length);
+      const w=feedWindow(evAll,chAll,{endEv,endCh,limit});
+      return sendJson(res,200,{...base,evFrom:w.evFrom,chFrom:w.chFrom,events:evAll.slice(w.evFrom,endEv).map(mapEvent),chat:chAll.slice(w.chFrom,endCh).map(mapChat)}),true;
+    }
+    const ev=at('ev'),ch=at('ch');
+    const reset=(ev!==null&&(ev<0||ev>evAll.length))||(ch!==null&&(ch<0||ch>chAll.length));
+    // No cursor (or a reset): the newest window, both lists cut at the same moment (feedWindow).
+    const newest=feedWindow(evAll,chAll);
+    const evFrom=ev===null||reset?newest.evFrom:ev,chFrom=ch===null||reset?newest.chFrom:ch;
     return sendJson(res,200,{
-      id:match.id,
+      ...base,
       controls:identity.liveControls(db,match,viewer),
-      // A possible opponent who is not allowed to watch gets the controls only (Join).
-      events:!watcher?[]:(match.events||[]).slice(-500).map(e=>({id:e.id,type:e.type,text:identity.maskText(db,match,viewer,e.text),createdAt:e.createdAt})),
-      chat:!watcher?[]:(match.chat||[]).slice(-500).map(m=>({id:m.id,userId:identity.maskId(db,match,viewer,m.userId),username:hid.has(m.userId)?identity.alias(match,m.userId,viewer):(author(m.userId)?.username||'Player'),hidden:hid.has(m.userId),role:m.staff&&!hid.has(m.userId)?require('./roles').roleOf(author(m.userId)):null,content:identity.maskText(db,match,viewer,m.content),attachments:fileViewer?publicAttachments(m.attachments):(m.attachments||[]).length?[{hidden:true}]:[],sticker:m.sticker||null,stickerArt:m.sticker?require('./stickers').stickerArt(m.sticker):null,createdAt:m.createdAt,staff:Boolean(m.staff)&&!hid.has(m.userId)}))
+      ...(reset?{reset:true}:{}),
+      evFrom,chFrom,
+      events:evAll.slice(evFrom,evFrom+500).map(mapEvent),
+      chat:chAll.slice(chFrom,chFrom+500).map(mapChat)
     }),true;
   }
 

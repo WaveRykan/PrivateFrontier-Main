@@ -264,5 +264,30 @@ function users(db, n, extra = {}) {
       assert.ok(!(d.securityEvents || []).some((e) => e.type === 'tick_job_failed'), 'one failure is not reported');
     } finally { box.cleanup(); }
   }
+
+  // 11. A presence mark ("last seen", heartbeat) waits for its own save (10 s) instead of making
+  // the 5-second background round save the whole database (performance, October 2026), and it is
+  // still saved.
+  {
+    const box = sandbox('pf-hard-tick2-');
+    try {
+      const { db, sessions } = seedInto(box.dir);
+      for (const s of db.sessions || []) s.presentAt = iso(10 * 60000); // so the heartbeat makes a mark
+      fs.writeFileSync(box.dbFile, JSON.stringify(db));
+      const p = port();
+      const server = await startServer(box.dir, p, {}, ['server.js']);
+      const req = client(p);
+      try {
+        // Past the first background round, which tidies the seeded data once and saves.
+        await sleep(7000);
+        const before = fs.statSync(box.dbFile).mtimeMs, started = Date.now();
+        assert.equal((await req('POST', '/session/presence', sessions.player, {}, { accept: 'application/json' })).status, 200);
+        await sleep(Math.max(0, 7500 - (Date.now() - started)));
+        assert.equal(fs.statSync(box.dbFile).mtimeMs, before, 'no whole-file save within 7.5 s of a presence mark');
+        await sleep(Math.max(0, 13000 - (Date.now() - started)));
+        assert.notEqual(fs.statSync(box.dbFile).mtimeMs, before, 'the mark is saved after its 10 s wait');
+      } finally { await stopServer(server); }
+    } finally { box.cleanup(); }
+  }
   console.log('TokenBlox hardening tests passed');
 })().catch((err) => { console.error(err); process.exit(1); });

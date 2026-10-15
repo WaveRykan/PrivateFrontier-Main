@@ -63,9 +63,23 @@ function alias(match, userId, viewer = null) {
 // Replaces every @username of a hidden player in a piece of text (match events, staff-call
 // banners, notification text) with @Opponent.
 function maskText(db, match, viewer, text) {
+  return textMasker(db, match, viewer)(text);
+}
+
+// maskText for many lines of one match and viewer: the names and pattern are built once, on the
+// first line that has an @ (performance, October 2026).
+function textMasker(db, match, viewer) {
+  let replace = null;
+  return (text) => {
+    const out = String(text ?? '');
+    if (!out.includes('@')) return out;
+    if (!replace) replace = maskPattern(db, match, viewer);
+    return replace(out);
+  };
+}
+
+function maskPattern(db, match, viewer) {
   const hidden = hiddenIds(db, match, viewer);
-  const out = String(text ?? '');
-  if (!out.includes('@')) return out;
   // Events keep the name a player had when they were written. Earlier names of the match's
   // players become their current username (their Roblox username), and hidden players become
   // "Opponent", in one pass.
@@ -81,9 +95,9 @@ function maskText(db, match, viewer, text) {
       if (k && (!had || (had !== u && at(u) < at(had)))) byName.set(k, u);
     }
   }
-  if (!byName.size) return out;
-  const pattern = [...byName.keys()].sort((x, y) => y.length - x.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  return out.replace(new RegExp('@(' + pattern + ')(?![A-Za-z0-9_])', 'gi'), (whole, name) => {
+  if (!byName.size) return (out) => out;
+  const pattern = new RegExp('@(' + [...byName.keys()].sort((x, y) => y.length - x.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![A-Za-z0-9_])', 'gi');
+  return (out) => out.replace(pattern, (whole, name) => {
     const u = byName.get(name.toLowerCase());
     if (!u) return whole;
     return '@' + (hidden.has(u.id) ? alias(match, u.id, viewer) : u.username);
@@ -132,4 +146,4 @@ function liveControls(db, match, viewer) {
   };
 }
 
-module.exports = { liveControls, canSeeServerLink, hidingEnabled, hiddenMatch, hiddenIds, isHidden, alias, maskText, maskId, sidePlayers };
+module.exports = { liveControls, canSeeServerLink, hidingEnabled, hiddenMatch, hiddenIds, isHidden, alias, maskText, textMasker, maskId, sidePlayers };

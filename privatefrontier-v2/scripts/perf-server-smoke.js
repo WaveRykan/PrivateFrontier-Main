@@ -210,6 +210,45 @@ function oldMaskText(identity, db, match, viewer, text) {
     e = run({ hidden: true }); e.tick(); e.fire('pf:leave'); e.doc.hidden = false; e.fire('visibilitychange'); assert.equal(e.reloads, 0, 'leaving the page while waiting stops the reload');
   });
 
+  await check('[new] Admin → Analytics "All time" with 200,000 ledger entries starts at the oldest entry (no call-stack overflow)', () => {
+    const analytics = lib('analytics.js');
+    const big = store.normalizeDb(store.defaultDb()), t0 = Date.parse('2025-01-01T00:00:00Z');
+    for (let i = 0; i < 200000; i++) big.ledger.push({ id: 'l' + i, userId: 'u1', type: 'adjustment', amountCents: 1, createdAt: new Date(t0 + i * 60000).toISOString() });
+    const s = analytics.series(big, { from: 0, to: Date.now() });
+    assert.equal(s.keys[0], '2025-01');
+  });
+
+  await check('[new] feed windows cut events and chat at the same moment: pages of "Load earlier" join up with no gap and in time order', () => {
+    const { feedWindow } = lib('feedWindow.js');
+    const iso = (ms) => new Date(Date.parse('2026-01-01T00:00:00Z') + ms * 1000).toISOString();
+    for (const [name, events, chat] of [
+      // A long chat after a few early events: the early events must not sit next to message 100.
+      ['few early events', Array.from({ length: 5 }, (_, i) => ({ id: 'e' + i, createdAt: iso(i) })), Array.from({ length: 1300 }, (_, i) => ({ id: 'c' + i, createdAt: iso(10 + i) }))],
+      // Events and chat interleaved, both long.
+      ['interleaved', Array.from({ length: 900 }, (_, i) => ({ id: 'e' + i, createdAt: iso(3 * i) })), Array.from({ length: 1700 }, (_, i) => ({ id: 'c' + i, createdAt: iso(1 + 2 * i) }))]
+    ]) {
+      const seen = [];
+      let w = feedWindow(events, chat), endEv = events.length, endCh = chat.length, rounds = 0;
+      const take = (from) => [...events.slice(from.evFrom, endEv), ...chat.slice(from.chFrom, endCh)].sort((x, y) => x.createdAt.localeCompare(y.createdAt));
+      for (;;) {
+        const page = take(w);
+        assert.ok(page.length > 0 || (!endEv && !endCh), name + ': every round brings something');
+        if (seen.length && page.length) assert.ok(page[page.length - 1].createdAt <= seen[0].createdAt, name + ': an older page ends before the newer one starts');
+        seen.unshift(...page);
+        endEv = w.evFrom; endCh = w.chFrom;
+        if (!endEv && !endCh) break;
+        w = feedWindow(events, chat, { endEv, endCh, limit: 200 });
+        assert.ok(++rounds < 100, name + ': ends');
+      }
+      assert.equal(seen.length, events.length + chat.length, name + ': nothing missing, nothing twice');
+      assert.equal(new Set(seen.map((x) => x.id)).size, seen.length, name + ': no duplicates');
+      for (let i = 1; i < seen.length; i++) assert.ok(seen[i - 1].createdAt <= seen[i].createdAt, name + ': in time order at ' + i);
+    }
+    // The newest window of the first case shows no early events next to later chat.
+    const ev5 = Array.from({ length: 5 }, (_, i) => ({ createdAt: iso(i) })), ch600 = Array.from({ length: 600 }, (_, i) => ({ createdAt: iso(10 + i) }));
+    assert.deepEqual(feedWindow(ev5, ch600), { evFrom: 5, chFrom: 100 });
+  });
+
   // The rest asks the running server (same data).
   const port = H.randomPort();
   const server = await H.startServer(box.dir, port, { TOKENBLOX_SANDBOX: '1', PF_TEST_NO_COOLDOWNS: '1', LEDGER_SECRET: process.env.LEDGER_SECRET });
@@ -256,6 +295,25 @@ function oldMaskText(identity, db, match, viewer, text) {
       assert.deepEqual(r2.chat.map((x) => [x.username, x.hidden, x.content]), hm.chat.map((x) => [x.userId === d.id ? 'Opponent' : c.username, x.userId === d.id, oldMaskText(identity, db, hm, viewer, x.content)]));
       assert.deepEqual(r2.events.map((x) => x.text), hm.events.map((x) => oldMaskText(identity, db, hm, viewer, x.text)));
       assert.ok(r2.chat.every((x) => !x.content.includes(d.username)), 'the hidden opponent stays hidden');
+    });
+
+    await check('[new] live poll cursors: only what is new, "Load earlier", and a full reset when the lists do not match', async () => {
+      const live = async (q) => JSON.parse((await req('GET', '/matches/' + m1.id + '/live' + q, tokens[USERS - 1])).body);
+      const all = await live('');
+      assert.equal(all.chTotal, 60); assert.equal(all.chFrom, 0); assert.equal(all.evTotal, all.events.length); assert.equal(all.evFrom, 0);
+      const none = await live('?ev=' + all.evTotal + '&ch=60');
+      assert.deepEqual([none.events, none.chat, none.reset], [[], [], undefined], 'nothing new: empty lists');
+      assert.deepEqual(none.controls, all.controls); assert.equal(none.view, all.view);
+      const tail = await live('?ev=' + all.evTotal + '&ch=50');
+      assert.deepEqual(tail.chat, all.chat.slice(50)); assert.equal(tail.chFrom, 50);
+      for (const bad of ['?ch=61', '?ch=abc', '?ch=-1', '?ev=' + (all.evTotal + 1) + '&ch=0']) {
+        const r = await live(bad);
+        assert.equal(r.reset, true, bad); assert.deepEqual(r.chat, all.chat, bad); assert.deepEqual(r.events, all.events, bad);
+      }
+      const older = await live('?before_ch=60&limit=20');
+      assert.deepEqual(older.chat, all.chat.slice(40)); assert.equal(older.chFrom, 40); assert.deepEqual(older.events, []); assert.equal(older.controls, undefined);
+      const first = await live('?before_ch=10&limit=20');
+      assert.deepEqual(first.chat, all.chat.slice(0, 10)); assert.equal(first.chFrom, 0);
     });
   } finally { await H.stopServer(server); }
 

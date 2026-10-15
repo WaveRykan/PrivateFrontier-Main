@@ -1393,6 +1393,14 @@ async function syncDiscordNames() {
 
 // Important website notifications are also sent as Discord DMs. Players who closed their
 // DMs are reported back once, so the website stops offering that notification.
+// A DM that went out is written down (sent.json) before the website is told, so a lost
+// "delivered" answer (website restarting or busy) is only repeated, never the DM itself. A
+// passing Discord error (outage, rate limit) is tried again on the next poll, up to
+// DM_SEND_TRIES times within the website's offer window; only a closed DM or an unknown
+// account stops it at once (bug audit, October 2026).
+const DM_SEND_TRIES = 5;
+const DM_PERMANENT = { 50007: 'dms_closed', 10013: 'unknown_user' };
+const dmFailures = new Map();
 let dmSyncBusy = false;
 async function syncNotificationDms() {
   if (!api.enabled || dmSyncBusy) return;
@@ -1400,17 +1408,33 @@ async function syncNotificationDms() {
   try {
     const outbox = await api.notificationOutbox();
     for (const item of outbox.notifications || []) {
-      try {
-        const user = await client.users.fetch(item.discordUserId);
-        const link = /^https?:\/\//i.test(WEBSITE_URL) ? WEBSITE_URL + (item.href || '/notifications') : '';
-        await user.send({
-          embeds: [embed(truncate(item.title || 'TokenBlox', 240), truncate(item.message || '', 1800) || 'Open TokenBlox for details.', COLORS.navy)],
-          components: link ? [websiteButton(link, 'Open on TokenBlox')].filter(Boolean) : []
-        });
-        await api.notificationDm(item.id, true).catch(() => {});
-      } catch (err) {
-        await api.notificationDm(item.id, false, err?.code === 50007 ? 'dms_closed' : String(err?.message || 'send failed').slice(0, 100)).catch(() => {});
+      let sent = false;
+      try { sent = Boolean(sentLog.get('dms', item.id)); } catch {}
+      if (!sent) {
+        try {
+          const user = await client.users.fetch(item.discordUserId);
+          const link = /^https?:\/\//i.test(WEBSITE_URL) ? WEBSITE_URL + (item.href || '/notifications') : '';
+          await user.send({
+            embeds: [embed(truncate(item.title || 'TokenBlox', 240), truncate(item.message || '', 1800) || 'Open TokenBlox for details.', COLORS.navy)],
+            components: link ? [websiteButton(link, 'Open on TokenBlox')].filter(Boolean) : []
+          });
+        } catch (err) {
+          const tries = (dmFailures.get(item.id) || 0) + 1;
+          const permanent = DM_PERMANENT[err?.code];
+          if (permanent || tries >= DM_SEND_TRIES) {
+            dmFailures.delete(item.id);
+            await api.notificationDm(item.id, false, permanent || String(err?.message || 'send failed').slice(0, 100)).catch(() => {});
+          } else {
+            dmFailures.set(item.id, tries);
+            if (dmFailures.size > 1000) dmFailures.delete(dmFailures.keys().next().value);
+            console.warn('[notification dm] will retry', item.id, err?.code || '', String(err?.message || err).slice(0, 120));
+          }
+          continue;
+        }
+        dmFailures.delete(item.id);
+        try { sentLog.remember('dms', item.id); } catch (err) { console.error('[notification dm] could not record a sent DM', err?.message || err); }
       }
+      await api.notificationDm(item.id, true).then(() => { try { sentLog.forget('dms', item.id); } catch {} }).catch(() => {});
     }
   } catch (err) {
     // Website unreachable: try again on the next tick.

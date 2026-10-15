@@ -108,16 +108,19 @@ const ALL = { 'accept-encoding': 'gzip, deflate, br, zstd' };
   try {
     const want = Buffer.from(OUT);
     const appJs = fs.readFileSync(path.join(APP, 'public', 'app.js'));
+    // The versions the pages link, made from the files' content (lib/assets.js in the sandbox copy).
+    const assets = require(path.join(box.dir, 'lib', 'assets.js'));
+    const CSS_V = assets.version('/styles.css'), JS_V = assets.version('/app.js');
     // Warmed at start: br is ready within a few seconds without any request asking for it first.
-    let br; for (let i = 0; i < 50; i++) { br = await get(port, '/styles.css?v=144', ALL); if (br.headers['content-encoding'] === 'br') break; await wait(200); }
+    let br; for (let i = 0; i < 50; i++) { br = await get(port, '/styles.css?v=' + CSS_V, ALL); if (br.headers['content-encoding'] === 'br') break; await wait(200); }
     check('a browser that accepts br gets the Brotli stylesheet', () => {
       assert.equal(br.status, 200); assert.equal(br.headers['content-encoding'], 'br');
       assert.ok(decode(br).equals(want), 'br body is the stripped stylesheet');
       assert.equal(Number(br.headers['content-length']), br.raw.length);
       assert.equal(br.headers['cache-control'], 'public,max-age=31536000,immutable'); assert.equal(br.headers.vary, 'Accept-Encoding');
     });
-    const gz = await get(port, '/styles.css?v=144', { 'accept-encoding': 'gzip, deflate' });
-    const plain = await get(port, '/styles.css?v=144');
+    const gz = await get(port, '/styles.css?v=' + CSS_V, { 'accept-encoding': 'gzip, deflate' });
+    const plain = await get(port, '/styles.css?v=' + CSS_V);
     check('gzip and plain answers carry the same stripped body', () => {
       assert.equal(gz.headers['content-encoding'], 'gzip'); assert.ok(decode(gz).equals(want));
       assert.equal(plain.headers['content-encoding'], undefined); assert.ok(plain.raw.equals(want));
@@ -128,16 +131,16 @@ const ALL = { 'accept-encoding': 'gzip, deflate, br, zstd' };
       assert.equal(br.headers.etag, etagOf(want)); assert.equal(gz.headers.etag, br.headers.etag); assert.equal(plain.headers.etag, br.headers.etag);
     });
     const n304 = [];
-    for (const h of [ALL, { 'accept-encoding': 'gzip' }, {}]) n304.push(await get(port, '/styles.css?v=144', { ...h, 'if-none-match': br.headers.etag }));
+    for (const h of [ALL, { 'accept-encoding': 'gzip' }, {}]) n304.push(await get(port, '/styles.css?v=' + CSS_V, { ...h, 'if-none-match': br.headers.etag }));
     check('If-None-Match answers 304 for br, gzip and plain, with no body or encoding', () => {
       for (const r of n304) { assert.equal(r.status, 304); assert.equal(r.raw.length, 0); assert.equal(r.headers['content-encoding'], undefined); assert.equal(r.headers.etag, br.headers.etag); assert.equal(r.headers.vary, 'Accept-Encoding'); assert.match(r.headers['cache-control'], /immutable/); }
     });
-    const stale = await get(port, '/styles.css?v=144', { ...ALL, 'if-none-match': '"something-else"' });
+    const stale = await get(port, '/styles.css?v=' + CSS_V, { ...ALL, 'if-none-match': '"something-else"' });
     check('a different ETag gets the full answer', () => assert.equal(stale.status, 200));
-    const head = await get(port, '/styles.css?v=144', ALL, 'HEAD');
+    const head = await get(port, '/styles.css?v=' + CSS_V, ALL, 'HEAD');
     check('HEAD gives the headers and no body', () => { assert.equal(head.status, 200); assert.equal(head.headers['content-encoding'], 'br'); assert.equal(Number(head.headers['content-length']), br.raw.length); assert.equal(head.raw.length, 0); });
-    let jsBr; for (let i = 0; i < 25; i++) { jsBr = await get(port, '/app.js?v=45', ALL); if (jsBr.headers['content-encoding'] === 'br') break; await wait(200); }
-    const jsGz = await get(port, '/app.js?v=45', { 'accept-encoding': 'gzip' });
+    let jsBr; for (let i = 0; i < 25; i++) { jsBr = await get(port, '/app.js?v=' + JS_V, ALL); if (jsBr.headers['content-encoding'] === 'br') break; await wait(200); }
+    const jsGz = await get(port, '/app.js?v=' + JS_V, { 'accept-encoding': 'gzip' });
     const jsUnv = await get(port, '/app.js', ALL);
     check('the site script: br and gzip decode to the file byte for byte, same ETag', () => {
       assert.equal(jsBr.headers['content-encoding'], 'br'); assert.ok(decode(jsBr).equals(appJs)); assert.ok(decode(jsGz).equals(appJs));
@@ -151,6 +154,24 @@ const ALL = { 'accept-encoding': 'gzip, deflate, br, zstd' };
       for (const r of [font, logo]) { assert.equal(r.status, 200); assert.equal(r.headers['content-encoding'], undefined); assert.equal(r.headers.vary, undefined); assert.equal(r.headers['cache-control'], 'public,max-age=31536000,immutable'); }
       assert.ok(font.raw.equals(fs.readFileSync(path.join(APP, 'public', 'fonts', 'rubik-latin.woff2'))));
       assert.equal(css5.headers['cache-control'], 'public,max-age=300'); assert.equal(css5.headers['content-encoding'], 'gzip');
+    });
+    const headPages = await Promise.all(['/', '/robots.txt', '/leaderboard', '/no-such-page'].map((p) => get(port, p, ALL, 'HEAD')));
+    const getHome = await get(port, '/', ALL);
+    check('[new] HEAD gets the status and headers GET gets, with no body (it was 404 on every page)', () => {
+      assert.deepEqual(headPages.map((r) => r.status), [getHome.status, 200, 200, 404]);
+      for (const r of headPages) assert.equal(r.raw.length, 0);
+      assert.equal(headPages[0].headers['content-type'], getHome.headers['content-type']);
+    });
+    const wrongCss = await get(port, '/styles.css?v=149', ALL), wrongJs = await get(port, '/app.js?v=47', ALL), rightCss = await get(port, '/styles.css?v=' + CSS_V, ALL);
+    check('[new] only the content version is cached for a year; any other ?v= must be checked again (a stale copy can never be pinned)', () => {
+      assert.match(CSS_V, /^\d{1,15}$/); assert.match(JS_V, /^\d{1,15}$/);
+      assert.equal(rightCss.headers['cache-control'], 'public,max-age=31536000,immutable');
+      for (const r of [wrongCss, wrongJs]) { assert.equal(r.status, 200); assert.equal(r.headers['cache-control'], 'no-cache'); assert.ok(r.headers.etag); }
+      assert.equal(wrongCss.headers.etag, rightCss.headers.etag, 'same file either way');
+    });
+    const icons = await Promise.all(['/favicon.ico', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'].map((p) => get(port, p, ALL)));
+    check('[new] the fixed icon addresses browsers ask for give the logo (they were 404s)', () => {
+      for (const r of icons) { assert.equal(r.status, 200); assert.equal(r.headers['content-type'], 'image/png'); assert.equal(r.headers['cache-control'], 'public,max-age=86400'); assert.ok(r.raw.equals(logo.raw)); }
     });
     // A changed stylesheet (a deploy): the next answer is gzip at once, br follows from the thread
     // pool, and the server keeps answering quickly meanwhile (Brotli 11 takes ~1 s for this file).

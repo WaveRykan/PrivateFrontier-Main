@@ -527,13 +527,14 @@ const DM_TYPES = new Set(['match_joined', 'match_found', 'ticket_reply', 'ticket
 // Tournament notices are never Discord DMs (owner decision, October 2026): players who opt in
 // get them in their private alert thread instead (lib/discordTournaments.js), and notices about
 // a tournament match (host link, joined, dispute) are skipped too.
-function dmWorthy(n, db = null) {
+// `tournamentMatchIds` (optional): a Set of tournament match IDs the caller built once, instead of
+// a scan of every match for each notification (performance, October 2026). Same answer.
+function dmWorthy(n, db = null, tournamentMatchIds = null) {
   if (n.type === 'tournament' || n.type === 'tournament_staff') return false;
+  if (!DM_TYPES.has(String(n.type || '')) && !(n.type === 'security' && n.title === 'New sign-in')) return false;
   const matchId = (String(n.href || '').match(/^\/matches\/(mat_[a-f0-9]+)/) || [])[1];
-  if (matchId && db && (db.matches || []).some((m) => m.id === matchId && m.source === 'tournament')) return false;
-  if (DM_TYPES.has(String(n.type || ''))) return true;
-  if (n.type === 'security' && n.title === 'New sign-in') return true;
-  return false;
+  if (matchId && db && (tournamentMatchIds ? tournamentMatchIds().has(matchId) : (db.matches || []).some((m) => m.id === matchId && m.source === 'tournament'))) return false;
+  return true;
 }
 
 function supportRequestForUser(db, requestId, user) {
@@ -697,7 +698,15 @@ const STATIC_FILES = {
   '/app.js': { file: path.join('public', 'app.js'), type: 'text/javascript; charset=utf-8', cache: 'public,max-age=300' },
   '/brand/logo.png': { file: path.join('public', 'brand', 'logo.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' },
   // The same logo at 256 px (it is never shown larger than 80 px): 71 KB instead of 978 KB.
-  '/brand/logo-256.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' }
+  '/brand/logo-256.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=31536000,immutable' },
+  // The logo at 144 px for the pages (shown at most 48 px wide, so 3x screens stay sharp): about
+  // 13 KB instead of 71 KB. The 256 px PNG stays for outside links.
+  '/brand/logo-144.webp': { file: path.join('public', 'brand', 'logo-144.webp'), type: 'image/webp', cache: 'public,max-age=31536000,immutable' },
+  // Browsers and phones ask for these fixed addresses whatever the page links (they were 404s in
+  // the Railway logs). Same logo; a day of caching, since the address never changes with it.
+  '/favicon.ico': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=86400' },
+  '/apple-touch-icon.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=86400' },
+  '/apple-touch-icon-precomposed.png': { file: path.join('public', 'brand', 'logo-256.png'), type: 'image/png', cache: 'public,max-age=86400' }
 };
 // Text files are also kept gzip-compressed (made once per change). Pages link the stylesheet and
 // the site script with ?v=N, which changes whenever the file does, so a versioned request may be
@@ -729,8 +738,15 @@ function serveStatic(req, res, asset) {
   let stat;
   try { stat = fs.statSync(file); } catch { return send(res, 404, 'Not found'); }
   const hit = staticEntry(file, asset, stat);
-  const versioned = /[?&]v=\w+/.test(String(req.url || ''));
-  const headers = { 'Content-Type': asset.type, 'Cache-Control': versioned ? 'public,max-age=31536000,immutable' : asset.cache, ETag: hit.etag };
+  // The stylesheet and the site script are cached for a year only under the version made from
+  // their content (lib/assets.js), which is what the pages link. Any other ?v= (an old or
+  // hand-typed number) must be checked again each time, so a wrong copy can never be pinned in a
+  // browser or at Cloudflare for a year (frontend audit, October 2026). Other files keep their rule.
+  const [urlPath, query = ''] = String(req.url || '').split('?');
+  const requested = (/(?:^|&)v=([\w-]+)/.exec(query) || [])[1];
+  const assetVersion = require('./lib/assets').FILES[urlPath] ? require('./lib/assets').version(urlPath) : null;
+  const cache = !requested ? asset.cache : assetVersion === null || requested === assetVersion ? 'public,max-age=31536000,immutable' : 'no-cache';
+  const headers = { 'Content-Type': asset.type, 'Cache-Control': cache, ETag: hit.etag };
   if (hit.gzip) headers.Vary = 'Accept-Encoding';
   if (String(req.headers['if-none-match'] || '') === hit.etag) { res.writeHead(304, headers); return res.end(); }
   const accepts = String(req.headers['accept-encoding'] || '');
@@ -793,6 +809,11 @@ async function handler(req, res) {
   res.cspNonce = csp.newNonce();
   securityHeaders(req, res);
 
+  // A HEAD request (uptime monitors, link checkers) gets the headers a GET would get, without the
+  // body: Node drops the body of a HEAD response by itself. Before, every page answered HEAD with
+  // 404 (status audit, October 2026). HEAD is a safe method, like GET, for every check below.
+  if (req.method === 'HEAD') req.method = 'GET';
+
   // Site files come first and do not count against the request budgets below.
   const asset = STATIC_FILES[pathname];
   if ((req.method === 'GET' || req.method === 'HEAD') && asset) return serveStatic(req, res, asset);
@@ -814,9 +835,11 @@ async function handler(req, res) {
     return sendJson(res, 200, fromInside ? { ok: true, uptimeSeconds: Math.round(process.uptime()), lagMs: monitor.lagMs, queued: security.queueLength(), inFlight, admitted: postsAdmitted, abandoned: abandonedPosts, stoppedActions: security.abandonedCount(), actionMs: Math.round(actionMsAvg), rssMb: Math.round(process.memoryUsage().rss / 1048576), saves: require('./lib/store').saveStats(), slowRoutes: slowRoutes(5) } : { ok: true });
   }
 
-  // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click.
+  // Hover prefetch (lib/prefetch.js): only read-only pages may be loaded ahead of a click. Refused
+  // with 412: the browser drops any prefetch that is not a 2xx, and a 503 here counted as a server
+  // error in the Railway figures although nothing was wrong (status audit, October 2026).
   if (prefetch.isPrefetch(req) && (req.method !== 'GET' || !prefetch.allowed(pathname, url.searchParams))) {
-    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(412, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end('Not available ahead of a click.');
   }
 
@@ -1376,10 +1399,12 @@ async function handler(req, res) {
       const list = db.notifications || [];
       let from = list.length;
       while (from > 0 && Date.parse(list[from - 1].createdAt || 0) >= since - 60000) from--;
+      let tournamentIds = null;
+      const tournamentMatchIds = () => tournamentIds || (tournamentIds = new Set((db.matches || []).filter((m) => m.source === 'tournament').map((m) => m.id)));
       for (let i = from; i < list.length; i++) {
         const n = list[i];
         if (items.length >= 25) break;
-        if (n.dmDeliveredAt || n.dmFailedAt || Date.parse(n.createdAt || 0) < since || !dmWorthy(n, db)) continue;
+        if (n.dmDeliveredAt || n.dmFailedAt || Date.parse(n.createdAt || 0) < since || !dmWorthy(n, db, tournamentMatchIds)) continue;
         const u = userById(db, n.userId);
         if (!u?.discordId || u.bannedAt || u.notificationPreferences?.discordDms === false) continue;
         items.push({ id: n.id, discordUserId: u.discordId, title: n.title, message: n.message || '', href: n.href || '/notifications' });
@@ -3155,7 +3180,7 @@ function noteEvent(event) {
   try {
     const db = loadDb(); security.logEvent(db, event);
     if (!EVENT_SAVE_DELAY_MS) return saveDb(db);
-    require('./lib/store').saveSoon(EVENT_SAVE_DELAY_MS);
+    require('./lib/store').saveSoon(EVENT_SAVE_DELAY_MS, { keep: true });
   } catch (err) { console.error('[security event]', err.message); }
 }
 // Tests can shorten the wait (never in production).
@@ -3379,7 +3404,14 @@ server.timeout = 60000;
 server.maxRequestsPerSocket = 1000;
 server.maxConnections = 4000;
 server.on('connection', (socket) => security.trackConnection(socket, 80));
-server.listen(PORT, '0.0.0.0', () => console.log(`TokenBlox V9 running on http://localhost:${PORT}`));
+// '::' takes IPv4 and IPv6: Railway's private network (the bot calling the website directly) can be
+// IPv6-only. IPv4 visitors then show as ::ffff:a.b.c.d, which security.normalizeIp strips. A host
+// without IPv6 falls back to IPv4 as before.
+const announce = () => console.log(`TokenBlox V9 running on http://localhost:${PORT}`);
+const ipv4Fallback = (err) => { if (err && ['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes(err.code)) return server.listen(PORT, '0.0.0.0', announce); throw err; };
+server.once('error', ipv4Fallback);
+server.once('listening', () => server.removeListener('error', ipv4Fallback));
+server.listen(PORT, '::', announce);
 // The versioned site files are read, gzipped and (on the thread pool) Brotli-compressed just after
 // start, so the first visitors already get the small copies (performance, October 2026).
 setImmediate(() => { for (const p of ['/styles.css', '/app.js']) try { const file = path.join(__dirname, STATIC_FILES[p].file); staticEntry(file, STATIC_FILES[p], fs.statSync(file)); } catch {} });
@@ -3563,10 +3595,12 @@ function runTickJobs() {
   const store = require('./lib/store');
   let db = loadDb();
   let changed = false;
-  // Marks waiting for saveSoon (security events of refused requests, last seen, read marks,
-  // session renewals) are saved first: a job failing for the first time drops everything unsaved
-  // (discardUncommitted below), and they must not go with it. Nothing waiting: no extra save.
-  if (store.saveSoonPending()) saveDb(db);
+  // Security events of refused requests waiting for saveSoon are saved first: a job failing for
+  // the first time drops everything unsaved (discardUncommitted below), and they must not go with
+  // it. Last seen, presence, read marks and session renewals wait for their own save (10 s):
+  // saving them here wrote the whole database every 5 s once a dozen players were online
+  // (performance, October 2026). Nothing waiting: no extra save.
+  if (store.saveSoonMustKeep()) saveDb(db);
   for (let i = 0; i < TICK_JOBS.length; i++) {
     const [name, job] = TICK_JOBS[i];
     const failing = tickFailures.get(name);
