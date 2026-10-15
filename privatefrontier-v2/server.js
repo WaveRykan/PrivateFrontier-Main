@@ -3242,7 +3242,8 @@ async function frontDoor(req, res) {
 
   if (req.method !== 'POST') {
     // TokenBlox Bot acts in Discord on what it reads (support rooms, DMs, unbans), so with group
-    // commit it only ever reads data that is already on disk.
+    // commit it only ever reads data that is already on disk. No time limit: behind a long queue
+    // the bot simply waits (it polls again on its own), which beats reading unsaved data.
     const store = require('./lib/store');
     if (store.groupCommitOn() && String(req.url || '').startsWith('/api/bot/')) {
       try { await store.whenDurable(store.pendingGeneration()); } catch { return sendJson(res, 503, { message: 'Try again in a moment.' }, { 'Retry-After': '2' }); }
