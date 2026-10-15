@@ -7814,3 +7814,19 @@ main[data-view-only] form[data-view-ok] :is(button,input,select,textarea){pointe
   .mr-v3 .mr-created{justify-self:end;min-width:0;max-width:100%;padding:4px 10px;font-size:12px;white-space:normal;line-height:1.25}
   .mr-v3 .mr-created time{white-space:normal}
 }
+/* Role tag glow on the graphics side (performance, October 2026). The pulsing box-shadow of a staff
+   role tag made the browser restyle and repaint every frame: one tag kept Admin → Roles busy about
+   750 ms of every second on a phone, and every visible tag added more. The glow now lives on the
+   wrapper html.roleTag() draws around the tag: two fixed glows (8 px at 35% and 18 px at 70-75%,
+   the two ends of the old pulse) that cross-fade with opacity on the same 2.6 s ease-in-out
+   timing. The tag keeps its colours and shine. Reduced motion keeps the old still glow. */
+.role-tag-wrap{position:relative;display:inline-flex;vertical-align:middle;margin-left:6px;border-radius:999px;isolation:isolate;--rg:15,181,168;--rg-max:.7;--rg-rest:.45}
+.role-tag-wrap.rg-owner{--rg:255,170,40;--rg-max:.75;--rg-rest:.5}
+.role-tag-wrap.rg-mod{--rg:47,95,208}
+.role-tag-wrap>.role-tag.role-tag{margin-left:0;box-shadow:none;animation:none}
+.role-tag-wrap::before,.role-tag-wrap::after{content:"";position:absolute;inset:0;border-radius:inherit;z-index:-1;pointer-events:none}
+.role-tag-wrap::before{box-shadow:0 0 8px rgba(var(--rg),.35);animation:roleGlowLow 2.6s ease-in-out infinite}
+.role-tag-wrap::after{box-shadow:0 0 18px rgba(var(--rg),var(--rg-max));opacity:0;animation:roleGlowHigh 2.6s ease-in-out infinite}
+@keyframes roleGlowLow{0%,100%{opacity:1}50%{opacity:0}}
+@keyframes roleGlowHigh{0%,100%{opacity:0}50%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.role-tag-wrap::before,.role-tag-wrap::after{animation:none}.role-tag-wrap::before{box-shadow:0 0 12px rgba(var(--rg),var(--rg-rest))}.role-tag-wrap::after{opacity:0}}

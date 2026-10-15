@@ -1463,7 +1463,7 @@
 // already stops them, so nothing is done.
 (() => {
   if (!window.IntersectionObserver || !window.CSSAnimation || !Element.prototype.getAnimations || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const SEL = '.sa-item,.vip-name,.pf-title[class*="fx-"],.avatar,.role-tag', NEAR = 200;
+  const SEL = '.sa-item,.vip-name,.pf-title[class*="fx-"],.avatar,.role-tag-wrap,.role-tag', NEAR = 200;
   const startedAt = new WeakMap(), paused = new Set(), scrolled = new WeakMap();
   const anims = (els) => els.map((el) => [el, el.getAnimations({ subtree: true }).filter((a) => a instanceof CSSAnimation)]);
   // An animation that has only just been created gets its start time on the next frame.
@@ -1481,7 +1481,10 @@
     entries.forEach((e) => { if (!e.target.isConnected) return; if (e.isIntersecting) { if (paused.has(e.target)) on.push(e.target); } else if (!paused.has(e.target) && (e.boundingClientRect.width || e.boundingClientRect.height)) off.push(e.target); });
     if (on.length) resume(on);
     if (off.length) pause(off);
-  }, { rootMargin: NEAR + 'px', scrollMargin: NEAR + 'px' });
+  // No scrollMargin: with it Chromium reported effects far off screen inside a clipped box (a staff
+  // list row) as on screen, so their glow kept the page busy. Inside a scrolling box an effect is
+  // still paused once scrolled out of the box's view and resumed as it comes back.
+  }, { rootMargin: NEAR + 'px' });
   // A jump further than the margin (a #section link, the scrollbar) is caught before that frame is
   // painted; the observer then looks at those effects again.
   document.addEventListener('scroll', (e) => {

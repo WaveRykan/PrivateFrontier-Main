@@ -43,7 +43,9 @@ function roleTag(user,small=false,badge=false){
   const roles=require('./roles'),role=roles.roleOf(user);
   if(!role)return '';
   const label=roles.ROLE_LABELS[role];
-  return `<span class="role-tag role-${role}${small?' small':''}" title="TokenBlox ${label}">${badge?roles.CHAT_BADGES[role]:label}</span>`;
+  // The wrapper carries the pulsing glow (two glow layers that cross-fade, on the graphics side;
+  // styles.css "Role tag glow"), the tag itself the colours and the shine.
+  return `<span class="role-tag-wrap rg-${role}"><span class="role-tag role-${role}${small?' small':''}" title="TokenBlox ${label}">${badge?roles.CHAT_BADGES[role]:label}</span></span>`;
 }
 // "STAFF · MOD" style eyebrow for staff pages.
 function staffEyebrow(user){

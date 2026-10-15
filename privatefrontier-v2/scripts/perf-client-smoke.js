@@ -221,6 +221,22 @@ const INIT = () => {
       await ctx.close();
     }
 
+    // A role tag far below a phone screen inside the staff list (an overflow-clipped row) is paused
+    // too. The observer used to pass scrollMargin, with which Chromium reported such a tag as on
+    // screen: its glow kept Admin → Roles busy about 750 ms of every second on a phone (October 2026).
+    {
+      const { ctx, page } = await open('admin', PHONE);
+      await page.goto(base + '/admin/roles', { waitUntil: 'load' });
+      await wait(900);
+      const tags = await page.evaluate(() => [...document.querySelectorAll('.role-tag-wrap')].map((el) => { const r = el.getBoundingClientRect(); return { far: r.top > innerHeight + 300 || r.bottom < -300, s: el.getAnimations({ subtree: true }).filter((a) => a instanceof CSSAnimation).map((a) => a.playState) }; }).filter((x) => x.s.length));
+      check(29, tags.some((x) => x.far) && tags.filter((x) => x.far).every((x) => x.s.every((p) => p === 'paused')), '[new] Admin → Roles on a phone: role tags far off screen must be paused (' + JSON.stringify(tags) + ')');
+      // The glow is two opacity layers on the wrapper (styles.css "Role tag glow"): nothing on a
+      // role tag animates box-shadow any more, so a visible tag never repaints every frame.
+      const props = await page.evaluate(() => [...new Set(document.getAnimations().filter((a) => a instanceof CSSAnimation && a.effect.target.closest && a.effect.target.closest('.role-tag-wrap')).flatMap((a) => a.effect.getKeyframes().flatMap((k) => Object.keys(k).filter((p) => !['offset', 'computedOffset', 'easing', 'composite'].includes(p)))))]);
+      check(30, props.length && props.every((p) => p === 'opacity' || p === 'transform'), '[new] role tag animations change only opacity and transform (' + props.join(', ') + ')');
+      await ctx.close();
+    }
+
     // ---------- 2. Phone taps: one fetch per tap; pages left are never reused ----------
     {
       const { ctx, page } = await open('player', PHONE);
