@@ -119,8 +119,10 @@ async function getJson(base, pathname, { fetchImpl = globalThis.fetch, what = 't
     throw new Error(err.name === 'AbortError' ? what + ' did not answer within 10 seconds' : String(err.message || err).replace(/https?:\/\/\S+/g, '[api]'));
   } finally { clearTimeout(timer); }
 }
+// opts.minTip: the lowest believable block height (mainnet 800000; only the automatic payout
+// prototype passes a test network's).
 const api = (url, opts = {}) => ({
-  tip: async () => { const t = await getJson(url, '/blocks/tip/height', { ...opts, text: true }); const n = Number(t); if (!Number.isInteger(n) || n < 800000) throw new Error('the Bitcoin API gave no usable block height'); return n; },
+  tip: async () => { const t = await getJson(url, '/blocks/tip/height', { ...opts, text: true }); const n = Number(t); if (!Number.isInteger(n) || n < (opts.minTip ?? 800000)) throw new Error('the Bitcoin API gave no usable block height'); return n; },
   tx: (txid) => getJson(url, '/tx/' + txid, { ...opts, allow404: true }),
   outspend: (txid, vout) => getJson(url, '/tx/' + txid + '/outspend/' + vout, opts),
   utxos: (address) => getJson(url, '/address/' + address + '/utxo', opts),

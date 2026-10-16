@@ -8,6 +8,7 @@ on:
     paths:
       - 'privatefrontier-v2/**'
       - 'privatefrontier-bot/**'
+      - 'privatefrontier-signer/**'
       - '.github/workflows/v9-check.yml'
 
 jobs:
@@ -27,6 +28,11 @@ jobs:
       - name: Install the bot packages for the support sync test
         run: npm install --ignore-scripts
         working-directory: privatefrontier-bot
+      # test:autopayout runs the real payout signer (privatefrontier-signer) as its own process
+      # against the local test-chain stand-in, so its packages are needed here too.
+      - name: Install the payout signer packages for the automatic payout test
+        run: npm ci --ignore-scripts
+        working-directory: privatefrontier-signer
       # The browser suites in verify (test:fade, test:frontend) need Chromium. Install the build
       # that matches the pinned playwright-core devDependency (package-lock.json), with its
       # system libraries. scripts/perf/browser.js finds it through playwright-core.
@@ -50,3 +56,18 @@ jobs:
       - run: npm install --ignore-scripts
       - run: node --check src/index.js
       - run: node --check src/storage.js
+
+  # The payout signing service (prototype, test networks only): published test vectors, policy,
+  # and the HTTP API against the local test-chain stand-in (fake coins, nothing leaves the runner).
+  signer:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: privatefrontier-signer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm test

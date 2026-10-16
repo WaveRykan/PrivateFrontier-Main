@@ -472,6 +472,8 @@ function review(db, staff, withdrawalId, decision, reason) {
   // payment hold or a risk signal that came later, or a coin that was switched off). Once a payout
   // is started (processing) only the payout steps apply.
   if (!['requested', 'pending_review', 'on_hold', 'approved'].includes(w.status)) return { error: 'This withdrawal is already ' + w.status + '.' };
+  // The payout signer is signing it right now (lib/autoPayout.js): it is paid or refused within a minute.
+  if (w.autoPayout?.state === 'signing') return { error: 'This withdrawal is being signed for an automatic payout. Wait a minute, then stop or cancel it in Automatic payouts.' };
   // A decision the withdrawal cannot take (for example holding one that is already on hold) is
   // answered, not thrown: nothing changes.
   const steps = { approve: w.status === 'on_hold' ? ['pending_review', 'approved'] : ['approved'], reject: ['rejected'], hold: ['on_hold'] }[decision];
@@ -493,7 +495,7 @@ function review(db, staff, withdrawalId, decision, reason) {
 }
 function cancelWithdrawal(db, user, withdrawalId) {
   const w = fin(db).withdrawals.find((x) => x.id === withdrawalId && x.userId === user.id);
-  if (!w || !['requested', 'pending_review', 'approved'].includes(w.status)) return { error: 'This withdrawal can no longer be cancelled.' };
+  if (!w || !['requested', 'pending_review', 'approved'].includes(w.status) || w.autoPayout?.state === 'signing') return { error: 'This withdrawal can no longer be cancelled.' };
   wMove(w, w.status === 'requested' ? 'canceled' : 'rejected', user.id, 'Cancelled by the player');
   releaseWithdrawal(db, w, 'canceled');
   audit(db, { actorUserId: user.id, action: 'withdrawal_canceled', targetType: 'withdrawal', targetId: w.id, after: { amountCents: w.amountCents, status: w.status } }); // the request had a row too (audit review, October 2026)
@@ -519,9 +521,10 @@ const PAYOUTS = {
     // it twice; nobody else can verify it, so it counts as verified once it passes.
     verifiesInstantly: true,
     // On only with PAYOUTS_MANUAL_USDT and on-chain verification set up (ETH_RPC_URL + PAYOUT_FROM_ADDRESS).
-    enabled: () => /^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()) && require('./usdtCheck').ready(),
-    // TokenBlox's own payout wallet is refused, as for Bitcoin: a transfer to itself would look paid.
-    accountProblem: (acc) => eth.addressProblem(acc) || (isPayoutWallet(acc) ? 'That is TokenBlox\'s own payout wallet. Enter your own Ethereum address.' : ''),
+    // Also on while the automatic payout prototype pays USDT on a test network (lib/autoPayout.js).
+    enabled: () => (/^(1|true|yes)$/i.test(String(process.env.PAYOUTS_MANUAL_USDT || '').trim()) && require('./usdtCheck').ready()) || require('./autoPayout').methodOn('eth'),
+    // TokenBlox's own payout wallets are refused, as for Bitcoin: a transfer to itself would look paid.
+    accountProblem: (acc) => eth.addressProblem(acc) || (isPayoutWallet(acc) || require('./autoPayout').isOwnWallet(acc) ? 'That is TokenBlox\'s own payout wallet. Enter your own Ethereum address.' : ''),
     normalize: (acc) => eth.checksumAddress(acc),
     hint: (acc) => acc.slice(0, 6) + '…' + acc.slice(-4)
   },
@@ -532,8 +535,10 @@ const PAYOUTS = {
     label: 'Bitcoin (BTC)',
     manual: true,
     verifiesInstantly: true,
-    enabled: () => require('./btcCheck').enabled(),
-    accountProblem: (acc) => require('./btc').addressProblem(acc) || (require('./btcCheck').fromAddresses().includes(require('./btc').normalize(acc)) ? 'That is TokenBlox\'s own payout wallet. Enter your own Bitcoin address.' : ''),
+    // Also on while the automatic payout prototype pays Bitcoin on a test network (lib/autoPayout.js);
+    // addresses then belong to that test network.
+    enabled: () => require('./btcCheck').enabled() || require('./autoPayout').methodOn('btc'),
+    accountProblem: (acc) => require('./btc').addressProblem(acc, require('./autoPayout').btcNetwork()) || (require('./btcCheck').fromAddresses().includes(require('./btc').normalize(acc)) || require('./autoPayout').isOwnWallet(acc) ? 'That is TokenBlox\'s own payout wallet. Enter your own Bitcoin address.' : ''),
     normalize: (acc) => require('./btc').normalize(acc),
     hint: (acc) => require('./btc').hint(acc)
   },
@@ -602,7 +607,7 @@ function applyPayoutResult(db, w, result, source, { actualFeeCents = null, payou
 // Processing payouts with no answer for 30 minutes become "unknown" (needs reconciliation).
 function markStale(db, nowMs = Date.now()) {
   let changed = false;
-  for (const w of fin(db).withdrawals) if (w.status === 'processing' && !w.manualPayout && nowMs - Date.parse(w.sentAt || w.createdAt) > 30 * 60000) { wMove(w, 'unknown', null, 'No answer from the payout provider'); changed = true; }
+  for (const w of fin(db).withdrawals) if (w.status === 'processing' && !w.manualPayout && !w.autoPayout && nowMs - Date.parse(w.sentAt || w.createdAt) > 30 * 60000) { wMove(w, 'unknown', null, 'No answer from the payout provider'); changed = true; }
   return changed;
 }
 // Asks the provider about every unknown payout. Never sends money again.
@@ -735,6 +740,7 @@ function startManualPayout(db, actor, withdrawalId) {
   if (eth.addressProblem(dest.account)) return { error: 'The saved address is not a valid Ethereum address. Reject this withdrawal.' };
   if (isPayoutWallet(dest.account)) return { error: 'The player\'s address is the payout wallet itself. Reject this withdrawal.' };
   const blocked = payoutBlocker(db, w); if (blocked) return { error: blocked };
+  if (w.autoPayout?.state === 'signing') return { error: 'This withdrawal is being signed for an automatic payout right now.' };
   // One unresolved manual payout at a time: they share the payout wallet and its nonces.
   const busy = fin(db).withdrawals.find((x) => x.id !== w.id && x.status === 'processing' && x.manualPayout && x.manualPayout.asset !== 'BTC');
   if (busy) return { error: 'Another manual payout (' + busy.id + ') is not resolved yet. Finish it first: it must be paid on Ethereum or refunded with a proven cancellation.' };

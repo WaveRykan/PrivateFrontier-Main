@@ -87,6 +87,15 @@ async function handle(ctx) {
   const body = await parseBody(req);
   const owner = roles.isOwner(auth.user);
 
+  // Automatic payouts: the emergency stop needs no code (stopping is always safe), for the owner or
+  // a withdrawal reviewer (lib/autoPayout.js). It takes effect at once on the website; the payout
+  // signer is told on the next run.
+  if (pathname === '/admin/finance/auto-payouts/stop') {
+    const r = require('./autoPayout').stop(db, auth.user, body.reason);
+    if (!r.error) { saveDb(db); require('./autoPayout').kick(); }
+    return back(r.error || 'Automatic payouts are stopped. Nothing new is signed; payouts already sent are still checked.', '#auto-payouts');
+  }
+
   // Everything below changes money: a fresh code is required (owner and finance reviewers).
   const s = fa.settings(db);
   if (!mfa.enabled(auth.user)) return back('Set up two-step codes first.', '#mfa');
@@ -135,6 +144,22 @@ async function handle(ctx) {
     return holdBack(r.error || 'Took back ' + require('./store').money(r.tokens) + (r.exposure.resolvedAt ? '; nothing more is owed for that order.' : '; ' + require('./store').money(require('./payments').exposureOpenTokens(r.exposure)) + ' still owed.'), x?.userId);
   }
   if (!owner) return back('Only the owner can change finance.');
+
+  // Automatic payouts (owner + fresh two-step code, checked above; approving or cancelling a payout
+  // also needs the payout signer's own approval code, which only the signer can check).
+  if (pathname === '/admin/finance/auto-payouts/start') {
+    const ap = require('./autoPayout'), r = ap.switchOn(db, auth.user, body.reason, { signerCode: body.signerCode });
+    if (!r.error) { saveDb(db); ap.kick(); }
+    return back(r.error || 'Automatic payouts are on. Withdrawals that pass every check are sent within a minute.', '#auto-payouts');
+  }
+  const aPay = pathname.match(/^\/admin\/finance\/auto-payouts\/(wdr_[a-f0-9]{16})\/(approve|cancel|return)$/);
+  if (aPay) {
+    const ap = require('./autoPayout'), [, wid, act] = aPay;
+    const r = act === 'approve' ? ap.approve(db, auth.user, wid, body.signerCode, body.reason) : act === 'cancel' ? ap.cancel(db, auth.user, wid, body.signerCode, body.reason) : ap.returnToPlayer(db, auth.user, wid, body.reason);
+    if (!r.error) { saveDb(db); ap.kick(); }
+    const done = { approve: 'Approved. The payout signer checks it again and it is sent within a minute' + (r.waiting ? ' (' + r.waiting + ')' : '') + '.', cancel: 'Cancellation requested: a transaction using the same ' + (r.withdrawal?.autoPayout?.chain === 'btc' ? 'coins' : 'nonce') + ' is signed and sent within a minute. If the payout is confirmed first, it stays paid.', return: 'The money is back in the player\'s Real Money.' }[act];
+    return back(r.error || done, '#auto-payouts');
+  }
 
   // NOWPayments: record a refund made by hand, record an unclear fee, confirm a payment reached the
   // wallet, let a set-aside payment be checked again, record money owed back as returned, or add a

@@ -1,0 +1,3 @@
+node_modules/
+# The signer's records, the test keys of the local-test backend and the sanctions list copy.
+data/

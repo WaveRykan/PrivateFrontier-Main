@@ -230,10 +230,72 @@ function cashPanels(db, user, owner, mfaFresh) {
     ${plisioHistoryPanel(db, owner, off)}
     ${payoutsPanel(db, owner, off)}
     ${btcPayoutsPanel(db, owner, off)}
+    ${autoPayoutsPanel(db, user, owner, off)}
     <section class="panel" id="withdrawals"><div class="panel-head"><div><h3>Withdrawals</h3><span>Review can approve, hold or reject. Only the payout provider's confirmation marks a payout as paid.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${wRows}</tbody></table></div>
       <div class="panel-head"><div><h3>Winnings under review</h3><span>Cash prizes from unusual matches stay on hold until someone checks them.</span></div></div>
       <div class="table-wrap"><table class="sec-table"><thead><tr><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${hRows}</tbody></table></div></section>`;
+}
+
+// Automatic payouts (PROTOTYPE: test networks and sandbox money only; lib/autoPayout.js). Shown once
+// AUTO_PAYOUTS is set or a withdrawal went through it. STOP needs no code (stopping is always safe);
+// everything else is the owner's, with a fresh two-step code (the routes) and, for approving or
+// cancelling a payout, the payout signer's own approval code.
+function autoPayoutsPanel(db, user, owner, off) {
+  const ap = require('./autoPayout'), btc = require('./btc');
+  const c = ap.config(), problem = ap.setupProblem(c);
+  const all = (db.finance?.withdrawals || []).filter((w) => w.autoPayout);
+  if (!c.requested && !all.length) return '';
+  const st = ap.settings(db), stat = db.finance?.autoPayoutStatus || {}, h = stat.health || {};
+  const canStop = owner || roles.can(db, user, 'finance_withdrawal_review');
+  const net = ap.NETWORKS[c.network];
+  const tx = (chain, id) => { const ex = net?.[chain]?.explorer; const short = esc(String(id).slice(0, 10) + '…' + String(id).slice(-6)); return ex ? `<a href="${esc(ex + id)}" target="_blank" rel="noopener noreferrer"><code>${short}</code></a>` : `<code>${short}</code>`; };
+  const bal = stat.balances || {};
+  const wallet = (k) => {
+    const b = bal[k]; if (!b) return '<span class="muted">not read yet</span>';
+    if (b.error) return '<span class="muted">could not be read: ' + esc(b.error) + '</span>';
+    return k === 'eth' ? `<code>${esc(shortAddress(b.address))}</code> · ${esc((Number(BigInt(b.usdtUnits) / 10000n) / 100).toFixed(2))} test USDT · ${esc((Number(BigInt(b.wei) / 10n ** 12n) / 1e6).toFixed(4))} test ETH for fees` : `<code>${esc(shortAddress(b.address))}</code> · ${esc(btc.btcText(b.sats))} test BTC${b.unconfirmedSats ? ' (+' + esc(btc.btcText(b.unconfirmedSats)) + ' unconfirmed)' : ''}`;
+  };
+  const today = ap.autoTotals(db, null, Date.now()).site;
+  const L = ap.LIMITS;
+  const switchText = problem ? 'Not set up: ' + problem : st.tripped ? 'STOPPED BY ITSELF ' + t(st.tripped.at) + ': ' + st.tripped.reason : st.enabled ? 'ON since ' + t(st.enabledAt) : 'OFF' + (st.stopReason ? ' (' + st.stopReason + ', ' + t(st.stoppedAt) + ')' : '');
+  const rows = [
+    ['Mode', esc(net ? net.label + ' · sandbox money only. Mainnet is refused by this build.' : 'not set up')],
+    ['Automatic payouts', esc(switchText)],
+    ['Payout signer', esc(h.ok ? (h.stopped ? 'running, STOPPED (' + (h.stopped.reason || '') + ')' : 'running') + (h.anomalies ? ', ' + h.anomalies + ' anomaly report(s)' : '') + (h.sanctions ? ', sanctions list: ' + h.sanctions : '') : 'not reachable' + (h.error ? ' (' + h.error + ')' : '')) + (stat.healthAt ? ' · checked ' + t(stat.healthAt) : '')],
+    ...(c.eth ? [['USDT payout wallet', wallet('eth')]] : []),
+    ...(c.btc ? [['Bitcoin payout wallet', wallet('btc')]] : []),
+    ['Automatic payouts in 24 h', esc(usd(today) + ' of ' + usd(L.siteDayCents))],
+    ['Limits (testing phase)', esc('automatic up to ' + usd(L.autoTxCents) + '; never automatic above ' + usd(L.maxTxCents) + '; ' + usd(L.playerDayCents) + ' per player and ' + usd(L.siteDayCents) + ' across TokenBlox in 24 hours; address unchanged for 24 hours and paid before; wallets up to ' + usd(L.walletMaxCents) + '.')],
+    ['Sanctions list', esc(require('./sanctions').status() ? 'downloaded ' + require('./sanctions').status().fetchedAt + ' (' + require('./sanctions').status().count + ' addresses)' : 'not downloaded yet')]
+  ];
+  const stopForm = canStop ? `<form class="fin-inline" method="post" action="/admin/finance/auto-payouts/stop" data-confirm="Stop automatic payouts now? Nothing new is signed; payouts already sent are still checked." data-confirm-tone="danger"><input name="reason" placeholder="Why (optional)" maxlength="200" aria-label="Why"><button class="danger small" type="submit">STOP automatic payouts</button></form>` : '';
+  const onForm = owner && !problem ? `<form class="fin-inline" method="post" action="/admin/finance/auto-payouts/start" data-confirm="Turn automatic payouts on? Withdrawals that pass every check are then sent without anyone looking."><input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Reason"${off}><input name="signerCode" placeholder="Signer code (if the signer is stopped)" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" aria-label="Payout signer approval code"${off}><button class="primary small" type="submit"${off}>Turn on</button></form>` : '';
+  const owed = (w) => '@' + esc(player(db, w.userId)?.username || '?');
+  const queued = all.filter((w) => w.status === 'approved' && ['review', 'waiting', 'blocked', 'approved'].includes(w.autoPayout.state));
+  const qRows = queued.map((w) => {
+    const a = w.autoPayout;
+    const why = [...(a.reasons || []), a.why].filter(Boolean).map((x) => '<li>' + esc(x) + '</li>').join('');
+    const approveForm = owner && a.state !== 'blocked' && a.state !== 'approved' ? `<form class="fin-inline" method="post" action="/admin/finance/auto-payouts/${esc(w.id)}/approve" data-confirm="Send ${esc(usd(w.payoutCents))} to ${owed(w)} automatically? The signer checks it again; it stays within the daily limits."><input name="signerCode" placeholder="Signer approval code" inputmode="numeric" pattern="[0-9]{6}" required autocomplete="one-time-code" aria-label="Payout signer approval code"${off}><input name="reason" placeholder="What you checked" minlength="10" maxlength="300" required aria-label="What you checked"${off}><button class="primary small" type="submit"${off}>Approve and send</button></form>` : '';
+    return `<tr><td>${t(w.createdAt)}</td><td>${owed(w)}</td><td>${esc(usd(w.amountCents))}<small>pays ${esc(usd(w.payoutCents))} · ${esc(ap.CHAINS[a.chain]?.label || '')}</small></td><td>${esc({ review: 'waits for your decision', waiting: 'waiting', blocked: 'not automatic', approved: 'approved, waiting' }[a.state])}${why ? '<ul class="fin-reasons">' + why + '</ul>' : ''}</td><td>${approveForm}<small>Or pay it by hand in the payouts panel above, or reject it in Withdrawals.</small></td></tr>`;
+  }).join('');
+  const flying = all.filter((w) => ['approved', 'processing'].includes(w.status) && ['signing', 'sent', 'voided', 'reverted'].includes(w.autoPayout.state));
+  const fRows = flying.map((w) => {
+    const a = w.autoPayout, v = a.verification || {};
+    const txs = (a.attempts || []).map((x) => esc(x.kind) + ' ' + tx(a.chain, x.txid)).join('<br>');
+    const cancelForm = owner && a.state === 'sent' && !(a.attempts || []).some((x) => x.kind === 'cancel') ? `<form class="fin-inline" method="post" action="/admin/finance/auto-payouts/${esc(w.id)}/cancel" data-confirm="Cancel this payout on the chain? A transaction using the same ${a.chain === 'eth' ? 'nonce' : 'coins'} is sent back to the payout wallet. If the payout is confirmed first, it stays paid." data-confirm-tone="danger"><input name="signerCode" placeholder="Signer approval code" inputmode="numeric" pattern="[0-9]{6}" required autocomplete="one-time-code" aria-label="Payout signer approval code"${off}><input name="reason" placeholder="Why" minlength="10" maxlength="300" required aria-label="Why"${off}><button class="danger small" type="submit"${off}>Cancel on chain</button></form>` : '';
+    const returnForm = owner && ['voided', 'reverted'].includes(a.state) ? `<form class="fin-inline" method="post" action="/admin/finance/auto-payouts/${esc(w.id)}/return" data-confirm="Return ${esc(usd(w.amountCents))} to ${owed(w)}? The chain shows this payout can no longer pay." data-confirm-tone="danger"><input name="reason" placeholder="What you checked" minlength="10" maxlength="300" required aria-label="What you checked"${off}><button class="danger small" type="submit"${off}${a.signerState === a.state ? '' : ' disabled title="Waiting for the signer to confirm the outcome"'}>Return money to player</button></form>` : '';
+    const stateText = { signing: 'being signed', sent: a.everBroadcast ? 'sent: ' + (v.reason || 'waiting for confirmations') : 'signed, not broadcast yet' + (a.broadcastError ? ' (' + a.broadcastError + ')' : ''), voided: 'cancelled on chain: nothing paid', reverted: 'failed on chain: nothing paid' }[a.state];
+    return `<tr><td>${t(a.startedAt || w.createdAt)}</td><td>${owed(w)}</td><td>${esc(usd(w.payoutCents))}${a.chain === 'btc' && a.sats ? '<small>' + esc(btc.btcText(a.sats)) + ' BTC</small>' : ''}<small>to <code>${esc(shortAddress(a.address || ''))}</code></small></td><td>${esc(stateText || a.state)}${txs ? '<br><small>' + txs + '</small>' : ''}</td><td>${cancelForm}${returnForm}</td></tr>`;
+  }).join('');
+  const done = all.filter((w) => w.autoPayout.state === 'paid' || w.autoPayout.state === 'returned').slice(-8).reverse();
+  const dRows = done.map((w) => `<tr><td>${t(w.autoPayout.paidAt || w.autoPayout.returnedAt || w.createdAt)}</td><td>${owed(w)}</td><td>${esc(usd(w.payoutCents))}</td><td>${w.autoPayout.state === 'paid' ? 'paid ' + tx(w.autoPayout.chain, w.autoPayout.txid) + '<small>network fee ' + esc(usd(w.autoPayout.networkFeeCents)) + ' (TokenBlox)</small>' : 'returned to the player'}</td></tr>`).join('');
+  return `<section class="panel" id="auto-payouts"><div class="panel-head"><div><h3>Automatic payouts <small class="muted">(test networks)</small></h3><span>Approved USDT and Bitcoin withdrawals that pass every check are sent by the payout signer, a separate service that holds the payout wallets' keys. This page never sees a key. A payout counts as paid only after the website's own nodes see it confirmed (12 for USDT, 3 for Bitcoin). Everything else waits for you; manual payouts stay available.</span></div><div>${stopForm}${onForm}</div></div>
+      <div class="table-wrap"><table class="sec-table"><tbody>${rows.map(([a, b]) => `<tr><th>${esc(a)}</th><td>${b}</td></tr>`).join('')}</tbody></table></div>
+      ${qRows ? `<div class="panel-head"><div><h3>Waiting</h3><span>Approving needs your website code and the approval code from the payout signer's own authenticator entry. The signer checks everything again.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Requested</th><th>Player</th><th>Amount</th><th>Why</th><th></th></tr></thead><tbody>${qRows}</tbody></table></div>` : ''}
+      ${fRows ? `<div class="panel-head"><div><h3>Under way</h3><span>Fee bumps happen on their own (same nonce or coins, so only one can be confirmed). A cancellation uses the same nonce or coins to send nothing to the player.</span></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>Started</th><th>Player</th><th>Payout</th><th>State</th><th></th></tr></thead><tbody>${fRows}</tbody></table></div>` : ''}
+      ${dRows ? `<div class="panel-head"><div><h3>Recent</h3></div></div><div class="table-wrap"><table class="sec-table"><thead><tr><th>When</th><th>Player</th><th>Payout</th><th>Result</th></tr></thead><tbody>${dRows}</tbody></table></div>` : ''}
+    </section>`;
 }
 
 // Manual USDT payouts (owner decision, October 2026; lib/cash.js startManualPayout and

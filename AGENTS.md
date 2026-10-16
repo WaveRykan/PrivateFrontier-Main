@@ -557,3 +557,45 @@ Bonus Tokens owner switch (owner decision, October 2026; `lib/promo.js` `feature
 - `settings.finance.bonusTokens.enabled` (committed to PostgreSQL with the finance settings), OFF by default; only the owner changes it (Admin → Finance → Players, `/admin/finance/bonus-tokens`, fresh two-step code, a reason; audited `bonus_tokens_switched_on|off` and logged in the Bonus policy log).
 - OFF: no Bonus Tokens on the wallet, in the shop's pay options, in purchase refusals or in the giveaway / tournament forms; `spendBlock` refuses spending and `promiseProblem` refuses new Bonus prize promises (giveaways, tournaments). Balances, the Bonus ledger, history and restrictions never change, nothing is converted, owner adjustments and management stay available, and prizes already promised (`openObligations`: open giveaways, unfinished tournaments, unpaid prizes) are still paid and told truthfully, so an existing Bonus event keeps its truthful "Bonus Tokens" label. The owner's page lists holders (`holders`) and promised prizes.
 - ON: everything works as before (the spending rules and caps still apply).
+
+Automatic crypto payouts (PROTOTYPE, test networks and sandbox money only; owner request, October 2026; design and setup: `privatefrontier-v2/docs/financial/AUTO_PAYOUTS.md`):
+- Two parts:
+  - `privatefrontier-signer/`: a separate Node service. It holds (AWS KMS `ECC_SECG_P256K1`, non-exportable) or, for tests, generates (`local-test`) the keys of two dedicated payout wallets (USDT on Ethereum, Bitcoin P2WPKH), and signs only after its own checks.
+  - `lib/autoPayout.js` on the website: eligibility, owner approvals, the payout job. It broadcasts and verifies on its own nodes with `usdtCheck.check` / `btcCheck.checkClaim`. The website never holds a key.
+- **Mainnet is refused in code** (signer config, website `setupProblem`, the mainnet USDT contract). The website side also needs `sandbox.on()`. Turning real payouts on needs the owner's separate approval and a reviewed change.
+- **Limits** (owner's testing figures; enforced on both sides; the signer's environment can only lower them):
+
+  | Rule | Limit |
+  |---|---|
+  | Sent without approval | up to $25 |
+  | Never automatic | above $50 |
+  | Per player, 24 h | $50 |
+  | Site-wide, 24 h | $100 |
+  | Payout address | unchanged 24 h and paid before |
+  | Each payout wallet | up to $250 |
+
+- **The owner's approval** combines a fresh website two-step code with the signer's own TOTP code (`SIGNER_OWNER_TOTP_SECRET`, single use; 5 wrong codes lock approvals for 15 minutes). It is needed for:
+  - more than $25;
+  - a new or recent address, or a first payout to it;
+  - an address shared with another account;
+  - risk signals, money owed, or an unknown country.
+- **Blocked outright** (the owner cannot approve them): `cash.payoutBlocker`, a country without withdrawals, the OFAC sanctions list (`lib/sanctions.js`, and the signer's own copy; a stale list stops payouts).
+- **Never twice:**
+  - each withdrawal owns one nonce or one set of coins, saved by the signer before signing; bumps and cancellations reuse it;
+  - the same withdrawal id returns the same signed transaction, and other details are a conflict;
+  - the website saves `autoPayout.state = 'signing'` before asking and repeats only that request;
+  - `cash.markProcessing` runs only once a transaction exists and before it is broadcast;
+  - player cancel, staff review and manual starts are refused while `signing`.
+- **Money back** (`returnToPlayer`, owner) only when the website's nodes and the signer agree the slot was used by a cancellation or by a reverted transfer.
+- **STOP** (`/admin/finance/auto-payouts/stop`): no code, owner or withdrawal reviewer.
+- **ON:** owner, fresh code and reason, plus a signer code if the signer is stopped.
+- **The job trips itself** on a setup mismatch, a signer anomaly, a conflict, or an on-chain mismatch.
+- **Manual payouts are unchanged** and use separate wallets (checked).
+- Network fees are TokenBlox's cost (`expense:provider_fees`), and the Wallet says so.
+- `btc.addressProblem(address, network)` and `btcCheck.api(url, { minTip })` take a test network only when asked; their mainnet behaviour is unchanged.
+- **Tests:**
+  - `npm run test:autopayout` (website with the real signer process);
+  - the signer's `npm test` (vectors, policy, API);
+  - `npm run test:nodes` (optional; real bitcoind regtest and ganache).
+
+  Test helpers live in `privatefrontier-signer/test/helpers/` (chain stand-in, KMS stand-in, harness).
