@@ -273,7 +273,7 @@ async function createInvoice(order, user, opts = {}) {
   try { r = await call('POST', '/invoice', { body: invoiceParams(order), ...opts }); } catch (e) { return { error: 'NOWPayments did not answer (' + (e.name === 'AbortError' ? 'timeout' : String(e.message || e).slice(0, 80)) + ').' }; }
   const d = r.json || {};
   const invoiceId = String(d.id ?? ''), invoiceUrl = String(d.invoice_url || '');
-  if (r.status < 200 || r.status > 299 || !/^\d{1,20}$/.test(invoiceId) || !/^https:\/\/([a-z0-9-]+\.)*nowpayments\.io\//.test(invoiceUrl)) return { error: 'NOWPayments refused the invoice (' + r.status + '): ' + apiError(r) };
+  if (r.status < 200 || r.status > 299 || !/^\d{1,20}$/.test(invoiceId) || !/^https:\/\/([a-z0-9-]+\.)*nowpayments\.io\//.test(invoiceUrl)) return { error: 'NOWPayments refused the invoice (' + r.status + '): ' + apiError(r), belowMinimum: minimumRefusal(r) };
   // The answer must be for this order, price and coin.
   if (d.order_id !== undefined && d.order_id !== null && String(d.order_id) !== order.id) return { error: 'NOWPayments answered for another order.' };
   if (d.pay_currency && String(d.pay_currency).toLowerCase() !== k.code) return { error: 'NOWPayments answered with another coin.' };
@@ -363,6 +363,12 @@ async function refreshMinimum(id, opts = {}) {
 }
 function knownMinimum(id, nowMs = Date.now()) { const m = minCache.get(String(id || '').toUpperCase()); return m && nowMs - m.at < MIN_TTL_MS ? m.cents : null; }
 function setMinimumForTests(id, cents, at = Date.now()) { if (process.env.NODE_ENV === 'production') return; if (cents === null) minCache.delete(id); else minCache.set(id, { cents, at }); }
+// NOWPayments refused to make a payment because the amount is under its minimum for the coin
+// (AMOUNT_MINIMAL_ERROR, "… is less than minimal"): no invoice exists and nothing can be paid.
+function minimumRefusal(r) {
+  const t = String(r?.json?.code || '') + ' ' + String(r?.json?.message || '');
+  return r?.status >= 400 && r.status < 500 && /AMOUNT_MINIMAL|less than minimal|too small|below (the )?minim/i.test(t);
+}
 function belowMinimum(order, cents) { return cents !== null && Number(order.totalCents || order.priceCents) < cents; }
 const minimumText = (k, cents) => 'NOWPayments does not accept ' + k.label + ' payments below about $' + usdText(cents) + ' (its minimum, mostly network fees). Choose another coin or a bigger package. Nothing was charged.';
 
@@ -1079,4 +1085,4 @@ function flagOwner(db, order, type, detail) {
   require('./security').logEvent(db, { type: 'finance_' + type, severity: 'high', userId: order.userId, detail });
 }
 
-module.exports = { priceReference, checkoutEstimate, addEstimate, lastEstimateAt, COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, WALLET_VARS, walletAddress, walletSource, walletReport, availableCoins, walletProblem, txidOk, txidHelp, sameHash, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId, decideHeld, recheckHeld, holdsOf, openHolds, holdFor };
+module.exports = { priceReference, checkoutEstimate, addEstimate, lastEstimateAt, COINS, WAITING, FAILED, STATUSES, OWED_KINDS, REUSE_MS, FAIL_AFTER_MS, config, configured, enabled, live, allowedFor, ownerBypass, coin, coinByCode, WALLET_VARS, walletAddress, walletSource, walletReport, availableCoins, walletProblem, txidOk, txidHelp, sameHash, units, unitsText, decimalText, parseExact, ipnUrl, invoiceParams, createInvoice, openInvoice, getPayment, refreshMinimum, knownMinimum, setMinimumForTests, belowMinimum, minimumRefusal, minimumText, sign, verifySignature, receiveIpn, notices, paymentsOf, owedOf, owedCoin, decide, feeOf, proofReady, prove, sync, settleStop, view, recordManualRefund, resolveFee, confirmReceived, allowAgain, recordOwedReturned, addPaymentId, decideHeld, recheckHeld, holdsOf, openHolds, holdFor };

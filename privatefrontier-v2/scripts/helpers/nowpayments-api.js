@@ -49,11 +49,13 @@ function quote(cents, code, perCent = null) {
 function npApi({ apiKey, echo = false }) {
   // rate[code]: the coin's current rate in units per cent (unset: the fixed rates above). A payment
   // keeps the rate it was created at (fixed rate), as NOWPayments' does.
-  const invoices = new Map(), pays = new Map(), min = { btc: 1, usdterc20: 1, sol: 1, usdcsol: 1, usdtsol: 1 }, rate = {};
+  // refuse[code]: NOWPayments' minimum in USD; an invoice under it is refused (AMOUNT_MINIMAL_ERROR).
+  const invoices = new Map(), pays = new Map(), min = { btc: 1, usdterc20: 1, sol: 1, usdcsol: 1, usdtsol: 1 }, rate = {}, refuse = {};
   let n = 0, m = 0;
   const answer = (method, u, body, headers) => {
     if (headers['x-api-key'] !== apiKey) return [403, { statusCode: 403, code: 'INVALID_API_KEY', message: 'Invalid api key' }];
     if (method === 'POST' && u.pathname.endsWith('/invoice')) {
+      if (refuse[body.pay_currency] && Number(body.price_amount) < refuse[body.pay_currency]) return [400, { status: false, statusCode: 400, code: 'AMOUNT_MINIMAL_ERROR', message: 'Crypto amount 0.00005 is less than minimal' }];
       const id = String(4500000000 + ++n);
       invoices.set(id, { ...body, id });
       return [200, { id, token_id: 'tok' + id, order_id: body.order_id, order_description: body.order_description, price_amount: String(body.price_amount), price_currency: body.price_currency, pay_currency: body.pay_currency, ipn_callback_url: body.ipn_callback_url, invoice_url: 'https://nowpayments.io/payment/?iid=' + id, success_url: body.success_url, cancel_url: body.cancel_url, partially_paid_url: body.partially_paid_url, ...(echo ? { is_fixed_rate: Boolean(body.is_fixed_rate || body.is_fee_paid_by_user), is_fee_paid_by_user: Boolean(body.is_fee_paid_by_user) } : {}), created_at: new Date().toISOString(), updated_at: new Date().toISOString() }];
@@ -85,7 +87,7 @@ function npApi({ apiKey, echo = false }) {
     return rec;
   };
   const fetchImpl = async (url, opts = {}) => { const [status, body] = answer(opts.method || 'GET', new URL(url), opts.body ? JSON.parse(opts.body) : null, opts.headers || {}); return { status, text: async () => JSON.stringify(body) }; };
-  return { invoices, pays, min, rate, answer, pay, fetchImpl };
+  return { invoices, pays, min, rate, refuse, answer, pay, fetchImpl };
 }
 // The amounts of quote() as decimal text, for tests: { price, service, network, total }.
 function quoteText(cents, code) { const q = quote(cents, code); return { price: text(q.base, q.places), service: text(q.service, q.places), network: text(q.network, q.places), total: text(q.due, q.places) }; }

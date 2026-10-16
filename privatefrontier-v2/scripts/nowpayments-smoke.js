@@ -994,6 +994,48 @@ const ipn = (db, rec, headers = null, ip = '127.0.0.1') => { const n = help.noti
     eq(journal.verify(db), [], 'the books balance');
   }
 
+  // ---------------- 18. under NOWPayments' minimum: no payment started (the order page) ----------------
+  {
+    on();
+    const api = help.npApi({ apiKey: API_KEY });
+    const db = world();
+    db.settings.finance.packages = [{ id: 'pkg_5', priceCents: 599, tokens: 500, bonusTokens: 0, active: true }, { id: 'pkg_10', priceCents: 1299, tokens: 1000, bonusTokens: 0, active: true }, { id: 'pkg_20', priceCents: 2399, tokens: 2000, bonusTokens: 0, active: true }];
+    const fa = require('../lib/financeAdmin'), real = fa.tokenSalesActive, ph = require('../lib/paymenthtml');
+    fa.tokenSalesActive = () => true;
+    try {
+      const r = payments.createOrder(db, U(db, ALPHA), { packageId: 'pkg_5', providerName: 'nowpayments', coin: 'BTC', termsVersion: 'test' });
+      ok(r.order, 'a 5 Token Bitcoin order: ' + JSON.stringify(r.error));
+      api.refuse.btc = 9.27;
+      const refused = await np.createInvoice(r.order, U(db, ALPHA), { fetchImpl: api.fetchImpl });
+      ok(refused.error && refused.belowMinimum === true && !refused.record, 'NOWPayments refusing the invoice under its minimum (AMOUNT_MINIMAL_ERROR) is recognised');
+      ok(!np.minimumRefusal({ status: 403, json: { code: 'INVALID_API_KEY', message: 'Invalid api key' } }) && !np.minimumRefusal({ status: 500, json: { message: 'less than minimal' } }) && !np.minimumRefusal({ status: 400, json: { message: 'bad request' } }), 'other refusals are not taken for the minimum');
+      const o = r.order;
+      eq(String(ph.orderPage(db, U(db, ALPHA), o)).match(/<h1>([^<]*)<\/h1>/)[1], 'Waiting for payment', 'before: an order with no payment page yet reads "Waiting for payment"');
+      // What the pay route records (lib/paymentRoutes.js tooSmall), with NOWPayments' minimums.
+      o.nowpaymentsMinimum = { coin: 'BTC', minCents: 927, at: new Date().toISOString() };
+      np.setMinimumForTests('BTC', 927); np.setMinimumForTests('USDT', 100); np.setMinimumForTests('SOL', 800);
+      const page = String(ph.orderPage(db, U(db, ALPHA), o));
+      eq(page.match(/<h1>([^<]*)<\/h1>/)[1], 'No payment started', 'the order page says no payment was started');
+      ok(!/Waiting for payment|waiting for the payment provider|Continue to NOWPayments|Cancel this payment|Payment page not created yet/i.test(page), 'and never that it waits for a payment, or offers to continue or cancel one');
+      ok(/No payment was started, and nothing was charged/.test(page) && /below its minimum for Bitcoin \(BTC\), which is about \$9\.27 right now, so NOWPayments did not create a payment/.test(page) && /set by NOWPayments and changes with network fees/.test(page), 'it explains NOWPayments\' minimum for the coin, with NOWPayments\' figure');
+      ok(/name="provider" value="nowpayments:USDT">/.test(page) && /name="provider" value="nowpayments:USDC_SOL">/.test(page) && /name="provider" value="nowpayments:SOL" disabled/.test(page) && !/value="nowpayments:BTC"><span/.test(page) && /name="packageId" value="pkg_5"/.test(page), 'the same package in another cryptocurrency (one known to be under its own minimum cannot be picked)');
+      ok(/Choose a larger package in Bitcoin \(BTC\)/.test(page) && /name="packageId" value="pkg_10">/.test(page) && /name="packageId" value="pkg_20">/.test(page) && !/<button[^>]*name="packageId" value="pkg_5"/.test(page) && /name="provider" value="nowpayments:BTC"/.test(page), 'or a larger package in Bitcoin');
+      ok(/name="acceptTerms" value="1" required/.test(page), 'terms not accepted yet: the box must be ticked');
+      require('../lib/terms').accept(db, U(db, ALPHA), 'payments');
+      ok(/<input type="hidden" name="acceptTerms" value="1">/.test(String(ph.orderPage(db, U(db, ALPHA), o))), 'terms already accepted (this version): not asked again');
+      ok(/No payment started/.test(String(ph.ordersPage(db, U(db, ALPHA)))), 'Your orders says no payment was started too');
+      // The minimum is NOWPayments' and changes: now below the price, the same coin can be tried again.
+      np.setMinimumForTests('BTC', 500);
+      const later = String(ph.orderPage(db, U(db, ALPHA), o));
+      ok(/which is about \$5\.00 right now/.test(later) && /Try Bitcoin \(BTC\) again/.test(later) && /name="packageId" value="pkg_10">/.test(later), 'with NOWPayments\' current minimum below the price, "Try Bitcoin again" is offered');
+      np.setMinimumForTests('BTC', 2000);
+      ok(/name="packageId" value="pkg_10" disabled/.test(String(ph.orderPage(db, U(db, ALPHA), o))) && /name="packageId" value="pkg_20">/.test(String(ph.orderPage(db, U(db, ALPHA), o))), 'a larger package still under the current minimum cannot be picked');
+      // A real invoice made later (the minimum dropped) is the normal order page again.
+      o.nowpayments = { invoiceId: '4500000777', invoiceUrl: 'https://nowpayments.io/payment/?iid=4500000777', reuseUntil: new Date(Date.now() + 3600000).toISOString(), payments: [] };
+      eq(String(ph.orderPage(db, U(db, ALPHA), o)).match(/<h1>([^<]*)<\/h1>/)[1], 'Waiting for payment', 'with a payment page, the order waits for payment as before');
+    } finally { fa.tokenSalesActive = real; for (const c of ['BTC', 'USDT', 'SOL']) np.setMinimumForTests(c, null); }
+  }
+
   eq(finance.poolIssues(world()), [], 'pools fine');
   console.log('TokenBlox NOWPayments checks passed (' + checks + ' checks)');
   process.exit(0);
