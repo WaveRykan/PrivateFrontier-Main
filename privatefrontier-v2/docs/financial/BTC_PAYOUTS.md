@@ -4,7 +4,7 @@ Owner decision, October 2026. Players can take eligible Real Money winnings in *
 Bitcoin mainnet)** as well as in **USDT (ERC-20, Ethereum mainnet)**. The owner sends every payout by
 hand from the dedicated payout wallet (Phantom). TokenBlox never sends money by itself.
 
-The manual USDT payouts (`docs/financial/PLISIO.md`, "Manual USDT payouts") are unchanged. The USDT
+The manual USDT payouts (`docs/financial/USDT_PAYOUTS.md`) are unchanged. The USDT
 steps refuse Bitcoin withdrawals, and the Bitcoin steps refuse USDT ones.
 
 Code: `lib/btc.js` (addresses, amounts), `lib/btcCheck.js` (settings, price, Bitcoin APIs, checks),

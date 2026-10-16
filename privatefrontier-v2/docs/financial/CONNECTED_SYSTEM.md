@@ -30,8 +30,8 @@ The two records are tied together, and the integrity check enforces it (`backing
 
 | Feature | Connected through | Tested by |
 |---|---|---|
-| Token purchase (provider) | `payments.createOrder` → provider event → `applyVerified` → instant `funded` or `funded_pending` | finance, economy, workflow, plisio |
-| PayDo | **Removed** (owner decision, October 2026): Plisio is the only payment provider. Earlier PayDo orders stay readable and are never changed (`payments.RETIRED`) | paydo-removal |
+| Token purchase (provider) | `payments.createOrder` → provider event → `applyVerified` → instant `funded` or `funded_pending` | finance, economy, workflow, nowpayments, launch |
+| PayDo, Plisio | **Removed** (owner decision, October 2026): NOWPayments is the only payment provider. Earlier Plisio orders are finished in Admin → Finance → Plisio history (`plisio-removal`). Earlier PayDo orders stay readable and are never changed (`payments.RETIRED`) | paydo-removal |
 | Sandbox provider | `lib/sandbox.js`: signed `testpay` events through the same handler | workflow |
 | Paid gift cards | order → hashed and encrypted code → redemption moves the card's backing to the redeemer | economy, workflow |
 | Staff and owner gift cards | value set aside from business funds or a staff budget when created | giftcards, economy |
@@ -44,7 +44,7 @@ The two records are tied together, and the integrity check enforces it (`backing
 | Tips (VIP only) | `finance.transfer` (backing moves); one per request key; refused on a hold | economy, workflow |
 | Owner grants and staff budgets | business funds → `reserved:staff:<id>` → `staffGrant` | finance, workflow |
 | Withdrawals and payouts | reserved at once → review rules → processing saved before sending → verified answer | economy, workflow |
-| Refunds and chargebacks | take back what is left; shortfall → exposure, hold, alert | finance, economy, workflow, plisio |
+| Refunds and chargebacks | take back what is left; shortfall → exposure, hold, alert | finance, economy, workflow, nowpayments |
 | Reserves | settled money only ≥ obligations × 120% + chargeback reserve; `open()` closes cash features when short | economy, workflow |
 | PostgreSQL | every request's money changes in one SERIALIZABLE transaction before the JSON file | financepg |
 | Admin → Finance and Analytics | read the same ledger and journal; owner actions need a fresh two-step code | site, workflow |
@@ -110,12 +110,12 @@ Tournament prize funding and PostgreSQL recovery are covered by `economy` and `f
 
 ### PayDo payments (removed)
 
-PayDo was removed in October 2026 (owner decision): Plisio (BTC and USDT ERC-20) is the only
+PayDo and Plisio were removed in October 2026 (owner decision): NOWPayments (BTC and USDT ERC-20) is the only
 payment provider, and Card shows as "Soon" in the Buy pop-up. `PAYDO_*` is no longer read.
 
 ### Other external items
 
-- **Payouts.** Paid by the owner by hand in USDT (ERC-20) or Bitcoin, each verified on its chain (`docs/financial/PLISIO.md`, `BTC_PAYOUTS.md`). No automatic payout provider is connected.
+- **Payouts.** Paid by the owner by hand in USDT (ERC-20) or Bitcoin, each verified on its chain (`docs/financial/USDT_PAYOUTS.md`, `BTC_PAYOUTS.md`). No automatic payout provider is connected.
 - **Identity checks.** Only the sandbox identity check exists. A KYC vendor (for example Sumsub or Veriff) needs an account and keys.
 - **Kinguin.** No API is connected. The owner exports codes as CSV and activates the sold ones by hand. A live integration needs a Kinguin merchant account and their API documentation.
 - **Production PostgreSQL.** Set `FINANCE_DATABASE_URL`.
@@ -133,7 +133,7 @@ payment provider, and Card shows as "Soon" in the Buy pop-up. `PAYDO_*` is no lo
    1. In Admin → Finance, set up two-step codes and pay business money in.
    2. Settle it from the Sandbox panel.
    3. Then, as players, buy Tokens, play a cash match, and withdraw.
-3. (PayDo was removed; Plisio is the payment provider: see `PLISIO.md`.)
+3. (PayDo and Plisio were removed; NOWPayments is the payment provider: see `NOWPAYMENTS.md`.)
 4. Choose a payout provider and a KYC vendor.
 5. Decide on the legacy-Token review (`scripts/finance-legacy-review.js`).
 6. Only after approval: merge, deploy, and switch real money on.

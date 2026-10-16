@@ -1,0 +1,163 @@
+# NOWPayments: crypto payments (BTC and USDT ERC-20)
+
+Owner decision, October 2026: NOWPayments replaced Plisio as TokenBlox's only cryptocurrency
+payment provider. Code: `lib/nowpayments.js` (provider), `lib/paymentRoutes.js` (checkout and the
+notification address), `lib/financehtml.js` / `lib/financeRoutes.js` (Admin → Finance →
+NOWPayments). Built from NOWPayments' published API documentation (the "NOWPayments API" Postman
+collection): Create invoice, Get payment status, Get the minimum payment amount, Instant Payment
+Notifications, and Repeated / Wrong-Asset Deposits.
+
+## 1. What the owner sets up
+
+### In NOWPayments (already done unless noted)
+
+- API key; IPN secret key.
+- Payout wallets: a BTC wallet and a USDT ERC-20 wallet. **Custody off**, so each payment is
+  forwarded to the wallet of its coin.
+- Notification format: classic.
+- **Instant payment notifications → IPN callback URL:** `https://tokenblox.site/api/payments/webhook/nowpayments`.
+  - Not set yet.
+  - If `PUBLIC_URL` is another address, use `<PUBLIC_URL>/api/payments/webhook/nowpayments`.
+  - Admin → Finance → Payment providers shows the exact address. Every invoice also sends it, so the dashboard value is a fallback.
+- Recommended: the underpayment tolerance ("partially paid" threshold) at 0, and wrong-asset auto-processing off. TokenBlox refuses an underpaid or wrong-coin payment anyway, but these settings keep NOWPayments' own status honest.
+- Coins: BTC and USDT (ERC-20) enabled for payments.
+
+### Railway variables (server environment; never in code or chat)
+
+| Variable | What | Secret |
+|---|---|---|
+| `NOWPAYMENTS_API_KEY` | API key | yes |
+| `NOWPAYMENTS_IPN_SECRET` | IPN secret key | yes |
+| `NOWPAYMENTS_BTC_ADDRESS` | The BTC payout wallet set in NOWPayments (public address) | no |
+| `NOWPAYMENTS_USDT_ADDRESS` | The USDT ERC-20 payout wallet set in NOWPayments (public address) | no |
+| `NOWPAYMENTS_OWNER_TEST` | `1`: only the owner can buy (live test, works while Token sales are closed) | no |
+| `NOWPAYMENTS_PUBLIC` | `1`: every player can buy (still only while Token sales are on). **Only after NOWPayments has confirmed in writing that TokenBlox's business (paid skill-based competitions, tournaments and withdrawable winnings) is approved.** | no |
+| `NOWPAYMENTS_IPN_IPS` | Optional: comma-separated addresses NOWPayments sends notifications from (it gives the list on request). Others are refused. | no |
+| `PUBLIC_URL` | Already set (`https://tokenblox.site`) | no |
+
+`NOWPAYMENTS_API_BASE` is for tests only and is ignored in production.
+
+For the settlement check (section 3), Ethereum and Bitcoin need to be readable. These are the same variables the manual payouts use:
+- `ETH_RPC_URL` (and optionally `ETH_RPC_URL_2`) for USDT;
+- `BTC_API_URL` and `BTC_API_URL_2` for Bitcoin.
+
+Without them, the owner confirms by hand that each payment reached the wallet.
+
+### Cloudflare
+
+NOWPayments' notification requests must not be challenged. Add a rule that skips bot protection and managed challenges for the path `/api/payments/webhook/nowpayments`. If NOWPayments is challenged, no notification arrives and payments are only found when the owner adds their payment id by hand.
+
+## 2. How a purchase works
+
+1. **The order.** The player picks a package and Bitcoin or Tether (USDT) in the Wallet pop-up, and `POST /wallet/buy` makes the order.
+   - Price, Tokens, fee and terms version are decided on the server.
+   - Retrying the same purchase goes back to the same order while its invoice can be reused (one hour, and only while no payment for it is under way).
+2. **The invoice.** `GET /wallet/orders/:id/pay` creates the NOWPayments invoice (`POST /v1/invoice`) and sends the player to `https://nowpayments.io/payment/?iid=…`. The invoice is:
+   - `price_amount`: the order's exact USD total, `price_currency usd`;
+   - `pay_currency btc` or `usdterc20` (the buyer cannot switch coin);
+   - `order_id`: the order id;
+   - `is_fixed_rate: true`: the coin amount is locked for about 10 minutes, so a price move never makes the buyer underpay;
+   - `is_fee_paid_by_user: false`: TokenBlox pays NOWPayments' fee and the buyer pays exactly the listed price;
+   - the notification address and the order page as the return addresses.
+3. **The minimum.** NOWPayments' minimum for the coin (`GET /v1/min-amount`) is checked first. A package below it is refused with a message ("choose the other coin or a bigger package"); nothing is charged.
+4. **Notifications.** NOWPayments posts to `/api/payments/webhook/nowpayments`. The signature (`x-nowpayments-sig`: HMAC-SHA512 with the IPN secret over the key-sorted JSON) is checked in constant time.
+   - Unsigned, forged or altered notifications are refused (HTTP 401) and logged as security events.
+   - A valid one is recorded, de-duplicated and **never credited from**.
+5. **Confirmation.** The payout job (every minute) asks NOWPayments' API (`GET /v1/payment/:id`, with the API key) about every payment it knows. Tokens are credited once (event `nowpayments:<payment id>:paid`) only when all of these hold:
+   - the status is `finished`;
+   - the payment names this order and its invoice;
+   - the price is exactly the order total in USD;
+   - the coin is the one chosen;
+   - the amount actually paid is at least the amount asked (exact, in coin units);
+   - it is not a repeated deposit (`parent_payment_id` empty).
+
+| NOWPayments status | What TokenBlox does |
+|---|---|
+| `waiting`, `confirming`, `confirmed`, `sending` | Waits; the order page shows the status |
+| `finished`, all checks pass | Credits the Tokens once (instant when business funds cover them, else clearing) |
+| `finished`, underpaid / repeated deposit / other coin, price, order or invoice | No Tokens; owner alerted; the money is recorded as **owed back** to the payer |
+| `finished`, more than asked | Credits the order's Tokens; the extra is owed back |
+| `finished`, a second payment for a paid order | Owed back, never a second credit |
+| `partially_paid` | No Tokens; owed back; owner alerted |
+| `expired`, `failed` | Nothing credited; the order ends as failed a day after its invoice was made, once no payment is under way. A payment NOWPayments confirms later is still checked and credited once. |
+| `refunded` after a credit | Owner alerted; the owner records the refund (section 4) |
+| Unfinished after 7 days | Owner alerted once; no longer asked about |
+
+## 3. Settlement (money reaching TokenBlox's wallet)
+
+With custody off, `finished` means NOWPayments forwarded the money to the payout wallet. A credited payment counts as settled business money (`provider:nowpayments:settled`) once its payout transaction (`payout_hash`) is checked on the blockchain. The checks:
+- the transaction pays TokenBlox's wallet of that coin at least what NOWPayments reported forwarding (`outcome_amount`), counting every order that names the same transaction;
+- it is not older than the order;
+- it has enough confirmations: USDT 12+ on every Ethereum node; Bitcoin 3+ on both APIs, in the same block.
+
+NOWPayments' fee (what was paid less what was forwarded, at the payment's own rate) is booked once, as `expense:provider_fees`, with the settlement. When its figures are unclear, the owner enters it.
+
+When the checks are not set up, or a payout was set aside, the owner confirms in Admin → Finance → NOWPayments that the payment reached the wallet (with the transaction). Tokens then become usable after the clearing window (0 days by default).
+
+The payout wallets are also read by the reserve check (`lib/holdings.js`, with `PAYOUT_FROM_ADDRESS`, `PAYOUT_BTC_FROM_ADDRESSES` and `RESERVE_*`). Money credited but not settled yet, and money owed back to payers, is taken out of that reading.
+
+## 4. Owner tools (Admin → Finance → NOWPayments; owner + fresh two-step code, audited)
+
+| Tool | When |
+|---|---|
+| Record fee | NOWPayments' fee for a payment was unclear |
+| It reached the wallet: settle | The blockchain check is not set up, or a payout was set aside after you checked it |
+| Check again | A set-aside payout should be checked again |
+| Record refund made by hand | You returned a paid order's money from the wallet: the normal refund rules take the Tokens back (spent Tokens become a debt with a payment hold) |
+| Record returned | You returned money owed back to a payer (with the transaction) |
+| Check this payment id | A buyer says they paid but no payment shows (a lost notification). Enter the payment id from the NOWPayments dashboard; NOWPayments' answer must still name the order, price and coin. You can also resend the notification from the dashboard. |
+
+TokenBlox never asks NOWPayments to send money: no payouts, conversions or custody calls, and the dashboard login (JWT) is never stored.
+
+## 5. Moving from Plisio
+
+Plisio was removed in the same change. Nothing it recorded is deleted:
+- orders, payment events, ledger and journal entries (`provider:plisio:*`), refunds, holds and audit history stay as they were;
+- old orders read "Crypto (Plisio)";
+- an unpaid Plisio order says checkout is discontinued and to contact Support with the order number.
+
+**Before deploying** (the old code still runs):
+1. In Railway, remove `PLISIO_PUBLIC` and `PLISIO_OWNER_TEST`, and keep `PLISIO_SECRET_KEY`. No new Plisio invoices are made, but Plisio's job keeps confirming the open ones for up to 3 days.
+2. Wait at least 24 hours (Plisio invoices last at most a day).
+3. In Admin → Finance → Plisio settlement, check:
+   - open invoices;
+   - confirmed but unsettled payments;
+   - money owed back to payers.
+4. Withdraw the Plisio balance to a TokenBlox wallet that the reserve check reads.
+
+**After deploying**, Admin → Finance → **Plisio history** (shown while anything is open) lets the owner, without contacting Plisio:
+- record a fee;
+- settle a confirmed payment once its money left Plisio;
+- record a refund made by hand;
+- record money owed back as returned.
+
+**Railway variables that can be deleted after the deploy:**
+- `PLISIO_SECRET_KEY`
+- `PLISIO_PUBLIC`
+- `PLISIO_OWNER_TEST`
+- `PLISIO_API_BASE`
+- `PLISIO_EXPIRE_MIN`
+- `PLISIO_CALLBACK_IPS`
+
+Nothing reads them any more. Keep `PUBLIC_URL`.
+
+Settings that are no longer used stay in the data and do nothing:
+- `settings.finance.plisioHeldCapCents`;
+- `providerFees.plisio`: enter NOWPayments' fee estimate under the provider name `nowpayments` in Admin → Finance → Fees for the margin estimates.
+
+## 6. Going live (owner)
+
+1. Set the Railway variables in section 1 with `NOWPAYMENTS_OWNER_TEST=1`, and the IPN callback URL in NOWPayments.
+2. Add the Cloudflare skip rule.
+3. Buy the smallest package once with Bitcoin and once with USDT. Check that each order is credited, and that it settles: Admin → Finance → NOWPayments shows "Settled", and the money is in the payout wallets.
+4. Once NOWPayments has confirmed the merchant approval in writing, set `NOWPAYMENTS_PUBLIC=1` and switch Token sales on.
+
+## 7. Tests
+
+| Command | What it covers |
+|---|---|
+| `npm run test:nowpayments` | Signatures, notifications, the invoice, the minimum, every status and mismatch, fees, Bitcoin settlement proof, the job, owner tools, reserve reading |
+| `npm run test:launch` | In memory and on the real server: every payment outcome, settlement proven on a stand-in Ethereum, cash matches, manual payouts |
+| `npm run test:payment-retry` | Retries, cancel, pacing |
+| `npm run test:plisio-removal` | Plisio removed; history intact; Plisio history tools |
+| `npm run test:flows` | Chromium checkout reaching nowpayments.io |
